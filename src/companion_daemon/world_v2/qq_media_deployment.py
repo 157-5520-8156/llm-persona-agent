@@ -331,7 +331,7 @@ def build_qq_media_preview_deployment(
         )
         return None
     from companion_daemon import event_media
-    from companion_daemon.image_generation import OpenAIImageGenerator
+    from companion_daemon.image_generation import ArkSeedreamImageGenerator, OpenAIImageGenerator
     from companion_daemon.llm import DeepSeekChatModel, shared_deepseek_circuit_breaker
     from .model_usage_budget import usage_store_for_settings
     from companion_daemon.spend_account import resolve_deepseek_api_key
@@ -369,18 +369,38 @@ def build_qq_media_preview_deployment(
     )
     diagnostic_recorder = MediaProviderDiagnosticRecorder()
     spend_store = UsageEventsLedger(database_path)
-    generator = _DiagnosticImageGenerator(
-        OpenAIImageGenerator(
-            settings.openai_api_key,
-            base_url=settings.openai_base_url,
-            model=settings.image_model,
-            proxy_url=settings.openai_proxy_url,
-            spend_store=spend_store,
-            usage_store=usage_store_for_settings(settings),
-        ),
-        recorder=diagnostic_recorder,
-        endpoint=settings.openai_base_url,
+    openai_gen = OpenAIImageGenerator(
+        settings.openai_api_key,
+        base_url=settings.openai_base_url,
         model=settings.image_model,
+        proxy_url=settings.openai_proxy_url,
+        spend_store=spend_store,
+        usage_store=usage_store_for_settings(settings),
+    )
+    active_gen: object = (
+        ArkSeedreamImageGenerator(
+            settings.ark_api_key,
+            base_url=settings.ark_base_url,
+            model=settings.ark_image_model,
+            default_size=settings.ark_image_size,
+            fallback_delegate=(None if settings.image_backend == "ark" else openai_gen),
+        )
+        if settings.ark_api_key and settings.image_backend in {"auto", "ark"}
+        else openai_gen
+    )
+    generator = _DiagnosticImageGenerator(
+        active_gen,
+        recorder=diagnostic_recorder,
+        endpoint=(
+            settings.ark_base_url
+            if settings.ark_api_key and settings.image_backend == "ark"
+            else settings.openai_base_url
+        ),
+        model=(
+            settings.ark_image_model
+            if settings.ark_api_key and settings.image_backend == "ark"
+            else settings.image_model
+        ),
         proxy_configured=bool(settings.openai_proxy_url),
         api_key=settings.openai_api_key,
     )

@@ -205,8 +205,8 @@ _LIFE_MATRIX: dict[str, tuple[frozenset[str], frozenset[str]]] = {
         frozenset({"check_in", "atmosphere", "record"}),
     ),
     "nature_animal": (
-        frozenset({"wide_scene", "subject_closeup", "process_pov"}),
-        frozenset({"atmosphere", "show_and_tell", "humor"}),
+        frozenset({"wide_scene", "subject_closeup", "process_pov", "contextual_still_life"}),
+        frozenset({"atmosphere", "show_and_tell", "humor", "record"}),
     ),
     "information_screen": (
         frozenset({"subject_closeup", "contextual_still_life"}),
@@ -2217,11 +2217,12 @@ def _compile_media_prompt_v5(
             "No third photographer, tripod, or authorless portrait viewpoint."
         ),
         "character_rear_camera": (
-            "Self-authorship invariant: the character is holding the phone and shooting outward from her own "
-            "first-person perspective with the rear camera. If character_visibility is 'body_detail', show only "
-            "her own hand, forearm, sleeve, lap, or shoes naturally entering the lower/foreground frame while her "
-            "face remains completely out of frame; if character_visibility is 'none', show only the scene from her "
-            "eye/chest viewpoint."
+            "Self-authorship invariant: this image IS the direct first-person photograph captured through her "
+            "smartphone's rear camera lens—NEVER render a smartphone, phone screen, camera viewfinder, or hand "
+            "holding a phone inside the image! If character_visibility is 'body_detail', show only her free hand, "
+            "forearm, sleeve, lap, or shoes naturally interacting with the scene while her face and the camera phone "
+            "remain completely out of frame; if character_visibility is 'none', show ONLY the scene itself from her "
+            "eye/chest viewpoint with zero hands, sleeves, or phone devices visible anywhere in frame."
         ),
         "requested_helper": (
             "External-helper capture invariant: a passerby or helper is holding the camera at conversational "
@@ -4570,9 +4571,11 @@ def _planning_messages_v5(
                 "hand/body/object nuance (if `body_detail`/`none`), honest to the event and never a blank artsy portrait; "
                 "(3) `communicative_subtext`: what she wants to express to the recipient through this photo right now, "
                 "tied to `interaction_bid_id` (and its expectation tier `response_pressure`) and `share_intent`; "
-                "(4) `camera_handling`: how the phone is physically held or positioned in this shot (e.g., which hand "
-                "angles forward to hold the phone in a one-handed selfie while the other hand stays free, or how her "
-                "hand/body detail enters a rear-camera POV shot, or how both hands are free in a helper/timer shot). "
+                "(4) `camera_handling`: the lens viewpoint, height, and tilt (for `character_front_camera`, which "
+                "shoulder/arm angles toward the bottom edge; for `character_rear_camera` with `character_visibility='none'`, "
+                "describe ONLY the first-person lens height/angle looking at the scene and NEVER mention a phone, hand, "
+                "or sleeve in frame so the renderer does not draw a phone screen inside the photo; for `body_detail`, "
+                "describe only her non-camera hand/sleeve/shoes in frame). "
                 "For `other_people_visibility`, "
                 "choose `'anonymous_incidental'` whenever the selected evidence involves surrounding people/crowds, "
                 "and `'none'` when alone. "

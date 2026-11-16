@@ -253,6 +253,101 @@ class OpenAIImageGenerator:
                 raise ImageGenerationProviderError(
                     provider="openai", kind="invalid_response", detail=type(exc).__name__
                 ) from exc
+
+
+class ArkSeedreamImageGenerator:
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        base_url: str = "https://ark.cn-beijing.volces.com/api/v3",
+        model: str = "doubao-seedream-4-0-250828",
+        default_size: str = "2K",
+        fallback_delegate: ImageGenerator | None = None,
+    ) -> None:
+        self.api_key = api_key
+        self.base_url = base_url.rstrip("/")
+        self.model = model
+        self.default_size = default_size
+        self.fallback_delegate = fallback_delegate
+
+    async def generate(
+        self,
+        prompt: str,
+        *,
+        output_path: Path,
+        size: str = "1024x1536",
+        quality: str = "medium",
+        reference_images: Iterable[Path] = (),
+    ) -> GeneratedImage:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        references = tuple(path for path in reference_images if path.is_file())
+        if self.fallback_delegate is not None:
+            try:
+                return await self.fallback_delegate.generate(
+                    prompt,
+                    output_path=output_path,
+                    size=size,
+                    quality=quality,
+                    reference_images=references,
+                )
+            except Exception as exc:
+                _LOG.warning(
+                    "Primary image generator failed (%s); falling back to Ark Seedream (%s)",
+                    type(exc).__name__,
+                    self.model,
+                )
+        ark_size = self.default_size if "x" in size else (size or self.default_size)
+        body: dict[str, Any] = {
+            "model": self.model,
+            "prompt": prompt,
+            "size": ark_size,
+            "response_format": "b64_json",
+            "watermark": False,
+        }
+        if references:
+            body["image"] = [_civitai_data_url(path) for path in references[:2]]
+        try:
+            async with httpx.AsyncClient(timeout=90, trust_env=False) as client:
+                resp = await client.post(
+                    f"{self.base_url}/images/generations",
+                    headers={
+                        "Authorization": f"Bearer {self.api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json=body,
+                )
+                if resp.status_code != 200 and "image" in body:
+                    body.pop("image", None)
+                    resp = await client.post(
+                        f"{self.base_url}/images/generations",
+                        headers={
+                            "Authorization": f"Bearer {self.api_key}",
+                            "Content-Type": "application/json",
+                        },
+                        json=body,
+                    )
+                if resp.status_code != 200:
+                    raise openai_provider_error(resp, provider="ark_seedream")
+                payload = resp.json()
+                data = payload["data"][0]
+                if isinstance(data.get("b64_json"), str) and data["b64_json"]:
+                    raw_bytes = base64.b64decode(data["b64_json"])
+                else:
+                    dl = await client.get(str(data["url"]), timeout=30)
+                    dl.raise_for_status()
+                    raw_bytes = dl.content
+                return _generated_from_bytes(output_path, raw_bytes, prompt)
+        except ImageGenerationProviderError:
+            raise
+        except httpx.TransportError as exc:
+            raise ImageGenerationProviderError(
+                provider="ark_seedream", kind="transport", detail=type(exc).__name__
+            ) from exc
+        except (KeyError, IndexError, TypeError, ValueError) as exc:
+            raise ImageGenerationProviderError(
+                provider="ark_seedream", kind="invalid_response", detail=type(exc).__name__
+            ) from exc
 def openai_provider_error(
     response: httpx.Response, *, provider: str = "openai_image"
 ) -> ImageGenerationProviderError:
