@@ -380,10 +380,33 @@ def _walking_in_residue(appraisals: object, logical_time: datetime | None = None
 def _is_corrupted_sampling_text(text: str) -> bool:
     return len(re.findall(r"[\u4e00-\u9fff][,:;][\u4e00-\u9fff]", text)) >= 2
 def _walking_in_impression(
-    impressions: object, logical_time: datetime | None = None
+    impressions: object,
+    logical_time: datetime | None = None,
+    *,
+    materials: Mapping[str, object] | None = None,
 ) -> str | None:
     if not isinstance(impressions, list):
         return None
+    has_fresh_counterpart_reply = False
+    if isinstance(materials, Mapping):
+        rd = materials.get("recent_dialogue")
+        rd_rows: list[object] = []
+        if isinstance(rd, Mapping):
+            if isinstance(rd.get("stable_turns"), list):
+                rd_rows.extend(rd["stable_turns"])
+            if isinstance(rd.get("volatile_last_turn"), Mapping):
+                rd_rows.append(rd["volatile_last_turn"])
+        elif isinstance(rd, list):
+            rd_rows.extend(rd)
+        cp_cjk_turns = [
+            r
+            for r in rd_rows[-6:]
+            if isinstance(r, Mapping)
+            and r.get("speaker") == "counterpart"
+            and any("\u4e00" <= ch <= "\u9fff" for ch in str(r.get("text") or ""))
+        ]
+        if len(cp_cjk_turns) >= 2:
+            has_fresh_counterpart_reply = True
     parts: list[str] = []
     for entry in impressions:
         if not isinstance(entry, dict):
@@ -395,6 +418,10 @@ def _walking_in_impression(
         if not (isinstance(summary, str) and summary.strip()):
             continue
         if _is_corrupted_sampling_text(summary):
+            continue
+        if has_fresh_counterpart_reply and any(
+            k in summary for k in ("没下文", "没人接", "没他消息", "没回消息")
+        ):
             continue
         clean_sum = summary.strip().replace("「", "").replace("」", "")
         first = _instant(entry.get("first_seen"))
@@ -987,6 +1014,7 @@ def _walking_in_relational_tension(
     protagonist_npc_relationships: object = None,
     *,
     companion_texts: Sequence[str] = (),
+    already_rendered_stories: str | None = None,
 ) -> str | None:
     _rel_stage_labels = {
         "acquaintance": "初识(acquaintance)",
@@ -1051,17 +1079,24 @@ def _walking_in_relational_tension(
         if protagonist_npc_relationships is not None
         else []
     )
+    story_anchors = (
+        _extract_concrete_story_anchors(already_rendered_stories)
+        if already_rendered_stories
+        else frozenset()
+    )
     for npc_entry in npc_entries:
         if not isinstance(npc_entry, Mapping) or npc_entry.get("privacy_class") == "withhold":
             continue
         npc_note = _extract_authored_relationship_note(npc_entry, is_npc=True)
         if npc_note:
+            if story_anchors and len(story_anchors & _extract_concrete_story_anchors(npc_note)) >= 1:
+                continue
             if companion_texts and _is_unshared_in_companion_dialogue(npc_note, companion_texts):
                 npc_note += "（所涉私下处境未在聊天提过）"
             all_pieces.append(npc_note)
             break
     if all_pieces:
-        return "此刻心里的关系拉扯：" + "｜".join(all_pieces)
+        return "关系底色与近期相处：" + "｜".join(all_pieces)
     return None
 _GENERIC_CHAT_BIGRAMS: frozenset[str] = frozenset(
     {
@@ -1830,7 +1865,7 @@ def _walking_in_life_weight(
                 dim in _AFFECT_CN_LABELS
                 and isinstance(val, int)
                 and not isinstance(val, bool)
-                and val >= 300
+                and val >= 1000
             ):
                 dim_peak[dim] = max(dim_peak.get(dim, 0), val)
     if set(dim_peak) == {"warmth"} and dim_peak["warmth"] < 550:
@@ -1861,6 +1896,7 @@ def _walking_in_life_weight(
         relationship,
         protagonist_npc_relationships,
         companion_texts=companion_texts,
+        already_rendered_stories=already_rendered_stories,
     )
     if rel_clause:
         clauses.append(rel_clause)
@@ -3519,7 +3555,7 @@ def _lived_moment(
     residue = _walking_in_residue(appraisals, logical_time)
     if residue:
         parts.append(residue)
-    impression = _walking_in_impression(impressions, logical_time)
+    impression = _walking_in_impression(impressions, logical_time, materials=materials)
     if impression:
         parts.append(impression)
     if not parts:

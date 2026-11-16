@@ -449,6 +449,32 @@ def bounded_inbound_context(
                         for later_r in all_dialogue_rows[idx_r + 1 :]
                         if isinstance(later_r, dict) and later_r.get("speaker") == "companion"
                     )
+    cur_msg_check = result.get("current_trigger_message")
+    if isinstance(cur_msg_check, dict) and "live_chat_window" not in cur_msg_check:
+        raw_diag_rows = (
+            all_dialogue_rows
+            if isinstance(dialogue, dict) and isinstance(dialogue.get("stable_turns"), list)
+            else dialogue
+            if isinstance(dialogue, list)
+            else []
+        )
+        if raw_diag_rows:
+            from .contracts import _instant as _contract_instant, _rendered_conversation
+
+            raw_lt_val = (
+                (snapshot.get("cursor") or {}).get("logical_time")
+                if isinstance(snapshot.get("cursor"), dict)
+                else snapshot.get("logical_time")
+            )
+            fallback_lines = _rendered_conversation(
+                {"recent_dialogue": raw_diag_rows[-24:]},
+                _contract_instant(raw_lt_val),
+            )
+            if fallback_lines:
+                result["current_trigger_message"] = {
+                    "live_chat_window": fallback_lines[-24:],
+                    **cur_msg_check,
+                }
     def _companion_turns_after(cp_ts: datetime) -> int:
         ts_count = sum(1 for c_ts in companion_seconds if c_ts > cp_ts)
         seq_count = seq_companion_after_cp.get(cp_ts, 0)
@@ -498,6 +524,25 @@ def bounded_inbound_context(
             is_high_salience = conf_bp >= 7500 or matters_bp >= 6500
             refl_text = str(imp.get("reflection_summary") or "")
             if len(re.findall(r"[\u4e00-\u9fff][,:;][\u4e00-\u9fff]", refl_text)) >= 2:
+                continue
+            cur_trig_txt = str(
+                (result.get("current_trigger_message") or {}).get("text") or ""
+                if isinstance(result.get("current_trigger_message"), dict)
+                else ""
+            )
+            has_substantive_trigger = (
+                sum(1 for ch in cur_trig_txt if "\u4e00" <= ch <= "\u9fff") >= 4
+            )
+            if (
+                expiry == "until_counter_evidence"
+                and imp_time is not None
+                and (
+                    imp_time < latest_settled_counterpart_at
+                    or imp_time < latest_dialogue_at
+                    or has_substantive_trigger
+                )
+                and any(k in refl_text for k in ("没下文", "没人接", "没他消息", "没回消息"))
+            ):
                 continue
             if (
                 expiry == "until_appraisal_contradicted"
@@ -673,6 +718,41 @@ def bounded_inbound_context(
                 keep = set(kept_ordered[-4:])
                 appraisals["stable_rows"] = [row for i, row in enumerate(rows) if i in keep]
                 omitted["older_appraisal_narratives"] = len(rows) - len(keep)
+    elif isinstance(appraisals, list) and len(appraisals) > 2:
+        chat_cutoff_list = (
+            max(dialogue_seconds)
+            if dialogue_seconds
+            else (max(settled_counterpart_seconds) if settled_counterpart_seconds else None)
+        )
+        filtered_appraisals = []
+        for app_item in appraisals:
+            if not isinstance(app_item, dict):
+                filtered_appraisals.append(app_item)
+                continue
+            acc_sec = _recorded_second(app_item.get("accepted_at"))
+            hyps = app_item.get("hypotheses") if isinstance(app_item.get("hypotheses"), list) else []
+            attrs = [
+                h.get("attribution")
+                for h in hyps
+                if isinstance(h, dict) and isinstance(h.get("attribution"), str)
+            ]
+            if (
+                chat_cutoff_list is not None
+                and acc_sec is not None
+                and acc_sec < chat_cutoff_list
+                and (
+                    bool(app_item.get("stimulus_excerpts"))
+                    or (attrs and all(a in {"user", "unknown"} for a in attrs))
+                )
+            ):
+                continue
+            filtered_appraisals.append(app_item)
+        filtered_appraisals.sort(
+            key=lambda a: _recorded_second(a.get("accepted_at"))
+            if isinstance(a, dict) and _recorded_second(a.get("accepted_at")) is not None
+            else datetime.min.replace(tzinfo=_DEFAULT_LOCAL_TZ)
+        )
+        materials["appraisals"] = filtered_appraisals[-2:]
     stable_self = materials.get("stable_self")
     if isinstance(stable_self, list):
         for item in stable_self:
@@ -770,6 +850,7 @@ def bounded_inbound_context(
         "刚刚延续的心绪：",
         "此刻情绪余波：",
         "此刻心里的关系拉扯：",
+        "关系底色与近期相处：",
         "当前状态负荷：",
         "已连续清醒",
     )

@@ -494,6 +494,8 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
                         rd_copy["volatile_last_turn"]
                     )
                 mats["recent_dialogue"] = rd_copy
+            elif isinstance(rd, list):
+                mats["recent_dialogue"] = [_strip_wire_scaffolding_item(t) for t in rd]
             snap_copy["materials"] = mats
         result["inner_life_snapshot"] = snap_copy
     return result
