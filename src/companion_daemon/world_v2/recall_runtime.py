@@ -1,7 +1,4 @@
-"""Character-owned, read-only recall over a cursor-pinned disposable index."""
-
 from __future__ import annotations
-
 import asyncio
 from collections import OrderedDict
 from concurrent.futures import Future
@@ -18,9 +15,7 @@ import secrets
 import threading
 import time
 from typing import Literal
-
 from pydantic import Field
-
 from .recall_corpus import RecallCorpusCompiler, RecallCorpusSources
 from .recall_audit import (
     CharacterRecallRequest,
@@ -40,55 +35,22 @@ from .recall_index import (
     RecallResult,
 )
 from .schema_core import FrozenModel
-
-
 logger = logging.getLogger(__name__)
-
-
-
 _TRACE_AUTHORITY_KEY = secrets.token_bytes(32)
-
-
 def install_trace_authority_key(key: bytes) -> None:
-    """Pin the recall-trace HMAC authority key.
-
-    Production keeps a fresh process-unique key (``secrets.token_bytes``),
-    which is intentional: a trace seal must not be forgeable across daemon
-    restarts.  Offline fixtures and the frozen scenario suite, however, must
-    be byte-deterministic across separate processes, so they install one
-    fixed key before composing the application.
-    """
-
     global _TRACE_AUTHORITY_KEY
     if len(key) != 32:
         raise ValueError("recall trace authority key must be 32 bytes")
     _TRACE_AUTHORITY_KEY = key
-
-
 _MAX_PINNED_RECALL_CONTEXTS = 16
-# The first cognition call may wait this long for a local prefetch that is
-# still searching.  A lexical search over the in-process index finishes in a
-# few milliseconds; a semantic search additionally spends one query-embedding
-# provider call (cached documents embed once). Production samples through the
-# configured proxy are typically 310–420 ms warm, so a 300 ms bound made the
-# semantic lane structurally dark despite healthy results. The bound remains
-# below half a second so a pathological search cannot hold the visible reply
-# hostage — a prefetch that misses the join stays available for the
-# character-chosen pull.
 PREFETCH_FIRST_PASS_JOIN_SECONDS = 0.45
 _RecallContextKey = tuple[RecallCursor, str | None]
 _RecallPrefetchKey = tuple[RecallCursor, str]
-
-
 @dataclass(frozen=True, slots=True)
 class PrefetchJobToken:
-    """Generation identity for compare-and-remove cleanup."""
-
     expected_cursor: RecallCursor
     trigger_ref: str
     epoch: int
-
-
 def _canonical_json(value: object) -> str:
     return json.dumps(
         value,
@@ -97,18 +59,10 @@ def _canonical_json(value: object) -> str:
         sort_keys=True,
         separators=(",", ":"),
     )
-
-
 class TrustedRecallTrace(FrozenModel):
-    """Live-only seal proving a trace came from the installed recall module."""
-
     audit: RecallAuditTrace
     authority_seal: str = Field(pattern=r"^[0-9a-f]{64}$")
-
-
 class PresentedPrefetchTrace(FrozenModel):
-    """Live proof of one prefetch actually exposed to a role-model call."""
-
     phase: Literal[
         "initial",
         "recall_followup",
@@ -117,15 +71,12 @@ class PresentedPrefetchTrace(FrozenModel):
     ]
     model_call_id: str = Field(min_length=1, max_length=256)
     trace: TrustedRecallTrace
-
     def recorded(self) -> PrefetchPresentationAudit:
         return PrefetchPresentationAudit(
             phase=self.phase,
             model_call_id=self.model_call_id,
             trace=verify_trusted_recall_trace(self.trace),
         )
-
-
 def append_presented_prefetch(
     presentations: tuple[PresentedPrefetchTrace, ...],
     *,
@@ -138,8 +89,6 @@ def append_presented_prefetch(
     model_call_id: str,
     trace: TrustedRecallTrace | None,
 ) -> tuple[PresentedPrefetchTrace, ...]:
-    """Record each provider-visible presentation in model-call order."""
-
     if trace is None:
         return presentations
     audit = verify_trusted_recall_trace(trace)
@@ -162,8 +111,6 @@ def append_presented_prefetch(
             trace=trace,
         ),
     )
-
-
 @dataclass(frozen=True, slots=True)
 class _PinnedRecallContext:
     snapshot: RecallIndexSnapshot
@@ -172,11 +119,7 @@ class _PinnedRecallContext:
     logical_time: datetime
     trigger_ref: str | None
     paired_predecessor_cursor: RecallCursor | None
-
-
 class _PinnedBatchRecallEmbedding:
-    """Replay one provider batch through the ordinary index/search contract."""
-
     def __init__(
         self,
         *,
@@ -196,13 +139,10 @@ class _PinnedBatchRecallEmbedding:
         )
         self._vectors = dict(zip(texts, vectors, strict=True))
         self._focused_query = focused_query
-
     def embed_query(self, text: str) -> tuple[float, ...]:
-        # Query vectors must never overwrite a document with identical text.
         if self._focused_query is not None and text == self._focused_query[0]:
             return self._focused_query[1]
         return self.embed((text,))[0]
-
     def embed(self, texts: tuple[str, ...]) -> tuple[tuple[float, ...], ...]:
         try:
             return tuple(self._vectors[text] for text in texts)
@@ -210,8 +150,6 @@ class _PinnedBatchRecallEmbedding:
             raise ValueError(
                 "semantic recall batch was reused for unpinned text"
             ) from exc
-
-
 @dataclass(frozen=True, slots=True)
 class _PrefetchJob:
     future: Future[TrustedRecallTrace | None]
@@ -219,12 +157,9 @@ class _PrefetchJob:
     thread: threading.Thread | None
     epoch: int
     local_fallback: TrustedRecallTrace
-
     def cancel(self) -> None:
         self.cancelled.set()
         self.future.cancel()
-
-
 @dataclass(frozen=True, slots=True)
 class _PrefetchHealth:
     epoch: int
@@ -234,8 +169,6 @@ class _PrefetchHealth:
     match_channels: tuple[str, ...] = ()
     fallback_channels: tuple[str, ...] = ()
     embedding_status: str = "unknown"
-
-
 @dataclass(slots=True)
 class _PrefetchDeliveryHealth:
     epoch: int = 0
@@ -245,36 +178,22 @@ class _PrefetchDeliveryHealth:
     late_semantic_ready_count: int = 0
     late_semantic_consumed_count: int = 0
     late_semantic_unpresented_count: int = 0
-
-
 def _trace_seal(audit: RecallAuditTrace) -> str:
     return hmac.new(
         _TRACE_AUTHORITY_KEY,
         _canonical_json(audit.model_dump(mode="json")).encode(),
         hashlib.sha256,
     ).hexdigest()
-
-
 def verify_trusted_recall_trace(trace: TrustedRecallTrace) -> RecallAuditTrace:
     if not hmac.compare_digest(trace.authority_seal, _trace_seal(trace.audit)):
         raise ValueError("recall trace was not issued by the trusted recall runtime")
     return trace.audit
-
-
 def _restore_completed_inbound_traces(proof: object) -> tuple[TrustedRecallTrace, ...]:
-    """Reissue only the fixed traces in a verified same-pin Core terminal.
-
-    There is intentionally no audit/dictionary argument. The opaque proof is
-    minted after reading and validating the original terminal and checkpoint.
-    """
     from .character_interior.inbound_output_record import _verified_terminal_trace_audits
-
     return tuple(
         TrustedRecallTrace(audit=audit, authority_seal=_trace_seal(audit))
         for audit in _verified_terminal_trace_audits(proof)
     )
-
-
 async def perform_character_recall(
     coordinator: "RecallCoordinator",
     *,
@@ -284,8 +203,6 @@ async def perform_character_recall(
     trigger_ref: str,
     timeout_seconds: float,
 ) -> TrustedRecallTrace:
-    """Run the shared read-only pull off the event loop under one deadline."""
-
     async with asyncio.timeout(timeout_seconds):
         return await asyncio.to_thread(
             coordinator.recall,
@@ -294,8 +211,6 @@ async def perform_character_recall(
             expected_cursor=expected_cursor,
             trigger_ref=trigger_ref,
         )
-
-
 async def perform_character_recall_with_prefetch(
     coordinator: "RecallCoordinator",
     *,
@@ -307,11 +222,6 @@ async def perform_character_recall_with_prefetch(
     prefetch_job_token: PrefetchJobToken | None = None,
     prefetch_trace: TrustedRecallTrace | None = None,
 ) -> tuple[TrustedRecallTrace | None, TrustedRecallTrace]:
-    """Join preparatory local attention and the character's chosen pull."""
-
-    # Both inbound transports may have shown local attention before the
-    # semantic job completed. Adopt an already ready result without a wait;
-    # the actor's explicit pull still runs exactly once under its own budget.
     if prefetch_job_token is not None:
         ready = coordinator.take_ready_scheduled_prefetch(
             expected_cursor=expected_cursor, trigger_ref=trigger_ref,
@@ -356,11 +266,7 @@ async def perform_character_recall_with_prefetch(
             pass
         raise
     return prefetch, recall
-
-
 class RecallCoordinator:
-    """Share one deep recall module between Context prefetch and model pull."""
-
     def __init__(
         self,
         *,
@@ -381,12 +287,6 @@ class RecallCoordinator:
         self._active_recalls = 0
         self._active_recalls_drained = threading.Event()
         self._active_recalls_drained.set()
-        # Context compilation can run concurrently for foreground ingress and
-        # background cognition.  The disposable SQLite index has one mutable
-        # head, while every turn must retain the immutable snapshot at its
-        # exact ledger cursor.  Guard rebuild+snapshot+publication as one
-        # operation and never make a later lookup depend on the global latest
-        # cursor.
         self._context_guard = threading.RLock()
         self._context_key: _RecallContextKey | None = None
         self._contexts: OrderedDict[_RecallContextKey, _PinnedRecallContext] = OrderedDict()
@@ -412,18 +312,10 @@ class RecallCoordinator:
             tuple[_RecallPrefetchKey, int],
             None,
         ] = OrderedDict()
-        # One provider attempt may time out after already consuming the
-        # cursor-pinned automatic recall.  Keep that read-only trace available
-        # to the technical recovery model at the same exact turn identity;
-        # otherwise fallback changes not only provider but remembered
-        # context.  Entries are bounded and evicted with their pinned Context.
         self._prefetch_replays: OrderedDict[
             _RecallPrefetchKey,
             TrustedRecallTrace,
         ] = OrderedDict()
-        # Futures leave the keyed map when a caller consumes or abandons
-        # them, but their non-cancellable provider threads may still be
-        # running. Keep an independent shutdown registry until thread exit.
         self._prefetch_worker_guard = threading.Lock()
         self._prefetch_worker_threads: set[threading.Thread] = set()
         self._prefetch_epoch = 0
@@ -437,7 +329,6 @@ class RecallCoordinator:
         self._prefetch_delivery_health = _PrefetchDeliveryHealth()
         self._recalled_boost_lock = threading.Lock()
         self._recalled_boost_counts: OrderedDict[str, int] = OrderedDict()
-
     @classmethod
     def from_built_index(
         cls,
@@ -469,17 +360,14 @@ class RecallCoordinator:
             ),
         )
         return coordinator
-
     @property
     def cursor(self) -> RecallCursor | None:
         with self._context_guard:
             return self._context_key[0] if self._context_key is not None else None
-
     @property
     def is_closed(self) -> bool:
         with self._active_recall_guard:
             return self._closed
-
     def semantic_health(self) -> dict[str, object]:
         with self._prefetch_health_lock:
             health = self._prefetch_health
@@ -522,9 +410,6 @@ class RecallCoordinator:
                 "recall": health.status,
                 "fallback_channels": list(health.fallback_channels),
                 "hits": health.hit_count,
-                # The recall module has no authority over the later character
-                # deliberation or Action commit. Keep that outcome explicitly
-                # outside this sub-projection instead of guessing from recall.
                 "character_outcome": "reported_by_turn_application",
             },
         }
@@ -538,7 +423,6 @@ class RecallCoordinator:
             "embedding_version": self._semantic_embedding.version,
             **prefetch,
         }
-
     def is_available(
         self,
         cursor: RecallCursor,
@@ -547,8 +431,6 @@ class RecallCoordinator:
     ) -> bool:
         if self._context_for(cursor, trigger_ref=trigger_ref) is not None:
             return True
-        # A silent False here turns the whole recall channel dark for the
-        # turn, so the mismatch must be observable rather than inferred.
         logger.warning(
             "recall unavailable for this turn: requested cursor=%s trigger=%s "
             "pinned_context_key=%s",
@@ -557,7 +439,6 @@ class RecallCoordinator:
             self._context_key,
         )
         return False
-
     def discard(
         self,
         cursor: RecallCursor,
@@ -582,7 +463,6 @@ class RecallCoordinator:
             for key in replay_keys:
                 self._prefetch_replays.pop(key, None)
         self.discard_scheduled_prefetch(cursor, trigger_ref=trigger_ref)
-
     def refresh(
         self,
         *,
@@ -622,15 +502,11 @@ class RecallCoordinator:
                     paired_predecessor_cursor=predecessor,
                 ),
             )
-
     def cancel_index_preparation(self) -> None:
-        """Stop future semantic preparation batches during application shutdown."""
         if self._semantic_index is not None:
             self._semantic_index.close()
-
     def prepare_semantic(self, *, expected_cursor: RecallCursor,
                          trigger_ref: str | None = None) -> dict[str, object]:
-        """Prepare source vectors ahead of a query; never authors or recalls."""
         if self._semantic_index is None:
             return {"status": "disabled"}
         self._begin_recall()
@@ -638,9 +514,6 @@ class RecallCoordinator:
             context = self._context_for(expected_cursor, trigger_ref=trigger_ref)
             if context is None:
                 raise ValueError("semantic preparation requires the exact pinned Context")
-            # The same write/startup maintenance can prepare local lexical
-            # values, even when all document vectors already exist. It makes
-            # no retrieval decision and does not add embedding/model calls.
             from .associative_recall import _text_recall_features
             for document in context.snapshot.documents:
                 if not document.context_only:
@@ -651,7 +524,6 @@ class RecallCoordinator:
             return self._semantic_index.health()
         finally:
             self._end_recall()
-
     def prefetch(
         self,
         *,
@@ -694,7 +566,6 @@ class RecallCoordinator:
             evaluated_cursor=expected_cursor,
         )
         return trace
-
     def schedule_prefetch(
         self,
         *,
@@ -709,8 +580,6 @@ class RecallCoordinator:
         trigger_ref: str,
         limit: int = 4,
     ) -> PrefetchJobToken:
-        """Start bounded local attention search without delaying the first model call."""
-
         with self._active_recall_guard:
             if self._closed:
                 raise RuntimeError("recall coordinator is closed")
@@ -779,9 +648,6 @@ class RecallCoordinator:
                         daemon=True,
                     )
                 else:
-                    # Provider saturation must not darken automatic memory:
-                    # publish the already source-bound local search as a
-                    # completed generation for this exact Context.
                     future.set_result(local_fallback)
                     capacity_fallback = True
                 job = _PrefetchJob(
@@ -823,15 +689,12 @@ class RecallCoordinator:
             trigger_ref=trigger_ref,
             epoch=epoch,
         )
-
     def scheduled_prefetch_token(
         self,
         *,
         expected_cursor: RecallCursor,
         trigger_ref: str,
     ) -> PrefetchJobToken | None:
-        """Snapshot the current generation for one cleanup/consume owner."""
-
         key = (expected_cursor, trigger_ref)
         with self._prefetch_state_guard:
             job = self._prefetch_futures.get(key)
@@ -842,7 +705,6 @@ class RecallCoordinator:
                 trigger_ref=trigger_ref,
                 epoch=job.epoch,
             )
-
     @staticmethod
     def _job_matches_token(
         key: _RecallPrefetchKey,
@@ -853,7 +715,6 @@ class RecallCoordinator:
             key == (token.expected_cursor, token.trigger_ref)
             and job.epoch == token.epoch
         )
-
     async def consume_scheduled_prefetch(
         self,
         *,
@@ -862,12 +723,6 @@ class RecallCoordinator:
         timeout_seconds: float = 0.05,
         job_token: PrefetchJobToken | None = None,
     ) -> TrustedRecallTrace | None:
-        """Return candidates only when the character chose a second recall pass.
-
-        A pending prefetch is allowed a tiny bounded join.  Timeout or search
-        failure is fail-empty because this sidecar is not World authority.
-        """
-
         key = (expected_cursor, trigger_ref)
         with self._prefetch_state_guard:
             job = self._prefetch_futures.get(key)
@@ -918,7 +773,6 @@ class RecallCoordinator:
         ):
             return None
         return trace
-
     def take_ready_scheduled_prefetch(
         self,
         *,
@@ -926,14 +780,6 @@ class RecallCoordinator:
         trigger_ref: str,
         job_token: PrefetchJobToken | None = None,
     ) -> TrustedRecallTrace | None:
-        """Take an already-finished candidate set without waiting at all.
-
-        This is the automatic half of dual-channel recall.  A candidate set
-        that lost the race with the first model call remains available for the
-        optional character pull, while a completed set can be placed in the
-        first call and audited as material the character actually saw.
-        """
-
         key = (expected_cursor, trigger_ref)
         with self._prefetch_state_guard:
             job = self._prefetch_futures.get(key)
@@ -963,7 +809,6 @@ class RecallCoordinator:
         ):
             return None
         return trace
-
     async def await_scheduled_prefetch(
         self,
         *,
@@ -972,18 +817,6 @@ class RecallCoordinator:
         timeout_seconds: float = PREFETCH_FIRST_PASS_JOIN_SECONDS,
         job_token: PrefetchJobToken | None = None,
     ) -> TrustedRecallTrace | None:
-        """Join a pending prefetch within a small bound before the first call.
-
-        The zero-wait ``take_ready_scheduled_prefetch`` lost the race against
-        the first model call on effectively every real turn, which silently
-        reduced automatic recall to the ~2 facts already inside the capsule
-        slice.  A bounded join trades at most ``timeout_seconds`` of latency —
-        noise next to a multi-second provider call — for the character
-        actually seeing what she remembers.  On timeout the job is left in
-        place for the optional character-chosen pull, and every drop is
-        logged so a dark recall channel is observable instead of silent.
-        """
-
         if (
             isinstance(timeout_seconds, bool)
             or not math.isfinite(timeout_seconds)
@@ -994,12 +827,6 @@ class RecallCoordinator:
         with self._active_recall_guard:
             if self._closed:
                 return None
-        # A bounded first-pass miss stores the local trace for immediate model
-        # continuity but deliberately leaves the semantic worker alive.  Once
-        # that worker finishes, its source-bound result is the better attention
-        # candidate for every later phase of this exact pinned turn.  Check the
-        # future before the replay; otherwise the local trace permanently
-        # shadows a completed semantic result.
         ready = self.take_ready_scheduled_prefetch(
             expected_cursor=expected_cursor,
             trigger_ref=trigger_ref,
@@ -1043,10 +870,6 @@ class RecallCoordinator:
             )
             return None
         if not job.future.done():
-            # Automatic prefetch is deliberately local-only.  Give that local
-            # search one small bounded join even when no semantic provider is
-            # configured; otherwise the first call races past useful lexical
-            # memories on nearly every cold thread.
             reuse_local_fallback = False
             with self._prefetch_state_guard:
                 if self._prefetch_futures.get(key) is not job:
@@ -1138,7 +961,6 @@ class RecallCoordinator:
         ):
             return None
         return trace
-
     def discard_scheduled_prefetch(
         self,
         cursor: RecallCursor,
@@ -1196,7 +1018,6 @@ class RecallCoordinator:
                         status = "semantic_late_unpresented"
                 self._record_prefetch_delivery(epoch=job.epoch, status=status)
             job.cancel()
-
     def recall(
         self,
         *,
@@ -1241,19 +1062,11 @@ class RecallCoordinator:
             )
         finally:
             self._end_recall()
-
     def recalled_boost_snapshot(self) -> dict[str, int]:
-        """Return bounded read-triggered recall counts for explicit character_pull hits."""
         with self._recalled_boost_lock:
             return dict(self._recalled_boost_counts)
-
     def world_author_history(self, *, expected_cursor, trigger_ref, actor_ref, query_text, link_refs=(),
                              eligible_source_refs=None):
-        """Bounded local search of an existing snapshot, with no provider or role-pull receipt.
-
-        Callers must rebind returned history through their narrower author
-        capabilities. This does not make the World Author a character thinker.
-        """
         self._begin_recall()
         try:
             context = self._context_for(expected_cursor, trigger_ref=trigger_ref)
@@ -1269,7 +1082,6 @@ class RecallCoordinator:
                     else:
                         return False
                     return ref in eligible_source_refs
-
                 snapshot = snapshot.restrict_document_ids(frozenset(
                     document.document_id for document in snapshot.documents if eligible(document)
                 ))
@@ -1281,7 +1093,6 @@ class RecallCoordinator:
             return tuple(hit.document for hit in snapshot.search(query).hits)
         finally:
             self._end_recall()
-
     def semantic_association_seeds(
         self,
         *,
@@ -1291,15 +1102,6 @@ class RecallCoordinator:
         query_text: str,
         exclude_event_refs: frozenset[str] = frozenset(),
     ) -> tuple[tuple[str, ...], tuple[str, ...]]:
-        """Read-only dual-channel association seeding on the already-refreshed snapshot.
-
-        1) Autobiographical/situational isomorphism: surfaces an actor-owned prehistory
-           candidate when dense semantic similarity is strong even without literal
-           noun overlap.
-        2) Counterpart expectancy-contrast / prior-claim recall: surfaces older
-           scrolled-out conversation episodes or counterpart facts related to the
-           current observation so she naturally remembers what he previously claimed.
-        """
         cleaned_query = query_text.strip()[:1024]
         if not cleaned_query:
             return (), ()
@@ -1309,7 +1111,6 @@ class RecallCoordinator:
             if context is None or context.actor_ref != actor_ref:
                 return (), ()
             snapshot = context.snapshot
-
             prehistory_doc_ids = frozenset(
                 doc.document_id
                 for doc in snapshot.documents
@@ -1336,7 +1137,6 @@ class RecallCoordinator:
             candidate_doc_ids = prehistory_doc_ids | older_counterpart_doc_ids
             if not candidate_doc_ids:
                 return (), ()
-
             sub_snap = snapshot.restrict_document_ids(candidate_doc_ids)
             query_vec_norm: tuple[float, ...] | None = None
             if self._semantic_embedding is not None and self._semantic_index is not None:
@@ -1360,7 +1160,6 @@ class RecallCoordinator:
                             query_vec_norm = tuple(float(x) / q_norm for x in q_raw)
                 except (RecallEmbeddingUnavailable, ValueError) as exc:
                     logger.warning("semantic association seeds degraded to local index: %s", exc)
-
             dense_prehistory_floor = max(
                 5100,
                 int(getattr(self._semantic_embedding, "dense_match_threshold_bp", 4500)),
@@ -1443,7 +1242,6 @@ class RecallCoordinator:
                                     break
                         if len(prehistory_candidate_ids) >= 2:
                             break
-
             counterpart_contrast_refs: list[str] = []
             if older_counterpart_doc_ids:
                 used_clean_cp_dense = False
@@ -1549,24 +1347,20 @@ class RecallCoordinator:
                                 counterpart_contrast_refs.append(anchor_ref)
                         if len(counterpart_contrast_refs) >= 2:
                             break
-
             return tuple(prehistory_candidate_ids), tuple(counterpart_contrast_refs)
         finally:
             self._end_recall()
-
     def _begin_recall(self) -> None:
         with self._active_recall_guard:
             if self._closed:
                 raise RuntimeError("recall coordinator is closed")
             self._active_recalls += 1
             self._active_recalls_drained.clear()
-
     def _end_recall(self) -> None:
         with self._active_recall_guard:
             self._active_recalls -= 1
             if self._active_recalls == 0:
                 self._active_recalls_drained.set()
-
     def _issue_trace(
         self,
         *,
@@ -1605,7 +1399,6 @@ class RecallCoordinator:
             ),
         )
         return TrustedRecallTrace(audit=audit, authority_seal=_trace_seal(audit))
-
     def carry_forward(
         self,
         trace: TrustedRecallTrace,
@@ -1644,7 +1437,6 @@ class RecallCoordinator:
             audit=carried,
             authority_seal=_trace_seal(carried),
         )
-
     def _prefetch_context(
         self,
         *,
@@ -1654,11 +1446,6 @@ class RecallCoordinator:
         trigger_ref: str,
         evaluated_cursor: RecallCursor,
     ) -> TrustedRecallTrace:
-        # Automatic attention may use the configured semantic lane. It runs in
-        # its own daemon thread and the first author call joins it only through
-        # the bounded deadline above, so an embedding outage cannot hold the
-        # visible reply hostage. The result is still only source-bound
-        # attention material; it does not choose a response or behavior.
         result = self._search(
             context=context,
             request=request,
@@ -1674,7 +1461,6 @@ class RecallCoordinator:
             result=result,
             evaluated_cursor=evaluated_cursor,
         )
-
     def _run_prefetch_job(
         self,
         *,
@@ -1749,16 +1535,11 @@ class RecallCoordinator:
                 future.set_exception(exc)
         finally:
             if not future.done():
-                # A running concurrent Future cannot be cancelled. Complete it
-                # with a benign empty result so an abandoned asyncio wrapper
-                # does not emit "Future exception was never retrieved" after
-                # the bounded first-pass join times out or shutdown begins.
                 future.set_result(None)
             cancelled.set()
             self._prefetch_slots.release()
             with self._prefetch_worker_guard:
                 self._prefetch_worker_threads.discard(threading.current_thread())
-
     def _set_prefetch_health(
         self,
         *,
@@ -1802,7 +1583,6 @@ class RecallCoordinator:
                     else ()
                 ),
             )
-
     def _is_semantic_trace(self, trace: TrustedRecallTrace) -> bool:
         semantic = self._semantic_embedding
         return (
@@ -1810,13 +1590,10 @@ class RecallCoordinator:
             and trace.audit.embedding_version == semantic.version
             and trace.audit.embedding_status == "used"
         )
-
     def record_prefetch_presentation(
         self,
         presentation: PresentedPrefetchTrace,
     ) -> None:
-        """Count only source material actually shown to a successful role call."""
-
         audit = verify_trusted_recall_trace(presentation.trace)
         if audit.mode != "prefetch":
             raise ValueError("prefetch presentation requires a prefetch trace")
@@ -1873,7 +1650,6 @@ class RecallCoordinator:
                 epoch=epoch,
                 status="semantic_late_ready",
             )
-
     def _remember_prefetch_trace_epoch_locked(
         self,
         trace_identity: tuple[str, str],
@@ -1886,7 +1662,6 @@ class RecallCoordinator:
         self._prefetch_trace_epochs[trace_identity] = epoch
         while len(self._prefetch_trace_epochs) > 64:
             self._prefetch_trace_epochs.popitem(last=False)
-
     @staticmethod
     def _remember_prefetch_marker_locked(
         values: OrderedDict[tuple[_RecallPrefetchKey, int], None],
@@ -1896,7 +1671,6 @@ class RecallCoordinator:
         values[key] = None
         while len(values) > 64:
             values.popitem(last=False)
-
     def _record_prefetch_delivery(self, *, epoch: int, status: str) -> None:
         with self._prefetch_delivery_lock:
             health = self._prefetch_delivery_health
@@ -1916,7 +1690,6 @@ class RecallCoordinator:
             if epoch >= health.epoch:
                 health.epoch = epoch
                 health.last_status = status
-
     def _search(
         self,
         *,
@@ -1980,10 +1753,6 @@ class RecallCoordinator:
                 vectors=batch_vectors, focused_query=focused_query,
             )).search(query)
         except (RecallEmbeddingUnavailable, ValueError) as exc:
-            # Embedding is an accessibility channel, not factual authority and
-            # not a prerequisite for speaking. A provider/contract failure
-            # therefore falls back to the already-pinned local index while the
-            # trace and health surface retain the exact degraded reason.
             failure_code = (
                 str(exc)[:128]
                 if isinstance(exc, RecallEmbeddingUnavailable)
@@ -1997,7 +1766,6 @@ class RecallCoordinator:
                     "embedding_failure_code": failure_code,
                 }
             )
-
     def _remember(
         self,
         *,
@@ -2017,7 +1785,6 @@ class RecallCoordinator:
                 evicted_key[0],
                 trigger_ref=evicted_key[1],
             )
-
     def _remember_prefetch_replay(
         self,
         *,
@@ -2050,7 +1817,6 @@ class RecallCoordinator:
                 while len(self._prefetch_replays) > _MAX_PINNED_RECALL_CONTEXTS:
                     self._prefetch_replays.popitem(last=False)
         return True
-
     def _latest_context_cursor(
         self,
         *,
@@ -2060,7 +1826,6 @@ class RecallCoordinator:
             if cursor != excluding:
                 return cursor
         return None
-
     def _context_for(
         self,
         cursor: RecallCursor,
@@ -2073,7 +1838,6 @@ class RecallCoordinator:
                 if exact is not None:
                     return exact
             return self._contexts.get((cursor, None))
-
     def close(self) -> None:
         self.cancel_index_preparation()
         with self._active_recall_guard:
@@ -2102,35 +1866,19 @@ class RecallCoordinator:
             if callable(close_embedding):
                 close_embedding()
             return
-
         if not callable(close_embedding):
-            # Even embeddings without an explicit close hook must observe the
-            # bounded worker join above.  Do not leave completed prefetch
-            # threads behind merely because their provider has no resource
-            # finalizer; any still-running provider call remains detached and
-            # will finish through the worker's normal cleanup path.
             return
-
-        # A provider call already in flight cannot be force-cancelled safely.
-        # Keep shutdown bounded, but defer closing its shared embedding/cache
-        # until every cancelled prefetch and character pull has left the
-        # critical section.
         def close_after_workers() -> None:
             for thread in alive:
                 thread.join()
             self._active_recalls_drained.wait()
             close_embedding()
-
         threading.Thread(
             target=close_after_workers,
             name="world-v2-recall-prefetch-close",
             daemon=True,
         ).start()
-
-
 def recall_evidence_json(trace: RecallAuditTrace) -> str:
-    """Bounded model-visible candidates with authority labels, not instructions."""
-
     return _canonical_json(
         {
             "recall_query": trace.request.model_dump(mode="json"),
@@ -2182,15 +1930,11 @@ def recall_evidence_json(trace: RecallAuditTrace) -> str:
             ),
         }
     )
-
-
 def recall_followup_evidence_json(
     *,
     prefetch: RecallAuditTrace | None,
     character_pull: RecallAuditTrace,
 ) -> str:
-    """Encode exactly the recall candidates shown in the optional second pass."""
-
     return _canonical_json(
         {
             "parallel_attention_prefetch": (
@@ -2199,16 +1943,12 @@ def recall_followup_evidence_json(
             "character_chosen_recall": json.loads(recall_evidence_json(character_pull)),
         }
     )
-
-
 def augment_model_content_with_recall(
     model_content_json: str,
     trace: RecallAuditTrace,
     *,
     include_fact_readings: bool = True,
 ) -> str:
-    """Add verified pull results to their semantic lanes for claim validation."""
-
     value = json.loads(model_content_json)
     if not isinstance(value, dict) or not isinstance(value.get("slices"), dict):
         raise ValueError("recall augmentation requires a model-facing Context object")
@@ -2221,8 +1961,6 @@ def augment_model_content_with_recall(
             if document.authority == "defeasible_interpretation" else {}
         )
         if not include_fact_readings and document.source_slice == "relevant_facts":
-            # New Core Fact permissions use the exact accepted-value reader.
-            # The generic excerpt path remains only for historical callers.
             continue
         lane = slices.get(document.source_slice)
         if not isinstance(lane, dict):
@@ -2245,11 +1983,6 @@ def augment_model_content_with_recall(
             {
                 "item_ref": document.source_item_ref,
                 "privacy_class": document.privacy_class,
-                # This is a provider-view selection marker, not World
-                # authority.  compact_chat_model_facing_context uses it to
-                # keep an audited ready-prefetch item when the source slice
-                # was already at its ordinary item limit, then strips it from
-                # the final semantic item.
                 "recall_injected": True,
                 "value": {
                     "memory_kind": document.memory_kind,
@@ -2278,9 +2011,6 @@ def augment_model_content_with_recall(
                     **({"interpretation_scope": reading["interpretation_scope"]}
                        if "interpretation_scope" in reading else {}),
                 },
-                # Full model_content_json remains the acceptance authority.
-                # These bindings are removed only from the compact provider
-                # view, never from source-closure validation.
                 "source_bindings": tuple(
                     binding.model_dump(mode="json") for binding in document.source_bindings
                 ),
@@ -2288,16 +2018,12 @@ def augment_model_content_with_recall(
         )
         lane["items"] = items
     return _canonical_json(value)
-
-
 def mark_recall_budget_consumed(model_content_json: str) -> str:
     value = json.loads(model_content_json)
     if not isinstance(value, dict):
         raise ValueError("recall budget marker requires a model-facing Context object")
     value["recall_control"] = {"remaining_character_pulls": 0}
     return _canonical_json(value)
-
-
 def model_content_allows_recall(model_content_json: str) -> bool:
     try:
         value = json.loads(model_content_json)
@@ -2307,8 +2033,6 @@ def model_content_allows_recall(model_content_json: str) -> bool:
         return False
     control = value.get("recall_control")
     return not (isinstance(control, dict) and control.get("remaining_character_pulls") == 0)
-
-
 __all__ = [
     "append_presented_prefetch",
     "augment_model_content_with_recall",

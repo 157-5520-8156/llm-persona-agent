@@ -1,17 +1,7 @@
-"""Private wire helpers for CharacterInterior memory purposes.
-
-The three memory runtimes own their durable workflow and call the sole public
-``CharacterInterior.consider`` seam themselves.  This module deliberately
-contains no port/facade object and no model fallback; it only constructs and
-validates the source-bound capability wire shared by those runtimes.
-"""
-
 from __future__ import annotations
-
 import hashlib
 import json
 from typing import Any, Mapping
-
 from ..fact_memory_draft import (
     FactMemoryDraftTechnicalFailure,
     FactMemoryRetentionDraft,
@@ -21,12 +11,9 @@ from ..schema_core import canonicalize_json_value
 from .contracts import InnerDecision, InteriorOpportunity, _InteriorCapabilityManifest
 from .purpose_context import InteriorPurposeContext
 from .run_result import CausalOpportunityRuntime
-
-
 _FACT_MEMORY_PURPOSE = "fact_memory_retention"
 _EXPERIENCE_MEMORY_PURPOSE = "experience_memory_retention"
 _WITHDRAWAL_PURPOSE = "memory_withdrawal_review"
-
 _PAYLOAD_CONTRACTS = {
     "prehistory_memory_batch": "character-interior-prehistory-memory-batch.1",
     "memory_consolidation": "character-interior-memory-consolidation.1",
@@ -35,8 +22,6 @@ _PAYLOAD_CONTRACTS = {
     _WITHDRAWAL_PURPOSE: "character-interior-memory-withdrawal-review.1",
 }
 _DECISION_CONTRACT = "character-interior-purpose-decision.1"
-
-
 def _canonical(value: object) -> str:
     return json.dumps(
         canonicalize_json_value(value),
@@ -45,12 +30,8 @@ def _canonical(value: object) -> str:
         separators=(",", ":"),
         allow_nan=False,
     )
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(_canonical(value).encode("utf-8")).hexdigest()
-
-
 def _memory_opportunity(
     *,
     world_id: str,
@@ -59,8 +40,6 @@ def _memory_opportunity(
     context: InteriorPurposeContext,
     capability_payload: Mapping[str, object],
 ) -> InteriorOpportunity:
-    """Build one replay-stable, source-bound memory opportunity."""
-
     if purpose not in _PAYLOAD_CONTRACTS:
         raise ValueError("unknown CharacterInterior memory purpose")
     material = {
@@ -104,8 +83,6 @@ def _memory_opportunity(
             "the offered capability, evidence binding, and wire contract."
         ),
     )
-
-
 def _decision_payload(
     *,
     result: InnerDecision,
@@ -113,8 +90,6 @@ def _decision_payload(
     purpose: str,
     technical_failure: type[RuntimeError],
 ) -> dict[str, object]:
-    """Validate an Interior result without manufacturing a character choice."""
-
     if result.status == "technical_failure":
         raise technical_failure(
             result.failure_code or "character_interior_technical_failure"
@@ -148,8 +123,6 @@ def _decision_payload(
     if payload.get("contract") != _PAYLOAD_CONTRACTS[purpose]:
         raise technical_failure("character_interior_decision_contract_invalid")
     return {key: value for key, value in payload.items() if key != "contract"}
-
-
 def _memory_retention_capability(
     *,
     source_kind: str,
@@ -186,10 +159,7 @@ def _memory_retention_capability(
             },
         },
     }
-
-
 def _paired_experience_memory_capability(*, reading: dict[str, object]) -> dict[str, object]:
-    """Offer independently verified World and private-response sources to retention."""
     capability = _memory_retention_capability(
         source_kind="companion_lived_experience", predicate_code="world.experience",
         source_text="",
@@ -198,8 +168,6 @@ def _paired_experience_memory_capability(*, reading: dict[str, object]) -> dict[
     capability["source_authorship_contract"] = "character-life-experience-summary.1"
     capability["verified_experience_sources"] = reading
     return capability
-
-
 def _materialize_memory_retention(
     *,
     result: InnerDecision,
@@ -218,8 +186,6 @@ def _materialize_memory_retention(
         raise FactMemoryDraftTechnicalFailure(
             "character_interior_memory_payload_invalid"
         ) from exc
-
-
 def _withdrawal_capability(
     *,
     candidate: Any,
@@ -256,8 +222,6 @@ def _withdrawal_capability(
         "offered_tokens": offered,
         "selection_contract": "select exactly one offered disposition token",
     }
-
-
 def _materialize_withdrawal_decision(
     *,
     result: InnerDecision,
@@ -277,14 +241,10 @@ def _materialize_withdrawal_decision(
             "character_interior_withdrawal_payload_invalid"
         )
     return str(token)
-
-
 def _decision_model_id(result: InnerDecision) -> str:
     if result.author_lineage is None:
         raise FactMemoryDraftTechnicalFailure(
             "character_interior_author_lineage_missing"
         )
     return result.author_lineage.model_id
-
-
 __all__: list[str] = []

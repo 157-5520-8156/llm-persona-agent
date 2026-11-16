@@ -1,14 +1,4 @@
-"""Typed, read-only owner Dashboard snapshot compiled from one pinned World view.
-
-The module is deliberately a compiler, not another state owner.  Every ledger
-section is derived from one :class:`LedgerProjection`; runtime-only health can
-only enter through the small typed observation contract below.  Raw proposal
-or audit JSON, provider payloads, prompts, secrets, evidence hashes, and the
-ledger semantic hash never cross this boundary.
-"""
-
 from __future__ import annotations
-
 import asyncio
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, date, datetime
@@ -17,9 +7,7 @@ import json
 from types import MappingProxyType
 from typing import Literal, TypeAlias
 from zoneinfo import ZoneInfo
-
 from pydantic import Field, model_validator
-
 from .audited_change_terminal import (
     audited_change_terminal_event_id,
     terminal_relationship_commitment_payload,
@@ -40,8 +28,6 @@ from .proposal_envelope import DecisionProposal, TypedChange, validate_proposal_
 from .room_projection import RoomProjectionMaterializer
 from .schema_core import FrozenModel
 from .schemas import ExperienceWorldLifeResponseBinding, LedgerProjection, ProjectionCursor
-
-
 _DETAIL_LIMIT = 64
 _KIND_KEEP_DEFAULT = 2
 _KIND_KEEP: Mapping[str, int] = MappingProxyType(
@@ -104,8 +90,6 @@ _NOW_KINDS: tuple[str, ...] = (
 _TERMINAL_RETURN_LIMIT = 64
 _ROOM_VISIBLE_PRIVACY = frozenset({"public", "shareable"})
 _HOME_LOCATION_REF = "location:ecnu-dorm-room"
-
-
 DashboardSectionState: TypeAlias = Literal["ready", "empty", "unavailable"]
 DashboardRuntimeState: TypeAlias = Literal[
     "ready", "degraded", "warming", "busy", "unavailable", "disabled"
@@ -135,8 +119,6 @@ DashboardRuntimeReasonCode: TypeAlias = Literal[
     "composition_unavailable",
     "runtime_probe_failed",
 ]
-
-
 _ACTIVITY_LABELS: Mapping[str, str] = MappingProxyType(
     {
         "routine.morning_settle": "早上收拾洗漱",
@@ -185,9 +167,6 @@ _ACTIVITY_LABELS: Mapping[str, str] = MappingProxyType(
         "relax": "放松一下",
     }
 )
-
-# This catalog is renderer composition, not character policy.  Every mapping
-# is exact: no unknown activity is guessed into a local animation.
 _ACTIVITY_ROUTES: Mapping[str, str] = MappingProxyType(
     {
         "routine.morning_settle": "tidy",
@@ -225,8 +204,6 @@ _ROOM_ROUTES = DashboardRoomRouteCatalog(
     location_routes={_HOME_LOCATION_REF: "zhizhi-home"},
     activity_routes=_ACTIVITY_ROUTES,
 )
-
-
 _STATUS_LABELS: Mapping[str, str] = MappingProxyType(
     {
         "planned": "已计划",
@@ -434,7 +411,6 @@ _RUNTIME_REASON_LABELS: Mapping[str, str] = MappingProxyType(
         "runtime_probe_failed": "运行态探针不可用",
     }
 )
-
 _FAILURE_LABELS: Mapping[str, str] = MappingProxyType(
     {
         "provider_pending_deadline_elapsed": "外部接收后超过等待期限",
@@ -470,8 +446,6 @@ _FAILURE_LABELS: Mapping[str, str] = MappingProxyType(
         "unclassified_life_failure": "未分类的生活处理失败",
     }
 )
-
-
 class DashboardLedgerFieldPolicy(FrozenModel):
     section: Literal[
         "metadata",
@@ -488,8 +462,6 @@ class DashboardLedgerFieldPolicy(FrozenModel):
         "metadata", "typed_summary", "count_only", "intentionally_withheld"
     ]
     reason: str
-
-
 _LEDGER_FIELDS_BY_SECTION: Mapping[str, tuple[str, ...]] = MappingProxyType(
     {
         "metadata": (
@@ -722,8 +694,6 @@ _TYPED_SUMMARY_FIELDS = frozenset(
         "response_expectation_assessments",
     }
 )
-
-
 def _build_field_policy() -> Mapping[str, DashboardLedgerFieldPolicy]:
     configured = tuple(
         field_name
@@ -760,21 +730,14 @@ def _build_field_policy() -> Mapping[str, DashboardLedgerFieldPolicy]:
                 reason=reason,
             )
     return MappingProxyType(policy)
-
-
 DASHBOARD_LEDGER_FIELD_POLICY = _build_field_policy()
-
-
 class DashboardOwnerIdentity(FrozenModel):
     deployment_id: str
     boot_id: str
-
-
 class DashboardCoverage(FrozenModel):
     known_count: int = Field(ge=0)
     included_count: int = Field(ge=0)
     truncated: bool
-
     @model_validator(mode="after")
     def included_does_not_exceed_known(self) -> DashboardCoverage:
         if self.included_count > self.known_count:
@@ -782,22 +745,16 @@ class DashboardCoverage(FrozenModel):
         if self.truncated != (self.included_count < self.known_count):
             raise ValueError("dashboard coverage truncation flag is inconsistent")
         return self
-
-
 class DashboardMetric(FrozenModel):
     key: str
     label: str
     count: int = Field(ge=0)
     count_note: str | None = Field(default=None, exclude_if=lambda value: value is None)
-
-
 class DashboardLabeledValue(FrozenModel):
     key: str
     label: str
     value: str | int | bool | None
     value_label: str | None = None
-
-
 class DashboardEntitySummary(FrozenModel):
     kind: str
     kind_label: str
@@ -808,8 +765,6 @@ class DashboardEntitySummary(FrozenModel):
     privacy_class: str | None = None
     occurred_at: datetime | None = None
     values: tuple[DashboardLabeledValue, ...] = ()
-
-
 class DashboardNotice(FrozenModel):
     kind: Literal["action_failure", "receipt_failure", "media_failure", "life_retry"]
     label: str
@@ -817,14 +772,10 @@ class DashboardNotice(FrozenModel):
     reason_code: str
     reason_label: str
     occurred_at: datetime | None = None
-
-
 class DashboardRoomRenderState(FrozenModel):
     protocol: Literal["pixel-home-state.2"] = "pixel-home-state.2"
     route: DashboardSceneRoute
     logical_time: datetime | None = None
-
-
 class DashboardRoomSection(FrozenModel):
     label: Literal["房间"] = "房间"
     state: DashboardSectionState
@@ -834,19 +785,13 @@ class DashboardRoomSection(FrozenModel):
     coverage: DashboardCoverage
     reason_code: str | None = None
     render_state: DashboardRoomRenderState
-
-
 class DashboardOverviewLifeData(FrozenModel):
     agenda: DashboardAgenda | None = None
     metrics: tuple[DashboardMetric, ...]
     highlights: tuple[DashboardEntitySummary, ...] = ()
-
-
 class DashboardFactsMemoryInnerData(FrozenModel):
     metrics: tuple[DashboardMetric, ...]
     highlights: tuple[DashboardEntitySummary, ...] = ()
-
-
 class DashboardTypedChangeTerminal(FrozenModel):
     status: Literal["rejected", "stale"]
     status_label: str
@@ -857,8 +802,6 @@ class DashboardTypedChangeTerminal(FrozenModel):
     commitment_code: str
     occurred_at: datetime
     cursor: ProjectionCursor
-
-
 class DashboardRelationshipLifecycleData(FrozenModel):
     relationship_state_count: int = Field(ge=0)
     commitment_count: int = Field(ge=0)
@@ -872,25 +815,17 @@ class DashboardRelationshipLifecycleData(FrozenModel):
     typed_change_stale_count: int = Field(ge=0)
     typed_change_unsettled_count: int = Field(ge=0)
     typed_change_terminals: tuple[DashboardTypedChangeTerminal, ...] = ()
-
-
 class DashboardOperationsData(FrozenModel):
     metrics: tuple[DashboardMetric, ...]
     mechanisms: tuple[DashboardMechanismActivity, ...] = Field(default=(), exclude_if=lambda value: not value)
     highlights: tuple[DashboardEntitySummary, ...] = ()
     notices: tuple[DashboardNotice, ...] = ()
-
-
 class DashboardPerceptionMediaData(FrozenModel):
     metrics: tuple[DashboardMetric, ...]
     highlights: tuple[DashboardEntitySummary, ...] = ()
-
-
 class DashboardAuthorityPrivacyData(FrozenModel):
     metrics: tuple[DashboardMetric, ...]
     highlights: tuple[DashboardEntitySummary, ...] = ()
-
-
 class DashboardLedgerQualificationData(FrozenModel):
     ledger_schema_version: str
     reducer_bundle_version: str
@@ -904,8 +839,6 @@ class DashboardLedgerQualificationData(FrozenModel):
     metadata_field_count: int = Field(ge=0)
     intentionally_withheld_field_count: int = Field(ge=0)
     metrics: tuple[DashboardMetric, ...]
-
-
 class DashboardLedgerSectionBase(FrozenModel):
     state: DashboardSectionState
     source: Literal["ledger"] = "ledger"
@@ -913,48 +846,30 @@ class DashboardLedgerSectionBase(FrozenModel):
     cursor: ProjectionCursor
     coverage: DashboardCoverage
     reason_code: str | None = None
-
-
 class DashboardOverviewLifeSection(DashboardLedgerSectionBase):
     label: Literal["生活概览"] = "生活概览"
     data: DashboardOverviewLifeData
-
-
 class DashboardFactsMemoryInnerSection(DashboardLedgerSectionBase):
     label: Literal["事实、记忆与内在"] = "事实、记忆与内在"
     data: DashboardFactsMemoryInnerData
-
-
 class DashboardRelationshipLifecycleSection(DashboardLedgerSectionBase):
     label: Literal["关系与人物生命周期"] = "关系与人物生命周期"
     data: DashboardRelationshipLifecycleData
-
-
 class DashboardOperationsSection(DashboardLedgerSectionBase):
     label: Literal["行动、表达与回执"] = "行动、表达与回执"
     data: DashboardOperationsData
-
-
 class DashboardPerceptionMediaSection(DashboardLedgerSectionBase):
     label: Literal["外部感知与媒体"] = "外部感知与媒体"
     data: DashboardPerceptionMediaData
-
-
 class DashboardAuthorityPrivacySection(DashboardLedgerSectionBase):
     label: Literal["能力、同意与隐私"] = "能力、同意与隐私"
     data: DashboardAuthorityPrivacyData
-
-
 class DashboardLedgerQualificationSection(DashboardLedgerSectionBase):
     label: Literal["账本与资格证据"] = "账本与资格证据"
     data: DashboardLedgerQualificationData
-
-
 class DashboardRuntimeReason(FrozenModel):
     signal: DashboardRuntimeSignalKey
     reason_code: DashboardRuntimeReasonCode
-
-
 class DashboardRuntimeObservation(FrozenModel):
     observed_at: datetime | None = None
     scheduler_state: DashboardRuntimeState
@@ -972,7 +887,6 @@ class DashboardRuntimeObservation(FrozenModel):
     semantic_recall_state: DashboardRuntimeState
     semantic_embedding_enabled: bool
     reasons: tuple[DashboardRuntimeReason, ...] = ()
-
     @model_validator(mode="after")
     def observation_is_coherent(self) -> DashboardRuntimeObservation:
         if (
@@ -988,40 +902,28 @@ class DashboardRuntimeObservation(FrozenModel):
             if states[reason.signal] == "ready":
                 raise ValueError("dashboard runtime reason cannot annotate a ready signal")
         return self
-
-
 class DashboardRuntimeSignal(FrozenModel):
     key: DashboardRuntimeSignalKey
     label: str
     state: DashboardRuntimeState
     state_label: str
-
-
 class DashboardRuntimeNotice(FrozenModel):
     signal: DashboardRuntimeSignalKey
     signal_label: str
     reason_code: str
     reason_label: str
-
-
 class DashboardExpressionEpisodeRuntime(FrozenModel):
     mode: Literal["off", "shadow", "stream"]
     mode_label: str
-
-
 class DashboardSemanticRecallRuntime(FrozenModel):
     semantic_embedding_enabled: bool
     semantic_embedding_label: str
-
-
 class DashboardRuntimeOperationsData(FrozenModel):
     signals: tuple[DashboardRuntimeSignal, ...] = ()
     notice_count: int = Field(ge=0)
     notices: tuple[DashboardRuntimeNotice, ...] = ()
     expression_episode: DashboardExpressionEpisodeRuntime | None = None
     semantic_recall: DashboardSemanticRecallRuntime | None = None
-
-
 class DashboardRuntimeOperationsSection(FrozenModel):
     label: Literal["运行时状态"] = "运行时状态"
     state: DashboardSectionState
@@ -1031,8 +933,6 @@ class DashboardRuntimeOperationsSection(FrozenModel):
     coverage: DashboardCoverage
     reason_code: str | None = None
     data: DashboardRuntimeOperationsData
-
-
 class DashboardHomeSections(FrozenModel):
     room: DashboardRoomSection
     overview_life: DashboardOverviewLifeSection
@@ -1043,8 +943,6 @@ class DashboardHomeSections(FrozenModel):
     authority_privacy: DashboardAuthorityPrivacySection
     ledger_qualification: DashboardLedgerQualificationSection
     runtime_operations: DashboardRuntimeOperationsSection
-
-
 class DashboardHomeSnapshot(FrozenModel):
     schema_version: Literal["world-v2-dashboard-home.1"] = "world-v2-dashboard-home.1"
     policy_version: Literal["dashboard-owner-policy.1"] = "dashboard-owner-policy.1"
@@ -1055,21 +953,15 @@ class DashboardHomeSnapshot(FrozenModel):
     cursor: ProjectionCursor
     logical_time: datetime | None = None
     sections: DashboardHomeSections
-
     @model_validator(mode="after")
     def hash_matches_visible_payload(self) -> DashboardHomeSnapshot:
         expected = _snapshot_hash(self.model_dump(mode="json", exclude={"snapshot_hash"}))
         if self.snapshot_hash != expected:
             raise ValueError("dashboard snapshot hash does not match its visible payload")
         return self
-
     def to_payload(self) -> dict[str, object]:
         return self.model_dump(mode="json")
-
-
 class DashboardHomeSnapshotModule:
-    """Compile a stable owner view without advancing or interpreting the World."""
-
     def __init__(
         self,
         *,
@@ -1100,19 +992,15 @@ class DashboardHomeSnapshotModule:
         self._cached_base_key: tuple | None = None
         self._cached_base_sections: dict[str, object] | None = None
         self._page_cache: dict[tuple[date, int | None], DashboardHomeSnapshot] = {}
-
     async def capture(
         self,
         runtime_observation: DashboardRuntimeObservation | None = None,
         *, week: date | None = None, page: int | None = None,
     ) -> DashboardHomeSnapshot:
-        """Capture exactly one projection; blocking compile/lookup stays off-loop."""
-
         async with self._capture_lock:
             if self._ledger.blocks_event_loop:
                 return await asyncio.to_thread(self._capture_sync, runtime_observation, week, page)
             return self._capture_sync(runtime_observation, week, page)
-
     def _capture_sync(
         self,
         runtime_observation: DashboardRuntimeObservation | None,
@@ -1173,11 +1061,9 @@ class DashboardHomeSnapshotModule:
             self._cached_key = cache_key
             self._cached_snapshot = cached
             return cached
-
         generated_at = sampled_clock or self._clock()
         if generated_at.tzinfo is None or generated_at.utcoffset() is None:
             raise ValueError("dashboard clock must be timezone-aware")
-
         if self._cached_base_sections is None:
             self._cached_base_sections = {
                 "overview_base": self._overview_life_base(
@@ -1210,7 +1096,6 @@ class DashboardHomeSnapshotModule:
                     observation=runtime_observation,
                 ),
             }
-
         base_sections = self._cached_base_sections
         sections = DashboardHomeSections(
             room=base_sections["room"],  # type: ignore[arg-type]
@@ -1256,10 +1141,8 @@ class DashboardHomeSnapshotModule:
         self._cached_key = cache_key
         self._cached_snapshot = snapshot
         return snapshot
-
     def capture_memory_hierarchy(self):
         from .dashboard_memory_hierarchy import compile_dashboard_memory_hierarchy
-
         projection = self._ledger.project()
         cursor = ProjectionCursor(
             world_revision=projection.world_revision,
@@ -1274,7 +1157,6 @@ class DashboardHomeSnapshotModule:
             life_content_store=self._life_content_store,
             actor_ref=actor_ref,
         )
-
     @staticmethod
     def _room(
         *,
@@ -1311,7 +1193,6 @@ class DashboardHomeSnapshotModule:
                 candidate = _ROOM_ROUTES.route(public_view)
                 if candidate.availability != "unavailable":
                     route = candidate
-
         ready = route.availability != "unavailable"
         reason_code: str | None
         if ready:
@@ -1331,7 +1212,6 @@ class DashboardHomeSnapshotModule:
                 logical_time=projection.logical_time,
             ),
         )
-
     def _overview_life_base(
         self,
         *,
@@ -1339,7 +1219,6 @@ class DashboardHomeSnapshotModule:
         cursor: ProjectionCursor,
     ) -> tuple[tuple[DashboardMetric, ...], tuple[DashboardEntitySummary, ...], int]:
         metrics = _overview_life_metrics(projection)
-        # Only the bounded display candidates need additional immutable reads.
         plans = sorted(projection.plans, key=lambda item: (
             item.last_transitioned_at or datetime.min.replace(tzinfo=UTC), item.plan_id,
         ))[-_KIND_KEEP["plan"]:]
@@ -1352,8 +1231,6 @@ class DashboardHomeSnapshotModule:
         occurrences = sorted(projection.world_occurrences, key=lambda item: (
             item.settled_at or item.activated_at or datetime.min.replace(tzinfo=UTC), item.occurrence_id,
         ))[-_KIND_KEEP_DEFAULT:]
-        # Experiences can refer to an older settlement than the latest World
-        # cards. Read only the additional exact sources of displayed experiences.
         experiences = sorted(projection.experiences, key=lambda item: (
             getattr(getattr(item, 'values', item), 'occurred_to', None) or datetime.min.replace(tzinfo=UTC),
             item.experience_id,
@@ -1377,7 +1254,6 @@ class DashboardHomeSnapshotModule:
         highlights = _bounded_summaries(all_highlights)
         known_count = len(all_highlights) + len(projection.plans) - len(plans)
         return metrics, highlights, known_count
-
     def _overview_life(
         self,
         *,
@@ -1405,7 +1281,6 @@ class DashboardHomeSnapshotModule:
             data=DashboardOverviewLifeData(metrics=metrics, highlights=highlights,
                 agenda=agenda),
         )
-
     @staticmethod
     def _facts_memory_inner(
         *,
@@ -1422,7 +1297,6 @@ class DashboardHomeSnapshotModule:
             coverage=_coverage(len(all_highlights), len(highlights)),
             data=DashboardFactsMemoryInnerData(metrics=metrics, highlights=highlights),
         )
-
     def _relationship_lifecycle(
         self,
         *,
@@ -1473,7 +1347,6 @@ class DashboardHomeSnapshotModule:
                     terminal_cursor,
                 )
             )
-
         located.sort(key=lambda item: item[0])
         terminals: list[DashboardTypedChangeTerminal] = []
         for _sequence, audit, change, settlement, terminal_cursor in located[
@@ -1532,7 +1405,6 @@ class DashboardHomeSnapshotModule:
             coverage=_coverage(known_count, included_count),
             data=data,
         )
-
     @staticmethod
     def _operations(
         *,
@@ -1555,7 +1427,6 @@ class DashboardHomeSnapshotModule:
                 notices=notices,
             ),
         )
-
     @staticmethod
     def _perception_media(
         *,
@@ -1572,7 +1443,6 @@ class DashboardHomeSnapshotModule:
             coverage=_coverage(len(all_highlights), len(highlights)),
             data=DashboardPerceptionMediaData(metrics=metrics, highlights=highlights),
         )
-
     @staticmethod
     def _authority_privacy(
         *,
@@ -1589,7 +1459,6 @@ class DashboardHomeSnapshotModule:
             coverage=_coverage(len(all_highlights), len(highlights)),
             data=DashboardAuthorityPrivacyData(metrics=metrics, highlights=highlights),
         )
-
     @staticmethod
     def _ledger_qualification(
         *,
@@ -1616,7 +1485,6 @@ class DashboardHomeSnapshotModule:
                 metrics=metrics,
             ),
         )
-
     @staticmethod
     def _runtime_operations(
         *,
@@ -1677,8 +1545,6 @@ class DashboardHomeSnapshotModule:
                 ),
             ),
         )
-
-
 def _metric(key: str, label: str, value: Sequence[object] | int | None) -> DashboardMetric:
     if isinstance(value, int):
         count = value
@@ -1688,8 +1554,6 @@ def _metric(key: str, label: str, value: Sequence[object] | int | None) -> Dashb
         count = len(value)
     return DashboardMetric(key=key, label=label, count=count,
         count_note=ZERO_NOTES.get(key, '本世界当前投影没有此类记录；单凭零值无法判断是否启用。') if count == 0 else None)
-
-
 def _overview_life_metrics(projection: LedgerProjection) -> tuple[DashboardMetric, ...]:
     return (
         _metric("goals", "目标", projection.goals),
@@ -1720,8 +1584,6 @@ def _overview_life_metrics(projection: LedgerProjection) -> tuple[DashboardMetri
         _metric("experience_proposals", "经历提议", projection.experience_proposals),
         _metric("experience_proposal_ids", "经历提议标识", projection.experience_proposal_ids),
     )
-
-
 def _facts_memory_inner_metrics(
     projection: LedgerProjection,
 ) -> tuple[DashboardMetric, ...]:
@@ -1748,8 +1610,6 @@ def _facts_memory_inner_metrics(
         _metric("affect_proposals", "情感提议", projection.affect_proposals),
         _metric("affect_proposal_ids", "情感提议标识", projection.affect_proposal_ids),
     )
-
-
 def _relationship_metrics(projection: LedgerProjection) -> tuple[DashboardMetric, ...]:
     return (
         _metric("npcs", "人物", projection.npcs),
@@ -1778,8 +1638,6 @@ def _relationship_metrics(projection: LedgerProjection) -> tuple[DashboardMetric
         _metric("interaction_bid_proposals", "互动期待提议", projection.interaction_bid_proposals),
         _metric("media_thread_proposals", "媒体线程提议", projection.media_thread_proposals),
     )
-
-
 def _operations_metrics(projection: LedgerProjection) -> tuple[DashboardMetric, ...]:
     failed_actions = sum(item.state == "failed" for item in projection.actions)
     proactive_actions = sum(
@@ -1816,8 +1674,6 @@ def _operations_metrics(projection: LedgerProjection) -> tuple[DashboardMetric, 
         _metric("acceptance_decisions", "接受决定", projection.acceptance_decisions),
         _metric("outcome_proposals", "结果提议", projection.outcome_proposals),
     )
-
-
 def _perception_media_metrics(projection: LedgerProjection) -> tuple[DashboardMetric, ...]:
     return (
         _metric("perception_requests", "感知请求", projection.perception_requests),
@@ -1839,8 +1695,6 @@ def _perception_media_metrics(projection: LedgerProjection) -> tuple[DashboardMe
         _metric("media_delivery_approvals", "媒体送达批准", projection.media_delivery_approvals),
         _metric("media_deliveries", "媒体送达", projection.media_deliveries),
     )
-
-
 def _authority_privacy_metrics(projection: LedgerProjection) -> tuple[DashboardMetric, ...]:
     return (
         _metric("actor_authorities", "角色权限", projection.actor_authorities),
@@ -1857,8 +1711,6 @@ def _authority_privacy_metrics(projection: LedgerProjection) -> tuple[DashboardM
         _metric("consumed_authorization_challenge_ids", "已消费授权挑战", projection.consumed_authorization_challenge_ids),
         _metric("consumed_authorization_source_ids", "已消费授权来源", projection.consumed_authorization_source_ids),
     )
-
-
 def _ledger_qualification_metrics(
     projection: LedgerProjection,
 ) -> tuple[DashboardMetric, ...]:
@@ -1880,8 +1732,6 @@ def _ledger_qualification_metrics(
         _metric("expression_plan_manifests", "表达计划清单", projection.expression_plan_manifests),
         _metric("terminal_execution_receipts", "终态执行回执", terminal_receipts),
     )
-
-
 def _overview_life_summaries(
     projection: LedgerProjection,
     *, intentions: Mapping[str, DashboardLifeIntention] | None = None,
@@ -2102,8 +1952,6 @@ def _overview_life_summaries(
             )
         )
     return tuple(summaries)
-
-
 def _experience_source_values(values, *, reading=None) -> tuple[DashboardLabeledValue, ...]:
     bindings = getattr(values, "source_bindings", ())
     if len(bindings) != 1:
@@ -2126,8 +1974,6 @@ def _experience_source_values(values, *, reading=None) -> tuple[DashboardLabeled
         }[status]))
         if reading is not None and reading.truncated:
             result.append(_value("world_environment_truncated", "正文范围", True, "已节选"))
-    # Only this composite contains a response to this exact settlement. Nearby
-    # appraisals or activities cannot fill in a missing response, including null.
     if isinstance(source, ExperienceWorldLifeResponseBinding):
         explicit_none = source.response.response_text is None
         result.append(_value(
@@ -2136,8 +1982,6 @@ def _experience_source_values(values, *, reading=None) -> tuple[DashboardLabeled
             "明确无回应文本" if explicit_none else "已记录私态（正文不展示）",
         ))
     return tuple(result)
-
-
 def _facts_memory_inner_summaries(
     projection: LedgerProjection,
 ) -> tuple[DashboardEntitySummary, ...]:
@@ -2268,8 +2112,6 @@ def _facts_memory_inner_summaries(
             )
         )
     return tuple(summaries)
-
-
 def _relationship_summaries(
     projection: LedgerProjection, *, thread_reasons=None,
 ) -> tuple[DashboardEntitySummary, ...]:
@@ -2445,8 +2287,6 @@ def _relationship_summaries(
             )
         )
     return tuple(summaries)
-
-
 def _operations_summaries(
     projection: LedgerProjection,
 ) -> tuple[DashboardEntitySummary, ...]:
@@ -2710,8 +2550,6 @@ def _operations_summaries(
             )
         )
     return tuple(summaries)
-
-
 def _operation_notices(projection: LedgerProjection) -> tuple[DashboardNotice, ...]:
     notices: list[DashboardNotice] = []
     for item in projection.actions:
@@ -2770,8 +2608,6 @@ def _operation_notices(projection: LedgerProjection) -> tuple[DashboardNotice, .
             )
         )
     return tuple(notices[-_DETAIL_LIMIT:])
-
-
 def _perception_media_summaries(
     projection: LedgerProjection,
 ) -> tuple[DashboardEntitySummary, ...]:
@@ -2959,8 +2795,6 @@ def _perception_media_summaries(
             )
         )
     return tuple(summaries)
-
-
 def _authority_privacy_summaries(
     projection: LedgerProjection,
 ) -> tuple[DashboardEntitySummary, ...]:
@@ -3045,8 +2879,6 @@ def _authority_privacy_summaries(
             )
         )
     return tuple(summaries)
-
-
 def _relationship_terminal_candidates(
     projection: LedgerProjection,
 ) -> tuple[tuple[ProposalAuditProjection, TypedChange], ...]:
@@ -3064,8 +2896,6 @@ def _relationship_terminal_candidates(
             if change.kind == "relationship_commitment" and change.transition == "commit"
         )
     return tuple(candidates)
-
-
 def _runtime_state_values(
     observation: DashboardRuntimeObservation,
 ) -> dict[DashboardRuntimeSignalKey, DashboardRuntimeState]:
@@ -3083,8 +2913,6 @@ def _runtime_state_values(
         "expression_episode": observation.expression_episode_state,
         "semantic_recall": observation.semantic_recall_state,
     }
-
-
 def _companion_actor_ref(projection: LedgerProjection) -> str | None:
     if projection.character_core is not None:
         return projection.character_core.actor_ref
@@ -3095,8 +2923,6 @@ def _companion_actor_ref(projection: LedgerProjection) -> str | None:
         *(item.owner_actor_ref for item in projection.plans if item.owner_actor_ref),
     }
     return companion if companion in known_actors else None
-
-
 def _summary(
     *,
     kind: str,
@@ -3110,8 +2936,6 @@ def _summary(
     occurred_at: datetime | None = None,
     values: tuple[DashboardLabeledValue, ...] = (),
 ) -> DashboardEntitySummary:
-    # Internal entity identities may embed authority hashes or private refs.
-    # The owner renderer gets typed state and labels, never those identifiers.
     del entity_id
     withheld = privacy_class == "withhold"
     return DashboardEntitySummary(
@@ -3129,8 +2953,6 @@ def _summary(
         occurred_at=occurred_at,
         values=() if withheld else values,
     )
-
-
 def _value(
     key: str,
     label: str,
@@ -3143,19 +2965,13 @@ def _value(
         value=value,
         value_label=value_label,
     )
-
-
 def _bp_value(key: str, label: str, value: int) -> DashboardLabeledValue:
     return _value(key, label, value, f"{round(value / 100)}%")
-
-
 def _clock_label(value: datetime | None) -> str | None:
     if value is None:
         return None
     local = value.astimezone(ZoneInfo("Asia/Shanghai"))
     return f"{local.month}月{local.day}日 {local.hour:02d}:{local.minute:02d}"
-
-
 def _plan_display_status(item: object, logical_time: datetime | None) -> str | None:
     status = getattr(item, "status", None)
     if not isinstance(status, str):
@@ -3170,8 +2986,6 @@ def _plan_display_status(item: object, logical_time: datetime | None) -> str | N
     ):
         return "window_missed"
     return status
-
-
 def _activity_title(activity_kind: str | None) -> str:
     if not activity_kind:
         return "一件还没说明的事"
@@ -3183,14 +2997,10 @@ def _activity_title(activity_kind: str | None) -> str:
     if activity_kind.startswith("npc_initiative."):
         return "人物相关活动"
     return "一项活动"
-
-
 def _place_title(location_ref: str | None) -> str:
     if not location_ref:
         return "位置还没具体到哪"
     return _LOCATION_LABELS.get(location_ref, "一个记下的地方")
-
-
 def _short_text(value: object, *, limit: int = 240) -> str | None:
     if not isinstance(value, str):
         return None
@@ -3200,21 +3010,15 @@ def _short_text(value: object, *, limit: int = 240) -> str | None:
     if len(normalized) <= limit:
         return normalized
     return normalized[: limit - 1] + "…"
-
-
 def _label(value: str | None, catalog: Mapping[str, str]) -> str:
     if value is None:
         return "未知"
     return catalog.get(value, value)
-
-
 def _dashboard_failure(
     value: object,
     *,
     family: Literal["receipt", "life", "media"],
 ) -> tuple[str, str]:
-    """Reduce open diagnostic strings to a closed, renderer-safe category."""
-
     if isinstance(value, str) and value in _FAILURE_LABELS:
         return value, _FAILURE_LABELS[value]
     normalized = value.lower() if isinstance(value, str) else ""
@@ -3239,15 +3043,12 @@ def _dashboard_failure(
         "media": "media_inspection_failure",
     }[family]
     return fallback, _FAILURE_LABELS[fallback]
-
-
 def _bounded_summaries(
     summaries: Iterable[DashboardEntitySummary],
 ) -> tuple[DashboardEntitySummary, ...]:
     grouped: dict[str, list[DashboardEntitySummary]] = {}
     for item in summaries:
         grouped.setdefault(item.kind, []).append(item)
-
     def _latest(items: Sequence[DashboardEntitySummary], limit: int) -> list[DashboardEntitySummary]:
         ordered = sorted(
             items,
@@ -3259,7 +3060,6 @@ def _bounded_summaries(
             ),
         )
         return list(ordered[-limit:]) if limit > 0 else []
-
     selected: list[DashboardEntitySummary] = []
     now_kinds = set(_NOW_KINDS)
     for kind in _NOW_KINDS:
@@ -3272,20 +3072,14 @@ def _bounded_summaries(
     other_items = [item for item in selected if item.kind not in now_kinds]
     room = max(0, _DETAIL_LIMIT - len(now_items))
     return tuple((*now_items, *other_items[-room:]))
-
-
 def _state_from_metrics(metrics: Sequence[DashboardMetric]) -> Literal["ready", "empty"]:
     return "ready" if any(item.count for item in metrics) else "empty"
-
-
 def _coverage(known_count: int, included_count: int) -> DashboardCoverage:
     return DashboardCoverage(
         known_count=known_count,
         included_count=included_count,
         truncated=included_count < known_count,
     )
-
-
 def _cursor_after(candidate: ProjectionCursor, captured: ProjectionCursor) -> bool:
     return (
         candidate.world_revision,
@@ -3296,14 +3090,10 @@ def _cursor_after(candidate: ProjectionCursor, captured: ProjectionCursor) -> bo
         captured.deliberation_revision,
         captured.ledger_sequence,
     )
-
-
 def _json_datetime(value: datetime | None) -> str | None:
     if value is None:
         return None
     return value.isoformat().replace("+00:00", "Z")
-
-
 def _snapshot_hash(payload_without_hash: Mapping[str, object]) -> str:
     return hashlib.sha256(
         json.dumps(
@@ -3313,8 +3103,6 @@ def _snapshot_hash(payload_without_hash: Mapping[str, object]) -> str:
             separators=(",", ":"),
         ).encode("utf-8")
     ).hexdigest()
-
-
 __all__ = [
     "DASHBOARD_LEDGER_FIELD_POLICY",
     "DashboardAuthorityPrivacyData",

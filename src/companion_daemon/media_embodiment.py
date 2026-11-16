@@ -1,7 +1,4 @@
-"""Shot-local embodied presentation for event-grounded personal media."""
-
 from __future__ import annotations
-
 from dataclasses import asdict, dataclass
 from functools import lru_cache
 from hashlib import sha256
@@ -9,23 +6,17 @@ import json
 from math import exp, log
 from pathlib import Path
 from typing import Mapping, Sequence
-
 import yaml
-
 from companion_daemon.media_eligibility import P3_RELATIONSHIP_STAGE_FLOOR
-
-
 DEFAULT_EMBODIMENT_CONFIG = Path("configs/media_embodiment_templates.yaml")
 VISIBLE_STATE_SCHEMA = "visible-physical-state-v1"
 VISIBLE_STATE_POLICY = "visible-physical-state-resolver-v1"
-
 PHYSICAL_SALIENCE_LEVELS = frozenset({"none", "contextual", "foregrounded"})
 SENSUAL_CHARGE_LEVELS = frozenset({"none", "subtle", "charged", "veiled"})
 SENSUAL_CHARGE_RANK = {"none": 0, "subtle": 1, "charged": 2, "veiled": 3}
 COVERAGE_MODES = frozenset(
     {"fully_dressed", "functional_bodywear", "private_apparel", "strategic_cover"}
 )
-
 VISIBLE_CUE_IDS = frozenset(
     {
         "perspiration",
@@ -54,8 +45,6 @@ VISIBLE_BODY_REGIONS = frozenset(
         "clothing",
     }
 )
-
-
 @dataclass(frozen=True)
 class VisiblePhysicalCue:
     cue_id: str
@@ -66,13 +55,11 @@ class VisiblePhysicalCue:
     logical_at: str
     source_event_id: str
     derivation_id: str | None = None
-
     def to_payload(self) -> dict[str, object]:
         value = asdict(self)
         value["regions"] = list(self.regions)
         value["evidence_refs"] = list(self.evidence_refs)
         return value
-
     @classmethod
     def from_payload(cls, value: object) -> "VisiblePhysicalCue":
         if not isinstance(value, dict):
@@ -104,20 +91,15 @@ class VisiblePhysicalCue:
         if cue.source == "world_fact" and cue.derivation_id is not None:
             raise ValueError("world physical cue cannot have derivation id")
         return cue
-
-
 @dataclass(frozen=True)
 class VisiblePhysicalState:
     cues: tuple[VisiblePhysicalCue, ...]
     policy_version: str = VISIBLE_STATE_POLICY
-
     def to_payload(self) -> dict[str, object]:
         return {
             "policy_version": self.policy_version,
             "cues": [cue.to_payload() for cue in self.cues],
         }
-
-
 _WORLD_V2_REGION_MAP = {
     "shoulder": "shoulders",
     "arm": "arms",
@@ -126,7 +108,6 @@ _WORLD_V2_REGION_MAP = {
     "chest": "torso",
     "back": "torso",
 }
-
 _SPORT_ACTIVITY_TOKENS = (
     "exercise",
     "workout",
@@ -175,18 +156,13 @@ _FATIGUE_TOKENS = (
     "打盹",
     "sleepy",
 )
-
-
 class VisiblePhysicalStateResolver:
-    """Resolve visible bodily facts without writing them back to the World."""
-
     def resolve(self, snapshot: Mapping[str, object]) -> VisiblePhysicalState:
         character = _mapping(snapshot.get("character"))
         frozen = character.get("visible_physical_state")
         if isinstance(frozen, dict):
             return VisiblePhysicalState(self._world_cues(frozen))
         return VisiblePhysicalState(self._derived_cues(snapshot))
-
     def _world_cues(self, state: Mapping[str, object]) -> tuple[VisiblePhysicalCue, ...]:
         schema_version = state.get("schema_version")
         if schema_version is None and "positive_cues" in state:
@@ -222,7 +198,6 @@ class VisiblePhysicalStateResolver:
                 )
             )
         return tuple(cues)
-
     def _world_v2_cues(self, state: Mapping[str, object]) -> tuple[VisiblePhysicalCue, ...]:
         raw_cues = state.get("positive_cues", [])
         if not isinstance(raw_cues, list):
@@ -258,7 +233,6 @@ class VisiblePhysicalStateResolver:
                 )
             )
         return tuple(cues)
-
     def _derived_cues(self, snapshot: Mapping[str, object]) -> tuple[VisiblePhysicalCue, ...]:
         activity = _mapping(snapshot.get("activity"))
         event = _mapping(snapshot.get("event"))
@@ -294,9 +268,6 @@ class VisiblePhysicalStateResolver:
                 )
                 for cue_id, regions in values
             )
-
-        # Preserve sedimentary activities (e.g. reading while raining outside) unless activity
-        # itself describes bodily immersion or the activity is open/self-directed.
         allow_event_scan = not kind or kind.startswith(("self_directed.", "open_life."))
         candidates: list[tuple[str, str]] = [
             ("/activity/kind", kind),
@@ -309,10 +280,8 @@ class VisiblePhysicalStateResolver:
                     ("/event/outcome", str(event.get("outcome") or "").lower()),
                 ]
             )
-
         def matching_refs(tokens: tuple[str, ...]) -> tuple[str, ...]:
             return tuple(ref for ref, text in candidates if text and any(t in text for t in tokens))
-
         sport_refs = matching_refs(_SPORT_ACTIVITY_TOKENS)
         rain_refs = matching_refs(_RAIN_SOAKED_TOKENS)
         bath_refs = matching_refs(_WATER_BATH_TOKENS)
@@ -393,13 +362,9 @@ class VisiblePhysicalStateResolver:
                     )
                 )
         return tuple(derived)
-
-
 EMBODIED_PRESENTATION_V1 = "embodied-presentation-v1"
 EMBODIED_PRESENTATION_V2 = "embodied-presentation-v2"
 EMBODIED_PRESENTATION_V3 = "embodied-presentation-v3"
-
-
 @dataclass(frozen=True)
 class EmbodiedPresentation:
     physical_salience: str
@@ -421,7 +386,6 @@ class EmbodiedPresentation:
     wardrobe_evidence_refs: tuple[str, ...] = ()
     version: str = EMBODIED_PRESENTATION_V2
     contract_signature: str = ""
-
     @classmethod
     def create(cls, **values: object) -> "EmbodiedPresentation":
         presentation = cls(**values)  # type: ignore[arg-type]
@@ -431,7 +395,6 @@ class EmbodiedPresentation:
                 "contract_signature": _embodied_signature(presentation),
             }
         )
-
     def to_payload(self) -> dict[str, object]:
         value = asdict(self)
         value["physical_cues"] = [cue.to_payload() for cue in self.physical_cues]
@@ -444,7 +407,6 @@ class EmbodiedPresentation:
             value.pop("required_free_hands")
             value.pop("camera_support")
         return value
-
     @classmethod
     def from_payload(cls, value: object) -> "EmbodiedPresentation":
         if not isinstance(value, dict):
@@ -478,13 +440,9 @@ class EmbodiedPresentation:
         if presentation.contract_signature != _embodied_signature(presentation):
             raise ValueError("invalid embodied presentation contract")
         return presentation
-
-
 def upgrade_embodied_presentation_v3(
     presentation: EmbodiedPresentation,
 ) -> EmbodiedPresentation:
-    """Version the same frozen body contract for MediaPlan v5 composition."""
-
     if presentation.version == EMBODIED_PRESENTATION_V3:
         return presentation
     if presentation.version != EMBODIED_PRESENTATION_V2:
@@ -496,15 +454,12 @@ def upgrade_embodied_presentation_v3(
             "contract_signature": "",
         }
     )
-
-
 @dataclass(frozen=True)
 class EmbodiedCandidate:
     candidate_id: str
     presentation: EmbodiedPresentation
     legal_capture_modes: tuple[str, ...]
     legal_share_intents: tuple[str, ...]
-
     def planner_payload(self) -> dict[str, object]:
         return {
             "embodied_variant_id": self.candidate_id,
@@ -512,8 +467,6 @@ class EmbodiedCandidate:
             "legal_capture_modes": list(self.legal_capture_modes),
             "legal_share_intents": list(self.legal_share_intents),
         }
-
-
 @lru_cache(maxsize=8)
 def load_embodiment_catalog(
     path: Path = DEFAULT_EMBODIMENT_CONFIG,
@@ -524,8 +477,6 @@ def load_embodiment_catalog(
     return {
         str(key): dict(value) for key, value in raw["strategies"].items() if isinstance(value, dict)
     }
-
-
 def build_embodied_candidates(
     *,
     snapshot: Mapping[str, object],
@@ -536,7 +487,6 @@ def build_embodied_candidates(
     config_path: Path = DEFAULT_EMBODIMENT_CONFIG,
     limit: int = 8,
 ) -> tuple[EmbodiedCandidate, ...]:
-    """Return deterministic legal body-and-sensuality bundles for one opportunity."""
     if sensual_charge_ceiling not in SENSUAL_CHARGE_RANK:
         raise ValueError("invalid sensual charge ceiling")
     state = VisiblePhysicalStateResolver().resolve(snapshot)
@@ -604,11 +554,6 @@ def build_embodied_candidates(
             for coverage_mode in coverage_modes:
                 if coverage_mode in {"private_apparel", "strategic_cover"} and not wardrobe_refs:
                     continue
-                # A functional bodywear result must be grounded either in the
-                # frozen appearance state or in an activity that reasonably
-                # supplies that clothing for this one shot.  This stops a
-                # generic indoor/private event from acquiring a sports bra or
-                # swimwear merely because a charged candidate was available.
                 if coverage_mode == "functional_bodywear" and not functional_bodywear_refs:
                     continue
                 if charge == "veiled" and (
@@ -673,7 +618,6 @@ def build_embodied_candidates(
                             legal_share_intents,
                         )
                     )
-
     def weighted_key(item: EmbodiedCandidate) -> tuple[float, str]:
         soft = sum(
             _embodied_axis_overlap(item.presentation, recent_item) for recent_item in recent_three
@@ -682,23 +626,13 @@ def build_embodied_candidates(
         weight = exp(-0.55 * soft)
         uniform = (int(stable[:16], 16) + 1) / ((1 << 64) + 1)
         return -log(uniform) / weight, stable
-
     return tuple(sorted(candidates, key=weighted_key)[:limit])
-
-
 def embodiment_prompt_block(
     presentation: EmbodiedPresentation,
     *,
     include_coverage_boundary: bool = True,
     explicit_adult: bool = False,
 ) -> str:
-    """Compile a frozen body presentation without changing its semantic contract.
-
-    The ordinary renderer needs the conservative coverage wording below.  A
-    specialized high-private provider owns that interpretation itself, so its
-    prompt can deliberately omit that *render-time* wording while the frozen
-    MediaPlan and its deterministic eligibility checks remain unchanged.
-    """
     cue_text = (
         "; ".join(
             f"{cue.cue_id}={cue.intensity} on {','.join(cue.regions)} "
@@ -778,15 +712,12 @@ def embodiment_prompt_block(
         f"{charged_functional_visibility}"
         f"{boundary}"
     )
-
-
 def embodied_capture_feasibility_error(
     presentation: EmbodiedPresentation,
     *,
     capture_mode: str,
     hand_occupancy: str,
 ) -> str | None:
-    """Cross-check body action, device authorship and the subject hand contract."""
     if presentation.version == EMBODIED_PRESENTATION_V1:
         return None
     expected_support = {
@@ -811,8 +742,6 @@ def embodied_capture_feasibility_error(
     if presentation.required_free_hands > free_hands:
         return "embodied_action_hand_conflict"
     return None
-
-
 def _validate_embodied_presentation(presentation: EmbodiedPresentation) -> None:
     if presentation.version not in {
         EMBODIED_PRESENTATION_V1,
@@ -865,30 +794,15 @@ def _validate_embodied_presentation(presentation: EmbodiedPresentation) -> None:
             raise ValueError("invalid embodied free-hand requirement")
         if presentation.camera_support not in {"handheld", "fixed", "external"}:
             raise ValueError("invalid embodied camera support")
-
-
 def _relationship_allows_charge(stage: str, charge: str) -> bool:
-    """Stage is a floor: eligible stages may carry any catalog charge.
-
-    Intensity is not chosen here.  The authorized ``sensual_charge_ceiling``
-    already encodes her ``declared_display``; this helper only answers whether
-    the relationship is allowed to have adult/charged media at all.
-    """
-
     if charge == "none":
         return True
     if charge not in {"subtle", "charged", "veiled"}:
         return False
     return stage in P3_RELATIONSHIP_STAGE_FLOOR
-
-
 def _private_wardrobe_evidence_refs(snapshot: Mapping[str, object]) -> tuple[str, ...]:
     refs: list[str] = []
     appearance = _mapping(_mapping(snapshot.get("character")).get("appearance_state"))
-    # ``coverage_mode`` proves the broad boundary, but it does not tell the
-    # renderer what the person is actually wearing.  Preserve any explicit
-    # private-garment description selected from the same frozen appearance
-    # state, so the provider cannot fill that gap with a generic layered look.
     for field in ("coverage_mode", "outfit_role", "outfit", "description"):
         value = str(appearance.get(field) or "").lower()
         if _private_wardrobe_text(value):
@@ -927,8 +841,6 @@ def _private_wardrobe_evidence_refs(snapshot: Mapping[str, object]) -> tuple[str
     if str(declared.get("media_intent") or "") in {"sexual_suggestive", "explicit_adult"}:
         refs.append("/relationship_media_context/declared_display")
     return tuple(dict.fromkeys(refs))
-
-
 def _private_wardrobe_text(value: str) -> bool:
     return any(
         token in value
@@ -962,17 +874,7 @@ def _private_wardrobe_text(value: str) -> bool:
             "居家睡衣",
         )
     )
-
-
 def _functional_bodywear_evidence_refs(snapshot: Mapping[str, object]) -> tuple[str, ...]:
-    """Return only concrete evidence that supports functional bodywear.
-
-    This is deliberately broader than an exact wardrobe string: a committed
-    swimming, dance, or exercise event makes shot-local athletic/swim clothing
-    physically plausible.  It is still evidence for *this* image, rather than
-    a fact written back to the World.
-    """
-
     refs: list[str] = []
     appearance = _mapping(_mapping(snapshot.get("character")).get("appearance_state"))
     for field in ("coverage_mode", "outfit_role", "description"):
@@ -987,8 +889,6 @@ def _functional_bodywear_evidence_refs(snapshot: Mapping[str, object]) -> tuple[
         if _functional_bodywear_text(str(event.get(field) or "").lower()):
             refs.append(f"/event/{field}")
     return tuple(dict.fromkeys(refs))
-
-
 def _functional_bodywear_text(value: str) -> bool:
     return any(
         token in value
@@ -1022,8 +922,6 @@ def _functional_bodywear_text(value: str) -> bool:
             "泳衣",
         )
     )
-
-
 def _embodied_signature(presentation: EmbodiedPresentation) -> str:
     values = (
         presentation.version,
@@ -1050,8 +948,6 @@ def _embodied_signature(presentation: EmbodiedPresentation) -> str:
             presentation.camera_support,
         )
     return _contract_signature(values)
-
-
 def _embodied_axis_overlap(presentation: EmbodiedPresentation, recent: str) -> int:
     axes = (
         presentation.physical_salience,
@@ -1065,12 +961,8 @@ def _embodied_axis_overlap(presentation: EmbodiedPresentation, recent: str) -> i
         axis in recent
         for axis in axes
     )
-
-
 def _mapping(value: object) -> dict[str, object]:
     return dict(value) if isinstance(value, dict) else {}
-
-
 def _contract_signature(value: Sequence[object]) -> str:
     return sha256(
         json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")

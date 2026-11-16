@@ -1,13 +1,4 @@
-"""Rebuildable, source-bound hybrid recall over World-derived documents.
-
-The ledger remains the only factual authority.  This Module stores disposable
-search material at one exact projection cursor and returns evidence candidates
-with their original source refs.  Retrieval scores affect accessibility only;
-they never change validity, authorize an Action, or recommend behaviour.
-"""
-
 from __future__ import annotations
-
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime
@@ -23,9 +14,7 @@ import sqlite3
 from typing import Literal, Protocol, Self
 from types import MappingProxyType
 import unicodedata
-
 from pydantic import Field, model_validator
-
 from .fact_recall_item import FactRecallItem, HistoricalFactRecallItem
 from .recall_materialization import immutable_material
 from .fact_observation_value_lookup import resolve_observation_fact_value
@@ -35,21 +24,8 @@ from .prehistory_story import StoryWindowRequest
 from .story_episode import EpisodeWindowRequest
 from .schema_core import FrozenModel, PrivacyClass
 from .sqlite_coordination import configure_shared_sqlite_connection, sqlite_write_lock
-
-
-# Model context and local evidence have different costs. Full immutable proof
-# envelopes never enter the role's reading; charging them to its context budget
-# silently discards small memories. The complete trace retains its independent
-# 32 KB audit limit, including query and request, in RecallAuditTrace.
-# A complete five-scene reviewed prehistory chain plus its independent source
-# closures needs about 6.2 KB of CharacterInterior reading material and 13 KB
-# of receipt JSON. Keep the increase bounded to six hits rather than clipping
-# the final story beat under the former four-scene packing ceiling.
 RECALL_MODEL_READING_MAX_BYTES = 7_000
 RECALL_RESULT_MAX_BYTES = 22_000
-# Only a selected, reviewed prehistory story may use this larger source-closed
-# pack. The observed five-scene chain is ~10.6 KB for model reading and ~21.7
-# KB for its audit result; ordinary Recall keeps the smaller budgets above.
 RECALL_STORY_MODEL_READING_MAX_BYTES = 11_000
 RECALL_STORY_RESULT_MAX_BYTES = 22_000
 MAX_RECALL_QUERY_CHARACTERS = 1_024
@@ -60,8 +36,6 @@ _PRIVACY_RANK: dict[PrivacyClass, int] = {
     "private": 3,
     "withhold": 4,
 }
-
-
 def _canonical_json(value: object) -> str:
     return json.dumps(
         value,
@@ -70,40 +44,26 @@ def _canonical_json(value: object) -> str:
         sort_keys=True,
         separators=(",", ":"),
     )
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(_canonical_json(value).encode("utf-8")).hexdigest()
-
-
 def structured_recall_refs(document: RecallDocument, *, policy_version: str) -> tuple[str, ...]:
-    """The same public source coordinates for ranking and protected navigation."""
     if policy_version in {"world-v2-recall-index.hybrid.15", "world-v2-recall-index.hybrid.16", "world-v2-recall-index.hybrid.17", "world-v2-recall-index.hybrid.18", "world-v2-recall-index.hybrid.19", "world-v2-recall-index.hybrid.20"} and document.prehistory is not None:
         return tuple(sorted({*document.link_refs, *document.source_refs,
                              document.source_item_ref, document.source_item_ref.split(":window:")[0]}))
     if policy_version in {"world-v2-recall-index.hybrid.18", "world-v2-recall-index.hybrid.19", "world-v2-recall-index.hybrid.20"} and document.source_item_ref.startswith("dialogue-episode:"):
         return tuple(sorted({*document.link_refs, document.source_item_ref}))
     return document.link_refs
-
-
 @lru_cache(maxsize=16384)
 def _unit_vector(values: tuple[float, ...]) -> tuple[float, ...]:
-    """Cache pure arithmetic, independently of document/source eligibility."""
     magnitude = math.sqrt(sum(item ** 2 for item in values))
     if magnitude <= 0:
         return tuple(0.0 for _ in values)
     return tuple(round(item / magnitude, 12) for item in values)
-
-
 class RecallCursor(FrozenModel):
     world_revision: int = Field(ge=0)
     deliberation_revision: int = Field(ge=0)
     ledger_sequence: int = Field(ge=0)
-
-
 class RecallSourceBinding(FrozenModel):
-    """Immutable authority closure retained by a disposable recall document."""
-
     source_kind: Literal[
         "committed_event",
         "execution_receipt",
@@ -113,28 +73,18 @@ class RecallSourceBinding(FrozenModel):
     ref: str = Field(min_length=1, max_length=256)
     source_world_revision: int = Field(ge=0)
     immutable_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
-
 @lru_cache(maxsize=8192)
 def _binding_value(source_kind, authority_type, ref, source_world_revision, immutable_hash):
     return RecallSourceBinding(source_kind=source_kind, authority_type=authority_type,
         ref=ref, source_world_revision=source_world_revision, immutable_hash=immutable_hash)
-
-
 def recall_source_binding(*, source_kind, authority_type, ref, source_world_revision, immutable_hash):
-    """Reuse only immutable value construction, never source eligibility."""
     values = (source_kind, authority_type, ref, source_world_revision, immutable_hash)
     if (all(type(value) is str for value in (source_kind, authority_type, ref, immutable_hash))
             and type(source_world_revision) is int):
         return _binding_value(*values)
-    # Preserve constructor validation for malformed/unhashable input as well.
     return RecallSourceBinding(source_kind=source_kind, authority_type=authority_type,
         ref=ref, source_world_revision=source_world_revision, immutable_hash=immutable_hash)
-
-
 class RecallDocument(FrozenModel):
-    """One rebuildable search document retaining its complete source closure."""
-
     document_id: str = Field(min_length=1, max_length=256)
     memory_kind: Literal["episodic", "semantic", "reflective"]
     source_item_ref: str = Field(min_length=1, max_length=256)
@@ -152,16 +102,10 @@ class RecallDocument(FrozenModel):
     source_bindings: tuple[RecallSourceBinding, ...] = Field(min_length=1, max_length=32)
     source_world_revision: int = Field(ge=1)
     text: str = Field(min_length=1, max_length=4_096)
-    # Optional ontology/search metadata.  ``text`` stays the exact
-    # source-bound excerpt; this field only improves accessibility for
-    # indirect cues and carries no additional factual authority.
     retrieval_text: str | None = Field(
         default=None,
         min_length=1,
         max_length=4_096,
-        # This metadata did not exist in historical durable recall traces.
-        # Keep an absent legacy field canonically identical to an explicit
-        # default so replay does not change the immutable result hash.
         exclude_if=lambda value: value is None,
     )
     actor_ref: str = Field(min_length=1, max_length=256)
@@ -206,8 +150,6 @@ class RecallDocument(FrozenModel):
     accepted_fact: FactRecallItem | HistoricalFactRecallItem | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
-    # Parse at the read seam: the full World projection types depend on
-    # Recall audit schemas, so importing them here would form a cycle.
     settled_life_json: str | None = Field(
         default=None, max_length=32_000, exclude_if=lambda value: value is None,
     )
@@ -219,7 +161,6 @@ class RecallDocument(FrozenModel):
         max_length=256,
         exclude_if=lambda value: value is None,
     )
-
     @model_validator(mode="after")
     def source_and_time_are_closed(self) -> Self:
         for label, refs in (
@@ -277,9 +218,6 @@ class RecallDocument(FrozenModel):
             }:
                 raise ValueError("dialogue recall must retain its epistemic scope")
             if self.speaker_ref is None and self.source_item_ref.startswith("dialogue-episode:"):
-                # A remembered exchange has two speakers, each labelled inside
-                # its exact text ("他："/"我："); both must stay in scope, and
-                # his part stays a report only.
                 if self.actor_ref not in self.subject_refs or len(self.subject_refs) < 2:
                     raise ValueError("conversation episode must keep both speakers in scope")
                 if self.epistemic_scope != "counterpart_report_only":
@@ -374,16 +312,13 @@ class RecallDocument(FrozenModel):
             from .recalled_life_source import validate_recalled_life
             validate_recalled_life(self)
         return self
-
     @property
     def settled_life(self):
         if self.settled_life_json is None:
             return None
         from .world_life_context import WorldLifeContextItem
         return WorldLifeContextItem.model_validate_json(self.settled_life_json)
-
     def _require_accepted_fact_closure(self) -> None:
-        """Bind the optional exact Fact reading without promoting its Observation."""
         fact = self.accepted_fact
         assert fact is not None
         historical = isinstance(fact, HistoricalFactRecallItem)
@@ -440,7 +375,6 @@ class RecallDocument(FrozenModel):
         resolve_observation_fact_value(
             binding=fact.accepted_value_binding, source_excerpt=fact.source_excerpt,
         )
-
     @property
     def effective_epistemic_scope(
         self,
@@ -458,35 +392,18 @@ class RecallDocument(FrozenModel):
             if self.authority == "defeasible_interpretation"
             else "world_fact"
         )
-
-
-
 def is_conversation_episode(document) -> bool:
     return str(getattr(document, "source_item_ref", "")).startswith("dialogue-episode:")
-
-
 def automatic_attention_eligible(document) -> bool:
-    """Exclude setting-only records and single bubbles from automatic attention.
-
-    These are corpus record forms, not semantic topic/behavior filters. Every
-    document remains available to an explicit character-owned Recall.
-    """
     text = (getattr(document, "retrieval_text", None) or document.text or "").strip()
     if text.startswith("environment;"):
         return False
     return not (document.source_slice == "recent_dialogue" and document.authority == "dialogue_record"
                 and not is_conversation_episode(document))
-
 class RecallQuery(FrozenModel):
-    # Host-selected attention scope is part of the query/cache/audit identity.
-    # Absence preserves historical queries and deliberate character searches.
     automatic_attention: Literal["lived-moment-recall.1"] | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
-    # ``query_text`` is the compact semantic attention cue used by the dense
-    # lane. ``lexical_text`` optionally retains the exact inbound wording for
-    # lexical matching; historical traces omit it and therefore keep the
-    # legacy one-text behaviour and hash.
     query_text: str = Field(min_length=1, max_length=MAX_RECALL_QUERY_CHARACTERS)
     lexical_text: str | None = Field(
         default=None,
@@ -516,7 +433,6 @@ class RecallQuery(FrozenModel):
     include_historical: bool = False
     limit: int = Field(default=6, ge=1, le=12)
     accessibility_seed: str = Field(min_length=1, max_length=256)
-
     @model_validator(mode="after")
     def query_is_canonical(self) -> Self:
         if self.story_window is not None and self.episode_window is not None:
@@ -539,8 +455,6 @@ class RecallQuery(FrozenModel):
         if self.knowledge_as_of is not None and self.knowledge_as_of > self.at:
             raise ValueError("knowledge perspective cannot exceed the pinned present")
         return self
-
-
 class RecallHit(FrozenModel):
     document: RecallDocument
     match_channels: tuple[Literal["lexical", "dense", "temporal", "structured"], ...] = Field(
@@ -554,8 +468,6 @@ class RecallHit(FrozenModel):
     temporal_score_bp: int = Field(ge=0, le=10_000)
     structured_score_bp: int = Field(ge=0, le=10_000)
     accessibility_offset_bp: int = Field(ge=-500, le=500)
-
-
 class RecallResult(FrozenModel):
     query_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     result_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -570,16 +482,7 @@ class RecallResult(FrozenModel):
     index_cursor: RecallCursor
     query: RecallQuery
     hits: tuple[RecallHit, ...]
-
-
 class RecallSearchDiagnostic(FrozenModel):
-    """Ephemeral stage trace for offline recall qualification.
-
-    This is deliberately absent from durable recall receipts. It separates
-    corpus presence, eligibility, match admission, initial ranking, and final
-    selection without changing the production result or its authority.
-    """
-
     corpus_document_ids: tuple[str, ...]
     eligible_document_ids: tuple[str, ...]
     matched_candidate_ids: tuple[str, ...]
@@ -589,7 +492,6 @@ class RecallSearchDiagnostic(FrozenModel):
     reading_budget_skips: tuple[str, ...] = ()
     result_budget_skips: tuple[str, ...] = ()
     context_document_ids: tuple[str, ...] = ()
-
     @model_validator(mode="after")
     def stages_are_ordered_subsets(self) -> Self:
         if (
@@ -611,14 +513,11 @@ class RecallSearchDiagnostic(FrozenModel):
         ):
             raise ValueError("recall diagnostic stages are inconsistent")
         return self
-
-
 @lru_cache(maxsize=16384)
 def _compact_story_document(document: RecallDocument) -> RecallDocument:
     if document.prehistory is None or document.prehistory.story is None:
         return document
     from .prehistory_story import compact_story_reading
-
     compacted_story = compact_story_reading(document.prehistory.story)
     if compacted_story is document.prehistory.story:
         return document
@@ -629,38 +528,20 @@ def _compact_story_document(document: RecallDocument) -> RecallDocument:
             )
         }
     )
-
-
 class RecallRebuildReport(FrozenModel):
     mode: Literal["noop", "cursor_only", "documents_changed"]
     document_count: int = Field(ge=0)
     sqlite_changes: int = Field(ge=0)
-
-
 class RecallEmbedding(Protocol):
     version: str
     dimensions: int
-
     def embed(self, texts: tuple[str, ...]) -> tuple[tuple[float, ...], ...]: ...
-
-
 class RecallEmbeddingUnavailable(RuntimeError):
     """Recoverable dense-provider outage; other recall channels remain valid."""
-
-
 class FeatureHashRecallEmbedding:
-    """Zero-network dense feature projection used until semantic vectors exist.
-
-    This adapter is intentionally named for what it is: a deterministic dense
-    projection of lexical features, not a semantic model.  Deployments may
-    inject a real embedding adapter through ``RecallEmbedding`` without
-    changing index, audit, replay, or authority contracts.
-    """
-
     version = "feature-hash-ngram.1"
     dimensions = 256
     dense_match_threshold_bp = 5_500
-
     def embed(self, texts: tuple[str, ...]) -> tuple[tuple[float, ...], ...]:
         vectors: list[tuple[float, ...]] = []
         for text in texts:
@@ -672,8 +553,6 @@ class FeatureHashRecallEmbedding:
                 values[bucket] += sign
             vectors.append(tuple(values))
         return tuple(vectors)
-
-
 class RecallIndex(Protocol):
     def rebuild(
         self,
@@ -681,12 +560,8 @@ class RecallIndex(Protocol):
         cursor: RecallCursor,
         documents: tuple[RecallDocument, ...],
     ) -> RecallRebuildReport: ...
-
     def search(self, query: RecallQuery) -> RecallResult: ...
-
     def snapshot(self) -> "RecallIndexSnapshot": ...
-
-
 class _RecallIndexCore:
     def __init__(self, *, embedding: RecallEmbedding, policy_version: str | None = None) -> None:
         if not embedding.version or not 1 <= embedding.dimensions <= 4_096:
@@ -702,11 +577,9 @@ class _RecallIndexCore:
             raise ValueError("unknown recall search policy")
         self._index_version = f"{policy_version}+embedding:{embedding.version}"
         self._last_rebuild_embedding_failure: str | None = None
-
     @property
     def policy_version(self) -> str:
         return self._index_version.partition("+embedding:")[0]
-
     def _materialize(
         self,
         *,
@@ -734,7 +607,6 @@ class _RecallIndexCore:
         by_id = {item.document_id: vector for item, vector in zip(searchable, normalized, strict=True)}
         empty_vector = (0.0,) * self._embedding.dimensions
         return tuple((item, by_id.get(item.document_id, empty_vector)) for item in ordered)
-
     def _prepare_search(self, query, rows):
         lexical_text = query.lexical_text or query.query_text
         eligible_rows = tuple((document, position) for position, (document, _) in enumerate(rows)
@@ -745,8 +617,6 @@ class _RecallIndexCore:
                 for document, vector in eligible_rows
             )
         search_rows = tuple(row for row in eligible_rows if not row[0].context_only)
-        # Reuse pure lexical work inside this exact eligibility snapshot; no
-        # cached authority, corpus frequency or ranking survives the query.
         features_by_id = {
             document.document_id: _lexical_features(document.retrieval_text or document.text)
             for document, _ in search_rows
@@ -755,7 +625,6 @@ class _RecallIndexCore:
             lexical_text, tuple(features_by_id[document.document_id] for document, _ in search_rows),
         )
         return _SearchBasis(eligible_rows, MappingProxyType(features_by_id), lexical_scores)
-
     def _search(
         self,
         *,
@@ -774,9 +643,6 @@ class _RecallIndexCore:
         if (self.policy_version in {"world-v2-recall-index.hybrid.16", "world-v2-recall-index.hybrid.17", "world-v2-recall-index.hybrid.18", "world-v2-recall-index.hybrid.19", "world-v2-recall-index.hybrid.20"}
                 and query.lexical_text is not None and query.lexical_text != query.query_text
                 and any(document.prehistory is not None for document, _ in rows)):
-            # The broader attention cue can contain recent dialogue and
-            # impressions. Keep the exact current question as a second dense
-            # entry, without discarding the role's original retrieval cue.
             query_texts += (query.lexical_text,)
         try:
             embed_query = getattr(self._embedding, "embed_query", None)
@@ -804,8 +670,6 @@ class _RecallIndexCore:
             dense = max(0, min(10_000, round(_cosine(query_vectors[0], vector) * 10_000)))
             question_focus = None
             if self.policy_version in {"world-v2-recall-index.hybrid.16", "world-v2-recall-index.hybrid.17", "world-v2-recall-index.hybrid.18", "world-v2-recall-index.hybrid.19", "world-v2-recall-index.hybrid.20"} and document.prehistory is not None:
-                # Without a distinct current-question vector this is exactly
-                # the same dot product and rounding as dense above.
                 focus = dense if len(query_vectors) == 1 else max(
                     0, min(10_000, round(_cosine(query_vectors[-1], vector) * 10_000)),
                 )
@@ -816,21 +680,12 @@ class _RecallIndexCore:
                           else _structured_score(query.link_refs, self._structured_refs(document)))
             temporal = _temporal_score(query, document)
             channels: list[Literal["lexical", "dense", "temporal", "structured"]] = []
-            # A remembered entity can be a two-character island inside a
-            # natural sentence ("新开的咖啡馆" recalling a prior coffee
-            # reaction). Query-coverage thresholds discard exactly those
-            # human-like associative cues as the surrounding message grows.
-            # Any real normalized n-gram overlap may enter the bounded
-            # candidate set; its small score still ranks below stronger
-            # lexical, dense and structured matches.
             if lexical > 0:
                 channels.append("lexical")
             if dense >= self._dense_match_threshold_bp or question_focus:
                 channels.append("dense")
             if structured:
                 channels.append("structured")
-            # Time constrains and explains an otherwise matched recollection;
-            # recency alone must never retrieve unrelated material.
             if temporal and (query.occurred_from is not None or query.occurred_to is not None):
                 channels.append("temporal")
             if not any(channel in channels for channel in ("lexical", "dense", "structured")):
@@ -839,9 +694,6 @@ class _RecallIndexCore:
                 seed=query.accessibility_seed,
                 document_id=document.document_id,
             )
-            # Keep raw dense similarity in the audit, but below-threshold
-            # values are not evidence in the fused ranking. Apply the integer
-            # accessibility draw after rounding so it remains exactly additive.
             score = max(
                 0,
                 min(
@@ -875,15 +727,11 @@ class _RecallIndexCore:
         selected_result_bytes = 0
         reading_budget_skips: list[str] = []
         result_budget_skips: list[str] = []
-
         def add_if_within_budget(hit: RecallHit) -> bool:
             nonlocal selected_reading_bytes, selected_result_bytes
             hit = self._result_hit(hit)
             if len(selected) >= query.limit:
                 return False
-            # Canonical compact JSON is additive: each immutable item plus
-            # one comma per prior item, then the exact wrapper bytes. Reuse
-            # accepted-item sizes; preserve UTF-8, escaping and check order.
             reading_bytes = len(_canonical_json(
                 interior_recall_item(hit.document, index_version=self._index_version)
             ).encode("utf-8"))
@@ -901,12 +749,6 @@ class _RecallIndexCore:
             selected_reading_bytes += reading_bytes
             selected_result_bytes += result_bytes
             return True
-
-        # The first result keeps the fused ranking. Subsequent candidates
-        # should add independent query evidence rather than repeat the same
-        # phrase through another source lane. Source/type diversity breaks
-        # ties when cues are already covered (including semantic-only recall).
-        # Eligibility and both byte budgets still apply before each selection.
         query_spans = _topical_lexical_feature_spans(lexical_text)
         groups_by_id = {
             hit.document.document_id: _matched_query_groups(
@@ -919,11 +761,6 @@ class _RecallIndexCore:
         seen_slices: set[str] = set()
         seen_subjects: set[str] = set()
         remaining = list(ranked)
-        # A source-bound prehistory candidate in link_refs is an explicit
-        # structured Recall seed. Keep its eligible scene inside the direct
-        # top-k before diversity fills every slot with stronger unrelated
-        # lexical/dense hits; the ordinary linked-story closure below then
-        # expands only that scene's verified active neighbors.
         story_linked_anchor = next((
             entry
             for entry in remaining
@@ -942,9 +779,6 @@ class _RecallIndexCore:
         if dialogue_contrast_anchor is not None:
             remaining.remove(dialogue_contrast_anchor)
             remaining.insert(1 if story_linked_anchor is not None else 0, dialogue_contrast_anchor)
-        # A matched attempt's newer settled result can disambiguate progress.
-        # Join only exact owned Plan links among already eligible/matched rows;
-        # no prose-based relation, changed time filter, or larger output budget.
         families = {}
         expanded_families = set()
         if self._index_version.partition("+embedding:")[0] in {
@@ -956,7 +790,6 @@ class _RecallIndexCore:
             from .life_recall_windows import attempt_family
             families = {hit.document.document_id: attempt_family(hit.document)
                         for _, _, hit in ranked}
-
         def novelty(hit: RecallHit) -> tuple[int, int]:
             document = hit.document
             novel_groups = [
@@ -964,20 +797,14 @@ class _RecallIndexCore:
                 if not terms & covered_terms
                 and not any(start < old_end and old_start < end for old_start, old_end in covered_spans)
             ]
-            # Repeated wording does not create additional independent cues.
             cue_count = len(set(novel_groups))
             axes = (int(document.memory_kind not in seen_kinds)
                     + int(document.source_slice not in seen_slices)
                     + int(bool(set(document.subject_refs) - seen_subjects)))
             return cue_count, axes
-
         ordered_for_selection_count = -1
         while remaining and len(selected) < query.limit:
             if selected:
-                # Rejecting an oversized hit changes neither novelty nor its
-                # tie breakers. Removing a candidate preserves the remaining
-                # order; family promotion below also pops the promoted item.
-                # Reorder only when a newly accepted hit changes coverage.
                 if ordered_for_selection_count != len(selected):
                     remaining.sort(key=lambda item: (
                         -novelty(item[2])[0],
@@ -1046,9 +873,6 @@ class _RecallIndexCore:
         from .lived_story import expand_lived_story_hits
         hits = expand_lived_story_hits(hits=hits, eligible_rows=eligible_rows,
             query=query, index_version=self._index_version)
-        # A byte-limited view can retain coordinates of another eligible
-        # scene for a later pull. This never names a hidden/forgotten/future
-        # endpoint, nor supplies its unpresented text as claim evidence.
         from .prehistory_memory_source import restrict_story_reading
         perspective = query.model_copy(update={"story_window": None})
         continuation_rows = (tuple((d, v) for d, v in rows if self._eligible(d, perspective))
@@ -1108,7 +932,6 @@ class _RecallIndexCore:
             query=query,
             hits=hits,
         )
-
     @staticmethod
     def _add_linked_impression_context(
         *,
@@ -1116,12 +939,6 @@ class _RecallIndexCore:
         eligible_rows: tuple[tuple[RecallDocument, tuple[float, ...]], ...],
         query: RecallQuery,
     ) -> tuple[RecallHit, ...]:
-        """Pair a remembered belief with its source-linked later understanding.
-
-        This is read-only association over accepted impression-source evidence. It
-        does not reactivate an impression or infer a personality from prose.
-        Every endpoint already passed actor, privacy, time and status filters.
-        """
         if not hits or query.limit < 2:
             return hits
         documents = {
@@ -1153,14 +970,11 @@ class _RecallIndexCore:
                 if neighbor not in visited:
                     visited.add(neighbor)
                     frontier.append(neighbor)
-        # World revision gives the actual acceptance order. first_seen is
-        # deliberately inherited across consolidate, so it is not that clock.
         endpoints = sorted((documents[key] for key in visited), key=lambda d: (
             d.status in {"active", "released"}, d.source_world_revision, d.document_id,
         ), reverse=True)
         expanded: list[RecallHit] = []
         seen: set[str] = set()
-
         def add(hit: RecallHit) -> None:
             if hit.document.document_id in seen or len(expanded) >= min(query.limit, 6):
                 return
@@ -1176,7 +990,6 @@ class _RecallIndexCore:
                 return
             expanded.append(hit)
             seen.add(hit.document.document_id)
-
         add(anchor)
         for document in endpoints[:1]:
             add(RecallHit(
@@ -1187,22 +1000,15 @@ class _RecallIndexCore:
         for hit in hits:
             add(hit)
         return tuple(expanded) if expanded else hits
-
     def _structured_refs(self, document: RecallDocument) -> tuple[str, ...]:
         return structured_recall_refs(document, policy_version=self.policy_version)
-
     def _result_hit(self, hit: RecallHit) -> RecallHit:
         if self.policy_version in {"world-v2-recall-index.hybrid.15", "world-v2-recall-index.hybrid.16", "world-v2-recall-index.hybrid.17", "world-v2-recall-index.hybrid.18", "world-v2-recall-index.hybrid.19", "world-v2-recall-index.hybrid.20"} and hit.document.prehistory is not None:
             return hit.model_copy(update={"document": hit.document.model_copy(update={"retrieval_text": None})})
         return hit
-
     def _with_prehistory_parent_context(self, *, hits, eligible_rows):
-        """Keep search order/scores; use an eligible complete record if it fits."""
         expanded = list(hits)
         selected_ids = {hit.document.document_id for hit in hits}
-        # The already-qualified linked-story result can use its existing
-        # larger envelope. Parent substitution inherits that envelope; it
-        # never upgrades an ordinary result into a story-budget request.
         reading_size = len(_canonical_json({"items": [interior_recall_item(
             hit.document, index_version=self._index_version,
         ) for hit in hits]}).encode())
@@ -1210,8 +1016,6 @@ class _RecallIndexCore:
         story_budget = reading_size > RECALL_MODEL_READING_MAX_BYTES or result_size > RECALL_RESULT_MAX_BYTES
         reading_budget = RECALL_STORY_MODEL_READING_MAX_BYTES if story_budget else RECALL_MODEL_READING_MAX_BYTES
         result_budget = RECALL_STORY_RESULT_MAX_BYTES if story_budget else RECALL_RESULT_MAX_BYTES
-        # Spend optional completion bytes on the strongest direct query
-        # evidence first, without changing the returned match order/scores.
         for index, hit in sorted(enumerate(hits), key=lambda entry: (
             -entry[1].lexical_score_bp, -entry[1].dense_score_bp, entry[0],
         )):
@@ -1236,7 +1040,6 @@ class _RecallIndexCore:
             expanded[index] = replacement
             selected_ids.add(parent.document_id)
         return tuple(expanded)
-
     def _add_linked_prehistory_context(
         self, *,
         hits: tuple[RecallHit, ...],
@@ -1244,26 +1047,11 @@ class _RecallIndexCore:
         eligible_rows: tuple[tuple[RecallDocument, tuple[float, ...]], ...],
         query: RecallQuery,
     ) -> tuple[RecallHit, ...]:
-        """Include a bounded closure of explicitly linked, still eligible scenes.
-
-        The accepted record graph is only a recall aid. Every added document
-        must already exist in this actor's active-memory index and pass the
-        same query time/privacy/status filters. The source's own accepted
-        import and archive bindings stay on the document, so linked material
-        cannot borrow the authority of the scene that happened to retrieve it.
-        A bounded graph walk lets a selected memory carry the later parts of
-        its reviewed story instead of stopping at its first one-hop neighbor.
-        """
-        # ``query.limit`` bounds semantic/lexical matches before this seam.
-        # Once one linked prehistory story is selected, allow its bounded
-        # source-closed context to reach the audit contract's six-hit ceiling.
         hit_limit = 6  # RecallAuditTrace currently allows six.
-
         def record_ref(document: RecallDocument) -> str | None:
             if document.prehistory is None:
                 return None
             return document.source_item_ref.split(":window:", 1)[0]
-
         documents_by_record: dict[str, list[RecallDocument]] = {}
         neighbor_ids: dict[str, set[str]] = {}
         for document, _vector in eligible_rows:
@@ -1276,27 +1064,21 @@ class _RecallIndexCore:
             for related in document.prehistory.related_record_refs:
                 if related == current:
                     continue
-                # Relationships are recall associations, not necessarily a
-                # directed causal edge, so either endpoint can expose it.
                 neighbor_ids.setdefault(current, set()).add(related)
                 neighbor_ids.setdefault(related, set()).add(current)
-
         eligible_relations = {
             source: tuple(sorted(target for target in targets if target in documents_by_record))
             for source, targets in neighbor_ids.items()
         }
         if not any(record_ref(hit.document) in eligible_relations for hit in hits):
             return hits
-
         ranked_hits = {document_id: hit for _score, document_id, hit in ranked}
         ranked_position = {document_id: position for position, (_score, document_id, _hit) in enumerate(ranked)}
-
         def midpoint(document: RecallDocument) -> float:
             return (
                 document.occurred_from.timestamp()
                 + (document.occurred_to or document.occurred_from).timestamp()
             ) / 2
-
         def linked_hit(record_id: str) -> RecallHit:
             target_docs = documents_by_record[record_id]
             matched = [
@@ -1310,9 +1092,6 @@ class _RecallIndexCore:
                     item.document.document_id,
                 ))
                 return matched[0]
-
-            # If no window independently matched, begin at the record opening.
-            # Another Recall query can still locate its later windows.
             first_window = min(
                 target_docs,
                 key=lambda item: (
@@ -1330,11 +1109,6 @@ class _RecallIndexCore:
                 structured_score_bp=10_000,
                 accessibility_offset_bp=0,
             )
-
-        # A directly matched, reviewed prehistory scene is one story entry,
-        # not the whole story. Reserve the bounded Recall context for its
-        # eligible connected scene graph before filling remaining slots with
-        # less specific direct matches from other lanes.
         story_anchor = next((
             hit for hit in hits
             if (anchor_ref := record_ref(hit.document)) is not None
@@ -1342,9 +1116,7 @@ class _RecallIndexCore:
         ), None)
         if story_anchor is None:
             return hits
-
         expanded: list[RecallHit] = []
-
         def add_within_budget(hit: RecallHit) -> bool:
             hit = self._result_hit(hit)
             if len(expanded) >= hit_limit:
@@ -1365,7 +1137,6 @@ class _RecallIndexCore:
                 return False
             expanded.append(hit)
             return True
-
         anchor_ref = record_ref(story_anchor.document)
         if anchor_ref is None or not add_within_budget(story_anchor):
             return hits
@@ -1375,7 +1146,6 @@ class _RecallIndexCore:
         while queue and len(expanded) < hit_limit:
             anchor_ref, anchor_hit = queue.pop(0)
             anchor_time = midpoint(anchor_hit.document)
-
             def temporal_distance(record_id: str) -> tuple[float, int, str]:
                 target_docs = documents_by_record[record_id]
                 distance = min(abs(midpoint(item) - anchor_time) for item in target_docs)
@@ -1384,24 +1154,19 @@ class _RecallIndexCore:
                     default=len(ranked),
                 )
                 return distance, rank, record_id
-
             for target_ref in sorted(eligible_relations.get(anchor_ref, ()), key=temporal_distance):
                 if target_ref in seen_records:
                     continue
                 seen_records.add(target_ref)
                 target_hit = linked_hit(target_ref)
                 if not add_within_budget(target_hit):
-                    # Adding more material can only reduce the remaining byte
-                    # budget, so do not retry this target through another edge.
                     continue
                 additions += 1
                 queue.append((target_ref, target_hit))
                 if len(expanded) >= hit_limit:
                     break
-
         if additions == 0:
             return hits
-
         story_record_ids = {
             ref for item in expanded if (ref := record_ref(item.document)) is not None
         }
@@ -1415,17 +1180,14 @@ class _RecallIndexCore:
             if add_within_budget(hit):
                 story_document_ids.add(hit.document.document_id)
         return tuple(expanded)
-
     def _normalize_vector(self, value: tuple[float, ...]) -> tuple[float, ...]:
         if len(value) != self._embedding.dimensions:
             raise ValueError("recall embedding dimensions do not match the adapter")
         if any(not isinstance(item, (int, float)) or not math.isfinite(item) for item in value):
             raise ValueError("recall embedding contains a non-finite value")
         values = tuple(float(item) for item in value)
-        # Keep cheap local feature hashes from evicting the large BGE vectors.
         normalize = _unit_vector if len(values) >= 512 else _unit_vector.__wrapped__
         return normalize(values)
-
     @staticmethod
     def _eligible(document: RecallDocument, query: RecallQuery) -> bool:
         if query.automatic_attention is not None and not automatic_attention_eligible(document):
@@ -1437,9 +1199,6 @@ class _RecallIndexCore:
             return False
         story = document.prehistory.story if document.prehistory is not None else None
         if query.knowledge_as_of is not None:
-            # A broad acquisition interval is definitely available only at its
-            # upper bound. Current thoughts/live facts lack historical knowledge
-            # provenance and cannot fill this restricted historical perspective.
             if story is None or story.known_until > query.knowledge_as_of:
                 return False
         if story is not None and story.known_until > query.at:
@@ -1478,27 +1237,17 @@ class _RecallIndexCore:
             ):
                 return False
         return True
-
-
 @dataclass(frozen=True)
 class _SearchBasis:
     eligible: tuple
     features: dict
     lexical_scores: tuple[int, ...]
-
-
 class _SharedSearchPreparation:
-    """At most four exact queries over one immutable document generation.
-
-    No provider work runs while this lock is held. Semantic and local lanes
-    keep separate vectors/results; only their common read computation is shared.
-    """
     def __init__(self, documents):
         self.documents = documents
         self._cacheable = None
         self._entries = OrderedDict()
         self._lock = threading.RLock()
-
     def get(self, core, query, rows):
         if (len(rows) != len(self.documents)
                 or any(document is not original for (document, _), original in zip(rows, self.documents))):
@@ -1516,13 +1265,8 @@ class _SharedSearchPreparation:
                     self._entries.popitem(last=False)
             self._entries.move_to_end(key)
             return self._entries[key]
-
-
 class RecallIndexSnapshot:
-    """Immutable process-local search view for one exact ledger cursor."""
-
     __slots__ = ("_core", "_cursor", "_rows", "_preparation")
-
     def __init__(
         self,
         *,
@@ -1535,48 +1279,34 @@ class RecallIndexSnapshot:
         self._cursor = cursor
         self._rows = rows
         self._preparation = _preparation or _SharedSearchPreparation(tuple(d for d, _ in rows))
-
     @property
     def policy_version(self) -> str:
         return self._core.policy_version
-
     @property
     def cursor(self) -> RecallCursor:
         return self._cursor
-
     @property
     def documents(self) -> tuple[RecallDocument, ...]:
         return tuple(document for document, _ in self._rows)
-
     def search(self, query: RecallQuery) -> RecallResult:
         return self._core._search(
             query=query,
             cursor=self._cursor,
             rows=self._rows, preparation=self._preparation,
         )
-
     def restrict_document_ids(self, document_ids: frozenset[str]) -> "RecallIndexSnapshot":
-        """Search a narrower authorized corpus before ranking and byte limits.
-
-        Keep the same pin, vectors and search policy. Query-level actor, time
-        and privacy checks still apply; this cannot grant document authority.
-        """
         return RecallIndexSnapshot(core=self._core, cursor=self.cursor,
             rows=tuple(row for row in self._rows if row[0].document_id in document_ids))
-
     def with_query_embedding(self, embedding: RecallEmbedding) -> "RecallIndexSnapshot":
-        """Reuse immutable document rows with a query-only embedding adapter."""
         if embedding.dimensions != self._core._embedding.dimensions:
             raise ValueError("query embedding dimensions differ from prepared index")
         return RecallIndexSnapshot(
             core=_RecallIndexCore(embedding=embedding, policy_version=self.policy_version),
             cursor=self.cursor, rows=self._rows, _preparation=self._preparation,
         )
-
     def search_with_diagnostics(
         self, query: RecallQuery,
     ) -> tuple[RecallResult, RecallSearchDiagnostic]:
-        """Run the exact search with an in-memory, non-replayable stage trace."""
         diagnostic: list[RecallSearchDiagnostic] = []
         result = self._core._search(
             query=query,
@@ -1587,16 +1317,7 @@ class RecallIndexSnapshot:
         if len(diagnostic) != 1:
             raise RuntimeError("recall diagnostic capture did not produce one stage trace")
         return result, diagnostic[0]
-
-
 class IncrementalSemanticRecallIndex:
-    """Prepared semantic rows over exact, freshly authorized Context snapshots.
-
-    Reuses arithmetic and text vectors only. Membership, metadata and source
-    bindings always come from the supplied immutable snapshot. The persistent
-    embedding adapter owns restart recovery, budget and provider identity.
-    """
-
     def __init__(self, embedding: RecallEmbedding) -> None:
         self._embedding = embedding
         self._identity = (embedding.version, embedding.dimensions)
@@ -1607,22 +1328,15 @@ class IncrementalSemanticRecallIndex:
         self._prepared = 0
         self._reused = 0
         self._last_report: dict[str, object] = {"status": "unprepared"}
-
     def close(self) -> None:
-        """Stop after the in-flight provider batch; its owner joins active calls."""
         self._closing.set()
-
     def health(self) -> dict[str, object]:
-        # Reports are replaced atomically, never mutated after publication.
-        # Monitoring must not acquire the provider/normalization lock.
         return {**self._last_report, "prepared_snapshots": self._prepared,
                 "reused_snapshots": self._reused,
                 "resident_vectors": len(self._vectors)}
-
     def _check_open(self) -> None:
         if self._closing.is_set():
             raise RecallEmbeddingUnavailable("semantic_index_closed")
-
     def prepare(
         self, snapshot: RecallIndexSnapshot, *, query_texts: tuple[str, ...] = (),
     ) -> tuple[RecallIndexSnapshot, tuple[tuple[float, ...], ...]]:
@@ -1635,8 +1349,6 @@ class IncrementalSemanticRecallIndex:
             texts = tuple(dict.fromkeys(d.retrieval_text or d.text for d in documents
                                         if not d.context_only))
             missing = tuple(t for t in texts if t not in self._vectors) if prepared is None else ()
-            # Bounded batches persist completed progress in SQLite even if a
-            # later batch fails. Cold small queries still use one round-trip.
             core = _RecallIndexCore(embedding=self._embedding, policy_version=snapshot.policy_version)
             self._last_report = {"status": "preparing", "cursor": snapshot.cursor.model_dump(),
                                  "documents": len(documents), "pending_texts": len(missing)}
@@ -1659,8 +1371,6 @@ class IncrementalSemanticRecallIndex:
                 self._vectors.update(zip(remaining, normalized, strict=True))
                 query_vectors = tuple(values[len(remaining):])
                 self._check_open()
-                # Validate queries too, without changing their precision before
-                # the existing balanced-attention normalization is applied.
                 for v in query_vectors:
                     core._normalize_vector(v)
                 if prepared is None:
@@ -1687,10 +1397,6 @@ class IncrementalSemanticRecallIndex:
                     if isinstance(exc, RecallEmbeddingUnavailable) else type(exc).__name__)}
                 raise
             finally:
-                # Bound cache memory independently of model dimension while
-                # keeping at least the active corpus resident so consecutive
-                # turns do not FIFO-evict and re-embed hundreds of unchanged
-                # documents.
                 limit = min(
                     16384,
                     max(
@@ -1701,14 +1407,11 @@ class IncrementalSemanticRecallIndex:
                 )
                 while len(self._vectors) > limit:
                     self._vectors.popitem(last=False)
-
-
 class InMemoryRecallIndex(_RecallIndexCore):
     def __init__(self, *, embedding: RecallEmbedding, policy_version: str | None = None) -> None:
         super().__init__(embedding=embedding, policy_version=policy_version)
         self._cursor: RecallCursor | None = None
         self._rows: tuple[tuple[RecallDocument, tuple[float, ...]], ...] = ()
-
     def rebuild(
         self,
         *,
@@ -1730,12 +1433,10 @@ class InMemoryRecallIndex(_RecallIndexCore):
             document_count=len(materialized),
             sqlite_changes=0,
         )
-
     def search(self, query: RecallQuery) -> RecallResult:
         if self._cursor is None:
             raise ValueError("recall index has not been built")
         return self._search(query=query, cursor=self._cursor, rows=self._rows)
-
     def snapshot(self) -> RecallIndexSnapshot:
         if self._cursor is None:
             raise ValueError("recall index has not been built")
@@ -1744,8 +1445,6 @@ class InMemoryRecallIndex(_RecallIndexCore):
             cursor=self._cursor,
             rows=self._rows,
         )
-
-
 @dataclass(frozen=True)
 class _StoredRecallRow:
     document_json: str
@@ -1753,11 +1452,7 @@ class _StoredRecallRow:
     vector_json: str
     origin: RecallDocument | None = None
     document: RecallDocument | None = None
-
-
 class SQLiteRecallIndex(_RecallIndexCore):
-    """Disposable SQLite adapter; deleting its rows loses no World authority."""
-
     def __init__(
         self,
         *,
@@ -1811,12 +1506,8 @@ class SQLiteRecallIndex(_RecallIndexCore):
                 );
                 """
             )
-
             self._install_generation_tracking()
-
     def _install_generation_tracking(self):
-        # Derived-table revisions change only when this index changes. A World
-        # append on another connection is not reason to reload unchanged rows.
         self._connection.execute("""CREATE TABLE IF NOT EXISTS world_v2_recall_generations (
             world_id TEXT PRIMARY KEY, revision INTEGER NOT NULL)""")
         for table in ("world_v2_recall_documents", "world_v2_recall_index_heads"):
@@ -1824,8 +1515,6 @@ class SQLiteRecallIndex(_RecallIndexCore):
                 extra = ("""INSERT INTO world_v2_recall_generations VALUES (OLD.world_id, 1)
                     ON CONFLICT(world_id) DO UPDATE SET revision=revision+1;"""
                     if operation == "UPDATE" else "")
-                # UPDATE increments twice (old/new). This also tracks a moved
-                # world_id without relying on cooperative external writers.
                 self._connection.execute(f"""CREATE TRIGGER IF NOT EXISTS
                     {table}_generation_{operation.lower()} AFTER {operation} ON {table}
                     BEGIN
@@ -1833,15 +1522,12 @@ class SQLiteRecallIndex(_RecallIndexCore):
                         ON CONFLICT(world_id) DO UPDATE SET revision=revision+1;
                         {extra}
                     END""")
-
     def _generation(self):
         row = self._connection.execute(
             "SELECT revision FROM world_v2_recall_generations WHERE world_id=?", (self._world_id,),
         ).fetchone()
         return int(row[0]) if row else 0
-
     def _read_current(self):
-        # Stamp, head and cold rows belong to ONE short SQLite read snapshot.
         self._connection.execute("BEGIN")
         try:
             generation = self._generation()
@@ -1870,13 +1556,10 @@ class SQLiteRecallIndex(_RecallIndexCore):
         except BaseException:
             self._connection.execute("ROLLBACK")
             raise
-
     def _publish_prepared(self, generation, entries, cursor):
         rows = tuple((entry.document or _decode_snapshot_document(entry.document_json), entry.vector)
                      for _, entry in sorted(entries.items()))
         snapshot = RecallIndexSnapshot(core=self, cursor=cursor, rows=rows)
-        # Cache capacity never truncates source coverage; a large corpus keeps
-        # the complete snapshot and takes the ordinary cold preparation path.
         size = sum(len(e.document_json.encode()) + len(e.vector_json.encode())
                    + 32 * len(e.vector) for e in entries.values())
         if len(entries) <= 16384 and size <= 64 * 1024 * 1024:
@@ -1888,7 +1571,6 @@ class SQLiteRecallIndex(_RecallIndexCore):
             self._prepared_generation = None
             self._prepared_snapshot = None
         return snapshot
-
     def rebuild(self, *, cursor: RecallCursor, documents: tuple[RecallDocument, ...]) -> RecallRebuildReport:
         with self._guard:
             for _ in range(3):
@@ -1896,7 +1578,6 @@ class SQLiteRecallIndex(_RecallIndexCore):
                 if result is not None:
                     return result
             raise ValueError("recall index changed during preparation")
-
     def _rebuild_current(self, *, cursor, documents):
         generation, head, reusable = self._read_current()
         ordered = tuple(sorted(documents, key=lambda item: item.document_id))
@@ -1917,10 +1598,6 @@ class SQLiteRecallIndex(_RecallIndexCore):
             if (
                 (reusable[item.document_id].document_json if item.document_id in reusable else "")
                 != document_jsons[item.document_id]
-                # A recoverable provider outage materializes a zero vector so
-                # lexical/temporal/structured recall remains available.  Do
-                # not cache that degraded vector as if it were a completed
-                # semantic embedding; the next refresh gets another chance.
                 or not any(reusable[item.document_id].vector)
             )
         )
@@ -1954,8 +1631,6 @@ class SQLiteRecallIndex(_RecallIndexCore):
             )
             for document, vector in rows
         }
-        # Exact canonical list encoding, without serializing every unchanged
-        # float vector again or constructing a second whole-corpus object.
         hasher = hashlib.sha256()
         hasher.update(b"[")
         for ordinal, (document, _) in enumerate(rows):
@@ -1972,8 +1647,6 @@ class SQLiteRecallIndex(_RecallIndexCore):
             document.document_id: _StoredRecallRow(
                 document_jsons[document.document_id], vector, vector_jsons[document.document_id],
                 document if immutable_material(document) else None,
-                # Preserve the old snapshot's schema validation, including
-                # model_copy() inputs which may bypass constructor validation.
                 _decode_snapshot_document(document_jsons[document.document_id]),
             ) for document, vector in rows
         }
@@ -1994,8 +1667,6 @@ class SQLiteRecallIndex(_RecallIndexCore):
                 if self._generation() != generation:
                     self._connection.execute("ROLLBACK")
                     return None
-                # If the index version changed, no old vector was reusable;
-                # clear old rows so removals are still exact.
                 if head is None or str(head[3]) != self._index_version:
                     self._connection.execute("DELETE FROM world_v2_recall_documents WHERE world_id=?",
                                              (self._world_id,))
@@ -2042,13 +1713,10 @@ class SQLiteRecallIndex(_RecallIndexCore):
             mode="documents_changed" if head is None or str(head[3]) != self._index_version
                 or str(head[4]) != set_hash else "cursor_only",
             document_count=len(rows),
-            # Retain the established diagnostic count, excluding revision metadata.
             sqlite_changes=self._connection.total_changes-changes_before-(updated_generation-generation),
         )
-
     def search(self, query: RecallQuery) -> RecallResult:
         return self.snapshot().search(query)
-
     def snapshot(self) -> RecallIndexSnapshot:
         with self._guard:
             generation, head, rows = self._read_current()
@@ -2062,7 +1730,6 @@ class SQLiteRecallIndex(_RecallIndexCore):
                     and self._prepared_snapshot.cursor == cursor):
                 return self._prepared_snapshot
             return self._publish_prepared(generation, rows, cursor)
-
     def close(self) -> None:
         self._prepared_rows = {}
         self._prepared_snapshot = None
@@ -2071,40 +1738,22 @@ class SQLiteRecallIndex(_RecallIndexCore):
         close_embedding = getattr(self._embedding, "close", None)
         if callable(close_embedding):
             close_embedding()
-
-
 def canonical_recall_document(document: RecallDocument) -> RecallDocument:
-    """Use one canonical parsed object for the producer and SQLite snapshot.
-
-    The ordinary JSON/schema round trip still runs; interning its result
-    avoids retaining a second deep source/story model tree per document.
-    """
     return _decode_snapshot_document(_canonical_json(document.model_dump(mode="json")))
-
-
 @lru_cache(maxsize=16384)
 def _decode_snapshot_document(document_json: str) -> RecallDocument:
-    """Decode exact stored bytes only; rows/cursor are still read each time."""
     return RecallDocument.model_validate_json(document_json)
-
-
 @lru_cache(maxsize=16384)
 def _decode_snapshot_vector(embedding_json: str) -> tuple[float, ...]:
     return tuple(float(item) for item in json.loads(embedding_json))
-
-
 @lru_cache(maxsize=16384)
 def _canonical_snapshot_vector(embedding_json: str) -> str:
     return _canonical_json(_decode_snapshot_vector(embedding_json))
-
-
 def _lexical_feature_spans(text: str) -> tuple[tuple[int, int, str], ...]:
-    """The existing normalized features with their exact query coordinates."""
     normalized = unicodedata.normalize("NFKC", text).casefold()
     spans: list[tuple[int, int, str]] = []
     run_start = 0
     kind: str | None = None
-
     def flush(end: int) -> None:
         if kind == "cjk":
             for width in (2, 3):
@@ -2112,7 +1761,6 @@ def _lexical_feature_spans(text: str) -> tuple[tuple[int, int, str], ...]:
                              for offset in range(run_start, end - width + 1))
         elif kind == "word" and end - run_start >= 3:
             spans.append((run_start, end, normalized[run_start:end]))
-
     for offset, character in enumerate(normalized):
         codepoint = ord(character)
         next_kind = (
@@ -2131,8 +1779,6 @@ def _lexical_feature_spans(text: str) -> tuple[tuple[int, int, str], ...]:
             run_start, kind = offset, next_kind
     flush(len(normalized))
     return tuple(spans)
-
-
 _TOPICAL_LEXICAL_STOP_TERMS = _GENERIC_CONVERSATIONAL_NGRAMS | frozenset({
     "为什么", "为什", "那件", "件事", "那件事", "下午", "上午", "晚上", "昨晚", "早上",
     "心里", "没数", "突然", "么突", "么突然", "里没", "还不", "不是", "是因", "因为",
@@ -2142,8 +1788,6 @@ _TOPICAL_LEXICAL_STOP_TERMS = _GENERIC_CONVERSATIONAL_NGRAMS | frozenset({
 })
 _GRAMMATICAL_PARTICLE_CHARS = tuple("的了吗呢吧啊呀")
 _PRONOUN_BOUNDARY_CHARS = ("我", "你", "他", "她", "咱")
-
-
 def _topical_lexical_feature_spans(text: str) -> tuple[tuple[int, int, str], ...]:
     raw_spans = _lexical_feature_spans(text)
     filtered = tuple(
@@ -2166,17 +1810,10 @@ def _topical_lexical_feature_spans(text: str) -> tuple[tuple[int, int, str], ...
         )
     )
     return filtered or raw_spans
-
-
-# The associative reader and ranked index use the same normalized n-grams.
-# Share one byte-bounded cache instead of retaining the same strings twice.
 _lexical_features = _text_recall_features
-
-
 def _matched_query_groups(
     spans: tuple[tuple[int, int, str], ...], document: frozenset[str],
 ) -> tuple[tuple[int, int, frozenset[str]], ...]:
-    """Connected overlapping matches; adjacent independent spans stay separate."""
     groups: list[tuple[int, int, frozenset[str]]] = []
     start, end, terms = -1, -1, set()
     for left, right, term in sorted(span for span in spans if span[2] in document):
@@ -2189,29 +1826,14 @@ def _matched_query_groups(
     if terms:
         groups.append((start, end, frozenset(terms)))
     return tuple(groups)
-
-
 def _independent_match_terms(
     spans: tuple[tuple[int, int, str], ...], document: frozenset[str], weights: dict[str, float],
 ) -> frozenset[str]:
-    """One rarity contribution per overlapping query span, without stopwords.
-
-    Repeated copies of a cue also count once. The strongest term represents
-    each connected overlap group; no phrase is assigned semantic importance.
-    """
     return frozenset(max(terms, key=lambda term: (weights[term], len(term), term))
                      for _, _, terms in _matched_query_groups(spans, document))
-
-
 def _corpus_lexical_scores(
     query_text: str, documents: tuple[frozenset[str], ...],
 ) -> tuple[int, ...]:
-    """Saturating independent-cue rarity plus exact query coverage.
-
-    Overlapping n-grams from one phrase are correlated evidence. Count the
-    strongest match per overlap group, preserving full-query coverage and
-    distinct separated cues. Frequencies use eligible documents only.
-    """
     spans = _lexical_feature_spans(query_text)
     query = frozenset(term for _, _, term in spans)
     topical_query = frozenset(term for _, _, term in _topical_lexical_feature_spans(query_text))
@@ -2234,31 +1856,21 @@ def _corpus_lexical_scores(
         coverage = sum(len(term) ** 2 for term in overlap) / query_weight
         scores.append(round(10_000 * max(coverage, evidence / (evidence + 1.0))))
     return tuple(scores)
-
-
 def _cosine(left: tuple[float, ...], right: tuple[float, ...]) -> float:
     if len(left) != len(right):
         raise ValueError("recall vectors use different dimensions")
     return sum(map(mul, left, right))
-
-
 def _structured_score(query_refs: tuple[str, ...], document_refs: tuple[str, ...]) -> int:
     if not query_refs or not document_refs:
         return 0
     overlap = len(set(query_refs) & set(document_refs))
     return min(10_000, round(overlap / len(set(query_refs)) * 10_000))
-
-
 def _occurrence_intervals(document: RecallDocument) -> tuple[tuple[datetime, datetime], ...]:
     story = document.prehistory.story if document.prehistory is not None else None
     if story is not None:
-        # Unknown source occurrence remains unknown. No substitution of the
-        # later acquisition date; multiple events keep separate intervals.
         return tuple((block.occurred_from, block.occurred_until) for block in story.blocks
                      if block.occurred_from is not None)
     return ((document.occurred_from, document.occurred_to or document.occurred_from),)
-
-
 def _temporal_score(query: RecallQuery, document: RecallDocument) -> int:
     intervals = tuple((start, end) for start, end in _occurrence_intervals(document)
                       if (query.occurred_from is None or end >= query.occurred_from)
@@ -2267,10 +1879,6 @@ def _temporal_score(query: RecallQuery, document: RecallDocument) -> int:
         return 0
     start, end = max(intervals, key=lambda interval: interval[1])
     if document.prehistory is not None:
-        # A historical dating window is not evidence that the remembered
-        # occurrence happened at its newest possible instant. Average the
-        # existing accessibility decay over that window; this is an index
-        # prior, never a new occurrence date or a character decision.
         return _historical_window_accessibility(
             youngest_days=max(0.0, (query.at - end).total_seconds() / 86_400),
             oldest_days=max(0.0, (query.at - start).total_seconds() / 86_400),
@@ -2279,28 +1887,16 @@ def _temporal_score(query: RecallQuery, document: RecallDocument) -> int:
         0.0,
         (query.at - end).total_seconds(),
     )
-    # Smooth 30-day accessibility decay; validity is handled separately.
     return max(500, round(10_000 / (1 + distance_seconds / (30 * 86_400))))
-
-
 def _historical_window_accessibility(*, youngest_days: float, oldest_days: float) -> int:
-    """Uniform window average of max(500, 10000 / (1 + age / 30)).
-
-    The uniform prior expresses absent finer timing information, not a claim
-    about when the event occurred. Point dates retain the previous policy.
-    log1p of the interval width avoids subtracting nearly equal logarithms.
-    """
     young, old = youngest_days / 30, oldest_days / 30
     width = old - young
     if width <= 1e-9:
         return max(500, round(10_000 / (1 + young)))
-    # The existing curve reaches its 500 floor at age 570 days (19 units).
     curved_width = min(old, 19.0) - min(young, 19.0)
     area = 10_000 * math.log1p(curved_width / (1 + min(young, 19.0)))
     area += 500 * max(0.0, old - max(young, 19.0))
     return max(500, min(10_000, round(area / width)))
-
-
 def _accessibility_offset(*, seed: str, document_id: str) -> int:
     raw = hashlib.sha256(
         _canonical_json(
@@ -2312,8 +1908,6 @@ def _accessibility_offset(*, seed: str, document_id: str) -> int:
         ).encode("utf-8")
     ).digest()
     return int.from_bytes(raw[:2], "big") % 401 - 200
-
-
 def recall_query_hash(*, index_version: str, query: RecallQuery) -> str:
     return _digest(
         {
@@ -2322,8 +1916,6 @@ def recall_query_hash(*, index_version: str, query: RecallQuery) -> str:
             "query": query.model_dump(mode="json"),
         }
     )
-
-
 def recall_result_hash(
     *,
     query_hash: str,
@@ -2337,8 +1929,6 @@ def recall_result_hash(
             "hits": hit_values,
         }
     )
-
-
 __all__ = [
     "InMemoryRecallIndex",
     "RECALL_INDEX_POLICY_VERSION",

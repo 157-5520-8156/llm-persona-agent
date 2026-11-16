@@ -1,22 +1,10 @@
-"""Deterministic ingress lifecycle for source-bound interaction appraisal.
-
-This module does not interpret a message and does not mutate a ledger.  It
-only derives the open/claim events for the one appraisal opportunity owned by
-an already committed incoming Observation.  Runtime remains the only caller
-that commits those events under its per-world orchestration lock.
-"""
-
 from __future__ import annotations
-
 from datetime import timedelta
 import hashlib
 import json
-
 from .batch_invariants import interaction_appraisal_trigger_identity
 from .event_identity import domain_idempotency_key
 from .schemas import ClaimLease, Observation, TriggerProcess, WorldEvent
-
-
 INTERACTION_APPRAISAL_TRIGGER_VERSION = "interaction-appraisal-trigger.2"
 CHARACTER_INTERIOR_INBOUND_ATTEMPT_PREFIX = "attempt:character-interior-inbound:"
 DEFAULT_INTERACTION_APPRAISAL_LEASE_SECONDS = 120
@@ -27,19 +15,13 @@ INTERACTION_APPRAISAL_PROPOSAL_ID_PREFIXES = (
 INTERACTION_APPRAISAL_FOLDED_OUTCOME = (
     "interaction-appraisal:folded-into-newer-inbound"
 )
-
-
 class InteractionAppraisalTriggerError(ValueError):
     """Stable invalid-authority failure for interaction trigger derivation."""
-
-
 def is_interaction_appraisal_audit(
     audit: object,
     *,
     trigger_ref: str | None = None,
 ) -> bool:
-    """Classify the installed appraisal proposal family at one source event."""
-
     return (
         getattr(audit, "proposal_kind", None) == "decision"
         and (
@@ -49,17 +31,11 @@ def is_interaction_appraisal_audit(
         and isinstance((proposal_id := getattr(audit, "proposal_id", None)), str)
         and proposal_id.startswith(INTERACTION_APPRAISAL_PROPOSAL_ID_PREFIXES)
     )
-
-
 def _digest(value: object) -> str:
     encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     return hashlib.sha256(encoded).hexdigest()
-
-
 def _event_id(*, role: str, world_id: str, trigger_id: str, attempt_id: str) -> str:
     return f"event:interaction-appraisal:{role}:{_digest((world_id, trigger_id, attempt_id, role))}"
-
-
 def _attempt_id(*, world_id: str, trigger_id: str, observation_event: WorldEvent) -> str:
     return CHARACTER_INTERIOR_INBOUND_ATTEMPT_PREFIX + _digest(
         {
@@ -70,8 +46,6 @@ def _attempt_id(*, world_id: str, trigger_id: str, observation_event: WorldEvent
             "observation_payload_hash": observation_event.payload_hash,
         }
     )
-
-
 def interaction_appraisal_trigger_events(
     *,
     observation: Observation,
@@ -79,13 +53,6 @@ def interaction_appraisal_trigger_events(
     owner_id: str,
     lease_seconds: int = DEFAULT_INTERACTION_APPRAISAL_LEASE_SECONDS,
 ) -> tuple[WorldEvent, WorldEvent]:
-    """Derive the exact open then claim events for one observed user message.
-
-    The pair intentionally has no model output and no domain mutation.  A
-    caller may safely retry it because both event identities and idempotency
-    keys bind the committed Observation envelope.
-    """
-
     if not owner_id:
         raise InteractionAppraisalTriggerError("interaction appraisal owner is required")
     if lease_seconds <= 0:
@@ -98,7 +65,6 @@ def interaction_appraisal_trigger_events(
         or observation_event.created_at != observation.created_at
     ):
         raise InteractionAppraisalTriggerError("observation does not match committed authority")
-
     trigger_id = interaction_appraisal_trigger_identity(
         observation.world_id, observation.observation_id
     )
@@ -158,22 +124,12 @@ def interaction_appraisal_trigger_events(
             )
         )
     return events[0], events[1]
-
-
 def interaction_appraisal_folded_event(
     *,
     process: TriggerProcess,
     superseding_observation: Observation,
     superseding_observation_event: WorldEvent,
 ) -> WorldEvent:
-    """Fold an unanswered burst fragment into the newer conversational moment.
-
-    The newer Observation is durable authority for the fold.  Original
-    messages remain immutable World evidence; only the redundant appraisal
-    opportunity is terminalized, so the newest appraisal can read the whole
-    recent-dialogue packet once.
-    """
-
     lease = process.claim_lease
     if (
         process.process_kind != "interaction_appraisal"
@@ -205,9 +161,6 @@ def interaction_appraisal_folded_event(
         "runtime_outcome_ref": INTERACTION_APPRAISAL_FOLDED_OUTCOME,
         "superseding_observation_event_ref": superseding_observation_event.event_id,
     }
-    # Generic TriggerProcessCompleted events intentionally have no installed
-    # domain codec.  Bind this completion to the claimed attempt exactly as
-    # the other trigger runtimes do.
     identity = "world-v2:interaction-appraisal:completion:" + _digest(
         [
             superseding_observation.world_id,
@@ -231,8 +184,6 @@ def interaction_appraisal_folded_event(
         idempotency_key=identity,
         payload=payload,
     )
-
-
 __all__ = [
     "DEFAULT_INTERACTION_APPRAISAL_LEASE_SECONDS",
     "INTERACTION_APPRAISAL_FOLDED_OUTCOME",

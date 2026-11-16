@@ -1,21 +1,7 @@
-"""Pure `.16.0` AttentionAuthority reducer and expiry-due validator.
-
-DORMANT — no producer: no production ledger holds a committed
-``V2Attention*`` event and no runtime constructs these payloads (the tests
-guard replay semantics only).  Production instead exposes raw pinned time,
-activity/availability and Affect sources to the role model; it does not derive
-phone presence or reply timing.  Before wiring a character-owned producer,
-read the Producer-First Authority rule in
-CONTEXT.md and record the activation verdict in
-``configs/mechanism_closure.yaml`` (``v16-situation-constituents``).
-"""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
-
 from .actor_authority_reducers import ACTOR_AUTHORITY_V2_POLICY_DIGEST
 from .attention_authority_events import (
     V2AttentionChangedPayload,
@@ -52,8 +38,6 @@ from .schemas import (
     plan_authority_binding_hash,
     plan_authority_projection_hash,
 )
-
-
 V2_ATTENTION_POLICY_REFS = ("policy:v2-attention-authority.1",)
 V2_ATTENTION_POLICY_VERSION = "v2-attention-authority-policy.1"
 V2_ATTENTION_OPERATOR_OPERATION = "v2_attention_governance"
@@ -82,7 +66,6 @@ _POLICY_ARTIFACT = {
 V2_ATTENTION_POLICY_DIGEST = hashlib.sha256(
     json.dumps(_POLICY_ARTIFACT, sort_keys=True, separators=(",", ":")).encode()
 ).hexdigest()
-
 ATTENTION_EXPIRY_POLICY_VERSION = "attention-expiry-policy.1"
 _EXPIRY_POLICY = {
     "version": ATTENTION_EXPIRY_POLICY_VERSION,
@@ -93,7 +76,6 @@ _EXPIRY_POLICY = {
 ATTENTION_EXPIRY_POLICY_DIGEST = hashlib.sha256(
     json.dumps(_EXPIRY_POLICY, sort_keys=True, separators=(",", ":")).encode()
 ).hexdigest()
-
 _PRIVACY_RANK = {
     "public": 0,
     "shareable": 1,
@@ -101,8 +83,6 @@ _PRIVACY_RANK = {
     "private": 3,
     "withhold": 4,
 }
-
-
 def reduce_v2_attention(
     attentions: tuple[V2AttentionProjection, ...],
     history: tuple[V2AttentionTransitionProjection, ...],
@@ -117,15 +97,9 @@ def reduce_v2_attention(
     world_occurrences: tuple[WorldOccurrenceProjection, ...] = (),
     triggers: tuple[TriggerProcess, ...] = (),
 ) -> tuple[tuple[V2AttentionProjection, ...], tuple[V2AttentionTransitionProjection, ...]]:
-    """Apply one exact accepted mutation without changing any other domain."""
-
-    # Reducers are an authority boundary.  Do not trust callers to have reached
-    # us through Pydantic construction: model_copy and replay adapters can hand
-    # us an instance whose nested validators never ran.
     payload = V2AttentionChangedPayload.model_validate(
         payload.model_dump(mode="python")
     )
-
     require_attention_event_operation(event_type=event_type, operation=payload.operation)
     if payload.accepted_change_hash != v2_attention_mutation_hash(payload) or (
         payload.evidence_refs != v2_attention_evidence_refs(payload)
@@ -165,7 +139,6 @@ def reduce_v2_attention(
     )
     if not lane_is_exact:
         raise ValueError("Attention operation, authority lane, and cause are not exact")
-
     after = payload.attention_after
     if (
         after.origin.accepted_event_ref != event_id
@@ -192,7 +165,6 @@ def reduce_v2_attention(
     if len(matches) > 1:
         raise ValueError("actor has duplicate Attention heads")
     current = matches[0] if matches else None
-
     if payload.operation == "establish":
         _resolve_operator(
             payload.cause_authority,
@@ -250,7 +222,6 @@ def reduce_v2_attention(
             actor_authorities=actor_authorities,
             logical_time=logical_time,
         )
-
     focus_privacy = _resolve_focus(
         after,
         pinned_world_revision=payload.evaluated_world_revision,
@@ -261,7 +232,6 @@ def reduce_v2_attention(
     )
     prior_privacy = current.values.privacy_class if current is not None else "public"
     _require_privacy(after.values.privacy_class, prior_privacy, focus_privacy)
-
     updated = tuple(
         sorted(
             (*(item for item in attentions if item.actor_ref != after.actor_ref), after),
@@ -289,8 +259,6 @@ def reduce_v2_attention(
         ),
     )
     return updated, (*history, transition)
-
-
 def _validate_current(
     current: V2AttentionProjection | None, payload: V2AttentionChangedPayload
 ) -> None:
@@ -304,13 +272,9 @@ def _validate_current(
         or after.updated_at < current.updated_at
     ):
         raise ValueError("Attention before image or entity revision is stale")
-
-
 def _focus_identity(projection: V2AttentionProjection) -> tuple[str | None, str | None]:
     binding = projection.values.focus_binding
     return (binding.kind if binding is not None else None, projection.values.focus_ref)
-
-
 def _validate_change_chronology(
     current: V2AttentionProjection, after: V2AttentionProjection, logical_time: datetime
 ) -> None:
@@ -321,13 +285,9 @@ def _validate_change_chronology(
     expected_since = logical_time if identity_changed else current.values.since
     if after.values.since != expected_since or after.values.since > logical_time:
         raise ValueError("Attention since does not follow mode/focus identity")
-
-
 def _validate_normal_expiry(after: V2AttentionProjection, logical_time: datetime) -> None:
     if after.values.expires_at is not None and after.values.expires_at <= logical_time:
         raise ValueError("ordinary Attention expiry must be after updated_at")
-
-
 def _resolve_focus(
     after: V2AttentionProjection,
     *,
@@ -404,13 +364,7 @@ def _resolve_focus(
             raise ValueError("Attention occurrence focus is not exact current active authority")
         return source.visibility
     assert isinstance(binding, TriggerAttentionFocusBinding)
-    # TriggerProcess v2.1 has no actor authority field.  Exact ref/hash/state
-    # therefore cannot prove that a trigger belongs to this Attention actor.
-    # Keep the wire member for a future schema bundle, but fail closed until a
-    # typed actor binding is installed in the shared TriggerProcess contract.
     raise ValueError("attention_trigger_focus_authority_not_installed")
-
-
 def _resolve_attention_intention(
     cause: object,
     *,
@@ -436,8 +390,6 @@ def _resolve_attention_intention(
     ):
         raise ValueError("internal intention cannot authorize Attention change")
     return max((basis.privacy_class, basis.rationale.privacy_class), key=_PRIVACY_RANK.__getitem__)
-
-
 def _resolve_operator(
     cause: object,
     *,
@@ -483,8 +435,6 @@ def _resolve_operator(
         or cause.authority_policy_digest != authority.policy_digest
     ):
         raise ValueError("Attention operator cause lacks active exact ActorAuthority")
-
-
 def _validate_compensation(
     current: V2AttentionProjection,
     after: V2AttentionProjection,
@@ -564,8 +514,6 @@ def _validate_compensation(
     expected_values = target.values_before.model_copy(update={"privacy_class": required_privacy})
     if after.values == current.values or after.values != expected_values:
         raise ValueError("Attention compensation must restore prior values with privacy max")
-
-
 def _effective_lane(
     target: V2AttentionTransitionProjection,
     lineage: tuple[V2AttentionTransitionProjection, ...],
@@ -585,20 +533,14 @@ def _effective_lane(
     if current.authority_lane not in {"operator", "deliberative"}:
         raise ValueError("Attention compensation lineage has unsupported authority")
     return current.authority_lane
-
-
 def _require_privacy(actual: str, *sources: str) -> None:
     required = max(sources, key=_PRIVACY_RANK.__getitem__)
     if _PRIVACY_RANK[actual] < _PRIVACY_RANK[required]:
         raise ValueError("Attention privacy cannot weaken below its authority floor")
-
-
 def _digest(material: object) -> str:
     return hashlib.sha256(
         json.dumps(material, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 def attention_expiry_target_identity(
     *, world_id: str, actor_ref: str, attention_entity_revision: int
 ) -> str:
@@ -611,8 +553,6 @@ def attention_expiry_target_identity(
             "expiry_policy_digest": ATTENTION_EXPIRY_POLICY_DIGEST,
         }
     )
-
-
 def validate_attention_expiry_due(
     payload: V2AttentionExpiryDuePayload,
     *,
@@ -621,8 +561,6 @@ def validate_attention_expiry_due(
     current_logical_time: datetime,
     occupied_target_identities: tuple[str, ...] = (),
 ) -> str:
-    """Validate opening one due trigger; this never mutates the Attention head."""
-
     latest = resolve_latest_clock(
         clock_transition_history, current_logical_time=current_logical_time
     )

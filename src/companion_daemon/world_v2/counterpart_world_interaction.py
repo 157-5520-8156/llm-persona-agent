@@ -1,5 +1,4 @@
 """Bidirectional counterpart world interaction & studio snapshot for World v2.
-
 Provides:
 1. A durable counterpart interaction station (`world_v2_counterpart_interactions`)
    covering:
@@ -17,9 +16,7 @@ Provides:
    delivered bubbles, live affect episodes, appraisals, private impressions,
    active revisit/response intentions) and the C-position Cost Mini-Gauge.
 """
-
 from __future__ import annotations
-
 from datetime import UTC, datetime, timedelta
 import hashlib
 import json
@@ -27,7 +24,6 @@ from pathlib import Path
 import sqlite3
 from typing import Any
 from zoneinfo import ZoneInfo
-
 from .accepted_ledger_batch import AcceptedLedgerBatchIssuer
 from .dashboard_cost_meter import build_dashboard_cost_snapshot
 from .event_identity import domain_idempotency_key
@@ -49,9 +45,7 @@ from .schemas import (
     WorldOccurrenceProjection,
 )
 from .sqlite_ledger import SQLiteWorldLedger
-
 _SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
-
 _AFFECT_LABELS: dict[str, str] = {
     "warmth": "暖意",
     "joy": "开心",
@@ -62,7 +56,6 @@ _AFFECT_LABELS: dict[str, str] = {
     "anxiety": "挂心",
     "resentment": "别扭",
 }
-
 _REVISIT_KIND_LABELS: dict[str, str] = {
     "topic_open": "话还没聊透",
     "question_pending": "等着你的回答",
@@ -71,7 +64,6 @@ _REVISIT_KIND_LABELS: dict[str, str] = {
     "coordination_pending": "等着和你对一下时间",
     "reply_reconsideration": "还在想要不要再补一句",
 }
-
 _INTERACTION_PRESETS: tuple[dict[str, Any], ...] = (
     {
         "preset_id": "takeaway_bazirou",
@@ -104,16 +96,10 @@ _INTERACTION_PRESETS: tuple[dict[str, Any], ...] = (
         "eta_minutes": 30,
     },
 )
-
-
 def _utc_now() -> datetime:
     return datetime.now(UTC).replace(microsecond=0)
-
-
 def _iso_utc(dt: datetime) -> str:
     return dt.astimezone(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-
-
 def _parse_iso(value: str | None) -> datetime | None:
     if not value or not isinstance(value, str):
         return None
@@ -125,21 +111,15 @@ def _parse_iso(value: str | None) -> datetime | None:
         return parsed.astimezone(UTC)
     except ValueError:
         return None
-
-
 def _format_cn_time(value: str | None) -> str:
     dt = _parse_iso(value)
     if dt is None:
         return value or "—"
     local = dt.astimezone(_SHANGHAI_TZ)
     return local.strftime("%m-%d %H:%M")
-
-
 def _digest(parts: list[str]) -> str:
     payload = json.dumps(parts, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
-
-
 def _ensure_schema(conn: sqlite3.Connection) -> None:
     conn.execute(
         """
@@ -169,16 +149,12 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         ON world_v2_counterpart_interactions(world_id, status, created_at DESC)
         """
     )
-
-
 def _table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
     row = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
         (table_name,),
     ).fetchone()
     return row is not None
-
-
 def _detect_world_id(conn: sqlite3.Connection) -> str:
     if _table_exists(conn, "world_v2_heads"):
         row = conn.execute(
@@ -193,8 +169,6 @@ def _detect_world_id(conn: sqlite3.Connection) -> str:
         if row and row[0]:
             return str(row[0])
     return "world:companion-v2:qq-c2c:user"
-
-
 def _build_candidate_outcomes(
     *,
     suffix: str,
@@ -210,7 +184,6 @@ def _build_candidate_outcomes(
     clean_detail = detail.strip()
     detail_clause = f"（{clean_detail}）" if clean_detail and clean_detail != clean_title else ""
     note_clause = f"，附言写着「{sender_note.strip()}」" if sender_note.strip() else ""
-
     if kind == "companion_parcel":
         feedback_clause = (
             f"，附有签收留言：「{receiver_note.strip()}」"
@@ -260,7 +233,6 @@ def _build_candidate_outcomes(
                 7,
             ),
         )
-
     return tuple(
         OutcomeCandidateContent(
             candidate_result_ref=f"candidate:life-aftermath:{suffix}:{cid}",
@@ -294,8 +266,6 @@ def _build_candidate_outcomes(
         )
         for cid, text, weight in raw_candidates
     )
-
-
 def _open_ledger_and_coordinator(
     db_path: str | Path,
     *,
@@ -314,8 +284,6 @@ def _open_ledger_and_coordinator(
     life_store = SQLiteImmutableLifeContentStore(path=str(db_path), world_id=world_id)
     owned_coord = OccurrenceContentCoordinator(ledger=owned_ledger, store=life_store)
     return owned_ledger, owned_coord, True
-
-
 def _commit_and_activate_interaction_occurrence(
     db_path: str | Path,
     *,
@@ -332,7 +300,6 @@ def _commit_and_activate_interaction_occurrence(
 ) -> str | None:
     suffix = "counterpart-ix-" + _digest([interaction_id, kind, title])
     occurrence_id = "occurrence:life-aftermath:" + suffix
-
     active_ledger, coord, owns_ledger = _open_ledger_and_coordinator(
         db_path,
         world_id=world_id,
@@ -361,7 +328,6 @@ def _commit_and_activate_interaction_occurrence(
             if getattr(loc, "actor_ref", None) in {"agent:companion", "npc:companion"} and getattr(loc, "location_ref", None):
                 location_ref = loc.location_ref
                 break
-
         candidate_contents = _build_candidate_outcomes(
             suffix=suffix,
             kind=kind,
@@ -373,7 +339,6 @@ def _commit_and_activate_interaction_occurrence(
         )
         trace_id = f"trace:counterpart-interaction:{suffix}"
         correlation_id = f"counterpart-interaction:{interaction_id}"
-
         if existing is None:
             occurrence = WorldOccurrenceProjection(
                 occurrence_id=occurrence_id,
@@ -414,7 +379,6 @@ def _commit_and_activate_interaction_occurrence(
                 (item for item in projected.world_occurrences if item.occurrence_id == occurrence_id),
                 None,
             )
-
         if existing is not None and existing.status == "committed":
             wake_ref = projected.committed_world_event_refs[-1]
             wake_evidence = EvidenceRef(
@@ -468,27 +432,20 @@ def _commit_and_activate_interaction_occurrence(
             close_fn = getattr(active_ledger, "close", None)
             if callable(close_fn):
                 close_fn()
-
-
 def sync_interactions_with_ledger(
     db_path: str | Path,
     *,
     ledger: Any = None,
     occurrence_content: Any = None,
 ) -> list[dict[str, Any]]:
-    """Sync companion-sent parcels, dispatch due in-transit orders, and reconcile settled outcomes."""
-
     path = Path(db_path)
     if not path.exists():
         return []
-
     conn = sqlite3.connect(str(path), timeout=10.0)
     conn.row_factory = sqlite3.Row
     try:
         _ensure_schema(conn)
         world_id = _detect_world_id(conn)
-
-        # 1. Seed companion -> user parcels from committed recall documents / experiences
         if _table_exists(conn, "world_v2_recall_documents"):
             docs = conn.execute(
                 """
@@ -522,7 +479,6 @@ def sync_interactions_with_ledger(
                     detail = text
                     sender_note = "寄出去了，到了记得拆"
                     target_place = "你的收件驿站"
-
                 exists = conn.execute(
                     "SELECT 1 FROM world_v2_counterpart_interactions WHERE interaction_id = ?",
                     (ix_id,),
@@ -558,8 +514,6 @@ def sync_interactions_with_ledger(
                         ),
                     )
             conn.commit()
-
-        # 2. Check due in_transit interactions that have not yet committed a WorldOccurrence
         now_dt = _utc_now()
         due_rows = conn.execute(
             """
@@ -568,7 +522,6 @@ def sync_interactions_with_ledger(
             """
         ).fetchall()
         conn.close()
-
         for row in due_rows:
             eta_dt = _parse_iso(row["eta_at"])
             if eta_dt is not None and eta_dt <= now_dt:
@@ -599,8 +552,6 @@ def sync_interactions_with_ledger(
                             (occ_id, str(row["interaction_id"])),
                         )
                         wconn.commit()
-
-        # 3. Reconcile occurrences that have been settled by LifeAftermathRuntime
         conn = sqlite3.connect(str(path), timeout=10.0)
         conn.row_factory = sqlite3.Row
         occurrences_by_id: dict[str, dict[str, Any]] = {}
@@ -618,7 +569,6 @@ def sync_interactions_with_ledger(
                         occurrences_by_id[str(item["occurrence_id"])] = item
                 except Exception:
                     continue
-
         pending_occ_rows = conn.execute(
             """
             SELECT * FROM world_v2_counterpart_interactions
@@ -669,7 +619,6 @@ def sync_interactions_with_ledger(
                 (new_status, settled_at, outcome_text, str(row["interaction_id"])),
             )
         conn.commit()
-
         all_rows = conn.execute(
             """
             SELECT * FROM world_v2_counterpart_interactions
@@ -740,8 +689,6 @@ def sync_interactions_with_ledger(
             conn.close()
         except Exception:
             pass
-
-
 def create_counterpart_interaction(
     db_path: str | Path,
     *,
@@ -754,8 +701,6 @@ def create_counterpart_interaction(
     ledger: Any = None,
     occurrence_content: Any = None,
 ) -> dict[str, Any]:
-    """Create a user -> companion delivery or parcel and optionally dispatch immediately."""
-
     normalized_kind = (kind or "instant_delivery").strip()
     if normalized_kind not in {"instant_delivery", "counterpart_parcel"}:
         raise ValueError(f"unsupported counterpart interaction kind: {normalized_kind}")
@@ -769,11 +714,9 @@ def create_counterpart_interaction(
         or ("华东师大校园快递驿站" if normalized_kind == "counterpart_parcel" else "华东师大宿舍楼下")
     )
     bounded_eta = max(0, min(2880, int(eta_minutes)))
-
     now_dt = _utc_now()
     eta_dt = now_dt + timedelta(minutes=bounded_eta)
     interaction_id = f"interaction:{normalized_kind}:{_digest([clean_title, clean_detail, _iso_utc(now_dt)])}"
-
     path = Path(db_path)
     with sqlite3.connect(str(path), timeout=10.0) as conn:
         _ensure_schema(conn)
@@ -806,7 +749,6 @@ def create_counterpart_interaction(
             ),
         )
         conn.commit()
-
     if bounded_eta == 0:
         occ_id = _commit_and_activate_interaction_occurrence(
             path,
@@ -828,11 +770,8 @@ def create_counterpart_interaction(
                     (occ_id, interaction_id),
                 )
                 conn.commit()
-
     items = sync_interactions_with_ledger(path, ledger=ledger, occurrence_content=occurrence_content)
     return next((item for item in items if item["interaction_id"] == interaction_id), items[0] if items else {})
-
-
 def settle_counterpart_interaction_now(
     db_path: str | Path,
     *,
@@ -841,8 +780,6 @@ def settle_counterpart_interaction_now(
     ledger: Any = None,
     occurrence_content: Any = None,
 ) -> dict[str, Any]:
-    """Immediately unbox a companion parcel or fast-forward an in-transit delivery into the World Ledger."""
-
     path = Path(db_path)
     with sqlite3.connect(str(path), timeout=10.0) as conn:
         conn.row_factory = sqlite3.Row
@@ -861,7 +798,6 @@ def settle_counterpart_interaction_now(
         clean_receiver_note = (receiver_note or row["receiver_note"] or "").strip()
         target_place = str(row["target_place"] or "")
         existing_occ_id = str(row["occurrence_id"] or "")
-
     now_iso = _iso_utc(_utc_now())
     occ_id = existing_occ_id
     if not occ_id:
@@ -878,7 +814,6 @@ def settle_counterpart_interaction_now(
             ledger=ledger,
             occurrence_content=occurrence_content,
         ) or ""
-
     with sqlite3.connect(str(path), timeout=10.0) as conn:
         if kind == "companion_parcel":
             feedback_clause = f"，附有签收留言：「{clean_receiver_note}」" if clean_receiver_note else ""
@@ -910,11 +845,8 @@ def settle_counterpart_interaction_now(
                 (now_iso, occ_id, interaction_id),
             )
         conn.commit()
-
     items = sync_interactions_with_ledger(path, ledger=ledger, occurrence_content=occurrence_content)
     return next((item for item in items if item["interaction_id"] == interaction_id), {})
-
-
 def _extract_inner_drama(conn: sqlite3.Connection) -> dict[str, Any]:
     if not _table_exists(conn, "world_v2_head_state_items"):
         return {
@@ -924,8 +856,6 @@ def _extract_inner_drama(conn: sqlite3.Connection) -> dict[str, Any]:
             "private_impressions": [],
             "intentions": [],
         }
-
-    # 1. Load expression_plan_manifests for sent bubbles + revisit/expectation intentions
     manifests_by_proposal: dict[str, dict[str, Any]] = {}
     intentions: list[dict[str, Any]] = []
     manifest_rows = conn.execute(
@@ -971,8 +901,6 @@ def _extract_inner_drama(conn: sqlite3.Connection) -> dict[str, Any]:
                     "expires_at_display": _format_cn_time(expect.get("expires_at")),
                 }
             )
-
-    # 2. Load recent user ingress batches for user message text lookup
     ingress_text_by_suffix: dict[str, str] = {}
     if _table_exists(conn, "world_v2_qq_ingress_batches"):
         brows = conn.execute(
@@ -991,8 +919,6 @@ def _extract_inner_drama(conn: sqlite3.Connection) -> dict[str, Any]:
                     ingress_text_by_suffix[suffix] = text
             except Exception:
                 continue
-
-    # 3. Load latest turns with private_turn_state from proposal_audits
     turns: list[dict[str, Any]] = []
     audit_rows = conn.execute(
         """
@@ -1016,7 +942,6 @@ def _extract_inner_drama(conn: sqlite3.Connection) -> dict[str, Any]:
                 continue
         except Exception:
             continue
-
         proposal_id = str(audit.get("proposal_id") or "")
         trigger_ref = str(audit.get("trigger_ref") or "")
         is_proactive = proposal_id.startswith("proposal:proactive:") or ":proactive:" in proposal_id
@@ -1027,7 +952,6 @@ def _extract_inner_drama(conn: sqlite3.Connection) -> dict[str, Any]:
                 user_text = "【主动找你 / 生活事件与心绪触发】"
             else:
                 user_text = "【收到你的消息触发】"
-
         manifest = manifests_by_proposal.get(proposal_id, {})
         beats = manifest.get("beats") if isinstance(manifest, dict) else None
         sent_bubbles: list[str] = []
@@ -1041,15 +965,12 @@ def _extract_inner_drama(conn: sqlite3.Connection) -> dict[str, Any]:
                     sent_bubbles.append(btext)
                 if not created_at_str and isinstance(beat.get("action"), dict):
                     created_at_str = beat["action"].get("created_at")
-
         if not sent_bubbles:
-            # Check inline proposal intents if silence/hold or unaccepted
             intents = proposal.get("intents") or proposal.get("beats") or []
             if isinstance(intents, list):
                 for item in intents:
                     if isinstance(item, dict) and item.get("text"):
                         sent_bubbles.append(str(item["text"]).strip())
-
         raw_noticed = pts.get("noticed")
         if isinstance(raw_noticed, str):
             noticed_list = [raw_noticed.strip()] if raw_noticed.strip() else []
@@ -1057,7 +978,6 @@ def _extract_inner_drama(conn: sqlite3.Connection) -> dict[str, Any]:
             noticed_list = [str(x).strip() for x in raw_noticed if str(x).strip()]
         else:
             noticed_list = []
-
         raw_stuck = pts.get("stuck_with_me")
         if isinstance(raw_stuck, str):
             stuck_list = [raw_stuck.strip()] if raw_stuck.strip() else []
@@ -1065,7 +985,6 @@ def _extract_inner_drama(conn: sqlite3.Connection) -> dict[str, Any]:
             stuck_list = [str(x).strip() for x in raw_stuck if str(x).strip()]
         else:
             stuck_list = []
-
         turns.append(
             {
                 "turn_index": int(arow["idx"]),
@@ -1083,8 +1002,6 @@ def _extract_inner_drama(conn: sqlite3.Connection) -> dict[str, Any]:
                 "stuck_with_me": stuck_list,
             }
         )
-
-    # 4. Load active affect_episodes
     active_affect: list[dict[str, Any]] = []
     affect_rows = conn.execute(
         """
@@ -1142,8 +1059,6 @@ def _extract_inner_drama(conn: sqlite3.Connection) -> dict[str, Any]:
                     "expires_at_display": _format_cn_time(values.get("expires_at") or ep.get("updated_at")),
                 }
             )
-
-    # 5. Load recent accepted appraisals
     appraisals: list[dict[str, Any]] = []
     app_rows = conn.execute(
         """
@@ -1187,8 +1102,6 @@ def _extract_inner_drama(conn: sqlite3.Connection) -> dict[str, Any]:
                 "hypotheses": parsed_hyps,
             }
         )
-
-    # 6. Load recent private_impressions
     impressions: list[dict[str, Any]] = []
     imp_rows = conn.execute(
         """
@@ -1221,7 +1134,6 @@ def _extract_inner_drama(conn: sqlite3.Connection) -> dict[str, Any]:
                 "accepted_at_display": _format_cn_time(acc_at),
             }
         )
-
     return {
         "turns": turns,
         "active_affect": active_affect,
@@ -1229,16 +1141,12 @@ def _extract_inner_drama(conn: sqlite3.Connection) -> dict[str, Any]:
         "private_impressions": impressions,
         "intentions": intentions,
     }
-
-
 def build_dashboard_studio_snapshot(
     db_path: str | Path,
     *,
     ledger: Any = None,
     occurrence_content: Any = None,
 ) -> dict[str, Any]:
-    """Build the unified payload for the Inner Drama Studio, Cost Mini-Gauge, and Interaction Station."""
-
     path = Path(db_path)
     interactions = sync_interactions_with_ledger(
         path,
@@ -1246,7 +1154,6 @@ def build_dashboard_studio_snapshot(
         occurrence_content=occurrence_content,
     )
     cost_snapshot = build_dashboard_cost_snapshot(path)
-
     inner_drama: dict[str, Any] = {
         "turns": [],
         "active_affect": [],
@@ -1261,13 +1168,11 @@ def build_dashboard_studio_snapshot(
             inner_drama = _extract_inner_drama(conn)
         finally:
             conn.close()
-
     pending_pickup_count = sum(1 for item in interactions if item["status"] == "ready_for_pickup")
     in_transit_count = sum(1 for item in interactions if item["status"] == "in_transit")
     completed_count = sum(
         1 for item in interactions if item["status"] in {"delivered", "received"}
     )
-
     return {
         "status": "ready",
         "captured_at": _iso_utc(_utc_now()),
@@ -1288,8 +1193,6 @@ def build_dashboard_studio_snapshot(
             "items": interactions,
         },
     }
-
-
 __all__ = [
     "build_dashboard_studio_snapshot",
     "create_counterpart_interaction",

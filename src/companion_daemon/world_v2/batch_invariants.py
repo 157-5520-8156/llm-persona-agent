@@ -1,14 +1,9 @@
-"""Cross-event invariants that must hold inside one atomic ledger commit."""
-
 from __future__ import annotations
-
 from .world_consequence_contract import WORLD_CONSEQUENCE_CONTRACTS
-
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 import hashlib
 import json
-
 from .accepted_effect_contracts import rehydrate_acceptance_manifest_v3
 from .appraisal_acceptance_manifest import (
     APPRAISAL_ACCEPTANCE_MANIFEST_VERSION,
@@ -191,13 +186,9 @@ from .typed_proposal_families import (
     family_for_mutation,
     family_for_record,
 )
-
-
 def _reject_new_private_impression_without_role_reflection(
     events: Sequence[WorldEvent],
 ) -> None:
-    """Keep legacy decode compatibility out of the current write authority."""
-
     for event in events:
         if event.event_type != "PrivateImpressionAccepted":
             continue
@@ -220,11 +211,7 @@ def _reject_new_private_impression_without_role_reflection(
             or not impression.get("reflection_summary")
         ):
             raise ValueError("private_impression.new_write_requires_role_reflection")
-
-
 def _validate_npc_state_content_batch(events: Sequence[WorldEvent]) -> None:
-    """Bind every new NPC private-state byte string in the same atomic commit."""
-
     descriptors_by_source: dict[str, list[LifeContentRecordedPayload]] = {}
     for event in events:
         if event.event_type != "LifeContentRecorded":
@@ -232,7 +219,6 @@ def _validate_npc_state_content_batch(events: Sequence[WorldEvent]) -> None:
         payload = LifeContentRecordedPayload.model_validate_json(event.payload_json)
         if payload.source_kind == "npc_state":
             descriptors_by_source.setdefault(payload.source_event_ref, []).append(payload)
-
     for event in events:
         if event.event_type != "NpcStateChanged":
             continue
@@ -271,16 +257,12 @@ def _validate_npc_state_content_batch(events: Sequence[WorldEvent]) -> None:
             for item in actual_rows
         ):
             raise ValueError("NPC state content descriptor disagrees with its authority")
-
-
 def validate_commit_batch(
     events: Sequence[WorldEvent],
     *,
     expected_world_revision: int,
     accepted_manifest_v3_authorized: bool = False,
 ) -> None:
-    """Require every settled lived-world occurrence to schedule its appraisal."""
-
     if type(accepted_manifest_v3_authorized) is not bool:
         raise ValueError("accepted manifest v3 authorization must be an exact boolean")
     if not accepted_manifest_v3_authorized:
@@ -396,7 +378,6 @@ def validate_commit_batch(
     _validate_media_planning_settlement_batch(events)
     _validate_media_render_continuation_batch(events)
     _validate_media_repair_acceptance_batch(events)
-
     appraisal_triggers: dict[str, list[tuple[str, str, str | None]]] = {}
     experiences: list[ExperienceCommittedPayload] = []
     settlement_events = [
@@ -493,8 +474,6 @@ def validate_commit_batch(
             *MEDIA_SELECTION_ACCEPTANCE_MANIFEST_VERSIONS,
             MEDIA_CONTINUATION_ACCEPTANCE_MANIFEST_VERSION,
         }:
-            # Dedicated source-bound lane is validated above; it is not a
-            # member of the generic typed Thread mutation family.
             continue
         if acceptance.get("status") != "accepted" or not isinstance(
             acceptance.get("proposal_id"), str
@@ -539,7 +518,6 @@ def validate_commit_batch(
                         process.get("source_evidence_ref"),
                     )
                 )
-
     for settlement_index, settlement_event, settlement in settlement_events:
         matching_acceptances = [
             acceptance
@@ -597,14 +575,6 @@ def validate_commit_batch(
             raise ValueError(
                 "WorldOccurrenceSettled permits at most one matching committed experience"
             )
-
-    # A source-bound Experience may be materialized after the settlement
-    # commit.  Its reducer independently resolves the exact settlement event,
-    # world revision, payload hash, occurrence revision and result bytes.  The
-    # older same-batch-only restriction made crash recovery impossible: a
-    # settlement committed just before process death could never gain its
-    # durable Experience on restart.
-
     for mutation_index, binding in typed_mutations:
         matching = [
             acceptance
@@ -621,11 +591,7 @@ def validate_commit_batch(
             raise ValueError(
                 "typed proposal mutation requires one adjacent revision-pinned AcceptanceRecorded"
             )
-
-
 def _validate_expression_receipt_lifecycle_batch(events: Sequence[WorldEvent]) -> None:
-    """Receipt-derived expression heads are one atomic, deterministic suffix."""
-
     for index, event in enumerate(events):
         if event.event_type != "ExpressionBeatSettled":
             continue
@@ -693,22 +659,14 @@ def _validate_expression_receipt_lifecycle_batch(events: Sequence[WorldEvent]) -
                 raise ValueError("expression_lifecycle.termination_receipt_binding_invalid")
         elif source.event_type != "ActionCancelled":
             raise ValueError("expression_lifecycle.termination_cancellation_source_invalid")
-
-
 def _validate_deliberation_audit_transaction(events: Sequence[WorldEvent]) -> str | None:
-    """Keep Phase-4A provider lineage and its optional Proposal indivisible."""
-
     if any(
         event.event_type == "AcceptanceRecorded"
         and event.payload().get("manifest_version")
         == EXTERNAL_PERCEPTION_ACCEPTANCE_MANIFEST_VERSION
         for event in events
     ):
-        # This lane has its own closed validator because accepted batches must
-        # begin with AcceptanceRecorded while the ordinary proposal audit lane
-        # intentionally begins with ModelResultRecorded.
         return
-
     context_v2_character_outcomes = [
         event
         for event in events
@@ -738,7 +696,6 @@ def _validate_deliberation_audit_transaction(events: Sequence[WorldEvent]) -> st
         raise ValueError("model audit transaction must start the commit")
     if len(context_v2_character_outcomes) > 1:
         raise ValueError("model audit transaction cannot contain multiple character outcomes")
-
     first = ModelResultRecordedPayload.model_validate_json(events[0].payload_json)
     if model_indexes != list(range(len(model_indexes))):
         raise ValueError("model attempts must be complete and contiguous in one commit")
@@ -772,7 +729,6 @@ def _validate_deliberation_audit_transaction(events: Sequence[WorldEvent]) -> st
             or attempt.proposal_hash != first.proposal_hash
         ):
             raise ValueError("model attempts have mixed or out-of-order lineage")
-
     nested_provider_records = [
         ModelResultRecordedPayload.model_validate_json(events[index].payload_json)
         for index in model_indexes[first.attempt_count :]
@@ -865,15 +821,12 @@ def _validate_deliberation_audit_transaction(events: Sequence[WorldEvent]) -> st
         else:
             raise ValueError("nested provider record uses an unknown audit contract")
         all_call_ids.add(nested.model_call_id)
-
     if len(consumed_embedded_physical) != len(embedded_physical):
         raise ValueError("embedded physical provider terminal must be adjacent")
-
     if first.proposal_hash is None:
         if len(events) != len(model_indexes) or v2_proposal_indexes:
             raise ValueError("failed recovery audit transaction cannot contain a Proposal")
         return
-
     proposal_index = len(model_indexes)
     if len(events) not in {proposal_index + 1, proposal_index + 4, proposal_index + 5} or v2_proposal_indexes != [
         proposal_index
@@ -985,8 +938,6 @@ def _validate_deliberation_audit_transaction(events: Sequence[WorldEvent]) -> st
             or trigger_event.causation_id != settlement_event.event_id
         ):
             raise ValueError("atomic character outcome transaction is not fully pinned")
-
-
 _LIFE_DEVELOPMENT_PRIVACY_RANK = {
     "public": 0,
     "shareable": 1,
@@ -994,8 +945,6 @@ _LIFE_DEVELOPMENT_PRIVACY_RANK = {
     "private": 3,
     "withhold": 4,
 }
-
-
 def _possibility_carries_objective_transition(
     possibility: dict[str, object],
 ) -> bool:
@@ -1011,8 +960,6 @@ def _possibility_carries_objective_transition(
         )
         for outcome in outcomes
     )
-
-
 def _validate_world_consequence_possibility(*, proposal, possibility, manifest) -> None:
     current = proposal.get("possibility_authority_version") == "life-development-possibility.8"
     outcomes = possibility.get("outcomes", [])
@@ -1034,7 +981,6 @@ def _validate_world_consequence_possibility(*, proposal, possibility, manifest) 
     ):
         raise ValueError("world consequence requires its original manifest and review packets")
     from .life_development_source_closure import LifeDevelopmentWorldConsequenceReview
-
     LifeDevelopmentWorldConsequenceReview.model_validate(
         proposal.get("world_author_novel_origin_review"),
     )
@@ -1054,13 +1000,9 @@ def _validate_world_consequence_possibility(*, proposal, possibility, manifest) 
             or descriptor.get("result_payload_hash") != expected_hash
         ):
             raise ValueError("world consequence descriptor changed its original author content")
-
-
 def _validate_life_development_location_authority_batch(
     events: Sequence[WorldEvent],
 ) -> None:
-    """Close every new life-development location effect over frozen authority."""
-
     for proposal_event in events:
         if proposal_event.event_type != "ProposalRecorded":
             continue
@@ -1484,7 +1426,6 @@ def _validate_life_development_location_authority_batch(
             raise ValueError(
                 "life-development location capability does not authorize the proposed window"
             )
-
         effect_kind = proposal.get("effect_kind")
         effect_ref = proposal.get("effect_ref")
         if effect_kind is None and effect_ref is None:
@@ -1534,7 +1475,6 @@ def _validate_life_development_location_authority_batch(
                 raise ValueError("life-development location occurrence changed its proposed window")
         else:
             raise ValueError("life-development location effect kind is invalid")
-
         if effect_location_ref != location_ref:
             raise ValueError("life-development location effect changed its authorized place")
         if (
@@ -1558,8 +1498,6 @@ def _validate_life_development_location_authority_batch(
                 "life-development location capability authority is absent "
                 "from effect evidence or policy refs"
             )
-
-
 def _validate_life_development_subject_effect(
     *,
     events: Sequence[WorldEvent],
@@ -1569,8 +1507,6 @@ def _validate_life_development_subject_effect(
     authored_subject_ref: str,
     possibility_version: str,
 ) -> None:
-    """Close `.3` subject authority through the adjacent executable effect."""
-
     effect_kind = proposal.get("effect_kind")
     effect_ref = proposal.get("effect_ref")
     if effect_kind is None and effect_ref is None:
@@ -1594,8 +1530,6 @@ def _validate_life_development_subject_effect(
         decision = interior.get("decision") if isinstance(interior, dict) else None
         payload = decision.get("payload") if isinstance(decision, dict) else None
         if isinstance(payload, dict) and payload.get("contract") == CHARACTER_CHOICE_CONTRACT:
-            # The offered window is an availability boundary. Only the exact
-            # current role completion grants the narrower executable duration.
             authored = CharacterChoiceAcceptDraft.model_validate_json(
                 json.dumps(payload.get("completion"), ensure_ascii=False)
             )
@@ -1732,8 +1666,6 @@ def _validate_life_development_subject_effect(
                     raise ValueError("life-development outcome descriptor changed after review")
         return
     raise ValueError("life-development subject effect kind is invalid")
-
-
 def _life_development_offered_window(
     *,
     proposal_event: WorldEvent,
@@ -1768,8 +1700,6 @@ def _life_development_offered_window(
     except ValueError as exc:
         raise ValueError("life-development location later timing is invalid") from exc
     return "later", window
-
-
 def _validate_acceptance_manifest_v2_batch(events: Sequence[WorldEvent]) -> None:
     unknown = [
         event
@@ -1813,8 +1743,6 @@ def _validate_acceptance_manifest_v2_batch(events: Sequence[WorldEvent]) -> None
     manifest = parse_acceptance_manifest_v2(manifests[0].payload())
     if manifest.status != "accepted" and manifest.authorized_effects:
         raise ValueError("non-accepted manifest cannot carry effects")
-
-
 def reject_external_perception_manifest_without_recorder(
     events: Sequence[WorldEvent],
 ) -> None:
@@ -1825,8 +1753,6 @@ def reject_external_perception_manifest_without_recorder(
         for event in events
     ):
         raise ValueError("external_perception_acceptance.recorder_capability_required")
-
-
 def _validate_authorized_external_perception_manifest_batch(
     events: Sequence[WorldEvent],
     *,
@@ -1934,8 +1860,6 @@ def _validate_authorized_external_perception_manifest_batch(
             or payload.attention_model_event_payload_hash != model_events[0].payload_hash
         ):
             raise ValueError("external perception changed accepted delivery lineage")
-
-
 def _validate_authorized_fact_manifest_v3_batch(
     events: Sequence[WorldEvent],
     *,
@@ -1943,14 +1867,12 @@ def _validate_authorized_fact_manifest_v3_batch(
     authorized: bool,
 ) -> None:
     """Bind the first accepted-v3 vertical to its one exact Fact event.
-
     ``AcceptanceManifestV3`` is a broad, inert compiler contract.  This ledger
     seam intentionally installs only its first production vertical: exactly one
     accepted manifest followed immediately by exactly one ``FactCommittedV2``.
     The opaque batch capability selects this code path; a complete CAS cursor
     or a syntactically valid manifest is not authorization by itself.
     """
-
     manifests = [
         event
         for event in events
@@ -2020,36 +1942,19 @@ def _validate_authorized_fact_manifest_v3_batch(
         or matching_changes[0].transition != "commit"
     ):
         raise ValueError("accepted_manifest.v3_fact_change_authority_is_not_exact")
-
-
 def reject_accepted_manifest_v3_without_recorder(events: Sequence[WorldEvent]) -> None:
-    """Keep v3 accepted effects off every ordinary ledger write seam.
-
-    This small, explicit gate is intentionally callable before event identity
-    validation by both ledger adapters.  The future opaque accepted-batch
-    capability will use a distinct invariant context; it must not weaken the
-    default path merely because it needs to admit version 3.
-    """
     if any(
         event.event_type == "AcceptanceRecorded"
         and event.payload().get("manifest_version") == "acceptance-manifest.3"
         for event in events
     ):
-        # A v3 manifest is valid only through the opaque accepted-batch
-        # capability.  In particular, a complete cursor CAS is not itself an
-        # authorization to record one: callers must not be able to forge an
-        # accepted effect by using ``commit_at_cursor`` directly.
         raise ValueError("accepted_manifest.recorder_capability_required")
-
-
 def _validate_authorized_minimal_reply_manifest_batch(
     events: Sequence[WorldEvent],
     *,
     expected_world_revision: int,
     authorized: bool,
 ) -> None:
-    """Close the ordinary-reply effect path without borrowing Fact-v3 authority."""
-
     manifests = [
         event
         for event in events
@@ -2192,8 +2097,6 @@ def _validate_authorized_minimal_reply_manifest_batch(
         raise ValueError("minimal_reply.action_or_budget_does_not_match_manifest")
     if canonical_minimal_reply_value_hash(beat.beat.model_dump(mode="json")) != manifest.beat_hash:
         raise ValueError("minimal_reply.beat_does_not_match_manifest")
-
-
 def _validate_minimal_reply_event_identity(
     event: WorldEvent,
     *,
@@ -2220,8 +2123,6 @@ def _validate_minimal_reply_event_identity(
     )
     if expected_key is None or event.idempotency_key != expected_key:
         raise ValueError("minimal_reply.idempotency_key_is_not_deterministic")
-
-
 def reject_minimal_reply_manifest_without_recorder(events: Sequence[WorldEvent]) -> None:
     if any(
         event.event_type == "AcceptanceRecorded"
@@ -2229,8 +2130,6 @@ def reject_minimal_reply_manifest_without_recorder(events: Sequence[WorldEvent])
         for event in events
     ):
         raise ValueError("minimal_reply.recorder_capability_required")
-
-
 def reject_expression_plan_manifest_without_recorder(events: Sequence[WorldEvent]) -> None:
     if any(
         event.event_type == "AcceptanceRecorded"
@@ -2238,8 +2137,6 @@ def reject_expression_plan_manifest_without_recorder(events: Sequence[WorldEvent
         for event in events
     ):
         raise ValueError("expression_plan.recorder_capability_required")
-
-
 def reject_social_deferred_manifest_without_recorder(events: Sequence[WorldEvent]) -> None:
     if any(
         event.event_type == "AcceptanceRecorded"
@@ -2247,8 +2144,6 @@ def reject_social_deferred_manifest_without_recorder(events: Sequence[WorldEvent
         for event in events
     ):
         raise ValueError("social_deferred.recorder_capability_required")
-
-
 def _validate_authorized_social_deferred_manifest_batch(
     events: Sequence[WorldEvent], *, expected_world_revision: int, authorized: bool
 ) -> None:
@@ -2371,8 +2266,6 @@ def _validate_authorized_social_deferred_manifest_batch(
         or expression_action_ids[-1] != manifest.action_id
     ):
         raise ValueError("social_deferred.accepted_batch_does_not_match_manifest")
-
-
 def _validate_authorized_expression_plan_manifest_batch(
     events: Sequence[WorldEvent], *, expected_world_revision: int, authorized: bool
 ) -> None:
@@ -2532,8 +2425,6 @@ def _validate_authorized_expression_plan_manifest_batch(
             != item.action_hash
         ):
             raise ValueError("expression_plan.effect_does_not_match_manifest")
-
-
 def _validate_expression_plan_identity(
     event: WorldEvent,
     *,
@@ -2560,8 +2451,6 @@ def _validate_expression_plan_identity(
     )
     if expected is None or event.idempotency_key != expected:
         raise ValueError("expression_plan.idempotency_key_is_not_deterministic")
-
-
 def _validate_authorized_appraisal_acceptance_manifest_batch(
     events: Sequence[WorldEvent], *, expected_world_revision: int, authorized: bool
 ) -> None:
@@ -2667,8 +2556,6 @@ def _validate_authorized_appraisal_acceptance_manifest_batch(
         )
         if expected is None or event.idempotency_key != expected:
             raise ValueError("appraisal_acceptance.event_identity_is_not_deterministic")
-
-
 def reject_appraisal_acceptance_manifest_without_recorder(events: Sequence[WorldEvent]) -> None:
     if any(
         event.event_type == "AcceptanceRecorded"
@@ -2676,8 +2563,6 @@ def reject_appraisal_acceptance_manifest_without_recorder(events: Sequence[World
         for event in events
     ):
         raise ValueError("appraisal_acceptance.recorder_capability_required")
-
-
 def _validate_authorized_affect_acceptance_manifest_batch(
     events: Sequence[WorldEvent], *, expected_world_revision: int, authorized: bool
 ) -> None:
@@ -2746,8 +2631,6 @@ def _validate_authorized_affect_acceptance_manifest_batch(
         )
         if expected is None or event.idempotency_key != expected:
             raise ValueError("affect_acceptance.event_identity_is_not_deterministic")
-
-
 def reject_affect_acceptance_manifest_without_recorder(events: Sequence[WorldEvent]) -> None:
     if any(
         event.event_type == "AcceptanceRecorded"
@@ -2755,8 +2638,6 @@ def reject_affect_acceptance_manifest_without_recorder(events: Sequence[WorldEve
         for event in events
     ):
         raise ValueError("affect_acceptance.recorder_capability_required")
-
-
 def _validate_authorized_relationship_acceptance_manifest_batch(
     events: Sequence[WorldEvent], *, expected_world_revision: int, authorized: bool
 ) -> None:
@@ -2817,8 +2698,6 @@ def _validate_authorized_relationship_acceptance_manifest_batch(
         )
         if expected is None or item.idempotency_key != expected:
             raise ValueError("relationship_acceptance.event_identity_is_not_deterministic")
-
-
 def reject_relationship_acceptance_manifest_without_recorder(events: Sequence[WorldEvent]) -> None:
     if any(
         event.event_type == "AcceptanceRecorded"
@@ -2826,8 +2705,6 @@ def reject_relationship_acceptance_manifest_without_recorder(events: Sequence[Wo
         for event in events
     ):
         raise ValueError("relationship_acceptance.recorder_capability_required")
-
-
 def _validate_authorized_relationship_commitment_acceptance_manifest_batch(
     events: Sequence[WorldEvent], *, expected_world_revision: int, authorized: bool
 ) -> None:
@@ -2911,8 +2788,6 @@ def _validate_authorized_relationship_commitment_acceptance_manifest_batch(
             raise ValueError(
                 "relationship_commitment_acceptance.event_identity_is_not_deterministic"
             )
-
-
 def reject_relationship_commitment_acceptance_manifest_without_recorder(
     events: Sequence[WorldEvent],
 ) -> None:
@@ -2925,8 +2800,6 @@ def reject_relationship_commitment_acceptance_manifest_without_recorder(
         raise ValueError(
             "relationship_commitment_acceptance.recorder_capability_required"
         )
-
-
 def _validate_authorized_interaction_act_acceptance_manifest_batch(
     events: Sequence[WorldEvent], *, expected_world_revision: int, authorized: bool
 ) -> None:
@@ -3006,8 +2879,6 @@ def _validate_authorized_interaction_act_acceptance_manifest_batch(
             raise ValueError(
                 "interaction_act_acceptance.event_identity_is_not_deterministic"
             )
-
-
 def reject_interaction_act_acceptance_manifest_without_recorder(
     events: Sequence[WorldEvent],
 ) -> None:
@@ -3018,8 +2889,6 @@ def reject_interaction_act_acceptance_manifest_without_recorder(
         for event in events
     ):
         raise ValueError("interaction_act_acceptance.recorder_capability_required")
-
-
 def _validate_authorized_relationship_adjustment_acceptance_manifest_batch(
     events: Sequence[WorldEvent], *, expected_world_revision: int, authorized: bool
 ) -> None:
@@ -3087,8 +2956,6 @@ def _validate_authorized_relationship_adjustment_acceptance_manifest_batch(
             raise ValueError(
                 "relationship_adjustment_acceptance.event_identity_is_not_deterministic"
             )
-
-
 def reject_relationship_adjustment_acceptance_manifest_without_recorder(
     events: Sequence[WorldEvent],
 ) -> None:
@@ -3099,8 +2966,6 @@ def reject_relationship_adjustment_acceptance_manifest_without_recorder(
         for event in events
     ):
         raise ValueError("relationship_adjustment_acceptance.recorder_capability_required")
-
-
 def reject_activity_lifecycle_acceptance_manifest_without_recorder(
     events: Sequence[WorldEvent],
 ) -> None:
@@ -3111,20 +2976,9 @@ def reject_activity_lifecycle_acceptance_manifest_without_recorder(
         for event in events
     ):
         raise ValueError("activity_lifecycle_acceptance.recorder_capability_required")
-
-
 def _validate_authorized_activity_lifecycle_acceptance_manifest_batch(
     events: Sequence[WorldEvent], *, expected_world_revision: int, authorized: bool
 ) -> None:
-    """Bind the scheduler manifest to precisely one accepted activity effect.
-
-    The proposal was already committed in its own deliberation transaction, so
-    this batch cannot re-read it.  It instead proves the remaining atomic
-    boundary: manifest bytes, envelope, event identity, and the immediately
-    following lifecycle payload all agree.  Reducers then verify the persisted
-    proposal and the plan transition at replay time.
-    """
-
     manifests = [
         event
         for event in events
@@ -3180,8 +3034,6 @@ def _validate_authorized_activity_lifecycle_acceptance_manifest_batch(
         )
         if expected is None or event.idempotency_key != expected:
             raise ValueError("activity_lifecycle_acceptance.event_identity_is_not_deterministic")
-
-
 def reject_media_selection_acceptance_manifest_without_recorder(
     events: Sequence[WorldEvent],
 ) -> None:
@@ -3191,8 +3043,6 @@ def reject_media_selection_acceptance_manifest_without_recorder(
         for event in events
     ):
         raise ValueError("media_selection_acceptance.recorder_capability_required")
-
-
 def reject_media_continuation_acceptance_manifest_without_recorder(
     events: Sequence[WorldEvent],
 ) -> None:
@@ -3203,8 +3053,6 @@ def reject_media_continuation_acceptance_manifest_without_recorder(
         for event in events
     ):
         raise ValueError("media_continuation_acceptance.recorder_capability_required")
-
-
 def _validate_authorized_media_continuation_acceptance_batch(
     events: Sequence[WorldEvent], *, expected_world_revision: int, authorized: bool
 ) -> None:
@@ -3314,19 +3162,9 @@ def _validate_authorized_media_continuation_acceptance_batch(
         )
         if event.idempotency_key != expected:
             raise ValueError("media_continuation_acceptance.identity_is_not_deterministic")
-
-
 def _validate_authorized_media_selection_acceptance_manifest_batch(
     events: Sequence[WorldEvent], *, expected_world_revision: int, authorized: bool
 ) -> None:
-    """Require the complete accepted selection → frozen planning authorization.
-
-    This is deliberately not a generic accepted effect: P1 has four effects
-    whose identities must remain inseparable.  The reducer rechecks the
-    candidate/proposal state; this guard rejects a partial or substituted wire
-    batch before any reducer sees it.
-    """
-
     manifests = [
         event
         for event in events
@@ -3348,10 +3186,6 @@ def _validate_authorized_media_selection_acceptance_manifest_batch(
         reservation = BudgetReservation.model_validate(
             reservation_event.payload().get("reservation")
         )
-        # Event payloads have crossed the JSON envelope by this point.  Parse
-        # them in JSON mode so RFC 3339 timestamps and JSON arrays rehydrate
-        # to the strict Action value rather than being rejected as Python
-        # strings/lists.
         action = Action.model_validate_json(
             json.dumps(action_event.payload().get("action"), ensure_ascii=False)
         )
@@ -3417,8 +3251,6 @@ def _validate_authorized_media_selection_acceptance_manifest_batch(
         )
         if expected is None or event.idempotency_key != expected:
             raise ValueError("media_selection_acceptance.event_identity_is_not_deterministic")
-
-
 def reject_outcome_acceptance_manifest_without_recorder(events: Sequence[WorldEvent]) -> None:
     if any(
         event.event_type == "AcceptanceRecorded"
@@ -3426,8 +3258,6 @@ def reject_outcome_acceptance_manifest_without_recorder(events: Sequence[WorldEv
         for event in events
     ):
         raise ValueError("outcome_acceptance.recorder_capability_required")
-
-
 def reject_interaction_bid_acceptance_manifest_without_recorder(
     events: Sequence[WorldEvent],
 ) -> None:
@@ -3437,8 +3267,6 @@ def reject_interaction_bid_acceptance_manifest_without_recorder(
         for event in events
     ):
         raise ValueError("interaction_bid_acceptance.recorder_capability_required")
-
-
 def reject_media_thread_acceptance_manifest_without_recorder(events: Sequence[WorldEvent]) -> None:
     if any(
         event.event_type == "AcceptanceRecorded"
@@ -3446,8 +3274,6 @@ def reject_media_thread_acceptance_manifest_without_recorder(events: Sequence[Wo
         for event in events
     ):
         raise ValueError("media_thread_acceptance.recorder_capability_required")
-
-
 def _validate_authorized_media_thread_acceptance_manifest_batch(
     events: Sequence[WorldEvent], *, expected_world_revision: int, authorized: bool
 ) -> None:
@@ -3500,8 +3326,6 @@ def _validate_authorized_media_thread_acceptance_manifest_batch(
         )
     ):
         raise ValueError("media_thread_acceptance.envelope_metadata_mismatch")
-
-
 def _validate_authorized_interaction_bid_acceptance_manifest_batch(
     events: Sequence[WorldEvent], *, expected_world_revision: int, authorized: bool
 ) -> None:
@@ -3557,8 +3381,6 @@ def _validate_authorized_interaction_bid_acceptance_manifest_batch(
         )
     ):
         raise ValueError("interaction_bid_acceptance.envelope_metadata_mismatch")
-
-
 def _validate_authorized_outcome_acceptance_manifest_batch(
     events: Sequence[WorldEvent], *, expected_world_revision: int, authorized: bool
 ) -> None:
@@ -3620,10 +3442,6 @@ def _validate_authorized_outcome_acceptance_manifest_batch(
         or settlement_payload.accepted_change_hash != manifest.accepted_change_hash
         or settlement_payload.evaluated_world_revision != manifest.evaluated_world_revision
         or settlement_payload.appraisal_trigger_ref != manifest.npc_appraisal_trigger_id
-        # The manifest pins the recorded wire payload (including the original
-        # RFC3339 spelling), while model serialization may normalize ``+00:00``
-        # to ``Z``.  Validate fields through the model above, then hash bytes
-        # as actually committed.
         or canonical_outcome_acceptance_value_hash(settlement.payload())
         != manifest.settlement_payload_hash
     ):
@@ -3648,18 +3466,7 @@ def _validate_authorized_outcome_acceptance_manifest_batch(
         )
         if expected is None or event.idempotency_key != expected:
             raise ValueError("outcome_acceptance.event_identity_is_not_deterministic")
-
-
 def _validate_media_planning_settlement_batch(events: Sequence[WorldEvent]) -> None:
-    """A planning result is one effect-once terminal transaction, never a loose DTO.
-
-    The candidate/opportunity are already validated by their reducers.  This
-    guard closes the externally observable half: a plan/not-renderable result
-    cannot be appended without the terminal Action, exact receipt, and budget
-    settlement that made the planner call accountable.  A plan additionally
-    opens exactly one render continuation; preview never creates delivery here.
-    """
-
     indices = [
         index
         for index, event in enumerate(events)
@@ -3712,11 +3519,7 @@ def _validate_media_planning_settlement_batch(events: Sequence[WorldEvent]) -> N
             or process.source_evidence_ref != result_event.event_id
         ):
             raise ValueError("media planning continuation is not bound to frozen plan")
-
-
 def _validate_media_render_continuation_batch(events: Sequence[WorldEvent]) -> None:
-    """Every settled render artifact opens exactly its inspection continuation."""
-
     for index, event in enumerate(events):
         if event.event_type != "MediaRenderArtifactRecorded":
             continue
@@ -3735,10 +3538,7 @@ def _validate_media_render_continuation_batch(events: Sequence[WorldEvent]) -> N
             or process.source_evidence_ref != event.event_id
         ):
             raise ValueError("inspection continuation is not bound to exact render artifact")
-
-
 def _validate_media_repair_acceptance_batch(events: Sequence[WorldEvent]) -> None:
-    """A repair decision has no half-accepted state or unbudgeted Action."""
     for index, event in enumerate(events):
         if event.event_type != "MediaRepairAuthorized":
             continue
@@ -3777,12 +3577,8 @@ def _validate_media_repair_acceptance_batch(events: Sequence[WorldEvent]) -> Non
             or completed_payload.get("runtime_outcome_ref") != repair.repair_attempt_id
         ):
             raise ValueError("media repair acceptance binding is invalid")
-
-
 def appraisal_trigger_identity(occurrence_id: str, result_id: str) -> str:
     return f"appraisal:{occurrence_id}:{result_id}"
-
-
 def interaction_appraisal_trigger_identity(world_id: str, observation_ref: str) -> str:
     encoded = json.dumps(
         [world_id, observation_ref, "interaction_appraisal"],
@@ -3790,20 +3586,16 @@ def interaction_appraisal_trigger_identity(world_id: str, observation_ref: str) 
         separators=(",", ":"),
     ).encode("utf-8")
     return f"appraisal:interaction:{hashlib.sha256(encoded).hexdigest()}"
-
-
 def silence_appraisal_trigger_identity(
     world_id: str, source_evidence_ref: str, *, ordinal: int = 1
 ) -> str:
     """Deterministic trigger identity per delivered-reply silence anchor and stage ordinal.
-
     The anchor is the committed ``ExecutionReceiptRecorded`` event of the
     companion's last visible message; deriving the identity from it makes the
     per-silence trigger idempotent under replay and concurrent openers.
     Ordinal 1 preserves the exact historical identity; later ordinals append
     ``:{ordinal}`` like ``reflection_trigger_id``.
     """
-
     if not world_id or not source_evidence_ref or ordinal < 1:
         raise ValueError("silence appraisal identity requires world and receipt event")
     encoded = json.dumps(
@@ -3815,16 +3607,12 @@ def silence_appraisal_trigger_identity(
     if ordinal == 1:
         return base
     return f"{base}:{ordinal}"
-
-
 def private_impression_trigger_identity(world_id: str, source_evidence_ref: str) -> str:
     """One deterministic trigger per accepted appraisal considered for an impression.
-
     The anchor is the committed ``AppraisalAccepted`` event; deriving the
     identity from it makes the per-appraisal trigger idempotent under replay
     and concurrent openers.
     """
-
     if not world_id or not source_evidence_ref:
         raise ValueError("private impression identity requires world and appraisal event")
     encoded = json.dumps(
@@ -3833,17 +3621,7 @@ def private_impression_trigger_identity(world_id: str, source_evidence_ref: str)
         separators=(",", ":"),
     ).encode("utf-8")
     return f"trigger:private-impression:{hashlib.sha256(encoded).hexdigest()}"
-
-
 def plan_disruption_appraisal_trigger_identity(world_id: str, source_evidence_ref: str) -> str:
-    """One deterministic trigger per abandoned-plan anchor.
-
-    The anchor is the committed ``ActivityAbandoned`` event of one plan's
-    terminal transition; deriving the identity from it makes the per-abandonment
-    trigger idempotent under replay and concurrent openers, regardless of which
-    producer (lifecycle acceptance, replacement, direct command) committed it.
-    """
-
     if not world_id or not source_evidence_ref:
         raise ValueError("plan disruption identity requires world and abandonment event")
     encoded = json.dumps(
@@ -3852,13 +3630,9 @@ def plan_disruption_appraisal_trigger_identity(world_id: str, source_evidence_re
         separators=(",", ":"),
     ).encode("utf-8")
     return f"trigger:plan-disruption-appraisal:{hashlib.sha256(encoded).hexdigest()}"
-
-
 def _validate_world_plan_response_transaction(events):
-    """A selected Plan response cannot commit only half of its domain effects."""
     from .world_plan_management import SOURCE, receipt_id
     from .world_life_intent_runtime import SOURCE as INTENT_SOURCE
-
     if not any(
         e.source == SOURCE or e.event_type == "WorldPlanResponseRecorded"
         or e.payload().get("world_plan_response_proposal_id") is not None

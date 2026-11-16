@@ -1,18 +1,12 @@
-"""Durable opportunity to deliberate whether one media item warrants analysis."""
-
 from __future__ import annotations
 import hashlib
 import json
 from .event_identity import domain_idempotency_key
 from .schemas import Observation, TriggerProcess, WorldEvent
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 def perception_trigger_event(
     *, observation: Observation, observation_event: WorldEvent
 ) -> WorldEvent:
@@ -49,6 +43,4 @@ def perception_trigger_event(
         or process.trigger_id,
         payload=payload,
     )
-
-
 __all__ = ["perception_trigger_event"]

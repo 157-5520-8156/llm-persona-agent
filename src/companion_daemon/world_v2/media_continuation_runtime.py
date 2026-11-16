@@ -1,12 +1,8 @@
-"""Proposal → Acceptance → Action vertical for normal Media v2 continuations."""
-
 from __future__ import annotations
-
 from datetime import datetime, timedelta
 from dataclasses import dataclass
 import hashlib
 import json
-
 from .accepted_ledger_batch import AcceptedLedgerBatchIssuer
 from .event_identity import domain_idempotency_key
 from .ledger import LedgerPort
@@ -39,15 +35,9 @@ from .schemas import (
     TriggerProcess,
     WorldEvent,
 )
-
-
 _REGISTRY_DIGEST = hashlib.sha256(b"media-continuation-acceptance.1").hexdigest()
-
-
 class MediaContinuationError(ValueError):
     pass
-
-
 @dataclass(frozen=True, slots=True)
 class MediaContinuationActionPolicy:
     actor: str
@@ -55,26 +45,19 @@ class MediaContinuationActionPolicy:
     grant: ProviderMediaGrantBinding
     account_id: str
     amount_limit: int
-
     def __post_init__(self) -> None:
         if not self.actor or not self.owner_id or not self.account_id or self.amount_limit < 0:
             raise ValueError("media continuation Action policy is invalid")
-
-
 def _cursor(projection) -> ProjectionCursor:
     return ProjectionCursor(
         world_revision=projection.world_revision,
         deliberation_revision=projection.deliberation_revision,
         ledger_sequence=projection.ledger_sequence,
     )
-
-
 def _event_id(role: str, stable: str) -> str:
     return "event:media-continuation:" + role + ":" + media_digest(
         {"role": role, "stable": stable}
     )
-
-
 def _identity(event_type: str, world_id: str, payload: dict[str, object]) -> str:
     identity = domain_idempotency_key(
         event_type=event_type, world_id=world_id, payload=payload
@@ -84,8 +67,6 @@ def _identity(event_type: str, world_id: str, payload: dict[str, object]) -> str
             event_type=event_type, world_id=world_id, payload=payload
         )
     return identity
-
-
 def _proposal_id(
     *, world_id: str, trigger: TriggerProcess, source_hash: str,
     evaluated_world_revision: int,
@@ -99,11 +80,7 @@ def _proposal_id(
             "evaluated_world_revision": evaluated_world_revision,
         }
     )
-
-
 class MediaContinuationRuntime:
-    """Persist and accept deterministic continuations without provider work."""
-
     def __init__(
         self,
         *,
@@ -114,7 +91,6 @@ class MediaContinuationRuntime:
         self._ledger = ledger
         self._execution = execution
         self._issuer = batch_issuer
-
     def propose(
         self,
         *,
@@ -169,7 +145,6 @@ class MediaContinuationRuntime:
             + media_digest({"proposal": proposal.proposal_id}),
         )
         return proposal, commit
-
     def accept(
         self,
         *,
@@ -250,7 +225,6 @@ class MediaContinuationRuntime:
             or action.payload_hash != intent.payload_hash
         ):
             raise MediaContinuationError("materialized Action diverges from continuation intent")
-
         attempt_id = "attempt:media-continuation:" + media_digest(
             {"trigger": trigger.trigger_id, "proposal": proposal.proposal_id}
         )
@@ -344,7 +318,6 @@ class MediaContinuationRuntime:
         )
         self._ledger.commit_accepted(batch, expected_cursor=_cursor(projection))
         return action
-
     def _exact_source(self, trigger: TriggerProcess) -> tuple[WorldEvent, int]:
         if trigger.source_evidence_ref is None:
             raise MediaContinuationError("continuation trigger has no source evidence")
@@ -355,7 +328,6 @@ class MediaContinuationRuntime:
         if event.world_id != self._ledger.world_id:
             raise MediaContinuationError("continuation source belongs to another world")
         return event, commit.world_revision
-
     def _build_proposal(self, *, projection, trigger, source_event, source_revision) -> ContinuationProposal:
         if source_event.event_type == "MediaPlanRecorded":
             result = MediaPlanRecordedPayload.model_validate_json(source_event.payload_json)
@@ -439,7 +411,6 @@ class MediaContinuationRuntime:
             upstream_result_refs=(source_event.event_id,),
             continuation_step=step,
         )
-
     def _validate_proposal(self, *, proposal, trigger, source_event, source_revision) -> None:
         rebuilt = self._build_proposal(
             projection=self._ledger.project(), trigger=trigger,
@@ -447,7 +418,6 @@ class MediaContinuationRuntime:
         )
         if proposal != rebuilt:
             raise MediaContinuationError("recorded continuation Proposal no longer matches authority")
-
     def _join_accepted_action(self, *, trigger: TriggerProcess, projection) -> Action | None:
         if trigger.state != "terminal":
             return None
@@ -455,7 +425,6 @@ class MediaContinuationRuntime:
             MEDIA_CONTINUATION_ACCEPTANCE_MANIFEST_VERSION,
             MediaContinuationAcceptanceManifest,
         )
-
         proposal_ids = {
             item.proposal_id
             for item in projection.proposal_revisions
@@ -496,11 +465,7 @@ class MediaContinuationRuntime:
                 raise MediaContinuationError("accepted continuation Action is absent from projection")
             return projected
         raise MediaContinuationError("completed continuation lacks Acceptance manifest")
-
-
 class MediaContinuationWorker:
-    """Drain one deterministic normal continuation; reruns join durable identity."""
-
     def __init__(
         self, *, runtime: MediaContinuationRuntime, ledger: LedgerPort,
         render_policy: MediaContinuationActionPolicy | None = None,
@@ -510,7 +475,6 @@ class MediaContinuationWorker:
             raise ValueError("render and inspection continuation policies must be injected together")
         self._runtime, self._ledger = runtime, ledger
         self._render_policy, self._inspection_policy = render_policy, inspection_policy
-
     def drain_once(
         self, *, actor: str | None = None, owner_id: str | None = None,
         grant: ProviderMediaGrantBinding | None = None,
@@ -554,8 +518,6 @@ class MediaContinuationWorker:
             trace_id=trace_id, correlation_id=correlation_id,
         )
         return action.action_id
-
-
 __all__ = [
     "MediaContinuationActionPolicy", "MediaContinuationError",
     "MediaContinuationRuntime", "MediaContinuationWorker",

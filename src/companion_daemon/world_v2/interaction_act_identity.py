@@ -1,32 +1,17 @@
-"""Mechanical identities for generic, role-authored interaction acts.
-
-The helpers in this module only canonicalize already-authored coordinates.  They
-do not classify an act kind, infer an object, or decide a transition.  Keeping
-the formulas public lets candidate compilation, domain materialization, and
-ledger replay verify the same bytes independently.
-"""
-
 from __future__ import annotations
-
 import hashlib
 import json
 from collections.abc import Mapping
 from typing import Any
 import unicodedata
-
 from pydantic import BaseModel
-
 from .schema_core import canonicalize_json_value
-
-
 def _json_value(value: object) -> object:
     if isinstance(value, BaseModel):
         return value.model_dump(mode="json")
     if isinstance(value, Mapping):
         return dict(value)
     return value
-
-
 def interaction_act_canonical_hash(value: object) -> str:
     encoded = json.dumps(
         canonicalize_json_value(_json_value(value)),
@@ -36,21 +21,13 @@ def interaction_act_canonical_hash(value: object) -> str:
         separators=(",", ":"),
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
-
-
 def normalize_interaction_act_source_text(value: str) -> str:
-    """Normalize Unicode representation while preserving selected boundaries."""
-
     if type(value) is not str:
         raise TypeError("interaction act source text must be a string")
     return unicodedata.normalize("NFC", value)
-
-
 def interaction_act_overlapping_occurrence_count(
     *, source_text: str, selected_text: str
 ) -> int:
-    """Count exact occurrences, including overlaps, without interpreting text."""
-
     if type(source_text) is not str or type(selected_text) is not str:
         raise TypeError("interaction act exact text coordinates must be strings")
     if not selected_text:
@@ -63,16 +40,12 @@ def interaction_act_overlapping_occurrence_count(
             return count
         count += 1
         offset = found + 1
-
-
 def interaction_act_conversation_ref(
     *,
     world_id: str,
     channel: str,
     participant_refs: tuple[str, ...],
 ) -> str:
-    """Derive a stable hard identity without reading conversational semantics."""
-
     if not world_id or not channel or not 2 <= len(participant_refs) <= 9:
         raise ValueError("interaction act conversation coordinates are incomplete")
     if any(not item for item in participant_refs) or len(participant_refs) != len(
@@ -88,8 +61,6 @@ def interaction_act_conversation_ref(
         }
     )
     return f"conversation:interaction-act:sha256:{digest}"
-
-
 def interaction_act_object_ref(
     *,
     conversation_ref: str,
@@ -115,12 +86,8 @@ def interaction_act_object_ref(
         }
     )
     return f"interaction-object:sha256:{digest}"
-
-
 def interaction_act_role_output_hash(role_output: BaseModel | Mapping[str, Any]) -> str:
     return interaction_act_canonical_hash(role_output)
-
-
 def interaction_act_id(
     *,
     world_id: str,
@@ -139,8 +106,6 @@ def interaction_act_id(
         }
     )
     return f"interaction-act:sha256:{digest}"
-
-
 def interaction_act_transition_id(
     *,
     interaction_act_ref: str,
@@ -159,8 +124,6 @@ def interaction_act_transition_id(
         }
     )
     return f"interaction-act-transition:sha256:{digest}"
-
-
 __all__ = [
     "interaction_act_canonical_hash",
     "interaction_act_conversation_ref",

@@ -1,26 +1,12 @@
-"""Recover aliases from the original atomic author's logical provider request.
-
-The caller must obtain expected_request_hash from the immutable author audit.
-This carrier proves neither provider completion nor source-review acceptance.
-It covers the two-message whole-author contract, including Core-owned Recall
-follow-ups, not the older local Recall prose/continuation transport.
-"""
-
 from __future__ import annotations
-
 from collections.abc import Mapping
 import json
 import math
-
 from companion_daemon.llm import provider_invocation_request_hash
-
-
 AUTHOR_REQUEST_CONTRACT = "visible-source-author-request.1"
 PROACTIVE_AUTHOR_REQUEST_CONTRACT = "visible-source-proactive-author-request.1"
 _MAX_BYTES = 2_097_152
 _PARAMETER_KEYS = {"messages", "temperature", "tools", "tool_choice", "identity_extras"}
-
-
 def _canonical(value: object) -> str:
     try:
         raw = json.dumps(
@@ -35,8 +21,6 @@ def _canonical(value: object) -> str:
         return raw
     except (TypeError, RecursionError, UnicodeError) as exc:
         raise ValueError("visible author request is not bounded JSON") from exc
-
-
 def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
     value = {}
     for key, item in pairs:
@@ -44,8 +28,6 @@ def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
             raise ValueError("visible author request contains duplicate JSON members")
         value[key] = item
     return value
-
-
 def _check_parameters(value: dict[str, object]) -> None:
     messages = value["messages"]
     if (
@@ -68,15 +50,11 @@ def _check_parameters(value: dict[str, object]) -> None:
         type(tools) is not list or any(type(tool) is not dict for tool in tools)
     ):
         raise ValueError("visible author request tools are invalid")
-    # The original hash excludes tool_choice when tools is None. Do not retain
-    # a value that the purported immutable request hash never authenticated.
     if tools is None and value["tool_choice"] is not None:
         raise ValueError("visible author request has an unhashed tool choice")
     extras = value["identity_extras"]
     if extras is not None and type(extras) is not dict:
         raise ValueError("visible author request identity extras are invalid")
-
-
 def prepare_visible_source_author_request(
     *,
     messages: list[dict[str, str]],
@@ -86,7 +64,6 @@ def prepare_visible_source_author_request(
     identity_extras: Mapping[str, object] | None,
     expected_request_hash: str,
 ) -> str:
-    """Freeze actual prepared parameters; never take a separate alias table."""
     if identity_extras is not None and not isinstance(identity_extras, Mapping):
         raise ValueError("visible author request identity extras are invalid")
     parameters = {
@@ -100,12 +77,9 @@ def prepare_visible_source_author_request(
     raw = _canonical({"contract": AUTHOR_REQUEST_CONTRACT, **parameters})
     verify_visible_source_author_request(raw, expected_request_hash=expected_request_hash)
     return raw
-
-
 def prepare_proactive_visible_source_author_request(
     *, messages, temperature, tools, tool_choice, identity_extras, expected_request_hash
 ) -> str:
-    """Freeze the actual StructuredRole proactive request under its own version."""
     raw = _canonical({
         "contract": PROACTIVE_AUTHOR_REQUEST_CONTRACT,
         "messages": messages,
@@ -116,19 +90,11 @@ def prepare_proactive_visible_source_author_request(
     })
     verify_visible_source_author_request(raw, expected_request_hash=expected_request_hash)
     return raw
-
-
 def verify_visible_source_author_request(
     raw: str,
     *,
     expected_request_hash: str,
 ) -> dict[str, str]:
-    """Recompute the provider formula, then extract the authenticated aliases.
-
-    provider_invocation_request_hash hashes messages and temperature, adds both
-    tools and tool_choice only when tools is not None, and merges every extras
-    entry at the top level while rejecting collisions with those parameters.
-    """
     if (
         not isinstance(expected_request_hash, str)
         or len(expected_request_hash) != 64
@@ -158,7 +124,6 @@ def verify_visible_source_author_request(
         raise ValueError("visible author request user material is not JSON") from exc
     if value["contract"] == PROACTIVE_AUTHOR_REQUEST_CONTRACT:
         from .reference_wire import expand_reference_view
-
         reference_bindings = (value["identity_extras"] or {}).get("reference_bindings")
         user = expand_reference_view(user, reference_bindings)
         if not isinstance(user, dict) or user.get("inner_turn", {}).get("purpose") != "proactive_contact":

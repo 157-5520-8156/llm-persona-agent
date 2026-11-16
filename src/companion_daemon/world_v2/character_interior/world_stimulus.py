@@ -1,14 +1,4 @@
-"""One CharacterInterior lane for committed life, silence, and plan stimuli.
-
-The module preserves the three historical durable trigger identities while
-removing their three independent semantic authors.  Scheduling, claims, CAS,
-typed Appraisal authority and downstream Affect opening remain deterministic;
-only the character decides whether a pinned stimulus changes her private
-appraisal and what that appraisal means.
-"""
-
 from __future__ import annotations
-
 import asyncio
 from collections import OrderedDict
 from contextvars import ContextVar
@@ -22,7 +12,6 @@ import sqlite3
 from threading import RLock
 from weakref import finalize
 from typing import Protocol
-
 from ..affect_target_bounds import (
     STANDARD_DECAY_OBJECT_REF,
     STANDARD_DECAY_SCHEMA_VERSION,
@@ -132,19 +121,13 @@ from .ports import _AuthorityRequest
 from .relationship_context import relationship_transition_subject_refs
 from .structured_role import _WorldStimulusAppraisalResult
 from .world_stimulus_retry import WorldStimulusRetrySchedule
-
-
 _LOG = logging.getLogger(__name__)
-
-
 PURPOSE = "world_stimulus_appraisal"
 PROPOSAL_TYPE = "world_stimulus_appraisal_result"
 PAYLOAD_CONTRACT = "character-interior-world-stimulus-appraisal-result.1"
 def _silence_context_note():
     from ..silence_observation import SILENCE_CONTEXT_NOTE
     return SILENCE_CONTEXT_NOTE
-
-
 _PROCESS_PRIORITY = (
     "perception_result_deliberation",
     "npc_world_appraisal",
@@ -173,7 +156,6 @@ _EVIDENCE_KIND = {
     "plan_disruption_appraisal": "committed_world_event",
     "life_reflection": "committed_world_event",
 }
-
 _PERCEPTION_RESULT_CONTEXT_LIMIT = 720
 _TECHNICAL_FAILURE_DEFER_SECONDS = 30.0
 _DEFAULT_OPPORTUNITY_MERGE_WINDOW_SECONDS = 300
@@ -186,8 +168,6 @@ _CURRENT_TRIGGER_IDS: ContextVar[tuple[str, ...]] = ContextVar(
     "world_stimulus_current_trigger_ids",
     default=(),
 )
-
-
 def _canonical(value: object) -> str:
     return json.dumps(
         value,
@@ -196,27 +176,19 @@ def _canonical(value: object) -> str:
         separators=(",", ":"),
         allow_nan=False,
     )
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(_canonical(value).encode("utf-8")).hexdigest()
-
-
 def _cursor(projection: object) -> ProjectionCursor:
     return ProjectionCursor(
         world_revision=projection.world_revision,
         deliberation_revision=projection.deliberation_revision,
         ledger_sequence=projection.ledger_sequence,
     )
-
-
 def _perception_result_material(
     *,
     source_event: WorldEvent,
     reader: PerceptionResultReader | None,
 ) -> dict[str, object]:
-    """Resolve a provider descriptor without promoting it to a World fact."""
-
     if source_event.event_type != "PerceptionResultAccepted" or reader is None:
         raise ValueError("perception result content authority is unavailable")
     result = PerceptionResultAcceptedPayload.model_validate_json(source_event.payload_json).result
@@ -245,15 +217,11 @@ def _perception_result_material(
         "text": text,
         "truncated": text != content.text,
     }
-
-
 def _active_aspiration_capability(
     projection: object,
     *,
     actor_ref: str,
 ) -> list[dict[str, object]]:
-    """Exact active heads offered as capability, never as a direction menu."""
-
     active = sorted(
         (
             item
@@ -280,11 +248,7 @@ def _active_aspiration_capability(
         }
         for item in active
     ]
-
-
 def _active_affect_capability(projection: object) -> list[dict[str, object]]:
-    """Expose exact mutable Affect heads without suggesting a transition."""
-
     baseline_by_dimension = {
         item.dimension: item.baseline_bp for item in projection.affect_baselines
     }
@@ -317,8 +281,6 @@ def _active_affect_capability(projection: object) -> list[dict[str, object]]:
         }
         for episode in active
     ]
-
-
 @dataclass(frozen=True, slots=True)
 class _PreparedWorldStimulusAudit:
     request: _AuthorityRequest
@@ -327,23 +289,16 @@ class _PreparedWorldStimulusAudit:
     lineage: _InteriorAuthorLineage
     opportunity_identity: CausalOpportunityIdentity
     plan_response: bool = False
-
-
 @dataclass(frozen=True, slots=True)
 class _WorldStimulusOpportunityBatch:
-    """One merge-window batch routed through one CharacterInterior turn."""
-
     processes: tuple[TriggerProcess, ...]
     source_events: tuple[WorldEvent, ...]
     identity: CausalOpportunityIdentity
-
-
 @dataclass(frozen=True, slots=True)
 class _WorldStimulusLocatedSource:
     process: TriggerProcess
     source_event: WorldEvent
     policy: CausalOpportunityPolicy
-
     @property
     def route_source(self) -> CausalOpportunitySource:
         return CausalOpportunitySource(
@@ -354,14 +309,9 @@ class _WorldStimulusLocatedSource:
             logical_time=self.source_event.logical_time,
             policy=self.policy,
         )
-
-
 class _WorldStimulusRelationshipSettlement(Protocol):
-    """Optional deterministic consumer of this exact authored audit."""
-
     @property
     def ledger(self) -> object: ...
-
     async def process(
         self,
         *,
@@ -371,7 +321,6 @@ class _WorldStimulusRelationshipSettlement(Protocol):
         proposal_id: str,
         source_event: WorldEvent,
     ) -> object: ...
-
     def is_pending(
         self,
         *,
@@ -381,30 +330,17 @@ class _WorldStimulusRelationshipSettlement(Protocol):
         proposal_id: str,
         source_event: WorldEvent,
     ) -> bool: ...
-
-
 class _WorldStimulusRelationshipWorkResult(FrozenModel):
     status: str
     source_proposal_id: str
     typed_proposal_id: str | None = None
     replayed: bool = False
-
-
 class _WorldStimulusAspirationWorkResult(FrozenModel):
     status: str
     source_proposal_id: str
     event_ref: str | None = None
     replayed: bool = False
-
-
 class _WorldStimulusRelationshipSignalSettlement:
-    """Deterministically settle one signal from the same CharacterInterior audit.
-
-    There is intentionally no model port here.  The source purpose has already
-    authored and validated the optional signal; this object only re-proves its
-    durable source/capability closure, records typed authority and accepts it.
-    """
-
     def __init__(
         self,
         *,
@@ -423,11 +359,9 @@ class _WorldStimulusRelationshipSignalSettlement:
         self._acceptance = acceptance
         self._owner_id = owner_id
         self._source = source
-
     @property
     def ledger(self) -> object:
         return self._ledger
-
     async def process(
         self,
         *,
@@ -465,7 +399,6 @@ class _WorldStimulusRelationshipSignalSettlement:
             )
         if compiled.typed_proposal_id is None or compiled.acceptance_cursor is None:
             raise RuntimeError("world stimulus relationship candidate is incomplete")
-
         def accept():
             return self._acceptance.accept_runtime_owned(
                 handle=self._acceptance.pin_proposal(
@@ -475,7 +408,6 @@ class _WorldStimulusRelationshipSignalSettlement:
                 actor=self._owner_id,
                 source=self._source,
             )
-
         try:
             if self._ledger.blocks_event_loop:
                 await asyncio.to_thread(accept)
@@ -503,7 +435,6 @@ class _WorldStimulusRelationshipSignalSettlement:
             source_proposal_id=proposal_id,
             typed_proposal_id=compiled.typed_proposal_id,
         )
-
     def is_pending(
         self,
         *,
@@ -529,38 +460,30 @@ class _WorldStimulusRelationshipSignalSettlement:
             proposal_id=proposal_id,
             source_event_id=source_event.event_id,
         )
-
     def is_pending_in_projection(self, *, projection, audit) -> bool:
         return self._compiler.is_world_stimulus_pending_in_projection(
             projection=projection, audit=audit,
         )
-
     async def _compile(self, **kwargs):  # type: ignore[no-untyped-def]
         source_event = kwargs.pop("source_event")
-
         def run():
             return self._compiler.record_world_stimulus_rebased(
                 **kwargs,
                 source_event_id=source_event.event_id,
             )
-
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(run)
         return run()
-
     async def _accepted_descendant(self, **kwargs):  # type: ignore[no-untyped-def]
         source_event = kwargs.pop("source_event")
-
         def run():
             return self._compiler.accepted_world_stimulus_descendant(
                 **kwargs,
                 source_event_id=source_event.event_id,
             )
-
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(run)
         return run()
-
     async def _current_cursor(self) -> ProjectionCursor:
         projection = (
             await asyncio.to_thread(self._ledger.project)
@@ -568,13 +491,8 @@ class _WorldStimulusRelationshipSignalSettlement:
             else self._ledger.project()
         )
         return _cursor(projection)
-
-
 class _WorldStimulusInteriorAuthorityHandler:
-    """Persist one role-authored result in the existing proposal authority."""
-
     proposal_type = PROPOSAL_TYPE
-
     def __init__(
         self,
         *,
@@ -591,7 +509,6 @@ class _WorldStimulusInteriorAuthorityHandler:
         self._perception_result_reader = perception_result_reader
         self._source = source
         self._life_content_store = life_content_store
-
     async def prepare(
         self,
         request: _AuthorityRequest,
@@ -877,7 +794,6 @@ class _WorldStimulusInteriorAuthorityHandler:
             raise ValueError("Unsupported World Plan response contract")
         if result.plan_response is not None:
             from ..world_plan_management import capability, reader_for, validate_choice
-
             management_arguments = dict(
                 state=pinned,
                 actor_ref=request.actor_ref,
@@ -954,7 +870,6 @@ class _WorldStimulusInteriorAuthorityHandler:
             if plan_response_contract == "role-plan-response.1":
                 from ..world_plan_management import prepare_role_change, response_input, reader_for
                 from ..chat_life_intent_contract import PlanResponseDraft
-
                 bounds = response_input(
                     ledger=self._ledger,
                     projection=pinned,
@@ -982,7 +897,6 @@ class _WorldStimulusInteriorAuthorityHandler:
             else:
                 from ..world_life_intent_contract import WorldPlanResponsePayload
                 from ..world_plan_management import POLICY
-
                 head, _ = await self._lookup(plan.authority_origin.accepted_event_ref)
                 changes.append(
                     TypedChange(
@@ -1286,7 +1200,6 @@ class _WorldStimulusInteriorAuthorityHandler:
             opportunity_identity=opportunity_identity,
             plan_response=result.plan_response is not None,
         )
-
     async def submit(
         self,
         request: _AuthorityRequest,
@@ -1431,7 +1344,6 @@ class _WorldStimulusInteriorAuthorityHandler:
             + _digest([model_result_ref, decision.proposal_id]),
         )
         return (decision.proposal_id,)
-
     def _event(
         self,
         *,
@@ -1461,17 +1373,14 @@ class _WorldStimulusInteriorAuthorityHandler:
             or "world-v2:character-interior-world-stimulus:" + _digest([event_type, payload]),
             payload=payload,
         )
-
     async def _lookup(self, event_id: str):
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._ledger.lookup_event_commit, event_id)
         return self._ledger.lookup_event_commit(event_id)
-
     async def _project_at(self, cursor: ProjectionCursor):
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._ledger.project_at, cursor)
         return self._ledger.project_at(cursor)
-
     async def _commit_at_cursor(self, events, *, cursor, commit_id):
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(
@@ -1485,11 +1394,7 @@ class _WorldStimulusInteriorAuthorityHandler:
             expected_cursor=cursor,
             commit_id=commit_id,
         )
-
-
 class CharacterInteriorWorldStimulusRuntime:
-    """Drain every committed protagonist stimulus through one Interior purpose."""
-
     def __init__(
         self,
         *,
@@ -1541,10 +1446,6 @@ class CharacterInteriorWorldStimulusRuntime:
         )
         self._perception_result_reader = perception_result_reader
         self._relationship_settlement = relationship_settlement
-        # Answering "is this audit still pending" re-projects the ledger at the
-        # proposal's own cursor, which is a full replay. The crash-recovery scan
-        # asks the same questions about the same audits on every scheduler pass
-        # while nothing commits in between, so the answers cannot change.
         self._settlement_pending_memo: dict[tuple, bool] = {}
         self._work_index_lock = RLock()
         self._work_index = None
@@ -1568,17 +1469,9 @@ class CharacterInteriorWorldStimulusRuntime:
             purpose=PURPOSE,
             contract_version=CAUSAL_OPPORTUNITY_CONTRACT_VERSION,
         )
-        # Retain these names as read-only diagnostic compatibility for old
-        # fixtures; routing uses the immutable policy below.
         self._merge_window_seconds = self._policy.merge_window_seconds
         self._expiry_seconds = self._policy.expiry_seconds
         self._source = source
-        # Technical scheduling state only.  A malformed/provider-failed
-        # trigger must not monopolize the host's bounded background budget;
-        # the immutable trigger remains open/claimed and is retried after this
-        # short wall-clock defer. This also covers exceptions before an audit
-        # can be written. Recorded model failures additionally use the durable
-        # journal-derived schedule below, which survives a restart.
         self._technical_failure_deferred_until: dict[str, float] = {}
         self._audited_opportunity_identities: OrderedDict[
             tuple[str, str, str], CausalOpportunityIdentity | None
@@ -1587,7 +1480,6 @@ class CharacterInteriorWorldStimulusRuntime:
             ledger=ledger,
             identity_for_audit=self._retry_opportunity_identity,
         )
-
     def _route_groups(
         self,
         located_sources: tuple[_WorldStimulusLocatedSource, ...],
@@ -1602,41 +1494,22 @@ class CharacterInteriorWorldStimulusRuntime:
                 tuple(item.route_source for item in located_sources)
             )
         )
-
     async def advance_due_once(self) -> CharacterInteriorRunResult:
-        """Route one due opportunity for the background producer/consumer seam."""
-
         return await self._run_one()
-
     async def drain_one(self) -> CharacterInteriorRunResult:
-        """Compatibility entry point for replay/tests; production uses ``advance_due_once``."""
-
         return await self.advance_due_once()
-
     async def advance_once(
         self,
         wake_event_ref: str,
         *,
         actor_ref: str | None = None,
     ) -> CharacterInteriorRunResult:
-        """Advance only the opportunity opened by one accepted source event.
-
-        This is a source-bound scheduler seam, not a second semantic author:
-        it selects an already-open durable trigger and then crosses the same
-        existing Interior/model/authority path as :meth:`drain_one`.  An
-        unrelated source is an ordinary idle result and cannot claim a sibling
-        trigger.
-        """
-
         if not isinstance(wake_event_ref, str) or not wake_event_ref:
             raise ValueError("causal opportunity wake event ref is required")
         if actor_ref is not None and actor_ref != self._companion_actor_ref:
             raise ValueError("causal opportunity actor does not match this consumer")
         return await self._run_one(wake_event_ref=wake_event_ref)
-
     def health_snapshot(self, world_id: str) -> CausalOpportunityHealth:
-        """Expose the source→opportunity projection without model material."""
-
         if world_id != self._ledger.world_id:
             raise ValueError("causal opportunity health world does not match the ledger")
         projection = self._ledger.project()
@@ -1694,15 +1567,12 @@ class CharacterInteriorWorldStimulusRuntime:
                 for process in processes
             ),
         )
-
     def _health_opportunity_identities(
         self,
         *,
         projection: object,
         processes: tuple[TriggerProcess, ...],
     ) -> dict[str, CausalOpportunityIdentity]:
-        """Project merged open work and durable lineage as one health view."""
-
         identities: dict[str, CausalOpportunityIdentity] = {}
         unresolved: list[_WorldStimulusLocatedSource] = []
         terminal_groups: dict[tuple[str, str], list[_WorldStimulusLocatedSource]] = {}
@@ -1774,7 +1644,6 @@ class CharacterInteriorWorldStimulusRuntime:
                 for item in group:
                     identities[item.process.trigger_id] = identity
         return identities
-
     def _durable_opportunity_identity(
         self,
         projection: object,
@@ -1809,11 +1678,7 @@ class CharacterInteriorWorldStimulusRuntime:
         if len(identities) != 1:
             return None
         return next(iter(identities.values()))
-
     def _audited_opportunity_identity(self, model_audit) -> CausalOpportunityIdentity | None:
-        # Cache only immutable audit interpretation, never a semantic verdict.
-        # Current projection membership is still checked by each caller; a
-        # rewind cannot see an identity merely because a later audit was cached.
         key = (getattr(model_audit, "event_ref", ""), getattr(model_audit, "audit_hash", ""),
                model_audit.audit_json)
         if key in self._audited_opportunity_identities:
@@ -1843,13 +1708,10 @@ class CharacterInteriorWorldStimulusRuntime:
         while len(self._audited_opportunity_identities) > 1024:
             self._audited_opportunity_identities.popitem(last=False)
         return identity
-
     def _retry_opportunity_identity(
         self,
         model_audit,
     ) -> CausalOpportunityIdentity | None:
-        """Read the exact failure-time grouping, without replaying history."""
-
         successful_identity = self._audited_opportunity_identity(model_audit)
         if successful_identity is not None:
             return successful_identity
@@ -1875,13 +1737,11 @@ class CharacterInteriorWorldStimulusRuntime:
             return candidate
         except (TypeError, ValueError):
             return None
-
     def _health_source_event(self, source_ref: str | None) -> WorldEvent | None:
         if source_ref is None:
             return None
         located = self._ledger.lookup_event_commit(source_ref)
         return located[0] if located is not None else None
-
     def _health_process_sort_key(
         self,
         process: TriggerProcess,
@@ -1892,7 +1752,6 @@ class CharacterInteriorWorldStimulusRuntime:
             source_event.event_id if source_event is not None else "",
             process.trigger_id,
         )
-
     def _policy_for_process(self, process: TriggerProcess) -> CausalOpportunityPolicy:
         lease = process.claim_lease
         if lease is None:
@@ -1902,7 +1761,6 @@ class CharacterInteriorWorldStimulusRuntime:
         except ValueError as exc:
             raise ValueError("causal opportunity claim has an invalid durable policy") from exc
         return persisted or self._policy
-
     @staticmethod
     def _process_has_technical_failure(projection: object, process: TriggerProcess) -> bool:
         attempt_ids = set(process.attempt_ids)
@@ -1916,7 +1774,6 @@ class CharacterInteriorWorldStimulusRuntime:
             if audit.failure_code is not None:
                 return True
         return False
-
     async def _run_one(
         self,
         *,
@@ -1932,12 +1789,6 @@ class CharacterInteriorWorldStimulusRuntime:
             if not trigger_ids and trigger_id:
                 trigger_ids = (trigger_id,)
             if trigger_ids:
-                # A crash before the runtime can return its typed technical
-                # result must receive the same scheduler isolation, including
-                # a terminal source whose authored aftermath is still pending.
-                # The defer is process-local and non-durable: it lets another
-                # recovery proceed now while a restarted runtime can resume
-                # this immutable aftermath from its audit.
                 self._defer_technical_failures(trigger_ids)
             raise
         finally:
@@ -1949,17 +1800,14 @@ class CharacterInteriorWorldStimulusRuntime:
             for trigger_id in trigger_ids or (result.trigger_id,):
                 self._technical_failure_deferred_until.pop(trigger_id, None)
         return await self._attach_opportunity_lineage(result)
-
     def _defer_technical_failure(self, trigger_id: str) -> None:
         self._defer_technical_failures((trigger_id,))
-
     def _defer_technical_failures(self, trigger_ids: tuple[str, ...]) -> None:
         deferred_until = time.monotonic() + _TECHNICAL_FAILURE_DEFER_SECONDS
         for trigger_id in trigger_ids:
             if not trigger_id:
                 continue
             self._technical_failure_deferred_until[trigger_id] = deferred_until
-
     async def _drain_one_impl(
         self,
         *,
@@ -1986,7 +1834,6 @@ class CharacterInteriorWorldStimulusRuntime:
         }
         source_event = source_events_by_trigger[process.trigger_id]
         _CURRENT_TRIGGER_IDS.set(tuple(item.trigger_id for item in batch.processes))
-
         def result(
             *,
             work_status: str | None = None,
@@ -2001,7 +1848,6 @@ class CharacterInteriorWorldStimulusRuntime:
                 epoch=identity.epoch,
                 contract_version=identity.contract_version,
             )
-
         terminal_recovery = process.state == "terminal"
         active_processes: list[TriggerProcess] = []
         newly_claimed_any = False
@@ -2173,8 +2019,6 @@ class CharacterInteriorWorldStimulusRuntime:
                 await self._record_technical_failure(process=active, source_event=source_event,
                     opportunity_identity=identity, failure_code='world_plan_response_settlement_failure')
                 return result(work_status='technical_failure')
-        # Persist the same paid role's explicit response (including null)
-        # before any optional sibling can terminalize its source process.
         if any(change.kind == "world_life_response" for change in authored_proposal.proposed_changes):
             try:
                 arguments = dict(
@@ -2239,9 +2083,6 @@ class CharacterInteriorWorldStimulusRuntime:
                 source_event=authority_source_event,
             )
         except (ConcurrencyConflict, ValueError):
-            # A stale head or incomplete content authority is a technical
-            # failure, never a character choice.  The source trigger remains
-            # claimed/recoverable and no local after-image is invented.
             await self._record_technical_failure(
                 process=active,
                 source_event=source_event,
@@ -2263,10 +2104,6 @@ class CharacterInteriorWorldStimulusRuntime:
                 failure_code="aspiration_settlement_failure",
             )
             return result(work_status="technical_failure")
-        # Settle the optional relationship signal while the exact historical
-        # source trigger is still claimed. Appraisal acceptance terminalizes
-        # that trigger, so doing this first removes the crash gap instead of
-        # teaching the generic relationship reducer a second rebase bypass.
         relationship_status = "no_change"
         if self._relationship_settlement is not None:
             try:
@@ -2278,16 +2115,8 @@ class CharacterInteriorWorldStimulusRuntime:
                     source_event=authority_source_event,
                 )
             except ConcurrencyConflict:
-                # CAS contention is an ordinary retry signal owned by the
-                # surrounding world runtime, not a semantic/technical model
-                # failure and therefore must not create a failure audit.
                 raise
             except ValueError as exc:
-                # A compiler or acceptance failure is durable technical work.
-                # Do not crash the whole scheduler or let a claimed trigger
-                # silently spin. The model-result failure code has a compact
-                # identifier contract, so the compiler's dotted diagnostic
-                # stays in sanitized logs instead of breaking failure audit.
                 _LOG.warning(
                     "world stimulus relationship settlement failed; "
                     "keeping trigger retryable type=%s compiler_code=%s error=%s",
@@ -2304,8 +2133,6 @@ class CharacterInteriorWorldStimulusRuntime:
                 return result(work_status="technical_failure")
             relationship_status = getattr(relationship, "status", "")
             if relationship_status not in {"no_change", "accepted"}:
-                # The exact source trigger stays claimed/retryable. Contention
-                # and settlement errors are never converted into a choice.
                 await self._record_technical_failure(
                     process=active,
                     source_event=source_event,
@@ -2321,12 +2148,6 @@ class CharacterInteriorWorldStimulusRuntime:
                 proposal_id=audit.proposal_id,
             )
         except (ConcurrencyConflict, ValueError) as exc:
-            # A compiler/acceptance failure is technical work, never a role
-            # choice.  In particular, do not infer ``appraisal_only`` merely
-            # because the exception happened while processing the combined
-            # emotion lane: before Appraisal acceptance there is no durable
-            # semantic result to settle.  The claimed trigger remains
-            # recoverable and the next scheduler pass can retry it.
             _LOG.warning(
                 "world stimulus affect leg failed; keeping trigger retryable "
                 "trigger=%s error=%s",
@@ -2358,9 +2179,6 @@ class CharacterInteriorWorldStimulusRuntime:
             if getattr(experience, "outcome_code", None) == "thread_intent_expired"
             else ""
         )
-        # Appraisal acceptance may already terminalize the primary source in
-        # its own atomic batch.  The helper skips that terminal process and
-        # closes every other claimed source in the same merged opportunity.
         if not terminal_recovery:
             await self._complete_opportunity_processes(
                 processes=active_processes,
@@ -2374,15 +2192,12 @@ class CharacterInteriorWorldStimulusRuntime:
         return result(
             work_status=("no_change" if completed_status == "no-change" else "accepted")
         )
-
     async def _opportunity_batch(
         self,
         *,
         process: TriggerProcess,
         projection: object,
     ) -> _WorldStimulusOpportunityBatch:
-        """Collect open source processes inside one explicit merge window."""
-
         if process.state == "terminal":
             source_event = await self._source_event(process, cursor=_cursor(projection))
             policy = self._policy_for_process(process)
@@ -2444,7 +2259,6 @@ class CharacterInteriorWorldStimulusRuntime:
             source_events=selected_events,
             identity=identity,
         )
-
     def _opportunity_is_expired(
         self,
         *,
@@ -2456,7 +2270,6 @@ class CharacterInteriorWorldStimulusRuntime:
     ) -> bool:
         import hashlib
         import os
-
         if os.environ.get("WORLD_V2_PRIVATE_IMPRESSION_MIN_INTERVAL_SECONDS", "").strip():
             if source_events and all(
                 event.event_type in {"TriggerSettlementRecorded", "ExecutionReceiptRecorded"}
@@ -2507,7 +2320,6 @@ class CharacterInteriorWorldStimulusRuntime:
             ),
             at=at,
         )
-
     async def _complete_opportunity_processes(
         self,
         *,
@@ -2515,8 +2327,6 @@ class CharacterInteriorWorldStimulusRuntime:
         source_events: dict[str, WorldEvent],
         outcome_ref: str,
     ) -> None:
-        """Terminalize every claimed source without duplicating the turn."""
-
         for process in processes:
             current = await self._project()
             current_process = next(
@@ -2538,17 +2348,8 @@ class CharacterInteriorWorldStimulusRuntime:
                 cursor=_cursor(current),
                 outcome_ref=outcome_ref,
             )
-
     def _prepare_work_index(self, projection):
-        """Maintain recovery candidates over a verified append-only prefix.
-
-        This selects work only. Late audits and related acceptance changes put
-        old sources back into the set; execution still proves every authority.
-        Unknown ledgers, historical projections and substituted receipt readers
-        retain the original full scan.
-        """
         from ..sqlite_ledger import SQLiteWorldLedger
-
         if (type(self._ledger) is not SQLiteWorldLedger
                 or "lookup_event_commit" in vars(self._ledger)
                 or projection is not self._ledger.project()):
@@ -2638,7 +2439,6 @@ class CharacterInteriorWorldStimulusRuntime:
                         dirty.add(row[1])
                         dirty.update(item[0] for item in db.execute("SELECT source_ref FROM models WHERE result_ref=?", (row[0],)))
                     else:
-                        # An unindexed legacy proof cannot certify a closed work set.
                         db.execute("UPDATE processes SET pending=1,dirty_sequence=?", (projection.ledger_sequence,))
             db.executemany("UPDATE processes SET pending=1,dirty_sequence=? WHERE source_ref=?",
                            ((projection.ledger_sequence, source) for source in dirty))
@@ -2652,7 +2452,6 @@ class CharacterInteriorWorldStimulusRuntime:
             self._work_acceptance_count = len(projection.acceptance_decisions)
             self._work_index_generation = generation, contract
             self._work_index_projection = projection
-
     def _work_processes(self, projection, *, nonterminal=False):
         if projection is not self._work_index_projection or not self._work_index_lock.acquire(blocking=False):
             return projection.trigger_processes
@@ -2668,7 +2467,6 @@ class CharacterInteriorWorldStimulusRuntime:
         for offset in range(0, len(identities), 256):
             current.update(self._ledger.trigger_processes_at(identities[offset:offset+256], cursor=_cursor(projection)))
         return tuple(current[identity] for identity in identities if identity in current)
-
     def _indexed_models(self, projection, source_ref):
         if projection is not self._work_index_projection or not self._work_index_lock.acquire(blocking=False):
             return projection.model_result_audits
@@ -2680,7 +2478,6 @@ class CharacterInteriorWorldStimulusRuntime:
         finally:
             self._work_index_lock.release()
         return tuple(projection.model_result_audits[index] for index in indices)
-
     def _indexed_proposals(self, projection, model_result_ref):
         if projection is not self._work_index_projection or not self._work_index_lock.acquire(blocking=False):
             return projection.proposal_audits
@@ -2692,7 +2489,6 @@ class CharacterInteriorWorldStimulusRuntime:
         finally:
             self._work_index_lock.release()
         return tuple(projection.proposal_audits[index] for index in indices)
-
     def _indexed_attempt_audits(self, projection, attempt_ids):
         if projection is not self._work_index_projection or not self._work_index_lock.acquire(blocking=False):
             return projection.model_result_audits
@@ -2709,7 +2505,6 @@ class CharacterInteriorWorldStimulusRuntime:
         finally:
             self._work_index_lock.release()
         return tuple(projection.model_result_audits[index] for index in sorted(indices))
-
     def _close_recovery_candidate(self, projection, process):
         if not self._work_index_lock.acquire(blocking=False):
             return
@@ -2719,7 +2514,6 @@ class CharacterInteriorWorldStimulusRuntime:
                                          (process.trigger_id, projection.ledger_sequence))
         finally:
             self._work_index_lock.release()
-
     def _next_process(
         self,
         projection: object,
@@ -2740,7 +2534,6 @@ class CharacterInteriorWorldStimulusRuntime:
             if deferred_until > now
         }
         durable_deferred = self._durable_deferred_triggers(projection)
-
         def eligible(process: TriggerProcess) -> bool:
             return (
                 process.state != "terminal"
@@ -2751,7 +2544,6 @@ class CharacterInteriorWorldStimulusRuntime:
                     or process.source_evidence_ref == wake_event_ref
                 )
             )
-
         for kind in _PROCESS_PRIORITY:
             match = next(
                 (
@@ -2763,14 +2555,6 @@ class CharacterInteriorWorldStimulusRuntime:
             )
             if match is not None:
                 return match
-        # Appraisal Acceptance terminalizes the historical source trigger in
-        # the same batch. If the process crashes before its authored Affect is
-        # accepted, resume from the immutable audit instead of silently losing
-        # that part of the same CharacterInterior decision.
-        # Group this projection's audits once. Scanning the complete journal
-        # twice for every terminal process makes an idle pass quadratic in
-        # history size. Keep journal order and every matching audit so exact,
-        # merged and ambiguous identities retain their existing interpretation.
         audits_by_source: dict[str, list] = {}
         indexed_read = projection is self._work_index_projection
         if not indexed_read:
@@ -2841,14 +2625,11 @@ class CharacterInteriorWorldStimulusRuntime:
                 if audit is not None or (process.runtime_outcome_ref or "").startswith("outcome:causal-opportunity:expired:"):
                     self._close_recovery_candidate(projection, process)
         return None
-
     async def retry_next_due(self):
-        """Expose existing paid-retry deadlines without authoring or claiming work."""
         projection = await self._project()
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._future_retry_due, projection)
         return self._future_retry_due(projection)
-
     def _future_retry_due(self, projection):
         try:
             self._prepare_work_index(projection)
@@ -2860,12 +2641,10 @@ class CharacterInteriorWorldStimulusRuntime:
         return min((due for _, due, unresolved in self._retry_waits(projection)
                     if due is not None and not unresolved and (now is None or due > now)),
                    default=None)
-
     def _durable_deferred_triggers(self, projection, identities=None) -> frozenset[str]:
         now = projection.logical_time
         return frozenset(trigger_id for trigger_id, due, unresolved in self._retry_waits(projection, identities)
                          if unresolved or (due is not None and (now is None or now < due)))
-
     def _retry_waits(self, projection, identities=None):
         processes = tuple(item for item in self._work_processes(projection, nonterminal=True)
                           if item.process_kind in _PROCESS_PRIORITY
@@ -2889,22 +2668,13 @@ class CharacterInteriorWorldStimulusRuntime:
             (process.trigger_id, deadlines.get(identities[process.trigger_id].opportunity_ref),
              bool(unresolved.intersection(process.attempt_ids)))
             for process in processes
-            # Settlement recovery reuses accepted author output, with no paid
-            # call. It must not wait behind model retry backoff.
             if self._existing_audit_for_opportunity(
                 projection, identity=identities[process.trigger_id],
                 source_ref=process.source_evidence_ref,
             ) is None
             and not self._retry_opportunity_expired(projection, process, identities[process.trigger_id])
         )
-
     def _retry_opportunity_expired(self, projection, process, identity):
-        """An unreadable retry identity cannot override a proved original TTL.
-
-        This only releases the retry wait. The existing worker records its
-        technical expiry receipt; it does not reconstruct an author identity,
-        call a model, erase the failure, or label it a character no-change.
-        """
         if projection.logical_time is None or not process.attempt_ids:
             return False
         try:
@@ -2923,7 +2693,6 @@ class CharacterInteriorWorldStimulusRuntime:
             )
         except (ValueError, LedgerIntegrityError):
             return False
-
     @staticmethod
     def _world_life_response_is_pending(projection, *, audit) -> bool:
         proposal = decode_recorded_proposal(audit)
@@ -2948,7 +2717,6 @@ class CharacterInteriorWorldStimulusRuntime:
             )
             for change in proposal.proposed_changes
         )
-
     @staticmethod
     def _world_life_intent_is_pending(projection, *, audit) -> bool:
         proposal = decode_recorded_proposal(audit)
@@ -2964,7 +2732,6 @@ class CharacterInteriorWorldStimulusRuntime:
                 for ref in projection.committed_world_event_refs)
             for change in proposal.proposed_changes
         )
-
     def _opportunity_identity(
         self,
         *,
@@ -2978,7 +2745,6 @@ class CharacterInteriorWorldStimulusRuntime:
         epoch = canonical_refs[0]
         if len(canonical_refs) == 1 and process.process_kind == "silence_appraisal":
             from ..batch_invariants import silence_appraisal_trigger_identity
-
             if process.trigger_id != silence_appraisal_trigger_identity(
                 self._ledger.world_id, canonical_refs[0]
             ):
@@ -2994,7 +2760,6 @@ class CharacterInteriorWorldStimulusRuntime:
             epoch=epoch,
             policy=policy or self._policy_for_process(process),
         )
-
     async def _attach_opportunity_lineage(
         self,
         result: CharacterInteriorRunResult,
@@ -3022,14 +2787,12 @@ class CharacterInteriorWorldStimulusRuntime:
                 "contract_version": identity.contract_version,
             }
         )
-
     @staticmethod
     def _process_is_terminal(projection: object, *, trigger_id: str) -> bool:
         return any(
             item.trigger_id == trigger_id and item.state == "terminal"
             for item in projection.trigger_processes
         )
-
     def _affect_is_pending(self, projection: object, *, audit: object) -> bool:
         try:
             proposal = decode_recorded_proposal(audit)
@@ -3039,9 +2802,6 @@ class CharacterInteriorWorldStimulusRuntime:
             return False
         from ..affect_source_lifecycle import source_appraisal_closed
         if source_appraisal_closed(proposal=proposal, projection=projection):
-            # Appraisal expiry/supersession is authoritative World history.
-            # It does not mean the role chose silence or no emotion. It means
-            # this old, not-yet-applied effect can no longer be accepted.
             return False
         affect_changes = tuple(
             item for item in proposal.proposed_changes if item.kind == "affect_transition"
@@ -3078,14 +2838,7 @@ class CharacterInteriorWorldStimulusRuntime:
             ):
                 return False
         return True
-
     def _memo_settlement_pending(self, key: tuple, question) -> bool:
-        """Memoize one settlement question against its own exact inputs.
-
-        Every input is part of ``key``, including both cursors, so a commit that
-        changes the world moves ``current_cursor`` and this misses instead of
-        answering from a projection that no longer describes the ledger.
-        """
         cached = self._settlement_pending_memo.get(key)
         if cached is None:
             cached = question()
@@ -3093,7 +2846,6 @@ class CharacterInteriorWorldStimulusRuntime:
                 self._settlement_pending_memo.clear()
             self._settlement_pending_memo[key] = cached
         return cached
-
     def _relationship_is_pending(
         self,
         projection: object,
@@ -3132,7 +2884,6 @@ class CharacterInteriorWorldStimulusRuntime:
                 projection=projection, audit=audit,
             ),
         )
-
     def _experience_is_pending(
         self,
         projection: object,
@@ -3170,7 +2921,6 @@ class CharacterInteriorWorldStimulusRuntime:
                 projection=projection, audit=audit, source_event=source_event,
             ),
         )
-
     async def _process_aspiration(
         self,
         *,
@@ -3179,14 +2929,6 @@ class CharacterInteriorWorldStimulusRuntime:
         proposal_id: str,
         source_event: WorldEvent,
     ) -> _WorldStimulusAspirationWorkResult:
-        """Settle the optional aspiration change from this exact InnerTurn.
-
-        This is deterministic typed authority, not another character author.
-        The immutable DecisionProposal supplies the free direction and tension;
-        this method only re-proves evidence, materializes the lifecycle event,
-        and crosses one cursor-CAS boundary.
-        """
-
         read = InternalAuthorityReader(ledger=self._ledger).proposal_audit_by_id
         kwargs = dict(world_id=self._ledger.world_id, cursor=audit_cursor, proposal_id=proposal_id)
         audit = (await asyncio.to_thread(read, **kwargs)
@@ -3218,7 +2960,6 @@ class CharacterInteriorWorldStimulusRuntime:
             ref not in evidence_by_ref for ref in change.evidence_refs
         ):
             raise ValueError("aspiration transition evidence is not source closed")
-
         event_id = "event:character-interior:aspiration:" + _digest(
             [self._ledger.world_id, change.change_id]
         )
@@ -3235,7 +2976,6 @@ class CharacterInteriorWorldStimulusRuntime:
                 event_ref=event_id,
                 replayed=True,
             )
-
         projection = await self._project_at(current_cursor)
         logical_time = projection.logical_time or source_event.logical_time
         evidence = tuple(
@@ -3344,7 +3084,6 @@ class CharacterInteriorWorldStimulusRuntime:
                     aspiration_after=after,
                 )
                 event_type = "AspirationAbandoned"
-
         raw_payload = payload.model_dump(mode="json")
         identity = domain_idempotency_key(
             event_type=event_type,
@@ -3390,7 +3129,6 @@ class CharacterInteriorWorldStimulusRuntime:
             source_proposal_id=proposal_id,
             event_ref=event_id,
         )
-
     async def _source_event(
         self,
         process: TriggerProcess,
@@ -3433,7 +3171,6 @@ class CharacterInteriorWorldStimulusRuntime:
         ):
             raise ValueError("world stimulus trigger does not bind its source event")
         return event
-
     async def _claim_or_reclaim(self, *, process, source_event, projection):
         at = projection.logical_time or source_event.logical_time
         if process.state == "claimed" and process.claim_lease is not None:
@@ -3494,20 +3231,9 @@ class CharacterInteriorWorldStimulusRuntime:
             + _digest([process.trigger_id, attempt_id]),
         )
         return claimed, True
-
     def _stimulus_source_refs(
         self, *, projection, source_event
     ) -> tuple[str, ...]:
-        """Return the source-event plus every Experience the character can
-        legitimately cite from this settlement.
-
-        The role model naturally attends to the committed Experience and its
-        memory candidate that a settlement produced.  Pinning only the bare
-        settlement event made every such citation an unpinned-ref failure.
-        These refs stay source-bound: they are exactly the experiences whose
-        settlement binding names this source event.
-        """
-
         refs: list[str] = [source_event.event_id]
         occurrence_id = None
         for ref in getattr(projection, "committed_world_event_refs", ()):
@@ -3529,7 +3255,6 @@ class CharacterInteriorWorldStimulusRuntime:
                 ):
                     refs.append(exp.origin.accepted_event_ref)
         return tuple(dict.fromkeys(refs))
-
     async def _manifest(
         self,
         *,
@@ -3572,9 +3297,6 @@ class CharacterInteriorWorldStimulusRuntime:
                 mode="json"
             ),
             "active_affect_heads": _active_affect_capability(projection),
-            # The deterministic settlement capability, not the system, decides
-            # whether relationship effects are available. The model remains
-            # free to omit the signal even when subjects are offered.
             "relationship_subject_refs": (
                 list(
                     sorted(
@@ -3603,7 +3325,6 @@ class CharacterInteriorWorldStimulusRuntime:
         }
         if process.process_kind == "silence_appraisal":
             from ..silence_observation import silence_observation
-
             payload["silence_observation"] = silence_observation(
                 projection,
                 anchor_event_ref=source_event.event_id,
@@ -3645,7 +3366,6 @@ class CharacterInteriorWorldStimulusRuntime:
             payload_hash="sha256:" + hashlib.sha256(payload_json.encode()).hexdigest(),
             source_refs=opportunity_identity.source_refs,
         )
-
     async def _read_perception_result(
         self,
         source_event: WorldEvent,
@@ -3660,14 +3380,12 @@ class CharacterInteriorWorldStimulusRuntime:
             source_event=source_event,
             reader=self._perception_result_reader,
         )
-
     @staticmethod
     def _perception_result_trigger_ref(source_event: WorldEvent) -> str:
         result = PerceptionResultAcceptedPayload.model_validate_json(
             source_event.payload_json
         ).result
         return f"perception-result:{result.result_id}"
-
     @staticmethod
     def _existing_audit(projection, *, source_ref: str):
         matches = tuple(
@@ -3678,7 +3396,6 @@ class CharacterInteriorWorldStimulusRuntime:
             and item.proposal_id.startswith("proposal:character-interior-world-stimulus:")
         )
         return matches[-1] if matches else None
-
     def _existing_audit_for_opportunity(
         self,
         projection,
@@ -3687,8 +3404,6 @@ class CharacterInteriorWorldStimulusRuntime:
         source_ref: str,
         model_audits=None,
     ):
-        """Find a proposal only through an exact or contained durable identity."""
-
         exact_matches = []
         contained_matches = []
         for model_audit in reversed(
@@ -3740,7 +3455,6 @@ class CharacterInteriorWorldStimulusRuntime:
         if len(durable_refs) == 1:
             return contained_matches[0][1]
         return None
-
     async def _process_emotion(self, *, audit_cursor, current_cursor, proposal_id):
         def run():
             return self._emotion_worker.process(
@@ -3749,11 +3463,9 @@ class CharacterInteriorWorldStimulusRuntime:
                 proposal_id=proposal_id,
                 current_cursor=(current_cursor if current_cursor != audit_cursor else None),
             )
-
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(run)
         return run()
-
     async def _record_technical_failure(
         self,
         *,
@@ -3805,7 +3517,6 @@ class CharacterInteriorWorldStimulusRuntime:
             cursor=_cursor(current),
             commit_id="commit:character-interior-world-stimulus:technical:" + model_payload.model_result_ref,
         )
-
     async def _complete(self, *, process, source_event, cursor, outcome_ref):
         if process.claim_lease is None:
             raise ValueError("world stimulus completion needs a claimed process")
@@ -3846,22 +3557,18 @@ class CharacterInteriorWorldStimulusRuntime:
             commit_id="commit:character-interior-world-stimulus:completed:"
             + _digest([process.trigger_id, process.claim_lease.attempt_id, outcome_ref]),
         )
-
     async def _project(self):
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._ledger.project)
         return self._ledger.project()
-
     async def _project_at(self, cursor):
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._ledger.project_at, cursor)
         return self._ledger.project_at(cursor)
-
     async def _lookup(self, event_id):
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._ledger.lookup_event_commit, event_id)
         return self._ledger.lookup_event_commit(event_id)
-
     async def _commit(self, events, *, cursor, commit_id):
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(
@@ -3875,6 +3582,4 @@ class CharacterInteriorWorldStimulusRuntime:
             expected_cursor=cursor,
             commit_id=commit_id,
         )
-
-
 __all__ = ["CharacterInteriorWorldStimulusRuntime"]

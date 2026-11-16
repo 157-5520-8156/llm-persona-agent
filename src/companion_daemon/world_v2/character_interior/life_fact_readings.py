@@ -1,20 +1,13 @@
-"""Prepare predicate-bound Fact quotations without granting the whole report."""
 from __future__ import annotations
-
 from copy import deepcopy
-
 from ..context_capsule import FactRecallItem, HistoricalFactRecallItem
 from ..fact_observation_value_lookup import resolve_observation_fact_value
 from ..present_prompt import appraisal_material_rows
 from ..visible_source_closure_protocol import _review_material
 from .life_source_origin import canonical
-
-
 EXACT_VALUE_REVIEW_CONTRACT = 'life-source-review.11'
 EXACT_VALUE_REVIEW_CONTRACTS = {EXACT_VALUE_REVIEW_CONTRACT, 'life-source-review.12', 'life-source-review.13', 'life-source-review.14', 'life-source-review.15', 'life-source-review.16', 'life-source-review.17', 'life-source-review.18', 'life-source-review.19', 'life-source-review.20', 'life-source-review.21', 'life-source-review.22', 'life-source-review.23', 'life-source-review.24', 'life-source-review.25', 'life-source-review.26'}
 DISPLAY_CONTRACT = 'life-fact-value-display.1'
-
-
 def fact_value_reading(row, *, rendered, exact_value_display=False):
     material = row['review_material']
     if (material.get('lane') != 'relevant_facts'
@@ -44,8 +37,6 @@ def fact_value_reading(row, *, rendered, exact_value_display=False):
         fields.extend(('valid_from', 'valid_to'))
     if len(shown) != 1 or any(field not in shown[0] or canonical(shown[0][field]) != canonical(value[field]) for field in fields):
         return None, 'exact_field_not_presented'
-    # No field permission until the consumer supplies the original value bytes.
-    # The hash belongs to the accepted Fact, not to an arbitrary report fragment.
     descriptor = {
         'source_family': 'accepted_fact_value', 'item_ref': parent,
         'pointer': '/item/value/source_excerpt', 'value': value['source_excerpt'],
@@ -66,15 +57,7 @@ def fact_value_reading(row, *, rendered, exact_value_display=False):
             observation_event_ref=fact.observation_event_ref,
         )
     return descriptor, None
-
-
 def fact_snapshot_display(snapshot, readings):
-    """Project the Fact lane for review; original author bytes stay in its pin.
-
-    Only the verified descriptor supplies accepted value bytes. A separate
-    dialogue reading can still authorize the independently presented utterance.
-    Unqualified Facts retain coordinates, never an unbound report as their value.
-    """
     shown = deepcopy(snapshot)
     facts = {row['item_ref']: row for row in readings['readings']
              if row.get('display_contract') == DISPLAY_CONTRACT}
@@ -97,15 +80,10 @@ def fact_snapshot_display(snapshot, readings):
                 excerpt.update(text=reading['accepted_value'],
                                fact_context=deepcopy(reading['fact_context']),
                                display_contract=DISPLAY_CONTRACT)
-    # The compact appraisal excerpt column is audit context, not one of this
-    # reader's permitted appraisal meanings. Keep meanings and coordinates;
-    # separately qualified dialogue readers retain their full utterance text.
     appraisals = shown.get('materials', {}).get('appraisals')
     if isinstance(appraisals, dict) and 'excerpts' in appraisals.get('columns', ()):
         index = appraisals['columns'].index('excerpts')
         for row in appraisal_material_rows(appraisals):
-            # Compact rows may omit the optional trailing excerpts cell.
-            # An already absent audit field needs no replacement or padding.
             if index < len(row):
                 row[index] = []
     return {'contract': DISPLAY_CONTRACT, 'snapshot': shown,

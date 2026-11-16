@@ -1,16 +1,8 @@
-"""Public SQLite producer acceptance, with explicit model-provider fixtures.
-
-Reviewer verdicts are stipulated protocol inputs, not evidence that a real
-critic detects all unauthorized character actions. No accepted event is seeded.
-"""
-
 import hashlib
 import json
 import asyncio
 import threading
-
 import pytest
-
 from companion_daemon.world_v2.life_content_store import (
     SQLiteImmutableLifeContentStore,
     StoredLifeContent,
@@ -39,11 +31,7 @@ from test_life_development_runtime import (
     _seed_clock,
 )
 from test_world_author_request_audit import _CurrentManifest, _ReceivedAuthor, _json
-
-
 ENVIRONMENT = ("冰雹打断了院内的树枝。", "冰雹很快停止，院内落着细小冰粒。")
-
-
 def _draft(wake):
     value = json.loads(
         _location_bound_world_draft(
@@ -64,8 +52,6 @@ def _draft(wake):
             "environment_text": text,
         }
     return value
-
-
 def _runtime(ledger, store, wake, author, general, focused):
     return LifeDevelopmentRuntime(
         ledger=ledger,
@@ -78,51 +64,37 @@ def _runtime(ledger, store, wake, author, general, focused):
         capability_manifest_compiler=_CurrentManifest(wake=wake),
         owner_actor_ref=OWNER,
     )
-
-
 async def _advance(runtime, wake):
     return await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:consequence-producer",
         correlation_id="correlation:consequence-producer",
     )
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("phase", ["outlook_view", "pinned_outlook", "pinned_draft", "author_messages"])
 async def test_background_source_preparation_yields_to_foreground(tmp_path, phase):
-    """Public async entry points must yield during a slow SQLite source read.
-
-    The controlled delay catches scheduling starvation, not real chat latency
-    or cold replay throughput. The original projection and model work remain.
-    """
     path = tmp_path / "source-loop.sqlite"
     ledger = SQLiteWorldLedger(path=path, world_id=WORLD_ID)
     store = SQLiteImmutableLifeContentStore(path=path, world_id=WORLD_ID)
     started, finished = threading.Event(), threading.Event()
     calls = []
     ping = None
-
     def delay():
         started.set()
         threading.Event().wait(0.25)
         finished.set()
-
     class Outlook:
         event_details = None
-
         def view(self, *, projection):
             calls.append(projection)
             if phase == "outlook_view":
                 delay()
             return {"needs_revision": phase == "pinned_outlook"}
-
         async def refresh(self, **kwargs):
             assert kwargs["projection"] == calls[0]
             assert kwargs["manifest"].pinned_cursor == _projection_cursor(ledger)
             assert kwargs["history_trigger_ref"] == wake.event_id
             return {"status": "unchanged"}
-
     try:
         wake = _seed_clock(ledger)
         before = ledger.project()
@@ -135,23 +107,17 @@ async def test_background_source_preparation_yields_to_foreground(tmp_path, phas
         name = "_world_author_messages" if phase == "author_messages" else "_compile_pinned"
         if phase != "outlook_view":
             original = getattr(runtime, name)
-
             def delayed(**kwargs):
                 delay()
                 result = original(**kwargs)
                 if phase == "pinned_outlook":
-                    # The minimal shared compiler stub omits this real Capsule
-                    # field; the complete preparation path needs its wake ref.
                     result[0].trigger_ref = kwargs["wake"].event_id
                 return result
-
             setattr(runtime, name, delayed)
-
         async def foreground():
             while not started.is_set():
                 await asyncio.sleep(0.001)
             return not finished.is_set()
-
         ping = asyncio.create_task(foreground())
         await asyncio.sleep(0)
         if phase in {"outlook_view", "pinned_outlook"}:
@@ -169,8 +135,6 @@ async def test_background_source_preparation_yields_to_foreground(tmp_path, phas
             await asyncio.gather(ping, return_exceptions=True)
         store.close()
         ledger.close()
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cancel_count,fail_read,cancel_all", [(1, False, False), (2, False, False), (1, True, False), (1, False, True)])
 async def test_cancelled_background_source_finishes_before_store_close(tmp_path, caplog, cancel_count, fail_read, cancel_all):
@@ -179,7 +143,6 @@ async def test_cancelled_background_source_finishes_before_store_close(tmp_path,
     store = SQLiteImmutableLifeContentStore(path=path, world_id=WORLD_ID)
     started, release, finished = threading.Event(), threading.Event(), threading.Event()
     job = None
-
     class Outlook:
         def view(self, *, projection):
             started.set()
@@ -188,7 +151,6 @@ async def test_cancelled_background_source_finishes_before_store_close(tmp_path,
             if fail_read:
                 raise ValueError("immutable source unavailable during cancellation")
             return {"needs_revision": False}
-
     try:
         wake = _seed_clock(ledger)
         before = ledger.project()
@@ -199,11 +161,9 @@ async def test_cancelled_background_source_finishes_before_store_close(tmp_path,
         runtime._world_outlook = Outlook()
         prior_tasks = asyncio.all_tasks()
         job = asyncio.create_task(runtime.prepare_outlook_once(wake_event_ref=wake.event_id))
-
         async def wait_started():
             while not started.is_set():
                 await asyncio.sleep(0.001)
-
         await asyncio.wait_for(wait_started(), 1)
         for _ in range(cancel_count):
             for task in asyncio.all_tasks() - prior_tasks if cancel_all else (job,):
@@ -224,8 +184,6 @@ async def test_cancelled_background_source_finishes_before_store_close(tmp_path,
             await asyncio.gather(job, return_exceptions=True)
         store.close()
         ledger.close()
-
-
 def _assert_original_requests(ledger, store, author):
     audits = [json.loads(item.audit_json) for item in ledger.project().model_result_audits]
     for raw, before_call in zip(author.received, author.stored_before_call, strict=True):
@@ -236,8 +194,6 @@ def _assert_original_requests(ledger, store, author):
         assert before_call.content_payload_hash == digest
         assert store.read_exact(content_ref="content:world-author-request:" + digest) == before_call
         assert sum(item["request_hash"] == digest for item in audits) == 1
-
-
 def _assert_review_input(messages, original_request, expected, *, focused, focused_packet=".7"):
     user = json.loads(messages[-1]["content"])
     pinned_key = "pinned_authority" if focused else "pinned_source_evidence"
@@ -261,10 +217,7 @@ def _assert_review_input(messages, original_request, expected, *, focused, focus
             "outcomes.0.world_consequence.environment_text"
             in (user["parser_coordinate_catalog"]["outcome_prerequisite_paths"])
         )
-
-
 def _assert_general_audit(ledger, result, original_request, expected, *, context=None):
-    """Rebuild the public packet and match its actual model request audit hash."""
     proposal, _ = ledger.lookup_event_commit(result.proposal_event_ref)
     manifest = LifeDevelopmentCapabilityManifest.model_validate_json(
         _json(proposal.payload()["world_author_deliberation"]["capability_manifest"])
@@ -291,8 +244,6 @@ def _assert_general_audit(ledger, result, original_request, expected, *, context
     matching = [item for item in audits if item["request_hash"] == digest]
     assert len(matching) == 1
     assert matching[0]["model_id"] == "fixture:general"
-
-
 def _assert_occurrence(ledger, store, result, expected):
     assert result.status == "occurrence_committed"
     projection = ledger.project()
@@ -334,8 +285,6 @@ def _assert_occurrence(ledger, store, result, expected):
     assert matches[0]["world_consequence_content_hashes"] == expected_hashes
     assert proposal["character_interior_decision"] is None
     return projection
-
-
 @pytest.mark.asyncio
 async def test_current_environment_passes_original_request_review_and_sqlite_acceptance(tmp_path):
     path = tmp_path / "producer.sqlite"
@@ -380,14 +329,11 @@ async def test_current_environment_passes_original_request_review_and_sqlite_acc
     finally:
         store.close()
         ledger.close()
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("temporal", [False, True])
 async def test_exact_character_authorship_rejection_returns_to_same_author_and_is_rereviewed(
     tmp_path, temporal,
 ):
-    """The reviewer supplies this exact verdict; the test does not detect prose semantics."""
     path = tmp_path / "corrected-producer.sqlite"
     ledger = SQLiteWorldLedger(path=path, world_id=WORLD_ID)
     store = SQLiteImmutableLifeContentStore(path=path, world_id=WORLD_ID)
@@ -459,8 +405,6 @@ async def test_exact_character_authorship_rejection_returns_to_same_author_and_i
             payload["world_author_raw_output_hash"]
             == hashlib.sha256(_json(_json(corrected)).encode()).hexdigest()
         )
-        # Both actual responses remain independently auditable. Only the repaired
-        # canonical outcomes may enter the accepted occurrence.
         response_hashes = {
             json.loads(item.audit_json)["response_hash"]
             for item in ledger.project().model_result_audits
@@ -487,8 +431,6 @@ async def test_exact_character_authorship_rejection_returns_to_same_author_and_i
     finally:
         store.close()
         ledger.close()
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("tamper", "failure"),
@@ -515,7 +457,6 @@ async def test_public_final_batch_cannot_rebind_original_author_proof(
         )
         original = ledger.commit_at_cursor
         before_final = []
-
         def change_final(events, **kwargs):
             changed = []
             for event in events:
@@ -565,7 +506,6 @@ async def test_public_final_batch_cannot_rebind_original_author_proof(
                     event = _replace_event_payload(event, payload=payload)
                 changed.append(event)
             return original(tuple(changed), **kwargs)
-
         monkeypatch.setattr(ledger, "commit_at_cursor", change_final)
         with pytest.raises(ValueError, match=failure):
             await _advance(_runtime(ledger, store, wake, author, general, focused), wake)
@@ -575,8 +515,6 @@ async def test_public_final_batch_cannot_rebind_original_author_proof(
     finally:
         store.close()
         ledger.close()
-
-
 @pytest.mark.asyncio
 async def test_current_consequence_requires_an_installed_source_reviewer(tmp_path):
     path = tmp_path / "no-critic.sqlite"
@@ -595,8 +533,6 @@ async def test_current_consequence_requires_an_installed_source_reviewer(tmp_pat
     finally:
         store.close()
         ledger.close()
-
-
 @pytest.mark.asyncio
 async def test_corrected_author_and_review_audits_cold_recover_before_final_effect(
     tmp_path, monkeypatch
@@ -632,7 +568,6 @@ async def test_corrected_author_and_review_audits_cold_recover_before_final_effe
         )
         original = ledger.commit_at_cursor
         checkpoints = []
-
         def stop_before_final(events, **kwargs):
             if any(
                 event.event_type == "ProposalRecorded"
@@ -644,7 +579,6 @@ async def test_corrected_author_and_review_audits_cold_recover_before_final_effe
                 checkpoints.append(ledger.project())
                 raise InterruptedError("fixture: before final consequence effect")
             return original(events, **kwargs)
-
         with monkeypatch.context() as patch:
             patch.setattr(ledger, "commit_at_cursor", stop_before_final)
             with pytest.raises(InterruptedError, match="before final consequence effect"):

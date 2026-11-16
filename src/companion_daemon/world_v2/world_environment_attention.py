@@ -1,15 +1,6 @@
-"""Sample an offered environment to attend to, never a character act or fact.
-
-This advisory request material is pinned with the ordinary author request.
-Reconstruction uses only offered coordinates and the original cursor, with no
-mutable RNG, topic classifier, invented event, or additional model call.
-"""
-
 from copy import deepcopy
 import hashlib
 import json
-
-
 GUIDANCE = (
     "This ordinary world-generation opening samples the external setting in "
     "environment_attention.coordinate. Author a candidate development originating "
@@ -22,7 +13,6 @@ GUIDANCE = (
     "than saying that particulars exist. Preserve all source, timing and privacy "
     "rules; no new permission is granted by this attention coordinate."
 )
-
 INDEPENDENT_SCENE_GUIDANCE = (
     "This is an independent ordinary opening. Choose whether to continue a sourced "
     "development (including a 2-3 episode everyday follow-up from recent_life_texture) "
@@ -37,7 +27,6 @@ INDEPENDENT_SCENE_GUIDANCE = (
     "chooses what she does, notices, likes, or says. Ordinary, positive and adverse events "
     "are all welcome; when proposing multiple outcomes, include genuinely distinct branches."
 )
-
 ORDINARY_SCENE_LANGUAGE = (
     "自然语言字段请用平实、直接、接地气的现代日常白话，围绕具体的人物往来、现实利害或日常里的真实波澜与转折来写，让文字贴近当代青年的生活实感。"
     "采样到的地点坐标与 `ambient_coordinates` 只是外部事件借以发生的空间与物理氛围坐标，而非要求描写房间静物；"
@@ -47,15 +36,7 @@ ORDINARY_SCENE_LANGUAGE = (
     "只创造本次权限允许的外部事实；主角如何反应、向谁倾诉或如何选择，完全由角色自己决定。"
     "协议键、枚举和来源坐标保持原样。"
 )
-
-
 def independent_scene_context(context):
-    """External generator audience: retain World records, not a chat agenda.
-
-    The original capsule, role's memory and all ledger facts remain intact.
-    Attempt-result authors still receive their exact execution context through
-    the original path. This narrower view cannot grant an absent source.
-    """
     if not isinstance(context, dict) or not isinstance(context.get("slices"), dict):
         return deepcopy(context)
     slices = context["slices"]
@@ -74,11 +55,8 @@ def independent_scene_context(context):
             **continuity,
             "audience": "independent-world-scene.1",
             "scope": "external_world_history_not_character_or_counterpart_agenda"}
-
-
 def environment_attention(context: dict) -> dict | None:
     manifest = context.get("capability_manifest", {})
-    # Exact attempt-result requests must stay on that original causal scope.
     if any(manifest.get(key) is not None for key in (
         "active_attempt_consequence", "completed_activity_consequence", "event_detail_capability",
     )):

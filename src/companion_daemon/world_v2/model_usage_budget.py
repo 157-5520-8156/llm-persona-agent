@@ -1,16 +1,5 @@
-"""World V2 model usage recording and CNY budget gating.
-
-Text, image and vision admissions share one transactional cost envelope.
-Explicit hard spend caps also gate visible inbound work; the CNY100 design
-target is a separate forecast and never a reason to invent character silence.
-Optional background workers share the monthly/daily/soft-daily envelope.
-Image CNY remains in ``usage_events`` on the same SQLite path.
-"""
-
 from __future__ import annotations
-
 from types import MappingProxyType
-
 import hashlib
 import json
 import logging
@@ -20,7 +9,6 @@ import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-
 from ..db import ensure_usage_events_schema
 from ..spend_account import classify_spend_account
 from ..usage_metrics import (
@@ -29,14 +17,10 @@ from ..usage_metrics import (
     estimate_routed_model_reserve_cny,
     price_usage_row,
 )
-
 from .cost_forecast import forecast_monthly_cost
-
 _LOG = logging.getLogger(__name__)
-
 _USD_TO_CNY = CNY_PER_USD
 _PROVIDER_IMPORT_PREFIX = "usage-import:"
-
 GENERIC_MODEL_PURPOSES = frozenset(
     {
         "",
@@ -44,29 +28,11 @@ GENERIC_MODEL_PURPOSES = frozenset(
         "world_v2_character_interior",
     }
 )
-
-# Visible-turn purposes bypass optional background soft limits. Explicit
-# operator hard caps still apply; denial remains a technical result, not silence.
-# When the daily envelope is nearly spent, the last of it must go to the lanes
-# that carry her rather than to whichever lane asked first.  On the production
-# ledger 1510 denials were soft_daily_budget_exceeded and 60.1 percent of every
-# model call was refused, spread by call volume: activity_lifecycle_choice lost
-# 734 calls and world_stimulus_appraisal 184, with no relation to what the work
-# is worth.
-#
-# A tier may spend only its share of the soft ceiling, so a lower tier is cut
-# while a higher one still has room.  Order matters inside a wake: a denial
-# closes the rest of that wake, so the lanes that must not be cut come first and
-# the guards and media, which run last, are cut first.
 BACKGROUND_LANE_PRIORITY = MappingProxyType(
     {
-        # What she is, and her life moving.
         "world_stimulus_appraisal": 1,
         "life_development_draft": 1,
         "life_development_choice": 1,
-        # These are mandatory stages of the same Life write. Cutting closure
-        # after admitting the author strands a paid draft instead of saving
-        # optional work. They retain the parent's ceiling and all hard caps.
         "life_development_source_closure_review": 1,
         "life_development_novel_origin_review": 1,
         "life_development_source_rewrite": 1,
@@ -75,21 +41,13 @@ BACKGROUND_LANE_PRIORITY = MappingProxyType(
         "fact_memory_retention": 1,
         "memory_consolidation": 1,
         "proactive_contact": 1,
-        # Kept, but they yield the last of the envelope to tier 1.
         "activity_lifecycle_choice": 2,
         "interaction_fact_draft": 2,
-        # Her private thoughts.
         "private_impression_reflection": 3,
-        # Guards and media: worth having, cut first.
         "media_selection": 4,
     }
 )
-# A tier may only continue while the envelope is this far from full.  Cutting by
-# how full the day already is, rather than by a fixed share, keeps capacity from
-# being wasted on a reservation no higher tier ever claims: a tier-1 lane can
-# still use the whole envelope when nothing else is running.
 BACKGROUND_LANE_TIER_CEILING = MappingProxyType({2: 0.9, 3: 0.7, 4: 0.5})
-
 VISIBLE_INBOUND_PURPOSES = frozenset(
     {
         "inbound_turn",
@@ -105,14 +63,12 @@ VISIBLE_INBOUND_PURPOSES = frozenset(
         "qq_attachment_perception",
     }
 )
-
 _REPAIR_PURPOSE_MARKERS = (
     "reselection",
     "corrective",
     "recovery",
     "retry",
 )
-
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS world_v2_model_usage (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -133,7 +89,6 @@ CREATE TABLE IF NOT EXISTS world_v2_model_usage (
     latency_ms INTEGER NOT NULL DEFAULT 0
 )
 """
-
 _RESERVATION_SCHEMA = """
 CREATE TABLE IF NOT EXISTS world_v2_model_reservations (
     reservation_id TEXT PRIMARY KEY,
@@ -147,7 +102,6 @@ CREATE TABLE IF NOT EXISTS world_v2_model_reservations (
     status TEXT NOT NULL
 )
 """
-
 _USAGE_COLUMN_MIGRATIONS = (
     ("actor", "TEXT NOT NULL DEFAULT ''"),
     ("reservation_id", "TEXT NOT NULL DEFAULT ''"),
@@ -158,39 +112,25 @@ _USAGE_COLUMN_MIGRATIONS = (
     ("spend_account", "TEXT NOT NULL DEFAULT ''"),
     ("billing_state", "TEXT NOT NULL DEFAULT 'legacy'"),
 )
-
-
 class ModelUsageAdmissionError(ValueError):
     """Raised when a World V2 provider call has no attributable reservation."""
-
-
 class BackgroundSpendCapDenied(ModelUsageAdmissionError):
-    """Background model work hit the CNY envelope; do not call the provider."""
-
     def __init__(self, reason: str, *, message: str | None = None) -> None:
         normalized = (
             str(reason or "background_spend_cap_denied").strip() or "background_spend_cap_denied"
         )
         self.reason = normalized[:128]
         super().__init__(message or f"world v2 background model call skipped: {self.reason}")
-
-
 def _is_invalid_cost(*, purpose: str, attempt: int) -> bool:
     if attempt > 1:
         return True
     lowered = purpose.casefold()
     return any(marker in lowered for marker in _REPAIR_PURPOSE_MARKERS)
-
-
 def usage_store_for_settings(settings: object) -> WorldV2UsageStore:
-    """Bind World V2 usage to the same sqlite Settings uses for the ledger."""
-
     background_daily = _optional_float(
         getattr(settings, "world_v2_background_daily_budget_cny", None)
     )
     if background_daily is not None and background_daily <= 0:
-        # Zero is the documented "no separate background ceiling" value.  It
-        # must not become a ceiling of zero that denies every background call.
         background_daily = None
     if getattr(settings, "world_v2_model_usage_budget_disabled", False):
         monthly = daily = soft = background_daily = None
@@ -206,17 +146,11 @@ def usage_store_for_settings(settings: object) -> WorldV2UsageStore:
         soft_daily_budget_cny=soft,
         background_daily_budget_cny=background_daily,
     )
-
-
 def _optional_float(value: object) -> float | None:
     if value is None:
         return None
     return float(value)
-
-
 class WorldV2UsageStore:
-    """SQLite-backed usage recording plus cost aggregates."""
-
     def __init__(
         self,
         *,
@@ -282,7 +216,6 @@ class WorldV2UsageStore:
             connection.commit()
         finally:
             connection.close()
-
     def _migrate_usage_columns(self, connection: sqlite3.Connection) -> None:
         existing = {
             str(row[1]) for row in connection.execute("PRAGMA table_info(world_v2_model_usage)")
@@ -292,13 +225,9 @@ class WorldV2UsageStore:
                 connection.execute(
                     f"ALTER TABLE world_v2_model_usage ADD COLUMN {name} {declaration}"
                 )
-
     def _connect(self) -> sqlite3.Connection:
         return sqlite3.connect(self._path, isolation_level=None, check_same_thread=False)
-
     def _gates_cny(self, purpose: str) -> bool:
-        """Return whether this purpose participates in any configured CNY envelope."""
-
         if purpose in VISIBLE_INBOUND_PURPOSES:
             return self._monthly_budget_cny is not None or self._daily_budget_cny is not None
         return any(
@@ -310,21 +239,12 @@ class WorldV2UsageStore:
                 self._background_daily_budget_cny,
             )
         )
-
     def _utc_window_start(self, *, month: bool) -> datetime:
         now = datetime.now(timezone.utc)
         if month:
             return now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
         return now.replace(hour=0, minute=0, second=0, microsecond=0)
-
     def _priced_model_spend_cny(self, connection: sqlite3.Connection, *, since: datetime) -> float:
-        """Sum DeepSeek/OpenAI spend at the price table that applied at call time.
-
-        Stored ``cost_cny`` on rows written before 2026-08-17 peak/off-peak is
-        the old USD×7.2 half-price. Repricing from tokens does not rewrite the
-        ledger and is what the budget gate must see.
-        """
-
         rows = connection.execute(
             """
             SELECT recorded_at, model, prompt_tokens, completion_tokens,
@@ -353,17 +273,9 @@ class WorldV2UsageStore:
                 cny_per_usd=self._usd_to_cny,
             ).cny
         return total
-
     def _background_model_spend_cny(
         self, connection: sqlite3.Connection, *, since: datetime
     ) -> float:
-        """Sum today's spend for non-visible lanes only.
-
-        Visible inbound turns are excluded on purpose: the background ceiling
-        exists to keep the life machine affordable next to a waiting human, and
-        never to silence a reply they are watching for.
-        """
-
         placeholders = ", ".join("?" for _ in VISIBLE_INBOUND_PURPOSES)
         rows = connection.execute(
             f"""
@@ -394,16 +306,9 @@ class WorldV2UsageStore:
                 cny_per_usd=self._usd_to_cny,
             ).cny
         return total
-
     def _spend_snapshot(
         self, connection: sqlite3.Connection, *, since: datetime
     ) -> dict[str, float]:
-        """One connection/snapshot for admission and health, including open bills.
-
-        An unknown bill retains only the part of its reserve not already
-        represented by usage. Unresolved calls survive calendar rollover: they
-        could still settle in this window and must not become fresh capacity.
-        """
         iso = since.isoformat()
         model = self._priced_model_spend_cny(connection, since=since)
         external = float(
@@ -415,8 +320,6 @@ class WorldV2UsageStore:
         )
         embedding = 0.0
         if self._has_table(connection, "world_recall_embedding_usage_daily"):
-            # Embedding intentionally folds requests into conservative day
-            # buckets. A partial-day query is an upper bound, not exact 24h usage.
             embedding = float(
                 connection.execute(
                     "SELECT COALESCE(SUM(estimated_cost_cny), 0) "
@@ -454,20 +357,9 @@ class WorldV2UsageStore:
             "settled_cny": model + external + embedding,
             "committed_cny": model + external + embedding + pending + unknown,
         }
-
     def _background_spend_snapshot(
         self, connection: sqlite3.Connection, *, since: datetime
     ) -> dict[str, float]:
-        """Capacity already occupied by calls subject to the background cap.
-
-        Keep the historical token-cost readout separate from external bills and
-        open reservations. External bills join their admission's purpose, so a
-        non-visible call cannot release capacity merely by settling in
-        ``usage_events``. Image token telemetry remains a non-billing mirror.
-        Unreserved external/embedding ledgers retain their existing outer
-        monthly/daily accounting; this is not a full-instance cost aggregate.
-        """
-
         iso = since.isoformat()
         purposes = tuple(sorted(VISIBLE_INBOUND_PURPOSES))
         placeholders = ", ".join("?" for _ in purposes)
@@ -500,10 +392,6 @@ class WorldV2UsageStore:
             purposes,
         ).fetchall()
         for reservation_id, status, amount in reservations:
-            # Partial usage contributes a repriced lower bound, not a second
-            # whole charge. Use the same price as the model aggregate rather
-            # than its rounded cost_cny cell. An old unresolved lower bound
-            # above the reservation also survives calendar rollover.
             recorded_total = recorded_in_window = 0.0
             cursor = connection.execute(
                 "SELECT * FROM world_v2_model_usage WHERE reservation_id = ? "
@@ -528,7 +416,6 @@ class WorldV2UsageStore:
             "unknown_cny": unknown,
             "committed_cny": model + external + pending + unknown,
         }
-
     @staticmethod
     def _has_table(connection: sqlite3.Connection, name: str) -> bool:
         return (
@@ -538,7 +425,6 @@ class WorldV2UsageStore:
             ).fetchone()
             is not None
         )
-
     def _cost_health(self) -> dict[str, object]:
         now = datetime.now(timezone.utc)
         month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
@@ -583,8 +469,6 @@ class WorldV2UsageStore:
                     "SELECT COUNT(*) FROM usage_events WHERE kind = 'civitai_buzz' AND created_at >= ?",
                     (month_start.isoformat(),),
                 ).fetchone()[0]
-                # Purpose breakdown uses the same repricing as admission; image
-                # mirror telemetry is excluded because usage_events owns its CNY.
                 purpose_costs: dict[str, float] = {}
                 connection.row_factory = sqlite3.Row
                 for row in connection.execute(
@@ -634,12 +518,9 @@ class WorldV2UsageStore:
             "unpriced_external_usage_count": unpriced_external_count,
             "recent_embedding_cost_upper_bound_cny": recent["embedding_cny"],
             "cost_observation_scope": "current_database_recorded_usage",
-            # A numeric forecast never certifies historical missing bills, native
-            # currencies without a price basis, or accounts in other databases.
             "instance_cost_qualification": "incomplete",
             "warning_reasons": warnings,
         }
-
     def _combined_spend_cny(self, *, since: datetime) -> float:
         with self._lock:
             connection = self._connect()
@@ -648,23 +529,13 @@ class WorldV2UsageStore:
                 return self._spend_snapshot(connection, since=since)["committed_cny"]
             finally:
                 connection.close()
-
     def _background_envelope_cny(self) -> float | None:
-        """The ceiling that actually binds non-visible work today.
-
-        Two ceilings can apply and both are enforced, so the tighter one is what
-        the lanes really share.  Dividing the looser one would hand out shares
-        that the tighter ceiling then eats, and the ranking would stop meaning
-        anything.
-        """
-
         candidates = [
             value
             for value in (self._soft_daily_budget_cny, self._background_daily_budget_cny)
             if value is not None
         ]
         return min(candidates) if candidates else None
-
     def _spend_cap_reason(
         self, connection: sqlite3.Connection, estimated_cny: float, *, purpose: str
     ) -> str | None:
@@ -695,18 +566,14 @@ class WorldV2UsageStore:
                 connection, since=self._utc_window_start(month=False)
             )["committed_cny"]
             if background + estimated_cny > envelope * ceiling:
-                # Leave the last of the envelope to the lanes that carry her.
                 return "soft_daily_budget_reserved_for_higher_priority_lanes"
         if self._background_daily_budget_cny is not None:
             background = self._background_spend_snapshot(
                 connection, since=self._utc_window_start(month=False)
             )["committed_cny"]
             if background + estimated_cny > self._background_daily_budget_cny:
-                # The visible lane keeps its own explicit caps above; this one
-                # bounds non-visible work and its unresolved reservations.
                 return "background_daily_budget_exceeded"
         return None
-
     def _record_budget_denial(
         self,
         *,
@@ -751,7 +618,6 @@ class WorldV2UsageStore:
                 )
             finally:
                 connection.close()
-
     def admit_provider_call(
         self,
         *,
@@ -791,8 +657,6 @@ class WorldV2UsageStore:
         with self._lock:
             connection = self._connect()
             try:
-                # SQLite's write lease coordinates all stores/processes sharing
-                # this ledger. No await or provider operation occurs in it.
                 connection.execute("BEGIN IMMEDIATE")
                 if self._gates_cny(resolved_purpose):
                     reason = self._spend_cap_reason(
@@ -833,7 +697,6 @@ class WorldV2UsageStore:
             finally:
                 connection.close()
         return token
-
     def record_external_usage(
         self,
         *,
@@ -843,13 +706,6 @@ class WorldV2UsageStore:
         billing_state: str,
         note: str = "",
     ) -> None:
-        """Settle one reserved external call and its CNY row atomically.
-
-        Unknown billing keeps the reserve (or a larger provisional estimate).
-        An optional provisional row preserves delivered-image counts but is
-        excluded from settled CNY. Only provider evidence can finalize it. This method intentionally
-        raises on persistence failure so callers retain a retryable bill.
-        """
         if billing_state not in {"known", "unknown", "not_billed"}:
             raise ModelUsageAdmissionError("invalid external billing state")
         if estimated_cny is not None and (not math.isfinite(estimated_cny) or estimated_cny < 0):
@@ -931,29 +787,18 @@ class WorldV2UsageStore:
                 connection.commit()
             finally:
                 connection.close()
-
     def record(self, usage: object) -> None:
-        """usage_observer-compatible callback; never raises on telemetry gaps."""
         try:
             self._record_usage(usage)
         except Exception:
-            # Observability must never turn a model response into a failure.
             _LOG.exception(
                 "world v2 model usage record failed purpose=%s provider=%s",
                 getattr(usage, "purpose", ""),
                 getattr(usage, "provider", ""),
             )
-
     def import_settled_provider_usage(
         self, *, source: WorldV2UsageStore, reservation_id: str
     ) -> bool:
-        """Mirror a persisted debug bill without creating a local admission.
-
-        The source reservation and its known provider bill are the receipt;
-        callback success is not proof that ``record`` persisted anything.
-        Unknown/legacy/non-billed callbacks cannot create a settled mirror.
-        The source call time and bill bytes survive delayed or repeated imports.
-        """
         if self._spend_account != "debug" or source._spend_account != "debug":
             raise ModelUsageAdmissionError("provider bill imports require debug ledgers")
         if not reservation_id:
@@ -990,16 +835,12 @@ class WorldV2UsageStore:
             raise ModelUsageAdmissionError("source provider bill call time mismatch")
         for key in ("purpose", "provider", "actor", "world_id", "turn_id"):
             reserved_value = bill.pop(f"reservation_{key}")
-            # Admission may omit attribution which the final provider bill
-            # supplies; preserve the primary store's existing validation rule.
             if reserved_value and reserved_value != bill[key]:
                 raise ModelUsageAdmissionError(f"source provider bill {key} mismatch")
         source_path = str(Path(source._path).resolve())
         if Path(self._path).samefile(source_path):
             return True  # The original bill already occupies this physical ledger.
         if source._usd_to_cny != self._usd_to_cny:
-            # Aggregate readers reprice USD models using their configured rate.
-            # Copying a rounded CNY cell would not preserve the source's bill.
             raise ModelUsageAdmissionError("provider bill import exchange rate mismatch")
         source_hash = hashlib.sha256(
             json.dumps(bill, sort_keys=True, separators=(",", ":")).encode()
@@ -1011,8 +852,6 @@ class WorldV2UsageStore:
             ).hexdigest()
         )
         source_usage_id = bill.pop("id")
-        # Imported tokens must never join a target-local reservation with the
-        # same source token. The original identity remains in the import receipt.
         bill["reservation_id"] = import_id
         bill["spend_account"] = self._spend_account
         with self._lock:
@@ -1058,7 +897,6 @@ class WorldV2UsageStore:
                 return True
             finally:
                 connection.close()
-
     def _record_usage(self, usage: object) -> None:
         reservation_id = str(
             getattr(usage, "budget_reservation_id", "")
@@ -1128,8 +966,6 @@ class WorldV2UsageStore:
                             raise ModelUsageAdmissionError(f"usage reservation {key} mismatch")
                         values[key] = reservation[key] or values[key]
                     values["estimated_cny"] = float(reservation["estimated_cny"])
-                    # Reconciliation uses the original call's pricing/time,
-                    # never the time a delayed observer or bill arrives.
                     values["recorded_at"] = reservation["created_at"]
                     previous = connection.execute(
                         "SELECT * FROM world_v2_model_usage WHERE reservation_id = ? ORDER BY id LIMIT 1",
@@ -1147,7 +983,6 @@ class WorldV2UsageStore:
                             raise ModelUsageAdmissionError("conflicting final provider bill")
                         return  # Same completed bill is effect-once.
                     if previous is not None and billing == "unknown":
-                        # Partial telemetry can improve a lower bound, not erase it.
                         for key in tokens:
                             values[key] = max(values[key], previous[key])
                 priced = estimate_model_cost(
@@ -1179,29 +1014,22 @@ class WorldV2UsageStore:
                 connection.commit()
             finally:
                 connection.close()
-
     def cost_since(self, *, since: datetime) -> float:
-        """Sum repriced cost_cny for records recorded after ``since`` (UTC)."""
         with self._lock:
             connection = self._connect()
             try:
                 return self._priced_model_spend_cny(connection, since=since)
             finally:
                 connection.close()
-
     def monthly_cost_cny(self) -> float:
         now = datetime.now(timezone.utc)
         month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
         return self.cost_since(since=month_start)
-
     def daily_cost_cny(self) -> float:
         now = datetime.now(timezone.utc)
         day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
         return self.cost_since(since=day_start)
-
     def background_daily_cost_cny(self) -> float:
-        """Today's recorded non-visible token cost, excluding open bill holds."""
-
         now = datetime.now(timezone.utc)
         day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
         with self._lock:
@@ -1210,10 +1038,7 @@ class WorldV2UsageStore:
                 return self._background_model_spend_cny(connection, since=day_start)
             finally:
                 connection.close()
-
     def background_daily_committed_cny(self) -> float:
-        """Recorded background charges plus unresolved capacity, including old calls."""
-
         with self._lock:
             connection = self._connect()
             try:
@@ -1223,13 +1048,9 @@ class WorldV2UsageStore:
                 )["committed_cny"]
             finally:
                 connection.close()
-
     @property
     def background_daily_budget_cny(self) -> float | None:
-        """The configured daily background ceiling, or ``None`` when unset."""
-
         return self._background_daily_budget_cny
-
     def budget_state(
         self,
         *,
@@ -1303,7 +1124,6 @@ class WorldV2UsageStore:
             "warning": bool(warning_reasons),
             "warning_reasons": warning_reasons,
         }
-
     def _daily_attribution(self) -> dict[str, object]:
         now = datetime.now(timezone.utc)
         day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -1375,14 +1195,11 @@ class WorldV2UsageStore:
             "chat_recall_authority": "FactCommittedV2",
             "warning_reasons": warning_reasons,
         }
-
     def _today_event_count(
         self, connection: sqlite3.Connection, event_type: str, day_key: str
     ) -> int:
         if not day_key:
             return 0
-        # Exact lexicographic prefix bounds let SQLite use
-        # world_v2_events_created_at_lookup instead of scanning every event JSON.
         upper_bound = day_key[:-1] + chr(ord(day_key[-1]) + 1)
         try:
             row = connection.execute(
@@ -1397,7 +1214,6 @@ class WorldV2UsageStore:
         except sqlite3.DatabaseError:
             return 0
         return int(row[0] if row is not None else 0)
-
     def _latest_memory_write_at(self, connection: sqlite3.Connection) -> str | None:
         try:
             row = connection.execute(
@@ -1412,11 +1228,8 @@ class WorldV2UsageStore:
             return None
         value = row[0] if row is not None else None
         return str(value) if value else None
-
     def _today_observation_count(self, connection: sqlite3.Connection, day_key: str) -> int:
         return self._today_event_count(connection, "ObservationRecorded", day_key)
-
-
 __all__ = [
     "BackgroundSpendCapDenied",
     "GENERIC_MODEL_PURPOSES",

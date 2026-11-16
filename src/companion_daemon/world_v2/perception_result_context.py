@@ -1,37 +1,23 @@
-"""Hash-bound provider perception output for later internal Context."""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 from typing import Protocol
-
 from pydantic import Field, model_validator
-
 from .perception import perception_result_trigger_id
 from .schema_core import FrozenModel, PrivacyClass
 from .schemas import LedgerProjection, ProjectionCursor
-
-
 class PerceptionResultContent(FrozenModel):
     result_ref: str = Field(min_length=1, max_length=512)
     result_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     text: str = Field(min_length=1, max_length=12_000)
-
     @model_validator(mode="after")
     def content_matches_hash(self) -> PerceptionResultContent:
         actual = "sha256:" + hashlib.sha256(self.text.encode()).hexdigest()
         if actual != self.result_hash:
             raise ValueError("perception result content does not match result_hash")
         return self
-
-
 class PerceptionResultReader(Protocol):
-    """Read exact durable provider output by an accepted opaque reference."""
-
     def read_exact(self, *, result_ref: str) -> PerceptionResultContent | None: ...
-
-
 class PerceptionResultContextSource(FrozenModel):
     result_event_ref: str = Field(min_length=1)
     result_world_revision: int = Field(ge=1)
@@ -39,11 +25,7 @@ class PerceptionResultContextSource(FrozenModel):
     receipt_event_ref: str = Field(min_length=1)
     receipt_world_revision: int = Field(ge=1)
     receipt_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
-
 class PerceptionResultContextItem(FrozenModel):
-    """External perception evidence, explicitly not an accepted world fact."""
-
     kind: str = "external_perception_descriptor"
     epistemic_status: str = "provider_observation_not_world_fact"
     result_id: str = Field(min_length=1)
@@ -56,17 +38,12 @@ class PerceptionResultContextItem(FrozenModel):
     text: str = Field(min_length=1, max_length=720)
     truncated: bool
     source: PerceptionResultContextSource
-
-
 class PerceptionResultContextCompiler:
-    """Expose only completed, related, hash-matching perception results."""
-
     def __init__(self, *, reader: PerceptionResultReader, max_characters: int = 720) -> None:
         if not 1 <= max_characters <= 720:
             raise ValueError("perception Context result budget is invalid")
         self._reader = reader
         self._max_characters = max_characters
-
     def compile(
         self,
         *,
@@ -91,14 +68,7 @@ class PerceptionResultContextCompiler:
                 or (
                     item.state == "terminal"
                     and (
-                        # Historical ledgers completed this process through a semantic
-                        # no-op. Keep that immutable prefix readable after the old
-                        # interface is retired.
                         item.runtime_outcome_ref == f"outcome:{item.trigger_id}:no-visible-action"
-                        # Current ledgers route the exact accepted descriptor through
-                        # CharacterInterior. A private no-change is recorded by the
-                        # unified stimulus runtime; an activated appraisal is
-                        # terminalized atomically by Appraisal acceptance.
                         or item.runtime_outcome_ref
                         in {
                             f"outcome:{item.trigger_id}:no-change",
@@ -179,8 +149,6 @@ class PerceptionResultContextCompiler:
                 )
             )
         return tuple(sorted(rows, key=lambda item: (-item.accepted_at.timestamp(), item.result_id)))
-
-
 __all__ = [
     "PerceptionResultContent",
     "PerceptionResultContextCompiler",

@@ -1,17 +1,6 @@
-"""Installed technical-failure vocabulary shared by runtime and audit replay.
-
-Only these bounded codes may cross the private CharacterInterior faculty
-boundary.  They carry no provider text, model output, exception message, or
-semantic character content.  Keeping the vocabulary here prevents the live
-Deliberation classifier and immutable audit validator from drifting apart.
-"""
-
 from __future__ import annotations
-
 from types import MappingProxyType
 from typing import Literal, cast, get_args
-
-
 ValidationTechnicalFailureCode = Literal[
     "source_review_timeout",
     "source_review_exception",
@@ -38,7 +27,6 @@ ValidationTechnicalFailureCode = Literal[
     "paired_expression_reselection_invalid",
     "proactive_source_closure_reviewer_unavailable",
 ]
-
 VALIDATION_TECHNICAL_FAILURE_CODES = frozenset(
     get_args(ValidationTechnicalFailureCode)
 )
@@ -51,7 +39,6 @@ VALIDATION_MAIN_TIMEOUT_FAILURE_CODES = frozenset(
 VALIDATION_MAIN_EXCEPTION_FAILURE_CODES = (
     VALIDATION_TECHNICAL_FAILURE_CODES - VALIDATION_MAIN_TIMEOUT_FAILURE_CODES
 )
-
 PHYSICAL_PROVIDER_FAILURE_CODES = frozenset(
     {
         "stream_reselected",
@@ -85,9 +72,6 @@ _RECORDED_PHYSICAL_PROVIDER_FAILURE_OUTCOMES = MappingProxyType(
             code: frozenset({"unresolved"})
             for code in _V55_RECORDED_PHYSICAL_VALIDATION_FAILURE_CODES
         },
-        # Exact aliases emitted by the v55 candidate/stream producers. New
-        # writers collapse these through the installed sanitizer instead of
-        # extending this historical recorded-reader language.
         "timeout": frozenset({"unresolved"}),
         "invalid": frozenset({"unresolved"}),
         "cancelled": frozenset({"unresolved"}),
@@ -102,12 +86,9 @@ _RECORDED_PHYSICAL_PROVIDER_FAILURE_OUTCOMES = MappingProxyType(
         "stream_tail_unresolved_after_bounded_cancellation": frozenset(
             {"unresolved"}
         ),
-        # Current installed physical-terminal codes remain accepted only for
-        # the outcomes their producer or fail-closed writer can emit.
         "stream_provider_unresolved": frozenset({"cancelled", "unresolved"}),
     }
 )
-
 _LEGACY_PROVIDER_EXCEPTION_TYPES = frozenset(
     {
         "APIError",
@@ -125,9 +106,6 @@ _LEGACY_PROVIDER_EXCEPTION_TYPES = frozenset(
         "ReadTimeout",
         "RemoteProtocolError",
         "RuntimeError",
-        # Project subclass of RuntimeError written by pre-.56 source review
-        # authorities (legacy provider-subcall audits serialize the class
-        # name, not the base type).
         "InventoryAvailabilityExhausted",
         "TimeoutError",
         "TypeError",
@@ -135,25 +113,17 @@ _LEGACY_PROVIDER_EXCEPTION_TYPES = frozenset(
         "ValueError",
     }
 )
-
-
 def sanitize_validation_technical_failure_code(
     value: object,
 ) -> ValidationTechnicalFailureCode | None:
-    """Return only an installed content-free technical category."""
-
     if not isinstance(value, str) or value not in VALIDATION_TECHNICAL_FAILURE_CODES:
         return None
     return cast(ValidationTechnicalFailureCode, value)
-
-
 def sanitize_provider_subcall_failure_code(
     value: object,
     *,
     outcome: str,
 ) -> str | None:
-    """Collapse nested provider failures to an installed content-free code."""
-
     if outcome == "winner":
         return None
     if outcome == "timeout":
@@ -171,15 +141,11 @@ def sanitize_provider_subcall_failure_code(
         if len(status) == 3 and status.isdigit() and 100 <= int(status) <= 599:
             return f"provider_http_{status}"
     return "provider_exception"
-
-
 def provider_subcall_failure_code_is_content_free(
     value: object,
     *,
     outcome: str,
 ) -> bool:
-    """Accept new normalized codes and a bounded legacy replay vocabulary."""
-
     if outcome == "winner":
         return value is None
     if not isinstance(value, str) or not value:
@@ -202,29 +168,21 @@ def provider_subcall_failure_code_is_content_free(
             )
         )
     )
-
-
 def sanitize_physical_provider_failure_code(
     value: object,
     *,
     outcome: str,
 ) -> str | None:
-    """Keep only installed physical-stream terminal categories."""
-
     if outcome == "completed":
         return None
     if isinstance(value, str) and value in PHYSICAL_PROVIDER_FAILURE_CODES:
         return value
     return "stream_provider_unresolved"
-
-
 def physical_provider_failure_code_is_content_free(
     value: object,
     *,
     outcome: str,
 ) -> bool:
-    """Accept only the frozen producer token/outcome pairs from recorded audits."""
-
     if outcome == "completed":
         return value is None
     if not isinstance(value, str):
@@ -233,8 +191,6 @@ def physical_provider_failure_code_is_content_free(
         value,
         frozenset(),
     )
-
-
 __all__ = [
     "VALIDATION_MAIN_EXCEPTION_FAILURE_CODES",
     "VALIDATION_MAIN_TIMEOUT_FAILURE_CODES",

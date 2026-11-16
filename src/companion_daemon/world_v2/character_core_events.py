@@ -1,15 +1,10 @@
-"""Typed proposal-authorized CharacterCore C1 mutation contracts."""
-
 from __future__ import annotations
-
 from collections.abc import Mapping
 import hashlib
 import json
 from typing import Any, Literal
-
 from pydantic import Field, model_validator
 from pydantic_core import to_jsonable_python
-
 from .schemas import (
     CharacterCoreAuthorityLane,
     CharacterCoreEvidenceBinding,
@@ -20,16 +15,12 @@ from .schemas import (
     EvidenceRef,
     FrozenModel,
 )
-
-
 class CharacterCoreCompensationTarget(FrozenModel):
     transition_id: str = Field(min_length=1)
     entity_revision: int = Field(ge=1)
     accepted_event_ref: str = Field(min_length=1)
     accepted_world_revision: int = Field(ge=1)
     accepted_payload_hash: str = Field(min_length=64, max_length=64)
-
-
 class CharacterCoreChangedPayload(FrozenModel):
     change_id: str = Field(min_length=1)
     transition_id: str = Field(min_length=1)
@@ -50,7 +41,6 @@ class CharacterCoreChangedPayload(FrozenModel):
     compensation_target: CharacterCoreCompensationTarget | None = None
     policy_version: str = Field(min_length=1)
     policy_digest: str = Field(min_length=64, max_length=64)
-
     @model_validator(mode="after")
     def mutation_is_canonical(self) -> CharacterCoreChangedPayload:
         if self.accepted_change_hash != character_core_mutation_hash(self):
@@ -88,15 +78,11 @@ class CharacterCoreChangedPayload(FrozenModel):
         if self.evidence_refs != character_core_evidence_refs(self):
             raise ValueError("character core EvidenceRefs are not exact mutation authority")
         return self
-
-
 CHARACTER_CORE_PAYLOAD_MODELS = {
     "CharacterCoreInitialized": CharacterCoreChangedPayload,
     "CharacterCoreRevised": CharacterCoreChangedPayload,
     "CharacterCoreRevisionCompensated": CharacterCoreChangedPayload,
 }
-
-
 def character_core_source_evidence(binding: CharacterCoreEvidenceBinding) -> EvidenceRef:
     return EvidenceRef(
         ref_id=binding.authority_event_ref,
@@ -105,8 +91,6 @@ def character_core_source_evidence(binding: CharacterCoreEvidenceBinding) -> Evi
         source_world_revision=binding.authority_world_revision,
         immutable_hash=binding.source_values_hash,
     )
-
-
 def character_core_operator_evidence(
     binding: CharacterCoreOperatorAuthorityBinding,
 ) -> EvidenceRef:
@@ -117,8 +101,6 @@ def character_core_operator_evidence(
         source_world_revision=binding.authority_world_revision,
         immutable_hash=binding.authority_payload_hash,
     )
-
-
 def character_core_evidence_refs(
     payload: CharacterCoreChangedPayload | Mapping[str, Any],
 ) -> tuple[EvidenceRef, ...]:
@@ -143,8 +125,6 @@ def character_core_evidence_refs(
             )
         )
     return tuple(refs)
-
-
 def character_core_mutation_hash(
     payload: CharacterCoreChangedPayload | Mapping[str, Any],
 ) -> str:

@@ -1,15 +1,5 @@
-"""One structured, source-bound character author for every interior purpose.
-
-Purpose contracts in this module describe only wire shape and capability
-closure.  They do not encode a motive, tone, social policy, or preferred
-choice.  Provider and parsing failures remain technical failures; this faculty
-never discovers a second author or manufactures a character result.
-"""
-
 from __future__ import annotations
-
 from ..memory_consolidation_contract import validate_payload as _validate_periodic_memory
-
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -19,7 +9,6 @@ import os
 import re
 import unicodedata
 from typing import Annotated, Any, Literal
-
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -29,13 +18,11 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-
 from companion_daemon.llm import (
     model_call_scope,
     model_provider_request_identity_scope,
     provider_invocation_request_hash,
 )
-
 from ..model_completion import ChatCompletionModel
 from ..appearance_state import VisibleAppearanceAttribute
 from ..character_outcome_contract import CharacterLifeDirectionDraft
@@ -90,8 +77,6 @@ from ..pinned_source_ref import (
     resolve_pinned_source_ref_list,
     unpinned_source_failure_detail,
 )
-
-
 _FACET_NAMES = (
     "private_self",
     "selective_memory",
@@ -102,17 +87,12 @@ _FACET_NAMES = (
     "autonomous_impulses",
     "expression_stance",
 )
-
 _LEGACY_INTERIOR_USER_PAYLOAD_ORDER = (
     "wire_contract", "purpose_contract", "current_authorship_authority",
     "capability_manifest", "background_context_profile", "eight_facets",
     "citeable_sources", "inner_life_snapshot", "selective_recall",
     "purpose_instruction", "inner_turn", "living_moment_coordinates", "correction",
 )
-
-# In the installed reference transport, number references only AFTER stable
-# character/environment material. A new capability must not renumber that
-# material or put its unique hash ahead of the reusable provider prefix.
 _INTERIOR_USER_PAYLOAD_ORDER = (
     "configured_character_disposition",
     "lived_evidence_scope",
@@ -135,17 +115,13 @@ _INTERIOR_USER_PAYLOAD_ORDER = (
     "correction",
     "reference_dictionary",
 )
-
 _EXPRESSION_RECONSIDERATION_DISPOSITIONS = frozenset(
     {"continue", "cancel", "defer", "merge", "supersede", "new_beat"}
 )
-
 _MEMORY_HOST_BOUND_DECISION_GUIDANCE = (
     "For this memory review, decision contains only payload; do not supply source_refs. "
     "The host binds the original capability sources. Your choices and attended_source_refs remain yours."
 )
-
-
 def _canonical(value: object) -> str:
     return json.dumps(
         canonicalize_json_value(value),
@@ -154,22 +130,11 @@ def _canonical(value: object) -> str:
         separators=(",", ":"),
         allow_nan=False,
     )
-
-
 def _hash_text(value: str) -> str:
     return "sha256:" + hashlib.sha256(value.encode("utf-8")).hexdigest()
-
-
 def _pinned_attended_source_refs(
     attended: object, *, snapshot_refs: Sequence[str]
 ) -> list[str]:
-    """Copy already-authored attention onto the decision envelope.
-
-    DeepSeek's documented strict subset still lets the model flatten a
-    complete purpose payload into ``decision``.  Closing that wrapper over
-    pinned ``attended_source_refs`` does not invent evidence or a choice.
-    """
-
     if not isinstance(attended, list):
         return []
     allowed = set(snapshot_refs)
@@ -186,11 +151,7 @@ def _pinned_attended_source_refs(
         closed.append(item)
         seen.add(item)
     return closed
-
-
 _MAX_CITEABLE_SOURCES_FOR_ATTENTION = 8
-
-
 def _unique_refs_in_order(*groups: Iterable[str]) -> tuple[str, ...]:
     seen: set[str] = set()
     ordered: list[str] = []
@@ -201,17 +162,7 @@ def _unique_refs_in_order(*groups: Iterable[str]) -> tuple[str, ...]:
             ordered.append(ref)
             seen.add(ref)
     return tuple(ordered)
-
-
 def _bound_proactive_attended_source_refs(decoded: dict[str, object]) -> None:
-    """Keep proactive attention provenance inside the wire cap.
-
-    ``attended_source_refs`` records what she noticed, not the expression
-    choice itself.  When a provider copies more snapshot refs than the eight
-    allowed attention slots, keep the first eight unique refs in listed order
-    so beats, summary, and decision payload stay intact.
-    """
-
     raw = decoded.get("attended_source_refs")
     if not isinstance(raw, list):
         return
@@ -225,8 +176,6 @@ def _bound_proactive_attended_source_refs(decoded: dict[str, object]) -> None:
         if len(bounded) >= _MAX_CITEABLE_SOURCES_FOR_ATTENTION:
             break
     decoded["attended_source_refs"] = bounded
-
-
 def _bind_host_owned_source_lists(
     decoded: dict[str, object],
     *,
@@ -234,25 +183,6 @@ def _bind_host_owned_source_lists(
     offered_attention: frozenset[str],
     max_attention: int,
 ) -> None:
-    """Do the clerical work the host already knows, before strict validation.
-
-    Production logs (2026-09..10) showed most first-draft rejections were
-    bookkeeping, not meaning: attention lists one item too long, an attended
-    ref that was not offered this turn, a host-bound decision whose
-    ``source_refs`` were not a verbatim copy of the manifest, or the one-valued
-    ``user_channel_completion`` flag.  None of those carry her choice:
-
-    * ``attended_source_refs`` records what she noticed.  Refs that cannot be
-      resolved to an offered source are dropped (never replaced), duplicates
-      collapse, and her order is kept up to the wire cap.
-    * For host-bound purposes the host owns ``decision.source_refs`` and writes
-      the exact manifest binding; her ``payload`` is untouched.
-    * ``activity_lifecycle_choice``: ``user_channel_completion`` has one legal
-      value and follows ``noticed``; it is derived, not authored.
-
-    Semantic fields, payload choices, statuses and proposals are never changed.
-    """
-
     summary = decoded.get("summary")
     if isinstance(summary, list) and len(summary) == 1 and isinstance(summary[0], str):
         decoded["summary"] = summary[0]
@@ -493,8 +423,6 @@ def _bind_host_owned_source_lists(
             "source_refs": merged_refs,
             "payload": payload,
         }
-
-
 _VOLATILE_CITEABLE_SOURCE_PREFIXES = (
     "event:trigger:",
     "event:expression-plan:",
@@ -505,14 +433,7 @@ _VOLATILE_CITEABLE_SOURCE_PREFIXES = (
     "dialogue:",
     "event:dialogue:",
 )
-
-
 def _citeable_catalog_for_request(request: _InteriorRoleRequest) -> PinnedSourceCatalog:
-    # The attention result has eight slots; that is not a limit on the
-    # evidence she may read or cite. Keep the complete pinned catalog and
-    # place stable background refs ahead of per-turn volatile refs so
-    # lean aliases (s0..sN) inside stable snapshot slices do not renumber
-    # every time a new dialogue beat, action, or appraisal is recorded.
     refs = request.attention_source_refs
     if request.snapshot.life_source_origin is None:
         stable = [r for r in refs if not r.startswith(_VOLATILE_CITEABLE_SOURCE_PREFIXES)]
@@ -522,21 +443,15 @@ def _citeable_catalog_for_request(request: _InteriorRoleRequest) -> PinnedSource
         refs,
         labels=citeable_source_labels(request.snapshot),
     )
-
-
 _HOST_BOUND_DECISION_PURPOSES = frozenset({
     "fact_memory_retention", "prehistory_memory_batch", "experience_memory_retention",
     "memory_withdrawal_review", "memory_consolidation", "activity_lifecycle_choice",
 })
-
-
 def _decision_source_refs_for_request(request):
     manifest = request.capability_manifest
     if manifest is not None and request.purpose in _HOST_BOUND_DECISION_PURPOSES:
         return set(manifest.source_refs)
     return set(request.snapshot.source_refs) | (set(manifest.source_refs) if manifest else set())
-
-
 def _build_proactive_attention_spotlight(
     *,
     snapshot: Mapping[str, object],
@@ -544,13 +459,6 @@ def _build_proactive_attention_spotlight(
     citeable_sources: object,
     disclosed_refs: frozenset[str] = frozenset(),
 ) -> dict[str, object] | None:
-    """Deterministic salience pairing for proactive_contact (100% replay-safe).
-
-    Surfaces an existing inner curiosity / lingering impression alongside an
-    unshared hand-side tidbit (browsed perception or recent daily experience)
-    when both exist in pinned materials, without prescribing whether she acts,
-    shares plainly, probes sideways, or stays silent.
-    """
     snap_cursor = snapshot.get("cursor") if isinstance(snapshot, Mapping) else None
     cursor_token = (
         f"{snap_cursor.get('sequence') or ''}:{snap_cursor.get('logical_time') or ''}".strip(":")
@@ -571,7 +479,6 @@ def _build_proactive_attention_spotlight(
     if not isinstance(materials, Mapping):
         return None
     from .contracts import _material_entries
-
     ref_to_id: dict[str, str] = {}
     if isinstance(citeable_sources, Mapping) and isinstance(citeable_sources.get("items"), list):
         for item in citeable_sources["items"]:
@@ -580,7 +487,6 @@ def _build_proactive_attention_spotlight(
                 cref = str(item.get("ref") or "").strip()
                 if cid and cref:
                     ref_to_id[cref] = cid
-
     inner_pool: list[dict[str, str]] = []
     pretext_pool: list[dict[str, str]] = []
     seen_pro_kinds: set[str] = set()
@@ -728,24 +634,20 @@ def _build_proactive_attention_spotlight(
                 }
             )
             break
-
     candidates = [*inner_pool, *pretext_pool]
     if not candidates:
         return None
-
     digest = hashlib.sha256(f"{snap_id}:{trig}".encode("utf-8")).digest()
     roll_bp = int.from_bytes(digest[:4], "big") % 10000
     threshold_bp = 6800 if (inner_pool and pretext_pool) else 5200
     if roll_bp >= threshold_bp:
         return None
-
     if inner_pool and pretext_pool:
         fg = inner_pool[int.from_bytes(digest[4:8], "big") % len(inner_pool)]
         bg = pretext_pool[int.from_bytes(digest[8:12], "big") % len(pretext_pool)]
     else:
         fg = candidates[int.from_bytes(digest[4:8], "big") % len(candidates)]
         bg = None
-
     payload: dict[str, object] = {
         "contract": "stochastic-salience-spotlight.1",
         "focus_kind": fg["focus_kind"],
@@ -761,8 +663,6 @@ def _build_proactive_attention_spotlight(
         "单聊手边闲事、借这个由头顺嘴旁敲侧击探探口风、直球开口，还是选 silent 留在心里不发，全由你决定）。"
     )
     return payload
-
-
 def _citeable_prompt_for_request(request: _InteriorRoleRequest) -> dict[str, object]:
     view = _citeable_catalog_for_request(request).prompt_value()
     if request.source_reference_contract is not None:
@@ -780,7 +680,6 @@ def _citeable_prompt_for_request(request: _InteriorRoleRequest) -> dict[str, obj
     if raw is None:
         return view
     from ..expression_draft import ProactiveWorldClaimSourceLanes
-
     lanes = ProactiveWorldClaimSourceLanes.model_validate_json(json.dumps(raw))
     for item in view["items"]:
         item["world_claim_scopes"] = [
@@ -793,8 +692,6 @@ def _citeable_prompt_for_request(request: _InteriorRoleRequest) -> dict[str, obj
         "最多注意8条不等于只能阅读或引用目录前8条；请自行选取与本次判断相关的来源。"
     )
     return view
-
-
 def _rewrite_unique_source_refs(
     value: object,
     *,
@@ -802,8 +699,6 @@ def _rewrite_unique_source_refs(
 ) -> object:
     rewritten, _failures = resolve_pinned_source_ref_list(value, catalog)
     return rewritten if isinstance(value, list) else value
-
-
 def _rewrite_claim_source_refs(
     claims: list[object],
     *,
@@ -824,21 +719,11 @@ def _rewrite_claim_source_refs(
             }
         )
     return restored
-
-
 def _restore_unique_pinned_source_refs(
     decoded: dict[str, object],
     *,
     catalog: PinnedSourceCatalog,
 ) -> None:
-    """Restore uniquely identified opaque refs before structural validation.
-
-    Short catalog ids, collapsed duplicate segments, a missing ``beat`` slot
-    with a unique trailing index, and unique hash fragments are transport
-    damage, not a semantic choice.  Ambiguous or empty hits stay as written
-    and fail closed at the ordinary unpinned check.
-    """
-
     decoded["attended_source_refs"] = _rewrite_unique_source_refs(
         decoded.get("attended_source_refs"),
         catalog=catalog,
@@ -887,8 +772,6 @@ def _restore_unique_pinned_source_refs(
             catalog=catalog,
         )
     decoded["decision"] = updated
-
-
 _PRIVATE_IMPRESSION_IDENTITY_KEYS = frozenset(
     {
         "source",
@@ -904,18 +787,8 @@ _PRIVATE_IMPRESSION_IDENTITY_KEYS = frozenset(
         "hashes",
     }
 )
-
-
 def _redact_private_impression_material(value: object) -> object:
-    """Keep reflection meaning while removing authority identities from prompts.
-
-    The complete capsule remains pinned in the host manifest and is still used
-    for token-to-ref materialization.  This projection is only the provider
-    view: long refs and event IDs are not useful semantic choices and asking a
-    model to echo them creates avoidable source-closure failures.
-    """
     from .appraisal_model_view import sanitize_inner_thought_prose
-
     if isinstance(value, Mapping):
         out: dict[str, object] = {}
         for key, item in value.items():
@@ -934,13 +807,9 @@ def _redact_private_impression_material(value: object) -> object:
     if isinstance(value, tuple):
         return tuple(_redact_private_impression_material(item) for item in value)
     return value
-
-
 def _private_impression_provider_payload(
     payload: Mapping[str, object],
 ) -> dict[str, object]:
-    """Build the private-impression capability projection sent to the model."""
-
     projected = {
         key: value
         for key, value in payload.items()
@@ -985,10 +854,7 @@ def _private_impression_provider_payload(
         "and must not be echoed by the character."
     )
     return projected
-
-
 def _memory_consolidation_provider_payload(payload, *, compact=False):
-    """Remove host proof bytes, preserving source prose, ownership and status."""
     if compact:
         from ..memory_consolidation_contract import quote_handle_view
         payload = quote_handle_view(payload)
@@ -1012,7 +878,6 @@ def _memory_consolidation_provider_payload(payload, *, compact=False):
     if not compact:
         return result
     from .inbound_context_presentation import pack_flat_literal_rows
-
     for field in ("memories",):
         items = result.get(field)
         if isinstance(items, list):
@@ -1023,7 +888,6 @@ def _memory_consolidation_provider_payload(payload, *, compact=False):
         "Tokens are literal. quote_parts resolve through quote_options in order to the complete original prose."
     )
     from ..memory_consolidation_runtime import UNDERSTANDING_INSTRUCTION
-
     base_understanding_instruction = result.get("understanding_instruction")
     semantic_instruction = (
         base_understanding_instruction
@@ -1042,11 +906,7 @@ def _memory_consolidation_provider_payload(payload, *, compact=False):
     )
     result["understanding_instruction"] = f"{semantic_instruction}\n{compact_wire_instruction}"
     return result
-
-
 class StructuredRoleResultError(_RoleResultContractError):
-    """A model-authored result that violates the structural role contract."""
-
     def __init__(
         self,
         code: str,
@@ -1065,19 +925,9 @@ class StructuredRoleResultError(_RoleResultContractError):
             request_hash=request_hash,
             model_call_id=model_call_id,
         )
-
-
 PayloadValidator = Callable[[Mapping[str, object], frozenset[str]], None]
-
-
 @dataclass(frozen=True, slots=True)
 class PurposeDecisionContract:
-    """Extensible structural contract for one authorized purpose.
-
-    ``validator`` may check only syntax and the offered capability set.  The
-    role model remains the sole owner of the semantic choice.
-    """
-
     purpose: str
     payload_contract: str
     capability_kind: str | None = None
@@ -1088,7 +938,6 @@ class PurposeDecisionContract:
     proposal_type: str | None = None
     proposal_payload_contract: str | None = None
     validator: PayloadValidator | None = None
-
     def __post_init__(self) -> None:
         if not self.purpose or not self.payload_contract:
             raise ValueError("purpose decision contract identity is incomplete")
@@ -1096,35 +945,23 @@ class PurposeDecisionContract:
             raise ValueError("selected-token contract needs a capability kind")
         if (self.proposal_type is None) != (self.proposal_payload_contract is None):
             raise ValueError("typed proposal contract identity is incomplete")
-
-
 def _is_explicit_media_no_op(payload: Mapping[str, object]) -> bool:
-    """``no_op`` may omit the token or send JSON null.  Both mean decline."""
-
     if payload.get("decision") != "no_op":
         return False
     extra = set(payload) - {"decision", "selected_token"}
     if extra:
         return False
     return payload.get("selected_token") is None
-
-
 def _selected_token_not_offered_detail(
     selected: object,
     offered: Iterable[str],
 ) -> str:
-    """Include offending and valid tokens so recovery knows the exact mismatch."""
-
     offered_list = sorted(offered)[:16]
     return f"{_FAILURE_DETAILS['selected_token_not_offered']} invalid={selected!r} offered={offered_list}"
-
-
 def _validate_media_selection_payload(
     payload: Mapping[str, object],
     offered_tokens: frozenset[str],
 ) -> None:
-    """Close only the media wire shape, never the character's preference."""
-
     decision = payload.get("decision")
     if _is_explicit_media_no_op(payload):
         return
@@ -1143,8 +980,6 @@ def _validate_media_selection_payload(
         if set(payload) == {"decision", "selected_token"}:
             return
     raise ValueError("media selection must be no_op or select exactly one offered token")
-
-
 def _validate_reconsideration_payload(
     payload: Mapping[str, object],
     offered_tokens: frozenset[str],
@@ -1153,13 +988,8 @@ def _validate_reconsideration_payload(
         raise ValueError("expression reconsideration disposition is outside the offered capability")
     if payload.get("disposition") not in _EXPRESSION_RECONSIDERATION_DISPOSITIONS:
         raise ValueError("expression reconsideration needs one supported disposition")
-
-
 class _ExpressionReconsiderationPayload(BaseModel):
-    """Canonical role-authored disposition for an interrupted expression."""
-
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
     disposition: Literal[
         "continue",
         "cancel",
@@ -1168,17 +998,10 @@ class _ExpressionReconsiderationPayload(BaseModel):
         "supersede",
         "new_beat",
     ]
-
-
 _MemoryBasisPointInteger = Annotated[int, Field(ge=0, le=10_000)]
 _MemoryBasisPointNumber = Annotated[float, Field(ge=0, le=10_000)]
-
-
 class _MemorySaliencePayload(BaseModel):
-    """Provider-facing salience values without reducer-owned matrix metadata."""
-
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
     autobiographical_relevance_bp: _MemoryBasisPointInteger | _MemoryBasisPointNumber
     relationship_relevance_bp: _MemoryBasisPointInteger | _MemoryBasisPointNumber
     emotional_residue_bp: _MemoryBasisPointInteger | _MemoryBasisPointNumber
@@ -1187,17 +1010,11 @@ class _MemorySaliencePayload(BaseModel):
     novelty_bp: _MemoryBasisPointInteger | _MemoryBasisPointNumber
     future_utility_bp: _MemoryBasisPointInteger | _MemoryBasisPointNumber
     world_continuity_bp: _MemoryBasisPointInteger | _MemoryBasisPointNumber
-
-
 class _MemoryRetentionNoChangePayload(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
     retain: Literal[False]
-
-
 class _MemoryRetentionPayloadValue(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
     retain: Literal[True]
     cue_kind: MemoryCueKind
     retention_rationales: list[MemoryRetentionRationale] = Field(
@@ -1205,38 +1022,24 @@ class _MemoryRetentionPayloadValue(BaseModel):
         max_length=8,
     )
     salience: _MemorySaliencePayload
-
     @model_validator(mode="after")
     def rationales_are_unique(self) -> "_MemoryRetentionPayloadValue":
         if len(self.retention_rationales) != len(set(self.retention_rationales)):
             raise ValueError("memory retention rationales must be unique")
         return self
-
-
 class _MemoryRetentionPayload(
     RootModel[_MemoryRetentionNoChangePayload | _MemoryRetentionPayloadValue]
 ):
     """Canonical retain/no-change wire shared by fact and experience memory."""
-
-
 class _MemoryWithdrawalReviewPayload(BaseModel):
-    """Canonical disposition wire for one withdrawn-memory review."""
-
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
     selected_token: str = Field(min_length=1, max_length=32)
-
-
 _PROACTIVE_SOURCE_LANES_ABSENT = object()
-
-
 def _validate_proactive_payload(
     payload: Mapping[str, object],
     _offered_tokens: frozenset[str],
     *, source_lanes: object = _PROACTIVE_SOURCE_LANES_ABSENT,
 ) -> None:
-    # Import locally so the deep Module's generic role contract does not make
-    # proactive scheduling a dependency of every CharacterInterior import.
     from ..expression_draft import (
         ProactiveWorldClaimSourceLanes,
         align_proactive_world_claim_scopes,
@@ -1245,7 +1048,6 @@ def _validate_proactive_payload(
     )
     from ..proactive_action import ProactiveDraft
     from ..private_turn_state import validate_authored_impression_retention
-
     appraisal = payload.get("appraisal_draft")
     validate_authored_impression_retention(
         payload, appraisal=appraisal if isinstance(appraisal, dict) else None,
@@ -1275,12 +1077,9 @@ def _validate_proactive_payload(
     draft = ProactiveDraft.model_validate_json(_canonical(normalized), strict=True)
     if draft.appraisal_draft is not None:
         from .inbound_appraisal_wire import canonicalize_appraisal_draft_wire
-
         canonicalize_appraisal_draft_wire(draft.appraisal_draft)
     if lanes is not None:
         lanes.validate_claims(draft.world_claims)
-
-
 def _validate_life_choice_payload(
     payload: Mapping[str, object],
     _offered_tokens: frozenset[str],
@@ -1289,29 +1088,18 @@ def _validate_life_choice_payload(
         raise ValueError("life choice needs exactly one complete JSON completion object")
     if "recall_request" in payload["completion"]:
         raise ValueError("nested Life recall is unavailable; use the outer recall_request status")
-
-
 def _normalized_life_development_completion(
     payload: Mapping[str, object],
     *,
     manifest: _InteriorCapabilityManifest,
     response_hash: str | None = None,
 ) -> dict[str, object]:
-    """Close one Life choice over the exact trusted capability envelope.
-
-    The business runtime must not discover a domain error after the InnerTurn
-    has completed and then manufacture a second opportunity.  Keep the full
-    shape and cross-field authority check beside the structured role so the
-    ordinary CharacterInterior correction lifecycle owns the only reselection.
-    """
-
     from ..life_development_draft import (
         LifeDevelopmentDraftError,
         LifeDevelopmentPossibilityDraft,
         parse_character_choice,
     )
     from ..schemas import DueWindow
-
     completion = payload.get("completion")
     capability = manifest.payload
     external_opportunity = capability.get("external_opportunity")
@@ -1366,8 +1154,6 @@ def _normalized_life_development_completion(
             response_hash=response_hash,
         ) from exc
     return parsed.model_dump(mode="json")
-
-
 def _validate_activity_lifecycle_payload(
     payload: Mapping[str, object],
     offered_tokens: frozenset[str],
@@ -1391,8 +1177,6 @@ def _validate_activity_lifecycle_payload(
     selected = payload.get("selected_token")
     if not isinstance(selected, str) or selected not in offered_tokens:
         raise ValueError("activity lifecycle selected an unavailable token")
-
-
 def _validate_day_open_payload(payload, offered_tokens) -> None:
     del offered_tokens
     if payload == {"decision": "no_op"}:
@@ -1400,35 +1184,24 @@ def _validate_day_open_payload(payload, offered_tokens) -> None:
     if set(payload) != {"decision", "life_intent"} or payload.get("decision") != "self_directed_intent":
         raise ValueError("day_open requires one explicit self_directed_intent or no_op")
     LifeIntentDraft.model_validate(payload["life_intent"])
-
-
 def _validate_day_open_reconsider_payload(payload, offered_tokens) -> None:
     if payload.get("decision") == "reconsider":
         from ..day_open_life_intent_contract import DayOpenReconsiderChoice
-
         DayOpenReconsiderChoice.model_validate(payload)
     else:
         _validate_day_open_payload(payload, offered_tokens)
-
-
-
 def _validate_day_open_agenda_payload(payload, offered_tokens) -> None:
     if payload.get("decision") in {"no_op", "reconsider"}:
         _validate_day_open_reconsider_payload(payload, offered_tokens)
         return
     from ..day_open_life_intent_contract import DayOpenAgendaChoice
-
     DayOpenAgendaChoice.model_validate_json(json.dumps(payload))
-
-
 def _validate_day_open_continuity_payload(payload, offered_tokens, plans) -> None:
     if payload.get("decision") == "continue_existing":
         from ..day_open_life_intent_contract import validate_continuation_choice
         validate_continuation_choice(payload, plans)
     else:
         _validate_day_open_agenda_payload(payload, offered_tokens)
-
-
 def _validate_day_open_management_payload(payload, offered_tokens, management):
     if payload.get("decision") == "continue_existing":
         from ..day_open_life_intent_contract import validate_continuation_choice
@@ -1441,14 +1214,10 @@ def _validate_day_open_management_payload(payload, offered_tokens, management):
         validate_choice(choice.plan_response,management)
     else:
         _validate_day_open_agenda_payload(payload,offered_tokens)
-
-
 def _validate_outcome_selection_payload(
     payload: Mapping[str, object],
     offered_tokens: frozenset[str],
 ) -> None:
-    """Close one consequential choice over the exact observed alternatives."""
-
     if set(payload) != {
         "selected_token",
         "adopt_proposed_life_direction",
@@ -1476,7 +1245,6 @@ def _validate_outcome_selection_payload(
         return
     from ..character_outcome_contract import CharacterLifeDirectionDraft
     from ..schemas import BiographicalCoordinateReplacement
-
     parsed = CharacterLifeDirectionDraft.model_validate(direction, strict=True)
     BiographicalCoordinateReplacement.create(
         coordinate_ref=parsed.coordinate_ref,
@@ -1485,33 +1253,17 @@ def _validate_outcome_selection_payload(
         replaces_context_tag_prefixes=parsed.replaces_context_tag_prefixes,
         privacy_class=parsed.privacy_class,
     )
-
-
 class _OutcomeSelectionPayload(BaseModel):
-    """Canonical role-authored outcome choice payload.
-
-    The offered candidate set and the optional direction capability are
-    specialized by the transport compiler.  This model only defines the
-    complete semantic wire; it does not select a candidate or a direction.
-    """
-
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
     selected_token: str = Field(min_length=1, max_length=512)
     adopt_proposed_life_direction: bool
     character_life_direction: CharacterLifeDirectionDraft | None = None
-
-
 class _ActivityLifecyclePayload(BaseModel):
-    """Canonical role-authored activity opening choice payload."""
-
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
     decision: Literal["no_op", "select"]
     selected_token: str | None = None
     noticed: str | None = Field(default=None, min_length=1, max_length=720)
     user_channel_completion: Literal["none"] | None = None
-
     @model_validator(mode="after")
     def choice_shape_is_closed(self) -> "_ActivityLifecyclePayload":
         if self.decision == "no_op" and self.selected_token is not None:
@@ -1523,29 +1275,14 @@ class _ActivityLifecyclePayload(BaseModel):
         if self.noticed is not None and self.user_channel_completion != "none":
             raise ValueError('activity noticed requires user_channel_completion="none" (the literal JSON string, not null or omission)')
         return self
-
-
 class _DayOpenPayload(BaseModel):
-    """The same activity role may author one future private intention."""
-
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
     decision: Literal["no_op", "self_directed_intent"]
     life_intent: LifeIntentDraft | None = None
-
-
 class _MediaSelectionPayload(BaseModel):
-    """Canonical role-authored media select/no-op payload.
-
-    Candidate tokens are specialized from the pinned media capability by the
-    transport compiler.  The model still owns whether to select a candidate
-    or explicitly decline the opportunity.
-    """
-
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
     decision: Literal["no_op", "select"]
     selected_token: str | None = Field(default=None, min_length=1, max_length=512)
-
     @model_validator(mode="after")
     def choice_shape_is_closed(self) -> "_MediaSelectionPayload":
         if self.decision == "no_op" and self.selected_token is not None:
@@ -1553,16 +1290,10 @@ class _MediaSelectionPayload(BaseModel):
         if self.decision == "select" and not self.selected_token:
             raise ValueError("media select requires a selected token")
         return self
-
-
 class _QQAttachmentPerceptionPayload(BaseModel):
-    """Canonical role-authored attachment select/no-op payload."""
-
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
     decision: Literal["no_op", "select"]
     selected_token: str | None = Field(default=None, min_length=1, max_length=512)
-
     @model_validator(mode="after")
     def choice_shape_is_closed(self) -> "_QQAttachmentPerceptionPayload":
         if self.decision == "no_op" and self.selected_token is not None:
@@ -1570,8 +1301,6 @@ class _QQAttachmentPerceptionPayload(BaseModel):
         if self.decision == "select" and not self.selected_token:
             raise ValueError("attachment perception select requires a selected token")
         return self
-
-
 def _validate_qq_attachment_perception_payload(
     payload: Mapping[str, object],
     offered_tokens: frozenset[str],
@@ -1594,27 +1323,17 @@ def _validate_qq_attachment_perception_payload(
         if set(payload) == {"decision", "selected_token"}:
             return
     raise ValueError("attachment perception must be no_op or select exactly one offered token")
-
-
 def _validate_prehistory_batch_payload(payload, offered_tokens):
     from ..prehistory_memory_batch import validate_batch_payload
     validate_batch_payload(payload, offered_tokens)
-
-
 def _validate_memory_retention_payload(
     payload: Mapping[str, object],
     _offered_tokens: frozenset[str],
 ) -> None:
-    # This is the installed Memory wire/matrix boundary, not a preference for
-    # retention or forgetting.  Both choices remain authored by the role.
     from ..fact_memory_draft import materialize_fact_memory_draft
-
     materialize_fact_memory_draft(_canonical(dict(payload)))
-
-
 class _PrivateImpressionProposal(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
     proposal_type: Literal["private_impression_transition"]
     decision: Literal["retain", "consolidate", "supersede", "release"]
     predecessor_refs: list[str] = Field(default_factory=list, max_length=32)
@@ -1627,7 +1346,6 @@ class _PrivateImpressionProposal(BaseModel):
         "until_relationship_stage_changes",
         "one_month_without_support",
     ]
-
     @model_validator(mode="after")
     def transition_shape_is_closed(self) -> "_PrivateImpressionProposal":
         if len(self.source_refs) != len(set(self.source_refs)):
@@ -1643,54 +1361,34 @@ class _PrivateImpressionProposal(BaseModel):
         if set(self.predecessor_refs) - set(self.source_refs):
             raise ValueError("private impression predecessors must also be selected sources")
         return self
-
-
 class _WorldStimulusMeaningCandidate(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
     meaning: str = Field(min_length=1, max_length=128)
     confidence: int = Field(ge=0, le=10_000)
-
     @field_validator("meaning")
     @classmethod
     def meaning_is_canonical_free_text(cls, value: str) -> str:
         if value != value.strip():
             raise ValueError("appraisal meaning cannot have surrounding whitespace")
         return value
-
-
 class _WorldStimulusRelationshipDeltas(BaseModel):
-    """A bounded suggestion, never direct relationship mutation authority."""
-
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
     trust_bp: int = Field(ge=-10_000, le=10_000)
     closeness_bp: int = Field(ge=-10_000, le=10_000)
     respect_bp: int = Field(ge=-10_000, le=10_000)
     reliability_bp: int = Field(ge=-10_000, le=10_000)
     mutuality_bp: int = Field(ge=-10_000, le=10_000)
     repair_confidence_bp: int = Field(ge=-10_000, le=10_000)
-
-
 class _WorldStimulusRelationshipSignal(BaseModel):
-    """Optional relationship reading authored in the same private turn."""
-
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
     subject_ref: str = Field(min_length=1, max_length=512)
     signal_code: str = Field(min_length=1, max_length=128)
     confidence_bp: int = Field(ge=1, le=10_000)
     persistence: Literal["session", "durable"]
     rationale_code: str = Field(min_length=1, max_length=128)
     suggested_deltas: _WorldStimulusRelationshipDeltas
-
-
 class _WorldStimulusLifeIntentDraft(LifeIntentDraft):
-    """A chosen future self-directed activity, grounded in one offered settlement."""
-
     source_event_ref: str = Field(min_length=1, max_length=512)
-
-
 class _WorldStimulusLifeResponseDraft(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
     source_event_ref: str = Field(min_length=1, max_length=512)
@@ -1701,7 +1399,6 @@ class _WorldStimulusLifeResponseDraft(BaseModel):
     visible_physical_cues: tuple[VisiblePhysicalCue, ...] = Field(
         default=(), max_length=8, exclude_if=lambda value: not value
     )
-
     @field_validator("appearance_attributes", mode="before")
     @classmethod
     def _coerce_appearance_attributes(cls, value: object) -> object:
@@ -1713,7 +1410,6 @@ class _WorldStimulusLifeResponseDraft(BaseModel):
                 for item in value
             )
         return value
-
     @field_validator("visible_physical_cues", mode="before")
     @classmethod
     def _coerce_visible_physical_cues(cls, value: object) -> object:
@@ -1731,13 +1427,8 @@ class _WorldStimulusLifeResponseDraft(BaseModel):
                     coerced.append(item)
             return tuple(coerced)
         return value
-
-
 class _WorldStimulusAppraisalResult(BaseModel):
-    """Wire closure only; the role still owns whether and how it appraises."""
-
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
     proposal_type: Literal["world_stimulus_appraisal_result"]
     decision: Literal["no_change", "activate"]
     brief_rationale: str = Field(min_length=1, max_length=240)
@@ -1757,7 +1448,6 @@ class _WorldStimulusAppraisalResult(BaseModel):
     ) = None
     severity: int | None = Field(default=None, ge=0, le=10_000)
     expiry: datetime | None = None
-
     @model_validator(mode="after")
     def brief_owns_absent_explanations(self):
         if self.reflection_depth != "brief" and any(
@@ -1765,18 +1455,12 @@ class _WorldStimulusAppraisalResult(BaseModel):
         ):
             raise ValueError("only an explicitly brief reaction can omit explanations")
         return self
-
     @model_validator(mode="before")
     @classmethod
     def canonicalize_rationale(cls, value: object) -> object:
-        # The role model frequently names the private reason "rationale"
-        # instead of the wire's "brief_rationale".  Accept that exact alias.
         if isinstance(value, dict) and "rationale" in value and "brief_rationale" not in value:
             value = dict(value)
             value["brief_rationale"] = value.pop("rationale")
-        # The model sometimes omits the semantic decision while still
-        # carrying appraisal fields; derive it deterministically from the
-        # carried content instead of failing the whole turn.
         if (
             isinstance(value, dict)
             and "decision" not in value
@@ -1793,8 +1477,6 @@ class _WorldStimulusAppraisalResult(BaseModel):
         ):
             value = dict(value)
             value["decision"] = "activate"
-        # The model sometimes echoes its attended sources into the proposal;
-        # that binding already lives on the outer envelope, so drop the echo.
         if isinstance(value, dict) and "source_refs" in value:
             value = dict(value)
             value.pop("source_refs", None)
@@ -1809,20 +1491,15 @@ class _WorldStimulusAppraisalResult(BaseModel):
             value = dict(value)
             value["reflection_depth"] = "brief"
         return value
-
     @field_validator("expiry", mode="before")
     @classmethod
     def parse_iso_expiry(cls, value: object) -> object:
-        # The role model naturally emits ISO-8601 strings; the wire demands a
-        # timezone-aware datetime object.  Parse that exact representation so
-        # an otherwise valid appraisal never fails solely on serialization.
         if isinstance(value, str):
             try:
                 return datetime.fromisoformat(value.replace("Z", "+00:00"))
             except ValueError:
                 return value
         return value
-
     affect_transition: InteriorAffectTransition | None = None
     relationship_signal: _WorldStimulusRelationshipSignal | None = None
     aspiration_transition: AspirationTransitionPayload | None = None
@@ -1831,16 +1508,13 @@ class _WorldStimulusAppraisalResult(BaseModel):
         default=None, exclude_if=lambda value: value is None
     )
     plan_response: WorldPlanResponseDraft | None = Field(default=None, exclude_if=lambda value: value is None)
-
     life_responses: tuple[_WorldStimulusLifeResponseDraft, ...] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-
     @field_validator("life_responses", mode="before")
     @classmethod
     def parse_response_array(cls, value):
         return tuple(value) if isinstance(value, list) else value
-
     @model_validator(mode="after")
     def decision_closes_appraisal_shape(self) -> "_WorldStimulusAppraisalResult":
         if self.plan_response is not None and self.life_intent is not None:
@@ -1867,8 +1541,6 @@ class _WorldStimulusAppraisalResult(BaseModel):
         ):
             raise ValueError("no_change cannot smuggle an appraisal")
         return self
-
-
 _BUILTIN_CONTRACTS = (
     PurposeDecisionContract(
         purpose="media_selection",
@@ -1883,10 +1555,6 @@ _BUILTIN_CONTRACTS = (
         purpose="external_perception_attention",
         payload_contract="external-perception-attention-decision.1",
         capability_kind="external_perception_attention",
-        # External attention is deliberately zero-or-many.  The specialized
-        # validator below closes every chosen candidate/revision/channel over
-        # the exact source-bound window without turning this into a single
-        # token behavior choice.
         selected_token_required=False,
         proposals_allowed=False,
     ),
@@ -1894,10 +1562,6 @@ _BUILTIN_CONTRACTS = (
         purpose="qq_attachment_perception",
         payload_contract="character-interior-qq-attachment-perception-decision.1",
         capability_kind="qq_attachment_perception",
-        # ``offered_tokens`` is the canonical transport vocabulary.  The
-        # attachment descriptors are evidence, not a second token source;
-        # keeping them out of this union makes the host validator agree with
-        # the required-tool enum and fail closed on malformed providers.
         offered_token_fields=("offered_tokens",),
         decision_required=True,
         proposals_allowed=False,
@@ -1998,14 +1662,10 @@ _BUILTIN_CONTRACTS = (
         proposals_allowed=False,
     ),
 )
-
-
 class _WireDecision(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
     source_refs: list[str] = Field(min_length=1, max_length=64)
     payload: dict[str, Any] = Field(min_length=1, max_length=64)
-
     @model_validator(mode="after")
     def refs_are_unique(self) -> "_WireDecision":
         if len(self.source_refs) != len(set(self.source_refs)):
@@ -2013,18 +1673,14 @@ class _WireDecision(BaseModel):
         if any(not item for item in self.source_refs):
             raise ValueError("decision source refs cannot be empty")
         return self
-
-
 class _WireRoleResult(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
     status: Literal["transition", "no_change", "decision", "silent", "recall_request"]
     summary: str = Field(min_length=1, max_length=1_024)
     attended_source_refs: list[str] = Field(default_factory=list, max_length=8)
     decision: _WireDecision | None = None
     recall_query: str | None = Field(default=None, min_length=1, max_length=1_024)
     proposals: list[dict[str, Any]] = Field(default_factory=list, max_length=32)
-
     @model_validator(mode="after")
     def terminal_shape_matches_status(self) -> "_WireRoleResult":
         if not self.summary.strip():
@@ -2042,26 +1698,13 @@ class _WireRoleResult(BaseModel):
         if self.status == "recall_request" and self.proposals:
             raise ValueError("recall_request cannot contain proposals")
         return self
-
-
 class _ExpandedAttentionWireRoleResult(_WireRoleResult):
-    """New background carrier matches the canonical private-self capacity.
-
-    Historical carriers and the separately constrained visible carrier keep
-    their exact eight-source schema. Every selected source still needs authority.
-    """
-
     attended_source_refs: list[str] = Field(
         default_factory=list, max_length=32,
         description="Up to 32 distinct offered sources actually attended to; do not copy the entire catalogue.",
     )
-
-
 class _ExternalAttentionSelection(BaseModel):
-    """Wire-only shape; semantic closure is checked against the manifest."""
-
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
     candidate_ref: str = Field(min_length=1, max_length=1_024)
     exact_signal_revision_refs: list[str] = Field(min_length=1, max_length=32)
     selected_channel_ref: str = Field(min_length=1, max_length=1_024)
@@ -2069,7 +1712,6 @@ class _ExternalAttentionSelection(BaseModel):
     epistemic_notes: str = Field(default="", max_length=4_000)
     attended_context_refs: list[str] = Field(default_factory=list, max_length=64)
     privacy_class: Literal["public", "shareable", "personal", "private", "withhold"] | None = None
-
     @model_validator(mode="after")
     def refs_are_unique(self) -> "_ExternalAttentionSelection":
         if len(self.exact_signal_revision_refs) != len(set(self.exact_signal_revision_refs)):
@@ -2077,19 +1719,10 @@ class _ExternalAttentionSelection(BaseModel):
         if len(self.attended_context_refs) != len(set(self.attended_context_refs)):
             raise ValueError("external attention Context refs must be unique")
         return self
-
-
 class _ExternalAttentionPayload(BaseModel):
-    """Canonical decision.payload schema for external_perception_attention."""
-
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
     selections: list[_ExternalAttentionSelection] = Field(default_factory=list, max_length=16)
-
-
 def _strip_null_or_false_unused_keys(value: object) -> object:
-    """Strip non-semantic *_unused transport padding keys when null or false."""
-
     if isinstance(value, dict):
         return {
             key: _strip_null_or_false_unused_keys(item)
@@ -2103,8 +1736,6 @@ def _strip_null_or_false_unused_keys(value: object) -> object:
     if isinstance(value, list):
         return [_strip_null_or_false_unused_keys(item) for item in value]
     return value
-
-
 _PROSE_TEXT_WIRE_KEYS = frozenset({
     "summary",
     "brief_rationale",
@@ -2132,7 +1763,6 @@ _PROSE_TEXT_WIRE_KEYS = frozenset({
     "narrative",
     "comment",
 })
-
 _STRINGIFIED_DICT_CHILD_KEYS = frozenset({
     "decision",
     "recall_query",
@@ -2147,14 +1777,12 @@ _STRINGIFIED_DICT_CHILD_KEYS = frozenset({
     "private_turn_state",
     "deltas",
 })
-
 _STRINGIFIED_LIST_CHILD_KEYS = frozenset({
     "proposals",
     "attended_source_refs",
     "selections",
     "life_responses",
 })
-
 _DICT_ITEM_LIST_KEYS = frozenset({
     "proposals",
     "selections",
@@ -2164,8 +1792,6 @@ _DICT_ITEM_LIST_KEYS = frozenset({
     "understandings",
     "decisions",
 })
-
-
 def _loads_dict_maybe_repair(raw: str, *, allow_repair: bool) -> dict[str, object] | None:
     stripped = raw.strip()
     if not stripped.startswith("{"):
@@ -2176,22 +1802,17 @@ def _loads_dict_maybe_repair(raw: str, *, allow_repair: bool) -> dict[str, objec
         if not allow_repair:
             return None
         from ..json_wire_repair import loads_one_json_object
-
         try:
             parsed = loads_one_json_object(stripped)
         except ValueError:
             return None
     return parsed if isinstance(parsed, dict) else None
-
-
 def _coerce_nested_stringified_dicts(
     node: object,
     *,
     allow_repair: bool,
     parent_key: str | None = None,
 ) -> object:
-    """Decode model-stringified JSON objects/arrays in structural slots without touching prose."""
-
     if isinstance(node, dict):
         changed = False
         out: dict[str, object] = {}
@@ -2247,24 +1868,15 @@ def _coerce_nested_stringified_dicts(
             out_list.append(new_item)
         return out_list if changed else node
     return node
-
-
 def _strip_prose_alias_tokens(
     value: object,
     *,
     reference_dictionary: object,
 ) -> object:
-    """Remove accidental @r-style alias tokens from human prose keys before reference expansion.
-
-    Reference slots are never in _PROSE_TEXT_WIRE_KEYS, so unresolved aliases in any
-    reference field still fail closed inside expand_reference_values.
-    """
-
     prefix = reference_dictionary.get("prefix") if isinstance(reference_dictionary, dict) else None
     if not isinstance(prefix, str) or not prefix:
         return value
     alias_pattern = re.compile(re.escape(prefix) + r"[0-9a-zA-Z_-]*")
-
     def clean(node: object, key_name: str | None = None) -> object:
         if isinstance(node, dict):
             return {k: clean(v, str(k)) for k, v in node.items()}
@@ -2278,10 +1890,7 @@ def _strip_prose_alias_tokens(
             stripped = alias_pattern.sub("", node)
             return re.sub(r"[ \t]{2,}", " ", stripped).strip()
         return node
-
     return clean(value)
-
-
 _FAILURE_DETAILS = {
     "role_result_not_text": "The provider result was not JSON text.",
     "role_result_not_json": "The provider result was not one valid JSON object.",
@@ -2368,19 +1977,12 @@ _FAILURE_DETAILS = {
         "The authored reading reproduced protected text from a non-quotable source."
     ),
 }
-
-
 class StructuredCharacterRoleFaculty:
-    """The single injected character author behind ``CharacterInterior``."""
-
     name = "structured-character-role"
     VERSION = "structured-character-role.2"
     requires_author_lineage = True
-
     @property
     def author_identity(self) -> Mapping[str, object]:
-        """Stable route identity bound into every InnerTurn id."""
-
         return {
             **self._semantic_author_identity,
             "name": self.name,
@@ -2388,7 +1990,6 @@ class StructuredCharacterRoleFaculty:
             **({"configured_disposition_hash": self._living_frame_hash}
                if self._living_frame_hash is not None else {}),
         }
-
     def __init__(
         self,
         *,
@@ -2405,12 +2006,7 @@ class StructuredCharacterRoleFaculty:
     ) -> None:
         if not callable(getattr(model, "complete", None)):
             raise TypeError("structured character role needs one completion model")
-        # Host-owned bookkeeping (see _bind_host_owned_source_lists). False keeps
-        # the previous strict rejection for comparison runs and old fixtures.
         self._host_clerical_binding = bool(host_clerical_binding)
-        # Background cognition may wait for an association that surfaced from
-        # what she just lived; a turn with nothing scheduled returns at once.
-        # None keeps the earlier behavior (no automatic association).
         if automatic_prefetch_join_seconds is not None:
             if not 0 <= float(automatic_prefetch_join_seconds) <= 30:
                 raise ValueError("automatic prefetch join must be between 0 and 30 seconds")
@@ -2428,7 +2024,6 @@ class StructuredCharacterRoleFaculty:
             contracts[item.purpose] = item
         self._model = model
         from .living_frame import living_frame_identity
-
         self._living_frame_json = _canonical(dict(character_disposition)) if character_disposition is not None else None
         self._living_frame_hash = living_frame_identity(json.loads(self._living_frame_json)) if self._living_frame_json is not None else None
         self._reference_wire = reference_wire
@@ -2443,27 +2038,18 @@ class StructuredCharacterRoleFaculty:
         self._temperature = temperature
         self._contracts = contracts
         if bool(getattr(model, "supports_required_tool_choice", False)):
-            # Pay canonical Pydantic schema/ref-closure cost at composition,
-            # outside the first provider-entry and TTFT budgets.
             StructuredRoleToolContracts().precompile()
-        # FacultyRegistry uses this frozen declaration for startup topology.
-        # Unknown or unreviewed purposes never fall through to a generic role
-        # surface; tests may add an explicit fixture-only contract.
         self.purposes = tuple(sorted(contracts))
-
     async def experience(self, request: _InteriorRoleRequest) -> Mapping[str, object]:
         if request.phase != "experience":
             raise ValueError("experience faculty received a non-experience request")
         return await self._complete(request)
-
     async def consider(self, request: _InteriorRoleRequest) -> Mapping[str, object]:
         if request.phase != "consider":
             raise ValueError("consider faculty received a non-consider request")
         return await self._complete(request)
-
     async def _complete(self, request: _InteriorRoleRequest) -> Mapping[str, object]:
         from companion_daemon.llm import ProviderResultFormatError
-
         contract = self._resolve_contract(request)
         messages, tool_contract, reference_bindings = self._prepare_request(request, contract=contract)
         transport = self._single_tool_transport(tool_contract=tool_contract)
@@ -2583,7 +2169,6 @@ class StructuredCharacterRoleFaculty:
                         request_hash=request_hash, model_call_id=exc.model_call_id,
                     ) from context_error
             import logging
-
             logging.getLogger(__name__).warning(
                 "structured role validation rejected purpose=%s code=%s output_len=%d tail=%r detail=%s",
                 request.purpose,
@@ -2668,7 +2253,6 @@ class StructuredCharacterRoleFaculty:
             normalized = normalized.model_copy(update={'life_source_review': receipt})
             receipt.verify(result=normalized, snapshot=request.snapshot)
         return normalized.model_dump(mode="python")
-
     def _tool_contract(
         self,
         request: _InteriorRoleRequest,
@@ -2811,7 +2395,6 @@ class StructuredCharacterRoleFaculty:
                 "role_result_schema_invalid",
                 detail=f"{request.purpose} forced-tool contract is invalid: {exc}",
             ) from exc
-
     def _single_tool_transport(
         self,
         *,
@@ -2825,7 +2408,6 @@ class StructuredCharacterRoleFaculty:
             tool_choice=tool_contract.provider_tool_choice,
             identity=tool_contract.identity.request_identity_material(),
         )
-
     def _provider_identity_extras(
         self,
         *,
@@ -2838,7 +2420,6 @@ class StructuredCharacterRoleFaculty:
         assert transport is not None
         return {"tool_contract_identity": dict(transport.identity),
                 **({"reference_bindings": reference_bindings} if reference_bindings is not None else {})}
-
     def _provider_request_hash(
         self,
         *,
@@ -2855,10 +2436,8 @@ class StructuredCharacterRoleFaculty:
             identity_extras=self._provider_identity_extras(tool_contract=tool_contract, reference_bindings=reference_bindings),
         )
         return "sha256:" + digest
-
     def _prepare_request(self, request, *, contract):
         from ..reference_wire import prepare_reference_view
-
         messages = self._base_messages(request, contract=contract)
         tool = self._tool_contract(request)
         if request.source_reference_contract is not None:
@@ -2875,10 +2454,8 @@ class StructuredCharacterRoleFaculty:
             if tool is not None:
                 tool = tool.with_reference_bindings(bindings)
         return messages, tool, bindings
-
     def _messages(self, request, *, contract):
         return self._prepare_request(request, contract=contract)[0]
-
     def _base_messages(
         self,
         request: _InteriorRoleRequest,
@@ -2910,11 +2487,8 @@ class StructuredCharacterRoleFaculty:
         if (request.purpose == "world_stimulus_appraisal" and request.capability_manifest is not None
                 and request.capability_manifest.payload.get("world_life_response") is not None):
             allowed_statuses.remove("no_change")
-        # Appraisal always returns its result proposal, including no_change.
-        # Other experience purposes retain their own empty/no-change shapes.
         typed_proposal_only = request.purpose == "world_stimulus_appraisal" and "decision" not in allowed_statuses
         from .continuity_view import CHOICE_PURPOSES, LIVED_RECALL_PURPOSES, continuity_profile, with_automatic_prefetch
-
         current_choice = self._living_frame_json is not None and request.purpose in CHOICE_PURPOSES
         full_snapshot = (
             request.snapshot.model_view(include_lifecycle_states=True)
@@ -2939,9 +2513,6 @@ class StructuredCharacterRoleFaculty:
                     self.requires_life_source_review or request.snapshot.life_source_origin is not None
                 )
             ):
-                # This result was already actor/cursor-bound by CharacterInterior.
-                # A purpose whitelist must not discard the very pull the role
-                # requested. Pinned Life reviewer views retain their own contract.
                 background_profile = continuity_profile(background_profile, lifecycle_states=False)
             if request.purpose in LIVED_RECALL_PURPOSES:
                 background_profile = with_automatic_prefetch(
@@ -2963,10 +2534,6 @@ class StructuredCharacterRoleFaculty:
                 "context_note": request.context_note,
                 "subject_source_refs": list(request.subject_source_refs),
             },
-            # This is the canonical, cursor-pinned environment presented to
-            # the character.  It is not the character's instant private self:
-            # that short-lived semantic state is authored by this very turn
-            # and returned through ``summary``/``attended_source_refs``.
             "inner_life_snapshot": snapshot,
             "eight_facets": list(_FACET_NAMES),
             "selective_recall": {
@@ -2992,10 +2559,6 @@ class StructuredCharacterRoleFaculty:
                     "source_refs": "one_or_more_pinned_refs",
                     "payload": "one_json_object",
                 },
-                # Keep the transport envelope unambiguous for providers that
-                # support JSON mode but not a provider-enforced JSON Schema.
-                # This is a placement contract only: the values below are
-                # placeholders, never a suggested character decision.
                 "placement_rules": {
                     "generic_decision": (
                         "When status is decision, decision MUST be an object with exactly "
@@ -3090,7 +2653,6 @@ class StructuredCharacterRoleFaculty:
                 schema["reflection_depth"] = "brief|elaborated; how much you choose to articulate, not event importance"
                 for field in ("behavior_tendency", "stance", "display_strategy"):
                     schema[field] = "your own optional explanation; null is allowed for brief"
-
         if request.purpose == "external_perception_attention":
             user_payload["purpose_instruction"] = (
                 "对 external_perception_attention：从 candidates 里挑出真正吸引你点开看或留意的条目（也可以全都不选 []）。"
@@ -3118,7 +2680,6 @@ class StructuredCharacterRoleFaculty:
             )
         if request.purpose == "proactive_contact":
             from .contracts import _ACTIVE_CHAT_DISCLOSURE_LEDGER
-
             _active_disc = _ACTIVE_CHAT_DISCLOSURE_LEDGER.get()
             if _active_disc is not None and _active_disc.recallable_own_messages:
                 user_payload["recallable_own_messages"] = [
@@ -3167,8 +2728,6 @@ class StructuredCharacterRoleFaculty:
                 "declared_display 只能是 sexual_suggestive、explicit_adult 或 withdraw。"
                 "需要时就写，不需要时留空。"
             )
-            # Protocol constraints belong in the instructions and tool above.
-            # Protocol examples must not supply her dialogue or motives.
         if background_profile is not None:
             user_payload["background_context_profile"] = profile_audit_record(
                 background_profile
@@ -3176,13 +2735,10 @@ class StructuredCharacterRoleFaculty:
         if self._living_frame_json is not None:
             from .living_frame import LIVING_CHOICE_SCOPE, LIVING_PURPOSES
             from .lived_evidence_scope import LIVED_EVIDENCE_SCOPE
-
-            # Characterization is outside the source inventory, not evidence.
             user_payload["configured_character_disposition"] = json.loads(self._living_frame_json)
             user_payload["lived_evidence_scope"] = LIVED_EVIDENCE_SCOPE
             if request.purpose == "proactive_contact" and isinstance(snapshot, Mapping):
                 from .contracts import _ACTIVE_CHAT_DISCLOSURE_LEDGER
-
                 _disc = _ACTIVE_CHAT_DISCLOSURE_LEDGER.get()
                 _disclosed_refs = (
                     frozenset(getattr(_disc, "disclosed_source_refs", ()) or ())
@@ -3206,11 +2762,9 @@ class StructuredCharacterRoleFaculty:
                     and request.capability_manifest.payload.get("self_directed_intent") is None
                 ):
                     from .living_frame import ACTIVITY_STATE_CHOICE_SCOPE
-
                     user_payload["living_choice_scope"] = ACTIVITY_STATE_CHOICE_SCOPE
                 else:
                     from .living_frame import build_living_moment_coordinates
-
                     user_payload["living_choice_scope"] = LIVING_CHOICE_SCOPE
                     if request.purpose in {"activity_lifecycle_choice", "life_development_choice"}:
                         user_payload["living_moment_coordinates"] = build_living_moment_coordinates(
@@ -3224,10 +2778,6 @@ class StructuredCharacterRoleFaculty:
             code = request.correction_failure_code or "role_result_schema_invalid"
             failure_detail = request.correction_failure_detail or _FAILURE_DETAILS.get(code, code)
             if request.purpose == "world_stimulus_appraisal":
-                # This is a bounded attention trace, not a completeness proof.
-                # Keep the active wire limit and the character's choice of
-                # which offered sources mattered; never repair an oversized
-                # list by truncating it in the host.
                 wire_result = (
                     _ExpandedAttentionWireRoleResult
                     if self._reference_wire
@@ -3262,10 +2812,6 @@ class StructuredCharacterRoleFaculty:
                         "不要复制整个来源目录，也不要让宿主按顺序截断。"
                     )
                     if attention_overflow:
-                        # The structured validator detail can contain the
-                        # rejected list itself. Replace it with the exact
-                        # field/limit diagnosis, keeping private source IDs
-                        # out of the repair instruction.
                         failure_detail = guidance
             user_payload["correction"] = {
                 "ordinal": 1,
@@ -3283,8 +2829,6 @@ class StructuredCharacterRoleFaculty:
                     ),
                 } if rejected is not None else {}),
             }
-            # Explain the failing namespace instead of silently moving/removing
-            # fields. The same author must return a complete valid replacement.
             try:
                 shape_errors = json.loads(request.correction_failure_detail or "")
             except (TypeError, ValueError):
@@ -3307,12 +2851,7 @@ class StructuredCharacterRoleFaculty:
         snapshot = user_payload.get("inner_life_snapshot")
         if isinstance(snapshot, dict):
             from ..present_prompt import lean_aliases_from_citeable
-
-            # Mind renderer: background cognition reads content plus the
-            # citation ids it can use; proofs stay with the host.  A semantic
-            # Life reviewer reads the full author view, so it keeps that.
             from ..present_prompt import LEAN_PRESENTATION_MARKER, lean_presentation_enabled
-
             lean_aliases = (
                 lean_aliases_from_citeable(user_payload.get("citeable_sources"))
                 if not self.requires_life_source_review and lean_presentation_enabled(snapshot)
@@ -3325,10 +2864,8 @@ class StructuredCharacterRoleFaculty:
                 user_payload["presentation"] = LEAN_PRESENTATION_MARKER
         if self._reference_wire:
             from .inbound_context_presentation import cache_ordered_background_material
-
             user_payload = cache_ordered_background_material(user_payload)
         from ..model_context_reading import context_reading_scope
-
         user_payload["context_reading"] = context_reading_scope(user_payload.get("inner_life_snapshot"))
         return [
             {
@@ -3388,7 +2925,6 @@ class StructuredCharacterRoleFaculty:
                 ),
             },
         ]
-
     def _parse_and_validate(
         self,
         raw: object,
@@ -3420,11 +2956,7 @@ class StructuredCharacterRoleFaculty:
             except json.JSONDecodeError:
                 if not self._host_clerical_binding:
                     raise
-                # Same shared transport repair the inbound/tool wires use
-                # (fence, unescaped inner quote, missing closer, trailing data).
-                # It never changes a value; anything else stays fail-closed.
                 from ..json_wire_repair import loads_one_json_object
-
                 try:
                     decoded = loads_one_json_object(raw, object_pairs_hook=pairs_hook)
                 except ValueError as repair_error:
@@ -3465,7 +2997,6 @@ class StructuredCharacterRoleFaculty:
             )
         if reference_dictionary is not None:
             from ..reference_wire import expand_reference_values
-
             if self._host_clerical_binding:
                 decoded = _strip_prose_alias_tokens(
                     decoded,
@@ -3498,7 +3029,6 @@ class StructuredCharacterRoleFaculty:
                     UNDERSTANDING_CONTRACT, expand_named_choices, expand_understanding_dispositions,
                     expand_quote_handles,
                 )
-
                 decision = decoded.get("decision")
                 if (
                     isinstance(decision, dict)
@@ -3563,10 +3093,6 @@ class StructuredCharacterRoleFaculty:
             contract=contract,
             response_hash=response_hash,
         )
-        # Attention names what she noticed, including the capability and
-        # subject sources explicitly advertised beside the snapshot. Use the
-        # same pinned catalog that rendered/resolved the model's source ids.
-        # Decision and world-claim authority checks below remain separate.
         catalog = _citeable_catalog_for_request(request)
         offered_attention = set(catalog.token_to_ref.values())
         outside_attention = [
@@ -3638,7 +3164,6 @@ class StructuredCharacterRoleFaculty:
                 response_hash=response_hash,
             )
         return result, response_hash
-
     @staticmethod
     def _normalize_provider_wire_shape(
         decoded: dict[str, object],
@@ -3647,18 +3172,6 @@ class StructuredCharacterRoleFaculty:
         contract: PurposeDecisionContract,
         host_clerical_binding: bool = True,
     ) -> dict[str, object]:
-        """Repair only an unambiguous provider transport wrapper.
-
-        DeepSeek's documented strict mode still emits a complete purpose
-        payload in the generic ``decision`` slot.  When the model already
-        named pinned attention refs, close the envelope over those refs and
-        leave the payload bytes unchanged.  Do not invent refs, summary,
-        timing, silence, or any semantic field.  Proposal contracts have the
-        inverse legacy shape: a duplicate semantic decision string appears
-        beside an already complete typed proposal.  It is safe to discard
-        that duplicate only when it exactly agrees with the typed proposal.
-        """
-
         raw_stripped = _strip_null_or_false_unused_keys(decoded)
         normalized = dict(raw_stripped) if isinstance(raw_stripped, dict) else dict(decoded)
         if contract.purpose == "memory_consolidation" and request.capability_manifest is not None:
@@ -3668,16 +3181,9 @@ class StructuredCharacterRoleFaculty:
             attention = normalized.get("attended_source_refs")
             token_map = manifest.payload.get("attention_token_map", {})
             if isinstance(attention, list) and isinstance(token_map, dict) and all(isinstance(ref,str) for ref in attention):
-                # Restore only explicit request-issued aliases. Collapsing
-                # two aliases for the same authority is identity canonicalization.
                 normalized["attended_source_refs"] = list(dict.fromkeys(token_map.get(ref,ref) for ref in attention))
             if (manifest.payload.get("source_binding") == HOST_SOURCE_BINDING
                     and isinstance(decision, dict) and set(decision) == {"payload"}):
-                # The v2 wire omits only a fixed request binding. Never fill a
-                # missing choice, alter an explicit source list, or infer the
-                # role's status/attention from these host-owned references.
-                # Bind even for an invalid outer result so its correction
-                # reports authored fields, not a missing host-only binding.
                 normalized["decision"] = {**decision, "source_refs": list(manifest.source_refs)}
         if contract.purpose == "world_stimulus_appraisal":
             catalog = _citeable_catalog_for_request(request)
@@ -3688,8 +3194,6 @@ class StructuredCharacterRoleFaculty:
                     if isinstance(proposal, dict):
                         transition = proposal.get("experience_transition")
                         if isinstance(transition, dict) and isinstance(transition.get("source_refs"), list):
-                            # Exact catalog ids only: never guess, drop extras,
-                            # or collapse two choices of the same authority.
                             proposal = {**proposal, "experience_transition": {
                                 **transition, "source_refs": [
                                     catalog.token_to_ref.get(ref, ref)
@@ -3730,8 +3234,6 @@ class StructuredCharacterRoleFaculty:
                                     ),
                                 },
                             }
-                        # These exact catalog aliases are advertised alongside
-                        # attended refs. Decode identity slots only, never prose.
                         for field in ("life_responses", "life_intent", "plan_response"):
                             original = proposal.get(field)
                             items = original if isinstance(original, list) else [original]
@@ -3751,11 +3253,6 @@ class StructuredCharacterRoleFaculty:
             if request.purpose == "proactive_contact":
                 _bound_proactive_attended_source_refs(normalized)
         if contract.purpose == "private_impression_reflection":
-            # Reflection evidence is exposed to the provider through short
-            # tokens.  Translate an attended token only when both its semantic
-            # source binding and its pinned authority binding close over the
-            # exact manifest. Unknown or ambiguous tokens remain unchanged and
-            # fail the ordinary attended-source validation below.
             manifest = request.capability_manifest
             raw_attention = normalized.get("attended_source_refs")
             if manifest is not None and isinstance(raw_attention, list):
@@ -3797,20 +3294,11 @@ class StructuredCharacterRoleFaculty:
                     else item
                     for item in raw_attention
                 ]
-                # Several distinct short tokens may resolve to the same pinned
-                # authority event.  Attention is a set: collapse exact
-                # duplicates before structural validation instead of treating
-                # provider repetition as an authored choice.
                 normalized["attended_source_refs"] = list(
                     _unique_refs_in_order(translated_attention)
                 )[:_MAX_CITEABLE_SOURCES_FOR_ATTENTION]
         raw_decision = normalized.get("decision")
         proposals = normalized.get("proposals")
-
-        # Some providers use the generic status name for an experience turn
-        # even though they supplied the complete typed proposal.  The typed
-        # proposal itself is the semantic evidence; mapping only this phase
-        # label keeps the proposal intact and does not select an outcome.
         if (
             request.phase == "experience"
             and normalized.get("status") == "decision"
@@ -3819,7 +3307,6 @@ class StructuredCharacterRoleFaculty:
             and len(proposals) == 1
         ):
             normalized["status"] = "transition"
-
         if isinstance(raw_decision, dict):
             if contract.purpose == "external_perception_attention" and host_clerical_binding:
                 target_payload = (
@@ -3906,9 +3393,6 @@ class StructuredCharacterRoleFaculty:
                 and not proposals
                 and raw_decision.get("proposal_type") == contract.proposal_type
             ):
-                # The typed proposal was placed in the generic slot.  Move
-                # that same object to its declared collection without
-                # changing any semantic value.
                 normalized["proposals"] = [raw_decision]
                 normalized["decision"] = None
                 if request.phase == "experience":
@@ -3961,17 +3445,12 @@ class StructuredCharacterRoleFaculty:
                     and isinstance(raw_decision.get("payload"), dict)
                     and "completion" not in raw_decision["payload"]
                 ):
-                    # Life providers sometimes use the generic envelope but
-                    # place the complete character-choice object directly in
-                    # ``payload``.  Keep the exact authored object and add
-                    # only the purpose's declared transport key.
                     normalized["decision"] = {
                         **raw_decision,
                         "payload": {"completion": raw_decision["payload"]},
                     }
                 return normalized
             return normalized
-
         if isinstance(raw_decision, str) and contract.proposal_type is not None:
             proposals = normalized.get("proposals")
             if isinstance(proposals, list) and len(proposals) == 1:
@@ -3981,11 +3460,8 @@ class StructuredCharacterRoleFaculty:
                     and proposal.get("proposal_type") == contract.proposal_type
                     and proposal.get("decision") == raw_decision
                 ):
-                    # Preserve the complete typed proposal and remove only
-                    # its redundant primitive echo from the generic slot.
                     normalized["decision"] = None
         return normalized
-
     @staticmethod
     def _allowed_statuses(
         request: _InteriorRoleRequest,
@@ -3999,12 +3475,8 @@ class StructuredCharacterRoleFaculty:
             "proactive_contact",
             "expression_reconsideration",
         }:
-            # ``no_op`` is the character's explicit choice inside the media
-            # decision payload.  A generic silent status would discard the
-            # capability binding and make that choice unauditable.
             return {"decision", "recall_request"}
         return {"decision", "silent", "recall_request"}
-
     @classmethod
     def _validate_proposals(
         cls,
@@ -4015,8 +3487,6 @@ class StructuredCharacterRoleFaculty:
         response_hash: str,
     ) -> None:
         if result.status == 'recall_request':
-            # The wire model already forbids proposals on this control transfer.
-            # A terminal purpose's required proposal must wait for recall.
             return
         if contract.proposal_type is None:
             return
@@ -4043,9 +3513,6 @@ class StructuredCharacterRoleFaculty:
                     "world_stimulus_life_response_source_coverage_invalid",
                     detail=str(exc), response_hash=response_hash,
                 ) from exc
-            # Report missing offered responses before the resulting status
-            # mismatch; otherwise correction receives only a generic schema
-            # error instead of the exact absent source/field obligation.
             expected_status = (
                 "transition"
                 if proposal.decision == "activate"
@@ -4244,15 +3711,8 @@ class StructuredCharacterRoleFaculty:
             cls._raise("capability_manifest_required", response_hash=response_hash)
         raw_proposal = result.proposals[0]
         if isinstance(raw_proposal, dict):
-            # The private-impression capability offers the model short,
-            # position-stable tokens ("s0", "s1", ...) instead of very long
-            # source refs.  Map any short tokens back to the real refs before
-            # validation so the rest of the pipeline only ever sees real
-            # source identities; the mapping is deterministic from capsule
-            # source order.
             raw_token_map = manifest.payload.get("token_map")
             if isinstance(raw_token_map, dict):
-
                 def _map_refs(refs: object) -> object:
                     if not isinstance(refs, list):
                         return refs
@@ -4263,7 +3723,6 @@ class StructuredCharacterRoleFaculty:
                         else:
                             mapped.append(item)
                     return mapped
-
                 mapped_proposal = dict(raw_proposal)
                 for field in ("source_refs", "predecessor_refs"):
                     if field in mapped_proposal:
@@ -4334,7 +3793,6 @@ class StructuredCharacterRoleFaculty:
                     f"reflection_capsule.anchor_short_tokens{anchor_hint}."
                 ),
             )
-
     def _resolve_contract(self, request: _InteriorRoleRequest) -> PurposeDecisionContract:
         exact = self._contracts.get(request.purpose)
         if exact is None:
@@ -4363,7 +3821,6 @@ class StructuredCharacterRoleFaculty:
             )
         if request.purpose == "activity_lifecycle_choice" and manifest.payload.get("self_directed_intent") is not None:
             from ..day_open_life_intent_contract import DayOpenActivityCapability
-
             try:
                 DayOpenActivityCapability.model_validate_json(manifest.payload_json)
             except ValueError as exc:
@@ -4392,7 +3849,6 @@ class StructuredCharacterRoleFaculty:
                            if manifest.payload["contract"].endswith(".5") else _validate_day_open_payload),
             )
         return contract
-
     def _validate_decision_payload(
         self,
         payload: Mapping[str, object],
@@ -4479,7 +3935,6 @@ class StructuredCharacterRoleFaculty:
             if direction_value is not None:
                 try:
                     from ..character_outcome_contract import CharacterLifeDirectionDraft
-
                     direction = CharacterLifeDirectionDraft.model_validate(
                         direction_value,
                         strict=True,
@@ -4557,7 +4012,6 @@ class StructuredCharacterRoleFaculty:
                     "media_selection_source_unclosed",
                     response_hash=response_hash,
                 )
-
     @classmethod
     def _validate_external_attention_payload(
         cls,
@@ -4728,9 +4182,6 @@ class StructuredCharacterRoleFaculty:
                     response_hash=response_hash,
                 )
             channel_proofs = channel.get("evidence_refs")
-            # Signal revisions are sidecar capability tokens, already closed
-            # over the manifest payload and (live) durable snapshot hashes.
-            # Only committed channel authority refs belong in source_refs.
             required_sources: set[str] = set()
             if isinstance(channel_proofs, list):
                 required_sources.update(item for item in channel_proofs if isinstance(item, str))
@@ -4772,7 +4223,6 @@ class StructuredCharacterRoleFaculty:
                     "external_attention_privacy_invalid",
                     response_hash=response_hash,
                 )
-
     @staticmethod
     def _reproduces_non_quotable_text(
         *,
@@ -4794,7 +4244,6 @@ class StructuredCharacterRoleFaculty:
         return any(
             protected[index : index + 32] in candidate for index in range(len(protected) - 31)
         )
-
     @staticmethod
     def _offered_tokens(
         manifest: _InteriorCapabilityManifest | None,
@@ -4835,7 +4284,6 @@ class StructuredCharacterRoleFaculty:
                 detail=_FAILURE_DETAILS["capability_manifest_missing_offered_tokens"],
             )
         return frozenset(tokens)
-
     @staticmethod
     def _normalize_decision(
         decision: _WireDecision | None,
@@ -4870,7 +4318,6 @@ class StructuredCharacterRoleFaculty:
                     ProactiveWorldClaimSourceLanes,
                     align_proactive_world_claim_scopes,
                 )
-
                 lanes = ProactiveWorldClaimSourceLanes.model_validate_json(
                     _canonical(raw_lanes), strict=True
                 )
@@ -4886,7 +4333,6 @@ class StructuredCharacterRoleFaculty:
             )
         normalized["payload"] = {"contract": contract.payload_contract, **payload}
         return normalized
-
     @staticmethod
     def _normalize_proposals(
         proposals: Sequence[Mapping[str, object]],
@@ -4917,10 +4363,6 @@ class StructuredCharacterRoleFaculty:
                 },
             )
         proposal = _PrivateImpressionProposal.model_validate(proposals[0])
-        # The private-impression capability hands the model short
-        # position-stable tokens; map them back to the real source refs before
-        # the proposal payload is persisted, so authority validation and the
-        # reducer only ever see canonical source identities.
         manifest_raw_token_map = manifest.payload.get("token_map")
         if isinstance(manifest_raw_token_map, dict) and (
             any(item in manifest_raw_token_map for item in proposal.source_refs)
@@ -4943,8 +4385,6 @@ class StructuredCharacterRoleFaculty:
                 "contract": "character-interior-typed-proposal.1",
                 "proposal_type": contract.proposal_type,
                 "purpose": request.purpose,
-                # Trusted evidence closure belongs to the capability, never
-                # to model-selected reflection tokens inside the payload.
                 "source_refs": list(manifest.source_refs),
                 "capability_ref": manifest.capability_ref,
                 "capability_payload_hash": manifest.payload_hash,
@@ -4954,7 +4394,6 @@ class StructuredCharacterRoleFaculty:
                 },
             },
         )
-
     @staticmethod
     def _capability_view(
         manifest: _InteriorCapabilityManifest | None,
@@ -4967,7 +4406,6 @@ class StructuredCharacterRoleFaculty:
             payload = _private_impression_provider_payload(payload)
         elif manifest.capability_kind == "memory_consolidation":
             from ..memory_consolidation_contract import HOST_SOURCE_BINDING, UNDERSTANDING_CONTRACT
-
             payload = _memory_consolidation_provider_payload(payload, compact=(
                 compact_memory and payload.get("source_binding") == HOST_SOURCE_BINDING
                 and payload.get("understanding_contract") == UNDERSTANDING_CONTRACT
@@ -4980,7 +4418,6 @@ class StructuredCharacterRoleFaculty:
             "payload": payload,
             "source_refs": list(manifest.source_refs),
         }
-
     @staticmethod
     def _contract_view(
         contract: PurposeDecisionContract,
@@ -5487,7 +4924,6 @@ class StructuredCharacterRoleFaculty:
         if contract.purpose == "memory_withdrawal_review":
             view["payload_schema"] = {"selected_token": "one offered retain|forget|revise token"}
         return view
-
     @staticmethod
     def _model_call_id(
         *,
@@ -5502,7 +4938,6 @@ class StructuredCharacterRoleFaculty:
             "request_hash": request_hash,
         }
         return "model-call:character-interior:" + _hash_text(_canonical(identity))
-
     @staticmethod
     def _raise(
         code: str,
@@ -5517,8 +4952,6 @@ class StructuredCharacterRoleFaculty:
             response_hash=response_hash,
             rejected_raw=rejected_raw,
         )
-
-
 __all__ = [
     "PurposeDecisionContract",
     "StructuredCharacterRoleFaculty",

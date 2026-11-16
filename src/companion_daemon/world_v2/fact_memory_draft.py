@@ -1,16 +1,6 @@
-"""Typed materialization for source-bound retrieval-memory decisions.
-
-The sole CharacterInterior role authors retention choices.  This module is a
-pure wire validator plus the durable draft type consumed by reducers and
-memory authorities; it intentionally exposes no independently callable model
-adapter or protagonist faculty port.
-"""
-
 from __future__ import annotations
-
 import json
 import math
-
 from .model_json import extract_json_object_text
 from .schema_core import FrozenModel
 from .schemas import (
@@ -19,22 +9,14 @@ from .schemas import (
     MemoryRetentionRationale,
     MemorySalienceVector,
 )
-
-
 class FactMemoryRetentionDraft(FrozenModel):
     cue_kind: MemoryCueKind
     retention_rationales: tuple[MemoryRetentionRationale, ...]
     salience: MemorySalienceVector
-
-
 class FactMemoryDraftTechnicalFailure(RuntimeError):
-    """The bounded retention route failed to produce a valid decision."""
-
     def __init__(self, failure_code: str) -> None:
         super().__init__(failure_code)
         self.failure_code = failure_code
-
-
 def _parse(raw: object) -> dict[str, object]:
     if not isinstance(raw, str):
         raise ValueError("Fact-memory model result was not JSON text")
@@ -45,11 +27,7 @@ def _parse(raw: object) -> dict[str, object]:
     if not isinstance(value, dict):
         raise ValueError("Fact-memory model did not return one JSON object")
     return value
-
-
 def materialize_fact_memory_draft(raw: object) -> FactMemoryRetentionDraft | None:
-    """Validate the narrow, non-authoritative part of a retention decision."""
-
     value = _parse(raw)
     retain = value.get("retain")
     if not isinstance(retain, bool):
@@ -70,10 +48,6 @@ def materialize_fact_memory_draft(raw: object) -> FactMemoryRetentionDraft | Non
     ):
         raise ValueError("Fact-memory retained draft has invalid field types")
     try:
-        # The role model often expresses salience as probabilities in [0, 1]
-        # instead of basis points; normalize that natural scale exactly like
-        # the chat-side appraisal wire so a draft never fails solely on this
-        # representation.
         normalized: dict[str, object] = {}
         for field, value in salience.items():
             if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -102,8 +76,6 @@ def materialize_fact_memory_draft(raw: object) -> FactMemoryRetentionDraft | Non
     ):
         raise ValueError("Fact-memory retention rationales must be nonempty and unique")
     return result
-
-
 __all__ = [
     "FactMemoryDraftTechnicalFailure",
     "FactMemoryRetentionDraft",

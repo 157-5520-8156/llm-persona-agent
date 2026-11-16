@@ -1,29 +1,10 @@
-"""Read-only observation surface for the media lane.
-
-Delivery is decided by the world itself: bounded candidate selection,
-Acceptance (grant/budget/relationship gating) and the composed auto-delivery
-guardrails.  A human never approves or vetoes an image here.  This service
-only answers "what did she generate and send?" — it lists previews with their
-inspection summary and delivery state, and materializes the PNG bytes under
-``output/media-preview/`` so a person can look at them.
-
-It holds no application reference and cannot write any world event.
-"""
-
 from __future__ import annotations
-
 import base64
 import json
 import logging
 from pathlib import Path
-
-
 _LOG = logging.getLogger(__name__)
-
-
 class MediaPreviewOperatorService:
-    """List generated/delivered media and materialize preview images."""
-
     def __init__(
         self,
         *,
@@ -34,7 +15,6 @@ class MediaPreviewOperatorService:
         self._ledger = ledger
         self._sidecar = sidecar
         self._preview_dir = preview_dir
-
     def queue(self, *, materialize: bool = True) -> tuple[dict[str, object], ...]:
         projection = self._ledger.project()
         plans = {item.plan_id: item for item in projection.media_plans}
@@ -85,7 +65,6 @@ class MediaPreviewOperatorService:
             )
         rows.sort(key=lambda item: str(item["frozen_at"]), reverse=True)
         return tuple(rows)
-
     def _materialize(self, *, preview_id: str, artifact) -> Path | None:
         record = self._sidecar.read_exact(payload_ref=artifact.artifact_ref)
         if record is None or record.payload_hash != artifact.artifact_hash:
@@ -102,6 +81,4 @@ class MediaPreviewOperatorService:
         if not path.exists():
             path.write_bytes(image)
         return path
-
-
 __all__ = ["MediaPreviewOperatorService"]

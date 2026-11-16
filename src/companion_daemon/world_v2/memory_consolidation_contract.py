@@ -1,40 +1,27 @@
-"""Character-owned periodic retention decisions, not automatic forgetting."""
 from typing import Literal
 from copy import deepcopy
 import json
-
 from pydantic import Field, model_validator
-
 from .schema_core import FrozenModel
-
 PURPOSE = "memory_consolidation"
 CONTRACT = "character-interior-memory-consolidation.1"
 HOST_SOURCE_BINDING = "memory-review-host-source-binding.1"
 UNDERSTANDING_CONTRACT = "source-bound-memory-understanding.1"
-
-
 class MemoryEvidenceQuote(FrozenModel):
     source_token: str = Field(min_length=1, max_length=32)
     quote: str = Field(min_length=1, max_length=240)
-
-
 class MemoryUnderstandingDraft(FrozenModel):
-    """A role-owned interpretation; never a new Fact or emotion command."""
-
     operation: Literal["retain", "revise", "merge", "release"]
     predecessor_tokens: tuple[str, ...] = Field(max_length=4)
-    # Read old receipts unchanged. New wire chooses sources once, in quotes.
     source_tokens: tuple[str, ...] | None = Field(default=None, min_length=1, max_length=4,
                                                 exclude_if=lambda value: value is None)
     facet: str = Field(min_length=1, max_length=80)
     summary: str = Field(min_length=1, max_length=700)
     confidence_bp: int = Field(ge=0, le=10000)
     evidence_quotes: tuple[MemoryEvidenceQuote, ...] = Field(min_length=1, max_length=4)
-
     @property
     def selected_source_tokens(self):
         return self.source_tokens or tuple(dict.fromkeys(q.source_token for q in self.evidence_quotes))
-
     @model_validator(mode="after")
     def explicit_lifecycle(self):
         if len(set(self.selected_source_tokens)) != len(self.selected_source_tokens) or len(set(self.predecessor_tokens)) != len(self.predecessor_tokens):
@@ -47,24 +34,16 @@ class MemoryUnderstandingDraft(FrozenModel):
         if {q.source_token for q in self.evidence_quotes} != set(self.selected_source_tokens):
             raise ValueError("each understanding source needs one exact evidence quote")
         return self
-
-
 class MemoryReviewChoice(FrozenModel):
     candidate_token: str = Field(min_length=1, max_length=32)
     disposition: Literal["retain", "forget"]
     next_review_hours: int = Field(ge=24, le=720)
-
-
 class MemoryReviewBatch(FrozenModel):
     contract: Literal["character-interior-memory-consolidation.1"] = CONTRACT
     choices: tuple[MemoryReviewChoice, ...] = Field(min_length=1, max_length=8)
-    # Omitted on immutable choice-only jobs/results. Explicit [] on new jobs
-    # means the character saw the opportunity and chose no new understanding.
     understandings: tuple[MemoryUnderstandingDraft, ...] | None = Field(
         default=None, max_length=3, exclude_if=lambda value: value is None,
     )
-
-
 def validate_payload(payload, offered, *, source_tokens=None, predecessor_tokens=None, readings=None):
     batch = MemoryReviewBatch.model_validate_json(json.dumps(dict(payload)), strict=True)
     tokens = [c.candidate_token for c in batch.choices]
@@ -101,10 +80,7 @@ def validate_payload(payload, offered, *, source_tokens=None, predecessor_tokens
                         "Copy one contiguous passage from that token's supplied source text, "
                         "or reselect the source yourself; keep paraphrases in summary."
                     )
-
-
 def _source_prose_fields(reading):
-    """Addresses of authored prose only, shared by quoting and validation."""
     for excerpt in reading["source_excerpts"]:
         if excerpt.get("text"):
             yield excerpt, "text"
@@ -114,20 +90,9 @@ def _source_prose_fields(reading):
                 yield world[field], "text"
         if (excerpt.get("character_response") or {}).get("response_text"):
             yield excerpt["character_response"], "response_text"
-
-
 def source_texts(reading):
-    """Only authored source prose, never IDs, scores or metadata strings."""
     return tuple(owner[key] for owner, key in _source_prose_fields(reading))
-
-
 def quote_handle_view(capability_payload):
-    """Lossless source prose presentation with explicitly selectable quote IDs.
-
-    Fixed character windows constrain the existing 240-character quote field,
-    not the role's interpretation. All prose remains in order and is shown
-    once. No summary, inferred sentence or unrelated metadata becomes evidence.
-    """
     view = deepcopy(dict(capability_payload))
     options = {}
     for row in [*view.get("memories", []), *view.get("related_memories", [])]:
@@ -145,10 +110,7 @@ def quote_handle_view(capability_payload):
             owner[key] = {"quote_parts": refs}
     view["quote_options"] = options
     return view
-
-
 def expand_quote_handles(payload, *, capability_payload):
-    """Restore only the exact source and text the role selected by handle."""
     result = deepcopy(payload)
     updates = result.get("understandings")
     if not isinstance(updates, list) or not updates:
@@ -173,14 +135,7 @@ def expand_quote_handles(payload, *, capability_payload):
             expanded.append({"source_token": option["source_token"], "quote": option["text"]})
         update["evidence_quotes"] = expanded
     return result
-
-
 def expand_understanding_dispositions(payload):
-    """Decode selected predecessors and retain/release into canonical operations.
-
-    Every valid old operation has one representation in this transport. No
-    predecessor, quote, interpretation or confidence is chosen by the host.
-    """
     result = dict(payload)
     updates = result.get("understandings")
     if not isinstance(updates, list):
@@ -204,10 +159,7 @@ def expand_understanding_dispositions(payload):
         expanded.append({**{key: value for key, value in update.items() if key != "disposition"},
                          "operation": operation})
     return {**result, "understandings": expanded}
-
-
 def expand_named_choices(payload, *, offered_tokens):
-    """Decode named choices without adding, dropping or deciding a choice."""
     choices = payload.get("choices")
     if not isinstance(choices, dict):
         return payload  # Historical list-shaped results retain their canonical checks.
@@ -220,14 +172,11 @@ def expand_named_choices(payload, *, offered_tokens):
     return {**payload, "choices": [
         {"candidate_token": token, **choices[token]} for token in offered_tokens
     ]}
-
-
 def tool_contract(*, capability_payload, source_refs, recall_allowed, compact_synthesis_transport=False,
                   named_choices=False, quote_handles=False):
     from .character_interior.structured_role_tool_contract import (
         _compile_generic_decision_contract, _provider_schema,
     )
-
     schema = _provider_schema(MemoryReviewBatch)
     synthesis = capability_payload.get("understanding_contract") == UNDERSTANDING_CONTRACT
     host_bound = capability_payload.get("source_binding") == HOST_SOURCE_BINDING
@@ -250,8 +199,6 @@ def tool_contract(*, capability_payload, source_refs, recall_allowed, compact_sy
         schema["properties"].pop("understandings", None)
         schema["required"] = [key for key in schema.get("required", []) if key != "understandings"]
     else:
-        # Provider-side enum constraints offer exact source/standing-view
-        # tokens. Semantic grouping and the decision to merge remain role-owned.
         update_schema = schema["properties"]["understandings"]
         if "anyOf" in update_schema:
             update_schema = next(item for item in update_schema["anyOf"] if item.get("type") == "array")
@@ -263,9 +210,6 @@ def tool_contract(*, capability_payload, source_refs, recall_allowed, compact_sy
         item["required"] = [key for key in item["required"] if key != "source_tokens"]
         predecessors = list(capability_payload["understanding_tokens"])
         if compact_synthesis_transport:
-            # Exact membership and quotes remain mandatory in validate_payload.
-            # Offered handles live in the pinned capability, not a changing
-            # provider schema. This transport cannot authorize any new source.
             item["properties"].pop("operation")
             item["properties"]["disposition"] = {"type": "string", "enum": ["retain", "release"]}
             item["required"] = ["disposition" if key == "operation" else key for key in item["required"]]
@@ -282,8 +226,6 @@ def tool_contract(*, capability_payload, source_refs, recall_allowed, compact_sy
     schema["properties"].pop("contract", None)
     schema["required"] = [key for key in schema.get("required", []) if key != "contract"]
     if synthesis and not quote_handles:
-        # Expose the same cross-choice constraint as validate_payload before
-        # generation; never resolve it by editing the character's choices.
         constraints = []
         for token in capability_payload.get("offered_tokens", ()):
             forgotten = {"type": "object", "required": ["disposition"],

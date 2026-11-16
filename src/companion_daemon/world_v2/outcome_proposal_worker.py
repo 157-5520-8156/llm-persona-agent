@@ -1,31 +1,16 @@
-"""One closed background work unit for an audited Outcome decision."""
-
 from __future__ import annotations
-
 from typing import Literal
-
 from .outcome_acceptance_runtime import OutcomeAcceptanceRuntime
 from .outcome_proposal_compiler import OutcomeProposalCompiler
 from .schema_core import FrozenModel
 from .schemas import CommitResult, ProjectionCursor
-
-
 class OutcomeProposalWorkResult(FrozenModel):
     status: Literal["accepted"]
     source_proposal_id: str
     typed_proposal_id: str
     compile_commit: CommitResult | None = None
     acceptance_commit: CommitResult
-
-
 class OutcomeProposalWorker:
-    """Compile then atomically accept one source-bound Outcome proposal.
-
-    The worker deliberately has no way to accept an arbitrary typed proposal:
-    the compiler re-checks the claimed trigger and sidecar candidate first, and
-    the acceptance lane only accepts its own opaque pinned handle.
-    """
-
     def __init__(
         self,
         *,
@@ -42,21 +27,10 @@ class OutcomeProposalWorker:
         self._acceptance = acceptance
         self._actor = actor
         self._source = source
-
     @property
     def ledger(self):
         return self._compiler.ledger
-
     def process(self, *, world_id: str, cursor: ProjectionCursor, proposal_id: str) -> OutcomeProposalWorkResult:
-        """Finish one audit, reusing a crash-persisted typed proposal if present.
-
-        Compilation and acceptance are intentionally separate commits.  A
-        process crash in that gap must not make the generic audit stale merely
-        because the compiler's *deliberation* commit advanced the cursor.  The
-        persisted typed proposal is the durable hand-off: it is safe to pin at
-        the newer cursor and atomically accept, without recalling the model or
-        attempting to compile a second candidate.
-        """
         projection = self.ledger.project_at(cursor)
         existing = next(
             (
@@ -72,8 +46,6 @@ class OutcomeProposalWorker:
                 status="accepted",
                 source_proposal_id=proposal_id,
                 typed_proposal_id=existing.outcome_proposal_id,
-                # There is no new compiler commit on this recovery attempt;
-                # its prior durable event remains the authority.
                 compile_commit=None,
                 acceptance_commit=accepted,
             )
@@ -93,16 +65,12 @@ class OutcomeProposalWorker:
             compile_commit=compiled.commit,
             acceptance_commit=accepted,
         )
-
     def _accept_pending(self, *, cursor: ProjectionCursor, proposal_id: str) -> CommitResult:
         return self._acceptance.accept_runtime_owned(
             handle=self._acceptance.pin_proposal(cursor=cursor, proposal_id=proposal_id),
             actor=self._actor,
             source=self._source,
         )
-
     def recover_settled_result(self, *, occurrence_id: str) -> CommitResult | None:
         return self._acceptance.recover_result_content(occurrence_id=occurrence_id)
-
-
 __all__ = ["OutcomeProposalWorker", "OutcomeProposalWorkResult"]

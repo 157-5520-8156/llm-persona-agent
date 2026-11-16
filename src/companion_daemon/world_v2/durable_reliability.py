@@ -1,26 +1,13 @@
-"""Ledger-window reliability rates for the visible chat lane.
-
-Process-local counters in ``production_reliability_metrics`` reset on restart.
-This module scans the durable World-v2 ledger so the failsafe rate survives
-restarts and matches the diagnosis methodology in
-``output/failsafe-diagnosis/``.
-"""
-
 from __future__ import annotations
-
 from datetime import UTC, datetime, timedelta
 import json
 import sqlite3
 import threading
 import time
 from typing import Any
-
-
 _CACHE_TTL_SECONDS = 60.0
 _lock = threading.Lock()
 _cache: dict[str, tuple[float, dict[str, Any]]] = {}
-
-
 def _parse_time(value: object) -> datetime | None:
     if not isinstance(value, str) or not value:
         return None
@@ -28,8 +15,6 @@ def _parse_time(value: object) -> datetime | None:
         return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(UTC)
     except ValueError:
         return None
-
-
 def _payload(event: dict[str, Any]) -> dict[str, Any]:
     raw = event.get("payload_json")
     if isinstance(raw, str):
@@ -39,8 +24,6 @@ def _payload(event: dict[str, Any]) -> dict[str, Any]:
             return {}
         return value if isinstance(value, dict) else {}
     return raw if isinstance(raw, dict) else {}
-
-
 def _is_failsafe_audit(audit: dict[str, Any]) -> bool:
     model_id = str(audit.get("model_id") or "")
     model_version = str(audit.get("model_version") or "")
@@ -50,8 +33,6 @@ def _is_failsafe_audit(audit: dict[str, Any]) -> bool:
         or "contextual-failure-recovery" in model_id
         or "contextual-failure-recovery" in model_version
     )
-
-
 def durable_reliability_snapshot(
     database_path: str,
     *,
@@ -59,12 +40,6 @@ def durable_reliability_snapshot(
     now: datetime | None = None,
     max_events: int = 8_000,
 ) -> dict[str, Any]:
-    """Compute visible-reply and failsafe rates from a read-only ledger window.
-
-    Walks newest events first until the time cutoff or ``max_events``.  A short
-    process cache keeps ``/health`` from rescanning on every probe.
-    """
-
     if hours <= 0 or max_events <= 0:
         raise ValueError("durable reliability window must be positive")
     cache_key = f"{database_path}|{hours}|{max_events}"
@@ -73,7 +48,6 @@ def durable_reliability_snapshot(
         hit = _cache.get(cache_key)
         if hit is not None and cached_at - hit[0] < _CACHE_TTL_SECONDS:
             return dict(hit[1])
-
     wall = (now or datetime.now(UTC)).astimezone(UTC)
     cutoff = wall - timedelta(hours=hours)
     delivered_ids: set[str] = set()
@@ -160,7 +134,6 @@ def durable_reliability_snapshot(
                         failsafe_by_attempt.add(attempt)
     finally:
         connection.close()
-
     visible = sum(1 for _, action_id, _ in authorized_replies if action_id in delivered_ids)
     failsafe = len(failsafe_by_attempt)
     snapshot = {
@@ -175,14 +148,6 @@ def durable_reliability_snapshot(
     with _lock:
         _cache[cache_key] = (time.monotonic(), dict(snapshot))
     return snapshot
-
-
-def clear_durable_reliability_cache_for_tests() -> None:
-    with _lock:
-        _cache.clear()
-
-
 __all__ = [
-    "clear_durable_reliability_cache_for_tests",
     "durable_reliability_snapshot",
 ]

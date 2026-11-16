@@ -1,10 +1,7 @@
 from __future__ import annotations
-
 from datetime import UTC, datetime, timedelta
 import json
-
 import pytest
-
 from companion_daemon.world_v2.external_perception_acceptance import (
     ExternalPerceptionAcceptanceRuntime,
     ExternalPerceptionDeliveryProducer,
@@ -39,8 +36,6 @@ from companion_daemon.world_v2.proposal_audit_schemas import (
     sha256,
 )
 from companion_daemon.world_v2.schemas import ProjectionCursor, WorldEvent
-
-
 NOW = datetime(2026, 8, 3, 4, 0, tzinfo=UTC)
 WORLD_ID = "zhizhi-world-v2"
 POLICY = SourcePolicyRevision(
@@ -56,19 +51,14 @@ POLICY = SourcePolicyRevision(
     maximum_signal_retention_seconds=86_400,
     maximum_normalized_retention_seconds=2_592_000,
 )
-
-
 class _CrashAfterCommit(BaseException):
     pass
-
-
 class _AcceptancePort:
     def __init__(self, runtime: ExternalPerceptionAcceptanceRuntime, *, fail_after=None) -> None:
         self.runtime = runtime
         self.producer = ExternalPerceptionDeliveryProducer()
         self.fail_after = fail_after
         self.calls = []
-
     async def accept_external_perception(self, delivery):
         self.calls.append(delivery)
         receipt = self.runtime.accept(self.producer.prepare(delivery))
@@ -77,25 +67,18 @@ class _AcceptancePort:
             self.fail_after = None
             raise failure
         return receipt
-
-
 class _Life:
     def __init__(self) -> None:
         self.calls: list[dict[str, str]] = []
-
     async def advance_life_ecology_once(self, **kwargs: str) -> object:
         self.calls.append(kwargs)
         return object()
-
-
 class _FailOnceLife(_Life):
     async def advance_life_ecology_once(self, **kwargs: str) -> object:
         self.calls.append(kwargs)
         if len(self.calls) == 1:
             raise RuntimeError("fixture_life_crash_after_world_commit")
         return object()
-
-
 class _LedgerContextPort:
     def __init__(
         self,
@@ -106,7 +89,6 @@ class _LedgerContextPort:
         self.acceptance = acceptance
         self.calls = 0
         self.stale_once = stale_once
-
     async def freeze_attention_context(self, *, world_id, actor_ref, observed_at):
         self.calls += 1
         projection = self.acceptance.ledger.project()
@@ -145,11 +127,8 @@ class _LedgerContextPort:
                 ),
             ),
         )
-
-
 class _LiveModel:
     model_id = "character-attention:live-fixture:1"
-
     def __init__(
         self,
         *,
@@ -165,7 +144,6 @@ class _LiveModel:
         self.quote_headline_first = quote_headline_first
         self.select_all_revisions = select_all_revisions
         self.requests: list[LiveCharacterAttentionRequest] = []
-
     async def consider_attention(self, request: LiveCharacterAttentionRequest):
         self.requests.append(request)
         dossier = request.window.candidates[0]
@@ -212,14 +190,10 @@ class _LiveModel:
                 )
             )
         return _audited(request=request, decision=decision)
-
-
 def _audited(*, request, decision):
     decision_json = canonical_json(decision.model_dump(mode="json"))
     proposal_hash = "sha256:" + sha256(decision_json)
     call_id = f"model-call:{request.attention_attempt_id}:{request.selection_ordinal}"
-    # Provider response auditing binds exact transport bytes; it need not equal
-    # the canonical semantic decision bytes used by proposal_hash.
     response_hash = sha256("```json\n" + decision_json + "\n```")
     result_ref = "model-result:" + sha256(
         canonical_json({"model_call_id": call_id, "response_hash": response_hash})
@@ -264,8 +238,6 @@ def _audited(*, request, decision):
         audit_hash=sha256(audit_json),
     )
     return AuditedLiveCharacterAttentionResult(decision=decision, model_result=result)
-
-
 def _source():
     return RecordedSignalSourceAdapter(
         source_id="source:fixture:live",
@@ -287,8 +259,6 @@ def _source():
             ),
         ),
     )
-
-
 def _undated_trend_source():
     return RecordedSignalSourceAdapter(
         source_id="source:fixture:live",
@@ -311,8 +281,6 @@ def _undated_trend_source():
             ),
         ),
     )
-
-
 def _multi_revision_source():
     canonical_url = "https://events.example.test/music-festival"
     return RecordedSignalSourceAdapter(
@@ -346,8 +314,6 @@ def _multi_revision_source():
             ),
         ),
     )
-
-
 def _profile(source, *, raw_retention_seconds=86_400):
     return SourceProfile(
         adapter=source,
@@ -356,8 +322,6 @@ def _profile(source, *, raw_retention_seconds=86_400):
         signal_ttl_seconds=86_400,
         raw_retention_seconds=raw_retention_seconds,
     )
-
-
 def _hub(
     tmp_path,
     *,
@@ -390,15 +354,11 @@ def _hub(
             merge_wait_seconds=merge_wait_seconds,
         ),
     )
-
-
 async def _reach_attention(hub, clock):
     assert (await hub.advance_once(observed_at=clock[0])).status == "progressed"
     assert (await hub.advance_once(observed_at=clock[0])).status == "window_wait"
     clock[0] += timedelta(seconds=1)
     return await hub.advance_once(observed_at=clock[0])
-
-
 @pytest.mark.asyncio
 async def test_live_attention_commits_selected_evidence_with_audited_character_choice(tmp_path):
     clock = [NOW]
@@ -419,7 +379,6 @@ async def test_live_attention_commits_selected_evidence_with_audited_character_c
     try:
         result = await _reach_attention(hub, clock)
         projection = acceptance.ledger.project()
-
         assert result.status == "perception_committed"
         assert result.committed_perception_count == 1
         assert [item.selection_ordinal for item in model.requests] == [0, 1]
@@ -438,8 +397,6 @@ async def test_live_attention_commits_selected_evidence_with_audited_character_c
         assert health.outbox_backlog_count == 0
     finally:
         await hub.aclose()
-
-
 @pytest.mark.asyncio
 async def test_live_attention_uses_observation_time_without_forging_publication_time(tmp_path):
     clock = [NOW]
@@ -462,7 +419,6 @@ async def test_live_attention_uses_observation_time_without_forging_publication_
         result = await _reach_attention(hub, clock)
         visible = model.requests[0].window.candidates[0].model_visible_material[0]
         snapshot = port.calls[0].selections[0].snapshot
-
         assert result.status == "perception_committed"
         assert visible.published_at is None
         assert visible.observed_at == NOW
@@ -473,8 +429,6 @@ async def test_live_attention_uses_observation_time_without_forging_publication_
         )
     finally:
         await hub.aclose()
-
-
 @pytest.mark.asyncio
 async def test_live_attention_retains_raw_through_merge_and_scheduler_handoff(tmp_path):
     clock = [NOW]
@@ -498,16 +452,12 @@ async def test_live_attention_retains_raw_through_merge_and_scheduler_handoff(tm
         clock[0] += timedelta(seconds=30)
         assert (await hub.advance_once(observed_at=clock[0])).status == "window_wait"
         clock[0] += timedelta(seconds=600)
-
         result = await hub.advance_once(observed_at=clock[0])
-
         assert result.status == "perception_committed"
         replay = acceptance.ledger.export_replay_evidence()
         assert replay.projection == replay.replay
     finally:
         await hub.aclose()
-
-
 @pytest.mark.asyncio
 async def test_live_attention_end_to_end_commits_then_opens_one_life_opportunity(tmp_path):
     clock = [NOW]
@@ -534,7 +484,6 @@ async def test_live_attention_end_to_end_commits_then_opens_one_life_opportunity
     try:
         result = await _reach_attention(hub, clock)
         projection = acceptance.ledger.rebuild()
-
         assert result.status == "perception_committed"
         assert len(projection.external_perceptions) == 1
         assert life.calls == [
@@ -551,8 +500,6 @@ async def test_live_attention_end_to_end_commits_then_opens_one_life_opportunity
         assert len(life.calls) == 1
     finally:
         await hub.aclose()
-
-
 @pytest.mark.asyncio
 async def test_live_attention_accepts_empty_epistemic_notes_on_first_pass(tmp_path):
     clock = [NOW]
@@ -572,14 +519,11 @@ async def test_live_attention_accepts_empty_epistemic_notes_on_first_pass(tmp_pa
     )
     try:
         result = await _reach_attention(hub, clock)
-
         assert result.status == "perception_committed"
         assert result.committed_perception_count == 1
         assert [item.selection_ordinal for item in model.requests] == [0]
     finally:
         await hub.aclose()
-
-
 @pytest.mark.asyncio
 async def test_live_attention_reselects_when_role_copies_non_quotable_source_prose(tmp_path):
     clock = [NOW]
@@ -600,7 +544,6 @@ async def test_live_attention_reselects_when_role_copies_non_quotable_source_pro
     try:
         result = await _reach_attention(hub, clock)
         revision_ref = model.requests[0].window.candidates[0].exact_signal_revisions[0]
-
         assert result.status == "perception_committed"
         assert [item.selection_ordinal for item in model.requests] == [0, 1]
         assert model.requests[1].validation_failure_codes == (
@@ -608,8 +551,6 @@ async def test_live_attention_reselects_when_role_copies_non_quotable_source_pro
         )
     finally:
         await hub.aclose()
-
-
 @pytest.mark.asyncio
 async def test_live_attention_reselects_when_role_copies_non_quotable_headline(tmp_path):
     clock = [NOW]
@@ -630,15 +571,12 @@ async def test_live_attention_reselects_when_role_copies_non_quotable_headline(t
     try:
         result = await _reach_attention(hub, clock)
         revision_ref = model.requests[0].window.candidates[0].exact_signal_revisions[0]
-
         assert result.status == "perception_committed"
         assert model.requests[1].validation_failure_codes == (
             f"non_quotable_source_reproduced:{revision_ref}",
         )
     finally:
         await hub.aclose()
-
-
 @pytest.mark.asyncio
 async def test_one_character_selection_can_adopt_multiple_exact_source_revisions(tmp_path):
     clock = [NOW]
@@ -659,7 +597,6 @@ async def test_one_character_selection_can_adopt_multiple_exact_source_revisions
     )
     try:
         result = await _reach_attention(hub, clock)
-
         assert result.status == "perception_committed"
         assert result.committed_perception_count == 2
         assert len(model.requests) == 1
@@ -667,8 +604,6 @@ async def test_one_character_selection_can_adopt_multiple_exact_source_revisions
         assert len(acceptance.ledger.project().external_perceptions) == 2
     finally:
         await hub.aclose()
-
-
 @pytest.mark.asyncio
 async def test_stale_live_attention_is_superseded_and_same_signal_gets_fresh_cursor(tmp_path):
     clock = [NOW]
@@ -711,7 +646,6 @@ async def test_stale_live_attention_is_superseded_and_same_signal_gets_fresh_cur
         stale_health = hub.health_snapshot().shadow_attention
         assert stale_health.state == "superseded"
         assert stale_health.live_superseded_count == 1
-
         assert (await hub.advance_once(observed_at=clock[0])).status == "window_wait"
         clock[0] += timedelta(seconds=1)
         committed = await hub.advance_once(observed_at=clock[0])
@@ -720,8 +654,6 @@ async def test_stale_live_attention_is_superseded_and_same_signal_gets_fresh_cur
         assert model.requests[-1].window.pinned_world_cursor.ledger_sequence == 1
     finally:
         await hub.aclose()
-
-
 @pytest.mark.asyncio
 async def test_live_acceptance_retry_after_post_commit_crash_does_not_repeat_model_or_event(
     tmp_path,
@@ -753,7 +685,6 @@ async def test_live_acceptance_retry_after_post_commit_crash_does_not_repeat_mod
         assert waiting_health.state == "delivery_pending"
         assert waiting_health.outbox_backlog_count == 1
         assert waiting_health.acceptance_failure_count_24h == 1
-
         await hub.aclose()
         recovered_model = _LiveModel()
         hub = _hub(
@@ -777,8 +708,6 @@ async def test_live_acceptance_retry_after_post_commit_crash_does_not_repeat_mod
         assert recovered_health.live_committed_count == 1
     finally:
         await hub.aclose()
-
-
 @pytest.mark.asyncio
 async def test_sqlite_retry_reconciles_committed_delivery_then_retries_the_same_life_wake(
     tmp_path,
@@ -811,7 +740,6 @@ async def test_sqlite_retry_reconciles_committed_delivery_then_retries_the_same_
     assert len(first_acceptance.ledger.project().external_perceptions) == 1
     await first_hub.aclose()
     first_acceptance.close()
-
     retry_producer = ExternalPerceptionDeliveryProducer()
     retry_acceptance = ExternalPerceptionAcceptanceRuntime.open(
         path=world_path,
@@ -836,7 +764,6 @@ async def test_sqlite_retry_reconciles_committed_delivery_then_retries_the_same_
         clock[0] = first.next_wake_at
         recovered = await retry_hub.advance_once(observed_at=clock[0])
         projection = retry_acceptance.ledger.rebuild()
-
         assert recovered.status == "perception_committed"
         assert retry_model.requests == []
         assert len(projection.external_perceptions) == 1
@@ -845,8 +772,6 @@ async def test_sqlite_retry_reconciles_committed_delivery_then_retries_the_same_
     finally:
         await retry_hub.aclose()
         retry_acceptance.close()
-
-
 @pytest.mark.asyncio
 async def test_hard_crash_after_world_commit_reconciles_outbox_after_lease_expiry(tmp_path):
     clock = [NOW]
@@ -868,7 +793,6 @@ async def test_hard_crash_after_world_commit_reconciles_outbox_after_lease_expir
         await _reach_attention(hub, clock)
     assert len(acceptance.ledger.project().external_perceptions) == 1
     await hub.aclose()
-
     recovered_model = _LiveModel()
     hub = _hub(
         tmp_path,
@@ -880,7 +804,6 @@ async def test_hard_crash_after_world_commit_reconciles_outbox_after_lease_expir
     try:
         clock[0] += timedelta(minutes=5, seconds=1)
         recovered = await hub.advance_once(observed_at=clock[0])
-
         assert recovered.status == "perception_committed"
         assert len(first_model.requests) == 1
         assert recovered_model.requests == []
@@ -888,8 +811,6 @@ async def test_hard_crash_after_world_commit_reconciles_outbox_after_lease_expir
         assert len(acceptance.ledger.project().external_perceptions) == 1
     finally:
         await hub.aclose()
-
-
 def test_live_runtime_cannot_reuse_a_shadow_deployment_identity():
     with pytest.raises(ValueError, match="live attention cannot use a shadow"):
         LiveAttentionRuntime(
@@ -902,8 +823,6 @@ def test_live_runtime_cannot_reuse_a_shadow_deployment_identity():
             model=object(),
             acceptance_port=object(),
         )
-
-
 def _advance_ledger(ledger, observed_at, event_id: str) -> None:
     projected = ledger.project()
     ledger.commit(
@@ -927,8 +846,6 @@ def _advance_ledger(ledger, observed_at, event_id: str) -> None:
         expected_world_revision=projected.world_revision,
         expected_deliberation_revision=projected.deliberation_revision,
     )
-
-
 class _FreshnessLedgerContextPort(_LedgerContextPort):
     def cursor_is_current(self, *, world_id: str, cursor: ProjectionCursor) -> bool:
         assert world_id == self.acceptance.ledger.world_id
@@ -938,8 +855,6 @@ class _FreshnessLedgerContextPort(_LedgerContextPort):
             and projection.deliberation_revision == cursor.deliberation_revision
             and projection.ledger_sequence == cursor.ledger_sequence
         )
-
-
 @pytest.mark.asyncio
 async def test_stale_retry_wait_attempt_is_superseded_immediately_before_backoff_and_reopens_window(
     tmp_path,
@@ -951,7 +866,6 @@ async def test_stale_retry_wait_attempt_is_superseded_immediately_before_backoff
     )
     port = _AcceptancePort(acceptance)
     port.producer = producer
-
     class _FailOnceTransientModel(_LiveModel):
         async def consider_attention(self, request: LiveCharacterAttentionRequest):
             self.requests.append(request)
@@ -959,7 +873,6 @@ async def test_stale_retry_wait_attempt_is_superseded_immediately_before_backoff
                 raise CharacterAttentionTechnicalFailure("upstream_503")
             self.requests.pop()
             return await super().consider_attention(request)
-
     model = _FailOnceTransientModel()
     hub = _hub(
         tmp_path,
@@ -972,19 +885,16 @@ async def test_stale_retry_wait_attempt_is_superseded_immediately_before_backoff
         waiting = await _reach_attention(hub, clock)
         assert waiting.status == "retry_wait"
         assert len(model.requests) == 1
-
         clock[0] += timedelta(seconds=5)
         still_waiting = await hub.advance_once(observed_at=clock[0])
         assert still_waiting.status == "idle"
         assert len(model.requests) == 1
-
         _advance_ledger(acceptance.ledger, clock[0], "event:retry-wait-supersede")
         superseded = await hub.advance_once(observed_at=clock[0])
         assert superseded.status == "superseded"
         assert superseded.progressed_units == 1
         assert superseded.more_due is True
         assert len(model.requests) == 1
-
         reopened = await hub.advance_once(observed_at=clock[0])
         assert reopened.status == "window_wait"
         clock[0] += timedelta(seconds=1)
@@ -997,8 +907,6 @@ async def test_stale_retry_wait_attempt_is_superseded_immediately_before_backoff
         )
     finally:
         await hub.aclose()
-
-
 @pytest.mark.asyncio
 async def test_model_invalid_projection_on_concurrent_ledger_advance_supersedes_instead_of_retry_wait(
     tmp_path,
@@ -1010,7 +918,6 @@ async def test_model_invalid_projection_on_concurrent_ledger_advance_supersedes_
     )
     port = _AcceptancePort(acceptance)
     port.producer = producer
-
     class _ConcurrentAdvanceInvalidProjectionModel(_LiveModel):
         async def consider_attention(self, request: LiveCharacterAttentionRequest):
             self.requests.append(request)
@@ -1019,7 +926,6 @@ async def test_model_invalid_projection_on_concurrent_ledger_advance_supersedes_
                 raise CharacterAttentionTechnicalFailure("invalid_projection")
             self.requests.pop()
             return await super().consider_attention(request)
-
     model = _ConcurrentAdvanceInvalidProjectionModel()
     hub = _hub(
         tmp_path,
@@ -1033,7 +939,6 @@ async def test_model_invalid_projection_on_concurrent_ledger_advance_supersedes_
         assert superseded.status == "superseded"
         assert superseded.more_due is True
         assert len(model.requests) == 1
-
         reopened = await hub.advance_once(observed_at=clock[0])
         assert reopened.status == "window_wait"
         clock[0] += timedelta(seconds=1)
@@ -1042,8 +947,6 @@ async def test_model_invalid_projection_on_concurrent_ledger_advance_supersedes_
         assert len(acceptance.ledger.project().external_perceptions) == 1
     finally:
         await hub.aclose()
-
-
 @pytest.mark.asyncio
 async def test_stale_cursor_before_model_invocation_supersedes_without_calling_model(tmp_path):
     clock = [NOW]
@@ -1053,7 +956,6 @@ async def test_stale_cursor_before_model_invocation_supersedes_without_calling_m
     )
     port = _AcceptancePort(acceptance)
     port.producer = producer
-
     class _AdvanceRightAfterFreezeContextPort(_FreshnessLedgerContextPort):
         async def freeze_attention_context(self, *, world_id, actor_ref, observed_at):
             context = await super().freeze_attention_context(
@@ -1062,7 +964,6 @@ async def test_stale_cursor_before_model_invocation_supersedes_without_calling_m
             if self.calls == 1:
                 _advance_ledger(acceptance.ledger, observed_at, "event:after-freeze")
             return context
-
     model = _LiveModel()
     hub = _hub(
         tmp_path,
@@ -1075,7 +976,6 @@ async def test_stale_cursor_before_model_invocation_supersedes_without_calling_m
         superseded = await _reach_attention(hub, clock)
         assert superseded.status == "superseded"
         assert model.requests == []
-
         reopened = await hub.advance_once(observed_at=clock[0])
         assert reopened.status == "window_wait"
         clock[0] += timedelta(seconds=1)

@@ -1,4 +1,3 @@
-"""Shared lease, event and CAS mechanics for source-bound memory reviews."""
 from __future__ import annotations
 import asyncio
 from datetime import timedelta
@@ -9,12 +8,9 @@ from .event_identity import domain_idempotency_key
 from .schemas import ClaimLease, ProjectionCursor, WorldEvent
 from .sqlite_ledger import SQLiteWorldLedger
 from .character_interior.core import CharacterInterior
-
 def _digest(value):
     return hashlib.sha256(json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(",", ":")).encode()).hexdigest()
-
 class MemoryReviewLease:
-    """No semantic decision or candidate selection; both remain with callers."""
     def __init__(
         self,
         *,
@@ -39,13 +35,9 @@ class MemoryReviewLease:
         self._owner_id = owner_id
         self._lease_seconds = lease_seconds
         self._source = source
-
-
     @property
     def ledger(self) -> SQLiteWorldLedger:
         return self._ledger
-
-
     async def _claim_or_reclaim(self, *, process, source_event, projection):
         at = projection.logical_time or source_event.logical_time
         if process.state == "claimed" and process.claim_lease is not None:
@@ -105,8 +97,6 @@ class MemoryReviewLease:
                 return current
             return None
         return claimed
-
-
     async def _complete(
         self,
         *,
@@ -129,8 +119,6 @@ class MemoryReviewLease:
             cursor=self._cursor(projection),
             commit_id="commit:memory-review:complete:" + _digest([process.trigger_id, outcome_ref]),
         )
-
-
     def _completion_event(
         self,
         *,
@@ -172,8 +160,6 @@ class MemoryReviewLease:
             idempotency_key="world-v2:memory-review:completed:"
             + _digest([self._ledger.world_id, process.trigger_id, process.claim_lease.attempt_id]),
         )
-
-
     def _event(
         self,
         *,
@@ -207,8 +193,6 @@ class MemoryReviewLease:
             idempotency_key=identity,
             payload=payload,
         )
-
-
     @staticmethod
     def _cursor(projection) -> ProjectionCursor:
         return ProjectionCursor(
@@ -216,16 +200,10 @@ class MemoryReviewLease:
             deliberation_revision=projection.deliberation_revision,
             ledger_sequence=projection.ledger_sequence,
         )
-
-
     async def _project(self):
         return await asyncio.to_thread(self._ledger.project)
-
-
     async def _lookup(self, event_id):
         return await asyncio.to_thread(self._ledger.lookup_event_commit, event_id)
-
-
     async def _commit_at_cursor(self, events, *, cursor, commit_id):
         return await asyncio.to_thread(
             self._ledger.commit_at_cursor,

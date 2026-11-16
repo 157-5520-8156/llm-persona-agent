@@ -1,9 +1,5 @@
-"""Pinned, model-authored life development without a plot candidate library."""
-
 from __future__ import annotations
-
 from .world_consequence_contract import WORLD_CONSEQUENCE_CONTRACTS, publication_timing
-
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 import hashlib
@@ -13,10 +9,8 @@ import os
 import sqlite3
 from typing import Literal, Protocol
 from zoneinfo import ZoneInfo
-
 import httpx
 from pydantic import Field
-
 from .context_resolver import query_from_projection
 from .character_interior import CharacterInterior, InnerDecision, InteriorOpportunity
 from ..llm import model_call_scope
@@ -176,8 +170,6 @@ from .world_life_context import (
     ActiveWorldOccurrenceProposalBinding,
     WorldLifeSourceBinding,
 )
-
-
 _LOG = logging.getLogger(__name__)
 _WORLD_AUTHOR_SOURCE_REWRITE_CONTRACT = "world-author-source-rewrite.1"
 _WORLD_AUTHOR_SOURCE_REWRITE_PROPOSE_REPAIR_CONTRACT = (
@@ -201,8 +193,6 @@ _DYNAMIC_LIFE_DIRECTION_AUTHORITY = {
     ],
     "direction_namespace": "reserved_for_character_model",
 }
-
-
 def life_development_opportunity_weights() -> dict[str, int]:
     return inject_nothing_mass(
         {
@@ -211,30 +201,22 @@ def life_development_opportunity_weights() -> dict[str, int]:
         },
         nothing_ref=LIFE_DEVELOPMENT_NOTHING_REF,
     )
-
-
 def occasion_mode_for_draw(token: str) -> Literal["ordinary", "disturbance"]:
     if token == LIFE_DEVELOPMENT_DISTURBANCE_REF:
         return "disturbance"
     return "ordinary"
-
-
 def outcome_has_durable_world_consequence(outcome: LifeDevelopmentOutcomeDraft) -> bool:
     if outcome.dynamic_life_direction is not None:
         return True
     if outcome.objective_biographical_transition is not None:
         return True
     return bool(outcome.provisional_npcs or outcome.provisional_places)
-
-
 def validate_disturbance_consequence_closure(draft: LifeDevelopmentPossibilityDraft) -> None:
     if not any(outcome_has_durable_world_consequence(item) for item in draft.outcomes):
         raise LifeDevelopmentDraftError(
             "disturbance_missing_consequence",
             "disturbance occasion requires at least one outcome with durable world consequence",
         )
-
-
 def _plan_pressure_surface(plan: PlanStateProjection) -> dict[str, object]:
     window: dict[str, str] | None = None
     if plan.scheduled_window is not None:
@@ -252,15 +234,11 @@ def _plan_pressure_surface(plan: PlanStateProjection) -> dict[str, object]:
         "importance_bp": plan.importance_bp,
         "participant_refs": list(plan.participant_refs),
     }
-
-
 def _plans_from_projection(
     projection: object,
     *,
     owner_actor_ref: str | None,
 ) -> tuple[list[dict[str, object]], list[dict[str, object]], list[dict[str, object]]]:
-    """Return protagonist plans, NPC plans, and time-bound constraints from ledger truth."""
-
     live_status = {"planned", "active", "paused"}
     protagonist: list[dict[str, object]] = []
     npc_plans: list[dict[str, object]] = []
@@ -280,8 +258,6 @@ def _plans_from_projection(
         ):
             npc_plans.append(surface)
     return protagonist, npc_plans, time_constraints
-
-
 def _aspiration_surfaces(projection: object) -> list[dict[str, object]]:
     items: list[dict[str, object]] = []
     for item in getattr(projection, "aspirations", ()) or ():
@@ -300,8 +276,6 @@ def _aspiration_surfaces(projection: object) -> list[dict[str, object]]:
             row["tension_summary"] = item.tension_summary
         items.append(row)
     return items
-
-
 def _npc_pressure_surfaces(
     *,
     manifest: LifeDevelopmentCapabilityManifest,
@@ -318,7 +292,6 @@ def _npc_pressure_surfaces(
     if content_store is not None:
         from .npc_identity_view import npc_identity_views
         from .npc_relationship_view import npc_relationship_readings
-
         for view in npc_identity_views(
             projection,
             content_store=content_store,
@@ -328,7 +301,6 @@ def _npc_pressure_surfaces(
             ),
         ):
             identity_by_ref[view.npc_ref] = view
-
     surfaces: list[dict[str, object]] = []
     for item in manifest.npc_capabilities:
         npc = npc_by_ref.get(item.npc_ref)
@@ -360,8 +332,6 @@ def _npc_pressure_surfaces(
                 row["shared_experience_summaries"] = list(identity.shared_experience_summaries)
         surfaces.append(row)
     return surfaces
-
-
 def _coordinate_constraint_surfaces(
     *,
     manifest: LifeDevelopmentCapabilityManifest,
@@ -400,8 +370,6 @@ def _coordinate_constraint_surfaces(
                 }
             )
     return constraints[:8]
-
-
 def _open_world_residue_surfaces(projection: object) -> list[dict[str, object]]:
     residue: list[dict[str, object]] = []
     for item in getattr(projection, "biographical_coordinates", ()) or ():
@@ -455,8 +423,6 @@ def _open_world_residue_surfaces(projection: object) -> list[dict[str, object]]:
             }
         )
     return residue[:10]
-
-
 def compile_pressure_surfaces(
     *,
     manifest: LifeDevelopmentCapabilityManifest,
@@ -466,8 +432,6 @@ def compile_pressure_surfaces(
     owner_actor_ref: str | None = None,
     content_store: ImmutableLifeContentStore | None = None,
 ) -> dict[str, object]:
-    """Expose active plans, NPC intents, and open obligations without steering content."""
-
     protagonist_plans: list[dict[str, object]] = []
     npc_owned_plans: list[dict[str, object]] = []
     plan_by_id: dict[str, PlanStateProjection] = {}
@@ -497,7 +461,6 @@ def compile_pressure_surfaces(
                     "importance_bp": item.get("importance_bp"),
                 }
             )
-
     aspiration_items = (
         _aspiration_surfaces(projection)
         if projection is not None
@@ -573,8 +536,6 @@ def compile_pressure_surfaces(
             for item in manifest.biographical_coordinates[:6]
         ],
     }
-
-
 def draw_life_development_opportunity(
     *,
     catalog_hash: str,
@@ -590,18 +551,7 @@ def draw_life_development_opportunity(
             "weights": {key: weights[key] for key in sorted(weights)},
         },
     )
-
-
 def disturbance_consequence_usage_specimen() -> dict[str, object]:
-    """Concrete disturbance example: one outcome carries durable world consequence.
-
-    Keep this separate from ``_WORLD_AUTHOR_COMPLIANT_PROPOSE_EXAMPLE``, which
-    omits ``dynamic_life_direction``, ``objective_biographical_transition``, and
-    provisional NPC/place fields entirely. That compliant example teaches the
-    provider that prose-only outcomes are the mirror shape — the same failure
-    mode as ``we_are: null``, ``affect: null``, and photo on a cold branch.
-    """
-
     return {
         "when_required": "disturbance occasion: at least one outcome must carry one of these",
         "outcome_text": (
@@ -626,19 +576,9 @@ def disturbance_consequence_usage_specimen() -> dict[str, object]:
             "privacy_class": "shareable",
         },
     }
-
-
 def compile_recent_life_texture(context: dict[str, object]) -> dict[str, object]:
-    """Make recent lived history legible without classifying or steering it.
-
-    The World Author receives exact source-bound samples and remains the only
-    semantic judge of resemblance, repetition, novelty, or departure. This
-    compiler neither labels topics nor changes candidate probability.
-    """
-
     collected: list[dict[str, object]] = []
     seen_refs: set[str] = set()
-
     def include(raw: object, *, lane: str) -> None:
         if not isinstance(raw, dict):
             return
@@ -662,12 +602,10 @@ def compile_recent_life_texture(context: dict[str, object]) -> dict[str, object]
             }
         seen_refs.add(source_ref)
         collected.append({"source_ref": source_ref, "lane": lane, "value": value})
-
     recent_world_life = context.get("recent_world_life")
     if isinstance(recent_world_life, list):
         for item in recent_world_life:
             include(item, lane="recent_world_life")
-
     current_self = context.get("inner_life_snapshot")
     if isinstance(current_self, dict):
         materials = current_self.get("materials")
@@ -675,7 +613,6 @@ def compile_recent_life_texture(context: dict[str, object]) -> dict[str, object]
         if isinstance(recent, dict) and isinstance(recent.get("items"), list):
             for item in recent["items"]:
                 include(item, lane="inner_life_snapshot.recent_self_experiences")
-
     slices = context.get("slices")
     if isinstance(slices, dict):
         for lane in ("world_life", "recent_experiences"):
@@ -686,26 +623,20 @@ def compile_recent_life_texture(context: dict[str, object]) -> dict[str, object]
                 continue
             for item in source_slice["items"]:
                 include(item, lane=lane)
-
     return {
         "contract": "recent-life-texture.1",
         "authority": "source_bound_history_advisory",
         "host_semantic_classification": False,
         "items": collected[:8],
     }
-
-
 class LifeDevelopmentModel(Protocol):
     model: str
-
     async def complete(
         self,
         messages: list[dict[str, str]],
         *,
         temperature: float = 0.2,
     ) -> str: ...
-
-
 class LifeDevelopmentResult(FrozenModel):
     status: Literal[
         "no_op",
@@ -719,8 +650,6 @@ class LifeDevelopmentResult(FrozenModel):
     proposal_event_ref: str | None = Field(default=None, min_length=1)
     occurrence_id: str | None = Field(default=None, min_length=1)
     plan_id: str | None = Field(default=None, min_length=1)
-
-
 _AttemptStatus = Literal[
     "proposal_validated",
     "candidate_returned",
@@ -736,12 +665,8 @@ _LifeDevelopmentRole = Literal[
     "world_author_source_reviewer",
     "world_author_novel_origin_critic",
 ]
-
-
 @dataclass(frozen=True, slots=True)
 class _ProviderLaneTrace:
-    """Replay-compatible provider-lane evidence for historical ModelResult audits."""
-
     lane: str
     model_call_id: str
     request_hash: str
@@ -751,8 +676,6 @@ class _ProviderLaneTrace:
     response_hash: str | None = None
     usage: object | None = None
     failure_code: str | None = None
-
-
 @dataclass(frozen=True)
 class _LifeDevelopmentAttempt:
     request_hash: str
@@ -763,8 +686,6 @@ class _LifeDevelopmentAttempt:
     outcome: _AttemptOutcome | None = None
     source_review_attempts: tuple[_ProviderLaneTrace, ...] = ()
     request_binding: WorldAuthorRequestBinding | None = None
-
-
 @dataclass(frozen=True)
 class _LifeDevelopmentModelRun:
     model_id: str
@@ -777,20 +698,15 @@ class _LifeDevelopmentModelRun:
         | None
     )
     attempts: tuple[_LifeDevelopmentAttempt, ...]
-
     @property
     def succeeded(self) -> bool:
         return self.parsed is not None
-
     @property
     def final_raw(self) -> str | None:
         return self.attempts[-1].raw_output
-
     @property
     def repair_ordinal(self) -> int:
         return int(len(self.attempts) > 1 and self.attempts[0].status != "candidate_returned")
-
-
 @dataclass(frozen=True)
 class _RecordedDeliberation:
     role: _LifeDevelopmentRole
@@ -814,7 +730,6 @@ class _RecordedDeliberation:
     request_bindings: tuple[WorldAuthorRequestBinding | None, ...] | None = None
     world_consequence_content_hashes: tuple[str, ...] | None = None
     event_detail_program_hash: str | None = None
-
     def authority_payload(self) -> dict[str, object]:
         return {
             **({"event_detail_program_hash": self.event_detail_program_hash} if self.event_detail_program_hash is not None else {}),
@@ -848,12 +763,8 @@ class _RecordedDeliberation:
             "capability_manifest_content_ref": (self.capability_manifest_content_ref),
             "capability_manifest_content_hash": (self.capability_manifest_content_hash),
         }
-
-
 @dataclass(frozen=True)
 class _RecordedCharacterInteriorDecision:
-    """Durable, reusable binding for one complete CharacterInterior result."""
-
     inner_decision: InnerDecision
     decision_subject_hash: str
     model_result_event_ref: str
@@ -864,7 +775,6 @@ class _RecordedCharacterInteriorDecision:
     final_model_result_ref: str
     inner_decision_content_ref: str
     inner_decision_content_hash: str
-
     def authority_payload(self) -> dict[str, object]:
         lineage = self.inner_decision.author_lineage
         decision = self.inner_decision.decision
@@ -891,8 +801,6 @@ class _RecordedCharacterInteriorDecision:
             "deliberation_result_id": self.deliberation_result_id,
             "final_model_result_ref": self.final_model_result_ref,
         }
-
-
 @dataclass(frozen=True)
 class _PinnedIdentity:
     capsule_id: str
@@ -901,8 +809,6 @@ class _PinnedIdentity:
     deliberation_revision: int
     ledger_sequence: int
     model_content_json: str
-
-
 @dataclass(frozen=True)
 class _SourceClosedWorldAuthorResult:
     draft: LifeDevelopmentWorldDraft
@@ -913,14 +819,10 @@ class _SourceClosedWorldAuthorResult:
     source_closure_deliberation: _RecordedDeliberation | None = None
     novel_origin_review: LifeDevelopmentNovelOriginReview | None = None
     novel_origin_deliberation: _RecordedDeliberation | None = None
-
-
 class LifeDevelopmentReadableOutcome(FrozenModel):
     descriptor: OutcomeCandidateDescriptor
     text: str = Field(min_length=1, max_length=12_000)
     visual_evidence: LifeDevelopmentVisualEvidenceDraft | None = None
-
-
 class LifeDevelopmentPlanMaterial(FrozenModel):
     plan_id: str = Field(min_length=1)
     proposal_event_ref: str = Field(min_length=1)
@@ -929,22 +831,16 @@ class LifeDevelopmentPlanMaterial(FrozenModel):
     claim_declarations: tuple[LifeDevelopmentClaimDeclaration, ...]
     outcomes: tuple[LifeDevelopmentReadableOutcome, ...] = Field(min_length=2, max_length=4)
     character_intention: str = Field(min_length=1, max_length=4_000)
-
-
 class LifeDevelopmentOccurrenceMaterial(FrozenModel):
     """Settled open-life material, including production world_contingency shape.
-
     Production world occurrences bind ``trigger_ref`` to the ProposalRecorded
     event id and never create ``ActivityPlanned``.  Character-choice Plans keep
     the older ``plan_id`` trigger.  This envelope is the visual-evidence
     author's one read shape for both.
     """
-
     proposal_event_ref: str = Field(min_length=1)
     activity_kind: str = Field(min_length=1)
     outcomes: tuple[LifeDevelopmentReadableOutcome, ...] = Field(min_length=2, max_length=4)
-
-
 _OPEN_LIFE_WORLD_OCCURRENCE_KIND = "open_life.world_occurrence"
 _LIFE_DEVELOPMENT_POSSIBILITY_VERSIONS = frozenset({
     "life-development-possibility.3",
@@ -954,15 +850,10 @@ _LIFE_DEVELOPMENT_POSSIBILITY_VERSIONS = frozenset({
     "life-development-possibility.7",
     "life-development-possibility.8",
 })
-
-
 class LifeDevelopmentProposalReader:
-    """Rehydrate one accepted open Plan from its exact Proposal sidecars."""
-
     def __init__(self, *, ledger, content_store: ImmutableLifeContentStore) -> None:
         self._ledger = ledger
         self._store = content_store
-
     def read_active_plan(
         self,
         *,
@@ -971,12 +862,6 @@ class LifeDevelopmentProposalReader:
         actor_ref: str,
         viewer_privacy_ceiling: PrivacyClass,
     ) -> ActiveActivityContextItem | None:
-        """Read an accepted intention through the exact current activity chain.
-
-        Unlike read_for_plan, this foreground seam never reads candidate
-        outcomes or their prose. The intention is role-authored mental
-        material; its embedded history and external assertions gain no proof.
-        """
         try:
             return self._read_active_plan(
                 plan_id=plan_id,
@@ -985,10 +870,7 @@ class LifeDevelopmentProposalReader:
                 viewer_privacy_ceiling=viewer_privacy_ceiling,
             )
         except Exception:
-            # Optional life evidence must fail closed without replacing an
-            # otherwise answerable conversation with a storage failure.
             return None
-
     def _read_active_plan(
         self,
         *,
@@ -1027,7 +909,6 @@ class LifeDevelopmentProposalReader:
             logical_time=projection.logical_time,
         )
         committed = {item.event_id: item for item in projection.committed_world_event_refs}
-
         def exact_event(event_ref, event_type):
             authority = committed.get(event_ref)
             located = self._ledger.lookup_event_commit(event_ref)
@@ -1046,7 +927,6 @@ class LifeDevelopmentProposalReader:
             ):
                 raise ValueError("current activity source is not exact")
             return authority, located[0], located[1]
-
         origin = plan.authority_origin
         active_ref, active_event, _ = exact_event(
             origin.accepted_event_ref, origin.accepted_event_type
@@ -1147,18 +1027,15 @@ class LifeDevelopmentProposalReader:
                 for ref in (planned_ref, active_ref)
             ),
         )
-
     def read_for_occurrence(
         self, *, occurrence: object
     ) -> LifeDevelopmentOccurrenceMaterial | None:
         """Read claim-closed visual annexes for one settled open-life occurrence.
-
         Production world_contingency occurrences store the ProposalRecorded
         event id in ``trigger_ref`` and have no ActivityPlanned row.  Character
         choice Plans still use ``plan_id`` as ``trigger_ref``.  Both shapes
         expose the same outcome visual_evidence bytes.
         """
-
         trigger_ref = getattr(occurrence, "trigger_ref", None)
         if not isinstance(trigger_ref, str) or not trigger_ref:
             return None
@@ -1185,7 +1062,6 @@ class LifeDevelopmentProposalReader:
         return self._read_world_occurrence_proposal(
             occurrence=occurrence, proposal_event_id=trigger_ref
         )
-
     def read_for_plan(self, *, plan_id: str) -> LifeDevelopmentPlanMaterial | None:
         plan = next(
             (item for item in self._ledger.project().plans if item.plan_id == plan_id),
@@ -1260,7 +1136,6 @@ class LifeDevelopmentProposalReader:
             outcomes=self._parse_readable_outcomes(outcome_values),
             character_intention=intention,
         )
-
     def _read_world_occurrence_proposal(
         self, *, occurrence: object, proposal_event_id: str
     ) -> LifeDevelopmentOccurrenceMaterial | None:
@@ -1293,7 +1168,6 @@ class LifeDevelopmentProposalReader:
             activity_kind=_OPEN_LIFE_WORLD_OCCURRENCE_KIND,
             outcomes=self._parse_readable_outcomes(outcome_values),
         )
-
     def _parse_readable_outcomes(
         self, outcome_values: object
     ) -> tuple[LifeDevelopmentReadableOutcome, ...]:
@@ -1321,7 +1195,6 @@ class LifeDevelopmentProposalReader:
             )
             if descriptor.result_contract in WORLD_CONSEQUENCE_CONTRACTS:
                 from .occurrence_result_content_runtime import read_world_consequence_candidate
-
                 text = read_world_consequence_candidate(
                     content_store=self._store, candidate=descriptor,
                 ).text
@@ -1344,7 +1217,6 @@ class LifeDevelopmentProposalReader:
                 )
             )
         return tuple(outcomes)
-
     def read_active_occurrence(
         self,
         *,
@@ -1354,15 +1226,6 @@ class LifeDevelopmentProposalReader:
         viewer_privacy_ceiling: PrivacyClass,
         max_premise_characters: int = 480,
     ) -> ActiveWorldOccurrenceContextItem | None:
-        """Read only the established premise of one active occurrence.
-
-        A proposal may contain several possible outcomes, provisional people
-        and long-lived directions. None of those are current facts. This
-        method therefore verifies the proposal/commit/activation chain and
-        returns only its source-reviewed premise plus the active coordinates.
-        Any missing or substituted authority makes the item unavailable.
-        """
-
         try:
             return self._read_active_occurrence(
                 occurrence_id=occurrence_id,
@@ -1372,11 +1235,7 @@ class LifeDevelopmentProposalReader:
                 max_premise_characters=max_premise_characters,
             )
         except Exception:
-            # This reader feeds optional foreground Context. Corrupt, legacy or
-            # temporarily unavailable sidecar authority must not take down an
-            # otherwise answerable user turn.
             return None
-
     def _read_active_occurrence(
         self,
         *,
@@ -1421,7 +1280,6 @@ class LifeDevelopmentProposalReader:
             if not activity_execution_is_current(plan, authority, projection=projection, occurrence=occurrence, world_id=projection.world_id):
                 return None
         committed = {item.event_id: item for item in projection.committed_world_event_refs}
-
         def exact_event(event_ref: str, event_type: str):
             authority = committed.get(event_ref)
             located = self._ledger.lookup_event_commit(event_ref)
@@ -1439,7 +1297,6 @@ class LifeDevelopmentProposalReader:
             ):
                 raise ValueError("active occurrence authority is not exact")
             return authority, located[0], located[1]
-
         proposal_located = self._ledger.lookup_event_commit(occurrence.trigger_ref)
         if (proposal_located is not None
                 and proposal_located[0].source == "world-outlook-execution.1"
@@ -1493,7 +1350,6 @@ class LifeDevelopmentProposalReader:
             possibility_version=version,
             proposal_event=proposal_event,
         )
-
         occurrence_events = []
         for event_ref in proposal_commit.event_ids:
             authority = committed.get(event_ref)
@@ -1514,7 +1370,6 @@ class LifeDevelopmentProposalReader:
             or occurrence_payload.occurrence.trigger_ref != proposal_event.event_id
         ):
             return None
-
         activation_events = []
         for authority in projection.committed_world_event_refs:
             if (
@@ -1542,7 +1397,6 @@ class LifeDevelopmentProposalReader:
         )
         if activation.expected_entity_revision != 1 or expected_active != occurrence:
             return None
-
         premise_descriptor = possibility.get("premise")
         bindings = proposal.get("content_bindings")
         if (
@@ -1618,16 +1472,13 @@ class LifeDevelopmentProposalReader:
                 ),
             ),
         )
-
     def _read_active_event_detail(
         self, *, occurrence, proposal_located, projection, actor_ref, max_premise_characters,
     ) -> ActiveWorldOccurrenceContextItem | None:
-        """Expose only a released, reviewed event phase as an active premise."""
         from .event_detail_runtime import read_accepted_detail_program
         from .life_content_store import life_content_payload_hash
         from .life_events import WorldOccurrenceActivatedPayload, WorldOccurrenceCommittedPayload
         from .world_consequence_contract import WorldConsequenceV2
-
         proposal, proposal_commit = proposal_located
         committed = {ref.event_id: ref for ref in projection.committed_world_event_refs}
         if (proposal.event_id not in proposal_commit.event_ids
@@ -1746,7 +1597,6 @@ class LifeDevelopmentProposalReader:
                     authority_payload_hash=activation_ref.payload_hash),
             ),
         )
-
     @staticmethod
     def _validate_active_source_closure(
         *,
@@ -1902,7 +1752,6 @@ class LifeDevelopmentProposalReader:
         )
         if novel_deliberation.get("decision_subject_hash") not in expected_novel_subjects:
             raise ValueError("active occurrence novel origin changed subject")
-
     def _read_bound_text(self, descriptor: dict[str, object]) -> str:
         content_ref = descriptor.get("content_ref")
         expected_hash = descriptor.get("content_payload_hash")
@@ -1912,11 +1761,7 @@ class LifeDevelopmentProposalReader:
         if stored is None or stored.content_payload_hash != expected_hash:
             raise ValueError("life-development content sidecar is unavailable")
         return stored.text
-
-
 class LifeDevelopmentRuntime:
-    """One deep entry point from exact wake to an admitted life possibility."""
-
     def __init__(
         self,
         *,
@@ -2010,7 +1855,6 @@ class LifeDevelopmentRuntime:
             if self._novel_origin_critic is not None
             else "unavailable:life-novel-origin"
         )
-
     async def prepare_outlook_once(self, *, wake_event_ref: str):
         if self._world_outlook is None:
             return {"status": "disabled"}
@@ -2041,7 +1885,6 @@ class LifeDevelopmentRuntime:
             history_trigger_ref=_capsule.trigger_ref,
             history_query_context=context,
         )
-
     def _resolve_occasion_draw(
         self,
         *,
@@ -2052,7 +1895,6 @@ class LifeDevelopmentRuntime:
             catalog_hash=manifest.manifest_hash,
             wake_event_ref=wake.event_id,
         )
-
     def discretionary_consequence_cooldown_active(self, projection=None) -> bool:
         raw = os.environ.get("WORLD_V2_LIFE_DEVELOPMENT_MIN_INTERVAL_SECONDS", "").strip()
         if not raw:
@@ -2076,11 +1918,8 @@ class LifeDevelopmentRuntime:
         if not candidates:
             return False
         return state.logical_time < max(candidates) + timedelta(seconds=min_interval)
-
     def pending_completed_activity_ref(self, *, after_world_revision: int | None = None) -> str | None:
-        """Latest completed attempt, without reviving a historical backlog."""
         from .completed_activity_consequence import read_completed_activity_consequence
-
         state = self._ledger.project()
         if self.discretionary_consequence_cooldown_active(state):
             return None
@@ -2093,8 +1932,6 @@ class LifeDevelopmentRuntime:
             origin = plan.authority_origin
             if after_world_revision is not None and origin.accepted_world_revision <= after_world_revision:
                 continue
-            # Queue membership is not a new use of the original intention.
-            # Keep full source verification for genuinely unprocessed work.
             proposal_id = self._completed_activity_proposal_id(origin.accepted_event_ref)
             if self._ledger.lookup_event_commit("event:life-development:proposal:" + _digest(proposal_id)):
                 return None
@@ -2102,8 +1939,6 @@ class LifeDevelopmentRuntime:
                 ledger=self._ledger, pinned_state=state, actor_ref=self._owner,
                 completion_event_ref=origin.accepted_event_ref,
             )
-            # Missing/withheld authority for the latest completion must not
-            # silently substitute an older activity as today's opportunity.
             if source is None:
                 return None
             if os.environ.get("WORLD_V2_LIFE_DEVELOPMENT_MIN_INTERVAL_SECONDS", "").strip():
@@ -2116,17 +1951,13 @@ class LifeDevelopmentRuntime:
                     return None
             return origin.accepted_event_ref
         return None
-
     def _completed_activity_proposal_id(self, event_ref: str) -> str:
         from .completed_activity_consequence import completed_activity_proposal_id
         return completed_activity_proposal_id(
             world_id=self._ledger.world_id, completion_event_ref=event_ref,
         )
-
     def pending_active_attempt_ref(self, *, after_world_revision: int | None = None) -> str | None:
-        """One latest readable unprocessed active head, within the existing retry schedule."""
         from .active_attempt_consequence import read_active_attempt_consequence
-
         state = self._ledger.project()
         if self.discretionary_consequence_cooldown_active(state):
             return None
@@ -2145,8 +1976,6 @@ class LifeDevelopmentRuntime:
             origin = plan.authority_origin
             if after_world_revision is not None and origin.accepted_world_revision <= after_world_revision:
                 continue
-            # Queue membership is not a new use of the original intention.
-            # Keep full source verification for genuinely unprocessed work.
             proposal_id = self._active_attempt_proposal_id(origin.accepted_event_ref)
             if self._ledger.lookup_event_commit("event:life-development:proposal:" + _digest(proposal_id)):
                 continue
@@ -2160,18 +1989,15 @@ class LifeDevelopmentRuntime:
                 continue
             return origin.accepted_event_ref
         return None
-
     def _active_attempt_proposal_id(self, event_ref: str) -> str:
         return "proposal:life-development:" + _digest({
             "world_id": self._ledger.world_id, "active_attempt_event_ref": event_ref,
         })
-
     def pending_world_event_detail_ref(self, *, after_world_revision=None, required_planning_only=False,
                                        excluded_refs=frozenset()):
         refs = self.pending_world_event_detail_refs(after_world_revision=after_world_revision,
             required_planning_only=required_planning_only, excluded_refs=excluded_refs, limit=1)
         return refs[0] if refs else None
-
     def pending_world_event_detail_refs(self, *, after_world_revision=None, required_planning_only=False,
                                         excluded_refs=frozenset(), limit=8, projection=None):
         if self._world_outlook is None:
@@ -2201,8 +2027,6 @@ class LifeDevelopmentRuntime:
             located = self._ledger.lookup_event_commit(source)
             if located is None:
                 continue
-            # This is scheduling freshness at a complete projection boundary,
-            # not source authority; advance_once still validates the exact event.
             if after_world_revision is not None and located[1].world_revision <= after_world_revision:
                 continue
             proposal_id = self._event_detail_proposal_id(source)
@@ -2211,14 +2035,11 @@ class LifeDevelopmentRuntime:
                 if len(found) >= limit:
                     break
         return tuple(found)
-
     def _event_detail_proposal_id(self, event_ref):
         return "proposal:life-development:" + _digest({"world_id": self._ledger.world_id, "event_detail_source_ref": event_ref})
-
     async def advance_world_event_detail_once(self, *, event_ref, wake_event_ref, trace_id, correlation_id):
         return await self.advance_once(event_detail_source_ref=event_ref, wake_event_ref=wake_event_ref,
                                        trace_id=trace_id, correlation_id=correlation_id)
-
     async def advance_active_attempt_once(
         self, *, execution_event_ref: str, wake_event_ref: str,
         trace_id: str, correlation_id: str,
@@ -2227,7 +2048,6 @@ class LifeDevelopmentRuntime:
             wake_event_ref=wake_event_ref, trace_id=trace_id, correlation_id=correlation_id,
             active_attempt_event_ref=execution_event_ref,
         )
-
     async def advance_completed_activity_once(
         self, *, completion_event_ref: str, wake_event_ref: str,
         trace_id: str, correlation_id: str,
@@ -2236,7 +2056,6 @@ class LifeDevelopmentRuntime:
             wake_event_ref=wake_event_ref, trace_id=trace_id, correlation_id=correlation_id,
             completed_activity_event_ref=completion_event_ref,
         )
-
     async def advance_once(
         self,
         *,
@@ -2264,10 +2083,6 @@ class LifeDevelopmentRuntime:
             if active_attempt_event_ref is not None:
                 from .active_attempt_consequence import validate_active_attempt_consequence
                 from .reducers import _validate_one_life_development_deliberation
-
-                # Recovery returns only an already accepted effect from its
-                # original pin. Today's lifecycle/Clock cannot authorize a new
-                # effect, nor invalidate the old effect's durable identity.
                 try:
                     state = self._ledger.project()
                     payload = existing[0].payload()
@@ -2303,10 +2118,6 @@ class LifeDevelopmentRuntime:
                     )
             if completed_activity_event_ref is not None:
                 from .completed_activity_consequence import read_completed_activity_consequence
-
-                # Replaying an effect does not grant another actor access to
-                # the completed activity. Apply the same exact owner/privacy
-                # boundary before returning the durable result.
                 try:
                     completion = read_completed_activity_consequence(
                         ledger=self._ledger, pinned_state=self._ledger.project(),
@@ -2319,7 +2130,6 @@ class LifeDevelopmentRuntime:
                         status="rejected", reason_code="life_development.completed_activity_source_unavailable",
                     )
             return self._recovered_result(existing[0])
-
         from .world_plan_management import accepted_life_response,recover_response
         accepted=accepted_life_response(self._ledger.project(),wake_event_ref,proposal_id)
         if accepted is not None:
@@ -2334,15 +2144,12 @@ class LifeDevelopmentRuntime:
                 reason_code="life_development.wake_not_exact",
             )
         if completed_activity_event_ref is not None and wake.logical_time != projection.logical_time:
-            # A recovered old Clock cannot date a newly discovered completion
-            # or its consequences in the past. Wait for a genuine current wake.
             return LifeDevelopmentResult(
                 status="stale_prefix",
                 reason_code="life_development.completion_requires_current_clock",
             )
         if active_attempt_event_ref is not None:
             from .active_attempt_consequence import read_active_attempt_consequence
-
             projection = self._ledger.project()
             wake = self._exact_wake(projection=projection, wake_event_ref=wake_event_ref)
             if wake is None or wake.logical_time != projection.logical_time:
@@ -2379,7 +2186,6 @@ class LifeDevelopmentRuntime:
             }
         )
         occasion_mode: Literal["ordinary", "disturbance"] = "ordinary"
-
         recovered_world = self._recover_successful_model_run(
             proposal_id=proposal_id,
             role="world_author",
@@ -2486,8 +2292,6 @@ class LifeDevelopmentRuntime:
                     status="technical_failure",
                     reason_code="life_development.recovered_context_bytes_unavailable",
                 )
-            # All reviewers and rewrites reuse the original capsule and
-            # context bytes, including its original complete ledger cursor.
             world_manifest = recovered_manifest
             world_cursor = world_audit.context_cursor
             draft = parse_world_author_draft(
@@ -2533,10 +2337,6 @@ class LifeDevelopmentRuntime:
         source_closure_audit = source_closed.source_closure_deliberation
         novel_origin_review = source_closed.novel_origin_review
         novel_origin_audit = source_closed.novel_origin_deliberation
-
-        # A model audit advances only Deliberation. The admitted effect may use
-        # the original capsule iff no World fact changed in between; it must
-        # never relabel these bytes as a decision made from a newer capsule.
         projection = self._ledger.project()
         acceptance_cursor = _cursor(projection)
         if projection.world_revision != world_cursor.world_revision:
@@ -2618,9 +2418,6 @@ class LifeDevelopmentRuntime:
             decision_subject_hash=character_subject_hash,
         )
         if recovered_character is None:
-            # Only the old subject identity plus an exact durable ModelResult,
-            # audit Proposal and hash-bound InnerDecision can select the v1
-            # decoder. A new author cannot request a downgrade via its payload.
             legacy = self._recover_character_interior_decision(
                 wake_event_ref=wake.event_id,
                 current_world_revision=projection.world_revision,
@@ -2641,10 +2438,6 @@ class LifeDevelopmentRuntime:
             character_audit = recovered_character
             character_decision = recovered_character.inner_decision
         else:
-            # A historical half-complete nested-Recall stage remains immutable
-            # ledger evidence.  It is deliberately not resumed or interpreted
-            # here: the only live continuation is a fresh, cursor-pinned
-            # CharacterInterior turn whose own selective recall is effect-once.
             character_projection = self._ledger.project()
             character_cursor = _cursor(character_projection)
             character_decision = await self._character_initial_choice(
@@ -2682,8 +2475,6 @@ class LifeDevelopmentRuntime:
                 reason_code="life_development.character_interior_decision_invalid",
             )
         if recovered_character is None:
-            # Validate current contract/time authority before creating the
-            # durable audit which a restart is allowed to recover.
             try:
                 character_audit = self._record_character_interior_decision(
                     proposal_id=proposal_id,
@@ -2783,7 +2574,6 @@ class LifeDevelopmentRuntime:
             trace_id=trace_id,
             correlation_id=correlation_id,
         )
-
     def _commit_character_plan(
         self,
         *,
@@ -2841,7 +2631,6 @@ class LifeDevelopmentRuntime:
                 closes_at=character_choice.closes_at,
             )
         else:
-            # Frozen v1 semantics, reachable only after durable legacy recovery.
             selected_window = DueWindow(
                 opens_at=character_choice.opens_at or offered_window.opens_at,
                 closes_at=character_choice.closes_at or offered_window.closes_at,
@@ -3025,7 +2814,6 @@ class LifeDevelopmentRuntime:
             proposal_event_ref=proposal.event_id,
             plan_id=plan_id,
         )
-
     def _commit_world_contingency(
         self,
         *,
@@ -3205,7 +2993,6 @@ class LifeDevelopmentRuntime:
             proposal_event_ref=proposal.event_id,
             occurrence_id=occurrence_id,
         )
-
     def _compile_pinned(
         self,
         *,
@@ -3250,7 +3037,6 @@ class LifeDevelopmentRuntime:
             )
             if completed_activity_event_ref is not None:
                 from .completed_activity_consequence import read_completed_activity_consequence
-
                 completion = read_completed_activity_consequence(
                     ledger=self._ledger, pinned_state=projection, actor_ref=self._owner,
                     completion_event_ref=completed_activity_event_ref,
@@ -3269,7 +3055,6 @@ class LifeDevelopmentRuntime:
                 )
             if active_attempt_event_ref is not None:
                 from .active_attempt_consequence import read_active_attempt_consequence
-
                 active = read_active_attempt_consequence(
                     ledger=self._ledger, content_store=self._store,
                     pinned_state=projection, actor_ref=self._owner,
@@ -3352,7 +3137,6 @@ class LifeDevelopmentRuntime:
                 status="technical_failure",
                 reason_code="life_development.context_unavailable",
             )
-
     def _record_model_run(
         self,
         *,
@@ -3455,11 +3239,6 @@ class LifeDevelopmentRuntime:
                         )
                     except (OSError, sqlite3.Error, ValueError) as exc:
                         if run.succeeded and index == len(run.attempts) - 1:
-                            # Exact final bytes are recovery authority after a
-                            # successful audit.  Unlike rejected-attempt
-                            # diagnostics, losing them cannot be downgraded
-                            # without making a crash replay call the provider
-                            # again or reinterpret different bytes.
                             raise
                         _LOG.warning(
                             "Life Development model diagnostic storage unavailable "
@@ -3544,7 +3323,6 @@ class LifeDevelopmentRuntime:
                     for provider_ordinal, trace in enumerate(attempt.source_review_attempts)
                 )
             )
-
         final = audits[-1]
         manifest_value = (
             manifest.model_dump(
@@ -3569,8 +3347,6 @@ class LifeDevelopmentRuntime:
             and manifest_content_hash is not None
             and manifest_content_ref is not None
         ):
-            # Recovery needs these exact bytes. Storage failure must precede
-            # any successful audit; it cannot be downgraded to a warning.
             manifest_audit_binding = record_capability_manifest_audit(
                 content_store=self._store, content_ref=manifest_content_ref, manifest=manifest,
             )
@@ -3686,11 +3462,6 @@ class LifeDevelopmentRuntime:
             )
             events.append(event)
             author_model_events.append(event)
-        # Keep all author/recovery attempts as the first contiguous
-        # deliberation group. Actual provider calls made inside those attempts
-        # are adjacent independent groups; interleaving them would make a
-        # provider subcall look like the author's next retry during batch
-        # validation and cold replay.
         for provider_attempts in provider_audits:
             for provider_audit in provider_attempts:
                 provider_audit_json = model_audit_json(provider_audit)
@@ -3750,7 +3521,6 @@ class LifeDevelopmentRuntime:
                     payload=provider_payload,
                 )
                 events.append(provider_event)
-
         audit_proposal_event: WorldEvent | None = None
         if audit_proposal is not None and proposal_hash is not None:
             proposal_payload = ProposalRecordedV2Payload(
@@ -3823,7 +3593,6 @@ class LifeDevelopmentRuntime:
             world_consequence_content_hashes=consequence_content_hashes,
             event_detail_program_hash=detail_program_hash,
         )
-
     def _record_character_interior_decision(
         self,
         *,
@@ -3835,8 +3604,6 @@ class LifeDevelopmentRuntime:
         trace_id: str,
         correlation_id: str,
     ) -> _RecordedCharacterInteriorDecision:
-        """Persist the actual InnerTurn lineage without inventing a role call."""
-
         lineage = decision.author_lineage
         if (
             decision.status != "decided"
@@ -4061,7 +3828,6 @@ class LifeDevelopmentRuntime:
             inner_decision_content_ref=inner_content_ref,
             inner_decision_content_hash=inner_content_hash,
         )
-
     def _recover_character_interior_decision(
         self,
         *,
@@ -4069,8 +3835,6 @@ class LifeDevelopmentRuntime:
         current_world_revision: int,
         decision_subject_hash: str,
     ) -> _RecordedCharacterInteriorDecision | None:
-        """Recover a canonical InnerDecision, including its actual author lineage."""
-
         projection = self._ledger.project()
         terminals = tuple(
             item
@@ -4164,7 +3928,6 @@ class LifeDevelopmentRuntime:
                 inner_decision_content_hash=inner_content_hash,
             )
         return None
-
     def _next_model_retry_ordinal(
         self,
         *,
@@ -4182,7 +3945,6 @@ class LifeDevelopmentRuntime:
             ):
                 terminals += 1
         return terminals
-
     def _recoverable_review_subject_hash(
         self,
         *,
@@ -4202,14 +3964,6 @@ class LifeDevelopmentRuntime:
         wake: WorldEvent,
         succeeded: bool,
     ) -> str | None:
-        """Recompile an audited review chain before treating it as replayable.
-
-        A corrected review is a decision over both provider requests, not only
-        the first evidence packet.  Rebuilding the corrective request from the
-        exact first response makes compiler/feedback changes open a new chain
-        while keeping the stable proposal family request/cursor/wake-bound.
-        """
-
         suffix = _digest({"proposal_id": proposal_id, "model_role": role})
         prefix = f"attempt:life-development:{role}:{suffix}:"
         projection = self._ledger.project()
@@ -4243,9 +3997,6 @@ class LifeDevelopmentRuntime:
                 RecordedModelResultAudit.model_validate_json(item.audit_json)
                 for item in attempt_projections
             )
-            # Historical deterministic checks established reference existence only.
-            # They remain readable on committed history, but cannot authorize an
-            # unfinished candidate under the semantic review boundary.
             if any(audit.model_id in {
                 "deterministic:life-source-closure", "deterministic:life-novel-origin",
             } for audit in audits):
@@ -4288,7 +4039,6 @@ class LifeDevelopmentRuntime:
                 continue
             return subject_hash
         return None
-
     def _recompiled_review_request_hashes(
         self,
         *,
@@ -4349,8 +4099,6 @@ class LifeDevelopmentRuntime:
                 )
             )
         else:
-            # A two-attempt record whose first bytes now parse successfully no
-            # longer has the same deterministic correction lineage.
             return None
         correction_messages = [
             *initial_messages,
@@ -4358,7 +4106,6 @@ class LifeDevelopmentRuntime:
             correction,
         ]
         return (initial_hash, _messages_hash(correction_messages))
-
     def _recover_terminal_model_failure(
         self,
         *,
@@ -4368,8 +4115,6 @@ class LifeDevelopmentRuntime:
         current_world_revision: int,
         expected_subject_hash: str,
     ) -> bool:
-        """Recognize one complete failed chain without repeating provider I/O."""
-
         return (
             self._recover_terminal_model_failure_code(
                 proposal_id=proposal_id,
@@ -4380,7 +4125,6 @@ class LifeDevelopmentRuntime:
             )
             is not None
         )
-
     def _recover_terminal_model_failure_code(
         self,
         *,
@@ -4390,8 +4134,6 @@ class LifeDevelopmentRuntime:
         current_world_revision: int,
         expected_subject_hash: str,
     ) -> str | None:
-        """Return the durable terminal cause for one exact failed model chain."""
-
         suffix = _digest({"proposal_id": proposal_id, "model_role": role})
         role_prefix = f"attempt:life-development:{role}:{suffix}:"
         projection = self._ledger.project()
@@ -4456,7 +4198,6 @@ class LifeDevelopmentRuntime:
                 continue
             return audits[-1].failure_code or "unknown_terminal_failure"
         return None
-
     def _recover_successful_model_run(
         self,
         *,
@@ -4474,8 +4215,6 @@ class LifeDevelopmentRuntime:
         ]
         | None
     ):
-        """Resume only an exact, already-audited deliberation at the same World."""
-
         suffix = _digest({"proposal_id": proposal_id, "model_role": role})
         prefix = f"attempt:life-development:{role}:{suffix}:"
         projection = self._ledger.project()
@@ -4669,7 +4408,6 @@ class LifeDevelopmentRuntime:
             capsule,
             manifest,
         )
-
     def _materialize_content(
         self,
         *,
@@ -4681,17 +4419,12 @@ class LifeDevelopmentRuntime:
         tuple[dict[str, str], ...],
         tuple[OutcomeCandidateDescriptor, ...],
     ]:
-        # A completion family survives new Clock wakes. An uncommitted
-        # candidate may leave immutable sidecars after a CAS conflict, so a
-        # newly authored draft needs distinct content refs. Effect IDs remain
-        # tied to the completion, and historical ordinary refs stay unchanged.
         suffix = _digest(
             {"proposal_id": proposal_id, "completed_activity_draft": draft.model_dump(mode="json")}
             if distinguish_draft else proposal_id
         )
         records: list[StoredLifeContent] = []
         bindings: list[dict[str, str]] = []
-
         def store_binding(
             *,
             role: str,
@@ -4715,7 +4448,6 @@ class LifeDevelopmentRuntime:
                     "content_payload_hash": payload_hash,
                 }
             )
-
         premise_ref = f"content:life-development:premise:{suffix}"
         store_binding(role="premise", ref=premise_ref, text=draft.premise)
         candidates: list[OutcomeCandidateDescriptor] = []
@@ -4846,17 +4578,8 @@ class LifeDevelopmentRuntime:
                 )
             )
         return tuple(records), tuple(bindings), tuple(candidates)
-
     @staticmethod
     def _occurrence_privacy_ceiling(*, draft, projection) -> PrivacyClass:
-        """Never let a proposed occurrence weaken a participant NPC's privacy.
-
-        Design invariant: privacy ceiling is the strictest value across all
-        evidence, participants, and the role's own choice.  The reducer
-        rejects a weaker visibility, so compute the ceiling here instead of
-        surfacing a hard failure that aborts the whole ecology pass.
-        """
-
         rank = {
             "public": 0,
             "shareable": 1,
@@ -4870,7 +4593,6 @@ class LifeDevelopmentRuntime:
             if npc_ref in draft.entity_refs and rank[npc.privacy_class] > rank[ceiling]:
                 ceiling = npc.privacy_class
         return ceiling
-
     @staticmethod
     def _evidence_refs(
         *,
@@ -4897,7 +4619,6 @@ class LifeDevelopmentRuntime:
                 )
             )
         )
-
     @staticmethod
     def _policy_refs(
         *,
@@ -4913,7 +4634,6 @@ class LifeDevelopmentRuntime:
                 }
             )
         )
-
     async def _source_close_world_author_result(
         self,
         *,
@@ -4930,8 +4650,6 @@ class LifeDevelopmentRuntime:
         trace_id: str,
         correlation_id: str,
     ) -> _SourceClosedWorldAuthorResult | LifeDevelopmentResult:
-        """Adjudicate factual source closure without taking over World authorship."""
-
         if isinstance(draft, LifeDevelopmentNoOpDraft):
             return _SourceClosedWorldAuthorResult(
                 draft=draft,
@@ -4996,12 +4714,10 @@ class LifeDevelopmentRuntime:
                     novel_origin_review=novel_origin_review,
                     novel_origin_deliberation=novel_origin_deliberation,
                 )
-
         rejection_review: LifeDevelopmentSourceClosureReview | LifeDevelopmentNovelOriginReview = (
             novel_origin_review or review
         )
         rejection_deliberation = novel_origin_deliberation or review_deliberation
-
         rewrite_proposal_id = (
             proposal_id
             + ":source-rewrite:"
@@ -5118,7 +4834,6 @@ class LifeDevelopmentRuntime:
                 repair_ordinal=total_repair_ordinal,
                 author_deliberation=rewrite_deliberation,
             )
-
         try:
             execution_authority = self._original_consequence_review_evidence(
                 manifest=manifest, draft=rewritten_draft, raw=rewritten_raw,
@@ -5192,7 +4907,6 @@ class LifeDevelopmentRuntime:
             novel_origin_review=corrected_novel_review,
             novel_origin_deliberation=corrected_novel_deliberation,
         )
-
     async def _review_world_author_candidate(
         self,
         *,
@@ -5212,11 +4926,6 @@ class LifeDevelopmentRuntime:
         LifeDevelopmentSourceClosureReview | LifeDevelopmentNovelOriginReview,
         _RecordedDeliberation,
     ] | LifeDevelopmentResult:
-        """Admit/recover either review through one durable audit lifecycle.
-
-        Evidence compilation, model identity and historical decoders remain
-        purpose-specific. Recovery, failure recording and CAS use one path.
-        """
         novel = kind == "novel_origin"
         if novel:
             reviewer = self._novel_origin_critic
@@ -5349,9 +5058,6 @@ class LifeDevelopmentRuntime:
                             unavailable=unavailable_code,
                         ),
                     )
-        # Historical bytes may be recompiled to identify an audit, but an
-        # unfinished request cannot promote material rejected by today's hard
-        # source boundary. Already committed proposals replay above unchanged.
         if not novel and any(
             resolve_cited_pinned_material(
                 context=context, manifest=manifest, ref=material["source_ref"],
@@ -5421,7 +5127,6 @@ class LifeDevelopmentRuntime:
         if not isinstance(parsed, review_type):
             raise ValueError(f"validated {label} run has no usable review")
         return parsed, review_deliberation
-
     def _source_closure_cited_events(
         self,
         *,
@@ -5444,7 +5149,6 @@ class LifeDevelopmentRuntime:
                 raise ValueError(f"cited source event is unavailable: {ref}")
             events.append(commit[0])
         return tuple(events)
-
     def _source_closure_cited_sources(
         self,
         *,
@@ -5452,15 +5156,6 @@ class LifeDevelopmentRuntime:
         context: dict[str, object],
         manifest: LifeDevelopmentCapabilityManifest,
     ) -> tuple[tuple[WorldEvent, ...], tuple[dict[str, object], ...]]:
-        """Resolve every cited existing-world ref to exact reviewable material.
-
-        Committed ledger events supply their full immutable payload.  The
-        capability manifest also exposes reviewed catalog/location policies,
-        biography coordinates, timeline refs and facts as citable refs; those
-        must reach the reviewer as the exact pinned material the World Author
-        read instead of failing as an unavailable event.
-        """
-
         cited_refs = tuple(
             sorted(
                 {
@@ -5478,9 +5173,6 @@ class LifeDevelopmentRuntime:
             if commit is not None and commit[0].event_id == ref:
                 events.append(commit[0])
                 if manifest.pinned_source_materials_version == "3":
-                    # Settlement payloads carry result identities, not their
-                    # readable content. Preserve the event and the exact
-                    # source-bound material already shown to this author.
                     material = resolve_cited_pinned_material(
                         context=context, manifest=manifest, ref=ref, version="3",
                     )
@@ -5499,7 +5191,6 @@ class LifeDevelopmentRuntime:
                 raise ValueError(f"cited source material is unavailable: {ref}")
             materials.append(material)
         return tuple(events), tuple(materials)
-
     async def _review_world_source(
         self,
         *,
@@ -5507,11 +5198,6 @@ class LifeDevelopmentRuntime:
         draft: LifeDevelopmentPossibilityDraft,
         kind: Literal["source_closure", "novel_origin"],
     ) -> _LifeDevelopmentModelRun:
-        """Keep both source-review purposes on one exact two-attempt lifecycle.
-
-        Each purpose retains its own provider, wire contract, correction text
-        and audit identity. This is technical review, never a character choice.
-        """
         novel = kind == "novel_origin"
         reviewer = self._novel_origin_critic if novel else self._source_closure_reviewer
         model_id = (
@@ -5649,7 +5335,6 @@ class LifeDevelopmentRuntime:
                 ]
                 completion_reviewer = _wire_reselection_route_or_self(reviewer)
         raise AssertionError(f"{label} retry loop did not terminate")
-
     def _original_consequence_review_evidence(
         self, *, manifest, draft, raw: str, author_deliberation: _RecordedDeliberation,
     ) -> dict[str, object] | None:
@@ -5660,14 +5345,12 @@ class LifeDevelopmentRuntime:
             actor_ref=self._owner, draft=draft, raw=raw,
             author_deliberation=author_deliberation.authority_payload(),
         )
-
     async def _world_consequence_source_rewrite(
         self, *, manifest: LifeDevelopmentCapabilityManifest, logical_time: datetime,
         rejected_raw: str,
         review: LifeDevelopmentSourceClosureReview | LifeDevelopmentNovelOriginReview,
         author_deliberation: _RecordedDeliberation,
     ) -> _LifeDevelopmentModelRun:
-        """One same-author correction, with its original request and precise rejection."""
         if not author_deliberation.request_bindings:
             raise ValueError("consequence correction lacks original author request")
         original_binding = author_deliberation.request_bindings[-1]
@@ -5679,8 +5362,6 @@ class LifeDevelopmentRuntime:
         )
         origin = getattr(self._world_author, "authority_origin", self._world_author)
         carrier = getattr(origin, "single_tool_response_carrier", None)
-        # A paid legacy draft keeps its exact request. Only this as-yet unpaid
-        # correction may declare the actual text carrier in an appended message.
         text_transition = carrier if (
             carrier in {"json_object", "json_schema"} and _native_rejection_wire(messages)
         ) else None
@@ -5737,7 +5418,6 @@ class LifeDevelopmentRuntime:
                 status="proposal_validated",
             ),),
         )
-
     async def _world_author_source_rewrite(
         self,
         *,
@@ -6075,7 +5755,6 @@ class LifeDevelopmentRuntime:
                 attempts=tuple(attempts),
             )
         raise AssertionError("World Author source rewrite retry loop did not terminate")
-
     async def _world_author_draft(
         self,
         *,
@@ -6085,13 +5764,6 @@ class LifeDevelopmentRuntime:
         wake_event_ref: str,
         occasion_mode: Literal["ordinary", "disturbance"] = "ordinary",
     ) -> _LifeDevelopmentModelRun:
-        # The weighted table used to answer here with `{"decision":"no_op"}` on
-        # 80% of wakes without calling anyone, which is a deterministic answer
-        # to a semantic question and left the world with almost nothing to
-        # happen: four production days produced zero started activities.  The
-        # Occasion cadence already owns *when* she gets an opportunity; the
-        # World Author owns whether anything comes of it, and may still say
-        # no_op itself.
         hard_boundary_contract = _world_author_hard_boundary_contract(
             manifest=manifest,
             owner_actor_ref=self._owner,
@@ -6143,7 +5815,6 @@ class LifeDevelopmentRuntime:
                     response_carrier=carrier if carrier in {"json_object", "json_schema"} else None,
                 )
         from companion_daemon.llm import ProviderResultFormatError
-
         def _build_correction(
             *,
             prior_messages: list[dict[str, str]],
@@ -6249,7 +5920,6 @@ class LifeDevelopmentRuntime:
                     "content": json.dumps(correction, ensure_ascii=False, separators=(",", ":")),
                 },
             ]
-
         attempts: list[_LifeDevelopmentAttempt] = []
         for ordinal in range(2):
             request_hash = _messages_hash(messages)
@@ -6441,7 +6111,6 @@ class LifeDevelopmentRuntime:
                     error=exc,
                 )
         raise AssertionError("World Author retry loop did not terminate")
-
     def _character_choice_capability(
         self,
         *,
@@ -6482,7 +6151,6 @@ class LifeDevelopmentRuntime:
             "cross_field_authority": hard_boundary_contract,
         }
         return capability
-
     async def _character_initial_choice(
         self,
         *,
@@ -6508,15 +6176,12 @@ class LifeDevelopmentRuntime:
             capability=capability,
             context=purpose_context,
         )
-
     async def _consider_character_choice(
         self,
         *,
         capability: dict[str, object],
         context: InteriorPurposeContext,
     ) -> InnerDecision:
-        """Call the one public CharacterInterior choice operation directly."""
-
         payload_json = canonical_json(capability)
         suffix = _digest(
             {
@@ -6573,7 +6238,6 @@ class LifeDevelopmentRuntime:
         ):
             raise ValueError("character_interior_life_decision_binding_invalid")
         return result
-
     @staticmethod
     def _materialize_character_choice(
         *,
@@ -6604,7 +6268,6 @@ class LifeDevelopmentRuntime:
             active_aspiration_source_refs=active_aspiration_source_refs,
         )
         return parsed, raw
-
     def _world_author_messages(
         self,
         *,
@@ -6951,11 +6614,6 @@ class LifeDevelopmentRuntime:
                                    and manifest.event_detail_capability.timed_release_contract == "course-outcome-after-window.1" else {}),
                             ),
                         },
-                        # Pydantic's generated JSON Schema cannot express the
-                        # cross-field validators that carry World authority.
-                        # Keep those invariants machine-readable beside the
-                        # shape contract instead of relying on prose or asking
-                        # deterministic code to repair a model-authored event.
                         "cross_field_authority": hard_boundary_contract,
                         "claim_classification_contract": (
                             _world_author_claim_classification_contract()
@@ -7003,7 +6661,6 @@ class LifeDevelopmentRuntime:
                 + " Return exactly JSON."
             )
         return messages
-
     def _proposal_event(
         self,
         *,
@@ -7268,7 +6925,6 @@ class LifeDevelopmentRuntime:
             ),
             payload=payload,
         )
-
     def _canonical_possibility(
         self,
         *,
@@ -7333,7 +6989,6 @@ class LifeDevelopmentRuntime:
                 )
             ],
         }
-
     @staticmethod
     def _selected_location_capability(
         *,
@@ -7354,7 +7009,6 @@ class LifeDevelopmentRuntime:
         if capability is None:
             raise ValueError("life-development Proposal lost its selected location capability")
         return capability
-
     def _canonical_character_choice(
         self,
         *,
@@ -7392,7 +7046,6 @@ class LifeDevelopmentRuntime:
             "participant_refs": list(choice.participant_refs),
             "crystallized_aspiration_source_ref": (choice.crystallized_aspiration_source_ref),
         }
-
     def _validate_content_bindings(
         self,
         bindings: tuple[dict[str, str], ...],
@@ -7405,7 +7058,6 @@ class LifeDevelopmentRuntime:
             stored = self._store.read_exact(content_ref=binding["content_ref"])
             if stored is None or stored.content_payload_hash != binding["content_payload_hash"]:
                 raise ValueError("life development sidecar binding is unavailable or changed")
-
     def _exact_wake(self, *, projection, wake_event_ref: str) -> WorldEvent | None:
         ref = next(
             (
@@ -7428,7 +7080,6 @@ class LifeDevelopmentRuntime:
         ):
             return None
         return located[0]
-
     def _recovered_result(self, event: WorldEvent) -> LifeDevelopmentResult:
         payload = event.payload()
         if payload.get("decision") == "no_op":
@@ -7463,15 +7114,11 @@ class LifeDevelopmentRuntime:
             reason_code="life_development.proposal_audit_incomplete",
             proposal_event_ref=event.event_id,
         )
-
-
 def _character_choice_hard_boundary_contract(
     *,
     draft: LifeDevelopmentPossibilityDraft,
     offered_window: DueWindow,
 ) -> dict[str, object]:
-    """Expose this planning phase's authority without choosing for the character."""
-
     return {
         "contract_version": CHARACTER_CHOICE_AUTHORITY_CONTRACT,
         "decision_phase": {
@@ -7499,15 +7146,11 @@ def _character_choice_hard_boundary_contract(
             "relation": "subset",
         },
     }
-
-
 def _world_author_timing_coordinate_contract(
     *,
     logical_time: datetime,
     manifest: LifeDevelopmentCapabilityManifest,
 ) -> dict[str, object]:
-    """Expose exact time instants without selecting a model-owned opportunity."""
-
     logical_utc = logical_time.astimezone(UTC)
     timezone_names = tuple(
         sorted({capability.timezone_name for capability in manifest.location_capabilities})
@@ -7543,8 +7186,6 @@ def _world_author_timing_coordinate_contract(
             for capability in manifest.location_capabilities
         ],
     }
-
-
 def _location_capability_timing_coordinate(
     *,
     capability: LifeDevelopmentLocationCapability,
@@ -7608,8 +7249,6 @@ def _location_capability_timing_coordinate(
     coordinate["near_term_later_interval"] = near_term
     coordinate["maximum_now_duration_minutes"] = maximum_now_duration
     return coordinate
-
-
 def _near_term_capability_intervals(
     *,
     capability: LifeDevelopmentLocationCapability,
@@ -7631,7 +7270,6 @@ def _near_term_capability_intervals(
                 capability.available_to.astimezone(zone),
             ),
         )
-
     candidates: list[tuple[datetime, datetime]] = []
     local_horizon = horizon.astimezone(ZoneInfo(capability.timezone_name))
     for day_offset in range(
@@ -7651,8 +7289,6 @@ def _near_term_capability_intervals(
                 continue
             candidates.append((opens_at, closes_at))
     return tuple(sorted(candidates))
-
-
 def _reviewed_schedule_interval(
     *,
     candidate_date: date,
@@ -7678,8 +7314,6 @@ def _reviewed_schedule_interval(
         tzinfo=zone,
     )
     return opens_at, closes_at
-
-
 def _world_author_source_rewrite_output_contract() -> dict[str, object]:
     return {
         "contract": _WORLD_AUTHOR_SOURCE_REWRITE_CONTRACT,
@@ -7689,8 +7323,6 @@ def _world_author_source_rewrite_output_contract() -> dict[str, object]:
         "no_op": {"decision": "no_op"},
         "propose": life_possibility_output_schema(),
     }
-
-
 def _world_author_source_rewrite_propose_repair_output_contract(*, event_detail_capability=None) -> dict[str, object]:
     return {
         "contract": ("world-author-source-rewrite.5"
@@ -7713,11 +7345,7 @@ def _world_author_source_rewrite_propose_repair_output_contract(*, event_detail_
                 if event_detail_capability.contract == "event-detail-capability.2" else None))
             if event_detail_capability is not None else life_possibility_output_schema()),
     }
-
-
 def _world_author_rewrite_declared_decision(raw: str) -> str | None:
-    """Read only an intact transport discriminator; never repair model bytes."""
-
     text = raw.strip()
     if text.startswith("```") and text.endswith("```"):
         first_newline = text.find("\n")
@@ -7732,16 +7360,10 @@ def _world_author_rewrite_declared_decision(raw: str) -> str | None:
         return None
     replacement = decoded.get("replacement")
     if decoded.get("decision") not in {"no_op", "propose"} and isinstance(replacement, dict):
-        # An invalid extra transport key does not erase the discriminator the
-        # World Author already selected inside the provider envelope.
         decoded = replacement
     decision = decoded.get("decision")
     return decision if decision in {"no_op", "propose"} else None
-
-
 def _world_author_claim_classification_contract() -> dict[str, object]:
-    """Describe claim authority without choosing any World content."""
-
     return {
         "existing_world": {
             "meaning": "already_true_before_this_proposal",
@@ -7796,15 +7418,11 @@ def _world_author_claim_classification_contract() -> dict[str, object]:
             "must_not_complete_user_channel_act": True,
         },
     }
-
-
 def _world_author_hard_boundary_contract(
     *,
     manifest: LifeDevelopmentCapabilityManifest,
     owner_actor_ref: str,
 ) -> dict[str, object]:
-    """Expose validator-only authority without selecting any life content."""
-
     external_observation = (
         ["external_observation"] if manifest.allow_external_observation_outcomes else []
     )
@@ -8080,8 +7698,6 @@ def _world_author_hard_boundary_contract(
                if manifest.event_detail_capability.timed_release_contract == "course-outcome-after-window.1" else {}),
         }
     return boundary
-
-
 _WORLD_AUTHOR_COMPLIANT_PROPOSE_V2_EXAMPLE = {
     "decision": "propose",
     "authored_subject_ref": "agent:companion",
@@ -8140,7 +7756,6 @@ _WORLD_AUTHOR_COMPLIANT_PROPOSE_V2_EXAMPLE = {
         },
     ],
 }
-
 _WORLD_AUTHOR_COMPLIANT_PROPOSE_EXAMPLE = {
     "decision": "propose",
     "authored_subject_ref": "agent:companion",
@@ -8221,13 +7836,10 @@ _WORLD_AUTHOR_COMPLIANT_PROPOSE_EXAMPLE = {
         },
     ],
 }
-
-
 def _world_consequence_structure_correction_messages(
     *, original_messages: list[dict[str, str]], rejected_raw: str,
     correction: dict[str, object],
 ) -> list[dict[str, str]]:
-    """Show the exact failed draft on current carriers; keep old inputs frozen."""
     original_user = json.loads(original_messages[1]["content"])
     wire = original_user.get("world_author_wire", {})
     if _native_rejection_wire(original_messages):
@@ -8263,14 +7875,10 @@ def _world_consequence_structure_correction_messages(
         original_messages=original_messages, correction=correction,
     ))
     return messages
-
-
 def _required_detail_request(messages: list[dict[str, str]]) -> bool:
     source = json.loads(messages[1]["content"])
     capability = (source.get("capability_manifest") or {}).get("event_detail_capability") or {}
     return capability.get("required_program") is True
-
-
 def _native_rejection_wire(messages: list[dict[str, str]]) -> bool:
     source = json.loads(messages[1]["content"])
     wire = source.get("world_author_wire") or {}
@@ -8282,8 +7890,6 @@ def _native_rejection_wire(messages: list[dict[str, str]]) -> bool:
                 REQUIRED_EVENT_WORLD_AUTHOR_TOOL_CONTRACT, COURSE_EVENT_WORLD_AUTHOR_TOOL_CONTRACT,
                 RELEASABLE_COURSE_WORLD_AUTHOR_TOOL_CONTRACT,
             })
-
-
 def _world_consequence_native_rejection_messages(original_messages, rejected_raw, correction):
     source = json.loads(original_messages[1]["content"])
     tool_name = source["world_author_wire"]["tool_name"]
@@ -8296,13 +7902,10 @@ def _world_consequence_native_rejection_messages(original_messages, rejected_raw
             "correction": json.loads(correction["content"]),
         })},
     ]
-
-
 def _world_consequence_reselection_message(
     *, original_messages: list[dict[str, str]], correction: dict[str, object],
     response_carrier: str | None = None,
 ) -> dict[str, str]:
-    """Keep the original readable authority in place, without another full copy."""
     fields = {
         "capability_manifest": "capability_manifest",
         "hard_boundary_contract": "cross_field_authority",
@@ -8333,8 +7936,6 @@ def _world_consequence_reselection_message(
             "do not return it as plain assistant text."
         ).strip()
     return {"role": "user", "content": canonical_json(payload)}
-
-
 def _world_consequence_source_correction_message(
     *, original_messages: list[dict[str, str]], rejected_raw: str, manifest_hash: str,
     review: LifeDevelopmentSourceClosureReview | LifeDevelopmentNovelOriginReview,
@@ -8358,7 +7959,6 @@ def _world_consequence_source_correction_message(
             "source_closure_failure": _world_author_rejection_coordinates(review),
             "rejected_draft_hash": _digest(rejected_raw),
             "capability_manifest_hash": manifest_hash,
-            # The first request has a no_op specimen, not this full schema.
             **({} if required_detail else {"no_op_output_contract": LifeDevelopmentNoOpDraft.model_json_schema()}),
             "instruction": (
                 "Return one complete replacement as the same World Author. Use only "
@@ -8374,8 +7974,6 @@ def _world_consequence_source_correction_message(
             ),
         },
     )
-
-
 def _world_author_reselection_instruction(
     *, failure_code: str, allow_no_op: bool = True, outcome_contract: str | None = None,
 ) -> str:
@@ -8416,8 +8014,6 @@ def _world_author_reselection_instruction(
             "NPCs, direction, or outcome."
         )
     return instruction
-
-
 def _world_author_repair_coordinates(
     *,
     raw: str,
@@ -8426,13 +8022,6 @@ def _world_author_repair_coordinates(
     hard_boundary_contract: dict[str, object],
     logical_time: datetime,
 ) -> list[dict[str, object]]:
-    """Expose only failed authority coordinates; never repair authored content.
-
-    The World Author still returns an entirely new, complete draft.  These
-    compact coordinates make the cross-field validators visible without the
-    host choosing a premise, location, privacy, prose, or outcome.
-    """
-
     if error.code == "unsupported_location_window":
         now_only = any(getattr(manifest, key, None) is not None for key in (
             "active_attempt_consequence", "completed_activity_consequence", "event_detail_capability",
@@ -8552,11 +8141,7 @@ def _world_author_repair_coordinates(
         decoded = {}
     if not isinstance(decoded, dict):
         decoded = {}
-
     coordinates: list[dict[str, object]] = []
-    # Nested schema errors prevent Pydantic's model-level closure check from
-    # running. Report this independent mechanical error in the SAME correction;
-    # do not fill declarations, choose references, or accept the invalid draft.
     if getattr(manifest, "outcome_contract", None) == "world-consequence.2":
         body = decoded.get("replacement") if set(decoded) == {"replacement"} else decoded
         if isinstance(body, dict):
@@ -8768,13 +8353,9 @@ def _world_author_repair_coordinates(
                 }
             )
     return coordinates
-
-
 def _direct_authority_violations(
     violations: tuple[dict[str, str], ...],
 ) -> tuple[dict[str, str], ...]:
-    """Remove only collection-size cascades caused by more precise child errors."""
-
     direct: list[dict[str, str]] = []
     for violation in violations:
         path = violation["path"]
@@ -8784,8 +8365,6 @@ def _direct_authority_violations(
             continue
         direct.append(violation)
     return tuple(direct)
-
-
 def _recorded_source_review_provider_audit(
     trace: _ProviderLaneTrace,
     *,
@@ -8793,8 +8372,6 @@ def _recorded_source_review_provider_audit(
     parent_attempt_id: str,
     ordinal: int,
 ) -> RecordedModelResultAudit:
-    """Bind one authority-local lane call to this exact Life role attempt."""
-
     model_call_id = "model-call:" + _digest(
         {
             "parent_model_call_id": parent_model_call_id,
@@ -8829,11 +8406,7 @@ def _recorded_source_review_provider_audit(
         ),
         attempt_id=attempt_id,
     )
-    # JSON dumps turn tuples into lists; RecordedModelResultAudit is a
-    # strict FrozenModel. Keep Python shapes so sequence fields stay tuples.
     return RecordedModelResultAudit.model_validate(audit.model_dump(mode="python"))
-
-
 def _source_review_attempt_traces(
     value: object,
 ) -> tuple[_ProviderLaneTrace, ...]:
@@ -8843,8 +8416,6 @@ def _source_review_attempt_traces(
     if any(not isinstance(item, _ProviderLaneTrace) for item in attempts):
         raise TypeError("source-review attempt trace has an invalid shape")
     return tuple(attempts)
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(
@@ -8854,17 +8425,11 @@ def _digest(value: object) -> str:
             separators=(",", ":"),
         ).encode("utf-8")
     ).hexdigest()
-
-
 def _messages_hash(messages: list[dict[str, str]]) -> str:
     return _digest(messages)
-
-
 def _wire_reselection_route_or_self(
     model: LifeDevelopmentModel,
 ) -> LifeDevelopmentModel:
-    """Switch only the transport lane when a model exposes that capability."""
-
     route = getattr(model, "wire_reselection_route", None)
     if not callable(route):
         return model
@@ -8875,11 +8440,7 @@ def _wire_reselection_route_or_self(
     if not callable(getattr(routed, "complete", None)):
         raise TypeError("wire reselection route must expose complete")
     return routed
-
-
 def _is_expected_model_transport_failure(exc: Exception) -> bool:
-    """Recognize only explicit provider/wire exhaustion at the model boundary."""
-
     return isinstance(
         exc,
         (
@@ -8890,8 +8451,6 @@ def _is_expected_model_transport_failure(exc: Exception) -> bool:
             ValueError,
         ),
     ) or bool(getattr(exc, "validation_attempts_exhausted", False))
-
-
 def _model_provider_failure(
     exc: Exception,
     *,
@@ -8918,16 +8477,12 @@ def _model_provider_failure(
         ),
         "timeout" if timeout else "exception",
     )
-
-
 def _review_terminal_reason_code(
     *,
     failure_code: str | None,
     invalid_contract: str,
     unavailable: str,
 ) -> str:
-    """Keep invalid reviewer bytes distinct from an unavailable provider."""
-
     if failure_code in {
         "main_invalid_output",
         "primary_invalid",
@@ -8935,8 +8490,6 @@ def _review_terminal_reason_code(
     }:
         return invalid_contract
     return unavailable
-
-
 def _source_closure_subject_hash(
     *,
     raw: str,
@@ -8960,8 +8513,6 @@ def _source_closure_subject_hash(
         wake_world_id=wake.world_id,
         wake_logical_time=wake.logical_time.isoformat(),
     )
-
-
 def _novel_origin_subject_hash(
     *,
     raw: str,
@@ -8986,13 +8537,9 @@ def _novel_origin_subject_hash(
         wake_world_id=wake.world_id,
         wake_logical_time=wake.logical_time.isoformat(),
     )
-
-
 def _source_closure_rejection_coordinates(
     review: LifeDevelopmentSourceClosureReview,
 ) -> dict[str, object]:
-    """Expose only parser-verified coordinates to the author correction call."""
-
     coordinates: dict[str, object] = {
         "decision": review.decision,
         "unsupported_claim_ids": list(review.unsupported_claim_ids),
@@ -9002,18 +8549,12 @@ def _source_closure_rejection_coordinates(
         ],
     }
     if review.undeclared_fact_paths:
-        # Preserve the exact historical rewrite identity for `.1` reviews,
-        # which predate path coordinates and therefore have no serialized key.
         coordinates["undeclared_fact_paths"] = list(review.undeclared_fact_paths)
     return coordinates
-
-
 def _world_author_rejection_coordinates(
     review: LifeDevelopmentSourceClosureReview | LifeDevelopmentNovelOriginReview,
 ) -> dict[str, object]:
     if isinstance(review, LifeDevelopmentSourceClosureReview):
-        # Preserve the exact historical general-review identity. Adding the
-        # focused lane must not orphan an already-recorded source rewrite.
         return _source_closure_rejection_coordinates(review)
     return {
         "review_kind": "novel_origin",
@@ -9039,24 +8580,18 @@ def _world_author_rejection_coordinates(
             if review.unsupported_dynamic_life_directions else {}
         ),
     }
-
-
 def _cursor(projection) -> ProjectionCursor:
     return ProjectionCursor(
         world_revision=projection.world_revision,
         deliberation_revision=projection.deliberation_revision,
         ledger_sequence=projection.ledger_sequence,
     )
-
-
 def _capsule_cursor(capsule) -> ProjectionCursor:
     return ProjectionCursor(
         world_revision=capsule.world_revision,
         deliberation_revision=capsule.deliberation_revision,
         ledger_sequence=capsule.ledger_sequence,
     )
-
-
 __all__ = [
     "LifeDevelopmentModel",
     "LifeDevelopmentOccurrenceMaterial",

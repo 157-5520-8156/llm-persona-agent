@@ -1,20 +1,8 @@
-"""Mechanical Appraisal expiry for ``WorldRuntime.advance``.
-
-The deadline is already on the appraisal (authored or compiler-derived).
-This lane only executes that recorded ``expires_at``.  It does not choose
-which reading still matters.
-"""
-
 from __future__ import annotations
-
 from .appraisal_events import AppraisalExpiredPayload
 from .event_identity import domain_idempotency_key
 from .schemas import AppraisalProjection, ClockObservation, EvidenceRef, WorldEvent
-
-
 APPRAISAL_EXPIRY_POLICY_REFS = ("policy:appraisal-v1",)
-
-
 def build_due_appraisal_expiry_events(
     *,
     world_id: str,
@@ -22,8 +10,6 @@ def build_due_appraisal_expiry_events(
     clock: ClockObservation,
     clock_event: WorldEvent,
 ) -> list[WorldEvent]:
-    """Expire every active appraisal whose own deadline has been reached."""
-
     if clock.world_id != world_id:
         raise ValueError("appraisal expiry clock belongs to another world")
     due = [
@@ -41,8 +27,6 @@ def build_due_appraisal_expiry_events(
         )
         for item in due
     ]
-
-
 def build_appraisal_expiry_event(
     *,
     world_id: str,
@@ -50,15 +34,12 @@ def build_appraisal_expiry_event(
     clock: ClockObservation,
     clock_event: WorldEvent,
 ) -> WorldEvent:
-    """Build the one canonical expiry event for a due, still-active appraisal."""
-
     if clock.world_id != world_id:
         raise ValueError("appraisal expiry clock belongs to another world")
     if clock_event.world_id != world_id or clock_event.event_type != "ClockAdvanced":
         raise ValueError("appraisal expiry requires its ClockAdvanced authority")
     if clock_event.logical_time != clock.logical_time_to:
         raise ValueError("appraisal expiry clock event does not match the observation")
-
     transition_id = (
         f"transition:appraisal-expired:{appraisal.appraisal_id}:"
         f"{appraisal.entity_revision}:{clock_event.event_id}"
@@ -97,8 +78,6 @@ def build_appraisal_expiry_event(
         or transition_id,
         payload=payload,
     )
-
-
 __all__ = [
     "APPRAISAL_EXPIRY_POLICY_REFS",
     "build_appraisal_expiry_event",

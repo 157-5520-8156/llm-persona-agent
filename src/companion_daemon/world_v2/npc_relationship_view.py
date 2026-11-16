@@ -1,75 +1,36 @@
-"""Per-NPC shared-history evidence and legacy relationship compatibility.
-
-``relationship_states`` describes the slow variables of the user
-relationship.  This module provides the narrower, observable side of an NPC
-relationship as a *derived Projection* in the CONTEXT.md sense: a
-deterministic, rebuildable view over already-settled shared World Events,
-never a second write authority and never a reader of the protagonist's
-private Appraisal/Affect.
-
-The primary seam is :class:`SharedHistoryEvidence`: settled shared-event
-count, last occurrence time, and exact settlement sources.  It deliberately
-does not assign a relationship meaning.  ``NpcRelationshipReading`` remains
-as a compatibility projection for retired/dashboard consumers; new actor
-capsules must use the neutral evidence instead.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime, timedelta
 import hashlib
 import json
-
 from .schema_core import FrozenModel
-
-
 NPC_RELATIONSHIP_VIEW_VERSION = "npc-relationship-view.1"
-
-# A shared moment inside this window still feels current.
 _RECENT_WINDOW = timedelta(days=7)
-
-# The indifferent starting point for someone she merely knows exists.
 RESTING_CLOSENESS_BP = 3_000
-
 _RECENT_SHARED_BP = 450
 _OLDER_SHARED_BP = 150
 _FAMILIARITY_PER_SHARED_BP = 900
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 class NpcRelationshipReading(FrozenModel):
-    """One NPC's derived relationship variables, ledger-backed via sources."""
-
     npc_ref: str
     closeness_bp: int
     familiarity_bp: int
     settled_shared_count: int
     last_shared_at: datetime | None = None
     source_event_refs: tuple[str, ...] = ()
-
-
 class SharedHistoryEvidence(FrozenModel):
-    """Neutral, actor-scoped evidence of settled shared occurrences."""
-
     npc_ref: str
     settled_shared_count: int
     last_shared_at: datetime | None = None
     source_event_refs: tuple[str, ...] = ()
-
-
 def npc_shared_history_evidence(
     projection,
     *,
     protagonist_actor_ref: str,
     npc_refs: tuple[str, ...] | None = None,
 ) -> tuple[SharedHistoryEvidence, ...]:
-    """Project only settled events both the protagonist and NPC participated in."""
-
     if not protagonist_actor_ref:
         raise ValueError("NPC shared-history evidence requires the protagonist actor ref")
     requested_refs = None if npc_refs is None else frozenset(npc_refs)
@@ -110,22 +71,12 @@ def npc_shared_history_evidence(
         )
     evidence.sort(key=lambda item: item.npc_ref)
     return tuple(evidence)
-
-
 def npc_relationship_readings(
     projection,
     *,
     protagonist_actor_ref: str,
     npc_refs: tuple[str, ...] | None = None,
 ) -> tuple[NpcRelationshipReading, ...]:
-    """Derive each NPC reading from events both actors actually participated in.
-
-    An NPC-only occurrence is valid NPC history, but it is not shared history
-    with the protagonist and therefore cannot warm familiarity or closeness.
-    The protagonist identity is explicit so deployments cannot silently rely
-    on one conventional actor ref.
-    """
-
     if not protagonist_actor_ref:
         raise ValueError("NPC relationship view requires the protagonist actor ref")
     logical_time = getattr(projection, "logical_time", None)
@@ -175,39 +126,23 @@ def npc_relationship_readings(
         ))
     readings.sort(key=lambda item: item.npc_ref)
     return tuple(readings)
-
-
 def npc_relationship_by_ref(
     readings: tuple[NpcRelationshipReading, ...],
 ) -> dict[str, NpcRelationshipReading]:
     return {item.npc_ref: item for item in readings}
-
-
 def _shared_history_fact(reading: NpcRelationshipReading) -> str:
-    """Describe only settled evidence; the actor owns its meaning."""
-
     if reading.last_shared_at is None:
         return f"已结算共同经历 {reading.settled_shared_count} 次"
     return (
         f"已结算共同经历 {reading.settled_shared_count} 次；"
         f"最近一次发生于 {reading.last_shared_at.isoformat()}"
     )
-
-
 def npc_relationship_advisories(
     projection,
     *,
     protagonist_actor_ref: str,
 ) -> tuple:
-    """Expose the reading through the ordinary non-authoritative advisory envelope.
-
-    Only NPCs with any committed shared history (or live friction) appear:
-    asserting "关系一般" about someone she never interacted with would be
-    manufactured texture, not a sourced reading.
-    """
-
     from .context_capsule import InnerAdvisoryCandidate, InnerAdvisoryProjection
-
     logical_time = getattr(projection, "logical_time", None)
     if not isinstance(logical_time, datetime):
         return ()
@@ -247,16 +182,11 @@ def npc_relationship_advisories(
             source_refs=source_refs,
             candidate_refs=tuple(item.candidate_ref for item in candidates),
             candidates=candidates,
-            # Below the continuity floors' rank: under extreme budget
-            # pressure this texture yields before the sole relationship /
-            # appraisal / affect head.
             confidence_bp=6_000,
             expiry=logical_time + timedelta(days=1),
             producer_version=NPC_RELATIONSHIP_VIEW_VERSION,
         ),
     )
-
-
 __all__ = [
     "NPC_RELATIONSHIP_VIEW_VERSION",
     "RESTING_CLOSENESS_BP",

@@ -1,81 +1,38 @@
-"""Closed registry of every bounded decision vertical (hand-rolled included).
-
-The scattered enumerations stay authoritative and hard-coded — the
-``process_kind`` Literal, the reducers' claim/open whitelists, the
-event-identity claim set and the production proposal grammar are the replay
-frozen roots and are deliberately *not* generated from this table.  This
-module adds the missing cross-check: one declarative row per vertical, and
-:func:`assert_bounded_vertical_coverage`, which compares every scattered
-enumeration against the registry and **names the file that drifted**.
-
-Owner decision 4 (2026-07-20) makes registration a hard gate: every vertical
-(including ``hand_rolled=True`` wells) must own a row here, and a
-non-hand-rolled row must resolve to a real :class:`VerticalSpec`.  The escape
-hatch stays: any well may remain hand-written by registering
-``hand_rolled=True``; the assertion only guarantees the declaration is
-complete, never the implementation style.
-
-The assertion runs in tests and at composition-root startup (mirroring
-``assert_production_proposal_grammar_coverage``), so "a gate without a
-reviewer" class incidents surface as a refused start naming the missing
-wiring instead of an Opened-only backlog discovered in the ledger.
-"""
-
 from __future__ import annotations
-
 import ast
 from dataclasses import dataclass, field
 from importlib import import_module
 from pathlib import Path
 from typing import Literal, get_args
-
 from .schemas import TriggerProcess
-
-
 _WORLD_V2 = Path(__file__).resolve().parent
-
 VerticalShape = Literal[
     "anchored_trigger",  # A: durable event-anchored TriggerProcess with lease
     "daily_check",       # B: clock-check identity, durable check events
     "inline_once",       # C: same-turn, audit-prefix dedupe, silent failures
     "infrastructure",    # ledger/runtime plumbing kinds, not decision lanes
 ]
-
-
 @dataclass(frozen=True, slots=True)
 class VerticalRegistration:
-    """One vertical's complete declaration; the assertion audits every field."""
-
     lane_id: str
     summary: str
     shape: VerticalShape
     hand_rolled: bool
     module: str
-    # TriggerProcess kinds this vertical owns (may be empty for B/C shapes
-    # whose durability lives in check events or audit-prefix dedupe).
     process_kinds: tuple[str, ...] = ()
-    # Production proposal grammar lanes this vertical speaks through.
     grammar_lanes: tuple[str, ...] = ()
-    # Scattered-enumeration facts, cross-checked against the actual sources.
     lease_starts_at_logical_time: tuple[str, ...] = ()
     open_before_claim_enforced: tuple[str, ...] = ()
     opened_identity_reducer_validated: tuple[str, ...] = ()
     claim_identity_from_domain_key: tuple[str, ...] = ()
     may_carry_source_evidence: tuple[str, ...] = ()
-    # Substrings that must appear in runtime.py (drain chain) and
-    # production_turn_application.py (composition root assembly).
     runtime_drain_markers: tuple[str, ...] = ()
     composition_markers: tuple[str, ...] = ()
     drain_site: str = ""
-    # Stable identities in configs/delayed_trigger_qualification.v1.yaml.
-    # These are declarations only; the catalog has no execution authority.
     delayed_trigger_ids: tuple[str, ...] = ()
-    # For framework-backed verticals: where the frozen VerticalSpec lives.
     spec_module: str | None = None
     spec_builder: str | None = None
     notes: tuple[str, ...] = field(default=())
-
-
 VERTICAL_REGISTRY: tuple[VerticalRegistration, ...] = (
     VerticalRegistration(
         lane_id="afterthought_replay",
@@ -113,9 +70,6 @@ VERTICAL_REGISTRY: tuple[VerticalRegistration, ...] = (
             "expression.multibeat",
         ),
     ),
-    # ------------------------------------------------------------------
-    # Hand-rolled A-shape wells (event-anchored durable triggers)
-    # ------------------------------------------------------------------
     VerticalRegistration(
         lane_id="silence_appraisal",
         summary="Per-delivered-reply stimulus appraised by CharacterInterior",
@@ -560,9 +514,6 @@ VERTICAL_REGISTRY: tuple[VerticalRegistration, ...] = (
         drain_site="WorldV2TurnApplication.drain_media_results_once",
         delayed_trigger_ids=("media.execution",),
     ),
-    # ------------------------------------------------------------------
-    # Hand-rolled B-shape wells (clock checks, no TriggerProcess)
-    # ------------------------------------------------------------------
     VerticalRegistration(
         lane_id="npc_ecology",
         summary="Model-owned NPC state and world-adjudicated social ecology",
@@ -573,9 +524,6 @@ VERTICAL_REGISTRY: tuple[VerticalRegistration, ...] = (
         drain_site="LifeEcologyRuntime followup on clock wake",
         delayed_trigger_ids=("npc.ecology",),
     ),
-    # ------------------------------------------------------------------
-    # Infrastructure process kinds (not decision verticals)
-    # ------------------------------------------------------------------
     VerticalRegistration(
         lane_id="chat_reply",
         summary="The visible reply turn (main deliberation lane)",
@@ -637,12 +585,8 @@ VERTICAL_REGISTRY: tuple[VerticalRegistration, ...] = (
         delayed_trigger_ids=("action.authorized_due",),
     ),
 )
-
-
 class VerticalRegistryError(RuntimeError):
     """Raised when the registry and the scattered enumerations disagree."""
-
-
 def _registry_kinds() -> dict[str, VerticalRegistration]:
     owners: dict[str, VerticalRegistration] = {}
     for row in VERTICAL_REGISTRY:
@@ -654,15 +598,11 @@ def _registry_kinds() -> dict[str, VerticalRegistration]:
                 )
             owners[kind] = row
     return owners
-
-
 def _module_source(name: str) -> str:
     path = _WORLD_V2 / name
     if not path.exists():
         raise VerticalRegistryError(f"vertical_registry.py: expected module {name} is missing")
     return path.read_text(encoding="utf-8")
-
-
 def _string_set_literals(tree: ast.AST, universe: frozenset[str]) -> list[tuple[str, ...]]:
     found: list[tuple[str, ...]] = []
     for node in ast.walk(tree):
@@ -675,7 +615,6 @@ def _string_set_literals(tree: ast.AST, universe: frozenset[str]) -> list[tuple[
             if values and all(value in universe for value in values):
                 found.append(tuple(sorted(values)))
     return found
-
 def _function_tree(source: str, function_name: str, *, file_label: str) -> ast.AST:
     module = ast.parse(source)
     for node in ast.walk(module):
@@ -685,8 +624,6 @@ def _function_tree(source: str, function_name: str, *, file_label: str) -> ast.A
         f"{file_label}: expected function {function_name!r} was not found; the "
         "vertical registry's extraction anchors must move with it"
     )
-
-
 def _equality_compared_kinds(tree: ast.AST, universe: frozenset[str]) -> tuple[str, ...]:
     kinds: set[str] = set()
     for node in ast.walk(tree):
@@ -702,8 +639,6 @@ def _equality_compared_kinds(tree: ast.AST, universe: frozenset[str]) -> tuple[s
         ):
             kinds.add(node.comparators[0].value)
     return tuple(sorted(kinds))
-
-
 def _expect_equal(
     *, label: str, file: str, actual: tuple[str, ...], declared: tuple[str, ...]
 ) -> list[str]:
@@ -721,22 +656,11 @@ def _expect_equal(
             "does not list them (update the registry row or the source)"
         )
     return problems
-
-
 def assert_bounded_vertical_coverage() -> None:
-    """Executable gate: registry rows and scattered enumerations agree exactly.
-
-    Runs in tests and at composition-root startup.  Failure messages name the
-    file that must change, so a missing reviewer/owner refuses to start
-    instead of stranding Opened-only triggers in the production ledger.
-    """
-
     problems: list[str] = []
     literal_kinds = tuple(get_args(TriggerProcess.model_fields["process_kind"].annotation))
     universe = frozenset(literal_kinds)
     owners = _registry_kinds()
-
-    # 1. Every process_kind in the schemas Literal has exactly one owner row.
     unclaimed = sorted(set(literal_kinds) - set(owners))
     if unclaimed:
         problems.append(
@@ -750,8 +674,6 @@ def assert_bounded_vertical_coverage() -> None:
             f"vertical_registry.py: rows claim process kinds {phantom} that are "
             "not in the schemas.py TriggerProcess Literal"
         )
-
-    # 2. reducers.py claim whitelists.
     reducers_source = _module_source("reducers.py")
     claimed_tree = _function_tree(
         reducers_source, "_trigger_process_claimed", file_label="reducers.py"
@@ -793,8 +715,6 @@ def assert_bounded_vertical_coverage() -> None:
                 declared=declared_open,
             )
         )
-
-    # 3. reducers.py opened-identity validations.
     opened_tree = _function_tree(
         reducers_source, "_trigger_process_opened", file_label="reducers.py"
     )
@@ -814,8 +734,6 @@ def assert_bounded_vertical_coverage() -> None:
             declared=declared_opened,
         )
     )
-
-    # 4. schemas.py source-evidence whitelist.
     schemas_source = _module_source("schemas.py")
     validator_tree = _function_tree(
         schemas_source, "active_attempt_matches_lease", file_label="schemas.py"
@@ -842,8 +760,6 @@ def assert_bounded_vertical_coverage() -> None:
                 declared=declared_evidence,
             )
         )
-
-    # 5. event_identity.py claim identity whitelist.
     identity_source = _module_source("event_identity.py")
     identity_tree = _function_tree(
         identity_source, "_life_identity_components", file_label="event_identity.py"
@@ -874,10 +790,7 @@ def assert_bounded_vertical_coverage() -> None:
                 declared=declared_claim,
             )
         )
-
-    # 6. Grammar lane coverage (authority stays with the grammar catalogue).
     from .production_proposal_grammar import PRODUCTION_PROPOSAL_GRAMMARS
-
     grammar_lanes = set(PRODUCTION_PROPOSAL_GRAMMARS)
     declared_lanes = {
         lane for row in VERTICAL_REGISTRY for lane in row.grammar_lanes
@@ -894,8 +807,6 @@ def assert_bounded_vertical_coverage() -> None:
             f"production_proposal_grammar.py: lanes {orphan_lanes} have no "
             "vertical_registry.py row claiming them"
         )
-
-    # 7. Drain chain and composition assembly markers.
     runtime_source = _module_source("runtime.py")
     composition_source = _module_source("production_turn_application.py")
     for row in VERTICAL_REGISTRY:
@@ -912,11 +823,7 @@ def assert_bounded_vertical_coverage() -> None:
                     f"for vertical {row.lane_id!r} is missing (the composition root "
                     "no longer assembles this well)"
                 )
-
-    # 8. Hard gate: a non-hand-rolled row must resolve to a real VerticalSpec
-    #    surface inside a module that imports the framework.
     from .bounded_decision_vertical import VerticalSpec
-
     for row in VERTICAL_REGISTRY:
         if row.hand_rolled:
             continue
@@ -946,13 +853,10 @@ def assert_bounded_vertical_coverage() -> None:
                 "bounded_decision_vertical (hard gate: non-hand-rolled wells must "
                 "run on the framework)"
             )
-
     if problems:
         raise VerticalRegistryError(
             "bounded decision vertical registry drift:\n- " + "\n- ".join(problems)
         )
-
-
 __all__ = [
     "VERTICAL_REGISTRY",
     "VerticalRegistration",

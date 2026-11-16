@@ -1,13 +1,9 @@
-"""The slim atomic author carrier: same decision, mechanical envelope in the host."""
-
 import json
 from contextlib import asynccontextmanager
 from dataclasses import replace
-
 import httpx
 from jsonschema import Draft202012Validator
 import pytest
-
 from companion_daemon.llm import DeepSeekChatModel
 from companion_daemon.world_v2.character_interior.inbound_author import _InboundCharacterAuthor
 from companion_daemon.world_v2.expression_draft import QQ_NAPCAT_EXPRESSION_CAPABILITIES
@@ -19,11 +15,8 @@ from world_v2_application import (
 from test_production_turn_application import NOW, _config, _DeliveredTransport, _Identities, _Router
 from test_whole_candidate_author import BEATS, _inbound
 from test_world_stimulus_life_intent import _http_result
-
 MEANING = "他就是想让我自己说说想说什么。"
 MY_STATE = "松下来一点，想把两句想法完整表达出来。"
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("messages,kinds", [
     (["我在呀"], ["text"]),
@@ -38,7 +31,6 @@ async def test_slim2_choices_deliver_through_original_qq_transport_and_reopen_on
 ):
     from companion_daemon.world_v2.longitudinal_journey import CaptureDelivery, JourneyClock
     from companion_daemon.world_v2.qq_c2c_transport import QQC2CPlatformTransport
-
     clock = JourneyClock(NOW)
     capture = CaptureDelivery(clock)
     transport = QQC2CPlatformTransport(
@@ -60,9 +52,6 @@ async def test_slim2_choices_deliver_through_original_qq_transport_and_reopen_on
         assert evidence.projection.semantic_hash == evidence.replay.semantic_hash
         assert http.requests[0]["tool_choice"]["function"]["name"] == "character_inbound_initial_slim2"
         assert http.requests[0]["messages"][0]["content"].startswith("character-inbound-prompt.11-slim-expressions\n")
-
-    # Reopen the same isolated SQLite state with a fresh transport cache. The
-    # ledger's accepted result, not the provider cache, prevents redelivery.
     reopened_capture = CaptureDelivery(clock)
     reopened_transport = QQC2CPlatformTransport(
         delivery=reopened_capture, recipients_by_target={"user:user.1": "isolated-capture"}, now=clock.now,
@@ -74,8 +63,6 @@ async def test_slim2_choices_deliver_through_original_qq_transport_and_reopen_on
         assert repeated.authorized_action_ids == result.authorized_action_ids
         await app.drain_actions_once()
         assert http.authors == 1 and not reopened_capture.records
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("message,extra,capability", [
     ({"sticker_id": "qq-face:unknown"}, {}, "qq"),
@@ -89,7 +76,6 @@ async def test_slim2_keeps_permission_and_timing_reselection(
     tmp_path, monkeypatch, message, extra, capability,
 ):
     from companion_daemon.world_v2.expression_draft import TEXT_ONLY_EXPRESSION_CAPABILITIES
-
     capabilities = TEXT_ONLY_EXPRESSION_CAPABILITIES if capability == "text_only" else None
     http = _CurrentSlimHTTP(first_payload={**_slim(), "messages": [message], **extra})
     async with _application(
@@ -100,12 +86,9 @@ async def test_slim2_keeps_permission_and_timing_reselection(
         assert http.authors == 2, "invalid choice must reach the same role, not be silently fixed"
         actions = app.export_replay_evidence().projection.actions
         assert {a.kind for a in actions} <= {"reply", "followup"}
-
-
 def test_legacy_slim_stays_text_only_and_text_compile_is_identical():
     from companion_daemon.world_v2.character_interior.inbound_tool_contract import expand_atomic_slim_payload
     from companion_daemon.world_v2.present_prompt import compile_slim_consider_payload
-
     for messages in ([], ["hi"], [{"text": " hi "}], ["hi", "there"]):
         payload = {**_slim(), "messages": messages}
         assert compile_slim_consider_payload(payload) == compile_slim_consider_payload(payload, allow_nontext=True)
@@ -114,15 +97,12 @@ def test_legacy_slim_stays_text_only_and_text_compile_is_identical():
         with pytest.raises(ValueError, match="one slim consider object"):
             expand_atomic_slim_payload(wire, recall_allowed=True)
         assert expand_atomic_slim_payload(wire, recall_allowed=True, allow_nontext=True)["expression_draft"]["beats"]
-
-
 @pytest.mark.asyncio
 async def test_slim2_reopens_original_paid_slim_action_without_new_authorship(tmp_path, monkeypatch):
     http = _CurrentSlimHTTP(first_payload={**_slim(), "messages": ["原来选好的话"]})
     async with _application(tmp_path, monkeypatch, http, review_version="25") as app:
         first = await app.respond(_inbound())
         assert first.status == "action_authorized" and http.authors == 1
-        # Stop before dispatch; the accepted old-wire decision is durable.
     transport = _DeliveredTransport()
     async with _application(
         tmp_path, monkeypatch, http, tool_version="slim2", review_version="25", transport=transport,
@@ -135,8 +115,6 @@ async def test_slim2_reopens_original_paid_slim_action_without_new_authorship(tm
         await app.respond(_inbound())
         await app.drain_actions_once()
         assert http.authors == 1 and transport.bodies == ["原来选好的话"]
-
-
 def _slim(*, silent=False):
     return {
         "messages": [] if silent else list(BEATS),
@@ -144,8 +122,6 @@ def _slim(*, silent=False):
         "my_state": MY_STATE,
         "world_claims": [],
     }
-
-
 def test_structured_wait_preserves_the_same_authored_choice():
     from companion_daemon.world_v2.present_prompt import compile_slim_consider_payload
     flat = {**_slim(), 'waiting_for': '他说说高中印象深的事', 'wait': 3600,
@@ -153,8 +129,6 @@ def test_structured_wait_preserves_the_same_authored_choice():
     grouped = {**_slim(), 'waiting_for': flat['waiting_for'], 'wait': {
         'after_seconds': 3600, 'pressure_bp': 2500, 'importance_bp': 4500}}
     assert compile_slim_consider_payload(grouped) == compile_slim_consider_payload(flat)
-
-
 @pytest.mark.parametrize('change', [
     {'pressure_bp': 3000},
     {'wait': {'after_seconds': 3600, 'pressure_bp': 2500}},
@@ -166,17 +140,12 @@ def test_structured_wait_cannot_resolve_conflicts_or_fill_missing_choices(change
         'after_seconds': 3600, 'pressure_bp': 2500, 'importance_bp': 4500}, **change}
     with pytest.raises(ValueError):
         compile_slim_consider_payload(grouped)
-
-
 class _SlimHTTP:
-    """Answer the slim carrier, then the grounded review of what she chose."""
-
     def __init__(self, *, first_payload=None):
         self.requests = []
         self.first_payload = first_payload
         self.authors = 0
         self.reviews = 0
-
     async def __call__(self, request):
         body = json.loads(request.content)
         self.requests.append(body)
@@ -192,7 +161,6 @@ class _SlimHTTP:
             "result_kind": "decision",
             "payload_json": json.dumps(inner, ensure_ascii=False),
         })
-
     def _review(self, body):
         packet = json.loads(body["messages"][1]["content"])
         assert packet["contract"] == "visible-grounded-review.1"
@@ -215,8 +183,6 @@ class _SlimHTTP:
             }, ensure_ascii=False)}, "finish_reason": "stop"}],
             "usage": {"prompt_tokens": 100, "completion_tokens": 100, "total_tokens": 200},
         })
-
-
 class _CurrentSlimHTTP(_SlimHTTP):
     async def __call__(self, request):
         body = json.loads(request.content)
@@ -234,7 +200,6 @@ class _CurrentSlimHTTP(_SlimHTTP):
             Draft202012Validator(body['tools'][0]['function']['parameters']).validate(response)
             return _http_result(body, response)
         return await super().__call__(request)
-
 @asynccontextmanager
 async def _application(
     tmp_path, monkeypatch, handler, *, tool_version="slim", review_version="24",
@@ -278,16 +243,12 @@ async def _application(
     finally:
         app.close()
         await __import__("asyncio").gather(*(model.aclose() for model in models))
-
-
 def _proposals(evidence):
     return [
         json.loads(row.event.payload()["candidate_json"])
         for row in evidence.events
         if row.event.event_type == "ProposalRecorded"
     ]
-
-
 @pytest.mark.asyncio
 async def test_slim_carrier_authors_the_same_decision_and_delivers_every_bubble(
     tmp_path, monkeypatch
@@ -297,28 +258,17 @@ async def test_slim_carrier_authors_the_same_decision_and_delivers_every_bubble(
         outcome = await app.respond(_inbound())
         evidence = app.export_replay_evidence()
         assert (await app.drain_actions_once()).status == "settled"
-
     assert outcome.status == "action_authorized", outcome
     assert handler.authors == 1 and handler.reviews == 1
     body = handler.requests[0]
     assert body["tool_choice"]["function"]["name"] == "character_inbound_initial_slim"
-    # The carrier itself is the whole provider schema.
     assert len(json.dumps(body["tools"], ensure_ascii=False)) < 1_500
     assert len(evidence.projection.actions) == len(BEATS)
     assert tuple(item.text for item in evidence.projection.stored_message_payloads) == BEATS
-
-
 def test_slim_carrier_keeps_her_words_and_supplies_only_the_mechanical_siblings():
-    """Her reading, her feeling, her bubbles and her timing are hers.
-
-    Everything the host adds is the envelope: the contract constant, the beat
-    modality, the bounded-rationale copies and the always-empty source list.
-    """
-
     from companion_daemon.world_v2.character_interior.inbound_tool_contract import (
         expand_atomic_slim_payload,
     )
-
     compiled = expand_atomic_slim_payload(
         {"result_kind": "decision", "payload_json": json.dumps(_slim(), ensure_ascii=False)},
         recall_allowed=True,
@@ -342,8 +292,6 @@ def test_slim_carrier_keeps_her_words_and_supplies_only_the_mechanical_siblings(
     assert silent["expression_draft"]["timing_choice"] == "silent"
     assert silent["expression_draft"]["beats"] == []
     assert appraisal["affect"] == "no_change"
-
-
 @pytest.mark.asyncio
 async def test_slim_carrier_keeps_silence_a_real_choice(tmp_path, monkeypatch):
     handler = _SlimHTTP(first_payload=_slim(silent=True))
@@ -354,8 +302,6 @@ async def test_slim_carrier_keeps_silence_a_real_choice(tmp_path, monkeypatch):
     assert handler.reviews == 0
     assert evidence.projection.actions == ()
     assert evidence.projection.stored_message_payloads == ()
-
-
 @pytest.mark.asyncio
 async def test_invalid_slim_payload_uses_the_existing_bounded_same_role_correction(
     tmp_path, monkeypatch
@@ -372,22 +318,16 @@ async def test_invalid_slim_payload_uses_the_existing_bounded_same_role_correcti
     assert "meaning_of_this" in corrected, "the exact slim failure must reach her"
     assert outcome.status == "action_authorized", outcome
     assert tuple(item.text for item in evidence.projection.stored_message_payloads) == BEATS
-
-
 def test_slim_carrier_rejects_the_schema_reference_options():
     from companion_daemon.world_v2.character_interior.inbound_tool_contract import InboundToolContracts
-
     with pytest.raises(ValueError, match="schema-reference"):
         InboundToolContracts().contract_for(
             phase="initial", transport="atomic", atomic_envelope_version="slim",
             capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES, recall_allowed=True,
             use_schema_references=True,
         )
-
-
 def test_slim_carrier_is_far_smaller_than_the_strict_dual_draft_schema():
     from companion_daemon.world_v2.character_interior.inbound_tool_contract import InboundToolContracts
-
     contracts = InboundToolContracts()
     sizes = {}
     for version in ("3", "slim"):
@@ -398,18 +338,9 @@ def test_slim_carrier_is_far_smaller_than_the_strict_dual_draft_schema():
         )
         sizes[version] = len(json.dumps(contract.provider_tools, ensure_ascii=False))
     assert sizes["slim"] * 20 < sizes["3"], sizes
-
-
 def test_author_snapshot_uses_the_lossless_string_view_without_touching_echoed_ids():
-    """The provider copy interns repeated handles; the pinned tree is unchanged.
-
-    The ids she must choose and echo live in appraisal_affect_hard_boundaries,
-    which must stay plain, and unpacking must restore the exact original.
-    """
-
     from companion_daemon.world_v2.character_interior.inbound_author import _shared_string_snapshot
     from companion_daemon.world_v2.shared_string_view import unpack_shared_strings
-
     handle = "appraisal:compiled:" + "a" * 64
     snapshot = {
         "contract": "inner-life-snapshot.2",
@@ -426,17 +357,12 @@ def test_author_snapshot_uses_the_lossless_string_view_without_touching_echoed_i
     assert unpack_shared_strings(packed["materials"]) == snapshot["materials"]
     assert packed["materials"]["strings"], packed
     assert all(len(text) >= 72 for text in packed["materials"]["strings"].values())
-
-    # A snapshot with nothing worth interning keeps its original shape.
     small = {"contract": "inner-life-snapshot.2", "materials": {"affect": []}}
     assert _shared_string_snapshot(small) is small
     assert _shared_string_snapshot(None) is None
-
-
 def test_correction_and_echoed_ids_stay_plain_next_to_the_packed_materials():
     from companion_daemon.world_v2.character_interior.inbound_author import _shared_string_snapshot
     from companion_daemon.world_v2.shared_string_view import unpack_shared_strings
-
     handle = "interaction-act:compiled:" + "b" * 64
     snapshot = {
         "contract": "inner-life-snapshot.2",
@@ -451,18 +377,8 @@ def test_correction_and_echoed_ids_stay_plain_next_to_the_packed_materials():
     assert {k: v for k, v in packed.items() if k != "materials"} == {
         k: v for k, v in snapshot.items() if k != "materials"
     }
-
-
 def test_slim_instruction_still_names_every_field_and_the_scope_boundary():
-    """A prompt edit must not silently drop a decision surface.
-
-    The skinny instruction is where she learns the slim object. Keep every key
-    the compiler accepts, the required separation of reading and feeling, the
-    silence/later rule, and the scope boundary that one real first draft missed.
-    """
-
     from companion_daemon.world_v2.present_prompt import SLIM_CONSIDER_KEYS, slim_consider_instruction
-
     text = slim_consider_instruction()
     optional = SLIM_CONSIDER_KEYS - {"messages", "meaning_of_this", "my_state"}
     missing = sorted(key for key in optional if key not in text)
@@ -474,25 +390,14 @@ def test_slim_instruction_still_names_every_field_and_the_scope_boundary():
         assert required in text, required
     assert "不要写成 current_world" in text
     assert len(text) < 9_000, len(text)
-
-
 def test_choice_bearing_materials_stay_literal_for_the_role_to_copy_back():
-    """A real turn wrote photo="@s:28" because a candidate ref was interned.
-
-    Anything she may choose and hand back must survive the provider copy as a
-    literal. Descriptive blocks keep their view; the round trip still holds.
-    """
-
     from companion_daemon.world_v2.character_interior.inbound_author import (
         _shared_string_snapshot,
     )
     from companion_daemon.world_v2.shared_string_view import unpack_shared_strings
-
     handle = "appraisal:compiled:" + "d" * 64
     other = "affect:compiled:" + "f" * 64
     candidate = "event:character-media-candidate:" + "e" * 64
-    # The descriptive block must be large enough that the view actually engages;
-    # otherwise it correctly declines and the case proves nothing.
     rows = [[handle, other] for _ in range(12)]
     snapshot = {
         "contract": "inner-life-snapshot.2",
@@ -505,14 +410,11 @@ def test_choice_bearing_materials_stay_literal_for_the_role_to_copy_back():
     materials = packed["materials"]
     assert materials["contract"] == "shared-string-view.1"
     assert materials["strings"], "descriptive state should still be interned"
-    # The candidate ref is literal in what the model reads.
     import json
     assert candidate in json.dumps(materials["value"]["moments_i_can_share"], ensure_ascii=False)
     assert not any(token in json.dumps(materials["value"]["moments_i_can_share"])
                    for token in materials["strings"])
     assert unpack_shared_strings(materials) == snapshot["materials"]
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("context_profile", ["full", "bounded"])
 async def test_current_v25_slim_prompt_is_bound_through_http_acceptance_and_replay(tmp_path, monkeypatch, context_profile):
@@ -522,11 +424,9 @@ async def test_current_v25_slim_prompt_is_bound_through_http_acceptance_and_repl
     from companion_daemon.world_v2.visible_source_runtime import verify_recorded_candidate
     from companion_daemon.world_v2.visible_review_evidence_storage import read_review_evidence
     original = fixture._InboundCharacterAuthor
-
     def author(**kwargs):
         kwargs['visible_source_review_version'] = '25'
         return original(**kwargs)
-
     monkeypatch.setattr(fixture, '_InboundCharacterAuthor', author)
     if context_profile == "bounded":
         from companion_daemon.world_v2 import reference_wire
@@ -534,9 +434,6 @@ async def test_current_v25_slim_prompt_is_bound_through_http_acceptance_and_repl
         original_view = reference_wire.prepare_reference_view
         monkeypatch.setattr(reference_wire, 'prepare_reference_view', lambda value: original_view(
             bounded_inbound_context(value) if 'expression_hard_boundaries' in value else value))
-
-
-
     http = _CurrentSlimHTTP()
     async with fixture._application(tmp_path, monkeypatch, http) as app:
         result = await app.respond(_inbound())
@@ -554,11 +451,8 @@ async def test_current_v25_slim_prompt_is_bound_through_http_acceptance_and_repl
         assert carrier['messages'] == http.requests[0]['messages']
         proposal = next(p for p in evidence.projection.proposal_audits if p.proposal_kind=='decision')
         assert verify_recorded_candidate(audit=proposal, model_result_audits=evidence.projection.model_result_audits)
-
-
 def test_slim_claim_reference_sets_preserve_words_and_unknown_refs():
     from companion_daemon.world_v2.present_prompt import compile_slim_consider_payload
-
     value = _slim()
     value['world_claims'] = [{
         'claim_text': '那次生日歌唱乱了', 'scope': 'past_world',

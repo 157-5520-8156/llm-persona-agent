@@ -1,20 +1,11 @@
-"""Native fictional source -> reproducible actor archive. No model review verdict.
-
-The source author declares scenes, knowledge and links. Code only compiles those
-declarations under existing history/actor/time authority, retaining world-only prose.
-"""
 from __future__ import annotations
-
 import json
-
 from datetime import datetime, timedelta
 from functools import lru_cache
 from itertools import pairwise
 from typing import Literal
 from zoneinfo import ZoneInfo
-
 from pydantic import Field, TypeAdapter, ValidationInfo, field_validator, model_validator
-
 from .schema_core import FrozenModel, PrivacyClass
 from .character_prehistory import (
     HistoricalEntity, PrehistoryArchiveDocument, PrehistoryRecord, PrehistoryCompilationReceipt,
@@ -24,13 +15,9 @@ from .prehistory_story import PrehistoryStoryStructure, StoryMaterialBlock, Preh
 from .prehistory_authoring import PrehistoryAuthoringBrief
 from .story_import import bind_context_from_brief
 from .story_episode import StoryEpisode, validate_episode_basis
-
-
 class NativeStoryLine(FrozenModel):
     line_id: str = Field(pattern=r'^[a-z0-9][a-z0-9._-]*$', max_length=100)
     title: str = Field(min_length=1, max_length=200)
-
-
 class NativeStoryBlock(FrozenModel):
     block_id: str = Field(pattern=r'^[a-z0-9][a-z0-9._-]*$', max_length=100)
     kind: Literal['event', 'historical_interpretation', 'background', 'intention']
@@ -42,26 +29,18 @@ class NativeStoryBlock(FrozenModel):
     known_from: datetime | None = None
     known_until: datetime | None = None
     privacy_class: PrivacyClass
-
     @model_validator(mode='before')
     @classmethod
     def normalize_explicit_reflection_alias(cls, value):
-        # One exact protocol alias, corroborated by the declared knowledge
-        # mode. No prose classification and no widening of actor ownership.
         if isinstance(value, dict) and value.get('kind') == value.get('knowledge') == 'self_reflection':
             return {**value, 'kind': 'historical_interpretation'}
         return value
-
     @field_validator('known_from', 'known_until', mode='before')
     @classmethod
     def acquisition_json_datetime(cls, value, info: ValidationInfo):
-        # The alias before-validator exposes a Python dictionary to the strict
-        # nullable datetime union. Restore only JSON's documented datetime
-        # parsing; Python-mode strings and timezone/boundary checks stay strict.
         if info.mode == 'json' and isinstance(value, str):
             return TypeAdapter(datetime).validate_json(json.dumps(value), strict=True)
         return value
-
     @model_validator(mode='after')
     def complete_acquisition(self):
         if (self.known_from is None) != (self.known_until is None):
@@ -75,8 +54,6 @@ class NativeStoryBlock(FrozenModel):
         if self.knowledge == 'self_reflection' and self.kind != 'historical_interpretation':
             raise ValueError('self reflection must retain its interpretation kind')
         return self
-
-
 class NativeStoryScene(FrozenModel):
     event_ref: str = Field(pattern=r'^event:[a-z0-9][a-z0-9:._-]*$', max_length=200)
     title: str = Field(min_length=1, max_length=200)
@@ -85,7 +62,6 @@ class NativeStoryScene(FrozenModel):
     line_refs: tuple[str, ...] = Field(min_length=1, max_length=8)
     participant_refs: tuple[str, ...] = Field(max_length=32)
     blocks: tuple[NativeStoryBlock, ...] = Field(min_length=1, max_length=8)
-
     @model_validator(mode='after')
     def occurrence_is_bounded(self):
         if (self.occurred_from is None) != (self.occurred_until is None):
@@ -95,16 +71,12 @@ class NativeStoryScene(FrozenModel):
         if len(set(self.line_refs)) != len(self.line_refs) or len(set(self.participant_refs)) != len(self.participant_refs):
             raise ValueError('scene references must be unique')
         return self
-
-
 class NativeStoryLink(FrozenModel):
     left_block_id: str
     right_block_id: str
     relation_kind: StoryRelationKind
     bridge_source_quote: str | None = Field(default=None, min_length=1, max_length=1100,
         description='Optional exact quote. The authored typed relation itself is source; compiler binds endpoint text when null.')
-
-
 class NativeLegacyLink(FrozenModel):
     new_block_id: str
     prior_record_id: str
@@ -113,8 +85,6 @@ class NativeLegacyLink(FrozenModel):
     relation_kind: StoryRelationKind
     old_is_left: bool = Field(default=True,
         description='True orders the prior record before the new block; false orders the new block before the prior record.')
-
-
 class NativeStorySource(FrozenModel):
     contract: Literal['native-story-source.1', 'native-story-source.2'] = 'native-story-source.1'
     episodes: tuple[StoryEpisode, ...] = Field(default=(), max_length=32, exclude_if=lambda v: not v)
@@ -130,7 +100,6 @@ class NativeStorySource(FrozenModel):
     links: tuple[NativeStoryLink, ...] = Field(max_length=512)
     legacy_links: tuple[NativeLegacyLink, ...] = Field(max_length=128)
     open_questions: tuple[str, ...] = Field(max_length=64)
-
     @model_validator(mode='after')
     def identities_and_knowledge_are_explicit(self):
         if self.episodes and self.contract != 'native-story-source.2':
@@ -162,18 +131,6 @@ class NativeStorySource(FrozenModel):
             if edge.new_block_id not in blocks or (edge.bridge_source_quote is not None and edge.bridge_source_quote not in blocks[edge.new_block_id].text):
                 raise ValueError('native legacy bridge is absent from its new source')
         return self
-
-
-class NativeStoryBatch(FrozenModel):
-    """A source author's bounded addition; host binds identity and provenance."""
-    episodes: tuple[StoryEpisode, ...] = Field(default=(), max_length=8, exclude_if=lambda v: not v)
-    entities: tuple[HistoricalEntity, ...] = Field(max_length=16)
-    scenes: tuple[NativeStoryScene, ...] = Field(min_length=1, max_length=20)
-    links: tuple[NativeStoryLink, ...] = Field(max_length=64)
-    legacy_links: tuple[NativeLegacyLink, ...] = Field(max_length=32)
-    open_questions: tuple[str, ...] = Field(max_length=16)
-
-
 def _compile_document(source, brief, archive_id):
     source = NativeStorySource.model_validate_json(source.model_dump_json())
     brief = PrehistoryAuthoringBrief.model_validate_json(brief.model_dump_json())
@@ -312,16 +269,6 @@ def _compile_document(source, brief, archive_id):
         entities=tuple(sorted(entities.values(), key=lambda e: e.entity_ref)), episodes=source.episodes,
         records=tuple(sorted(records.values(), key=lambda r: r.record_id)))
     return bind_context_from_brief(document, brief, cross_story_links=tuple(cross))
-
-
-def compile_native_story(source, *, brief, archive_id):
-    document = _compile_document(source, brief, archive_id)
-    receipt = PrehistoryCompilationReceipt(compiler_version=('native-story-compiler.2' if source.contract == 'native-story-source.2' else 'native-story-compiler.1'), manifest_hash=digest(document.manifest()),
-        source_hash=digest(source), context_hash=digest(brief), source_authored_at=source.authored_at,
-        source_json=source.model_dump_json(), context_json=brief.model_dump_json())
-    return CompiledPrehistoryArchive(document=document, compilation=receipt)
-
-
 @lru_cache(maxsize=32)
 def validate_compilation(manifest, receipt):
     source = NativeStorySource.model_validate_json(receipt.source_json)

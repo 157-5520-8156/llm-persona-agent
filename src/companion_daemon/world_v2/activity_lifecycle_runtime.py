@@ -1,11 +1,7 @@
-"""Durable proposal and accepted-effect lane for Life Ecology activities."""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
-
 from .accepted_ledger_batch import AcceptedLedgerBatchHandle, AcceptedLedgerBatchIssuer
 from .activity_lifecycle_acceptance_manifest import (
     build_activity_lifecycle_acceptance_manifest,
@@ -17,62 +13,38 @@ from .event_identity import domain_idempotency_key
 from .ledger import LedgerPort
 from .life_ecology_contract import life_ecology_trigger_id
 from .schemas import CommitResult, ProjectionCursor, WorldEvent
-
-
 _CONTRACT = "activity-lifecycle-runtime.1"
-
-
 def _canonical(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(_canonical(value).encode("utf-8")).hexdigest()
-
-
 class ActivityLifecycleRuntimeError(ValueError):
     def __init__(self, code: str) -> None:
         self.code = f"activity_lifecycle_runtime.{code}"
         super().__init__(self.code)
-
-
 def proposal_event_id(*, proposal_id: str) -> str:
     return "event:activity-lifecycle-proposal:" + _digest(
         {"contract": _CONTRACT, "proposal_id": proposal_id}
     )
-
-
 def acceptance_event_id(*, world_id: str, proposal_id: str, change_id: str) -> str:
     return "event:activity-lifecycle-acceptance:" + _digest(
         {"world_id": world_id, "proposal_id": proposal_id, "change_id": change_id}
     )
-
-
 def effect_event_id(*, world_id: str, proposal_id: str, change_id: str) -> str:
     return "event:activity-lifecycle-effect:" + _digest(
         {"world_id": world_id, "proposal_id": proposal_id, "change_id": change_id}
     )
-
-
 class ActivityLifecycleProposalRecord:
-    """Result of appending one typed proposal audit at an exact cursor."""
-
     __slots__ = ("proposal", "proposal_event_ref", "proposal_event_payload_hash", "commit")
-
     def __init__(self, *, proposal: ActivityLifecycleProposal, proposal_event_ref: str,
                  proposal_event_payload_hash: str, commit: CommitResult) -> None:
         self.proposal = proposal
         self.proposal_event_ref = proposal_event_ref
         self.proposal_event_payload_hash = proposal_event_payload_hash
         self.commit = commit
-
-
 class ActivityLifecycleProposalRecorder:
-    """Append only a reducer-verified proposal; it cannot accept an effect."""
-
     def __init__(self, *, ledger: LedgerPort) -> None:
         self._ledger = ledger
-
     def record(
         self,
         *,
@@ -128,14 +100,11 @@ class ActivityLifecycleProposalRecorder:
             proposal_event_payload_hash=event.payload_hash,
             commit=commit,
         )
-
-
 class _PinnedActivityLifecycleProposal:
     __slots__ = (
         "__proposal", "__event", "__cursor", "__inherited_matrix_policy_refs",
         "__issuer",
     )
-
     def __init__(self, *, proposal: ActivityLifecycleProposalRecordedPayload, event: WorldEvent,
                  cursor: ProjectionCursor, inherited_matrix_policy_refs: tuple[str, ...],
                  issuer: object) -> None:
@@ -144,24 +113,16 @@ class _PinnedActivityLifecycleProposal:
         self.__cursor = cursor
         self.__inherited_matrix_policy_refs = inherited_matrix_policy_refs
         self.__issuer = issuer
-
     def issued_by(self, issuer: object) -> bool:
         return self.__issuer is issuer
-
     def __reduce__(self) -> object:
         raise TypeError("pinned activity lifecycle proposal cannot be serialized")
-
-
 class ActivityLifecycleProposalAuthorityReader:
-    """Pin a persisted proposal and re-check replay-local source authority."""
-
     def __init__(self, *, ledger: LedgerPort) -> None:
         self._ledger = ledger
         self._issuer = object()
-
     def owns(self, handle: _PinnedActivityLifecycleProposal) -> bool:
         return type(handle) is _PinnedActivityLifecycleProposal and handle.issued_by(self._issuer)
-
     def pin(
         self, *, cursor: ProjectionCursor, proposal_event_ref: str
     ) -> _PinnedActivityLifecycleProposal:
@@ -213,10 +174,7 @@ class ActivityLifecycleProposalAuthorityReader:
             inherited_matrix_policy_refs=inherited_matrix_policy_refs,
             issuer=self._issuer,
         )
-
     def _matrix_policy_refs(self, *, projection, plan) -> tuple[str, ...]:  # type: ignore[no-untyped-def]
-        """Carry only exact, already-accepted matrix coordinates forward."""
-
         origin = getattr(plan, "authority_origin", None)
         if origin is None:
             return ()
@@ -247,16 +205,11 @@ class ActivityLifecycleProposalAuthorityReader:
             item for item in policy_refs
             if isinstance(item, str) and item.startswith("matrix:")
         }))
-
-
 class ActivityLifecycleAtomicRecorder:
-    """Create the only accepted batch that may materialize a scheduler transition."""
-
     def __init__(self, *, reader: ActivityLifecycleProposalAuthorityReader,
                  batch_issuer: AcceptedLedgerBatchIssuer) -> None:
         self._reader = reader
         self._batch_issuer = batch_issuer
-
     def prepare_batch(
         self,
         *,
@@ -372,20 +325,14 @@ class ActivityLifecycleAtomicRecorder:
                 {"cursor": cursor.model_dump(mode="json"), "manifest_hash": manifest.manifest_hash}
             ),
         )
-
-
 class ActivityLifecycleAcceptanceRuntime:
-    """Production-facing pin/accept API over the accepted-ledger capability."""
-
     def __init__(self, *, ledger: LedgerPort, batch_issuer: AcceptedLedgerBatchIssuer) -> None:
         self.ledger = ledger
         self._reader = ActivityLifecycleProposalAuthorityReader(ledger=ledger)
         self._recorder = ActivityLifecycleAtomicRecorder(reader=self._reader, batch_issuer=batch_issuer)
-
     def pin_proposal(self, *, cursor: ProjectionCursor,
                      proposal_event_ref: str) -> _PinnedActivityLifecycleProposal:
         return self._reader.pin(cursor=cursor, proposal_event_ref=proposal_event_ref)
-
     def accept(
         self, *, handle: _PinnedActivityLifecycleProposal, actor: str, source: str,
         logical_time: datetime, created_at: datetime, trace_id: str, correlation_id: str,
@@ -396,8 +343,6 @@ class ActivityLifecycleAcceptanceRuntime:
             created_at=created_at, trace_id=trace_id, correlation_id=correlation_id,
         )
         return self.ledger.commit_accepted(batch, expected_cursor=cursor)
-
-
 __all__ = [
     "ActivityLifecycleAcceptanceRuntime",
     "ActivityLifecycleAtomicRecorder",

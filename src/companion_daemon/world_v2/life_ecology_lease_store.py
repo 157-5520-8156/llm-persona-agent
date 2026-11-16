@@ -1,26 +1,13 @@
-"""Durable, disposable claim/lease/due overlay for Life Ecology.
-
-Claim, lease, retry and silent (no-new-fact) completions live here rather than
-on the immutable ledger.  Semantic outcomes still finish through the ledger
-TriggerProcess path so historical replay and schedule projection stay intact.
-"""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 from datetime import datetime
 from threading import RLock
 from typing import Literal
 from weakref import WeakKeyDictionary
-
 import sqlite3
 from pathlib import Path
-
 from .sqlite_coordination import configure_shared_sqlite_connection, sqlite_write_lock
-
-
 LifeEcologyLeaseState = Literal["claimed", "completed"]
-
 SILENT_LIFE_ECOLOGY_OUTCOMES = frozenset(
     {
         "idle",
@@ -30,8 +17,6 @@ SILENT_LIFE_ECOLOGY_OUTCOMES = frozenset(
         "cooldown",
     }
 )
-
-
 @dataclass(frozen=True, slots=True)
 class LifeEcologyLeaseRecord:
     world_id: str
@@ -45,23 +30,17 @@ class LifeEcologyLeaseRecord:
     expires_at: datetime
     state: LifeEcologyLeaseState
     outcome: str | None = None
-
-
 @dataclass(frozen=True, slots=True)
 class LifeEcologyScheduleOverlay:
     world_id: str
     next_consideration_at: datetime | None
     last_silent_outcome: str | None
     last_completed_at: datetime | None
-
-
 class LifeEcologyLeaseStore:
     def get(self, trigger_id: str) -> LifeEcologyLeaseRecord | None:
         raise NotImplementedError
-
     def overlay(self) -> LifeEcologyScheduleOverlay | None:
         raise NotImplementedError
-
     def occupy(
         self,
         *,
@@ -69,7 +48,6 @@ class LifeEcologyLeaseStore:
         logical_time: datetime,
     ) -> tuple[str, LifeEcologyLeaseRecord]:
         raise NotImplementedError
-
     def complete(
         self,
         *,
@@ -79,23 +57,18 @@ class LifeEcologyLeaseStore:
         next_consideration_at: datetime | None,
     ) -> None:
         raise NotImplementedError
-
-
 class InMemoryLifeEcologyLeaseStore(LifeEcologyLeaseStore):
     def __init__(self, *, world_id: str) -> None:
         self._world_id = world_id
         self._lock = RLock()
         self._leases: dict[str, LifeEcologyLeaseRecord] = {}
         self._overlay: LifeEcologyScheduleOverlay | None = None
-
     def get(self, trigger_id: str) -> LifeEcologyLeaseRecord | None:
         with self._lock:
             return self._leases.get(trigger_id)
-
     def overlay(self) -> LifeEcologyScheduleOverlay | None:
         with self._lock:
             return self._overlay
-
     def occupy(
         self,
         *,
@@ -116,7 +89,6 @@ class InMemoryLifeEcologyLeaseStore(LifeEcologyLeaseStore):
                 return "joined", current
             self._leases[record.trigger_id] = record
             return "owned", record
-
     def complete(
         self,
         *,
@@ -149,8 +121,6 @@ class InMemoryLifeEcologyLeaseStore(LifeEcologyLeaseStore):
                     last_silent_outcome=outcome,
                     last_completed_at=completed_at,
                 )
-
-
 _LEASE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS world_v2_life_ecology_leases (
     world_id TEXT NOT NULL,
@@ -167,7 +137,6 @@ CREATE TABLE IF NOT EXISTS world_v2_life_ecology_leases (
     PRIMARY KEY (world_id, trigger_id)
 )
 """
-
 _OVERLAY_SCHEMA = """
 CREATE TABLE IF NOT EXISTS world_v2_life_ecology_schedule_overlay (
     world_id TEXT PRIMARY KEY,
@@ -176,12 +145,8 @@ CREATE TABLE IF NOT EXISTS world_v2_life_ecology_schedule_overlay (
     last_completed_at TEXT
 )
 """
-
-
 def _parse_datetime(value: str) -> datetime:
     return datetime.fromisoformat(value)
-
-
 class SQLiteLifeEcologyLeaseStore(LifeEcologyLeaseStore):
     def __init__(self, *, path: str | Path, world_id: str) -> None:
         if not world_id:
@@ -197,7 +162,6 @@ class SQLiteLifeEcologyLeaseStore(LifeEcologyLeaseStore):
             configure_shared_sqlite_connection(self._connection)
             self._connection.execute(_LEASE_SCHEMA)
             self._connection.execute(_OVERLAY_SCHEMA)
-
     def get(self, trigger_id: str) -> LifeEcologyLeaseRecord | None:
         with self._lock:
             row = self._connection.execute(
@@ -225,7 +189,6 @@ class SQLiteLifeEcologyLeaseStore(LifeEcologyLeaseStore):
             state=str(row[9]),  # type: ignore[arg-type]
             outcome=None if row[10] is None else str(row[10]),
         )
-
     def overlay(self) -> LifeEcologyScheduleOverlay | None:
         with self._lock:
             row = self._connection.execute(
@@ -247,7 +210,6 @@ class SQLiteLifeEcologyLeaseStore(LifeEcologyLeaseStore):
             last_silent_outcome=None if row[2] is None else str(row[2]),
             last_completed_at=completed,
         )
-
     def occupy(
         self,
         *,
@@ -297,7 +259,6 @@ class SQLiteLifeEcologyLeaseStore(LifeEcologyLeaseStore):
                 ),
             )
             return "owned", record
-
     def complete(
         self,
         *,
@@ -345,11 +306,7 @@ class SQLiteLifeEcologyLeaseStore(LifeEcologyLeaseStore):
                         completed_at.isoformat(),
                     ),
                 )
-
-
 _MEMORY_STORES: WeakKeyDictionary[object, InMemoryLifeEcologyLeaseStore] = WeakKeyDictionary()
-
-
 def lease_store_for_ledger(ledger: object) -> LifeEcologyLeaseStore:
     world_id = str(getattr(ledger, "world_id"))
     path = getattr(ledger, "_database_path", None)

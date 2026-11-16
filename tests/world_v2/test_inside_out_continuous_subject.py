@@ -1,14 +1,9 @@
-"""Regression tests for the Inside-Out Continuous Subject architecture."""
-
 from __future__ import annotations
-
 from datetime import UTC, datetime, timedelta
 import hashlib
 import json
 from types import SimpleNamespace
-
 import pytest
-
 from companion_daemon.world_v2.character_interior.background_route import (
     BACKGROUND_CHARACTER_PURPOSES,
 )
@@ -43,14 +38,10 @@ from companion_daemon.world_v2.qq_ingress_policy import (
     MemoryQQIngressStore,
     QQIngressFragment,
 )
-
-
 def test_activity_lifecycle_choice_stays_on_primary_character_model() -> None:
     assert "activity_lifecycle_choice" not in BACKGROUND_CHARACTER_PURPOSES
     assert "life_development_choice" not in BACKGROUND_CHARACTER_PURPOSES
     assert "media_selection" not in BACKGROUND_CHARACTER_PURPOSES
-
-
 def test_compile_chat_disclosure_ledger_builds_continuous_inner_stream() -> None:
     speaking_inbound_proposal = {
         "private_turn_state": {
@@ -92,14 +83,12 @@ def test_compile_chat_disclosure_ledger_builds_continuous_inner_stream() -> None
             ),
         ),
     )
-
     ledger = compile_chat_disclosure_ledger(projection)
     assert len(ledger.recent_inner_stream) == 2
     assert all("不应越过边界" not in item for item in ledger.recent_inner_stream)
     assert ledger.recent_inner_stream[0].startswith("[未开口]台阶已经递过了")
     assert ledger.recent_inner_stream[1].startswith("[未开口]看到他发来半截话")
     assert len(ledger.recent_inner_stream[1]) <= 95
-
     snapshot = compile_inner_life_snapshot(
         {
             "world_id": "world:stream-test",
@@ -152,14 +141,11 @@ def test_compile_chat_disclosure_ledger_builds_continuous_inner_stream() -> None
         assert "刚刚延续的心绪：" in lived
         assert "[未开口]台阶已经递过了" in lived
         assert "我们平时的相处默契：他吐槽烦心事的时候不喜欢听大道理" in lived
-
         bounded = bounded_inbound_context({"inner_life_snapshot": view})
         atlas = bounded["context_window"]["core_life_atlas"]
         milestones = atlas.get("shared_history_and_relationship_milestones", [])
         assert any("嘴上常互损但心里挺护短" in item for item in milestones)
         assert any("不喜欢听大道理" in item for item in milestones)
-
-
 def test_split_lived_moment_clauses_preserves_internal_semicolons_and_readings() -> None:
     lived = (
         "今天已经过的：上午去图书馆还了书；中午吃了牛肉面。"
@@ -172,7 +158,6 @@ def test_split_lived_moment_clauses_preserves_internal_semicolons_and_readings()
     assert "平时对他的了解与喜好印象：嘴硬心软｜不爱喝甜腻奶茶" in clauses
     assert "我们平时的相处默契：遇到烦心事先同仇敌忾" in clauses
     assert "刚刚延续的心绪：刚看他发来吐槽 ➔ [未开口]先等他把话说完" in clauses
-
     presented = present_context_evidence(
         {
             "inner_life_snapshot": {
@@ -199,14 +184,11 @@ def test_split_lived_moment_clauses_preserves_internal_semicolons_and_readings()
     assert "我们平时的相处默契：遇到烦心事先同仇敌忾" in current_moment
     assert "刚刚延续的心绪：" in current_moment
     assert "今天已经过的：" not in current_moment
-
-
 def test_silence_appraisal_opportunity_checks_opened_at_not_old_receipt_time(monkeypatch) -> None:
     monkeypatch.setenv("WORLD_V2_PRIVATE_IMPRESSION_MIN_INTERVAL_SECONDS", "60")
     sent_at = datetime(2026, 8, 16, 10, 0, tzinfo=UTC)
     opened_at = sent_at + timedelta(hours=4)
     now = opened_at + timedelta(minutes=15)
-
     world_id = "world:silence-test"
     trigger_id = "silence-stage:act-1:4h"
     digest_hex = hashlib.sha256(
@@ -218,11 +200,9 @@ def test_silence_appraisal_opportunity_checks_opened_at_not_old_receipt_time(mon
         ).encode("utf-8")
     ).hexdigest()
     opened_event_id = f"event:silence-appraisal:opened:{digest_hex}"
-
     from companion_daemon.world_v2.character_interior.run_result import (
         CausalOpportunityPolicy,
     )
-
     receipt_event = SimpleNamespace(
         event_id="event:receipt:1",
         event_type="ExecutionReceiptRecorded",
@@ -261,14 +241,10 @@ def test_silence_appraisal_opportunity_checks_opened_at_not_old_receipt_time(mon
         processes=(process,),
         projection=projection,
     )
-
-
 def test_eligible_text_allows_life_intent_and_relationship_commitment() -> None:
     from companion_daemon.world_v2.proposal_envelope import DecisionProposal
-
     class _MockDecisionProposal(DecisionProposal):
         pass
-
     base_payload = SimpleNamespace(
         value=lambda: {"beat_drafts": [{"content_type": "text/plain", "inline_text": "好呀"}]}
     )
@@ -288,7 +264,6 @@ def test_eligible_text_allows_life_intent_and_relationship_commitment() -> None:
         ),
     )
     assert eligible_text(proposal)
-
     disallowed = object.__new__(_MockDecisionProposal)
     object.__setattr__(
         disallowed,
@@ -304,8 +279,6 @@ def test_eligible_text_allows_life_intent_and_relationship_commitment() -> None:
         ),
     )
     assert not eligible_text(disallowed)
-
-
 def test_paid_private_impression_draft_uses_durable_confidence() -> None:
     draft = compile_paid_private_impression_draft(
         reflection_summary="他每次遇到加班破事都先拿玩笑垫一句。",
@@ -315,8 +288,6 @@ def test_paid_private_impression_draft_uses_durable_confidence() -> None:
     )
     assert draft is not None
     assert draft.confidence_bp == 6_800
-
-
 def test_multi_bubble_qq_ingress_exposes_inbound_bubbles() -> None:
     now = datetime(2026, 8, 16, 12, 0, tzinfo=UTC)
     store = MemoryQQIngressStore()
@@ -343,7 +314,6 @@ def test_multi_bubble_qq_ingress_exposes_inbound_bubbles() -> None:
     batch = store.claim_due(now=now + timedelta(seconds=10))
     assert batch is not None
     assert batch.metadata.get("inbound_bubbles") == ["我刚打完密室出来", "腿都跑软了"]
-
     trig = TriggerMessage(
         event_ref="event:obs:1",
         event_payload_hash="sha256:" + "a" * 64,
@@ -357,16 +327,12 @@ def test_multi_bubble_qq_ingress_exposes_inbound_bubbles() -> None:
     )
     dumped = trig.model_dump(mode="json")
     assert dumped["inbound_bubbles"] == ["我刚打完密室出来", "腿都跑软了"]
-
-
 @pytest.mark.asyncio
 async def test_multi_head_affect_update_resolves_latest_matching_head_by_dimension() -> None:
     from companion_daemon.world_v2.deliberation import ModelInput, ModelRoute
     from companion_daemon.world_v2.proposal_envelope import ProposalEvidenceRef
-
     class _TwoHeadUpdateProvider:
         model = "two-head-update-test"
-
         async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
             del messages, temperature
             return json.dumps(
@@ -398,7 +364,6 @@ async def test_multi_head_affect_update_resolves_latest_matching_head_by_dimensi
                 },
                 ensure_ascii=False,
             )
-
     req_context = {
         "world_revision": 4,
         "inner_life_snapshot": {
@@ -495,8 +460,6 @@ async def test_multi_head_affect_update_resolves_latest_matching_head_by_dimensi
     affect_change_json = json.dumps(affect_changes[0], ensure_ascii=False)
     assert "affect:newer" in affect_change_json
     assert "affect:older" not in affect_change_json
-
-
 def test_sociometer_coordinates_open_curiosity_and_slow_evolving_survive_inbound_window() -> None:
     from companion_daemon.world_v2.character_interior.contracts import _rendered_lived_moment
     from companion_daemon.world_v2.memory_consolidation_contract import (
@@ -504,7 +467,6 @@ def test_sociometer_coordinates_open_curiosity_and_slow_evolving_survive_inbound
         UNDERSTANDING_CONTRACT,
         tool_contract,
     )
-
     consolidation = tool_contract(
         capability_payload={
             "world_id": "world:test",
@@ -521,7 +483,6 @@ def test_sociometer_coordinates_open_curiosity_and_slow_evolving_survive_inbound
         quote_handles=True,
     )
     assert "open_curiosity" in consolidation.provider_tools[0]["function"]["description"]
-
     logical_time = datetime.fromisoformat("2026-11-10T21:30:00+08:00")
     materials = {
         "stable_self": [
@@ -574,7 +535,6 @@ def test_sociometer_coordinates_open_curiosity_and_slow_evolving_survive_inbound
             }
         ],
     }
-
     moment = _rendered_lived_moment(materials, logical_time)
     assert moment is not None
     assert "心里悬着的好奇/未挑明念头：一直好奇他毕业设计到底选了哪个方向" in moment
@@ -582,7 +542,6 @@ def test_sociometer_coordinates_open_curiosity_and_slow_evolving_survive_inbound
     assert "一直好奇他毕业设计" not in moment.split("心里悬着的好奇/未挑明念头：")[0]
     assert "能聊到一块儿但还没到什么都交底的地步" in moment
     assert "客观关系坐标：亲近1835bp、信任1380bp、靠谱度0bp、修复信心375bp、双向对等1115bp、尊重1575bp" in moment
-
     presented = present_context_evidence(
         {
             "inner_life_snapshot": {
@@ -595,7 +554,6 @@ def test_sociometer_coordinates_open_curiosity_and_slow_evolving_survive_inbound
         "心里悬着的好奇/未挑明念头："
         in presented["inner_life_snapshot"]["materials"]["lived_moment"]["current_moment"]
     )
-
     bounded = bounded_inbound_context(
         {
             "current_trigger_message": {"text": "今晚风好大"},
@@ -615,8 +573,6 @@ def test_sociometer_coordinates_open_curiosity_and_slow_evolving_survive_inbound
     milestones = bounded["context_window"]["core_life_atlas"]["shared_history_and_relationship_milestones"]
     assert any("体感底色：" in m and "双向对等偏低" in m and "bp" not in m for m in milestones)
     assert any("open_curiosity" in m for m in milestones)
-
-
 def test_deterministic_attention_spotlight_and_contrastive_preference_preserve_prefix_cache() -> None:
     from companion_daemon.world_v2.character_interior.inbound_context_presentation import (
         dialogue_tail_inbound_material,
@@ -624,7 +580,6 @@ def test_deterministic_attention_spotlight_and_contrastive_preference_preserve_p
     from companion_daemon.world_v2.character_interior.inbound_prompt import (
         conversation_atomic_slim_system_prompt,
     )
-
     prompt = conversation_atomic_slim_system_prompt(
         identity_instruction="沈知栀角色身份。",
         recall_available=True,
@@ -647,7 +602,6 @@ def test_deterministic_attention_spotlight_and_contrastive_preference_preserve_p
         "毒舌",
     ):
         assert banned_bias not in prompt
-
     base_materials = {
         "stable_self": [{"source_ref": "core:1", "slow_evolving": {"autonomy_style": "self_directed"}}],
         "recent_self_experiences": {
@@ -695,7 +649,6 @@ def test_deterministic_attention_spotlight_and_contrastive_preference_preserve_p
             "past_world": ["S01", "S02"],
         },
     }
-
     spotlights: list[dict[str, object] | None] = []
     serialized_turns: list[str] = []
     for i in range(40):
@@ -716,27 +669,19 @@ def test_deterministic_attention_spotlight_and_contrastive_preference_preserve_p
         spotlights.append(first["context_window"].get("attention_spotlight"))
         tailed = dialogue_tail_inbound_material(first)
         serialized_turns.append(json.dumps(tailed, ensure_ascii=False, separators=(",", ":")))
-
     active_count = sum(1 for sp in spotlights if sp is not None)
-    # Neither muted (0%) nor forced every turn (100%)
     assert 10 <= active_count <= 32
     seen_kinds = {sp["focus_kind"] for sp in spotlights if isinstance(sp, dict)}
     assert len(seen_kinds) >= 2
     for sp in spotlights:
         if isinstance(sp, dict):
             assert "上赶着" not in str(sp.get("mind_foreground", ""))
-
-    # Prefix before context_window (including inner_life_snapshot) stays byte-identical across turns
     import os
-
     common_prefix = os.path.commonprefix(serialized_turns)
     assert '"inner_life_snapshot"' in common_prefix
     assert '"attention_spotlight"' not in common_prefix
-
-
 def test_two_step_my_state_and_my_stance_separate_impulse_from_display_strategy() -> None:
     from companion_daemon.world_v2.present_prompt import compile_slim_consider_payload
-
     compiled = compile_slim_consider_payload(
         {
             "my_state": "挺好奇对方刚才提的那场聚会都有谁，但还没熟到能直接打听隐私",
@@ -753,8 +698,6 @@ def test_two_step_my_state_and_my_stance_separate_impulse_from_display_strategy(
     assert app["display_strategy"] == app["stance"]
     assert app["behavior_tendency"] != app["display_strategy"]
     assert exp["stance"] == app["stance"]
-
-
 def test_solo_world_stimulus_secondary_stance_reaches_continuous_inner_stream() -> None:
     solo_elaborated = {
         "proposed_changes": [{"kind": "appraisal_transition", "payload": {}}],
@@ -789,12 +732,9 @@ def test_solo_world_stimulus_secondary_stance_reaches_continuous_inner_stream() 
     assert len(ledger.recent_inner_stream) == 1
     assert ledger.recent_inner_stream[0].startswith("[独处闪念]")
     assert "分寸：不直问" in ledger.recent_inner_stream[0]
-
-
 @pytest.mark.asyncio
 async def test_world_stimulus_appraisal_allows_cross_domain_resonance() -> None:
     from test_brief_interior_and_runtime_readings import BriefRole, _runtime
-
     model = BriefRole(decision="activate", include_affect=True)
     runtime, _, _ = _runtime(model=model)
     result = await runtime.drain_one()
@@ -805,8 +745,6 @@ async def test_world_stimulus_appraisal_allows_cross_domain_resonance() -> None:
     assert "联想到与对方的未解好奇" in instruction
     assert "display_strategy" in instruction
     assert "猜测不构成对方已经做过或想过的外部事实" in instruction
-
-
 def test_corrupted_bpe_impression_quarantined_and_relationship_stage_visible() -> None:
     from companion_daemon.world_v2.character_interior.contracts import (
         _walking_in_impression,
@@ -815,7 +753,6 @@ def test_corrupted_bpe_impression_quarantined_and_relationship_stage_visible() -
     from companion_daemon.world_v2.character_interior.inbound_context_window import (
         bounded_inbound_context,
     )
-
     corrupted = (
         "我今天到底不是真给气硬的撂电话,是我到这心定了这个手位:"
         "每天回我那句没,那这句老说以是等四天不亲的事,我也认了对他多少喜欢,但不低头;让狗血"
@@ -830,7 +767,6 @@ def test_corrupted_bpe_impression_quarantined_and_relationship_stage_visible() -
     assert walked is not None
     assert "让狗血" not in walked
     assert "软刀子" in walked
-
     tension = _walking_in_relational_tension(
         {
             "stage": "friend",
@@ -849,7 +785,6 @@ def test_corrupted_bpe_impression_quarantined_and_relationship_stage_visible() -
     )
     assert tension is not None
     assert "普通朋友(friend)" in tension
-
     packet = {
         "inner_life_snapshot": {
             "materials": {
@@ -903,14 +838,11 @@ def test_corrupted_bpe_impression_quarantined_and_relationship_stage_visible() -
         "shared_history_and_relationship_milestones"
     ]
     assert any("公开阶段=普通朋友" in line for line in atlas_shared)
-
-
 def test_elastic_scratchpad_speaking_subtext_carryover_and_slim4_spotlight() -> None:
     from companion_daemon.world_v2.character_interior.inbound_context_window import (
         bounded_inbound_context,
     )
     from companion_daemon.world_v2.present_prompt import compile_slim_consider_payload
-
     long_state = (
         "四天没音信突然冒出来说跟实验室师妹拼恐怖密室，心里其实是有点膈应和好奇那个师妹是谁的，"
         + "但我们现在只是普通朋友阶段，我肯定不能像查户口一样追问，" * 5
@@ -932,7 +864,6 @@ def test_elastic_scratchpad_speaking_subtext_carryover_and_slim4_spotlight() -> 
     inner_sum = compiled["expression_draft"]["private_turn_state"]["inner_state_summary"]
     assert len(inner_sum) <= 480
     assert "（分寸：" in inner_sum
-
     two_step_speaking = {
         "private_turn_state": {"inner_state_summary": inner_sum},
         "stance": compiled["expression_draft"]["stance"],
@@ -950,7 +881,6 @@ def test_elastic_scratchpad_speaking_subtext_carryover_and_slim4_spotlight() -> 
     )
     ledger = compile_chat_disclosure_ledger(projection)
     assert ledger.recent_inner_stream == ()
-
     silent_projection = SimpleNamespace(
         execution_receipts=(),
         proposal_audits=(
@@ -964,8 +894,6 @@ def test_elastic_scratchpad_speaking_subtext_carryover_and_slim4_spotlight() -> 
     assert len(silent_ledger.recent_inner_stream) == 1
     assert silent_ledger.recent_inner_stream[0].startswith("[未开口]")
     assert "师妹" in silent_ledger.recent_inner_stream[0]
-
-    # Verify slim4 request shape (pinned_turn_id without top-level trigger_ref) activates spotlight
     fired_count = 0
     for idx in range(12):
         pkt = {
@@ -997,14 +925,10 @@ def test_elastic_scratchpad_speaking_subtext_carryover_and_slim4_spotlight() -> 
         if spot is not None:
             fired_count += 1
     assert fired_count >= 4
-
-
 def test_counterpart_prior_claims_and_proactive_sideways_pretext_spotlight() -> None:
     from companion_daemon.world_v2.character_interior.structured_role import (
         _build_proactive_attention_spotlight,
     )
-
-    # 1. Inbound core_life_atlas surfaces counterpart's own prior claims alongside his new message
     pkt = {
         "request": {"pinned_turn_id": "turn-contrast-1"},
         "current_trigger_message": {
@@ -1037,8 +961,6 @@ def test_counterpart_prior_claims_and_proactive_sideways_pretext_spotlight() -> 
     atlas = out["context_window"]["core_life_atlas"]
     assert "counterpart_recent_claims_and_facts" in atlas
     assert any("喘气吃饭" in line and "[S01]" in line for line in atlas["counterpart_recent_claims_and_facts"])
-
-    # 2. Proactive attention spotlight deterministically pairs open_curiosity + unshared Bilibili/roommate pretext
     paired_spots = []
     for idx in range(12):
         spot = _build_proactive_attention_spotlight(
@@ -1070,7 +992,6 @@ def test_counterpart_prior_claims_and_proactive_sideways_pretext_spotlight() -> 
             },
         )
         if spot is not None:
-            # Verify 100% deterministic replay for same snapshot_id + trigger_ref
             spot_again = _build_proactive_attention_spotlight(
                 snapshot={
                     "snapshot_id": f"proactive-snap-{idx}",
@@ -1101,24 +1022,13 @@ def test_counterpart_prior_claims_and_proactive_sideways_pretext_spotlight() -> 
             )
             assert spot == spot_again
             paired_spots.append(spot)
-
     assert len(paired_spots) >= 5
     sample = paired_spots[0]
     assert sample["focus_kind"] == "open_curiosity"
     assert "崇明岛团建" in sample["mind_foreground"]
     assert "团建修罗场" in sample["peripheral_material"]
     assert sample["peripheral_citeable_id"] == "s1"
-
-
 def test_slim4_zero_amnesia_wire_dedup_cross_day_counterpart_claims_and_sore_spots() -> None:
-    """Verify:
-    1. compact_slim4_inbound_wire eliminates duplicate host echoes & raw bp spreadsheets
-       with zero memory loss while preserving Qwen explicit KV-cache breakpoints;
-    2. Recalled counterpart utterances (canonical `event:observation:...` / `dialogue-episode:...`)
-       and `prospective_concern` understandings populate `counterpart_recent_claims_and_facts`;
-    3. `personal_taste`, `prospective_concern`, and solo-life `own_sore_spot` surface cleanly
-       without raw `xxxxbp` telemetry.
-    """
     import json
     from datetime import datetime
     from companion_daemon.llm import apply_qwen_explicit_cache_breakpoints
@@ -1136,7 +1046,6 @@ def test_slim4_zero_amnesia_wire_dedup_cross_day_counterpart_claims_and_sore_spo
         expand_reference_view,
         prepare_reference_view,
     )
-
     logical_time = datetime.fromisoformat("2026-11-12T21:30:00+08:00")
     materials = {
         "biographical_context": [
@@ -1264,7 +1173,6 @@ def test_slim4_zero_amnesia_wire_dedup_cross_day_counterpart_claims_and_sore_spo
     assert moment is not None
     assert "平时自己的审美偏见与看法：极度嫌弃网红甜腻芝士奶盖" in moment
     assert "心里记挂他的近况：他提过周五下午要交中期开题报告" in moment
-
     raw_packet = {
         "expression_capabilities": {"modalities": ["text"]},
         "inner_life_snapshot": {
@@ -1296,18 +1204,14 @@ def test_slim4_zero_amnesia_wire_dedup_cross_day_counterpart_claims_and_sore_spo
             "text": "刚陪隔壁组新来的研一师妹排了四十分钟喜茶，顺便带她双排了两把金铲铲",
         },
     }
-
     bounded = bounded_inbound_context(raw_packet)
     presented = present_context_evidence(bounded)
     ordered = cache_ordered_inbound_material(presented)
     raw_wire_len = len(json.dumps(ordered, ensure_ascii=False, separators=(",", ":")))
-
     compacted = compact_slim4_inbound_wire(ordered)
     ref_view, ref_bindings = prepare_reference_view(compacted)
     final_view = dialogue_tail_inbound_material(ref_view)
     slim_wire_json = json.dumps(final_view, ensure_ascii=False, separators=(",", ":"))
-
-    # 1) Significant wire reduction with zero amnesia
     assert len(slim_wire_json) < raw_wire_len * 0.72
     assert expand_reference_view(ref_view, ref_bindings) == compacted
     assert list(final_view)[-1] == "current_trigger_message"
@@ -1319,8 +1223,6 @@ def test_slim4_zero_amnesia_wire_dedup_cross_day_counterpart_claims_and_sore_spo
     assert "variables" not in final_view["inner_life_snapshot"]["materials"]["relationship"][0]
     assert "bp" not in final_view["current_trigger_message"]["current_inner_moment"]
     assert "平时自己的审美偏见与看法：" in final_view["current_trigger_message"]["current_inner_moment"]
-
-    # 2) Cross-day recalled `event:observation:...` counterpart claim + prospective concern in core_life_atlas
     atlas = final_view["context_window"]["core_life_atlas"]
     claims = atlas["counterpart_recent_claims_and_facts"]
     assert any("[S01][3天前" in c and "游戏碰都不敢碰，最烦排队买网红奶茶" in c for c in claims)
@@ -1328,8 +1230,6 @@ def test_slim4_zero_amnesia_wire_dedup_cross_day_counterpart_claims_and_sore_spo
     arcs = atlas["active_life_arcs_and_recent_clusters"]
     assert any("国奖答辩名单刚公示" in a for a in arcs)
     assert any("[个人审美偏见]" in a and "芝士奶盖" in a for a in arcs)
-
-    # 3) Solo-life sore spot & counterpart prior claim eligible in attention_spotlight without raw bp
     sore_hits = 0
     for idx in range(25):
         probe_pkt = json.loads(json.dumps(raw_packet, ensure_ascii=False))
@@ -1342,8 +1242,6 @@ def test_slim4_zero_amnesia_wire_dedup_cross_day_counterpart_claims_and_sore_spo
                 sore_hits += 1
                 assert "委屈受挫" in spot["mind_foreground"] or "闷气郁结" in spot["mind_foreground"]
     assert sore_hits >= 1
-
-    # 4) Explicit Qwen KV-cache 4-breakpoint split still finds `,"since_he_last_spoke":` cleanly
     padded_packet = json.loads(json.dumps(raw_packet, ensure_ascii=False))
     padded_packet["inner_life_snapshot"]["materials"]["stable_self"] = [
         {"source_ref": "core:1", "identity_summary": "沈知栀长期性格与生平坐标。" * 400}
@@ -1369,17 +1267,9 @@ def test_slim4_zero_amnesia_wire_dedup_cross_day_counterpart_claims_and_sore_spo
     assert len(cached_msgs) == 3
     assert cached_msgs[1]["content"][0]["cache_control"] == {"type": "ephemeral"}
     assert cached_msgs[1]["content"][0]["text"] + cached_msgs[2]["content"] == padded_wire_json
-
-
 def test_semantic_association_seeds_uses_prepared_dense_index_without_literal_overlap() -> None:
-    """`RecallCoordinator.semantic_association_seeds` prepares dense embeddings via
-    `self._semantic_index` so zero-literal-overlap prehistory and scrolled-out
-    counterpart contrast episodes surface cleanly even though `context.snapshot`
-    itself uses the lexical-only base index.
-    """
     import math
     from datetime import UTC, datetime
-
     from companion_daemon.world_v2.prehistory_memory_source import PrehistoryMemoryReading
     from companion_daemon.world_v2.recall_index import (
         InMemoryRecallIndex,
@@ -1388,19 +1278,15 @@ def test_semantic_association_seeds_uses_prepared_dense_index_without_literal_ov
         RecallSourceBinding,
     )
     from companion_daemon.world_v2.recall_runtime import RecallCoordinator
-
     class ZeroBaseEmbedding:
         version = "zero.1"
         dimensions = 2
-
         def embed(self, texts: tuple[str, ...]) -> tuple[tuple[float, ...], ...]:
             return tuple((0.0, 0.0) for _ in texts)
-
     class SemanticIsomorphicEmbedding:
         version = "iso-dense.1"
         dimensions = 2
         dense_match_threshold_bp = 4200
-
         def embed(self, texts: tuple[str, ...]) -> tuple[tuple[float, ...], ...]:
             out: list[tuple[float, ...]] = []
             for t in texts:
@@ -1411,7 +1297,6 @@ def test_semantic_association_seeds_uses_prepared_dense_index_without_literal_ov
                 else:
                     out.append((0.5, math.sqrt(0.75)))
             return tuple(out)
-
     cursor = RecallCursor(ledger_sequence=42, world_revision=18, deliberation_revision=5)
     now = datetime(2026, 11, 12, 12, 0, tzinfo=UTC)
     pre_doc = RecallDocument(
@@ -1489,7 +1374,6 @@ def test_semantic_association_seeds_uses_prepared_dense_index_without_literal_ov
         authority="dialogue_record",
         epistemic_scope="counterpart_report_only",
     )
-
     base_index = InMemoryRecallIndex(embedding=ZeroBaseEmbedding())
     base_index.rebuild(cursor=cursor, documents=(pre_doc, cp_doc))
     coord = RecallCoordinator.from_built_index(
@@ -1502,7 +1386,6 @@ def test_semantic_association_seeds_uses_prepared_dense_index_without_literal_ov
         trigger_ref="event:obs:now",
     )
     try:
-        # Query 1: Zero literal noun overlap with `pre_doc`, pure dense isomorphism
         pre_ids, _ = coord.semantic_association_seeds(
             expected_cursor=cursor,
             trigger_ref="event:obs:now",
@@ -1510,8 +1393,6 @@ def test_semantic_association_seeds_uses_prepared_dense_index_without_literal_ov
             query_text="刚跟合租那哥们儿闹僵了，大半夜客厅公放球赛吵得根本睡不着",
         )
         assert pre_ids == ("memory:prehistory:celia-10",)
-
-        # Query 2: Zero literal noun overlap with `网红奶茶`, pure dense contrast recall
         _, cp_refs = coord.semantic_association_seeds(
             expected_cursor=cursor,
             trigger_ref="event:obs:now",
@@ -1521,10 +1402,7 @@ def test_semantic_association_seeds_uses_prepared_dense_index_without_literal_ov
         assert cp_refs == ("dialogue-episode:1",)
     finally:
         coord.close()
-
-    # Wire token hygiene: stray `[S112]` in visible `messages` is stripped while `claims` keeps `"S112"`
     from companion_daemon.world_v2.reference_wire import expand_inbound_arguments
-
     cleaned_raw = expand_inbound_arguments(
         json.dumps(
             {
@@ -1540,19 +1418,7 @@ def test_semantic_association_seeds_uses_prepared_dense_index_without_literal_ov
     assert cleaned_obj["messages"] == ["刚刷到个巨傻的视频，笑得我肚子疼😂"]
     assert cleaned_obj["claims"] == [{"scope": "current_world", "source_refs": ["S112"]}]
     assert "[S112]" not in cleaned_obj["my_state"]
-
-
 def test_dialogue_contrast_anchor_promotion_and_prehistory_header_stripping() -> None:
-    """Verify:
-    1. When automatic prefetch falls back to local scoring (`embeddings=None`), a
-       `dialogue-episode:` matched by `query.link_refs` (`dialogue_contrast_anchor`)
-       is promoted to the front of `remaining` and survives `limit=6` even against
-       6 newer lexical-matching filler episodes;
-    2. Verbose `[记录时段 ...][事件发生时间 ...]` ISO8601 archive prefixes are condensed
-       to `[YYYY-MM]` so `prehistory_story_clusters` exposes the actual lived story;
-    3. Multi-line `dialogue-episode:` extracts substantive `他：...` lines and sorts
-       cross-day (`3天前`) claims ahead of today's items in `counterpart_recent_claims_and_facts`.
-    """
     from datetime import UTC, datetime
     from companion_daemon.world_v2.character_interior.inbound_context_window import (
         bounded_inbound_context,
@@ -1564,17 +1430,13 @@ def test_dialogue_contrast_anchor_promotion_and_prehistory_header_stripping() ->
         RecallQuery,
         RecallSourceBinding,
     )
-
     class ZeroEmbedding:
         version = "zero.v1"
         dimensions = 2
-
         def embed(self, texts: tuple[str, ...]) -> tuple[tuple[float, ...], ...]:
             return tuple((0.0, 0.0) for _ in texts)
-
     cursor = RecallCursor(ledger_sequence=80, world_revision=30, deliberation_revision=9)
     now = datetime(2026, 11, 12, 13, 30, tzinfo=UTC)
-
     day1_doc = RecallDocument(
         document_id="doc:ep:day1-contrast",
         actor_ref="agent:celia",
@@ -1632,7 +1494,6 @@ def test_dialogue_contrast_anchor_promotion_and_prehistory_header_stripping() ->
         )
         for idx in range(1, 8)
     )
-
     idx_engine = InMemoryRecallIndex(embedding=ZeroEmbedding())
     idx_engine.rebuild(cursor=cursor, documents=(day1_doc, *filler_docs))
     fallback_res = idx_engine.search(
@@ -1652,8 +1513,6 @@ def test_dialogue_contrast_anchor_promotion_and_prehistory_header_stripping() ->
     hit_ids = [h.document.document_id for h in fallback_res.hits]
     assert "doc:ep:day1-contrast" in hit_ids
     assert hit_ids[0] == "doc:ep:day1-contrast"
-
-    # Now verify boilerplate stripping + multi-line counterpart extraction + cross-day ordering
     long_episode_text = (
         "一段聊天：\n"
         + "\n".join(f"我：普通日常闲聊填充第{i}句，今天食堂阿姨手挺稳的" for i in range(8))
@@ -1721,17 +1580,7 @@ def test_dialogue_contrast_anchor_promotion_and_prehistory_header_stripping() ->
     pre_clusters = atlas["prehistory_story_clusters"]
     assert any("对床室友半夜连麦打排位" in line and "[2024-10]" in line for line in pre_clusters)
     assert all("该角色的经历或获知过程" not in line for line in pre_clusters)
-
     cp_claims = atlas["counterpart_recent_claims_and_facts"]
     assert len(cp_claims) >= 2
-    # Cross-day `[3天前...]` recalled claim must sit at index 0 ahead of `[今天...]` and retain mid-episode text
     assert "[S02]" in cp_claims[0] and "3天前" in cp_claims[0]
     assert "网红奶茶" in cp_claims[0] and "碰都不敢碰" in cp_claims[0]
-
-
-
-
-
-
-
-

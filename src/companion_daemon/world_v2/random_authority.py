@@ -1,41 +1,26 @@
-"""Recorded deterministic draws for soft social variation."""
-
 from __future__ import annotations
-
 from collections.abc import Mapping
 from datetime import datetime
 import hashlib
 import json
 from typing import Literal
-
 from pydantic import Field, model_validator
-
 from .errors import ConcurrencyConflict
 from .event_identity import domain_idempotency_key
 from .schema_core import FrozenModel
 from .schemas import ProjectionCursor, WorldEvent
-
-
 _WEIGHT_SCALE = 1_000_000
-
-
 def _hash(value: object) -> str:
     return hashlib.sha256(
         json.dumps(
             value, ensure_ascii=False, sort_keys=True, separators=(",", ":")
         ).encode()
     ).hexdigest()
-
-
 class NormalizedCandidateWeight(FrozenModel):
     candidate_ref: str = Field(min_length=1, max_length=512)
     weight_ppm: int = Field(ge=0, le=_WEIGHT_SCALE)
-
-
 def _weight_vector_hash(vector: tuple[NormalizedCandidateWeight, ...]) -> str:
     return _hash(tuple(item.model_dump(mode="json") for item in vector))
-
-
 def _normalize_weights(
     refs: tuple[str, ...], weights: Mapping[str, int]
 ) -> tuple[NormalizedCandidateWeight, ...]:
@@ -58,8 +43,6 @@ def _normalize_weights(
         NormalizedCandidateWeight(candidate_ref=ref, weight_ppm=floor[ref])
         for ref in refs
     )
-
-
 class RandomDrawRecordedPayload(FrozenModel):
     draw_id: str = Field(min_length=1, max_length=256)
     attempt_id: str = Field(min_length=1, max_length=256)
@@ -74,7 +57,6 @@ class RandomDrawRecordedPayload(FrozenModel):
     weight_policy_version: str | None = Field(default=None, min_length=1, max_length=128)
     weight_vector: tuple[NormalizedCandidateWeight, ...] = ()
     weight_vector_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
-
     @model_validator(mode="after")
     def canonical(self) -> "RandomDrawRecordedPayload":
         if self.candidate_refs != tuple(sorted(set(self.candidate_refs))):
@@ -100,13 +82,10 @@ class RandomDrawRecordedPayload(FrozenModel):
         if self.weight_vector_hash != _weight_vector_hash(self.weight_vector):
             raise ValueError("random draw weight vector hash is invalid")
         return self
-
-
 class RandomAuthority:
     def __init__(self, *, ledger, source: str = "world-v2:random-authority") -> None:
         self._ledger = ledger
         self._source = source
-
     def draw(
         self,
         *,
@@ -233,8 +212,6 @@ class RandomAuthority:
             commit_id="commit:random-draw:" + payload.draw_id,
         )
         return payload
-
-
 __all__ = [
     "NormalizedCandidateWeight",
     "RandomAuthority",

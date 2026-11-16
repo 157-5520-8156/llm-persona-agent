@@ -1,21 +1,9 @@
-"""Immutable deployment identity facts for the companion role.
-
-Relationship state is deliberately absent: it is a time-varying, source-bound
-CharacterInterior facet, not a stable deployment identity or compatibility
-prompt field.
-"""
-
 from __future__ import annotations
-
 import hashlib
 import json
 from typing import Literal
-
 from pydantic import Field
-
 from .schema_core import FrozenModel
-
-
 class CompanionIdentityFrame(FrozenModel):
     companion_name: str = Field(min_length=1, max_length=128)
     companion_aliases: tuple[str, ...] = Field(default=(), max_length=8)
@@ -36,8 +24,6 @@ class CompanionIdentityFrame(FrozenModel):
     first_message: str | None = Field(default=None, max_length=4_096)
     role: str = "virtual_companion"
     not_an_assistant: bool = True
-
-
 def _digest(value: object) -> str:
     encoded = json.dumps(
         value,
@@ -46,8 +32,6 @@ def _digest(value: object) -> str:
         separators=(",", ":"),
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
-
-
 def companion_identity_source_material(
     identity: CompanionIdentityFrame,
     *,
@@ -58,13 +42,6 @@ def companion_identity_source_material(
         "world_background",
     ] = "stable_identity",
 ) -> dict[str, object]:
-    """Return exactly the configured material covered by one identity token.
-
-    Prompt-only fields are deliberately outside stable identity authority.
-    Keeping the material producer shared prevents evidence from attaching
-    additional, unhashed fields to an existing source reference.
-    """
-
     if scope == "world_background":
         return identity.model_dump(mode="json", include={"companion_name", "companion_aliases", "stable_identity_facts"})
     if scope == "stable_identity":
@@ -96,8 +73,6 @@ def companion_identity_source_material(
         "counterpart_name": identity.counterpart_name,
         "facts": facts,
     }
-
-
 def companion_identity_source_ref(
     identity: CompanionIdentityFrame,
     *,
@@ -108,20 +83,14 @@ def companion_identity_source_ref(
         "world_background",
     ] = "stable_identity",
 ) -> str:
-    """Return the byte-compatible token for one configured semantic lane."""
-
     material = companion_identity_source_material(identity, scope=scope)
     prefix = "identity-frame:sha256:" if scope == "stable_identity" else (
         f"identity-frame:{scope.replace('_', '-')}:sha256:"
     )
     return prefix + _digest(material)
-
-
 def companion_identity_source_refs(
     identity: CompanionIdentityFrame,
 ) -> dict[str, str]:
-    """Expose only deployment facts allowed to authorize visible claims."""
-
     refs = {"stable_identity": companion_identity_source_ref(identity)}
     if identity.shared_history_facts:
         refs["shared_history"] = companion_identity_source_ref(
@@ -129,8 +98,6 @@ def companion_identity_source_refs(
             scope="shared_history",
         )
     return refs
-
-
 __all__ = [
     "CompanionIdentityFrame",
     "companion_identity_source_material",

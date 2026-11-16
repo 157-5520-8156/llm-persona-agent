@@ -1,14 +1,9 @@
-"""Atomic event preparation for one accepted interaction-act status mutation."""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
-
 from pydantic import Field, model_validator
-
 from .accepted_ledger_batch import (
     AcceptedLedgerBatchHandle,
     AcceptedLedgerBatchIssuer,
@@ -28,8 +23,6 @@ from .ledger import LedgerPort, WorldLedger
 from .schema_core import FrozenModel, canonicalize_json_value
 from .schemas import CommitResult, ProjectionCursor, WorldEvent
 from .sqlite_ledger import SQLiteWorldLedger
-
-
 def _canonical_hash(value: object) -> str:
     encoded = json.dumps(
         canonicalize_json_value(value),
@@ -39,14 +32,10 @@ def _canonical_hash(value: object) -> str:
         separators=(",", ":"),
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
-
-
 class InteractionActAcceptanceError(ValueError):
     def __init__(self, code: str) -> None:
         self.code = f"interaction_act_acceptance.{code}"
         super().__init__(self.code)
-
-
 class PreparedInteractionActAcceptance(FrozenModel):
     expected_cursor: ProjectionCursor
     events: tuple[WorldEvent, WorldEvent]
@@ -55,7 +44,6 @@ class PreparedInteractionActAcceptance(FrozenModel):
     commit_id: str = Field(
         pattern=r"^commit:interaction-act-acceptance:[0-9a-f]{64}$"
     )
-
     @model_validator(mode="after")
     def exact_order_and_hashes(self) -> PreparedInteractionActAcceptance:
         acceptance_event, effect_event = self.events
@@ -82,13 +70,8 @@ class PreparedInteractionActAcceptance(FrozenModel):
         ):
             raise ValueError("interaction act accepted event hashes are inconsistent")
         return self
-
-
 class PinnedInteractionActProposalAuthorityHandle:
-    """Reader-owned proof of one exact, persisted typed proposal at a cursor."""
-
     __slots__ = ("__proposal", "__proposal_event", "__cursor", "__issuer")
-
     def __init__(
         self,
         *,
@@ -101,30 +84,20 @@ class PinnedInteractionActProposalAuthorityHandle:
         self.__proposal_event = proposal_event
         self.__cursor = cursor
         self.__issuer = issuer
-
     def issued_by(self, issuer: object) -> bool:
         return self.__issuer is issuer
-
     def __reduce__(self) -> object:
         raise TypeError("pinned interaction act proposal handles cannot be serialized")
-
     def __copy__(self) -> object:
         raise TypeError("pinned interaction act proposal handles cannot be copied")
-
     def __deepcopy__(self, memo: object) -> object:
         del memo
         raise TypeError("pinned interaction act proposal handles cannot be copied")
-
-
 class InteractionActProposalAuthorityReader:
-    """Pin one exact proposal projection to its committed event envelope."""
-
     __slots__ = ("__ledger", "__issuer")
-
     def __init__(self, *, ledger: LedgerPort) -> None:
         self.__ledger = ledger
         self.__issuer = object()
-
     def pin(
         self,
         *,
@@ -182,14 +155,11 @@ class InteractionActProposalAuthorityReader:
             cursor=cursor,
             issuer=self.__issuer,
         )
-
     def owns(self, handle: PinnedInteractionActProposalAuthorityHandle) -> bool:
         return (
             type(handle) is PinnedInteractionActProposalAuthorityHandle
             and handle.issued_by(self.__issuer)
         )
-
-
 def _lane_idempotency_key(
     *, event_type: str, world_id: str, components: tuple[object, ...]
 ) -> str:
@@ -199,13 +169,9 @@ def _lane_idempotency_key(
         separators=(",", ":"),
     ).encode("utf-8")
     return f"world-v2:{event_type}:{hashlib.sha256(encoded).hexdigest()}"
-
-
 class InteractionActAtomicRecorder:
     """Prepare one AcceptanceRecorded plus one participant-status effect."""
-
     __slots__ = ("__proposal_reader", "__batch_issuer")
-
     def __init__(
         self,
         *,
@@ -218,7 +184,6 @@ class InteractionActAtomicRecorder:
             raise TypeError("interaction act recorder requires exact accepted-batch issuer")
         self.__proposal_reader = proposal_reader
         self.__batch_issuer = batch_issuer
-
     def prepare_events(
         self,
         *,
@@ -266,7 +231,6 @@ class InteractionActAtomicRecorder:
             proof = source_ref.delivery_proof
             if proof is not None and proof.receipt_world_revision > cursor.world_revision:
                 raise InteractionActAcceptanceError("receipt_after_cursor")
-
         manifest = build_interaction_act_acceptance_manifest(
             accepted_payload=accepted,
             policy_digest=INTERACTION_ACT_ACCEPTANCE_POLICY_DIGEST,
@@ -345,7 +309,6 @@ class InteractionActAtomicRecorder:
             policy_digest=INTERACTION_ACT_ACCEPTANCE_POLICY_DIGEST,
             commit_id=commit_id,
         )
-
     def prepare_batch(
         self,
         *,
@@ -374,13 +337,8 @@ class InteractionActAtomicRecorder:
             registry_digest=prepared.policy_digest,
             commit_id=prepared.commit_id,
         )
-
-
 class InteractionActAcceptanceRuntime:
-    """Composition root for persisted generic interaction-act acceptance."""
-
     __slots__ = ("ledger", "_reader", "_recorder")
-
     def __init__(
         self,
         *,
@@ -393,7 +351,6 @@ class InteractionActAcceptanceRuntime:
             proposal_reader=self._reader,
             batch_issuer=batch_issuer,
         )
-
     @classmethod
     def in_memory(cls, *, world_id: str) -> InteractionActAcceptanceRuntime:
         issuer = AcceptedLedgerBatchIssuer()
@@ -404,7 +361,6 @@ class InteractionActAcceptanceRuntime:
             ),
             batch_issuer=issuer,
         )
-
     @classmethod
     def open(
         cls,
@@ -421,12 +377,10 @@ class InteractionActAcceptanceRuntime:
             ),
             batch_issuer=issuer,
         )
-
     def close(self) -> None:
         close = getattr(self.ledger, "close", None)
         if close is not None:
             close()
-
     def pin_proposal(
         self,
         *,
@@ -438,7 +392,6 @@ class InteractionActAcceptanceRuntime:
             cursor=cursor,
             proposal_event_ref=proposal_event_ref,
         )
-
     def accept(
         self,
         *,
@@ -464,8 +417,6 @@ class InteractionActAcceptanceRuntime:
             correlation_id=correlation_id,
         )
         return self.ledger.commit_accepted(batch, expected_cursor=cursor)
-
-
 __all__ = [
     "INTERACTION_ACT_ACCEPTANCE_POLICY_DIGEST",
     "INTERACTION_ACT_ACCEPTANCE_POLICY_VERSION",

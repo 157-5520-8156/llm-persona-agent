@@ -1,7 +1,4 @@
-"""Root-signed ActorAuthority mutation contracts."""
-
 from __future__ import annotations
-
 from collections.abc import Mapping
 from datetime import datetime
 import hashlib
@@ -9,28 +6,18 @@ import json
 import os
 from types import MappingProxyType
 from typing import Any, Literal
-
 from pydantic import Field, model_validator
 from pydantic_core import to_jsonable_python
 from nacl.exceptions import BadSignatureError
 from nacl.signing import VerifyKey
-
 from .schemas import ActorAuthorityValues, FrozenModel, WorldEvent
-
-
 ROOT_KEYSET_VERSION = "deployment-root-keyset.1"
 _ROOT_KEYSET_ITEMS = (
     (
-        # The production-1 seed was never actually held by this deployment
-        # (both production ledgers contain zero root-signed events when the
-        # key was rotated on 2026-07-20, so no committed proof pins the old
-        # digest).  The stale pin stays listed for history transparency.
         "deployment-root:production-1",
         "e906091515984b3aef1f4e7200959d594d88632eaf4a9c0ff6b5bba82aba6212",
     ),
     (
-        # Active deployment root.  The ed25519 seed lives outside the
-        # repository (operator .env, provisioning-only).
         "deployment-root:production-2",
         "bf2719538ff9eec9053d17460ae543f983eeb99814d1b8c674d337e265b8282f",
     ),
@@ -45,33 +32,21 @@ ROOT_KEYSET_DIGEST = hashlib.sha256(
         "utf-8"
     )
 ).hexdigest()
-
-
 def installed_root_keyset_digest() -> str:
-    """Recompute the digest from the exact immutable artifact used for verification."""
-
     return hashlib.sha256(
         json.dumps(dict(ROOT_PUBLIC_KEYS), sort_keys=True, separators=(",", ":")).encode(
             "utf-8"
         )
     ).hexdigest()
-
-
 def installed_root_verify_key(
     *, root_key_id: str, claimed_keyset_digest: str
 ) -> str | None:
-    """Resolve a verifier only from the exact claimed frozen keyset."""
-
     if claimed_keyset_digest != installed_root_keyset_digest():
         return None
     return ROOT_PUBLIC_KEYS.get(root_key_id)
-
-
 def verify_deployment_root_attestation(
     *, proof: DeploymentRootProof, event: WorldEvent, mutation_hash: str
 ) -> tuple[str, str]:
-    """Verify the one frozen deployment-root envelope attestation scheme."""
-
     if proof.signed_mutation_hash != mutation_hash:
         raise ValueError("deployment root proof hash does not match mutation")
     public_key = installed_root_verify_key(
@@ -110,8 +85,6 @@ def verify_deployment_root_attestation(
         hashlib.sha256(bytes.fromhex(proof.signature_hex)).hexdigest(),
         hashlib.sha256(proof.nonce.encode("utf-8")).hexdigest(),
     )
-
-
 class DeploymentRootProof(FrozenModel):
     keyset_version: Literal["deployment-root-keyset.1"]
     keyset_digest: str = Field(min_length=64, max_length=64)
@@ -119,15 +92,11 @@ class DeploymentRootProof(FrozenModel):
     nonce: str = Field(min_length=16)
     signed_mutation_hash: str = Field(min_length=64, max_length=64)
     signature_hex: str = Field(min_length=128, max_length=128)
-
-
 class _UnsignedDeploymentRootProof(FrozenModel):
     keyset_version: Literal["deployment-root-keyset.1"]
     keyset_digest: str = Field(min_length=64, max_length=64)
     root_key_id: str = Field(min_length=1)
     nonce: str = Field(min_length=16)
-
-
 class _UnsignedActorAuthorityMutation(FrozenModel):
     world_id: str = Field(min_length=1)
     authority_id: str = Field(min_length=1)
@@ -141,8 +110,6 @@ class _UnsignedActorAuthorityMutation(FrozenModel):
     changed_at: datetime
     compensates_transition_id: str | None = None
     root_proof: _UnsignedDeploymentRootProof
-
-
 class ActorAuthorityMutationPayload(FrozenModel):
     world_id: str = Field(min_length=1)
     authority_id: str = Field(min_length=1)
@@ -156,7 +123,6 @@ class ActorAuthorityMutationPayload(FrozenModel):
     changed_at: datetime
     compensates_transition_id: str | None = None
     root_proof: DeploymentRootProof
-
     @model_validator(mode="after")
     def mutation_shape_and_hash_are_explicit(self) -> ActorAuthorityMutationPayload:
         if self.root_proof.keyset_digest != ROOT_KEYSET_DIGEST:
@@ -171,28 +137,21 @@ class ActorAuthorityMutationPayload(FrozenModel):
         if (self.operation == "compensate") != (self.compensates_transition_id is not None):
             raise ValueError("actor authority compensation target is inconsistent")
         return self
-
-
 ACTOR_AUTHORITY_PAYLOAD_MODELS = {
     "ActorAuthorityBootstrapped": ActorAuthorityMutationPayload,
     "ActorAuthorityRotated": ActorAuthorityMutationPayload,
     "ActorAuthorityRevoked": ActorAuthorityMutationPayload,
     "ActorAuthorityCompensated": ActorAuthorityMutationPayload,
 }
-
 _EVENT_OPERATIONS = {
     "ActorAuthorityBootstrapped": "bootstrap",
     "ActorAuthorityRotated": "rotate",
     "ActorAuthorityRevoked": "revoke",
     "ActorAuthorityCompensated": "compensate",
 }
-
-
 def validate_actor_authority_event_operation(event_type: str, operation: str) -> None:
     if _EVENT_OPERATIONS.get(event_type) != operation:
         raise ValueError("actor authority event type does not match operation")
-
-
 def actor_authority_mutation_hash(
     payload: ActorAuthorityMutationPayload | Mapping[str, Any],
 ) -> str:
@@ -210,8 +169,6 @@ def actor_authority_mutation_hash(
     ).model_dump(mode="json")
     encoded = json.dumps(canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-
-
 def root_envelope_signature_message(
     *,
     schema_version: str,

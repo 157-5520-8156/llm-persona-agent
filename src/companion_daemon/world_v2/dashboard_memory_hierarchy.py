@@ -1,32 +1,15 @@
-"""Compile a read-only 3-tier memory hierarchy and provenance/evolution graph for visualization.
-
-Aligns the companion's memory architecture with:
-1. Conway's Self-Memory System (SMS) 3-Tier Hierarchy:
-   - ``working_self``: Character Core + Stage-level understandings (living habits, interpersonal posture, inner realizations).
-   - ``semantic_facts``: Bi-temporal world & counterpart facts (durable traits vs. point-in-time situations).
-   - ``episodic_impressions``: Short-term private impressions, memory candidates, and lived experiences.
-2. PGMem Provenance & Dynamic Evolution Graph:
-   - ``support`` edges (⊕): Connect episodic/fact memory candidates to the stage understandings they ground.
-   - ``evolution`` edges (⇝): Connect predecessor understandings to revised, merged, or released understandings.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime
 from types import MappingProxyType
 from typing import Literal, Mapping
 from zoneinfo import ZoneInfo
-
 from pydantic import Field
-
 from .ledger import WorldLedger
 from .life_content_store import ImmutableLifeContentStore
 from .memory_understanding import MemoryUnderstandingReader, UnderstandingSnapshot
 from .schema_core import FrozenModel
 from .schemas import LedgerProjection, ProjectionCursor
-
 _DEFAULT_LOCAL_TZ = ZoneInfo("Asia/Shanghai")
-
 _TRANSIENT_FACT_PREDICATES = frozenset(
     {
         "situation.recent",
@@ -36,7 +19,6 @@ _TRANSIENT_FACT_PREDICATES = frozenset(
         "health.condition",
     }
 )
-
 _FACT_PREDICATE_LABELS: Mapping[str, str] = MappingProxyType(
     {
         "activity.current": "正在做的事",
@@ -59,7 +41,6 @@ _FACT_PREDICATE_LABELS: Mapping[str, str] = MappingProxyType(
         "situation.recent": "最近的情况",
     }
 )
-
 _FACET_LABELS: Mapping[str, str] = MappingProxyType(
     {
         "private_self": "阶段生活习惯与日常步调",
@@ -72,7 +53,6 @@ _FACET_LABELS: Mapping[str, str] = MappingProxyType(
         "autonomous_impulses": "自己想做的念头",
     }
 )
-
 _CUE_LABELS: Mapping[str, str] = MappingProxyType(
     {
         "anniversary": "纪念日",
@@ -89,7 +69,6 @@ _CUE_LABELS: Mapping[str, str] = MappingProxyType(
         "vulnerability": "心事",
     }
 )
-
 _STATUS_LABELS: Mapping[str, str] = MappingProxyType(
     {
         "active": "当前生效",
@@ -101,7 +80,6 @@ _STATUS_LABELS: Mapping[str, str] = MappingProxyType(
         "resolved": "已解开",
     }
 )
-
 MemoryTierId = Literal["working_self", "semantic_facts", "episodic_impressions"]
 MemoryNodeKind = Literal[
     "character_core",
@@ -113,8 +91,6 @@ MemoryNodeKind = Literal[
     "appraisal",
 ]
 MemoryEdgeKind = Literal["support", "evolution", "fact_evidence", "impression_appraisal"]
-
-
 def _format_occurred_age(occurred_at: datetime | None, logical_time: datetime | None) -> str | None:
     if occurred_at is None or logical_time is None:
         return None
@@ -130,8 +106,6 @@ def _format_occurred_age(occurred_at: datetime | None, logical_time: datetime | 
     if day_diff < 30:
         return f"{day_diff}天前"
     return f"{day_diff // 30}个月前（{day_diff}天前）"
-
-
 class DashboardMemoryNode(FrozenModel):
     node_id: str = Field(min_length=1, max_length=256)
     tier: MemoryTierId
@@ -158,8 +132,6 @@ class DashboardMemoryNode(FrozenModel):
     confidence_bp: int | None = Field(default=None, ge=0, le=10000)
     strength_bp: int | None = Field(default=None, ge=0, le=10000)
     privacy_class: str | None = Field(default=None, max_length=64)
-
-
 class DashboardMemoryEdge(FrozenModel):
     edge_id: str = Field(min_length=1, max_length=512)
     edge_kind: MemoryEdgeKind
@@ -167,8 +139,6 @@ class DashboardMemoryEdge(FrozenModel):
     source_node_id: str = Field(min_length=1, max_length=256)
     target_node_id: str = Field(min_length=1, max_length=256)
     operation: str | None = Field(default=None, max_length=64)
-
-
 class DashboardMemoryTierSummary(FrozenModel):
     tier_id: MemoryTierId
     title: str = Field(min_length=1, max_length=128)
@@ -176,8 +146,6 @@ class DashboardMemoryTierSummary(FrozenModel):
     active_count: int = Field(default=0, ge=0)
     historical_count: int = Field(default=0, ge=0)
     node_ids: tuple[str, ...] = ()
-
-
 class DashboardMemoryHierarchy(FrozenModel):
     contract: Literal["dashboard-memory-hierarchy.1"] = "dashboard-memory-hierarchy.1"
     world_id: str = Field(min_length=1, max_length=128)
@@ -187,8 +155,6 @@ class DashboardMemoryHierarchy(FrozenModel):
     nodes: tuple[DashboardMemoryNode, ...] = ()
     edges: tuple[DashboardMemoryEdge, ...] = ()
     pending_consolidation_count: int = Field(default=0, ge=0)
-
-
 def compile_dashboard_memory_hierarchy(
     *,
     projection: LedgerProjection,
@@ -198,7 +164,6 @@ def compile_dashboard_memory_hierarchy(
     understanding_snapshot: UnderstandingSnapshot | None = None,
     actor_ref: str = "agent:companion",
 ) -> DashboardMemoryHierarchy:
-    """Compile the 3-tier SMS memory hierarchy and PGMem provenance/evolution graph."""
     resolved_cursor = cursor or ProjectionCursor(
         world_revision=projection.world_revision,
         deliberation_revision=projection.deliberation_revision,
@@ -211,27 +176,21 @@ def compile_dashboard_memory_hierarchy(
             content_store=life_content_store,
             actor_ref=actor_ref,
         ).read(projection)
-
     nodes: list[DashboardMemoryNode] = []
     edges: list[DashboardMemoryEdge] = []
     seen_node_ids: set[str] = set()
     seen_edge_ids: set[str] = set()
-
     def _add_node(node: DashboardMemoryNode) -> None:
         if node.node_id not in seen_node_ids:
             seen_node_ids.add(node.node_id)
             nodes.append(node)
-
     def _add_edge(edge: DashboardMemoryEdge) -> None:
         if edge.edge_id not in seen_edge_ids:
             seen_edge_ids.add(edge.edge_id)
             edges.append(edge)
-
-    # 1. Tier 1: Working Self (Character Core + Stage Understandings)
     working_self_ids: list[str] = []
     working_self_active = 0
     working_self_historical = 0
-
     if projection.character_core is not None:
         core = projection.character_core
         _add_node(
@@ -251,7 +210,6 @@ def compile_dashboard_memory_hierarchy(
         )
         working_self_ids.append(core.core_id)
         working_self_active += 1
-
     if understanding_snapshot is not None:
         ordered_understandings = sorted(
             understanding_snapshot.recallable or understanding_snapshot.versions,
@@ -290,7 +248,6 @@ def compile_dashboard_memory_hierarchy(
                 working_self_active += 1
             else:
                 working_self_historical += 1
-
             for pred_ref in version.predecessor_refs:
                 op_label = {
                     "revise": "阶段修订 (⇝)",
@@ -318,12 +275,9 @@ def compile_dashboard_memory_hierarchy(
                         operation=version.operation,
                     )
                 )
-
-    # 2. Tier 2: Semantic Facts (Bi-Temporal Durable vs. Point-in-Time Facts)
     semantic_fact_ids: list[str] = []
     semantic_active = 0
     semantic_historical = 0
-
     for fact in projection.facts:
         f_val = fact.values
         pred_label = _FACT_PREDICATE_LABELS.get(f_val.predicate_code, f_val.predicate_code)
@@ -354,12 +308,9 @@ def compile_dashboard_memory_hierarchy(
             semantic_active += 1
         else:
             semantic_historical += 1
-
-    # 3. Tier 3: Episodic & Impressions (Private Impressions, Memory Candidates, Experiences)
     episodic_ids: list[str] = []
     episodic_active = 0
     episodic_historical = 0
-
     for imp in projection.private_impressions:
         imp_val = getattr(imp, "values", imp)
         occ_at = (
@@ -416,7 +367,6 @@ def compile_dashboard_memory_hierarchy(
                     target_node_id=imp.impression_id,
                 )
             )
-
     for cand in projection.memory_candidates:
         c_val = cand.values
         cue_label = _CUE_LABELS.get(c_val.cue_kind, c_val.cue_kind)
@@ -455,7 +405,6 @@ def compile_dashboard_memory_hierarchy(
                         target_node_id=cand.candidate_id,
                     )
                 )
-
     for exp in projection.experiences[-16:]:
         exp_val = getattr(exp, "values", exp)
         occ_at = getattr(exp_val, "occurred_to", None) or getattr(exp, "occurred_at", None)
@@ -489,7 +438,6 @@ def compile_dashboard_memory_hierarchy(
         )
         episodic_ids.append(exp.experience_id)
         episodic_active += 1
-
     tiers = (
         DashboardMemoryTierSummary(
             tier_id="working_self",
@@ -516,7 +464,6 @@ def compile_dashboard_memory_hierarchy(
             node_ids=tuple(episodic_ids),
         ),
     )
-
     return DashboardMemoryHierarchy(
         world_id=projection.world_id,
         cursor=resolved_cursor,

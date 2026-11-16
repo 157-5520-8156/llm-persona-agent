@@ -1,22 +1,7 @@
-"""Derive picture opportunities from *already committed* lived-world evidence.
-
-This is deliberately an ecology, not a second world author.  It cannot create
-an activity, a place, a meal, an NPC interaction, or a mood.  Its one public
-operation examines a pinned ledger projection and freezes a bounded number of
-source-bound ``PhotoCandidate`` / ``MediaOpportunity`` pairs.  The image
-machine subsequently owns how (or whether) that evidence becomes a picture.
-
-The taxonomy is a selection vocabulary, rather than a social-behaviour rule:
-it tells the selector which authority shapes are visually meaningful.  No
-taxonomy item supplies a prompt, a caption, a posture, or missing event data.
-"""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal, Protocol
-
 from .event_identity import domain_idempotency_key
 from .ledger import LedgerPort
 from .image_evidence_contract import ImageEvidenceDeclaredPayload
@@ -39,8 +24,6 @@ from .media_evidence_snapshot import (
 )
 from .schemas import ProjectionCursor, WorldEvent
 from .schema_core import PrivacyClass
-
-
 EcologyCategory = Literal[
     "activity_process",
     "activity_result",
@@ -55,19 +38,12 @@ EcologyCategory = Literal[
     "plan_change",
     "plan_repair",
 ]
-
 MediaReadiness = Literal[
     "declared",
     "visual_declaration_required",
     "privacy_blocked",
     "not_lived_event",
 ]
-
-
-# This is intentionally a small, inspectable *evidence* matrix.  A fact is
-# eligible only when its predicate already says that a visible thing exists;
-# arbitrary user facts (preferences, diagnoses, relationship interpretations,
-# etc.) can never become a photo candidate merely by being committed.
 _VISUAL_FACT_CATEGORY: dict[str, EcologyCategory] = {
     "environment.weather": "place_environment",
     "environment.light": "place_environment",
@@ -93,32 +69,17 @@ _ECOLOGY_CATEGORY_SET = frozenset({
     "user_influenced_activity", "sleep_wake_result", "shared_private_outcome",
     "plan_change", "plan_repair",
 })
-
-
 @dataclass(frozen=True, slots=True)
 class EcologyPolicy:
-    """Frequency policy for source-derived opportunities.
-
-    The policy only suppresses repetitions.  It never invents an alternative
-    event when one is suppressed.  Ordering is deterministic, so this first
-    vertical uses no random draw (and therefore has no unrecorded randomness).
-    """
-
     catalog_version: str = "event-ecology-media-candidate.1"
     max_candidates_per_drain: int = 2
     max_opportunities_per_day: int = 2
     category_cooldown: timedelta = timedelta(hours=6)
     default_expiry: timedelta = timedelta(hours=48)
     fleeting_expiry: timedelta = timedelta(hours=12)
-    # The former one-step candidate → preview path is migration-only.  P1
-    # replaces it with selection and authorization in Deliberation.
     direct_preview_compatibility: bool = False
-
-
 @dataclass(frozen=True, slots=True)
 class EcologyCandidate:
-    """Internal selected evidence; no field is an assertion of a new event."""
-
     category: EcologyCategory
     source_event_refs: tuple[str, ...]
     source_payload_hashes: tuple[str, ...]
@@ -126,20 +87,14 @@ class EcologyCandidate:
     observed_at: datetime
     context: dict[str, object]
     expires_at: datetime
-
-
 @dataclass(frozen=True, slots=True)
 class EcologyDrainResult:
     status: Literal["created", "idle", "not_renderable"]
     candidate_ids: tuple[str, ...] = ()
     opportunity_ids: tuple[str, ...] = ()
     reason_code: str | None = None
-
-
 @dataclass(frozen=True, slots=True)
 class EcologySourceTaxon:
-    """Exact lived-source classification before declaration gating."""
-
     category: EcologyCategory
     source_event_refs: tuple[str, ...]
     privacy_class: str
@@ -151,12 +106,8 @@ class EcologySourceTaxon:
     visual_potential: str | None = None
     participant_refs: tuple[str, ...] = ()
     media_readiness: MediaReadiness = "visual_declaration_required"
-
-
 class _MediaEvidenceCompiler(Protocol):
     def compile(self, request: MediaEvidenceCompileRequest) -> CompiledMediaEvidence: ...
-
-
 class _ProjectionLike(Protocol):
     world_revision: int
     deliberation_revision: int
@@ -171,47 +122,27 @@ class _ProjectionLike(Protocol):
     npcs: tuple[object, ...]
     photo_candidates: tuple[PhotoCandidate, ...]
     media_opportunities: tuple[MediaOpportunity, ...]
-
-
 def _cursor(projection: _ProjectionLike) -> ProjectionCursor:
     return ProjectionCursor(
         world_revision=projection.world_revision,
         deliberation_revision=projection.deliberation_revision,
         ledger_sequence=projection.ledger_sequence,
     )
-
-
 def _event_id(*, role: str, stable: str) -> str:
     return "event:event-ecology:" + role + ":" + media_digest({"role": role, "stable": stable})
-
-
 def _identity(*, event_type: str, world_id: str, payload: dict[str, object]) -> str:
     identity = domain_idempotency_key(event_type=event_type, world_id=world_id, payload=payload)
     if identity is None:  # Both ecology records have installed domain identities.
         raise ValueError(f"event ecology has no installed identity for {event_type}")
     return identity
-
-
 def _bounded_privacy(value: object) -> PrivacyClass | None:
     if value not in _PRIVACY_RANK or value == "withhold":
         return None
     return value  # type: ignore[return-value]
-
-
 def _canonical_sources(values: list[tuple[str, str]]) -> tuple[tuple[str, ...], tuple[str, ...]]:
     ordered = tuple(sorted(set(values)))
     return tuple(item[0] for item in ordered), tuple(item[1] for item in ordered)
-
-
 class EventEcologyMediaCandidateRuntime:
-    """One deep seam: derive and freeze bounded media opportunities once.
-
-    ``drain_once`` is safe after a clock tick, accepted life mutation, or
-    background worker wake-up.  It is also safe to replay: candidate and
-    opportunity IDs derive solely from frozen source identities and existing
-    candidates/opportunities are joined rather than recreated.
-    """
-
     def __init__(
         self, *, ledger: LedgerPort, sidecar: ImmutableMediaPayloadStore,
         policy: EcologyPolicy = EcologyPolicy(),
@@ -219,15 +150,7 @@ class EventEcologyMediaCandidateRuntime:
     ) -> None:
         self._ledger, self._sidecar, self._policy = ledger, sidecar, policy
         self._compiler = compiler or MediaEvidenceSnapshotCompiler(ledger=ledger)
-
     def discover_source_taxonomy(self) -> tuple[EcologySourceTaxon, ...]:
-        """Classify real ledger sources without claiming image renderability.
-
-        Visual declarations, privacy ceilings and cooldowns remain mandatory
-        in ``drain_once``.  This read-only seam distinguishes a starved world
-        from a world whose real sources are deliberately fail-closed later.
-        """
-
         projection = self._ledger.project()
         refs_by_id = {
             item.event_id: item for item in projection.committed_world_event_refs
@@ -323,14 +246,12 @@ class EventEcologyMediaCandidateRuntime:
                     ),
                 ))
         return tuple(values)
-
     @staticmethod
     def _empty_matrix() -> dict[str, str | None]:
         return {
             "event_source": None, "domain": None, "social_shape": None,
             "deviation": None, "visual_potential": None,
         }
-
     def _plan_matrix(self, plan: object) -> dict[str, str | None]:
         matrix = self._empty_matrix()
         origin = getattr(plan, "authority_origin", None)
@@ -362,7 +283,6 @@ class EventEcologyMediaCandidateRuntime:
                 if policy_ref.startswith(prefix):
                     matrix[field] = policy_ref.removeprefix(prefix)
         return matrix
-
     @staticmethod
     def _plan_category(
         *, plan: object, message_observations: dict[str, object],
@@ -400,7 +320,6 @@ class EventEcologyMediaCandidateRuntime:
             if getattr(plan, "status", None) == "active"
             else "activity_result"
         )
-
     @staticmethod
     def _media_readiness(
         *, source_refs: tuple[str, ...], privacy: object,
@@ -411,7 +330,6 @@ class EventEcologyMediaCandidateRuntime:
         if declarations is not None and all(item in declarations for item in source_refs):
             return "declared"
         return "visual_declaration_required"
-
     def drain_once(
         self, *, wake_event_ref: str, logical_time: datetime, actor: str, trace_id: str, correlation_id: str,
     ) -> EcologyDrainResult:
@@ -472,18 +390,12 @@ class EventEcologyMediaCandidateRuntime:
             events.append(candidate_event)
             candidate_ids.append(candidate_id)
             if not self._policy.direct_preview_compatibility:
-                # P1's normal path exposes source-bound candidates only.  A
-                # separate selector/authorizer decides whether any becomes a
-                # frozen opportunity; ecology itself never chooses a photo.
                 continue
             try:
                 compiled = self._compiler.compile(MediaEvidenceCompileRequest(
                     candidate=candidate, category=selected.category, cursor=_cursor(projection),
                 ))
             except MediaEvidenceNotRenderable as exc:
-                # Do not substitute a generic image when a source cannot be
-                # rendered.  No partial candidate/opportunity batch is
-                # committed before the future suppression state machine exists.
                 return EcologyDrainResult(status="not_renderable", reason_code=exc.reason_code)
             snapshot_body = compiled.snapshot_body
             snapshot_ref = compiled.snapshot_ref
@@ -519,7 +431,6 @@ class EventEcologyMediaCandidateRuntime:
             commit_id="commit:event-ecology:" + media_digest([event.event_id for event in events]),
         )
         return EcologyDrainResult(status="created", candidate_ids=tuple(candidate_ids), opportunity_ids=tuple(opportunity_ids))
-
     def _discover(self, *, projection: _ProjectionLike, logical_time: datetime) -> tuple[EcologyCandidate, ...]:
         refs = {item.event_id: item for item in projection.committed_world_event_refs}
         declarations = self._declared_visual_sources(projection=projection, refs=refs)
@@ -536,7 +447,6 @@ class EventEcologyMediaCandidateRuntime:
         if daily >= self._policy.max_opportunities_per_day:
             return ()
         discovered: list[EcologyCandidate] = []
-
         def add(
             *, category: EcologyCategory, source_refs: tuple[str, ...], privacy: object,
             observed_at: datetime, context: dict[str, object], expiry: timedelta,
@@ -557,18 +467,12 @@ class EventEcologyMediaCandidateRuntime:
                 for source_ref in sources:
                     declaration = declarations.get(source_ref)
                     if declaration is None:
-                        # A production ledger can discover a candidate only
-                        # after a separate accepted visual declaration.  This
-                        # prevents bare activity/fact envelopes from turning
-                        # into generic lifestyle pictures later.
                         return
                     declaration_ref, declaration_hash, declaration_visibility = declaration
                     selected_refs.append((declaration_ref, declaration_hash))
                     declaration_visibilities.append(declaration_visibility)
                 if allowed == "shareable" and "public" in declaration_visibilities:
                     allowed = "public"
-            # A category cooldown is recorded in the ordinary media projection;
-            # it survives replay/restart without a shadow mutable history.
             if any(
                 category == prior_category
                 and logical_time >= prior_at
@@ -585,7 +489,6 @@ class EventEcologyMediaCandidateRuntime:
                 expires_at=logical_time + expiry,
             ))
             daily += 1
-
         message_observations = {
             item.observation_id: item
             for item in getattr(projection, "message_observations", ())
@@ -671,10 +574,6 @@ class EventEcologyMediaCandidateRuntime:
                     "value_hash": values.value_hash,
                 }, expiry=self._policy.fleeting_expiry if category == "place_environment" else self._policy.default_expiry,
             )
-        # ``FactCommittedV2`` values are deliberately opaque and cannot be
-        # reinterpreted as food or objects.  VisualFactRecorded is the only
-        # production lane whose concrete slice lives in a content sidecar and
-        # is bound to an already committed lived-world source.
         lookup = getattr(self._ledger, "lookup_event_commit", None)
         if callable(lookup):
             for ref in projection.committed_world_event_refs:
@@ -706,22 +605,11 @@ class EventEcologyMediaCandidateRuntime:
                     },
                     expiry=self._policy.default_expiry,
                 )
-        # Newest evidence wins while deterministic IDs make retries/replay
-        # independent of Python iteration order.
         ordered = sorted(discovered, key=lambda item: (-item.observed_at.timestamp(), item.category, item.source_event_refs))
         return tuple(ordered[: self._policy.max_candidates_per_drain])
-
     def _declared_visual_sources(
         self, *, projection: _ProjectionLike, refs: dict[str, object],
     ) -> dict[str, tuple[str, str, PrivacyClass]] | None:
-        """Return declarations by their exact source, or legacy ``None``.
-
-        Real ledgers provide immutable event lookup; embedded historical test
-        adapters that cannot inspect declaration bytes retain the former
-        candidate-discovery behavior only as a compatibility surface.  The
-        production SQLite ledger always takes the declaration-required branch.
-        """
-
         lookup = getattr(self._ledger, "lookup_event_commit", None)
         if not callable(lookup):
             return None
@@ -739,8 +627,6 @@ class EventEcologyMediaCandidateRuntime:
                     visual_fact = VisualFactRecordedPayload.model_validate_json(event.payload_json)
                 except ValueError:
                     continue
-                # A VisualFact descriptor is itself the accepted declaration:
-                # the compiler still must resolve its exact sidecar bytes.
                 declared[event.event_id] = (event.event_id, event.payload_hash, visual_fact.visibility)
                 continue
             if getattr(ref, "event_type", None) != "ImageEvidenceDeclared":
@@ -773,13 +659,9 @@ class EventEcologyMediaCandidateRuntime:
         for source_ref in ambiguous:
             declared.pop(source_ref, None)
         return declared
-
     def _historical_categories(self, *, projection: _ProjectionLike) -> tuple[tuple[EcologyCategory, datetime], ...]:
         values: list[tuple[EcologyCategory, datetime]] = []
         for opportunity in projection.media_opportunities:
-            # Only ecology-created opportunities participate.  Existing manual
-            # media has no trustworthy category coordinate and must not be
-            # guessed from prose or image output.
             if opportunity.catalog_version != self._policy.catalog_version:
                 continue
             category = opportunity.ecology_category
@@ -787,7 +669,6 @@ class EventEcologyMediaCandidateRuntime:
             if category in _ECOLOGY_CATEGORY_SET and at is not None and at.tzinfo is not None:
                 values.append((category, at))
         return tuple(values)
-
     @staticmethod
     def _activity_context(plan: object) -> dict[str, object]:
         return {
@@ -796,11 +677,7 @@ class EventEcologyMediaCandidateRuntime:
             "participant_refs": tuple(plan.participant_refs),
             "status": plan.status,
         }
-
-
 def occurrence_world_fact_slice(occurrence: object) -> dict[str, object]:
-    """Read-only settled-occurrence coordinates.  Not a share recommendation."""
-
     participants = tuple(
         item
         for item in getattr(occurrence, "participant_refs", ()) or ()
@@ -819,8 +696,6 @@ def occurrence_world_fact_slice(occurrence: object) -> dict[str, object]:
     if isinstance(outcome_ref, str) and outcome_ref:
         slice_["settled_outcome_ref"] = outcome_ref
     return slice_
-
-
 __all__ = [
     "EcologyCandidate", "EcologyCategory", "EcologyDrainResult", "EcologyPolicy",
     "EcologySourceTaxon", "EventEcologyMediaCandidateRuntime", "MediaReadiness",

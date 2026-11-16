@@ -1,54 +1,31 @@
-"""Claim permissions for historical excerpts already in the pinned role input.
-
-This grants past-autobiography source capability, never semantic entailment.
-Whole-visible review must still check every assertion against the exact text.
-"""
 from __future__ import annotations
-
 import json
 from typing import TYPE_CHECKING
-
 from .context_capsule import ResolvedSourceBinding
 from .model_facing_context import compact_chat_model_facing_context
 from .schema_core import canonicalize_json_value
-
 if TYPE_CHECKING:
     from .deliberation import ModelInput
-
-
 def _compact(value):
-    # Initial and paired materialization use full and chat-compacted inputs.
-    # Compare their same bounded semantic view; immutable proof stays in the
-    # original requirement table and is validated independently below.
     value = canonicalize_json_value(value)
     snapshot = value.get("inner_life_snapshot") if isinstance(value, dict) else None
     materials = snapshot.get("materials") if isinstance(snapshot, dict) else None
     compiler = snapshot.get("snapshot_compiler") if isinstance(snapshot, dict) else None
     version = compiler.get("value") if isinstance(compiler, dict) else None
     from .character_interior.life_context_presentation import COMPACT_STORY_PREFETCH_COMPILER_VERSIONS
-
     if (isinstance(version, str) and version in COMPACT_STORY_PREFETCH_COMPILER_VERSIONS
             and isinstance(materials, dict) and materials.get("contract") == "shared-string-view.1"):
         from .shared_string_view import unpack_shared_strings
-
-        # Core can keep the same presented material in its lossless string
-        # view. Compare that reading, not its transport wrapper; the original
-        # trace, exact excerpt, actor and cursor checks still supply authority.
         snapshot["materials"] = unpack_shared_strings(materials)
     return json.loads(compact_chat_model_facing_context(json.dumps(value, ensure_ascii=False)))
-
-
 def _visible_prehistory_claim_bindings(
     request: ModelInput,
     *,
     context: dict | None,
     source_authority_context_json: str | None,
 ) -> dict[str, tuple[ResolvedSourceBinding, ...]]:
-    """Bind only exact prehistory excerpts already present in ordinary Context."""
-
     from .recall_runtime import verify_trusted_recall_trace
     from .visible_source_closure_protocol import _historical_memory, _review_item
-
     try:
         authority_context = json.loads(source_authority_context_json or request.model_content_json)
         visible_context = _compact(
@@ -70,7 +47,6 @@ def _visible_prehistory_claim_bindings(
     participant = request.visible_review_participants
     if participant is not None and participant.actor_ref != actor_ref:
         return {}
-
     def lane_items(value: dict) -> tuple[dict, ...]:
         slices = value.get("slices")
         lane = slices.get("active_memory_candidates") if isinstance(slices, dict) else None
@@ -84,7 +60,6 @@ def _visible_prehistory_claim_bindings(
         if isinstance(materials, dict) and materials.get("contract") == "shared-string-view.1":
             try:
                 from .shared_string_view import unpack_shared_strings
-
                 materials = unpack_shared_strings(materials)
             except (TypeError, ValueError):
                 materials = None
@@ -96,24 +71,19 @@ def _visible_prehistory_claim_bindings(
             prefetch_items = prefetch.get("items") if isinstance(prefetch, dict) else None
             if isinstance(prefetch_items, list):
                 items.extend(item for item in prefetch_items if isinstance(item, dict))
-        # The same item can appear in both the legacy slice and the canonical
-        # InnerLifeSnapshot materials. Keep its first exact provider view.
         unique: dict[str, dict] = {}
         for item in items:
             ref = item.get("source_ref") or item.get("item_ref")
             if isinstance(ref, str):
                 unique.setdefault(ref, item)
         return tuple(unique.values())
-
     visible_items = lane_items(visible_context)
     result: dict[str, tuple[ResolvedSourceBinding, ...]] = {}
-
     def add(ref: str, bindings: tuple[ResolvedSourceBinding, ...]) -> None:
         previous = result.get(ref)
         if previous is not None and previous != bindings:
             raise ValueError("historical claim has ambiguous proof")
         result[ref] = bindings
-
     def visible_for(ref: str, *, text: str, actor: str) -> dict | None:
         for item in visible_items:
             if ref not in {item.get("source_ref"), item.get("item_ref")}:
@@ -135,9 +105,6 @@ def _visible_prehistory_claim_bindings(
             ):
                 return item
         return None
-
-    # Active MemoryCandidates retain both immutable event proofs in the local
-    # pinned Context even when compact provider material omits proof-only fields.
     full_lane = authority_context.get("slices", {}).get("active_memory_candidates", {})
     full_items = full_lane.get("items", ()) if isinstance(full_lane, dict) else ()
     for item in full_items if isinstance(full_items, (list, tuple)) else ():
@@ -184,9 +151,6 @@ def _visible_prehistory_claim_bindings(
             if actual != expected:
                 continue
             add(source.source_id, source_bindings)
-
-    # A recalled scene arrives as a source-closed RecallDocument. Require that
-    # exact trace and excerpt to have been presented to this same pinned turn.
     expected_cursor = (
         request.evaluated_world_revision,
         request.evaluated_deliberation_revision,
@@ -249,15 +213,12 @@ def _visible_prehistory_claim_bindings(
                 continue
             add(document.source_item_ref, bindings)
     return result
-
-
 def prehistory_claim_bindings(
     request: ModelInput,
     *,
     context: dict | None = None,
     source_authority_context_json: str | None = None,
 ) -> dict[str, tuple[ResolvedSourceBinding, ...]]:
-    """Require original selected proof and actual presentation; no archive reads."""
     if request.visible_source_requirement_json is None:
         return _visible_prehistory_claim_bindings(
             request,
@@ -268,7 +229,6 @@ def prehistory_claim_bindings(
     from .visible_recall_sources import supplement_recalled_prehistory
     from .visible_source_runtime import requirement_table
     from .visible_source_closure_protocol import _review_item, _historical_memory, _historical_recall
-
     table = requirement_table(request.visible_source_requirement_json)
     base = table.as_dict()
     pin = base["pin"]
@@ -286,8 +246,6 @@ def prehistory_claim_bindings(
     view = _compact(context if context is not None else json.loads(request.model_content_json))
     if view.get("actor_ref") != base["subjects"]["companion_actor_ref"]:
         raise ValueError("historical claim differs from presented actor")
-    # Reuse the review's exact Core-reading comparison. This local envelope is
-    # only a presentation adapter, not a provider request or review receipt.
     if request.visible_source_recall_traces:
         table, _ = supplement_recalled_prehistory(
             table=table,
@@ -331,8 +289,6 @@ def prehistory_claim_bindings(
                 continue
         bindings = tuple(ResolvedSourceBinding.model_validate(binding)
                          for binding in item["source_bindings"])
-        # A cited item/event brings both proofs into the proposal. Hashes are
-        # attention metadata, not independent autobiographical capabilities.
         refs = {item["item_ref"], *(binding.ref for binding in bindings
                 if binding.authority_type == "CharacterPrehistoryRecordImported")}
         if lane == "recalled_prehistory":

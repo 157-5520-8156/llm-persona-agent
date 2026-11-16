@@ -1,12 +1,3 @@
-"""Pure view models for the owner Dashboard "stage" presentation.
-
-Everything here reads the already-redacted owner DTOs (home snapshot, studio,
-cost, voice) and only re-arranges recorded values for display: layout
-coordinates, ordering, grouping and labels.  Nothing in this module chooses
-what the character does, infers causality between records, or fabricates a
-value that the owner contract did not provide.  Missing data stays missing.
-"""
-
 STAGE_MODEL_JS = r"""
 const DashboardStage=(()=>{
   const DAY=86400000,TZ=8*3600000;

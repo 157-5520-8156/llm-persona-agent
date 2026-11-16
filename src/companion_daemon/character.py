@@ -1,10 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
-
 import yaml
 from pydantic import BaseModel, Field
-
-
 class CharacterProfile(BaseModel):
     name: str = "凛"
     relationship: str | None = None
@@ -24,8 +21,6 @@ class CharacterProfile(BaseModel):
     first_message: str | None = None
     style_rules: list[str] = Field(default_factory=list)
     boundaries: list[str] = Field(default_factory=list)
-
-
 @lru_cache
 def load_character(path: str) -> CharacterProfile:
     data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))

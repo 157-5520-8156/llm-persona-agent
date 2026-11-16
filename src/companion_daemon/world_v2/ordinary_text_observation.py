@@ -1,28 +1,18 @@
-"""Explicit user-approved text provenance, without a semantic review verdict."""
 from __future__ import annotations
-
 import hashlib
 import json
 from pydantic import Field
 from .schema_core import FrozenModel
-
 REQUIREMENT = 'visible-source-text-observation-required.1'
 EVIDENCE = 'visible-source-text-observation-evidence.1'
-
-
 def canonical(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
-
-
 def digest(value):
     return hashlib.sha256(canonical(value).encode()).hexdigest()
-
-
 def eligible_text(proposal):
     from .proposal_envelope import DecisionProposal
     if not isinstance(proposal, DecisionProposal):
         return False
-    # These projections do not grant objective-event or memory authority.
     if any(
         c.kind
         not in {
@@ -64,12 +54,8 @@ def eligible_text(proposal):
         action.kind in allowed_action_kinds and action.layer == 'external_action'
         for action in proposal.action_intents
     )
-
-
 class TextObservationReceipt(FrozenModel):
     receipt_hash: str = Field(pattern=r'^[0-9a-f]{64}$')
-
-
 def prepare_evidence(*, requirement, author_request_json, author_call, author_request_hash, proposal, table, audits):
     if json.loads(requirement).get('contract') != REQUIREMENT or not eligible_text(proposal):
         raise ValueError('ordinary text mode does not authorize this candidate')
@@ -82,8 +68,6 @@ def prepare_evidence(*, requirement, author_request_json, author_call, author_re
         'source_table_hash': digest(table.as_dict()),
         'recall_audits': [a.model_dump(mode='json') for a in audits],
     }
-
-
 def verify_evidence(*, value, requirement, proposal, author_call, author_request_hash, recall_audits):
     from .visible_source_runtime import requirement_table
     from .visible_source_author_request import verify_visible_source_author_request
@@ -91,11 +75,7 @@ def verify_evidence(*, value, requirement, proposal, author_call, author_request
         supplement_recalled_sources,
         supplement_recalled_sources_for_verified_table,
     )
-
     verify_visible_source_author_request(value['author_request_json'], expected_request_hash=author_request_hash)
-    # Author presentation order may be prefetch -> pull, while the completed
-    # result gathers pull -> prefetch. Bind every carrier entry to an actual
-    # independently recorded audit before replaying its presentation order.
     actual = {digest(a.model_dump(mode='json')): a for a in recall_audits}
     presented = value.get('recall_audits', [])
     keys = [digest(a) for a in presented]

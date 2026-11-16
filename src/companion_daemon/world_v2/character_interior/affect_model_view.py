@@ -1,14 +1,5 @@
-"""Omit transaction coordinates only from the provider's Affect reading.
-
-Canonical snapshots, evidence and authority checks retain the full references.
-Appraisal/hypothesis identities, revisions and source clusters remain readable;
-this does not choose a feeling, change a target, prune history or drop a source.
-"""
 from __future__ import annotations
-
-
 def compact_affect_for_model_view(value: object) -> object:
-    """Apply after privacy redaction; unknown or partial shapes stay intact."""
     if not isinstance(value, list):
         return value
     result = []

@@ -1,13 +1,4 @@
-"""Durable, provider-local QQ ingress normalization and coalescing.
-
-The module is deliberately upstream of :class:`WorldV2PlatformHost`.  It owns
-no World fact and makes no conversational decision: a versioned matrix turns
-provider envelope categories into a bounded merge window, and the resulting
-batch is submitted as one source-bound ``Observation``.
-"""
-
 from __future__ import annotations
-
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 import hashlib
@@ -17,44 +8,23 @@ import re
 import sqlite3
 import threading
 from typing import Literal, Mapping, Protocol, Sequence
-
-
 ContentShape = Literal["text", "attachment", "mixed", "reaction", "sticker", "control"]
 ContinuitySignal = Literal[
     "unknown", "complete_thought", "possible_continuation", "long_narration", "new_interjection"
 ]
 ControlKind = Literal["typing_started", "typing_stopped"]
-
-
 def _canonical(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(_canonical(value).encode("utf-8")).hexdigest()
-
-
 def _aware(name: str, value: datetime) -> None:
     if value.tzinfo is None or value.utcoffset() is None:
         raise ValueError(f"{name} must be timezone-aware")
-
-
 def onebot_attachment_ref(segment_type: str, data: Mapping[str, object]) -> str:
-    """The one opaque, URL-free identity of an inbound OneBot attachment.
-
-    Both ingress normalization and the deployment-local attachment archive
-    must derive byte-identical refs from the same provider segment, so this
-    helper is the single authority for that derivation.  The digest covers
-    the provider's segment payload (including its transient URL) but the ref
-    itself never exposes it.
-    """
-
     return (
         f"qq-attachment:{segment_type}:sha256:"
         f"{_digest({'type': segment_type, 'data': dict(data)})}"
     )
-
-
 @dataclass(frozen=True, slots=True)
 class QQIngressPolicyRow:
     content_shape: ContentShape
@@ -62,13 +32,8 @@ class QQIngressPolicyRow:
     window_ms: int
     batch_mode: Literal["ordered_multimodal", "metadata_only"]
     max_fragments: int = 8
-
-
 class QQIngressPolicyCatalog:
-    """Machine-readable categories; rows guide batching, never reply content."""
-
     version = "world-v2-qq-ingress-matrix.2"
-
     def __init__(
         self,
         rows: Sequence[QQIngressPolicyRow] | None = None,
@@ -77,16 +42,6 @@ class QQIngressPolicyCatalog:
     ) -> None:
         if rows is None:
             windows = {
-                # A first bubble gets a short observation opportunity.  Once
-                # another bubble actually arrives, QQC2CHost's sender-rhythm
-                # hold rolls from that newer evidence; a hypothetical second
-                # bubble must not tax every ordinary turn by 600–800ms.
-                # Every production fragment carries the unknown signal (no
-                # caller sets continuation signals), so the window itself must
-                # keep the multi-bubble join width: shrinking it to 160ms
-                # split rapid volleys (200ms cadence) into mechanical
-                # one-answer-per-bubble replies. 280ms retains coalescing;
-                # the quiet-gap constants carry the latency win instead.
                 "unknown": default_window_ms,
                 "complete_thought": default_window_ms,
                 "possible_continuation": default_window_ms,
@@ -108,7 +63,6 @@ class QQIngressPolicyCatalog:
             if not 100 <= row.window_ms <= 500 or not 1 <= row.max_fragments <= 16:
                 raise ValueError("QQ ingress row exceeds the frozen latency/batch bounds")
         self.digest = _digest(self.manifest())
-
     def lookup(
         self, *, content_shape: ContentShape, continuity_signal: ContinuitySignal
     ) -> QQIngressPolicyRow:
@@ -116,7 +70,6 @@ class QQIngressPolicyCatalog:
             return self._rows[(content_shape, continuity_signal)]
         except KeyError as exc:
             raise ValueError("unknown QQ ingress matrix coordinate") from exc
-
     def manifest(self) -> dict[str, object]:
         return {
             "version": self.version,
@@ -143,8 +96,6 @@ class QQIngressPolicyCatalog:
                 )
             ],
         }
-
-
 @dataclass(frozen=True, slots=True)
 class QQIngressFragment:
     source_event_id: str
@@ -159,7 +110,6 @@ class QQIngressFragment:
     sticker_ref: str | None = None
     sticker_label: str | None = None
     control_kind: ControlKind | None = None
-
     def __post_init__(self) -> None:
         if not 1 <= len(self.source_event_id) <= 256 or not 1 <= len(self.recipient_id) <= 128:
             raise ValueError("QQ ingress fragment requires source event and recipient ids")
@@ -196,16 +146,11 @@ class QQIngressFragment:
             raise ValueError("control kind is only valid for control fragments")
         object.__setattr__(self, "attachment_refs", tuple(self.attachment_refs))
         object.__setattr__(self, "reaction_refs", tuple(self.reaction_refs))
-
     @property
     def payload_hash(self) -> str:
-        # Provider retries may omit an event timestamp; arrival/observation time
-        # is therefore retained as evidence but is not part of source-content
-        # identity. The first accepted envelope remains the durable timestamp.
         payload = self.canonical_payload()
         payload.pop("observed_at")
         return _digest(payload)
-
     def canonical_payload(self) -> dict[str, object]:
         payload: dict[str, object] = {
             "source_event_id": self.source_event_id,
@@ -223,8 +168,6 @@ class QQIngressFragment:
         if self.sticker_label:
             payload["sticker_label"] = self.sticker_label
         return payload
-
-
 @dataclass(frozen=True, slots=True)
 class QQIngressSubmission:
     source_event_id: str
@@ -233,8 +176,6 @@ class QQIngressSubmission:
     batch_id: str | None = None
     outcome_status: str | None = None
     action_id: str | None = None
-
-
 @dataclass(frozen=True, slots=True)
 class QQIngressBatch:
     batch_id: str
@@ -245,8 +186,6 @@ class QQIngressBatch:
     text: str | None
     attachment_refs: tuple[str, ...]
     metadata: Mapping[str, object]
-
-
 class QQIngressStore(Protocol):
     def submit(self, fragment: QQIngressFragment, *, received_at: datetime) -> QQIngressSubmission: ...
     def claim_due(
@@ -265,8 +204,6 @@ class QQIngressStore(Protocol):
         excluding_source_event_ids: tuple[str, ...] = (),
     ) -> bool: ...
     def close(self) -> None: ...
-
-
 @dataclass(slots=True)
 class _StoredFragment:
     fragment: QQIngressFragment
@@ -274,15 +211,11 @@ class _StoredFragment:
     due_at: datetime
     state: Literal["pending", "claimed", "committed"] = "pending"
     batch_id: str | None = None
-
-
 @dataclass(slots=True)
 class _StoredBatch:
     batch: QQIngressBatch
     outcome_status: str | None = None
     action_id: str | None = None
-
-
 def _build_batch(
     records: Sequence[_StoredFragment], *, catalog: QQIngressPolicyCatalog
 ) -> QQIngressBatch:
@@ -301,9 +234,6 @@ def _build_batch(
         "policy_digest": catalog.digest,
         "batch_id": batch_id,
         "source_event_ids": list(source_ids),
-        # A reaction applies to one concrete provider message, not the
-        # synthetic coalesced batch identity.  The most recent fragment is the
-        # natural visible anchor; this is an ingress fact, never a model ID.
         "reaction_target_message_id": source_ids[-1],
         "source_payload_hashes": [item.fragment.payload_hash for item in ordered],
         "content_shapes": [item.fragment.content_shape for item in ordered],
@@ -342,24 +272,16 @@ def _build_batch(
         attachment_refs=attachment_refs,
         metadata=metadata,
     )
-
-
 def _freeze_processing_started_at(batch: QQIngressBatch, *, now: datetime) -> QQIngressBatch:
-    """Persist the first claim instant so retrying one batch is byte-stable."""
-
     metadata = dict(batch.metadata)
     metadata.setdefault("processing_started_at", now.isoformat())
     return replace(batch, metadata=metadata)
-
-
 def _select_batch_records(
     candidates: Sequence[_StoredFragment],
     *,
     anchor_source_event_id: str,
     limit: int,
 ) -> list[_StoredFragment]:
-    """Select a bounded batch while guaranteeing its non-control anchor."""
-
     ordered = sorted(candidates, key=lambda item: (item.received_at, item.fragment.source_event_id))
     anchor = next(
         item for item in ordered if item.fragment.source_event_id == anchor_source_event_id
@@ -382,14 +304,11 @@ def _select_batch_records(
             break
     selected.sort(key=lambda item: (item.fragment.observed_at, item.fragment.source_event_id))
     return selected
-
-
 class MemoryQQIngressStore:
     def __init__(self, *, catalog: QQIngressPolicyCatalog | None = None) -> None:
         self.catalog = catalog or QQIngressPolicyCatalog()
         self._fragments: dict[str, _StoredFragment] = {}
         self._batches: dict[str, _StoredBatch] = {}
-
     def submit(self, fragment: QQIngressFragment, *, received_at: datetime) -> QQIngressSubmission:
         _aware("received_at", received_at)
         existing = self._fragments.get(fragment.source_event_id)
@@ -407,7 +326,6 @@ class MemoryQQIngressStore:
         )
         self._fragments[fragment.source_event_id] = record
         return self._submission(record)
-
     def claim_due(
         self,
         *,
@@ -455,11 +373,6 @@ class MemoryQQIngressStore:
             content_shape=anchor.fragment.content_shape,
             continuity_signal=anchor.fragment.continuity_signal,
         ).max_fragments
-        # The anchor's matrix window only decides when the batch becomes due.
-        # Membership extends to the claim instant: while an earlier turn is
-        # still occupying the world, an ongoing exchange keeps piling up here,
-        # and one continuous conversation must join one turn instead of
-        # queueing one full turn per message.
         selected = [
             item for item in self._fragments.values()
             if item.state == "pending"
@@ -480,7 +393,6 @@ class MemoryQQIngressStore:
             item.state = "claimed"
             item.batch_id = batch.batch_id
         return batch
-
     def _expire_orphan_controls(self, now: datetime) -> None:
         cutoff = now - timedelta(seconds=30)
         expired = sorted(
@@ -508,7 +420,6 @@ class MemoryQQIngressStore:
                 item.state = "committed"
                 item.batch_id = batch.batch_id
             expired = [item for item in expired if item not in selected]
-
     def complete(self, *, batch_id: str, outcome_status: str, action_id: str | None) -> None:
         stored = self._batches.get(batch_id)
         if stored is None:
@@ -521,15 +432,12 @@ class MemoryQQIngressStore:
         stored.action_id = action_id
         for source_id in stored.batch.source_event_ids:
             self._fragments[source_id].state = "committed"
-
     def submission(self, source_event_id: str) -> QQIngressSubmission | None:
         record = self._fragments.get(source_event_id)
         return self._submission(record) if record is not None else None
-
     def fragment(self, source_event_id: str) -> QQIngressFragment | None:
         record = self._fragments.get(source_event_id)
         return record.fragment if record is not None else None
-
     def retract_uncommitted_fragment(self, source_event_id: str) -> bool:
         record = self._fragments.get(source_event_id)
         if record is None or record.fragment.content_shape == "control":
@@ -551,7 +459,6 @@ class MemoryQQIngressStore:
         record.state = "committed"
         record.batch_id = retracted_batch.batch_id
         return True
-
     def has_uncommitted_content(
         self,
         *,
@@ -564,7 +471,6 @@ class MemoryQQIngressStore:
             and item.fragment.content_shape != "control"
             for source_event_id, item in self._fragments.items()
         )
-
     def _submission(self, record: _StoredFragment) -> QQIngressSubmission:
         batch = self._batches.get(record.batch_id or "")
         return QQIngressSubmission(
@@ -575,14 +481,9 @@ class MemoryQQIngressStore:
             outcome_status=batch.outcome_status if batch else None,
             action_id=batch.action_id if batch else None,
         )
-
     def close(self) -> None:
         return None
-
-
 class SQLiteQQIngressStore:
-    """SQLite mirror of the memory store; claimed batches survive restarts."""
-
     def __init__(self, path: Path, *, catalog: QQIngressPolicyCatalog | None = None) -> None:
         self.catalog = catalog or QQIngressPolicyCatalog()
         self._connection = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
@@ -604,7 +505,6 @@ class SQLiteQQIngressStore:
               ON world_v2_qq_ingress_fragments(state, received_at, source_event_id);
             """
         )
-
     def submit(self, fragment: QQIngressFragment, *, received_at: datetime) -> QQIngressSubmission:
         _aware("received_at", received_at)
         row_policy = self.catalog.lookup(
@@ -637,7 +537,6 @@ class SQLiteQQIngressStore:
             result = self.submission(fragment.source_event_id)
             assert result is not None
             return result
-
     def claim_due(
         self,
         *,
@@ -693,9 +592,6 @@ class SQLiteQQIngressStore:
                     content_shape=anchor_fragment.content_shape,
                     continuity_signal=anchor_fragment.continuity_signal,
                 ).max_fragments
-                # Mirror the memory store: membership extends to the claim
-                # instant so a continuous exchange that accumulated behind a
-                # slow earlier turn joins one batch, not one turn per message.
                 rows = self._connection.execute(
                     "SELECT * FROM world_v2_qq_ingress_fragments "
                     "WHERE state='pending' AND recipient_id=? AND received_at>=? AND received_at<=? "
@@ -742,7 +638,6 @@ class SQLiteQQIngressStore:
             except Exception:
                 self._connection.execute("ROLLBACK")
                 raise
-
     def _expire_orphan_controls_locked(self, now: datetime) -> None:
         cutoff = (now - timedelta(seconds=30)).isoformat()
         while True:
@@ -779,7 +674,6 @@ class SQLiteQQIngressStore:
                 "WHERE source_event_id=?",
                 ((batch.batch_id, source_id) for source_id in batch.source_event_ids),
             )
-
     def complete(self, *, batch_id: str, outcome_status: str, action_id: str | None) -> None:
         with self._lock:
             self._connection.execute("BEGIN IMMEDIATE")
@@ -810,7 +704,6 @@ class SQLiteQQIngressStore:
             except Exception:
                 self._connection.execute("ROLLBACK")
                 raise
-
     def submission(self, source_event_id: str) -> QQIngressSubmission | None:
         with self._lock:
             row = self._connection.execute(
@@ -827,7 +720,6 @@ class SQLiteQQIngressStore:
             state=row["state"], batch_id=row["batch_id"],
             outcome_status=row["outcome_status"], action_id=row["action_id"],
         )
-
     def fragment(self, source_event_id: str) -> QQIngressFragment | None:
         with self._lock:
             row = self._connection.execute(
@@ -837,7 +729,6 @@ class SQLiteQQIngressStore:
         if row is None:
             return None
         return self._decode_fragment(json.loads(row["payload_json"]))
-
     def retract_uncommitted_fragment(self, source_event_id: str) -> bool:
         with self._lock:
             self._connection.execute("BEGIN IMMEDIATE")
@@ -884,7 +775,6 @@ class SQLiteQQIngressStore:
             except Exception:
                 self._connection.execute("ROLLBACK")
                 raise
-
     def has_uncommitted_content(
         self,
         *,
@@ -908,7 +798,6 @@ class SQLiteQQIngressStore:
                 excluding_source_event_ids,
             ).fetchone()
         return row is not None
-
     @staticmethod
     def _decode_fragment(payload: Mapping[str, object]) -> QQIngressFragment:
         return QQIngressFragment(
@@ -924,7 +813,6 @@ class SQLiteQQIngressStore:
             sticker_label=payload.get("sticker_label") if isinstance(payload.get("sticker_label"), str) else None,
             control_kind=payload.get("control_kind") if isinstance(payload.get("control_kind"), str) else None,  # type: ignore[arg-type]
         )
-
     @staticmethod
     def _encode_batch(batch: QQIngressBatch) -> dict[str, object]:
         return {
@@ -934,7 +822,6 @@ class SQLiteQQIngressStore:
             "observed_at": batch.observed_at.isoformat(), "text": batch.text,
             "attachment_refs": list(batch.attachment_refs), "metadata": dict(batch.metadata),
         }
-
     @staticmethod
     def _decode_batch(payload: Mapping[str, object]) -> QQIngressBatch:
         return QQIngressBatch(
@@ -946,15 +833,10 @@ class SQLiteQQIngressStore:
             attachment_refs=tuple(str(item) for item in payload["attachment_refs"]),  # type: ignore[union-attr]
             metadata=dict(payload["metadata"]),  # type: ignore[arg-type]
         )
-
     def close(self) -> None:
         with self._lock:
             self._connection.close()
-
-
 def _extract_onebot_json_card_text(data: Mapping[str, object]) -> str | None:
-    """Extract bounded title/description/URL text from a OneBot JSON share card."""
-
     raw = data.get("data")
     payload: Mapping[str, object] | None = None
     if isinstance(raw, Mapping):
@@ -968,7 +850,6 @@ def _extract_onebot_json_card_text(data: Mapping[str, object]) -> str | None:
             payload = None
     if payload is None:
         return None
-
     prompt = str(payload.get("prompt") or "").strip()
     meta = payload.get("meta")
     titles: list[str] = []
@@ -987,7 +868,6 @@ def _extract_onebot_json_card_text(data: Mapping[str, object]) -> str | None:
                     u_val = "https:" + u_val
                 if u_val.startswith(("http://", "https://")) and u_val not in urls:
                     urls.append(u_val)
-
     parts: list[str] = []
     if prompt and prompt not in titles:
         parts.append(prompt)
@@ -997,19 +877,14 @@ def _extract_onebot_json_card_text(data: Mapping[str, object]) -> str | None:
         return None
     joined = " ".join(" ".join(p.split()) for p in parts if p).strip()
     return joined[:600] if joined else None
-
-
 def _strip_xml_doctype(raw_xml: str) -> str:
     return re.sub(r"<!(?:DOCTYPE|ENTITY)[^>]*>", "", raw_xml, flags=re.IGNORECASE)
-
-
 def _extract_onebot_xml_card_text(data: Mapping[str, object]) -> str | None:
     raw = str(data.get("data") or data.get("xml") or data.get("content") or "").strip()
     if not raw:
         return None
     parts: list[str] = []
     seen: set[str] = set()
-
     def _add_part(val: object) -> None:
         if not isinstance(val, str):
             return
@@ -1017,11 +892,9 @@ def _extract_onebot_xml_card_text(data: Mapping[str, object]) -> str | None:
         if cleaned and cleaned not in seen:
             seen.add(cleaned)
             parts.append(cleaned)
-
     sanitized = _strip_xml_doctype(raw)
     try:
         import xml.etree.ElementTree as ET
-
         root = ET.fromstring(sanitized)
         for attr in ("brief", "actionData", "url"):
             val = root.attrib.get(attr)
@@ -1042,11 +915,7 @@ def _extract_onebot_xml_card_text(data: Mapping[str, object]) -> str | None:
     if not parts:
         return "[QQ卡片消息]"
     return f"[QQ卡片：{' | '.join(parts)[:380]}]"
-
-
 def _extract_onebot_non_text_segment(segment_type: str, data: Mapping[str, object]) -> str | None:
-    """Render non-text private OneBot segments into compact readable text."""
-
     if segment_type == "at":
         qq = str(data.get("qq") or "").strip()
         name = str(data.get("name") or data.get("text") or "").strip()
@@ -1102,13 +971,9 @@ def _extract_onebot_non_text_segment(segment_type: str, data: Mapping[str, objec
                 return f"[QQ合并转发聊天记录(id={clean_id})]"
         return "[QQ合并转发聊天记录]"
     return None
-
-
 def format_onebot_segments_summary(
     segments: object, *, include_attachments: bool = True
 ) -> str:
-    """Summarize an array of OneBot message segments into readable text."""
-
     if not isinstance(segments, list):
         return ""
     parts: list[str] = []
@@ -1142,8 +1007,6 @@ def format_onebot_segments_summary(
             if rendered:
                 parts.append(rendered)
     return " ".join(parts).strip()
-
-
 def _poke_notice_observed_at(event: Mapping[str, object]) -> datetime:
     raw_ts = event.get("time")
     if isinstance(raw_ts, (int, float)) and raw_ts > 0:
@@ -1156,8 +1019,6 @@ def _poke_notice_observed_at(event: Mapping[str, object]) -> datetime:
         except ValueError:
             pass
     return datetime.now(UTC)
-
-
 def _normalize_onebot_private_poke(
     event: Mapping[str, object], *, continuity_signal: ContinuitySignal
 ) -> QQIngressFragment | None:
@@ -1170,7 +1031,6 @@ def _normalize_onebot_private_poke(
     target_id = str(event.get("target_id") or "").strip()
     if not user_id:
         return None
-    # Never trigger an inbound turn from our own outbound poke echoes or pokes to third parties.
     if self_id and user_id == self_id:
         return None
     if self_id and target_id and target_id != self_id:
@@ -1207,13 +1067,9 @@ def _normalize_onebot_private_poke(
         continuity_signal=continuity_signal,
         text=f"[对方在QQ戳了戳你]{suffix}",
     )
-
-
 def normalize_onebot_qq_ingress(
     event: Mapping[str, object], *, continuity_signal: ContinuitySignal = "unknown"
 ) -> QQIngressFragment | None:
-    """Normalize supported private OneBot message/control shapes without prose rules."""
-
     post_type = event.get("post_type")
     self_id = str(event.get("self_id") or "")
     user_id = str(event.get("user_id") or "")
@@ -1228,9 +1084,6 @@ def normalize_onebot_qq_ingress(
     sub_type = str(event.get("sub_type") or "")
     is_input_status = post_type in {"notice", "meta_event"} and (
         notice_type in {"typing", "input_status"}
-        # NapCat reports the peer's private-chat input state as
-        # ``notice.notify.input_status`` with status_text/event_type fields
-        # and no message id.
         or (notice_type == "notify" and sub_type == "input_status")
     )
     if is_input_status:
@@ -1250,8 +1103,6 @@ def normalize_onebot_qq_ingress(
         ) in {"0", "2"}
         control_kind: ControlKind = "typing_stopped" if stopped else "typing_started"
         if not source_id:
-            # Input-status notices carry no message id; synthesize a stable
-            # provider-local identity so retries of the same pulse dedup.
             source_id = "qq-input-status:" + _digest(
                 {
                     "user_id": user_id,
@@ -1347,8 +1198,6 @@ def normalize_onebot_qq_ingress(
         reaction_refs=tuple(reactions), sticker_ref=sticker_ref,
         sticker_label=sticker_label,
     )
-
-
 __all__ = [
     "MemoryQQIngressStore", "QQIngressBatch", "QQIngressFragment", "QQIngressPolicyCatalog",
     "QQIngressPolicyRow", "QQIngressStore", "QQIngressSubmission", "SQLiteQQIngressStore",

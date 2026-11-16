@@ -1,34 +1,19 @@
-"""Bind an ended role-authored activity to its last authorized attempt.
-
-The completion proves only that the lifecycle ended. Execution authority stays
-with the original Started/Resumed event; neither record establishes success.
-"""
-
 from __future__ import annotations
-
 import hashlib
 from datetime import datetime
 from typing import Literal
-
 from pydantic import Field, model_validator
-
 from .activity_continuation_source import ActivityCompletionSource, validate_completion_source
 from .schema_core import FrozenModel
 from .world_consequence_contract import (
     ActivityExecutionBinding,
     derive_world_consequence_authority,
 )
-
-
 def completed_activity_proposal_id(*, world_id: str, completion_event_ref: str) -> str:
-    """The existing stable family for results authored after an accepted completion."""
     from .world_outlook import digest
-
     return "proposal:life-development:" + digest({
         "world_id": world_id, "completed_activity_event_ref": completion_event_ref,
     })
-
-
 class ActivityLifecycleTransitionReading(FrozenModel):
     event_ref: str
     event_type: Literal["ActivityStarted", "ActivityResumed", "ActivityCompleted"]
@@ -39,7 +24,6 @@ class ActivityLifecycleTransitionReading(FrozenModel):
     expected_plan_revision: int = Field(ge=1)
     resulting_plan_revision: int = Field(ge=2)
     resulting_status: Literal["active", "completed"]
-
     @model_validator(mode="after")
     def transition_matches_revision_and_state(self):
         if self.resulting_plan_revision != self.expected_plan_revision + 1:
@@ -47,11 +31,7 @@ class ActivityLifecycleTransitionReading(FrozenModel):
         if (self.event_type == "ActivityCompleted") != (self.resulting_status == "completed"):
             raise ValueError("lifecycle reading event and state differ")
         return self
-
-
 class CompletedActivityLifecycleReading(FrozenModel):
-    """Verified identity/order reading; it contains no authored activity prose."""
-
     contract: Literal["completed-activity-lifecycle-reading.1"] = "completed-activity-lifecycle-reading.1"
     owner_actor_ref: str
     plan_id: str
@@ -72,7 +52,6 @@ class CompletedActivityLifecycleReading(FrozenModel):
     excluded_authority: Literal[
         "intention_fulfillment_concrete_behavior_location_history_emotion_or_experience"
     ] = "intention_fulfillment_concrete_behavior_location_history_emotion_or_experience"
-
     @model_validator(mode="after")
     def ordered_independent_transitions(self):
         if any((
@@ -85,8 +64,6 @@ class CompletedActivityLifecycleReading(FrozenModel):
         )):
             raise ValueError("lifecycle reading transitions are not ordered")
         return self
-
-
 class CompletedActivityConsequence(FrozenModel):
     contract: Literal["completed-activity-consequence.1"] = "completed-activity-consequence.1"
     completion: ActivityCompletionSource
@@ -94,7 +71,6 @@ class CompletedActivityConsequence(FrozenModel):
     lifecycle_reading: CompletedActivityLifecycleReading | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
-
     @model_validator(mode="after")
     def same_activity_in_execution_order(self):
         if any((
@@ -120,21 +96,15 @@ class CompletedActivityConsequence(FrozenModel):
         )):
             raise ValueError("completed_activity_consequence.lifecycle_reading_pair_mismatch")
         return self
-
-
 def _cursor(state):
     from .schemas import ProjectionCursor
-
     return ProjectionCursor(
         world_revision=state.world_revision,
         deliberation_revision=state.deliberation_revision,
         ledger_sequence=state.ledger_sequence,
     )
-
-
 def _exact_event(ledger, state, ref):
     from .schemas import WorldEvent
-
     located = ledger.lookup_event_commit(ref.event_id)
     if located is None:
         raise ValueError("completed_activity_consequence.event_unavailable")
@@ -157,25 +127,16 @@ def _exact_event(ledger, state, ref):
     )):
         raise ValueError("completed_activity_consequence.event_not_exact")
     return event
-
-
 def read_completed_activity_consequence(
     *, ledger, pinned_state, actor_ref: str, completion_event_ref: str,
     include_lifecycle_reading: bool = False,
 ) -> CompletedActivityConsequence | None:
-    """Read one exact completed self-directed activity from the supplied prefix.
-
-Unsupported activity origins, other actors and withheld material are unavailable.
-Corrupt source identity or a substituted projection raises ValueError. Later
-ledger advances do not replace the caller's original pinned Plan head.
-"""
     from .chat_life_intent_runtime import ChatLifeIntentCompletedReader
     from .day_open_life_intent_runtime import DayOpenLifeIntentCompletedReader
     from .life_events import ActivityTransitionPayload
     from .world_consequence_execution_context import _PinnedReadLedger
     from .world_life_intent_runtime import WorldLifeIntentCompletedReader
     from .world_plan_management import RolePlanResponseReader
-
     cursor = _cursor(pinned_state)
     if ledger.world_id != pinned_state.world_id or ledger.project_at(cursor) != pinned_state:
         raise ValueError("completed_activity_consequence.original_pin_required")
@@ -206,7 +167,6 @@ ledger advances do not replace the caller's original pinned Plan head.
         payload.transitioned_at != terminal.logical_time,
     )):
         raise ValueError("completed_activity_consequence.terminal_revision_invalid")
-
     reader = _PinnedReadLedger(ledger, pinned_state)
     for reader_type in (
         DayOpenLifeIntentCompletedReader, ChatLifeIntentCompletedReader,
@@ -222,7 +182,6 @@ ledger advances do not replace the caller's original pinned Plan head.
         return None
     if material.activity_event_ref != completion.event_ref:
         raise ValueError("completed_activity_consequence.role_completion_mismatch")
-
     sources = sorted(
         (ref for ref in pinned_state.committed_world_event_refs
          if ref.event_type in {"ActivityStarted", "ActivityResumed"}
@@ -249,7 +208,6 @@ ledger advances do not replace the caller's original pinned Plan head.
                     resulting_plan_revision=transition.expected_entity_revision + 1,
                     resulting_status=status,
                 )
-
             reading = CompletedActivityLifecycleReading(
                 owner_actor_ref=actor_ref, plan_id=plan.plan_id,
                 execution=transition_reading(event, ref.world_revision, transition, "active"),
@@ -259,12 +217,9 @@ ledger advances do not replace the caller's original pinned Plan head.
             completion=completion, execution_binding=binding, lifecycle_reading=reading,
         )
     return None
-
-
 def validate_completed_activity_consequence(
     *, ledger, pinned_state, actor_ref: str, descriptor: CompletedActivityConsequence,
 ) -> None:
-    """Re-read the exact pair; internally plausible substitute refs are not proof."""
     supplied = CompletedActivityConsequence.model_validate_json(descriptor.model_dump_json())
     expected = read_completed_activity_consequence(
         ledger=ledger, pinned_state=pinned_state, actor_ref=actor_ref,
@@ -273,8 +228,6 @@ def validate_completed_activity_consequence(
     )
     if expected is None or supplied != expected:
         raise ValueError("completed_activity_consequence.original_pair_mismatch")
-
-
 __all__ = [
     "CompletedActivityConsequence", "CompletedActivityLifecycleReading",
     "read_completed_activity_consequence",

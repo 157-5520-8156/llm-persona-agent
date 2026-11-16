@@ -1,26 +1,19 @@
 """Dedicated, source-bound authority records for post-delivery interaction bids.
-
 An interaction bid is intentionally a small *private social intention*, not a
 message, thread, or side effect.  It can only be born from the immutable
 ``MediaDeliveryShared`` event; previews and transport receipts are not usable
 substitutes.
 """
-
 from __future__ import annotations
-
 from collections.abc import Mapping
 import hashlib
 import json
 from datetime import datetime
 from typing import Any
-
 from pydantic import Field, model_validator
 from pydantic_core import to_jsonable_python
-
 from .schema_core import FrozenModel
 from .schemas import EvidenceRef, InteractionBidProjection
-
-
 class InteractionBidProposalRecordedPayload(FrozenModel):
     interaction_bid_proposal_id: str = Field(min_length=1)
     decision_proposal_id: str = Field(min_length=1)
@@ -39,14 +32,11 @@ class InteractionBidProposalRecordedPayload(FrozenModel):
     evidence_refs: tuple[EvidenceRef, ...] = Field(min_length=1)
     confidence_bp: int = Field(ge=0, le=10_000)
     proposed_change_hash: str = Field(min_length=64, max_length=64)
-
     @model_validator(mode="after")
     def hash_binds_every_bid_value(self) -> "InteractionBidProposalRecordedPayload":
         if self.proposed_change_hash != interaction_bid_mutation_hash(self):
             raise ValueError("interaction bid proposed change hash does not match fields")
         return self
-
-
 class InteractionBidOpenedPayload(FrozenModel):
     change_id: str = Field(min_length=1)
     transition_id: str = Field(min_length=1)
@@ -55,7 +45,6 @@ class InteractionBidOpenedPayload(FrozenModel):
     evaluated_world_revision: int = Field(ge=0)
     accepted_change_hash: str = Field(min_length=64, max_length=64)
     bid: InteractionBidProjection
-
     @model_validator(mode="after")
     def opened_bid_matches_acceptance(self) -> "InteractionBidOpenedPayload":
         if self.accepted_change_hash != interaction_bid_mutation_hash(self):
@@ -70,8 +59,6 @@ class InteractionBidOpenedPayload(FrozenModel):
         ):
             raise ValueError("interaction bid origin does not match accepted authority")
         return self
-
-
 def interaction_bid_mutation_hash(
     payload: (
         InteractionBidProposalRecordedPayload
@@ -102,14 +89,10 @@ def interaction_bid_mutation_hash(
     }
     encoded = json.dumps(material, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")).encode()
     return hashlib.sha256(encoded).hexdigest()
-
-
 INTERACTION_BID_PAYLOAD_MODELS = {
     "InteractionBidProposalRecorded": InteractionBidProposalRecordedPayload,
     "InteractionBidOpened": InteractionBidOpenedPayload,
 }
-
-
 __all__ = [
     "INTERACTION_BID_PAYLOAD_MODELS", "InteractionBidOpenedPayload",
     "InteractionBidProposalRecordedPayload", "interaction_bid_mutation_hash",

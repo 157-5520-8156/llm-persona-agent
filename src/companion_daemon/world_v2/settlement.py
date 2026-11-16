@@ -1,9 +1,7 @@
 from __future__ import annotations
-
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Literal
-
 from .action_lifecycle import settlement_event_type, transition_action
 from .errors import InvalidActionTransition
 from .event_identity import domain_idempotency_key
@@ -24,29 +22,20 @@ from .schemas import (
     TriggerProcess,
     WorldEvent,
 )
-
-
 ReconciliationReason = Literal[
     "unknown_action", "identity_mismatch", "terminal_conflict", "invalid_transition"
 ]
-
-
 @dataclass(frozen=True, slots=True)
 class SettlementPlan:
     events: tuple[WorldEvent, ...]
     runtime_status: Literal["observed_only", "action_executed", "deferred"]
     deferred_ref: str | None
     projection_hint: str
-
-
 class SettlementPlanner:
-    """Pure settlement domain module; callers only orchestrate the two ledger commits."""
-
     def __init__(self, *, world_id: str) -> None:
         self._world_id = world_id
         self._expression_lifecycle = ExpressionReceiptLifecycle()
         self._media_delivery_lifecycle = MediaDeliveryReceiptLifecycle()
-
     def recording_events(
         self, result: ExternalObservation, *, trigger_id: str
     ) -> tuple[WorldEvent, ...]:
@@ -80,7 +69,6 @@ class SettlementPlanner:
                 payload={"process": process.model_dump(mode="json")},
             ),
         )
-
     def plan(
         self,
         result: ExternalObservation,
@@ -203,7 +191,6 @@ class SettlementPlanner:
             deferred_ref=deferred_ref,
             projection_hint=hint,
         )
-
     def _reconciliation_reason(
         self,
         result: ExternalObservation,
@@ -244,7 +231,6 @@ class SettlementPlanner:
                 return "terminal_conflict"
             return "invalid_transition"
         return None
-
     def _normal_events(
         self,
         result: ExternalObservation,
@@ -330,9 +316,6 @@ class SettlementPlanner:
             event for event in expression_events if event.event_type != "ExpressionPlanTerminated"
         )
         if terminal_plan_event is not None:
-            # A required beat failure makes every not-yet-dispatched sibling
-            # ineligible.  Retire those Action/budget authorities in this same
-            # settlement UoW so a terminal plan cannot leak reserved capacity.
             for sibling in projection.actions:
                 if (
                     sibling.action_id == action.action_id
@@ -435,9 +418,6 @@ class SettlementPlanner:
                 )
             )
         events.extend(media_events)
-        # The character's communicative intent is already part of the
-        # accepted, source-bound media plan.  Settlement owns transport facts
-        # only; it must not open the retired independent post-delivery author.
         if receipt.is_terminal:
             reservation = next(
                 (
@@ -492,7 +472,6 @@ class SettlementPlanner:
                     )
                 )
         return tuple(events)
-
     def _reconciliation_events(
         self,
         result: ExternalObservation,
@@ -562,7 +541,6 @@ class SettlementPlanner:
                     )
                 )
         return tuple(events)
-
     def _duplicate_provider_plan(
         self,
         result: ExternalObservation,
@@ -583,7 +561,6 @@ class SettlementPlanner:
             deferred_ref=None,
             projection_hint=f"duplicate-receipt:{result.provider_ref}",
         )
-
     def _completion_events(
         self,
         result: ExternalObservation,
@@ -648,7 +625,6 @@ class SettlementPlanner:
             ]
         )
         return tuple(events)
-
     def _receipt_event(
         self,
         result: ExternalObservation,
@@ -663,7 +639,6 @@ class SettlementPlanner:
             suffix="execution-receipt",
             payload={"receipt": receipt.model_dump(mode="json")},
         )
-
     def _event(
         self,
         result: ExternalObservation,

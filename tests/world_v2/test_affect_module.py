@@ -1,10 +1,7 @@
 from __future__ import annotations
-
 from datetime import datetime, timedelta, timezone
-
 import pytest
 from pydantic import ValidationError
-
 from companion_daemon.world_v2.affect_events import (
     AffectBaselineAdjustedPayload,
     AffectComponentDecay,
@@ -37,20 +34,14 @@ from companion_daemon.world_v2.schemas import (
     EvidenceRef,
     affect_decay_config_digest,
 )
-
-
 NOW = datetime(2026, 7, 14, 10, 0, tzinfo=timezone.utc)
 TABLE_DIGEST = "6a3abe39937394f738dcd1563189086020127b7e1e7189868c84ae3f890ee49f"
-
-
 def evidence(ref_id: str = "message:1") -> EvidenceRef:
     return EvidenceRef(
         ref_id=ref_id,
         evidence_type="observed_message",
         claim_purpose="private_hypothesis",
     )
-
-
 def meaning_ref(
     *, appraisal_id: str = "appraisal:1", hypothesis_id: str = "meaning:hurt"
 ) -> AppraisalMeaningRef:
@@ -61,8 +52,6 @@ def meaning_ref(
         accepted_change_id="change:appraisal:1",
         accepted_transition_id="transition:appraisal:1",
     )
-
-
 def appraisal(
     *,
     appraisal_id: str = "appraisal:1",
@@ -97,8 +86,6 @@ def appraisal(
         accepted_at=NOW,
         expires_at=NOW + timedelta(hours=2),
     )
-
-
 def profile() -> AffectDecayProfileProjection:
     config_digest = affect_decay_config_digest(
         kind="exponential_half_life",
@@ -115,8 +102,6 @@ def profile() -> AffectDecayProfileProjection:
         table_digest=TABLE_DIGEST,
         config_digest=config_digest,
     )
-
-
 def test_decay_profile_digest_freezes_all_parameters() -> None:
     with pytest.raises(ValidationError, match="config digest"):
         AffectDecayProfileProjection(
@@ -127,8 +112,6 @@ def test_decay_profile_digest_freezes_all_parameters() -> None:
             table_digest=TABLE_DIGEST,
             config_digest=profile().config_digest,
         )
-
-
 def component(
     *,
     component_id: str = "component:hurt:1",
@@ -153,8 +136,6 @@ def component(
         decay_profile=profile(),
         residue_bp=500,
     )
-
-
 def episode(
     *,
     episode_id: str = "affect:1",
@@ -178,8 +159,6 @@ def episode(
         status="active",
         supersedes_episode_id=supersedes_episode_id,
     )
-
-
 def authorized_payload(model_type, **values):
     raw = {
         "change_id": values.pop("change_id"),
@@ -196,8 +175,6 @@ def authorized_payload(model_type, **values):
     }
     raw["accepted_change_hash"] = affect_mutation_hash(raw)
     return model_type.model_validate(raw)
-
-
 def opened_payload(value: AffectEpisodeProjection | None = None) -> AffectEpisodeOpenedPayload:
     item = value or episode()
     appraisal_refs = tuple(
@@ -212,8 +189,6 @@ def opened_payload(value: AffectEpisodeProjection | None = None) -> AffectEpisod
         appraisal_refs=appraisal_refs,
         episode=item,
     )
-
-
 def test_open_is_sourced_by_an_exact_accepted_appraisal_meaning() -> None:
     state = open_affect_episode(
         (),
@@ -222,10 +197,8 @@ def test_open_is_sourced_by_an_exact_accepted_appraisal_meaning() -> None:
         logical_time=NOW,
         merge_window_seconds=900,
     )
-
     assert state == (episode(),)
     assert state[0].entity_revision == 1
-
     bad_ref = meaning_ref(hypothesis_id="meaning:missing")
     bad_episode = episode().model_copy(update={"components": (component(refs=(bad_ref,)),)})
     bad_payload = opened_payload(bad_episode)
@@ -237,12 +210,10 @@ def test_open_is_sourced_by_an_exact_accepted_appraisal_meaning() -> None:
             logical_time=NOW,
             merge_window_seconds=900,
         )
-
     with pytest.raises(ValidationError, match="Extra inputs"):
         AffectEpisodeOpenedPayload.model_validate(
             {**opened_payload().model_dump(), "affect_delta": {"hurt": 500}}
         )
-
     later = NOW + timedelta(minutes=5)
     merge_candidate = episode(episode_id="affect:merge", at=later)
     with pytest.raises(ValueError, match="merge-eligible"):
@@ -253,8 +224,6 @@ def test_open_is_sourced_by_an_exact_accepted_appraisal_meaning() -> None:
             logical_time=later,
             merge_window_seconds=900,
         )
-
-
 def test_update_merges_explicit_delta_without_resetting_episode_time() -> None:
     active = open_affect_episode(
         (),
@@ -305,7 +274,6 @@ def test_update_merges_explicit_delta_without_resetting_episode_time() -> None:
         updated_at=NOW,
         component_updates=(change,),
     )
-
     updated = update_affect_episode(
         active,
         payload,
@@ -313,11 +281,9 @@ def test_update_merges_explicit_delta_without_resetting_episode_time() -> None:
         logical_time=NOW,
         merge_window_seconds=900,
     )
-
     assert updated[0].entity_revision == 2
     assert updated[0].opened_at == NOW
     assert updated[0].components[0].intensity_bp == 4_500
-
     stale_time_payload = payload.model_copy(update={"updated_at": NOW + timedelta(seconds=1)})
     with pytest.raises(ValueError, match="times"):
         update_affect_episode(
@@ -327,8 +293,6 @@ def test_update_merges_explicit_delta_without_resetting_episode_time() -> None:
             logical_time=NOW + timedelta(seconds=1),
             merge_window_seconds=900,
         )
-
-
 def test_update_materializes_from_the_stable_anchor_without_a_decay_event() -> None:
     active = (episode(),)
     current = active[0].components[0]
@@ -376,7 +340,6 @@ def test_update_materializes_from_the_stable_anchor_without_a_decay_event() -> N
         updated_at=later,
         component_updates=(change,),
     )
-
     updated = update_affect_episode(
         active,
         payload,
@@ -384,11 +347,8 @@ def test_update_materializes_from_the_stable_anchor_without_a_decay_event() -> N
         logical_time=later,
         merge_window_seconds=900,
     )
-
     assert updated[0].components[0].intensity_bp == after
     assert updated[0].components[0].decay_anchor_at == later
-
-
 def test_mixed_update_does_not_turn_materialization_into_a_second_stimulus() -> None:
     anger = component(component_id="component:anger:1", dimension="anger")
     active = (episode().model_copy(update={"components": (component(), anger)}),)
@@ -452,7 +412,6 @@ def test_mixed_update_does_not_turn_materialization_into_a_second_stimulus() -> 
         updated_at=later,
         component_updates=changes,
     )
-
     updated = update_affect_episode(
         active,
         payload,
@@ -460,12 +419,10 @@ def test_mixed_update_does_not_turn_materialization_into_a_second_stimulus() -> 
         logical_time=later,
         merge_window_seconds=900,
     )
-
     materialized = updated[0].components[1]
     assert materialized.decay_anchor_at == NOW
     assert materialized.last_stimulus_at == NOW
     assert materialized.appraisal_refs == anger.appraisal_refs
-
     tampered = anger_after.model_copy(update={"residue_bp": 700})
     bad_change = changes[1].model_copy(update={"updated_component": tampered})
     bad_payload = payload.model_copy(update={"component_updates": (changes[0], bad_change)})
@@ -477,8 +434,6 @@ def test_mixed_update_does_not_turn_materialization_into_a_second_stimulus() -> 
             logical_time=later,
             merge_window_seconds=900,
         )
-
-
 def test_decay_uses_fixed_point_math_without_moving_anchor() -> None:
     active = (episode(),)
     target = NOW + timedelta(hours=1)
@@ -508,20 +463,16 @@ def test_decay_uses_fixed_point_math_without_moving_anchor() -> None:
             ),
         ),
     )
-
     decayed = decay_affect_episode(
         active,
         payload,
         logical_time=target,
     )
-
     assert decayed[0].entity_revision == 2
     assert decayed[0].components[0].intensity_bp == 2_270
     assert decayed[0].components[0].decay_anchor_intensity_bp == 4_000
     assert decayed[0].components[0].decay_anchor_at == NOW
     assert decayed[0].status == "active"
-
-
 def test_residue_floor_decay_closes_the_episode() -> None:
     active = (episode(),)
     target = NOW + timedelta(days=3)
@@ -568,23 +519,13 @@ def test_residue_floor_decay_closes_the_episode() -> None:
             ),
         ),
     )
-
     closed = decay_affect_episode(active, payload, logical_time=target)
-
     assert after == 500
     assert closed[0].status == "decayed"
     assert closed[0].closed_at == target
     assert closed[0].components[0].intensity_bp == 500
     assert closed[0].components[0].decay_anchor_intensity_bp == 4_000
-
-
 def test_residue_close_accepts_a_head_that_already_stores_the_live_floor() -> None:
-    """Production epoch2 heads leaked live intensity into stored intensity_bp.
-
-    The clock producer still cites the authored decay anchor. Closing the
-    slot must not demand that those two numbers still match.
-    """
-
     stored_at_floor = (
         episode().model_copy(
             update={
@@ -621,15 +562,11 @@ def test_residue_close_accepts_a_head_that_already_stores_the_live_floor() -> No
             ),
         ),
     )
-
     closed = decay_affect_episode(stored_at_floor, payload, logical_time=target)
-
     assert closed[0].status == "decayed"
     assert closed[0].closed_at == target
     assert closed[0].components[0].intensity_bp == 500
     assert closed[0].components[0].decay_anchor_intensity_bp == 4_000
-
-
 def test_baseline_requires_explicit_multi_scene_calibration_and_cas() -> None:
     resolved = []
     evidence_refs = []
@@ -695,15 +632,11 @@ def test_baseline_requires_explicit_multi_scene_calibration_and_cas() -> None:
         calibration_window_to=NOW,
         basis_episode_refs=tuple(basis_refs),
     )
-
     adjusted = adjust_affect_baseline((), tuple(resolved), payload, logical_time=NOW)
-
     assert adjusted[0].baseline_bp == 200
     assert adjusted[0].calibration_revision == 1
     with pytest.raises(ValueError, match="stale"):
         adjust_affect_baseline(adjusted, tuple(resolved), payload, logical_time=NOW)
-
-
 def test_baseline_span_requires_distinct_scenes_across_seven_days() -> None:
     resolved = []
     evidence_refs = []
@@ -771,11 +704,8 @@ def test_baseline_span_requires_distinct_scenes_across_seven_days() -> None:
         calibration_window_to=NOW,
         basis_episode_refs=tuple(basis_refs),
     )
-
     with pytest.raises(ValueError, match="span seven days"):
         adjust_affect_baseline((), tuple(resolved), payload, logical_time=NOW)
-
-
 def test_baseline_requires_three_distinct_source_clusters() -> None:
     resolved = []
     evidence_refs = []
@@ -841,11 +771,8 @@ def test_baseline_requires_three_distinct_source_clusters() -> None:
         calibration_window_to=NOW,
         basis_episode_refs=tuple(basis_refs),
     )
-
     with pytest.raises(ValueError, match="independent source clusters"):
         adjust_affect_baseline((), tuple(resolved), payload, logical_time=NOW)
-
-
 def test_baseline_rejects_boundary_clamping_as_a_semantic_noop() -> None:
     with pytest.raises(ValidationError, match="exceeds the valid range"):
         authorized_payload(
@@ -870,8 +797,6 @@ def test_baseline_rejects_boundary_clamping_as_a_semantic_noop() -> None:
                 },
             ),
         )
-
-
 def test_resolve_is_explicit_sourced_and_terminal() -> None:
     resolution = evidence("message:repair")
     at = NOW + timedelta(minutes=5)
@@ -886,9 +811,7 @@ def test_resolve_is_explicit_sourced_and_terminal() -> None:
         resolution_refs=(resolution,),
         reason_code="reappraised_and_resolved",
     )
-
     resolved = resolve_affect_episode((episode(),), payload, logical_time=at)
-
     assert resolved[0].status == "resolved"
     assert resolved[0].closed_at == at
     assert resolved[0].components == episode().components
@@ -898,8 +821,6 @@ def test_resolve_is_explicit_sourced_and_terminal() -> None:
             payload.model_copy(update={"expected_entity_revision": 2}),
             logical_time=at,
         )
-
-
 def test_supersede_atomically_closes_old_and_opens_linked_successor() -> None:
     new_ref = meaning_ref(appraisal_id="appraisal:2").model_copy(
         update={
@@ -938,7 +859,6 @@ def test_supersede_atomically_closes_old_and_opens_linked_successor() -> None:
         superseded_at=successor.opened_at,
         successor=successor,
     )
-
     result = supersede_affect_episode(
         (episode(),),
         payload,
@@ -946,19 +866,15 @@ def test_supersede_atomically_closes_old_and_opens_linked_successor() -> None:
         logical_time=successor.opened_at,
         merge_window_seconds=0,
     )
-
     assert [(item.episode_id, item.status) for item in result] == [
         ("affect:1", "superseded"),
         ("affect:2", "active"),
     ]
     assert result[0].superseded_by_episode_id == "affect:2"
     assert result[1].supersedes_episode_id == "affect:1"
-
-
 def test_authorized_hash_covers_the_complete_affect_transition() -> None:
     payload = opened_payload()
     raw = payload.model_dump()
     raw["episode"]["components"][0]["intensity_bp"] = 4_001
-
     with pytest.raises(ValidationError, match="hash"):
         AffectEpisodeOpenedPayload.model_validate(raw)

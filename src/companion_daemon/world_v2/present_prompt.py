@@ -1,16 +1,11 @@
-"""Stable Present prompt pieces: identity prose and prefix-friendly ordering."""
-
 from __future__ import annotations
-
 from collections.abc import Mapping
 import copy
 import json
 import re
-
 from .companion_identity import CompanionIdentityFrame
 from .affect_reference_view import present_affect_entry
 from .private_turn_state import validate_authored_impression_retention
-
 PRESENT_RECENT_DIALOGUE_ITEM_LIMIT = 240
 PRESENT_COMPANION_DIALOGUE_ITEM_LIMIT = 240
 PRESENT_MEMORY_ITEM_LIMIT = 8
@@ -28,12 +23,9 @@ PRESENT_WEEK_DIARY_DAYS = 7
 PRESENT_WEEK_DIARY_LINES_PER_DAY = 3
 PRESENT_SHARED_MEDIA_ITEM_LIMIT = 8
 PRESENT_PENDING_OUTBOUND_ITEM_LIMIT = 8
-
 _PRESENT_USER_KEY_ORDER = (
-    # Stable prefix first so DeepSeek context cache survives turn-to-turn drift.
     "expression_capabilities",
     "inner_life_snapshot",
-    # Per-turn alias tables change often; keep them after the snapshot stable core.
     "expression_hard_boundaries",
     "quick_recovery_failure",
     "prior_source_closure_failure",
@@ -47,13 +39,6 @@ _SNAPSHOT_VOLATILE_LAST = (
     "cursor",
     "truncation",
     "source_inventory",
-    # Per-turn audit coordinates.  ``capability_scope`` carries the capability
-    # manifest hash, which changes on every turn's payload, and ``source_refs``
-    # re-binds the whole snapshot to the newest committed events.  Both used to
-    # be serialized early (alphabetically), which truncated the cacheable prefix
-    # about 110 characters into the World Context: measured 2026-09-12, that
-    # cost 8 000 uncached prompt tokens per turn while the system contract was
-    # the only region DeepSeek could reuse.
     "capability_scope",
     "source_refs",
 )
@@ -95,21 +80,6 @@ _MATERIAL_ORDER = (
     "lived_moment",
     "logical_time",
 )
-
-# Presentation-only order for the provider view.  ``_MATERIAL_ORDER`` above is
-# *also* the slicing order ``background_context_profile`` uses to cut one
-# snapshot per background lane, so it must not move.  What moves is only what
-# the compact-gate request serializes.
-#
-# ``recent_dialogue`` is the one wide slice that grows by appending: with the
-# frozen/volatile split it keeps its earlier bytes identical turn to turn, so it
-# is emitted first and DeepSeek's prefix cache can reuse it.  Everything the old
-# order put ahead of it carries a per-turn coordinate -- ``biographical_context``
-# and ``day_sheet`` both stamp ``logical_at`` -- and measured 2026-09-12 on the
-# three captured compact-gate runs, that coordinate was the first differing byte
-# at offset ~2 487, capping the reusable prefix 2.5 KB into a 36 KB payload no
-# matter how stable the dialogue itself had become.  Nothing is dropped or
-# rewritten here: the same slices, in an order that lets the cache survive.
 _PRESENT_MATERIAL_ORDER = (
     "recent_dialogue",
     *(
@@ -118,70 +88,16 @@ _PRESENT_MATERIAL_ORDER = (
         if key != "recent_dialogue"
     ),
 )
-
 _RECENT_DIALOGUE_CACHE_KEYS = ("stable_turns", "volatile_last_turn")
 _APPRAISAL_CACHE_KEYS = ("stable_rows", "volatile_last_row")
 _AFFECT_CACHE_KEYS = ("stable_entries", "volatile_last_entry")
-
-# ``ConversationContinuityCompiler.compile`` rebuilds the whole attention
-# classification from scratch on every turn.  These three labels are therefore
-# properties of *this* turn, not of the dialogue entry that carries them:
-#
-#   current_turn         this entry is the observation that triggered the turn
-#   pending_interaction  his line is still inside the unacknowledged window
-#   acknowledged_context a *recent* beat of hers answered it
-#
-# All three decay as the window slides -- ``acknowledged_context`` becomes
-# ``recent``, ``current_turn`` becomes ``acknowledged_context``.  Writing them
-# into entries that a later turn freezes made the "stable" half of
-# ``stable_turns`` change underneath the cache: measured on the three captured
-# compact-gate runs, 11 of 11 frozen-entry mutations were exactly
-# ``["acknowledged_context","recent"] -> ["recent"]``, first at the head of the
-# slice.  They are withheld from frozen entries and republished once per turn in
-# the volatile tail, keyed by ``dialogue_id`` (unique for the counterpart
-# entries that can carry them: 0 collisions across all three runs).
-#
-# ``recent`` and ``recent_companion`` stay inline: they are fill labels the
-# compiler attaches to every item of a window far larger than the 16 items this
-# slice presents, so they never changed on a frozen entry in any captured run.
 _RECENT_DIALOGUE_PER_TURN_REASONS = (
     "acknowledged_context",
     "current_turn",
     "pending_interaction",
 )
 _RECENT_DIALOGUE_ATTENTION_KEY = "per_turn_attention"
-
-# ---------------------------------------------------------------------------
-# Presentation-only size cuts (evidence: output/release-readiness/APPENDIX-A-volume.md)
-#
-# Everything below removes bytes from the *serialized provider view* only.  The
-# canonical Capsule, the frozen request object and every host-side reader keep
-# the exact structures they had, and ``expand_present_world_context`` rebuilds
-# the canonical shape from the presented one.  Two rules keep each cut
-# provably reversible:
-#
-#   * a value is elided only when it equals a recorded constant of the Inner
-#     Life contract, and a deviation is never elided -- absence therefore
-#     always means "the constant", on every path;
-#   * a reference is replaced by its existing short alias only inside the
-#     volatile tail of the dialogue block, where the bytes already sit past the
-#     first difference between two consecutive requests.
-#
-# That second restriction is measured, not stylistic.  ``source_ref_aliases``
-# is renumbered from scratch every turn: of the dialogue ids carried over from
-# one captured turn to the next, 45/48, 61/89, 62/76 and 66/77 received a
-# *different* alias on the following turn.  Aliasing the frozen half of the
-# window would therefore rewrite ``stable_turns`` every turn and move the first
-# differing byte from the end of that window (~4 400-9 500 chars in) back into
-# its head -- trading a cached byte (CNY 0.10/M) for an uncached one (CNY
-# 3.00/M) to save a byte that was already cached.  In the volatile tail the
-# same substitution is free.
 _SOURCE_REF_IS_DIALOGUE_ID_KEY = "source_ref_is_dialogue_id"
-
-# ``automatic_prefetch`` items are remembered private interpretations.  These
-# five members are the wrapper the host attaches to every one of them; they
-# hold one value in all 58 captured items across four runs.  ``text``,
-# ``source_ref`` (the citation) and ``occurred_from`` (the recency) stay.
 _AUTOMATIC_PREFETCH_CONSTANTS: tuple[tuple[str, object], ...] = (
     ("authority", "defeasible_interpretation"),
     ("epistemic_scope", "private_interpretation"),
@@ -190,8 +106,6 @@ _AUTOMATIC_PREFETCH_CONSTANTS: tuple[tuple[str, object], ...] = (
     ("occurred_to", None),
 )
 _PREFETCH_AUTHORITY_FIELDS = frozenset({"authority", "epistemic_scope", "memory_kind"})
-# Canonical member order of one ``automatic_prefetch`` item, so expansion puts
-# the withheld constants back where the compiler wrote them.
 _AUTOMATIC_PREFETCH_ITEM_ORDER = (
     "authority",
     "epistemic_scope",
@@ -203,33 +117,10 @@ _AUTOMATIC_PREFETCH_ITEM_ORDER = (
     "source_slice",
     "text",
 )
-
-# ``_InteriorBinding.model_view`` wraps every scope/compiler binding as
-# ``{"availability": "available", "value": ...}``.  "available" is the only
-# value reachable while a value is present, so the wrapper key is elided and
-# restored from that default; an explicit ``"unavailable"`` is never touched.
 _AVAILABILITY_WRAPPER_KEYS = ("snapshot_compiler", "viewer_scope", "capability_scope")
 _AVAILABILITY_AVAILABLE = "available"
-
-# ``request.trigger_message`` is the same ``model_dump`` as the top-level
-# ``current_trigger_message`` (seen at inbound_wire.py:10460 and :10529), so it
-# is the same 638 characters twice.  When they are identical the copy becomes
-# this pointer; when they differ at all the original object is kept verbatim.
 _TRIGGER_MESSAGE_POINTER = "see current_trigger_message"
-
-
 def source_ref_alias_index(aliases: object) -> dict[str, str]:
-    """Return ``canonical ref -> shortest alias`` from an alias table.
-
-    ``expression_hard_boundaries.source_ref_aliases`` maps one alias to one
-    canonical ref, but a ref can carry several aliases (the beats of one
-    companion expression share a ``dialogue_id``).  Any alias that resolves to
-    the ref is a faithful citation, so the shortest one is chosen
-    deterministically; ``expand_present_world_context`` inverts it through the
-    same table, which makes the substitution lossless even when a ref is
-    reachable under more than one alias.
-    """
-
     if not isinstance(aliases, Mapping):
         return {}
     grouped: dict[str, list[str]] = {}
@@ -243,13 +134,9 @@ def source_ref_alias_index(aliases: object) -> dict[str, str]:
         ref: min(names, key=lambda name: (len(name), name))
         for ref, names in grouped.items()
     }
-
-
 def _alias_dialogue_refs(
     entry: dict[str, object], alias_index: Mapping[str, str]
 ) -> dict[str, object]:
-    """Rewrite citable refs of one *volatile* entry as their short aliases."""
-
     if not alias_index:
         return entry
     rebuilt: dict[str, object] = {}
@@ -264,13 +151,9 @@ def _alias_dialogue_refs(
         else:
             rebuilt[key] = value
     return rebuilt
-
-
 def _dealias_dialogue_refs(
     entry: dict[str, object], aliases: object
 ) -> dict[str, object]:
-    """Undo ``_alias_dialogue_refs`` with the alias table of the same view."""
-
     if not isinstance(aliases, Mapping) or not aliases:
         return entry
     rebuilt: dict[str, object] = {}
@@ -285,19 +168,7 @@ def _dealias_dialogue_refs(
         else:
             rebuilt[key] = value
     return rebuilt
-
-
 def _dialogue_source_ref_is_redundant(entries: list[object]) -> bool:
-    """Whether every entry repeats its ``dialogue_id`` verbatim as ``source_ref``.
-
-    ``snapshot_compiler._state_entry`` always copies the capsule item's
-    ``source_ref`` onto the material entry, and for every non-media dialogue
-    item that is byte-identical to ``dialogue_id`` (396/396 entries across the
-    four captured runs).  The copy is withheld only when the whole block
-    qualifies, so expansion can put it back on every entry without guessing
-    which ones ever had it.
-    """
-
     if not entries:
         return False
     for entry in entries:
@@ -309,15 +180,9 @@ def _dialogue_source_ref_is_redundant(entries: list[object]) -> bool:
         if entry.get("source_ref") != dialogue_id:
             return False
     return True
-
-
 def _without_dialogue_source_ref(entry: dict[str, object]) -> dict[str, object]:
     return {key: value for key, value in entry.items() if key != "source_ref"}
-
-
 def _with_dialogue_source_ref(entry: dict[str, object]) -> dict[str, object]:
-    """Restore the withheld ``source_ref`` copy at its canonical member position."""
-
     if "source_ref" in entry or not isinstance(entry.get("dialogue_id"), str):
         return entry
     rebuilt: dict[str, object] = {}
@@ -330,13 +195,9 @@ def _with_dialogue_source_ref(entry: dict[str, object]) -> dict[str, object]:
     if not placed:
         rebuilt["source_ref"] = entry["dialogue_id"]
     return rebuilt
-
-
 def _freeze_dialogue_entry(
     entry: dict[str, object],
 ) -> tuple[dict[str, object], tuple[str, ...]]:
-    """Return one entry without per-turn labels, plus the labels held back."""
-
     reasons = entry.get("continuity_reasons")
     if not isinstance(reasons, list):
         return entry, ()
@@ -348,8 +209,6 @@ def _freeze_dialogue_entry(
     if not per_turn:
         return entry, ()
     if not isinstance(entry.get("dialogue_id"), str) or not entry["dialogue_id"]:
-        # No stable key to republish under, so dropping the label would lose a
-        # signal the system contract promises.  Keep the entry as it is.
         return entry, ()
     kept = [
         reason
@@ -363,13 +222,9 @@ def _freeze_dialogue_entry(
         elif kept:
             rebuilt[key] = kept
     return rebuilt, per_turn
-
-
 def _restore_dialogue_attention(
     entry: dict[str, object], attention: object
 ) -> dict[str, object]:
-    """Re-attach per-turn labels withheld by ``cache_stable_recent_dialogue``."""
-
     if not isinstance(attention, dict):
         return entry
     ref = entry.get("dialogue_id")
@@ -402,11 +257,7 @@ def _restore_dialogue_attention(
     if not placed:
         rebuilt["continuity_reasons"] = merged
     return rebuilt
-
-
 def dialogue_attention_reasons(value: object) -> dict[str, list[str]]:
-    """Per-turn attention labels withheld from the frozen dialogue entries."""
-
     if not isinstance(value, dict):
         return {}
     attention = value.get(_RECENT_DIALOGUE_ATTENTION_KEY)
@@ -417,22 +268,9 @@ def dialogue_attention_reasons(value: object) -> dict[str, list[str]]:
         for ref, reasons in attention.items()
         if isinstance(ref, str) and isinstance(reasons, list) and reasons
     }
-
-
 def recent_dialogue_material_entries(
     value: object, *, source_ref_aliases: object = None
 ) -> list[dict[str, object]]:
-    """Expand cache-split or legacy recent_dialogue without changing semantics.
-
-    Inverts everything ``cache_stable_recent_dialogue`` did to the block:
-    withheld per-turn labels, refs shortened to their alias, and the withheld
-    duplicate ``source_ref``.  ``source_ref_aliases`` is the alias table of the
-    same view (``expression_hard_boundaries.source_ref_aliases``); without it an
-    aliased entry is returned with its alias, which is what a view-only reader
-    that has no alias table can honestly do.  Canonical input is returned
-    unchanged.
-    """
-
     if isinstance(value, list):
         return [item for item in value if isinstance(item, dict)]
     if isinstance(value, dict):
@@ -458,30 +296,9 @@ def recent_dialogue_material_entries(
         if isinstance(legacy_items, list):
             return [item for item in legacy_items if isinstance(item, dict)]
     return []
-
-
 def cache_stable_recent_dialogue(
     value: object, *, source_ref_aliases: object = None
 ) -> object:
-    """Split dialogue tail so prior turns stay byte-stable for provider KV cache.
-
-    Frozen entries keep only the labels that describe the entry itself; the
-    per-turn attention labels move to the volatile ``per_turn_attention`` map,
-    where rewriting them costs nothing because the tail is uncached anyway.
-
-    Two further cuts are presentation-only.  A ``source_ref`` that only repeats
-    its ``dialogue_id`` is withheld from the whole block (declared by
-    ``source_ref_is_dialogue_id``) because the readers of the material already
-    hold the canonical entry from the Capsule.  The volatile last turn has its
-    citable refs replaced by the aliases the same message already publishes, so
-    the tail stays citable without paying 166 characters per ref; the frozen
-    half is deliberately left canonical because the alias table is renumbered
-    on nearly every turn.
-
-    Already-split input is re-frozen rather than passed through, so applying the
-    presenter twice is the same as applying it once.
-    """
-
     alias_index = source_ref_alias_index(source_ref_aliases)
     if isinstance(value, dict):
         stable = value.get("stable_turns")
@@ -504,8 +321,6 @@ def cache_stable_recent_dialogue(
     return _split_stable_dialogue(
         value[:-1], value[-1], attention={}, alias_index=alias_index
     )
-
-
 def _split_stable_dialogue(
     frozen_source: list[object],
     volatile_last_turn: object,
@@ -547,11 +362,7 @@ def _split_stable_dialogue(
     if redundant:
         payload[_SOURCE_REF_IS_DIALOGUE_ID_KEY] = True
     return payload
-
-
 def appraisal_material_rows(value: object) -> list[list[object]]:
-    """Expand cache-split or legacy compact appraisal rows without changing semantics."""
-
     if isinstance(value, dict):
         rows = value.get("rows")
         if isinstance(rows, list):
@@ -566,11 +377,7 @@ def appraisal_material_rows(value: object) -> list[list[object]]:
         if expanded:
             return expanded
     return []
-
-
 def cache_stable_appraisals(value: object) -> object:
-    """Split compact appraisal rows so prior rows stay byte-stable for provider KV cache."""
-
     if isinstance(value, dict) and isinstance(value.get("rows"), list):
         rows = [row for row in value["rows"] if isinstance(row, list)]
         if len(rows) < 2:
@@ -587,11 +394,7 @@ def cache_stable_appraisals(value: object) -> object:
             "volatile_last_entry": value[-1],
         }
     return value
-
-
 def affect_material_entries(value: object) -> list[dict[str, object]]:
-    """Expand cache-split or legacy affect material without changing semantics."""
-
     if isinstance(value, list):
         return [present_affect_entry(item, expand=True) for item in value if isinstance(item, dict)]
     if isinstance(value, dict):
@@ -611,14 +414,8 @@ def affect_material_entries(value: object) -> list[dict[str, object]]:
                 for item in legacy_items if isinstance(item, dict)
             ]
     return []
-
-
 def cache_stable_affect(value: object) -> object:
-    """Split the tail and reversibly table typed references; keep every episode."""
-
     if isinstance(value, dict):
-        # Older captured requests already carry the cache split. Re-presenting
-        # those requests is idempotent and does not erase wrapper metadata.
         payload = dict(value)
         for key in ("stable_entries", "items"):
             if isinstance(payload.get(key), list):
@@ -635,18 +432,7 @@ def cache_stable_affect(value: object) -> object:
         "stable_entries": entries[:-1],
         "volatile_last_entry": entries[-1],
     }
-
-
 def slim_peer_specimen() -> dict[str, object]:
-    """The one shape sample for the slim decision object.
-
-    Both carriers show this same sample: inner reading and self-state precede
-    outward speech so her psychological state causally drives her action;
-    ``messages``/``later``/``waiting_for`` sit at the same rank, an empty
-    ``messages`` array is silence, and ``wait`` stays off it because she writes
-    the short sentence instead.
-    """
-
     return {
         "meaning_of_this": "<role:reading_text>",
         "my_state": "<role:self_state_text>",
@@ -655,8 +441,6 @@ def slim_peer_specimen() -> dict[str, object]:
         "later": None,
         "waiting_for": None,
     }
-
-
 def reply_only_completion_clause() -> str:
     return (
         "reply_only is complete when the external effect fits its slim surface—"
@@ -664,8 +448,6 @@ def reply_only_completion_clause() -> str:
         "the text bubbles you choose to send later, or silence—"
         "with no continuation and no interaction-protocol update"
     )
-
-
 def reply_only_bubble_clause() -> str:
     return (
         "Each messages item or text beat is one bubble. "
@@ -674,10 +456,7 @@ def reply_only_bubble_clause() -> str:
         "The host does not require a follow-up question, a wrap-up, "
         "or a next step. Silence is complete."
     )
-
-
 def slim_consider_instruction(*, preserve_legacy_authoring: bool = False) -> str:
-    """Describe the slim object concisely in her own language without defensive essay bloat."""
     if preserve_legacy_authoring:
         return (
             "一个 slim 对象就够了。跟 messages 同级可见的是 later，"
@@ -895,7 +674,6 @@ def slim_consider_instruction(*, preserve_legacy_authoring: bool = False) -> str
             "你可以在 messages 里自然地说出来，把那一句原样抄进 said_as，再写 we_are 和 calling_it；"
             "对得上、或者你不想说，就省略它们。只填字段、话没说出去或没送达，阶段也不会动。"
         )
-
     return (
         "一个 slim 对象就够了。跟 messages 同级可见的是 later，"
         "以及把 messages 写成空数组就是这一轮不回（silent）。"
@@ -955,10 +733,6 @@ def slim_consider_instruction(*, preserve_legacy_authoring: bool = False) -> str
         "- about_us、why_us、us_deltas（这件事只有你能定：trust_bp 是能不能信他，closeness_bp 是近不近，respect_bp 是感到被尊重，reliability_bp 是你觉得他靠不靠得住，mutuality_bp 是双向感，repair_confidence_bp 是闹别扭之后你觉得还能不能修好；单轮每轴截到 ±500，阶段门槛在两千、四千五量级，单次 +20 几乎未动）：三项必须一起写（不必先有承诺，也不必先有裂痕，三个得一起写，宿主也不会替你补上缺的字段，也从不建议你写大或写小，也从不建议你写哪几根轴）。\n"
         "- we_are 是你可以写的字段（acquaintance、friend、close_friend、ambiguous、lover，例如 we_are=friend 不必先经过 acquaintance）：只在字段里写 we_are，账本上的阶段不会动；必须与 calling_it、said_as（一字不差抄自实际送达的某条 messages，从不替你生成 said_as，从不从你的措辞里推断承诺，选了沉默也不算）三项同写。关系阶段与慢变量全都是证据而非指令，宿主没有目标阶段也没有偏好方向，被吸引、说不清、觉得没意思或想离远一点都由你自己读；不写、不说、维持现状、说出来都由你定。\n"
     )
-
-
-# Optional slim keys shown as JSON null in the compact-gate specimen. Null is
-# absence: the host never treats a listed key as a field she is supposed to fill.
 SLIM_OPTIONAL_SPECIMEN_KEYS = (
     "waiting_for",
     "wait",
@@ -984,166 +758,7 @@ SLIM_OPTIONAL_SPECIMEN_KEYS = (
     "components",
     "resolution_summary",
 )
-
-
-def relationship_commitment_usage_specimen() -> dict[str, object]:
-    """Concrete optional example: one delivered line binds one declaration.
-
-    Keep this separate from the generic null-filled shape.  Showing the
-    triplet as three more nulls taught the provider that it was ordinary
-    omitted residue, while the only useful shape is all three fields together
-    with ``said_as`` copied from a visible message.
-    """
-
-    spoken = "嗯，那我也认了——我们现在算朋友。"
-    return {
-        "messages": [spoken],
-        "meaning_of_this": "他也在认真确认我们的关系。",
-        "my_state": "我愿意把这层关系说清楚。",
-        "we_are": "friend",
-        "calling_it": "朋友",
-        "said_as": spoken,
-    }
-
-
-def affect_usage_specimen() -> dict[str, object]:
-    """Concrete optional example: a felt shift worth keeping as lasting Affect.
-
-    Keep this separate from the generic null-filled shape.  Showing affect as
-    null beside my_state taught the provider that inner prose alone was enough,
-    while the only useful shape pairs a self-state with affect + components when
-    something should persist beyond this turn.
-    """
-
-    return {
-        "messages": ["你突然这样说……我反而有点接不住"],
-        "meaning_of_this": "他在认真夸我，不是开玩笑",
-        "my_state": "心里是暖的，但不想表现得太明显",
-        "affect": "open",
-        "components": [{"dimension": "warmth", "target_intensity_bp": 6200}],
-    }
-
-
-def calm_affect_usage_specimen() -> dict[str, object]:
-    """Concrete optional example: calm turns omit affect on purpose."""
-
-    return {
-        "messages": ["嗯 知道啦"],
-        "meaning_of_this": "就是一句普通的行程说明",
-        "my_state": "我现在很平静，没有特别的情绪要留下",
-    }
-
-
-def silent_usage_specimen() -> dict[str, object]:
-    """Concrete optional example: read but choose not to reply this turn."""
-
-    return {
-        "messages": [],
-        "meaning_of_this": "他这句我不想接",
-        "my_state": "看到了，但现在不想说，给他一点空间",
-    }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-def reply_only_slim_shape_specimen() -> dict[str, object]:
-    """Shape of the slim object: required markers plus optional keys as null.
-
-    Null means unused this turn. The specimen is a map of available decisions,
-    not a form and not a recommended fill.
-    """
-
-    specimen: dict[str, object] = {
-        "messages": ["<role:visible_text>"],
-        "meaning_of_this": "<role:reading_text>",
-        "my_state": "<role:self_state_text>",
-        "world_claims": [],
-    }
-    for key in SLIM_OPTIONAL_SPECIMEN_KEYS:
-        specimen[key] = None
-    return specimen
-
-
-def slim_consider_json_schema() -> dict[str, object]:
-    return {
-        "type": "object",
-        "properties": {
-            "messages": {"type": "array"},
-            "meaning_of_this": {"type": "string"},
-            "my_state": {"type": "string"},
-            "my_stance": {"type": "string"},
-            "world_claims": {"type": "array"},
-            "stuck_with_me": {"type": "string"},
-            "wants": {"type": "string"},
-            "life_intent": {"type": ["object", "null"]},
-            "photo": {"type": ["boolean", "string"]},
-            "waiting_for": {"type": "string"},
-            "wait": {},
-            "later": {},
-            "come_back": {"type": "string"},
-            "come_back_in": {},
-            "how_it_landed": {"type": "string"},
-            "noticed": {"type": "string"},
-            "we_are": {
-                "type": "string",
-                "enum": ["acquaintance", "friend", "close_friend", "ambiguous", "lover"],
-            },
-            "calling_it": {"type": "string"},
-            "said_as": {"type": "string"},
-            "us_deltas": {"type": "object"},
-            "matters_bp": {},
-            "pressure_bp": {},
-            "importance_bp": {},
-            "declared_display": {"type": "string"},
-            "affect": {"type": "string"},
-            "episode_id": {"type": "string"},
-            "components": {"type": "array"},
-            "resolution_summary": {"type": "string"},
-        },
-        "required": ["messages", "meaning_of_this", "my_state"],
-    }
-
-
 def canonical_atomic_consider_instruction() -> str:
-    """Role guidance for the complete draft dialect, without slim aliases.
-
-    Capability schemas and the full appraisal/expression contracts remain the
-    authority for fields and bounds. This replaces only the slim tutorial in
-    opt-in atomic v3 requests; historical v1/v2 leads retain their exact bytes.
-    """
-
     return (
         "\nCANONICAL ATOMIC ROLE GUIDANCE .1:\n"
         "这一轮使用完整的 appraisal_draft 与 expression_draft；"
@@ -1182,8 +797,6 @@ def canonical_atomic_consider_instruction() -> str:
         "只有本次明确允许 Recall 时才可请求检索；"
         "检索提供你所选范围的记忆材料，不替你决定表达。"
     )
-
-
 def combined_turn_system_lead(
     *, private_turn_state_required: bool, atomic_drafts: bool = False,
     preserve_legacy_authoring: bool = False,
@@ -1223,15 +836,11 @@ def combined_turn_system_lead(
         + epistemic_expression_clause
         + instruction
     )
-
-
 def compact_gate_recall_instruction() -> str:
     return (
         "Choose result_kind=recall only when the occasion says recall is available; "
         "otherwise do not choose recall. "
     )
-
-
 def forced_tool_recall_instruction(*, private_turn_state_required: bool) -> str:
     extra = (
         " and private_turn_state"
@@ -1243,16 +852,7 @@ def forced_tool_recall_instruction(*, private_turn_state_required: bool) -> str:
         + extra
         + " only when the occasion says recall is available."
     )
-
-
 def _present_availability_wrappers(snapshot: dict[str, object]) -> dict[str, object]:
-    """Elide ``"availability": "available"`` from the scope/compiler bindings.
-
-    ``_InteriorBinding.model_view`` returns ``{"availability": "available",
-    "value": ...}`` whenever a value exists; only the *unavailable* stub carries
-    information, and it is never touched.
-    """
-
     for key in _AVAILABILITY_WRAPPER_KEYS:
         binding = snapshot.get(key)
         if (
@@ -1266,8 +866,6 @@ def _present_availability_wrappers(snapshot: dict[str, object]) -> dict[str, obj
                 if name != "availability"
             }
     return snapshot
-
-
 def _expand_availability_wrappers(snapshot: dict[str, object]) -> dict[str, object]:
     for key in _AVAILABILITY_WRAPPER_KEYS:
         binding = snapshot.get(key)
@@ -1276,32 +874,18 @@ def _expand_availability_wrappers(snapshot: dict[str, object]) -> dict[str, obje
             rebuilt.update(binding)
             snapshot[key] = rebuilt
     return snapshot
-
-
 def _prefetch_constants(snapshot: Mapping[str, object]) -> tuple[tuple[str, object], ...]:
-    # A saved snapshot selects its original reversible presentation. New .27
-    # keeps the actual authority labels visible instead of leaving the model
-    # to infer them from omitted constants. Missing labels remain missing.
     from .character_interior.life_context_presentation import EXPLICIT_PREFETCH_AUTHORITY_COMPILER_VERSIONS
-
     compiler = snapshot.get("snapshot_compiler")
     version = compiler.get("value") if isinstance(compiler, Mapping) else None
     if isinstance(version, str) and version in EXPLICIT_PREFETCH_AUTHORITY_COMPILER_VERSIONS:
         return tuple(pair for pair in _AUTOMATIC_PREFETCH_CONSTANTS if pair[0] not in _PREFETCH_AUTHORITY_FIELDS)
     return _AUTOMATIC_PREFETCH_CONSTANTS
-
-
 def _compact_story_prefetch(snapshot: Mapping[str, object]) -> bool:
     from .character_interior.life_context_presentation import COMPACT_STORY_PREFETCH_COMPILER_VERSIONS
-
     compiler = snapshot.get("snapshot_compiler")
     version = compiler.get("value") if isinstance(compiler, Mapping) else None
     return isinstance(version, str) and version in COMPACT_STORY_PREFETCH_COMPILER_VERSIONS
-
-
-# Presentation-only framing for unbidden memories.  It tells her what these
-# items are, never what to do with them; ``_expand_automatic_prefetch`` removes
-# it so the canonical snapshot round-trips unchanged.
 AUTOMATIC_PREFETCH_FRAMING_KEY = "how_this_came_to_mind"
 AUTOMATIC_PREFETCH_FRAMING = (
     "这些是此刻被眼前的话或刚经历的事自然勾起的旧记忆，可能相关，也可能只是一闪而过的联想。"
@@ -1309,12 +893,8 @@ AUTOMATIC_PREFETCH_FRAMING = (
     "像平常人一样，有时会顺口说一句「这让我想起…」，有时只在心里过一下，也可以完全不理会；"
     "要不要想、要不要说、跟谁说、怎么说，都由你决定。"
 )
-
-
 def _present_automatic_prefetch(value: object, *, constants=_AUTOMATIC_PREFETCH_CONSTANTS,
                                 compact_stories: bool = False, lived_framing: bool = True) -> object:
-    """Elide only the constants allowed by the original snapshot version."""
-
     if not isinstance(value, Mapping):
         return value
     items = value.get("items")
@@ -1339,18 +919,12 @@ def _present_automatic_prefetch(value: object, *, constants=_AUTOMATIC_PREFETCH_
             }
         )
     return {**{k: v for k, v in value.items() if k != "items"}, "items": presented}
-
-
 def _prefetch_item_constants(item: Mapping[str, object], constants):
     history = item.get("prehistory")
     story = history.get("story") if isinstance(history, Mapping) else None
     if isinstance(story, Mapping) and "outgoing_relations" in story:
-        # hybrid.15's compact story reading intentionally has no generic
-        # memory wrapper. Its absent members are not elided emotional defaults.
         return ()
     return constants
-
-
 def _expand_automatic_prefetch(value: object, *, constants=_AUTOMATIC_PREFETCH_CONSTANTS,
                                compact_stories: bool = False) -> object:
     if not isinstance(value, Mapping):
@@ -1377,19 +951,9 @@ def _expand_automatic_prefetch(value: object, *, constants=_AUTOMATIC_PREFETCH_C
                 rebuilt[name] = entry
         expanded.append(rebuilt)
     return {**{k: v for k, v in value.items() if k != "items"}, "items": expanded}
-
-
 def _present_duplicate_trigger_message(
     prepared: dict[str, object],
 ) -> dict[str, object]:
-    """Replace the second copy of the trigger with a pointer to the first.
-
-    ``inbound_wire`` writes the same ``trigger_message.model_dump`` into
-    ``request.trigger_message`` and into the top-level
-    ``current_trigger_message``.  Every reader of the trigger reads the frozen
-    request object, not this JSON, so the duplicate is presentation only.
-    """
-
     request = prepared.get("request")
     trigger = prepared.get("current_trigger_message")
     if not isinstance(request, dict) or "trigger_message" not in request:
@@ -1399,28 +963,6 @@ def _present_duplicate_trigger_message(
     rewritten = dict(request)
     rewritten["trigger_message"] = _TRIGGER_MESSAGE_POINTER
     return {**prepared, "request": rewritten}
-
-
-# ---------------------------------------------------------------------------
-# Mind renderer (lean presentation), 2026-10-22.
-#
-# Measured on a production stimulus-appraisal snapshot: 41% of its characters
-# were opaque reference strings, ~13K characters were hex digests, and fewer
-# than 5% were Chinese content.  A fact of 13 characters travelled inside 762.
-# The ledger keeps every proof; the model needs the content, its time, and a
-# short id it can cite.  This presentation keeps exactly that:
-#
-# * a ref the request lets her cite becomes its catalog id (s0, s1, ...) - the
-#   same ids ``citeable_sources`` already lists and the host already restores;
-# * a ref she cannot cite carries nothing for her and is omitted;
-# * digests, revisions, carrier contracts and duplicate identity fields are
-#   omitted; content, times, speakers, scopes and authority labels stay.
-#
-# It is used only for background cognition, only for snapshots compiled at a
-# lean compiler version (persisted older snapshots keep their exact bytes),
-# and only with the request's own citation catalog, so the sent view can be
-# re-derived exactly from the snapshot plus the sent ``citeable_sources``.
-# ---------------------------------------------------------------------------
 LEAN_PRESENTATION_MARKER = "lean-mind.1"
 _LEAN_DROP_KEYS = frozenset({
     "content_id", "content_ref", "descriptor_event_ref", "display_contract",
@@ -1429,8 +971,6 @@ _LEAN_DROP_KEYS = frozenset({
 })
 _LEAN_DROP_SUFFIXES = ("_hash", "_world_revision", "_entity_revision")
 _OPAQUE_REF = re.compile(r"[0-9a-f]{16,}")
-
-
 def _lean_uncitable_ref(value: str) -> bool:
     return (
         ":" in value
@@ -1438,11 +978,7 @@ def _lean_uncitable_ref(value: str) -> bool:
         and _OPAQUE_REF.search(value) is not None
         and not any("\u4e00" <= ch <= "\u9fff" for ch in value)
     )
-
-
 _LEAN_OMIT = object()
-
-
 def _lean_value(value: object, aliases: Mapping[str, str], *, aligned_tables: bool = False) -> object:
     if isinstance(value, str):
         if value in aliases:
@@ -1470,17 +1006,12 @@ def _lean_value(value: object, aliases: Mapping[str, str], *, aligned_tables: bo
                 if key == "speaker_ref" and isinstance(item, str)
                 else _lean_value(item, aliases, aligned_tables=aligned_tables)
             )
-            # Absence and emptiness read the same to her; omit both.
             if lean is _LEAN_OMIT or lean is None or lean == [] or lean == {}:
                 continue
             result[key] = lean
         return result
     return value
-
-
-
 def _lean_table(value: dict, aliases: Mapping[str, str]) -> dict | None:
-    """Project column names and values together, including cache-split rows."""
     columns = value["columns"]
     if not columns or not all(isinstance(c, str) for c in columns) or len(set(columns)) != len(columns):
         return None
@@ -1503,15 +1034,10 @@ def _lean_table(value: dict, aliases: Mapping[str, str]) -> dict | None:
         projected = [[record.get(column) for column in kept] for record in rows]
         result[key] = projected[0] if key == "volatile_last_row" else projected
     return result
-
-
 def lean_present_snapshot(
     snapshot: Mapping[str, object], *, ref_aliases: Mapping[str, str],
 ) -> dict[str, object]:
-    """Lean view of an already ordered snapshot presentation (see above)."""
-
     from .character_interior.life_context_presentation import ALIGNED_LEAN_TABLE_COMPILER_VERSIONS
-
     compiler = snapshot.get("snapshot_compiler")
     version = compiler.get("value") if isinstance(compiler, Mapping) else compiler
     aligned_tables = version in ALIGNED_LEAN_TABLE_COMPILER_VERSIONS
@@ -1535,11 +1061,7 @@ def lean_present_snapshot(
     for key in ("snapshot_hash", "snapshot_id"):
         result.pop(key, None)
     return result
-
-
 def lean_aliases_from_citeable(view: object) -> dict[str, str] | None:
-    """The request's own citation catalog as ref -> id, or None when absent."""
-
     if not isinstance(view, Mapping):
         return None
     items = view.get("items")
@@ -1550,16 +1072,11 @@ def lean_aliases_from_citeable(view: object) -> dict[str, str] | None:
         if isinstance(item, Mapping) and isinstance(item.get("ref"), str) and isinstance(item.get("id"), str):
             aliases.setdefault(item["ref"], item["id"])
     return aliases or None
-
-
 def lean_presentation_enabled(snapshot: Mapping[str, object]) -> bool:
     from .character_interior.life_context_presentation import LEAN_PRESENTATION_COMPILER_VERSIONS
-
     compiler = snapshot.get("snapshot_compiler")
     version = compiler.get("value") if isinstance(compiler, Mapping) else compiler
     return isinstance(version, str) and version in LEAN_PRESENTATION_COMPILER_VERSIONS
-
-
 def present_inner_life(
     snapshot: dict[str, object], *, source_ref_aliases: object = None,
     lean_ref_aliases: Mapping[str, str] | None = None,
@@ -1596,10 +1113,6 @@ def present_inner_life(
                 compact_stories=_compact_story_prefetch(snapshot),
                 lived_framing=lean_presentation_enabled(snapshot),
             )
-        # ``production._bind_capability_evidence`` is the only writer and no
-        # module in src/ reads it back (its refs are already carried by
-        # ``source_refs`` and ``source_inventory``, which is where the visible
-        # source closure looks).  It is a host audit trail, not a fact for her.
         ordered_materials.pop("capability_evidence", None)
         ordered_snapshot["materials"] = ordered_materials
     ordered_snapshot = _present_availability_wrappers(ordered_snapshot)
@@ -1612,25 +1125,7 @@ def present_inner_life(
         if key in ordered_snapshot:
             ordered[key] = ordered_snapshot[key]
     return ordered
-
-
 def expand_present_world_context(view: Mapping[str, object]) -> dict[str, object]:
-    """Rebuild the canonical presentation input from a presented World Context.
-
-    The inverse of ``order_user_present_payload`` for everything that presenter
-    elides: the withheld duplicate ``source_ref``, the aliases of the volatile
-    dialogue turn, the availability wrappers of the scope/compiler bindings, the
-    ``automatic_prefetch`` wrapper, typed Affect reference tables, and the trigger pointer. It reads the alias
-    table from the same view, so it needs nothing but the view itself.
-
-    ``recent_dialogue`` is returned in its canonical shape -- the flat
-    chronological list ``fold_dialogue_entries`` produced -- because the
-    frozen/volatile split is itself presentation.
-
-    ``inner_life_snapshot.materials.capability_evidence`` is the one member that
-    is removed rather than withheld, and it is not reconstructed here.
-    """
-
     if not isinstance(view, Mapping):
         return {}
     expanded = copy.deepcopy(dict(view))
@@ -1652,8 +1147,6 @@ def expand_present_world_context(view: Mapping[str, object]) -> dict[str, object
         if isinstance(affect, list):
             materials["affect"] = [present_affect_entry(item, expand=True) for item in affect]
         elif isinstance(affect, dict):
-            # Preserve the existing affect envelope; only the reference table
-            # is new presentation. Its full records are required by readers.
             for key in ("stable_entries", "items"):
                 if isinstance(affect.get(key), list):
                     affect[key] = [present_affect_entry(item, expand=True) for item in affect[key]]
@@ -1671,8 +1164,6 @@ def expand_present_world_context(view: Mapping[str, object]) -> dict[str, object
             )
     expanded["inner_life_snapshot"] = _expand_availability_wrappers(snapshot)
     return expanded
-
-
 def order_user_present_payload(material: dict[str, object]) -> dict[str, object]:
     prepared = dict(material)
     snapshot = prepared.get("inner_life_snapshot")
@@ -1695,11 +1186,7 @@ def order_user_present_payload(material: dict[str, object]) -> dict[str, object]
         if key not in ordered:
             ordered[key] = value
     return ordered
-
-
 def ordered_mapping(value: Mapping[str, object], *, key_order: tuple[str, ...]) -> dict[str, object]:
-    """Return a shallow-ordered dict for prefix-stable JSON serialization."""
-
     ordered: dict[str, object] = {}
     for key in key_order:
         if key in value:
@@ -1708,17 +1195,11 @@ def ordered_mapping(value: Mapping[str, object], *, key_order: tuple[str, ...]) 
         if key not in ordered:
             ordered[key] = item
     return ordered
-
-
 def ordered_json_dumps(value: object, *, key_order: tuple[str, ...] | None = None) -> str:
     if isinstance(value, Mapping) and key_order is not None:
         value = ordered_mapping(value, key_order=key_order)
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-
-
 def present_hard_boundary_prompt(manifest: Mapping[str, object]) -> dict[str, object]:
-    """Keep copyable tokens and their exact biography coordinates, without mechanism essays."""
-
     allowed = (
         "world_claim_source_refs",
         "source_ref_aliases",
@@ -1734,8 +1215,6 @@ def present_hard_boundary_prompt(manifest: Mapping[str, object]) -> dict[str, ob
     if manifest.get("biographical_coordinate_authority"):
         stub["biographical_coordinate_authority"] = manifest["biographical_coordinate_authority"]
     return stub
-
-
 def normalize_text_beats(value: dict[str, object]) -> dict[str, object]:
     if "beats" not in value:
         messages = value.get("messages")
@@ -1769,34 +1248,6 @@ def normalize_text_beats(value: dict[str, object]) -> dict[str, object]:
     if not changed:
         return value
     return {**value, "beats": normalized}
-
-
-def json_schema_g4_metrics(schema: Mapping[str, object]) -> tuple[int, int, int]:
-    required = schema.get("required")
-    required_count = len(required) if isinstance(required, list) else 0
-    properties = schema.get("properties")
-    total = len(properties) if isinstance(properties, dict) else 0
-
-    def depth(node: object) -> int:
-        if not isinstance(node, dict):
-            return 0
-        nested = []
-        props = node.get("properties")
-        if isinstance(props, dict):
-            nested.extend(props.values())
-        items = node.get("items")
-        if isinstance(items, dict):
-            nested.append(items)
-        one_of = node.get("oneOf")
-        if isinstance(one_of, list):
-            nested.extend(item for item in one_of if isinstance(item, dict))
-        if not nested:
-            return 1
-        return 1 + max(depth(item) for item in nested)
-
-    return required_count, total, depth(schema)
-
-
 def identity_prose(frame: CompanionIdentityFrame) -> str:
     parts: list[str] = []
     if frame.base_prompt:
@@ -1817,8 +1268,6 @@ def identity_prose(frame: CompanionIdentityFrame) -> str:
     if frame.style_rules:
         parts.append("写法：" + " ".join(item.strip() for item in frame.style_rules if item.strip()))
     if frame.speech_examples:
-        # One example per line: dialogue-shaped examples (他：… ／ 她：…)
-        # show turn rhythm, which a space-joined run would blur together.
         parts.append(
             "她说话的样子（示例，不是固定台词，也不是她的经历）：\n"
             + "\n".join("· " + item.strip() for item in frame.speech_examples if item.strip())
@@ -1830,8 +1279,6 @@ def identity_prose(frame: CompanionIdentityFrame) -> str:
     if frame.first_message:
         parts.append("初次开口：" + frame.first_message.strip())
     return "\n".join(parts)
-
-
 SLIM_CONSIDER_KEYS = frozenset(
     {
         "messages",
@@ -1880,9 +1327,6 @@ _SLIM_AFFECT_DIMENSIONS = frozenset(
         "joy",
     }
 )
-# Used only when she does not weigh the reading herself.  It sits below the
-# reflection threshold on purpose: an unweighted reading should not schedule
-# her to think about it again.
 _SLIM_APPRAISAL_DEFAULT_CONFIDENCE_BP = 5_000
 _SLIM_ORDINARY_STAGES = frozenset(
     {"acquaintance", "friend", "close_friend", "ambiguous", "lover"}
@@ -1898,9 +1342,6 @@ _SLIM_ZERO_RELATIONSHIP_DELTAS = {
     "mutuality_bp": 0,
     "repair_confidence_bp": 0,
 }
-# The wire accepts the full signed range; the adjustment compiler owns the
-# per-turn cap.  Anything outside this range is a malformed number rather than
-# an ambitious one, so the whole object is dropped instead of being rescaled.
 _SLIM_RELATIONSHIP_DELTA_LIMIT_BP = 10_000
 _SLIM_ASSESSMENT_STATUSES = frozenset(
     {"fulfilled", "superseded", "still_pending", "uncertain"}
@@ -1909,13 +1350,9 @@ _SLIM_WAIT_FLOOR_SECONDS = 5
 _SLIM_WAIT_MAX_SECONDS = 86_400
 _SLIM_REVISIT_MAX_SECONDS = 604_800
 _SLIM_REVISIT_EXPIRES_MAX_SECONDS = 691_200
-# Same hard cap as ExpressionDraftCapabilities.max_beats / max_later_beats.
 SLIM_REPLY_ONLY_MAX_TEXT_BEATS = 8
 _SLIM_EXPECTATION_EXPIRES_MAX_SECONDS = 172_800
 _SLIM_EXPECTATION_CHASE_AFTER_WAIT_SECONDS = 60
-# H21: waiting_for without wait does not compile a hope. These sentinels remain
-# only so leftover ledger records written by the 2026-08-18 optional-wait
-# experiment can still be recognized as "not a seconds-declared wait".
 SLIM_OPEN_HOPE_WAIT_SECONDS = _SLIM_WAIT_MAX_SECONDS
 SLIM_OPEN_HOPE_EXPIRES_AFTER_SECONDS = _SLIM_EXPECTATION_EXPIRES_MAX_SECONDS
 SLIM_OPEN_HOPE_CHASE_SECONDS = (
@@ -1933,8 +1370,6 @@ def _clip_text(value: object, limit: int) -> str:
         return ""
     text = value.strip()
     return text[:limit]
-
-
 _LITERAL_MEDIA_PLACEHOLDERS = frozenset(
     {
         "[图片]",
@@ -1949,11 +1384,7 @@ _LITERAL_MEDIA_PLACEHOLDERS = frozenset(
         "［自拍］",
     }
 )
-
-
 _INLINE_STICKER_RE = re.compile(r"\[sticker:([^\[\]]+)\]")
-
-
 def _expand_inline_sticker_text(
     text: str, *, allow_nontext: bool,
 ) -> list[dict[str, object]]:
@@ -1976,8 +1407,6 @@ def _expand_inline_sticker_text(
     if after:
         beats.append({"modality": "text", "text": after})
     return beats or [{"modality": "text", "text": stripped}]
-
-
 def _slim_beats(
     value: object, *, allow_nontext: bool = False,
 ) -> list[dict[str, object]] | None:
@@ -2031,8 +1460,6 @@ def _slim_beats(
                 continue
             for key, modality in (("sticker_id", "sticker"), ("reaction_id", "reaction")):
                 if set(item) == {key} and isinstance(item[key], str) and item[key]:
-                    # The chosen ID stays exact; the original capability and
-                    # Acceptance checks reject absent or unavailable options.
                     messages.append({"modality": modality, key: item[key]})
                     break
             else:
@@ -2058,17 +1485,7 @@ def _slim_beats(
             trimmed.append(item)
         messages = trimmed
     return messages
-
-
 def is_slim_consider_payload(value: Mapping[str, object]) -> bool:
-    """True when she wrote the cheap ``messages`` object.
-
-    A complete event envelope or dual-draft still belongs to those compilers.
-    Extra sibling keys from those envelopes — most commonly ``appraisal_draft``
-    riding next to ``messages`` and the private self-state — used to poison this detector,
-    so a finished Chinese reply was discarded as if she had written nothing.
-    """
-
     if "messages" not in value:
         return False
     if (
@@ -2082,14 +1499,10 @@ def is_slim_consider_payload(value: Mapping[str, object]) -> bool:
     ):
         return False
     return True
-
-
 def _clamp_declared_wait_seconds(
     value: int, *, max_seconds: int = _SLIM_WAIT_MAX_SECONDS
 ) -> int:
     return max(_SLIM_WAIT_FLOOR_SECONDS, min(max_seconds, value))
-
-
 def _parse_declared_wait_seconds(
     raw: object, *, max_seconds: int = _SLIM_WAIT_MAX_SECONDS
 ) -> int | None:
@@ -2116,8 +1529,6 @@ def _parse_declared_wait_seconds(
                 int(match.group(1)) * multiplier, max_seconds=max_seconds
             )
     return None
-
-
 def _slim_wait_horizon(value: Mapping[str, object]) -> tuple[int, int] | None:
     wait_seconds = _parse_declared_wait_seconds(value.get("wait"))
     if wait_seconds is None:
@@ -2127,8 +1538,6 @@ def _slim_wait_horizon(value: Mapping[str, object]) -> tuple[int, int] | None:
         wait_seconds + _SLIM_EXPECTATION_CHASE_AFTER_WAIT_SECONDS,
     )
     return wait_seconds, expires_after_seconds
-
-
 def _slim_revisit_horizon(value: Mapping[str, object]) -> tuple[int, int] | None:
     wait_seconds = _parse_declared_wait_seconds(
         value.get("come_back_in"), max_seconds=_SLIM_REVISIT_MAX_SECONDS
@@ -2140,15 +1549,12 @@ def _slim_revisit_horizon(value: Mapping[str, object]) -> tuple[int, int] | None
         wait_seconds + _SLIM_EXPECTATION_CHASE_AFTER_WAIT_SECONDS,
     )
     return wait_seconds, expires_after_seconds
-
-
 def _slim_response_expectation(value: Mapping[str, object]) -> dict[str, object] | None:
     hoped = _clip_text(value.get("waiting_for"), 160)
     if not hoped:
         return None
     horizon = _slim_wait_horizon(value)
     if horizon is None:
-        # H21: 没填 wait 不编译盼头（不定时叫醒）。
         return None
     wait_seconds, expires_after_seconds = horizon
     hoped = hoped[:128]
@@ -2165,22 +1571,12 @@ def _slim_response_expectation(value: Mapping[str, object]) -> dict[str, object]
         "wait_seconds": wait_seconds,
         "expires_after_seconds": expires_after_seconds,
     }
-
-
 def compile_declared_response_expectation(
     value: Mapping[str, object],
 ) -> dict[str, object] | None:
-    """Compile slim waiting_for+wait into a hope, or raise a visible pair error.
-
-    waiting_for without wait is a legal omit: no hope, no timed wake.
-    wait without waiting_for is a half-written pair and must not be eaten.
-    """
-
     _raise_if_incomplete_wait_pair(value)
     _raise_if_incomplete_expectation_strength(value)
     return _slim_response_expectation(value)
-
-
 def _slim_revisit(value: Mapping[str, object]) -> dict[str, object] | None:
     thought = _clip_text(value.get("come_back"), 160)
     if not thought:
@@ -2194,8 +1590,6 @@ def _slim_revisit(value: Mapping[str, object]) -> dict[str, object] | None:
         "wait_seconds": wait_seconds,
         "expires_after_seconds": expires_after_seconds,
     }
-
-
 def _slim_response_expectation_assessment(
     value: Mapping[str, object],
     *,
@@ -2208,8 +1602,6 @@ def _slim_response_expectation_assessment(
     if not clipped:
         return None
     return {"status": status, "reason": clipped}
-
-
 def _parse_declared_later_seconds(raw: object) -> int | None:
     parsed = _parse_declared_wait_seconds(raw)
     if parsed is None:
@@ -2221,8 +1613,6 @@ def _parse_declared_later_seconds(raw: object) -> int | None:
     if isinstance(raw, float) and raw.is_integer() and int(raw) != parsed:
         return None
     return parsed
-
-
 def _slim_later_horizon(value: Mapping[str, object]) -> tuple[int, int] | None:
     delay_seconds = _parse_declared_later_seconds(value.get("later"))
     if delay_seconds is None:
@@ -2234,8 +1624,6 @@ def _slim_later_horizon(value: Mapping[str, object]) -> tuple[int, int] | None:
     if expires_after_seconds <= delay_seconds:
         return None
     return delay_seconds, expires_after_seconds
-
-
 SLIM_RELATIONSHIP_RESIDUE_INCOMPLETE = (
     "关系增量要留下，us_deltas 必须和 about_us、why_us 一起写"
 )
@@ -2266,11 +1654,7 @@ SLIM_AFFECT_TARGET_REQUIRED = (
 SLIM_EXPECTATION_STRENGTH_REQUIRED = (
     "盼头必须由你同时写 pressure_bp 和 importance_bp"
 )
-
-
 def _slim_field_attempted(value: Mapping[str, object], key: str) -> bool:
-    """True when she wrote a key as a real attempt. JSON null is omission."""
-
     if key not in value:
         return False
     raw = value[key]
@@ -2283,15 +1667,11 @@ def _slim_field_attempted(value: Mapping[str, object], key: str) -> bool:
     if isinstance(raw, list) and not raw:
         return False
     return True
-
-
 def _slim_basis_points(value: object, *, allow_zero: bool) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int):
         return None
     minimum = 0 if allow_zero else 1
     return value if minimum <= value <= 10_000 else None
-
-
 def _raise_if_invalid_affect_choice(value: Mapping[str, object]) -> None:
     if _slim_field_attempted(value, "mood"):
         raise ValueError(
@@ -2333,8 +1713,6 @@ def _raise_if_invalid_affect_choice(value: Mapping[str, object]) -> None:
                     SLIM_AFFECT_TARGET_REQUIRED
                     + "。每个 component 都必须有 1 到 10000 的 target_intensity_bp。"
                 )
-
-
 def _raise_if_incomplete_expectation_strength(value: Mapping[str, object]) -> None:
     hoped = _clip_text(value.get("waiting_for"), 160)
     horizon = _slim_wait_horizon(value)
@@ -2359,8 +1737,6 @@ def _raise_if_incomplete_expectation_strength(value: Mapping[str, object]) -> No
             + "、".join(missing)
             + "。宿主不会填 5000，也不会覆盖你写的值。"
         )
-
-
 def _raise_incomplete_pair(
     *,
     stem: str,
@@ -2374,11 +1750,7 @@ def _raise_incomplete_pair(
         "两个一起写才会在那个秒数叫醒你；只写一半不会生效，也不会被默默丢掉。"
         "两个都不写也可以，那就是这一轮没有人叫你。"
     )
-
-
 def _raise_if_incomplete_wait_pair(value: Mapping[str, object]) -> None:
-    """Refuse a half-written wait instead of silently eating waiting_for or wait."""
-
     hoped = (
         _clip_text(value.get("waiting_for"), 160)
         if _slim_field_attempted(value, "waiting_for")
@@ -2397,11 +1769,7 @@ def _raise_if_incomplete_wait_pair(value: Mapping[str, object]) -> None:
         )
     if wait_attempted and not hoped:
         _raise_incomplete_pair(stem=SLIM_WAIT_PAIR_INCOMPLETE, missing=["waiting_for"])
-
-
 def _raise_if_incomplete_come_back_pair(value: Mapping[str, object]) -> None:
-    """Refuse a half-written come_back instead of silently eating the leftover."""
-
     thought = (
         _clip_text(value.get("come_back"), 160)
         if _slim_field_attempted(value, "come_back")
@@ -2434,17 +1802,7 @@ def _raise_if_incomplete_come_back_pair(value: Mapping[str, object]) -> None:
     ]
     if missing:
         _raise_incomplete_pair(stem=SLIM_COME_BACK_PAIR_INCOMPLETE, missing=missing)
-
-
 def _raise_if_incomplete_relationship_residue(value: Mapping[str, object]) -> None:
-    """Refuse a half-written relationship residue instead of silently eating it.
-
-    about_us + why_us without us_deltas still records a reading with zero
-    movement.  us_deltas, or exactly one of the prose fields, used to compile
-    and then vanish.  That is a visible failure: the host never invents the
-    missing field.
-    """
-
     about_us = _clip_text(value.get("about_us"), 128)
     why_us = _clip_text(value.get("why_us"), 128)
     wrote_deltas = slim_relationship_deltas(value.get("us_deltas")) is not None
@@ -2471,11 +1829,7 @@ def _raise_if_incomplete_relationship_residue(value: Mapping[str, object]) -> No
         "三个一起写才会变成信号；只写一半不会生效，也不会被默默丢掉。"
         "三个都不写也可以，那就是这一轮关系没有动。"
     )
-
-
 def _raise_if_incomplete_commitment_triplet(value: Mapping[str, object]) -> None:
-    """Refuse a half-written we_are / calling_it / said_as instead of dropping it."""
-
     we_are_attempted = _slim_field_attempted(value, "we_are")
     calling_attempted = _slim_field_attempted(value, "calling_it")
     said_attempted = _slim_field_attempted(value, "said_as")
@@ -2512,11 +1866,7 @@ def _raise_if_incomplete_commitment_triplet(value: Mapping[str, object]) -> None
             "三个一起写才会留下这条路径；只写一半不会生效，也不会被默默丢掉。"
             "三个都不写也可以，那就是这一轮没有声明你们是什么关系。"
         )
-
-
 def _raise_if_invalid_declared_display(value: Mapping[str, object]) -> None:
-    """Refuse a written-but-unreadable display intent instead of eating it."""
-
     if not _slim_field_attempted(value, "declared_display"):
         return
     if _slim_declared_display(value.get("declared_display")) is None:
@@ -2526,16 +1876,12 @@ def _raise_if_invalid_declared_display(value: Mapping[str, object]) -> None:
             "这次写的 declared_display 不是其中之一。宿主不会替你改成一个合法值，"
             "也不会把写坏的声明丢掉后假装没写。"
         )
-
-
 def _raise_if_invalid_later(
     value: Mapping[str, object],
     *,
     messages: list[dict[str, object]],
     media_request: str,
 ) -> tuple[int, int] | None:
-    """Refuse a written-but-unreadable later instead of sending now or dropping."""
-
     if not _slim_field_attempted(value, "later"):
         return None
     horizon = _slim_later_horizon(value)
@@ -2554,11 +1900,7 @@ def _raise_if_invalid_later(
             "宿主不会替你改成现在发，也不会把写坏的 later 丢掉后假装没写。"
         )
     return horizon
-
-
 def _raise_if_invalid_how_it_landed(value: Mapping[str, object]) -> None:
-    """Refuse a written-but-unreadable landing status instead of eating it."""
-
     if not _slim_field_attempted(value, "how_it_landed"):
         return
     status = value.get("how_it_landed")
@@ -2569,10 +1911,7 @@ def _raise_if_invalid_how_it_landed(value: Mapping[str, object]) -> None:
             "这次写的 how_it_landed 不是其中之一。宿主不会替你改成一个合法值，"
             "也不会把写坏的评估丢掉后假装没写。"
         )
-
-
 def _short_clause_label(text: str, limit: int = 64) -> str:
-    """Keep short text as-is; clip longer text at a natural clause boundary."""
     if len(text) <= limit:
         return text
     window = text[:limit]
@@ -2584,15 +1923,11 @@ def _short_clause_label(text: str, limit: int = 64) -> str:
     if comma_idx >= 8:
         return window[:comma_idx]
     return window
-
-
 def compile_slim_consider_payload(
     value: Mapping[str, object],
     *,
     allow_nontext: bool = False,
 ) -> dict[str, object] | None:
-    """Compile the slim consider shape into dual drafts. Old drafts stay as-is."""
-
     if not is_slim_consider_payload(value):
         return None
     raw_messages = value.get("messages")
@@ -2651,9 +1986,6 @@ def compile_slim_consider_payload(
             value = {**value, **hoisted_fields, "messages": cleaned_messages}
     wait = value.get("wait")
     if isinstance(wait, Mapping):
-        # The role supplied the complete choice in one object. This is only
-        # transport normalization; ambiguous, missing or malformed choices
-        # still fail instead of being guessed, dropped or rescaled.
         if set(wait) != {"after_seconds", "pressure_bp", "importance_bp"}:
             raise ValueError("wait对象必须且只能包含after_seconds、pressure_bp、importance_bp")
         seconds = wait["after_seconds"]
@@ -2666,8 +1998,6 @@ def compile_slim_consider_payload(
                 raise ValueError(f"wait.{key}与顶层{key}冲突")
         value = {**value, "wait": seconds, "pressure_bp": wait["pressure_bp"],
                  "importance_bp": wait["importance_bp"]}
-    # Current carriers keep the topic and duration in one authored object.
-    # Legacy pairs still replay exactly. No missing choice is inferred.
     revisit = value.get("come_back")
     if revisit is not None and not isinstance(revisit, (str, Mapping)):
         raise ValueError("come_back必须是完整对象；旧字符串格式必须配come_back_in，不需要时省略或null")
@@ -2831,9 +2161,6 @@ def compile_slim_consider_payload(
         "stance": stance_label,
         "brief_rationale": rationale,
         "confidence": 5000,
-        # Preserve explicit declarations for the ordinary source validator.
-        # A compact carrier must not turn a sourced or invalid authored claim
-        # into an apparently claim-free message. Absence keeps the old shape.
         "world_claims": claims if claims is not None else [],
         "media_request": media_request,
         "media_source_refs": media_source_refs,
@@ -2877,23 +2204,12 @@ def compile_slim_consider_payload(
             has_relationship_residue=has_relationship_residue,
         ),
         "expression_draft": expression,
-
     }
     for field in ("life_intent", "plan_response"):
         if value.get(field) is not None:
             compiled["appraisal_draft"][field] = value[field]
     return compiled
-
-
 def _slim_declared_display(value: object) -> str | None:
-    """Read her display intent; the host never invents one from prose.
-
-    A string enum is the documented shape.  An object with media_intent or
-    explicit declare/withdraw fields is accepted so a nested write is not
-    dropped, but recipient_ref is ignored: the inbound observation actor is
-    bound later, never a model-authored ref.
-    """
-
     if isinstance(value, str):
         intent = value.strip()
         return intent if intent in _SLIM_DECLARED_DISPLAY else None
@@ -2909,23 +2225,12 @@ def _slim_declared_display(value: object) -> str | None:
             if isinstance(level, str) and level.strip() in {"sexual_suggestive", "explicit_adult"}:
                 return level.strip()
     return None
-
-
 def _slim_matters_bp(value: object) -> int:
-    """Her own weight on this reading; it decides whether it comes back to her.
-
-    An omitted or malformed number stays at the middling default rather than
-    being guessed from wording, so the host never decides that something
-    mattered more (or less) to her than she said.
-    """
-
     if isinstance(value, bool) or not isinstance(value, int):
         return _SLIM_APPRAISAL_DEFAULT_CONFIDENCE_BP
     if not 1 <= value <= 10_000:
         return _SLIM_APPRAISAL_DEFAULT_CONFIDENCE_BP
     return value
-
-
 def _slim_affect_dimension(value: object) -> str | None:
     if not isinstance(value, str):
         return None
@@ -2933,8 +2238,6 @@ def _slim_affect_dimension(value: object) -> str | None:
     if dimension not in _SLIM_AFFECT_DIMENSIONS:
         return None
     return dimension
-
-
 def _slim_appraisal_draft(
     *,
     meaning_of_this: str,
@@ -2950,8 +2253,6 @@ def _slim_appraisal_draft(
     stuck_with_me: str = "",
     has_relationship_residue: bool = False,
 ) -> dict[str, object]:
-    """Keep counterpart appraisal and present self-state as distinct role texts."""
-
     weight = _slim_matters_bp(matters_bp)
     effective_stance = stance_label.strip()[:128] if isinstance(stance_label, str) and stance_label.strip() else label
     affect_operation = (
@@ -2998,14 +2299,9 @@ def _slim_appraisal_draft(
         or weight > _SLIM_APPRAISAL_DEFAULT_CONFIDENCE_BP
         or has_relationship_residue
     ):
-        # When she weighed this turn above the unweighted default (matters_bp > 5000),
-        # asked to keep a private impression, or authored a relationship shift,
-        # her full inner state anchors the appraisal so short-term residue,
-        # background life_reflection, and private_impression_reflection receive it.
         meaning = _clip_text(my_state, 128).rstrip()
     if not meaning:
         return {"appraise": False, **common}
-
     return {
         "appraise": True,
         **common,
@@ -3013,15 +2309,7 @@ def _slim_appraisal_draft(
         "attribution": "unknown",
         "severity": 5000,
     }
-
-
 def slim_relationship_deltas(value: object) -> dict[str, int] | None:
-    """Read her own signed movement on the six axes; omitted axes stay at zero.
-
-    The host never derives movement from prose, so an absent or malformed
-    object means the relationship did not move this turn.
-    """
-
     if not isinstance(value, Mapping) or not value:
         return None
     if set(value) - set(_SLIM_ZERO_RELATIONSHIP_DELTAS):
@@ -3036,8 +2324,6 @@ def slim_relationship_deltas(value: object) -> dict[str, int] | None:
     if not any(deltas.values()):
         return None
     return deltas
-
-
 def attach_hitchhiked_relationship_residue(
     value: Mapping[str, object],
     *,
@@ -3087,8 +2373,6 @@ def attach_hitchhiked_relationship_residue(
     if not changed:
         return dict(value)
     return {**dict(value), "appraisal_draft": next_appraisal}
-
-
 def _proactive_has_visible_speech(bound: Mapping[str, object]) -> bool:
     if bound.get("timing_choice") == "silent":
         return False
@@ -3099,19 +2383,11 @@ def _proactive_has_visible_speech(bound: Mapping[str, object]) -> bool:
         isinstance(beat, dict) and bool(str(beat.get("text") or "").strip())
         for beat in beats
     )
-
-
 def hitchhike_proactive_authored_decisions(
     bound: dict[str, object],
     *,
     authored: Mapping[str, object],
 ) -> dict[str, object]:
-    """Copy inbound slim residue onto a proactive ExpressionDraft-shaped dict.
-
-    Incomplete or unreadable pairs raise.  Omission stays omission.  The host
-    never invents a reading, a stage, or a display intent.
-    """
-
     _raise_if_incomplete_relationship_residue(authored)
     _raise_if_incomplete_commitment_triplet(authored)
     _raise_if_invalid_declared_display(authored)
@@ -3178,7 +2454,6 @@ def hitchhike_proactive_authored_decisions(
         from .character_interior.inbound_appraisal_wire import (
             canonicalize_appraisal_draft_wire,
         )
-
         repaired_appraisal = dict(appraisal)
         outer_conf = bound.get("confidence")
         conf_val = (
@@ -3238,8 +2513,6 @@ def hitchhike_proactive_authored_decisions(
         )
         bound["appraisal_draft"] = hitchhiked["appraisal_draft"]
     return bound
-
-
 def compile_slim_interior_envelope(
     value: Mapping[str, object],
     *,
@@ -3248,8 +2521,6 @@ def compile_slim_interior_envelope(
     compiled = compile_slim_consider_payload(value, allow_nontext=True)
     if compiled is None:
         return None
-    # Attach before transport expansion so the compact gate actually carries the
-    # relationship reading she authored instead of dropping it on the cheap path.
     compiled = attach_hitchhiked_relationship_residue(compiled, authored=value)
     expression = compiled["expression_draft"]
     if not isinstance(expression, dict):
@@ -3265,8 +2536,6 @@ def compile_slim_interior_envelope(
             raise ValueError("reply_only slim payload exceeds text-only capability")
         if media_request == "none" and media_source_refs:
             raise ValueError("reply_only slim payload exceeds text-only capability")
-        # Media intent is expressible on reply_only, but only with an immediate
-        # send. later/silent still cannot carry photo—that stays a visible reject.
         if media_request != "none" and timing != "now":
             raise ValueError("reply_only slim payload exceeds text-only capability")
         delay_seconds = expression.get("delay_seconds")

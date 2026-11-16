@@ -1,5 +1,4 @@
 from __future__ import annotations
-
 import asyncio
 import hashlib
 import inspect
@@ -7,14 +6,12 @@ import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-
 import pytest
 from world_v2_application import (
     build_sqlite_world_v2_test_application,
     compose_fixture_character_interior,
     compose_fixture_character_purpose,
 )
-
 from companion_daemon.world_v2.activity_plan_runtime import (
     ActivityPlanCommand,
     ActivityPlanTransitionCommand,
@@ -78,18 +75,12 @@ from companion_daemon.world_v2.visual_fact import (
     VisualObjectEvidenceV1,
 )
 from companion_daemon.world_v2.world_turn_runtime import InboundTurn
-
-
 NOW = datetime(2026, 7, 15, 12, 0, tzinfo=UTC)
-
-
 def _fixture_author_lineage(
     request: object,
     *,
     model_id: str,
 ) -> dict[str, object]:
-    """Give role-backed test faculties the same auditable author identity as production."""
-
     identity = {
         "inner_turn_id": request.inner_turn_id,  # type: ignore[attr-defined]
         "phase": request.phase,  # type: ignore[attr-defined]
@@ -116,8 +107,6 @@ def _fixture_author_lineage(
         "attempt_ordinal": request.correction_ordinal,  # type: ignore[attr-defined]
         "parent_model_call_id": parent_model_call_id,
     }
-
-
 def _build_application(
     *,
     inbound_author: object,
@@ -126,8 +115,6 @@ def _build_application(
     memory_character: object | None = None,
     **builder_kwargs: object,
 ) -> WorldV2TurnApplication:
-    """Compose the production seam explicitly, without retired role kwargs."""
-
     faculties = list(purpose_faculties)
     if media_character is not None:
         faculties.append(
@@ -152,35 +139,23 @@ def _build_application(
         ),
         **builder_kwargs,
     )
-
 class _Identities:
     def resolve(self, *, platform: str, platform_user_id: str) -> tuple[str, str]:
         assert (platform, platform_user_id) == ("test", "user.1")
         return "user:user.1", "user:user.1"
-
-
 class _ConversationTargetIdentities:
     def resolve(self, *, platform: str, platform_user_id: str) -> tuple[str, str]:
         assert (platform, platform_user_id) == ("test", "user.1")
         return "user:user.1", "conversation:test:c2c:user.1"
-
-
 class _Router:
     async def route(self, _request: RouteRequest) -> ModelRoute:
         return ModelRoute(tier="flash", reason_code="test", router_version="test.1")
-
-
 class _InvalidModel:
     async def propose(self, _request: ModelInput) -> ModelOutput:
         return ModelOutput(model_id="test-main", model_version="test.1", raw_proposal={})
-
-
-
-
 class _AuthorityShapedLifeModel:
     model = "test-authority-shaped-life"
     supports_required_tool_choice = True
-
     async def complete_json(
         self,
         messages,
@@ -196,7 +171,6 @@ class _AuthorityShapedLifeModel:
         assert tools[0]["function"]["name"] == name
         assert tool_choice == {"type": "function", "function": {"name": name}}
         return await self.complete(messages, temperature=temperature)
-
     async def complete(self, messages, *, temperature: float = 0.2):  # type: ignore[no-untyped-def]
         del temperature
         material = json.loads(messages[1]["content"])
@@ -238,28 +212,18 @@ class _AuthorityShapedLifeModel:
             },
             ensure_ascii=False,
         )
-
-
 class _Transport:
     provider = "platform:test"
-
     async def send(self, _request):  # type: ignore[no-untyped-def]
         raise AssertionError("invalid proposal must not create an external dispatch")
-
     async def lookup(self, **_kwargs):  # type: ignore[no-untyped-def]
         return None
-
-
 class _MediaTransport:
     provider = "provider:test-media"
-
     async def send(self, _request):  # type: ignore[no-untyped-def]
         raise AssertionError("composition test must not dispatch media")
-
     async def lookup(self, **_kwargs):  # type: ignore[no-untyped-def]
         return None
-
-
 def _fixture_observation_ref(messages: list[dict[str, str]]) -> str:
     for message in messages:
         try:
@@ -272,11 +236,8 @@ def _fixture_observation_ref(messages: list[dict[str, str]]) -> str:
         if isinstance(trigger, dict) and isinstance(trigger.get("observation_ref"), str):
             return trigger["observation_ref"]
     raise AssertionError("fixture expression call omitted the pinned observation")
-
-
 class _DraftChatModel:
     model = "test-flash"
-
     async def complete(self, messages, *, temperature: float = 0.8):  # type: ignore[no-untyped-def]
         del temperature
         observation_ref = _fixture_observation_ref(messages)
@@ -301,11 +262,8 @@ class _DraftChatModel:
             },
             ensure_ascii=False,
         )
-
-
 class _NaturalCurrentReportUptakeChatModel:
     model = "test-natural-current-report-uptake"
-
     async def complete(self, messages, *, temperature: float = 0.8):  # type: ignore[no-untyped-def]
         del temperature
         observation_ref = _fixture_observation_ref(messages)
@@ -330,11 +288,8 @@ class _NaturalCurrentReportUptakeChatModel:
             },
             ensure_ascii=False,
         )
-
-
 class _TwoBeatChatModel:
     model = "test-flash-two-beat"
-
     async def complete(self, messages, *, temperature: float = 0.8):  # type: ignore[no-untyped-def]
         del temperature
         observation_ref = _fixture_observation_ref(messages)
@@ -356,14 +311,10 @@ class _TwoBeatChatModel:
             },
             ensure_ascii=False,
         )
-
-
 class _LaterDraftChatModel:
     model = "test-flash-later"
-
     def __init__(self) -> None:
         self.calls = 0
-
     async def complete(self, messages, *, temperature: float = 0.8):  # type: ignore[no-untyped-def]
         del temperature
         self.calls += 1
@@ -383,19 +334,11 @@ class _LaterDraftChatModel:
             "confidence": 7200,
             "world_claims": [],
         }, ensure_ascii=False)
-
-
-
-
-
-
 class _TimingDraftChatModel:
     model = "test-flash-timing"
-
     def __init__(self, choice: str) -> None:
         self.choice = choice
         self.calls = 0
-
     async def complete(self, messages, *, temperature: float = 0.8):  # type: ignore[no-untyped-def]
         del temperature
         self.calls += 1
@@ -416,11 +359,8 @@ class _TimingDraftChatModel:
             "world_claims": [],
         }
         return json.dumps(value, ensure_ascii=False)
-
-
 class _RelationshipCommitmentInboundModel:
     model = "test-relationship-commitment-inbound"
-
     async def complete(self, messages, *, temperature: float = 0.8):  # type: ignore[no-untyped-def]
         del temperature
         observation_ref = _fixture_observation_ref(messages)
@@ -462,11 +402,8 @@ class _RelationshipCommitmentInboundModel:
             },
             ensure_ascii=False,
         )
-
-
 class _DeliveredInteractionActInboundModel:
     model = "test-delivered-interaction-act-inbound"
-
     async def complete(self, messages, *, temperature: float = 0.8):  # type: ignore[no-untyped-def]
         del temperature
         observation_ref = _fixture_observation_ref(messages)
@@ -514,16 +451,10 @@ class _DeliveredInteractionActInboundModel:
             },
             ensure_ascii=False,
         )
-
-
 class _TwoCommitmentsThenInteractionActInboundModel:
-    """Author two same-head commitments, then one independent typed act."""
-
     model = "test-two-commitments-then-interaction-act"
-
     def __init__(self) -> None:
         self.calls = 0
-
     async def complete(self, messages, *, temperature: float = 0.8):  # type: ignore[no-untyped-def]
         self.calls += 1
         if self.calls <= 2:
@@ -535,11 +466,8 @@ class _TwoCommitmentsThenInteractionActInboundModel:
             messages,
             temperature=temperature,
         )
-
-
 class _SequenceTimingDraftChatModel:
     model = "test-flash-timing-sequence"
-
     def __init__(
         self,
         choices: tuple[str, ...],
@@ -549,7 +477,6 @@ class _SequenceTimingDraftChatModel:
         self.choices = choices
         self.private_turn_state = private_turn_state
         self.calls = 0
-
     async def complete(self, messages, *, temperature: float = 0.8):  # type: ignore[no-untyped-def]
         del temperature
         choice = self.choices[self.calls]
@@ -576,20 +503,16 @@ class _SequenceTimingDraftChatModel:
         if choice == "later":
             value.update(delay_seconds=60, expires_after_seconds=600)
         return json.dumps(value, ensure_ascii=False)
-
-
 class _CancelReviewer:
     name = "fixture-expression-reconsideration-cancel"
     purposes = ("expression_reconsideration",)
     requires_author_lineage = True
-
     async def experience(self, request):  # type: ignore[no-untyped-def]
         return {
             "status": "no_change",
             "summary": "fixture observed interruption",
             "author_lineage": _fixture_author_lineage(request, model_id=self.name),
         }
-
     async def consider(self, request):  # type: ignore[no-untyped-def]
         manifest = request.capability_manifest
         assert manifest is not None
@@ -610,24 +533,15 @@ class _CancelReviewer:
                 },
             },
         }
-
-
 class _NoOpMediaSelectionModel:
     model = "test-media-selection"
-
     async def complete(self, _messages, *, temperature: float = 0.2):  # type: ignore[no-untyped-def]
         assert temperature == 0.2
         return '{"decision":"no_op"}'
-
-
 class _SelectingMediaSelectionModel:
-    """Select only an opaque token offered by the production selection seam."""
-
     model = "test-media-selection"
-
     def __init__(self) -> None:
         self.calls = 0
-
     async def complete(self, messages, *, temperature: float = 0.2):  # type: ignore[no-untyped-def]
         assert temperature == 0.2
         self.calls += 1
@@ -635,18 +549,12 @@ class _SelectingMediaSelectionModel:
         return json.dumps(
             {"decision": "select", "token": capsule["candidates"][0]["token"]}
         )
-
-
 class _DurableNotRenderablePlanner:
-    """A restart-safe planner double keyed by the immutable request id."""
-
     def __init__(self) -> None:
         self.results: dict[str, MediaPlanningResult] = {}
         self.plan_calls = 0
-
     async def lookup(self, *, planning_request_id: str) -> MediaPlanningResult | None:
         return self.results.get(planning_request_id)
-
     async def plan(self, *, opportunity, planning_request_id: str) -> MediaPlanningResult:  # type: ignore[no-untyped-def]
         self.plan_calls += 1
         result = MediaPlanningResult(not_renderable=MediaNotRenderable(
@@ -658,26 +566,17 @@ class _DurableNotRenderablePlanner:
         ))
         self.results[planning_request_id] = result
         return result
-
-
 class _CapturingDraftChatModel(_DraftChatModel):
-    """Keep the exact model request so a production turn can assert Context."""
-
     def __init__(self) -> None:
         self.requests: list[list[dict[str, str]]] = []
-
     async def complete(self, messages, *, temperature: float = 0.8):  # type: ignore[no-untyped-def]
         self.requests.append(messages)
         return await super().complete(messages, temperature=temperature)
-
-
 class _DeliveredTransport:
     provider = "platform:test"
-
     def __init__(self, *, received_at: datetime = NOW) -> None:
         self.bodies: list[str] = []
         self.received_at = received_at
-
     async def send(self, request):  # type: ignore[no-untyped-def]
         self.bodies.append(request.body)
         sequence = len(self.bodies)
@@ -690,32 +589,10 @@ class _DeliveredTransport:
             idempotency_key=request.idempotency_key,
             request_fingerprint=request.fingerprint,
         )
-
     async def lookup(self, **_kwargs):  # type: ignore[no-untyped-def]
         return None
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 class _FactChat:
     model = "test-fact"
-
     async def complete(self, _messages, *, temperature: float = 0.2):  # type: ignore[no-untyped-def]
         assert temperature == 0.1
         return json.dumps(
@@ -729,11 +606,8 @@ class _FactChat:
             },
             ensure_ascii=False,
         )
-
-
 class _MemoryChat:
     model = "test-memory"
-
     async def complete(self, _messages, *, temperature: float = 0.2):  # type: ignore[no-untyped-def]
         assert temperature == 0.15
         return json.dumps(
@@ -754,8 +628,6 @@ class _MemoryChat:
             },
             ensure_ascii=False,
         )
-
-
 def _config() -> WorldV2TurnApplicationConfig:
     return WorldV2TurnApplicationConfig(
         world_id="world:production-turn-application",
@@ -763,30 +635,19 @@ def _config() -> WorldV2TurnApplicationConfig:
         reply_target="user:user.1",
         action_pump_owner="pump:production-turn-application",
     )
-
-
-
-
 def test_retired_quick_reaction_switch_is_not_a_production_config_surface() -> None:
     assert "quick_reaction_enabled" not in WorldV2TurnApplicationConfig.__dataclass_fields__
-
-
 def test_legacy_two_author_episode_on_is_not_a_live_application_mode() -> None:
     with pytest.raises(
         ValueError,
         match="expression episode mode must be off, shadow, or stream",
     ):
         replace(_config(), expression_episode_mode="on")  # type: ignore[arg-type]
-
-
 def test_runtime_has_no_legacy_two_author_episode_execution_branch() -> None:
     source = inspect.getsource(WorldRuntime)
-
     assert "_resolve_expression_episode_before_dispatch" not in source
     assert 'expression_episode_mode == "on"' not in source
     assert 'mode == "on"' not in source
-
-
 def test_production_composes_delivered_relationship_commitment_recovery(
     tmp_path: Path,
 ) -> None:
@@ -805,8 +666,6 @@ def test_production_composes_delivered_relationship_commitment_recovery(
         assert worker.ledger is app._ledger  # noqa: SLF001
     finally:
         app.close()
-
-
 @pytest.mark.asyncio
 async def test_delivered_role_commitment_advances_relationship_in_background(
     tmp_path: Path,
@@ -841,11 +700,9 @@ async def test_delivered_role_commitment_advances_relationship_in_background(
         assert app._ledger.project().relationship_commitments == ()  # noqa: SLF001
         await app.drain_background_once()
         assert app._ledger.project().relationship_commitments == ()  # noqa: SLF001
-
         delivery = await app.drain_actions_once()
         assert delivery is not None and delivery.status == "settled"
         assert app._ledger.project().relationship_commitments == ()  # noqa: SLF001
-
         recovery = await app.drain_background_once()
         assert recovery is not None and recovery.status == "accepted"
         projection = app._ledger.project()  # noqa: SLF001
@@ -864,8 +721,6 @@ async def test_delivered_role_commitment_advances_relationship_in_background(
         assert replayed.relationship_states == projection.relationship_states
     finally:
         app.close()
-
-
 @pytest.mark.asyncio
 async def test_delivered_expression_interaction_act_waits_for_receipt_then_settles(
     tmp_path: Path,
@@ -898,14 +753,11 @@ async def test_delivered_expression_interaction_act_waits_for_receipt_then_settl
         )
         assert response.status == "action_authorized"
         assert app._ledger.project().interaction_acts == ()  # noqa: SLF001
-
         await app.drain_background_once()
         assert app._ledger.project().interaction_acts == ()  # noqa: SLF001
-
         delivery = await app.drain_actions_once()
         assert delivery is not None and delivery.status == "settled"
         assert app._ledger.project().interaction_acts == ()  # noqa: SLF001
-
         settlement = await app.drain_background_once()
         assert settlement is not None and settlement.status == "accepted"
         projection = app._ledger.project()  # noqa: SLF001
@@ -921,7 +773,6 @@ async def test_delivered_expression_interaction_act_waits_for_receipt_then_settl
             for item in act.participant_statuses
         ) == (("agent:companion", "等待后续交接"),)
         assert act.external_outcome == "not_established"
-
         await app.drain_background_once()
         replayed = app._ledger.project()  # noqa: SLF001
         assert replayed.interaction_acts == projection.interaction_acts
@@ -930,8 +781,6 @@ async def test_delivered_expression_interaction_act_waits_for_receipt_then_settl
         )
     finally:
         app.close()
-
-
 @pytest.mark.asyncio
 async def test_superseded_commitment_is_terminal_before_later_interaction_act(
     tmp_path: Path,
@@ -970,15 +819,12 @@ async def test_superseded_commitment_is_terminal_before_later_interaction_act(
             assert response.status == "action_authorized"
             delivery = await app.drain_actions_once()
             assert delivery is not None and delivery.status == "settled"
-
         first = await app.drain_background_once()
         assert first is not None and first.status == "accepted"
         assert len(app._ledger.project().relationship_commitments) == 1  # noqa: SLF001
-
         superseded = await app.drain_background_once()
         assert superseded is not None and superseded.status == "stale"
         assert superseded.typed_proposal_id is None
-
         later = await app.drain_background_once()
         assert later is not None and later.status == "accepted"
         projection = app._ledger.project()  # noqa: SLF001
@@ -1001,8 +847,6 @@ async def test_superseded_commitment_is_terminal_before_later_interaction_act(
         assert app._ledger.rebuild() == projection  # noqa: SLF001
     finally:
         app.close()
-
-
 @pytest.mark.asyncio
 async def test_relationship_commitment_stale_candidate_is_closed_after_cold_restart(
     tmp_path: Path,
@@ -1040,7 +884,6 @@ async def test_relationship_commitment_stale_candidate_is_closed_after_cold_rest
         await app.drain_background_once()
         delivery = await app.drain_actions_once()
         assert delivery is not None and delivery.status == "settled"
-
         def lose_acceptance(
             _self,
             *,
@@ -1050,7 +893,6 @@ async def test_relationship_commitment_stale_candidate_is_closed_after_cold_rest
         ) -> None:
             del handle, actor, source
             raise ConcurrencyConflict("injected relationship acceptance race")
-
         with monkeypatch.context() as race:
             race.setattr(
                 RelationshipCommitmentAcceptanceRuntime,
@@ -1058,7 +900,6 @@ async def test_relationship_commitment_stale_candidate_is_closed_after_cold_rest
                 lose_acceptance,
             )
             assert await app.drain_background_once() is None
-
         pending = app._ledger.project()  # noqa: SLF001 - restart/replay evidence
         assert len(pending.relationship_proposals) == 1
         stale_proposal_id = pending.relationship_proposals[0].proposal_id
@@ -1075,7 +916,6 @@ async def test_relationship_commitment_stale_candidate_is_closed_after_cold_rest
         )
     finally:
         app.close()
-
     rebuilt = _build_application(
         path=path,
         config=config,
@@ -1090,9 +930,7 @@ async def test_relationship_commitment_stale_candidate_is_closed_after_cold_rest
     try:
         worker = rebuilt._turns._runtime._relationship_commitment_worker  # noqa: SLF001
         assert worker is not None
-
         stale = await worker.drain_one()
-
         assert stale is not None and stale.status == "stale"
         after_stale = rebuilt._ledger.project()  # noqa: SLF001
         assert any(
@@ -1100,9 +938,7 @@ async def test_relationship_commitment_stale_candidate_is_closed_after_cold_rest
             for item in after_stale.acceptance_decisions
         )
         assert after_stale.relationship_commitments == ()
-
         accepted = await worker.drain_one()
-
         assert accepted is not None and accepted.status == "accepted"
         settled = rebuilt._ledger.project()  # noqa: SLF001
         assert len(settled.relationship_commitments) == 1
@@ -1115,8 +951,6 @@ async def test_relationship_commitment_stale_candidate_is_closed_after_cold_rest
         assert rebuilt._ledger.rebuild() == settled  # noqa: SLF001
     finally:
         rebuilt.close()
-
-
 @pytest.mark.asyncio
 async def test_interaction_act_stale_candidate_is_closed_before_recompile(
     tmp_path: Path,
@@ -1154,10 +988,8 @@ async def test_interaction_act_stale_candidate_is_closed_before_recompile(
         await app.drain_background_once()
         delivery = await app.drain_actions_once()
         assert delivery is not None and delivery.status == "settled"
-
         def lose_acceptance(_self, **_kwargs) -> None:
             raise ConcurrencyConflict("injected interaction-act acceptance race")
-
         with monkeypatch.context() as race:
             race.setattr(
                 InteractionActAcceptanceRuntime,
@@ -1165,7 +997,6 @@ async def test_interaction_act_stale_candidate_is_closed_before_recompile(
                 lose_acceptance,
             )
             assert await app.drain_background_once() is None
-
         pending = app._ledger.project()  # noqa: SLF001 - restart/replay evidence
         assert len(pending.interaction_act_proposals) == 1
         stale_proposal_id = pending.interaction_act_proposals[0].proposal_id
@@ -1182,7 +1013,6 @@ async def test_interaction_act_stale_candidate_is_closed_before_recompile(
         )
     finally:
         app.close()
-
     rebuilt = _build_application(
         path=path,
         config=config,
@@ -1197,9 +1027,7 @@ async def test_interaction_act_stale_candidate_is_closed_before_recompile(
     try:
         worker = rebuilt._turns._runtime._interaction_act_worker  # noqa: SLF001
         assert worker is not None
-
         stale = await worker.drain_one()
-
         assert stale is not None and stale.status == "stale"
         after_stale = rebuilt._ledger.project()  # noqa: SLF001
         assert any(
@@ -1207,9 +1035,7 @@ async def test_interaction_act_stale_candidate_is_closed_before_recompile(
             for item in after_stale.acceptance_decisions
         )
         assert after_stale.interaction_acts == ()
-
         accepted = await worker.drain_one()
-
         assert accepted is not None and accepted.status == "accepted"
         settled = rebuilt._ledger.project()  # noqa: SLF001
         assert len(settled.interaction_acts) == 1
@@ -1221,13 +1047,10 @@ async def test_interaction_act_stale_candidate_is_closed_before_recompile(
         assert rebuilt._ledger.rebuild() == settled  # noqa: SLF001
     finally:
         rebuilt.close()
-
-
 def test_retired_independent_character_lanes_are_not_production_builder_surfaces() -> None:
     builder_parameters = inspect.signature(
         build_sqlite_world_v2_turn_application
     ).parameters
-
     assert not {
         "interaction_bid_model",
         "read_only_tool_model",
@@ -1242,31 +1065,22 @@ def test_retired_independent_character_lanes_are_not_production_builder_surfaces
         "tool_budget_limit",
         "tool_worker_owner",
     } & set(WorldV2TurnApplicationConfig.__dataclass_fields__)
-
 @pytest.mark.asyncio
 async def test_async_close_defers_shared_store_close_until_deliberation_is_quiescent() -> None:
-    """A bounded provider detach must retain the resources it can still read."""
-
     release = asyncio.Event()
-
     class _LingeringDeliberation:
         async def aclose(self) -> None:
             return None
-
         @property
         def shutdown_pending_task_count(self) -> int:
             return 0 if release.is_set() else 1
-
         async def wait_for_shutdown_quiescence(self) -> None:
             await release.wait()
-
     class _Store:
         def __init__(self) -> None:
             self.closed = False
-
         def close(self) -> None:
             self.closed = True
-
     app = object.__new__(WorldV2TurnApplication)
     ledger = _Store()
     life = _Store()
@@ -1284,25 +1098,17 @@ async def test_async_close_defers_shared_store_close_until_deliberation_is_quies
     app._closed = False  # noqa: SLF001
     app._close_task = None  # noqa: SLF001
     app._deferred_store_close_task = None  # noqa: SLF001
-
     await app.aclose()
-
     assert not any(store.closed for store in (ledger, life, expression, media))
     assert app.shutdown_pending_task_count == 1
-
     release.set()
     await asyncio.wait_for(app.wait_for_shutdown_quiescence(), timeout=1)
-
     assert all(store.closed for store in (ledger, life, expression, media))
     assert app.shutdown_pending_task_count == 0
-
-
 @pytest.mark.asyncio
 async def test_production_reply_does_not_open_the_retired_afterthought_side_lane(
     tmp_path: Path,
 ) -> None:
-    """A settled reply leaves later expression to existing character-owned lanes."""
-
     adapter = _ExpressionDraftWire(model=_TimingDraftChatModel("now"))
     app = _build_application(
         path=tmp_path / "retired-afterthought-side-lane.sqlite",
@@ -1327,7 +1133,6 @@ async def test_production_reply_does_not_open_the_retired_afterthought_side_lane
         assert outcome.status == "action_authorized"
         settled = await app.drain_actions_once()
         assert settled is not None and settled.status == "settled"
-
         projection = app._ledger.project()  # noqa: SLF001 - public composition evidence
         await app.tick(
             tick_id="retired-afterthought-side-lane:due",
@@ -1344,13 +1149,10 @@ async def test_production_reply_does_not_open_the_retired_afterthought_side_lane
         projection = app._ledger.project()  # noqa: SLF001
     finally:
         app.close()
-
     assert not any(
         item.process_kind == "afterthought_author" for item in projection.trigger_processes
     )
     assert not any(item.kind == "followup" for item in projection.actions)
-
-
 def test_media_continuation_composition_bootstraps_separate_accounts_and_restarts(
     tmp_path: Path,
 ) -> None:
@@ -1393,8 +1195,6 @@ def test_media_continuation_composition_bootstraps_separate_accounts_and_restart
             assert app._media_continuation_worker is not None  # noqa: SLF001
         finally:
             app.close()
-
-
 def _life_ecology_config() -> WorldV2TurnApplicationConfig:
     return WorldV2TurnApplicationConfig(
         world_id="world:life-ecology-production",
@@ -1403,8 +1203,6 @@ def _life_ecology_config() -> WorldV2TurnApplicationConfig:
         action_pump_owner="pump:life-ecology-production",
         life_ecology=LifeEcologyComposition.production_v1(),
     )
-
-
 def test_media_selection_acceptance_configuration_bootstraps_its_image_account(
     tmp_path: Path,
 ) -> None:
@@ -1441,7 +1239,6 @@ def test_media_selection_acceptance_configuration_bootstraps_its_image_account(
         assert account.limit == 5
     finally:
         app.close()
-
 @pytest.mark.asyncio
 async def test_production_life_ecology_profile_claims_one_clock_wake_without_writing_life_facts(
     tmp_path: Path,
@@ -1483,8 +1280,6 @@ async def test_production_life_ecology_profile_claims_one_clock_wake_without_wri
         assert second.status == "joined_existing"
     finally:
         app.close()
-
-
 @pytest.mark.asyncio
 async def test_production_authority_shaped_life_openings_cover_shared_interruption_and_repair(
     tmp_path: Path,
@@ -1545,7 +1340,6 @@ async def test_production_authority_shaped_life_openings_cover_shared_interrupti
             causation_id="cause:authority-shaped:plan",
             correlation_id="correlation:authority-shaped",
         )
-
         await app.tick(
             tick_id="authority-shaped:start",
             logical_time_from=NOW,
@@ -1557,7 +1351,6 @@ async def test_production_authority_shaped_life_openings_cover_shared_interrupti
             reason="test",
         )
         assert app._ledger.project().plans[0].status == "active"  # noqa: SLF001
-
         await app.respond(
             InboundTurn(
                 platform="test",
@@ -1579,9 +1372,6 @@ async def test_production_authority_shaped_life_openings_cover_shared_interrupti
             reason="test",
         )
         assert app._ledger.project().plans[0].status == "paused"  # noqa: SLF001
-
-        # Finishing the interruption supplies a real new source; the pause's
-        # own receipt must not buy another reconsideration on the next Clock.
         await app.respond(InboundTurn(
             platform="test", platform_user_id="user.1", platform_message_id="message:resume-source",
             text="先聊到这里，你继续原来的安排吧。", observed_at=NOW+timedelta(minutes=2),
@@ -1612,8 +1402,6 @@ async def test_production_authority_shaped_life_openings_cover_shared_interrupti
         assert "matrix:deviation:repair" in effects[2]["policy_refs"]
     finally:
         app.close()
-
-
 @pytest.mark.asyncio
 async def test_production_user_observation_replacement_becomes_optional_change_plan_opening(
     tmp_path: Path,
@@ -1703,7 +1491,6 @@ async def test_production_user_observation_replacement_becomes_optional_change_p
             causation_id="cause:replacement:new",
             correlation_id="correlation:replacement",
         )
-
         await app.tick(
             tick_id="replacement:start",
             logical_time_from=NOW,
@@ -1714,9 +1501,6 @@ async def test_production_user_observation_replacement_becomes_optional_change_p
             correlation_id="correlation:replacement",
             reason="test",
         )
-
-        # The abandoned predecessor also offers private future planning. Its
-        # explicit no-op is distinct from the pending replacement's execution.
         await app.tick(
             tick_id="replacement:execute", logical_time_from=NOW + timedelta(minutes=1),
             logical_time_to=NOW + timedelta(minutes=1, seconds=1),
@@ -1735,8 +1519,6 @@ async def test_production_user_observation_replacement_becomes_optional_change_p
         assert started.payload()["evidence_refs"][-1]["evidence_type"] == "observed_message"
     finally:
         app.close()
-
-
 @pytest.mark.asyncio
 async def test_production_media_selection_is_explicitly_proposal_only_and_noops_without_candidates(
     tmp_path: Path,
@@ -1793,8 +1575,6 @@ async def test_production_media_selection_is_explicitly_proposal_only_and_noops_
         assert app._ledger.project().proposal_ids == ()  # type: ignore[attr-defined]
     finally:
         app.close()
-
-
 @pytest.mark.asyncio
 async def test_production_application_bootstraps_sqlite_once_and_exposes_only_turn_operations(
     tmp_path: Path,
@@ -1834,10 +1614,6 @@ async def test_production_application_bootstraps_sqlite_once_and_exposes_only_tu
         assert await app.drain_actions_once() is not None
     finally:
         app.close()
-
-    # Rebuilding must reuse the same ledger and not seed a second world or
-    # duplicate either the reply or proactive account.  Both are part of the
-    # production StructuredRole topology.
     rebuilt = _build_application(
         path=path,
         config=_config(),
@@ -1860,8 +1636,6 @@ async def test_production_application_bootstraps_sqlite_once_and_exposes_only_tu
         }
     finally:
         ledger.close()
-
-
 @pytest.mark.asyncio
 async def test_production_application_advances_clock_without_exposing_ledger_writes(
     tmp_path: Path,
@@ -1893,10 +1667,7 @@ async def test_production_application_advances_clock_without_exposing_ledger_wri
         )
     finally:
         app.close()
-
     assert outcome.status == "observed_only"
-
-
 @pytest.mark.asyncio
 async def test_production_ecology_runs_only_after_a_durable_life_wake_and_only_opens_preview_opportunities(
     tmp_path: Path,
@@ -1922,7 +1693,6 @@ async def test_production_ecology_runs_only_after_a_durable_life_wake_and_only_o
     )
     observation_id = "observation:test:user.1:message:ecology"
     try:
-        # Normal chat is not an ecology wake, even with an enabled policy.
         await app.respond(
             InboundTurn(
                 platform="test",
@@ -1972,8 +1742,6 @@ async def test_production_ecology_runs_only_after_a_durable_life_wake_and_only_o
             trace_id="trace:ecology:worker",
             correlation_id="correlation:ecology",
         )
-        # A repeat joins the immutable candidate; no media planning Action is
-        # created by this worker and no image can be sent from this seam.
         replay = await app.drain_media_ecology_once(
             wake_event_ref=started.event_ids[-1],
             logical_time=NOW,
@@ -1982,10 +1750,6 @@ async def test_production_ecology_runs_only_after_a_durable_life_wake_and_only_o
         )
     finally:
         app.close()
-
-    # Even an explicit legacy compatibility switch cannot turn a bare life
-    # event into a picture candidate.  Production-capable ecology waits for a
-    # separately accepted, source-bound visual declaration.
     assert result is not None and result.status == "idle"
     assert replay is not None and replay.status == "idle"
     ledger = SQLiteWorldLedger(path=tmp_path / "world-v2-ecology.sqlite", world_id=config.world_id)
@@ -1996,8 +1760,6 @@ async def test_production_ecology_runs_only_after_a_durable_life_wake_and_only_o
         assert not any(action.kind == "media_planning" for action in projection.actions)
     finally:
         ledger.close()
-
-
 @pytest.mark.asyncio
 async def test_production_life_event_declaration_opens_one_source_bound_candidate(
     tmp_path: Path,
@@ -2101,12 +1863,9 @@ async def test_production_life_event_declaration_opens_one_source_bound_candidat
         )
     finally:
         app.close()
-
     assert result is not None and result.status == "created"
     assert len(result.candidate_ids) == 1
     assert len(character_candidates) == 1
-
-
 @pytest.mark.asyncio
 async def test_production_application_records_a_sparse_source_bound_appearance_state(
     tmp_path: Path,
@@ -2191,26 +1950,14 @@ async def test_production_application_records_a_sparse_source_bound_appearance_s
         projection = app._ledger.project()  # type: ignore[attr-defined]
     finally:
         app.close()
-
     assert recorded.event_ids
     assert projection.appearance_states[0].source_event_ref == started.event_ids[-1]
     assert projection.appearance_states[0].visible_attributes[0].description == "深色运动外套"
-
-
 @pytest.mark.asyncio
 async def test_production_p1_selection_acceptance_commits_the_source_bound_planning_batch(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The installed production seams preserve P1's proposal/acceptance split.
-
-    This deliberately uses the real SQLite composition, evidence compiler,
-    candidate ecology, selector and acceptance runtime.  Provider-grant
-    verification itself belongs to its domain-authorization contract tests;
-    patching it here lets this test isolate the production wiring of the
-    four-effect accepted batch.
-    """
-
     config = WorldV2TurnApplicationConfig(
         world_id="world:production-p1-selection-acceptance",
         companion_actor_ref="agent:companion",
@@ -2330,7 +2077,6 @@ async def test_production_p1_selection_acceptance_commits_the_source_bound_plann
         projection = app._ledger.project()  # type: ignore[attr-defined]
     finally:
         app.close()
-
     assert accepted is not None
     assert len(accepted.event_ids) == 4
     assert [candidate.status for candidate in projection.photo_candidates] == ["selected"]
@@ -2342,10 +2088,6 @@ async def test_production_p1_selection_acceptance_commits_the_source_bound_plann
         projection.actions[0].budget_reservation_id
         == projection.budget_reservations[0].reservation_id
     )
-
-    # Simulate a crash after the four-effect Acceptance batch and before the
-    # dedicated planning worker runs.  The next conductor pass must recover
-    # the existing Action before asking the selector about another candidate.
     monkeypatch.setattr(
         "companion_daemon.world_v2.media_planning_worker.require_provider_media_grant",
         lambda **_kwargs: object(),
@@ -2369,21 +2111,16 @@ async def test_production_p1_selection_acceptance_commits_the_source_bound_plann
         resumed_projection = rebuilt._ledger.project()  # type: ignore[attr-defined]
     finally:
         rebuilt.close()
-
     assert resumed.status == "not_renderable"
     assert resumed.selection is None
     assert planner.plan_calls == 1
     assert selector.calls == 1
     assert resumed_projection.actions[0].state == "delivered"
-
-
 @pytest.mark.asyncio
 async def test_media_preview_conductor_recovers_head_proposal_after_sqlite_restart(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A crash between Proposal and Acceptance must not strand the candidate."""
-
     path = tmp_path / "world-v2-media-preview-proposal-recovery.sqlite"
     config = WorldV2TurnApplicationConfig(
         world_id="world:media-preview-proposal-recovery",
@@ -2404,7 +2141,6 @@ async def test_media_preview_conductor_recovers_head_proposal_after_sqlite_resta
     )
     selector = _SelectingMediaSelectionModel()
     planner = _DurableNotRenderablePlanner()
-
     app = _build_application(
         path=path,
         config=config,
@@ -2496,10 +2232,6 @@ async def test_media_preview_conductor_recovers_head_proposal_after_sqlite_resta
         proposal_event_ref = proposed.proposal_event_ref
     finally:
         app.close()
-
-    # This fixture isolates orchestration/restart.  Enforcement-grant
-    # signature provisioning has separate authority tests and remains a
-    # deployment seam; neither patch changes candidate or snapshot bytes.
     monkeypatch.setattr(
         "companion_daemon.world_v2.reducers.require_provider_media_grant",
         lambda **_kwargs: object(),
@@ -2527,7 +2259,6 @@ async def test_media_preview_conductor_recovers_head_proposal_after_sqlite_resta
         projection = rebuilt._ledger.project()  # type: ignore[attr-defined]
     finally:
         rebuilt.close()
-
     assert result.status == "not_renderable"
     assert result.selection is not None
     assert result.selection.status == "proposed"
@@ -2541,23 +2272,10 @@ async def test_media_preview_conductor_recovers_head_proposal_after_sqlite_resta
     assert projection.media_unrenderable_opportunity_ids == (
         projection.media_opportunities[0].opportunity_id,
     )
-
-
 @pytest.mark.asyncio
 async def test_production_visual_fact_sidecar_opens_source_bound_object_food_candidate(
     tmp_path: Path,
 ) -> None:
-    """The public composition preserves the sidecar-only object/food seam.
-
-    This is deliberately narrower than P1 selection: P1 already proves the
-    candidate-to-planning batch, while this regression proves the trusted
-    production writer and ecology compiler use the same immutable payload
-    store.  The production profile opens only a candidate; it must not skip
-    the selection/acceptance boundary and freeze an opportunity directly.
-    No text from a generic Fact or an activity label can stand in for the
-    visual evidence.
-    """
-
     config = WorldV2TurnApplicationConfig(
         world_id="world:production-visual-fact",
         companion_actor_ref="agent:companion",
@@ -2653,7 +2371,6 @@ async def test_production_visual_fact_sidecar_opens_source_bound_object_food_can
         projection = app._ledger.project()  # type: ignore[attr-defined]
     finally:
         app.close()
-
     assert projection.photo_candidates[0].ecology_category == "object_or_food"
     assert projection.photo_candidates[0].source_event_refs == (recorded.event_ids[-1],)
     assert projection.media_opportunities == ()
@@ -2666,15 +2383,11 @@ async def test_production_visual_fact_sidecar_opens_source_bound_object_food_can
         assert "一碗番茄鸡蛋面" not in stored[0].payload_json
     finally:
         descriptor.close()
-
-
 @pytest.mark.asyncio
 async def test_production_p2_character_selection_acceptance_freezes_a_v2_snapshot(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The installed SQLite composition accepts an ordinary, fact-bound selfie."""
-
     config = WorldV2TurnApplicationConfig(
         world_id="world:production-p2-selection-acceptance",
         companion_actor_ref="agent:companion",
@@ -2799,7 +2512,6 @@ async def test_production_p2_character_selection_acceptance_freezes_a_v2_snapsho
         )
     finally:
         app.close()
-
     assert accepted is not None and len(accepted.event_ids) == 4
     assert projection.photo_candidates[0].family == "character_media"
     assert projection.photo_candidates[0].status == "selected"
@@ -2809,14 +2521,10 @@ async def test_production_p2_character_selection_acceptance_freezes_a_v2_snapsho
         opportunity.candidate_source_event_refs == projection.photo_candidates[0].source_event_refs
     )
     assert frozen is not None and '"world-image-event-snapshot-v2"' in frozen.body
-
-
 @pytest.mark.asyncio
 async def test_production_p3_declaration_opens_only_a_private_character_candidate(
     tmp_path: Path,
 ) -> None:
-    """P3 reaches the production candidate seam without widening P2 evidence."""
-
     config = WorldV2TurnApplicationConfig(
         world_id="world:production-p3-private-candidate",
         companion_actor_ref="agent:companion",
@@ -2911,14 +2619,11 @@ async def test_production_p3_declaration_opens_only_a_private_character_candidat
         projection = app._ledger.project()  # type: ignore[attr-defined]
     finally:
         app.close()
-
     assert len(candidates) == 1
     candidate = projection.photo_candidates[0]
     assert candidate.family == "character_media"
     assert candidate.privacy_ceiling == "private"
     assert declaration.event_ids[-1] in candidate.source_event_refs
-
-
 @pytest.mark.asyncio
 async def test_production_application_materializes_a_chat_draft_and_settles_one_platform_reply(
     tmp_path: Path,
@@ -2948,18 +2653,13 @@ async def test_production_application_materializes_a_chat_draft_and_settles_one_
         delivery = await app.drain_actions_once()
     finally:
         app.close()
-
     assert outcome.status == "action_authorized"
     assert delivery is not None and delivery.status == "settled"
     assert transport.bodies == ["嗯，我刚刚有点飘走了。你继续说，我在听。"]
-
-
 @pytest.mark.asyncio
 async def test_current_report_uptake_does_not_promote_expression_into_world_memory(
     tmp_path: Path,
 ) -> None:
-    """Natural report uptake stays expression, not companion biography."""
-
     transport = _DeliveredTransport()
     model = _ExpressionDraftWire(model=_NaturalCurrentReportUptakeChatModel())
     app = _build_application(
@@ -2986,7 +2686,6 @@ async def test_current_report_uptake_does_not_promote_expression_into_world_memo
         projection = await app.action_due_projection()
     finally:
         app.close()
-
     assert outcome.status == "action_authorized"
     assert delivery is not None and delivery.status == "settled"
     assert transport.bodies == ["总算做完了，确实该松口气了。最后是怎么收尾的？"]
@@ -3000,8 +2699,6 @@ async def test_current_report_uptake_does_not_promote_expression_into_world_memo
     assert projection.memory_candidates == ()
     assert projection.memory_candidate_transitions == ()
     assert projection.memory_candidate_proposals == ()
-
-
 @pytest.mark.asyncio
 async def test_production_application_delivers_every_ordered_expression_beat(
     tmp_path: Path,
@@ -3033,7 +2730,6 @@ async def test_production_application_delivers_every_ordered_expression_beat(
         projection = app._ledger.project()  # noqa: SLF001 - public lifecycle evidence
     finally:
         app.close()
-
     assert outcome.status == "action_authorized"
     assert first is not None and first.status == "settled"
     assert second is not None and second.status == "settled", {
@@ -3043,8 +2739,6 @@ async def test_production_application_delivers_every_ordered_expression_beat(
     }
     assert transport.bodies == ["第一句。", "第二句。"]
     assert projection.expression_plans[-1].state == "completed"
-
-
 @pytest.mark.asyncio
 async def test_production_shared_reply_audit_reaches_defer_without_second_model_call_and_restarts(
     tmp_path: Path,
@@ -3083,7 +2777,6 @@ async def test_production_shared_reply_audit_reaches_defer_without_second_model_
     assert projection.actions[0].not_before == NOW + timedelta(seconds=60)
     action_id = projection.actions[0].action_id
     app.close()
-
     rebuilt_adapter = _ExpressionDraftWire(model=model)
     rebuilt = _build_application(
         path=path,
@@ -3125,9 +2818,6 @@ async def test_production_shared_reply_audit_reaches_defer_without_second_model_
             correlation_id="conversation:test:user.1",
             reason="scheduled_followup_due",
         )
-        # The still-open Thread is continuity evidence.  Because its exact
-        # Commitment and followup Action already exist, Pulse must not turn it
-        # into a second model decision or a duplicate message.
         assert await rebuilt.drain_background_once() is None
         delivered = await rebuilt.drain_actions_once()
         assert delivered is not None and delivered.status == "settled"
@@ -3150,8 +2840,6 @@ async def test_production_shared_reply_audit_reaches_defer_without_second_model_
         assert transport.bodies == ["那就先这样，等你忙完再聊。"]
     finally:
         rebuilt.close()
-
-
 @pytest.mark.parametrize(
     ("choice", "expected_status", "expected_action_count"),
     (("now", "action_authorized", 1), ("silent", "observed_only", 0)),
@@ -3189,7 +2877,6 @@ async def test_production_now_and_silent_are_final_without_a_social_background_u
         projection = app._ledger.project()  # noqa: SLF001
     finally:
         app.close()
-
     assert outcome.status == expected_status
     assert len(projection.actions) == expected_action_count
     assert model.calls == 1
@@ -3197,8 +2884,6 @@ async def test_production_now_and_silent_are_final_without_a_social_background_u
     assert not any(
         item.process_kind == "social_action_deliberation" for item in projection.trigger_processes
     )
-
-
 @pytest.mark.asyncio
 async def test_production_later_budget_exhaustion_is_terminal_without_partial_effects(
     tmp_path: Path,
@@ -3238,7 +2923,6 @@ async def test_production_later_budget_exhaustion_is_terminal_without_partial_ef
         projection = app._ledger.project()  # noqa: SLF001
     finally:
         app.close()
-
     assert first.status == "deferred"
     assert second.status == "failed_safe"
     assert second.terminal_errors == ("social_action.chat_budget_exhausted",)
@@ -3254,8 +2938,6 @@ async def test_production_later_budget_exhaustion_is_terminal_without_partial_ef
         "accepted_defer",
         "budget_exhausted",
     }
-
-
 @pytest.mark.asyncio
 async def test_production_user_interjection_cancels_shared_deferred_followup(
     tmp_path: Path,
@@ -3300,7 +2982,6 @@ async def test_production_user_interjection_cancels_shared_deferred_followup(
         projection = app._ledger.project()  # noqa: SLF001
     finally:
         app.close()
-
     assert first.status == "deferred"
     assert cancelled is not None and cancelled.status == "cancelled"
     assert model.calls == 2
@@ -3315,19 +2996,10 @@ async def test_production_user_interjection_cancels_shared_deferred_followup(
     assert action.state == "cancelled"
     assert commitment.values.status == "released"
     assert commitment.values.settlement_reason_code == "user_withdrew"
-
-
-
-
-
-
-
 @pytest.mark.asyncio
 async def test_production_routes_reconsideration_through_unified_interior(
     tmp_path: Path,
 ) -> None:
-    """The durable gate must obtain its character choice from one Interior turn."""
-
     model = _SequenceTimingDraftChatModel(
         ("later", "silent"),
         private_turn_state={
@@ -3373,7 +3045,6 @@ async def test_production_routes_reconsideration_through_unified_interior(
         projection = app._ledger.project()  # noqa: SLF001
     finally:
         app.close()
-
     assert first.status == "deferred"
     assert cancelled is not None and cancelled.status == "cancelled"
     assert reconsideration.review_calls == 1
@@ -3411,26 +3082,20 @@ async def test_production_routes_reconsideration_through_unified_interior(
     ]
     assert gates and all(item.state == "terminal" for item in gates)
     assert all(item.state == "cancelled" for item in projection.actions if item.kind == "followup")
-
 class _ReconsiderationCancelInteriorFaculty:
-    """Unified-interior fixture answering only the reconsideration capability."""
-
     name = "fixture-expression-reconsideration-inspector"
     purposes = ("expression_reconsideration",)
     requires_author_lineage = True
-
     def __init__(self) -> None:
         self.review_calls = 0
         self.snapshots: list[dict[str, object]] = []
         self.capabilities: list[dict[str, object]] = []
-
     async def experience(self, request):  # type: ignore[no-untyped-def]
         return {
             "status": "no_change",
             "summary": "fixture observed interruption",
             "author_lineage": _fixture_author_lineage(request, model_id=self.name),
         }
-
     async def consider(self, request):  # type: ignore[no-untyped-def]
         manifest = request.capability_manifest
         assert manifest is not None
@@ -3454,7 +3119,6 @@ class _ReconsiderationCancelInteriorFaculty:
                 },
             },
         }
-
 @pytest.mark.asyncio
 async def test_production_application_accepts_a_fact_outside_the_visible_reply_lane(
     tmp_path: Path,
@@ -3486,7 +3150,6 @@ async def test_production_application_accepts_a_fact_outside_the_visible_reply_l
         background = await app.drain_background_once()
     finally:
         app.close()
-
     assert outcome.status == "action_authorized"
     assert background is not None
     assert background.work_status == "accepted"
@@ -3510,19 +3173,12 @@ async def test_production_application_accepts_a_fact_outside_the_visible_reply_l
     assert len(projection.memory_candidates) == 1
     assert projection.memory_candidates[0].values.status == "active"
     assert retrieval.items[0].source_excerpts[0].text == "我最近很喜欢喝乌龙茶。"
-
-
 @pytest.mark.asyncio
 async def test_production_application_exposes_accepted_fact_memory_to_the_next_turn(
     tmp_path: Path,
 ) -> None:
-    """The next deliberation must see source text, not only a candidate identifier."""
-
     chat = _CapturingDraftChatModel()
     reply_model = _ExpressionDraftWire(model=chat)
-    # A platform delivery address is not the counterpart's domain identity.
-    # QQ uses a conversation target here, while Facts and Memories are scoped
-    # to the canonical user actor.
     config = replace(
         _config(),
         reply_target="conversation:test:c2c:user.1",
@@ -3563,26 +3219,20 @@ async def test_production_application_exposes_accepted_fact_memory_to_the_next_t
         )
     finally:
         app.close()
-
     assert first.status == "action_authorized"
     assert background is not None and background.work_status == "accepted"
     assert second.status == "action_authorized"
     assert len(chat.requests) == 2
-
     provider_material = json.loads(chat.requests[1][1]["content"])
     snapshot = provider_material["inner_life_snapshot"]
     memories = snapshot["materials"]["remembered_material"]
     assert len(memories) == 1
     memory = memories[0]
     assert memory["source_excerpts"][0]["text"] == "我最近很喜欢喝乌龙茶。"
-
-
 @pytest.mark.asyncio
 async def test_next_turn_context_replays_recent_user_and_delivered_companion_text(
     tmp_path: Path,
 ) -> None:
-    """Conversation continuity must survive the accepted delivery boundary."""
-
     path = tmp_path / "world-v2-recent-dialogue.sqlite"
     first_chat = _CapturingDraftChatModel()
     reply_model = _ExpressionDraftWire(model=first_chat)
@@ -3609,7 +3259,6 @@ async def test_next_turn_context_replays_recent_user_and_delivered_companion_tex
         assert (await app.drain_actions_once()).status == "settled"
     finally:
         app.close()
-
     second_chat = _CapturingDraftChatModel()
     second_model = _ExpressionDraftWire(model=second_chat)
     restarted = _build_application(
@@ -3634,7 +3283,6 @@ async def test_next_turn_context_replays_recent_user_and_delivered_companion_tex
         )
     finally:
         restarted.close()
-
     provider_material = json.loads(second_chat.requests[0][1]["content"])
     snapshot = provider_material["inner_life_snapshot"]
     values = recent_dialogue_material_entries(

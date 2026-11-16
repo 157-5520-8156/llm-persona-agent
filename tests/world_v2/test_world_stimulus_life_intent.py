@@ -1,20 +1,9 @@
-"""World-source activity intent through the installed character and Plan chain.
-
-Only the provider boundary is replaced. The public application commits a
-sidecar-backed occurrence and processes an observed outcome before presenting
-that accepted settlement to the real CharacterInterior structured role.
-No accepted settlement, character proposal or Plan is written by this test.
-"""
-
 from __future__ import annotations
-
 from datetime import UTC, datetime, timedelta
 import json
 from pathlib import Path
-
 import httpx
 import pytest
-
 from companion_daemon.llm import DeepSeekChatModel
 from companion_daemon.world_v2.character_interior.production import (
     compose_production_character_interior,
@@ -41,8 +30,6 @@ from companion_daemon.world_v2.schemas import (
 )
 from companion_daemon.world_v2.world_turn_runtime import InboundTurn
 from test_production_turn_application import _Identities, _Router
-
-
 WORLD = "world:world-stimulus-life-intent"
 ACTOR = "actor:companion"
 NOW = datetime(2026, 9, 8, 2, 0, tzinfo=UTC)
@@ -50,18 +37,12 @@ OPENED = NOW + timedelta(minutes=1)
 CONSIDERED = NOW + timedelta(minutes=2)
 INTENTION = "想花两分钟整理一下我接下来要做的事情。"
 CANDIDATE = "candidate:world-life-intent:rain"
-
-
 class _NoExternalActions:
     provider = "platform:offline"
-
     async def send(self, request):
         raise AssertionError("a private life intention is not an external Action")
-
     async def lookup(self, **kwargs):
         return None
-
-
 class _RoleHTTP:
     def __init__(self, *, intent="choose", appraise=False) -> None:
         self.requests: list[dict[str, object]] = []
@@ -72,7 +53,6 @@ class _RoleHTTP:
         self.lifecycle_requests: list[dict[str, object]] = []
         self.chat_requests: list[dict[str, object]] = []
         self.lifecycle_choice = "start"
-
     async def __call__(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         material = json.loads(body["messages"][-1]["content"])
@@ -198,8 +178,6 @@ class _RoleHTTP:
                     severity=2500,
                 )
         return _http_result(body, authored)
-
-
 def _http_result(body, authored):
     if body.get("tools", [{}])[0].get("function", {}).get("name") in {
         "character_role_world_stimulus_appraisal_v6", "character_role_world_stimulus_appraisal_v7",
@@ -251,8 +229,6 @@ def _http_result(body, authored):
             "usage": usage,
         },
     )
-
-
 def _build(path: Path, model: DeepSeekChatModel, *, ecology=False, background_budget_paused=None, reviewed_prehistory=None, prehistory_initialization_mode="direct"):
     capabilities = QQ_NAPCAT_EXPRESSION_CAPABILITIES.model_copy(
         update={"private_turn_state_mode": "required"}
@@ -289,8 +265,6 @@ def _build(path: Path, model: DeepSeekChatModel, *, ecology=False, background_bu
         transport=_NoExternalActions(),
         now=NOW,
     )
-
-
 def _clock(tick: str, start: datetime, end: datetime) -> ClockObservation:
     return ClockObservation(
         schema_version="world-v2.1",
@@ -305,8 +279,6 @@ def _clock(tick: str, start: datetime, end: datetime) -> ClockObservation:
         logical_time_to=end,
         reason="test_clock",
     )
-
-
 async def _accepted_settlement(app):
     await app.advance(_clock("seed", NOW, OPENED))
     candidate = OutcomeCandidateContent(
@@ -381,8 +353,6 @@ async def _accepted_settlement(app):
     assert len(settlements) == 1
     assert evidence.projection.plans == ()
     return settlements[0]
-
-
 @pytest.mark.asyncio
 async def test_world_stimulus_can_choose_one_plan_without_appraisal(tmp_path, monkeypatch):
     monkeypatch.setenv("COMPANION_DISABLE_DEBUG_USAGE_LEDGER", "1")
@@ -421,8 +391,6 @@ async def test_world_stimulus_can_choose_one_plan_without_appraisal(tmp_path, mo
     finally:
         app.close()
         await model.aclose()
-
-
 def _model(provider):
     return DeepSeekChatModel(
         "offline-fixture",
@@ -431,8 +399,6 @@ def _model(provider):
         thinking_enabled=False,
         transport=httpx.MockTransport(provider),
     )
-
-
 def _assert_plan_origin(evidence, settlement, provider):
     planned = [row.event for row in evidence.events if row.event.event_type == "ActivityPlanned"]
     assert len(planned) == 1
@@ -481,8 +447,6 @@ def _assert_plan_origin(evidence, settlement, provider):
     actual = json.loads(provider.stimulus_requests[-1]["messages"][-1]["content"])
     assert actual["inner_turn"]["inner_turn_id"] == origin.inner_turn_id
     return payload
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("appraise", [False, True])
 async def test_null_world_intent_does_not_create_a_plan(tmp_path, monkeypatch, appraise):
@@ -502,8 +466,6 @@ async def test_null_world_intent_does_not_create_a_plan(tmp_path, monkeypatch, a
     finally:
         app.close()
         await model.aclose()
-
-
 @pytest.mark.asyncio
 async def test_invalid_world_intent_source_gets_one_same_role_correction(tmp_path, monkeypatch):
     monkeypatch.setenv("COMPANION_DISABLE_DEBUG_USAGE_LEDGER", "1")
@@ -530,8 +492,6 @@ async def test_invalid_world_intent_source_gets_one_same_role_correction(tmp_pat
     finally:
         app.close()
         await model.aclose()
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("intent", ["invalid", "provider_failure"])
 async def test_technical_failure_never_becomes_a_world_plan(tmp_path, monkeypatch, intent):
@@ -559,8 +519,6 @@ async def test_technical_failure_never_becomes_a_world_plan(tmp_path, monkeypatc
     finally:
         app.close()
         await model.aclose()
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("appraise", [False, True])
 async def test_same_role_plan_and_optional_appraisal_cold_restart_is_effect_once(
@@ -595,8 +553,6 @@ async def test_same_role_plan_and_optional_appraisal_cold_restart_is_effect_once
     finally:
         app.close()
         await model.aclose()
-
-
 @pytest.mark.asyncio
 async def test_installed_ecology_executes_world_plan_and_next_chat_reads_its_exact_state(
     tmp_path,
@@ -640,7 +596,6 @@ async def test_installed_ecology_executes_world_plan_and_next_chat_reads_its_exa
         )
         current_request = json.loads(provider.chat_requests[-1]["messages"][-1]["content"])
         from companion_daemon.world_v2.shared_string_view import CONTRACT as SHARED_STRINGS, unpack_shared_strings
-
         material = current_request["inner_life_snapshot"]["materials"]
         if material.get("contract") == SHARED_STRINGS:
             material = unpack_shared_strings(material)
@@ -650,9 +605,6 @@ async def test_installed_ecology_executes_world_plan_and_next_chat_reads_its_exa
         assert current[0]["accepted_intention"]["text"] == INTENTION
         assert current[0]["source_ref"] == active.authority_origin.accepted_event_ref
         assert active.authority_origin.accepted_event_type == "ActivityStarted"
-
-        # A restart preserves the actual accepted state; the later character
-        # lifecycle call still chooses whether to finish it.
         app.close()
         app = _build(path, model, ecology=True)
         provider.lifecycle_choice = "complete"

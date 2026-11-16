@@ -1,18 +1,9 @@
-"""Accept one explicit inbound life intent and expose its original meaning.
-
-The recorded DecisionProposal is the durable work journal. No text classifier,
-World Author, location write, NPC participation or outcome generator is here.
-The existing activity lifecycle remains the sole later start/complete authority.
-"""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 from datetime import timedelta
 from functools import lru_cache
 import hashlib
 import json
-
 from .chat_life_intent_contract import ChatLifeIntentOrigin, LifeIntentPayload
 from .event_identity import domain_idempotency_key
 from .life_events import ActivityPlannedPayload
@@ -22,26 +13,17 @@ from .proposal_envelope import DecisionProposal, validate_proposal_envelope
 from .role_life_intent_reader import RoleLifeIntentActivityReader
 from .schemas import DueWindow, EvidenceRef, PlanStateProjection, ProjectionCursor, WorldEvent
 from .unified_inbound_decision import inspect_unified_inbound_decision
-
 SOURCE = "world-v2:chat-life-intent"
 PLAN_PREFIX = "plan:chat-life-intent:"
-
-
 @lru_cache(maxsize=4096)
 def _parsed_proposal(text: str):
     return validate_proposal_envelope(json.loads(text))
-
-
 @lru_cache(maxsize=4096)
 def _parsed_life_intent(text: str) -> LifeIntentPayload:
     return LifeIntentPayload.model_validate_json(text)
-
-
 @lru_cache(maxsize=4096)
 def _parsed_model_audit(text: str) -> RecordedModelResultAudit:
     return RecordedModelResultAudit.model_validate_json(text)
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(
@@ -51,27 +33,16 @@ def _digest(value: object) -> str:
             separators=(",", ":"),
         ).encode()
     ).hexdigest()
-
-
 def chat_life_plan_id(world_id: str, proposal: DecisionProposal) -> str:
     change = inspect_unified_inbound_decision(proposal).life_intent
     if change is None:
         raise ChatLifeIntentError("explicit_intent_missing")
     return PLAN_PREFIX + _digest([world_id, change.payload.value()["source_observation_ref"]])
-
-
 class ChatLifeIntentError(ValueError):
     def __init__(self, code: str) -> None:
         self.code = "chat_life_intent." + code
         super().__init__(self.code)
-
-
 def derive_chat_life_plan(*, state, world_id: str, proposal_id: str, owner_actor_ref: str):
-    """Reverse-check the role/model/source chain before deriving any Plan bytes.
-
-    Accepts either current reducer state or a ledger projection, so replay and
-    live acceptance enforce exactly the same semantic-free authority checks.
-    """
     audit = lookup_first(state.proposal_audits, "proposal_id", proposal_id)
     if audit is None:
         raise ChatLifeIntentError("proposal_missing")
@@ -191,12 +162,9 @@ def derive_chat_life_plan(*, state, world_id: str, proposal_id: str, owner_actor
         plan=plan,
         chat_intent_origin=origin,
     ), intent
-
-
 def validate_chat_life_plan_event(
     *, state, event: WorldEvent, payload: ActivityPlannedPayload
 ) -> None:
-    """Untrusted ledger writes cannot forge or detach this authority family."""
     claims_family = (
         event.source == SOURCE
         or event.event_id.startswith("event:chat-life-intent:")
@@ -224,24 +192,18 @@ def validate_chat_life_plan_event(
         )
     ):
         raise ChatLifeIntentError("accepted_effect_mismatch")
-
-
 @dataclass(frozen=True, slots=True)
 class ChatLifePlanMaterial:
     character_intention: str
     origin: ChatLifeIntentOrigin
-
-
 class ChatLifeIntentRuntime:
     def __init__(self, *, ledger, owner_actor_ref: str) -> None:
         if not owner_actor_ref:
             raise ValueError("chat life intent requires an owner")
         self.ledger = ledger
         self._owner = owner_actor_ref
-
     def accept(self, *, world_id: str, audit_cursor: ProjectionCursor, proposal_id: str):
         from .decision_proposal_authority import DecisionProposalAuthorityReader
-
         reader = DecisionProposalAuthorityReader(ledger=self.ledger)
         authority = reader.read(
             reader.pin(world_id=world_id, cursor=audit_cursor, proposal_id=proposal_id)
@@ -299,17 +261,14 @@ class ChatLifeIntentRuntime:
             ),
             commit_id="commit:chat-life-intent:" + identity,
         )
-
     def record_failure(self, *, proposal_id: str, failure_code: str):
         from .chat_life_intent_retry import record_acceptance_failure
-
         return record_acceptance_failure(
             ledger=self.ledger,
             proposal_id=proposal_id,
             actor_ref=self._owner,
             failure_code=failure_code,
         )
-
     def read_for_plan(self, *, plan_id: str) -> ChatLifePlanMaterial | None:
         if not plan_id.startswith(PLAN_PREFIX):
             return None
@@ -332,20 +291,15 @@ class ChatLifeIntentRuntime:
         return ChatLifePlanMaterial(
             character_intention=intent.intention, origin=payload.chat_intent_origin
         )
-
-
 class CompositeActivityPlanMaterialReader:
     def __init__(self, *readers) -> None:
         self._readers = readers
-
     def read_for_plan(self, *, plan_id: str):
         for reader in self._readers:
             value = reader.read_for_plan(plan_id=plan_id)
             if value is not None:
                 return value
         return None
-
-
 class _ChatLifeIntentActivityReader(RoleLifeIntentActivityReader):
     def __init__(self, *, ledger) -> None:
         super().__init__(
@@ -353,59 +307,42 @@ class _ChatLifeIntentActivityReader(RoleLifeIntentActivityReader):
             origin_field="chat_intent_origin", derive=derive_chat_life_plan,
             validate=validate_chat_life_plan_event,
         )
-
 class ChatLifeIntentPlannedReader(_ChatLifeIntentActivityReader):
     def read_planned_plan(self, **kwargs):
         return self._read(**kwargs, status="planned")
-
-
 class ChatLifeIntentActiveReader(_ChatLifeIntentActivityReader):
     def read_active_plan(self, **kwargs):
         return self._read(**kwargs, status="active")
-
-
 class ChatLifeIntentCompletedReader(_ChatLifeIntentActivityReader):
-    """Read a completed lifecycle; the accepted intention need not have succeeded."""
-
     def read_completed_plan(self, **kwargs):
         return self._read(**kwargs, status="completed")
-
-
 class CompositeActiveActivityReader:
     def __init__(self, *readers) -> None:
         self._readers = tuple(x for x in readers if x is not None)
-
     def read_active_plan(self, **kwargs):
         for reader in self._readers:
             value = reader.read_active_plan(**kwargs)
             if value is not None:
                 return value
         return None
-
-
 class CompositeCompletedActivityReader:
     def __init__(self, *readers) -> None:
         self._readers = tuple(x for x in readers if x is not None)
-
     def read_completed_plan(self, **kwargs):
         for reader in self._readers:
             value = reader.read_completed_plan(**kwargs)
             if value is not None:
                 return value
         return None
-
-
 class CompositePlannedActivityReader:
     def __init__(self, *readers) -> None:
         self._readers = tuple(x for x in readers if x is not None)
-
     def read_planned_plan(self, **kwargs):
         for reader in self._readers:
             value = reader.read_planned_plan(**kwargs)
             if value is not None:
                 return value
         return None
-
     def read_historical_intention(self, **kwargs):
         for reader in self._readers:
             read = getattr(reader, 'read_historical_intention', None)

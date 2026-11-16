@@ -1,23 +1,11 @@
-"""Frozen contract for the dedicated, adult-suggestive media lane.
-
-This module intentionally does not contain a model adapter or a free-form
-prompt.  It verifies that a World-authorized, adult fictional private moment
-may use the dedicated rendering route, while reusing the ordinary media
-planner's address, camera, subject, embodiment and inspection contracts.
-"""
-
 from __future__ import annotations
-
 from dataclasses import asdict, dataclass
 from functools import lru_cache
 from hashlib import sha256
 import json
 from pathlib import Path
 from typing import Mapping
-
 import yaml
-
-
 SUGGESTIVE_PRIVATE_LANE = "suggestive_private"
 EXPLICIT_PRIVATE_LANE = "explicit_private"
 PRIVATE_RENDER_LANES = frozenset({SUGGESTIVE_PRIVATE_LANE, EXPLICIT_PRIVATE_LANE})
@@ -32,9 +20,6 @@ PRIVATE_RENDER_CONTRACT_VERSION = "private-render-contract-v1"
 PRIVATE_FLAIR_VERSION = "private-flair-v1"
 SUGGESTIVE_CATALOG_VERSION = "suggestive-private-matrix-v1"
 DEFAULT_SUGGESTIVE_CATALOG = Path("configs/media_suggestive_private_templates.yaml")
-
-# These are semantic, mutually-exclusive principal explanations.  The visual
-# implementation still comes from the existing address/embodiment matrices.
 SUGGESTIVE_GROUNDING_KINDS = frozenset(
     {
         "relational_escalation",
@@ -71,19 +56,8 @@ PRIVATE_FACIAL_PROFILES = frozenset(
         "heightened_ecstasy",
     }
 )
-
-
 @dataclass(frozen=True)
 class PrivateRenderContract:
-    """Frozen rendering intent for a high private Media Lane.
-
-    This is deliberately narrower than an upstream policy or consent decision.
-    The image machine receives an already permitted lane and only freezes the
-    visual candidate and renderer capability necessary to replay it.  The
-    legacy ``SuggestivePrivateContract`` below remains readable for historical
-    plans that embedded an old World authorization.
-    """
-
     lane: str
     attraction_mechanism: str
     framing_mode: str
@@ -92,7 +66,6 @@ class PrivateRenderContract:
     render_route: str
     version: str = PRIVATE_RENDER_CONTRACT_VERSION
     contract_signature: str = ""
-
     @classmethod
     def create(
         cls,
@@ -115,7 +88,6 @@ class PrivateRenderContract:
         if error:
             raise ValueError(error)
         return cls(**{**candidate.__dict__, "contract_signature": _private_signature(candidate)})
-
     def validate(self) -> str | None:
         if self.version != PRIVATE_RENDER_CONTRACT_VERSION:
             return "unsupported_private_render_contract_version"
@@ -131,7 +103,6 @@ class PrivateRenderContract:
         if self.coverage_mode not in SUGGESTIVE_COVERAGE_MODES:
             return "invalid_private_render_coverage_mode"
         return None
-
     def to_payload(self) -> dict[str, object]:
         return {
             "lane": self.lane,
@@ -143,7 +114,6 @@ class PrivateRenderContract:
             "version": self.version,
             "contract_signature": self.contract_signature,
         }
-
     @classmethod
     def from_payload(cls, value: object) -> "PrivateRenderContract":
         if not isinstance(value, dict):
@@ -161,18 +131,8 @@ class PrivateRenderContract:
         if result.validate() or result.contract_signature != _private_signature(result):
             raise ValueError("invalid private render contract")
         return result
-
-
 @dataclass(frozen=True)
 class PrivateFlairBrief:
-    """A small, signed Hermes-authored performance embellishment.
-
-    The closed matrices still own pose, body state, clothes, location, camera
-    physics and provider recipe.  This deliberately narrow prose seam only
-    lets a high-private plan vary one visible action, expression beat, gaze
-    beat and recipient-facing subtext without changing those contracts.
-    """
-
     expression_beat: str
     gaze_beat: str
     recipient_subtext: str
@@ -180,7 +140,6 @@ class PrivateFlairBrief:
     facial_profile: str = "natural_private"
     version: str = PRIVATE_FLAIR_VERSION
     signature: str = ""
-
     @classmethod
     def create(
         cls,
@@ -202,7 +161,6 @@ class PrivateFlairBrief:
         if error:
             raise ValueError(error)
         return cls(**{**candidate.__dict__, "signature": _private_flair_signature(candidate)})
-
     def validate(self) -> str | None:
         if self.version != PRIVATE_FLAIR_VERSION:
             return "unsupported_private_flair_version"
@@ -214,8 +172,6 @@ class PrivateFlairBrief:
             (self.recipient_subtext, False),
             (self.action_beat, True),
         ):
-            # Historical v1 flair has no action beat. It remains replayable;
-            # newly planned director briefs require this field separately.
             if optional_for_legacy and not value:
                 continue
             if not value or len(value) > 240 or "\n" in value or "\r" in value:
@@ -236,7 +192,6 @@ class PrivateFlairBrief:
             ):
                 return "private_flair_contains_provider_control"
         return None
-
     def to_payload(self) -> dict[str, object]:
         payload = {
             "expression_beat": self.expression_beat,
@@ -250,7 +205,6 @@ class PrivateFlairBrief:
         if self.facial_profile != "natural_private":
             payload["facial_profile"] = self.facial_profile
         return payload
-
     @classmethod
     def from_payload(cls, value: object) -> "PrivateFlairBrief":
         if not isinstance(value, Mapping):
@@ -267,16 +221,12 @@ class PrivateFlairBrief:
         if result.validate() or result.signature != _private_flair_signature(result):
             raise ValueError("invalid private flair brief")
         return result
-
-
 def _private_route_for(lane: str) -> tuple[str, str]:
     if lane == SUGGESTIVE_PRIVATE_LANE:
         return ("non_explicit", SPECIALIZED_SUGGESTIVE_ROUTE)
     if lane == EXPLICIT_PRIVATE_LANE:
         return ("upstream_permitted", SPECIALIZED_EXPLICIT_ROUTE)
     return ("", "")
-
-
 def _private_signature(value: PrivateRenderContract) -> str:
     payload = {
         "lane": value.lane,
@@ -288,8 +238,6 @@ def _private_signature(value: PrivateRenderContract) -> str:
         "version": value.version,
     }
     return sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
 def _private_flair_signature(value: PrivateFlairBrief) -> str:
     payload = {
         "expression_beat": value.expression_beat,
@@ -302,12 +250,8 @@ def _private_flair_signature(value: PrivateFlairBrief) -> str:
     if value.facial_profile != "natural_private":
         payload["facial_profile"] = value.facial_profile
     return sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
 @lru_cache(maxsize=8)
 def load_suggestive_catalog(path: Path = DEFAULT_SUGGESTIVE_CATALOG) -> Mapping[str, object]:
-    """Load and validate the matrix once; callers only need this deep seam."""
-
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict) or raw.get("version") != SUGGESTIVE_CATALOG_VERSION:
         raise ValueError("unsupported suggestive private catalog")
@@ -345,19 +289,13 @@ def load_suggestive_catalog(path: Path = DEFAULT_SUGGESTIVE_CATALOG) -> Mapping[
     if not isinstance(contract, dict) or contract.get("render_route") != SPECIALIZED_SUGGESTIVE_ROUTE:
         raise ValueError("suggestive catalog route mismatch")
     return raw
-
-
 def private_facial_profile_contract(profile: str) -> Mapping[str, object]:
-    """Return one reviewed facial-profile contract from the high-lane matrix."""
-
     if profile not in PRIVATE_FACIAL_PROFILES:
         raise ValueError("invalid_private_facial_profile")
     profiles = load_suggestive_catalog().get("facial_profiles")
     if not isinstance(profiles, Mapping) or not isinstance(profiles.get(profile), Mapping):
         raise ValueError("suggestive catalog facial profile matrix mismatch")
     return profiles[profile]
-
-
 def private_facial_profile_compatibility_error(
     profile: str,
     *,
@@ -366,8 +304,6 @@ def private_facial_profile_compatibility_error(
     shot_distance: str,
     expression_charge: str,
 ) -> str | None:
-    """Check a frozen camera contract before a profile reaches Hermes."""
-
     try:
         contract = private_facial_profile_contract(profile)
     except ValueError as exc:
@@ -381,59 +317,6 @@ def private_facial_profile_compatibility_error(
     if expression_charge not in contract["expression_charges"]:
         return "private_facial_profile_charge_conflict"
     return None
-
-
-@dataclass(frozen=True)
-class SuggestiveMediaAuthorization:
-    """World-frozen permission for one adult, recipient-exclusive opportunity.
-
-    The authorization is evidence-bound and cannot be inferred from a bedroom,
-    relationship label, or a planner's prose alone.  It is deliberately a
-    request input, not a lasting permission stored by the renderer.
-    """
-
-    authorization_id: str
-    recipient_ref: str
-    relationship_stage: str
-    grounding_kind: str
-    evidence_refs: tuple[str, ...]
-    allowed_mechanisms: tuple[str, ...]
-    version: str = SUGGESTIVE_AUTHORIZATION_VERSION
-
-    def validate(self, snapshot: Mapping[str, object]) -> str | None:
-        if self.version != SUGGESTIVE_AUTHORIZATION_VERSION:
-            return "unsupported_suggestive_authorization_version"
-        if not self.authorization_id or not self.recipient_ref:
-            return "suggestive_authorization_missing_identity"
-        if self.relationship_stage not in P3_RELATIONSHIP_STAGE_FLOOR:
-            return "suggestive_authorization_relationship_conflict"
-        if self.grounding_kind not in SUGGESTIVE_GROUNDING_KINDS:
-            return "invalid_suggestive_grounding_kind"
-        if not self.evidence_refs or any(not ref.startswith("/") for ref in self.evidence_refs):
-            return "suggestive_authorization_evidence_missing"
-        if not self.allowed_mechanisms or any(
-            item not in SUGGESTIVE_MECHANISMS for item in self.allowed_mechanisms
-        ):
-            return "invalid_suggestive_mechanism_authorization"
-        if any(not _meaningful(_pointer(snapshot, ref)) for ref in self.evidence_refs):
-            return "suggestive_authorization_evidence_missing"
-        return None
-
-    def freeze(self, snapshot: Mapping[str, object]) -> "FrozenSuggestiveMediaAuthorization":
-        error = self.validate(snapshot)
-        if error:
-            raise ValueError(error)
-        values = {ref: _pointer(snapshot, ref) for ref in self.evidence_refs}
-        return FrozenSuggestiveMediaAuthorization(
-            authorization_id=self.authorization_id,
-            recipient_ref=self.recipient_ref,
-            relationship_stage=self.relationship_stage,
-            grounding_kind=self.grounding_kind,
-            evidence_values=values,
-            allowed_mechanisms=self.allowed_mechanisms,
-        )
-
-
 @dataclass(frozen=True)
 class FrozenSuggestiveMediaAuthorization:
     authorization_id: str
@@ -443,12 +326,10 @@ class FrozenSuggestiveMediaAuthorization:
     evidence_values: dict[str, object]
     allowed_mechanisms: tuple[str, ...]
     version: str = SUGGESTIVE_AUTHORIZATION_VERSION
-
     def to_payload(self) -> dict[str, object]:
         value = asdict(self)
         value["allowed_mechanisms"] = list(self.allowed_mechanisms)
         return value
-
     @classmethod
     def from_payload(cls, value: object) -> "FrozenSuggestiveMediaAuthorization":
         if not isinstance(value, dict):
@@ -465,7 +346,6 @@ class FrozenSuggestiveMediaAuthorization:
         if result.validate_payload():
             raise ValueError("invalid frozen suggestive authorization")
         return result
-
     def validate_payload(self) -> str | None:
         if self.version != SUGGESTIVE_AUTHORIZATION_VERSION:
             return "unsupported_suggestive_authorization_version"
@@ -487,16 +367,8 @@ class FrozenSuggestiveMediaAuthorization:
         ):
             return "invalid_suggestive_mechanism_authorization"
         return None
-
-
 @dataclass(frozen=True)
 class SuggestivePrivateContract:
-    """The high-lane contract persisted with a MediaPlan.
-
-    ``render_route`` is intentionally a capability key, not a vendor or model
-    name.  The renderer must fail closed if no dedicated adapter is configured.
-    """
-
     authorization: FrozenSuggestiveMediaAuthorization
     attraction_mechanism: str
     framing_mode: str
@@ -504,7 +376,6 @@ class SuggestivePrivateContract:
     render_route: str = SPECIALIZED_SUGGESTIVE_ROUTE
     version: str = SUGGESTIVE_CONTRACT_VERSION
     contract_signature: str = ""
-
     @classmethod
     def create(
         cls,
@@ -526,7 +397,6 @@ class SuggestivePrivateContract:
         if error:
             raise ValueError(error)
         return cls(**{**candidate.__dict__, "contract_signature": _signature(candidate)})
-
     def validate(self) -> str | None:
         if self.version != SUGGESTIVE_CONTRACT_VERSION:
             return "unsupported_suggestive_contract_version"
@@ -541,7 +411,6 @@ class SuggestivePrivateContract:
         if self.render_route != SPECIALIZED_SUGGESTIVE_ROUTE:
             return "invalid_suggestive_render_route"
         return None
-
     def to_payload(self) -> dict[str, object]:
         return {
             "authorization": self.authorization.to_payload(),
@@ -552,7 +421,6 @@ class SuggestivePrivateContract:
             "version": self.version,
             "contract_signature": self.contract_signature,
         }
-
     @classmethod
     def from_payload(cls, value: object) -> "SuggestivePrivateContract":
         if not isinstance(value, dict):
@@ -569,8 +437,6 @@ class SuggestivePrivateContract:
         if result.validate() or result.contract_signature != _signature(result):
             raise ValueError("invalid suggestive private contract")
         return result
-
-
 def _signature(value: SuggestivePrivateContract) -> str:
     payload = {
         "authorization": value.authorization.to_payload(),
@@ -581,11 +447,7 @@ def _signature(value: SuggestivePrivateContract) -> str:
         "version": value.version,
     }
     return sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
 _MISSING = object()
-
-
 def _pointer(value: object, pointer: str) -> object:
     if not pointer.startswith("/"):
         return _MISSING
@@ -601,8 +463,6 @@ def _pointer(value: object, pointer: str) -> object:
         if current is _MISSING:
             return _MISSING
     return current
-
-
 def _meaningful(value: object) -> bool:
     if value is _MISSING or value is None or value is False:
         return False

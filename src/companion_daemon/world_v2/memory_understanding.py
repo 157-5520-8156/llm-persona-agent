@@ -1,11 +1,4 @@
-"""Rebuildable standing understandings from completed role-owned memory batches.
-
-The sidecar alone is never authority. Each version requires the immutable
-successful batch receipt, its exact model audit and selected memory sources.
-No new World Fact, personality assignment, or emotion transition is produced.
-"""
 from __future__ import annotations
-
 from collections import OrderedDict
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -15,7 +8,6 @@ import math
 import sqlite3
 from threading import RLock
 from weakref import finalize
-
 from .memory_consolidation_contract import MemoryReviewBatch, validate_payload
 from .memory_consolidation_contract import source_texts
 from .memory_retrieval import MemoryRetrievalCompiler
@@ -23,39 +15,25 @@ from .immutable_value_cache import immutable_value_cache
 from .projection_lookup import lookup_all, lookup_first, lookup_last
 from .proposal_audit_schemas import ModelResultRecordedPayload
 from .schemas import MemoryCandidateProjection, ProjectionCursor
-
-
 def canonical(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
 def digest(value):
     return hashlib.sha256(canonical(value).encode()).hexdigest()
-
-
 @immutable_value_cache(maxsize=4096)
 def _parse_audit(raw):
     return ModelResultRecordedPayload.model_validate_json(raw)
-
-
 @immutable_value_cache(maxsize=8192)
 def _parse_candidate(raw):
     return MemoryCandidateProjection.model_validate_json(raw)
-
-
 @immutable_value_cache(maxsize=8192)
 def _verified_content_body(content_kind: str, content_payload_hash: str, text: str):
     if (content_kind != "capability_manifest_audit"
             or hashlib.sha256(text.encode()).hexdigest() != content_payload_hash):
         raise ValueError("memory understanding content proof unavailable")
     return json.loads(text)
-
-
 @immutable_value_cache(maxsize=4096)
 def _event_model_result_raw(payload_json: str) -> str:
     return canonical(json.loads(payload_json).get("character_interior_model_result"))
-
-
 @immutable_value_cache(maxsize=4096)
 def _validated_batch_material(
     world_id: str,
@@ -123,19 +101,13 @@ def _validated_batch_material(
         for choice in batch.choices
     )
     return batch, candidates, previous, audit_raw, effect_refs
-
-
 @immutable_value_cache(maxsize=4096)
 def support_fingerprint(candidate):
-    """Retention-review clocks/strength are not changes to remembered content."""
     values = candidate.values
     return digest({"summary_ref": values.summary_ref, "summary_hash": values.summary_payload_hash,
                    "sources": [b.model_dump(mode="json") for b in values.source_bindings],
                    "status": values.status, "privacy_ceiling": values.privacy_ceiling})
-
-
 def related_understandings(versions, readings, *, embedding=None, limit=8):
-    """Retrieve possible matches; only the role may merge their meanings."""
     from .associative_recall import lexical_relevance_bp
     from .recall_index import RecallEmbeddingUnavailable
     if not versions:
@@ -164,8 +136,6 @@ def related_understandings(versions, readings, *, embedding=None, limit=8):
             diagnostic={"embedding_status":"degraded","fallback":"lexical"}
     order=sorted(range(len(versions)),key=lambda i:(scores[i],versions[i].selected_at,versions[i].version_ref),reverse=True)
     return tuple(versions[i] for i in order[:limit]), diagnostic
-
-
 @dataclass(frozen=True)
 class UnderstandingVersion:
     version_ref: str
@@ -182,7 +152,6 @@ class UnderstandingVersion:
     operation: str
     dependencies: tuple[MemoryCandidateProjection, ...] = ()
     read_status: str = "active"
-
     def model_view(self, *, pending_count=0):
         return {"source_ref": self.version_ref, "facet": self.facet, "summary": self.summary,
                 "confidence_bp": self.confidence_bp, "selected_at": self.selected_at.isoformat(),
@@ -192,14 +161,9 @@ class UnderstandingVersion:
                 "freshness": "new_memories_pending_review" if pending_count else "reviewed_sources",
                 "source_candidate_refs": [c.candidate_id for c in self.sources],
                 "predecessor_refs": list(self.predecessor_refs)}
-
-
 _CHOICE_ONLY_BATCH = object()
 _FAILED_BATCH = object()
-
-
 def _memory_review_process_signature(trigger_processes) -> tuple[tuple[object, ...], ...]:
-    """Extract the review-process identity signature read by MemoryUnderstandingReader."""
     return tuple(
         (p.trigger_id, p.trigger_ref, p.source_evidence_ref, p.runtime_outcome_ref, p.attempt_ids)
         for p in trigger_processes
@@ -207,10 +171,7 @@ def _memory_review_process_signature(trigger_processes) -> tuple[tuple[object, .
         and p.state == "terminal"
         and (p.runtime_outcome_ref or "").startswith("memory-consolidation:reviewed:")
     )
-
-
 def _proven_retrieval_event_ids(projection, selected_sources) -> tuple[str, ...]:
-    """Collect every committed world event id inspected while verifying selected sources."""
     event_ids: set[str] = set()
     for candidate in selected_sources.values():
         for binding in candidate.values.source_bindings:
@@ -242,10 +203,7 @@ def _proven_retrieval_event_ids(projection, selected_sources) -> tuple[str, ...]
                     if archive is not None:
                         event_ids.add(archive.accepted_event_ref)
     return tuple(sorted(event_ids))
-
-
 def _proven_understanding_matches(reader, projection, entry: dict[str, object], *, appended_gen: int) -> bool:
-    """Return True iff every input backing a verified snapshot is provably unchanged."""
     if (
         entry["actor_ref"] != reader.actor_ref
         or projection.ledger_sequence < entry["max_receipt_seq"]
@@ -300,7 +258,6 @@ def _proven_understanding_matches(reader, projection, entry: dict[str, object], 
             return False
         if committed is not entry["committed_refs"]:
             from .life_content import LIFE_CONTENT_USER_CHANNEL_AUTHORITY_LIMITED
-
             if (
                 tuple(lookup_all(committed, "event_type", LIFE_CONTENT_USER_CHANNEL_AUTHORITY_LIMITED))
                 != entry["limited_event_refs"]
@@ -310,8 +267,6 @@ def _proven_understanding_matches(reader, projection, entry: dict[str, object], 
                 if lookup_first(committed, "event_id", eid) != expected_ref:
                     return False
     return True
-
-
 @dataclass(frozen=True)
 class UnderstandingSnapshot:
     versions: tuple[UnderstandingVersion, ...]
@@ -320,11 +275,7 @@ class UnderstandingSnapshot:
     suppressions: tuple[tuple[str, str], ...]
     pending_count: int = 0
     recallable: tuple[UnderstandingVersion, ...] = ()
-
-
 class MemoryUnderstandingReader:
-    """One source-closed reader shared by background review and later cognition."""
-
     def __init__(self, *, ledger, content_store, actor_ref):
         self.ledger, self.store, self.actor_ref = ledger, content_store, actor_ref
         self._schedule_lock = RLock()
@@ -340,19 +291,10 @@ class MemoryUnderstandingReader:
             if self.store is not None
             else None
         )
-
     def schedule(self, projection):
-        """Incremental review acknowledgements, not a semantic/permission read.
-
-        Only the concrete verified append-only adapters may reuse old batch
-        proofs. Historical projections and substituted readers retain the full
-        independent reader. A private temporary SQLite index keeps historical
-        fingerprints off the Python heap; its page cache has a fixed budget.
-        """
         from .sqlite_ledger import SQLiteWorldLedger
         from .life_content_store import SQLiteImmutableLifeContentStore
         from .context_read_scope import current_content_snapshot
-
         if (type(self.ledger) is not SQLiteWorldLedger
                 or type(self.store) is not SQLiteImmutableLifeContentStore
                 or "lookup_event_commit" in vars(self.ledger)
@@ -370,7 +312,6 @@ class MemoryUnderstandingReader:
                 raise
         finally:
             self._schedule_lock.release()
-
     def _schedule(self, projection):
         generation = (self.ledger.verified_history_generation(), *self.store.read_generations())
         cursor = ProjectionCursor(world_revision=projection.world_revision,
@@ -393,8 +334,6 @@ class MemoryUnderstandingReader:
             db.executescript("DELETE FROM acknowledged; DELETE FROM versions; DELETE FROM pending;")
             self._schedule_sequence = 0
         elif generation[1] != old[1]:
-            # New bytes may repair a missing immutable job. Check only those
-            # failed batches first; unrelated appends never re-fold good history.
             for identity, in db.execute("SELECT trigger_id FROM pending WHERE blocked=1").fetchall():
                 process = self.ledger.trigger_processes_at((identity,), cursor=cursor).get(identity)
                 if process is None or not process.attempt_ids:
@@ -408,8 +347,6 @@ class MemoryUnderstandingReader:
                 except (ValueError, KeyError, TypeError):
                     continue
                 if restored is not None:
-                    # A repaired earlier batch can change later predecessor
-                    # validity. Rebuild in receipt order only on actual repair.
                     self._schedule_generation = None
                     return self._schedule(projection)
         after = self._schedule_sequence
@@ -483,13 +420,11 @@ class MemoryUnderstandingReader:
         pending = sum(c.values.status == "active" and support_fingerprint(c) not in acknowledged
                       for c in projection.memory_candidates)
         return UnderstandingSnapshot((), (), acknowledged, failures, pending)
-
     def _content(self, ref):
         body = self.store.read_exact(content_ref=ref)
         if body is None:
             raise ValueError("memory understanding content proof unavailable")
         return _verified_content_body(body.content_kind, body.content_payload_hash, body.text)
-
     def _validated_batch(
         self,
         projection,
@@ -538,9 +473,6 @@ class MemoryUnderstandingReader:
         batch, candidates, previous, audit_raw, effect_refs = material
         if out_effect_refs is not None:
             out_effect_refs.extend(effect_refs)
-        # A saved model decision or a forged completion marker is not
-        # enough. Every retention choice must have its typed effect
-        # committed before this receipt under the very same author.
         located_effects = (
             self.ledger.lookup_event_commits(effect_refs)
             if len(effect_refs) > 1
@@ -572,14 +504,12 @@ class MemoryUnderstandingReader:
                     or _event_model_result_raw(located_effect[0].payload_json) != audit_raw):
                 raise ValueError("understanding batch has incomplete or differently authored effects")
         return batch, candidates, previous
-
     def read(self, projection):
         if self.store is None:
             return UnderstandingSnapshot((), (), frozenset(), ())
         from .sqlite_ledger import SQLiteWorldLedger
         from .life_content_store import SQLiteImmutableLifeContentStore
         from .context_read_scope import current_content_snapshot
-
         active_snapshot = current_content_snapshot(self.store)
         snapshot_generations = (
             getattr(active_snapshot, "generations", None)
@@ -652,8 +582,6 @@ class MemoryUnderstandingReader:
                      and (p.runtime_outcome_ref or "").startswith("memory-consolidation:reviewed:")}
         versions, retired, acknowledged, failures = [], set(), set(), []
         committed = projection.committed_world_event_refs
-        # Read only memory-batch receipts, never every completed process in a
-        # months-long ledger on each chat.
         receipt_refs = tuple(
             "event:memory-review:completed:" + digest([p.trigger_id, p.attempt_ids[-1]])
             for p in processes.values()
@@ -685,7 +613,6 @@ class MemoryUnderstandingReader:
                 if located[1].ledger_sequence > max_receipt_seq:
                     max_receipt_seq = located[1].ledger_sequence
         sorted_receipts = sorted(receipts, key=lambda pair: pair[1].ledger_sequence)
-        # Pre-fetch uncached batch content proofs in one SQLite round-trip.
         prefetched_content = None
         if can_cache and generation_before is not None and sorted_receipts:
             cold_content_refs: list[str] = []
@@ -718,12 +645,9 @@ class MemoryUnderstandingReader:
                 try:
                     prefetched_content = self.store.read_exact_many(content_refs=cold_content_refs)
                 except ValueError:
-                    # Fall back to per-batch reads so a single corrupt row only fails its own batch.
                     prefetched_content = None
         proven_effect_hashes: list[tuple[str, str]] = []
         has_batch_failure = False
-        # Completion is a deliberation receipt, not a committed World event.
-        # Its existence proves an authored private view only, never new facts.
         for event, receipt_commit in sorted_receipts:
             payload = event.payload()
             process = processes.get(payload.get("trigger_id"))
@@ -871,7 +795,6 @@ class MemoryUnderstandingReader:
                         receipt_world_revision=receipt_commit.world_revision, receipt_hash=event.payload_hash,
                         operation=update.operation,
                     ))
-                # No partial effect from an invalid batch, including no source acknowledgement.
                 versions.extend(additions)
                 retired.update(replacements)
                 acknowledged.update(support_fingerprint(c) for t, c in candidates.items() if t.startswith("m"))
@@ -922,7 +845,6 @@ class MemoryUnderstandingReader:
             proven_entry = None
             if proven_key is not None:
                 from .life_content import LIFE_CONTENT_USER_CHANNEL_AUTHORITY_LIMITED
-
                 has_selected_sources = bool(selected_sources)
                 has_selected_suppression = any(
                     cid not in readable_ids for cid in selected_sources
@@ -992,9 +914,7 @@ class MemoryUnderstandingReader:
                     while len(self._proven_snapshot_cache) > 4:
                         self._proven_snapshot_cache.popitem(last=False)
         return snapshot
-
     def context_candidates(self, projection, primary, snapshot, *, limit=8, exclude_ids=frozenset()):
-        """Exact reviewed story links, standing sources, and recent personal life experiences."""
         wanted = {b.source_id for c in primary for b in c.values.source_bindings}
         related = set()
         for row in projection.prehistory_records:
@@ -1047,10 +967,7 @@ class MemoryUnderstandingReader:
                     if len(selected) >= limit:
                         break
         return tuple(selected[:limit])
-
-
 def install_understanding_context(context, snapshot, *, limit=6, offered_refs=None):
-    """Keep standing private readings separate from World facts and live mood."""
     items = []
     available=sorted(snapshot.active, key=lambda v: (v.selected_at, v.version_ref), reverse=True)
     selected=([v for v in available if v.version_ref in offered_refs] if offered_refs is not None else available[:limit])

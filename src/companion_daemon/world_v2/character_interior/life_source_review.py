@@ -1,25 +1,16 @@
-"""Whole-Life factual review, separate from the character's semantic choices.
-
-An explicit experimental composition installs this gate. A complete response
-is still a fallible semantic judgment, not qualification of long-term realism.
-"""
 from __future__ import annotations
-
 import asyncio
 import json
 from typing import Literal
-
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 from pydantic import Field
-
 from ..fact_observation_value import FactObservationValueBinding
 from ..life_content_store import StoredLifeContent
 from ..schema_core import FrozenModel
 from .life_candidate_reading import _candidate, _object, _unique
 from .life_claim_authority import CONTRACT as CLAIM_AUTHORITY_CONTRACT, claim_authority_failure, permission_subject_ref
 from .life_source_origin import canonical, digest
-
 LEGACY_CONTRACT = 'life-source-review.1'
 TOKEN_CONTRACT = 'life-source-review.2'
 PERMISSION_CONTRACT = 'life-source-review.3'
@@ -33,12 +24,8 @@ PERMISSION_AUTHORITY_CONTRACT = 'life-source-review.10'
 EXACT_VALUE_AUTHORITY_CONTRACT = 'life-source-review.11'
 BOUND_PERMISSION_CONTRACT = 'life-source-review.12'
 CONTRACT = 'life-source-review.13'
-# Lean presentation of the live .13 protocol: identical authority, smaller wire.
 LEAN_CONTRACT = 'life-source-review.15'
 COMPACT_CONTRACT = 'life-source-review.16'
-# The contract every new Installed review is minted at. .15 is the lean
-# presentation of the .13 protocol; earlier pins keep replaying at their own
-# version, and .14 stays available for pins already written against it.
 INTENT_CONTRACT = 'life-source-review.17'
 NATIVE_REPAIR_CONTRACT = 'life-source-review.18'
 STATE_ALIGNMENT_CONTRACT = 'life-source-review.19'
@@ -56,12 +43,8 @@ _AUTHORSHIP_CONTRACTS = {AUTHORSHIP_CONTRACT, TEMPORAL_AUTHORSHIP_CONTRACT,
     COVERAGE_AUTHORSHIP_CONTRACT, PERMISSION_AUTHORITY_CONTRACT, EXACT_VALUE_AUTHORITY_CONTRACT, *_BOUND_PERMISSION_CONTRACTS}
 _CHOICE_CONTRACTS = {PERMISSION_CONTRACT, BOUNDED_REASON_CONTRACT, VERDICT_ORDER_CONTRACT, LEGACY_CURRENT_CONTRACT}
 BODY_FIELDS = ('status', 'summary', 'attended_source_refs', 'decision', 'recall_query', 'proposals')
-
-
 def candidate_body(result):
     return canonical(result.model_dump(mode='json', include=set(BODY_FIELDS)))
-
-
 def _prepare_legacy_review(*, candidate_json, provider_raw, view, snapshot, contract=LEGACY_CURRENT_CONTRACT):
     from .life_source_readings import life_permission_choices, prepare_life_source_readings
     candidate, fields = _candidate(candidate_json)
@@ -74,9 +57,6 @@ def _prepare_legacy_review(*, candidate_json, provider_raw, view, snapshot, cont
         'quoted_value': {'type': ['string', 'null']},
     })
     if contract == TOKEN_CONTRACT:
-        # These are host-defined permission tokens, not semantic free text.
-        # Restrict the wire vocabulary; inspect_review still checks each exact
-        # reading/permission combination and the selected Fact quotation.
         rows = readings['readings']
         permissions = [p for row in rows for p in row.get('value_selection_permissions', row['permissions'])]
         props = support['properties']
@@ -166,8 +146,6 @@ def _prepare_legacy_review(*, candidate_json, provider_raw, view, snapshot, cont
             'Do not announce a revised verdict only in the reason while leaving a contradictory disposition.')
     envelope = {'candidate_json': candidate_json, 'provider_raw': provider_raw, 'request': request}
     if contract == LEGACY_CURRENT_CONTRACT:
-        # The archived request is also the sent request. Sorting its nested
-        # schema properties would undo evidence-first ordering at the wire.
         item = schema['properties']['fields']['items']
         item['properties'] = {key: item['properties'][key] for key in item['required']}
         prepared = json.dumps(envelope, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
@@ -176,11 +154,8 @@ def _prepare_legacy_review(*, candidate_json, provider_raw, view, snapshot, cont
     if len(prepared.encode()) > 256_000:
         raise ValueError('Life review request exceeds its audit bound')
     return prepared, readings
-
-
 def _inspect_legacy_review(*, raw, prepared_json, readings):
     from .life_source_readings import life_permission_choices
-
     if not isinstance(raw, str) or len(raw.encode()) > 64_000:
         raise ValueError('Life review response exceeds its audit bound')
     response = json.loads(raw, object_pairs_hook=_unique)
@@ -209,13 +184,10 @@ def _inspect_legacy_review(*, raw, prepared_json, readings):
                 support = {**choice, 'quoted_value': support.get('quoted_value')}
             _validate_source_support(support, sources)
     dispositions = {f['disposition'] for f in response['fields']}
-    # Incomplete/ambiguous review is a technical failure, never a role choice.
     outcome = 'uncertain' if 'uncertain' in dispositions else 'rejected' if 'unsupported' in dispositions else 'accepted'
     failures = [{'path': f['path'], 'reason': f['reason']} for f in response['fields']
                 if f['disposition'] in {'unsupported', 'uncertain'}]
     return outcome, failures
-
-
 def _validate_source_support(support, sources):
     source = sources.get(support['reading_id'])
     if source is None:
@@ -230,18 +202,13 @@ def _validate_source_support(support, sources):
     elif (permission not in source['permissions'] or support['subject_ref'] is not None
           or support['quoted_value'] is not None):
         raise ValueError('Life review exceeds source field permission')
-
-
 def prepare_review(*, candidate_json, provider_raw, view, snapshot, contract=None):
-    # Unconfigured historical preparations retain their previous default. New
-    # Installed reviews carry their version explicitly in the original author source view.
     contract = contract or view.review_contract or PERMISSION_AUTHORITY_CONTRACT
     if (view.review_contract not in {None, contract}
         or contract in {EXACT_VALUE_AUTHORITY_CONTRACT, *_BOUND_PERMISSION_CONTRACTS} and view.review_contract != contract):
         raise ValueError('Life review contract differs from its source preparation')
     if contract in {CONTRACT, CLAIM_AUTHORITY_CONTRACT, LEAN_CONTRACT, COMPACT_CONTRACT, INTENT_CONTRACT, NATIVE_REPAIR_CONTRACT, STATE_ALIGNMENT_CONTRACT, RUNTIME_READING_CONTRACT, COMPACT_RUNTIME_CONTRACT, PLANNING_READING_CONTRACT, PINNED_CONTEXT_CONTRACT, SCOPED_INVENTORY_CONTRACT, HISTORICAL_INTENTION_CONTRACT, SUBJECT_PRESENCE_CONTRACT}:
         from .life_source_review_request import prepare_current_review
-
         return prepare_current_review(candidate_json=candidate_json, provider_raw=provider_raw,
             view=view, snapshot=snapshot, contract=contract)
     if contract not in _AUTHORSHIP_CONTRACTS:
@@ -253,11 +220,8 @@ def prepare_review(*, candidate_json, provider_raw, view, snapshot, contract=Non
     prepared = prepare_legacy_authorship_review(baseline_json=baseline, actor_ref=snapshot.actor_ref,
         logical_time=snapshot.logical_time.isoformat(), contract=contract)
     return prepared, readings
-
-
 def inspect_review(*, raw, prepared_json, readings):
     from .life_source_readings import life_permission_choices
-
     request = json.loads(prepared_json)['request']
     packet = json.loads(request['messages'][1]['content'])
     if packet['contract'] not in _AUTHORSHIP_CONTRACTS:
@@ -277,7 +241,6 @@ def inspect_review(*, raw, prepared_json, readings):
         or len(sources) != len(readings['readings'])
     ):
         raise ValueError('permission-only review requires its exact unique source readings')
-
     def validate(support):
         choice = choices.get(support['permission_id'])
         if choice is None:
@@ -285,9 +248,6 @@ def inspect_review(*, raw, prepared_json, readings):
         quoted_value = support.get('quoted_value')
         if packet['contract'] in _BOUND_PERMISSION_CONTRACTS and choice['requires_exact_fact_quote']:
             source = sources[choice['reading_id']]
-            # The .12 model selects this entire immutable permission. The
-            # compiler resolves its single already-accepted value, never a
-            # substring chosen from an enclosing Observation or model prose.
             quoted_value = source.get('accepted_value')
             if (source.get('display_contract') != 'life-fact-value-display.1'
                 or source.get('pointer') != '/accepted_fact/accepted_value'
@@ -296,11 +256,9 @@ def inspect_review(*, raw, prepared_json, readings):
                 or source['fact_context']['subject_ref'] != source['source_owner_ref']):
                 raise ValueError('permission-only Fact lacks its exact accepted value binding')
         _validate_source_support({**choice, 'quoted_value': quoted_value}, sources)
-
     def validate_claim(claim):
         return claim_authority_failure(claim, choices=choices, sources=sources,
             actor_ref=packet['current_authorship_authority']['actor_ref'])
-
     if packet['contract'] == CLAIM_AUTHORITY_CONTRACT:
         from .life_claim_authority import AUTHORITY_CONTRACT
         bindings = [{'permission_id': choice['permission_id'],
@@ -311,8 +269,6 @@ def inspect_review(*, raw, prepared_json, readings):
             raise ValueError('Life claim subject bindings differ from their exact source permissions')
     return inspect(raw=raw, prepared_json=prepared_json, validate_support=validate,
                    validate_claim=validate_claim)
-
-
 class LifeSourceReviewReceipt(FrozenModel):
     contract: Literal['life-source-review.1', 'life-source-review.2', 'life-source-review.3', 'life-source-review.4', 'life-source-review.5', 'life-source-review.6', 'life-source-review.7', 'life-source-review.8', 'life-source-review.9', 'life-source-review.10', 'life-source-review.11', 'life-source-review.12', 'life-source-review.13', 'life-source-review.14', 'life-source-review.15', 'life-source-review.16', 'life-source-review.17', 'life-source-review.18', 'life-source-review.19', 'life-source-review.20', 'life-source-review.21', 'life-source-review.22', 'life-source-review.23', 'life-source-review.24', 'life-source-review.25', 'life-source-review.26'] = CONTRACT
     prepared_json: str = Field(max_length=256_000)
@@ -322,7 +278,6 @@ class LifeSourceReviewReceipt(FrozenModel):
     model_id: str = Field(min_length=1)
     model_call_id: str = Field(min_length=1)
     usage_json: str = Field(max_length=8192)
-
     def verify(self, *, result, snapshot):
         from companion_daemon.llm import provider_invocation_request_hash
         from ..deliberation import ModelUsageProvenance
@@ -355,15 +310,10 @@ class LifeSourceReviewReceipt(FrozenModel):
         if outcome != 'accepted':
             raise ValueError('Life source review did not accept the complete candidate')
         return checked
-
-
 def _wire_error(error):
     return type(error).__name__ + ':' + ' '.join(str(error).split())[:500]
-
-
 def _repair_request(prepared, raw, reason):
     from companion_daemon.llm import provider_invocation_request_hash
-
     envelope = json.loads(prepared)
     if envelope.get('wire_feedback') or not isinstance(raw, str) or len(raw.encode()) > 64_000:
         raise ValueError('Life wire feedback must be one bounded response')
@@ -376,8 +326,6 @@ def _repair_request(prepared, raw, reason):
     if len(encoded.encode()) > 256_000:
         raise ValueError('Life repaired request exceeds its audit bound')
     return encoded
-
-
 def verify_life_review(result, snapshot, *, required=False):
     view = result.life_source_view
     receipt = result.life_source_review
@@ -389,8 +337,6 @@ def verify_life_review(result, snapshot, *, required=False):
         if view is None or view.review_contract != receipt.contract:
             raise ValueError('Life source review lost its configured source preparation')
         receipt.verify(result=result, snapshot=snapshot)
-
-
 class LifeSourceReviewer:
     def __init__(self, *, model, evidence_store, timeout_seconds=22.0):
         if not callable(getattr(model, 'complete_json_with_usage', None)):
@@ -402,19 +348,15 @@ class LifeSourceReviewer:
         if not 0 < timeout_seconds <= 300:
             raise ValueError('invalid Life review time budget')
         self.timeout_seconds = timeout_seconds
-
     def _record(self, raw, kind):
         sha = digest(raw)
         self.store.put_if_absent(StoredLifeContent(content_ref='life-review:' + kind + ':' + sha,
             content_kind=kind, content_payload_hash=sha, text=raw))
-
     async def review(self, *, result, snapshot, provider_raw):
         from companion_daemon.llm import complete_with_timeout, model_call_scope, model_provider_request_identity_scope, model_request_emission_scope, provider_invocation_request_hash
         from ..deliberation import ModelUsageProvenance
         prepared, readings = prepare_review(candidate_json=candidate_body(result), provider_raw=provider_raw,
             view=result.life_source_view, snapshot=snapshot)
-        # A wire repair shares the whole configured review budget; a definite
-        # rejection goes back to the character once, never back to the critic.
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self.timeout_seconds
         for ordinal in range(2):

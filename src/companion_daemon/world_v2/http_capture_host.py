@@ -1,18 +1,4 @@
-"""HTTP capture adapter for the production World v2 platform lane.
-
-This module is deliberately a platform composition boundary.  It normalizes
-the local HTTP simulator's input, asks :class:`WorldV2PlatformHost` to ingest
-it, and captures an already-authorized Action receipt.  It has no dependency
-on the legacy Engine, WorldKernel, CompanionTurn, or their storage.
-
-The HTTP transport is an intentionally local/debug transport: a successful
-dispatch means that this process captured the immutable payload and recorded
-its receipt.  It does *not* claim that QQ or any other remote platform
-delivered the message.
-"""
-
 from __future__ import annotations
-
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -23,7 +9,6 @@ from pathlib import Path
 import secrets
 import time
 from typing import Final
-
 from companion_daemon.config import Settings
 from .model_completion import ChatCompletionModel
 from .expression_draft import PRODUCTION_TEXT_ONLY_EXPRESSION_CAPABILITIES
@@ -63,32 +48,17 @@ from .semantic_chat_composition import (
     build_semantic_chat_composition,
     unavailable_life_source_authority_health,
 )
-
-
 _LOG = logging.getLogger(__name__)
-
-
 _DASHBOARD_VIEWER_ID: Final = "dashboard:http-v2-room"
 _DASHBOARD_PUBLIC_VIEWER_ID: Final = "dashboard:http-v2-public"
-
-
 class _HttpDashboardPrincipalVerifier:
-    """Authenticate the composition-only room reader, never an HTTP caller.
-
-    HTTP operator authentication happens in ``app.py``.  This smaller
-    credential merely prevents a platform adapter from manufacturing a signed
-    projection request after it receives the host object.
-    """
-
     def __init__(self, *, world_id: str, principal_id: str = _DASHBOARD_VIEWER_ID) -> None:
         self._world_id = world_id
         self._principal_id = principal_id
         self._credential = object()
-
     @property
     def credential(self) -> object:
         return self._credential
-
     def authenticate(self, credential: object) -> AuthenticatedProjectionPrincipal:
         if credential is not self._credential:
             raise PermissionError("dashboard projection credential is not composition-owned")
@@ -97,11 +67,7 @@ class _HttpDashboardPrincipalVerifier:
             world_id=self._world_id,
             authentication_context="world-v2:http-dashboard-composition.1",
         )
-
-
 class _HttpDashboardRequestIssuer:
-    """Mint exactly one fixed viewer capability owned by HTTP composition."""
-
     def __init__(
         self,
         *,
@@ -118,7 +84,6 @@ class _HttpDashboardRequestIssuer:
         self._viewer_id = viewer_id
         self._viewer_kind = viewer_kind
         self._redaction_policy = redaction_policy
-
     def issue(self) -> ProjectionRequest:
         nonce = secrets.token_hex(16)
         request = ProjectionRequest(
@@ -132,21 +97,11 @@ class _HttpDashboardRequestIssuer:
             redaction_policy=self._redaction_policy,
         )
         return self._issuer.bind(request, credential=self._credential)
-
-
 class HttpCaptureIdentityResolver:
-    """Resolve the one configured local HTTP simulator identity.
-
-    The v2 composition currently owns one companion/user relationship.  A
-    second HTTP user must get a separate v2 world composition rather than be
-    silently mapped to the configured user's facts and relationship.
-    """
-
     def __init__(self, *, primary_user_id: str) -> None:
         if not primary_user_id:
             raise ValueError("primary_user_id is required for HTTP capture")
         self._primary_user_id = primary_user_id
-
     def resolve(self, *, platform: str, platform_user_id: str) -> tuple[str, str]:
         if not platform or not platform_user_id:
             raise ValueError("HTTP capture requires a platform and platform user id")
@@ -154,24 +109,12 @@ class HttpCaptureIdentityResolver:
             raise ValueError("HTTP capture user is not configured for this World v2 host")
         reference = f"user:{self._primary_user_id}"
         return reference, reference
-
-
 class HttpCaptureTransport:
-    """Idempotently capture local HTTP delivery receipts by Action identity."""
-
     provider = "http:capture"
-
     def __init__(self) -> None:
         self._receipts: dict[str, PlatformDispatchReceipt] = {}
         self._bodies_by_action: dict[str, str] = {}
-
     async def send(self, request: PlatformDispatchRequest) -> PlatformDispatchReceipt:
-        # The local HTTP capture is also the durable observation point for
-        # scheduler-created follow-ups/proactive messages.  They are still
-        # text-only in this transport, but rejecting them merely because they
-        # did not originate from an inbound turn would strand a successfully
-        # authorized initiative in a terminal capability failure.  Reactions
-        # and media remain explicit unsupported capabilities.
         if (
             request.kind not in {"reply", "followup", "proactive_message"}
             or request.content_type != "text/plain"
@@ -206,7 +149,6 @@ class HttpCaptureTransport:
         self._receipts[request.idempotency_key] = receipt
         self._bodies_by_action[request.action_id] = request.body
         return receipt
-
     async def lookup(
         self, *, idempotency_key: str, request_fingerprint: str
     ) -> PlatformDispatchReceipt | None:
@@ -214,31 +156,20 @@ class HttpCaptureTransport:
         if receipt is not None and receipt.request_fingerprint != request_fingerprint:
             raise ValueError("HTTP capture lookup fingerprint conflicts with the original dispatch")
         return receipt
-
     def captured_body(self, action_id: str | None) -> str | None:
         return self._bodies_by_action.get(action_id or "")
-
-
 @dataclass(frozen=True, slots=True)
 class HttpCaptureResult:
-    """The bounded HTTP response projection of one v2 ingress attempt."""
-
     status: str
     action_id: str | None
     text: str | None
     canonical_user_id: str
     mood: str = "calm"
-
-
 @dataclass(frozen=True, slots=True)
 class HttpDrainResult:
     action_statuses: tuple[str, ...]
     background_statuses: tuple[str, ...]
-
-
 class HttpV2CaptureHost:
-    """A small HTTP-facing facade over a clean platform-neutral v2 host."""
-
     def __init__(
         self,
         *,
@@ -257,50 +188,29 @@ class HttpV2CaptureHost:
         self._dashboard_request_issuer = dashboard_request_issuer
         self._dashboard_public_request_issuer = dashboard_public_request_issuer
         self._semantic_chat = semantic_chat
-        # The facade lock is a clock-ordering mutex only.  Visible cognition and
-        # provider handoff must stay outside it: WorldRuntime owns the short
-        # Observation/CAS phase, and ActionPump owns exact-action effect-once.
         self._lock = asyncio.Lock()
         self._scheduled_work_lock = asyncio.Lock()
-        # A local capture transport knows the visible text as soon as the
-        # provider dispatch call returns, while the durable Action settlement
-        # still has several ledger transitions left to write. Keep those exact
-        # Action drains process-owned after the HTTP body becomes visible;
-        # ActionPump's claim/CAS and provider idempotency are the concurrency
-        # authority, so unrelated ingress and clock observations stay free.
-        # Concurrent delivery retries for the same immutable Action join one
-        # process-owned drain.  Different Action identities remain independent.
         self._pending_targeted_drains: dict[str, asyncio.Task[object]] = {}
-        # A caller may abandon its HTTP wait while the character model is still
-        # finishing.  Keep that exact response process-owned, both to preserve
-        # durable recovery semantics and to give shutdown a complete task set.
         self._active_response_tasks: set[asyncio.Task[HttpCaptureResult]] = set()
         self._background_drain_task: asyncio.Task[object] | None = None
         self._wal_maintenance_task: asyncio.Task[object] | None = None
         self._deferred_semantic_close_task: asyncio.Task[None] | None = None
         self._close_task: asyncio.Task[None] | None = None
         self._closed = False
-
     def _require_open(self) -> None:
         if self._closed:
             raise RuntimeError("HTTP capture host is closing")
-
     def _track_response_task(
         self,
         task: asyncio.Task[HttpCaptureResult],
     ) -> asyncio.Task[HttpCaptureResult]:
         self._active_response_tasks.add(task)
-
         def finished(completed: asyncio.Task[HttpCaptureResult]) -> None:
             self._active_response_tasks.discard(completed)
             if not completed.cancelled():
-                # Retrieve a late exception when the HTTP waiter was cancelled;
-                # an ordinary waiter still receives the same exception.
                 completed.exception()
-
         task.add_done_callback(finished)
         return task
-
     async def _join_pending_targeted_drains(self) -> None:
         pending = tuple(self._pending_targeted_drains.items())
         if not pending:
@@ -315,7 +225,6 @@ class HttpV2CaptureHost:
         for result in results:
             if isinstance(result, BaseException):
                 _LOG.error("HTTP capture targeted Action settlement failed", exc_info=result)
-
     def _start_targeted_drain(self, action_id: str) -> asyncio.Task[object]:
         existing = self._pending_targeted_drains.get(action_id)
         if existing is not None:
@@ -325,7 +234,6 @@ class HttpV2CaptureHost:
             name=f"http-v2-targeted-action-drain:{action_id}",
         )
         self._pending_targeted_drains[action_id] = task
-
         def finished(completed: asyncio.Task[object]) -> None:
             if self._pending_targeted_drains.get(action_id) is completed:
                 self._pending_targeted_drains.pop(action_id, None)
@@ -343,22 +251,11 @@ class HttpV2CaptureHost:
                     type(error).__name__,
                     exc_info=(type(error), error, error.__traceback__),
                 )
-
         task.add_done_callback(finished)
         return task
-
     def schedule_background_drain(
         self, *, max_action_units: int = 0, max_background_units: int = 1
     ) -> None:
-        """Request one non-blocking cognitive upkeep pass after visible reply.
-
-        A real scheduler may still call :meth:`drain` with a larger budget.
-        This tiny coalesced pass prevents an HTTP-only deployment from
-        accumulating one open fact/appraisal/proactive trigger per message
-        when no external scheduler is running, without putting that work on
-        the response critical path.
-        """
-
         self._require_open()
         task = self._background_drain_task
         if task is not None and not task.done():
@@ -369,7 +266,6 @@ class HttpV2CaptureHost:
                 max_background_units=max_background_units,
             )
         )
-
     async def _join_background_drain(self) -> None:
         task = self._background_drain_task
         if task is None:
@@ -378,23 +274,14 @@ class HttpV2CaptureHost:
         result = await asyncio.gather(task, return_exceptions=True)
         if result and isinstance(result[0], BaseException):
             _LOG.error("HTTP capture background drain failed", exc_info=result[0])
-
     def _schedule_wal_maintenance(self) -> None:
-        """Coalesce one passive WAL checkpoint onto the scheduler lane."""
-
         if not callable(getattr(self._host, "maintain_wal_once", None)):
             return
         task = self._wal_maintenance_task
         if task is not None and not task.done():
             return
-
         async def run() -> None:
             try:
-                # Do not acquire the Host lock here: a visible ingress must
-                # never queue behind maintenance.  The ledger's non-blocking
-                # writer lock makes an active commit win and lets the next
-                # scheduler wake retry.  The SQLite operation itself runs in
-                # a worker thread, so it cannot block the event loop.
                 result = await self._host.maintain_wal_once()
                 if result is not None and getattr(result, "status", "skipped") != "skipped":
                     _LOG.info(
@@ -409,9 +296,7 @@ class HttpV2CaptureHost:
                 raise
             except Exception:
                 _LOG.exception("world v2 WAL maintenance failed")
-
         self._wal_maintenance_task = asyncio.create_task(run())
-
     async def _join_wal_maintenance(self) -> None:
         task = self._wal_maintenance_task
         if task is None:
@@ -419,7 +304,6 @@ class HttpV2CaptureHost:
         result = await asyncio.gather(task, return_exceptions=True)
         if result and isinstance(result[0], BaseException):
             _LOG.error("HTTP capture WAL maintenance failed", exc_info=result[0])
-
     async def respond(
         self,
         *,
@@ -431,14 +315,6 @@ class HttpV2CaptureHost:
         attachment_refs: tuple[str, ...] = (),
         coalescing_metadata: dict[str, object] | None = None,
     ) -> HttpCaptureResult:
-        """Ingest exactly one HTTP event, then advance its visible Action.
-
-        WorldRuntime serializes only the Observation/CAS phase and can
-        supersede an older unanswered episode.  This facade therefore owns the
-        response task but never holds its clock mutex across character/model or
-        provider work.
-        """
-
         self._require_open()
         inbound = PlatformInbound(
             platform=platform,
@@ -457,10 +333,7 @@ class HttpV2CaptureHost:
             )
         )
         return await asyncio.shield(task)
-
     async def _respond_owned(self, inbound: PlatformInbound) -> HttpCaptureResult:
-        """Run one visible turn without an adapter-wide model mutex."""
-
         started = time.perf_counter()
         outcome = await self._host.inbound(inbound)
         after_inbound = time.perf_counter()
@@ -471,10 +344,6 @@ class HttpV2CaptureHost:
         drain_task: asyncio.Task[object] | None = None
         if action_id is not None:
             drain_task = self._start_targeted_drain(action_id)
-            # The capture transport records the immutable visible body in
-            # ``send`` before the Action's terminal settlement batch.  A real
-            # provider adapter may therefore return the body while durable
-            # receipt work continues in the process-owned task.
             while not drain_task.done():
                 if self._transport.captured_body(action_id) is not None:
                     break
@@ -502,7 +371,6 @@ class HttpV2CaptureHost:
             canonical_user_id=self._primary_user_id,
             mood=mood,
         )
-
     async def tick(
         self,
         *,
@@ -531,9 +399,6 @@ class HttpV2CaptureHost:
                     reason=reason,
                     policy_version=policy_version,
                     policy_digest=policy_digest,
-                    # Keep only the clock/deferred-event CAS inside the facade
-                    # mutex. Life may span several provider attempts and runs
-                    # below on the independent scheduler lane.
                     run_life_ecology=False,
                 )
             )
@@ -544,7 +409,6 @@ class HttpV2CaptureHost:
                 correlation_id=correlation_id,
             )
         return outcome.status
-
     async def _advance_life_ecology_for_committed_tick(
         self,
         *,
@@ -552,29 +416,20 @@ class HttpV2CaptureHost:
         trace_id: str,
         correlation_id: str,
     ) -> object | None:
-        """Run one exact Life wake without owning the HTTP clock mutex."""
-
         advance = getattr(self._host, "advance_life_ecology_once", None)
         if not callable(advance):
-            # Production WorldV2PlatformHost always exposes the seam.  Narrow
-            # clock-only integrations retain their previous compatibility.
             return None
         return await advance(
             wake_event_ref=f"event:trigger:clock:{tick_id}",
             trace_id=trace_id,
             correlation_id=correlation_id,
         )
-
     async def drain(
         self, *, max_action_units: int = 8, max_background_units: int = 8
     ) -> HttpDrainResult:
         self._require_open()
         if not 0 <= max_action_units <= 64 or not 0 <= max_background_units <= 64:
             raise ValueError("HTTP capture drain limits must be between 0 and 64")
-        # Passive drains and Life share only this background lane. Neither
-        # blocks visible ingress nor its exact targeted Action. Acquiring the
-        # lane before the first await also lets close rendezvous with every
-        # operation that passed the open gate.
         async with self._scheduled_work_lock:
             await self._join_pending_targeted_drains()
             drained = await self._host.drain_scheduled_work(
@@ -585,36 +440,20 @@ class HttpV2CaptureHost:
                     f"correlation:http-v2:media-preview:{self._primary_user_id}"
                 ),
             )
-        # Checkpointing is deliberately scheduled after this bounded
-        # scheduler pass.  The HTTP reply path never awaits this task.
         self._schedule_wal_maintenance()
         return HttpDrainResult(
             action_statuses=drained.action_statuses,
             background_statuses=drained.background_statuses,
         )
-
     def dashboard_room(self) -> DashboardRoomProjectionDTO:
-        """Return the fixed, public-only Room DTO for the operator route.
-
-        The caller cannot select a world, cursor, viewer kind, permission, or
-        redaction policy.  Those values stay in the composition-owned request
-        issuer so an HTTP reader never becomes a general ledger viewer.
-        """
-
         if self._dashboard_request_issuer is None:
             raise RuntimeError("World v2 dashboard capture is not configured")
         return self._host.capture_dashboard_room(self._dashboard_request_issuer.issue())
-
     def dashboard_public(self) -> DashboardPublicProjectionDTO:
-        """Return the fixed, separately authorized public Dashboard DTO."""
-
         if self._dashboard_public_request_issuer is None:
             raise RuntimeError("World v2 dashboard public capture is not configured")
         return self._host.capture_dashboard_public(self._dashboard_public_request_issuer.issue())
-
     def proactive_source_authority_health(self) -> dict[str, object]:
-        """Expose deployment authority without inspecting character decisions."""
-
         if self._semantic_chat is None:
             return {
                 "status": "unavailable",
@@ -625,10 +464,7 @@ class HttpV2CaptureHost:
                 "subjective_expression_available": False,
             }
         return self._semantic_chat.proactive_source_authority_health()
-
     def character_interior_health(self) -> dict[str, object]:
-        """Expose the single protagonist-author topology without model work."""
-
         if self._semantic_chat is None:
             return {
                 "status": "unavailable",
@@ -641,20 +477,13 @@ class HttpV2CaptureHost:
                 "dual_write_conflicts": 0,
             }
         return self._semantic_chat.character_interior_health()
-
     def life_source_authority_health(self) -> dict[str, object]:
-        """Expose isolated Life reviewer state without invoking a model."""
-
         if self._semantic_chat is None:
             return unavailable_life_source_authority_health()
         return self._semantic_chat.life_source_authority_health()
-
     async def aclose(self) -> None:
         close_task = self._close_task
         if close_task is None:
-            # Publish one shielded owner before the first await. Concurrent or
-            # cancelled lifecycle callers therefore join the same cleanup
-            # instead of treating the early `_closed` gate as quiescence.
             self._closed = True
             close_task = asyncio.create_task(
                 self._aclose_owned(),
@@ -662,7 +491,6 @@ class HttpV2CaptureHost:
             )
             self._close_task = close_task
         await asyncio.shield(close_task)
-
     async def _aclose_owned(self) -> None:
         responses = tuple(self._active_response_tasks)
         if responses:
@@ -673,22 +501,12 @@ class HttpV2CaptureHost:
                         "HTTP capture visible response failed during close",
                         exc_info=result,
                     )
-        # A response may return at first visible body while its process-owned
-        # Action settlement continues.  Snapshot this set only after every
-        # response has finished, now that the closed gate prevents new work.
         await self._join_pending_targeted_drains()
         await self._join_background_drain()
-        # ``tick`` takes the clock mutex before it can enter the scheduler lane;
-        # ``drain`` takes the scheduler lane before its first await.  With the
-        # task-creation gate already closed, these sequential rendezvous cover
-        # every operation admitted before shutdown without nesting locks.
         async with self._lock:
             pass
         async with self._scheduled_work_lock:
             pass
-        # An admitted drain schedules WAL maintenance immediately after leaving
-        # the scheduler lane.  Join it only after the rendezvous so that late
-        # task is included before the World/SQLite owner is closed.
         await self._join_wal_maintenance()
         close_world = getattr(self._host, "aclose", None)
         if callable(close_world):
@@ -713,7 +531,6 @@ class HttpV2CaptureHost:
                 deferred.add_done_callback(self._observe_deferred_semantic_close)
             else:
                 await self._semantic_chat.aclose()
-
     async def _close_semantic_after_world_quiescence(
         self,
         wait_for_world: Callable[[], Awaitable[None]],
@@ -721,16 +538,12 @@ class HttpV2CaptureHost:
         await wait_for_world()
         assert self._semantic_chat is not None
         await self._semantic_chat.aclose()
-
     @staticmethod
     def _observe_deferred_semantic_close(task: asyncio.Task[None]) -> None:
         if not task.cancelled():
             task.exception()
-
     @property
     def shutdown_pending_task_count(self) -> int:
-        """Dependencies retained after the facade's bounded close."""
-
         deferred = self._deferred_semantic_close_task
         if deferred is not None and not deferred.done():
             return 1
@@ -746,10 +559,7 @@ class HttpV2CaptureHost:
                 > 0
             )
         )
-
     async def wait_for_shutdown_quiescence(self) -> None:
-        """Wait for deferred World and semantic dependency cleanup."""
-
         close_task = self._close_task
         if close_task is not None:
             await asyncio.shield(close_task)
@@ -771,8 +581,6 @@ class HttpV2CaptureHost:
             and callable(semantic_wait)
         ):
             await semantic_wait()
-
-
 def build_http_v2_capture_host(
     *,
     settings: Settings,
@@ -789,18 +597,6 @@ def build_http_v2_capture_host(
     perception_transport: PerceptionTransport | None = None,
     perception_budget_limit: int = 0,
 ) -> HttpV2CaptureHost:
-    """Compose the HTTP v2 lane without granting it legacy media authority.
-
-    ``media_transport`` is intentionally an explicit deployment-owned
-    dependency.  A provider transport must persist idempotency-keyed result
-    bytes and implement ``lookup_execution_result`` for render/inspection
-    recovery before it is supplied here.  The legacy image-machine bridge is
-    not such a transport: its in-process inspection cache cannot prove a
-    result after restart.  Leaving this argument unset therefore preserves
-    preview safety by making media provider Actions undispatchable instead of
-    silently falling back to the legacy image path.
-    """
-
     build_started = time.perf_counter()
     _LOG.warning("HTTP World v2 semantic composition started")
     semantic_chat = build_semantic_chat_composition(
@@ -880,11 +676,6 @@ def build_http_v2_capture_host(
         viewer_kind="dashboard_public",
         redaction_policy="dashboard-public-v1",
     )
-    # Explicit test/operator database paths remain authoritative.  The
-    # production `.env` HTTP split is only selected when the legacy default
-    # archive path is still in effect; otherwise a fixture would accidentally
-    # share the live room ledger merely because the process environment
-    # contains WORLD_V2_HTTP_DATABASE_PATH.
     configured_http_path = settings.world_v2_http_database_path
     http_path = (
         configured_http_path
@@ -933,23 +724,14 @@ def build_http_v2_capture_host(
         media_planner=(media_preview.planner if media_preview is not None else None),
         perception_input_source=perception_input_source,
         perception_transport=perception_transport,
-        # Fact/Memory run only on the durable background queue; wiring them
-        # here preserves the interactive reply budget while allowing later
-        # turns to retrieve accepted user facts.
         fact_model=background_model,
         proactive_source_closure_model=semantic_chat.proactive_source_closure_model,
         proactive_candidate_external_proposition_inventory_model=None,
-        # A scheduler-only, bounded selection over already legal activities.
-        # Invalid provider output terminates the ecology wake fail-safe.
         npc_actor_model=background_model,
         life_world_author_model=life_world_author,
         life_world_author_source_rewriter=life_world_author_source_rewriter,
         life_source_closure_reviewer=life_source_closure_reviewer,
         projection_authority=projection_authority,
-        # HTTP parsing happens before lazy composition.  Pinning the first
-        # bootstrap to that already-observed ingress avoids rejecting the
-        # process's very first message merely because it was parsed a few
-        # milliseconds before the SQLite lane was opened.
         now=bootstrap_at or datetime.now(UTC),
     )
     _LOG.warning(
@@ -961,9 +743,6 @@ def build_http_v2_capture_host(
             application=application,
             dashboard_capture=DashboardProjectionAdapter(
                 source=application,
-                # These are renderer route names, not world facts.  Only
-                # public labels represented by the shipped room are mapped;
-                # all unknown/private labels stay on unavailable/idle.
                 routes=DashboardRoomRouteCatalog(
                     location_routes={
                         "location:studio": "zhizhi-home-legacy",
@@ -995,8 +774,6 @@ def build_http_v2_capture_host(
         dashboard_public_request_issuer=dashboard_public_requests,
         semantic_chat=semantic_chat,
     )
-
-
 __all__ = [
     "HttpCaptureIdentityResolver",
     "HttpCaptureResult",

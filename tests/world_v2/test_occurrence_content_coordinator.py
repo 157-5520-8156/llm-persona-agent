@@ -1,9 +1,6 @@
 from __future__ import annotations
-
 from datetime import UTC, datetime, timedelta
-
 import pytest
-
 from companion_daemon.world_v2.event_identity import domain_idempotency_key
 from companion_daemon.world_v2.errors import ConcurrencyConflict
 from companion_daemon.world_v2.ledger import WorldLedger
@@ -28,13 +25,9 @@ from companion_daemon.world_v2.schemas import (
     WorldOccurrenceProjection,
 )
 from companion_daemon.world_v2.sqlite_ledger import SQLiteWorldLedger
-
-
 WORLD_ID = "world:occurrence-content"
 NOW = datetime(2026, 7, 15, 12, 0, tzinfo=UTC)
 OPERATOR_HASH = "a" * 64
-
-
 def _seed(ledger: WorldLedger) -> None:
     clock = ClockObservation(
         schema_version="world-v2.1",
@@ -84,8 +77,6 @@ def _seed(ledger: WorldLedger) -> None:
         payload=payload,
     )
     _commit_at_head(ledger, event)
-
-
 def _commit_at_head(ledger, event: WorldEvent) -> None:
     projection = ledger.project()
     ledger.commit_at_cursor(
@@ -96,8 +87,6 @@ def _commit_at_head(ledger, event: WorldEvent) -> None:
             ledger_sequence=projection.ledger_sequence,
         ),
     )
-
-
 def _request(*, text: str = "炉上的水正好沸起来，茶叶舒展开了。") -> OccurrenceContentCommitRequest:
     candidate = OutcomeCandidateContent(
         candidate_result_ref="candidate:tea-ready",
@@ -142,15 +131,11 @@ def _request(*, text: str = "炉上的水正好沸起来，茶叶舒展开了。
         causation_id="cause:occurrence",
         correlation_id="correlation:occurrence-content",
     )
-
-
 def test_coordinator_commits_complete_sidecar_backed_candidate_matrix() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     store = InMemoryImmutableLifeContentStore()
     _seed(ledger)
-
     result = OccurrenceContentCoordinator(ledger=ledger, store=store).commit(_request())
-
     assert result.world_revision == 2
     occurrence = ledger.project().world_occurrences[0]
     candidate = occurrence.candidate_outcomes[0]
@@ -184,8 +169,6 @@ def test_coordinator_commits_complete_sidecar_backed_candidate_matrix() -> None:
     assert OutcomeCandidateReader(store=tampered_store).read(
         occurrence=active, viewer_privacy_ceiling="private"
     ).suppressions[0].reason == "hash_mismatch"
-
-
 def test_coordinator_rejects_conflicting_sidecar_bytes_without_ledger_authority() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     store = InMemoryImmutableLifeContentStore()
@@ -199,13 +182,9 @@ def test_coordinator_rejects_conflicting_sidecar_bytes_without_ledger_authority(
             text="已经被另一段文本占用。",
         )
     )
-
     with pytest.raises(ValueError, match="already bound"):
         OccurrenceContentCoordinator(ledger=ledger, store=store).commit(request)
-
     assert ledger.project().world_occurrences == ()
-
-
 def test_coordinator_rejects_candidate_content_that_weakens_occurrence_privacy() -> None:
     request = _request().model_copy(
         update={
@@ -222,11 +201,8 @@ def test_coordinator_rejects_candidate_content_that_weakens_occurrence_privacy()
             )
         }
     )
-
     with pytest.raises(ValueError, match="cannot weaken occurrence privacy"):
         OccurrenceContentCommitRequest.model_validate(request.model_dump())
-
-
 def test_invalid_candidate_matrix_is_rejected_before_any_sidecar_write() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     store = InMemoryImmutableLifeContentStore()
@@ -246,53 +222,32 @@ def test_invalid_candidate_matrix_is_rejected_before_any_sidecar_write() -> None
         "candidate:tea-ready",
     )
     raw["candidate_contents"] = (*raw["candidate_contents"], duplicate.model_dump())
-
     with pytest.raises(ValueError, match="candidate result refs must be unique"):
         OccurrenceContentCommitRequest.model_validate(raw)
-
     assert store.read_exact(content_ref="content:outcome:tea-ready") is None
     assert ledger.project().world_occurrences == ()
-
-
 def test_failed_ledger_write_leaves_only_an_unreferenced_sidecar_orphan() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     store = InMemoryImmutableLifeContentStore()
-    # Deliberately omit _seed: reducer rejects the unresolved evidence after
-    # the safe first sidecar write.
     request = _request()
-
     with pytest.raises(ValueError, match="lived-world mutation requires authoritative logical time"):
         OccurrenceContentCoordinator(ledger=ledger, store=store).commit(request)
-
     assert ledger.project().world_occurrences == ()
     assert store.read_exact(content_ref="content:outcome:tea-ready") is not None
-
-
 class _CursorConflictLedger:
-    """Test double: another writer wins immediately after sidecar installation."""
-
     world_id = WORLD_ID
-
     def __init__(self) -> None:
         self._delegate = WorldLedger.in_memory(world_id=WORLD_ID)
-
     def project(self):  # type: ignore[no-untyped-def]
         return self._delegate.project()
-
     def commit_at_cursor(self, *_args, **_kwargs):  # type: ignore[no-untyped-def]
         raise ConcurrencyConflict("stale projection cursor")
-
-
 def test_cursor_conflict_after_sidecar_write_leaves_only_an_orphan() -> None:
     store = InMemoryImmutableLifeContentStore()
     ledger = _CursorConflictLedger()
-
     with pytest.raises(ConcurrencyConflict, match="stale projection cursor"):
         OccurrenceContentCoordinator(ledger=ledger, store=store).commit(_request())
-
     assert store.read_exact(content_ref="content:outcome:tea-ready") is not None
-
-
 def test_sqlite_restart_reuses_exact_sidecar_and_ledger_commit(tmp_path) -> None:
     path = str(tmp_path / "world.sqlite")
     ledger = SQLiteWorldLedger(path=path, world_id=WORLD_ID)
@@ -304,7 +259,6 @@ def test_sqlite_restart_reuses_exact_sidecar_and_ledger_commit(tmp_path) -> None
     finally:
         store.close()
         ledger.close()
-
     restored_ledger = SQLiteWorldLedger(path=path, world_id=WORLD_ID)
     restored_store = SQLiteImmutableLifeContentStore(path=path, world_id=WORLD_ID)
     try:

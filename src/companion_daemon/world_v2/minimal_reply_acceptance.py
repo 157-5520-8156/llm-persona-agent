@@ -1,50 +1,25 @@
-"""Closed derivation for the first ordinary-reply Acceptance vertical.
-
-This module is intentionally pure: it turns one already-audited
-``MinimalProposal`` plus a composition-root policy into immutable expression,
-budget and Action material.  It has no ledger write port.  A later recorder is
-the only component allowed to materialize these values as events.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
 from typing import Literal
-
 from pydantic import Field, model_validator
-
 from .proposal_audit_schemas import ProposalAuditProjection
 from .proposal_envelope import MinimalProposal, validate_proposal_envelope
 from .schema_core import FrozenModel
 from .schemas import Action, BudgetAccount, BudgetReservation, ProjectionCursor
-
-
 REPLY_ACCEPTANCE_POLICY_VERSION = "minimal-reply-policy.1"
-
-
 def _canonical_json(value: object) -> str:
     return json.dumps(
         value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")
     )
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(_canonical_json(value).encode("utf-8")).hexdigest()
-
-
 class MinimalReplyAcceptanceError(ValueError):
-    """Stable failure codes at the reply-only Acceptance boundary."""
-
     def __init__(self, code: str) -> None:
         self.code = f"minimal_reply_acceptance.{code}"
         super().__init__(self.code)
-
-
 class ReplyBudgetPolicy(FrozenModel):
-    """Composition-owned facts that a model cannot select for a reply Action."""
-
     visible_source_review_required: bool = Field(default=False, exclude_if=lambda value: not value)
     account_id: str = Field(min_length=1, max_length=256)
     amount_limit: int = Field(ge=0, le=10_000_000)
@@ -52,23 +27,17 @@ class ReplyBudgetPolicy(FrozenModel):
     target: str = Field(min_length=1, max_length=256)
     recovery_policy: str = Field(min_length=1, max_length=128)
     policy_version: str = REPLY_ACCEPTANCE_POLICY_VERSION
-
     @property
     def digest(self) -> str:
         return _digest(self.model_dump(mode="json"))
-
-
 class MessagePayloadMaterial(FrozenModel):
     payload_ref: str = Field(min_length=1, max_length=512)
     payload_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
-    # ``sidecar`` deliberately has no ledger-resident body.  It is used by
-    # generic expression plans; the minimal reply lane remains inline-only.
     text: str | None = Field(default=None, min_length=1, max_length=4_096)
     content_type: str = Field(min_length=1, max_length=128)
     storage_kind: Literal["inline_text", "sidecar"] = "inline_text"
     sidecar_kind: Literal["referenced", "inline_encrypted"] | None = None
     privacy_class: Literal["public", "shareable", "personal", "private", "withhold"] = "private"
-
     @model_validator(mode="after")
     def text_hash_is_exact(self) -> MessagePayloadMaterial:
         if self.storage_kind == "inline_text":
@@ -82,8 +51,6 @@ class MessagePayloadMaterial(FrozenModel):
         if (self.storage_kind == "sidecar") != (self.sidecar_kind is not None):
             raise ValueError("sidecar message payload must declare its sidecar kind")
         return self
-
-
 class ExpressionBeatMaterial(FrozenModel):
     plan_id: str = Field(min_length=1, max_length=512)
     beat_id: str = Field(min_length=1, max_length=512)
@@ -94,7 +61,6 @@ class ExpressionBeatMaterial(FrozenModel):
     cancel_policy: str = Field(min_length=1, max_length=128)
     reconsider_policy: str = Field(min_length=1, max_length=128)
     merge_policy: str = Field(min_length=1, max_length=128)
-
     @model_validator(mode="after")
     def delay_window_is_valid(self) -> "ExpressionBeatMaterial":
         if (self.not_before is None) != (self.expires_at is None):
@@ -102,11 +68,7 @@ class ExpressionBeatMaterial(FrozenModel):
         if self.not_before is not None and self.expires_at <= self.not_before:
             raise ValueError("expression beat delay window is invalid")
         return self
-
-
 class MinimalReplyAcceptanceMaterial(FrozenModel):
-    """All derived values needed by the future atomic recorder."""
-
     proposal_id: str = Field(min_length=1)
     proposal_event_ref: str = Field(min_length=1)
     proposal_event_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -119,7 +81,6 @@ class MinimalReplyAcceptanceMaterial(FrozenModel):
     beat: ExpressionBeatMaterial
     reservation: BudgetReservation
     action: Action
-
     @model_validator(mode="after")
     def action_and_reservation_are_closed(self) -> MinimalReplyAcceptanceMaterial:
         if (
@@ -131,8 +92,6 @@ class MinimalReplyAcceptanceMaterial(FrozenModel):
         ):
             raise ValueError("reply Action does not exactly bind accepted material")
         return self
-
-
 def derive_minimal_reply_material(
     *,
     audit: ProposalAuditProjection,
@@ -145,8 +104,6 @@ def derive_minimal_reply_material(
     trace_id: str,
     correlation_id: str,
 ) -> MinimalReplyAcceptanceMaterial:
-    """Fail closed unless an audited proposal is exactly one normal reply."""
-
     if policy.visible_source_review_required:
         raise MinimalReplyAcceptanceError("required_whole_review_unavailable")
     if audit.evaluated_world_revision != cursor.world_revision:
@@ -209,8 +166,6 @@ def derive_minimal_reply_material(
         "contract": "minimal-reply-acceptance.1",
         "world_id": world_id,
         "proposal_id": proposal.proposal_id,
-        # Audit-only PrivateTurnState changes the immutable proposal record,
-        # but cannot authorize a distinct external effect.
         "proposal_hash": proposal.effect_hash,
         "intent_id": intent.intent_id,
         "intent_hash": intent_hash,
@@ -277,8 +232,6 @@ def derive_minimal_reply_material(
         ),
         action=action,
     )
-
-
 __all__ = [
     "ExpressionBeatMaterial",
     "MessagePayloadMaterial",

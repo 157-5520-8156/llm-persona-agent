@@ -1,28 +1,15 @@
-"""Biographical time and long-lived life context for World V2.
-
-The module has one small read interface: given authoritative Logical Time and
-the currently accepted Life Arcs, return the character's source-bound
-biographical context.  Callers do not reimplement age, academic calendar, or
-arc activation rules.
-"""
-
 from __future__ import annotations
-
 from datetime import date, datetime
 import hashlib
 import json
 from pathlib import Path
 from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-
 from pydantic import Field, model_validator
 from ..safe_yaml import load_yaml_text
-
 from .life_events import DomainMutationPayload
 from .schema_core import FrozenModel
 from .schemas import LifeArcProjection
-
-
 AcademicPhase = Literal[
     "before_enrollment",
     "term",
@@ -30,19 +17,14 @@ AcademicPhase = Literal[
     "summer_break",
     "graduated",
 ]
-
-
 class AnnualDateWindow(FrozenModel):
     opens_on: str = Field(pattern=r"^(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$")
     closes_on: str = Field(pattern=r"^(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$")
-
     def contains(self, value: date) -> bool:
         token = value.strftime("%m-%d")
         if self.opens_on <= self.closes_on:
             return self.opens_on <= token <= self.closes_on
         return token >= self.opens_on or token <= self.closes_on
-
-
 class AcademicTimeline(FrozenModel):
     enrolled_on: date
     expected_graduation_on: date
@@ -54,7 +36,6 @@ class AcademicTimeline(FrozenModel):
         default=(), max_length=2
     )
     enrollment_context_tags: tuple[str, ...] = ()
-
     @model_validator(mode="after")
     def dates_are_ordered(self) -> "AcademicTimeline":
         if self.expected_graduation_on <= self.enrolled_on:
@@ -70,30 +51,18 @@ class AcademicTimeline(FrozenModel):
                 "academic enrollment context cannot own current residence"
             )
         return self
-
-
 class BiographicalResidenceTimeline(FrozenModel):
-    """Reviewed default residence at each calendar phase.
-
-    These values are operator-owned facts, not activity choices.  An active
-    Life Arc carrying one residence tag may temporarily override the applicable
-    baseline; when it ends, the phase baseline becomes current again.
-    """
-
     before_enrollment: str = Field(pattern=r"^residence:[a-z0-9._-]+$")
     term: str = Field(pattern=r"^residence:[a-z0-9._-]+$")
     winter_break: str = Field(pattern=r"^residence:[a-z0-9._-]+$")
     summer_break: str = Field(pattern=r"^residence:[a-z0-9._-]+$")
     graduated: str = Field(pattern=r"^residence:[a-z0-9._-]+$")
-
-
 class BiographicalLifecycleDocument(FrozenModel):
     version: str = Field(min_length=1, max_length=128)
     birth_date: date
     academic: AcademicTimeline
     residence: BiographicalResidenceTimeline
     baseline_context_tags: tuple[str, ...] = ()
-
     @model_validator(mode="after")
     def context_tags_are_canonical(self) -> "BiographicalLifecycleDocument":
         if self.baseline_context_tags != tuple(sorted(set(self.baseline_context_tags))):
@@ -103,8 +72,6 @@ class BiographicalLifecycleDocument(FrozenModel):
         if self.birth_date >= self.academic.enrolled_on:
             raise ValueError("birth date must precede academic enrollment")
         return self
-
-
 class BiographicalContext(FrozenModel):
     logical_at: datetime
     age: int | None = Field(default=None, ge=0, le=150)
@@ -113,13 +80,10 @@ class BiographicalContext(FrozenModel):
     context_tags: tuple[str, ...]
     active_life_arc_ids: tuple[str, ...] = ()
     coordinate_summaries: tuple[str, ...] = ()
-
-
 class LifeArcChangedPayload(DomainMutationPayload):
     operation: Literal["start", "complete", "abandon"]
     arc_before: LifeArcProjection | None
     arc_after: LifeArcProjection
-
     @model_validator(mode="after")
     def transition_is_complete(self) -> "LifeArcChangedPayload":
         after = self.arc_after
@@ -160,13 +124,9 @@ class LifeArcChangedPayload(DomainMutationPayload):
             if any(getattr(after, field) != getattr(before, field) for field in immutable):
                 raise ValueError("Life Arc terminal transition changed immutable context")
         return self
-
-
 BIOGRAPHICAL_LIFECYCLE_PAYLOAD_MODELS = {
     "LifeArcChanged": LifeArcChangedPayload,
 }
-
-
 def reduce_life_arc(
     arcs: tuple[LifeArcProjection, ...],
     payload: LifeArcChangedPayload,
@@ -192,11 +152,7 @@ def reduce_life_arc(
     ):
         raise ValueError("timed Life Arc completion must preserve its effective end")
     return tuple(after if item.arc_id == after.arc_id else item for item in arcs)
-
-
 class BiographicalLifecycleCatalog:
-    """Compile all date and accepted-arc context behind one interface."""
-
     def __init__(
         self,
         *,
@@ -222,7 +178,6 @@ class BiographicalLifecycleCatalog:
                 separators=(",", ":"),
             ).encode()
         ).hexdigest()
-
     @classmethod
     def from_yaml(
         cls,
@@ -235,8 +190,6 @@ class BiographicalLifecycleCatalog:
             raise ValueError("world seed must be an object")
         document = raw.get("biographical_lifecycle")
         if not isinstance(document, dict):
-            # Small test/deployment-specific catalogs predating biography.1 remain
-            # valid without inventing an age, school phase, or residence fact.
             return cls(document=None, timezone_name=timezone_name)
         canonical = {
             **document,
@@ -259,7 +212,6 @@ class BiographicalLifecycleCatalog:
             document=BiographicalLifecycleDocument.model_validate(canonical),
             timezone_name=timezone_name,
         )
-
     def context_at(
         self,
         logical_at: datetime,
@@ -362,9 +314,6 @@ class BiographicalLifecycleCatalog:
                 assert isinstance(starts_at, datetime)
                 active_residences.append((starts_at, arc_id, residence_tags[0]))
         if active_residences:
-            # The newest still-active residence-bearing Arc is the current
-            # override. Older residence arcs remain active history and resume
-            # automatically if a shorter newer stay ends.
             residence_tag = max(active_residences, key=lambda item: (item[0], item[1]))[
                 2
             ]
@@ -402,7 +351,6 @@ class BiographicalLifecycleCatalog:
             active_life_arc_ids=tuple(sorted(active_arc_ids)),
             coordinate_summaries=tuple(coordinate_summaries),
         )
-
     def _academic_reading(self, value: date) -> tuple[AcademicPhase, int | None]:
         academic = self._document.academic
         if value < academic.enrolled_on:
@@ -421,10 +369,7 @@ class BiographicalLifecycleCatalog:
             return "winter_break", academic_year
         if any(item.contains(value) for item in academic.summer_break_windows):
             return "summer_break", academic_year
-        # Calendar gaps are treated as breaks, never silently as teaching time.
         return "summer_break", academic_year
-
-
 __all__ = [
     "AcademicPhase",
     "BIOGRAPHICAL_LIFECYCLE_PAYLOAD_MODELS",

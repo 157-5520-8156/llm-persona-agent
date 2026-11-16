@@ -1,11 +1,7 @@
-"""Canonical CharacterInterior fixtures shared by World V2 boundary tests."""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
-
 from companion_daemon.world_v2.character_interior.contracts import (
     InnerDecision,
     _InstantPrivateSelf,
@@ -16,8 +12,6 @@ from companion_daemon.world_v2.character_interior.snapshot_compiler import (
     compile_inner_life_snapshot,
 )
 from companion_daemon.world_v2.schemas import ProjectionCursor
-
-
 def canonical_inner_life_model_view(
     *,
     world_id: str,
@@ -26,8 +20,6 @@ def canonical_inner_life_model_view(
     logical_time: datetime,
     source_ref: str = "character-core:fixture:1",
 ) -> dict[str, object]:
-    """Return the provider view of the real typed snapshot compiler."""
-
     return compile_inner_life_snapshot(
         {
             "world_id": world_id,
@@ -54,8 +46,6 @@ def canonical_inner_life_model_view(
             },
         }
     ).model_view()
-
-
 def canonical_inner_decision(
     opportunity,
     *,
@@ -64,8 +54,6 @@ def canonical_inner_decision(
     identity: str = "fixture",
     status: str = "decided",
 ) -> InnerDecision:
-    """Return a complete successful CharacterInterior decision fixture."""
-
     seed = hashlib.sha256(identity.encode()).hexdigest()
     snapshot_hash = hashlib.sha256((identity + ":snapshot").encode()).hexdigest()
     author = _InteriorAuthorLineage(
@@ -108,13 +96,8 @@ def canonical_inner_decision(
         decision=decision,
         author_lineage=author,
     )
-
-
 __all__ = ["canonical_inner_decision", "canonical_inner_life_model_view"]
-
-
 def json_text_response_contract(wire):
-    """Read the real wire before adapting a shared native-review fixture."""
     assert "tools" not in wire and "tool_choice" not in wire
     if wire["response_format"]["type"] == "json_schema":
         contract = wire["response_format"]["json_schema"]

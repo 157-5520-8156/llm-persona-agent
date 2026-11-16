@@ -1,21 +1,9 @@
-"""Pure Acceptance Manifest v2 value objects.
-
-The models in this module are deliberately inert.  They define and hash the
-future multi-proposal acceptance authority, but do not authorize reducers or
-event-catalog transitions.  Accepted-manifest integration therefore remains
-disabled at the public parser unless a test or future composition layer opts in
-explicitly.
-"""
-
 from __future__ import annotations
-
 from .proposal_envelope import validate_proposal_envelope
-
 import hashlib
 import json
 from datetime import datetime
 from typing import Literal
-
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -24,10 +12,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-
 from .proposal_envelope import ActionLayer, ProposalKind
-
-
 ACCEPTANCE_MANIFEST_VERSION = "acceptance-manifest.2"
 ACCEPTANCE_MANIFEST_ERROR_PREFIX = "acceptance_manifest."
 ACCEPTED_MANIFEST_INTEGRATION_ENABLED = False
@@ -38,7 +23,6 @@ MAX_MANIFEST_MATERIAL_NODES = 4_096
 MAX_MANIFEST_MATERIAL_BYTES = 256_000
 MAX_MANIFEST_MATERIAL_DEPTH = 8
 MAX_MANIFEST_INTEGER_BITS = 128
-
 _MODEL_ERROR_CODES = frozenset(
     {
         "invalid_digest",
@@ -57,7 +41,6 @@ _MODEL_ERROR_CODES = frozenset(
         "invalid_revision",
     }
 )
-
 HexDigest = str
 AcceptanceStatus = Literal["accepted", "rejected", "stale"]
 AuthorizedEffectRole = Literal[
@@ -65,38 +48,22 @@ AuthorizedEffectRole = Literal[
     "budget_reservation",
     "action_authorization",
 ]
-
-
 class _FrozenModel(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-
-
 class AcceptanceManifestError(ValueError):
-    """Stable integration-facing failure with a machine-readable code."""
-
     def __init__(self, code: str, detail: str) -> None:
         self.code = f"{ACCEPTANCE_MANIFEST_ERROR_PREFIX}{code}"
         super().__init__(f"{self.code}: {detail}")
-
-
 def _model_error(code: str, detail: str) -> ValueError:
     return ValueError(f"{ACCEPTANCE_MANIFEST_ERROR_PREFIX}{code}: {detail}")
-
-
 def _is_hex_digest(value: str) -> bool:
     return len(value) == 64 and all(character in "0123456789abcdef" for character in value)
-
-
 def _validate_digest(value: str, *, label: str) -> str:
     if not _is_hex_digest(value):
         raise _model_error("invalid_digest", f"{label} must be lowercase SHA-256 hex")
     return value
-
-
 def _canonical_json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
 def _json_string_bytes(value: str) -> int:
     try:
         return len(json.dumps(value, ensure_ascii=False).encode())
@@ -104,8 +71,6 @@ def _json_string_bytes(value: str) -> int:
         raise AcceptanceManifestError(
             "invalid_shape", "manifest strings must be valid UTF-8 material"
         ) from exc
-
-
 class AcceptanceManifestProposalV2(_FrozenModel):
     proposal_id: str = Field(min_length=1, max_length=256)
     proposal_kind: ProposalKind
@@ -118,13 +83,10 @@ class AcceptanceManifestProposalV2(_FrozenModel):
     action_intents: tuple["AcceptanceActionAuthorityV2", ...] = Field(
         default=(), max_length=64
     )
-
     @field_validator("proposal_event_payload_hash")
     @classmethod
     def event_hash_is_exact(cls, value: str) -> str:
         return _validate_digest(value, label="proposal event payload hash")
-
-
 class AcceptanceChangeAuthorityV2(_FrozenModel):
     change_id: str = Field(min_length=1, max_length=256)
     kind: str = Field(min_length=1, max_length=64)
@@ -137,13 +99,10 @@ class AcceptanceChangeAuthorityV2(_FrozenModel):
     payload_schema: str = Field(min_length=1, max_length=128)
     payload_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     full_change_authority_hash: HexDigest = Field(min_length=64, max_length=64)
-
     @field_validator("full_change_authority_hash")
     @classmethod
     def hashes_are_exact(cls, value: str) -> str:
         return _validate_digest(value, label="change authority hash")
-
-
 class AcceptanceActionAuthorityV2(_FrozenModel):
     intent_id: str = Field(min_length=1, max_length=256)
     kind: str = Field(min_length=1, max_length=64)
@@ -156,29 +115,21 @@ class AcceptanceActionAuthorityV2(_FrozenModel):
     payload_ref: str = Field(min_length=1, max_length=512)
     payload_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     full_action_authority_hash: HexDigest = Field(min_length=64, max_length=64)
-
     @field_validator("full_action_authority_hash")
     @classmethod
     def authority_hash_is_exact(cls, value: str) -> str:
         return _validate_digest(value, label="action authority hash")
-
     @model_validator(mode="after")
     def due_window_is_forward(self) -> AcceptanceActionAuthorityV2:
         if self.due_window is not None and self.due_window[1] <= self.due_window[0]:
             raise _model_error("invalid_role_shape", "action due window must move forward")
         return self
-
-
-
-
 def derive_acceptance_manifest_proposal_v2(
     *,
     proposal_json: str,
     proposal_event_ref: str,
     proposal_event_payload_hash: str,
 ) -> AcceptanceManifestProposalV2:
-    """Re-derive the complete inert authority summary from canonical Proposal bytes."""
-
     proposal = validate_proposal_envelope(json.loads(proposal_json))
     changes = tuple(
         AcceptanceChangeAuthorityV2(
@@ -236,20 +187,15 @@ def derive_acceptance_manifest_proposal_v2(
         changes=changes,
         action_intents=actions,
     )
-
-
 class EffectAuthorityRefV2(_FrozenModel):
     proposal_id: str = Field(min_length=1, max_length=256)
     authority_kind: Literal["change", "action_intent"]
     authority_id: str = Field(min_length=1, max_length=256)
     authority_hash: HexDigest = Field(min_length=64, max_length=64)
-
     @field_validator("authority_hash")
     @classmethod
     def authority_hash_is_exact(cls, value: str) -> str:
         return _validate_digest(value, label="effect authority hash")
-
-
 class AcceptanceAuthorizedEffectV2(_FrozenModel):
     ordinal: int = Field(ge=0, lt=MAX_MANIFEST_EFFECTS)
     role: AuthorizedEffectRole
@@ -259,12 +205,10 @@ class AcceptanceAuthorizedEffectV2(_FrozenModel):
     authority_refs: tuple[EffectAuthorityRefV2, ...] = Field(
         min_length=1, max_length=MAX_EFFECT_PROPOSAL_REFS
     )
-
     @field_validator("payload_hash")
     @classmethod
     def payload_hash_is_exact(cls, value: str) -> str:
         return _validate_digest(value, label="authorized effect payload hash")
-
     @model_validator(mode="after")
     def role_contract_is_closed(self) -> AcceptanceAuthorizedEffectV2:
         keys = tuple(
@@ -303,11 +247,7 @@ class AcceptanceAuthorizedEffectV2(_FrozenModel):
         ):
             raise _model_error("invalid_role_shape", "action effect requires one action intent")
         return self
-
-
 def canonical_acceptance_manifest_hash(value: BaseModel | dict[str, object]) -> str:
-    """Hash the complete manifest authority except its self-referential digest."""
-
     raw = (
         value.model_dump(mode="json", warnings=False)
         if isinstance(value, BaseModel)
@@ -323,8 +263,6 @@ def canonical_acceptance_manifest_hash(value: BaseModel | dict[str, object]) -> 
             "invalid_shape", "manifest hash material is not canonical JSON"
         ) from exc
     return hashlib.sha256(encoded).hexdigest()
-
-
 class AcceptanceManifestV2(_FrozenModel):
     manifest_version: Literal["acceptance-manifest.2"] = ACCEPTANCE_MANIFEST_VERSION
     acceptance_id: str = Field(min_length=1, max_length=256)
@@ -337,12 +275,10 @@ class AcceptanceManifestV2(_FrozenModel):
         default=(), max_length=MAX_MANIFEST_EFFECTS
     )
     manifest_hash: HexDigest = Field(min_length=64, max_length=64)
-
     @field_validator("manifest_hash")
     @classmethod
     def manifest_hash_is_digest(cls, value: str) -> str:
         return _validate_digest(value, label="manifest hash")
-
     @model_validator(mode="after")
     def authority_is_canonical_and_complete(self) -> AcceptanceManifestV2:
         proposal_ids = tuple(item.proposal_id for item in self.proposals)
@@ -411,8 +347,6 @@ class AcceptanceManifestV2(_FrozenModel):
         if self.manifest_hash != canonical_acceptance_manifest_hash(self):
             raise _model_error("hash_mismatch", "manifest hash is not canonical")
         return self
-
-
 class AcceptanceManifestRefV2(_FrozenModel):
     acceptance_event_ref: str = Field(min_length=1)
     acceptance_event_payload_hash: HexDigest = Field(min_length=64, max_length=64)
@@ -427,12 +361,10 @@ class AcceptanceManifestRefV2(_FrozenModel):
         default=(), max_length=MAX_MANIFEST_EFFECTS
     )
     manifest_hash: HexDigest = Field(min_length=64, max_length=64)
-
     @field_validator("acceptance_event_payload_hash")
     @classmethod
     def event_payload_hash_is_exact(cls, value: str) -> str:
         return _validate_digest(value, label="acceptance event payload hash")
-
     @model_validator(mode="after")
     def retained_manifest_is_still_valid(self) -> AcceptanceManifestRefV2:
         AcceptanceManifestV2(
@@ -444,7 +376,6 @@ class AcceptanceManifestRefV2(_FrozenModel):
             manifest_hash=self.manifest_hash,
         )
         return self
-
     @classmethod
     def from_manifest(
         cls,
@@ -465,16 +396,12 @@ class AcceptanceManifestRefV2(_FrozenModel):
             authorized_effects=manifest.authorized_effects,
             manifest_hash=manifest.manifest_hash,
         )
-
-
 class _MaterialBudget:
     __slots__ = ("bytes", "nodes", "visiting")
-
     def __init__(self) -> None:
         self.bytes = 0
         self.nodes = 0
         self.visiting: set[int] = set()
-
     def consume(self, *, byte_count: int = 0) -> None:
         self.nodes += 1
         self.bytes += byte_count
@@ -482,11 +409,7 @@ class _MaterialBudget:
             raise AcceptanceManifestError(
                 "material_limit_exceeded", "manifest material budget exceeded"
             )
-
-
 def _base_model_fields(value: BaseModel) -> dict[str, object]:
-    """Read Pydantic storage without invoking overridable serialization code."""
-
     stored = object.__getattribute__(value, "__dict__")
     if type(stored) is not dict:
         raise AcceptanceManifestError("invalid_shape", "model storage must be a plain object")
@@ -497,8 +420,6 @@ def _base_model_fields(value: BaseModel) -> dict[str, object]:
             raise AcceptanceManifestError("invalid_shape", "model extras must be a plain object")
         material.update(extra)
     return material
-
-
 def _safe_material(
     value: object,
     *,
@@ -549,8 +470,6 @@ def _safe_material(
         return tuple(_safe_material(child, budget=budget, depth=depth + 1) for child in source)
     finally:
         budget.visiting.remove(identity)
-
-
 def _extract_untrusted_material(payload: object) -> dict[str, object]:
     material = _safe_material(payload, budget=_MaterialBudget())
     if type(material) is not dict:
@@ -566,8 +485,6 @@ def _extract_untrusted_material(payload: object) -> dict[str, object]:
             "material_limit_exceeded", "canonical manifest material is too large"
         )
     return material
-
-
 def _preflight_limits(raw: object) -> None:
     if not isinstance(raw, dict):
         raise AcceptanceManifestError("invalid_shape", "manifest payload must be an object")
@@ -583,15 +500,11 @@ def _preflight_limits(raw: object) -> None:
         refs = effect.get("authority_refs")
         if isinstance(refs, (list, tuple)) and len(refs) > MAX_EFFECT_PROPOSAL_REFS:
             raise AcceptanceManifestError("limit_exceeded", "effect proposal-ref limit exceeded")
-
-
 def parse_acceptance_manifest_v2(
     payload: AcceptanceManifestV2 | BaseModel | dict[str, object],
     *,
     accepted_integration_enabled: bool = ACCEPTED_MANIFEST_INTEGRATION_ENABLED,
 ) -> AcceptanceManifestV2:
-    """Revalidate untrusted bytes and enforce the current integration gate."""
-
     if type(accepted_integration_enabled) is not bool:
         raise AcceptanceManifestError(
             "invalid_gate", "accepted integration gate must be an exact boolean"
@@ -608,11 +521,7 @@ def parse_acceptance_manifest_v2(
             "accepted_not_enabled", "accepted manifest reducer integration is not installed"
         )
     return manifest
-
-
 def _trusted_validation_error_code(exc: ValidationError) -> str:
-    """Map installed validators/locations without parsing rendered error text."""
-
     for error in exc.errors():
         context_error = error.get("ctx", {}).get("error")
         if isinstance(context_error, ValueError) and context_error.args:
@@ -625,8 +534,6 @@ def _trusted_validation_error_code(exc: ValidationError) -> str:
         if _is_installed_hash_location(location):
             return "invalid_digest"
     return "invalid_shape"
-
-
 def _is_installed_hash_location(location: tuple[object, ...]) -> bool:
     if location == ("manifest_hash",):
         return True

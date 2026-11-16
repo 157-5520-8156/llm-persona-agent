@@ -1,31 +1,15 @@
-"""Advisory, model-backed endpoint timing for typed conversation.
-
-An endpoint estimate answers only one transport question: how likely is the
-counterpart to add another bubble soon?  It has no authority over character
-silence, wording, stance, interruption, or Action creation.  The controller
-turns that probability and provider-observed timing evidence into one bounded
-listening opportunity; the role model still makes the conversational choice.
-"""
-
 from __future__ import annotations
-
 import asyncio
 from dataclasses import dataclass
 import json
 import math
 from time import perf_counter
 from typing import Protocol
-
-
 def _basis_points(name: str, value: int) -> None:
     if isinstance(value, bool) or not 0 <= value <= 10_000:
         raise ValueError(f"{name} must be integer basis points")
-
-
 @dataclass(frozen=True, slots=True)
 class TextTurnEndpointEvidence:
-    """Provider-local evidence available before a World turn is committed."""
-
     batch_texts: tuple[str, ...]
     recent_gap_seconds: tuple[float, ...]
     typing_active: bool
@@ -34,7 +18,6 @@ class TextTurnEndpointEvidence:
     recent_character_message_character_counts: tuple[int, ...] = ()
     recent_exchange_user_bubble_counts: tuple[int, ...] = ()
     recent_exchange_character_bubble_counts: tuple[int, ...] = ()
-
     def __post_init__(self) -> None:
         if not 1 <= len(self.batch_texts) <= 8:
             raise ValueError("endpoint evidence requires one to eight text fragments")
@@ -72,18 +55,13 @@ class TextTurnEndpointEvidence:
             self.recent_exchange_character_bubble_counts
         ):
             raise ValueError("endpoint exchange-shape evidence must be paired")
-
-
 @dataclass(frozen=True, slots=True)
 class SemanticEndpointPrediction:
-    """One inert probability estimate produced by a semantic endpoint model."""
-
     continuation_probability_bp: int
     confidence_bp: int
     evidence_summary: str
     model_id: str
     compact_reply_hint_bp: int = 5_000
-
     def __post_init__(self) -> None:
         _basis_points("continuation_probability_bp", self.continuation_probability_bp)
         _basis_points("confidence_bp", self.confidence_bp)
@@ -92,23 +70,15 @@ class SemanticEndpointPrediction:
             raise ValueError("endpoint evidence summary is empty or too large")
         if not self.model_id or len(self.model_id) > 256:
             raise ValueError("endpoint model id is empty or too large")
-
-
 class SemanticEndpointModel(Protocol):
     async def predict(
         self, evidence: TextTurnEndpointEvidence
     ) -> SemanticEndpointPrediction: ...
-
-
 class _EndpointChatModel(Protocol):
     async def complete(
         self, messages: list[dict[str, str]], *, temperature: float = 0.0
     ) -> str: ...
-
-
 class ChatSemanticEndpointModel:
-    """Use one small chat model as a probability estimator, never a character."""
-
     _OUTPUT_KEYS = frozenset(
         {
             "continuation_probability_bp",
@@ -117,11 +87,9 @@ class ChatSemanticEndpointModel:
             "compact_reply_hint_bp",
         }
     )
-
     def __init__(self, model: _EndpointChatModel) -> None:
         self._model = model
         self.model = str(getattr(model, "model", type(model).__name__))[:256]
-
     async def predict(
         self, evidence: TextTurnEndpointEvidence
     ) -> SemanticEndpointPrediction:
@@ -207,12 +175,8 @@ class ChatSemanticEndpointModel:
             model_id=self.model,
             compact_reply_hint_bp=compact_hint,
         )
-
-
 @dataclass(frozen=True, slots=True)
 class TextTurnEndpointSchedule:
-    """Bounded opportunity timing; deliberately contains no reply decision."""
-
     status: str
     wait_ms: int
     semantic_continuation_probability_bp: int | None
@@ -223,15 +187,10 @@ class TextTurnEndpointSchedule:
     failure_code: str | None = None
     semantic_evidence_summary: str | None = None
     semantic_compact_reply_hint_bp: int | None = None
-
-
 class TextTurnEndpointController:
-    """Fuse semantic probability with observed cadence without scripting behavior."""
-
     MIN_WAIT_MS = 100
     MAX_WAIT_MS = 2_500
     TYPING_FLOOR_MS = 1_500
-
     def __init__(
         self,
         *,
@@ -248,7 +207,6 @@ class TextTurnEndpointController:
         self._last: TextTurnEndpointSchedule | None = None
         self._active_prediction: asyncio.Task[SemanticEndpointPrediction] | None = None
         self._closed = False
-
     async def schedule(
         self, evidence: TextTurnEndpointEvidence
     ) -> TextTurnEndpointSchedule:
@@ -263,9 +221,6 @@ class TextTurnEndpointController:
         else:
             active = self._active_prediction
             if active is not None and not active.done():
-                # A stale estimate is not evidence for the new batch. Do not
-                # queue another request behind it; fail open until the single
-                # provider request reaches a terminal state.
                 failure_code = "model_busy"
             else:
                 active = asyncio.create_task(
@@ -273,7 +228,6 @@ class TextTurnEndpointController:
                     name="text-turn-endpoint-prediction",
                 )
                 self._active_prediction = active
-
                 def observe(
                     completed: asyncio.Task[SemanticEndpointPrediction],
                 ) -> None:
@@ -281,14 +235,9 @@ class TextTurnEndpointController:
                         self._active_prediction = None
                     if not completed.cancelled():
                         completed.exception()
-
                 active.add_done_callback(observe)
                 try:
                     async with asyncio.timeout(self._timeout_seconds):
-                        # Timing out the listener must not cancel a request
-                        # which may still be running in the serial local model.
-                        # Cancellation would poison its conservative capacity
-                        # lease and suppress later endpoint predictions for minutes.
                         prediction = await asyncio.shield(active)
                 except TimeoutError:
                     failure_code = "timeout"
@@ -296,7 +245,6 @@ class TextTurnEndpointController:
                     raise
                 except Exception as exc:
                     failure_code = type(exc).__name__[:64]
-
         reason_codes: list[str] = []
         if evidence.typing_active:
             reason_codes.append("typing_active")
@@ -304,7 +252,6 @@ class TextTurnEndpointController:
             reason_codes.append("personal_cadence")
         if evidence.burst_fragment_count > 1:
             reason_codes.append("observed_burst")
-
         if prediction is None:
             self._fallbacks += 1
             wait_ms = self._fallback_wait_ms(evidence)
@@ -340,7 +287,6 @@ class TextTurnEndpointController:
             )
         self._last = schedule
         return schedule
-
     @classmethod
     def _semantic_wait_ms(
         cls,
@@ -348,9 +294,6 @@ class TextTurnEndpointController:
         evidence: TextTurnEndpointEvidence,
     ) -> int:
         probability = prediction.continuation_probability_bp
-        # Treat a <=10% estimate as a confident endpoint. Above that point the
-        # listening opportunity grows smoothly; no semantic label or message
-        # wording is inspected by deterministic code.
         if probability <= 1_000:
             wait_ms = cls.MIN_WAIT_MS
         else:
@@ -365,18 +308,14 @@ class TextTurnEndpointController:
         if evidence.typing_active:
             wait_ms = max(wait_ms, cls.TYPING_FLOOR_MS)
         return min(cls.MAX_WAIT_MS, max(cls.MIN_WAIT_MS, wait_ms))
-
     @classmethod
     def _fallback_wait_ms(cls, evidence: TextTurnEndpointEvidence) -> int:
         wait_ms = cls.MIN_WAIT_MS
-        # A missing semantic model must not make every ordinary bubble slow.
-        # Only provider-observed continuation/typing can extend the fallback.
         if evidence.burst_fragment_count > 1:
             wait_ms = max(wait_ms, cls._cadence_floor_ms(evidence) or 650)
         if evidence.typing_active:
             wait_ms = max(wait_ms, cls.TYPING_FLOOR_MS)
         return min(cls.MAX_WAIT_MS, wait_ms)
-
     @classmethod
     def _cadence_floor_ms(cls, evidence: TextTurnEndpointEvidence) -> int | None:
         if not evidence.recent_gap_seconds:
@@ -384,7 +323,6 @@ class TextTurnEndpointController:
         ordered = sorted(evidence.recent_gap_seconds)
         median = ordered[len(ordered) // 2]
         return min(cls.MAX_WAIT_MS, max(cls.MIN_WAIT_MS, round(median * 1_200)))
-
     def health_snapshot(self) -> dict[str, object]:
         last = self._last
         return {
@@ -421,25 +359,17 @@ class TextTurnEndpointController:
                 }
             ),
         }
-
     async def aclose(self) -> None:
-        """Cancel the one owned prediction only while the host is shutting down."""
-
         self._closed = True
         active = self._active_prediction
         if active is not None and not active.done():
             active.cancel()
             done, pending = await asyncio.wait((active,), timeout=0.05)
             if pending:
-                # The provider may suppress cancellation. Its existing done
-                # callback observes the eventual terminal state and clears the
-                # reference; daemon shutdown must not wait indefinitely.
                 return
             for task in done:
                 if not task.cancelled():
                     task.exception()
-
-
 __all__ = [
     "ChatSemanticEndpointModel",
     "SemanticEndpointModel",

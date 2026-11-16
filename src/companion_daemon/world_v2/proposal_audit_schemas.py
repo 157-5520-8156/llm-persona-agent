@@ -1,21 +1,11 @@
-"""Immutable Phase-4A model/proposal audit contracts.
-
-These records are deliberation authority only.  They never authorize a domain
-mutation or Action and intentionally have no dependency on Acceptance.
-"""
-
 from __future__ import annotations
-
 from .proposal_envelope import validate_proposal_envelope
 from . import proposal_envelope
 from .immutable_value_cache import immutable_value_cache
-
 import hashlib
 import json
 from typing import Literal, Self
-
 from pydantic import Field, model_validator
-
 from .recall_audit import (
     CharacterRecallRequest,
     PrefetchPresentationAudit,
@@ -30,38 +20,17 @@ from .validation_failure_codes import (
     provider_subcall_failure_code_is_content_free,
     sanitize_physical_provider_failure_code,
 )
-
-
 _HASH = r"^[0-9a-f]{64}$"
 _PROPOSAL_HASH = r"^sha256:[0-9a-f]{64}$"
 _MAX_PROPOSAL_BYTES = 262_144
-# audit.5 can retain up to four bounded prefetch presentation traces.  The
-# immutable bytes are the source proof for what each role-author call actually
-# saw, so truncating them would be less safe than using a larger explicit cap.
 _MAX_AUDIT_BYTES = 262_144
-# Only audit.9 carries the complete visible-source review material.  Keep the
-# historical cap for every older contract, including on replay.
 _MAX_VISIBLE_REVIEW_FIELD_BYTES = 1_048_576
-# The outer canonical audit embeds the evidence string with JSON escaping, so
-# its carrier needs headroom beyond the field bound.
 _MAX_VISIBLE_REVIEW_AUDIT_BYTES = 2_000_000
-
-
 class RecordedModelRoute(FrozenModel):
     tier: Literal["flash", "thinking"]
     reason_code: str = Field(min_length=1, max_length=128)
     router_version: str = Field(min_length=1, max_length=128)
-
-
 class RecordedModelUsage(FrozenModel):
-    """Provider-attested metering bound to one recorded model result.
-
-    This deliberately lives in the immutable model-result audit rather than a
-    mutable metrics table.  A replay can therefore distinguish an old audit
-    with no metering authority from a provider-reported call without relying
-    on deployment configuration at read time.
-    """
-
     usage_contract: Literal["model-usage.1"] = "model-usage.1"
     route_class: Literal[
         "chat", "expressive", "world_action", "deep_deliberation", "quick_recovery"
@@ -74,18 +43,13 @@ class RecordedModelUsage(FrozenModel):
     provider: str = Field(min_length=1, max_length=128)
     provider_usage_ref: str = Field(min_length=1, max_length=256)
     provider_usage_hash: str = Field(pattern=_HASH)
-
     @model_validator(mode="after")
     def provider_usage_hash_binds_metering_fields(self) -> Self:
         material = self.model_dump(mode="json", exclude={"provider_usage_hash"})
         if self.provider_usage_hash != sha256(canonical_json(material)):
             raise ValueError("provider usage hash is not bound to metering fields")
         return self
-
-
 class RecordedPhysicalProviderInvocationAudit(FrozenModel):
-    """Exact physical terminal expected by one failed main ModelResult."""
-
     purpose: Literal["expression_unit_stream"] = "expression_unit_stream"
     model_call_id: str = Field(min_length=1, max_length=256)
     request_hash: str = Field(pattern=_HASH)
@@ -109,7 +73,6 @@ class RecordedPhysicalProviderInvocationAudit(FrozenModel):
         exclude_if=lambda value: value is None,
     )
     semantic_model_call_ids: tuple[str, ...] = Field(min_length=1, max_length=2)
-
     @model_validator(mode="after")
     def terminal_evidence_is_truthful(self) -> Self:
         if (
@@ -142,36 +105,19 @@ class RecordedPhysicalProviderInvocationAudit(FrozenModel):
         }:
             raise ValueError("unresolved physical call has an invalid usage state")
         return self
-
-
 class RecordedModelDecisionContext(FrozenModel):
-    """Exact decision subject and ledger prefix used by one model attempt chain."""
-
     context_contract: Literal["model-decision-context.1"] = "model-decision-context.1"
     decision_subject_hash: str = Field(pattern=_HASH)
     world_revision: int = Field(ge=0)
     deliberation_revision: int = Field(ge=0)
     ledger_sequence: int = Field(ge=0)
-
-
 class RecordedCharacterInteriorTurnLineage(FrozenModel):
-    """Durable identity of the one CharacterInterior turn behind a result.
-
-    This is audit evidence only.  It cannot authorize a TypedChange or an
-    Action, but it makes the canonical snapshot, private author and final
-    decision identity recoverable after process restart instead of leaving
-    them solely in CharacterInterior's bounded in-memory cache.
-    """
-
     lineage_contract: Literal["character-interior-turn-lineage.1"] = (
         "character-interior-turn-lineage.1"
     )
     inner_turn_id: str = Field(min_length=1, max_length=256)
     purpose: str = Field(min_length=1, max_length=128)
     opportunity_ref: str = Field(min_length=1, max_length=512)
-    # Optional for historical audit.  New L4 producers persist the complete
-    # canonical identity here so a cold replay can recover a merged source set
-    # without asking the character model to author it again.
     causal_world_id: str | None = Field(
         default=None,
         min_length=1,
@@ -230,7 +176,6 @@ class RecordedCharacterInteriorTurnLineage(FrozenModel):
     )
     private_self_lineage_hash: str = Field(pattern=_PROPOSAL_HASH)
     decision_hash: str = Field(pattern=_PROPOSAL_HASH)
-
     @model_validator(mode="after")
     def identities_are_complete_and_bound(self) -> Self:
         expected_snapshot_id = f"inner-life-snapshot:sha256:{self.snapshot_hash}"
@@ -261,14 +206,9 @@ class RecordedCharacterInteriorTurnLineage(FrozenModel):
             if (self.causal_policy_version is None) != (self.causal_policy_ref is None):
                 raise ValueError("causal opportunity lineage policy is incomplete")
             try:
-                # Import lazily: the world schema module imports this audit
-                # contract while the CharacterInterior package is still
-                # initializing.  The identity implementation remains the
-                # single hash authority; this avoids a package-init cycle.
                 from .character_interior.run_result import CausalOpportunityRuntime
                 from .character_interior.run_result import CausalOpportunityPolicy
                 from .character_interior.run_result import DEFAULT_CAUSAL_OPPORTUNITY_POLICY
-
                 policy = (
                     CausalOpportunityPolicy.from_ref(self.causal_policy_ref)
                     if self.causal_policy_ref is not None
@@ -296,11 +236,7 @@ class RecordedCharacterInteriorTurnLineage(FrozenModel):
                     "causal opportunity lineage opportunity_ref is not canonical"
                 )
         return self
-
-
 class RecordedModelResponseStorage(FrozenModel):
-    """Bound one model response to bounded internal diagnostic persistence."""
-
     storage_contract: Literal["model-response-storage.1"] = "model-response-storage.1"
     content_kind: Literal["raw_model_result"] = "raw_model_result"
     disposition: Literal[
@@ -323,7 +259,6 @@ class RecordedModelResponseStorage(FrozenModel):
         pattern=_HASH,
         exclude_if=lambda value: value is None,
     )
-
     @model_validator(mode="after")
     def storage_disposition_is_complete(self) -> Self:
         stored = self.disposition == "stored_exact"
@@ -338,20 +273,12 @@ class RecordedModelResponseStorage(FrozenModel):
         elif not self.truncated:
             raise ValueError("omitted model response storage must be marked truncated")
         return self
-
-
 class RecordedRoleRejectionEvidence(FrozenModel):
-    """Original refused role payload kept on a technical ModelResult audit."""
-
     original_failure_code: str = Field(min_length=1, max_length=64)
     failure_detail: str = Field(min_length=1, max_length=4_000)
     rejected_raw_hash: str = Field(pattern=_HASH)
     rejected_raw_excerpt: str = Field(min_length=1, max_length=800)
-
-
 class RecordedCausalOpportunityIdentity(FrozenModel):
-    """Minimal immutable source identity needed to recover a failed retry."""
-
     world_id: str = Field(min_length=1, max_length=256)
     actor_ref: str = Field(min_length=1, max_length=256)
     purpose: str = Field(min_length=1, max_length=128)
@@ -360,7 +287,6 @@ class RecordedCausalOpportunityIdentity(FrozenModel):
     contract_version: str = Field(min_length=1, max_length=128)
     policy_version: str = Field(min_length=1, max_length=128)
     policy_ref: str = Field(min_length=1, max_length=256)
-
     @model_validator(mode="after")
     def source_refs_are_canonical(self) -> "RecordedCausalOpportunityIdentity":
         if len(self.source_refs) != len(set(self.source_refs)):
@@ -368,8 +294,6 @@ class RecordedCausalOpportunityIdentity(FrozenModel):
         if tuple(sorted(self.source_refs)) != self.source_refs:
             raise ValueError("causal opportunity source refs must be canonicalized")
         return self
-
-
 class RecordedModelResultAudit(FrozenModel):
     model_call_id: str = Field(min_length=1, max_length=256)
     parent_model_call_id: str | None = Field(
@@ -493,7 +417,6 @@ class RecordedModelResultAudit(FrozenModel):
         max_length=1,
         exclude_if=lambda value: not value,
     )
-
     @model_validator(mode="after")
     def output_and_failure_are_consistent(self) -> Self:
         if self.parent_model_call_id == self.model_call_id:
@@ -590,10 +513,6 @@ class RecordedModelResultAudit(FrozenModel):
                 self.usage.output_tokens,
             ):
                 raise ValueError("model usage tokens do not match audit tokens")
-            # A recorded route is the requested role-author tier; provider
-            # usage is observed evidence and can include hidden reasoning from
-            # a recovery or source-review subcall. Replay preserves the real
-            # token count instead of rejecting the successful result.
         if physical_status:
             if self.status == "provider_completed":
                 if not has_output or self.failure_code is not None:
@@ -689,8 +608,6 @@ class RecordedModelResultAudit(FrozenModel):
         if (self.slot is None) != (self.outcome is None):
             raise ValueError("slot and outcome audit metadata must appear together")
         return self
-
-
 def canonical_json(value: object) -> str:
     return json.dumps(
         value,
@@ -699,15 +616,9 @@ def canonical_json(value: object) -> str:
         sort_keys=True,
         separators=(",", ":"),
     )
-
-
 def sha256(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
-
-
 def recorded_physical_provider_audit(value: object) -> RecordedPhysicalProviderInvocationAudit:
-    """Revalidate one process-local physical terminal into durable safe fields."""
-
     return RecordedPhysicalProviderInvocationAudit(
         purpose=getattr(value, "purpose"),
         model_call_id=getattr(value, "model_call_id"),
@@ -724,16 +635,12 @@ def recorded_physical_provider_audit(value: object) -> RecordedPhysicalProviderI
         usage=getattr(value, "usage"),
         semantic_model_call_ids=getattr(value, "semantic_model_call_ids"),
     )
-
-
 def physical_provider_terminal_matches(
     *,
     expected: RecordedPhysicalProviderInvocationAudit,
     recorded: RecordedModelResultAudit,
     attempt_id: str,
 ) -> bool:
-    """Compare an expanded physical row with its failed-main embedded binding."""
-
     completed = expected.outcome == "completed"
     expected_result = RecordedModelResultAudit(
         model_call_id=expected.model_call_id,
@@ -771,17 +678,7 @@ def physical_provider_terminal_matches(
         semantic_model_call_ids=expected.semantic_model_call_ids,
     )
     return recorded == expected_result
-
-
 def model_audit_json(audit: RecordedModelResultAudit) -> str:
-    """Canonical bytes while preserving v1 audit bytes exactly.
-
-    ``usage`` was added after audit.1.  Omitting it when absent keeps old
-    ledger events replayable; new metered records contain it and are bound by
-    the same audit hash.  Optional visible-source review material is likewise
-    omitted when absent and otherwise preserved byte-for-byte as a string.
-    """
-
     payload = audit.model_dump(mode="json")
     physical_provider_audits = (
         tuple(
@@ -804,11 +701,7 @@ def model_audit_json(audit: RecordedModelResultAudit) -> str:
         payload.pop("slot", None)
         payload.pop("outcome", None)
     return canonical_json(payload)
-
-
 class LifeDevelopmentRecallResultRecordedPayload(FrozenModel):
-    """Durable read-only result between Character recall and final choice."""
-
     result_contract: Literal["life-development-character-recall-result.1"] = (
         "life-development-character-recall-result.1"
     )
@@ -838,7 +731,6 @@ class LifeDevelopmentRecallResultRecordedPayload(FrozenModel):
         ]
         | None
     ) = Field(default=None, exclude_if=lambda value: value is None)
-
     @model_validator(mode="after")
     def result_is_request_and_context_bound(self) -> Self:
         expected_request_hash = sha256(canonical_json(self.recall_request.model_dump(mode="json")))
@@ -875,8 +767,6 @@ class LifeDevelopmentRecallResultRecordedPayload(FrozenModel):
         elif self.recall_trace is not None or self.failure_code is None:
             raise ValueError("failed life recall result lacks its technical cause")
         return self
-
-
 class ModelResultRecordedPayload(FrozenModel):
     audit_contract: Literal[
         "model-result-audit.1",
@@ -907,7 +797,6 @@ class ModelResultRecordedPayload(FrozenModel):
     attempt_count: int = Field(ge=1, le=2)
     audit_json: str = Field(min_length=2, max_length=_MAX_VISIBLE_REVIEW_AUDIT_BYTES)
     audit_hash: str = Field(pattern=_HASH)
-
     @model_validator(mode="after")
     def audit_bytes_are_canonical_and_bound(self) -> Self:
         if self.attempt_index >= self.attempt_count:
@@ -1045,8 +934,6 @@ class ModelResultRecordedPayload(FrozenModel):
             ):
                 raise ValueError("life recall trace does not match its outer trigger and cursor")
         return self
-
-
 def validate_recorded_attempt_lineage(
     audits: tuple[RecordedModelResultAudit, ...],
     *,
@@ -1135,7 +1022,6 @@ def validate_recorded_attempt_lineage(
             and quick.status == "proposal_validated"
             and (
                 (
-                    # Preserve historical cancelled/lost audit identities.
                     main.status == "recovery_failed"
                     and main.failure_code in {"backup_cancelled", "backup_lost"}
                 )
@@ -1220,13 +1106,9 @@ def validate_recorded_attempt_lineage(
     }
     if deliberation_result_id != f"deliberation:{sha256(canonical_json(identity))}":
         raise ValueError("deliberation result identity is invalid")
-
-
 def completed_backup_failure_outcome(
     failure_code: str | None,
 ) -> Literal["invalid", "timeout", "exception"] | None:
-    """The exact terminal vocabulary for a completed, non-winning backup."""
-
     if failure_code is None or not failure_code.startswith("backup_"):
         return None
     failure = failure_code.removeprefix("backup_")
@@ -1241,8 +1123,6 @@ def completed_backup_failure_outcome(
     if failure in {"timeout", "source_review_timeout", "authored_subcall_timeout"}:
         return "timeout"
     return "exception"
-
-
 class ProposalRecordedV2Payload(FrozenModel):
     audit_contract: Literal["proposal-envelope-audit.1"] = "proposal-envelope-audit.1"
     proposal_id: str = Field(min_length=1, max_length=256)
@@ -1256,7 +1136,6 @@ class ProposalRecordedV2Payload(FrozenModel):
     evaluated_world_revision: int = Field(ge=0)
     proposal_json: str = Field(min_length=2, max_length=_MAX_PROPOSAL_BYTES)
     proposal_hash: str = Field(pattern=_PROPOSAL_HASH)
-
     @model_validator(mode="after")
     def proposal_bytes_are_canonical_and_bound(self) -> Self:
         if len(self.proposal_json.encode("utf-8")) > _MAX_PROPOSAL_BYTES:
@@ -1281,20 +1160,11 @@ class ProposalRecordedV2Payload(FrozenModel):
         ):
             raise ValueError("minimal proposal is not bound to the final model result")
         return self
-
-
 class ModelResultAuditProjection(ModelResultRecordedPayload):
     event_ref: str = Field(min_length=1)
     event_payload_hash: str = Field(pattern=_HASH)
-
     @property
     def has_physical_provider_binding(self) -> bool:
-        """Pure header decoding, owned by this immutable value, never authority.
-
-        No global archive cache or retained projections. model_copy updates
-        recompute when the exact string object changes; serialization and
-        canonical audit/lineage validation still use the original fields.
-        """
         cached = self.__dict__.get("_physical_header_cache")
         if cached is None or cached[0] is not self.audit_json:
             header = json.loads(self.audit_json)
@@ -1302,44 +1172,25 @@ class ModelResultAuditProjection(ModelResultRecordedPayload):
                       header.get("route", {}).get("router_version") == "physical-provider-audit.1"))
             self.__dict__["_physical_header_cache"] = cached
         return cached[1]
-
-
 class ProposalAuditProjection(ProposalRecordedV2Payload):
     event_ref: str = Field(min_length=1)
     event_payload_hash: str = Field(pattern=_HASH)
-
-
 _RECORDED_PAYLOAD_CODECS = proposal_envelope.PAYLOAD_MODEL_REGISTRY.copy()
 _RECORDED_TRANSITIONS = proposal_envelope.CHANGE_TRANSITION_REGISTRY.copy()
-
-
 @immutable_value_cache(maxsize=4096)
 def decode_recorded_model_result_audit(
     audit: ModelResultAuditProjection,
 ) -> RecordedModelResultAudit:
-    """Reuse immutable model result audit decoding without affecting authority."""
     return RecordedModelResultAudit.model_validate_json(audit.audit_json)
-
-
 @immutable_value_cache(maxsize=2048)
 def _decode_recorded_proposal(audit):
     return validate_proposal_envelope(json.loads(audit.proposal_json))
-
-
 def decode_recorded_proposal(audit: ProposalAuditProjection) -> proposal_envelope.ProposalInput:
-    """Reuse immutable history decoding, never current authority or acceptance.
-
-    Payload model classes are static after import. Changed registry bindings
-    bypass reuse, including in-place edits and replacement of either table.
-    Callers still check current sources, permissions, receipts and effects.
-    """
     decoder = _decode_recorded_proposal
     if (proposal_envelope.PAYLOAD_MODEL_REGISTRY != _RECORDED_PAYLOAD_CODECS
             or proposal_envelope.CHANGE_TRANSITION_REGISTRY != _RECORDED_TRANSITIONS):
         decoder = decoder.__wrapped__
     return decoder(audit)
-
-
 __all__ = [
     "LifeDevelopmentRecallResultRecordedPayload",
     "ModelResultAuditProjection",

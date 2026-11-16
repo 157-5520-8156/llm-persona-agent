@@ -1,16 +1,5 @@
-"""Production composition root for the first platform-neutral World v2 turn lane.
-
-This module is intentionally the only place that knows how the persistent
-ledger, accepted-batch issuer, deliberation adapters, payload reader and
-platform Action executor fit together.  Platform hosts receive the much
-smaller :class:`WorldV2TurnApplication` interface and cannot reintroduce a
-second Engine or Ledger write path.
-"""
-
 from __future__ import annotations
-
 from .memory_consolidation_runtime import MemoryConsolidationRuntime
-
 import asyncio
 from collections import Counter
 from dataclasses import dataclass, replace
@@ -22,7 +11,6 @@ from pathlib import Path
 import secrets
 import time
 from typing import Awaitable, Callable, Literal, Mapping, Protocol
-
 from .accepted_ledger_batch import AcceptedLedgerBatchIssuer
 from .action_pump import (
     ActionExecutor,
@@ -308,29 +296,13 @@ from .schemas import (
 )
 from .sqlite_ledger import SQLiteWalMaintenanceResult, SQLiteWorldLedger
 from .world_turn_runtime import InboundIdentityResolver, InboundTurn, WorldTurnRuntime
-
-
 _LOG = logging.getLogger(__name__)
-
 _EXPRESSION_RETRY_WARNING_GRACE = timedelta(minutes=2)
-
-
 class _AsyncCloseable(Protocol):
-    """The lifecycle surface retained from factory-owned deliberations."""
-
     async def aclose(self) -> None: ...
-
-
 def _expression_retry_health(
     projection: LedgerProjection,
 ) -> dict[str, object]:
-    """Project durable technical-retry liveness without process-local state.
-
-    The scheduler-owned lifecycle helpers remain the single definition of
-    which open/claimed episode needs continuation and when.  Health only
-    summarizes that immutable projection, so process restart cannot reset it.
-    """
-
     pending_with_due = []
     for process in projection.trigger_processes:
         due_at = expression_episode_work_due(projection, process)
@@ -342,7 +314,6 @@ def _expression_retry_health(
             item[0].trigger_id,
         )
     )
-
     logical_time = projection.logical_time
     due = [
         item for item in pending_with_due if logical_time is not None and item[1] <= logical_time
@@ -385,15 +356,11 @@ def _expression_retry_health(
         "warning": bool(warning_reasons),
         "warning_reasons": warning_reasons,
     }
-
-
 def _proactive_reliability_health(
     projection: LedgerProjection,
     *,
     window: timedelta = timedelta(hours=24),
 ) -> dict[str, object]:
-    """Summarize the durable proactive funnel without conflating silence and failure."""
-
     as_of = projection.logical_time
     cutoff = as_of - window if as_of is not None else None
     attempts = []
@@ -407,14 +374,12 @@ def _proactive_reliability_health(
         ):
             continue
         attempts.append(process)
-
     latest_by_consideration = {}
     for process in attempts:
         latest_by_consideration[process.trigger_ref] = process
     considerations = tuple(latest_by_consideration.values())
     actions_by_id = {item.action_id: item for item in projection.actions}
     audits_by_result = {item.model_result_ref: item for item in projection.model_result_audits}
-
     technical_attempts = tuple(
         item
         for item in attempts
@@ -467,18 +432,11 @@ def _proactive_reliability_health(
                 if isinstance(candidate_failure_code, str) and candidate_failure_code:
                     audit_failure_code = candidate_failure_code
         failure_codes[audit_failure_code or "unknown_technical_failure"] += 1
-
     consideration_count = len(considerations)
     terminal_delivery_count = delivered_count + non_delivered_terminal_count
-
     def rate(numerator: int, denominator: int) -> float | None:
         return round(numerator / denominator, 4) if denominator else None
-
     warning_reasons = []
-    # A recovered retry must not erase evidence that the provider lane failed
-    # earlier in the same durable consideration.  The consideration-level rate
-    # describes final outcomes; availability warnings and the attempt rate use
-    # every terminal attempt in the rolling window.
     if technical_attempts:
         warning_reasons.append("technical_failures_24h")
     if non_delivered_terminal_count:
@@ -508,13 +466,9 @@ def _proactive_reliability_health(
         "warning": bool(warning_reasons),
         "warning_reasons": warning_reasons,
     }
-
-
 def external_perception_downstream_health(
     projection: LedgerProjection,
 ) -> dict[str, object] | None:
-    """Correlate the latest perception with its exact Life/Social outcomes."""
-
     if not projection.external_perceptions:
         return None
     perception = projection.external_perceptions[-1]
@@ -597,23 +551,13 @@ def external_perception_downstream_health(
         "life_state": life_state,
         "social_state": social_state,
     }
-
-
 @dataclass(frozen=True, slots=True)
 class LifeEcologyComposition:
-    """Explicit production profile for the durable Life Ecology worker.
-
-    A profile owns both the source-bound media policy and the ledger-backed
-    trigger identity.  Leaving it absent keeps embedded hosts and fixtures
-    visibly unavailable instead of silently creating background world work.
-    """
-
     catalog_version: str
     media_policy: EcologyPolicy
     seed_catalog_path: Path = Path("configs/world_seed.yaml")
     worker_actor: str = "worker:world-v2:life-ecology"
     lease_seconds: int = 120
-
     @classmethod
     def production_v1(
         cls, *, seed_catalog_path: Path = Path("configs/world_seed.yaml")
@@ -621,13 +565,8 @@ class LifeEcologyComposition:
         return cls(
             catalog_version="life-ecology.1",
             seed_catalog_path=seed_catalog_path,
-            # Production P1 publishes evidence-backed candidates only.  An
-            # opportunity, budget reservation, and planning Action can arise
-            # only from the separately accepted selection path; the old
-            # direct-freeze route remains an explicit migration/test switch.
             media_policy=EcologyPolicy(direct_preview_compatibility=False),
         )
-
     def __post_init__(self) -> None:
         if (
             not self.catalog_version
@@ -636,19 +575,14 @@ class LifeEcologyComposition:
             or not str(self.seed_catalog_path)
         ):
             raise ValueError("life ecology composition is invalid")
-
-
 @dataclass(frozen=True, slots=True)
 class MediaSelectionAcceptanceComposition:
-    """Explicit provider grant and image-budget facts for P1 Acceptance."""
-
     grant: ProviderMediaGrantBinding
     account_id: str
     account_window_id: str
     account_limit: int
     amount_limit: int
     actor: str = "worker:world-v2:media-selection-acceptance"
-
     def __post_init__(self) -> None:
         if (
             not self.account_id
@@ -658,12 +592,8 @@ class MediaSelectionAcceptanceComposition:
             or self.account_limit < self.amount_limit
         ):
             raise ValueError("media selection acceptance composition is invalid")
-
-
 @dataclass(frozen=True, slots=True)
 class MediaContinuationComposition:
-    """Separate render/inspection provider authority and budget envelopes."""
-
     render_grant: ProviderMediaGrantBinding
     render_account_id: str
     render_window_id: str
@@ -676,7 +606,6 @@ class MediaContinuationComposition:
     inspection_amount_limit: int
     actor: str = "worker:world-v2:media-continuation"
     owner_id: str = "worker:world-v2:media-continuation"
-
     def __post_init__(self) -> None:
         if (
             not self.actor
@@ -692,12 +621,9 @@ class MediaContinuationComposition:
             or self.inspection_account_limit < self.inspection_amount_limit
         ):
             raise ValueError("media continuation composition is invalid")
-
-
 @dataclass(frozen=True, slots=True)
 class MediaPreviewDeployment:
     """Opt-in dependencies for the media preview lane.
-
     Each supplied stage is complete and explicit.  Grant bindings must already
     refer to independently provisioned enforcement authority; this composition
     never manufactures or signs that authority.  Character-owned candidate
@@ -711,12 +637,10 @@ class MediaPreviewDeployment:
     only adds operational guardrails (daily cap, minimum gap).  Absent, the
     lane stops at ``MediaPreviewGenerated``.
     """
-
     planner: MediaPlanner
     acceptance: MediaSelectionAcceptanceComposition
     continuation: MediaContinuationComposition | None = None
     auto_delivery: MediaAutoDeliveryComposition | None = None
-
     def __post_init__(self) -> None:
         if self.planner is None or self.acceptance is None:
             raise ValueError("media preview deployment requires planner and acceptance")
@@ -727,12 +651,8 @@ class MediaPreviewDeployment:
             raise ValueError("selection, render and inspection require separate budget accounts")
         if self.auto_delivery is not None and self.continuation is None:
             raise ValueError("media auto-delivery requires the render/inspection continuation")
-
-
 @dataclass(frozen=True, slots=True)
 class WorldV2TurnApplicationConfig:
-    """Composition-owned facts for one persistent companion world."""
-
     world_id: str
     companion_actor_ref: str
     reply_target: str
@@ -745,49 +665,25 @@ class WorldV2TurnApplicationConfig:
     reply_budget_amount: int = 10
     reply_recovery_policy: str = "effect_once"
     interactive_turn_budget_policy: InteractiveTurnBudgetPolicy = InteractiveTurnBudgetPolicy()
-    # Lanes with no waiting human still owe one constrained reselection, and
-    # that leg is serial by construction.  Sharing the interactive ceiling
-    # cancelled every proactive contact for 24h on 2026-08-14.
     background_turn_budget_policy: InteractiveTurnBudgetPolicy = (
         background_turn_budget_policy()
     )
-    # ``on`` was the retired provisional/full two-author race.  Immutable
-    # events from that contract remain replayable, but no live application may
-    # create new work through it.
     visible_source_review_required: bool = False
-    # New World requests only; persisted author requests retain their carrier.
     world_author_transport: Literal["auto", "json_object"] = "auto"
     world_author_cache_stable_prefix: bool = True
     world_outlook_enabled: bool = False
-    # Complete an already-selected, source-verified prehistory window within
-    # the existing reading/receipt budgets. False retains the legacy windows.
     recall_parent_context: bool = True
     recall_story_context: bool = False
     recall_situational_resonance: bool = False
-    # Read-only capacity probe for background lanes: true when the day's
-    # background envelope is already spent.  It bounds work, never speech, and
-    # the visible reply path keeps its own explicit caps.
     background_budget_paused: Callable[[], bool] | None = None
     expression_episode_mode: Literal["off", "shadow", "stream"] = "off"
-    # Speculative second candidate for the interactive reply lane: Deliberation
-    # already owns the timing and the single second-provider slot, and this is
-    # the deployment's explicit acceptance that one slow turn may cost two
-    # physical author calls.  Off keeps exactly one call per turn.
     speculative_hedge_enabled: bool = False
     recorded_cadence_mode: Literal["off", "shadow", "on"] = "off"
     expression_action_kinds: frozenset[str] = frozenset({"reply", "followup", "proactive_message"})
-    # Capability is a transport fact shared with proactive authoring.  It is
-    # not a behavior policy and replaces proactive's historical text-only
-    # side interface.
     expression_capabilities: ExpressionDraftCapabilities = (
         PRODUCTION_TEXT_ONLY_EXPRESSION_CAPABILITIES
     )
     inner_state_settlement_owner: str = "worker:world-v2:inner-state-settlement"
-    # Production leaves this unset so each WorldRuntime instance claims with a
-    # process-unique owner (a second daemon must not be mistaken for the same
-    # in-flight provider lease).  Deterministic consumers (offline scenario
-    # suites, replay evidence) must pass a fixed owner so claim payloads and
-    # event identities are byte-identical across runs.
     expression_episode_owner: str | None = None
     affect_settlement_owner: str = "worker:world-v2:affect-settlement"
     relationship_settlement_owner: str = "worker:world-v2:relationship-settlement"
@@ -795,12 +691,8 @@ class WorldV2TurnApplicationConfig:
     fact_worker_owner: str = "worker:world-v2:fact"
     private_impression_worker_owner: str = "worker:world-v2:private-impression"
     memory_review_worker_owner: str = "worker:world-v2:memory-review"
-    # Capability deployment switch, not a retention policy.  When enabled,
-    # Fact/Experience retention and withdrawal review all use the one
-    # CharacterInterior author at an exact ledger cursor.
     character_memory_enabled: bool = True
     memory_consolidation_enabled: bool = False
-    # Explicit operator-authorized history (reviewed or source-compiled); never a role draft.
     reviewed_prehistory: ReviewedPrehistoryArchive | CompiledPrehistoryArchive | None = None
     prehistory_initialization_mode: Literal["direct", "character_select", "archive_only"] = "direct"
     outcome_worker_owner: str = "worker:world-v2:outcome"
@@ -813,8 +705,6 @@ class WorldV2TurnApplicationConfig:
     media_selection_acceptance: MediaSelectionAcceptanceComposition | None = None
     media_continuation: MediaContinuationComposition | None = None
     media_auto_delivery: MediaAutoDeliveryComposition | None = None
-    # Adult P3 intensity.  Default off; the authorizer still requires the
-    # dedicated ledger grants before emitting explicit_private.
     adult_media_enabled: bool = False
     event_ecology_policy: EcologyPolicy | None = None
     life_ecology: LifeEcologyComposition | None = None
@@ -831,25 +721,12 @@ class WorldV2TurnApplicationConfig:
     proactive_amount_per_action: int = 10
     proactive_worker_owner: str = "worker:world-v2:proactive"
     social_initiative_policy: SocialInitiativePolicy = SocialInitiativePolicy()
-    # How long the user must stay quiet after her delivered reply before she
-    # gets one chance to appraise the silence.  ``0``/``None`` disables the
-    # lane; the QQ composition keeps the default enabled.
     silence_appraisal_idle_seconds: int | None = 3_600
-    # Background private-impression farm.  Zero disables the independent
-    # model calls; inbound hitch (keep_impression on a paid turn) is separate
-    # and still 0 extra provider spend.  Defaults stay conservative so a week
-    # of quiet days costs well under ¥10.
     private_impression_daily_model_call_limit: int = 3
     private_impression_min_interval_seconds: int = 14_400
     private_impression_idle_after_user_seconds: int = 1_800
-    # Every committed plan abandonment leaves her one chance to appraise what
-    # losing that plan means (regret, relief, nothing).  Disabling stops
-    # opening new triggers; already-open ones still drain.
     plan_disruption_appraisal_enabled: bool = True
-    # Compatibility name for the model-owned NPC Ecology lane.  The old
-    # reviewed-candidate/random-act implementation is no longer composed.
     npc_ecology_enabled: bool = True
-
     def __post_init__(self) -> None:
         if type(self.world_outlook_enabled) is not bool:
             raise TypeError("world outlook enablement must be an explicit boolean")
@@ -936,11 +813,7 @@ class WorldV2TurnApplicationConfig:
             raise ValueError("private impression min interval must not be negative")
         if self.private_impression_idle_after_user_seconds < 0:
             raise ValueError("private impression idle-after-user threshold must not be negative")
-
-
 class WorldV2TurnApplication:
-    """Small host-facing interface for the persistent single-reply v2 lane."""
-
     def __init__(
         self,
         *,
@@ -1077,37 +950,25 @@ class WorldV2TurnApplication:
             boot_id=f"boot:{secrets.token_hex(16)}",
             life_content_store=life_content_store,
             life_actor_ref=companion_actor_ref,
-            # This authenticated, loopback owner view may inspect private life
-            # records. withhold and user-channel restrictions still win.
             life_privacy_ceiling="private",
             outlook_reader=life_ecology.dashboard_outlook_head if life_ecology is not None else None,
         )
-
     async def respond(self, inbound: InboundTurn) -> RuntimeOutcome:
         outcome = await self._turns.respond(inbound)
         self._last_character_outcome = outcome.status
         return outcome
-
     def set_background_commit_priority_gate(self, gate) -> None:
         self._turns.set_fact_background_commit_gate(gate)
         install = getattr(self._life_ecology, "set_background_visible_gate", None)
         if callable(install):
             install(gate)
-
     async def prepare_memory_index(self, *, force: bool = False) -> dict[str, object]:
-        """Prepare accepted life, social and historical sources off the event loop."""
         if self._closed:
             raise RuntimeError("World application is closed")
         if self._memory_index_maintenance is None:
             return {"status": "disabled"}
         return await asyncio.to_thread(self._memory_index_maintenance.advance_once, force=force)
-
     async def initialize_prehistory_once(self, *, allow_model_call: bool = False, batch_size: int = 1, mode: str | None = None):
-        """Install initial memory directly unless character selection is explicit.
-
-        A direct grant never calls a model or changes later forgetting. Legacy
-        selection remains available with mode=character_select for comparison.
-        """
         if self._closed:
             raise RuntimeError("World application is closed")
         mode = self._prehistory_initialization_mode if mode is None else mode
@@ -1122,7 +983,6 @@ class WorldV2TurnApplication:
             return {"status": "archive_only", "mode": mode, "model_calls": 0}
         if self._prehistory_memory is None:
             from .prehistory_memory_runtime import PrehistoryMemoryRuntime
-
             self._prehistory_memory = PrehistoryMemoryRuntime(
                 ledger=self._ledger, owner_actor_ref=self._companion_actor_ref,
                 character_interior=self._character_interior,
@@ -1130,37 +990,26 @@ class WorldV2TurnApplication:
         if batch_size != 1:
             return await self._prehistory_memory.advance_batch_once(allow_model_call=allow_model_call, batch_size=batch_size)
         return await self._prehistory_memory.advance_once(allow_model_call=allow_model_call)
-
     def memory_runtime_profile(self) -> dict[str, object]:
-        """Effective, non-secret memory configuration used by this conversation owner."""
         health = self.dashboard_semantic_recall_health()
         return {"contract": "conversation-memory-profile.1",
             "initialization_mode": self._prehistory_initialization_mode,
             "recall_policy": self._recall_index.policy_version if self._recall_index is not None else None,
             "semantic_embedding_enabled": health.get("enabled", False),
             "embedding_version": health.get("embedding_version")}
-
     async def cancel_superseded_expression_streams(self, current_trigger_ref: str) -> None:
-        """Drop only process-local, not-yet-visible units for newer ingress."""
-
         await self._turns.cancel_superseded_expression_streams(current_trigger_ref)
-
     def interrupt_inflight_expression_generation(
         self,
         *,
         reason_ref: str | None = None,
         exclude_trigger_ref: str | None = None,
     ) -> int:
-        """Interrupt active pre-commit Deliberation generation on newer ingress."""
-
         return self._turns.interrupt_inflight_expression_generation(
             reason_ref=reason_ref,
             exclude_trigger_ref=exclude_trigger_ref,
         )
-
     async def delivered_text_character_count(self, action_id: str) -> int | None:
-        """Resolve the exact immutable text behind one delivered Action."""
-
         projection = (
             await asyncio.to_thread(self._ledger.project)
             if self._ledger.blocks_event_loop
@@ -1180,13 +1029,10 @@ class WorldV2TurnApplication:
         if not payload.content_type.startswith("text/"):
             return None
         return len(payload.body)
-
     async def media_request_for_actions(self, action_ids: tuple[str, ...]) -> bool:
-        """Resolve the durable role-owned media wake bound to visible Actions."""
         if self._media_request_runtime is None:
             return False
         return await self._media_request_runtime.request_for_actions(action_ids)
-
     async def inbound(
         self,
         *,
@@ -1199,14 +1045,6 @@ class WorldV2TurnApplication:
         attachment_refs: tuple[str, ...] = (),
         coalescing_metadata: Mapping[str, object] | None = None,
     ) -> RuntimeOutcome:
-        """Accept one platform-neutral message through the sole v2 ingress seam.
-
-        A platform host owns parsing provider envelopes, but not construction of
-        runtime or ledger commands.  Keeping this small primitive interface on
-        the application means a host can depend only on this composition root,
-        rather than importing ``WorldTurnRuntime`` or a ledger implementation.
-        """
-
         self._start_ingress_trace(
             trace_id=trace_id,
             coalescing_metadata=coalescing_metadata,
@@ -1223,7 +1061,6 @@ class WorldV2TurnApplication:
                 coalescing_metadata=dict(coalescing_metadata or {}),
             )
         )
-
     def _start_ingress_trace(
         self, *, trace_id: str, coalescing_metadata: Mapping[str, object] | None
     ):
@@ -1242,25 +1079,14 @@ class WorldV2TurnApplication:
             environment=self._trace_environment,
             elapsed_before_registration_ms=coalescing_ms + queue_ms,
         )
-        # Zero is real evidence for an application ingress with no configured
-        # coalescer or pre-runtime queue; it is not a model/provider estimate.
         if not any(sample.segment == "coalescing" for sample in trace.samples()):
             trace.record_duration("coalescing", duration_ms=coalescing_ms)
         if not any(sample.segment == "queue" for sample in trace.samples()):
             trace.record_duration("queue", duration_ms=queue_ms)
         return trace
-
     def latency_samples(self) -> tuple[ProductionLatencySample, ...]:
         return self._latency.samples()
-
     def visible_mood(self) -> str:
-        """Project the strongest accepted affect into the HTTP mood vocabulary.
-
-        This is a read-only presentation mapping.  Affect episodes remain the
-        World authority; the legacy-compatible ``mood`` field must not be
-        hard-coded to calm after an accepted hurt/anger transition.
-        """
-
         projection = self._ledger.project()
         weights: dict[str, int] = {}
         for episode in projection.affect_episodes:
@@ -1285,14 +1111,11 @@ class WorldV2TurnApplication:
             "warmth": "affectionate",
             "joy": "happy",
         }.get(dimension, "calm")
-
     def performance_evidence(self) -> ProductionPerformanceEvidence:
         return ProductionPerformanceEvidenceReader(
             ledger=self._ledger, latency_recorder=self._latency
         ).capture()
-
     async def advance(self, clock: ClockObservation) -> RuntimeOutcome:
-        """Advance logical time through the sole World v2 host seam."""
         before = (
             await asyncio.to_thread(self._ledger.project)
             if self._ledger.blocks_event_loop
@@ -1335,7 +1158,6 @@ class WorldV2TurnApplication:
                 else:
                     self._ledger.commit_at_cursor(**kwargs)
         return outcome
-
     async def tick(
         self,
         *,
@@ -1351,8 +1173,6 @@ class WorldV2TurnApplication:
         policy_digest: str | None = None,
         run_life_ecology: bool = True,
     ) -> RuntimeOutcome:
-        """Create a validated clock command without exposing World v2 schema internals."""
-
         outcome = await self.advance(
             ClockObservation(
                 schema_version="world-v2.1",
@@ -1377,7 +1197,6 @@ class WorldV2TurnApplication:
                 correlation_id=correlation_id,
             )
         return outcome
-
     async def receipt(
         self,
         *,
@@ -1406,13 +1225,6 @@ class WorldV2TurnApplication:
         error_class: str | None = None,
         retryability: Literal["retryable", "not_retryable", "unknown"] | None = None,
     ) -> RuntimeOutcome:
-        """Settle one provider callback without exposing the runtime or ledger.
-
-        ``source + source_event_id`` is the callback's immutable idempotency
-        identity.  The host cannot select a world, reducer, or settlement
-        handler: all it can supply is the provider evidence it received.
-        """
-
         result = ExternalObservation(
             schema_version="world-v2.1",
             result_id=f"result:{source}:{source_event_id}",
@@ -1458,29 +1270,14 @@ class WorldV2TurnApplication:
                     correlation_id=correlation_id,
                 )
         return outcome
-
     async def record_outcome_observation(self, observation: OutcomeObservation) -> RuntimeOutcome:
-        """Record a verified world observation without exposing the ledger."""
-
         return await self._turns.record_outcome_observation(observation)
-
     def project(self, viewer: ProjectionRequest) -> WorldProjection:
-        """Expose the capability-authorized read seam without a ledger handle."""
-
         return self._turns.project(viewer)
-
     async def commit_occurrence(self, request: OccurrenceContentCommitRequest) -> CommitResult:
-        """Author a new occurrence through the sidecar-first production seam.
-
-        Hosts cannot submit a semantic candidate matrix directly to the ledger:
-        this method requires complete candidate text so its immutable hash and
-        descriptor are frozen with the occurrence in one ledger commit.
-        """
-
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._occurrence_content.commit, request)
         return self._occurrence_content.commit(request)
-
     async def plan_activity(
         self,
         command: ActivityPlanCommand,
@@ -1491,8 +1288,6 @@ class WorldV2TurnApplication:
         causation_id: str,
         correlation_id: str,
     ) -> CommitResult:
-        """Create one source-bound Activity plan through the public v2 seam."""
-
         kwargs = dict(
             command=command,
             logical_time=logical_time,
@@ -1504,7 +1299,6 @@ class WorldV2TurnApplication:
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._activity_plans.plan, **kwargs)
         return self._activity_plans.plan(**kwargs)
-
     async def transition_activity(
         self,
         command: ActivityPlanTransitionCommand,
@@ -1515,7 +1309,6 @@ class WorldV2TurnApplication:
         causation_id: str,
         correlation_id: str,
     ) -> CommitResult:
-        """Move/cancel an ActivityPlan without giving a host ledger access."""
         kwargs = dict(
             command=command,
             logical_time=logical_time,
@@ -1527,7 +1320,6 @@ class WorldV2TurnApplication:
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._activity_plans.transition, **kwargs)
         return self._activity_plans.transition(**kwargs)
-
     async def declare_image_evidence(
         self,
         command: ImageEvidenceDeclarationCommand,
@@ -1537,13 +1329,6 @@ class WorldV2TurnApplication:
         trace_id: str,
         correlation_id: str,
     ) -> CommitResult:
-        """Append a source-bound visual declaration through the World seam.
-
-        The command has no source hash, event type, or privacy field: the
-        runtime derives all three from the pinned life projection before it
-        writes the declaration.
-        """
-
         kwargs = dict(
             command=command,
             logical_time=logical_time,
@@ -1555,7 +1340,6 @@ class WorldV2TurnApplication:
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._image_evidence.declare, **kwargs)
         return self._image_evidence.declare(**kwargs)
-
     async def record_visual_fact(
         self,
         command: VisualFactRecordCommand,
@@ -1565,14 +1349,6 @@ class WorldV2TurnApplication:
         trace_id: str,
         correlation_id: str,
     ) -> CommitResult:
-        """Record one trusted object/food slice without exposing source hashes.
-
-        The exact JSON is persisted in the immutable media sidecar before its
-        descriptor is ledger-visible.  Later media code resolves that same
-        ref/hash, rather than interpreting a fact value or asking a model to
-        fill in visual details.
-        """
-
         kwargs = dict(
             command=command,
             logical_time=logical_time,
@@ -1584,7 +1360,6 @@ class WorldV2TurnApplication:
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._visual_facts.record, **kwargs)
         return self._visual_facts.record(**kwargs)
-
     async def declare_recipient_scoped_image_evidence(
         self,
         command: RecipientScopedImageEvidenceDeclarationCommand,
@@ -1594,12 +1369,6 @@ class WorldV2TurnApplication:
         trace_id: str,
         correlation_id: str,
     ) -> CommitResult:
-        """Write P3 visual evidence without exposing source bytes to the host.
-
-        The separate method keeps P0/P2 public evidence unable to acquire a
-        recipient or private visibility merely through a new optional field.
-        """
-
         kwargs = dict(
             command=command,
             logical_time=logical_time,
@@ -1611,7 +1380,6 @@ class WorldV2TurnApplication:
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._recipient_scoped_image_evidence.declare, **kwargs)
         return self._recipient_scoped_image_evidence.declare(**kwargs)
-
     async def record_appearance_state(
         self,
         command: AppearanceStateRecordCommand,
@@ -1621,13 +1389,6 @@ class WorldV2TurnApplication:
         trace_id: str,
         correlation_id: str,
     ) -> CommitResult:
-        """Append one sparse, source-bound visible state through the host seam.
-
-        Hosts may identify a source event and visible attributes, but cannot
-        supply its payload hash, source type, visibility ceiling or revision;
-        the appearance runtime resolves each of those from the ledger.
-        """
-
         kwargs = dict(
             command=command,
             logical_time=logical_time,
@@ -1639,7 +1400,6 @@ class WorldV2TurnApplication:
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._appearance_states.record, **kwargs)
         return self._appearance_states.record(**kwargs)
-
     async def record_visible_physical_state(
         self,
         command: VisiblePhysicalStateRecordCommand,
@@ -1649,13 +1409,6 @@ class WorldV2TurnApplication:
         trace_id: str,
         correlation_id: str,
     ) -> CommitResult:
-        """Record short-lived visible evidence with ledger-derived source coordinates.
-
-        The host can name a committed source and structured positive/negative
-        cues only.  It cannot forge source bytes, source privacy or revisions;
-        expiry is bounded and defaulted by the physical-state runtime.
-        """
-
         kwargs = dict(
             command=command,
             logical_time=logical_time,
@@ -1667,7 +1420,6 @@ class WorldV2TurnApplication:
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._visible_physical_states.record, **kwargs)
         return self._visible_physical_states.record(**kwargs)
-
     async def replace_activity(
         self,
         command: ActivityPlanCommand,
@@ -1679,7 +1431,6 @@ class WorldV2TurnApplication:
         causation_id: str,
         correlation_id: str,
     ) -> CommitResult:
-        """Atomically substitute an unfinished plan; it never asserts completion."""
         kwargs = dict(
             command=command,
             predecessor_plan_id=predecessor_plan_id,
@@ -1692,7 +1443,6 @@ class WorldV2TurnApplication:
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._activity_plans.replace, **kwargs)
         return self._activity_plans.replace(**kwargs)
-
     async def drain_actions_once(
         self,
         *,
@@ -1703,22 +1453,11 @@ class WorldV2TurnApplication:
         )
         await self._join_deferred_terminal_action(result)
         return result
-
     async def drain_action(self, action_id: str) -> ActionPumpResult | None:
-        """Drain an ingress-bound Action without globally scheduling siblings."""
-
         result = await self._turns.drain_action(action_id)
         await self._join_deferred_terminal_action(result)
         return result
-
     async def _join_deferred_terminal_action(self, result: ActionPumpResult | None) -> None:
-        """Join a pump-written terminal receipt to its reply-later Commitment.
-
-        The Action pump owns dispatch and receipt settlement.  This application
-        seam owns the platform-neutral continuation join so hosts cannot forget
-        it and a restart cannot strand a delivered promise as still due.
-        """
-
         if result is None or result.action_id is None:
             if self._ledger.blocks_event_loop:
                 await asyncio.to_thread(self._deferred_replies.recover_one_terminal_commitment)
@@ -1764,20 +1503,10 @@ class WorldV2TurnApplication:
             await asyncio.to_thread(self._deferred_replies.settle_terminal_action, **kwargs)
         else:
             self._deferred_replies.settle_terminal_action(**kwargs)
-
     async def drain_media_results_once(self, *, logical_time: datetime) -> str | None:
-        """Materialize one verified Media v2 provider result sidecar.
-
-        This is intentionally separate from Action dispatch: the ActionPump
-        first records its terminal receipt, then this recovery-safe worker
-        joins only the result bytes that hash-bind to that receipt.  It never
-        sends an image and cannot produce a delivery event.
-        """
-
         if self._media_execution_worker is None:
             return None
         return await self._media_execution_worker.drain_once(logical_time=logical_time)
-
     async def drain_media_continuation_once(
         self,
         *,
@@ -1792,17 +1521,8 @@ class WorldV2TurnApplication:
             trace_id=trace_id,
             correlation_id=correlation_id,
         )
-
     async def drain_media_planning_once(self) -> MediaPlanningRunResult:
-        """Advance one already-frozen Media v2 planning Action.
-
-        This is scheduler-only: it does not select a candidate or construct a
-        snapshot.  A missing composition-owned planner is visible as an
-        ``unavailable`` result and cannot fall back to the legacy image path.
-        """
-
         return await self._media_planning_worker.drain_once()
-
     async def drain_media_ecology_once(
         self,
         *,
@@ -1811,16 +1531,6 @@ class WorldV2TurnApplication:
         trace_id: str,
         correlation_id: str,
     ) -> EcologyDrainResult | None:
-        """Freeze source-bound life-media opportunities after a durable wake.
-
-        This is intentionally a scheduler-only seam.  It accepts an exact
-        committed life/clock event ref, not an inbound message or a free-form
-        media request.  The ecology may open preview opportunities only; it
-        neither chooses one for planning nor authorizes, renders, or sends it.
-        If the composition did not explicitly inject an ecology policy, it is
-        unavailable rather than falling back to any legacy image mechanism.
-        """
-
         if self._media_ecology is None:
             return None
         kwargs = dict(
@@ -1833,7 +1543,6 @@ class WorldV2TurnApplication:
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._media_ecology.drain_once, **kwargs)
         return self._media_ecology.drain_once(**kwargs)
-
     async def drain_character_media_candidates_once(
         self,
         *,
@@ -1842,15 +1551,6 @@ class WorldV2TurnApplication:
         trace_id: str,
         correlation_id: str,
     ) -> tuple[str, ...]:
-        """Open source-bound character-media candidates after a declaration.
-
-        This is separate from the life-share ecology because it has a distinct
-        proof matrix (presence and capture capability).  It accepts the
-        isolated recipient-scoped P3 declaration wire as well as P2; it still
-        only opens candidates, leaving selection, Acceptance, planning and
-        delivery to separate scheduler seams.
-        """
-
         kwargs = dict(
             wake_event_ref=wake_event_ref,
             logical_time=logical_time,
@@ -1861,7 +1561,6 @@ class WorldV2TurnApplication:
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._character_media_candidates.open_once, **kwargs)
         return self._character_media_candidates.open_once(**kwargs)
-
     async def drain_media_selection_once(
         self,
         *,
@@ -1869,15 +1568,6 @@ class WorldV2TurnApplication:
         trace_id: str,
         correlation_id: str,
     ) -> MediaSelectionRunResult | None:
-        """Ask the bounded preview selector whether an available candidate matters.
-
-        This is intentionally a proposal-only scheduler seam.  A model can
-        select one opaque candidate token or decline; it cannot authorize a
-        preview, reserve budget, construct an evidence snapshot, render, or
-        deliver media.  Those consequences remain behind the separate
-        acceptance runtime and its capability-bound grant checks.
-        """
-
         if self._media_selection_worker is None:
             return None
         return await self._media_selection_worker.select_once(
@@ -1886,7 +1576,6 @@ class WorldV2TurnApplication:
             trace_id=trace_id,
             correlation_id=correlation_id,
         )
-
     async def accept_media_selection_once(
         self,
         *,
@@ -1895,8 +1584,6 @@ class WorldV2TurnApplication:
         trace_id: str,
         correlation_id: str,
     ) -> CommitResult | None:
-        """Accept one pinned ordinary-preview proposal under explicit grant/budget config."""
-
         runtime, config = self._media_selection_acceptance, self._media_selection_acceptance_config
         if runtime is None or config is None:
             return None
@@ -1911,7 +1598,6 @@ class WorldV2TurnApplication:
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._accept_media_selection, **kwargs)
         return self._accept_media_selection(**kwargs)
-
     async def _select_media_preview_candidate(
         self,
         *,
@@ -1919,20 +1605,14 @@ class WorldV2TurnApplication:
         trace_id: str,
         correlation_id: str,
     ) -> MediaSelectionRunResult:
-        """Adapt the configured selector to the conductor's small Interface."""
-
         result = await self.drain_media_selection_once(
             logical_time=logical_time,
             trace_id=trace_id,
             correlation_id=correlation_id,
         )
         if result is None:
-            # The conductor is composed only when a selector exists.  This is
-            # an invariant breach rather than a reason to quietly skip a
-            # candidate or use a legacy image path.
             raise RuntimeError("media preview conductor lost its selection worker")
         return result
-
     async def _accept_media_preview_selection(
         self,
         *,
@@ -1941,8 +1621,6 @@ class WorldV2TurnApplication:
         trace_id: str,
         correlation_id: str,
     ) -> MediaPreviewAcceptanceOutcome | None:
-        """Translate Acceptance's durable batch into conductor semantics."""
-
         commit = await self.accept_media_selection_once(
             proposal_event_ref=proposal_event_ref,
             logical_time=logical_time,
@@ -1976,20 +1654,12 @@ class WorldV2TurnApplication:
             disposition=disposition,
             event_ids=commit.event_ids,
         )
-
     async def drain_media_preview_once(
         self,
         *,
         trace_id: str,
         correlation_id: str,
     ) -> MediaPreviewConductorResult:
-        """Advance the bounded candidate → preview-plan prefix once.
-
-        This deep scheduler seam is deliberately unavailable unless the
-        composition has injected a selector, acceptance grant/budget and a
-        durable planner together.  It neither renders nor sends media.
-        """
-
         if self._media_preview_conductor is None:
             return MediaPreviewConductorResult(
                 status="blocked",
@@ -2019,7 +1689,6 @@ class WorldV2TurnApplication:
             trace_id=trace_id,
             correlation_id=correlation_id,
         )
-
     def _accept_media_selection(
         self,
         *,
@@ -2030,13 +1699,6 @@ class WorldV2TurnApplication:
         trace_id: str,
         correlation_id: str,
     ) -> CommitResult:
-        """Pin and accept inside one synchronous ledger turn.
-
-        The cursor must be derived in the same worker turn as the pin/commit;
-        callers may therefore offload the whole method for SQLite without
-        exposing a stale cursor window across the event-loop boundary.
-        """
-
         projection = self._ledger.project()
         cursor = ProjectionCursor(
             world_revision=projection.world_revision,
@@ -2055,7 +1717,6 @@ class WorldV2TurnApplication:
             account_id=config.account_id,
             amount_limit=config.amount_limit,
         )
-
     async def expire_media_candidates_once(
         self,
         *,
@@ -2063,13 +1724,6 @@ class WorldV2TurnApplication:
         trace_id: str,
         correlation_id: str,
     ) -> MediaCandidateMaintenanceResult:
-        """Close only due, still-available candidates at the authoritative clock.
-
-        This maintenance seam cannot select a candidate or authorize media; it
-        keeps stale proposal attempts from leaving permanently available
-        aggregates in the ledger.
-        """
-
         kwargs = dict(
             logical_time=logical_time,
             actor=self._media_candidate_maintenance_actor,
@@ -2079,7 +1733,6 @@ class WorldV2TurnApplication:
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._media_candidate_maintenance.expire_once, **kwargs)
         return self._media_candidate_maintenance.expire_once(**kwargs)
-
     async def advance_life_ecology_once(
         self,
         *,
@@ -2087,13 +1740,6 @@ class WorldV2TurnApplication:
         trace_id: str,
         correlation_id: str,
     ) -> LifeEcologyRunResult:
-        """Advance the explicit, ledger-backed life ecology after one wake.
-
-        This remains a scheduler-only seam.  It is never called from inbound
-        message processing, and production publishes only source-bound media
-        candidates from durable world evidence.
-        """
-
         if self._closed or self._close_task is not None:
             return LifeEcologyRunResult(status="unavailable", reason_code="life_ecology.closing")
         if self._life_ecology is None:
@@ -2113,14 +1759,10 @@ class WorldV2TurnApplication:
             finally:
                 self._life_ecology_inflight.discard(done)
                 done.set_result(None)
-
     def event_ecology_source_taxonomy(self) -> tuple[EcologySourceTaxon, ...]:
-        """Expose source richness separately from visual declaration eligibility."""
-
         if self._media_ecology is None:
             return ()
         return self._media_ecology.discover_source_taxonomy()
-
     async def approve_media_automatic_delivery(
         self,
         *,
@@ -2129,8 +1771,6 @@ class WorldV2TurnApplication:
         correlation_id: str,
         causation_id: str,
     ) -> MediaAutomaticDeliveryApproval:
-        """Record an explicit short-lived operator exception to preview-only media."""
-
         kwargs = dict(
             approval=approval,
             trace_id=trace_id,
@@ -2140,7 +1780,6 @@ class WorldV2TurnApplication:
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._media_delivery.approve, **kwargs)
         return self._media_delivery.approve(**kwargs)
-
     async def authorize_media_delivery(
         self,
         *,
@@ -2154,8 +1793,6 @@ class WorldV2TurnApplication:
         trace_id: str,
         correlation_id: str,
     ):
-        """Authorize one approved immutable artifact; no preview auto-sends."""
-
         kwargs = dict(
             approval_id=approval_id,
             approval_revision=approval_revision,
@@ -2170,7 +1807,6 @@ class WorldV2TurnApplication:
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._media_delivery.authorize_delivery, **kwargs)
         return self._media_delivery.authorize_delivery(**kwargs)
-
     async def deliver_approved_media_once(
         self,
         *,
@@ -2185,14 +1821,12 @@ class WorldV2TurnApplication:
         correlation_id: str,
     ) -> ActionPumpResult | None:
         """Authorize one approved artifact, then drain only its Action.
-
         This is the production seam for the full media hand-off.  The
         operator approval and recipient are checked before the Action exists;
         the targeted pump then records the provider receipt and settlement is
         the only place that can derive ``MediaDeliveryShared``.  ``None`` is
         an explicit unavailable-provider result, never a simulated delivery.
         """
-
         action = await self.authorize_media_delivery(
             approval_id=approval_id,
             approval_revision=approval_revision,
@@ -2205,18 +1839,8 @@ class WorldV2TurnApplication:
             correlation_id=correlation_id,
         )
         return await self.drain_action(action.action_id)
-
     def media_preview_operator(self, *, preview_dir: Path | None = None):
-        """Return the read-only media observation service.
-
-        The service lists generated/delivered media and materializes preview
-        PNGs for human viewing.  It has no approval or veto verb: delivery is
-        decided by the world's own selection/acceptance chain plus the
-        composed auto-delivery guardrails.
-        """
-
         from .media_preview_operator import MediaPreviewOperatorService
-
         if preview_dir is None:
             return MediaPreviewOperatorService(
                 ledger=self._ledger,
@@ -2227,25 +1851,14 @@ class WorldV2TurnApplication:
             sidecar=self._media_payload_store,
             preview_dir=preview_dir,
         )
-
     async def drain_media_auto_delivery_once(
         self, *, trace_id: str, correlation_id: str
     ) -> MediaAutoDeliveryRunResult | None:
-        """Advance at most one inspection-passed preview into delivery.
-
-        This is the world-owned delivery policy seam: the send decision was
-        already made by bounded selection and Acceptance; this drain applies
-        only the deployment's operational guardrails (daily cap, minimum gap)
-        and the existing approval-gated delivery Action.  ``None`` means the
-        composition did not install an auto-delivery policy.
-        """
-
         if self._media_auto_delivery is None:
             return None
         return await self._media_auto_delivery.drain_once(
             trace_id=trace_id, correlation_id=correlation_id
         )
-
     async def drain_background_once(
         self,
     ) -> (
@@ -2260,46 +1873,29 @@ class WorldV2TurnApplication:
         | RuntimeOutcome
         | None
     ):
-        """Run one separately scheduled mental-state or memory work unit."""
-
         await self._turns.reconcile_response_expectation_assessment()
         try:
             return await self._turns.drain_background_once()
         finally:
             await self.prepare_memory_index()
-
     async def current_logical_time(self) -> datetime | None:
-        """Return the current durable logical clock through the application seam.
-
-        Platform schedulers need the previous committed logical timestamp to
-        create a valid next tick after a process restart.  Returning this one
-        scalar does not expose a ledger writer or a projection capability.
-        """
-
         projection = (
             await asyncio.to_thread(self._ledger.project)
             if self._ledger.blocks_event_loop
             else self._ledger.project()
         )
         return projection.logical_time
-
     async def action_due_projection(self):
-        """Return the read-only authority used to rebuild a process timer."""
-
         return (
             await asyncio.to_thread(self._ledger.project)
             if self._ledger.blocks_event_loop
             else self._ledger.project()
         )
-
     async def life_ecology_next_due(self):
-        """Return when the next Life consideration may run, if installed."""
-
         if self._life_ecology is None:
             return None
         from .chat_life_plan_consideration import pending_opportunities
         from .day_open_opportunity import activity_continuation_due, day_open_retry_due, day_open_reconsideration_due
-
         trigger_store = getattr(self._life_ecology, "_trigger_store", None)
         reader = getattr(trigger_store, "next_consideration_at", None)
         if self._ledger.blocks_event_loop and callable(reader):
@@ -2316,7 +1912,6 @@ class WorldV2TurnApplication:
             due = (
                 schedule.next_consideration_at if schedule is not None else projection.logical_time
             )
-
         def _collect_life_ecology_dues():
             pending_items = pending_opportunities(
                 self._ledger,
@@ -2339,7 +1934,6 @@ class WorldV2TurnApplication:
             outlook_reader = getattr(self._life_ecology, "next_outlook_due", lambda: None)
             outlook_val = outlook_reader()
             return pending_items, retry_due, reconsider_due, cont_due, outlook_val
-
         if self._ledger.blocks_event_loop:
             pending, day_open_due, reconsideration_due, continuation_due, outlook_due = (
                 await asyncio.to_thread(_collect_life_ecology_dues)
@@ -2354,61 +1948,38 @@ class WorldV2TurnApplication:
         )
         now = projection.logical_time
         if now is not None and any(item.due_at > now for item in pending):
-            # A past ready value is not a future Clock boundary. Retain its
-            # readiness at the next second rather than hiding a new plan's
-            # boundary, or postponing ready work until a much later plan.
             candidates = tuple(
                 now + timedelta(seconds=1) if item <= now else item for item in candidates
             )
         return min(candidates, default=None)
-
     def _social_initiative_compiler(self) -> SocialInitiativeCompiler:
         return SocialInitiativeCompiler(
             ledger=self._ledger,
             actor_ref=self._companion_actor_ref,
             policy=self._social_initiative_policy,
         )
-
     async def social_initiative_next_due(self):
-        """Return the next recorded initiative cadence instant, if one exists.
-
-        This is a read of already-committed draws and silent completions.  It
-        never records a new RandomAuthority decision; ``drain_proactive_once``
-        remains the only writer of that draw.
-        """
-
         projection = (
             await asyncio.to_thread(self._ledger.project)
             if self._ledger.blocks_event_loop
             else self._ledger.project()
         )
         return await self._social_initiative_compiler().peek_next_due(projection)
-
     def _private_impression_drain_policy(self) -> PrivateImpressionDrainPolicy:
         stored = getattr(self._character_interior, "_private_impression_policy", None)
         if isinstance(stored, PrivateImpressionDrainPolicy):
             return stored
         return PrivateImpressionDrainPolicy()
-
     def world_outlook_health(self):
         if self._life_ecology is None:
             return {"status": "disabled"}
         return self._life_ecology.outlook_health()
-
     async def world_stimulus_retry_next_due(self):
         reader = getattr(self._character_interior, "_world_stimulus_retry_next_due", None)
         return await reader() if callable(reader) else None
-
     async def memory_consolidation_next_due(self):
         return await self._turns.memory_consolidation_next_due()
-
     async def private_impression_next_due(self):
-        """Return when an open private-impression farm may spend its next call.
-
-        Skip reasons are host gates.  ``ask`` means the consider is already
-        due on the current cursor, so the clock must not jump.
-        """
-
         projection = (
             await asyncio.to_thread(self._ledger.project)
             if self._ledger.blocks_event_loop
@@ -2446,7 +2017,6 @@ class WorldV2TurnApplication:
             )
         if decision.reason == "daily_cap" and isinstance(projection.logical_time, datetime):
             from zoneinfo import ZoneInfo
-
             try:
                 zone = ZoneInfo(policy.local_timezone)
             except Exception:
@@ -2457,7 +2027,6 @@ class WorldV2TurnApplication:
             )
             return next_midnight.astimezone(UTC)
         return None
-
     def _last_ledger_event_created_at(self) -> datetime | None:
         connection = getattr(self._ledger, "_connection", None)
         world_id = getattr(self._ledger, "world_id", None)
@@ -2492,11 +2061,9 @@ class WorldV2TurnApplication:
         if parsed.tzinfo is None:
             return parsed.replace(tzinfo=UTC)
         return parsed
-
     def _ledger_history_generation_for_cache(self) -> int | None:
         reader = getattr(self._ledger, "verified_history_generation", None)
         return reader() if callable(reader) else None
-
     def _lookup_cadence_draw_sync(
         self,
         projection: LedgerProjection,
@@ -2527,7 +2094,6 @@ class WorldV2TurnApplication:
             ):
                 return draw
         return None
-
     def _experience_memory_decision_counts_sync(
         self,
         projection: LedgerProjection,
@@ -2561,7 +2127,6 @@ class WorldV2TurnApplication:
                 self._diag_mem_decision_cache[cache_key] = kind
             counts[kind] += 1
         return counts
-
     def _collect_diagnostics_npc_and_tail_sync(
         self,
         projection: LedgerProjection,
@@ -2604,16 +2169,7 @@ class WorldV2TurnApplication:
             last_event_created_at,
             pi_decision,
         )
-
     async def world_health_diagnostics(self) -> dict[str, object]:
-        """Return deterministic read-only liveness evidence for health checks.
-
-        The projection supplies current state; exact committed cadence draws
-        are read only to report when the next model-owned consideration is
-        due.  This seam never deliberates, draws randomness, claims work, or
-        appends ledger events.
-        """
-
         projection = (
             await asyncio.to_thread(self._ledger.project)
             if self._ledger.blocks_event_loop
@@ -2629,11 +2185,6 @@ class WorldV2TurnApplication:
             for item in proactive_processes
             if item.source_evidence_ref is not None
         }
-        # Settled public/shareable occurrences are hitch materials, not a
-        # standalone queue.  V3 reconstructs one only when an open process
-        # still points at that settlement (already counted as a pending
-        # process).  Counting every historical settlement made health look
-        # like a 20-item backlog while the compiler had nothing to mint.
         opportunity_sources: set[str] = set()
         spontaneous_candidate_due = False
         spontaneous_pending = False
@@ -2660,7 +2211,6 @@ class WorldV2TurnApplication:
                     )
                     if transition is not None:
                         opportunity_sources.add(transition.accepted_event_ref)
-
             policy = self._social_initiative_policy
             recent_contact = max(
                 (
@@ -2677,9 +2227,6 @@ class WorldV2TurnApplication:
                 < effective_contact_cooldown_seconds(projection, policy=policy)
             )
             if not contact_on_cooldown:
-                # Response expectations remain advisory model context. V3 only
-                # opens proactive consideration from real situation changes or
-                # the ambient cadence, never from an unanswered expression.
                 if projection.message_observations:
                     latest_message = projection.message_observations[-1]
                     source_ref = next(
@@ -2807,7 +2354,6 @@ class WorldV2TurnApplication:
                     )
                     if transition is not None:
                         opportunity_sources.add(transition.accepted_event_ref)
-
         latest = proactive_processes[-1] if proactive_processes else None
         last_status: str | None = latest.state if latest is not None else None
         last_reason: str | None = None
@@ -2875,9 +2421,6 @@ class WorldV2TurnApplication:
         )
         last_failure_code = active_retry.last_failure_code if active_retry is not None else None
         if active_retry is not None:
-            # Cadence recomputation can legitimately move to a later ambient
-            # epoch, but it cannot replace the deadline owned by an unresolved
-            # durable technical failure (including situation-triggered ones).
             next_consideration_at = active_retry.next_retry_at
             cadence_reason_codes = ("technical_failure:retry",)
             if active_retry.retry_process_state in {"open", "claimed"}:
@@ -2910,11 +2453,6 @@ class WorldV2TurnApplication:
                     initiative_state = "consideration_due"
                     spontaneous_pending = True
             else:
-                # peek is None both before the first cadence draw and after
-                # ambient/post-silent are honestly closed.  Clear the parallel
-                # message-formula due only in the latter case so health stops
-                # screaming consideration_overdue, while still reporting due
-                # when drain would mint if allowed to record a draw.
                 if not await self._social_initiative_compiler().unrecorded_cadence_still_open(
                     projection
                 ):
@@ -2972,9 +2510,6 @@ class WorldV2TurnApplication:
                 and audited_decision.proactive_grounding_outcome is not None
             ):
                 proactive_grounding_counts[audited_decision.proactive_grounding_outcome] += 1
-
-        # Registration and proposal/audit records prove infrastructure, not
-        # that the character has actually lived through anything.
         lived_world_event_types = (frozenset(LIFE_PAYLOAD_MODELS) | {"LifeArcChanged"}) - {
             "NpcRegistered",
             "NpcStatusChanged",
@@ -3013,10 +2548,6 @@ class WorldV2TurnApplication:
                 if last_lived_at is not None
                 else schedule.last_completed_at
             )
-        # "Starved" means not living *now* on the wall clock.  Logical time
-        # alone cannot detect today's freeze: a Life no-op advances both the
-        # cursor and last_lived_at together, so the gap stays zero while wall
-        # time runs away with overdue work unfinished.
         starved_horizon = timedelta(hours=12)
         wall_now = datetime.now(UTC)
         starved = last_lived_at is not None and (wall_now - last_lived_at) > starved_horizon
@@ -3050,7 +2581,6 @@ class WorldV2TurnApplication:
                 binding.source_kind for binding in candidate.values.source_bindings
             }:
                 memory_source_candidate_counts[source_kind] += 1
-
         def _activity_view(plan) -> dict[str, object]:
             window = plan.scheduled_window
             return {
@@ -3066,7 +2596,6 @@ class WorldV2TurnApplication:
                     else None
                 ),
             }
-
         def _latest_transitioned(status: str):
             candidates = [
                 item
@@ -3076,7 +2605,6 @@ class WorldV2TurnApplication:
             if not candidates:
                 return None
             return max(candidates, key=lambda item: item.last_transitioned_at)
-
         upcoming_planned = sorted(
             (
                 item
@@ -3085,20 +2613,12 @@ class WorldV2TurnApplication:
             ),
             key=lambda item: item.scheduled_window.opens_at,
         )
-        # The viewer-facing calendar shows every accepted plan whose window
-        # opens within the next seven days (the future author's horizon),
-        # not just the single nearest one.
         calendar_horizon = logical_time + timedelta(days=7) if logical_time is not None else None
         upcoming_calendar = [
             item
             for item in upcoming_planned
             if calendar_horizon is None or item.scheduled_window.opens_at <= calendar_horizon
         ]
-        # A bounded viewer-facing trace of the lived day: every plan whose
-        # window opened in the last 24 hours, terminal or not.  This is what
-        # lets the dashboard show "today" honestly instead of only a single
-        # latest-completed item.  Selection keeps the newest 16, but the
-        # output is chronological so the viewer reads a day, not a stack.
         recent_day_activities = tuple(
             reversed(
                 sorted(
@@ -3138,18 +2658,12 @@ class WorldV2TurnApplication:
             > 1
         }
         mechanisms = {
-            # This is deliberately a read-only projection of what reached the
-            # ledger.  It distinguishes "the mechanism has no state yet" from
-            # "the mechanism has state but its trigger is still pending".
             "current_situation": {
                 "logical_time": (logical_time.isoformat() if logical_time is not None else None),
                 "active_activity_count": len(active_plans),
                 "active_activity_kinds": sorted({item.activity_kind for item in active_plans}),
                 "planned_activity_count": plans_by_status.get("planned", 0),
                 "paused_activity_count": plans_by_status.get("paused", 0),
-                # Viewer-facing factual life state: what she is doing right
-                # now, what is scheduled next, and what she finished last.
-                # These are exact ledger projections, never model guesses.
                 "active_activities": [_activity_view(item) for item in active_plans],
                 "next_planned_activity": (
                     _activity_view(upcoming_planned[0]) if upcoming_planned else None
@@ -3257,8 +2771,6 @@ class WorldV2TurnApplication:
             },
             "expression_retry": expression_retry,
         }
-        # Per-item viewer detail (bounded lists, clipped text), recall health,
-        # and private-impression gate were collected off-loop above.
         mechanisms["affect"].update(details["affect"])
         mechanisms["memory"].update(details["memory"])
         mechanisms["relationship"].update(details["relationship"])
@@ -3336,53 +2848,29 @@ class WorldV2TurnApplication:
             "recall_semantic": recall_semantic,
             "mechanisms": mechanisms,
         }
-
     def dashboard_character_interior_health(self) -> dict[str, object]:
-        """Read only the process-local CharacterInterior composition state."""
-
         return dict(self._character_interior.runtime_health())
-
     def dashboard_expression_episode_health(self) -> dict[str, object]:
-        """Read process-local expression mode and diagnostics without ledger IO."""
-
         return dict(self._turns.expression_episode_diagnostics())
-
     def dashboard_semantic_recall_health(self) -> dict[str, object]:
-        """Read the current recall coordinator/sidecar state, when composed."""
-
         if self._recall_coordinator is None:
             return {"enabled": False}
         return {**self._recall_coordinator.semantic_health(),
             "maintenance": (self._memory_index_maintenance.health()
                             if self._memory_index_maintenance is not None else {"status": "disabled"})}
-
     async def dashboard_home_snapshot(
         self,
         runtime_observation: DashboardRuntimeObservation | None = None,
         *, week=None, page=None,
     ) -> DashboardHomeSnapshot:
-        """Return the fixed private Dashboard contract from the owning ledger."""
-
         return await self._dashboard_home.capture(runtime_observation, week=week, **({"page": page} if page is not None else {}))
-
     def _mechanism_detail_sections(self, projection) -> dict[str, dict[str, object]]:
-        """Compile bounded per-item mechanism detail for the viewer dashboard.
-
-        Everything here is a read of committed authority (projection entities,
-        the fact-recall closure, and immutable content-store bytes).  Nothing
-        deliberates, draws, or writes; texts are clipped so the health payload
-        stays small.
-        """
-
         def _clip(text: str, limit: int = 80) -> str:
             text = text.strip()
             return text if len(text) <= limit else text[: limit - 1] + "…"
-
         def _iso(value) -> str | None:
             return value.isoformat() if isinstance(value, datetime) else None
-
         logical_time = projection.logical_time
-
         episodes = [
             {
                 "status": episode.status,
@@ -3420,7 +2908,6 @@ class WorldV2TurnApplication:
             }
             for reading in phase_readings[:8]
         ]
-
         active_facts = tuple(
             sorted(
                 (item for item in projection.facts if item.values.status == "active"),
@@ -3447,7 +2934,6 @@ class WorldV2TurnApplication:
             }
             for fact in active_facts
         ]
-
         memory_items = []
         for candidate in sorted(
             (
@@ -3492,7 +2978,6 @@ class WorldV2TurnApplication:
                     "updated_at": _iso(candidate.updated_at),
                 }
             )
-
         hypothesis_meanings = {
             (appraisal.appraisal_id, hypothesis.hypothesis_id): hypothesis.meaning
             for appraisal in projection.appraisals
@@ -3574,7 +3059,6 @@ class WorldV2TurnApplication:
                 else None
             ),
         }
-
         aspirations = [
             {
                 "text": _clip(item.text),
@@ -3588,7 +3072,6 @@ class WorldV2TurnApplication:
                 reverse=True,
             )[:8]
         ]
-
         user_state = None
         if projection.relationship_states:
             user_candidates = [
@@ -3643,7 +3126,6 @@ class WorldV2TurnApplication:
                 protagonist_actor_ref=self._companion_actor_ref,
             )[:8]
         ]
-
         recent_experiences = []
         for experience in sorted(
             projection.experiences,
@@ -3676,7 +3158,6 @@ class WorldV2TurnApplication:
                 }
             )
         recent_experiences.reverse()
-
         return {
             "affect": {"episodes": episodes, "change_phases": change_phases},
             "memory": {"facts": facts, "candidates": memory_items},
@@ -3688,27 +3169,10 @@ class WorldV2TurnApplication:
                 "reflection": reflection_health,
             },
         }
-
     async def maintain_wal_once(self) -> SQLiteWalMaintenanceResult:
-        """Run one bounded SQLite WAL maintenance pass off the event loop.
-
-        This is scheduler upkeep only.  It never participates in an inbound
-        reply and does not mutate World authority; passive checkpointing merely
-        compacts already-committed WAL frames.
-        """
-
         return await asyncio.to_thread(self._ledger.maintain_wal_if_needed)
-
     def export_replay_evidence(self) -> ReplayEvidence:
-        """Export a cursor-consistent, read-only replay snapshot for evaluation.
-
-        Hosts and offline scenario runners need evidence, not ledger mutation
-        access.  Keeping this operation on the application seam preserves the
-        invariant that platform-facing code never writes through the ledger.
-        """
-
         return self._ledger.export_replay_evidence()
-
     def _close_stores(self) -> None:
         if self._closed:
             return
@@ -3729,17 +3193,11 @@ class WorldV2TurnApplication:
         self._expression_payload_store.close()
         self._media_payload_store.close()
         self._ledger.close()
-
     def close(self) -> None:
-        """Close persistent stores for synchronous/offline composition users."""
-
         if self._life_ecology_inflight:
             raise RuntimeError("life ecology is running; await application.aclose()")
         self._close_stores()
-
     async def aclose(self) -> None:
-        """Join detached deliberation work before closing its shared resources."""
-
         close_task = self._close_task
         if close_task is None:
             close_task = asyncio.create_task(
@@ -3748,7 +3206,6 @@ class WorldV2TurnApplication:
             )
             self._close_task = close_task
         await asyncio.shield(close_task)
-
     async def _aclose_owned(self) -> None:
         if self._life_ecology_inflight:
             await asyncio.gather(*(asyncio.shield(f) for f in tuple(self._life_ecology_inflight)))
@@ -3780,7 +3237,6 @@ class WorldV2TurnApplication:
             self._close_stores()
         if close_failures:
             raise close_failures[0]
-
     async def _close_stores_after_quiescence(
         self,
         waiters: tuple[Awaitable[None], ...],
@@ -3789,27 +3245,18 @@ class WorldV2TurnApplication:
             await asyncio.gather(*waiters, return_exceptions=True)
         finally:
             self._close_stores()
-
     @staticmethod
     def _observe_deferred_store_close(task: asyncio.Task[None]) -> None:
         if not task.cancelled():
             task.exception()
-
     @property
     def shutdown_pending_task_count(self) -> int:
-        """Whether shared stores remain leased to detached deliberation work."""
-
         task = self._deferred_store_close_task
         return int(task is not None and not task.done())
-
     async def wait_for_shutdown_quiescence(self) -> None:
-        """Wait until any deferred deliberation lease has released the stores."""
-
         task = self._deferred_store_close_task
         if task is not None:
             await asyncio.shield(task)
-
-
 def build_sqlite_world_v2_turn_application(
     *,
     path: str | Path,
@@ -3838,26 +3285,14 @@ def build_sqlite_world_v2_turn_application(
     projection_authority: ProjectionAuthority | None = None,
     latency_recorder: ProductionLatencyRecorder | None = None,
 ) -> WorldV2TurnApplication:
-    """Build one durable v2 chat lane without importing the legacy application.
-
-    Bootstrap is idempotent and configures the sole ledger-owned chat budget
-    before any message can be ingested.  The platform receives only immutable
-    dispatch requests; it never receives a runtime or ledger writer.
-    """
     if type(config.visible_source_review_required) is not bool:
         raise TypeError("visible source review deployment must be explicit boolean")
     if config.visible_source_review_required:
         config = replace(config, expression_episode_mode="off")
-
-
     if config.media_continuation is not None and media_transport is None:
         raise ValueError("media continuation composition requires durable media transport")
     if config.media_auto_delivery is not None and config.media_continuation is None:
         raise ValueError("media auto-delivery requires the render/inspection continuation")
-    # Ordinary inbound semantics have one public author operation.  The
-    # returned Deliberation port calls CharacterInterior.consider and carries
-    # Expression + Appraisal/Affect in one cursor-pinned DecisionProposal.
-    # No Appraisal/Affect/relationship role adapter is extracted here.
     inbound_model = compose_character_interior_inbound_deliberation(
         interior=character_interior,
         world_id=config.world_id,
@@ -3867,10 +3302,6 @@ def build_sqlite_world_v2_turn_application(
     has_proactive_author = "proactive_contact" in set(
         character_interior.runtime_health()["purpose_faculties"]
     )
-    # CharacterInterior always owns the protagonist's life faculty, including
-    # deployments that do not enable open-life development.  Only a supplied
-    # World Author activates that lane; an idle character faculty is not a
-    # second/partial composition path.
     open_life_requested = life_world_author_model is not None
     if open_life_requested and config.life_ecology is None:
         raise ValueError("open life development requires Life Ecology")
@@ -3882,9 +3313,6 @@ def build_sqlite_world_v2_turn_application(
         raise ValueError(
             "life-development World Author source rewrite requires open life development"
         )
-    # Refuse to start when the vertical registry and the scattered process-kind
-    # enumerations disagree: a missing reviewer/owner must fail here by name,
-    # not surface later as an Opened-only trigger backlog in the ledger.
     assert_bounded_vertical_coverage()
     build_started = time.perf_counter()
     issuer = AcceptedLedgerBatchIssuer()
@@ -3901,11 +3329,9 @@ def build_sqlite_world_v2_turn_application(
         (time.perf_counter() - build_started) * 1000,
     )
     life_content_store = SQLiteImmutableLifeContentStore(path=str(path), world_id=config.world_id)
-
     def read_private_reflection_content(content_ref: str) -> str | None:
         stored = life_content_store.read_exact(content_ref=content_ref)
         return stored.text if stored is not None else None
-
     expression_payload_store = SQLiteImmutableExpressionPayloadStore(
         path=str(path), world_id=config.world_id
     )
@@ -3933,7 +3359,6 @@ def build_sqlite_world_v2_turn_application(
         semantic_embedding=cached_semantic_embedding,
     )
     from .recall_corpus import RecallCorpusCompiler
-
     recall_coordinator = RecallCoordinator(
         index=recall_index,
         corpus=RecallCorpusCompiler(
@@ -3942,9 +3367,6 @@ def build_sqlite_world_v2_turn_application(
         ),
         semantic_embedding=cached_semantic_embedding,
     )
-    # CharacterInterior binds its private selective-recall Faculty when the
-    # ledger-backed runtime effects are composed below.  The application never
-    # receives the underlying expression/appraisal adapters.
     _LOG.warning(
         "world v2 application sidecars ready world=%s duration_ms=%.1f",
         config.world_id,
@@ -3953,7 +3375,6 @@ def build_sqlite_world_v2_turn_application(
     world_outlook = None
     try:
         if warm_semantic_recall:
-            # Optional bootstrap work uses the same durable budget/cache as recall.
             warm_semantic_recall_embedding(cached_semantic_embedding)
         occurrence_content = OccurrenceContentCoordinator(ledger=ledger, store=life_content_store)
         perception_dependencies = (perception_input_source, perception_transport)
@@ -4031,7 +3452,6 @@ def build_sqlite_world_v2_turn_application(
         )
         if config.reviewed_prehistory is not None:
             from .character_prehistory_runtime import PrehistoryArchiveRuntime
-
             history = PrehistoryArchiveRuntime(ledger=ledger, owner_actor_ref=config.companion_actor_ref)
             install = (history.install_compiled if isinstance(config.reviewed_prehistory, CompiledPrehistoryArchive)
                        else history.install_reviewed)
@@ -4054,11 +3474,6 @@ def build_sqlite_world_v2_turn_application(
             config.world_id,
             (time.perf_counter() - build_started) * 1000,
         )
-        # Background appraisal/relationship/proactive turns are triggered by
-        # domain events rather than the original Observation, so their scope
-        # cannot be rediscovered from the current trigger.  Legacy hosts whose
-        # reply target is already a canonical actor retain that as the safe
-        # fallback; transports such as QQ must provide the distinct counterpart.
         relevance_scope = ContextRelevanceScope(
             actor_ref=config.companion_actor_ref,
             related_subject_refs=(config.counterpart_actor_ref or config.reply_target,),
@@ -4080,11 +3495,6 @@ def build_sqlite_world_v2_turn_application(
             life_content_store=life_content_store,
             perception_result_reader=perception_transport,
             expression_payload_store=expression_payload_store,
-            # Immediate interaction appraisal may use the paired cognition
-            # adapter that also owns the eventual expression.  Its Context
-            # must therefore prepare the same cursor-pinned recall corpus as
-            # the reply lane; otherwise a character-chosen recall during the
-            # paired call has no index despite having a valid Capsule.
             recall_coordinator=recall_coordinator,
             biographical_catalog=biographical_context_catalog,
             biographical_timezone_name=(
@@ -4109,18 +3519,8 @@ def build_sqlite_world_v2_turn_application(
         )
         if memory_index_maintenance is not None:
             memory_index_maintenance.advance_once()
-        # Both lanes read the same pinned sources. Share resolution (including
-        # the recall snapshot/prefetch), while keeping their budgets independent.
         chat_capsules = capsules.with_policy(
             ContextCapsuleBudgetPolicy(
-                # Preserve dialogue/world/affect continuity even when their
-                # complete proof envelopes coincide.  Chat still trims low-
-                # value capability and accounting slices below.
-                #
-                # 100k: Present keeps ~40 dialogue rounds plus memory and diary
-                # instead of evicting facts behind a thin 32k/40k envelope.
-                # The provider prompt is the compacted chat view; this bound
-                # is the internal verified capsule.
                 hard_max_characters=PRESENT_CAPSULE_HARD_MAX_CHARACTERS,
                 available_capabilities=SliceBudget(
                     max_items=4, max_fields=48, max_characters=1_200
@@ -4135,10 +3535,6 @@ def build_sqlite_world_v2_turn_application(
             lane_id="chat_reply",
             router=router,
             main_model=inbound_model,
-            # The port fills the one second-provider slot only when the
-            # deployment enables the speculative hedge; the failure-recovery
-            # lane stays disabled either way, because `recover` is the
-            # separately configured fallback role model.
             quick_recovery=inbound_model if config.speculative_hedge_enabled else None,
             main_timeout_seconds=config.interactive_turn_budget_policy.total_seconds,
             quick_timeout_seconds=min(config.interactive_turn_budget_policy.total_seconds, 30.0),
@@ -4153,13 +3549,8 @@ def build_sqlite_world_v2_turn_application(
             deliberation=chat_deliberation,
             companion_actor_ref=config.companion_actor_ref,
             latency_recorder=latency,
-            # Expression should feel whether she is departing from or
-            # returning toward baseline (Change Phase), advisory only.
             change_phase_advisory=True,
-            # And how close she currently is to each registered NPC, derived
-            # from committed shared history.
             npc_relationship_advisory=True,
-            # A pending shared_private invitation she may still need to voice.
             shared_private_invitation_advisory=True,
             pending_expectation_advisory=True,
             recorded_cadence_mode=config.recorded_cadence_mode,
@@ -4181,10 +3572,6 @@ def build_sqlite_world_v2_turn_application(
             actor=config.companion_actor_ref,
             source=config.social_action_worker_owner,
         )
-        # One audited inbound DecisionProposal is consumed by the existing
-        # deterministic Appraisal/Affect authorities.  There is no second
-        # interaction-appraisal PinnedTurn and no background role call for the
-        # same Observation.
         appraisal_acceptance = AppraisalAcceptanceRuntime(
             ledger=ledger,
             batch_issuer=issuer,
@@ -4238,10 +3625,6 @@ def build_sqlite_world_v2_turn_application(
             affect_acceptance=affect_acceptance,
             actor=config.affect_settlement_owner,
         )
-        # The canonical subjective_relationship facet participates in the
-        # inbound role call. A second relationship model must not reinterpret
-        # that same Observation. Existing accepted relationship signals still
-        # use the deterministic adjustment authority below.
         relationship_compiler = RelationshipProposalCompiler(ledger=ledger)
         relationship_acceptance = RelationshipAcceptanceRuntime(
             ledger=ledger,
@@ -4515,10 +3898,6 @@ def build_sqlite_world_v2_turn_application(
             relationship_adjustment_worker=relationship_adjustment_worker,
             action_executor=action_executor,
             action_pump_owner=config.action_pump_owner,
-            # Planning settles a MediaPlan/NotRenderable domain result in one
-            # receipt-bound batch.  Its dedicated scheduler is the only
-            # executor permitted to take these Actions; generic delivery must
-            # not hand their snapshot bytes to a render/provider transport.
             action_pump_excluded_kinds=frozenset({"media_planning"}),
             social_action_worker=social_action_worker,
             perception_owner=(
@@ -4680,9 +4059,6 @@ def build_sqlite_world_v2_turn_application(
                 ledger=ledger,
                 content_store=life_content_store,
                 occurrence_content=occurrence_content,
-                # This author speaks as the selected NPC, not as the
-                # protagonist.  Keep the low-cost NPC actor outside the
-                # protagonist's private CharacterInterior.
                 actor_model=npc_actor_model,
                 world_author=life_world_author_model,
                 protagonist_actor_ref=config.companion_actor_ref,
@@ -4710,7 +4086,6 @@ def build_sqlite_world_v2_turn_application(
             from .world_outlook_execution import WorldOutlookExecutor
             from .npc_identity_view import npc_identity_views
             from .life_development_capability import active_capability_npc_refs
-
             world_outlook = WorldOutlookRuntime(
                 ledger=ledger, content_store=life_content_store,
                 rolling_planning=True,
@@ -4888,8 +4263,6 @@ def build_sqlite_world_v2_turn_application(
         media_payload_store.close()
         ledger.close()
         raise
-
-
 def build_platform_action_executor(
     *,
     ledger: SQLiteWorldLedger,
@@ -4898,8 +4271,6 @@ def build_platform_action_executor(
     media_payload_store: SQLiteImmutableMediaPayloadStore | None = None,
     latency_recorder: ProductionLatencyRecorder | None = None,
 ) -> ActionExecutor:
-    """Bind the platform executor to a read-only accepted-payload capability."""
-
     payloads = LedgerAuthorizedPayloadReader(
         ledger=ledger, expression_payload_store=expression_payload_store
     )
@@ -4911,8 +4282,6 @@ def build_platform_action_executor(
     return PlatformActionExecutor(
         payloads=payloads, transport=transport, latency_recorder=latency_recorder
     )
-
-
 def _parse_trace_time(value: object) -> datetime | None:
     if not isinstance(value, str):
         return None
@@ -4923,8 +4292,6 @@ def _parse_trace_time(value: object) -> datetime | None:
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         return None
     return parsed
-
-
 def _bootstrap(
     *,
     ledger: SQLiteWorldLedger,
@@ -5187,8 +4554,6 @@ def _bootstrap(
         expected_world_revision=projection.world_revision,
         expected_deliberation_revision=projection.deliberation_revision,
     )
-
-
 def _bootstrap_event(
     *,
     config: WorldV2TurnApplicationConfig,
@@ -5221,8 +4586,6 @@ def _bootstrap_event(
         idempotency_key=idempotency_key or f"world-v2:bootstrap:{event_type}:{digest}",
         payload=payload,
     )
-
-
 __all__ = [
     "LifeEcologyComposition",
     "MediaAutoDeliveryComposition",

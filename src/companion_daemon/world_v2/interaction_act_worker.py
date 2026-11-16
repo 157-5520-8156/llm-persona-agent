@@ -1,10 +1,6 @@
-"""Provider-free settlement of audited, role-authored interaction acts."""
-
 from __future__ import annotations
-
 import json
 from typing import Literal
-
 from .interaction_act_acceptance_manifest import (
     INTERACTION_ACT_ACCEPTANCE_MANIFEST_VERSION,
     InteractionActAcceptanceManifest,
@@ -22,27 +18,17 @@ from .proposal_envelope import DecisionProposal
 from .schema_core import FrozenModel
 from .schemas import CommitResult, ProjectionCursor
 from .stale_proposal_settlement import settle_stale_typed_proposal
-
-
 class InteractionActWorkerError(ValueError):
-    """Stable technical or authority failure during background settlement."""
-
     def __init__(self, code: str) -> None:
         self.code = f"interaction_act_worker.{code}"
         super().__init__(self.code)
-
-
 class InteractionActWorkResult(FrozenModel):
     status: Literal["accepted", "stale"] = "accepted"
     source_proposal_id: str
     typed_proposal_id: str
     compile_commit: CommitResult
     acceptance_commit: CommitResult
-
-
 class InteractionActWorker:
-    """Compile and atomically accept at most one immutable interaction act."""
-
     def __init__(
         self,
         *,
@@ -63,11 +49,9 @@ class InteractionActWorker:
         self._acceptance = acceptance
         self._actor = actor
         self._source = source
-
     @property
     def ledger(self) -> LedgerPort:
         return self._ledger
-
     async def drain_one(self) -> InteractionActWorkResult | None:
         projection = self._ledger.project()
         current_cursor = ProjectionCursor(
@@ -188,7 +172,6 @@ class InteractionActWorker:
                 acceptance_commit=accepted,
             )
         return None
-
     def _stale_candidate(
         self,
         *,
@@ -220,7 +203,6 @@ class InteractionActWorker:
                 raise InteractionActWorkerError("stale_candidate_event_missing")
             return candidate, located[0], located[1]
         return None
-
     def _has_accepted_descendant(
         self,
         *,
@@ -230,8 +212,6 @@ class InteractionActWorker:
         change,
         cursor: ProjectionCursor,
     ) -> bool:
-        """Reprove one accepted typed descendant without re-running the compiler."""
-
         expected_change_hash = canonical_interaction_act_change_hash(change)
         for decision in projection.acceptance_decisions:
             if (
@@ -329,11 +309,8 @@ class InteractionActWorker:
                 raise InteractionActWorkerError("accepted_descendant_mismatch")
             return True
         return False
-
     @staticmethod
     def _has_terminal_delivered_expression(*, projection, proposal_id: str) -> bool:
-        """Cheap readiness filter; the compiler re-proves the exact closure."""
-
         plans = tuple(
             item
             for item in projection.expression_plans
@@ -368,8 +345,6 @@ class InteractionActWorker:
                     ):
                         return True
         return False
-
-
 __all__ = [
     "InteractionActWorker",
     "InteractionActWorkerError",

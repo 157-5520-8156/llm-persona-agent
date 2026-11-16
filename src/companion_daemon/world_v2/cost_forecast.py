@@ -1,12 +1,7 @@
-"""Descriptive instance cost forecasts, independent of spend admission policy."""
-
 from __future__ import annotations
-
 import math
 from datetime import datetime, timezone
 from typing import Literal, TypedDict
-
-
 class CostForecast(TypedDict):
     target_monthly_cny: float
     month_settled_cny: float
@@ -18,8 +13,6 @@ class CostForecast(TypedDict):
     projection_status: Literal["available", "insufficient_history"]
     forecast_pressure_threshold_percent: int
     projection_method: str
-
-
 def forecast_monthly_cost(
     *,
     now: datetime,
@@ -29,19 +22,6 @@ def forecast_monthly_cost(
     last24h_settled_cny: float,
     target_monthly_cny: float = 100.0,
 ) -> CostForecast:
-    """Extrapolate observed current-month settled spend, adding pending once.
-
-    The caller supplies one consistent instance-wide accounting snapshot. Pending
-    means all unfinalized cost exposure, including held unknown bills, not just
-    actively running calls. The design target is not the configured hard spend cap.
-
-    Observation begins at the later of UTC month start and the earliest durable
-    usage/reservation timestamp. Fewer than 24 observed hours leaves the forecast
-    unavailable. Otherwise its settled-spend rate continues until the next UTC
-    month; pre-installation days are never treated as zero-spend observations.
-    Known exposure can still raise pressure before a forecast is available.
-    This neither prices calls nor authorizes changes to character behavior.
-    """
     for field, value in (
         ("month_settled_cny", month_settled_cny),
         ("pending_cny", pending_cny),

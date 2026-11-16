@@ -1,9 +1,3 @@
-"""Role-selected continuations/revisions using the existing Plan and audit ledger.
-
-No semantic matching: targets are explicit IDs at exact accepted heads. A revision
-abandons its predecessor and creates one linked version after its durable role audit.
-"""
-
 from types import SimpleNamespace
 import json
 from .world_life_intent_contract import (
@@ -15,31 +9,24 @@ from .world_life_intent_contract import (
 from .schemas import PlanStateProjection, WorldEvent, EvidenceRef, validate_plan_authority_state
 from .world_life_intent_runtime import _digest
 from .role_life_intent_reader import RoleLifeIntentActivityReader
-
 SOURCE = "world-v2:world-plan-response"
 PREFIX = "event:world-plan-response:"
 POLICY = "policy:world-plan-response.1"
-
-
 def reader_for(ledger, actor_ref, content_store=None):
     from .chat_life_intent_runtime import ChatLifeIntentRuntime, CompositeActivityPlanMaterialReader
     from .day_open_life_intent_runtime import DayOpenLifeIntentRuntime
     from .world_life_intent_runtime import WorldLifeIntentRuntime
-
     readers = tuple(
         cls(ledger=ledger, owner_actor_ref=actor_ref)
         for cls in (WorldLifeIntentRuntime, ChatLifeIntentRuntime, DayOpenLifeIntentRuntime)
     )
     if content_store is not None:
         from .life_development_runtime import LifeDevelopmentProposalReader
-
         readers = (
             *readers,
             LifeDevelopmentProposalReader(ledger=ledger, content_store=content_store),
         )
     return CompositeActivityPlanMaterialReader(*readers, RolePlanResponseReader(ledger=ledger))
-
-
 def capability(*, state, actor_ref, source_refs, reader):
     plans = []
     pending = {key for key, _ in state.pending_plan_responses}
@@ -82,11 +69,8 @@ def capability(*, state, actor_ref, source_refs, reader):
         "plans": plans,
         "operations": ["continue", "revise", "end"],
     }
-
-
 def validate_choice(choice, offered):
     from collections.abc import Mapping
-
     validate_capability(offered)
     if (
         not isinstance(offered, Mapping)
@@ -98,12 +82,9 @@ def validate_choice(choice, offered):
         or choice.plan_id not in {p["plan_id"] for p in offered["plans"]}
     ):
         raise ValueError("plan_response must select one exact offered own Plan and settled source")
-
-
 def validate_capability(offered):
     from collections.abc import Mapping
     from .day_open_life_intent_contract import ExistingDayOpenPlan
-
     if (
         not isinstance(offered, Mapping)
         or set(offered) != {"contract", "source_event_refs", "plans", "operations"}
@@ -115,18 +96,11 @@ def validate_capability(offered):
         raise ValueError("Plan management capability is invalid")
     for plan in offered["plans"]:
         ExistingDayOpenPlan.model_validate_json(json.dumps(dict(plan)))
-
-
 def receipt_id(proposal_id):
     return PREFIX + _digest(proposal_id)
-
-
 def replacement_id(world_id, actor_ref, proposal_id, old_plan_id):
     from .world_life_intent_runtime import PLAN_PREFIX
-
     return PLAN_PREFIX + _digest([world_id, actor_ref, proposal_id, old_plan_id])
-
-
 def receipt_payload(proposal_id, change, value):
     return WorldPlanResponseRecordedPayload(
         proposal_id=proposal_id,
@@ -136,8 +110,6 @@ def receipt_payload(proposal_id, change, value):
         operation=value.operation,
         response_hash=_digest(value.model_dump(mode="json")),
     )
-
-
 _TARGET_MUTABLE = (
     "entity_revision",
     "status",
@@ -145,8 +117,6 @@ _TARGET_MUTABLE = (
     "terminal_reason_ref",
     "authority_origin",
 )
-
-
 def _target_snapshot(plan):
     body = plan.model_dump(mode="json")
     return {
@@ -155,8 +125,6 @@ def _target_snapshot(plan):
         "state_hash": _digest(body),
         **{key: body[key] for key in _TARGET_MUTABLE},
     }
-
-
 def _expected_target(state, value):
     if value.author_purpose is None:
         return PlanStateProjection.model_validate_json(value.expected_plan_json)
@@ -175,14 +143,11 @@ def _expected_target(state, value):
     if _digest(expected.model_dump(mode="json")) != target["state_hash"]:
         raise ValueError("Role Plan target hash differs from its exact accepted version")
     return expected
-
-
 def _derive(*, state, world_id, proposal_id, owner_actor_ref, current=True):
     from .world_stimulus_choice_authority import (
         read_world_stimulus_choice_authority,
         world_stimulus_source_origin,
     )
-
     audit = next((x for x in state.proposal_audits if x.proposal_id == proposal_id), None)
     if audit is None:
         raise ValueError("proposal_missing")
@@ -211,7 +176,6 @@ def _derive(*, state, world_id, proposal_id, owner_actor_ref, current=True):
     expected = _expected_target(state, value)
     origin = expected.authority_origin
     from .projection_lookup import lookup_first
-
     head_ref = (
         lookup_first(
             state.committed_world_event_refs,
@@ -293,11 +257,8 @@ def _derive(*, state, world_id, proposal_id, owner_actor_ref, current=True):
         error_type=ValueError,
     )
     return value, change, expected, source, WorldLifeIntentOrigin(**origin_value)
-
-
 def derive_replacement(*, state, world_id, proposal_id, owner_actor_ref):
     from .world_life_intent_runtime import make_world_life_plan
-
     value, change, expected, source, origin = _derive(
         state=state,
         world_id=world_id,
@@ -341,10 +302,7 @@ def derive_replacement(*, state, world_id, proposal_id, owner_actor_ref):
         supersedes_plan_id=old.plan_id,
         plan_id=replacement_id(world_id, owner_actor_ref, proposal_id, old.plan_id),
     )
-
-
 def build_events(*, decision, state, model_event, proposal_event):
-    """Prospective event values; the ordinary reducers re-prove the complete batch."""
     from .life_events import ActivityTransitionPayload
     from .world_stimulus_choice_authority import (
         WorldStimulusChoiceAuthority,
@@ -352,7 +310,6 @@ def build_events(*, decision, state, model_event, proposal_event):
     )
     from .proposal_audit_schemas import RecordedModelResultAudit
     from .world_life_intent_runtime import make_world_life_plan, EVENT_PREFIX, PLAN_PREFIX
-
     change = next(x for x in decision.proposed_changes if x.kind == "world_plan_response")
     value = WorldPlanResponsePayload.model_validate_json(change.payload.canonical_json)
     plan = _expected_target(state, value)
@@ -363,10 +320,8 @@ def build_events(*, decision, state, model_event, proposal_event):
         raise ValueError("plan_response head changed before atomic audit submission")
     actor = value.actor_ref
     now = state.logical_time
-
     def event(identifier, kind, payload, cause, source_name=SOURCE):
         from .event_identity import domain_idempotency_key
-
         body = payload.model_dump(mode="json")
         return WorldEvent.from_payload(
             schema_version="world-v2.1",
@@ -386,7 +341,6 @@ def build_events(*, decision, state, model_event, proposal_event):
             or identifier,
             payload=body,
         )
-
     receipt = event(
         receipt_id(decision.proposal_id),
         "WorldPlanResponseRecorded",
@@ -397,7 +351,6 @@ def build_events(*, decision, state, model_event, proposal_event):
     if value.operation == "continue":
         return tuple(events)
     from .plan_evidence import canonical_plan_evidence_hash
-
     evidence = (
         EvidenceRef(
             ref_id=plan.plan_id,
@@ -489,7 +442,6 @@ def build_events(*, decision, state, model_event, proposal_event):
             plan_id=replacement_id(state.world_id, actor, decision.proposal_id, plan.plan_id),
         )
         from .world_life_intent_runtime import SOURCE as INTENT_SOURCE
-
         events.append(
             event(
                 EVENT_PREFIX + payload.plan.plan_id.removeprefix(PLAN_PREFIX),
@@ -500,16 +452,8 @@ def build_events(*, decision, state, model_event, proposal_event):
             )
         )
     return tuple(events)
-
-
 def commit_response(*, ledger, decision, audit_events, cursor):
-    """Keep the existing separate audit commit, with no interleaving Plan edit.
-
-    No lock is held during model work. Both short commits use the same ledger
-    sequence lock; restart recovery reuses the exact paid audit and receipt.
-    """
     from .schemas import ProjectionCursor
-
     with ledger.serialized_commit_sequence():
         existing = [ledger.lookup_event_commit(e.event_id) for e in audit_events]
         if any(existing):
@@ -542,8 +486,6 @@ def commit_response(*, ledger, decision, audit_events, cursor):
             ),
             commit_id="commit:world-plan-response:effect:" + _digest(decision.proposal_id),
         )
-
-
 def validate_receipt(*, state, event, payload):
     value, change, *_ = _derive(
         state=state,
@@ -564,8 +506,6 @@ def validate_receipt(*, state, event, payload):
         or event.logical_time != state.logical_time
     ):
         raise ValueError("World Plan response receipt differs from its exact role choice")
-
-
 def validate_end(*, state, event, payload):
     identifier = payload.world_plan_response_proposal_id
     if identifier is None:
@@ -593,13 +533,9 @@ def validate_end(*, state, event, payload):
         != _digest(receipt_payload(identifier, change, value).model_dump(mode="json"))
     ):
         raise ValueError("Plan end is not the selected current role response")
-
-
 def reserve_response(*, state, world_id, proposal_id):
-    """A durable accepted choice owns its head until its exact effect recovers."""
     from .projection_lookup import lookup_first
     from .proposal_envelope import validate_proposal_envelope
-
     audit = lookup_first(state.proposal_audits, "proposal_id", proposal_id)
     decision = validate_proposal_envelope(json.loads(audit.proposal_json))
     changes = [c for c in decision.proposed_changes if c.kind == "world_plan_response"]
@@ -625,15 +561,12 @@ def reserve_response(*, state, world_id, proposal_id):
             "pending_plan_responses": (*state.pending_plan_responses, (value.plan_id, proposal_id))
         }
     )
-
-
 def recover_response(*, ledger, audit):
     if ledger.lookup_event_commit(receipt_id(audit.proposal_id)) is not None:
         return
     from .proposal_envelope import validate_proposal_envelope
     from .projection_lookup import lookup_first
     from .schemas import ProjectionCursor
-
     current = ledger.project()
     model = lookup_first(current.model_result_audits, "model_result_ref", audit.model_result_ref)
     if model is None:
@@ -652,12 +585,9 @@ def recover_response(*, ledger, audit):
             ledger_sequence=current.ledger_sequence,
         ),
     )
-
-
 def _read_role_authority(state, world_id, proposal_id, actor_ref):
     from .proposal_envelope import DecisionProposal, validate_proposal_envelope
     from .proposal_audit_schemas import RecordedModelResultAudit
-
     audit = next(x for x in state.proposal_audits if x.proposal_id == proposal_id)
     proposal = validate_proposal_envelope(json.loads(audit.proposal_json))
     model = next(
@@ -709,15 +639,12 @@ def _read_role_authority(state, world_id, proposal_id, actor_ref):
     ):
         raise ValueError("Role Plan operation lacks original protagonist authorship")
     return SimpleNamespace(proposal=proposal, audit=audit, model=model, lineage=lineage)
-
-
 def _role_origin(state, authority, value, change):
     if value.author_purpose == "world_stimulus_appraisal":
         from .world_stimulus_choice_authority import (
             read_world_stimulus_choice_authority,
             world_stimulus_source_origin,
         )
-
         proven = read_world_stimulus_choice_authority(
             state=state,
             world_id=authority.lineage.causal_world_id,
@@ -791,17 +718,12 @@ def _role_origin(state, authority, value, change):
         snapshot_id=lineage.snapshot_id,
         snapshot_hash=lineage.snapshot_hash,
     )
-
-
 ROLE_PLAN_PREFIX = "plan:role-life-intent:"
 ROLE_EVENT_PREFIX = "event:role-life-intent:"
-
-
 def _role_replacement(value, change, old, origin, receipt, actor_ref, world_id):
     from datetime import timedelta
     from .life_events import ActivityPlannedPayload
     from .schemas import DueWindow
-
     identity = _digest([world_id, actor_ref, origin.proposal_id, old.plan_id])
     intent = value.replacement
     starts = origin.selected_at + timedelta(seconds=intent.start_after_seconds)
@@ -836,8 +758,6 @@ def _role_replacement(value, change, old, origin, receipt, actor_ref, world_id):
         plan=plan,
         role_response_proposal_id=origin.proposal_id,
     ), intent
-
-
 def validate_role_replacement(*, state, event, payload):
     if payload.role_response_proposal_id is None:
         if event.event_type == "ActivityPlanned" and (
@@ -861,11 +781,8 @@ def validate_role_replacement(*, state, event, payload):
         or event.causation_id != authority.audit.event_ref
     ):
         raise ValueError("Role replacement differs from exact accepted role operation")
-
-
 def response_input(*, ledger, projection, actor_ref, reader, source_refs):
     from .chat_life_intent_contract import PlanResponseInput
-
     public = capability(
         state=projection, actor_ref=actor_ref, source_refs=source_refs, reader=reader
     )
@@ -888,12 +805,9 @@ def response_input(*, ledger, projection, actor_ref, reader, source_refs):
             if p.plan_id in selected
         ),
     )
-
-
 def prepare_role_change(*, bounds, choice, source_ref, purpose, context_json=None):
     from .proposal_envelope import TypedChange, CanonicalTypedPayload
     from .chat_life_intent_contract import PlanResponseDraft
-
     choice = PlanResponseDraft.model_validate_json(choice.model_dump_json())
     public = json.loads(bounds.capability_json)
     if (
@@ -930,11 +844,8 @@ def prepare_role_change(*, bounds, choice, source_ref, purpose, context_json=Non
             payload_schema="world_plan_response.v1", value=value.model_dump(mode="json")
         ),
     )
-
-
 def role_proposal(*, ledger, bounds, choice, source_ref, purpose, proposal_id, context_json=None):
     from .proposal_envelope import InteriorDecisionProposal, ProposalEvidenceRef
-
     change = prepare_role_change(
         bounds=bounds,
         choice=choice,
@@ -969,11 +880,8 @@ def role_proposal(*, ledger, bounds, choice, source_ref, purpose, proposal_id, c
         interior_reflection_depth="brief",
         timing_choice="silent",
     )
-
-
 def _reader_origin(payload, projection, actor_ref, *, world_id=None):
     from .chat_life_intent_contract import RolePlanResponseOrigin
-
     origin = _derive(
         state=projection,
         world_id=world_id or projection.world_id,
@@ -988,11 +896,7 @@ def _reader_origin(payload, projection, actor_ref, *, world_id=None):
             if k in RolePlanResponseOrigin.model_fields and k != "contract"
         }
     )
-
-
 class RolePlanResponseReader(RoleLifeIntentActivityReader):
-    """The existing intention reader, with the shared response source verifier."""
-
     def __init__(self, *, ledger):
         super().__init__(
             ledger=ledger,
@@ -1002,16 +906,12 @@ class RolePlanResponseReader(RoleLifeIntentActivityReader):
             derive=derive_replacement,
             validate=validate_role_replacement,
         )
-
     def read_planned_plan(self, **kwargs):
         return self._read(status="planned", **kwargs)
-
     def read_active_plan(self, **kwargs):
         return self._read(status="active", **kwargs)
-
     def read_completed_plan(self, **kwargs):
         return self._read(status="completed", **kwargs)
-
     def read_for_plan(self, *, plan_id):
         if not plan_id.startswith(ROLE_PLAN_PREFIX):
             return None
@@ -1021,7 +921,6 @@ class RolePlanResponseReader(RoleLifeIntentActivityReader):
         if located is None:
             return None
         from .life_events import ActivityPlannedPayload
-
         projection = self._ledger.project()
         payload = ActivityPlannedPayload.model_validate_json(located[0].payload_json)
         validate_role_replacement(state=projection, event=located[0], payload=payload)
@@ -1033,8 +932,6 @@ class RolePlanResponseReader(RoleLifeIntentActivityReader):
             owner_actor_ref=payload.plan.owner_actor_ref,
         )
         return SimpleNamespace(character_intention=intent.intention, origin=origin)
-
-
 def role_audit_events(
     *,
     result,
@@ -1047,9 +944,7 @@ def role_audit_events(
     from .character_interior.audit import recorded_character_interior_model_result
     from .proposal_audit_schemas import ProposalRecordedV2Payload
     from .event_identity import domain_idempotency_key
-
     from .chat_life_intent_contract import PlanResponseDraft
-
     body = result.decision["payload"]
     authored = (body.get("completion", body)).get("plan_response")
     if authored is None:
@@ -1128,10 +1023,7 @@ def role_audit_events(
             )
         )
     return tuple(events)
-
-
 def submit_role_choice(*, ledger, result, choice, reader, offered, source_ref):
-    """Audit/recover one paid own-Plan choice; no model or source re-authoring."""
     identifier = "proposal:role-plan-response:" + _digest(result.model_dump(mode="json"))
     current = ledger.project()
     audit = next((a for a in current.proposal_audits if a.proposal_id == identifier), None)
@@ -1162,8 +1054,6 @@ def submit_role_choice(*, ledger, result, choice, reader, offered, source_ref):
     )
     commit_response(ledger=ledger, decision=proposal, audit_events=events, cursor=result.cursor)
     return identifier
-
-
 def audit_context_metadata(envelope):
     if envelope.get("schema_registry_version") == "world-v2-proposals.9":
         changes = [c for c in envelope["proposed_changes"] if c["kind"] == "world_plan_response"]
@@ -1173,19 +1063,13 @@ def audit_context_metadata(envelope):
             json.loads(changes[0]["payload"]["canonical_json"])["author_context_json"]
         )
     return json.loads(envelope["response_text"])
-
-
 def recover_pending(*, ledger):
-    # Accepted typed work only; no scan of raw failures or new author requests.
     for _, proposal_id in tuple(ledger.project().pending_plan_responses):
         audit = next(a for a in ledger.project().proposal_audits if a.proposal_id == proposal_id)
         if json.loads(audit.proposal_json).get("schema_registry_version") == "world-v2-proposals.9":
             recover_response(ledger=ledger, audit=audit)
-
-
 def accepted_life_response(projection, wake_event_ref, life_proposal_id):
     from .projection_lookup import lookup_first
-
     def matches(audit):
         value = json.loads(audit.proposal_json)
         if value.get("schema_registry_version") != "world-v2-proposals.9":
@@ -1201,7 +1085,6 @@ def accepted_life_response(projection, wake_event_ref, life_proposal_id):
             and json.loads(payload.get("author_context_json") or "{}").get("life_proposal_id")
             == life_proposal_id
         )
-
     return lookup_first(
         projection.proposal_audits, "trigger_ref", wake_event_ref, predicate=matches
     )

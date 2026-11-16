@@ -1,20 +1,9 @@
-"""Opaque, recorder-issued batch capability for accepted-manifest v3 writes.
-
-The data stored behind a handle is intentionally not a serializable plan.  A
-ledger only receives it from the configured issuer, rechecks its exact cursor
-and batch digest, and then applies its own transaction/CAS machinery.  This is
-the capability boundary between a future ``AcceptedAtomicRecorder`` and every
-ordinary ``commit`` caller.
-"""
-
 from __future__ import annotations
-
 from collections.abc import Sequence
 from dataclasses import dataclass
 import hashlib
 import json
 from weakref import WeakKeyDictionary
-
 from .schemas import ProjectionCursor, WorldEvent
 from .appraisal_acceptance_manifest import APPRAISAL_ACCEPTANCE_MANIFEST_VERSION
 from .affect_acceptance_manifest import AFFECT_ACCEPTANCE_MANIFEST_VERSION
@@ -46,28 +35,17 @@ from .social_action_acceptance import (
 from .external_perception_acceptance_manifest import (
     EXTERNAL_PERCEPTION_ACCEPTANCE_MANIFEST_VERSION,
 )
-
-
 class AcceptedLedgerBatchError(ValueError):
     """Stable failure at the accepted-ledger capability boundary."""
-
-
 class AcceptedLedgerBatchHandle:
-    """Issuer-owned, unforgeable-in-process reference to one accepted batch."""
-
     __slots__ = ("__weakref__",)
-
     def __reduce__(self) -> object:
         raise TypeError("accepted ledger batch handles cannot be serialized")
-
     def __copy__(self) -> object:
         raise TypeError("accepted ledger batch handles cannot be copied")
-
     def __deepcopy__(self, memo: object) -> object:
         del memo
         raise TypeError("accepted ledger batch handles cannot be copied")
-
-
 @dataclass(frozen=True, slots=True)
 class _AcceptedLedgerBatchMaterial:
     world_id: str
@@ -77,18 +55,12 @@ class _AcceptedLedgerBatchMaterial:
     registry_digest: str
     commit_id: str
     batch_digest: str
-
-
 def _canonical_json(value: object) -> str:
     return json.dumps(
         value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")
     )
-
-
 def _event_material(event: WorldEvent) -> dict[str, object]:
     return event.model_dump(mode="json")
-
-
 def _batch_digest(
     *,
     world_id: str,
@@ -111,23 +83,12 @@ def _batch_digest(
             }
         ).encode("utf-8")
     ).hexdigest()
-
-
 class AcceptedLedgerBatchIssuer:
-    """One recorder-owned issuer for opaque v3 accepted batches.
-
-    Construct this in the composition root and give the instance only to the
-    matching recorder and ledger.  Possessing a DTO, or a handle issued by a
-    different issuer, is never sufficient to write an accepted batch.
-    """
-
     __slots__ = ("__handles",)
-
     def __init__(self) -> None:
         self.__handles: WeakKeyDictionary[
             AcceptedLedgerBatchHandle, _AcceptedLedgerBatchMaterial
         ] = WeakKeyDictionary()
-
     def issue(
         self,
         *,
@@ -205,7 +166,6 @@ class AcceptedLedgerBatchIssuer:
             batch_digest=batch_digest,
         )
         return handle
-
     def verify(
         self,
         *,
@@ -233,8 +193,6 @@ class AcceptedLedgerBatchIssuer:
         if digest != material.batch_digest:
             raise AcceptedLedgerBatchError("accepted batch material no longer matches its digest")
         return material.events, material.commit_id
-
-
 __all__ = [
     "AcceptedLedgerBatchError",
     "AcceptedLedgerBatchHandle",

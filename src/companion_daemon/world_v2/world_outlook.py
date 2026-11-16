@@ -1,32 +1,21 @@
-"""Non-factual, revisable world outlook. Never an actor's intention or memory."""
-
 from __future__ import annotations
-
 from datetime import date, datetime, timedelta
 import hashlib
 import json
 from typing import Annotated, Literal, get_args
-
 from pydantic import Field, model_validator
-
 from .world_planning import WorldPlanningDraft
 from .schema_core import FrozenModel
 from .schema_core import PrivacyClass
 from .lived_story import StoryAnchor, LivedStoryNavigation, validate_navigation
-
-
 def digest(value: object) -> str:
     if hasattr(value, "model_dump"):
         value = value.model_dump(mode="json")
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 def outlook_clock_evidence(projection, event):
-    """Bind the clock event itself, never the final revision of its batch."""
     from .schemas import EvidenceRef
-
     source = next((ref for ref in projection.committed_world_event_refs if ref.event_id == event.event_id), None)
     if (source is None or source.event_type != "ClockAdvanced" or event.event_type != "ClockAdvanced" or event.world_id != projection.world_id
             or source.payload_hash != event.payload_hash or source.logical_time != event.logical_time):
@@ -34,15 +23,11 @@ def outlook_clock_evidence(projection, event):
     return EvidenceRef(ref_id=source.event_id, evidence_type="committed_world_event",
                        claim_purpose="life_transition", source_world_revision=source.world_revision,
                        immutable_hash=source.payload_hash)
-
-
 class OutlookDependency(FrozenModel):
     source_ref: str = Field(min_length=1, max_length=512)
-    # State predicates are executable domain facts, not motives or feelings.
     ready_statuses: tuple[str, ...] = Field(default=(), max_length=8)
     invalid_statuses: tuple[str, ...] = Field(default=(), max_length=8)
     unchanged_token: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
-
     @model_validator(mode="after")
     def exclusive_conditions(self):
         if set(self.ready_statuses) & set(self.invalid_statuses):
@@ -50,8 +35,6 @@ class OutlookDependency(FrozenModel):
         if not self.ready_statuses and self.unchanged_token is None:
             raise ValueError("condition needs a state predicate or an exact source token")
         return self
-
-
 class OutlookThread(FrozenModel):
     thread_id: str = Field(min_length=1, max_length=96)
     situation: str = Field(min_length=1, max_length=600)
@@ -65,8 +48,6 @@ class OutlookThread(FrozenModel):
     developments: tuple[Annotated[str, Field(min_length=1, max_length=600)], ...] = Field(
         default=(), max_length=3, exclude_if=lambda v: not v,
     )
-
-
 class OutlookStage(FrozenModel):
     stage_id: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")
     starts_on: date
@@ -75,17 +56,12 @@ class OutlookStage(FrozenModel):
     planning_key: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_-]{0,95}$")
     thread_refs: tuple[str, ...] = Field(default=(), max_length=6, exclude_if=lambda v: not v)
     conditions: tuple[OutlookDependency, ...] = Field(default=(), max_length=12, exclude_if=lambda v: not v)
-
     @model_validator(mode="after")
     def bounded_window(self):
         if not 0 <= (self.ends_on - self.starts_on).days <= 730:
             raise ValueError("long-range stage must be a bounded forward period")
         return self
-
-
 class OutlookExecution(FrozenModel):
-    """A centrally authored external stimulus, never a protagonist action."""
-
     kind: Literal[
         "environment", "planning", "npc_statement", "npc_activity", "npc_cancel_activity", "npc_status"
     ]
@@ -109,7 +85,6 @@ class OutlookExecution(FrozenModel):
     target_status: Literal["dormant", "departed", "retired"] | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
-
     @model_validator(mode="after")
     def action_fields_match_kind(self):
         if self.prepare_details and self.kind not in {"environment", "npc_statement"}:
@@ -135,8 +110,6 @@ class OutlookExecution(FrozenModel):
         if len(set(self.participant_npc_refs)) != len(self.participant_npc_refs):
             raise ValueError("NPC participants must be distinct")
         return self
-
-
 class OutlookOpportunity(FrozenModel):
     opportunity_id: str = Field(min_length=1, max_length=96)
     thread_refs: tuple[str, ...] = Field(min_length=1, max_length=6)
@@ -149,7 +122,6 @@ class OutlookOpportunity(FrozenModel):
     basis_refs: tuple[str, ...] = Field(min_length=1, max_length=12)
     conditions: tuple[OutlookDependency, ...] = Field(default=(), max_length=12)
     after_opportunities: tuple[str, ...] = Field(default=(), max_length=6)
-
     @model_validator(mode="after")
     def closed_shape(self):
         if self.opens_at >= self.closes_at:
@@ -159,18 +131,12 @@ class OutlookOpportunity(FrozenModel):
         if (self.lane == "npc") != self.execution.kind.startswith("npc_"):
             raise ValueError("NPC execution must use a typed NPC action")
         return self
-
-
 class OutlookChangeResponse(FrozenModel):
-    """Author's revision decision about one accepted source, never a new fact."""
-
     source_ref: str = Field(min_length=1, max_length=512)
     decision: Literal["revise", "retain"]
     thread_refs: tuple[str, ...] = Field(max_length=6)
     planning_keys: tuple[str, ...] = Field(default=(), max_length=4)
     reason: str = Field(min_length=1, max_length=600)
-
-
 class WorldOutlookDraft(FrozenModel):
     contract: Literal["world-outlook-draft.1"] = "world-outlook-draft.1"
     world_id: str = Field(min_length=1, max_length=256)
@@ -183,7 +149,6 @@ class WorldOutlookDraft(FrozenModel):
     opportunities: tuple[OutlookOpportunity, ...] = Field(default=(), max_length=24)
     long_term: tuple[OutlookStage, ...] = Field(default=(), max_length=16, exclude_if=lambda v: not v)
     change_responses: tuple[OutlookChangeResponse, ...] = Field(default=(), max_length=32, exclude_if=lambda v: not v)
-
     @model_validator(mode="after")
     def graph_is_closed(self):
         if sum(n.execution.kind == "planning" for n in self.opportunities) > 4:
@@ -204,7 +169,6 @@ class WorldOutlookDraft(FrozenModel):
         if self.review_at > self.horizon_end:
             raise ValueError("review lies beyond the horizon")
         visited, active = set(), set()
-
         def visit(key):
             if key in active:
                 raise ValueError("outlook opportunity dependencies contain a cycle")
@@ -217,30 +181,19 @@ class WorldOutlookDraft(FrozenModel):
                 visit(parent)
             active.remove(key)
             visited.add(key)
-
         for node in self.opportunities:
             if not set(node.thread_refs) <= threads or node.closes_at > self.horizon_end:
                 raise ValueError("opportunity threads or horizon are invalid")
             visit(node.opportunity_id)
         return self
-
-
 class OutlookSource(FrozenModel):
     source_ref: str
     source_kind: Literal["plan", "occurrence", "fact", "npc"]
     status: str
     allowed_statuses: tuple[str, ...] = ()
     token: str = Field(pattern=r"^[a-f0-9]{64}$")
-
-
 def source_catalog(projection, *, actor_ref: str, npc_refs: tuple[str, ...] = (), required_refs=None,
                    legacy_fact_status=True, only_referenced=False):
-    """Resolve technical state; a working catalog retains live and referenced history.
-
-    None retains the legacy full catalog for old pinned requests. A concrete
-    reference set plus only_referenced scopes new planning input, never deletes
-    or retires entities. State-change tracking may still use the full catalog.
-    """
     values = {}
     for p in getattr(projection, "plans", ()):
         if (p.owner_actor_ref == actor_ref or p.owner_actor_ref in npc_refs) and (
@@ -266,8 +219,6 @@ def source_catalog(projection, *, actor_ref: str, npc_refs: tuple[str, ...] = ()
                 allowed_statuses=tuple(get_args(type(o).model_fields["status"].annotation)),
                 token=digest(o),
             )
-    # Fact content stays in the already actor-scoped World Context. An exact
-    # token can invalidate a premise without inferring meaning from its prose.
     for f in getattr(projection, "facts", ()):
         if f.values.subject_ref == actor_ref and (required_refs is None or f.fact_id in required_refs):
             values[f.fact_id] = OutlookSource(
@@ -288,8 +239,6 @@ def source_catalog(projection, *, actor_ref: str, npc_refs: tuple[str, ...] = ()
                 token=digest(n.model_dump(exclude={"subjective_state"})),
             )
     return values
-
-
 def validate_draft(
     draft,
     *,
@@ -369,7 +318,6 @@ def validate_draft(
                     raise ValueError(f"outlook opportunity {node.opportunity_id!r}: NPC {node.npc_ref!r} requires privacy_class at least {npc.privacy_class}")
                 raise ValueError("outlook NPC script weakens source privacy")
         from .world_outlook_npc import validate_npc_execution
-
         validate_npc_execution(
             node,
             projection=projection,
@@ -381,8 +329,6 @@ def validate_draft(
         validate_conditions(node.conditions, sources)
     for stage in draft.long_term:
         validate_conditions(stage.conditions, sources)
-
-
 def validate_conditions(conditions, sources):
     for condition in conditions:
         source = sources.get(condition.source_ref)
@@ -394,8 +340,6 @@ def validate_conditions(conditions, sources):
             raise ValueError("new outlook condition is already invalid")
         if condition.unchanged_token is not None and condition.unchanged_token != source.token:
             raise ValueError("outlook source token does not match current state")
-
-
 def dependency_state(conditions, sources):
     state = "ready"
     for condition in conditions:
@@ -406,15 +350,11 @@ def dependency_state(conditions, sources):
         if condition.ready_statuses and source.status not in condition.ready_statuses:
             state = "waiting"
     return state
-
-
 def opportunity_states(
     draft, *, now, sources, offered, produced, invalidated=(), pending_effects=()
 ):
-    """Evaluate authored conditions only; never decide a character response."""
     nodes = {n.opportunity_id: n for n in draft.opportunities}
     states = {}
-
     def evaluate(key):
         if key in states:
             return states[key]
@@ -443,7 +383,6 @@ def opportunity_states(
                     state = "waiting"
         states[key] = state
         return state
-
     for key in nodes:
         evaluate(key)
     return states

@@ -1,17 +1,9 @@
-"""Complete, bounded visual-expression candidates for event media v5.
-
-The planning model selects one ID.  It never assembles camera, address,
-facial, pose, or embodied axes independently.
-"""
-
 from __future__ import annotations
-
 from dataclasses import asdict, dataclass
 from hashlib import sha256
 import json
 from pathlib import Path
 from typing import Mapping, Sequence
-
 from companion_daemon.media_address import MediaAddressStrategy
 from companion_daemon.media_authenticity import (
     PhotographicAuthenticityProfile,
@@ -29,13 +21,9 @@ from companion_daemon.media_subject import (
 )
 from companion_daemon.media_facial import choose_facial_contract
 from companion_daemon.media_moment import MomentCapture, choose_moment_capture
-
-
 COMPLETE_CANDIDATE_VERSION = "complete-media-expression-candidate-v1"
 IDENTITY_SELECTION_VERSION = "identity-reference-selection-v1"
 PERCEPTUAL_SIGNATURE_VERSION = "media-perceptual-v3"
-
-
 @dataclass(frozen=True)
 class IdentityReferenceSelection:
     asset_ids: tuple[str, ...]
@@ -43,7 +31,6 @@ class IdentityReferenceSelection:
     catalog_version: str
     contract_signature: str
     version: str = IDENTITY_SELECTION_VERSION
-
     @classmethod
     def create(
         cls, *, asset_ids: Sequence[str], roles: Sequence[str], catalog_version: str
@@ -52,13 +39,11 @@ class IdentityReferenceSelection:
             raise ValueError("invalid identity reference selection")
         payload = (tuple(asset_ids), tuple(roles), catalog_version)
         return cls(*payload, contract_signature=_signature(payload))
-
     def to_payload(self) -> dict[str, object]:
         value = asdict(self)
         value["asset_ids"] = list(self.asset_ids)
         value["roles"] = list(self.roles)
         return value
-
     @classmethod
     def from_payload(cls, value: object) -> "IdentityReferenceSelection":
         if not isinstance(value, dict):
@@ -79,8 +64,6 @@ class IdentityReferenceSelection:
         ):
             raise ValueError("invalid identity reference selection contract")
         return result
-
-
 @dataclass(frozen=True)
 class CompleteMediaExpressionCandidate:
     candidate_id: str
@@ -101,7 +84,6 @@ class CompleteMediaExpressionCandidate:
     moment_capture: MomentCapture | None = None
     source_presentation_candidate_id: str | None = None
     version: str = COMPLETE_CANDIDATE_VERSION
-
     def planner_payload(self) -> dict[str, object]:
         return {
             "complete_candidate_id": self.candidate_id,
@@ -130,8 +112,6 @@ class CompleteMediaExpressionCandidate:
             "moment_capture": (self.moment_capture.to_payload() if self.moment_capture else None),
             "source_presentation_candidate_id": self.source_presentation_candidate_id,
         }
-
-
 _BID_ADDRESS_RECIPES: tuple[tuple[tuple[str, ...], dict[str, str | None]], ...] = (
     (
         ("inform_status", "share_presence"),
@@ -264,7 +244,6 @@ _BID_ADDRESS_RECIPES: tuple[tuple[tuple[str, ...], dict[str, str | None]], ...] 
         ),
     ),
 )
-
 _ADDITIONAL_BID_ADDRESS_RECIPES: tuple[tuple[tuple[str, ...], dict[str, str | None]], ...] = (
     (
         ("inform_status", "coordinate_next_step"),
@@ -449,7 +428,6 @@ _ADDITIONAL_BID_ADDRESS_RECIPES: tuple[tuple[tuple[str, ...], dict[str, str | No
         ),
     ),
 )
-
 _ATTRACTION_MECHANISMS = (
     "direct_invitation",
     "playful_tease",
@@ -461,8 +439,6 @@ _ATTRACTION_MECHANISMS = (
     "close_proximity",
     "atmospheric_suggestion",
 )
-
-
 def build_complete_candidates(
     *,
     opportunity_id: str,
@@ -477,8 +453,6 @@ def build_complete_candidates(
     event_snapshot: Mapping[str, object] | None = None,
     limit: int = 24,
 ) -> tuple[CompleteMediaExpressionCandidate, ...]:
-    """Build a stable, stratified candidate set without consulting a model."""
-
     recipes = [*_BID_ADDRESS_RECIPES, *_ADDITIONAL_BID_ADDRESS_RECIPES]
     if expression_charge_ceiling in {"charged", "veiled"}:
         allowed_charges = (
@@ -681,12 +655,10 @@ def build_complete_candidates(
     )
     selected: list[CompleteMediaExpressionCandidate] = []
     selected_ids: set[str] = set()
-
     def take(item: CompleteMediaExpressionCandidate) -> None:
         if item.candidate_id not in selected_ids and len(selected) < limit:
             selected.append(item)
             selected_ids.add(item.candidate_id)
-
     address_keys = sorted(
         {
             (
@@ -759,8 +731,6 @@ def build_complete_candidates(
                 )
     selected.extend(item for item in candidates if item.candidate_id not in selected_ids)
     return tuple(selected[:limit])
-
-
 def candidate_perceptual_signature(item: CompleteMediaExpressionCandidate) -> str:
     address = item.media_address_strategy
     camera = item.camera_geometry
@@ -827,11 +797,7 @@ def candidate_perceptual_signature(item: CompleteMediaExpressionCandidate) -> st
         visual_form=item.legal_visual_forms[0],
         identity_references=refs,
     )
-
-
 def build_perceptual_signature(**axes: str) -> str:
-    """Return one schema-versioned signature shared by candidates and history."""
-
     ordered = (
         "engagement_tactic",
         "attraction_mechanism",
@@ -861,8 +827,6 @@ def build_perceptual_signature(**axes: str) -> str:
     if set(axes) != set(ordered):
         raise ValueError("invalid perceptual signature axes")
     return "|".join((PERCEPTUAL_SIGNATURE_VERSION, *(axes[name] for name in ordered)))
-
-
 def _preferred_forms(tactic: str, family: str) -> tuple[str, ...]:
     if family == "life_share":
         return {
@@ -879,21 +843,11 @@ def _preferred_forms(tactic: str, family: str) -> tuple[str, ...]:
         "vulnerability": ("portrait_closeup", "portrait_context"),
         "affection": ("portrait_closeup", "portrait_context"),
         "contrast": ("portrait_closeup", "portrait_context", "body_detail"),
-        # Attraction exists only on invite_desire charged/veiled packages.
-        # portrait_context means "still belong to the activity and place";
-        # ranking it first turned a higher adult declaration into a modest
-        # full-outfit environmental shot.  Closeup stays first so host
-        # ranking does not cancel declared intensity.  portrait_context
-        # remains in the catalog for the planner to pick.
         "attraction": ("portrait_closeup", "portrait_context", "full_body"),
     }.get(tactic, ("portrait_context", "portrait_closeup", "full_body", "social_frame"))
-
-
 def _perceptual_overlap(signature: str, recent: Sequence[str]) -> int:
     axes = signature.split("|")
     return sum(sum(axis == old for axis, old in zip(axes, item.split("|"))) for item in recent)
-
-
 def _geometry_for(
     capture: str, variant: int, family: str
 ) -> tuple[CameraGeometry | None, tuple[str, ...]]:
@@ -1061,8 +1015,6 @@ def _geometry_for(
         ),
     }
     return table.get(capture, (None, ()))
-
-
 def _geo(
     distance: str,
     height: str,
@@ -1121,8 +1073,6 @@ def _geo(
         camera_face_distance=face_distance,
         face_radial_position=radial_position,
     )
-
-
 def _is_close_identifiable_face(geometry: CameraGeometry) -> bool:
     if geometry.camera_face_distance in {"very_close", "arm_length", "supported_near"}:
         return True
@@ -1130,8 +1080,6 @@ def _is_close_identifiable_face(geometry: CameraGeometry) -> bool:
         "dominant",
         "balanced",
     }
-
-
 def _identity_selection(
     geometry: CameraGeometry,
     *,
@@ -1143,22 +1091,11 @@ def _identity_selection(
     available = tuple(dict.fromkeys(item for item in assets if item and Path(item).is_file()))
     if not available:
         return None
-    # Reference files do not all carry the same evidentiary weight.  In
-    # particular, a profile/turn-around image is useful for making a planned
-    # camera angle physically plausible, but cannot establish a face on its
-    # own.  Keep this policy here (rather than in the renderer) so the frozen
-    # plan records exactly which reference was allowed to do which job.
     def usage(item: str) -> str:
         declared = metadata.get(item, {}).get("identity_usage")
         if declared:
             return str(declared)
-        # Unknown assets must not silently become geometry support: a newly
-        # added profile or scene-heavy image could otherwise influence a
-        # frozen plan before it has been catalogued.  The first configured
-        # file retains legacy canonical behaviour; every other unclassified
-        # file is excluded until given an explicit role.
         return "canonical_identity" if item == available[0] else "scene_only"
-
     canonical = next(
         (item for item in available if usage(item) == "canonical_identity"),
         available[0],
@@ -1183,11 +1120,6 @@ def _identity_selection(
             and metadata.get(item, {}).get("expression") == "glance_back"
         )
     )
-    # An oblique mirror / over-shoulder camera has no intrinsic left/right
-    # face yaw.  A canonical image alone is too weak for a medium/full-body
-    # reflection, while a side image alone is unsafe.  Add at most one
-    # *eligible* angle support deterministically; the canonical identity
-    # anchor remains first and is always present.
     if (
         (not angle_candidates or set(angle_candidates) == {canonical})
         and geometry.view_axis in {"front", "reflection_oblique", "over_shoulder"}
@@ -1203,19 +1135,11 @@ def _identity_selection(
                 and metadata.get(item, {}).get("expression") == "glance_back"
             )
         )
-    # Do not always reuse the first file with the requested yaw.  The choice
-    # is deterministic for replay, but varies between opportunities and lets
-    # the existing angle anchors counter a repeated exposed-ear/three-quarter
-    # reference bias without loosening identity control.
     angle = min(
         angle_candidates,
         key=lambda item: _stable_rank(selection_seed, item),
         default=canonical,
     )
-    # One identity anchor plus at most one geometry anchor is a provider-
-    # independent contract.  Do not add a third "scale" photo for full-body
-    # shots: three independent source poses make reference-driven models blend
-    # wardrobe, hair and framing instead of preserving a stable person.
     selected_assets = (
         (canonical,)
         if geometry.subject_occupancy == "detail"
@@ -1229,26 +1153,11 @@ def _identity_selection(
         ),
         catalog_version=catalog_version or "visual-identity-unknown",
     )
-
-
 def _reference_profile_for_expression_charge(charge: str) -> str:
-    """Choose identity anchors independently from the requested intimacy.
-
-    A reference photo containing a pool, tennis court, bedroom, or a specific
-    outfit is useful for human review, but is a poor identity anchor for an
-    unrelated generated event: reference-image models readily copy that scene
-    and overwhelm the frozen plan.  v5 expression charge is carried by the
-    frozen address/embodiment contracts, not by a wardrobe-heavy source image.
-    """
-
     del charge
     return "everyday_selfie"
-
-
 def _life_modes(charge: str) -> tuple[str, ...]:
     return ("character_rear_camera", "known_companion", "external_sender", "existing_artifact")
-
-
 def _life_intents(charge: str) -> tuple[str, ...]:
     return (
         ("intimate_signal",)
@@ -1266,12 +1175,8 @@ def _life_intents(charge: str) -> tuple[str, ...]:
             "memory_keep",
         )
     )
-
-
 def _action_template(form: str, beat: str) -> str:
     return f"{form}:{beat}:v1"
-
-
 def _action_cue(form: str, beat: str) -> str:
     base = {
         "wide_scene": "Let the grounded place or transit setting carry the frame, with a human-scale trace rather than a postcard composition",
@@ -1295,12 +1200,8 @@ def _action_cue(form: str, beat: str) -> str:
         "retrospective": "let the artifact or setting carry the sense of looking back",
     }[beat]
     return f"{base}; {beat_cue}."
-
-
 def _stable_rank(seed: str, candidate_id: str) -> str:
     return sha256(f"{seed}|{candidate_id}".encode()).hexdigest()
-
-
 def _signature(value: object) -> str:
     return sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, default=list).encode()

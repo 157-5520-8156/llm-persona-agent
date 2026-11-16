@@ -1,19 +1,9 @@
-"""Ownership for one source-bound Life Ecology wake.
-
-Claim, lease, retry, and silent no-new-fact completions live in a disposable
-sidecar.  Semantic outcomes still finish as ledger TriggerProcess events so
-replay and schedule projection remain intact.  Competing workers converge on
-the sidecar lease rather than appending a second ecology run to the ledger.
-"""
-
 from __future__ import annotations
-
 import asyncio
 from datetime import datetime, timedelta
 import hashlib
 import json
 import re
-
 from .errors import ConcurrencyConflict, IdempotencyConflict
 from .event_identity import domain_idempotency_key
 from .life_ecology_lease_store import (
@@ -34,8 +24,6 @@ from .life_ecology_contract import (
 )
 from .random_authority import RandomAuthority
 from .schemas import ClaimLease, TriggerProcess, WorldEvent
-
-
 _OUTCOME = re.compile(r"[a-z0-9][a-z0-9._-]{0,127}\Z")
 _MAX_CAS_RETRIES = 8
 _AMBIENT_CADENCE_OUTCOMES = frozenset(
@@ -61,16 +49,12 @@ _SEMANTIC_STIMULUS_OUTCOMES = frozenset(
     }
 )
 _SEMANTIC_STIMULUS_SECONDS = (120, 900, 2700)
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode(
             "utf-8"
         )
     ).hexdigest()
-
-
 def _silent_cadence_seconds(trigger_id: str, outcome: str) -> int:
     if outcome == "cooldown":
         return 0
@@ -78,16 +62,7 @@ def _silent_cadence_seconds(trigger_id: str, outcome: str) -> int:
         f"{trigger_id}:{outcome}:life-ecology-ambient-cadence.1".encode()
     ).digest()
     return _AMBIENT_CADENCE_SECONDS[int.from_bytes(digest[:8], "big") % len(_AMBIENT_CADENCE_SECONDS)]
-
-
 class LedgerLifeEcologyTriggerStore:
-    """Durable Life Ecology trigger adapter.
-
-    Live claim/lease/retry state is a disposable sidecar.  Silent outcomes do
-    not append TriggerProcess events.  Semantic outcomes still commit the
-    ledger process lineage so schedule projection and replay stay intact.
-    """
-
     def __init__(
         self,
         *,
@@ -108,7 +83,6 @@ class LedgerLifeEcologyTriggerStore:
         self._lease_seconds = lease_seconds
         self._source = source
         self._leases = lease_store if lease_store is not None else lease_store_for_ledger(ledger)
-
     def next_consideration_at(self) -> datetime | None:
         overlay = self._leases.overlay()
         if overlay is not None and overlay.next_consideration_at is not None:
@@ -117,7 +91,6 @@ class LedgerLifeEcologyTriggerStore:
         if schedule is None:
             return None
         return schedule.next_consideration_at
-
     async def claim_or_join(
         self, *, key: LifeEcologyRunKey, trace_id: str, correlation_id: str
     ) -> LifeEcologyRunClaim:
@@ -128,7 +101,6 @@ class LedgerLifeEcologyTriggerStore:
             raise ValueError("life ecology claim requires trace_id")
         if not isinstance(correlation_id, str) or not correlation_id:
             raise ValueError("life ecology claim requires correlation_id")
-
         trigger_id = life_ecology_trigger_id(
             world_id=key.world_id,
             wake_event_ref=key.wake_event_ref,
@@ -212,7 +184,6 @@ class LedgerLifeEcologyTriggerStore:
             logical_time=logical_time,
         )
         return LifeEcologyRunClaim(trigger_id=trigger_id, state=state)
-
     async def complete(
         self,
         *,
@@ -233,13 +204,11 @@ class LedgerLifeEcologyTriggerStore:
         )
         if trigger_id != expected_trigger_id:
             raise ValueError("life ecology completion does not bind its run key")
-
         lease = self._leases.get(trigger_id)
         if lease is not None and lease.state == "completed":
             if lease.outcome == outcome:
                 return
             raise ValueError("life ecology terminal outcome conflicts with completion")
-
         for _ in range(_MAX_CAS_RETRIES):
             projection = await self._project()
             process = next(
@@ -483,7 +452,6 @@ class LedgerLifeEcologyTriggerStore:
                 )
                 return
         raise ConcurrencyConflict("life ecology trigger completion did not converge")
-
     async def _consideration_cadence_draw(
         self,
         *,
@@ -493,13 +461,6 @@ class LedgerLifeEcologyTriggerStore:
         logical_time: datetime,
         candidate_seconds: tuple[int, ...],
     ):
-        """Record one replay-stable model-consideration opportunity time.
-
-        The draw changes only when another model consideration may happen.  It
-        never chooses a life action or turns a model ``no_op`` into a scripted
-        behavior.
-        """
-
         assert process.claim_lease is not None
         candidate_refs = tuple(
             f"life-ecology-cadence-seconds:{seconds}"
@@ -529,7 +490,6 @@ class LedgerLifeEcologyTriggerStore:
         if getattr(self._ledger, "blocks_event_loop", False):
             return await asyncio.to_thread(authority.draw, **kwargs)
         return authority.draw(**kwargs)
-
     async def _verified_wake(self, *, key: LifeEcologyRunKey, projection) -> WorldEvent:
         source_event = await self._source_event_ref(key.wake_event_ref)
         if source_event.event_type not in LIFE_ECOLOGY_WAKE_EVENT_TYPES:
@@ -550,18 +510,15 @@ class LedgerLifeEcologyTriggerStore:
         ):
             raise ValueError("life ecology trigger source is not exactly committed")
         return source_event
-
     async def _source_event(self, process: TriggerProcess) -> WorldEvent:
         if process.source_evidence_ref is None:
             raise ValueError("life ecology trigger has no source evidence")
         return await self._source_event_ref(process.source_evidence_ref)
-
     async def _source_event_ref(self, event_id: str) -> WorldEvent:
         located = await self._lookup(event_id)
         if located is None or located[0].world_id != self._ledger.world_id:
             raise ValueError("life ecology trigger source is unavailable")
         return located[0]
-
     async def _completed_outcome_ref(
         self, *, trigger_id: str, projection
     ) -> str | None:
@@ -579,7 +536,6 @@ class LedgerLifeEcologyTriggerStore:
         if not isinstance(outcome_ref, str) or not outcome_ref:
             raise ValueError("life ecology completion outcome audit is invalid")
         return outcome_ref
-
     def _opened_event(
         self,
         *,
@@ -610,7 +566,6 @@ class LedgerLifeEcologyTriggerStore:
             idempotency_key=identity,
             payload=payload,
         )
-
     def _claim_event(
         self,
         *,
@@ -646,7 +601,6 @@ class LedgerLifeEcologyTriggerStore:
             idempotency_key=identity,
             payload=payload,
         )
-
     async def _try_commit(self, events: tuple[WorldEvent, ...], *, projection) -> bool:
         try:
             await self._commit(
@@ -657,17 +611,14 @@ class LedgerLifeEcologyTriggerStore:
         except (ConcurrencyConflict, IdempotencyConflict):
             return False
         return True
-
     async def _project(self):
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._ledger.project)
         return self._ledger.project()
-
     async def _lookup(self, event_id: str):
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._ledger.lookup_event_commit, event_id)
         return self._ledger.lookup_event_commit(event_id)
-
     async def _commit(self, events, *, world_revision: int, deliberation_revision: int):
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(
@@ -681,8 +632,6 @@ class LedgerLifeEcologyTriggerStore:
             expected_world_revision=world_revision,
             expected_deliberation_revision=deliberation_revision,
         )
-
-
 __all__ = [
     "LIFE_ECOLOGY_PROCESS_KIND",
     "LIFE_ECOLOGY_WAKE_EVENT_TYPES",

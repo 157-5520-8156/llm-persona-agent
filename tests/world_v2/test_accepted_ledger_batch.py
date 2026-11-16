@@ -1,11 +1,8 @@
 from __future__ import annotations
-
 import copy
 from datetime import UTC, datetime
 import pickle
-
 import pytest
-
 from companion_daemon.world_v2.accepted_ledger_batch import (
     AcceptedLedgerBatchError,
     AcceptedLedgerBatchIssuer,
@@ -14,13 +11,9 @@ from companion_daemon.world_v2.activity_lifecycle_acceptance_manifest import (
     ACTIVITY_LIFECYCLE_ACCEPTANCE_MANIFEST_VERSION,
 )
 from companion_daemon.world_v2.schemas import ProjectionCursor, WorldEvent
-
-
 WORLD_ID = "world:accepted-ledger-batch"
 NOW = datetime(2026, 7, 15, 12, 0, tzinfo=UTC)
 CURSOR = ProjectionCursor(world_revision=2, deliberation_revision=3, ledger_sequence=5)
-
-
 def _event(*, event_id: str, event_type: str, payload: dict[str, object]) -> WorldEvent:
     return WorldEvent.from_payload(
         schema_version="world-v2.1",
@@ -37,8 +30,6 @@ def _event(*, event_id: str, event_type: str, payload: dict[str, object]) -> Wor
         idempotency_key=f"identity:{event_id}",
         payload=payload,
     )
-
-
 def _events() -> tuple[WorldEvent, ...]:
     return (
         _event(
@@ -52,8 +43,6 @@ def _events() -> tuple[WorldEvent, ...]:
             payload={"payload_contract": "fact-commit-materialized.2"},
         ),
     )
-
-
 def _issue(issuer: AcceptedLedgerBatchIssuer):
     return issuer.issue(
         world_id=WORLD_ID,
@@ -63,16 +52,12 @@ def _issue(issuer: AcceptedLedgerBatchIssuer):
         registry_digest="b" * 64,
         commit_id="commit:accepted-ledger-batch",
     )
-
-
 def test_issuer_binds_full_cursor_exact_order_and_commit_id() -> None:
     issuer = AcceptedLedgerBatchIssuer()
     handle = _issue(issuer)
-
     events, commit_id = issuer.verify(
         handle=handle, world_id=WORLD_ID, expected_cursor=CURSOR
     )
-
     assert events == _events()
     assert commit_id == "commit:accepted-ledger-batch"
     with pytest.raises(AcceptedLedgerBatchError, match="ledger authority"):
@@ -81,12 +66,9 @@ def test_issuer_binds_full_cursor_exact_order_and_commit_id() -> None:
             world_id=WORLD_ID,
             expected_cursor=CURSOR.model_copy(update={"ledger_sequence": 4}),
         )
-
-
 def test_handle_is_issuer_scoped_and_not_copyable_or_serializable() -> None:
     issuer = AcceptedLedgerBatchIssuer()
     handle = _issue(issuer)
-
     with pytest.raises(AcceptedLedgerBatchError, match="another issuer"):
         AcceptedLedgerBatchIssuer().verify(
             handle=handle, world_id=WORLD_ID, expected_cursor=CURSOR
@@ -94,11 +76,8 @@ def test_handle_is_issuer_scoped_and_not_copyable_or_serializable() -> None:
     for operation in (lambda: copy.copy(handle), lambda: copy.deepcopy(handle), lambda: pickle.dumps(handle)):
         with pytest.raises(TypeError):
             operation()
-
-
 def test_issuer_requires_a_v3_acceptance_followed_by_effects() -> None:
     issuer = AcceptedLedgerBatchIssuer()
-
     with pytest.raises(AcceptedLedgerBatchError, match="begin with"):
         issuer.issue(
             world_id=WORLD_ID,
@@ -108,8 +87,6 @@ def test_issuer_requires_a_v3_acceptance_followed_by_effects() -> None:
             registry_digest="b" * 64,
             commit_id="commit:reordered",
         )
-
-
 def test_issuer_accepts_the_closed_activity_lifecycle_manifest_family() -> None:
     issuer = AcceptedLedgerBatchIssuer()
     events = (
@@ -120,7 +97,6 @@ def test_issuer_accepts_the_closed_activity_lifecycle_manifest_family() -> None:
         ),
         _events()[1],
     )
-
     handle = issuer.issue(
         world_id=WORLD_ID,
         expected_cursor=CURSOR,
@@ -129,7 +105,6 @@ def test_issuer_accepts_the_closed_activity_lifecycle_manifest_family() -> None:
         registry_digest="b" * 64,
         commit_id="commit:activity-lifecycle",
     )
-
     assert issuer.verify(
         handle=handle, world_id=WORLD_ID, expected_cursor=CURSOR
     ) == (events, "commit:activity-lifecycle")

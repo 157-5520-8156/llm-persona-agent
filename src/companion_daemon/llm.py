@@ -16,9 +16,7 @@ from threading import Lock
 from time import monotonic, time
 from typing import Protocol, TypeVar
 from urllib.parse import urlsplit
-
 import httpx
-
 from companion_daemon.model_call_policy import ProviderCircuitState
 from companion_daemon.provider_request_audit import request_usage_extensions
 from companion_daemon.usage_metrics import (
@@ -28,18 +26,12 @@ from companion_daemon.usage_metrics import (
     ModelPrice,
     estimate_provider_request_reserve_cny,
 )
-
-
 _T = TypeVar("_T")
 logger = logging.getLogger(__name__)
-
-
 _OPENROUTER_HERMES_PRICE_CEILINGS: Mapping[str, ModelPrice] = {
     HERMES_4_70B_PRICE.model: HERMES_4_70B_PRICE,
     HERMES_4_405B_PRICE.model: HERMES_4_405B_PRICE,
 }
-
-
 def _openrouter_max_price_provider(model: str) -> dict[str, object] | None:
     price = _OPENROUTER_HERMES_PRICE_CEILINGS.get(model)
     if price is None:
@@ -52,8 +44,6 @@ def _openrouter_max_price_provider(model: str) -> dict[str, object] | None:
             "image": 0,
         }
     }
-
-
 _MODEL_CALL_PURPOSE: ContextVar[str] = ContextVar("model_call_purpose", default="unclassified")
 _MODEL_CALL_META: ContextVar[dict[str, object]] = ContextVar("model_call_meta", default={})
 _MODEL_CALL_STATE: ContextVar["ModelCallScopeState | None"] = ContextVar(
@@ -65,10 +55,7 @@ _MODEL_REQUEST_EMISSION_STATE: ContextVar["ModelRequestEmissionScopeState | None
 _MODEL_PROVIDER_REQUEST_IDENTITY: ContextVar[
     "ModelProviderRequestIdentityState | None"
 ] = ContextVar("model_provider_request_identity", default=None)
-
 _TEST_ONLY_REQUEST_IDENTITY_HEADER = "X-Girl-Agent-Request-Identity"
-
-
 @contextmanager
 def model_turn_scope(*, world_id: str = "", turn_id: str = "", cadence: str = "") -> Iterator[None]:
     token = _MODEL_CALL_META.set(
@@ -83,8 +70,6 @@ def model_turn_scope(*, world_id: str = "", turn_id: str = "", cadence: str = ""
         yield
     finally:
         _MODEL_CALL_META.reset(token)
-
-
 @contextmanager
 def model_call_scope(
     purpose: str,
@@ -95,10 +80,6 @@ def model_call_scope(
     actor: str = "",
     estimated_cny: float | None = None,
 ) -> Iterator["ModelCallScopeState"]:
-    # Background helpers may add a more specific purpose scope around an
-    # already-reserved provider boundary.  Preserve its evidence instead of
-    # creating an inner state that would be discarded before the reservation
-    # is finalized.
     inherited_state = _MODEL_CALL_STATE.get()
     state = inherited_state or ModelCallScopeState()
     token = _MODEL_CALL_PURPOSE.set(purpose)
@@ -120,8 +101,6 @@ def model_call_scope(
         if state_token is not None:
             _MODEL_CALL_STATE.reset(state_token)
         _MODEL_CALL_PURPOSE.reset(token)
-
-
 @dataclass(frozen=True)
 class ModelCallUsage:
     purpose: str
@@ -142,33 +121,17 @@ class ModelCallUsage:
     cadence: str = ""
     attempt: int = 1
     budget_reservation_id: str = ""
-    # The effective provider request mode, not an inferred token heuristic.
-    # Flash can legitimately run with or without thinking, so model name alone
-    # cannot support a truthful latency/cost baseline.
     thinking_enabled: bool = False
     reasoning_effort: str = ""
-    # ``unknown`` means the provider may have accepted or charged the call.
-    # Only a concrete local/provider rejection may use ``not_billed``.
     billing_state: str = "unknown"
-    # Native cache accounting, when the provider distinguishes these amounts.
-    # None means unreported, not zero. Legacy cache_miss_tokens remains the
-    # aggregate used by existing metered-provider accounting.
     uncached_input_tokens: int | None = None
     cache_creation_tokens: int | None = None
-
-
 @dataclass
 class ModelCallScopeState:
-    """Provider-boundary facts retained while the call scope remains active."""
-
     request_emitted: bool = False
     usage_persisted: bool | None = None
-
-
 @dataclass
 class ModelRequestEmissionScopeState:
-    """Exact transport spans for every provider request in one role attempt."""
-
     provider_call_id: str
     entry_marker: Callable[[str], None] | None
     completion_marker: Callable[[str], None] | None
@@ -179,7 +142,6 @@ class ModelRequestEmissionScopeState:
     _completed_call_ids: set[str] = field(default_factory=set)
     _first_token_call_ids: set[str] = field(default_factory=set)
     _lock: Lock = field(default_factory=Lock)
-
     def begin(self) -> "ModelRequestSpanToken":
         with self._lock:
             self._next_ordinal += 1
@@ -197,7 +159,6 @@ class ModelRequestEmissionScopeState:
             except Exception:
                 logger.warning("model request emission marker failed", exc_info=True)
         return ModelRequestSpanToken(scope=self, provider_call_id=call_id)
-
     def complete(self, token: "ModelRequestSpanToken") -> None:
         with self._lock:
             call_id = token.provider_call_id
@@ -212,7 +173,6 @@ class ModelRequestEmissionScopeState:
                 self.completion_marker(call_id)
             except Exception:
                 logger.warning("model request completion marker failed", exc_info=True)
-
     def first_token(self, token: "ModelRequestSpanToken") -> None:
         with self._lock:
             call_id = token.provider_call_id
@@ -224,49 +184,14 @@ class ModelRequestEmissionScopeState:
                 self.first_token_marker(call_id)
             except Exception:
                 logger.warning("model first-token marker failed", exc_info=True)
-
-
 @dataclass(frozen=True)
 class ModelRequestSpanToken:
-    """Identity needed to close the exact provider request that was opened."""
-
     scope: ModelRequestEmissionScopeState
     provider_call_id: str
-
-
 @dataclass(frozen=True)
 class ModelProviderRequestIdentityState:
-    """Local-only material used to verify one exact adapter request.
-
-    The contract material never enters the provider JSON body.  A guarded
-    loopback capture may receive only the final SHA-256 so an isolated
-    acceptance process can correlate the exact HTTP request with durable
-    ``ModelResult`` lineage without reverse-engineering provider schemas.
-    """
-
     request_hash: str
     identity_extras: Mapping[str, object]
-
-
-def captured_reference_request_identity() -> dict[str, object] | None:
-    """Local audit material for an explicitly installed capture transport.
-
-    Never serialize credentials, headers, or arbitrary caller extras. Reference
-    bindings are host-only metadata, but failed calls also need them for replay
-    of the exact compact request, before a successful role checkpoint exists.
-    """
-    state = _MODEL_PROVIDER_REQUEST_IDENTITY.get()
-    if state is None or set(state.identity_extras) - {"tool_contract_identity", "reference_bindings"}:
-        return None
-    if not isinstance(state.identity_extras.get("reference_bindings"), dict):
-        return None
-    return {
-        "model_facing": False,
-        "request_hash": state.request_hash,
-        "identity_extras": json.loads(json.dumps(state.identity_extras, ensure_ascii=False)),
-    }
-
-
 def provider_invocation_request_hash(
     *,
     messages: list[dict[str, object]] | list[dict[str, str]],
@@ -275,8 +200,6 @@ def provider_invocation_request_hash(
     tool_choice: object | None = None,
     identity_extras: Mapping[str, object] | None = None,
 ) -> str:
-    """Compile the canonical logical provider identity used by audit/replay."""
-
     payload: dict[str, object] = {
         "messages": messages,
         "temperature": temperature,
@@ -293,16 +216,12 @@ def provider_invocation_request_hash(
             )
         payload.update(identity_extras)
     return _canonical_digest(payload)
-
-
 @contextmanager
 def model_provider_request_identity_scope(
     *,
     request_hash: str,
     identity_extras: Mapping[str, object] | None = None,
 ) -> Iterator[ModelProviderRequestIdentityState]:
-    """Bind the logical request identity to the adapter emission boundary."""
-
     normalized = request_hash.strip().removeprefix("sha256:")
     if len(normalized) != 64 or any(char not in "0123456789abcdef" for char in normalized):
         raise ValueError("provider request identity must be one lowercase SHA-256")
@@ -315,8 +234,6 @@ def model_provider_request_identity_scope(
         yield state
     finally:
         _MODEL_PROVIDER_REQUEST_IDENTITY.reset(token)
-
-
 @contextmanager
 def model_request_emission_scope(
     *,
@@ -325,18 +242,6 @@ def model_request_emission_scope(
     completion_marker: Callable[[str], None] | None,
     first_token_marker: Callable[[str], None] | None = None,
 ) -> Iterator[ModelRequestEmissionScopeState]:
-    """Observe every request when a provider reaches and leaves ``client.post``.
-
-    The caller supplies the stable semantic call identity.  A failover or
-    hedged provider request receives a deterministic ordinal suffix, so an
-    exit can never be attributed to a different request.  Nested adapters
-    reuse the deliberation-owned scope, allowing validation and source-review
-    calls to remain in the same visible-turn timeline.
-
-    Capacity admission, circuit checks and payload construction deliberately
-    happen before this marker and therefore remain API-external latency.
-    """
-
     inherited = _MODEL_REQUEST_EMISSION_STATE.get()
     if inherited is not None:
         yield inherited
@@ -358,11 +263,7 @@ def model_request_emission_scope(
         yield state
     finally:
         _MODEL_REQUEST_EMISSION_STATE.reset(token)
-
-
 def mark_model_request_emitted() -> ModelRequestSpanToken | None:
-    """Record that the current provider request reached its transport seam."""
-
     state = _MODEL_CALL_STATE.get()
     if state is not None:
         state.request_emitted = True
@@ -370,81 +271,46 @@ def mark_model_request_emitted() -> ModelRequestSpanToken | None:
     if emission is None:
         return None
     return emission.begin()
-
-
 def mark_model_request_completed(token: ModelRequestSpanToken | None) -> None:
-    """Close the exact provider request opened at the transport seam."""
-
     if token is None:
         return
     token.scope.complete(token)
-
-
 def mark_model_request_first_token(token: ModelRequestSpanToken | None) -> None:
-    """Record the first non-empty streamed content delta for this request."""
-
     if token is None:
         return
     token.scope.first_token(token)
-
-
 class ModelCircuitOpenError(ConnectionError):
     """Raised immediately while a model provider circuit is open."""
-
-
 class ModelCapacityBusyError(ModelCircuitOpenError):
     """Raised before transport when a single-worker provider cannot admit work."""
-
-
 class ModelTurnBudgetExceeded(RuntimeError):
     """Raised before transport when one user-visible turn has spent its call ceiling.
-
     This is a hard cost boundary, not a character decision. Empty ``turn_id``
     is a test/unscoped call and is not counted. A named turn may make at most
     eight provider calls; two consecutive failures open a 30-second cooldown
     that matches the first durable expression-retry delay.
     """
-
-
-# One inbound turn can legally spend: primary author, optional Recall,
-# optional one constrained reselection, source-closure review, and a hedge.
-# Eight is headroom above that pattern without allowing a drain loop to
-# re-spend on the same turn_id. Chosen against measured Flash p99 of ~8.5s
-# and EXPRESSION_RETRY_DELAYS_SECONDS[0] == 30.
 MAX_PROVIDER_CALLS_PER_TURN = 8
 TURN_FAILURE_COOLDOWN_AFTER = 2
 TURN_FAILURE_COOLDOWN_SECONDS = 30.0
 _TURN_BUDGET_RETENTION_SECONDS = 3_600.0
 _TURN_BUDGET_MAX_KEYS = 256
-
 _TURN_PROVIDER_BUDGET: dict[str, "_TurnProviderBudget"] = {}
 _TURN_PROVIDER_BUDGET_LOCK = Lock()
-
-
 @dataclass
 class _TurnProviderBudget:
     calls: int = 0
     consecutive_failures: int = 0
     cooldown_until: float = 0.0
     updated_at: float = 0.0
-
-
 def reset_turn_provider_call_budget() -> None:
-    """Test-only: drop process-local per-turn call ceilings."""
-
     with _TURN_PROVIDER_BUDGET_LOCK:
         _TURN_PROVIDER_BUDGET.clear()
-
-
 def _turn_provider_budget_key(world_id: str, turn_id: str) -> str | None:
     if not turn_id:
         return None
-    # Isolate pytest cases that reuse fixture trigger ids; production has no
-    # PYTEST_CURRENT_TEST so the same observation still shares one ceiling.
     test_id = os.getenv("PYTEST_CURRENT_TEST") or ""
     return f"{test_id}:{world_id}:{turn_id}"
-
-
 def _prune_turn_provider_budgets(now: float) -> None:
     stale = [
         key
@@ -461,11 +327,7 @@ def _prune_turn_provider_budgets(now: float) -> None:
     )[: len(_TURN_PROVIDER_BUDGET) - _TURN_BUDGET_MAX_KEYS]
     for key, _state in overflow:
         _TURN_PROVIDER_BUDGET.pop(key, None)
-
-
 def admit_turn_provider_call(*, world_id: str = "", turn_id: str = "") -> str | None:
-    """Count one provider call against the current user-visible turn, if named."""
-
     key = _turn_provider_budget_key(world_id, turn_id)
     if key is None:
         return None
@@ -487,11 +349,7 @@ def admit_turn_provider_call(*, world_id: str = "", turn_id: str = "") -> str | 
         state.calls += 1
         state.updated_at = now
     return key
-
-
 def record_turn_provider_call_outcome(key: str | None, *, succeeded: bool) -> None:
-    """Close the per-turn call that ``admit_turn_provider_call`` opened."""
-
     if not key:
         return
     now = monotonic()
@@ -506,12 +364,8 @@ def record_turn_provider_call_outcome(key: str | None, *, succeeded: bool) -> No
             if state.consecutive_failures >= TURN_FAILURE_COOLDOWN_AFTER:
                 state.cooldown_until = now + TURN_FAILURE_COOLDOWN_SECONDS
         state.updated_at = now
-
-
 @dataclass(frozen=True, slots=True)
 class ProviderCapacityState:
-    """Read-only admission evidence for health and incident diagnosis."""
-
     status: str
     admitted_calls: int
     rejected_active_calls: int
@@ -521,19 +375,7 @@ class ProviderCapacityState:
     cooldown_remaining_seconds: float
     marker_path: str
     last_rejection_reason: str
-
-
 class ProviderCapacityGate:
-    """Non-queueing admission control for one serial inference worker.
-
-    Client cancellation does not prove that an OpenAI-compatible server
-    stopped generation.  The gate therefore keeps a conservative cooldown
-    lease after any cancelled request.  An optional atomic marker directory
-    extends the same active/busy signal to a watchdog process.  The marker is
-    a bounded lease rather than a permanent lock, so a daemon crash cannot
-    disable the provider forever.
-    """
-
     def __init__(
         self,
         *,
@@ -564,10 +406,7 @@ class ProviderCapacityGate:
         self._rejected_external_calls = 0
         self._ambiguous_cancellations = 0
         self._last_rejection_reason = ""
-
     def acquire(self) -> str:
-        """Acquire the sole inference slot or reject without awaiting a queue."""
-
         with self._lock:
             now = self.clock()
             if self._active_token is not None:
@@ -584,7 +423,6 @@ class ProviderCapacityGate:
                         "model provider capacity is in post-cancellation cooldown"
                     )
                 self._cooldown_until = None
-
             self._ordinal += 1
             token = f"daemon:{os.getpid()}:{self._ordinal}:{int(self.wall_clock() * 1000)}"
             marker_status = self._claim_marker(token)
@@ -598,20 +436,14 @@ class ProviderCapacityGate:
             self._active_token = token
             self._admitted_calls += 1
             return token
-
     def release(self, token: str) -> None:
-        """Release a request that is known to have reached a terminal response."""
-
         with self._lock:
             if token != self._active_token:
                 return
             self._active_token = None
             self._cooldown_until = None
             self._clear_marker(expected_token=token)
-
     def abandon(self, token: str, *, reason: str) -> None:
-        """Retain a bounded busy lease when server-side completion is unknown."""
-
         with self._lock:
             if token != self._active_token:
                 return
@@ -630,7 +462,6 @@ class ProviderCapacityGate:
                 self.cooldown_seconds,
                 self._ambiguous_cancellations,
             )
-
     def snapshot(self) -> ProviderCapacityState:
         with self._lock:
             now = self.clock()
@@ -661,7 +492,6 @@ class ProviderCapacityGate:
                 marker_path=str(self.marker_path or ""),
                 last_rejection_reason=marker_problem or self._last_rejection_reason,
             )
-
     def health_snapshot(self) -> dict[str, object]:
         state = self.snapshot()
         return {
@@ -675,7 +505,6 @@ class ProviderCapacityGate:
             "marker_path": state.marker_path,
             "last_rejection_reason": state.last_rejection_reason or None,
         }
-
     def _claim_marker(self, token: str) -> str | None:
         if self.marker_path is None:
             return None
@@ -691,8 +520,6 @@ class ProviderCapacityGate:
                             if stale is None:
                                 return "marker_unavailable"
                             if not stale:
-                                # Another owner may have created the directory
-                                # and not yet published its atomic state file.
                                 return "marker_unreadable"
                             if not self._clear_marker_unlocked(expected_token=None):
                                 return "marker_unavailable"
@@ -700,10 +527,6 @@ class ProviderCapacityGate:
                         deadline, owner, status = marker
                         if deadline > self.wall_clock():
                             return status or "external_busy"
-                        # The stable sibling flock serializes the complete
-                        # read/compare/delete/create transaction across daemon
-                        # processes and the watchdog. No stale reader can
-                        # unlink a newly installed owner between these steps.
                         self._clear_marker_unlocked(expected_token=owner)
                         continue
                     except OSError as exc:
@@ -718,9 +541,6 @@ class ProviderCapacityGate:
                         deadline=self.wall_clock() + self.active_lease_seconds,
                     ):
                         return None
-                    # This process created the directory while holding the
-                    # sibling flock, but a failed first state write leaves no
-                    # token that owner-checked cleanup could match.
                     self._clear_marker_unlocked(expected_token=None)
                     return "marker_unavailable"
                 return "external_busy"
@@ -730,7 +550,6 @@ class ProviderCapacityGate:
                 type(exc).__name__,
             )
             return "marker_unavailable"
-
     def _read_marker(
         self,
     ) -> tuple[tuple[float, str, str] | None, str | None]:
@@ -750,7 +569,6 @@ class ProviderCapacityGate:
                 return marker, None
         except OSError:
             return None, "marker_unavailable"
-
     def _read_marker_unlocked(self) -> tuple[float, str, str] | None:
         if self.marker_path is None or not self.marker_path.is_dir():
             return None
@@ -766,17 +584,13 @@ class ProviderCapacityGate:
             return deadline, token, status
         except (OSError, ValueError):
             return None
-
     def _unreadable_marker_is_stale_unlocked(self) -> bool | None:
-        """Bound recovery of a crash-partial marker by its active lease."""
-
         assert self.marker_path is not None
         try:
             modified_at = self.marker_path.stat().st_mtime
         except OSError:
             return None
         return self.wall_clock() - modified_at > self.active_lease_seconds
-
     def _write_marker(self, *, token: str, status: str, deadline: float) -> bool:
         if self.marker_path is None:
             return True
@@ -793,7 +607,6 @@ class ProviderCapacityGate:
                 type(exc).__name__,
             )
             return False
-
     def _write_marker_unlocked(self, *, token: str, status: str, deadline: float) -> bool:
         assert self.marker_path is not None
         try:
@@ -811,7 +624,6 @@ class ProviderCapacityGate:
                 type(exc).__name__,
             )
             return False
-
     def _clear_marker(self, *, expected_token: str | None) -> None:
         if self.marker_path is None:
             return
@@ -819,9 +631,7 @@ class ProviderCapacityGate:
             with self._marker_transaction():
                 self._clear_marker_unlocked(expected_token=expected_token)
         except OSError:
-            # A bounded lease is safer than deleting an unfamiliar marker.
             return
-
     def _clear_marker_unlocked(self, *, expected_token: str | None) -> bool:
         assert self.marker_path is not None
         marker = self._read_marker_unlocked()
@@ -833,14 +643,10 @@ class ProviderCapacityGate:
                 temporary.unlink(missing_ok=True)
             self.marker_path.rmdir()
         except OSError:
-            # A bounded lease is safer than deleting an unfamiliar marker.
             return False
         return True
-
     @contextmanager
     def _marker_transaction(self) -> Iterator[None]:
-        """Serialize marker ownership changes across independent processes."""
-
         if self.marker_path is None:
             yield
             return
@@ -858,7 +664,6 @@ class ProviderCapacityGate:
         finally:
             fcntl.flock(descriptor, fcntl.LOCK_UN)
             os.close(descriptor)
-
     def _log_rejection(self, reason: str) -> None:
         logger.info(
             "local_provider_capacity_rejected reason=%s active_rejections=%d "
@@ -868,30 +673,18 @@ class ProviderCapacityGate:
             self._rejected_cooldown_calls,
             self._rejected_external_calls,
         )
-
-
 def text_endpoint_capacity_marker_path() -> Path:
-    """Return the text-endpoint marker shared with its launchd watchdog."""
-
     return Path(os.environ.get("TMPDIR") or "/tmp") / ("girl-agent-text-endpoint.capacity")
-
-
 _PROVIDER_ERROR_BODY_LIMIT = 2_000
 _USAGE_ERROR_LIMIT = 2_400
 _SECRET_FRAGMENT_RE = re.compile(
     r"(?i)(bearer\s+)\S+|(sk-[A-Za-z0-9_-]{8,})"
 )
-
-
 def _redact_provider_secrets(text: str) -> str:
-    """Strip credential-shaped fragments from provider error text."""
-
     return _SECRET_FRAGMENT_RE.sub(
         lambda match: f"{match.group(1)}[redacted]" if match.group(1) else "[redacted]",
         text,
     )
-
-
 def _truncated_provider_error_body(
     body: object,
     *,
@@ -907,22 +700,16 @@ def _truncated_provider_error_body(
     if len(text) > limit:
         return text[:limit]
     return text
-
-
 def _provider_error_location(response: httpx.Response) -> str:
     parsed = urlsplit(str(response.url))
     host = parsed.hostname or ""
     path = parsed.path or ""
     return f"{host}{path}"
-
-
 def _raise_for_provider_status(
     response: httpx.Response,
     *,
     body: object | None = None,
 ) -> None:
-    """Raise HTTPStatusError with a truncated body and no request secrets."""
-
     if response.is_success:
         return
     if body is None:
@@ -956,8 +743,6 @@ def _raise_for_provider_status(
         request=response.request,
         response=response,
     )
-
-
 async def _raise_for_provider_status_async(response: httpx.Response) -> None:
     if response.is_success:
         return
@@ -966,17 +751,11 @@ async def _raise_for_provider_status_async(response: httpx.Response) -> None:
     except Exception:
         body = b""
     _raise_for_provider_status(response, body=body)
-
-
 def _is_dashscope_arrearage_error(exc: Exception) -> bool:
-    """Detect Alibaba DashScope HTTP 400 overdue-payment ('Arrearage') responses."""
-
     if not isinstance(exc, httpx.HTTPStatusError) or exc.response.status_code != 400:
         return False
     detail = f"{exc} {getattr(exc.response, 'text', '')}".casefold()
     return "arrearage" in detail or "overdue-payment" in detail
-
-
 def _is_provider_outage(exc: Exception) -> bool:
     if isinstance(exc, ModelCircuitOpenError):
         return False
@@ -988,16 +767,12 @@ def _is_provider_outage(exc: Exception) -> bool:
             or _is_dashscope_arrearage_error(exc)
         )
     return isinstance(exc, (ConnectionError, httpx.TransportError))
-
-
 def _payment_required_cooldown_seconds(exc: Exception) -> float | None:
     if isinstance(exc, httpx.HTTPStatusError) and (
         exc.response.status_code == 402 or _is_dashscope_arrearage_error(exc)
     ):
         return 3600.0
     return None
-
-
 _CONTENT_FILTER_REJECTION_TOKENS = (
     "content exists risk",
     "content_filter",
@@ -1009,19 +784,13 @@ _CONTENT_FILTER_REJECTION_TOKENS = (
     "sensitive",
     "moderation",
 )
-
-
 def _text_has_content_filter_token(text: str) -> bool:
     normalized = text.casefold()
     return any(token in normalized for token in _CONTENT_FILTER_REJECTION_TOKENS)
-
-
 def _is_deepseek_content_filter_rejection(
     exc: Exception,
     response_payload: Mapping[str, object] | None = None,
 ) -> bool:
-    """Detect DeepSeek / DashScope Qwen hard content-risk or moderation rejections."""
-
     if isinstance(exc, httpx.HTTPStatusError):
         status = exc.response.status_code if exc.response is not None else 0
         if status in {400, 422}:
@@ -1051,21 +820,14 @@ def _is_deepseek_content_filter_rejection(
             if finish_reason in {"content_filter", "sensitive", "moderation", "data_inspection_failed"}:
                 return True
     return False
-
-
 def _is_failover_eligible_provider_failure(exc: Exception) -> bool:
-    """Classify availability failures without treating bad content as an outage."""
     if isinstance(exc, ModelCircuitOpenError):
         return True
     if isinstance(exc, httpx.HTTPStatusError):
         status = exc.response.status_code
         return status in {402, 408, 429} or status >= 500
     return isinstance(exc, (ConnectionError, TimeoutError, httpx.TransportError))
-
-
 def _provider_completion_may_still_be_running(exc: Exception) -> bool:
-    """Whether a failed client call cannot prove server-side termination."""
-
     return isinstance(
         exc,
         (
@@ -1075,16 +837,7 @@ def _provider_completion_may_still_be_running(exc: Exception) -> bool:
             httpx.RemoteProtocolError,
         ),
     )
-
-
 class ProviderCircuitBreaker:
-    """Bound repeated provider stalls while allowing a timed recovery probe.
-
-    Cooldown grows exponentially on consecutive opens (30s → 60s → … capped at
-    ``max_cooldown_seconds``).  Explicit ``cooldown_seconds`` on ``record_failure``
-    (e.g. 402 payment required) can raise the floor without resetting backoff.
-    """
-
     def __init__(
         self,
         *,
@@ -1102,13 +855,11 @@ class ProviderCircuitBreaker:
         self._probe_in_flight = False
         self._active_cooldown_seconds = self.cooldown_seconds
         self._consecutive_opens = 0
-
     def _effective_cooldown_seconds(self) -> float:
         return min(
             max(self.cooldown_seconds, self._active_cooldown_seconds),
             self.max_cooldown_seconds,
         )
-
     def before_call(self) -> None:
         if self._opened_at is None:
             return
@@ -1117,14 +868,12 @@ class ProviderCircuitBreaker:
         if self._probe_in_flight:
             raise ModelCircuitOpenError("model provider recovery probe is in flight")
         self._probe_in_flight = True
-
     def record_success(self) -> None:
         self._failures = 0
         self._opened_at = None
         self._probe_in_flight = False
         self._active_cooldown_seconds = self.cooldown_seconds
         self._consecutive_opens = 0
-
     def record_failure(self, *, cooldown_seconds: float | None = None) -> None:
         failed_probe = self._probe_in_flight
         self._failures += 1
@@ -1145,59 +894,42 @@ class ProviderCircuitBreaker:
                     min(backoff, self.max_cooldown_seconds),
                 )
             self._opened_at = self.clock()
-
     def release_probe(self) -> None:
-        """Release a half-open lease without treating caller cancellation as failure."""
         self._probe_in_flight = False
-
     def snapshot(self) -> ProviderCircuitState:
         if self._opened_at is None:
             return ProviderCircuitState.closed()
         if self.clock() - self._opened_at < self._effective_cooldown_seconds():
             return ProviderCircuitState.open()
         return ProviderCircuitState.half_open()
-
-
 _SHARED_DEEPSEEK_CIRCUIT: ProviderCircuitBreaker | None = None
 _SHARED_DEEPSEEK_CIRCUIT_LOCK = Lock()
 _SHARED_QWEN_CIRCUIT: ProviderCircuitBreaker | None = None
 _SHARED_QWEN_CIRCUIT_LOCK = Lock()
-
-
 def shared_deepseek_circuit_breaker() -> ProviderCircuitBreaker:
-    """Process-wide DeepSeek outage breaker shared by every production model client."""
-
     global _SHARED_DEEPSEEK_CIRCUIT
     with _SHARED_DEEPSEEK_CIRCUIT_LOCK:
         if _SHARED_DEEPSEEK_CIRCUIT is None:
             _SHARED_DEEPSEEK_CIRCUIT = ProviderCircuitBreaker()
         return _SHARED_DEEPSEEK_CIRCUIT
-
-
 def shared_qwen_circuit_breaker() -> ProviderCircuitBreaker:
-    """Process-wide DashScope Qwen outage breaker isolated from DeepSeek."""
-
     global _SHARED_QWEN_CIRCUIT
     with _SHARED_QWEN_CIRCUIT_LOCK:
         if _SHARED_QWEN_CIRCUIT is None:
             _SHARED_QWEN_CIRCUIT = ProviderCircuitBreaker()
         return _SHARED_QWEN_CIRCUIT
-
-
 async def complete_with_timeout(
     awaitable: Awaitable[_T],
     *,
     timeout_seconds: float,
     cancellation_grace_seconds: float = 0.1,
 ) -> _T:
-    """Bound one model operation while preserving why its task was cancelled."""
     task = asyncio.ensure_future(awaitable)
     try:
         done, _pending = await asyncio.wait((task,), timeout=max(0.0, float(timeout_seconds)))
     except asyncio.CancelledError as exc:
         await _cancel_with_grace(
             task,
-            # Nested operation budgets must keep the outer timeout's cause.
             reason="provider_timeout" if exc.args == ("provider_timeout",) else "caller_cancelled",
             grace_seconds=cancellation_grace_seconds,
         )
@@ -1210,8 +942,6 @@ async def complete_with_timeout(
         grace_seconds=cancellation_grace_seconds,
     )
     raise TimeoutError(f"model call exceeded {timeout_seconds:g}s")
-
-
 async def _cancel_with_grace(
     task: asyncio.Future[object], *, reason: str, grace_seconds: float
 ) -> None:
@@ -1221,44 +951,23 @@ async def _cancel_with_grace(
         _consume_task_result(task)
     else:
         task.add_done_callback(_consume_task_result)
-
-
 def _consume_task_result(task: asyncio.Future[object]) -> None:
     try:
         task.result()
     except BaseException:
-        # A detached, already-cancelled child must not produce an unhandled-task
-        # warning or replace the caller's cancellation/timeout outcome.
         pass
-
-
 class ChatModel(Protocol):
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         """Return assistant text for chat messages."""
-
-
 class ProviderResultFormatError(ValueError):
-    """An authored result used an invalid carrier, retaining bytes for correction."""
-
     def __init__(self, *, raw_result: str, detail: str):
         self.raw_result = raw_result
         self.detail = detail
         super().__init__(detail)
-
-
 def exact_json_object_text(text: object) -> str:
-    """Decode an explicitly selected text carrier, preserving authored bytes.
-
-    Schema and source acceptance remain the caller's responsibility.
-    """
     return _normalize_json_object_carrier_text(text, allow_wrapper_recovery=False)
-
-
 def recovered_json_object_text(text: object) -> str:
-    """Validate one JSON object carrier, unwrapping markdown fences or trailing text."""
     return _normalize_json_object_carrier_text(text, allow_wrapper_recovery=True)
-
-
 def _normalize_json_object_carrier_text(
     text: object,
     *,
@@ -1266,7 +975,6 @@ def _normalize_json_object_carrier_text(
 ) -> str:
     if not isinstance(text, str):
         raise ValueError("JSON text carrier requires text")
-
     def members(pairs):
         result = {}
         for key, value in pairs:
@@ -1274,16 +982,13 @@ def _normalize_json_object_carrier_text(
                 raise ValueError("JSON text carrier contains duplicate keys")
             result[key] = value
         return result
-
     def constant(value):
         raise ValueError("JSON text carrier contains nonfinite values")
-
     def finite_float(value):
         number = float(value)
         if not math.isfinite(number):
             raise ValueError("JSON text carrier contains a nonfinite number")
         return number
-
     try:
         try:
             value = json.loads(text, object_pairs_hook=members, parse_constant=constant,
@@ -1293,7 +998,6 @@ def _normalize_json_object_carrier_text(
                 from companion_daemon.world_v2.json_wire_repair import (
                     loads_one_json_object,
                 )
-
                 value = loads_one_json_object(
                     text,
                     object_pairs_hook=members,
@@ -1310,7 +1014,6 @@ def _normalize_json_object_carrier_text(
                     close_unclosed_json_containers,
                     escape_unescaped_quotes_in_json_strings,
                 )
-
                 repaired = escape_unescaped_quotes_in_json_strings(text)
                 closed = close_unclosed_json_containers(repaired)
                 if closed == text and repaired == text:
@@ -1331,19 +1034,12 @@ def _normalize_json_object_carrier_text(
         raise ProviderResultFormatError(raw_result=text,
             detail=f"invalid JSON object response carrier: {exc}") from exc
     return text
-
-
 class DeepSeekChatModel:
     provider = "deepseek"
     mirrors_debug_spend = True
     reports_exact_request_emission = True
     supports_required_tool_choice = True
-    # DeepSeek's strict function-calling dialect is enabled by the provider
-    # adapter only for the tools that explicitly carry ``strict: true``.  The
-    # adapter routes those calls through the beta endpoint without changing
-    # ordinary JSON/chat traffic.
     supports_strict_tool_choice = True
-
     def __init__(
         self,
         api_key: str,
@@ -1376,13 +1072,9 @@ class DeepSeekChatModel:
             trust_env=False,
             transport=transport,
         )
-
     @property
     def single_tool_selection_mode(self) -> str:
-        """Advertise the wire selection mode before callers bind request identity."""
-
         return "auto" if self.thinking_enabled else "forced"
-
     def _admit_world_v2_model_call(
         self,
         *,
@@ -1421,7 +1113,6 @@ class DeepSeekChatModel:
                 reservation_id=str(call_meta.get("budget_reservation_id") or ""),
             )
         )
-
     def _completion_base_url(self, tools: list[dict[str, object]] | None) -> str:
         strict_tools = bool(
             tools
@@ -1437,7 +1128,6 @@ class DeepSeekChatModel:
         if self.base_url.rstrip("/").endswith("/beta"):
             return self.base_url
         return self.base_url.rstrip("/") + "/beta"
-
     def request_payload(
         self,
         messages: list[dict[str, object]],
@@ -1453,8 +1143,6 @@ class DeepSeekChatModel:
             "max_tokens": self.max_completion_tokens,
         }
         if self.thinking_enabled:
-            # DeepSeek V4 ignores temperature in thinking mode. Leaving it out
-            # makes the mode choice explicit and avoids false tuning knobs.
             payload["thinking"] = {"type": "enabled"}
             payload["reasoning_effort"] = self.reasoning_effort
         else:
@@ -1467,42 +1155,31 @@ class DeepSeekChatModel:
             if tool_choice is not None:
                 payload["tool_choice"] = tool_choice
         elif json_object:
-            # DeepSeek rejects response_format alongside tools; JSON mode is
-            # only used on the plain (tool-free) path.
             payload["response_format"] = {"type": "json_object"}
         return payload
-
     def _completion_url(self, tools):
         return f"{self._completion_base_url(tools)}/chat/completions"
-
     def _completion_headers(self):
         return {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
-
     def _stream_request(self, payload):
         return {**payload, "stream": True, "stream_options": {"include_usage": True}}
-
     def _response_usage(self, payload):
         usage = payload.get("usage") if isinstance(payload, dict) else None
         return usage if isinstance(usage, dict) else {}
-
     def _response_message(self, payload):
         choices = payload.get("choices") if isinstance(payload, dict) else None
         if not isinstance(choices, list) or not choices:
             raise ValueError("model response choices must be a non-empty list")
         return choices[0].get("message") if isinstance(choices[0], dict) else None
-
     def _response_tool_content(self, message, *, tools, tool_choice, expected_tool_name):
         return _arguments_content(
             message.get("tool_calls") if isinstance(message, dict) else None,
             expected_tool_name=expected_tool_name,
         )
-
     def _stream_decoder(self):
         return lambda event: event
-
     def _expected_response_tool(self, tools, tool_choice):
         return _expected_tool_name(tools, tool_choice)
-
     async def _fallback_after_content_filter(
         self,
         *,
@@ -1512,8 +1189,6 @@ class DeepSeekChatModel:
         tools: list[dict[str, object]] | None = None,
         on_text_delta: Callable[[str], object] | None = None,
     ) -> tuple[str, dict[str, object], dict[str, object]] | None:
-        """Fail over to uncensored OpenRouter Hermes when DeepSeek or Qwen content filter triggers."""
-
         if self.provider not in {"deepseek", "qwen"}:
             return None
         explicit_key = getattr(self, "content_filter_fallback_api_key", None)
@@ -1555,8 +1230,6 @@ class DeepSeekChatModel:
             "messages": fallback_messages,
             "max_completion_tokens": self.max_completion_tokens,
             "temperature": temperature,
-            # Bound nucleus/top-k sampling so high character temperatures (e.g. 1.3)
-            # do not sample long-tail multilingual garbage on Llama-derived checkpoints.
             "top_p": 0.9,
             "top_k": 50,
         }
@@ -1605,7 +1278,6 @@ class DeepSeekChatModel:
             if inspect.isawaitable(callback_result):
                 await callback_result
         return cleaned, payload, usage
-
     def _test_only_capture_identity_headers(
         self,
         *,
@@ -1614,8 +1286,6 @@ class DeepSeekChatModel:
         tools: list[dict[str, object]] | None,
         tool_choice: object | None,
     ) -> dict[str, str]:
-        """Return a verified hash header only for the isolated loopback proxy."""
-
         if not bool(getattr(self, "_test_only_capture_exact_request_identity", False)):
             return {}
         parsed = urlsplit(self.base_url)
@@ -1643,7 +1313,6 @@ class DeepSeekChatModel:
         if actual != identity.request_hash:
             raise ValueError("provider request identity mismatch at transport boundary")
         return {_TEST_ONLY_REQUEST_IDENTITY_HEADER: actual}
-
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         result = await self._complete(
             messages,
@@ -1653,7 +1322,6 @@ class DeepSeekChatModel:
         if not isinstance(result, str):
             raise AssertionError("unmetered completion returned usage")
         return result
-
     async def complete_json(
         self,
         messages: list[dict[str, str]],
@@ -1662,7 +1330,6 @@ class DeepSeekChatModel:
         tools: list[dict[str, object]] | None = None,
         tool_choice: object | None = None,
     ) -> str:
-        """Request one JSON object without changing the generic ChatModel API."""
         result = await self._complete(
             messages,
             temperature=temperature,
@@ -1673,12 +1340,9 @@ class DeepSeekChatModel:
         if not isinstance(result, str):
             raise AssertionError("unmetered JSON completion returned usage")
         return result
-
     async def complete_with_usage(
         self, messages: list[dict[str, str]], *, temperature: float = 0.8
     ) -> tuple[str, dict[str, object]]:
-        """Return response bytes and provider-bound usage from the same call."""
-
         result = await self._complete(
             messages,
             temperature=temperature,
@@ -1688,7 +1352,6 @@ class DeepSeekChatModel:
         if not isinstance(result, tuple):
             raise AssertionError("metered completion did not return usage")
         return result
-
     async def complete_json_with_usage(
         self,
         messages: list[dict[str, object]],
@@ -1697,12 +1360,6 @@ class DeepSeekChatModel:
         tools: list[dict[str, object]] | None = None,
         tool_choice: object | None = None,
     ) -> tuple[str, dict[str, object]]:
-        """Return one JSON response and usage bound to that provider call.
-
-        With ``tools`` set, the reply is carried in ``tool_calls`` arguments
-        and the first forced tool's arguments string is returned as content.
-        """
-
         result = await self._complete(
             messages,
             temperature=temperature,
@@ -1714,7 +1371,6 @@ class DeepSeekChatModel:
         if not isinstance(result, tuple):
             raise AssertionError("metered JSON completion did not return usage")
         return result
-
     async def complete_json_stream_with_usage(
         self,
         messages: list[dict[str, object]],
@@ -1724,17 +1380,6 @@ class DeepSeekChatModel:
         tools: list[dict[str, object]] | None = None,
         tool_choice: object | None = None,
     ) -> tuple[str, dict[str, object] | None]:
-        """Stream one JSON completion while preserving one provider identity.
-
-        ``on_text_delta`` is presentation-neutral: it exposes provider bytes to
-        a higher-level incremental validator, but it cannot dispatch anything
-        itself.  The eventual text and usage still belong to this single HTTP
-        request, so a consumer can publish a validated first unit without
-        opening a second role-author call. With ``tools`` set, the reply is
-        carried in ``tool_calls`` arguments and the first forced tool's
-        arguments string is returned as content.
-        """
-
         started = monotonic()
         purpose = _MODEL_CALL_PURPOSE.get()
         call_meta = _MODEL_CALL_META.get()
@@ -1794,10 +1439,6 @@ class DeepSeekChatModel:
                     content_type = response.headers.get("content-type", "").lower()
                     is_event_stream = "text/event-stream" in content_type
                     if not is_event_stream:
-                        # A few OpenAI-compatible gateways accept ``stream``
-                        # but answer with the ordinary JSON completion shape.
-                        # Preserve correctness and one-call accounting; this
-                        # path simply cannot improve TTFT.
                         payload = json.loads((await response.aread()).decode("utf-8"))
                         if not isinstance(payload, dict):
                             raise ValueError("model response must be a JSON object")
@@ -1936,8 +1577,6 @@ class DeepSeekChatModel:
                     tools=tools, tool_choice=tool_choice,
                     expected_tool_name=expected_tool_name,
                 )
-                # A JSON text carrier has no trustworthy partial tool head.
-                # Deliver it only after the complete stream and object checks.
                 if not calls and content and on_text_delta is not None:
                     callback_result = on_text_delta(content)
                     if inspect.isawaitable(callback_result):
@@ -2089,7 +1728,6 @@ class DeepSeekChatModel:
             usage=usage,
             details=details,
         )
-
     async def _complete(
         self,
         messages: list[dict[str, object]],
@@ -2307,7 +1945,6 @@ class DeepSeekChatModel:
                 details=details,
             )
         return content
-
     def _provider_usage_provenance(
         self,
         *,
@@ -2348,10 +1985,8 @@ class DeepSeekChatModel:
         }
         material["provider_usage_hash"] = _canonical_digest(material)
         return material
-
     async def aclose(self) -> None:
         await self.client.aclose()
-
     def _report_usage(self, usage: ModelCallUsage) -> None:
         record_turn_provider_call_outcome(
             _turn_provider_budget_key(usage.world_id, usage.turn_id),
@@ -2367,7 +2002,6 @@ class DeepSeekChatModel:
                 persisted = False
         try:
             from companion_daemon.spend_account import maybe_record_debug_usage
-
             if self.mirrors_debug_spend:
                 maybe_record_debug_usage(usage, observer=self.usage_observer)
         except Exception:
@@ -2377,14 +2011,9 @@ class DeepSeekChatModel:
                 state.usage_persisted = False
             else:
                 state.usage_persisted = persisted
-
-
 class OpenAICompatibleChatModel(DeepSeekChatModel):
-    """Chat Completions client for OpenAI-compatible fallback providers."""
-
     provider = "openai"
     supports_strict_tool_choice = False
-
     def __init__(
         self,
         api_key: str,
@@ -2425,7 +2054,6 @@ class OpenAICompatibleChatModel(DeepSeekChatModel):
             client=resolved_client,
             max_completion_tokens=max_completion_tokens,
         )
-
     def request_payload(
         self,
         messages: list[dict[str, object]],
@@ -2439,21 +2067,12 @@ class OpenAICompatibleChatModel(DeepSeekChatModel):
         payload: dict[str, object] = {
             "model": self.model,
             "messages": messages,
-            # World-v2 expression drafts are deliberately compact JSON.  A
-            # bounded completion prevents a fallback provider from spending
-            # latency/tokens exploring prose that the materializer will reject.
             "max_completion_tokens": self.max_completion_tokens,
         }
         if self.provider == "openrouter" or urlsplit(self.base_url).hostname == "openrouter.ai":
-            # Official USD/M max_price filter bounds all routes, including
-            # newly added endpoints, to the installed Hermes price envelope.
-            # https://openrouter.ai/docs/guides/routing/provider-selection#max-price
             max_price_provider = _openrouter_max_price_provider(self.model)
             if max_price_provider is not None:
                 payload["provider"] = max_price_provider
-        # GPT-4.1/4o Chat Completions reject the reasoning parameter rather
-        # than accepting an empty/disabled value.  An empty configured value
-        # means the route deliberately omits this optional capability.
         if self.reasoning_effort:
             payload["reasoning_effort"] = self.reasoning_effort
         if tools:
@@ -2463,14 +2082,9 @@ class OpenAICompatibleChatModel(DeepSeekChatModel):
         elif json_object:
             payload["response_format"] = {"type": "json_object"}
         return payload
-
-
 class _OpenAICompatibleStreamDecoder:
-    """Track finish_reason across OpenAI-compatible SSE chunks."""
-
     def __init__(self) -> None:
         self.stop_reason: str | None = None
-
     def __call__(self, event: dict[str, object]) -> dict[str, object]:
         choices = event.get("choices")
         if isinstance(choices, list) and choices and isinstance(choices[0], dict):
@@ -2478,14 +2092,8 @@ class _OpenAICompatibleStreamDecoder:
             if isinstance(finish, str) and finish:
                 self.stop_reason = finish
         return event
-
-
 _QWEN_DEPLOYED_LORA_SUFFIX_RE = re.compile(r"-[0-9a-f]{8,16}$")
-
-
 def is_qwen_lora_model_id(model: str) -> bool:
-    """Whether a DashScope model ID targets a fine-tuned / deployed LoRA checkpoint."""
-
     lowered = (model or "").strip().casefold()
     return (
         "-ft-" in lowered
@@ -2493,14 +2101,10 @@ def is_qwen_lora_model_id(model: str) -> bool:
         or lowered.startswith("ft-")
         or _QWEN_DEPLOYED_LORA_SUFFIX_RE.search(lowered) is not None
     )
-
-
 def render_qwen_json_tool_messages(
     messages: Sequence[Mapping[str, object]],
     tool: Mapping[str, object],
 ) -> list[dict[str, object]]:
-    """Bind one declared function schema into system instructions for JSON-object transport."""
-
     function = tool.get("function") if tool.get("type") == "function" else None
     name = function.get("name") if isinstance(function, Mapping) else None
     parameters = function.get("parameters") if isinstance(function, Mapping) else None
@@ -2525,47 +2129,24 @@ def render_qwen_json_tool_messages(
         copied[0] = {**copied[0], "content": f"{copied[0]['content']}\n\n{schema_contract}"}
         return copied
     return [{"role": "system", "content": schema_contract}, *copied]
-
-
 _QWEN_CACHE_VOLATILE_MARKERS = (
     ',"since_he_last_spoke":',
     ',"logical_time":',
     ',"advisories":',
     ',"lived_moment":',
 )
-
-
 def _qwen_model_supports_explicit_cache(model: str) -> bool:
-    """Return True only for Bailian commercial checkpoints with Context Cache support.
-
-    Open-source dense checkpoints (e.g. ``qwen3.5-27b``, ``qwen3-14b``) and SFT/LoRA
-    deployments do not discount ``cached_tokens`` on Bailian, so attaching
-    ``cache_control`` there would be a no-op or incur unredeemed cache writes.
-    """
-
     lower = (model or "").strip().lower()
     if not lower or "-ft-" in lower:
         return False
     if any(tag in lower for tag in ("27b", "14b", "32b", "72b", "7b", "3b", "1.5b", "0.5b")):
         return False
     return any(tier in lower for tier in ("plus", "flash", "max", "turbo"))
-
-
 def apply_qwen_explicit_cache_breakpoints(
     messages: Sequence[Mapping[str, object]],
     *,
     model: str = "qwen3.5-plus",
 ) -> list[dict[str, object]]:
-    """Attach DashScope message-level ephemeral cache breakpoints losslessly.
-
-    Qwen3.5+ on Bailian hashes ``cache_control: {"type": "ephemeral"}`` at message
-    boundaries (>=1,024 tokens, up to 4 markers, 10% hit rate). Splitting a large
-    JSON user envelope right after the comma before the volatile tail into two
-    consecutive ``user`` messages pins both ``system`` (~5K tokens) and the stable
-    life/memory prefix (~12.5K tokens) into 90%-off KV cache across hot turns
-    while preserving exact concatenated logical bytes.
-    """
-
     if not _qwen_model_supports_explicit_cache(model):
         return [dict(m) for m in messages]
     rendered: list[dict[str, object]] = []
@@ -2619,14 +2200,9 @@ def apply_qwen_explicit_cache_breakpoints(
                     continue
         rendered.append(copied)
     return rendered
-
-
 class QwenChatModel(DeepSeekChatModel):
-    """DashScope OpenAI-compatible client for Qwen foreground character inference."""
-
     provider = "qwen"
     supports_strict_tool_choice = False
-
     def __init__(
         self,
         api_key: str,
@@ -2672,20 +2248,16 @@ class QwenChatModel(DeepSeekChatModel):
         )
         if self._tool_result_carrier == "json_object":
             self.model_version = f"{self.model}:json-object-schema.2"
-
     @property
     def single_tool_selection_mode(self) -> str:
         if self._tool_result_carrier == "json_object":
             return "json_object"
         return super().single_tool_selection_mode
-
     @property
     def single_tool_response_carrier(self) -> str:
         return self._tool_result_carrier
-
     def _stream_decoder(self):
         return _OpenAICompatibleStreamDecoder()
-
     def _response_message(self, payload):
         message = super()._response_message(payload)
         if isinstance(message, dict):
@@ -2697,14 +2269,12 @@ class QwenChatModel(DeepSeekChatModel):
             )
             message = {**message, "native_stop_reason": finish_reason}
         return message
-
     def _expected_response_tool(self, tools, tool_choice):
         if tools and tool_choice == "none":
             raise ValueError("single-tool JSON completion does not support tool_choice=none")
         if tools and tool_choice in (None, "required"):
             return _expected_tool_name(tools, "auto")
         return _expected_tool_name(tools, tool_choice)
-
     def _response_tool_content(self, message, *, tools, tool_choice, expected_tool_name):
         if self._tool_result_carrier == "json_object":
             if (
@@ -2726,7 +2296,6 @@ class QwenChatModel(DeepSeekChatModel):
             tool_choice=tool_choice,
             expected_tool_name=expected_tool_name,
         )
-
     def request_payload(
         self,
         messages: list[dict[str, object]],
@@ -2738,14 +2307,9 @@ class QwenChatModel(DeepSeekChatModel):
     ) -> dict[str, object]:
         use_json_object_carrier = bool(tools and self._tool_result_carrier == "json_object")
         if _qwen_model_supports_explicit_cache(self.model) and not use_json_object_carrier:
-            # Commercial DashScope Qwen tiers (e.g. qwen3.5-plus) accept [0.0, 2.0)
-            # natively. Preserve the configured 1.3 high-variance character baseline
-            # without collapsing colloquial variance via top_p=0.85 truncation.
             effective_temp = max(0.0, min(float(temperature), 1.95))
             apply_lora_top_p = False
         else:
-            # Open-source 27B / LoRA json-object checkpoints sample raw 152K
-            # logits more loosely; keep the 1.0 + top_p=0.85 guardrail there.
             effective_temp = max(0.0, min(float(temperature), 1.0))
             apply_lora_top_p = effective_temp >= 0.85
         rendered_messages: list[dict[str, object]] = messages
@@ -2782,20 +2346,14 @@ class QwenChatModel(DeepSeekChatModel):
         elif json_object:
             payload["response_format"] = {"type": "json_object"}
         return payload
-
-
 class FailoverChatModel:
-    """One availability-only failover boundary for a primary chat provider."""
-
     provider = "deepseek+openai"
-
     @property
     def reports_exact_request_emission(self) -> bool:
         return all(
             bool(getattr(model, "reports_exact_request_emission", False))
             for model in (self.primary, self.fallback)
         )
-
     def __init__(
         self,
         *,
@@ -2809,25 +2367,14 @@ class FailoverChatModel:
         self.model = f"{getattr(primary, 'model', type(primary).__name__)}->{getattr(fallback, 'model', type(fallback).__name__)}"
         self.last_provider = str(getattr(primary, "provider", "primary"))
         self.last_model = str(getattr(primary, "model", type(primary).__name__))
-        # The cognition layer may own one structural-recovery attempt after
-        # this availability boundary.  Expose whether this call already
-        # consumed the installed fallback so it never calls that same provider
-        # a second time for one turn.
         self.last_attempt_used_fallback = False
-        # This instance is shared by many concurrent cognition lanes, so the
-        # boolean above can be stale by the time another lane reads it.  The
-        # monotonic timestamp lets readers restrict "already used" to fallback
-        # activity recent enough to belong to their own turn.
         self.last_fallback_used_at: float | None = None
-
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         return await self._complete(messages, temperature=temperature, json_object=False)
-
     async def complete_json(
         self, messages: list[dict[str, str]], *, temperature: float = 0.8
     ) -> str:
         return await self._complete(messages, temperature=temperature, json_object=True)
-
     @property
     def complete_with_usage(
         self,
@@ -2838,7 +2385,6 @@ class FailoverChatModel:
         ):
             raise AttributeError("failover route does not have end-to-end metering")
         return self._complete_with_usage
-
     @property
     def complete_json_with_usage(
         self,
@@ -2849,7 +2395,6 @@ class FailoverChatModel:
         ):
             raise AttributeError("failover JSON route does not have end-to-end metering")
         return self._complete_json_with_usage
-
     @property
     def complete_json_stream_with_usage(
         self,
@@ -2862,7 +2407,6 @@ class FailoverChatModel:
         ):
             raise AttributeError("failover route does not have end-to-end JSON streaming")
         return self._complete_json_stream_with_usage
-
     async def _complete_json_stream_with_usage(
         self,
         messages: list[dict[str, str]],
@@ -2870,13 +2414,6 @@ class FailoverChatModel:
         temperature: float = 0.8,
         on_text_delta: Callable[[str], object] | None = None,
     ) -> tuple[str, object]:
-        """Stream one route; never restart after bytes were exposed.
-
-        An implicit fallback after partial output would splice two authors into
-        one apparent thought.  Production expression routing already sets
-        ``implicit_failover=False`` and lets Deliberation own a clean retry.
-        """
-
         if self.implicit_failover:
             raise RuntimeError("streaming requires deliberation-owned failover")
         method = getattr(self.primary, "complete_json_stream_with_usage")
@@ -2889,7 +2426,6 @@ class FailoverChatModel:
         self.last_model = str(getattr(self.primary, "model", type(self.primary).__name__))
         self.last_attempt_used_fallback = False
         return result
-
     async def _complete_with_usage(
         self,
         messages: list[dict[str, str]],
@@ -2901,7 +2437,6 @@ class FailoverChatModel:
             temperature=temperature,
             json_object=False,
         )
-
     async def _complete_json_with_usage(
         self,
         messages: list[dict[str, str]],
@@ -2913,7 +2448,6 @@ class FailoverChatModel:
             temperature=temperature,
             json_object=True,
         )
-
     async def _complete(
         self,
         messages: list[dict[str, str]],
@@ -2946,7 +2480,6 @@ class FailoverChatModel:
         self.last_provider = str(getattr(self.primary, "provider", "primary"))
         self.last_model = str(getattr(self.primary, "model", type(self.primary).__name__))
         return result
-
     async def _complete_metered(
         self,
         messages: list[dict[str, str]],
@@ -2978,7 +2511,6 @@ class FailoverChatModel:
         self.last_provider = str(getattr(self.primary, "provider", "primary"))
         self.last_model = str(getattr(self.primary, "model", type(self.primary).__name__))
         return result
-
     @staticmethod
     async def _call(
         model: ChatModel,
@@ -2991,7 +2523,6 @@ class FailoverChatModel:
         if json_object and callable(complete_json):
             return await complete_json(messages, temperature=temperature)
         return await model.complete(messages, temperature=temperature)
-
     @staticmethod
     async def _call_metered(
         model: ChatModel,
@@ -3008,23 +2539,14 @@ class FailoverChatModel:
         if not isinstance(result, tuple) or len(result) != 2 or not isinstance(result[0], str):
             raise ValueError("metered provider result must be (text, usage)")
         return result
-
     async def aclose(self) -> None:
         for model in (self.primary, self.fallback):
             close = getattr(model, "aclose", None)
             if callable(close):
                 await close()
-
-
 def _failed_call_billing_state(
     usage: dict[str, object], *, request_emitted: bool, error: BaseException,
 ) -> str:
-    """Release only concrete non-emission or a definite provider rejection.
-
-    Emission belongs to this invocation, not the enclosing call scope: a
-    primary request may have been sent before its fallback is rejected locally.
-    """
-
     if _provider_usage_complete(usage):
         return "known"
     if not request_emitted:
@@ -3036,22 +2558,14 @@ def _failed_call_billing_state(
     ):
         return "not_billed"
     return "unknown"
-
-
 def _provider_usage_complete(usage: dict[str, object]) -> bool:
-    """A successful response alone is not evidence of a known provider charge."""
-
     return usage.get("_usage_final", True) is True and all(
         isinstance(usage.get(key), int)
         and not isinstance(usage.get(key), bool)
         and int(usage[key]) >= 0
         for key in ("prompt_tokens", "completion_tokens")
     )
-
-
 def _model_usage_token_counts(usage: dict[str, object]) -> dict[str, int | None]:
-    """Keep reported billing evidence even if response validation later fails."""
-
     details = usage.get("completion_tokens_details")
     details = details if isinstance(details, dict) else {}
     prompt_details = usage.get("prompt_tokens_details")
@@ -3077,13 +2591,9 @@ def _model_usage_token_counts(usage: dict[str, object]) -> dict[str, int | None]
             usage["cache_creation_tokens"] if type(usage.get("cache_creation_tokens")) is int else None
         ),
     }
-
-
 def _usage_int(source: dict[str, object], key: str) -> int:
     value = source.get(key, 0)
     return max(0, int(value)) if isinstance(value, (int, float)) else 0
-
-
 def _forced_tool_name(tool_choice: object | None) -> str | None:
     if not isinstance(tool_choice, dict):
         return None
@@ -3092,14 +2602,10 @@ def _forced_tool_name(tool_choice: object | None) -> str | None:
         return None
     name = function.get("name")
     return name if isinstance(name, str) and name else None
-
-
 def _expected_tool_name(
     tools: list[dict[str, object]] | None,
     tool_choice: object | None,
 ) -> str | None:
-    """Bind one response identity without changing the caller's wire selection."""
-
     forced_name = _forced_tool_name(tool_choice)
     if tool_choice != "auto":
         if forced_name is not None and tools and len(tools) == 1:
@@ -3120,21 +2626,11 @@ def _expected_tool_name(
     ):
         raise ValueError("single-tool auto requires a valid declared function name")
     return name
-
-
 def _arguments_content(
     calls: object,
     *,
     expected_tool_name: str | None = None,
 ) -> str | None:
-    """Extract one identity-checked tool call's arguments as reply bytes.
-
-    Tool calling carries the reply in ``message.tool_calls[].function.arguments``
-    instead of ``message.content``. The forced single-tool path returns that
-    arguments string; multi-tool responses are not synthesized here (the
-    author adapter owns contract composition).
-    """
-
     if not isinstance(calls, list) or not calls:
         return None
     if len(calls) != 1:
@@ -3153,31 +2649,21 @@ def _arguments_content(
     if not isinstance(arguments, str) or not arguments.strip():
         return None
     return arguments
-
-
 def _provider_usage_int(source: dict[str, object], key: str) -> int:
     value = source.get(key)
     if not isinstance(value, int) or isinstance(value, bool) or value < 0:
         raise ValueError(f"provider usage {key} must be a non-negative integer")
     return value
-
-
 class ProviderToolIdentityError(ValueError):
-    """A returned tool carrier is invalid, rather than a network outage."""
-
     def __init__(self, *, expected_name, returned_name, arguments):
         super().__init__("model response used an unexpected tool identity")
         self.expected_name = expected_name
         self.returned_name = returned_name
         self.arguments = arguments if isinstance(arguments, str) and len(arguments.encode()) <= 131072 else None
-
-
 def _optional_provider_usage_int(source: dict[str, object], key: str) -> int:
     if key not in source:
         return 0
     return _provider_usage_int(source, key)
-
-
 def _canonical_digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(
@@ -3187,17 +2673,10 @@ def _canonical_digest(value: object) -> str:
             separators=(",", ":"),
         ).encode("utf-8")
     ).hexdigest()
-
-
 class FakeCompanionModel:
-    # Offline fixtures support only the named protocols implemented below.
-    # Do not advertise strict schemas: that would opt chat into a different
-    # compact carrier which this fake does not implement.
     supports_required_tool_choice = True
-
     def __init__(self):
         self.calls: list[list[dict[str, str]]] = []
-
     async def complete_json(
         self,
         messages: list[dict[str, str]],
@@ -3251,8 +2730,6 @@ class FakeCompanionModel:
             raise ValueError(f"fake provider does not implement tool {name!r}")
         raw = await self.complete(messages, temperature=temperature)
         value = json.loads(raw)
-        # The standard required-tool carrier makes affect explicit; the
-        # historical no-tool fixture remains unchanged.
         value["appraisal_draft"]["affect"] = "no_change"
         if name in atomic_names:
             return json.dumps({"result_kind": "decision", **value}, ensure_ascii=False)
@@ -3271,15 +2748,12 @@ class FakeCompanionModel:
             },
             ensure_ascii=False,
         )
-
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         self.calls.append(messages)
         joined = "\n".join(message["content"] for message in messages)
         if messages and messages[0].get("role") == "system" and messages[0]["content"].startswith(
             "You maintain the long-term user-fact memory of a companion character"
         ):
-            # Explicit offline fixture: exercise both installed FactDraft
-            # carriers without claiming semantic extraction quality.
             packet = json.loads(messages[1]["content"])
             if isinstance(packet.get("observations"), list):
                 return json.dumps({"decisions": [
@@ -3289,12 +2763,6 @@ class FakeCompanionModel:
             if "observation_id" in packet:
                 return '{"retain":false}'
             raise ValueError("fake FactDraft input shape is unsupported")
-        # The unified inbound contract is both an appraisal and an expression
-        # prompt.  Match its explicit simultaneous-pass marker before the
-        # narrower historical fixture branches below; otherwise the word
-        # ``AppraisalDraft`` makes this fake return only half of the required
-        # object and masks a healthy CharacterInterior route as a provider
-        # failure.
         if (
             "one simultaneous cognition pass" in joined
             and "appraisal_draft" in joined
@@ -3439,7 +2907,6 @@ class FakeCompanionModel:
                 ensure_ascii=False,
             )
         return "刚刚是不是忙完了？我在呢。"
-
     async def complete_json_stream_with_usage(
         self,
         messages: list[dict[str, str]],
@@ -3449,8 +2916,6 @@ class FakeCompanionModel:
         tools: list[dict[str, object]] | None = None,
         tool_choice: object | None = None,
     ) -> tuple[str, dict[str, object]]:
-        """Expose the production fast-interface contract for offline fixtures."""
-
         raw = await self.complete_json(
             messages, temperature=temperature, tools=tools, tool_choice=tool_choice
         )

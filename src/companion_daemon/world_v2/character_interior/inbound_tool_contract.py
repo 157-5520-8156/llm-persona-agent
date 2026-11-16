@@ -1,13 +1,4 @@
-"""Canonical forced-tool transport for the inbound character call.
-
-This module owns provider-visible structure only.  It neither makes a role
-choice nor materializes proposals: the role selects a capability branch through
-``result_kind``, and callers receive the pre-existing wire after that envelope
-has been removed.
-"""
-
 from __future__ import annotations
-
 from copy import deepcopy
 from dataclasses import dataclass
 from hashlib import sha256
@@ -16,7 +7,6 @@ import logging
 from os import getenv
 from pathlib import Path
 from typing import Literal
-
 from ..expression_draft import (
     ExpressionDraft,
     ExpressionDraftCapabilities,
@@ -36,8 +26,6 @@ from ..present_prompt import (
     reply_only_bubble_clause,
     reply_only_completion_clause,
 )
-
-
 InboundToolPhase = Literal["gate", "initial", "after_recall", "final"]
 InboundToolTransport = Literal["atomic", "stream"]
 InboundToolSchemaDialect = Literal["standard", "deepseek-strict"]
@@ -70,14 +58,6 @@ _REPLY_ONLY_HEAD_FIELDS = (
     "media_request",
     "media_source_refs",
 )
-
-# DeepSeek's strict tool dialect intentionally has a smaller JSON-Schema
-# vocabulary than the canonical Pydantic wire.  The provider also requires
-# every property of every object to be present; optional semantic fields are
-# therefore transported as explicit ``null`` and retain their meaning in the
-# existing canonical materializer.  This projection is kept here, rather than
-# at call sites, so the standard provider path and the strict provider path
-# cannot drift apart.
 _LOG = logging.getLogger(__name__)
 _REJECTED_CARRIER_EXCERPT_CHARS = 800
 _DEEPSEEK_STRICT_UNSUPPORTED_KEYS = frozenset(
@@ -94,17 +74,7 @@ _DEEPSEEK_STRICT_UNSUPPORTED_KEYS = frozenset(
     }
 )
 _DEEPSEEK_STRICT_FORMATS = frozenset({"email", "hostname", "ipv4", "ipv6", "uuid"})
-
-
 def _rewrite_object_type_array(schema: dict[str, object]) -> dict[str, object]:
-    """Turn ``type: [..., "object", ...]`` into the anyOf shape DeepSeek accepts.
-
-    DeepSeek strict tools accept a scalar ``type: "object"`` and
-    ``anyOf: [{type: object, ...}, {type: null}]``. They reject a type array
-    that includes ``object`` (``type: ["object", "null"]``), including after
-    that array is wrapped by ``_nullable_strict_schema``.
-    """
-
     type_value = schema.get("type")
     if not isinstance(type_value, list) or "object" not in type_value:
         return schema
@@ -124,8 +94,6 @@ def _rewrite_object_type_array(schema: dict[str, object]) -> dict[str, object]:
         first = variants[0]
         return first if isinstance(first, dict) else schema
     return {"anyOf": variants}
-
-
 def _nullable_strict_schema(schema: object) -> object:
     if isinstance(schema, dict):
         schema = _rewrite_object_type_array(schema)
@@ -137,8 +105,6 @@ def _nullable_strict_schema(schema: object) -> object:
         ):
             return schema
     return {"anyOf": [schema, {"type": "null"}]}
-
-
 def _enum_json_type(value: object) -> str | None:
     if value is None:
         return "null"
@@ -151,16 +117,7 @@ def _enum_json_type(value: object) -> str | None:
     if isinstance(value, str):
         return "string"
     return None
-
-
 def _deepseek_strict_schema(value: object) -> object:
-    """Project one canonical schema into DeepSeek's strict tool dialect.
-
-    The function is deliberately a pure schema adapter.  It never changes
-    the canonical decoder or adds a semantic default; omitted optional values
-    become explicit JSON nulls and are still validated by the host afterward.
-    """
-
     if isinstance(value, list):
         return [_deepseek_strict_schema(item) for item in value]
     if not isinstance(value, dict):
@@ -176,19 +133,12 @@ def _deepseek_strict_schema(value: object) -> object:
             projected["enum"] = [item]
             continue
         projected[key] = _deepseek_strict_schema(item)
-
     properties = projected.get("properties")
     if not isinstance(properties, dict):
         return projected
-
     original_required = set(projected.get("required", ()))
     properties = {key: _deepseek_strict_schema(item) for key, item in properties.items()}
     projected["properties"] = properties
-
-    # Branches such as affect lifecycle, timing, and the outer recall/decision
-    # union are object schemas without a full property inventory.  Expand each
-    # branch to the same required-null envelope, preserving non-null fields
-    # that the canonical object already required.
     branches = projected.get("anyOf")
     if isinstance(branches, list):
         projected_branches: list[object] = []
@@ -214,15 +164,10 @@ def _deepseek_strict_schema(value: object) -> object:
             branch["additionalProperties"] = False
             projected_branches.append(branch)
         projected["anyOf"] = projected_branches
-
     projected["required"] = list(properties)
     projected["additionalProperties"] = False
     return projected
-
-
 def _deepseek_documented_schema_subset(value: object) -> object:
-    """Keep only the strict JSON-Schema subset documented by DeepSeek."""
-
     if isinstance(value, list):
         return [_deepseek_documented_schema_subset(item) for item in value]
     if not isinstance(value, dict):
@@ -249,28 +194,9 @@ def _deepseek_documented_schema_subset(value: object) -> object:
                     {"type": item_type, "enum": items} for item_type, items in typed_values.items()
                 ]
     return projected
-
-
 def deepseek_strict_tool_schema(value: object) -> object:
-    """Project a background role tool into DeepSeek's documented strict subset.
-
-    The interactive inbound contract retains its already qualified request
-    identity. New background strict tools additionally remove unsupported
-    composition keywords and type every ``anyOf`` branch before provider use.
-    """
-
     return _deepseek_documented_schema_subset(_deepseek_strict_schema(value))
-
-
 def _deepseek_strict_union_padding_is_empty(field: str, value: object) -> bool:
-    """Recognize only content-free placeholders for an unselected branch.
-
-    DeepSeek strict tools require every root property, but the provider may
-    emit an empty value instead of JSON null for an unselected union sibling.
-    Each value below is invalid for that sibling's own canonical branch, so
-    dropping it cannot turn authored semantics into another branch choice.
-    """
-
     if value is None:
         return True
     empty_padding: dict[str, object] = {
@@ -283,18 +209,7 @@ def _deepseek_strict_union_padding_is_empty(field: str, value: object) -> bool:
         "recall_request": {},
     }
     return field in empty_padding and value == empty_padding[field]
-
-
 def normalize_compact_gate_transport(value: dict[str, object]) -> dict[str, object]:
-    """Normalize the observed provider spelling of the compact-gate branch.
-
-    DeepSeek has returned ``result_code`` or ``result_mode`` for the declared
-    ``result_kind`` discriminator on this tool. Accept that spelling only as an
-    exact two-key transport envelope and only for known branches; payload
-    validation and all capability checks still run through the canonical
-    ``result_kind`` path.
-    """
-
     alias_key = next(
         (key for key in ("result_code", "result_mode") if key in value),
         None,
@@ -309,27 +224,19 @@ def normalize_compact_gate_transport(value: dict[str, object]) -> dict[str, obje
     if kind not in {"reply_only", "full_turn", "recall"}:
         raise ValueError("compact gate result_code alias is unavailable")
     return {"result_kind": kind, "payload_json": value["payload_json"]}
-
-
 def _unique_compact_gate_object(
     pairs: list[tuple[str, object]],
 ) -> dict[str, object]:
-    """Reject duplicate carrier keys before branch authority is selected."""
-
     value: dict[str, object] = {}
     for key, item in pairs:
         if key in value:
             raise ValueError("compact gate carrier has a duplicate field")
         value[key] = item
     return value
-
-
 def _record_rejected_compact_gate_carrier(
     reason: str,
     value: dict[str, object],
 ) -> None:
-    """Keep the refused carrier inspectable without inventing a second author."""
-
     extra_keys = sorted(set(value) - {"result_kind", "payload_json"})
     payload = value.get("payload_json")
     try:
@@ -358,8 +265,6 @@ def _record_rejected_compact_gate_carrier(
                 )
                 + "\n"
             )
-
-
 _COMPACT_GATE_TRANSPORT_KEYS = frozenset({"result_kind", "payload_json"})
 _COMPACT_GATE_ENVELOPE_KEYS = frozenset({"protocol", "appraisal_draft", "events"})
 _COMPACT_GATE_FOREIGN_CAPABILITY_KEYS = frozenset(
@@ -372,8 +277,6 @@ _COMPACT_GATE_FOREIGN_CAPABILITY_KEYS = frozenset(
         "leading_typing_beat",
     }
 )
-
-
 def _compact_gate_non_padding_items(value: dict[str, object]) -> dict[str, object]:
     cleaned: dict[str, object] = {}
     for key, item in value.items():
@@ -390,8 +293,6 @@ def _compact_gate_non_padding_items(value: dict[str, object]) -> dict[str, objec
             continue
         cleaned[key] = item
     return cleaned
-
-
 def _loads_compact_gate_payload_object(payload_json: str) -> dict[str, object]:
     def unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
         result: dict[str, object] = {}
@@ -400,10 +301,8 @@ def _loads_compact_gate_payload_object(payload_json: str) -> dict[str, object]:
                 raise ValueError("compact gate carrier payload has a duplicate field")
             result[key] = item
         return result
-
     def reject_constant(_value: str) -> object:
         raise ValueError("compact gate carrier payload has a non-JSON constant")
-
     try:
         payload = json.loads(
             payload_json,
@@ -431,11 +330,7 @@ def _loads_compact_gate_payload_object(payload_json: str) -> dict[str, object]:
         raise ValueError("compact gate carrier payload_json is invalid") from exc
     _LOG.info("compact gate carrier payload_json accepted after transport-shape repair")
     return payload
-
-
 def _expand_compact_gate_payload(value: dict[str, object]) -> dict[str, object]:
-    """Expand the compact provider carrier into the existing typed branches."""
-
     value = normalize_compact_gate_transport(value)
     if "payload_json" not in value or (
         value.get("payload_json") is None and set(value) != {"result_kind", "payload_json"}
@@ -512,9 +407,7 @@ def _expand_compact_gate_payload(value: dict[str, object]) -> dict[str, object]:
     payload = dict(payload)
     for key, item in slim_extras.items():
         payload.setdefault(key, item)
-
     node_count = 0
-
     def validate_bounds(item: object, *, depth: int) -> None:
         nonlocal node_count
         node_count += 1
@@ -526,7 +419,6 @@ def _expand_compact_gate_payload(value: dict[str, object]) -> dict[str, object]:
         elif isinstance(item, list):
             for child in item:
                 validate_bounds(child, depth=depth + 1)
-
     validate_bounds(payload, depth=0)
     if "result_kind" in payload or "payload_json" in payload:
         raise ValueError("compact gate inner payload cannot own transport authority")
@@ -556,11 +448,7 @@ def _expand_compact_gate_payload(value: dict[str, object]) -> dict[str, object]:
             payload_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         return {"result_kind": kind, "full_turn_json": payload_json}
     return {**payload, "result_kind": kind}
-
-
 _ATOMIC_SLIM_TRANSPORT_KEYS = frozenset({"result_kind", "payload_json"})
-
-
 def expand_atomic_slim_payload(
     value: dict[str, object],
     *,
@@ -568,16 +456,6 @@ def expand_atomic_slim_payload(
     allow_nontext: bool = False,
     require_media_choice: bool = False,
 ) -> dict[str, object]:
-    """Compile the slim atomic carrier into the existing typed drafts.
-
-    A v4 answer is one branch name plus one JSON string.  The string is either
-    the slim decision object she already writes on the compact path or one
-    directly written canonical two-draft object; both reach the same canonical
-    ``appraisal_draft``/``expression_draft`` the rest of the pipeline already
-    consumes.  Nothing downstream changes, and no sibling field is defaulted
-    here: the slim compiler owns every fallback it already owned.
-    """
-
     if set(value) != _ATOMIC_SLIM_TRANSPORT_KEYS:
         raise ValueError("atomic slim transport envelope is ambiguous")
     kind = value.get("result_kind")
@@ -595,10 +473,6 @@ def expand_atomic_slim_payload(
     if kind == "recall":
         if set(payload) != {"private_turn_state", "recall_request"}:
             raise ValueError("atomic slim recall carrier requires the exact Recall envelope")
-        # These filters denote sets. Preserve the selected members while
-        # removing irrelevant provider ordering before canonical validation.
-        # Original returned bytes remain bound in the invocation audit; legacy
-        # non-slim parsing and persisted trace schemas stay strict.
         request = payload.get("recall_request")
         if isinstance(request, dict):
             request = dict(request)
@@ -624,8 +498,6 @@ def expand_atomic_slim_payload(
             return {"result_kind": "decision", **payload}
         raise ValueError("atomic slim decision carrier must be one slim consider object")
     return {"result_kind": "decision", **compiled}
-
-
 def _atomic_slim_tool_description(*, recall_allowed: bool, include_stance: bool = False) -> str:
     stance_prefix = "my_state, my_stance, " if include_stance else ""
     message_tail = (
@@ -650,15 +522,9 @@ def _atomic_slim_tool_description(*, recall_allowed: bool, include_stance: bool 
         + "The host does not classify by topic, length, complexity, or keywords, and does "
         "not choose the branch or any field inside it."
     )
-
-
 def _canonical_json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
 def _inline_refs(schema: object, definitions: dict[str, object]) -> object:
-    """Remove local Pydantic refs without copying field inventories by hand."""
-
     if isinstance(schema, list):
         return [_inline_refs(item, definitions) for item in schema]
     if not isinstance(schema, dict):
@@ -674,8 +540,6 @@ def _inline_refs(schema: object, definitions: dict[str, object]) -> object:
         for key, value in schema.items()
         if key not in {"$defs", "title", "default"}
     }
-
-
 def _provider_schema(model_type: object) -> dict[str, object]:
     model_json_schema = getattr(model_type, "model_json_schema")
     generated = model_json_schema(mode="validation")
@@ -687,7 +551,6 @@ def _provider_schema(model_type: object) -> dict[str, object]:
     converted = _inline_refs(generated, definitions)
     if not isinstance(converted, dict):
         raise TypeError("provider wire schema must be an object")
-    # Fresh capabilities are added to copied contracts; old paid schemas stay exact.
     def strip_new_field(node):
         if isinstance(node,dict):
             props=node.get("properties",{})
@@ -724,27 +587,14 @@ def _provider_schema(model_type: object) -> dict[str, object]:
         elif isinstance(node, list):
             for item in node:
                 strip_new_field(item)
-
     strip_new_field(converted)
     return converted
-
-
 def _legacy_recall_provider_schema() -> dict[str, object]:
-    """Keep archived full-envelope tools byte-stable as current reads grow.
-
-    Current slim transports carry the role's read request as JSON, with new
-    story capabilities advertised by their separately versioned prompt.
-    Legacy strict envelopes must not acquire required nullable siblings.
-    """
     schema = _provider_schema(CharacterRecallRequest)
     for field in ("knowledge_as_of", "story_window", "episode_window"):
         schema["properties"].pop(field)
     return schema
-
-
 def _non_null_schema(schema: object, *, field_name: str) -> dict[str, object]:
-    """Return the canonical non-null branch of one optional model field."""
-
     if not isinstance(schema, dict):
         raise ValueError(f"{field_name} canonical schema is not an object")
     variants = schema.get("anyOf")
@@ -758,18 +608,7 @@ def _non_null_schema(schema: object, *, field_name: str) -> dict[str, object]:
     if len(non_null) != 1:
         raise ValueError(f"{field_name} canonical schema has an ambiguous non-null branch")
     return non_null[0]
-
-
 def _reply_only_appraisal_schema() -> dict[str, object]:
-    """Project canonical appraisal/affect without cross-turn social effects.
-
-    Relationship movement reaches production through the slim object's
-    about_us/why_us/us_deltas instead of these strict properties: a strict
-    provider schema must mark every property required, so listing the
-    relationship objects here would force a null envelope onto every pure-text
-    reply and grow the contract area the compact gate exists to shrink.
-    """
-
     canonical = _provider_schema(AppraisalDraftWire)
     canonical_properties = canonical.get("properties")
     if not isinstance(canonical_properties, dict):
@@ -784,11 +623,6 @@ def _reply_only_appraisal_schema() -> dict[str, object]:
         for field, schema in canonical_properties.items()
         if field not in forbidden
     }
-    # Keep the gate projection small without changing the canonical parser.
-    # JSON integers satisfy the JSON-Schema number type used by meaning
-    # confidence, affect component IDs are host-derived when omitted, and the
-    # canonical parser below remains the fail-closed owner of the attribution
-    # and affect-dimension vocabularies.
     meanings = properties.get("meanings")
     meaning_variants = meanings.get("anyOf") if isinstance(meanings, dict) else None
     meaning_array = (
@@ -849,34 +683,19 @@ def _reply_only_appraisal_schema() -> dict[str, object]:
         "required": list(_REPLY_ONLY_APPRAISAL_FIELDS),
         "additionalProperties": False,
     }
-
-
 def _reply_only_stream_events_schema(
     *,
     response_expectation_assessment_required: bool,
 ) -> dict[str, object]:
-    """Project one immediate text head plus an exact terminal frame.
-
-    The role chooses this branch inside the same physical request as the full
-    decision branch.  Its smaller output surface has no delayed, silent,
-    reaction, sticker, typing, media-selection, multi-beat, or persistent
-    relationship or interaction capability. Its compact carrier leaves the
-    canonical appraisal and affect lifecycle, plus same-turn stance, behavior,
-    display, rationale, and confidence to the role. The ordinary decision
-    branch remains available whenever the character wants any richer effect.
-    """
-
     expression_schema = _provider_schema(ExpressionDraft)
     expression_properties = expression_schema.get("properties")
     if not isinstance(expression_properties, dict):
         raise ValueError("ExpressionDraft canonical schema has no properties")
-
     def expression_field(name: str) -> dict[str, object]:
         schema = expression_properties.get(name)
         if not isinstance(schema, dict):
             raise ValueError(f"ExpressionDraft canonical schema has no {name}")
         return deepcopy(schema)
-
     private_turn_state = _non_null_schema(
         expression_field("private_turn_state"),
         field_name="private_turn_state",
@@ -891,7 +710,6 @@ def _reply_only_stream_events_schema(
     beat_items = beats_schema.get("items") if isinstance(beats_schema, dict) else None
     beat_properties = beat_items.get("properties") if isinstance(beat_items, dict) else None
     beat_text = beat_properties.get("text") if isinstance(beat_properties, dict) else None
-
     media_source_refs = expression_field("media_source_refs")
     media_source_refs["maxItems"] = 0
     properties: dict[str, object] = {
@@ -902,8 +720,6 @@ def _reply_only_stream_events_schema(
             "enum": [None, "continue", "interject"],
         },
         "cadence": expression_field("cadence"),
-        # A dedicated beat projection keeps strict-mode callers from having to
-        # send null reaction/sticker siblings that can never be selected here.
         "beat": {
             "type": "object",
             "properties": {
@@ -946,15 +762,11 @@ def _reply_only_stream_events_schema(
         "maxItems": 2,
         "items": {"anyOf": [head, end]},
     }
-
-
 def _capability_expression_schema(
     capabilities: ExpressionDraftCapabilities,
     *,
     require_turn_posture: bool,
 ) -> dict[str, object]:
-    """Specialize the authoritative ExpressionDraft schema to deployment facts."""
-
     schema = _provider_schema(ExpressionDraft)
     properties = schema.get("properties")
     if not isinstance(properties, dict):
@@ -978,7 +790,6 @@ def _capability_expression_schema(
         if capabilities.media_request_mode == "candidate_only"
         else ["none"]
     )
-
     def constrain_option_ids(field: object, option_ids: list[str]) -> None:
         if not isinstance(field, dict) or not option_ids:
             return
@@ -990,7 +801,6 @@ def _capability_expression_schema(
                     return
         if field.get("type") == "string":
             field["enum"] = option_ids
-
     constrain_option_ids(
         beat_properties.get("reaction_id"),
         [item.option_id for item in capabilities.reaction_options],
@@ -1011,19 +821,10 @@ def _capability_expression_schema(
         capabilities=capabilities,
         require_turn_posture=require_turn_posture,
     )
-    # Canonical replay may inherit the safe empty default, but a strict-tool
-    # provider cannot omit object properties.  Requiring the live wire to say
-    # ``world_claims=[]`` keeps each timing branch non-null and prevents a
-    # schema-valid JSON null from consuming the role's one correction.
     required = required | {"world_claims"}
     if capabilities.private_turn_state_mode == "required":
         required = required | {"private_turn_state"}
     schema["required"] = sorted(required)
-    # Provider JSON-schema support has a dependable ``anyOf`` subset.  Compile
-    # every timing/posture invariant that the provider dialect can express so
-    # an ordinary ``now + yield`` or ``later + interject`` choice is rejected
-    # before it spends the one bounded host correction.  The canonical model
-    # remains authoritative for relative comparisons such as expiry > delay.
     no_due_window = {
         "delay_seconds": {"type": "null"},
         "expires_after_seconds": {"type": "null"},
@@ -1057,8 +858,6 @@ def _capability_expression_schema(
         },
     ]
     return schema
-
-
 @dataclass(frozen=True)
 class InboundToolContractIdentity:
     contract_id: str
@@ -1070,10 +869,7 @@ class InboundToolContractIdentity:
     schema_sha256: str
     capabilities_sha256: str
     contract_sha256: str
-
     def request_identity_material(self) -> dict[str, str]:
-        """Local-only contract coordinates bound into the provider audit hash."""
-
         return {
             "contract_id": self.contract_id,
             "phase": self.phase,
@@ -1085,35 +881,23 @@ class InboundToolContractIdentity:
             "capabilities_sha256": self.capabilities_sha256,
             "contract_sha256": self.contract_sha256,
         }
-
-
 def _unique_atomic_v2_object(
     pairs: list[tuple[str, object]], *, version: str = "2",
 ) -> dict[str, object]:
-    """Do not silently choose between duplicate fields in the new carrier."""
-
     value: dict[str, object] = {}
     for key, item in pairs:
         if key in value:
             raise ValueError(f"atomic v{version} transport contains a duplicate field")
         value[key] = item
     return value
-
-
 def _strict_envelope_field_failure(
     value: dict[str, object], expected_fields: set[str], *, location: str
 ) -> str:
-    """Describe only the rejected field inventory, never model-authored values."""
-
     missing = sorted(expected_fields - value.keys())
     extra = sorted(value.keys() - expected_fields)
-    # Unknown field names are untrusted text. Keep them JSON-quoted, ASCII,
-    # and bounded even when a provider returns many very large object keys.
     shown = extra[:8]
-
     def literal(items: list[str]) -> str:
         return json.dumps(items, ensure_ascii=True, separators=(",", ":"))
-
     return (
         f"DeepSeek strict transport envelope shape invalid at {location}: "
         f"missing_fields={literal(missing)}; "
@@ -1122,12 +906,8 @@ def _strict_envelope_field_failure(
         f"extra_fields_truncated={sum(len(name) > 48 for name in shown)}. "
         "Only transport shape was checked; no character choice was evaluated."
     )
-
-
 @dataclass(frozen=True)
 class InboundToolContract:
-    """One provider-standard function and lossless decoder for one phase."""
-
     phase: InboundToolPhase
     transport: InboundToolTransport
     capabilities: ExpressionDraftCapabilities
@@ -1136,16 +916,12 @@ class InboundToolContract:
     provider_tools: tuple[dict[str, object], ...]
     provider_tool_choice: dict[str, object]
     identity: InboundToolContractIdentity
-    # Versioned atomic transports wrap the result. V2 retains the original
-    # union inventory; V3 uses the selected branch's own schema inventory.
     wrapped_result_fields: tuple[str, ...] | None = None
     native_slim_core: bool = False
-
     def with_plan_management(self, management):
         from dataclasses import replace
         from ..chat_life_intent_contract import PlanResponseDraft
         from ..world_plan_management import validate_capability
-
         validate_capability(management)
         choice = _provider_schema(PlanResponseDraft)
         choice["properties"]["plan_id"] = {
@@ -1155,7 +931,6 @@ class InboundToolContract:
         if self.identity.schema_dialect == "deepseek-strict":
             choice = deepseek_strict_tool_schema(choice)
         tools = deepcopy(self.provider_tools)
-
         def inject(node):
             if isinstance(node, dict):
                 props = node.get("properties", {})
@@ -1169,7 +944,6 @@ class InboundToolContract:
             elif isinstance(node, (list, tuple)):
                 for item in node:
                     inject(item)
-
         inject(tools)
         schema_hash = (
             "sha256:"
@@ -1190,10 +964,7 @@ class InboundToolContract:
             ).hexdigest(),
         )
         return replace(self, provider_tools=tools, identity=identity)
-
     def required_null_padding_paths(self) -> dict[str, tuple[str, ...]]:
-        """Read available v2 branch padding from the tool, without changing it."""
-
         if self.wrapped_result_fields is None or self.identity.version == "3":
             return {}
         try:
@@ -1226,10 +997,7 @@ class InboundToolContract:
             return padding
         except (IndexError, KeyError, TypeError) as exc:
             raise ValueError("atomic v2 padding schema is unavailable") from exc
-
     def result_branch_fields(self) -> dict[str, tuple[str, ...]]:
-        """Read v3's exact, available branch inventories from this same schema."""
-
         if self.identity.version != "3":
             raise ValueError("branch-local fields require atomic v3")
         parameters = self.provider_tools[0]["function"]["parameters"]
@@ -1240,10 +1008,7 @@ class InboundToolContract:
             branch["properties"]["result_kind"]["enum"][0]: tuple(branch["required"])
             for branch in branches
         }
-
     def unwrap(self, raw_arguments: str) -> str:
-        """Validate and remove only the exact forced-tool transport wrapper."""
-
         if self.identity.version in {"slim", "slim2", "slim3", "slim4"}:
             try:
                 value = json.loads(raw_arguments, object_pairs_hook=_unique_compact_gate_object)
@@ -1253,7 +1018,6 @@ class InboundToolContract:
                 raise ValueError("forced transport must be one JSON object")
             if self.native_slim_core:
                 from .slim_native_core import decode
-
                 value = decode(value, recall_allowed=self.recall_allowed)
             inner = expand_atomic_slim_payload(
                 value, recall_allowed=self.recall_allowed,
@@ -1288,8 +1052,6 @@ class InboundToolContract:
             value = value["result"]
         kind = value.get("result_kind")
         if self.identity.schema_dialect == "deepseek-strict":
-            # Historical v1/v2 share an inventory with transport-null siblings.
-            # V3 keeps exact branch-local fields and performs no padding cleanup.
             parameters = self.provider_tools[0]["function"].get("parameters")
             properties = parameters.get("properties") if isinstance(parameters, dict) else None
             if self.identity.version == "3":
@@ -1345,22 +1107,15 @@ class InboundToolContract:
             ensure_ascii=False,
             separators=(",", ":"),
         )
-
-
 @dataclass(frozen=True)
 class InboundGateToolContract:
-    """Compact role-owned choice between reply, full capability, and Recall."""
-
     capabilities: ExpressionDraftCapabilities
     recall_allowed: bool
     provider_tools: tuple[dict[str, object], ...]
     provider_tool_choice: dict[str, object]
     identity: InboundToolContractIdentity
     with_plan_management = InboundToolContract.with_plan_management
-
     def decode(self, raw_arguments: str) -> dict[str, object]:
-        """Validate and normalize one exact compact-gate tool result."""
-
         try:
             value = json.loads(
                 raw_arguments,
@@ -1391,16 +1146,11 @@ class InboundGateToolContract:
         if set(value) != expected:
             raise ValueError("compact gate transport envelope is ambiguous")
         return value
-
-
 class InboundToolContracts:
-    """Deep module: all inbound forced-tool schema/version knowledge in one seam."""
-
     def __init__(self, *, native_slim_core=False):
         if type(native_slim_core) is not bool:
             raise TypeError("native slim core flag must be a boolean")
         self._native_slim_core = native_slim_core
-
     def _atomic_slim_contract(
         self,
         *,
@@ -1411,18 +1161,6 @@ class InboundToolContracts:
         schema_dialect: InboundToolSchemaDialect,
         version: str = "slim",
     ) -> InboundToolContract:
-        """One branch name plus one payload string, instead of the full envelope.
-
-        The strict projection of the dual-draft envelope made every semantically
-        optional field a required nullable sibling, so one ordinary reply cost
-        about 27k characters of provider schema and about 3.8k characters of
-        role output for roughly 60 characters of speech.  This carrier keeps the
-        same decision and moves the mechanical envelope back into the host: the
-        payload goes through the slim compiler already proven on the compact
-        path, then becomes the same canonical drafts every consumer already
-        reads.
-        """
-
         kinds = ["decision", "recall"] if recall_allowed else ["decision"]
         parameters: dict[str, object] = {
             "type": "object",
@@ -1435,7 +1173,6 @@ class InboundToolContracts:
         }
         if self._native_slim_core:
             from .slim_native_core import parameters as native_parameters
-
             parameters = native_parameters(recall_allowed=recall_allowed)
             tool_name += "_core"
         function: dict[str, object] = {
@@ -1499,7 +1236,6 @@ class InboundToolContracts:
             wrapped_result_fields=None,
             native_slim_core=self._native_slim_core,
         )
-
     def compact_gate_for(
         self,
         *,
@@ -1508,28 +1244,20 @@ class InboundToolContracts:
         response_expectation_assessment_required: bool = False,
         schema_dialect: InboundToolSchemaDialect = "standard",
     ) -> InboundGateToolContract:
-        """Return the small initial gate without embedding the full decision schema."""
-
         if schema_dialect not in {"standard", "deepseek-strict"}:
             raise ValueError("unsupported inbound tool schema dialect")
         if "text" not in capabilities.modalities or capabilities.max_beats < 1:
             raise ValueError("compact inbound gate requires one available text beat")
-
         result_kinds = ["reply_only", "full_turn", "recall"]
         parameters: dict[str, object] = {
             "type": "object",
             "properties": {
                 "result_kind": {"type": "string", "enum": result_kinds},
-                # Every branch uses the same required carrier. DeepSeek
-                # otherwise emits empty placeholders for an unselected strict
-                # union sibling. The host parses and validates this complete
-                # inner object before any Action can be authorized.
                 "payload_json": {"type": "string"},
             },
             "required": ["result_kind", "payload_json"],
             "additionalProperties": False,
         }
-
         tool_name = f"character_inbound_compact_gate_v{_COMPACT_GATE_CONTRACT_VERSION}"
         function: dict[str, object] = {
             "name": tool_name,
@@ -1612,7 +1340,6 @@ class InboundToolContracts:
             },
             identity=identity,
         )
-
     def contract_for(
         self,
         *,
@@ -1642,9 +1369,6 @@ class InboundToolContracts:
         if atomic_envelope_version in {"slim", "slim2", "slim3", "slim4"} and transport != "atomic":
             raise ValueError("atomic slim transport requires the atomic carrier")
         if atomic_envelope_version in {"slim", "slim2", "slim3", "slim4"} and (use_schema_references or evidence_first_schema):
-            # V4 carries the whole decision inside one opaque payload string, so
-            # the schema-reference and evidence-first projections have nothing
-            # left to shrink and must not silently change its carrier.
             raise ValueError("atomic slim does not take schema-reference options")
         if type(use_schema_references) is not bool:
             raise TypeError("schema references flag must be a boolean")
@@ -1738,15 +1462,6 @@ class InboundToolContracts:
                     if field not in {"beats", "episode_disposition"}
                 ],
             ]
-            # The stream head has three mutually exclusive beat transports:
-            # an immediate visible beat (optionally preceded by typing), a
-            # deferred beat array, or no beat for silence.  Required-tool
-            # providers require every property to be present, so merely
-            # making the sibling fields nullable is not enough: models may
-            # otherwise emit an empty array/object for both transports.  Put
-            # the transport exclusion directly in each timing branch.  This
-            # mirrors ``_expression_event_head`` and prevents a provider from
-            # returning a schema-valid but locally ambiguous head.
             null_transport = {"type": "null"}
             now_head_branch = {
                 "properties": {
@@ -1882,9 +1597,6 @@ class InboundToolContracts:
                     "additionalProperties": False,
                 }
             )
-        # V3 projects each original branch independently below its object root.
-        # Strict objects require their own fields, not another branch's fields.
-        # Preserve historical v1/v2 projection and identities byte for byte.
         branch_local_parameters = (
             {
                 "type": "object",
@@ -1894,11 +1606,7 @@ class InboundToolContracts:
             }
             if atomic_envelope_version == "3" else None
         )
-        # Make the union's branch-exclusive fields explicit.  The ordinary
-        # dialect may omit these siblings, while DeepSeek strict requires
         # every property to be present; using ``type: null`` here makes the
-        # decision branch unable to fill recall fields (and vice versa)
-        # instead of relying on a post-hoc host rejection.
         all_branch_properties: set[str] = set()
         for branch in branches:
             properties = branch.get("properties")
@@ -1910,12 +1618,7 @@ class InboundToolContracts:
             assert isinstance(properties, dict)
             for property_name in all_branch_properties - set(properties):
                 properties[property_name] = {"type": "null"}
-        # DeepSeek's function-calling dialect requires every function's root
         # parameters schema to declare ``type: object``.  Keep the semantic
-        # decision/recall union below that provider-compatible root; the root
-        # properties are only the lossless union of branch properties, while
-        # the branch schemas and local ``unwrap`` remain authoritative for
-        # exact result-kind validation.
         root_properties: dict[str, object] = {}
         for branch in branches:
             branch_properties = branch.get("properties")
@@ -1944,11 +1647,6 @@ class InboundToolContracts:
                             "anyOf": [deepcopy(current), deepcopy(property_schema)]
                         }
                     continue
-                # ``result_kind`` is shared by both branches.  The provider
-                # facing envelope must admit every branch discriminator; the
-                # branch-level ``anyOf`` schemas still enforce the exact
-                # discriminator/field pairing and ``unwrap`` remains the
-                # semantic authority after transport decoding.
                 current = root_properties.get(property_name)
                 if current is None:
                     root_properties[property_name] = deepcopy(property_schema)
@@ -1974,10 +1672,6 @@ class InboundToolContracts:
                 raise ValueError("DeepSeek strict tool parameters must be an object")
             parameters = strict_parameters
             if atomic_envelope_version == "2":
-                # Project first: these complete branches retain the exact v1
-                # required-null grammar and every appraisal/timing constraint.
-                # Each branch already implies the old union root's fields;
-                # the result wrapper avoids transmitting those fields twice.
                 wrapped_result_fields = tuple(parameters["properties"])
                 parameters = {
                     "type": "object",
@@ -2106,8 +1800,6 @@ class InboundToolContracts:
             identity=identity,
             wrapped_result_fields=wrapped_result_fields,
         )
-
-
 __all__ = [
     "InboundGateToolContract",
     "InboundAtomicEnvelopeVersion",

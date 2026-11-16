@@ -1,27 +1,14 @@
-"""Deterministic Phase-8 mechanism checks for a World v2 replay.
-
-This is not a classifier of whether prose sounds human.  It verifies the
-observable causal promises that make long-term companion behaviour testable.
-"""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 import hashlib
-
 from .ledger import canonical_event_json, commit_request_hash
 from .replay_evidence import ReplayEvidence, ReplayEventEvidence
-
 from .schemas import CommitResult, LedgerProjection, ProjectionCursor
-
-
 @dataclass(frozen=True, slots=True)
 class ReplayFinding:
     code: str
     severity: str
     detail: str
-
-
 @dataclass(frozen=True, slots=True)
 class ReplayEvaluation:
     evaluator_version: str
@@ -30,17 +17,11 @@ class ReplayEvaluation:
     replay_hash_matches: bool
     mechanism_checks: tuple[str, ...]
     findings: tuple[ReplayFinding, ...]
-
     @property
     def passed(self) -> bool:
         return not any(item.severity == "error" for item in self.findings)
-
-
 class ReplayEvaluator:
-    """Pure checker over a live projection and a zero-side-effect replay."""
-
     version = "world-v2-replay-evaluator.1"
-
     def evaluate(
         self,
         *,
@@ -98,19 +79,10 @@ class ReplayEvaluator:
             mechanism_checks=checks,
             findings=tuple(findings),
         )
-
     @staticmethod
     def _check_action_recovery(
         projection: LedgerProjection, findings: list[ReplayFinding]
     ) -> None:
-        """Flag state that a durable ActionPump should have recovered.
-
-        This is deliberately a replay-time diagnostic rather than a reducer
-        invariant: a short-lived claimed/dispatch-started action is legitimate
-        during normal execution, while one past its recorded logical deadline
-        is a liveness failure that must be visible to CI and operators.
-        """
-
         logical_time = projection.logical_time
         reservations = {item.reservation_id: item for item in projection.budget_reservations}
         terminal = {"delivered", "failed", "unknown", "cancelled", "expired"}
@@ -150,7 +122,6 @@ class ReplayEvaluator:
                         findings.append(
                             ReplayFinding("dispatch_started_without_recovery", "error", action.action_id)
                         )
-
     @staticmethod
     def _check_evidence(evidence: ReplayEvidence, findings: list[ReplayFinding]) -> None:
         projection = evidence.projection
@@ -165,7 +136,6 @@ class ReplayEvaluator:
             findings.append(ReplayFinding("evidence_cursor_mismatch", "error", "projection cursor"))
         if evidence.replay.world_id != evidence.world_id:
             findings.append(ReplayFinding("replay_evidence_world_mismatch", "error", "replay world"))
-
         events_by_commit: dict[str, list[ReplayEventEvidence]] = {}
         last_sequence = 0
         for item in evidence.events:
@@ -180,7 +150,6 @@ class ReplayEvaluator:
             events_by_commit.setdefault(item.commit_id, []).append(item)
         if last_sequence != evidence.cursor.ledger_sequence:
             findings.append(ReplayFinding("evidence_event_tail", "error", str(last_sequence)))
-
         if tuple(events_by_commit) != tuple(item.commit_id for item in evidence.commits):
             findings.append(ReplayFinding("evidence_commit_order", "error", "commit/event ordering"))
         for commit in evidence.commits:
@@ -200,6 +169,4 @@ class ReplayEvaluator:
             )
             if commit.result != expected_result:
                 findings.append(ReplayFinding("evidence_commit_result", "error", commit.commit_id))
-
-
 __all__ = ["ReplayEvaluation", "ReplayEvaluator", "ReplayFinding"]

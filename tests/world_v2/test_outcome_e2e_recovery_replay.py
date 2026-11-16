@@ -1,24 +1,13 @@
-"""Production outcome vertical: durable restart, causal follow-ups and replay.
-
-This fixture deliberately uses the platform-neutral production composition
-root.  It proves that a sidecar-backed occurrence can survive a process stop
-between observation and background work, then flows through outcome settlement
-and the next visible Character-Interior Context without relying on QQ.
-"""
-
 from __future__ import annotations
-
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-
 import pytest
 from world_v2_application import (
     build_sqlite_world_v2_test_application,
     compose_fixture_character_interior,
     compose_fixture_character_purpose,
 )
-
 from companion_daemon.world_v2.character_interior.inbound_wire import _ExpressionDraftWire
 from companion_daemon.world_v2.character_interior.run_result import CausalOpportunityIdentity
 from companion_daemon.world_v2.deliberation import ModelRoute, RouteRequest
@@ -43,27 +32,19 @@ from companion_daemon.world_v2.schemas import (
 )
 from companion_daemon.world_v2.sqlite_ledger import SQLiteWorldLedger
 from companion_daemon.world_v2.world_turn_runtime import InboundTurn
-
 WORLD_ID = "world:outcome-e2e-recovery"
 NOW = datetime(2026, 7, 15, 12, 0, tzinfo=UTC)
 TICK_ONE = NOW + timedelta(minutes=1)
 TICK_TWO = NOW + timedelta(minutes=2)
-
-
 class _Identities:
     def resolve(self, *, platform: str, platform_user_id: str) -> tuple[str, str]:
         assert (platform, platform_user_id) == ("test", "user.1")
         return "user:user.1", "user:user.1"
-
-
 class _Router:
     async def route(self, _request: RouteRequest) -> ModelRoute:
         return ModelRoute(tier="flash", reason_code="test", router_version="test.1")
-
-
 class _DeliveredTransport:
     provider = "platform:test"
-
     async def send(self, request):  # type: ignore[no-untyped-def]
         return PlatformDispatchReceipt(
             provider_receipt_id="receipt:outcome-e2e",
@@ -74,17 +55,12 @@ class _DeliveredTransport:
             idempotency_key=request.idempotency_key,
             request_fingerprint=request.fingerprint,
         )
-
     async def lookup(self, **_kwargs):  # type: ignore[no-untyped-def]
         return None
-
-
 class _CapturingReplyChat:
     model = "test-reply"
-
     def __init__(self) -> None:
         self.requests: list[list[dict[str, str]]] = []
-
     async def complete(self, messages, *, temperature: float = 0.8):  # type: ignore[no-untyped-def]
         assert temperature in {0.25, 0.7}
         self.requests.append(messages)
@@ -106,15 +82,11 @@ class _CapturingReplyChat:
             },
             ensure_ascii=False,
         )
-
-
 class _OutcomeModel:
     model = "test-outcome-character"
     supports_required_tool_choice = True
-
     def __init__(self) -> None:
         self.calls = 0
-
     async def complete_json(
         self,
         messages,
@@ -129,7 +101,6 @@ class _OutcomeModel:
             "function": {"name": "character_role_outcome_selection_v1"},
         }
         return await self.complete(messages, temperature=temperature)
-
     async def complete(self, messages, *, temperature: float = 0.8):  # type: ignore[no-untyped-def]
         assert temperature == 0.8
         self.calls += 1
@@ -152,8 +123,6 @@ class _OutcomeModel:
                 "proposals": [],
             }
         )
-
-
 def _config() -> WorldV2TurnApplicationConfig:
     return WorldV2TurnApplicationConfig(
         world_id=WORLD_ID,
@@ -162,8 +131,6 @@ def _config() -> WorldV2TurnApplicationConfig:
         action_pump_owner="pump:e2e",
         character_memory_enabled=False,
     )
-
-
 def _clock(*, tick_id: str, start: datetime, end: datetime) -> ClockObservation:
     return ClockObservation(
         schema_version="world-v2.1",
@@ -178,8 +145,6 @@ def _clock(*, tick_id: str, start: datetime, end: datetime) -> ClockObservation:
         logical_time_to=end,
         reason="test_clock",
     )
-
-
 def _occurrence_request() -> OccurrenceContentCommitRequest:
     candidate = OutcomeCandidateContent(
         candidate_result_ref="candidate:e2e:tea-ready",
@@ -221,17 +186,8 @@ def _occurrence_request() -> OccurrenceContentCommitRequest:
         causation_id="cause:e2e-occurrence",
         correlation_id="correlation:e2e",
     )
-
-
 @pytest.mark.asyncio
 async def test_outcome_restart_recovers_world_result_and_next_turn_context(tmp_path: Path) -> None:
-    """Sidecar candidate → outcome → unified next-turn Context.
-
-    The first app deliberately exits after durable observation/trigger creation.
-    The second process must reuse those records, make exactly one call per
-    outcome model, and retain a replay-stable causal chain.
-    """
-
     path = tmp_path / "outcome-e2e.sqlite"
     reply_chat = _CapturingReplyChat()
     outcome_model = _OutcomeModel()
@@ -239,7 +195,6 @@ async def test_outcome_restart_recovers_world_result_and_next_turn_context(tmp_p
         model=reply_chat,
         expression_capabilities=PRODUCTION_TEXT_ONLY_EXPRESSION_CAPABILITIES,
     )
-
     first = build_sqlite_world_v2_test_application(
         path=path,
         config=_config(),
@@ -279,13 +234,9 @@ async def test_outcome_restart_recovers_world_result_and_next_turn_context(tmp_p
             confidence_bp=9200,
         )
         recorded = await first.record_outcome_observation(command)
-        # Replayed ingress joins the existing trigger rather than opening a
-        # second observation or outcome worker opportunity.
         assert await first.record_outcome_observation(command) == recorded
     finally:
         first.close()
-
-    # Simulate a cold restart after the durable trigger, before any model work.
     restarted = build_sqlite_world_v2_test_application(
         path=path,
         config=_config(),
@@ -317,7 +268,6 @@ async def test_outcome_restart_recovers_world_result_and_next_turn_context(tmp_p
         )
     finally:
         restarted.close()
-
     assert outcome is not None and outcome.work_status == "accepted"
     assert outcome_model.calls == 1
     assert visible.status == "action_authorized"
@@ -332,7 +282,6 @@ async def test_outcome_restart_recovers_world_result_and_next_turn_context(tmp_p
         item for item in recent_experiences if item.get("occurrence_id") == "occurrence:e2e:tea"
     )
     assert settled["result_id"] == "result:e2e:tea-ready"
-
     ledger = SQLiteWorldLedger(path=path, world_id=WORLD_ID)
     try:
         evidence = ledger.export_replay_evidence()

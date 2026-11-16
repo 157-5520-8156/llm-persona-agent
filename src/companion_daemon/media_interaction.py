@@ -1,25 +1,14 @@
-"""Replayable social invitations attached to planned personal media."""
-
 from __future__ import annotations
-
 from dataclasses import asdict, dataclass
 from functools import lru_cache
 from hashlib import sha256
 import json
 from pathlib import Path
-
 import yaml
-
 from companion_daemon.media_domain import PRIVACY_RANK
-
-
 DEFAULT_INTERACTION_CONFIG = Path("configs/media_interaction_templates.yaml")
-
-
 @dataclass(frozen=True)
 class MediaInteractionBid:
-    """One instance of a hoped-for response, never a claim or obligation."""
-
     bid_id: str
     communicative_goal: str
     hoped_response: str
@@ -27,10 +16,8 @@ class MediaInteractionBid:
     audience_ref: str = ""
     minimum_privacy: str = "ordinary"
     contract_signature: str = ""
-
     def to_payload(self) -> dict[str, str]:
         return asdict(self)
-
     @classmethod
     def create(
         cls,
@@ -59,7 +46,6 @@ class MediaInteractionBid:
             minimum_privacy=minimum_privacy,
             contract_signature=signature,
         )
-
     @classmethod
     def from_payload(cls, value: object) -> "MediaInteractionBid":
         if not isinstance(value, dict):
@@ -89,8 +75,6 @@ class MediaInteractionBid:
         ):
             raise ValueError("invalid media interaction bid contract")
         return bid
-
-
 @lru_cache(maxsize=8)
 def load_interaction_catalog(
     path: Path = DEFAULT_INTERACTION_CONFIG,
@@ -112,8 +96,6 @@ def load_interaction_catalog(
         if str(value.get("response_pressure") or "") not in {"none", "low", "medium"}:
             raise ValueError(f"media interaction contract mismatch: {goal}")
     return catalog
-
-
 def _bid_signature(
     bid_id: str,
     communicative_goal: str,

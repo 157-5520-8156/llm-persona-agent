@@ -1,29 +1,14 @@
-"""Durable, replayable result of one interaction-fact model decision.
-
-The event is deliberation audit only: it grants no Fact authority.  It closes
-the crash window between a validated model answer and the later Fact,
-correction, withdrawal, or no-change branch by making every branch rejoin the
-same immutable semantic result.
-"""
-
 from __future__ import annotations
-
 import hashlib
 import json
 from datetime import datetime
 from typing import Literal, Self
-
 from pydantic import Field, model_validator
-
 from .schema_core import FrozenModel
-
-
 _HASH = r"^[0-9a-f]{64}$"
 _MAX_DECISION_BYTES = 262_144
 FACT_MEMBER_WITHDRAWAL_ADAPTER_VERSION = "fact-observation-draft.4"
 FACT_MEMBER_WITHDRAWAL_POLICY_REFS = ("policy:fact-commit.2", "policy:fact-member-withdraw.1")
-# Presentation only: existing .3/.4 decisions retain their original audit and
-# source-context identity when rejoined after a restart.
 FACT_SET_SOURCE_VIEW_VERSION = "fact-set-source-view.1"
 SYMMETRIC_OBSERVED_FACT_SUBJECT_PREFIXES = (
     "character:",
@@ -32,15 +17,12 @@ SYMMETRIC_OBSERVED_FACT_SUBJECT_PREFIXES = (
     "companion:",
     "npc:",
 )
-
-
 def is_allowed_observed_fact_subject(
     subject_ref: object,
     *,
     observation_actor: str | None,
     allowed_subject_refs: tuple[str, ...] | frozenset[str] = (),
 ) -> bool:
-    """Return whether an observed message may carry a Fact for subject_ref."""
     if not isinstance(subject_ref, str) or not subject_ref or len(subject_ref) > 512:
         return False
     if any(ch.isspace() for ch in subject_ref):
@@ -64,10 +46,7 @@ def is_allowed_observed_fact_subject(
         if companion_refs and subject_ref not in companion_refs:
             return False
     return True
-
-
 def interaction_fact_source_context(facts, *, subject_ref: str) -> dict[str, object]:
-    """Versioned Fact authority epoch used by the .4 request and decision CAS."""
     return {
         "contract": "interaction-fact-source-context.2",
         "facts": tuple(
@@ -82,24 +61,14 @@ def interaction_fact_source_context(facts, *, subject_ref: str) -> dict[str, obj
             )
         ),
     }
-
-
 class FactWithdrawalTargetBinding(FrozenModel):
-    """Host-bound head of the exact set member selected in the model input."""
-
     entity_revision: int = Field(ge=1)
     authority_event_ref: str = Field(min_length=1)
     authority_payload_hash: str = Field(pattern=_HASH)
     value_hash: str = Field(pattern=_HASH)
-
-
 class FactMemberWithdrawalBinding(FrozenModel):
-    """Exact durable model choice authorizing this member's withdrawal."""
-
     decision_id: str = Field(min_length=1)
     decision_hash: str = Field(pattern=_HASH)
-
-
 def canonical_interaction_fact_decision_json(value: object) -> str:
     return json.dumps(
         value,
@@ -108,15 +77,9 @@ def canonical_interaction_fact_decision_json(value: object) -> str:
         sort_keys=True,
         separators=(",", ":"),
     )
-
-
 def interaction_fact_decision_hash(decision_json: str) -> str:
     return hashlib.sha256(decision_json.encode("utf-8")).hexdigest()
-
-
 class InteractionFactDecisionRecordedPayload(FrozenModel):
-    """One validated model-owned choice, bound to its exact trigger input."""
-
     decision_id: str = Field(min_length=1, max_length=256)
     trigger_id: str = Field(min_length=1, max_length=256)
     attempt_id: str = Field(min_length=1, max_length=256)
@@ -134,7 +97,6 @@ class InteractionFactDecisionRecordedPayload(FrozenModel):
     decision_json: str = Field(min_length=2, max_length=_MAX_DECISION_BYTES)
     decision_hash: str = Field(pattern=_HASH)
     recorded_at: datetime
-
     @model_validator(mode="after")
     def decision_bytes_are_canonical_and_bound(self) -> Self:
         if len(self.decision_json.encode("utf-8")) > _MAX_DECISION_BYTES:
@@ -153,8 +115,6 @@ class InteractionFactDecisionRecordedPayload(FrozenModel):
         if self.decision_kind == "no_change" and value != {"decision": "no_change"}:
             raise ValueError("no-change interaction Fact decision has invalid bytes")
         return self
-
-
 def require_fact_member_withdrawal_decision(
     decision: InteractionFactDecisionRecordedPayload,
     *,
@@ -164,7 +124,6 @@ def require_fact_member_withdrawal_decision(
     committed_world_event_refs,
     message_observations,
 ) -> None:
-    """Validate only exact mechanical links; retraction meaning belongs to the model."""
     value = json.loads(decision.decision_json)
     target = FactWithdrawalTargetBinding.model_validate(value.get("target_binding"))
     authority = next(
@@ -211,8 +170,6 @@ def require_fact_member_withdrawal_decision(
         raise ValueError(
             "Fact member withdrawal does not bind its exact model-selected source head"
         )
-
-
 __all__ = [
     "FACT_MEMBER_WITHDRAWAL_ADAPTER_VERSION",
     "FACT_MEMBER_WITHDRAWAL_POLICY_REFS",

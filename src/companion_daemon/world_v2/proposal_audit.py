@@ -1,12 +1,8 @@
-"""Deep write seam for the independent Phase-4A audit transaction."""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
 from pydantic import Field
-
 from .deliberation import (
     AuthoredCandidateInvocationAudit,
     DeliberationResult,
@@ -31,8 +27,6 @@ from .validation_failure_codes import (
     sanitize_physical_provider_failure_code,
     sanitize_provider_subcall_failure_code,
 )
-
-
 class ProposalAuditContext(FrozenModel):
     world_id: str = Field(min_length=1)
     trigger_ref: str = Field(min_length=1, max_length=512)
@@ -47,25 +41,19 @@ class ProposalAuditContext(FrozenModel):
     expected_commit_world_revision: int = Field(ge=0)
     expected_deliberation_revision: int = Field(ge=0)
     expected_ledger_sequence: int = Field(ge=0)
-
-
 class ProposalAuditCommit(FrozenModel):
     result: CommitResult
     model_result_ref: str
     proposal_id: str | None
-
     @property
     def world_revision(self) -> int:
         return self.result.world_revision
-
     @property
     def deliberation_revision(self) -> int:
         return self.result.deliberation_revision
-
     @property
     def event_ids(self) -> tuple[str, ...]:
         return self.result.event_ids
-
     @property
     def cursor(self) -> ProjectionCursor:
         return ProjectionCursor(
@@ -73,14 +61,9 @@ class ProposalAuditCommit(FrozenModel):
             deliberation_revision=self.result.deliberation_revision,
             ledger_sequence=self.result.ledger_sequence,
         )
-
-
 class ProposalAuditRecorder:
-    """Persist model and Proposal audit together without invoking Acceptance B."""
-
     def __init__(self, *, ledger: LedgerPort) -> None:
         self._ledger = ledger
-
     def record(
         self, result: DeliberationResult, context: ProposalAuditContext
     ) -> ProposalAuditCommit:
@@ -103,10 +86,6 @@ class ProposalAuditRecorder:
             proposal.proposal_id if proposal is not None else "no-proposal",
         )
         if proposal is not None:
-            # Wording and proposed effects are meaningful only against the
-            # complete snapshot the role model saw. A world-only Clock/Action
-            # append must therefore invalidate the candidate just as surely as
-            # another deliberation append.
             committed = self._ledger.commit_at_cursor(
                 events,
                 expected_cursor=ProjectionCursor(
@@ -117,9 +96,6 @@ class ProposalAuditRecorder:
                 commit_id=commit_id,
             )
         else:
-            # A content-free terminal audit carries no wording or proposed
-            # effect. PinnedTurn separately revalidates its exact durable
-            # attempt before rebasing this technical result at the current head.
             committed = self._ledger.commit(
                 events,
                 expected_world_revision=context.expected_commit_world_revision,
@@ -131,7 +107,6 @@ class ProposalAuditRecorder:
             model_result_ref=validated.audit.model_result_ref,
             proposal_id=proposal.proposal_id if proposal is not None else None,
         )
-
     def build_events(
         self, result: DeliberationResult, context: ProposalAuditContext
     ) -> tuple[WorldEvent, ...]:
@@ -151,7 +126,6 @@ class ProposalAuditRecorder:
             if proposal is not None
             else context.evaluated_world_revision
         )
-
         model_events: list[WorldEvent] = []
         authored_candidates: list[tuple[ModelResultAudit, AuthoredCandidateInvocationAudit]] = []
         provider_subcalls: list[tuple[ModelResultAudit, ProviderSubcallAudit]] = []
@@ -214,10 +188,6 @@ class ProposalAuditRecorder:
             physical_providers.extend(
                 (audit, physical) for physical in audit.physical_provider_audits
             )
-        # Keep the authored main/recovery attempts as the first complete
-        # deliberation group. Earlier author candidates and reviewer
-        # invocations are adjacent independent single-attempt groups and
-        # therefore cannot alter primary/recovery attempt semantics.
         for parent_audit, candidate in authored_candidates:
             candidate_audit = authored_candidate_model_audit(
                 candidate,
@@ -369,11 +339,7 @@ class ProposalAuditRecorder:
             causation_id=previous_cause,
         )
         return (*model_events, proposal_event)
-
-
 def _strict_result(value: DeliberationResult) -> DeliberationResult:
-    """Bound hostile constructed objects before any recursive serialization."""
-
     try:
         raw_attempts = value.attempt_audits
         if not isinstance(raw_attempts, tuple) or not 1 <= len(raw_attempts) <= 2:
@@ -392,8 +358,6 @@ def _strict_result(value: DeliberationResult) -> DeliberationResult:
         )
     except Exception as exc:
         raise ValueError("deliberation result failed strict revalidation") from exc
-
-
 def _strict_audit(value: ModelResultAudit) -> ModelResultAudit:
     raw_candidates = value.authored_candidate_audits
     raw_subcalls = value.provider_subcall_audits
@@ -489,10 +453,6 @@ def _strict_audit(value: ModelResultAudit) -> ModelResultAudit:
         physical_provider_audits=physical,
         role_rejection=value.role_rejection,
     )
-    # A streamed expression unit is a distinct semantic result while its
-    # parent identifies the single physical provider request that emitted the
-    # head and tail.  This is grouping provenance, not an authority edge; the
-    # nested reviewer-parent checks below remain strict and batch-local.
     if audit.parent_model_call_id == audit.model_call_id:
         raise ValueError("model result cannot be its own provider parent")
     candidate_ids = tuple(candidate.model_call_id for candidate in audit.authored_candidate_audits)
@@ -528,7 +488,6 @@ def _strict_audit(value: ModelResultAudit) -> ModelResultAudit:
         )
         if not bound_stream_tail and not independent_failed_main:
             import logging
-
             logging.getLogger("tailprobe").warning(
                 "physical binding mismatch part=%s parent=%s call=%s in_semantic=%s "
                 "hash_ok=%s status=%s outcome=%s terminal_call=%s "
@@ -549,15 +508,11 @@ def _strict_audit(value: ModelResultAudit) -> ModelResultAudit:
                 "call nor bound to its stream tail"
             )
     return audit
-
-
 def authored_candidate_model_audit(
     value: AuthoredCandidateInvocationAudit,
     *,
     attempt_id: str,
 ) -> ModelResultAudit:
-    """Expand one non-final author invocation into an immutable audit record."""
-
     control_transfer = value.outcome == "control_transfer"
     corrective = not control_transfer and value.purpose not in {
         "primary_initial",
@@ -596,15 +551,11 @@ def authored_candidate_model_audit(
         output_tokens=value.usage.output_tokens if value.usage is not None else None,
         usage=value.usage,
     )
-
-
 def provider_subcall_model_audit(
     value: ProviderSubcallAudit,
     *,
     attempt_id: str,
 ) -> ModelResultAudit:
-    """Expand one nested provider identity into an immutable audit record."""
-
     succeeded = value.outcome == "winner"
     response_hash = value.response_hash if succeeded else None
     model_result_ref = "model-result:" + sha256(
@@ -655,15 +606,11 @@ def provider_subcall_model_audit(
         output_tokens=value.usage.output_tokens if value.usage is not None else None,
         usage=value.usage,
     )
-
-
 def physical_provider_model_audit(
     value: PhysicalProviderInvocationAudit,
     *,
     attempt_id: str,
 ) -> ModelResultAudit:
-    """Expand the one physical stream parent into its immutable terminal row."""
-
     completed = value.outcome == "completed"
     model_result_ref = "model-result:" + sha256(
         canonical_json(
@@ -701,13 +648,9 @@ def physical_provider_model_audit(
         usage_status=value.usage_status,
         semantic_model_call_ids=value.semantic_model_call_ids,
     )
-
-
 def _identity(label: str, *parts: str) -> str:
     encoded = json.dumps([label, *parts], ensure_ascii=False, separators=(",", ":")).encode()
     return f"{label}:{hashlib.sha256(encoded).hexdigest()}"
-
-
 def _event(
     context: ProposalAuditContext,
     *,
@@ -737,8 +680,6 @@ def _event(
         idempotency_key=idempotency_key,
         payload=payload,
     )
-
-
 __all__ = [
     "ProposalAuditCommit",
     "ProposalAuditContext",

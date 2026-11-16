@@ -1,12 +1,9 @@
 from __future__ import annotations
-
 from datetime import UTC, datetime, timedelta
 import hashlib
 import json
-
 import pytest
 from pydantic import ValidationError
-
 from companion_daemon.world_v2.schema_core import EvidenceRef
 from companion_daemon.world_v2.schemas import (
     ClockTransitionProjection,
@@ -27,18 +24,12 @@ from companion_daemon.world_v2.situation_compiler import (
     default_situation_policy,
     viewer_scope,
 )
-
-
 NOW = datetime(2026, 9, 7, 10, tzinfo=UTC)
 ACTOR = "actor:companion"
-
-
 def _hash(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 def _plan(
     name: str,
     *,
@@ -114,8 +105,6 @@ def _plan(
         head=head,
         projection_hash=_hash(head.model_dump(mode="json")),
     )
-
-
 def _request(*plans: BoundPlanHead) -> SituationCompileRequest:
     clock = SourceBinding(
         world_id="world:plan-presence",
@@ -169,12 +158,9 @@ def _request(*plans: BoundPlanHead) -> SituationCompileRequest:
         policy=default_situation_policy(),
         viewer_scope=default_internal_viewer_scope(),
     )
-
-
 def test_future_plan_remains_visible_without_claiming_current_company() -> None:
     window = DueWindow(opens_at=NOW + timedelta(days=5), closes_at=NOW + timedelta(days=5, hours=1))
     result = SituationCompiler().compile(_request(_plan("future", scheduled_window=window)))
-
     assert result.internal is not None
     assert result.internal.social_environment.availability == "unavailable"
     assert result.internal.social_environment.reason == "no_authority"
@@ -190,8 +176,6 @@ def test_future_plan_remains_visible_without_claiming_current_company() -> None:
     assert any(
         item.event_ref == "event:future:planned" for item in result.internal.source_revisions
     )
-
-
 @pytest.mark.parametrize(
     ("status", "expected_activity", "expected_relation"),
     [
@@ -208,7 +192,6 @@ def test_due_or_inactive_plan_is_not_current_company(
     result = SituationCompiler().compile(
         _request(_plan("meeting", status=status, scheduled_window=window))
     )
-
     assert result.internal is not None
     assert result.internal.social_environment.availability == "unavailable"
     assert result.internal.social_environment.relation is None
@@ -217,8 +200,6 @@ def test_due_or_inactive_plan_is_not_current_company(
         [] if expected_activity is None else [expected_activity]
     )
     assert result.internal.plan_relation.relation == expected_relation
-
-
 @pytest.mark.parametrize("window_end", [NOW - timedelta(minutes=30), NOW + timedelta(hours=1)])
 def test_accepted_active_activity_supplies_company_until_an_accepted_end(
     window_end: datetime,
@@ -234,7 +215,6 @@ def test_accepted_active_activity_supplies_company_until_an_accepted_end(
             )
         )
     )
-
     assert result.internal is not None
     assert result.internal.social_environment.availability == "available"
     assert result.internal.social_environment.relation == "with_others"
@@ -242,21 +222,16 @@ def test_accepted_active_activity_supplies_company_until_an_accepted_end(
     assert result.internal.plan_relation.relation == "active"
     assert result.internal.activity_slices[0].status == "active"
     assert result.internal.activity_slices[0].window_closes_at == window_end
-
-
 @pytest.mark.parametrize("participants", [(), (ACTOR,)])
 def test_absent_other_participants_do_not_prove_solitude(participants: tuple[str, ...]) -> None:
     result = SituationCompiler().compile(
         _request(_plan("reading", status="active", participant_refs=participants))
     )
-
     assert result.internal is not None
     assert result.internal.social_environment.availability == "unavailable"
     assert result.internal.social_environment.reason == "no_authority"
     assert result.internal.social_environment.relation is None
     assert result.internal.plan_relation.relation == "active"
-
-
 def test_current_and_future_participants_keep_separate_presence_and_privacy() -> None:
     future = _plan(
         "future",
@@ -284,7 +259,6 @@ def test_current_and_future_participants_keep_separate_presence_and_privacy() ->
         "plan:future",
         "plan:current",
     }
-
     public = (
         SituationCompiler()
         .compile(
@@ -306,8 +280,6 @@ def test_current_and_future_participants_keep_separate_presence_and_privacy() ->
     assert public.activity_slices[0].participant_refs == ()
     assert public.activity_slices[1].plan_id == "plan:current"
     assert "npc:future-friend" not in public.model_dump_json()
-
-
 def test_private_current_company_is_redacted_from_external_projection() -> None:
     request = _request(_plan("private", status="active"))
     public = (
@@ -325,12 +297,9 @@ def test_private_current_company_is_redacted_from_external_projection() -> None:
         )
         .viewer_projection
     )
-
     assert public.social_environment.availability == "redacted"
     assert public.social_environment.participant_refs == ()
     assert public.social_environment.relation is None
-
-
 def test_future_participants_cannot_fill_an_active_activitys_unknown_company() -> None:
     current = _plan("current", status="active", participant_refs=())
     future = _plan(
@@ -342,31 +311,23 @@ def test_future_participants_cannot_fill_an_active_activitys_unknown_company() -
         source_revision=3,
     )
     result = SituationCompiler().compile(_request(current, future))
-
     assert result.internal is not None
     assert len(result.internal.activity_slices) == 2
     assert result.internal.social_environment.availability == "unavailable"
     assert result.internal.social_environment.participant_refs == ()
     assert result.internal.social_environment.relation is None
-
-
 def test_current_company_requires_the_exact_accepted_plan_source() -> None:
     current = _plan("current", status="active")
     tampered = current.model_copy(
         update={"source": current.source.model_copy(update={"payload_hash": "f" * 64})}
     )
-
     with pytest.raises(ValidationError, match="Plan authority binding is invalid"):
         SituationCompiler().compile(_request(tampered))
-
-
 def test_plan_from_another_actor_cannot_supply_current_company() -> None:
     with pytest.raises(ValidationError, match="another actor"):
         SituationCompiler().compile(
             _request(_plan("other", status="active", actor_ref="actor:other"))
         )
-
-
 def test_accepted_plan_authority_cannot_be_ahead_of_current_logical_time() -> None:
     with pytest.raises(ValidationError, match="ahead of authoritative logical time"):
         SituationCompiler().compile(

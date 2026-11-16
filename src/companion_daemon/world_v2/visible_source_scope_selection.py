@@ -1,15 +1,7 @@
-"""Narrow presentation by proved source permissions, never by candidate words.
-
-The legacy selector omits only verified unused subjective history. The opt-in
-context selector also admits other verified unused cards while preserving
-dialogue and situation. Every usable reading remains whole. The original source
-table stays pinned; this is neither a memory policy nor a semantic verdict.
-"""
 from .visible_meaning_source_review import _eligible_readings
 from .visible_lifecycle_readings import eligible_readings
 from .visible_source_closure_protocol import _eligible_reference
 from .visible_subjective_source import AUTHORITY
-
 CONTRACT = 'visible-subjective-permission-selection.1'
 INSTRUCTION = (
     'source_selection_contract 描述按已验证字段权限选择的材料。只省略对所有 fixed_facts '
@@ -19,7 +11,6 @@ INSTRUCTION = (
     '必须列在 unaccounted_record_bound_assertions，不能因材料未展示而把该前提改成无需记录。'
     '不能自行改换固定命题类别来调用未展示的来源。'
 )
-
 CONTEXT_CONTRACT = 'visible-permission-context-selection.1'
 CONTEXT_INSTRUCTION = (
     'source_selection_contract 描述权限范围选择，不是语义判断。保留完整对话、当前处境和所有 '
@@ -28,15 +19,7 @@ CONTEXT_INSTRUCTION = (
     '必须列在 unaccounted_record_bound_assertions；不能因材料未展示而改判无需记录，'
     '也不能改换固定命题的类别、主体或时间来取得支持。歧义阻止判断时明确报告。'
 )
-
-
 def select_permission_context(*, witness_pin, catalog, facts, lifecycle_scope=False):
-    """Keep discourse context and every permitted support, without ranking prose.
-
-    Original source proofs remain pinned by the caller. Cards with unknown or
-    invalid eligibility are retained. No candidate is approved by this selector:
-    full-text model coverage and source authorization still run afterwards.
-    """
     if type(lifecycle_scope) is not bool:
         raise TypeError('lifecycle scope must be boolean')
     def permitted(fact, readings):
@@ -67,10 +50,7 @@ def select_permission_context(*, witness_pin, catalog, facts, lifecycle_scope=Fa
         'fixed_fact_permissions_unchanged': True,
         'new_record_bound_assertions_require_reselection': True,
     }
-
-
 def select_subjective_history(*, witness_pin, catalog, facts):
-    """Return original material positions, a narrowed catalog and host proof."""
     sources = witness_pin['sources']
     indexes = witness_pin['material_indexes']
     shown = witness_pin['shown_materials']

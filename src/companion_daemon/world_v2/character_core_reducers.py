@@ -1,11 +1,7 @@
-"""Pure CharacterCore C1 reducers and exact authority resolvers."""
-
 from __future__ import annotations
-
 from datetime import datetime, timedelta
 import hashlib
 import json
-
 from .character_core_events import CharacterCoreChangedPayload
 from .fact_events import FACT_PAYLOAD_MODELS
 from .schemas import (
@@ -23,8 +19,6 @@ from .schemas import (
     WorldOccurrenceProjection,
     character_core_evidence_authority_id,
 )
-
-
 CHARACTER_CORE_POLICY_REFS = ("policy:character-core-v1",)
 CHARACTER_CORE_POLICY_VERSION = "character-core-policy.1"
 CHARACTER_CORE_OPERATOR_OPERATION = "character_core_governance"
@@ -96,8 +90,6 @@ _EVENT_OPERATION = {
     "CharacterCoreRevised": "revise",
     "CharacterCoreRevisionCompensated": "compensate",
 }
-
-
 def reduce_character_core(
     current: CharacterCoreProjection | None,
     history: tuple[CharacterCoreTransitionProjection, ...],
@@ -133,7 +125,6 @@ def reduce_character_core(
         raise ValueError("character core origin policy is not installed")
     if any(item.transition_id == payload.transition_id for item in history):
         raise ValueError("character core transition identity already exists")
-
     operator_required = payload.authority_lane in {"operator_initialize", "operator_revision"}
     if payload.operation == "compensate":
         target = _exact_compensation_target(payload, history, committed_events)
@@ -148,7 +139,6 @@ def reduce_character_core(
         )
     elif payload.operator_authority is not None:
         raise ValueError("longitudinal authority cannot be upgraded by an unrelated operator claim")
-
     source_privacies: tuple[PrivacyClass, ...] = ()
     if payload.evidence_window is not None:
         source_privacies = _validate_evidence_window(
@@ -162,7 +152,6 @@ def reduce_character_core(
             target_actor_ref=after.actor_ref,
         )
         _reject_evidence_reuse(payload, history)
-
     if payload.operation == "initialize":
         if current is not None or before is not None or after.entity_revision != 1:
             raise ValueError("character core initialize is unique revision one")
@@ -209,7 +198,6 @@ def reduce_character_core(
             )
             if payload.changed_field_classes != expected_fields:
                 raise ValueError("character core compensation field classes must reverse target")
-
     lifetime_floor = max(
         (_PRIVACY_RANK[item.evidence_window.privacy_floor] for item in history if item.evidence_window),
         default=0,
@@ -223,7 +211,6 @@ def reduce_character_core(
         lifetime_floor = max(lifetime_floor, _PRIVACY_RANK[before.values.privacy_class])
     if _PRIVACY_RANK[after.values.privacy_class] < lifetime_floor:
         raise ValueError("character core privacy class weakens lifetime authority floor")
-
     transition = CharacterCoreTransitionProjection(
         transition_id=payload.transition_id,
         core_id=after.core_id,
@@ -246,8 +233,6 @@ def reduce_character_core(
         ),
     )
     return after, (*history, transition)
-
-
 def _changed_field_classes(
     before: CharacterCoreValues, after: CharacterCoreValues
 ) -> tuple[str, ...]:
@@ -265,8 +250,6 @@ def _changed_field_classes(
     if not changed:
         raise ValueError("character core mutation is a semantic no-op")
     return tuple(changed)
-
-
 def _resolve_operator_authority(
     payload: CharacterCoreChangedPayload,
     *,
@@ -296,8 +279,6 @@ def _resolve_operator_authority(
         or (authority.values.expires_at is not None and logical_time >= authority.values.expires_at)
     ):
         raise ValueError("character core operator authority does not resolve current root authority")
-
-
 def _validate_evidence_window(
     payload: CharacterCoreChangedPayload,
     **authority,
@@ -326,8 +307,6 @@ def _validate_evidence_window(
     ) < MIN_LONGITUDINAL_WINDOW:
         raise ValueError("character evolution evidence window is too short")
     return privacies
-
-
 def _resolve_evidence_source(
     binding: CharacterCoreEvidenceBinding,
     *,
@@ -432,8 +411,6 @@ def _resolve_evidence_source(
     ):
         raise ValueError("character Experience evidence classification is not source-derived")
     return transition.values_after.privacy_class
-
-
 def _reject_evidence_reuse(
     payload: CharacterCoreChangedPayload,
     history: tuple[CharacterCoreTransitionProjection, ...],
@@ -468,8 +445,6 @@ def _reject_evidence_reuse(
         ).hexdigest()
         if old_cluster == new_cluster:
             raise ValueError("character evolution evidence cluster is already consumed")
-
-
 def _validate_longitudinal_delta(
     before: CharacterCoreValues,
     after: CharacterCoreValues,
@@ -539,8 +514,6 @@ def _validate_longitudinal_delta(
         raise ValueError("character evolution exceeds rolling preference churn limit")
     if rolling_style_changes > MAX_ROLLING_STYLE_CHANGES:
         raise ValueError("character evolution exceeds rolling style drift limit")
-
-
 def _exact_compensation_target(
     payload: CharacterCoreChangedPayload,
     history: tuple[CharacterCoreTransitionProjection, ...],
@@ -564,8 +537,6 @@ def _exact_compensation_target(
     ):
         raise ValueError("character core compensation target is not exact latest authority")
     return target
-
-
 def _effective_compensation_authority_lane(
     target: CharacterCoreTransitionProjection,
     history: tuple[CharacterCoreTransitionProjection, ...],
@@ -582,8 +553,6 @@ def _effective_compensation_authority_lane(
             raise ValueError("character core compensation authority lineage is incomplete")
         current = by_id[parent_id]
     return current.authority_lane
-
-
 def _canonical_hash(value: object) -> str:
     material = value.model_dump(mode="json")  # type: ignore[attr-defined]
     return hashlib.sha256(

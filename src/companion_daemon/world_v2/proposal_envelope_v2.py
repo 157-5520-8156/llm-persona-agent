@@ -1,22 +1,8 @@
-"""Pure Fact commit ProposalEnvelope v2 normalization contracts.
-
-This module can turn inert normalization claims plus semantic Fact intents
-into an inert proposal.  It deliberately has no acceptance, ledger, event,
-reducer, compiler, or materialization dependency.
-
-Normalization proves only structure, deterministic identity, and internal
-consistency.  A later accepted compiler must independently re-prove ledger
-evidence and installed policy authority.
-"""
-
 from __future__ import annotations
-
 import hashlib
 import json
 from typing import Literal
-
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-
 from .fact_accepted_contracts import (
     FactCommitIntentV2,
     canonical_fact_commit_intent_hash,
@@ -24,8 +10,6 @@ from .fact_accepted_contracts import (
     rehydrate_fact_commit_intent_v2,
     rehydrate_fact_commit_intent_v2_json,
 )
-
-
 MAX_FACT_COMMIT_PROPOSAL_PAYLOAD_BYTES = 65_536
 MAX_FACT_COMMIT_PROPOSAL_ENVELOPE_BYTES = 262_144
 MAX_FACT_COMMIT_PROPOSAL_NODES = 20_000
@@ -33,10 +17,7 @@ MAX_FACT_COMMIT_PROPOSAL_DEPTH = 32
 MAX_FACT_COMMIT_INTENTS = 64
 MAX_REF_LENGTH = 512
 MAX_ID_LENGTH = 256
-
 _PREFIXED_HASH = r"^sha256:[0-9a-f]{64}$"
-
-
 class _V2Model(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -44,16 +25,12 @@ class _V2Model(BaseModel):
         strict=True,
         revalidate_instances="always",
     )
-
-
 class FactCommitProposalRegistryKeyV2(_V2Model):
     proposal_schema_registry: Literal["world-v2-proposals.2"]
     change_kind: Literal["fact_transition"]
     transition: Literal["commit"]
     payload_schema: Literal["fact_commit_intent.v2"]
     payload_version: Literal[2]
-
-
 FACT_COMMIT_PROPOSAL_REGISTRY_V2 = (
     FactCommitProposalRegistryKeyV2(
         proposal_schema_registry="world-v2-proposals.2",
@@ -63,8 +40,6 @@ FACT_COMMIT_PROPOSAL_REGISTRY_V2 = (
         payload_version=2,
     ),
 )
-
-
 class FactCommitProposalEvidenceV2(_V2Model):
     ref_id: str = Field(min_length=1, max_length=MAX_REF_LENGTH)
     evidence_kind: Literal[
@@ -78,8 +53,6 @@ class FactCommitProposalEvidenceV2(_V2Model):
     ]
     source_world_revision: int = Field(ge=1)
     immutable_hash: str = Field(pattern=_PREFIXED_HASH)
-
-
 class FactCommitProposalNormalizationContextV2(_V2Model):
     world_id: str = Field(min_length=1, max_length=MAX_ID_LENGTH)
     proposal_id: str = Field(min_length=1, max_length=MAX_ID_LENGTH)
@@ -87,7 +60,6 @@ class FactCommitProposalNormalizationContextV2(_V2Model):
     evaluated_world_revision: int = Field(ge=0)
     evidence_refs: tuple[FactCommitProposalEvidenceV2, ...] = Field(max_length=128)
     policy_refs: tuple[str, ...] = Field(min_length=1, max_length=64)
-
     @model_validator(mode="after")
     def inert_claims_are_canonical(self) -> FactCommitProposalNormalizationContextV2:
         evidence_ids = tuple(item.ref_id for item in self.evidence_refs)
@@ -103,15 +75,12 @@ class FactCommitProposalNormalizationContextV2(_V2Model):
         ):
             raise ValueError("context policy claims must be canonical nonempty refs")
         return self
-
-
 class FactCommitProposalDraftV2(_V2Model):
     fact_commit_intents: tuple[FactCommitIntentV2, ...] = Field(
         min_length=1, max_length=MAX_FACT_COMMIT_INTENTS
     )
     confidence: int = Field(ge=0, le=10_000)
     brief_rationale: str = Field(min_length=1, max_length=240)
-
     @field_validator("fact_commit_intents", mode="before")
     @classmethod
     def intents_are_rebuilt(cls, value: object) -> tuple[FactCommitIntentV2, ...]:
@@ -121,25 +90,19 @@ class FactCommitProposalDraftV2(_V2Model):
         if type(material) not in {tuple, list}:
             raise ValueError("fact commit intents must be an array")
         return tuple(rehydrate_fact_commit_intent_v2(item) for item in material)
-
-
 class FactCommitCanonicalTypedPayloadV2(_V2Model):
     payload_schema: Literal["fact_commit_intent.v2"]
     payload_version: Literal[2]
     canonical_json: str = Field(min_length=2, max_length=MAX_FACT_COMMIT_PROPOSAL_PAYLOAD_BYTES)
-
     @model_validator(mode="after")
     def payload_is_exact(self) -> FactCommitCanonicalTypedPayloadV2:
         if len(self.canonical_json.encode("utf-8")) > MAX_FACT_COMMIT_PROPOSAL_PAYLOAD_BYTES:
             raise ValueError("Fact commit payload exceeds UTF-8 byte budget")
         rehydrate_fact_commit_intent_v2_json(self.canonical_json)
         return self
-
     @property
     def payload_hash(self) -> str:
         return "sha256:" + hashlib.sha256(self.canonical_json.encode("utf-8")).hexdigest()
-
-
 class FactCommitTypedChangeV2(_V2Model):
     change_id: str = Field(pattern=r"^change:[0-9a-f]{64}$")
     kind: Literal["fact_transition"]
@@ -150,7 +113,6 @@ class FactCommitTypedChangeV2(_V2Model):
     preconditions: tuple[()] = Field(min_length=0, max_length=0)
     policy_refs: tuple[str, ...] = Field(min_length=1, max_length=64)
     payload: FactCommitCanonicalTypedPayloadV2
-
     @model_validator(mode="after")
     def refs_are_canonical(self) -> FactCommitTypedChangeV2:
         for label, refs in (
@@ -162,8 +124,6 @@ class FactCommitTypedChangeV2(_V2Model):
             ):
                 raise ValueError(f"Fact commit {label} refs must be canonical and unique")
         return self
-
-
 class FactCommitProposalEnvelopeV2(_V2Model):
     proposal_id: str = Field(min_length=1, max_length=MAX_ID_LENGTH)
     proposal_kind: Literal["decision"]
@@ -179,20 +139,14 @@ class FactCommitProposalEnvelopeV2(_V2Model):
     action_intents: tuple[()] = Field(min_length=0, max_length=0)
     confidence: int = Field(ge=0, le=10_000)
     brief_rationale: str = Field(min_length=1, max_length=240)
-
-
 class _GraphBudget:
     __slots__ = ("bytes", "max_bytes", "nodes", "visiting")
-
     def __init__(self, *, max_bytes: int) -> None:
         self.bytes = 0
         self.max_bytes = max_bytes
         self.nodes = 0
         self.visiting: set[int] = set()
-
     def consume_string(self, value: str) -> None:
-        # Raw UTF-8 is a lower bound for its JSON spelling.  Reject an obvious
-        # oversized field/key before asking the JSON encoder to allocate it.
         remaining = self.max_bytes - self.bytes
         if len(value) > remaining:
             raise ValueError("Fact commit proposal exceeds preflight UTF-8 byte budget")
@@ -201,8 +155,6 @@ class _GraphBudget:
         self.bytes += len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
         if self.bytes > self.max_bytes:
             raise ValueError("Fact commit proposal exceeds preflight UTF-8 byte budget")
-
-
 def _walk(value: object, *, budget: _GraphBudget, depth: int = 0) -> object:
     if depth > MAX_FACT_COMMIT_PROPOSAL_DEPTH:
         raise ValueError("Fact commit proposal is too deep")
@@ -256,12 +208,8 @@ def _walk(value: object, *, budget: _GraphBudget, depth: int = 0) -> object:
         return tuple(_walk(item, budget=budget, depth=depth + 1) for item in source)
     finally:
         budget.visiting.remove(identity)
-
-
 def _safe_material(value: object, *, max_bytes: int) -> object:
     return _walk(value, budget=_GraphBudget(max_bytes=max_bytes))
-
-
 def _canonical_json(value: object) -> str:
     return json.dumps(
         value,
@@ -270,19 +218,13 @@ def _canonical_json(value: object) -> str:
         sort_keys=True,
         separators=(",", ":"),
     )
-
-
 def _strict_model(value: object, model: type[_V2Model]) -> _V2Model:
     material = _safe_material(
         value, max_bytes=MAX_FACT_COMMIT_PROPOSAL_ENVELOPE_BYTES
     )
     return model.model_validate_json(_canonical_json(material), strict=True)
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(_canonical_json(value).encode("utf-8")).hexdigest()
-
-
 def _change_id(*, world_id: str, proposal_id: str, intent_hash: str) -> str:
     return "change:" + _digest(
         {
@@ -292,8 +234,6 @@ def _change_id(*, world_id: str, proposal_id: str, intent_hash: str) -> str:
             "intent_hash": intent_hash,
         }
     )
-
-
 def _fact_id(
     *, world_id: str, proposal_id: str, change_id: str, intent_hash: str
 ) -> str:
@@ -306,8 +246,6 @@ def _fact_id(
             "intent_hash": intent_hash,
         }
     )
-
-
 def normalize_fact_commit_proposal_v2(
     *, draft: object, context: object
 ) -> FactCommitProposalEnvelopeV2:
@@ -315,7 +253,6 @@ def normalize_fact_commit_proposal_v2(
     strict_context = _strict_model(context, FactCommitProposalNormalizationContextV2)
     assert isinstance(strict_draft, FactCommitProposalDraftV2)
     assert isinstance(strict_context, FactCommitProposalNormalizationContextV2)
-
     ordered = sorted(
         (
             canonical_fact_commit_intent_hash(intent),
@@ -326,7 +263,6 @@ def normalize_fact_commit_proposal_v2(
     intent_hashes = tuple(item[0] for item in ordered)
     if len(intent_hashes) != len(set(intent_hashes)):
         raise ValueError("Fact commit proposal contains duplicate intent hash")
-
     evidence_by_ref = {item.ref_id: item for item in strict_context.evidence_refs}
     used_refs = tuple(
         sorted(
@@ -343,7 +279,6 @@ def normalize_fact_commit_proposal_v2(
         assertion = evidence_by_ref[intent.assertion_source_ref]
         if assertion.evidence_kind not in {"observed_message", "operator_observation"}:
             raise ValueError("Fact assertion source is not an observation claim")
-
     changes: list[FactCommitTypedChangeV2] = []
     for intent_hash, intent in ordered:
         change_id = _change_id(
@@ -389,8 +324,6 @@ def normalize_fact_commit_proposal_v2(
         brief_rationale=strict_draft.brief_rationale,
     )
     return validate_fact_commit_proposal_v2(proposal, world_id=strict_context.world_id)
-
-
 def validate_fact_commit_proposal_v2(
     value: object, *, world_id: str
 ) -> FactCommitProposalEnvelopeV2:
@@ -452,21 +385,15 @@ def validate_fact_commit_proposal_v2(
     if evidence_ids != tuple(sorted(used_refs)):
         raise ValueError("Fact commit envelope evidence must exactly equal the used union")
     return proposal
-
-
 def canonical_fact_commit_proposal_v2_json(value: object, *, world_id: str) -> str:
     proposal = validate_fact_commit_proposal_v2(value, world_id=world_id)
     canonical = _canonical_json(proposal.model_dump(mode="json"))
     if len(canonical.encode("utf-8")) > MAX_FACT_COMMIT_PROPOSAL_ENVELOPE_BYTES:
         raise ValueError("Fact commit proposal envelope exceeds UTF-8 byte budget")
     return canonical
-
-
 def canonical_fact_commit_proposal_v2_hash(value: object, *, world_id: str) -> str:
     encoded = canonical_fact_commit_proposal_v2_json(value, world_id=world_id).encode("utf-8")
     return "sha256:" + hashlib.sha256(encoded).hexdigest()
-
-
 def canonical_full_change_authority_hash_v2(value: object) -> str:
     strict = _strict_model(value, FactCommitTypedChangeV2)
     assert isinstance(strict, FactCommitTypedChangeV2)
@@ -476,8 +403,6 @@ def canonical_full_change_authority_hash_v2(value: object) -> str:
             "change": strict.model_dump(mode="json"),
         }
     )
-
-
 __all__ = [
     "FACT_COMMIT_PROPOSAL_REGISTRY_V2",
     "MAX_FACT_COMMIT_PROPOSAL_ENVELOPE_BYTES",

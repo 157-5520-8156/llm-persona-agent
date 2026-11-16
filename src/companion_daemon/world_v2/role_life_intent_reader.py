@@ -1,32 +1,16 @@
-"""Read exact accepted role intentions and lifecycle evidence for source-specific readers.
-
-The injected source verifier owns authorship. This reader only joins the
-verified original Plan and its current accepted lifecycle head.
-"""
-
 from __future__ import annotations
-
 from functools import lru_cache
 import hashlib
-
 from .life_events import ActivityPlannedPayload
 from .projection_lookup import lookup_first
 from .schemas import ProjectionCursor, WorldEvent
-
-
 @lru_cache(maxsize=2048)
 def _parsed_activity_planned_payload(payload_json: str) -> ActivityPlannedPayload:
     return ActivityPlannedPayload.model_validate_json(payload_json)
-
-
 @lru_cache(maxsize=4096)
 def _validated_world_event(event: WorldEvent) -> WorldEvent:
     return WorldEvent.model_validate_json(event.model_dump_json())
-
-
 class RoleLifeIntentActivityReader:
-    """Expose accepted intent and its exact lifecycle state, never results."""
-
     def __init__(self, *, ledger, plan_prefix, event_prefix, origin_field, derive, validate) -> None:
         self._ledger = ledger
         self._plan_prefix = plan_prefix
@@ -34,7 +18,6 @@ class RoleLifeIntentActivityReader:
         self._origin_field = origin_field
         self._derive = derive
         self._validate = validate
-
     def _read(self, *, plan_id, expected_cursor, actor_ref, viewer_privacy_ceiling, status):
         try:
             return self._read_context(
@@ -46,14 +29,12 @@ class RoleLifeIntentActivityReader:
             )
         except (ValueError, TypeError, KeyError):
             return None
-
     def read_historical_intention(self, **kwargs):
         for status in ('paused', 'abandoned'):
             value = self._read(**kwargs, status=status)
             if value is not None:
                 return value
         return None
-
     def _read_context(self, *, plan_id, expected_cursor, actor_ref, viewer_privacy_ceiling, status):
         from .schemas import validate_plan_authority_state
         from .world_life_context import (
@@ -65,7 +46,6 @@ class RoleLifeIntentActivityReader:
             ActiveWorldOccurrenceProposalBinding,
             WorldLifeSourceBinding,
         )
-
         if not plan_id.startswith(self._plan_prefix) or viewer_privacy_ceiling not in {
             "private",
             "withhold",
@@ -171,8 +151,6 @@ class RoleLifeIntentActivityReader:
             owner_actor_ref=actor_ref,
             **({"plan_id": plan.plan_id} if self._origin_field == "day_open_intent_origin" else {}),
         )
-        # A concurrent advance invalidates this foreground read rather than
-        # reading a lifecycle head from a different snapshot.
         head = self._ledger.project()
         if (head.world_revision, head.deliberation_revision, head.ledger_sequence) != (
             cursor.world_revision,

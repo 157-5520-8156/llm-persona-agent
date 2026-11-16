@@ -1,22 +1,13 @@
-"""Durable model-owned retention choice for one exact accepted Fact."""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
 from typing import Literal, Self
-
 from pydantic import Field, model_validator
-
 from .proposal_audit_schemas import ModelResultRecordedPayload
 from .schema_core import FrozenModel
-
-
 _HASH = r"^[0-9a-f]{64}$"
 _MAX_DECISION_BYTES = 65_536
-
-
 def canonical_fact_memory_decision_json(value: object) -> str:
     return json.dumps(
         value,
@@ -25,15 +16,9 @@ def canonical_fact_memory_decision_json(value: object) -> str:
         sort_keys=True,
         separators=(",", ":"),
     )
-
-
 def fact_memory_decision_hash(decision_json: str) -> str:
     return hashlib.sha256(decision_json.encode("utf-8")).hexdigest()
-
-
 class FactMemoryDecisionRecordedPayload(FrozenModel):
-    """Validated retain/no-change choice bound to immutable Fact authority."""
-
     decision_id: str = Field(min_length=1, max_length=256)
     trigger_id: str = Field(min_length=1, max_length=256)
     attempt_id: str = Field(min_length=1, max_length=256)
@@ -54,7 +39,6 @@ class FactMemoryDecisionRecordedPayload(FrozenModel):
     decision_hash: str = Field(pattern=_HASH)
     recorded_at: datetime
     character_interior_model_result: ModelResultRecordedPayload | None = None
-
     @model_validator(mode="after")
     def decision_bytes_are_canonical_and_bound(self) -> Self:
         if len(self.decision_json.encode("utf-8")) > _MAX_DECISION_BYTES:
@@ -73,8 +57,6 @@ class FactMemoryDecisionRecordedPayload(FrozenModel):
         if self.decision_kind == "no_change" and value != {"decision": "no_change"}:
             raise ValueError("Fact-memory no-change decision has invalid bytes")
         return self
-
-
 __all__ = [
     "FactMemoryDecisionRecordedPayload",
     "canonical_fact_memory_decision_json",

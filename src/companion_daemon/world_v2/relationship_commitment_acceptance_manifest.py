@@ -1,24 +1,15 @@
-"""Closed accepted manifest for one explicit relationship commitment."""
-
 from __future__ import annotations
-
 import hashlib
 import json
 from typing import Literal
-
 from pydantic import Field, model_validator
-
 from .schema_core import FrozenModel
-
-
 RELATIONSHIP_COMMITMENT_ACCEPTANCE_MANIFEST_VERSION = (
     "relationship-commitment-acceptance.1"
 )
 RELATIONSHIP_COMMITMENT_ACCEPTANCE_POLICY_VERSION = (
     "relationship-commitment-acceptance-policy.1"
 )
-
-
 def canonical_relationship_commitment_acceptance_value_hash(value: object) -> str:
     return hashlib.sha256(
         json.dumps(
@@ -29,8 +20,6 @@ def canonical_relationship_commitment_acceptance_value_hash(value: object) -> st
             separators=(",", ":"),
         ).encode("utf-8")
     ).hexdigest()
-
-
 RELATIONSHIP_COMMITMENT_ACCEPTANCE_POLICY_DIGEST = (
     canonical_relationship_commitment_acceptance_value_hash(
         {
@@ -42,8 +31,6 @@ RELATIONSHIP_COMMITMENT_ACCEPTANCE_POLICY_DIGEST = (
         }
     )
 )
-
-
 def canonical_relationship_commitment_acceptance_manifest_hash(
     value: dict[str, object],
 ) -> str:
@@ -53,11 +40,7 @@ def canonical_relationship_commitment_acceptance_manifest_hash(
         "manifest_version", RELATIONSHIP_COMMITMENT_ACCEPTANCE_MANIFEST_VERSION
     )
     return canonical_relationship_commitment_acceptance_value_hash(material)
-
-
 class RelationshipCommitmentAcceptanceManifest(FrozenModel):
-    """Self-hashing authority record for one committed stage transition."""
-
     manifest_version: Literal["relationship-commitment-acceptance.1"] = (
         RELATIONSHIP_COMMITMENT_ACCEPTANCE_MANIFEST_VERSION
     )
@@ -74,7 +57,6 @@ class RelationshipCommitmentAcceptanceManifest(FrozenModel):
     mutation_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     policy_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     manifest_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
     @model_validator(mode="after")
     def self_hash_is_exact(self) -> RelationshipCommitmentAcceptanceManifest:
         if self.policy_digest != RELATIONSHIP_COMMITMENT_ACCEPTANCE_POLICY_DIGEST:
@@ -86,8 +68,6 @@ class RelationshipCommitmentAcceptanceManifest(FrozenModel):
         ):
             raise ValueError("relationship commitment acceptance manifest hash is invalid")
         return self
-
-
 def build_relationship_commitment_acceptance_manifest(
     **values: object,
 ) -> RelationshipCommitmentAcceptanceManifest:
@@ -100,8 +80,6 @@ def build_relationship_commitment_acceptance_manifest(
         material
     )
     return RelationshipCommitmentAcceptanceManifest.model_validate(material, strict=True)
-
-
 __all__ = [
     "RELATIONSHIP_COMMITMENT_ACCEPTANCE_MANIFEST_VERSION",
     "RELATIONSHIP_COMMITMENT_ACCEPTANCE_POLICY_DIGEST",

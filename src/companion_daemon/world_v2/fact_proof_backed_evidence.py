@@ -1,18 +1,8 @@
-"""Proof-backed, inert Fact source resolution.
-
-This module deliberately stops before acceptance or materialization.  It turns
-only exact observation events authenticated by ``SQLiteProofBackedObservationReader``
-into the closed v2 Fact evidence and assertion shapes.  A later acceptance
-adapter must still prove policy, revision, and transition authority.
-"""
-
 from __future__ import annotations
-
 from collections.abc import Sequence
 from dataclasses import dataclass
 from threading import RLock
 from weakref import WeakKeyDictionary
-
 from .fact_accepted_contracts import (
     FactAssertionBindingV2,
     FactCommitIntentV2,
@@ -26,56 +16,24 @@ from .sqlite_ledger import (
     ProofBackedObservationLookup,
     SQLiteProofBackedObservationReader,
 )
-
-
 class FactEvidenceResolutionError(ValueError):
     """A Fact source cannot be resolved from the exact pinned history."""
-
-
 @dataclass(frozen=True, slots=True)
 class _ResolvedFactCommitSourceMaterialV2:
-    """Resolver-private source image for one exact canonical Fact intent."""
-
     intent_json: str
     evidence_refs: tuple[ResolvedFactEvidenceV2, ...]
     assertion_binding: FactAssertionBindingV2
-
-
 class ResolvedFactCommitSourcesV2:
-    """Opaque resolver-issued capability for one exact Fact intent.
-
-    The evidence and assertion image deliberately do not live on this public
-    object.  A freshly constructed instance has no resolver registry entry and
-    therefore cannot be used to materialize a Fact change.  This still has no
-    ledger-writing authority: it is only a proof that one exact resolver read
-    the source observations at one of its reader-issued historical pins.
-    """
-
     __slots__ = ("__weakref__",)
-
     def __reduce__(self) -> object:
         raise TypeError("resolved Fact source capabilities cannot be serialized")
-
     def __copy__(self) -> object:
         raise TypeError("resolved Fact source capabilities cannot be copied")
-
     def __deepcopy__(self, memo: object) -> object:
         del memo
         raise TypeError("resolved Fact source capabilities cannot be copied")
-
-
 class ProofBackedFactEvidenceResolverV2:
-    """Resolve Fact observation sources from one reader-issued historical pin.
-
-    This is not a general ledger lookup and does not accept arbitrary evidence
-    claims.  Every intent evidence reference must name exactly one supplied
-    observation locator.  Authenticated absence remains a terminal failure;
-    it must not be substituted with a current projection, another event kind,
-    or a same-named observation.
-    """
-
     __slots__ = ("__reader", "__sources", "__sources_lock")
-
     def __init__(self, *, reader: SQLiteProofBackedObservationReader) -> None:
         if type(reader) is not SQLiteProofBackedObservationReader:
             raise TypeError("Fact proof resolver requires an exact SQLite proof reader")
@@ -84,7 +42,6 @@ class ProofBackedFactEvidenceResolverV2:
             ResolvedFactCommitSourcesV2, _ResolvedFactCommitSourceMaterialV2
         ] = WeakKeyDictionary()
         self.__sources_lock = RLock()
-
     def resolve(
         self,
         *,
@@ -92,13 +49,6 @@ class ProofBackedFactEvidenceResolverV2:
         intent: FactCommitIntentV2,
         locators: Sequence[ObservationEventLocator],
     ) -> ResolvedFactCommitSourcesV2:
-        """Resolve all intent sources and derive its assertion binding.
-
-        The handle remains opaque and is checked by the owning reader.  This
-        resolver cannot select a cursor, read unpinned history, or turn a
-        ``locator_missing`` proof into a weaker evidence form.
-        """
-
         if type(intent) is not FactCommitIntentV2:
             raise TypeError("Fact proof resolver requires an exact FactCommitIntentV2")
         expected_refs = tuple(use.evidence_ref for use in intent.evidence_uses)
@@ -106,7 +56,6 @@ class ProofBackedFactEvidenceResolverV2:
         lookups = self.__reader.read(handle=handle, locators=supplied)
         if len(lookups) != len(expected_refs):
             raise FactEvidenceResolutionError("proof reader did not return every requested locator")
-
         evidence_by_ref: dict[str, ResolvedFactEvidenceV2] = {}
         assertion_by_ref: dict[str, FactAssertionBindingV2] = {}
         for locator, lookup in zip(supplied, lookups, strict=True):
@@ -128,7 +77,6 @@ class ProofBackedFactEvidenceResolverV2:
                 raise FactEvidenceResolutionError("resolved Fact evidence ref mismatches its locator")
             evidence_by_ref[evidence.ref_id] = evidence
             assertion_by_ref[evidence.ref_id] = binding
-
         try:
             material = _ResolvedFactCommitSourceMaterialV2(
                 intent_json=canonical_fact_commit_intent_json(intent),
@@ -143,21 +91,12 @@ class ProofBackedFactEvidenceResolverV2:
         with self.__sources_lock:
             self.__sources[sources] = material
         return sources
-
     def _sealed_material(
         self,
         *,
         sources: ResolvedFactCommitSourcesV2,
         intent: FactCommitIntentV2,
     ) -> _ResolvedFactCommitSourceMaterialV2:
-        """Return one issuer-verified source image for the sealed adapter.
-
-        This deliberately remains module-private API.  The adapter passes the
-        canonical intent it sealed from its proposal; a capability issued for a
-        different assertion, purpose, or subject is rejected before any Fact
-        payload is shaped.
-        """
-
         if type(sources) is not ResolvedFactCommitSourcesV2:
             raise FactEvidenceResolutionError(
                 "Fact sources must come from the proof-backed resolver result"
@@ -171,8 +110,6 @@ class ProofBackedFactEvidenceResolverV2:
         if material.intent_json != canonical_fact_commit_intent_json(intent):
             raise FactEvidenceResolutionError("Fact source capability belongs to another Fact intent")
         return material
-
-
 def _exact_locators_for_refs(
     *, locators: Sequence[ObservationEventLocator], expected_refs: tuple[str, ...]
 ) -> tuple[ObservationEventLocator, ...]:
@@ -198,8 +135,6 @@ def _exact_locators_for_refs(
     if supplied != canonical or len(set(supplied)) != len(supplied):
         raise FactEvidenceResolutionError("Fact evidence locators must be canonical and unique")
     return supplied
-
-
 def _resolve_observation_lookup(
     *,
     lookup: ProofBackedObservationLookup,
@@ -225,8 +160,6 @@ def _resolve_observation_lookup(
             asserted_subject_ref=asserted_subject_ref,
         )
     raise FactEvidenceResolutionError("proof-backed event is not a Fact observation source")
-
-
 def _resolve_message_observation(
     *,
     historical: HistoricalLedgerEvent,
@@ -279,8 +212,6 @@ def _resolve_message_observation(
         )
     except Exception as exc:
         raise FactEvidenceResolutionError("message observation cannot form Fact evidence") from exc
-
-
 def _resolve_operator_observation(
     *,
     historical: HistoricalLedgerEvent,
@@ -306,10 +237,6 @@ def _resolve_operator_observation(
             FactAssertionBindingV2(
                 source_kind="operator_observation",
                 source_ref=observation_id,
-                # Operator observations intentionally have no message envelope.
-                # The proposed Fact subject supplies the asserted subject; a
-                # future acceptance adapter must separately authorize that
-                # operator-to-subject claim.
                 asserted_subject_ref=asserted_subject_ref,
                 actor_ref=None,
                 channel=None,
@@ -319,8 +246,6 @@ def _resolve_operator_observation(
         )
     except Exception as exc:
         raise FactEvidenceResolutionError("operator observation cannot form Fact evidence") from exc
-
-
 __all__ = [
     "FactEvidenceResolutionError",
     "ProofBackedFactEvidenceResolverV2",

@@ -1,10 +1,6 @@
-"""The current World Author wire, separate from historical action-candidate prose."""
-
 from __future__ import annotations
-
 from copy import deepcopy
 import json
-
 from .life_development_output_schema import life_possibility_output_schema
 from .life_development_draft import LifeDevelopmentDraftError, LifeDevelopmentPossibilityDraft
 from .life_content_store import MAX_LIFE_CONTENT_CHARACTERS
@@ -13,16 +9,7 @@ from .world_consequence_execution_context import WorldConsequenceExecutionMateri
 from .world_environment_attention import (
     environment_attention, independent_scene_context,
 )
-
-
 def _recent_consequence_view(texture: object) -> object:
-    """Expose the actual history before its proof metadata, without new facts.
-
-    The full pinned source rows remain in pinned_world_context. This second
-    view is an index for the author, not another source or an authority upgrade.
-    Unknown/legacy row formats stay verbatim; only typed settled consequences
-    have a compact rendering. No prose classification or topic quota is used.
-    """
     if not isinstance(texture, dict) or texture.get("contract") != "recent-life-texture.1":
         return texture
     rows = []
@@ -53,8 +40,6 @@ def _recent_consequence_view(texture: object) -> object:
         "reading_scope": "historical_consequences_not_current_presence_or_new_character_actions",
         "source_details": "same_source_ref_in_pinned_world_context",
     }
-
-
 def validate_world_consequence_offered_bindings(*, draft, messages) -> None:
     if not isinstance(draft, LifeDevelopmentPossibilityDraft):
         return
@@ -97,8 +82,6 @@ def validate_world_consequence_offered_bindings(*, draft, messages) -> None:
                     "type": "value_error", "message": "complete_content_size_limit",
                 },),
             )
-
-
 _CORE_GUIDANCE = """You are the World Author. Return exactly one JSON object: no_op, or one source-bound
 possibility with 2-4 world_consequence.2 alternatives under output_contract.
 Author external circumstances, never a new protagonist/user action, decision, perception,
@@ -146,7 +129,6 @@ quotas or required plot developments. Choose the content yourself; no_op remains
 - 宏观处境的微观落地：当角色身上背着未解的现实处境或挂念（见 `world_life` / `open_threads`）时，将其自然化入具体日常场景的微观体感、盘算、人际互动与境遇分化中（既有顺遂转机与暖意，也有落空受挫、现实波折或遗憾）；
 - 具身现场与视觉证据（`visual_evidence`）的感官诚实：无论处于户外活动还是个人/私密空间（含具备 `mirror_available` 权限的独处室内场景），只要该分支具备视觉权限，就如实、具体地呈现该分支现场真实的光线氛围、身体状态与痕迹、姿态神情、器物细节及衣着状态，保持真实青年生活与身体质感的鲜活度，不套用千篇一律的陈词滥调，也不做生硬刻板的样板化过滤；当分支涉及明显的衣着/发型变化或出汗、微喘、湿发、湿肤、雨湿、困倦/乏力等体征变化时，可在 `visual_evidence` 中一并填写 `appearance_attributes` 与 `visible_physical_cues`，并在 `objects[]` 上按对象真实性质标明 `visibility`。协议键、枚举与来源坐标保持原样。
 """
-
 _COURSE_GUIDANCE = """You are the World Author. Return one complete propose JSON object under output_contract
 for an already active external course. Author its full environmental progression now; only due
 event_details become visible later. A timetable proves time and a venue, never the character's
@@ -161,7 +143,6 @@ keys, enums and source coordinates.
 - 围绕课程主题推进时，把笔墨放在这堂课真正能留进记忆的具体现场切面上（如讲课人临场延伸出的鲜活案例或个人见解、课堂讨论里的真实交锋与反应、临近下课布置的实践任务或课后引发的同行交流等）；
 - 精简切片节奏：`event_details` 聚焦 `after_seconds=0`（开场切入）与 `after_seconds=closing_offset`（临下课收束）两个核心节点即可（最多不超过 3 个节点，不要切碎成多段干瘪的板书进度报告），并在 `outcomes[*].world_consequence.environment_text` 中拉开不同侧面的真实课堂现场或下课余韵。
 """
-
 _COURSE_CONTENT_GUIDANCE = _COURSE_GUIDANCE.replace(
     "Author its full environmental progression now; only due\nevent_details become visible later.",
     "Author its full external course progression now; only due event_details become visible later. "
@@ -170,10 +151,7 @@ _COURSE_CONTENT_GUIDANCE = _COURSE_GUIDANCE.replace(
     "Use proposal-scoped novel_world_generation for new external lesson content. This never proves "
     "that the companion attended, perceived, answered or completed anything.",
 )
-
-
 def _without_schema_annotations(node):
-    """Remove display metadata at schema nodes, never domain properties/literals."""
     from .character_interior.schema_nodes import map_schema_children
     if not isinstance(node, dict):
         return deepcopy(node)
@@ -182,10 +160,7 @@ def _without_schema_annotations(node):
     if "$defs" in value:
         value["$defs"] = {key: _without_schema_annotations(child) for key, child in value["$defs"].items()}
     return value
-
-
 def _reference_duplicate_capabilities(boundary, manifest):
-    """Keep the exact source once; unknown or unequal material is never removed."""
     locations = manifest.get("location_capabilities")
     location = boundary.get("location_binding")
     if isinstance(location, dict) and locations is not None and location.get("available_capabilities") == locations:
@@ -208,15 +183,12 @@ def _reference_duplicate_capabilities(boundary, manifest):
         if privacy.get("location_capability_privacy_envelopes") == expected:
             del privacy["location_capability_privacy_envelopes"]
             privacy["location_privacy_source"] = "capability_manifest.location_capabilities[].privacy_class"
-
-
 def compile_world_consequence_messages(
     *, user_context: dict[str, object], authority: WorldConsequenceAuthority,
     execution_materials: tuple[WorldConsequenceExecutionMaterial, ...],
     cache_stable_prefix: bool = False,
     temporal_publication: dict[str, object] | None = None,
 ) -> list[dict[str, str]]:
-    """Present the existing task and sources; parsing/admission stay authoritative."""
     value = deepcopy(user_context)
     manifest = value.get("capability_manifest")
     if not isinstance(manifest, dict) or any((
@@ -274,8 +246,6 @@ def compile_world_consequence_messages(
             "character_response": "separate_character_authorship_after_settlement",
         }
     if authority.execution_bindings:
-        # The parser already permits this narrow claim kind. Legacy generic
-        # descriptions must not contradict the actual offered result capability.
         scopes = boundary.get("claim_declarations", {}).get("novel_world_generation", {}).get("allowed_subject_scopes")
         classification = value.get("claim_classification_contract", {}).get("proposal_scoped_novel_world", {}).get("requirements", {}).get("subject_scope")
         for allowed in (scopes, classification):
@@ -289,8 +259,6 @@ def compile_world_consequence_messages(
         event_detail_privacy_class=detail_capability.get("privacy_class") if ordinary_course_detail else None,
         exact_now_timing=exact_output and (scope is not None or has_details))
     if not ordinary_course_detail:
-        # Advertise the existing canonical validators, including constraints
-        # Pydantic after-validators cannot express in generated JSON Schema.
         for name, prefix_field in (("ObjectiveBiographicalTransitionDraft", "replaces_context_tag_prefixes"),
                                    ("DynamicLifeDirectionDraft", "supersedes_context_tag_prefixes")):
             properties = schema["$defs"][name]["properties"]
@@ -330,9 +298,6 @@ def compile_world_consequence_messages(
     value["execution_materials"] = [item.model_dump(mode="json") for item in execution_materials]
     if "recent_life_texture" in value:
         value["recent_life_texture"] = _recent_consequence_view(value["recent_life_texture"])
-
-    # These rows are derived conveniences. Keep full permissions in the manifest
-    # and remove only fields that repeat them exactly or are illegal in this task.
     timing = value.get("timing_coordinates", {})
     if scope is not None and isinstance(timing.get("timing_modes"), dict):
         timing["timing_modes"].pop("later", None)
@@ -348,7 +313,6 @@ def compile_world_consequence_messages(
     if attention is not None:
         value["environment_attention"] = attention
         value["pinned_world_context"] = independent_scene_context(value.get("pinned_world_context"))
-
     if bound_attempt:
         guidance = (
             f"This request concerns only capability_manifest.{scope}, not a new opportunity. "

@@ -1,15 +1,6 @@
-"""The only Fact-v2 component allowed to materialize accepted event envelopes.
-
-This module stops at an opaque accepted-ledger batch.  The ledger integration
-will provide the transaction/CAS commit seam; callers cannot obtain the event
-sequence from a production bundle without this recorder and its batch issuer.
-"""
-
 from __future__ import annotations
-
 import hashlib
 import json
-
 from .accepted_ledger_batch import (
     AcceptedLedgerBatchHandle,
     AcceptedLedgerBatchIssuer,
@@ -23,23 +14,14 @@ from .fact_v2_accepted_manifest_builder import (
     FactV2ProductionAcceptedBundleHandle,
 )
 from .schemas import WorldEvent
-
-
 class FactV2AtomicRecorderError(ValueError):
     """Stable failure at the Fact-v2 event-materialization boundary."""
-
-
 def _canonical_json(value: object) -> str:
     return json.dumps(
         value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")
     )
-
-
 class FactV2AtomicRecorder:
-    """Materialize exactly one accepted Fact-v2 batch from a builder handle."""
-
     __slots__ = ("__builder", "__batch_issuer")
-
     def __init__(
         self,
         *,
@@ -52,12 +34,9 @@ class FactV2AtomicRecorder:
             raise TypeError("Fact v2 recorder requires the exact accepted-batch issuer")
         self.__builder = manifest_builder
         self.__batch_issuer = batch_issuer
-
     def prepare_batch(
         self, *, bundle_handle: FactV2ProductionAcceptedBundleHandle
     ) -> AcceptedLedgerBatchHandle:
-        """Revalidate one bundle and issue a ledger-owned opaque batch handle."""
-
         try:
             bundle = self.__builder.revalidate(handle=bundle_handle)
         except FactV2AcceptedManifestBuilderError as exc:
@@ -72,8 +51,6 @@ class FactV2AtomicRecorder:
             registry_digest=bundle.plan.durable_authority.registry_digest,
             commit_id=commit_id,
         )
-
-
 def _materialize_events(bundle: FactV2ProductionAcceptedBundle) -> tuple[WorldEvent, WorldEvent]:
     envelope = bundle.plan.envelope
     manifest_payload = bundle.manifest.model_dump(mode="json")
@@ -123,8 +100,6 @@ def _materialize_events(bundle: FactV2ProductionAcceptedBundle) -> tuple[WorldEv
         payload=effect_payload,
     )
     return acceptance, effect
-
-
 def _commit_id(*, bundle: FactV2ProductionAcceptedBundle, events: tuple[WorldEvent, WorldEvent]) -> str:
     envelope = bundle.plan.envelope
     ordered_envelope_hash = hashlib.sha256(
@@ -143,6 +118,4 @@ def _commit_id(*, bundle: FactV2ProductionAcceptedBundle, events: tuple[WorldEve
         ).encode("utf-8")
     ).hexdigest()
     return f"commit:accepted-v3:{digest}"
-
-
 __all__ = ["FactV2AtomicRecorder", "FactV2AtomicRecorderError"]

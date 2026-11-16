@@ -1,12 +1,4 @@
-"""Exact historical narrative authority, separate from provenance metadata.
-
-Callers first verify the original source binding. These field permissions are
-ceilings only: the semantic reviewer must still match the named participant,
-time, action and polarity against the complete retained text.
-"""
-
 from .visible_source_closure_protocol import _historical_memory, _historical_recall
-
 CONTRACT = "retained-prehistory-field-authority.1"
 AUTHORITY = "retained_character_prehistory_exact_excerpt_only"
 INSTRUCTION = (
@@ -17,10 +9,7 @@ INSTRUCTION = (
     "用户或正在活动的NPC，历史原文不证明今天发生了同一事件。external_fact只支持原文中的"
     "历史事件，utterance_record只支持原文明确记录的过去发言；原文存在不等于命题成立。"
 )
-
-
 def prehistory_field_permissions(row: dict) -> dict[str, list[list[str]]] | None:
-    """None means another source family; empty means no usable historical text."""
     material = row["review_material"]
     if material.get("authority") != AUTHORITY:
         return None

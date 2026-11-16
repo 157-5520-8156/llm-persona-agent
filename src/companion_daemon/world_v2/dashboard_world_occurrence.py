@@ -1,8 +1,5 @@
-"""Read only a published, selected World environment at the owner's pin."""
-
 from dataclasses import dataclass
 from typing import Literal
-
 from .ledger import LedgerPort
 from .life_content import collect_user_channel_limited_content_refs
 from .life_content_events import LifeContentRecordedPayload
@@ -11,11 +8,7 @@ from .life_content_store import ImmutableLifeContentStore
 from .occurrence_result_content_runtime import require_published_world_consequence
 from .projection_lookup import lookup_first, lookup_last
 from .schemas import LedgerProjection, ProjectionCursor, WorldEvent, WorldOccurrenceProjection
-
-
 _PRIVACY = {"public": 0, "shareable": 1, "personal": 2, "private": 3, "withhold": 4}
-
-
 @dataclass(frozen=True)
 class DashboardWorldOccurrenceReading:
     status: Literal["read", "not_settled", "unavailable", "withheld"]
@@ -23,10 +16,7 @@ class DashboardWorldOccurrenceReading:
     truncated: bool = False
     attempt_text: str | None = None
     plan_id: str | None = None
-
-
 def experience_world_occurrence(projection, experience):
-    """Join the exact settlement binding, never a nearby event or response."""
     bindings = getattr(getattr(experience, 'values', None), 'source_bindings', ())
     if len(bindings) != 1:
         return None
@@ -57,8 +47,6 @@ def experience_world_occurrence(projection, experience):
     ):
         return None
     return occurrence
-
-
 def _event_at(
     ledger: LedgerPort, projection: LedgerProjection, event_ref: str, event_type: str,
 ) -> WorldEvent:
@@ -87,15 +75,12 @@ def _event_at(
     ):
         raise ValueError("dashboard World content source differs from its pin")
     return event
-
-
 def read_dashboard_world_occurrence(
     *, ledger: LedgerPort, store: ImmutableLifeContentStore | None,
     projection: LedgerProjection, cursor: ProjectionCursor, occurrence: WorldOccurrenceProjection,
     actor_ref: str, viewer_privacy_ceiling: Literal["public", "shareable", "personal", "private"],
     max_characters: int = 240,
 ) -> DashboardWorldOccurrenceReading:
-    """No candidate, role response, model audit or arbitrary ref is a fallback."""
     unavailable = DashboardWorldOccurrenceReading("unavailable")
     try:
         if (

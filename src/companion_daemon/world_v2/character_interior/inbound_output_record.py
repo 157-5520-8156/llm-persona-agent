@@ -1,13 +1,8 @@
-"""Stable completed-output evidence; no author, retrieval, or acceptance operation."""
-
 from __future__ import annotations
-
 import hashlib
 import json
 from typing import Literal
-
 from pydantic import Field
-
 from ..deliberation import (
     MAX_COMPLETED_INBOUND_OUTPUT_BYTES,
     MAX_MODEL_OUTPUT_BYTES,
@@ -31,18 +26,13 @@ from ..schemas import ProjectionCursor
 from .contracts import InnerDecision, InnerLifeSnapshot, _InteriorAuthorLineage, _PrivateSelfLineage
 from .ports import _InteriorRoleRequest, _InteriorRoleResult
 from .turn_store import _CharacterInteriorTurnStore, _TurnCoordinationRequest
-
 DECISION_CONTRACT = "character-interior-inbound-turn-decision.2"
 LEGACY_DECISION_CONTRACT = "character-interior-inbound-turn-decision.1"
 PREPARED_CONTRACT = "character-interior-prepared-turn.3"
 PREVIOUS_PREPARED_CONTRACT = "character-interior-prepared-turn.2"
 LEGACY_PREPARED_CONTRACT = "character-interior-prepared-turn.1"
-# Only the new inbound selective-Recall carrier has this whole-record bound.
-# Legacy prepared bytes and limits are unchanged. Nothing is truncated.
 MAX_PREVIOUS_PREPARED_BYTES = 3 * MAX_MODEL_OUTPUT_BYTES
 MAX_INBOUND_PREPARED_BYTES = MAX_COMPLETED_INBOUND_OUTPUT_BYTES
-
-
 def _validated_initial_snapshot(
     prepared: dict[str, object],
     *,
@@ -50,7 +40,6 @@ def _validated_initial_snapshot(
     snapshot: InnerLifeSnapshot,
     private: _PrivateSelfLineage,
 ) -> InnerLifeSnapshot | None:
-    """Validate the original Core checkpoint anchor, never a supplied trace alone."""
     contract = prepared.get("contract")
     if contract == LEGACY_PREPARED_CONTRACT:
         if "recall_initial_snapshot" in prepared:
@@ -90,21 +79,13 @@ def _validated_initial_snapshot(
     ):
         raise ValueError("inbound Recall initial snapshot escaped its original pin")
     return initial
-
-
 def _canonical(value: object) -> str:
     return json.dumps(
         value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
     )
-
-
 def _hash(value: object) -> str:
     return hashlib.sha256(_canonical(value).encode()).hexdigest()
-
-
 class _RecordedOutput(ModelOutput):
-    """Same output grammar, with recorded rather than process-sealed Recall."""
-
     physical_provider_audits: tuple[PhysicalProviderInvocationAudit, ...] = Field(
         default=(), max_length=1
     )
@@ -121,8 +102,6 @@ class _RecordedOutput(ModelOutput):
     presented_prefetch_traces: tuple[PrefetchPresentationAudit, ...] = Field(
         default=(), max_length=4, exclude_if=lambda value: not value
     )
-
-
 class _OutputRecord(FrozenModel):
     contract: Literal["character-interior-inbound-output.1"] = "character-interior-inbound-output.1"
     world_id: str
@@ -138,8 +117,6 @@ class _OutputRecord(FrozenModel):
     proposal_hash: str
     author_lineage: _InteriorAuthorLineage
     output: _RecordedOutput
-
-
 def _recorded_output(output: ModelOutput) -> _RecordedOutput:
     output = _checked_output(output)
     material = output.model_dump(
@@ -160,12 +137,8 @@ def _recorded_output(output: ModelOutput) -> _RecordedOutput:
             item.recorded().model_dump(mode="json") for item in output.presented_prefetch_traces
         ]
     return _RecordedOutput.model_validate_json(_canonical(material))
-
-
 def stable_output_hash(output: ModelOutput) -> str:
     return _hash(_recorded_output(output).model_dump(mode="json"))
-
-
 def record_inbound_output(
     output: ModelOutput, *, request: _InteriorRoleRequest, lineage: _InteriorAuthorLineage
 ) -> dict[str, object]:
@@ -198,8 +171,6 @@ def record_inbound_output(
     if len(_canonical(value).encode()) > MAX_COMPLETED_INBOUND_OUTPUT_BYTES:
         raise ValueError("inbound_output_record.byte_limit")
     return value
-
-
 def output_record_identity(record: dict[str, object]) -> tuple[str, str]:
     output_hash = "sha256:" + _hash(record)
     return "inbound-turn-output:sha256:" + _hash(
@@ -209,8 +180,6 @@ def output_record_identity(record: dict[str, object]) -> tuple[str, str]:
             "proposal_hash": record["proposal_hash"],
         }
     ), output_hash
-
-
 def _validate_record(*, decision: InnerDecision, model_input: ModelInput) -> _OutputRecord:
     payload = decision.decision
     if not isinstance(payload, dict) or payload.get("contract") != DECISION_CONTRACT:
@@ -269,8 +238,6 @@ def _validate_record(*, decision: InnerDecision, model_input: ModelInput) -> _Ou
     ):
         raise ValueError("inbound_output_record.binding_mismatch")
     return record
-
-
 def validate_cached_output(
     output: ModelOutput, *, decision: InnerDecision, model_input: ModelInput
 ) -> ModelOutput:
@@ -278,29 +245,19 @@ def validate_cached_output(
     if _recorded_output(output) != record.output:
         raise ValueError("inbound_output_record.cached_body_mismatch")
     return output
-
-
 _VERIFIED_TERMINAL = object()
-
-
 class _VerifiedTerminalTraces:
     __slots__ = ("__audits",)
-
     def __init__(self, audits: tuple[RecallAuditTrace, ...], *, authority: object):
         if authority is not _VERIFIED_TERMINAL:
             raise TypeError("completed inbound traces require terminal verification")
         self.__audits = audits
-
     def __reduce__(self):
         raise TypeError("completed inbound trace authority cannot be serialized")
-
-
 def _verified_terminal_trace_audits(proof: _VerifiedTerminalTraces) -> tuple[RecallAuditTrace, ...]:
     if type(proof) is not _VerifiedTerminalTraces:
         raise TypeError("completed inbound trace authority is unavailable")
     return proof._VerifiedTerminalTraces__audits
-
-
 def _restore_completed_inbound_output(
     *,
     store: _CharacterInteriorTurnStore,
@@ -308,12 +265,6 @@ def _restore_completed_inbound_output(
     decision: InnerDecision,
     model_input: ModelInput,
 ) -> ModelOutput:
-    """Called only after Core has acquired the exact current coordination request.
-
-    Read the installed store ourselves. Caller-supplied output/audit dictionaries
-    cannot authorize a process seal; the original terminal and checkpoint must
-    agree with the request Core just validated at its pinned Context.
-    """
     rows = store.terminal_records_for_source(
         world_id=expected_request.world_id,
         actor_ref=expected_request.actor_ref,
@@ -384,9 +335,6 @@ def _restore_completed_inbound_output(
         original = TrustedRecallTrace.model_validate_json(raw).audit if raw is not None else None
         if name == "prefetch_trace":
             original_prefetch = original
-            # Core owns automatic prefetch and the Faculty records which
-            # invocation saw it. The legacy top-level slot stays None in this
-            # producer format; it must not be backfilled during restoration.
             if trace is None and original is not None:
                 if not any(
                     item.trace == original
@@ -452,10 +400,7 @@ def _restore_completed_inbound_output(
             or at.model_dump() != decision.cursor.model_dump()
         ):
             raise ValueError("inbound_output_record.recall_pin_mismatch")
-    # This narrowly typed proof can only expose the exact verified audit tuple.
-    # The Recall module does not accept an arbitrary audit argument to re-seal.
     from ..recall_runtime import _restore_completed_inbound_traces
-
     restored = iter(
         _restore_completed_inbound_traces(
             _VerifiedTerminalTraces(tuple(audits), authority=_VERIFIED_TERMINAL)

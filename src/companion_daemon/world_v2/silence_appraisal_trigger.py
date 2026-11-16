@@ -1,62 +1,31 @@
-"""Deterministic opener for the ``silence_appraisal`` inner-feeling lane.
-
-After the companion's visible reply is delivered and the user stays quiet,
-this module leaves at most one recoverable work opportunity anchored to that
-expression's first visible execution receipt.  It never interprets the silence itself:
-what the quiet means (missing them, unease, indifference, nothing) belongs to
-the model behind the trigger consumer, and every authoritative value here is
-derived from committed ledger state.
-"""
-
 from __future__ import annotations
-
 import asyncio
 from datetime import datetime
 import hashlib
 import json
-
 from pydantic import Field
-
 from .batch_invariants import silence_appraisal_trigger_identity
 from .event_identity import domain_idempotency_key
 from .ledger import LedgerPort
 from .schema_core import FrozenModel
 from .schemas import TriggerProcess, WorldEvent
 from .response_expectation_view import answerable_receipt_history
-
-
 SILENCE_APPRAISAL_TRIGGER_VERSION = "silence-appraisal-trigger.3"
-
-# The silence anchor must be one of her own visible conversational messages.
-# Media, tool, and perception receipts are provider plumbing, not something a
-# person would sit with while waiting for an answer.
 _VISIBLE_MESSAGE_ACTION_KINDS = frozenset({"reply", "followup", "proactive_message"})
 _MAX_SILENCE_APPRAISAL_ORDINALS = 4
-# (base_multiplier, jitter_span_multiplier, min_gap_from_prior_multiplier)
 _SILENCE_STAGE_WINDOWS: tuple[tuple[int, int, int], ...] = (
     (1, 0, 0),
     (6, 3, 4),
     (18, 8, 10),
     (42, 12, 18),
 )
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 def silence_appraisal_stage_threshold(
     anchor_event_ref: str, *, idle_seconds_threshold: int, ordinal: int = 1
 ) -> int:
-    """Return the deterministic jittered idle threshold for ``ordinal`` (1-indexed).
-
-    Ordinal 1 uses ``idle_seconds_threshold`` directly; later stages widen with
-    a source-bound jitter window so half-day and cross-day silence can be
-    re-appraised without a fixed mechanical clock.
-    """
-
     if idle_seconds_threshold <= 0 or not 1 <= ordinal <= len(_SILENCE_STAGE_WINDOWS):
         raise ValueError("invalid silence appraisal stage parameters")
     base_mult, jitter_mult, _gap_mult = _SILENCE_STAGE_WINDOWS[ordinal - 1]
@@ -69,11 +38,7 @@ def silence_appraisal_stage_threshold(
         16,
     ) % (jitter_span + 1)
     return base_seconds + jitter_draw
-
-
 class SilenceOpportunity(FrozenModel):
-    """One deterministic, source-bound chance to appraise an unanswered reply."""
-
     trigger_id: str = Field(min_length=1)
     source_evidence_ref: str = Field(min_length=1)
     receipt_id: str = Field(min_length=1)
@@ -82,14 +47,7 @@ class SilenceOpportunity(FrozenModel):
     anchored_at: datetime
     idle_seconds: int = Field(ge=0)
     ordinal: int = Field(default=1, ge=1)
-
-
 def answerable_expression_anchors(projection, *, actor_ref=None, target=None):
-    """First visible receipt per expression, with current delivery evidence.
-
-    Later verification and additional Beats do not constitute a new contact.
-    Receipt failure removes delivery evidence; it says nothing about the user.
-    """
     actions = {item.action_id: item for item in projection.actions}
     scoped = {key: a for key, a in actions.items()
               if a.kind in _VISIBLE_MESSAGE_ACTION_KINDS
@@ -98,9 +56,6 @@ def answerable_expression_anchors(projection, *, actor_ref=None, target=None):
     currently_answerable = answerable_receipt_history(projection)
     valid_groups = {scoped[key].expression_plan_id or key
                     for key in currently_answerable if key in scoped}
-    # Current receipt validity decides whether the expression is answerable;
-    # all its historical visible sends decide when that expression began.
-    # Losing the first Beat's delivery evidence must not move it past a reply.
     refs = (e for e in projection.committed_world_event_refs
             if e.event_type == "ExecutionReceiptRecorded")
     groups = {}
@@ -114,19 +69,9 @@ def answerable_expression_anchors(projection, *, actor_ref=None, target=None):
         if key in valid_groups and (previous is None or ref.world_revision < previous.world_revision):
             groups[key] = ref
     return groups
-
-
 def silence_appraisal_opportunity(
     projection, *, idle_seconds_threshold: int, actor_ref=None, target=None
 ) -> SilenceOpportunity | None:
-    """Derive the one open-able silence anchor from committed projection state.
-
-    Returns ``None`` unless all of the following hold: the companion's latest
-    visible message receipt is acknowledged or delivered, no newer user message
-    observation exists, the durable clock has moved past the idle threshold,
-    and no silence trigger was ever opened for this expression.
-    """
-
     if idle_seconds_threshold <= 0:
         return None
     logical_time = projection.logical_time
@@ -136,8 +81,6 @@ def silence_appraisal_opportunity(
     if not groups:
         return None
     group_id, anchor_ref = max(groups.items(), key=lambda item: item[1].world_revision)
-    # Compare the user's reply with the expression's first visible send, not
-    # its delayed terminal verification or a later Beat of the same plan.
     if any(item.world_revision > anchor_ref.world_revision
            for item in projection.message_observations):
         return None
@@ -151,8 +94,6 @@ def silence_appraisal_opportunity(
     group_receipt_refs = {ref for ref, receipt in receipts.items()
                           if receipt.action_id in actions
                           and (actions[receipt.action_id].expression_plan_id or receipt.action_id) == group_id}
-    # Older ledgers keyed this work by any receipt. Preserve their completed
-    # or pending work instead of reopening it under the canonical first send.
     non_anchor_old_ids = {
         silence_appraisal_trigger_identity(projection.world_id, ref)
         for ref in group_receipt_refs
@@ -241,11 +182,7 @@ def silence_appraisal_opportunity(
         idle_seconds=idle_seconds,
         ordinal=ordinal,
     )
-
-
 class SilenceAppraisalTriggerOpener:
-    """Commit at most one ``TriggerProcessOpened`` per eligible silence anchor."""
-
     def __init__(
         self,
         *,
@@ -264,10 +201,7 @@ class SilenceAppraisalTriggerOpener:
         self._source = source
         self._actor_ref = actor_ref
         self._target = target
-
     async def open_once(self) -> str | None:
-        """Open the current silence opportunity, returning its trigger id."""
-
         projection = await self._project()
         opportunity = silence_appraisal_opportunity(
             projection, idle_seconds_threshold=self._idle_seconds_threshold,
@@ -298,8 +232,6 @@ class SilenceAppraisalTriggerOpener:
             + _digest({"world_id": self._ledger.world_id, "trigger_id": opportunity.trigger_id}),
             world_id=self._ledger.world_id,
             event_type="TriggerProcessOpened",
-            # The trigger opens when the durable clock crossed the threshold,
-            # not retroactively at the anchor's own delivery instant.
             logical_time=projection.logical_time,
             created_at=source_event.created_at,
             actor=self._owner_id,
@@ -317,17 +249,14 @@ class SilenceAppraisalTriggerOpener:
             commit_id="commit:silence-appraisal:opened:" + _digest(opportunity.trigger_id),
         )
         return opportunity.trigger_id
-
     async def _project(self):
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._ledger.project)
         return self._ledger.project()
-
     async def _lookup(self, event_id: str):
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._ledger.lookup_event_commit, event_id)
         return self._ledger.lookup_event_commit(event_id)
-
     async def _commit(self, events, *, world_revision, deliberation_revision, commit_id):
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(
@@ -343,8 +272,6 @@ class SilenceAppraisalTriggerOpener:
             expected_deliberation_revision=deliberation_revision,
             commit_id=commit_id,
         )
-
-
 __all__ = [
     "SILENCE_APPRAISAL_TRIGGER_VERSION",
     "SilenceAppraisalTriggerOpener",

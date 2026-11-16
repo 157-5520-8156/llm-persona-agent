@@ -1,14 +1,8 @@
-"""Deterministic, recovery-safe trigger opening for observed world outcomes."""
-
 from __future__ import annotations
-
 import hashlib
 import json
-
 from .event_identity import domain_idempotency_key
 from .schemas import OutcomeObservationProjection, TriggerProcess, WorldEvent
-
-
 def outcome_deliberation_trigger_id(
     *, world_id: str, occurrence_id: str, observation_id: str
 ) -> str:
@@ -23,13 +17,9 @@ def outcome_deliberation_trigger_id(
         separators=(",", ":"),
     )
     return "trigger:outcome-deliberation:" + hashlib.sha256(material.encode()).hexdigest()
-
-
 def outcome_deliberation_trigger_event(
     *, world_id: str, source_event: WorldEvent, observation: OutcomeObservationProjection
 ) -> WorldEvent:
-    """Open the one worker opportunity for an immutable outcome observation."""
-
     if source_event.event_type != "OutcomeObservationRecorded":
         raise ValueError("outcome trigger requires an outcome observation event")
     expected_event_id = f"event:outcome-observation:{observation.observation_id}"
@@ -68,6 +58,4 @@ def outcome_deliberation_trigger_event(
         idempotency_key=identity,
         payload=payload,
     )
-
-
 __all__ = ["outcome_deliberation_trigger_event", "outcome_deliberation_trigger_id"]

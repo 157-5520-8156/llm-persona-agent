@@ -1,13 +1,8 @@
-"""Unit & integration tests for MaiBot-inspired StyleMemoryStore."""
-
 from __future__ import annotations
-
 import asyncio
 from datetime import UTC, datetime, timedelta
-
 import httpx
 import pytest
-
 from companion_daemon.llm import DeepSeekChatModel
 from companion_daemon.world_v2.character_interior.inbound_author import _InboundCharacterAuthor
 from companion_daemon.world_v2.character_interior.inbound_context_window import bounded_inbound_context
@@ -20,8 +15,6 @@ from companion_daemon.world_v2.character_interior.style_memory import (
 from companion_daemon.world_v2.expression_draft import QQ_NAPCAT_EXPRESSION_CAPABILITIES
 from companion_daemon.world_v2.visible_independent_review_configuration import GroundedVisibleReviewer
 from test_slim_atomic_author import _CurrentSlimHTTP, _slim
-
-
 def test_expression_habit_filter_blocks_ai_slop_and_meta():
     assert not is_clean_style_habit("我不是讨厌早起，而是真的睡不醒")
     assert not is_clean_style_habit("不是说不可以，只是比较麻烦")
@@ -31,12 +24,10 @@ def test_expression_habit_filter_blocks_ai_slop_and_meta():
     assert not is_clean_style_habit("下次再也不熬夜了(握拳)")
     assert not is_clean_style_habit("不过你说得对，下次不能这么惯着了")
     assert is_clean_style_habit("哈哈真的假的呀")
-
     habits = extract_expression_habits(
         "笑死，你这也太拼了。不然真要把我身体搞垮了（揉眼睛）。不过好在都搞定啦。不是不支持你，而是担心你累坏。"
     )
     assert habits == ("笑死，你这也太拼了",)
-
     jargon = dict(extract_jargon_candidates("这几天确实有点拼头了，我们组明天的早八真是要命，还得赶ddl"))
     assert "早八" in jargon
     assert "ddl" in jargon
@@ -45,7 +36,6 @@ def test_expression_habit_filter_blocks_ai_slop_and_meta():
     assert "们组" not in jargon
     assert "点拼头" not in jargon
     assert "组明天" not in jargon
-
     noisy = dict(
         extract_jargon_candidates(
             "连人影都见不着，开会时间都挤不出来，到底忙啥啊，改排版改到凌晨两点，睡饱才有力气吐槽，熬成这样周末太早别叫我起不来，强多了，咱俩这没提醒会儿"
@@ -67,8 +57,6 @@ def test_expression_habit_filter_blocks_ai_slop_and_meta():
         "会儿",
     ):
         assert broken not in noisy
-
-
 def test_jargon_miner_and_offline_bigram_retrieval(tmp_path):
     store = SQLiteStyleMemoryStore(
         path=tmp_path / "world.sqlite",
@@ -100,7 +88,6 @@ def test_jargon_miner_and_offline_bigram_retrieval(tmp_path):
                 "text": "冲冲冲，记得多拍点小猫咪发我",
                 "occurred_at": "2026-11-10T12:01:00+08:00",
             },
-            # Current un-settled turn must be ignored during mining
             {
                 "dialogue_id": "d5",
                 "speaker": "counterpart",
@@ -112,7 +99,6 @@ def test_jargon_miner_and_offline_bigram_retrieval(tmp_path):
         second_added = store.sync_from_dialogue(rows)
         assert first_added >= 2
         assert second_added == 0, "idempotent sync must not duplicate already-mined turns"
-
         anchors = store.retrieve_anchors(query_text="今晚也在赶ddl，明天又是早八")
         assert len(anchors.spoken_style_anchors) >= 1
         assert anchors.spoken_style_anchors[0]["habit"] == "救命，早八加ddl直接连环暴击了属于是"
@@ -121,8 +107,6 @@ def test_jargon_miner_and_offline_bigram_retrieval(tmp_path):
         jargon_terms = {item["term"] for item in anchors.recent_jargon}
         assert {"早八", "ddl"} <= jargon_terms
         assert "今天" not in jargon_terms and "什么" not in jargon_terms
-
-        # Multi-bubble turn deduplicates to at most one anchor per situation.
         store.record_delivered_turn(
             situation_text="刚去操场跑了两圈好喘",
             companion_texts=("慢慢走别急着坐下", "先喝点温水缓一缓"),
@@ -132,8 +116,6 @@ def test_jargon_miner_and_offline_bigram_retrieval(tmp_path):
         assert len([item for item in deduped.spoken_style_anchors if item["situation"] == "刚去操场跑了两圈好喘"]) == 1
     finally:
         store.close()
-
-
 def test_style_memory_embedding_similarity_and_graceful_fallback(tmp_path):
     class _FakeEmbedding:
         def embed(self, texts: tuple[str, ...]) -> tuple[tuple[float, ...], ...]:
@@ -144,7 +126,6 @@ def test_style_memory_embedding_similarity_and_graceful_fallback(tmp_path):
                 else:
                     vectors.append((0.05, 0.95))
             return tuple(vectors)
-
     store = SQLiteStyleMemoryStore(
         path=tmp_path / "emb.sqlite",
         world_id="world:emb",
@@ -161,16 +142,13 @@ def test_style_memory_embedding_similarity_and_graceful_fallback(tmp_path):
             companion_texts=("走啊晚上去尝尝",),
             turn_key="t2",
         )
-        # Disjoint characters ("下雨" / "伞") still match "暴雨" via semantic embedding!
         matched = store.retrieve_anchors(query_text="忘带伞淋了雨")
         assert matched.spoken_style_anchors[0]["habit"] == "还好没出门哈哈"
     finally:
         store.close()
-
     class _FailingEmbedding:
         def embed(self, _texts: tuple[str, ...]):
             raise RuntimeError("embedding service offline")
-
     fallback_store = SQLiteStyleMemoryStore(
         path=tmp_path / "fallback.sqlite",
         world_id="world:emb",
@@ -186,8 +164,6 @@ def test_style_memory_embedding_similarity_and_graceful_fallback(tmp_path):
         assert anchors.spoken_style_anchors[0]["habit"] == "早起去三楼占靠窗的"
     finally:
         fallback_store.close()
-
-
 def test_bounded_inbound_context_emits_style_keys_only_when_nonempty():
     now = datetime(2026, 11, 12, 14, 0, tzinfo=UTC)
     base_packet = {
@@ -217,7 +193,6 @@ def test_bounded_inbound_context_emits_style_keys_only_when_nonempty():
     assert "spoken_style_anchors" not in plain["context_window"]
     assert "recent_jargon" not in plain["context_window"]
     assert "style_memory_note" not in plain["context_window"]
-
     enriched = bounded_inbound_context(
         base_packet,
         spoken_style_anchors=[{"situation": "约买奶茶", "habit": "走啊我要少冰"}],
@@ -227,8 +202,6 @@ def test_bounded_inbound_context_emits_style_keys_only_when_nonempty():
     assert cw["spoken_style_anchors"] == [{"situation": "约买奶茶", "habit": "走啊我要少冰"}]
     assert cw["recent_jargon"] == [{"term": "少冰", "context": "少冰三分糖", "count": 2}]
     assert "语感" in cw["style_memory_note"]
-
-
 @pytest.mark.asyncio
 async def test_inbound_author_syncs_and_surfaces_style_memory_into_context_window(tmp_path):
     store = SQLiteStyleMemoryStore(path=tmp_path / "author_style.sqlite", world_id="world:author")
@@ -257,8 +230,6 @@ async def test_inbound_author_syncs_and_surfaces_style_memory_into_context_windo
         style_memory_store=store,
     )
     try:
-        # Older settled exchange outside active recent_dialogue still supplies long-term style memory,
-        # while the immediately visible companion bubble in recent_dialogue is not self-echoed.
         store.record_delivered_turn(
             situation_text="昨晚熬夜写ddl写不完了",
             companion_texts=("摸摸头，写完ddl我请你喝热可可",),

@@ -1,18 +1,8 @@
-"""Compose a paired Experience from two already accepted authors, without a call.
-
-The existing typed proposal is recorded separately, then acceptance/effect/
-descriptor commit atomically. A failed CAS leaves no partial Experience; retry
-or cold recovery reuses the original response audit, including an explicit null.
-"""
-
 from __future__ import annotations
-
 from .world_consequence_contract import WORLD_CONSEQUENCE_CONTRACTS
-
 from functools import lru_cache
 import hashlib
 import json
-
 from .character_life_experience_contract import (
     CHARACTER_LIFE_EXPERIENCE_POLICY_REFS,
     derive_character_life_experience_summary,
@@ -39,36 +29,20 @@ from .schemas import (
     experience_semantic_fingerprint,
 )
 from .world_consequence_contract import WorldConsequenceV2
-
-
 SOURCE = "world-v2:character-life-experience"
 _PRIVACY_RANK = {"public": 0, "shareable": 1, "personal": 2, "private": 3, "withhold": 4}
-
-
 def _canonical(value) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
 def _cursor(state) -> ProjectionCursor:
     return ProjectionCursor(
         world_revision=state.world_revision,
         deliberation_revision=state.deliberation_revision,
         ledger_sequence=state.ledger_sequence,
     )
-
-
 @lru_cache(maxsize=4096)
 def _response_payload_hash(response: CharacterLifeResponseRecordedPayload) -> str:
     return life_content_payload_hash(_canonical(response.model_dump(mode="json")))
-
-
 def validate_character_life_experience_binding(*, state, world_id: str, binding) -> None:
-    """Reprove accepted response bytes and its exact original role decision.
-
-    This validates provenance, not any external assertion in response_text.
-    Settlement state, privacy and participants are also checked by the normal
-    Experience reducer; readers can call this proof at their own pinned cursor.
-    """
     if type(binding) is not ExperienceWorldLifeResponseBinding:
         binding = ExperienceWorldLifeResponseBinding.model_validate_json(binding.model_dump_json())
     source = binding.settlement
@@ -138,8 +112,6 @@ def validate_character_life_experience_binding(*, state, world_id: str, binding)
     )
     if response not in expected:
         raise ValueError("character_life_experience.original_role_decision_mismatch")
-
-
 def character_life_experience_evidence(binding) -> tuple[EvidenceRef, ...]:
     source = binding.settlement
     return (
@@ -158,8 +130,6 @@ def character_life_experience_evidence(binding) -> tuple[EvidenceRef, ...]:
             immutable_hash=binding.response_payload_hash,
         ),
     )
-
-
 def record_embodiment_updates(
     *,
     ledger,
@@ -176,24 +146,19 @@ def record_embodiment_updates(
     trace_id: str,
     correlation_id: str,
 ) -> None:
-    """Persist authored/reviewed appearance & physical cues once per source event."""
-
     if not appearance_attributes and not visible_physical_cues:
         return
     import logging
-
     from .appearance_state import AppearanceStateRecordCommand, VisibleAppearanceAttribute
     from .appearance_state_runtime import AppearanceStateRuntime
     from .errors import ConcurrencyConflict, IdempotencyConflict
     from .visible_physical_state import VisiblePhysicalCue, VisiblePhysicalStateRecordCommand
     from .visible_physical_state_runtime import VisiblePhysicalStateRuntime
-
     log = logging.getLogger(__name__)
     projection = ledger.project()
     clock_now = projection.logical_time
     if clock_now is None:
         return
-
     attrs = tuple(
         VisibleAppearanceAttribute.model_validate(
             item.model_dump(mode="python") if hasattr(item, "model_dump") else dict(item)
@@ -208,14 +173,11 @@ def record_embodiment_updates(
     )
     app_rt = appearance_states or AppearanceStateRuntime(ledger=ledger)
     phys_rt = visible_physical_states or VisiblePhysicalStateRuntime(ledger=ledger)
-
     def _source_digest(tag: str, ref: str) -> str:
         return hashlib.sha256(_canonical([tag, ref, owner_actor_ref]).encode()).hexdigest()
-
     candidate_refs = {source_event_ref}
     if fallback_source_event_ref:
         candidate_refs.add(fallback_source_event_ref)
-
     if attrs and not any(
         item.subject_ref == owner_actor_ref and item.source_event_ref in candidate_refs
         for item in getattr(projection, "appearance_states", ())
@@ -245,7 +207,6 @@ def record_embodiment_updates(
             except (ConcurrencyConflict, IdempotencyConflict, ValueError) as exc:
                 if idx == len(attempts) - 1:
                     log.warning("appearance state recording skipped for source=%s: %s", ref, exc)
-
     projection = ledger.project()
     if cues and not any(
         item.subject_ref == owner_actor_ref and item.source_event_ref in candidate_refs
@@ -274,8 +235,6 @@ def record_embodiment_updates(
             except (ConcurrencyConflict, IdempotencyConflict, ValueError) as exc:
                 if idx == len(attempts_phys) - 1:
                     log.warning("visible physical state recording skipped for source=%s: %s", ref, exc)
-
-
 class CharacterLifeExperienceRuntime:
     def __init__(
         self,
@@ -293,7 +252,6 @@ class CharacterLifeExperienceRuntime:
         self._owner = owner_actor_ref
         self._appearance_states = appearance_states
         self._visible_physical_states = visible_physical_states
-
     def accept(
         self, *, world_id: str, audit_cursor: ProjectionCursor, response_event_ref: str
     ) -> str:
@@ -381,9 +339,6 @@ class CharacterLifeExperienceRuntime:
         if state.logical_time is None:
             raise ValueError("character_life_experience.clock_unavailable")
         policy = CHARACTER_LIFE_EXPERIENCE_POLICY_REFS
-        # Revision-bound technical proposal identity allows a stale attempt to
-        # be superseded without rewriting its bytes or reauthoring a response.
-        # The Experience/event and summary identities remain source-bound.
         prefix = "character-life-experience:" + suffix + ":" + str(state.world_revision)
         experience_event_id = "event:character-life-experience:" + suffix
         change_id, transition_id = "change:" + prefix, "transition:" + prefix
@@ -441,7 +396,6 @@ class CharacterLifeExperienceRuntime:
                 payload_json=_canonical(mutation.model_dump(mode="json"))
             ),
         )
-
         def make(kind, identity, value, cause):
             return WorldEvent.from_payload(
                 schema_version="world-v2.1",
@@ -461,7 +415,6 @@ class CharacterLifeExperienceRuntime:
                 or identity,
                 payload=value,
             )
-
         proposed = make(
             "ProposalRecorded",
             "event:proposal:" + prefix,
@@ -537,8 +490,6 @@ class CharacterLifeExperienceRuntime:
             correlation_id=event.correlation_id,
         )
         return experience_id
-
-
 __all__ = [
     "CharacterLifeExperienceRuntime",
     "character_life_experience_evidence",

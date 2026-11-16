@@ -1,21 +1,13 @@
-"""Typed authority events for replay-safe facts."""
-
 from __future__ import annotations
-
 from collections.abc import Mapping
 import hashlib
 import json
 from typing import Any, Literal
-
 from pydantic import Field, model_validator
 from pydantic_core import to_jsonable_python
-
 from .schema_core import canonicalize_utc_json_value
-
 from .schemas import EvidenceRef, FactProjection, FrozenModel
 from .interaction_fact_decision import FactMemberWithdrawalBinding
-
-
 class FactAuthorizedMutationPayload(FrozenModel):
     change_id: str = Field(min_length=1)
     transition_id: str = Field(min_length=1)
@@ -26,8 +18,6 @@ class FactAuthorizedMutationPayload(FrozenModel):
     proposal_id: str = Field(min_length=1)
     evaluated_world_revision: int = Field(ge=0)
     accepted_change_hash: str = Field(min_length=64, max_length=64)
-
-
 class FactChangedPayload(FactAuthorizedMutationPayload):
     operation: Literal["commit", "correct", "withdraw", "compensate"]
     fact_before: FactProjection | None
@@ -36,7 +26,6 @@ class FactChangedPayload(FactAuthorizedMutationPayload):
     member_withdrawal: FactMemberWithdrawalBinding | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-
     @model_validator(mode="after")
     def mutation_is_complete(self) -> FactChangedPayload:
         if self.accepted_change_hash != fact_mutation_hash(self):
@@ -73,16 +62,12 @@ class FactChangedPayload(FactAuthorizedMutationPayload):
         if self.operation != "compensate" and self.compensates_transition_id is not None:
             raise ValueError("ordinary fact transition cannot compensate")
         return self
-
-
 FACT_PAYLOAD_MODELS = {
     "FactCommitted": FactChangedPayload,
     "FactCorrected": FactChangedPayload,
     "FactWithdrawn": FactChangedPayload,
     "FactCorrectionCompensated": FactChangedPayload,
 }
-
-
 def fact_mutation_hash(payload: FactAuthorizedMutationPayload | Mapping[str, Any]) -> str:
     material = (
         payload.model_dump(mode="json")

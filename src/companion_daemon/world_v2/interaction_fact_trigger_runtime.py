@@ -1,13 +1,4 @@
-"""Recovery-safe background acceptance for source-bound user Facts.
-
-The visible reply lane records only an ``interaction_fact`` opportunity.  This
-worker later rereads the exact committed message, asks a constrained model for
-one candidate, records its immutable audit, and drives the existing Fact-v2
-acceptance authority.  It never lets a model write a Fact or choose evidence.
-"""
-
 from __future__ import annotations
-
 import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -16,7 +7,6 @@ import hashlib
 import json
 import logging
 from typing import Literal, Protocol
-
 from ..usage_metrics import interaction_fact_retry_delay_seconds
 from .errors import ConcurrencyConflict
 from .epoch_migration_source import is_epoch_genesis_fact
@@ -86,25 +76,16 @@ from .schema_core import FrozenModel
 from .schemas import ClaimLease, Observation, ProjectionCursor, TriggerProcess, WorldEvent
 from .sealed_fact_commit_adapter_v2 import FactCommitPolicyResolutionV2
 from .sqlite_ledger import SQLiteWorldLedger
-
-
 logger = logging.getLogger(__name__)
 _NO_FACT_DECISION = object()
 _NO_MEMORY_DECISION = object()
 _STALE_MEMORY_DECISION = object()
 _FACT_MEMORY_INTERIOR_VERSION = "character-interior-fact-memory-retention.1"
 _VISIBLE_COMMIT_WAIT_SECONDS = 12.0
-
-
 class FactBackgroundCommitGate(Protocol):
-    """Process-local priority only; the ledger remains the CAS authority."""
-
     async def acquire_reconciliation(self) -> None: ...
     async def release_reconciliation(self) -> None: ...
-
-
 async def _join_before_cancellation(task):
-    """Finish the actual operation before propagating any caller cancellation."""
     interrupted = False
     while True:
         try:
@@ -117,44 +98,25 @@ async def _join_before_cancellation(task):
     if interrupted:
         raise asyncio.CancelledError
     return result
-
-
 async def _finish_paid_record(operation):
-    """Do not discard a completed paid decision if its caller is cancelled."""
     return await _join_before_cancellation(asyncio.create_task(operation))
-
-
 @dataclass(frozen=True, slots=True)
 class _FactBurstMember:
-    """One exact source and claimed authority in a coalesced Fact decision."""
-
     process: TriggerProcess
     source: FactObservationSource
-
-
 @dataclass(frozen=True, slots=True)
 class _FactFailureMember:
-    """One claimed trigger and source event sharing a provider failure."""
-
     process: TriggerProcess
     source_event: WorldEvent
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 class FactTriggerRunResult(FrozenModel):
     trigger_id: str
     status: Literal["idle", "owned_elsewhere", "completed_existing", "processed"]
     work_status: Literal["no_change", "accepted", "technical_failure"] | None = None
-
-
 class InteractionFactTriggerRuntime:
-    """Drain one claimed-or-open ``interaction_fact`` trigger."""
-
     def __init__(
         self,
         *,
@@ -189,15 +151,8 @@ class InteractionFactTriggerRuntime:
         self._lease_seconds = lease_seconds
         self._source = source
         self._commit_gate = commit_gate
-
     @asynccontextmanager
     async def _commit_priority(self):
-        """Wait briefly for visible work, then retain ordinary CAS if still busy.
-
-        The timeout prevents a continuous foreground stream from starving a
-        source-owned Fact.  It never widens the visible budget or suppresses a
-        backend result.  After expiry the existing CAS/retry path applies.
-        """
         acquired = False
         if self._commit_gate is not None:
             try:
@@ -213,14 +168,11 @@ class InteractionFactTriggerRuntime:
                 await _join_before_cancellation(asyncio.create_task(
                     self._commit_gate.release_reconciliation()
                 ))
-
     async def _commit_in_thread(self, function, /, *args, **kwargs):
-        """Keep the gate until a started physical commit has actually ended."""
         async with self._commit_priority():
             return await _join_before_cancellation(
                 asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
             )
-
     async def drain_one(self) -> FactTriggerRunResult:
         projection = await self._project()
         process = await self._next_process(projection)
@@ -234,16 +186,8 @@ class InteractionFactTriggerRuntime:
         )
         if active is None:
             return FactTriggerRunResult(trigger_id=process.trigger_id, status="owned_elsewhere")
-
         before = await self._project()
         cursor = self._cursor(before)
-        # The observation is historical evidence, but Fact materialization is
-        # a lived-world mutation.  A scheduler may advance the durable clock
-        # between opening the trigger and accepting its proposal; reducers
-        # deliberately reject an accepted mutation stamped with that older
-        # observation time.  Rebase the acceptance envelope to the current
-        # authoritative world time while retaining the source observation's
-        # exact timestamp in its evidence binding.
         acceptance_logical_time = before.logical_time or source_event.logical_time
         source_commit = await self._lookup_event_commit(source_event.event_id)
         if source_commit is None:
@@ -280,11 +224,6 @@ class InteractionFactTriggerRuntime:
         decision_recorded = recorded_decision is not None
         proposal = None if recorded_decision is _NO_FACT_DECISION else recorded_decision
         if not decision_recorded:
-            # Historical pre-decision-audit retain proposals remain
-            # replayable only while the exact single-Fact authority visible at
-            # their durable audit epoch is still current.  A changed epoch
-            # requires a fresh role-model decision; rebasing old semantics
-            # could otherwise overwrite a newer user fact.
             proposal = await self._existing_legacy_proposal(
                 before,
                 source_event_ref=source_event.event_id,
@@ -353,9 +292,6 @@ class InteractionFactTriggerRuntime:
                 subject_ref=observation.actor,
             )
         ):
-            # The immutable result remains auditable under its old Context
-            # epoch. A later wake will ask the role model again against the
-            # new exact Fact authority instead of rebinding old semantics.
             raise ConcurrencyConflict("interaction Fact decision Context changed before effect")
         if (
             isinstance(proposal, FactCommitProposalEnvelopeV2)
@@ -460,14 +396,9 @@ class InteractionFactTriggerRuntime:
             return FactTriggerRunResult(
                 trigger_id=active.trigger_id, status="processed", work_status="no_change"
             )
-
         intent = rehydrate_fact_commit_intent_v2_json(
             proposal.proposed_changes[0].payload.canonical_json
         )
-        # Repeated observations often restate the same user fact.  The fact
-        # reducer correctly rejects a duplicate semantic identity, but a
-        # scheduler wake must treat that durable state as an idempotent
-        # no-change rather than surfacing a 500 and leaving the trigger open.
         duplicate_fact = next(
             (
                 item
@@ -513,7 +444,6 @@ class InteractionFactTriggerRuntime:
             return FactTriggerRunResult(
                 trigger_id=active.trigger_id, status="processed", work_status="no_change"
             )
-
         existing_audit = next(
             (
                 item
@@ -530,12 +460,6 @@ class InteractionFactTriggerRuntime:
                 world_id=self._ledger.world_id,
             )
         ):
-            # A pre-context-epoch proposal ID intentionally omitted model
-            # fields so old crash recovery could find it.  After the Fact
-            # context changes, a fresh role decision may retain the same
-            # source value with different privacy/confidence/rationale.
-            # Preserve that new decision under a context-bound identity
-            # instead of pinning incompatible bytes from the legacy audit.
             proposal = self._contextualize_retained_proposal(
                 proposal,
                 fact_context_hash=fact_context_hash,
@@ -576,10 +500,7 @@ class InteractionFactTriggerRuntime:
             )
             audit_cursor = self._cursor_from_commit(audit_commit)
         else:
-            # Crash recovery joins the immutable audit already committed for
-            # this exact source.
             audit_cursor = cursor
-
         conflicting_single_fact = next(
             (
                 item
@@ -641,7 +562,6 @@ class InteractionFactTriggerRuntime:
             return FactTriggerRunResult(
                 trigger_id=active.trigger_id, status="processed", work_status="accepted"
             )
-
         handle = self._acceptance.pin_proposal(
             cursor=audit_cursor, proposal_id=proposal.proposal_id
         )
@@ -690,8 +610,6 @@ class InteractionFactTriggerRuntime:
                 self._ledger.commit_accepted, batch, expected_cursor=audit_cursor,
             )
         except ConcurrencyConflict:
-            # A cursor race is retryable; the durable audit is rejoined on the
-            # next wake and acceptance is attempted again at a fresh cursor.
             raise
         if self._memory_lifecycle is not None:
             assert self._memory_lifecycle is not None
@@ -724,15 +642,12 @@ class InteractionFactTriggerRuntime:
         return FactTriggerRunResult(
             trigger_id=active.trigger_id, status="processed", work_status="accepted"
         )
-
     async def _next_process(self, projection) -> TriggerProcess | None:
         candidates = tuple(
             item
             for item in projection.trigger_processes
             if item.process_kind == "interaction_fact" and item.state != "terminal"
         )
-        # New observations must never queue behind a provider failure that is
-        # waiting for retry. Once the open work is drained, due retries resume.
         for process in candidates:
             if process.state == "open":
                 return process
@@ -753,7 +668,6 @@ class InteractionFactTriggerRuntime:
                 continue
             return process
         return None
-
     async def _decide_open_burst(
         self,
         *,
@@ -767,13 +681,6 @@ class InteractionFactTriggerRuntime:
         fact_context_hash: str,
         allowed_subject_refs: tuple[str, ...] = (),
     ) -> FactCommitProposalEnvelopeV2 | FactWithdrawalDraft | object | None:
-        """Claim and decide nearby source-bound Fact opportunities together.
-
-        The 30-second boundary is only a resource/coalescing boundary.  It
-        never decides Fact semantics: the model returns an independent result
-        for every exact Observation and each result is audited separately.
-        """
-
         members = [
             _FactBurstMember(
                 process=primary_process,
@@ -851,7 +758,6 @@ class InteractionFactTriggerRuntime:
             working = await self._project()
         if len(members) == 1:
             return None
-
         evaluated_cursor = self._cursor(working)
         batch_sources = tuple(member.source for member in members)
         request_hash = _digest(
@@ -897,7 +803,6 @@ class InteractionFactTriggerRuntime:
                 failure_code=failure.failure_code,
             )
             raise
-
         await _finish_paid_record(self._record_batch_decisions(
             members=tuple(members),
             decisions=decisions,
@@ -913,7 +818,6 @@ class InteractionFactTriggerRuntime:
         )
         primary_decision = decisions[primary_index]
         return _NO_FACT_DECISION if primary_decision is None else primary_decision
-
     async def _record_batch_decisions(
         self,
         *,
@@ -927,8 +831,6 @@ class InteractionFactTriggerRuntime:
         request_hash: str,
         subject_ref: str,
     ) -> None:
-        """Commit every source decision from one model result atomically."""
-
         commit_cursor = evaluated_cursor
         trigger_ids = {member.process.trigger_id for member in members}
         for _attempt in range(8):
@@ -994,7 +896,6 @@ class InteractionFactTriggerRuntime:
                     )
                 commit_cursor = self._cursor(latest)
         raise ConcurrencyConflict("interaction Fact batch decision could not join a stable cursor")
-
     async def _technical_failure(
         self, process: TriggerProcess
     ) -> InteractionFactTechnicalFailurePayload | None:
@@ -1014,7 +915,6 @@ class InteractionFactTriggerRuntime:
         return InteractionFactTechnicalFailurePayload.model_validate_json(
             event.payload_json
         )
-
     async def _record_technical_failure(
         self,
         *,
@@ -1033,7 +933,6 @@ class InteractionFactTriggerRuntime:
             phase=phase,
             failure_code=failure_code,
         )
-
     async def _record_batch_technical_failures(
         self,
         *,
@@ -1041,8 +940,6 @@ class InteractionFactTriggerRuntime:
         phase: Literal["fact_draft", "memory_draft"],
         failure_code: str,
     ) -> None:
-        """Record one provider failure for every coalesced source atomically."""
-
         if not members:
             raise ValueError("interaction fact failure batch cannot be empty")
         if any(member.process.claim_lease is None for member in members):
@@ -1110,7 +1007,6 @@ class InteractionFactTriggerRuntime:
             raise ConcurrencyConflict(
                 "interaction Fact batch failure could not join a stable cursor"
             )
-
         for member, payload in zip(members, recorded_payloads, strict=True):
             logger.warning(
                 "interaction fact model failure scheduled for retry: trigger=%s "
@@ -1121,7 +1017,6 @@ class InteractionFactTriggerRuntime:
                 payload.next_retry_at.isoformat(),
                 payload.failure_code,
             )
-
     def _technical_failure_event(
         self,
         *,
@@ -1180,7 +1075,6 @@ class InteractionFactTriggerRuntime:
             payload=payload_json,
         )
         return event, payload
-
     async def _existing_legacy_proposal(
         self,
         projection,
@@ -1208,9 +1102,6 @@ class InteractionFactTriggerRuntime:
         if stored is None:
             raise ValueError("legacy interaction Fact proposal audit is unavailable")
         if stored[1].world_revision != proposal.evaluated_world_revision:
-            # The legacy envelope has no complete cursor.  If its durable
-            # audit landed in another World epoch, no exact Fact context can
-            # be reconstructed safely enough to reuse its semantic result.
             return None
         audited = await self._project_at(self._cursor_from_commit(stored[1]))
         if _digest(
@@ -1223,7 +1114,6 @@ class InteractionFactTriggerRuntime:
         ):
             return None
         return proposal
-
     async def _existing_decision(
         self,
         *,
@@ -1254,7 +1144,6 @@ class InteractionFactTriggerRuntime:
         if proposal.trigger_ref != source_event_ref:
             raise ValueError("recorded interaction Fact proposal changed trigger")
         return proposal
-
     async def _existing_decision_payload(
         self,
         *,
@@ -1274,8 +1163,6 @@ class InteractionFactTriggerRuntime:
             if exact_only:
                 return None
             projection = await self._project()
-            # .3 used only the single-Fact domain. Rejoin its immutable result
-            # only at that exact original head, never relabel it as .4.
             legacy_hash = _digest(
                 self._single_fact_authority_context(projection, subject_ref=subject_ref)
             )
@@ -1337,7 +1224,6 @@ class InteractionFactTriggerRuntime:
         ):
             raise ValueError("legacy Fact decision cannot acquire member withdrawal authority")
         return payload
-
     @staticmethod
     def _legacy_decision_shape(payload: InteractionFactDecisionRecordedPayload) -> bool:
         return payload.decision_kind != "withdraw" or set(json.loads(payload.decision_json)) == {
@@ -1346,7 +1232,6 @@ class InteractionFactTriggerRuntime:
             "confidence_bp",
             "brief_rationale",
         }
-
     @staticmethod
     def _batch_decision_is_current(
         projection,
@@ -1354,13 +1239,6 @@ class InteractionFactTriggerRuntime:
         payload: InteractionFactDecisionRecordedPayload,
         subject_ref: str,
     ) -> bool:
-        """Allow ordered batch settlement unless newer source authority won.
-
-        Earlier members from the same model snapshot may change the relevant
-        Fact slot before later members drain.  A user Observation newer than
-        this member still wins and forces fresh role-model evaluation.
-        """
-
         decision = json.loads(payload.decision_json)
         if payload.decision_kind == "withdraw" and "target_fact_ref" in decision:
             if payload.adapter_version != FACT_MEMBER_WITHDRAWAL_ADAPTER_VERSION:
@@ -1442,7 +1320,6 @@ class InteractionFactTriggerRuntime:
             if authority.world_revision > source.world_revision:
                 return False
         return True
-
     async def _member_withdrawal_was_applied(
         self, projection, payload, *, subject_ref: str
     ) -> bool:
@@ -1484,19 +1361,15 @@ class InteractionFactTriggerRuntime:
             message_observations=projection.message_observations,
         )
         return True
-
     @staticmethod
     def _fact_authority_context(projection, *, subject_ref: str):
         return interaction_fact_source_context(projection.facts, subject_ref=subject_ref)
-
     @staticmethod
     def _single_fact_authority_context(
         projection,
         *,
         subject_ref: str,
     ) -> tuple[dict[str, object], ...]:
-        """Canonical exact authority for every single-value Fact shown to the model."""
-
         return tuple(
             item.model_dump(mode="json")
             for item in sorted(
@@ -1510,15 +1383,12 @@ class InteractionFactTriggerRuntime:
                 key=lambda fact: (fact.values.predicate_code, fact.fact_id),
             )
         )
-
     def _rebase_retained_proposal(
         self,
         proposal: FactCommitProposalEnvelopeV2,
         *,
         evaluated_world_revision: int,
     ) -> FactCommitProposalEnvelopeV2:
-        """Rebind unchanged model semantics after an irrelevant cursor advance."""
-
         draft = FactCommitProposalDraftV2(
             fact_commit_intents=tuple(
                 rehydrate_fact_commit_intent_v2_json(
@@ -1538,7 +1408,6 @@ class InteractionFactTriggerRuntime:
             policy_refs=proposal.proposed_changes[0].policy_refs,
         )
         return normalize_fact_commit_proposal_v2(draft=draft, context=context)
-
     def _contextualize_retained_proposal(
         self,
         proposal: FactCommitProposalEnvelopeV2,
@@ -1565,10 +1434,6 @@ class InteractionFactTriggerRuntime:
                 ),
                 "confidence": proposal.confidence,
                 "brief_rationale": proposal.brief_rationale,
-                # The normalized envelope and its eventual acceptance are
-                # revision-pinned.  A Clock/world advance after the audit must
-                # therefore produce a distinct recoverable identity even when
-                # the exact Fact context and role-owned semantics are unchanged.
                 "evaluated_world_revision": proposal.evaluated_world_revision,
             }
         )
@@ -1581,7 +1446,6 @@ class InteractionFactTriggerRuntime:
             policy_refs=proposal.proposed_changes[0].policy_refs,
         )
         return normalize_fact_commit_proposal_v2(draft=draft, context=context)
-
     async def _record_decision(
         self,
         *,
@@ -1674,7 +1538,6 @@ class InteractionFactTriggerRuntime:
                 continue
             return _NO_FACT_DECISION if decision is None else decision
         raise ConcurrencyConflict("interaction Fact decision could not join a stable ledger cursor")
-
     def _decision_event(
         self,
         *,
@@ -1748,7 +1611,6 @@ class InteractionFactTriggerRuntime:
             idempotency_key=identity,
             payload=payload_json,
         )
-
     async def _materialize_memory(
         self,
         *,
@@ -1769,9 +1631,6 @@ class InteractionFactTriggerRuntime:
             None,
         )
         if fact is None:
-            # A newer correction may have replaced this exact authority while
-            # the older trigger was crashed. It is no longer eligible to
-            # create or revise retrieval memory.
             return
         transition = next(
             item
@@ -1815,16 +1674,8 @@ class InteractionFactTriggerRuntime:
                     ),
                 )
                 return current_logical_time, current_context, current_opportunity
-
             memory_logical_time, context, opportunity = build_memory_opportunity(projection)
             interior_result = await self._character_interior.consider(opportunity)
-            # A due Action/Clock wake may commit between the projection read
-            # above and CharacterInterior's cursor-pinned snapshot.  That is a
-            # normal CAS race, not a semantic memory failure.  Rebuild the
-            # opportunity once at the new head while the same fact authority
-            # is still active; do not use the new head to reinterpret a fact
-            # that has already been superseded, and do not retry a provider
-            # result after the model has actually authored a decision.
             if (
                 interior_result.status == "technical_failure"
                 and interior_result.failure_code in {"invalid_projection", "projection_unavailable"}
@@ -1916,11 +1767,6 @@ class InteractionFactTriggerRuntime:
             return
         assert self._memory_lifecycle is not None
         if decision is _NO_MEMORY_DECISION:
-            # ``no_change`` is not permission for the system to forget.
-            # It only declines retaining the new Fact revision.  We may still
-            # remove the now-invalid old Fact binding from a multi-source
-            # candidate so independently current evidence remains retrievable;
-            # a sole-source candidate stays active and merely suppresses.
             await asyncio.to_thread(
                 self._memory_lifecycle.retire_superseded_fact_source,
                 fact=fact,
@@ -1944,7 +1790,6 @@ class InteractionFactTriggerRuntime:
             trace_id=source_event.trace_id,
             correlation_id=source_event.correlation_id,
         )
-
     async def _existing_memory_decision(
         self,
         *,
@@ -1973,7 +1818,6 @@ class InteractionFactTriggerRuntime:
         if payload.decision_kind == "no_change":
             return _NO_MEMORY_DECISION
         return FactMemoryRetentionDraft.model_validate_json(payload.decision_json)
-
     async def _record_memory_decision(
         self,
         *,
@@ -2120,7 +1964,6 @@ class InteractionFactTriggerRuntime:
         raise ConcurrencyConflict(
             "Fact-memory decision could not join a stable ledger cursor"
         )
-
     async def _source_observation(
         self, process: TriggerProcess, cursor: ProjectionCursor
     ) -> tuple[WorldEvent, Observation]:
@@ -2156,7 +1999,6 @@ class InteractionFactTriggerRuntime:
         ):
             raise ValueError("interaction fact source proof does not bind its trigger")
         return event, observation
-
     async def _claim_or_reclaim(
         self, *, process: TriggerProcess, source_event: WorldEvent, projection
     ) -> TriggerProcess | None:
@@ -2208,19 +2050,12 @@ class InteractionFactTriggerRuntime:
             idempotency_key=identity,
             payload=payload,
         )
-        # A ClockAdvanced event changes logical time on the WORLD lane without
-        # necessarily changing the DELIBERATION revision used by a trigger
-        # claim.  Revision-class CAS alone can therefore admit a claim built
-        # from a stale logical time and let the reducer fail with an invariant
-        # error.  Bind claims to the complete cursor so that any intervening
-        # event becomes a normal retryable concurrency conflict.
         await self._commit_at_cursor(
             (event,),
             cursor=self._cursor(projection),
             commit_id=f"commit:interaction-fact:claim:{_digest([process.trigger_id, attempt_id])}",
         )
         return claimed
-
     async def _complete(
         self,
         *,
@@ -2267,27 +2102,19 @@ class InteractionFactTriggerRuntime:
             commit_id="commit:interaction-fact:completed:"
             + _digest([process.trigger_id, process.claim_lease.attempt_id, outcome_ref]),
         )
-
     async def _project(self):
         return await asyncio.to_thread(self._ledger.project)
-
     async def _project_at(self, cursor: ProjectionCursor):
         return await asyncio.to_thread(self._ledger.project_at, cursor)
-
     async def _observation_events_at(self, locators, *, cursor: ProjectionCursor):
         return await asyncio.to_thread(self._ledger.observation_events_at, locators, cursor=cursor)
-
     async def _lookup_event_commit(self, event_id: str):
         return await asyncio.to_thread(self._ledger.lookup_event_commit, event_id)
-
     def _allowed_subject_refs(self, projection, *, observation_actor: str) -> tuple[str, ...]:
-        """Collect symmetric fact subjects: speaker, companion, and live/remembered NPCs."""
         seen: list[str] = []
-
         def add(ref: object) -> None:
             if isinstance(ref, str) and ref and ref not in seen:
                 seen.append(ref)
-
         add(observation_actor)
         add(self._memory_actor_ref)
         for npc in sorted(getattr(projection, "npcs", ()), key=lambda item: item.npc_id):
@@ -2299,7 +2126,6 @@ class InteractionFactTriggerRuntime:
             ):
                 add(fact.values.subject_ref)
         return tuple(seen)
-
     async def _current_fact_sources(
         self,
         projection,
@@ -2308,10 +2134,7 @@ class InteractionFactTriggerRuntime:
         subject_refs: tuple[str, ...] = (),
         cardinality: str = "single",
     ) -> tuple[dict[str, object], ...]:
-        """Expose exact old source prose so the model, not slot code, judges updates."""
-
         allowed_subjects = frozenset(subject_refs) if subject_refs else frozenset((subject_ref,))
-
         def resolve() -> tuple[dict[str, object], ...]:
             output: list[dict[str, object]] = []
             for fact in projection.facts:
@@ -2402,9 +2225,7 @@ class InteractionFactTriggerRuntime:
                     }
                 )
             return tuple(output)
-
         return await asyncio.to_thread(resolve)
-
     async def _commit(
         self, events, *, world_revision: int, deliberation_revision: int, commit_id: str
     ):
@@ -2415,12 +2236,10 @@ class InteractionFactTriggerRuntime:
             expected_deliberation_revision=deliberation_revision,
             commit_id=commit_id,
         )
-
     async def _commit_at_cursor(self, events, *, cursor: ProjectionCursor, commit_id: str):
         return await self._commit_in_thread(
             self._ledger.commit_at_cursor, events, expected_cursor=cursor, commit_id=commit_id
         )
-
     @staticmethod
     def _cursor(projection) -> ProjectionCursor:
         return ProjectionCursor(
@@ -2428,7 +2247,6 @@ class InteractionFactTriggerRuntime:
             deliberation_revision=projection.deliberation_revision,
             ledger_sequence=projection.ledger_sequence,
         )
-
     @staticmethod
     def _cursor_from_commit(commit) -> ProjectionCursor:
         return ProjectionCursor(
@@ -2436,6 +2254,4 @@ class InteractionFactTriggerRuntime:
             deliberation_revision=commit.deliberation_revision,
             ledger_sequence=commit.ledger_sequence,
         )
-
-
 __all__ = ["FactTriggerRunResult", "InteractionFactTriggerRuntime"]

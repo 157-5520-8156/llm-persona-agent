@@ -1,9 +1,5 @@
-"""Pure deterministic reducers for the appraisal lifecycle."""
-
 from __future__ import annotations
-
 from datetime import datetime
-
 from .appraisal_events import (
     AppraisalAcceptedPayload,
     AppraisalContradictedPayload,
@@ -11,30 +7,24 @@ from .appraisal_events import (
     AppraisalProjection,
     AppraisalSupersededPayload,
 )
-
-
 def accept_appraisal(
     appraisals: tuple[AppraisalProjection, ...],
     payload: AppraisalAcceptedPayload,
     *,
     logical_time: datetime,
 ) -> tuple[AppraisalProjection, ...]:
-    """Accept one sourced interpretation without deriving an affect delta."""
     _aware_logical_time(logical_time)
     if any(item.appraisal_id == payload.appraisal.appraisal_id for item in appraisals):
         raise ValueError(f"appraisal {payload.appraisal.appraisal_id!r} already exists")
     if payload.appraisal.accepted_at != logical_time:
         raise ValueError("appraisal acceptance must equal authoritative logical time")
     return (*appraisals, payload.appraisal)
-
-
 def contradict_appraisal(
     appraisals: tuple[AppraisalProjection, ...],
     payload: AppraisalContradictedPayload,
     *,
     logical_time: datetime,
 ) -> tuple[AppraisalProjection, ...]:
-    """Close an active appraisal when later sourced evidence contradicts it."""
     _aware_logical_time(logical_time)
     index, appraisal = _active_appraisal(
         appraisals,
@@ -52,15 +42,12 @@ def contradict_appraisal(
         contradiction_refs=payload.contradiction_refs,
     )
     return _replace(appraisals, index, updated)
-
-
 def expire_appraisal(
     appraisals: tuple[AppraisalProjection, ...],
     payload: AppraisalExpiredPayload,
     *,
     logical_time: datetime,
 ) -> tuple[AppraisalProjection, ...]:
-    """Expire only after recorded Logical Time reaches the appraisal deadline."""
     _aware_logical_time(logical_time)
     index, appraisal = _active_appraisal(
         appraisals,
@@ -77,15 +64,12 @@ def expire_appraisal(
         closed_at=logical_time,
     )
     return _replace(appraisals, index, updated)
-
-
 def supersede_appraisal(
     appraisals: tuple[AppraisalProjection, ...],
     payload: AppraisalSupersededPayload,
     *,
     logical_time: datetime,
 ) -> tuple[AppraisalProjection, ...]:
-    """Atomically close an inferior interpretation and install its successor."""
     _aware_logical_time(logical_time)
     index, predecessor = _active_appraisal(
         appraisals,
@@ -110,8 +94,6 @@ def supersede_appraisal(
         superseded_by_appraisal_id=successor.appraisal_id,
     )
     return (*_replace(appraisals, index, closed), successor)
-
-
 def _active_appraisal(
     appraisals: tuple[AppraisalProjection, ...],
     appraisal_id: str,
@@ -133,18 +115,12 @@ def _active_appraisal(
     if appraisal.status != "active":
         raise ValueError("only an active appraisal can transition")
     return index, appraisal
-
-
 def _same_logical_time(recorded_at: datetime, logical_time: datetime) -> None:
     if recorded_at != logical_time:
         raise ValueError("transition time must equal authoritative logical time")
-
-
 def _aware_logical_time(logical_time: datetime) -> None:
     if logical_time.tzinfo is None or logical_time.utcoffset() is None:
         raise ValueError("authoritative logical time must be timezone-aware")
-
-
 def _evolve(
     appraisal: AppraisalProjection,
     **updates: object,
@@ -152,8 +128,6 @@ def _evolve(
     values = appraisal.model_dump()
     values.update(updates)
     return AppraisalProjection.model_validate(values)
-
-
 def _replace(
     appraisals: tuple[AppraisalProjection, ...],
     index: int,

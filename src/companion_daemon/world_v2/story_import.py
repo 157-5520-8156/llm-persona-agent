@@ -1,18 +1,9 @@
-"""History-scoped incremental acceptance over the existing prehistory ledger.
-
-No similarity matching or narrative decisions live here. The submitted mapping
-is an author proposal; source review owns its semantic validity.
-"""
 from __future__ import annotations
-
 from functools import lru_cache
-
 from .character_prehistory import (
     PrehistoryArchiveBasisPin, PrehistoryArchiveDocument, PrehistoryImportContext,
     PrehistoryEventMatch, PrehistoryExistingRecord, digest,
 )
-
-
 def bind_import_context(document: PrehistoryArchiveDocument, *, accepted_archives,
                         world_start_ref: str, world_start_payload_hash: str,
                         world_started_at, biography_events=(), event_matches=(), cross_story_links=(), require_coverage_review=False) -> PrehistoryArchiveDocument:
@@ -55,8 +46,6 @@ def bind_import_context(document: PrehistoryArchiveDocument, *, accepted_archive
     return PrehistoryArchiveDocument.model_validate_json(document.model_copy(update={
         "contract": "character-prehistory-archive.3", "import_context": context,
     }).model_dump_json())
-
-
 def validate_import_basis(manifest, *, state):
     from .story_episode import validate_episode_basis
     validate_episode_basis(manifest.episodes, (e for a in state.prehistory_archives
@@ -83,7 +72,6 @@ def validate_import_basis(manifest, *, state):
         key=lambda pin: pin.event_ref))
     if context.biography_events != actual_biography:
         raise ValueError("story import biography basis changed; re-review against current history")
-
     by_record = {row.record.record_id: row for row in state.prehistory_records}
     archives = {a.manifest.archive_id: a.manifest for a in state.prehistory_archives}
     for prior in context.existing_records:
@@ -96,8 +84,6 @@ def validate_import_basis(manifest, *, state):
         row = by_record[match.prior_record_id]
         if match.canonical_event_ref != canonical_event_ref(archives[row.archive_id], match.prior_event_ref):
             raise ValueError("story import shared event differs from its accepted identity")
-
-
 def canonical_event_ref(manifest, event_ref: str) -> str:
     context = manifest.import_context
     if context is not None:
@@ -105,8 +91,6 @@ def canonical_event_ref(manifest, event_ref: str) -> str:
         if matched is not None:
             return matched.canonical_event_ref
     return "history-event:" + digest([manifest.world_id, manifest.actor_ref, manifest.archive_id, event_ref])
-
-
 def validate_context_document(document):
     context = document.import_context
     own = {record.record_id: record for record in document.records}
@@ -156,10 +140,7 @@ def validate_context_document(document):
             raise ValueError("cross-story bridge is absent from the new source blocks")
     if used != set(prior):
         raise ValueError("story import context contains unused prior records")
-
-
 def validate_import_record(manifest, record):
-    """Replay checks each arriving endpoint before it can become readable."""
     context = manifest.import_context
     if context is None:
         return
@@ -176,19 +157,14 @@ def validate_import_record(manifest, record):
             raise ValueError("cross-story evidence is not an exact endpoint quote")
         if not any(edge.bridge_source_quote in b.source_quote for b in record.story.blocks):
             raise ValueError("cross-story bridge is absent from the new source blocks")
-
-
 @lru_cache(maxsize=128)
 def validate_complete_import(manifest, records):
-    """Cache only immutable source structure, never Memory eligibility."""
     PrehistoryArchiveDocument(
         contract="character-prehistory-archive.3", archive_id=manifest.archive_id,
         world_id=manifest.world_id, actor_ref=manifest.actor_ref,
         source_artifact_ref=manifest.source_artifact_ref, import_context=manifest.import_context,
         entities=manifest.entities, records=records, episodes=manifest.episodes,
     )
-
-
 def import_biography_pins(brief):
     from .character_prehistory import PrehistoryAuthorityPin
     if brief.world_start_payload_hash is None:
@@ -199,16 +175,12 @@ def import_biography_pins(brief):
             raise ValueError("incremental import requires exact biography payload pins in its brief")
         biography.append(PrehistoryAuthorityPin(event_ref=entry["event_ref"], payload_hash=entry["payload_hash"]))
     return tuple(biography)
-
-
 def bind_context_from_brief(document, brief, *, event_matches=(), cross_story_links=(), require_coverage_review=False):
     biography = import_biography_pins(brief)
     return bind_import_context(document, accepted_archives=brief.accepted_archives,
         world_start_ref=brief.world_start_event_ref, world_start_payload_hash=brief.world_start_payload_hash,
         world_started_at=brief.world_started_at, biography_events=tuple(biography),
         event_matches=event_matches, cross_story_links=cross_story_links, require_coverage_review=require_coverage_review)
-
-
 def validate_context_brief(document, brief):
     from .character_prehistory import StoryEventMatchDraft
     context = document.import_context

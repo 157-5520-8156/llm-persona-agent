@@ -1,18 +1,8 @@
-"""Production acceptance vertical for persisted, typed Appraisal proposals.
-
-The public module is deliberately small: pin an appraisal proposal at a cursor,
-then accept that opaque handle.  The implementation owns event identity,
-manifest material, trigger completion-or-retention and the recorder
-capability; callers never receive a mutable event sequence.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
-
 from .accepted_ledger_batch import (
     AcceptedLedgerBatchHandle,
     AcceptedLedgerBatchIssuer,
@@ -32,21 +22,13 @@ from .event_identity import domain_idempotency_key
 from .ledger import LedgerPort, WorldLedger
 from .schemas import CommitResult, ProjectionCursor, TriggerProcess, WorldEvent
 from .sqlite_ledger import SQLiteWorldLedger
-
-
 APPRAISAL_ACCEPTANCE_POLICY_VERSION = "appraisal-acceptance-policy.1"
-
-
 def _canonical_json(value: object) -> str:
     return json.dumps(
         value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")
     )
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(_canonical_json(value).encode("utf-8")).hexdigest()
-
-
 APPRAISAL_ACCEPTANCE_POLICY_DIGEST = _digest(
     {
         "contract": APPRAISAL_ACCEPTANCE_POLICY_VERSION,
@@ -58,21 +40,12 @@ APPRAISAL_ACCEPTANCE_POLICY_DIGEST = _digest(
         "requires_trigger_completion": True,
     }
 )
-
-
 class AppraisalAcceptanceError(ValueError):
-    """Stable failure at the Appraisal Acceptance seam."""
-
     def __init__(self, code: str) -> None:
         self.code = f"appraisal_acceptance.{code}"
         super().__init__(self.code)
-
-
 class PinnedAppraisalProposalAuthorityHandle:
-    """Reader-owned proof of one current, persisted appraisal proposal."""
-
     __slots__ = ("__proposal", "__proposal_event", "__trigger", "__cursor", "__issuer")
-
     def __init__(
         self,
         *,
@@ -87,30 +60,20 @@ class PinnedAppraisalProposalAuthorityHandle:
         self.__trigger = trigger
         self.__cursor = cursor
         self.__issuer = issuer
-
     def issued_by(self, issuer: object) -> bool:
         return self.__issuer is issuer
-
     def __reduce__(self) -> object:
         raise TypeError("pinned Appraisal proposal handles cannot be serialized")
-
     def __copy__(self) -> object:
         raise TypeError("pinned Appraisal proposal handles cannot be copied")
-
     def __deepcopy__(self, memo: object) -> object:
         del memo
         raise TypeError("pinned Appraisal proposal handles cannot be copied")
-
-
 class AppraisalProposalAuthorityReader:
-    """Deep read seam: pin and fully verify one typed Appraisal proposal."""
-
     __slots__ = ("__ledger", "__issuer")
-
     def __init__(self, *, ledger: LedgerPort) -> None:
         self.__ledger = ledger
         self.__issuer = object()
-
     def pin(
         self, *, world_id: str, cursor: ProjectionCursor, proposal_id: str
     ) -> PinnedAppraisalProposalAuthorityHandle:
@@ -129,17 +92,11 @@ class AppraisalProposalAuthorityReader:
         )
         if trigger is None or trigger.state != "claimed" or trigger.claim_lease is None:
             raise AppraisalAcceptanceError("trigger_not_claimed")
-        # Deliberation events are intentionally absent from committed_world_event_refs.
-        # Use the ledger's own audit projection for deterministic event identity instead.
         audit = next(
             (item for item in projection.proposal_audits if item.proposal_id == proposal_id), None
         )
         proposal_ref = audit.event_ref if audit is not None else None
         if proposal_ref is None:
-            # Legacy typed proposals have no separate audit projection.  Their
-            # durable idempotency identity is the only exact lookup available.
-            # The read is performed by a dedicated query in the concrete adapters
-            # below rather than accepting an unverified DTO.
             proposal_event = _find_legacy_appraisal_event(self.__ledger, proposal_id, cursor=cursor)
         else:
             located_event = self.__ledger.lookup_event_commit(proposal_ref)
@@ -155,23 +112,13 @@ class AppraisalProposalAuthorityReader:
             cursor=cursor,
             issuer=self.__issuer,
         )
-
     def owns(self, handle: PinnedAppraisalProposalAuthorityHandle) -> bool:
         return type(handle) is PinnedAppraisalProposalAuthorityHandle and handle.issued_by(
             self.__issuer
         )
-
-
 def _find_legacy_appraisal_event(
     ledger: LedgerPort, proposal_id: str, *, cursor: ProjectionCursor
 ) -> WorldEvent | None:
-    """Adapter-specific exact lookup for legacy typed deliberation proposals.
-
-    Legacy Appraisal projections predate ``ProposalAuditProjection``.  Rather
-    than broaden ``LedgerPort`` with an unbounded event search, both shipped
-    adapters expose this internal read only to the production reader.
-    """
-
     finder = getattr(ledger, "_find_appraisal_proposal_event", None)
     if finder is None:
         raise AppraisalAcceptanceError("proposal_lookup_unsupported")
@@ -179,14 +126,10 @@ def _find_legacy_appraisal_event(
     if event is not None and type(event) is not WorldEvent:
         raise AppraisalAcceptanceError("proposal_event_invalid")
     return event
-
-
 def appraisal_acceptance_event_id(*, world_id: str, proposal_id: str, change_id: str) -> str:
     return "event:appraisal-acceptance:" + _digest(
         {"world_id": world_id, "proposal_id": proposal_id, "change_id": change_id}
     )
-
-
 def appraisal_mutation_event_id(
     *, world_id: str, proposal_id: str, transition_id: str, event_type: str
 ) -> str:
@@ -198,23 +141,12 @@ def appraisal_mutation_event_id(
             "event_type": event_type,
         }
     )
-
-
-def _completion_event_id(*, manifest_hash: str) -> str:
-    return f"event:appraisal-trigger-completed:{manifest_hash}"
-
-
 def _private_idempotency_key(*, world_id: str, manifest_hash: str, role: str) -> str:
     return f"world-v2:appraisal-acceptance:{role}:" + _digest(
         {"world_id": world_id, "manifest_hash": manifest_hash, "role": role}
     )
-
-
 class AppraisalAtomicRecorder:
-    """Sole event materializer for the Appraisal accepted-manifest lane."""
-
     __slots__ = ("__reader", "__batch_issuer")
-
     def __init__(
         self,
         *,
@@ -223,7 +155,6 @@ class AppraisalAtomicRecorder:
     ) -> None:
         self.__reader = proposal_reader
         self.__batch_issuer = batch_issuer
-
     def prepare_batch(
         self,
         *,
@@ -303,8 +234,6 @@ class AppraisalAtomicRecorder:
                 "completed_at": completed_at.isoformat(),
                 "runtime_outcome_ref": outcome_ref,
             }
-            # A self-referential manifest/event id would be unstable.  Derive the
-            # completion identity only from immutable proposal authority instead.
             completion_id = "event:appraisal-trigger-completed:" + _digest(
                 {
                     "world_id": proposal_event.world_id,
@@ -410,25 +339,18 @@ class AppraisalAtomicRecorder:
             registry_digest=APPRAISAL_ACCEPTANCE_POLICY_DIGEST,
             commit_id=commit_id,
         )
-
-
 class AppraisalAcceptanceRuntime:
-    """Composition root for the isolated production Appraisal acceptance lane."""
-
     __slots__ = ("ledger", "_reader", "_recorder")
-
     def __init__(self, *, ledger: LedgerPort, batch_issuer: AcceptedLedgerBatchIssuer) -> None:
         self.ledger = ledger
         self._reader = AppraisalProposalAuthorityReader(ledger=ledger)
         self._recorder = AppraisalAtomicRecorder(
             proposal_reader=self._reader, batch_issuer=batch_issuer
         )
-
     @classmethod
     def in_memory(cls, *, world_id: str) -> AppraisalAcceptanceRuntime:
         issuer = AcceptedLedgerBatchIssuer()
         return cls(ledger=WorldLedger.in_memory(world_id=world_id, accepted_batch_issuer=issuer), batch_issuer=issuer)
-
     @classmethod
     def open(cls, *, path: Path, world_id: str) -> AppraisalAcceptanceRuntime:
         issuer = AcceptedLedgerBatchIssuer()
@@ -436,17 +358,14 @@ class AppraisalAcceptanceRuntime:
             ledger=SQLiteWorldLedger(path=path, world_id=world_id, accepted_batch_issuer=issuer),
             batch_issuer=issuer,
         )
-
     def close(self) -> None:
         close = getattr(self.ledger, "close", None)
         if close is not None:
             close()
-
     def pin_proposal(
         self, *, cursor: ProjectionCursor, proposal_id: str
     ) -> PinnedAppraisalProposalAuthorityHandle:
         return self._reader.pin(world_id=self.ledger.world_id, cursor=cursor, proposal_id=proposal_id)
-
     def accept(
         self,
         *,
@@ -471,7 +390,6 @@ class AppraisalAcceptanceRuntime:
             completed_at=completed_at,
         )
         return self.ledger.commit_accepted(batch, expected_cursor=cursor)
-
     def accept_runtime_owned(
         self,
         *,
@@ -479,15 +397,6 @@ class AppraisalAcceptanceRuntime:
         actor: str,
         source: str,
     ) -> CommitResult:
-        """Accept with provenance copied only from the pinned proposal event.
-
-        Runtime needs no caller-supplied timestamps or trace identifiers for a
-        persisted proposal.  Those values are already immutable authority on
-        the event that recorded it.  Completion occurs at the same logical
-        instant as the proposal, which is within the claimed lease by the
-        proposal reducer's own invariant.
-        """
-
         proposal_event = object.__getattribute__(
             handle, "_PinnedAppraisalProposalAuthorityHandle__proposal_event"
         )
@@ -501,8 +410,6 @@ class AppraisalAcceptanceRuntime:
             correlation_id=proposal_event.correlation_id,
             completed_at=proposal_event.logical_time,
         )
-
-
 __all__ = [
     "APPRAISAL_ACCEPTANCE_POLICY_DIGEST",
     "APPRAISAL_ACCEPTANCE_POLICY_VERSION",

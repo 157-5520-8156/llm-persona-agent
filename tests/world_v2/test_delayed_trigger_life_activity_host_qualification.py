@@ -1,45 +1,28 @@
 from __future__ import annotations
-
 from datetime import UTC, datetime, timedelta
 import asyncio
 import json
 from pathlib import Path
 import re
-
 import pytest
-
 from companion_daemon.config import Settings
 from companion_daemon.delayed_trigger_catalog import load_delayed_trigger_catalog
 from companion_daemon.llm import FakeCompanionModel
 from companion_daemon.world_v2.qq_c2c_host import build_qq_c2c_host
-
-
 _CATALOG = Path("configs/delayed_trigger_qualification.v1.yaml")
 _SCENARIO_ID = "life.activity-lifecycle-public-host.1"
 _AFTERMATH_SCENARIO_ID = "life.aftermath-outcome-public-host.1"
-
-
 @pytest.fixture
 def scripted_life_start(monkeypatch) -> datetime:
-    """These static providers exercise an ordinary opportunity, not its lottery.
-
-    A different authority-manifest hash can legitimately draw a disturbance,
-    whose durable consequences these providers do not author. Chance/diversity
-    qualification remains separate; no production policy is changed here.
-    """
     import companion_daemon.world_v2.life_development_runtime as runtime
     monkeypatch.setattr(runtime.LifeDevelopmentRuntime, "_resolve_occasion_draw",
                         lambda self, **kwargs: runtime.LIFE_DEVELOPMENT_OPPORTUNITY_REF)
     return datetime(2026, 10, 19, 23, 36, 20, tzinfo=UTC)
-
-
 class _PlanWorldAuthor:
     model = "fixture:life-activity-public-world-author"
     semantic_authority_id = "semantic-authority:fixture:life-activity-public-world-author"
-
     def __init__(self) -> None:
         self.calls = 0
-
     async def complete(
         self,
         messages: list[dict[str, str]],
@@ -102,14 +85,9 @@ class _PlanWorldAuthor:
             },
             ensure_ascii=False,
         )
-
-
 class _CharacterChoiceWorldAuthor(_PlanWorldAuthor):
-    """Use the same public plan source with model-owned outcome settlement."""
-
     model = "fixture:life-aftermath-character-choice-world-author"
     semantic_authority_id = "semantic-authority:fixture:life-aftermath-character-choice-world-author"
-
     async def complete(
         self,
         messages: list[dict[str, str]],
@@ -121,15 +99,11 @@ class _CharacterChoiceWorldAuthor(_PlanWorldAuthor):
         payload["causal_authority"] = "character_choice"
         payload["outcome_resolution_authority"] = "character_choice"
         return json.dumps(payload, ensure_ascii=False)
-
-
 class _LifeSourceReviewer:
     model = "fixture:life-activity-source-reviewer"
     semantic_authority_id = "semantic-authority:fixture:life-activity-source-reviewer"
-
     def __init__(self) -> None:
         self.calls = 0
-
     async def complete(
         self,
         messages: list[dict[str, str]],
@@ -158,17 +132,13 @@ class _LifeSourceReviewer:
                 "reason": "The bounded fixture proposal is source-closed.",
             }
         )
-
-
 class _CharacterModel(FakeCompanionModel):
     model = "fixture:life-activity-character"
     supports_required_tool_choice = True
-
     def __init__(self) -> None:
         super().__init__()
         self.outcome_offered_tokens: tuple[str, ...] = ()
         self.outcome_selected_tokens: list[str] = []
-
     async def complete_json(
         self,
         messages: list[dict[str, str]],
@@ -202,7 +172,6 @@ class _CharacterModel(FakeCompanionModel):
             assert tools is None
             assert tool_choice is None
         return await self.complete(messages, temperature=temperature)
-
     async def complete(
         self,
         messages: list[dict[str, str]],
@@ -240,8 +209,6 @@ class _CharacterModel(FakeCompanionModel):
         elif purpose == "activity_lifecycle_choice":
             capability = request["capability_manifest"]["payload"]
             if capability.get("self_directed_intent"):
-                # This scripted case owns one invitation Plan, not a separate
-                # daily agenda. Return a valid current day-opening decision.
                 payload = {"decision": "no_op"}
             else:
                 payload = {"decision": "select",
@@ -272,12 +239,9 @@ class _CharacterModel(FakeCompanionModel):
             },
             ensure_ascii=False,
         )
-
-
 class _Delivery:
     async def send_text(self, _recipient_id: str, _text: str) -> dict[str, object]:
         return {"status": "ok", "data": {"message_id": "life-activity-text"}}
-
     async def send_reaction(
         self,
         _recipient_id: str,
@@ -287,7 +251,6 @@ class _Delivery:
     ) -> dict[str, object]:
         del message_id, reaction_id
         return {"status": "failed"}
-
     async def send_sticker(
         self,
         _recipient_id: str,
@@ -296,7 +259,6 @@ class _Delivery:
     ) -> dict[str, object]:
         del sticker_id
         return {"status": "failed"}
-
     async def send_typing(
         self,
         _recipient_id: str,
@@ -305,7 +267,6 @@ class _Delivery:
     ) -> dict[str, object]:
         del state
         return {"status": "ok", "data": {"message_id": "life-activity-typing"}}
-
     async def get_message(
         self,
         _recipient_id: str,
@@ -313,8 +274,6 @@ class _Delivery:
         message_id: str,
     ) -> dict[str, object]:
         return {"status": "ok", "retcode": 0, "data": {"message_id": message_id}}
-
-
 def _host_scenario(nodeid: str, *, scenario_id: str = _SCENARIO_ID) -> None:
     evidence = load_delayed_trigger_catalog(_CATALOG).host_scenario(scenario_id)
     assert evidence.test_nodeid == nodeid
@@ -323,8 +282,6 @@ def _host_scenario(nodeid: str, *, scenario_id: str = _SCENARIO_ID) -> None:
         if scenario_id == _SCENARIO_ID
         else ("life.aftermath_outcome",)
     )
-
-
 @pytest.mark.asyncio
 async def test_public_host_activity_lifecycle_is_role_owned_and_effect_once(
     tmp_path: Path,
@@ -342,15 +299,12 @@ async def test_public_host_activity_lifecycle_is_role_owned_and_effect_once(
         WORLD_V2_EXPRESSION_EPISODE_MODE="off",
         WORLD_V2_LIFE_SOURCE_REVIEW_ENABLED=False,
     )
-
     async def skip_pacing(seconds: float) -> None:
         scheduler_clock["now"] += timedelta(seconds=max(0.0, seconds))
         await asyncio.sleep(0)
-
     world_author = _PlanWorldAuthor()
     character_model = _CharacterModel()
     source_reviewer = _LifeSourceReviewer()
-
     def build():
         return build_qq_c2c_host(
             settings=settings,
@@ -365,7 +319,6 @@ async def test_public_host_activity_lifecycle_is_role_owned_and_effect_once(
             action_due_now=lambda: scheduler_clock["now"],
             use_configured_recall_embedding=False,
         )
-
     host = build()
     try:
         first_due = started_at + timedelta(minutes=10)
@@ -378,8 +331,6 @@ async def test_public_host_activity_lifecycle_is_role_owned_and_effect_once(
             run_life_ecology=True,
         )
         host.export_replay_evidence()
-        # The plan, if any, is the author's; the effect-once claim below is what
-        # this test protects, not the absence of a consultation.
         assert world_author.calls == 1
         assert len(host.export_replay_evidence().projection.plans) == 1
         await host.drain(max_action_units=8, max_background_units=16)
@@ -392,8 +343,6 @@ async def test_public_host_activity_lifecycle_is_role_owned_and_effect_once(
         assert cold.projection.semantic_hash == repeated.projection.semantic_hash
     finally:
         await host.aclose()
-
-
 @pytest.mark.asyncio
 async def test_public_host_aftermath_outcome_is_role_owned_and_effect_once(
     tmp_path: Path,
@@ -410,15 +359,12 @@ async def test_public_host_aftermath_outcome_is_role_owned_and_effect_once(
         WORLD_V2_EXPRESSION_EPISODE_MODE="off",
         WORLD_V2_LIFE_SOURCE_REVIEW_ENABLED=False,
     )
-
     async def skip_pacing(seconds: float) -> None:
         scheduler_clock["now"] += timedelta(seconds=max(0.0, seconds))
         await asyncio.sleep(0)
-
     world_author = _CharacterChoiceWorldAuthor()
     character_model = _CharacterModel()
     source_reviewer = _LifeSourceReviewer()
-
     def build():
         return build_qq_c2c_host(
             settings=settings,
@@ -433,7 +379,6 @@ async def test_public_host_aftermath_outcome_is_role_owned_and_effect_once(
             action_due_now=lambda: scheduler_clock["now"],
             use_configured_recall_embedding=False,
         )
-
     host = build()
     try:
         plan_due = started_at + timedelta(minutes=10)
@@ -448,8 +393,6 @@ async def test_public_host_aftermath_outcome_is_role_owned_and_effect_once(
         assert world_author.calls == 1
         plans = host.export_replay_evidence().projection.plans
         assert len(plans) == 1
-        # Open and settle the actual owned activity through public clock ticks.
-        # Stopping after plan creation would never exercise outcome selection.
         opened_at = plan_due + timedelta(seconds=1)
         scheduler_clock["now"] = opened_at
         await host.tick(tick_id="life-aftermath-public-open", logical_time_from=plan_due,

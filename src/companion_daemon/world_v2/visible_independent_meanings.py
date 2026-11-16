@@ -1,35 +1,22 @@
-"""Source probes for two independently produced readings of the same Beats.
-
-All propositions remain separate, even when they sound equivalent. This avoids
-letting either reader's interpretation become the other reader's instructions.
-The caller must prove the actual independent invocations; these diagnostics
-alone cannot approve a candidate, source-free speech, receipts, or Actions.
-"""
 from copy import deepcopy
 from dataclasses import dataclass
 import hashlib
 import json
-
 from .visible_candidate_meaning import PreparedCandidateMeaning, verify_candidate_meaning_preparation
 from .visible_contextual_source_review import PreparedContextualSourceReview
 from .visible_meaning_source_review import (
     _eligible_readings, _validation, prepare_meaning_source_review,
 )
 from .visible_source_witness_experiment import _json, _unique
-
 CONTRACT = "visible-independent-meanings-source-probe.1"
 SHARED_STRING_CONTRACT = "visible-independent-meanings-source-probe.2"
 CONTENT_FIELD_CONTRACT = "visible-independent-meanings-source-probe.3"
 PREHISTORY_CONTRACT = "visible-independent-meanings-source-probe.4"
 CONTENT_FIELD_CONTRACTS = frozenset((CONTENT_FIELD_CONTRACT, PREHISTORY_CONTRACT))
-
-
 @dataclass(frozen=True)
 class IndependentMeaning:
     preparation: PreparedCandidateMeaning
     raw_response: str
-
-
 def _readings(meanings: tuple[IndependentMeaning, IndependentMeaning]) -> tuple[list[dict], list[str]]:
     if len(meanings) != 2:
         raise ValueError("independent meaning probe requires exactly two readings")
@@ -37,19 +24,14 @@ def _readings(meanings: tuple[IndependentMeaning, IndependentMeaning]) -> tuple[
     if packets[0]["beats"] != packets[1]["beats"]:
         raise ValueError("independent readings must cover the same original Beats")
     return [m.preparation.inspect_response(m.raw_response) for m in meanings], packets[0]["beats"]
-
-
 @dataclass(frozen=True)
 class PreparedIndependentMeanings:
     payload_json: str
-
     @property
     def sha256(self) -> str:
         return hashlib.sha256(self.payload_json.encode()).hexdigest()
-
     def request(self) -> dict:
         return json.loads(self.payload_json)["request"]
-
     def inspect_response(self, raw: str) -> dict:
         pin = json.loads(self.payload_json, object_pairs_hook=_unique)
         meanings = tuple(IndependentMeaning(PreparedCandidateMeaning(m["preparation_json"]), m["raw_response"])
@@ -101,8 +83,6 @@ class PreparedIndependentMeanings:
             "semantic_qualification": "unproven", "invocation_independence": "caller_must_verify",
             "original_candidate_qualification": "not_assessed_by_source_stage",
         }
-
-
 def prepare_independent_meanings_sources(
     *, meanings: tuple[IndependentMeaning, IndependentMeaning], sources: tuple[dict, ...], shared_strings: bool = False,
     content_fields_only: bool = False, prehistory_authority: bool = False, contextual_scope: bool = False, scoped_coverage: bool = False, source_tool_selection_mode: str = "forced", scope_subjective_history: bool = False, source_response_mode: str = "tool", scope_permission_context: bool = False, fact_value_authority: bool = False, private_cognition_scope: bool = False, record_dependency_scope: bool = False, lifecycle_scope: bool = False, source_use_display: bool = False,
@@ -144,13 +124,9 @@ def prepare_independent_meanings_sources(
     interpreted, beats = _readings(meanings)
     factual = [i for i, value in enumerate(interpreted) if value["facts"]]
     if not factual:
-        # No probe is necessary, but this is not a source-free approval.
         return None
     if sum(len(value["facts"]) for value in interpreted) > 64:
         raise ValueError("independent meaning probe exceeds 64 factual readings")
-    # Source cards are rendered inside a JSON string in the provider request.
-    # Canonicalize before rendering so reopening a canonical pin reconstructs
-    # the same wire bytes regardless of the caller's dictionary insertion order.
     sources = tuple(json.loads(_json(sources)))
     first = meanings[factual[0]]
     base = prepare_meaning_source_review(

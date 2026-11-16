@@ -1,19 +1,14 @@
 from __future__ import annotations
-
 import asyncio
 from datetime import UTC, datetime, timedelta
 import json
 from pathlib import Path
 from typing import Any
-
 import pytest
-
 from companion_daemon.config import Settings
 from companion_daemon.delayed_trigger_catalog import load_delayed_trigger_catalog
 from companion_daemon.llm import FakeCompanionModel
 from companion_daemon.world_v2.qq_c2c_host import build_qq_c2c_host
-
-
 HOST_QUALIFICATION_DECLARATIONS = {
     "qualification_layer": "accepted_typed_plan_host_lifecycle",
     "excluded_evidence": (
@@ -44,15 +39,8 @@ HOST_QUALIFICATION_DECLARATIONS = {
         "QQC2CHost.aclose",
     ),
 }
-
-# Rebuilding a public host intentionally exercises SQLite cold recovery and
-# scheduler-lane shutdown on every step.  Under the complete qualification
-# collection those lifecycle operations can take several seconds each; the
-# timeout is a safety bound for a stuck recovery loop, not a latency claim.
 HOST_LIFECYCLE_TIMEOUT_SECONDS = 60.0
 _CATALOG = Path("configs/delayed_trigger_qualification.v1.yaml")
-
-
 def _host_scenario(
     scenario_id: str, nodeid: str, *, mechanism_ids: tuple[str, ...]
 ):
@@ -68,8 +56,6 @@ def _host_scenario(
         "24_hour_soak",
     } <= set(evidence.excluded_scope)
     return evidence
-
-
 def _json_material(messages: list[dict[str, str]]) -> dict[str, object]:
     for message in reversed(messages):
         try:
@@ -79,15 +65,11 @@ def _json_material(messages: list[dict[str, str]]) -> dict[str, object]:
         if isinstance(material, dict):
             return material
     raise AssertionError("fixture did not receive a JSON capability or turn capsule")
-
-
 def _observation_ref(material: dict[str, object]) -> str:
     trigger = material.get("current_trigger_message")
     if isinstance(trigger, dict) and isinstance(trigger.get("observation_ref"), str):
         return trigger["observation_ref"]
     raise AssertionError("fixture expression call omitted its pinned observation")
-
-
 def _expression_response(
     messages: list[dict[str, str]], expression: dict[str, object]
 ) -> str:
@@ -109,23 +91,12 @@ def _expression_response(
         },
         ensure_ascii=False,
     )
-
-
 class _ScriptedRoleModel:
-    """Provide legal role outcomes only to open deterministic host lifecycle paths.
-
-    This is deliberately not a semantic-authority or provider qualification.  Routes are
-    consumed in call order and by CharacterInterior purpose rather than by user wording, so
-    the fixture does not install a keyword-to-behaviour rule in the exercised production path.
-    """
-
     model = "fixture:host-qualification-multibeat-and-reconsideration"
     supports_required_tool_choice = True
-
     def __init__(self) -> None:
         self.reconsideration_calls = 0
         self.expression_routes = iter(("later_two_beats", "silent_after_interjection"))
-
     async def complete(
         self,
         messages: list[dict[str, str]],
@@ -160,7 +131,6 @@ class _ScriptedRoleModel:
                 },
                 ensure_ascii=False,
             )
-
         observation_ref = _observation_ref(material)
         try:
             route = next(self.expression_routes)
@@ -204,7 +174,6 @@ class _ScriptedRoleModel:
         else:
             raise AssertionError(f"unknown expression fixture route: {route!r}")
         return _expression_response(messages, expression)
-
     async def complete_json(
         self,
         messages: list[dict[str, str]],
@@ -227,37 +196,30 @@ class _ScriptedRoleModel:
             }:
                 raise AssertionError("unexpected expression reconsideration required-tool choice")
         return await self.complete(messages, temperature=temperature)
-
-
 class _ProductionDeliveryInterceptor:
     def __init__(self) -> None:
         self.texts: list[str] = []
         self.messages: dict[str, str] = {}
-
     async def send_text(self, _recipient_id: str, text: str) -> dict[str, object]:
         message_id = f"message:multibeat:{len(self.texts) + 1}"
         self.texts.append(text)
         self.messages[message_id] = text
         return {"status": "ok", "data": {"message_id": message_id}}
-
     async def send_reaction(
         self, _recipient_id: str, *, message_id: str, reaction_id: str
     ) -> dict[str, object]:
         del message_id, reaction_id
         return {"status": "failed"}
-
     async def send_sticker(
         self, _recipient_id: str, *, sticker_id: str
     ) -> dict[str, object]:
         del sticker_id
         return {"status": "failed"}
-
     async def send_typing(
         self, _recipient_id: str, *, state: str
     ) -> dict[str, object]:
         del state
         return {"status": "ok", "data": {"message_id": "typing"}}
-
     async def get_message(
         self, _recipient_id: str, *, message_id: str
     ) -> dict[str, object]:
@@ -266,8 +228,6 @@ class _ProductionDeliveryInterceptor:
             "retcode": 0,
             "data": {"message_id": message_id, "message": self.messages[message_id]},
         }
-
-
 class _PublicHostHarness:
     def __init__(self, *, tmp_path: Path, database_name: str) -> None:
         self.started_at = datetime.now(UTC).replace(microsecond=0)
@@ -278,15 +238,11 @@ class _PublicHostHarness:
         self.settings = Settings(
             database_path=tmp_path / database_name,
             PRIMARY_USER_ID="geoff",
-            # The production default is stream. This fixture has no stream transport and this
-            # file declares only the accepted typed-plan host lifecycle after authoring.
             WORLD_V2_EXPRESSION_EPISODE_MODE="off",
         )
-
     async def skip_pacing(self, seconds: float) -> None:
         self.pacing_clock["now"] += timedelta(seconds=max(0.0, seconds))
         await asyncio.sleep(0)
-
     def build(self):
         return build_qq_c2c_host(
             settings=self.settings,
@@ -298,13 +254,8 @@ class _PublicHostHarness:
             ingress_now=lambda: self.pacing_clock["now"],
             ingress_sleep=self.skip_pacing,
             action_due_now=lambda: self.scheduler_clock["now"],
-            # This host scenario qualifies Action/restart semantics, not the
-            # optional semantic embedding service.  Keep the fixture fully
-            # deterministic and avoid probing an unavailable local endpoint.
             use_configured_recall_embedding=False,
         )
-
-
 async def _advance_public_action_recovery_once(
     harness: _PublicHostHarness,
     *,
@@ -335,15 +286,11 @@ async def _advance_public_action_recovery_once(
         await host.drain(max_action_units=1, max_background_units=0)
     finally:
         await host.aclose()
-
-
 async def _recover_actions_until_delivered(
     harness: _PublicHostHarness,
     *,
     action_ids: set[str],
 ) -> None:
-    """Restart the public host until these exact Actions have terminal delivery evidence."""
-
     step = 1
     async with asyncio.timeout(HOST_LIFECYCLE_TIMEOUT_SECONDS):
         while True:
@@ -363,13 +310,9 @@ async def _recover_actions_until_delivered(
                 return
             step += 1
             await asyncio.sleep(0)
-
-
 async def _drain_reconsideration_until_terminal(
     harness: _PublicHostHarness,
 ) -> tuple[object, ...]:
-    """Restart through public background drains until the event-triggered gate terminates."""
-
     async with asyncio.timeout(HOST_LIFECYCLE_TIMEOUT_SECONDS):
         while True:
             host = harness.build()
@@ -386,8 +329,6 @@ async def _drain_reconsideration_until_terminal(
             if gates and all(item.state == "terminal" for item in gates):
                 return gates
             await asyncio.sleep(0)
-
-
 async def _qualify_multibeat_due(tmp_path: Path) -> dict[str, Any]:
     scenario = HOST_QUALIFICATION_DECLARATIONS["scenarios"]["expression.multibeat_due"]
     harness = _PublicHostHarness(
@@ -428,7 +369,6 @@ async def _qualify_multibeat_due(tmp_path: Path) -> dict[str, Any]:
         )
     finally:
         await first.aclose()
-
     before_due_host = harness.build()
     try:
         rebuilt = before_due_host.export_replay_evidence()
@@ -445,10 +385,8 @@ async def _qualify_multibeat_due(tmp_path: Path) -> dict[str, Any]:
         assert harness.delivery.texts == []
     finally:
         await before_due_host.aclose()
-
     action_ids = {item.action_id for item in actions}
     await _recover_actions_until_delivered(harness, action_ids=action_ids)
-
     duplicate_guard = harness.build()
     try:
         await duplicate_guard.drain(max_action_units=8, max_background_units=0)
@@ -460,7 +398,6 @@ async def _qualify_multibeat_due(tmp_path: Path) -> dict[str, Any]:
         replayed = cold.export_replay_evidence()
     finally:
         await cold.aclose()
-
     plan_id = actions[0].expression_plan_id
     plan = next(item for item in replayed.projection.expression_plans if item.plan_id == plan_id)
     receipts = tuple(
@@ -491,8 +428,6 @@ async def _qualify_multibeat_due(tmp_path: Path) -> dict[str, Any]:
             == replayed.replay.semantic_hash
         ),
     }
-
-
 async def _qualify_interjection_reconsideration(tmp_path: Path) -> dict[str, Any]:
     harness = _PublicHostHarness(
         tmp_path=tmp_path,
@@ -510,7 +445,6 @@ async def _qualify_interjection_reconsideration(tmp_path: Path) -> dict[str, Any
         old_actions = tuple(initial.projection.actions)
         assert opened.status == "deferred"
         assert len(old_actions) == 2
-
         interjected_at = harness.started_at + timedelta(seconds=1)
         harness.pacing_clock["now"] = interjected_at
         interjected = await first.inbound_text(
@@ -529,9 +463,7 @@ async def _qualify_interjection_reconsideration(tmp_path: Path) -> dict[str, Any
         assert gates and any(item.state != "terminal" for item in gates)
     finally:
         await first.aclose()
-
     gates = await _drain_reconsideration_until_terminal(harness)
-
     duplicate_guard = harness.build()
     try:
         await duplicate_guard.drain(max_action_units=8, max_background_units=8)
@@ -543,7 +475,6 @@ async def _qualify_interjection_reconsideration(tmp_path: Path) -> dict[str, Any
         replayed = cold.export_replay_evidence()
     finally:
         await cold.aclose()
-
     old_action_ids = {item.action_id for item in old_actions}
     plan_id = old_actions[0].expression_plan_id
     plan = next(item for item in replayed.projection.expression_plans if item.plan_id == plan_id)
@@ -571,7 +502,6 @@ async def _qualify_interjection_reconsideration(tmp_path: Path) -> dict[str, Any
             == replayed.replay.semantic_hash
         ),
     }
-
 @pytest.mark.asyncio
 async def test_public_host_multibeat_due_survives_restart_and_settles_each_beat_once(
     tmp_path: Path, request: pytest.FixtureRequest
@@ -582,7 +512,6 @@ async def test_public_host_multibeat_due_survives_restart_and_settles_each_beat_
         mechanism_ids=("expression.multibeat", "action.authorized_due"),
     )
     evidence = await _qualify_multibeat_due(tmp_path)
-
     assert evidence["scenario_id"] == "expression.multibeat_due"
     assert evidence["qualification_layer"] == "accepted_typed_plan_host_lifecycle"
     assert HOST_QUALIFICATION_DECLARATIONS["fixture_authority"] == (
@@ -613,8 +542,6 @@ async def test_public_host_multibeat_due_survives_restart_and_settles_each_beat_
     assert len(evidence["terminal_receipt_counts"]) == 2
     assert evidence["expression_plan_state"] == "completed"
     assert evidence["cold_replay_hash_matches"] is True
-
-
 @pytest.mark.asyncio
 async def test_public_host_interjection_reconsideration_cancels_unsent_plan_effect_once(
     tmp_path: Path, request: pytest.FixtureRequest
@@ -625,7 +552,6 @@ async def test_public_host_interjection_reconsideration_cancels_unsent_plan_effe
         mechanism_ids=("expression.reconsideration",),
     )
     evidence = await _qualify_interjection_reconsideration(tmp_path)
-
     assert evidence["scenario_id"] == "expression.interjection_reconsideration"
     assert evidence["qualification_layer"] == "accepted_typed_plan_host_lifecycle"
     assert evidence["excluded_evidence"] == (

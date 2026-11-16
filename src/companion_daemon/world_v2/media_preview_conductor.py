@@ -1,53 +1,23 @@
-"""One bounded conductor for the safe media-preview prefix.
-
-The conductor owns only the transition from an already-opened candidate to a
-planned or explicitly unrenderable preview.  It cannot discover evidence,
-render, inspect, approve delivery, or send media.  Those remain separate
-modules with their own authority and recovery contracts.
-"""
-
 from __future__ import annotations
-
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Literal
-
 from .errors import ConcurrencyConflict
 from .media_selection_acceptance_runtime import MediaSelectionAcceptanceError
 from .media_planning_worker import MediaPlanningRunResult, MediaPlanningWorker
 from .media_selection_worker import MediaSelectionRunResult
 from .schema_core import FrozenModel
-
-
 class MediaPreviewConductorResult(FrozenModel):
-    """Auditable result of one selection → acceptance → planning attempt."""
-
     status: Literal["idle", "blocked", "planned", "not_renderable", "in_progress"]
     selection: MediaSelectionRunResult | None = None
     planning: MediaPlanningRunResult | None = None
     reason_code: str | None = None
-
-
 class MediaPreviewAcceptanceOutcome(FrozenModel):
-    """The only two legal consequences of media-selection Acceptance."""
-
     disposition: Literal["planning_authorized", "not_renderable"]
     event_ids: tuple[str, ...]
-
-
 MediaSelectionRunner = Callable[..., Awaitable[MediaSelectionRunResult]]
 MediaSelectionAcceptor = Callable[..., Awaitable[MediaPreviewAcceptanceOutcome | None]]
-
-
 class MediaPreviewConductor:
-    """Hide a three-module preview prefix behind one scheduler-facing Interface.
-
-    The constructor receives already-composed implementations; the public
-    ``advance_once`` Interface accepts only the durable clock and trace
-    coordinates.  This keeps platform hosts from learning proposal IDs,
-    grant/budget fields, candidate data, or planner details.
-    """
-
     def __init__(
         self,
         *,
@@ -58,14 +28,9 @@ class MediaPreviewConductor:
         self._select = select
         self._accept = accept
         self._planning = planning
-
     async def advance_once(
         self, *, logical_time: datetime, trace_id: str, correlation_id: str
     ) -> MediaPreviewConductorResult:
-        # Recovery has priority over new selection.  An accepted proposal may
-        # already have created a planning Action before the process stopped;
-        # selecting another candidate first would reorder durable work and
-        # leave the existing Action stranded.
         try:
             pending_planning = await self._planning.drain_once()
         except ConcurrencyConflict:
@@ -81,9 +46,6 @@ class MediaPreviewConductor:
                 correlation_id=correlation_id,
             )
         except ConcurrencyConflict:
-            # Deliberation spans a provider round trip, so it is the longest
-            # window in this prefix.  A lost cursor race is retryable work,
-            # never a reason to abandon the rest of the scheduler pass.
             return MediaPreviewConductorResult(
                 status="blocked", reason_code="media_preview.selection_cursor_stale"
             )
@@ -92,8 +54,6 @@ class MediaPreviewConductor:
                 status="idle", selection=selection, reason_code=selection.reason_code
             )
         if selection.status == "reaffirmed":
-            # She chose the already-rendered photo again.  Do not freeze a
-            # second opportunity or start another paid planning Action.
             return MediaPreviewConductorResult(
                 status="idle",
                 selection=selection,
@@ -127,8 +87,6 @@ class MediaPreviewConductor:
                 status="blocked", selection=selection, reason_code=exc.code
             )
         if accepted is None:
-            # Construction must never permit this state: callers should not
-            # create a conductor without the configured acceptance authority.
             return MediaPreviewConductorResult(
                 status="blocked", selection=selection,
                 reason_code="media_preview.acceptance_unavailable",
@@ -146,7 +104,6 @@ class MediaPreviewConductor:
                 reason_code="media_preview.planning_cursor_stale",
             )
         return self._planning_result(selection=selection, planning=planning)
-
     @staticmethod
     def _planning_result(
         *, planning: MediaPlanningRunResult,
@@ -168,8 +125,6 @@ class MediaPreviewConductor:
                 None if status != "blocked" else "media_preview.planning_" + planning.status
             ),
         )
-
-
 __all__ = [
     "MediaPreviewAcceptanceOutcome",
     "MediaPreviewConductor",

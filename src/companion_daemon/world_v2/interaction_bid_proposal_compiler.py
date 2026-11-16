@@ -1,12 +1,8 @@
-"""Compile an audited decision into a delivery-bound InteractionBid proposal."""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
 from typing import Literal
-
 from .decision_proposal_authority import DecisionProposalAuthorityReader
 from .event_identity import domain_idempotency_key
 from .interaction_bid_events import (
@@ -16,41 +12,25 @@ from .interaction_bid_events import (
 from .ledger import LedgerPort
 from .schema_core import EvidenceRef, FrozenModel
 from .schemas import CommitResult, ProjectionCursor, WorldEvent
-
-
 _CONTRACT = "interaction-bid-proposal-compiler.1"
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
 class InteractionBidProposalCompilerError(ValueError):
     def __init__(self, code: str) -> None:
         self.code = f"interaction_bid_proposal_compiler.{code}"
         super().__init__(self.code)
-
-
 class InteractionBidProposalCompilation(FrozenModel):
     status: Literal["candidate_recorded"]
     source_proposal_id: str
     typed_proposal_id: str
     commit: CommitResult
-
-
 class InteractionBidProposalCompiler:
-    """The only bridge from generic audited deliberation to a private bid."""
-
     def __init__(self, *, ledger: LedgerPort) -> None:
         self._ledger = ledger
         self._reader = DecisionProposalAuthorityReader(ledger=ledger)
-
     @property
     def ledger(self) -> LedgerPort:
-        """The sole ledger this compiler may read and commit against."""
-
         return self._ledger
-
     def record(self, *, world_id: str, cursor: ProjectionCursor, proposal_id: str) -> InteractionBidProposalCompilation:
         authority = self._reader.read(self._reader.pin(world_id=world_id, cursor=cursor, proposal_id=proposal_id))
         change, source_event, source_commit, trigger = self._verify(authority=authority, cursor=cursor)
@@ -100,7 +80,6 @@ class InteractionBidProposalCompiler:
             commit_id="commit:interaction-bid-proposal-compiler:" + _digest({"cursor": cursor.model_dump(mode="json"), "proposal": typed_id}),
         )
         return InteractionBidProposalCompilation(status="candidate_recorded", source_proposal_id=proposal_id, typed_proposal_id=typed_id, commit=commit)
-
     def _verify(self, *, authority, cursor: ProjectionCursor):
         changes = tuple(item for item in authority.proposal.proposed_changes if item.kind == "interaction_bid_transition")
         if len(changes) != 1 or len(authority.proposal.proposed_changes) != 1:
@@ -137,16 +116,12 @@ class InteractionBidProposalCompiler:
             raise InteractionBidProposalCompilerError("source_evidence_invalid")
         if any(item.bid_id == raw["bid_id"] for item in projection.interaction_bids):
             raise InteractionBidProposalCompilerError("bid_exists")
-        # Model output may not create a bid after the source trigger is stale.
         if authority.proposal.evaluated_world_revision != cursor.world_revision:
             raise InteractionBidProposalCompilerError("proposal_stale")
         return change, source_event, commit, trigger
-
     def _event(self, event_id: str) -> WorldEvent:
         located = self._ledger.lookup_event_commit(event_id)
         if located is None:
             raise InteractionBidProposalCompilerError("source_event_missing")
         return located[0]
-
-
 __all__ = ["InteractionBidProposalCompilation", "InteractionBidProposalCompiler", "InteractionBidProposalCompilerError"]

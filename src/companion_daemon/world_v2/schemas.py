@@ -1,23 +1,18 @@
 from __future__ import annotations
-
 from .world_planning import WorldPlanningIndex
 from .event_detail_contract import EventDetailProgramIndex
 from .immutable_value_cache import immutable_value_cache
 from .projection_lookup import lookup_first, lookup_last
-
 from .character_prehistory import PrehistoryArchiveProjection, PrehistoryRecordProjection, validate_prehistory_state
-
 from .chat_life_intent_contract import ChatLifeIntentFailure
 from .chat_life_plan_consideration_contract import ChatLifePlanConsideration
 from .character_life_response_contract import CharacterLifeResponseRecordedPayload
-
 from datetime import datetime
 from enum import StrEnum
 import hashlib
 import json
 from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-
 from pydantic import (
     Field,
     ValidationInfo,
@@ -25,14 +20,12 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-
 from .attention_authority_schemas import (
     V2AttentionProjection,
     V2AttentionProposalProjection,
     V2AttentionTransitionProjection,
     validate_v2_attention_authority_state,
 )
-
 from .goal_situation_schemas import (
     V2GoalProjection,
     V2GoalProposalProjection,
@@ -73,8 +66,6 @@ from .media_v2 import (
     PhotoCandidate,
 )
 from .media_selection_attempt import MediaSelectionCandidateRevision
-
-
 SchemaVersion = Literal["world-v2.1"]
 _LEGACY_WITHOUT_SETTLED_OUTCOME = frozenset(
     f"world-v2-reducers.{version}" for version in (1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
@@ -99,8 +90,6 @@ ActionState = Literal[
     "cancelled",
     "expired",
 ]
-
-
 class AcceptanceErrorCode(StrEnum):
     UNSUPPORTED_CLAIM = "unsupported_claim"
     STALE_REVISION = "stale_revision"
@@ -112,8 +101,6 @@ class AcceptanceErrorCode(StrEnum):
     ACTION_DUPLICATE = "action_duplicate"
     DEPENDENCY_UNSATISFIED = "dependency_unsatisfied"
     EXPIRED_INTENT = "expired_intent"
-
-
 class Observation(FrozenModel):
     schema_version: SchemaVersion
     observation_kind: Literal["message"] = "message"
@@ -130,21 +117,14 @@ class Observation(FrozenModel):
     channel: str = Field(min_length=1)
     payload_ref: str = Field(min_length=1)
     payload_hash: str = Field(min_length=1)
-    # ``payload_ref`` proves where the ingress payload lives, but cannot make
-    # a local Advisory understand a user's disappointment, sarcasm or repair
-    # attempt.  This bounded, auditable copy is optional for compatibility;
-    # when supplied it is part of the immutable Observation event payload.
     text: str | None = Field(default=None, min_length=1, max_length=12_000)
     received_at: datetime
     reply_context: dict[str, Any] | None = None
     attachment_refs: tuple[str, ...] = ()
     coalescing_metadata: dict[str, Any] = Field(default_factory=dict)
-
     @property
     def idempotency_identity(self) -> tuple[str, str]:
         return (self.provider, self.provider_ref or self.idempotency_key)
-
-
 class ClockObservation(FrozenModel):
     schema_version: SchemaVersion
     tick_id: str = Field(min_length=1)
@@ -159,7 +139,6 @@ class ClockObservation(FrozenModel):
     reason: str = Field(min_length=1)
     policy_version: str | None = Field(default=None, min_length=1)
     policy_digest: str | None = Field(default=None, min_length=64, max_length=64)
-
     @model_validator(mode="after")
     def time_moves_forward(self) -> ClockObservation:
         if self.logical_time_to <= self.logical_time_from:
@@ -167,8 +146,6 @@ class ClockObservation(FrozenModel):
         if (self.policy_version is None) != (self.policy_digest is None):
             raise ValueError("clock policy version and digest must be supplied together")
         return self
-
-
 class ExternalObservation(FrozenModel):
     schema_version: SchemaVersion
     result_id: str = Field(min_length=1)
@@ -207,17 +184,12 @@ class ExternalObservation(FrozenModel):
     raw_payload_hash: str = Field(min_length=1)
     result_ref: str | None = Field(default=None, min_length=1)
     result_hash: str | None = Field(default=None, min_length=64, max_length=71)
-
     @model_validator(mode="after")
     def result_descriptor_is_complete(self) -> "ExternalObservation":
         if (self.result_ref is None) != (self.result_hash is None):
             raise ValueError("external result ref and hash must be supplied together")
         return self
-
-
 class ProviderReceipt(FrozenModel):
-    """Raw provider result, before Runtime turns it into ledger input."""
-
     provider_receipt_id: str = Field(min_length=1)
     action_id: str = Field(min_length=1)
     idempotency_key: str = Field(min_length=1)
@@ -231,17 +203,12 @@ class ProviderReceipt(FrozenModel):
     raw_payload_hash: str = Field(min_length=1)
     result_ref: str | None = Field(default=None, min_length=1)
     result_hash: str | None = Field(default=None, min_length=64, max_length=71)
-
     @model_validator(mode="after")
     def result_descriptor_is_complete(self) -> "ProviderReceipt":
         if (self.result_ref is None) != (self.result_hash is None):
             raise ValueError("provider result ref and hash must be supplied together")
         return self
-
-
 class DispatchPending(FrozenModel):
-    """Provider accepted the hand-off but has no terminal receipt yet."""
-
     action_id: str = Field(min_length=1)
     idempotency_key: str = Field(min_length=1)
     provider: str = Field(min_length=1)
@@ -250,18 +217,14 @@ class DispatchPending(FrozenModel):
     deadline: datetime
     dispatch_started_at: datetime
     idempotency_mode: Literal["effect_once", "result_lookup", "none"]
-
     @model_validator(mode="after")
     def deadline_is_not_before_lookup(self) -> DispatchPending:
         if self.deadline < self.lookup_after or self.lookup_after < self.dispatch_started_at:
             raise ValueError("dispatch pending time window is invalid")
         return self
-
     @property
     def idempotency_identity(self) -> tuple[str, str]:
         return (self.source, self.source_event_id)
-
-
 class ReplayMode(FrozenModel):
     schema_version: SchemaVersion
     request_id: str = Field(min_length=1)
@@ -274,20 +237,15 @@ class ReplayMode(FrozenModel):
     model_result_policy: Literal["recorded_only"] = "recorded_only"
     random_policy: Literal["recorded_only"] = "recorded_only"
     side_effect_policy: Literal["forbidden"] = "forbidden"
-
     @model_validator(mode="after")
     def revision_range_moves_forward(self) -> ReplayMode:
         if self.to_revision is not None and self.to_revision < self.from_revision:
             raise ValueError("to_revision must be greater than or equal to from_revision")
         return self
-
-
 class ProjectionCursor(FrozenModel):
     world_revision: int = Field(ge=0)
     deliberation_revision: int = Field(ge=0)
     ledger_sequence: int = Field(ge=0)
-
-
 class ProjectionRequest(FrozenModel):
     schema_version: SchemaVersion
     request_id: str = Field(min_length=1)
@@ -327,7 +285,6 @@ class ProjectionRequest(FrozenModel):
         "dashboard-public-v1",
         "evaluator-redacted-v1",
     ]
-
     @model_validator(mode="after")
     def historical_cursor_and_capability_are_complete(self) -> ProjectionRequest:
         historical = (
@@ -348,7 +305,6 @@ class ProjectionRequest(FrozenModel):
         ):
             raise ValueError("projection capability must expire after issuance")
         return self
-
     @property
     def at_cursor(self) -> ProjectionCursor | None:
         if self.at_world_revision is None:
@@ -360,8 +316,6 @@ class ProjectionRequest(FrozenModel):
             deliberation_revision=self.at_deliberation_revision,
             ledger_sequence=self.at_ledger_sequence,
         )
-
-
 class RuntimeOutcome(FrozenModel):
     schema_version: SchemaVersion = "world-v2.1"
     outcome_id: str
@@ -375,8 +329,6 @@ class RuntimeOutcome(FrozenModel):
     deferred_refs: tuple[str, ...] = ()
     terminal_errors: tuple[str, ...] = ()
     projection_hint: str | None = None
-
-
 class ActionIntent(FrozenModel):
     schema_version: SchemaVersion
     intent_id: str = Field(min_length=1)
@@ -396,49 +348,24 @@ class ActionIntent(FrozenModel):
     beat_ref: str | None = None
     dependencies: tuple[str, ...] = ()
     due_window: tuple[datetime, datetime] | None = None
-
-
 class ClaimLease(FrozenModel):
     owner_id: str = Field(min_length=1)
     attempt_id: str = Field(min_length=1)
     acquired_at: datetime
     expires_at: datetime
-
     @model_validator(mode="after")
     def expires_after_acquisition(self) -> ClaimLease:
         if self.expires_at <= self.acquired_at:
             raise ValueError("claim lease must expire after acquisition")
         return self
-
-
 class ActionDispatchClaim(FrozenModel):
     owner_id: str = Field(min_length=1)
     attempt_id: str = Field(min_length=1)
     started_at: datetime
-
-
 class ProviderMediaGrantBinding(FrozenModel):
-    """Exact, ledger-backed authority consumed by one provider media Action.
-
-    This is deliberately a reference to a *revision*, rather than a mutable
-    provider configuration name.  The Action remains immutable while the
-    pump re-checks that the referenced grant and all of its source authority
-    are still active immediately before a provider call.
-    """
-
     grant_id: str = Field(min_length=1)
     grant_revision: int = Field(ge=1)
-
-
 class ReadOnlyToolAuthorizationBinding(FrozenModel):
-    """Exact enforcement authorization consumed by one read-only tool Action.
-
-    Tool execution may inspect user-derived query material even when it cannot
-    mutate the outside world.  Pinning all three authorization revisions makes
-    that disclosure explicit, while the pump re-checks their current state
-    immediately before every dispatch or recovery lookup.
-    """
-
     subject_ref: str = Field(min_length=1)
     capability_grant_id: str = Field(min_length=1)
     capability_grant_revision: int = Field(ge=1)
@@ -446,24 +373,15 @@ class ReadOnlyToolAuthorizationBinding(FrozenModel):
     consent_revision: int = Field(ge=1)
     privacy_policy_id: str = Field(min_length=1)
     privacy_policy_revision: int = Field(ge=1)
-
-
 class PerceptionAuthorizationBinding(ReadOnlyToolAuthorizationBinding):
     """Exact enforcement grant for one user supplied media analysis.
-
     This stays distinct from a text/query tool grant: a provider may see image
     or audio bytes, and the accepted request therefore pins content class and
     privacy class in addition to the normal authorization lineage.
     """
-
-
 class MediaDeliveryApprovalBinding(FrozenModel):
-    """Immutable Action reference to one operator delivery-approval revision."""
-
     approval_id: str = Field(min_length=1)
     approval_revision: int = Field(ge=1)
-
-
 class Action(FrozenModel):
     schema_version: SchemaVersion
     action_id: str = Field(min_length=1)
@@ -480,10 +398,6 @@ class Action(FrozenModel):
     target: str = Field(min_length=1)
     payload_ref: str = Field(min_length=1)
     payload_hash: str = Field(min_length=1)
-    # A reply/expression Action is not merely text-shaped: it is the sole
-    # external effect for a particular durable beat.  Both fields stay
-    # optional for pre-lifecycle records, but must travel as a pair for all
-    # new expression work.
     expression_plan_id: str | None = Field(default=None, min_length=1)
     expression_beat_id: str | None = Field(default=None, min_length=1)
     provider_media_grant: ProviderMediaGrantBinding | None = None
@@ -499,7 +413,6 @@ class Action(FrozenModel):
     dispatch_pending: DispatchPending | None = None
     state: ActionState
     recovery_policy: str = Field(min_length=1)
-
     @model_validator(mode="after")
     def claimed_action_has_a_lease(self) -> Action:
         if (self.expression_plan_id is None) != (self.expression_beat_id is None):
@@ -552,8 +465,6 @@ class Action(FrozenModel):
             ):
                 raise ValueError("pending provider state does not bind its Action")
         return self
-
-
 class TriggerProcess(FrozenModel):
     schema_version: SchemaVersion = "world-v2.1"
     trigger_id: str = Field(min_length=1)
@@ -601,7 +512,6 @@ class TriggerProcess(FrozenModel):
         exclude_if=lambda value: not value,
     )
     runtime_outcome_ref: str | None = None
-
     @model_validator(mode="after")
     def active_attempt_matches_lease(self) -> TriggerProcess:
         if self.expression_repin_reservation_ids:
@@ -658,11 +568,7 @@ class TriggerProcess(FrozenModel):
         if self.attempt_ids[-1] != self.claim_lease.attempt_id:
             raise ValueError("active claim lease must reference the latest attempt")
         return self
-
-
 class LifeEcologyScheduleProjection(FrozenModel):
-    """Compact durable scheduler state; immutable run events remain the audit."""
-
     last_trigger_id: str = Field(min_length=1)
     last_wake_event_ref: str = Field(min_length=1)
     last_outcome_ref: str = Field(min_length=1)
@@ -670,14 +576,11 @@ class LifeEcologyScheduleProjection(FrozenModel):
     next_consideration_at: datetime
     consecutive_failures: int = Field(ge=0)
     last_failure_code: str | None = Field(default=None, min_length=1, max_length=128)
-
     @model_validator(mode="after")
     def valid_window(self) -> LifeEcologyScheduleProjection:
         if self.next_consideration_at < self.last_completed_at:
             raise ValueError("life ecology next consideration cannot precede completion")
         return self
-
-
 class BudgetReservation(FrozenModel):
     schema_version: SchemaVersion = "world-v2.1"
     reservation_id: str = Field(min_length=1)
@@ -687,8 +590,6 @@ class BudgetReservation(FrozenModel):
     amount_limit: int = Field(ge=0)
     state: Literal["reserved", "settled", "released"] = "reserved"
     settled_cost: int = Field(default=0, ge=0)
-
-
 class BudgetAccount(FrozenModel):
     schema_version: SchemaVersion = "world-v2.1"
     account_id: str = Field(min_length=1)
@@ -698,14 +599,11 @@ class BudgetAccount(FrozenModel):
     reserved: int = Field(default=0, ge=0)
     spent: int = Field(default=0, ge=0)
     overrun: int = Field(default=0, ge=0)
-
     @model_validator(mode="after")
     def totals_are_consistent(self) -> BudgetAccount:
         if self.overrun != max(0, self.spent - self.limit):
             raise ValueError("budget account overrun does not match spent and limit")
         return self
-
-
 class ExecutionReceipt(FrozenModel):
     schema_version: SchemaVersion = "world-v2.1"
     receipt_id: str = Field(min_length=1)
@@ -726,7 +624,6 @@ class ExecutionReceipt(FrozenModel):
     raw_payload_hash: str = Field(min_length=1)
     result_ref: str | None = Field(default=None, min_length=1)
     result_hash: str | None = Field(default=None, min_length=64, max_length=71)
-
     @model_validator(mode="after")
     def receipt_kind_matches_observed_state(self) -> ExecutionReceipt:
         if self.receipt_kind == "ack" and (
@@ -740,11 +637,7 @@ class ExecutionReceipt(FrozenModel):
         if (self.result_ref is None) != (self.result_hash is None):
             raise ValueError("receipt result ref and hash must be supplied together")
         return self
-
-
 class ReadOnlyToolRequestProjection(FrozenModel):
-    """Accepted request authority for one non-mutating external query."""
-
     request_id: str = Field(min_length=1)
     action_id: str = Field(min_length=1)
     source_event_ref: str = Field(min_length=1)
@@ -754,11 +647,7 @@ class ReadOnlyToolRequestProjection(FrozenModel):
     query_ref: str = Field(min_length=1)
     query_hash: str = Field(min_length=64, max_length=71)
     target: str = Field(min_length=1)
-
-
 class ToolResultProjection(FrozenModel):
-    """A result descriptor, not a world fact and never a generic receipt alias."""
-
     result_id: str = Field(min_length=1)
     request_id: str = Field(min_length=1)
     action_id: str = Field(min_length=1)
@@ -769,11 +658,7 @@ class ToolResultProjection(FrozenModel):
     external_result_id: str = Field(min_length=1)
     accepted_event_ref: str = Field(min_length=1)
     accepted_at: datetime
-
-
 class PerceptionRequestProjection(FrozenModel):
-    """Accepted immutable request to inspect one user-provided media item."""
-
     request_id: str = Field(min_length=1)
     action_id: str = Field(min_length=1)
     source_event_ref: str = Field(min_length=1)
@@ -784,11 +669,7 @@ class PerceptionRequestProjection(FrozenModel):
     input_ref: str = Field(min_length=1)
     input_hash: str = Field(min_length=64, max_length=71)
     content_privacy_class: PrivacyClass
-
-
 class PerceptionResultProjection(FrozenModel):
-    """Immutable provider descriptor; never an inferred fact or transcript text."""
-
     result_id: str = Field(min_length=1)
     request_id: str = Field(min_length=1)
     action_id: str = Field(min_length=1)
@@ -801,8 +682,6 @@ class PerceptionResultProjection(FrozenModel):
     external_result_id: str = Field(min_length=1)
     accepted_event_ref: str = Field(min_length=1)
     accepted_at: datetime
-
-
 class BudgetSettlement(FrozenModel):
     schema_version: SchemaVersion = "world-v2.1"
     settlement_id: str = Field(min_length=1)
@@ -814,14 +693,11 @@ class BudgetSettlement(FrozenModel):
     previous_cost: int = Field(default=0, ge=0)
     cost_actual: int = Field(ge=0)
     cost_delta: int
-
     @model_validator(mode="after")
     def delta_matches_cost_transition(self) -> BudgetSettlement:
         if self.cost_delta != self.cost_actual - self.previous_cost:
             raise ValueError("cost_delta must equal cost_actual minus previous_cost")
         return self
-
-
 class ActionReconciliation(FrozenModel):
     schema_version: SchemaVersion = "world-v2.1"
     reconciliation_id: str = Field(min_length=1)
@@ -838,8 +714,6 @@ class ActionReconciliation(FrozenModel):
     provider: str = Field(min_length=1)
     provider_ref: str = Field(min_length=1)
     raw_payload_hash: str = Field(min_length=1)
-
-
 class PendingActionSummary(FrozenModel):
     action_id: str = Field(min_length=1)
     kind: str = Field(min_length=1)
@@ -848,16 +722,10 @@ class PendingActionSummary(FrozenModel):
     not_before: datetime | None = None
     expires_at: datetime | None = None
     dependencies: tuple[str, ...] = ()
-
-
 class PlatformActionStatusProjection(PendingActionSummary):
     target: str = Field(min_length=1)
-
-
 class DiagnosticActionProjection(PendingActionSummary):
     pass
-
-
 class ProjectionSystemHealth(FrozenModel):
     status: Literal["ok", "degraded", "rebuilding"] = "ok"
     reducer_bundle_version: str | None = None
@@ -870,8 +738,6 @@ class ProjectionSystemHealth(FrozenModel):
     pending_external_result_count: int | None = Field(default=None, ge=0)
     reconciliation_count: int | None = Field(default=None, ge=0)
     unavailable_slices: tuple[str, ...] = ()
-
-
 class ProjectionSliceWindow(FrozenModel):
     slice_name: str = Field(min_length=1)
     total_active: int = Field(ge=0)
@@ -882,7 +748,6 @@ class ProjectionSliceWindow(FrozenModel):
     authority_query_ref: str | None = None
     ordering_policy: str = Field(min_length=1)
     retention_policy_version: str = Field(min_length=1)
-
     @model_validator(mode="after")
     def returned_items_do_not_exceed_total(self) -> ProjectionSliceWindow:
         if self.returned_count > self.total_active:
@@ -894,77 +759,46 @@ class ProjectionSliceWindow(FrozenModel):
         if self.availability == "available" and self.unavailable_reason is not None:
             raise ValueError("available slice cannot have an unavailable reason")
         return self
-
-
 class PlatformProjectionView(FrozenModel):
     view_kind: Literal["platform"] = "platform"
     action_statuses: tuple[PlatformActionStatusProjection, ...] = ()
     slice_windows: tuple[ProjectionSliceWindow, ...] = ()
-
-
 class OperatorProjectionView(FrozenModel):
     view_kind: Literal["operator"] = "operator"
     pending_actions: tuple[DiagnosticActionProjection, ...] = ()
     system_health: ProjectionSystemHealth = Field(default_factory=ProjectionSystemHealth)
     debug_observation_refs: tuple[str, ...] = ()
     slice_windows: tuple[ProjectionSliceWindow, ...] = ()
-
-
 class PublicSituationProjection(FrozenModel):
     location_ref: str | None = None
     activity: str | None = None
     activity_phase: str | None = None
     attention: str | None = None
     visible_status: str | None = None
-
-
 class PublicAffectProjection(FrozenModel):
     display_state: str | None = None
     intensity_band: Literal["subtle", "noticeable", "strong"] | None = None
-
-
 class RoomProjectionView(FrozenModel):
     view_kind: Literal["room"] = "room"
     situation: PublicSituationProjection = Field(default_factory=PublicSituationProjection)
     affect_display: PublicAffectProjection = Field(default_factory=PublicAffectProjection)
     approved_media_refs: tuple[str, ...] = ()
-
-
 class PublicAgendaProjection(FrozenModel):
-    """One already-accepted, externally displayable future activity.
-
-    This is deliberately not a calendar record: it has no plan identifier,
-    participant, location, evidence, rationale, or closing time.  The
-    dashboard adapter later maps ``activity`` to a shipped public label.
-    """
-
     activity: str = Field(min_length=1)
     status: Literal["scheduled", "active"]
     starts_at: datetime
-
-
 class DashboardPublicProjectionView(FrozenModel):
-    """Fixed public facts consumed only by the Dashboard DTO compiler."""
-
     view_kind: Literal["dashboard_public"] = "dashboard_public"
     situation: PublicSituationProjection = Field(default_factory=PublicSituationProjection)
     agenda: tuple[PublicAgendaProjection, ...] = ()
-    # There is intentionally no generic free-text notice channel.  New notice
-    # kinds must first gain a separately accepted, public world projection.
     notice_kinds: tuple[str, ...] = ()
-
-
 class NamedCount(FrozenModel):
     name: str = Field(min_length=1)
     count: int = Field(ge=0)
-
-
 class EvaluatorProjectionView(FrozenModel):
     view_kind: Literal["evaluator"] = "evaluator"
     redacted_trace_refs: tuple[str, ...] = ()
     action_state_counts: tuple[NamedCount, ...] = ()
-
-
 ViewerProjection = (
     PlatformProjectionView
     | OperatorProjectionView
@@ -972,8 +806,6 @@ ViewerProjection = (
     | DashboardPublicProjectionView
     | EvaluatorProjectionView
 )
-
-
 class WorldProjection(FrozenModel):
     schema_version: SchemaVersion = "world-v2.1"
     world_id: str
@@ -989,8 +821,6 @@ class WorldProjection(FrozenModel):
     semantic_hash: str | None = Field(default=None, min_length=64, max_length=64)
     logical_time: datetime | None = None
     view: ViewerProjection = Field(discriminator="view_kind")
-
-
 class CommittedWorldEventRef(FrozenModel):
     event_id: str = Field(min_length=1)
     event_type: str = Field(min_length=1)
@@ -998,8 +828,6 @@ class CommittedWorldEventRef(FrozenModel):
     payload_hash: str = Field(min_length=64, max_length=64)
     logical_time: datetime
     continuation_refs: tuple[str, ...] = ()
-
-
 class ClockTransitionProjection(FrozenModel):
     clock_event_ref: str = Field(min_length=1)
     computed_world_revision: int = Field(ge=1)
@@ -1008,19 +836,14 @@ class ClockTransitionProjection(FrozenModel):
     logical_time_to: datetime
     installed_policy_version: str = Field(min_length=1)
     installed_policy_digest: str = Field(min_length=64, max_length=64)
-
     @model_validator(mode="after")
     def interval_is_forward(self) -> ClockTransitionProjection:
         if self.logical_time_to <= self.logical_time_from:
             raise ValueError("clock transition interval must move forward")
         return self
-
-
 class OperatorObservationRef(FrozenModel):
     observation_id: str = Field(min_length=1)
     observation_hash: str = Field(min_length=64, max_length=64)
-
-
 class MessageObservationRef(FrozenModel):
     observation_id: str = Field(min_length=1)
     source: str = Field(min_length=1)
@@ -1028,23 +851,15 @@ class MessageObservationRef(FrozenModel):
     content_payload_hash: str = Field(min_length=1)
     event_payload_hash: str = Field(min_length=64, max_length=64)
     world_revision: int = Field(ge=1)
-    # Optional only so persisted <= .11 reducer states remain decodable during
-    # verified migration. New observations always retain the full envelope.
     actor: str | None = None
     channel: str | None = None
     payload_ref: str | None = None
-    # Reducer .54 retains only the normalized text digest needed to re-prove
-    # exact-span source closure without exposing message text in projections.
     normalized_text_hash: str | None = Field(
         default=None,
         pattern=r"^sha256:[0-9a-f]{64}$",
     )
-    # Reply routing is a host-bound coordinate, distinct from the message
-    # actor (for example ``user:*`` vs ``conversation:qq:c2c:*``).
     reply_context_present: bool = False
     reply_target: str | None = Field(default=None, min_length=1)
-
-
 class AcceptanceDecisionRef(FrozenModel):
     proposal_id: str = Field(min_length=1)
     evaluated_world_revision: int = Field(ge=0)
@@ -1076,7 +891,6 @@ class AcceptanceDecisionRef(FrozenModel):
     manifest_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     acceptance_event_ref: str | None = None
     acceptance_event_payload_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
-
     @model_validator(mode="after")
     def accepted_decision_has_a_complete_change(self) -> AcceptanceDecisionRef:
         if self.status == "accepted" and (
@@ -1099,11 +913,7 @@ class AcceptanceDecisionRef(FrozenModel):
         if self.manifest_version is not None and any(value is None for value in manifest_fields):
             raise ValueError("manifest-backed decision requires complete manifest audit")
         return self
-
-
 class InteractionActProposalProjection(FrozenModel):
-    """Pending, audit-bound proposal for one generic interaction-act transition."""
-
     proposal_id: str = Field(min_length=1, max_length=256)
     proposal_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     change_id: str = Field(min_length=1, max_length=256)
@@ -1113,11 +923,7 @@ class InteractionActProposalProjection(FrozenModel):
     mutation: InteractionActMutation
     recorded_event_ref: str = Field(min_length=1)
     recorded_event_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
-
 class MinimalReplyManifestRef(FrozenModel):
-    """Durable authority record for one isolated ordinary-reply acceptance."""
-
     acceptance_id: str = Field(min_length=1)
     proposal_id: str = Field(min_length=1)
     proposal_event_ref: str = Field(min_length=1)
@@ -1142,11 +948,7 @@ class MinimalReplyManifestRef(FrozenModel):
     acceptance_event_ref: str = Field(min_length=1)
     acceptance_event_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     recorded_at_world_revision: int = Field(ge=1)
-
-
 class ExpressionPlanManifestBeatRef(FrozenModel):
-    """Projection-safe copy of one immutable accepted multi-beat triple."""
-
     beat_id: str = Field(min_length=1)
     payload_ref: str = Field(min_length=1)
     payload_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
@@ -1169,11 +971,7 @@ class ExpressionPlanManifestBeatRef(FrozenModel):
     reservation_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     action: Action
     action_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
-
 class ResponseExpectationAuthority(FrozenModel):
-    """Accepted permission to reconsider contact after a genuinely invited response."""
-
     source_plan_id: str = Field(min_length=1)
     source_beat_id: str = Field(min_length=1)
     hoped_response: str = Field(min_length=1, max_length=128)
@@ -1184,33 +982,23 @@ class ResponseExpectationAuthority(FrozenModel):
     delivery_requirement: Literal["provider_accepted_or_delivered", "confirmed_delivered"] = (
         "provider_accepted_or_delivered"
     )
-
     @model_validator(mode="after")
     def window_is_bounded(self) -> "ResponseExpectationAuthority":
         if self.expires_at <= self.not_before:
             raise ValueError("response expectation expiry must follow opening")
         return self
-
-
 class RevisitIntentionAuthority(FrozenModel):
-    """Accepted leftover she asked to return to, using a wait she declared."""
-
     source_plan_id: str = Field(min_length=1)
     source_beat_id: str = Field(min_length=1)
     thought: str = Field(min_length=1, max_length=160)
     not_before: datetime
     expires_at: datetime
-
     @model_validator(mode="after")
     def window_is_bounded(self) -> "RevisitIntentionAuthority":
         if self.expires_at <= self.not_before:
             raise ValueError("revisit expiry must follow opening")
         return self
-
-
 class ResponseExpectationAssessedPayload(FrozenModel):
-    """One inbound cognition's source-bound interpretation of an open hope."""
-
     assessment_id: str = Field(min_length=1)
     source_plan_id: str = Field(min_length=1)
     source_acceptance_event_ref: str = Field(min_length=1)
@@ -1219,16 +1007,10 @@ class ResponseExpectationAssessedPayload(FrozenModel):
     status: Literal["fulfilled", "superseded", "still_pending", "uncertain"]
     reason: str = Field(min_length=1, max_length=240)
     assessed_at: datetime
-
-
 class ResponseExpectationAssessmentProjection(ResponseExpectationAssessedPayload):
     event_ref: str = Field(min_length=1)
     world_revision: int = Field(ge=1)
-
-
 class ExpressionPlanManifestRef(FrozenModel):
-    """Durable authority for one generic accepted expression plan."""
-
     acceptance_id: str = Field(min_length=1)
     proposal_id: str = Field(min_length=1)
     proposal_event_ref: str = Field(min_length=1)
@@ -1260,7 +1042,6 @@ class ExpressionPlanManifestRef(FrozenModel):
     )
     social_commitment_id: str | None = None
     social_commitment_payload_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
-
     @model_validator(mode="after")
     def social_authority_is_complete_or_absent(self) -> "ExpressionPlanManifestRef":
         values = (
@@ -1275,8 +1056,6 @@ class ExpressionPlanManifestRef(FrozenModel):
         ):
             raise ValueError("social expression authority coordinates are partial")
         return self
-
-
 class StoredMessagePayloadProjection(FrozenModel):
     acceptance_id: str = Field(min_length=1)
     proposal_id: str = Field(min_length=1)
@@ -1286,11 +1065,7 @@ class StoredMessagePayloadProjection(FrozenModel):
     content_type: str = Field(min_length=1, max_length=128)
     event_ref: str = Field(min_length=1)
     event_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
-
 class ExpressionPayloadDescriptorProjection(FrozenModel):
-    """Ledger authority permitting an opaque expression sidecar read."""
-
     acceptance_id: str = Field(min_length=1)
     proposal_id: str = Field(min_length=1)
     payload_ref: str = Field(min_length=1)
@@ -1300,16 +1075,7 @@ class ExpressionPayloadDescriptorProjection(FrozenModel):
     payload_kind: Literal["referenced", "inline_encrypted"]
     event_ref: str = Field(min_length=1)
     event_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
-
 class LifeContentDescriptorProjection(FrozenModel):
-    """Ledger-visible authority that permits a sidecar text read.
-
-    The descriptor is deliberately separate from both the text store and the
-    lived-world source.  Its event cursor makes historical Context replay
-    deterministic even when the append-only sidecar already contains bytes.
-    """
-
     content_id: str = Field(min_length=1)
     content_kind: Literal[
         "occurrence_result",
@@ -1329,8 +1095,6 @@ class LifeContentDescriptorProjection(FrozenModel):
     descriptor_event_ref: str = Field(min_length=1)
     descriptor_world_revision: int = Field(ge=1)
     descriptor_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
-
 class ExpressionPlanProjection(FrozenModel):
     acceptance_id: str = Field(min_length=1)
     proposal_id: str = Field(min_length=1)
@@ -1340,8 +1104,6 @@ class ExpressionPlanProjection(FrozenModel):
     event_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     state: Literal["authorized", "completed", "terminated"] = "authorized"
     history: tuple["ExpressionPlanLifecycleEntry", ...] = ()
-
-
 class ExpressionPlanLifecycleEntry(FrozenModel):
     state: Literal["authorized", "completed", "terminated"]
     event_ref: str = Field(min_length=1)
@@ -1353,7 +1115,6 @@ class ExpressionPlanLifecycleEntry(FrozenModel):
     terminal_disposition: (
         Literal["failed", "unknown", "cancelled", "expired", "superseded"] | None
     ) = None
-
     @model_validator(mode="after")
     def completed_entry_has_terminal_receipt(self) -> "ExpressionPlanLifecycleEntry":
         if self.state == "completed" and (
@@ -1371,8 +1132,6 @@ class ExpressionPlanLifecycleEntry(FrozenModel):
         if self.state == "completed" and self.terminal_disposition is not None:
             raise ValueError("completed expression plan history cannot be terminated")
         return self
-
-
 class ExpressionBeatProjection(FrozenModel):
     acceptance_id: str = Field(min_length=1)
     proposal_id: str = Field(min_length=1)
@@ -1392,8 +1151,6 @@ class ExpressionBeatProjection(FrozenModel):
     event_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     state: Literal["authorized", "settled", "terminated"] = "authorized"
     history: tuple["ExpressionBeatLifecycleEntry", ...] = ()
-
-
 class ExpressionBeatLifecycleEntry(FrozenModel):
     state: Literal["authorized", "settled", "terminated"]
     event_ref: str = Field(min_length=1)
@@ -1405,7 +1162,6 @@ class ExpressionBeatLifecycleEntry(FrozenModel):
     terminal_disposition: (
         Literal["failed", "unknown", "cancelled", "expired", "superseded"] | None
     ) = None
-
     @model_validator(mode="after")
     def settled_entry_has_terminal_receipt(self) -> "ExpressionBeatLifecycleEntry":
         if self.state == "settled" and (
@@ -1423,27 +1179,15 @@ class ExpressionBeatLifecycleEntry(FrozenModel):
         if self.state == "settled" and self.terminal_disposition is not None:
             raise ValueError("settled expression beat history cannot be plan-terminated")
         return self
-
-
 class ProposalRevisionRef(FrozenModel):
     proposal_id: str = Field(min_length=1)
     evaluated_world_revision: int = Field(ge=0)
     proposal_event_ref: str | None = Field(default=None, min_length=1)
     proposal_event_payload_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     proposed_change_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
-    # P1 media selection persists this alongside the generic proposal audit
-    # coordinates, so Acceptance can replay-check the exact selected shape.
     selection_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
-    # P1 media-selection coordinates are optional for historical/general
-    # proposals, but let mechanical terminal outcomes prove which aggregate
-    # the preceding deliberation was allowed to close.
     candidate_id: str | None = Field(default=None, min_length=1, max_length=256)
     expected_candidate_revision: int | None = Field(default=None, ge=1)
-    # The logical time she authored this media selection.  Media-selection
-    # proposals are DELIBERATION-class, so their event never enters
-    # ``committed_world_event_refs``; without this the conversational send
-    # window has no clock for her decision and falls back to the age of the
-    # photographed moment, which closes the window before she can ever send.
     decided_at: datetime | None = None
     trigger_ref: str | None = Field(default=None, min_length=1, max_length=512)
     source_evidence_ref: str | None = Field(default=None, min_length=1, max_length=512)
@@ -1454,7 +1198,6 @@ class ProposalRevisionRef(FrozenModel):
     continuation_intent_ref: str | None = Field(default=None, min_length=1, max_length=512)
     continuation_payload_ref: str | None = Field(default=None, min_length=1, max_length=512)
     continuation_payload_hash: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
-
     @model_validator(mode="after")
     def persisted_event_coordinates_are_complete(self) -> "ProposalRevisionRef":
         if (self.proposal_event_ref is None) != (self.proposal_event_payload_hash is None):
@@ -1477,36 +1220,27 @@ class ProposalRevisionRef(FrozenModel):
         ):
             raise ValueError("proposal revision continuation coordinates are incomplete")
         return self
-
-
 class DueWindow(FrozenModel):
     opens_at: datetime
     closes_at: datetime
-
     @model_validator(mode="after")
     def closes_after_opening(self) -> DueWindow:
         if self.closes_at <= self.opens_at:
             raise ValueError("due window must close after it opens")
         return self
-
-
 class CharacterCoreImmutableIdentity(FrozenModel):
     canonical_identity_refs: tuple[str, ...] = Field(min_length=1)
     continuity_anchor_refs: tuple[str, ...] = Field(min_length=1)
-
     @model_validator(mode="after")
     def refs_are_unique(self) -> CharacterCoreImmutableIdentity:
         refs = (*self.canonical_identity_refs, *self.continuity_anchor_refs)
         if len(refs) != len(set(refs)):
             raise ValueError("character core identity refs must be unique")
         return self
-
-
 class CharacterCoreOperatorGoverned(FrozenModel):
     role_refs: tuple[str, ...] = ()
     non_negotiable_value_refs: tuple[str, ...] = ()
     hard_boundary_refs: tuple[str, ...] = ()
-
     @model_validator(mode="after")
     def refs_are_canonical(self) -> CharacterCoreOperatorGoverned:
         for refs in (
@@ -1517,8 +1251,6 @@ class CharacterCoreOperatorGoverned(FrozenModel):
             if tuple(sorted(refs)) != refs or len(refs) != len(set(refs)):
                 raise ValueError("character core operator refs must be sorted and unique")
         return self
-
-
 CHARACTER_CORE_COORDINATE_CATALOG_VERSION = "character-core-coordinate-catalog.1"
 CHARACTER_CORE_TRAIT_AXES = (
     "agreeableness",
@@ -1566,8 +1298,6 @@ CHARACTER_CORE_COORDINATE_CATALOG_DIGEST = hashlib.sha256(
         separators=(",", ":"),
     ).encode()
 ).hexdigest()
-
-
 class CharacterCoreAxis(FrozenModel):
     axis_code: Literal[
         "agreeableness",
@@ -1581,8 +1311,6 @@ class CharacterCoreAxis(FrozenModel):
         "warmth",
     ]
     value_bp: int = Field(ge=0, le=10_000)
-
-
 class CharacterCoreValuePriority(FrozenModel):
     value_ref: Literal[
         "value:autonomy",
@@ -1593,8 +1321,6 @@ class CharacterCoreValuePriority(FrozenModel):
         "value:reciprocity",
     ]
     priority_bp: int = Field(ge=0, le=10_000)
-
-
 class CharacterCoreSlowEvolving(FrozenModel):
     coordinate_catalog_version: Literal["character-core-coordinate-catalog.1"]
     coordinate_catalog_digest: str = Field(min_length=64, max_length=64)
@@ -1614,7 +1340,6 @@ class CharacterCoreSlowEvolving(FrozenModel):
     attachment_tendency: Literal["guarded", "balanced", "connection_seeking"]
     conflict_style: Literal["avoidant", "deliberative", "direct"]
     privacy_tendency: Literal["open", "selective", "reserved"]
-
     @model_validator(mode="after")
     def coordinates_are_canonical(self) -> CharacterCoreSlowEvolving:
         if self.coordinate_catalog_digest != CHARACTER_CORE_COORDINATE_CATALOG_DIGEST:
@@ -1630,12 +1355,8 @@ class CharacterCoreSlowEvolving(FrozenModel):
         ) != len(set(self.preference_refs)):
             raise ValueError("character preferences must be sorted and unique")
         return self
-
-
 CharacterCoreEvidenceSourceKind = Literal["fact", "experience"]
 CharacterCoreEvidencePolarity = Literal["supporting", "contradicting"]
-
-
 class CharacterCoreEvidenceBinding(FrozenModel):
     source_kind: CharacterCoreEvidenceSourceKind
     source_id: str = Field(min_length=1)
@@ -1649,21 +1370,17 @@ class CharacterCoreEvidenceBinding(FrozenModel):
     trigger_kind: str = Field(min_length=1)
     observed_from: datetime
     observed_to: datetime
-
     @field_validator("observed_from", "observed_to")
     @classmethod
     def observation_times_are_aware(cls, value: datetime) -> datetime:
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("character evidence observation time must be timezone-aware")
         return value
-
     @model_validator(mode="after")
     def window_is_ordered(self) -> CharacterCoreEvidenceBinding:
         if self.observed_to < self.observed_from:
             raise ValueError("character evidence source window is reversed")
         return self
-
-
 def character_core_evidence_authority_id(binding: CharacterCoreEvidenceBinding) -> str:
     material = {
         "source_kind": binding.source_kind,
@@ -1677,8 +1394,6 @@ def character_core_evidence_authority_id(binding: CharacterCoreEvidenceBinding) 
     return hashlib.sha256(
         json.dumps(material, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 class CharacterCoreEvidenceWindow(FrozenModel):
     opens_at: datetime
     closes_at: datetime
@@ -1690,14 +1405,12 @@ class CharacterCoreEvidenceWindow(FrozenModel):
     privacy_floor: PrivacyClass
     policy_version: str = Field(min_length=1)
     evidence_digest: str = Field(min_length=64, max_length=64)
-
     @field_validator("opens_at", "closes_at")
     @classmethod
     def window_times_are_aware(cls, value: datetime) -> datetime:
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("character evidence window time must be timezone-aware")
         return value
-
     @model_validator(mode="after")
     def summary_is_derived(self) -> CharacterCoreEvidenceWindow:
         if self.closes_at < self.opens_at:
@@ -1731,22 +1444,16 @@ class CharacterCoreEvidenceWindow(FrozenModel):
         if self.evidence_digest != expected:
             raise ValueError("character evidence digest does not match exact sources")
         return self
-
-
 class CharacterCoreValues(FrozenModel):
     immutable_identity: CharacterCoreImmutableIdentity
     operator_governed: CharacterCoreOperatorGoverned
     slow_evolving: CharacterCoreSlowEvolving
     privacy_class: PrivacyClass
-
-
 class CharacterCoreOrigin(FrozenModel):
     change_id: str = Field(min_length=1)
     transition_id: str = Field(min_length=1)
     policy_refs: tuple[str, ...] = Field(min_length=1)
     accepted_event_ref: str = Field(min_length=1)
-
-
 def character_core_semantic_fingerprint(
     *, core_id: str, actor_ref: str, values: CharacterCoreValues, policy_refs: tuple[str, ...]
 ) -> str:
@@ -1759,8 +1466,6 @@ def character_core_semantic_fingerprint(
     return hashlib.sha256(
         json.dumps(material, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 class CharacterCoreProjection(FrozenModel):
     core_id: str = Field(min_length=1)
     actor_ref: str = Field(min_length=1)
@@ -1770,14 +1475,12 @@ class CharacterCoreProjection(FrozenModel):
     origin: CharacterCoreOrigin
     created_at: datetime
     updated_at: datetime
-
     @field_validator("created_at", "updated_at")
     @classmethod
     def chronology_times_are_aware(cls, value: datetime) -> datetime:
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("character core chronology must be timezone-aware")
         return value
-
     @model_validator(mode="after")
     def fingerprint_is_exact(self) -> CharacterCoreProjection:
         if self.updated_at < self.created_at:
@@ -1790,8 +1493,6 @@ class CharacterCoreProjection(FrozenModel):
         ):
             raise ValueError("character core semantic fingerprint is invalid")
         return self
-
-
 class CharacterCoreOperatorAuthorityBinding(FrozenModel):
     authority_id: str = Field(min_length=1)
     authority_revision: int = Field(ge=1)
@@ -1802,16 +1503,12 @@ class CharacterCoreOperatorAuthorityBinding(FrozenModel):
     authority_values_hash: str = Field(min_length=64, max_length=64)
     authority_policy_digest: str = Field(min_length=64, max_length=64)
     authorization_contract: Literal["deployment-actor-authority:character-core.1"]
-
-
 CharacterCoreFieldClass = Literal[
     "immutable_identity", "operator_governed", "privacy_class", "slow_evolving"
 ]
 CharacterCoreAuthorityLane = Literal[
     "operator_initialize", "operator_revision", "longitudinal_evolution", "compensation"
 ]
-
-
 class CharacterCoreTransitionProjection(FrozenModel):
     transition_id: str = Field(min_length=1)
     core_id: str = Field(min_length=1)
@@ -1830,15 +1527,12 @@ class CharacterCoreTransitionProjection(FrozenModel):
     accepted_event_ref: str = Field(min_length=1)
     accepted_at: datetime
     compensates_transition_id: str | None = None
-
     @field_validator("accepted_at")
     @classmethod
     def accepted_time_is_aware(cls, value: datetime) -> datetime:
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("character core transition time must be timezone-aware")
         return value
-
-
 class CharacterCoreProposedMutation(FrozenModel):
     event_type: Literal[
         "CharacterCoreInitialized",
@@ -1846,7 +1540,6 @@ class CharacterCoreProposedMutation(FrozenModel):
         "CharacterCoreRevisionCompensated",
     ]
     payload_json: str = Field(min_length=2)
-
     @model_validator(mode="after")
     def payload_is_canonical(self) -> CharacterCoreProposedMutation:
         decoded = json.loads(self.payload_json)
@@ -1857,8 +1550,6 @@ class CharacterCoreProposedMutation(FrozenModel):
         ):
             raise ValueError("character core mutation payload must be canonical")
         return self
-
-
 class CharacterCoreProposalProjection(FrozenModel):
     proposal_id: str = Field(min_length=1)
     proposal_kind: Literal["character_core_revision"] = "character_core_revision"
@@ -1873,7 +1564,6 @@ class CharacterCoreProposalProjection(FrozenModel):
     evidence_refs: tuple[EvidenceRef, ...] = Field(min_length=1)
     policy_refs: tuple[str, ...] = Field(min_length=1)
     proposed_mutation: CharacterCoreProposedMutation
-
     @model_validator(mode="after")
     def transition_matches_event(self) -> CharacterCoreProposalProjection:
         expected = {
@@ -1884,11 +1574,7 @@ class CharacterCoreProposalProjection(FrozenModel):
         if self.proposed_mutation.event_type != expected:
             raise ValueError("character core proposal transition does not match event")
         return self
-
-
 FactCardinality = Literal["single", "set"]
-
-
 class FactAssertionBinding(FrozenModel):
     source_kind: Literal["observed_message", "operator_observation"]
     source_ref: str = Field(min_length=1)
@@ -1897,7 +1583,6 @@ class FactAssertionBinding(FrozenModel):
     channel: str | None = Field(default=None, min_length=1)
     payload_ref: str | None = Field(default=None, min_length=1)
     content_payload_hash: str = Field(min_length=64, max_length=64)
-
     @model_validator(mode="after")
     def source_shape_is_closed(self) -> FactAssertionBinding:
         retained = (self.actor_ref, self.channel, self.payload_ref)
@@ -1908,8 +1593,6 @@ class FactAssertionBinding(FrozenModel):
         ):
             raise ValueError("operator fact assertion cannot claim unretained envelope fields")
         return self
-
-
 class FactValues(FrozenModel):
     subject_ref: str = Field(min_length=1)
     predicate_code: str = Field(min_length=1)
@@ -1927,7 +1610,6 @@ class FactValues(FrozenModel):
         Literal["user_request", "source_retracted", "privacy_revoked", "invalid"] | None
     ) = None
     withdrawal_evidence_ref: str | None = None
-
     @model_validator(mode="after")
     def evidence_and_lifecycle_are_explicit(self) -> FactValues:
         if self.conflict_key != fact_conflict_key(
@@ -1949,15 +1631,11 @@ class FactValues(FrozenModel):
         ):
             raise ValueError("active fact cannot carry withdrawal settlement")
         return self
-
-
 class FactOrigin(FrozenModel):
     change_id: str = Field(min_length=1)
     transition_id: str = Field(min_length=1)
     policy_refs: tuple[str, ...] = Field(min_length=1)
     accepted_event_ref: str = Field(min_length=1)
-
-
 def fact_conflict_key(*, subject_ref: str, predicate_code: str) -> str:
     material = json.dumps(
         {"subject_ref": subject_ref, "predicate_code": predicate_code},
@@ -1966,8 +1644,6 @@ def fact_conflict_key(*, subject_ref: str, predicate_code: str) -> str:
         separators=(",", ":"),
     )
     return f"fact-slot:{hashlib.sha256(material.encode()).hexdigest()}"
-
-
 def fact_semantic_fingerprint(
     *,
     subject_ref: str,
@@ -2003,8 +1679,6 @@ def fact_semantic_fingerprint(
     return hashlib.sha256(
         json.dumps(material, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 class FactProjection(FrozenModel):
     fact_id: str = Field(min_length=1)
     entity_revision: int = Field(ge=1)
@@ -2013,7 +1687,6 @@ class FactProjection(FrozenModel):
     origin: FactOrigin
     committed_at: datetime
     updated_at: datetime
-
     @model_validator(mode="after")
     def fingerprint_matches_authority(self) -> FactProjection:
         expected = fact_semantic_fingerprint(
@@ -2029,8 +1702,6 @@ class FactProjection(FrozenModel):
         if self.semantic_fingerprint != expected:
             raise ValueError("fact semantic fingerprint does not match authority")
         return self
-
-
 class FactTransitionProjection(FrozenModel):
     transition_id: str = Field(min_length=1)
     fact_id: str = Field(min_length=1)
@@ -2044,7 +1715,6 @@ class FactTransitionProjection(FrozenModel):
     accepted_event_ref: str = Field(min_length=1)
     accepted_at: datetime
     compensates_transition_id: str | None = None
-
     @model_validator(mode="after")
     def compensation_target_shape_is_explicit(self) -> FactTransitionProjection:
         if self.operation == "compensate" and not self.compensates_transition_id:
@@ -2052,14 +1722,11 @@ class FactTransitionProjection(FrozenModel):
         if self.operation != "compensate" and self.compensates_transition_id is not None:
             raise ValueError("ordinary fact history cannot carry a compensation target")
         return self
-
-
 class FactProposedMutation(FrozenModel):
     event_type: Literal[
         "FactCommitted", "FactCorrected", "FactWithdrawn", "FactCorrectionCompensated"
     ]
     payload_json: str = Field(min_length=2)
-
     @model_validator(mode="after")
     def payload_is_canonical(self) -> FactProposedMutation:
         decoded = json.loads(self.payload_json)
@@ -2071,8 +1738,6 @@ class FactProposedMutation(FrozenModel):
         ):
             raise ValueError("fact mutation payload must use canonical JSON")
         return self
-
-
 class FactProposalProjection(FrozenModel):
     proposal_id: str = Field(min_length=1)
     proposal_kind: Literal["fact_transition"] = "fact_transition"
@@ -2087,7 +1752,6 @@ class FactProposalProjection(FrozenModel):
     evidence_refs: tuple[EvidenceRef, ...] = Field(min_length=1)
     policy_refs: tuple[str, ...] = Field(min_length=1)
     proposed_mutation: FactProposedMutation
-
     @model_validator(mode="after")
     def transition_matches_event(self) -> FactProposalProjection:
         expected = {
@@ -2099,11 +1763,7 @@ class FactProposalProjection(FrozenModel):
         if self.proposed_mutation.event_type != expected:
             raise ValueError("fact proposal transition does not match event")
         return self
-
-
 class LegacyExperienceEvidenceRef(FrozenModel):
-    """Wide reader for pre-A2 evidence that was not revision/hash pinned."""
-
     ref_id: str = Field(min_length=1)
     evidence_type: Literal[
         "committed_fact",
@@ -2126,8 +1786,6 @@ class LegacyExperienceEvidenceRef(FrozenModel):
     ]
     source_world_revision: int | None = Field(default=None, ge=1)
     immutable_hash: str | None = Field(default=None, min_length=64, max_length=64)
-
-
 class LegacyExperienceProjection(FrozenModel):
     authority_contract_version: Literal["legacy-unverified"] = "legacy-unverified"
     experience_id: str = Field(min_length=1)
@@ -2141,7 +1799,6 @@ class LegacyExperienceProjection(FrozenModel):
     result_refs: tuple[str, ...] = ()
     privacy_class: PrivacyClass
     status: Literal["legacy-unverified"] = "legacy-unverified"
-
     @model_validator(mode="after")
     def experience_has_settled_origin(self) -> LegacyExperienceProjection:
         if self.occurred_to < self.occurred_from:
@@ -2162,8 +1819,6 @@ class LegacyExperienceProjection(FrozenModel):
         ):
             raise ValueError("experience requires evidence of something that occurred")
         return self
-
-
 class ExperienceOccurrenceSettlementBinding(FrozenModel):
     source_kind: Literal["occurrence_settlement"] = "occurrence_settlement"
     authority_event_ref: str = Field(min_length=1)
@@ -2174,8 +1829,6 @@ class ExperienceOccurrenceSettlementBinding(FrozenModel):
     result_id: str = Field(min_length=1)
     result_payload_ref: str = Field(min_length=1)
     result_payload_hash: str = Field(min_length=1)
-
-
 class ExperienceExecutionReceiptBinding(FrozenModel):
     source_kind: Literal["execution_receipt"] = "execution_receipt"
     receipt_id: str = Field(min_length=1)
@@ -2185,46 +1838,32 @@ class ExperienceExecutionReceiptBinding(FrozenModel):
     result_id: str = Field(min_length=1)
     observed_state: Literal["delivered", "failed", "cancelled", "expired", "unknown"]
     raw_payload_hash: str = Field(min_length=1)
-
-
 class ExperienceWorldLifeResponseBinding(FrozenModel):
-    """One experience, with independent World and character authorship proofs."""
-
     source_kind: Literal["world_life_response"] = "world_life_response"
     settlement: ExperienceOccurrenceSettlementBinding
     response_event_ref: str = Field(min_length=1)
     response_world_revision: int = Field(ge=1)
     response_payload_hash: str = Field(min_length=64, max_length=64)
     response: CharacterLifeResponseRecordedPayload
-
-
 ExperienceSourceBinding = (
     ExperienceOccurrenceSettlementBinding
     | ExperienceExecutionReceiptBinding
     | ExperienceWorldLifeResponseBinding
 )
-
-
 def experience_source_identity(binding: ExperienceSourceBinding) -> tuple[str, str]:
-    """A composite cannot duplicate its settlement under another wrapper."""
     if isinstance(binding, ExperienceWorldLifeResponseBinding):
         binding = binding.settlement
     if isinstance(binding, ExperienceOccurrenceSettlementBinding):
         return (binding.source_kind, binding.authority_event_ref)
     return (binding.source_kind, binding.receipt_id)
-
-
 class ExperienceValues(FrozenModel):
     summary_ref: str = Field(min_length=1)
     summary_payload_hash: str = Field(min_length=64, max_length=64)
     occurred_from: datetime
     occurred_to: datetime
     participant_refs: tuple[str, ...] = Field(min_length=1)
-    # Exactly one source unit: either legacy authority or one paired World /
-    # character source. A pair is not permission to combine unrelated events.
     source_bindings: tuple[ExperienceSourceBinding, ...] = Field(min_length=1, max_length=1)
     privacy_class: PrivacyClass
-
     @model_validator(mode="after")
     def sources_and_window_are_closed(self) -> ExperienceValues:
         if self.occurred_to < self.occurred_from:
@@ -2235,15 +1874,11 @@ class ExperienceValues(FrozenModel):
         if len(identities) != len(set(identities)):
             raise ValueError("experience source identities must be unique")
         return self
-
-
 class ExperienceOrigin(FrozenModel):
     change_id: str = Field(min_length=1)
     transition_id: str = Field(min_length=1)
     policy_refs: tuple[str, ...] = Field(min_length=1)
     accepted_event_ref: str = Field(min_length=1)
-
-
 @immutable_value_cache(maxsize=4096)
 def experience_semantic_fingerprint(
     *, values: ExperienceValues, policy_refs: tuple[str, ...]
@@ -2256,8 +1891,6 @@ def experience_semantic_fingerprint(
         material, ensure_ascii=False, sort_keys=True, separators=(",", ":")
     ).encode()
     return hashlib.sha256(encoded).hexdigest()
-
-
 class ExperienceProjection(FrozenModel):
     experience_id: str = Field(min_length=1)
     entity_revision: Literal[1] = 1
@@ -2266,7 +1899,6 @@ class ExperienceProjection(FrozenModel):
     values: ExperienceValues
     origin: ExperienceOrigin
     status: Literal["committed"] = "committed"
-
     @model_validator(mode="after")
     def fingerprint_matches_immutable_authority(self) -> ExperienceProjection:
         composite = isinstance(self.values.source_bindings[0], ExperienceWorldLifeResponseBinding)
@@ -2278,8 +1910,6 @@ class ExperienceProjection(FrozenModel):
         if self.semantic_fingerprint != expected:
             raise ValueError("experience semantic fingerprint does not match authority")
         return self
-
-
 class ExperienceTransitionProjection(FrozenModel):
     transition_id: str = Field(min_length=1)
     experience_id: str = Field(min_length=1)
@@ -2290,15 +1920,10 @@ class ExperienceTransitionProjection(FrozenModel):
     policy_refs: tuple[str, ...] = Field(min_length=1)
     accepted_event_ref: str = Field(min_length=1)
     accepted_at: datetime
-
-
 ExperienceAuthorityProjection = ExperienceProjection | LegacyExperienceProjection
-
-
 class ExperienceProposedMutation(FrozenModel):
     event_type: Literal["ExperienceCommitted"] = "ExperienceCommitted"
     payload_json: str = Field(min_length=2)
-
     @model_validator(mode="after")
     def payload_is_canonical(self) -> ExperienceProposedMutation:
         decoded = json.loads(self.payload_json)
@@ -2308,8 +1933,6 @@ class ExperienceProposedMutation(FrozenModel):
         if canonical != self.payload_json:
             raise ValueError("experience mutation payload must use canonical JSON")
         return self
-
-
 class ExperienceProposalProjection(FrozenModel):
     proposal_id: str = Field(min_length=1)
     proposal_kind: Literal["experience_transition"] = "experience_transition"
@@ -2324,19 +1947,6 @@ class ExperienceProposalProjection(FrozenModel):
     evidence_refs: tuple[EvidenceRef, ...] = Field(min_length=1)
     policy_refs: tuple[str, ...] = Field(min_length=1)
     proposed_mutation: ExperienceProposedMutation
-
-
-class SituationStateProjection(FrozenModel):
-    location_ref: str | None = None
-    activity: str | None = None
-    activity_phase: str | None = None
-    attention: str | None = None
-    energy: str | None = None
-    current_goal_ref: str | None = None
-    participant_refs: tuple[str, ...] = ()
-    visibility: PrivacyClass = "private"
-
-
 class PlanAuthorityOrigin(FrozenModel):
     transition_id: str = Field(min_length=1)
     accepted_event_type: str = Field(min_length=1)
@@ -2346,8 +1956,6 @@ class PlanAuthorityOrigin(FrozenModel):
     accepted_at: datetime
     authority_projection_hash: str = Field(min_length=64, max_length=64)
     binding_hash: str = Field(min_length=64, max_length=64)
-
-
 def plan_authority_binding_hash(
     *,
     plan_id: str,
@@ -2376,8 +1984,6 @@ def plan_authority_binding_hash(
     return hashlib.sha256(
         json.dumps(material, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 class PlanStateProjection(FrozenModel):
     plan_id: str = Field(min_length=1)
     activity_id: str = Field(min_length=1)
@@ -2396,8 +2002,6 @@ class PlanStateProjection(FrozenModel):
     privacy_class: PrivacyClass = "private"
     owner_actor_ref: str | None = Field(default=None, min_length=1)
     authority_origin: PlanAuthorityOrigin | None = None
-
-
 @immutable_value_cache(maxsize=2048)
 def plan_authority_projection_hash(plan: PlanStateProjection) -> str:
     return hashlib.sha256(
@@ -2408,8 +2012,6 @@ def plan_authority_projection_hash(plan: PlanStateProjection) -> str:
             separators=(",", ":"),
         ).encode()
     ).hexdigest()
-
-
 def validate_plan_authority_state(
     plans: tuple[PlanStateProjection, ...],
     committed_events: tuple[CommittedWorldEventRef, ...],
@@ -2481,11 +2083,7 @@ def validate_plan_authority_state(
         raise ValueError("Plan accepted event refs must be unique")
     if len(transition_ids) != len(set(transition_ids)):
         raise ValueError("Plan authority transition ids must be unique")
-
-
 class NpcSocialVariables(FrozenModel):
-    """One NPC's directional, subjective stance toward another actor."""
-
     trust_bp: int = Field(default=3_000, ge=0, le=10_000)
     closeness_bp: int = Field(default=2_000, ge=0, le=10_000)
     respect_bp: int = Field(default=3_000, ge=0, le=10_000)
@@ -2494,11 +2092,7 @@ class NpcSocialVariables(FrozenModel):
     repair_confidence_bp: int = Field(default=3_000, ge=0, le=10_000)
     friction_bp: int = Field(default=0, ge=0, le=10_000)
     tension_bp: int = Field(default=0, ge=0, le=10_000)
-
-
 class NpcSubjectiveState(FrozenModel):
-    """Compact NPC-owned state; open text remains model-authored sidecar data."""
-
     subject_ref: str = Field(min_length=1)
     inner_state_content_ref: str = Field(min_length=1, max_length=512)
     inner_state_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -2518,7 +2112,6 @@ class NpcSubjectiveState(FrozenModel):
         default=(), max_length=32, exclude_if=lambda value: not value
     )
     evolved_at: datetime
-
     @model_validator(mode="after")
     def refs_and_time_are_canonical(self) -> "NpcSubjectiveState":
         for refs in (
@@ -2547,23 +2140,13 @@ class NpcSubjectiveState(FrozenModel):
         if self.evolved_at.tzinfo is None or self.evolved_at.utcoffset() is None:
             raise ValueError("NPC subjective state time must be timezone-aware")
         return self
-
-
 class NpcPromotionEdge(FrozenModel):
-    """Immutable identity edge created when a provisional person materializes.
-
-    The edge records identity continuity only.  It does not add traits,
-    relationship state, or any authority for future behavior.
-    """
-
     provisional_entity_ref: str = Field(pattern=r"^provisional:npc:")
     stable_npc_ref: str = Field(pattern=r"^npc:")
     origin_settlement_event_ref: str = Field(min_length=1)
     descriptor_content_ref: str = Field(min_length=1)
     descriptor_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     registration_event_ref: str = Field(min_length=1)
-
-
 class NpcProjection(FrozenModel):
     npc_id: str = Field(min_length=1)
     entity_revision: int = Field(ge=1)
@@ -2572,7 +2155,6 @@ class NpcProjection(FrozenModel):
     privacy_class: PrivacyClass
     current_location_ref: str | None = None
     status: Literal["active", "dormant", "departed", "retired"] = "active"
-    # Present only for a provisional NPC materialized by one settled outcome.
     source_event_ref: str | None = Field(default=None, min_length=1)
     effect_descriptor_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     accepted_event_ref: str | None = Field(default=None, min_length=1)
@@ -2585,7 +2167,6 @@ class NpcProjection(FrozenModel):
     subjective_state: NpcSubjectiveState | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-
     @model_validator(mode="after")
     def dynamic_introduction_binding_is_complete(self) -> "NpcProjection":
         if (self.source_event_ref is None) != (self.effect_descriptor_hash is None):
@@ -2609,16 +2190,7 @@ class NpcProjection(FrozenModel):
         ):
             raise ValueError("NPC promotion edge disagrees with reviewed identity binding")
         return self
-
-
 class LifeArcProjection(FrozenModel):
-    """One accepted, long-lived chapter that changes the character's context.
-
-    A Life Arc is not a daily activity and does not claim that every day is
-    about the arc.  While active it contributes durable context tags and a
-    reviewed context pack to downstream deliberation.
-    """
-
     arc_id: str = Field(min_length=1)
     entity_revision: int = Field(ge=1)
     owner_actor_ref: str = Field(min_length=1)
@@ -2641,13 +2213,8 @@ class LifeArcProjection(FrozenModel):
     ends_at: datetime | None = None
     closed_at: datetime | None = None
     source_event_ref: str = Field(min_length=1)
-    # The settled consequence explains why this Arc exists. The accepted
-    # LifeArcChanged event proves which immutable event established or last
-    # updated the current projection image. Reducers fill this derived binding
-    # even when replaying an older payload that predates the field.
     accepted_event_ref: str | None = Field(default=None, min_length=1)
     privacy_class: PrivacyClass
-
     @model_validator(mode="after")
     def lifecycle_is_consistent(self) -> "LifeArcProjection":
         if self.context_tags != tuple(sorted(set(self.context_tags))):
@@ -2668,25 +2235,7 @@ class LifeArcProjection(FrozenModel):
         if self.closed_at is not None and self.closed_at < self.started_at:
             raise ValueError("Life Arc cannot close before it starts")
         return self
-
-
 class AspirationProjection(FrozenModel):
-    """One character-owned direction: no due window and no mechanical rot.
-
-    An aspiration is deliberately *not* a Private Commitment.  Commitments are
-    dated responsibilities whose clock reducer forces open → due → broken at a
-    deadline; an aspiration ("明年毕业想去日本玩") has no deadline and never
-    expires mechanically.  It only ever moves through reinforcement (related
-    lived material touched it again), quiet fading, or — rarely — the
-    crystallization seam that hands it to the ordinary calendar pipeline.
-    Historical entries may originate in a reviewed seed.  New entries are
-    authored by the Character Model inside one source-bound ``InnerTurn``;
-    deterministic code never supplies a catalog direction.  Revisions and an
-    optional open-text tension remain typed, source-bound World history.
-    ``planted_event_ref`` always names the accepting planting event while
-    ``revision_event_ref`` names the latest character-authored revision.
-    """
-
     aspiration_id: str = Field(min_length=1)
     entity_revision: int = Field(ge=1)
     owner_actor_ref: str = Field(min_length=1)
@@ -2710,7 +2259,6 @@ class AspirationProjection(FrozenModel):
     abandonment_event_ref: str | None = Field(default=None, min_length=1)
     abandonment_summary: str | None = Field(default=None, min_length=1, max_length=480)
     abandonment_source_refs: tuple[str, ...] = Field(default=(), max_length=16)
-
     @model_validator(mode="after")
     def lifecycle_is_consistent(self) -> AspirationProjection:
         if self.status not in {"active", "faded", "crystallized", "abandoned"}:
@@ -2745,8 +2293,6 @@ class AspirationProjection(FrozenModel):
         if self.abandoned_at is not None and self.abandoned_at < self.planted_at:
             raise ValueError("aspiration cannot be abandoned before it was planted")
         return self
-
-
 class OutcomeObservationProjection(FrozenModel):
     observation_id: str = Field(min_length=1)
     occurrence_id: str = Field(min_length=1)
@@ -2761,16 +2307,7 @@ class OutcomeObservationProjection(FrozenModel):
     observed_payload_hash: str = Field(min_length=1)
     observed_at: datetime
     confidence_bp: int = Field(ge=0, le=10_000)
-
-
 class OutcomeObservation(FrozenModel):
-    """A host-supplied, source-bound observation about an active occurrence.
-
-    This is an input command, not an assertion that an occurrence has settled.
-    ``WorldRuntime`` resolves every source reference against its pinned ledger
-    projection before it writes the corresponding lifecycle event.
-    """
-
     schema_version: SchemaVersion
     observation_id: str = Field(min_length=1)
     world_id: str = Field(min_length=1)
@@ -2791,13 +2328,11 @@ class OutcomeObservation(FrozenModel):
     observed_payload_hash: str = Field(min_length=1)
     observed_at: datetime
     confidence_bp: int = Field(ge=0, le=10_000)
-
     @model_validator(mode="after")
     def observed_time_is_not_ahead_of_input_time(self) -> OutcomeObservation:
         if self.observed_at > self.logical_time:
             raise ValueError("outcome observation cannot be ahead of its input time")
         return self
-
     def as_projection(self) -> OutcomeObservationProjection:
         return OutcomeObservationProjection(
             observation_id=self.observation_id,
@@ -2809,15 +2344,10 @@ class OutcomeObservation(FrozenModel):
             observed_at=self.observed_at,
             confidence_bp=self.confidence_bp,
         )
-
-
 class RecordedWorldDrawBinding(FrozenModel):
-    """Exact replay bytes proving a RandomAuthority candidate selection."""
-
     draw_event_ref: str = Field(min_length=1)
     draw_event_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     draw_payload_json: str = Field(min_length=2, max_length=24_000)
-
     @model_validator(mode="after")
     def exact_payload_hash_matches(self) -> "RecordedWorldDrawBinding":
         if (
@@ -2829,8 +2359,6 @@ class RecordedWorldDrawBinding(FrozenModel):
         if not isinstance(decoded, dict):
             raise ValueError("recorded world draw payload must be an object")
         return self
-
-
 class OutcomeProposalProjection(FrozenModel):
     execution_content_proof: str | None = Field(
         default=None, max_length=64_000, exclude_if=lambda value: value is None)
@@ -2889,22 +2417,14 @@ class OutcomeProposalProjection(FrozenModel):
     context_model_content_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     context_snapshot_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     context_cursor: ProjectionCursor | None = None
-
-
 class InteractionBidOrigin(FrozenModel):
-    """The accepted authority behind one private bid opened after media delivery."""
-
     acceptance_id: str = Field(min_length=1)
     proposal_id: str = Field(min_length=1)
     change_id: str = Field(min_length=1)
     transition_id: str = Field(min_length=1)
     evaluated_world_revision: int = Field(ge=0)
     policy_refs: tuple[str, ...] = Field(min_length=1)
-
-
 class InteractionBidProjection(FrozenModel):
-    """A behavior-neutral, private invitation to continue an interaction."""
-
     bid_id: str = Field(min_length=1)
     entity_revision: Literal[1] = 1
     delivery_id: str = Field(min_length=1)
@@ -2920,7 +2440,6 @@ class InteractionBidProjection(FrozenModel):
     status: Literal["open"] = "open"
     opened_at: datetime
     origin: InteractionBidOrigin
-
     @model_validator(mode="after")
     def source_is_delivery_authority(self) -> "InteractionBidProjection":
         if self.due_at is not None and self.due_at <= self.opened_at:
@@ -2928,8 +2447,6 @@ class InteractionBidProjection(FrozenModel):
         if not any(item.ref_id == self.delivery_event_ref for item in self.evidence_refs):
             raise ValueError("interaction bid evidence must bind delivery event")
         return self
-
-
 class InteractionBidProposalProjection(FrozenModel):
     interaction_bid_proposal_id: str = Field(min_length=1)
     decision_proposal_id: str = Field(min_length=1)
@@ -2948,17 +2465,7 @@ class InteractionBidProposalProjection(FrozenModel):
     evidence_refs: tuple[EvidenceRef, ...] = Field(min_length=1)
     confidence_bp: int = Field(ge=0, le=10_000)
     proposed_change_hash: str = Field(min_length=64, max_length=64)
-
-
 class MediaDeliveryThreadProposalProjection(FrozenModel):
-    """A private Thread mutation whose only social source is a delivered image.
-
-    This deliberately does not share ``ThreadProposalProjection``: the latter
-    is the older generic typed-proposal authority lane.  Keeping the source
-    binding first-class makes it impossible for a preview or a raw receipt to
-    be substituted during acceptance/replay.
-    """
-
     media_thread_proposal_id: str = Field(min_length=1)
     decision_proposal_id: str = Field(min_length=1)
     change_id: str = Field(min_length=1)
@@ -2976,8 +2483,6 @@ class MediaDeliveryThreadProposalProjection(FrozenModel):
     policy_refs: tuple[str, ...] = Field(min_length=1)
     confidence_bp: int = Field(ge=0, le=10_000)
     proposed_change_hash: str = Field(min_length=64, max_length=64)
-
-
 def _open_life_descriptor_hash(values: dict[str, object]) -> str:
     return hashlib.sha256(
         json.dumps(
@@ -2987,8 +2492,6 @@ def _open_life_descriptor_hash(values: dict[str, object]) -> str:
             separators=(",", ":"),
         ).encode()
     ).hexdigest()
-
-
 def open_life_npc_id(
     *,
     world_id: str,
@@ -3004,8 +2507,6 @@ def open_life_npc_id(
             "descriptor_hash": descriptor_hash,
         }
     )
-
-
 def open_life_arc_id(
     *,
     world_id: str,
@@ -3019,8 +2520,6 @@ def open_life_arc_id(
             "descriptor_hash": descriptor_hash,
         }
     )
-
-
 def open_life_place_ref(
     *,
     world_id: str,
@@ -3028,8 +2527,6 @@ def open_life_place_ref(
     provisional_place_ref: str,
     descriptor_hash: str,
 ) -> str:
-    """Return the stable reusable location ref established by one settlement."""
-
     return "location:open-life:" + _open_life_descriptor_hash(
         {
             "world_id": world_id,
@@ -3038,8 +2535,6 @@ def open_life_place_ref(
             "descriptor_hash": descriptor_hash,
         }
     )
-
-
 def _validate_narrative_tags(
     tags: tuple[str, ...],
     *,
@@ -3057,8 +2552,6 @@ def _validate_narrative_tags(
         for tag in tags
     ):
         raise ValueError(f"{label} tags must use the lowercase narrative namespace")
-
-
 def _validate_biographical_coordinate_replacement(
     *,
     context_tags: tuple[str, ...],
@@ -3092,18 +2585,13 @@ def _validate_biographical_coordinate_replacement(
             or sum(item.startswith(prefix) for item in context_tags) != 1
         ):
             raise ValueError(f"{label} replacement requires one safe current coordinate value")
-
-
 class ProvisionalNpcIntroductionDescriptor(FrozenModel):
-    """Hash-bound NPC introduction that has no World existence before settlement."""
-
     provisional_entity_ref: str = Field(min_length=1, max_length=256)
     summary_content_ref: str = Field(min_length=1, max_length=512)
     summary_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     narrative_tags: tuple[str, ...] = Field(default=(), max_length=16)
     privacy_class: PrivacyClass = "personal"
     descriptor_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
     @classmethod
     def create(
         cls,
@@ -3122,10 +2610,8 @@ class ProvisionalNpcIntroductionDescriptor(FrozenModel):
             "privacy_class": privacy_class,
         }
         return cls(**values, descriptor_hash=_open_life_descriptor_hash(values))
-
     def canonical_hash(self) -> str:
         return _open_life_descriptor_hash(self.model_dump(mode="json", exclude={"descriptor_hash"}))
-
     @model_validator(mode="after")
     def descriptor_is_canonical(self) -> "ProvisionalNpcIntroductionDescriptor":
         if not self.provisional_entity_ref.startswith("provisional:npc:"):
@@ -3137,16 +2623,7 @@ class ProvisionalNpcIntroductionDescriptor(FrozenModel):
         if self.descriptor_hash != self.canonical_hash():
             raise ValueError("provisional NPC descriptor hash does not match descriptor")
         return self
-
-
 class ProvisionalPlaceIntroductionDescriptor(FrozenModel):
-    """A place that gains reusable World identity only after its outcome settles.
-
-    ``attempt_only`` authorizes later plans to try reaching the place.  It
-    deliberately proves neither opening hours nor successful entry, which
-    remain unsettled outcome facts of each future attempt.
-    """
-
     provisional_place_ref: str = Field(min_length=1, max_length=256)
     summary_content_ref: str = Field(min_length=1, max_length=512)
     summary_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -3155,7 +2632,6 @@ class ProvisionalPlaceIntroductionDescriptor(FrozenModel):
     privacy_class: PrivacyClass = "personal"
     access_assurance: Literal["attempt_only"] = "attempt_only"
     descriptor_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
     @classmethod
     def create(
         cls,
@@ -3177,10 +2653,8 @@ class ProvisionalPlaceIntroductionDescriptor(FrozenModel):
             "access_assurance": "attempt_only",
         }
         return cls(**values, descriptor_hash=_open_life_descriptor_hash(values))
-
     def canonical_hash(self) -> str:
         return _open_life_descriptor_hash(self.model_dump(mode="json", exclude={"descriptor_hash"}))
-
     @model_validator(mode="after")
     def descriptor_is_canonical(self) -> "ProvisionalPlaceIntroductionDescriptor":
         if not self.provisional_place_ref.startswith("provisional:place:"):
@@ -3193,11 +2667,7 @@ class ProvisionalPlaceIntroductionDescriptor(FrozenModel):
         if self.descriptor_hash != self.canonical_hash():
             raise ValueError("provisional place descriptor hash does not match descriptor")
         return self
-
-
 class WorldPlaceProjection(FrozenModel):
-    """One reusable place established by an exact settled World outcome."""
-
     location_ref: str = Field(pattern=r"^location:open-life:[0-9a-f]{64}$")
     stable_identity_ref: str = Field(min_length=1, max_length=512)
     summary_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -3208,7 +2678,6 @@ class WorldPlaceProjection(FrozenModel):
     source_event_ref: str = Field(min_length=1)
     effect_descriptor_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     accepted_at: datetime
-
     @model_validator(mode="after")
     def source_shape_is_canonical(self) -> "WorldPlaceProjection":
         _validate_narrative_tags(self.narrative_tags, label="World place")
@@ -3217,23 +2686,13 @@ class WorldPlaceProjection(FrozenModel):
         except ZoneInfoNotFoundError as exc:
             raise ValueError("World place timezone is unknown") from exc
         return self
-
-
 class BiographicalCoordinateReplacement(FrozenModel):
-    """One open replacement for a durable life coordinate.
-
-    The value is deliberately open-ended. Authority is carried separately by
-    either an objective candidate consequence or a Character-owned subjective
-    direction; deterministic code verifies closure and protected namespaces.
-    """
-
     coordinate_ref: str = Field(pattern=r"^biography:[a-z][a-z0-9._-]{0,63}$")
     summary: str = Field(min_length=1, max_length=12_000)
     context_tags: tuple[str, ...] = Field(min_length=1, max_length=16)
     replaces_context_tag_prefixes: tuple[str, ...] = Field(default=(), max_length=8)
     privacy_class: PrivacyClass = "personal"
     descriptor_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
     @classmethod
     def create(
         cls,
@@ -3252,7 +2711,6 @@ class BiographicalCoordinateReplacement(FrozenModel):
             "privacy_class": privacy_class,
         }
         return cls(**values, descriptor_hash=_open_life_descriptor_hash(values))
-
     @model_validator(mode="after")
     def replacement_is_closed(self) -> "BiographicalCoordinateReplacement":
         _validate_biographical_coordinate_replacement(
@@ -3269,11 +2727,7 @@ class BiographicalCoordinateReplacement(FrozenModel):
         if self.descriptor_hash != expected:
             raise ValueError("biographical coordinate hash does not match descriptor")
         return self
-
-
 class BiographicalCoordinateProjection(FrozenModel):
-    """Current head and immutable provenance of a settled life coordinate."""
-
     coordinate_ref: str = Field(pattern=r"^biography:[a-z][a-z0-9._-]{0,63}$")
     entity_revision: int = Field(ge=1)
     summary: str = Field(min_length=1, max_length=12_000)
@@ -3286,7 +2740,6 @@ class BiographicalCoordinateProjection(FrozenModel):
     settlement_event_ref: str = Field(min_length=1)
     settlement_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     settled_at: datetime
-
     @model_validator(mode="after")
     def projected_descriptor_is_valid(self) -> "BiographicalCoordinateProjection":
         descriptor = BiographicalCoordinateReplacement.create(
@@ -3299,11 +2752,7 @@ class BiographicalCoordinateProjection(FrozenModel):
         if descriptor.descriptor_hash != self.descriptor_hash:
             raise ValueError("biographical coordinate projection changed descriptor")
         return self
-
-
 class DynamicLifeArcContextDescriptor(FrozenModel):
-    """Free long-range context plus optional settled coordinate replacement."""
-
     summary_content_ref: str = Field(min_length=1, max_length=512)
     summary_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     narrative_tags: tuple[str, ...] = Field(default=(), max_length=16)
@@ -3316,7 +2765,6 @@ class DynamicLifeArcContextDescriptor(FrozenModel):
     duration_days: int | None = Field(default=None, ge=1, le=730)
     privacy_class: PrivacyClass = "personal"
     descriptor_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
     @field_validator(
         "narrative_tags",
         "context_tags",
@@ -3328,7 +2776,6 @@ class DynamicLifeArcContextDescriptor(FrozenModel):
         if isinstance(value, (list, tuple)) and all(isinstance(item, str) for item in value):
             return tuple(value)
         return value
-
     @classmethod
     def create(
         cls,
@@ -3353,10 +2800,8 @@ class DynamicLifeArcContextDescriptor(FrozenModel):
         if supersedes_context_tag_prefixes:
             values["supersedes_context_tag_prefixes"] = supersedes_context_tag_prefixes
         return cls(**values, descriptor_hash=_open_life_descriptor_hash(values))
-
     def canonical_hash(self) -> str:
         return _open_life_descriptor_hash(self.model_dump(mode="json", exclude={"descriptor_hash"}))
-
     @model_validator(mode="after")
     def descriptor_is_canonical(self) -> "DynamicLifeArcContextDescriptor":
         _validate_narrative_tags(self.narrative_tags, label="dynamic Life Arc")
@@ -3369,11 +2814,7 @@ class DynamicLifeArcContextDescriptor(FrozenModel):
         if self.descriptor_hash != self.canonical_hash():
             raise ValueError("dynamic Life Arc descriptor hash does not match descriptor")
         return self
-
-
 class FrozenLifeArcEffectDescriptor(FrozenModel):
-    """Immutable long-lived consequence frozen into an outcome candidate."""
-
     arc_kind: Literal["academic", "employment", "residence", "travel", "personal"]
     context_pack_ref: str = Field(min_length=1, max_length=256)
     context_tags: tuple[str, ...] = Field(min_length=1, max_length=16)
@@ -3382,7 +2823,6 @@ class FrozenLifeArcEffectDescriptor(FrozenModel):
     catalog_version: str = Field(min_length=1, max_length=128)
     catalog_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     descriptor_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
     @classmethod
     def create(
         cls,
@@ -3415,7 +2855,6 @@ class FrozenLifeArcEffectDescriptor(FrozenModel):
                 ).encode()
             ).hexdigest(),
         )
-
     def canonical_hash(self) -> str:
         values = self.model_dump(mode="json", exclude={"descriptor_hash"})
         return hashlib.sha256(
@@ -3426,7 +2865,6 @@ class FrozenLifeArcEffectDescriptor(FrozenModel):
                 separators=(",", ":"),
             ).encode()
         ).hexdigest()
-
     @model_validator(mode="after")
     def provenance_is_canonical(self) -> "FrozenLifeArcEffectDescriptor":
         if self.context_tags != tuple(sorted(set(self.context_tags))):
@@ -3434,11 +2872,7 @@ class FrozenLifeArcEffectDescriptor(FrozenModel):
         if self.descriptor_hash != self.canonical_hash():
             raise ValueError("frozen Life Arc effect hash does not match descriptor")
         return self
-
-
 class PendingContextualLifeSourceProjection(FrozenModel):
-    """Compact source queue for character-owned contextual inspiration."""
-
     source_event_ref: str = Field(min_length=1)
     source_event_type: Literal[
         "ObservationRecorded",
@@ -3449,11 +2883,7 @@ class PendingContextualLifeSourceProjection(FrozenModel):
     source_world_revision: int = Field(ge=1)
     source_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     logical_time: datetime
-
-
 class ContextualLifeRetryProjection(FrozenModel):
-    """One lane/source-specific technical retry; unrelated work cannot reset it."""
-
     lane: Literal["formation", "planning", "experience_memory"]
     source_event_ref: str = Field(min_length=1)
     source_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -3463,7 +2893,6 @@ class ContextualLifeRetryProjection(FrozenModel):
     failed_at: datetime
     next_retry_at: datetime
     failure_event_ref: str = Field(min_length=1)
-
     @model_validator(mode="after")
     def retry_window_is_forward(self) -> "ContextualLifeRetryProjection":
         if self.next_retry_at <= self.failed_at:
@@ -3471,8 +2900,6 @@ class ContextualLifeRetryProjection(FrozenModel):
         if self.consecutive_technical_failures != self.retry_ordinal:
             raise ValueError("contextual life retry ordinal must match failure count")
         return self
-
-
 class ContextualLifeTechnicalFailureRecordedPayload(FrozenModel):
     failure_id: str = Field(min_length=1)
     lane: Literal["formation", "planning", "experience_memory"]
@@ -3483,8 +2910,6 @@ class ContextualLifeTechnicalFailureRecordedPayload(FrozenModel):
     failure_code: str = Field(min_length=1, max_length=128)
     failed_at: datetime
     next_retry_at: datetime
-
-
 class ContextualLifeSourceDispositionRecordedPayload(FrozenModel):
     disposition_id: str = Field(min_length=1)
     source_event_ref: str = Field(min_length=1)
@@ -3492,11 +2917,7 @@ class ContextualLifeSourceDispositionRecordedPayload(FrozenModel):
     evaluated_world_revision: int = Field(ge=0)
     disposition: Literal["source_not_character_visible"]
     disposed_at: datetime
-
-
 class PendingBiographicalSettlementProjection(FrozenModel):
-    """Frozen long-lived outcome waiting for mechanical arc reconciliation."""
-
     settlement_event_ref: str = Field(min_length=1)
     settlement_world_revision: int = Field(ge=1)
     settlement_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -3506,7 +2927,6 @@ class PendingBiographicalSettlementProjection(FrozenModel):
     life_arc_effect: FrozenLifeArcEffectDescriptor | None = None
     provisional_npc_introductions: tuple[ProvisionalNpcIntroductionDescriptor, ...] = ()
     dynamic_life_arc_context: DynamicLifeArcContextDescriptor | None = None
-
     @model_validator(mode="after")
     def retains_at_least_one_pending_effect(
         self,
@@ -3518,23 +2938,11 @@ class PendingBiographicalSettlementProjection(FrozenModel):
         ):
             raise ValueError("pending settlement requires at least one frozen effect")
         return self
-
-
 class OutcomeCandidateDescriptor(FrozenModel):
-    """A frozen, model-selectable result candidate for one occurrence.
-
-    The candidate is an authority declaration made when the occurrence is
-    committed.  Optional prose remains in the immutable sidecar; without its
-    exact hash the candidate is still valid world authority but unavailable to
-    semantic deliberation.
-    """
-
     candidate_result_ref: str = Field(min_length=1)
     result_id: str = Field(min_length=1)
     result_payload_ref: str = Field(min_length=1)
     result_payload_hash: str = Field(min_length=1)
-    # Absence is the historical prose carrier. Readers must never infer the
-    # current contract from prose or add this marker during replay.
     result_contract: Literal["world-consequence.2", "world-consequence.3"] | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
@@ -3547,8 +2955,6 @@ class OutcomeCandidateDescriptor(FrozenModel):
         "world_contingency",
         "external_observation",
     ] = "character_choice"
-    # World Author may express relative plausibility without prescribing a
-    # probability. Only recorded world-contingency draws consume this value.
     relative_plausibility_weight: int = Field(default=1, ge=1, le=1_000_000)
     life_arc_effect: FrozenLifeArcEffectDescriptor | None = None
     provisional_npc_introductions: tuple[ProvisionalNpcIntroductionDescriptor, ...] = ()
@@ -3557,7 +2963,6 @@ class OutcomeCandidateDescriptor(FrozenModel):
     )
     objective_biographical_transition: BiographicalCoordinateReplacement | None = None
     dynamic_life_arc_context: DynamicLifeArcContextDescriptor | None = None
-
     @model_validator(mode="after")
     def content_binding_is_complete(self) -> OutcomeCandidateDescriptor:
         if (self.result_contract == "world-consequence.3") != (self.world_planning_index is not None):
@@ -3629,8 +3034,6 @@ class OutcomeCandidateDescriptor(FrozenModel):
         ):
             raise ValueError("outcome effect cannot weaken candidate privacy")
         return self
-
-
 class WorldOccurrenceProjection(FrozenModel):
     activation_authority: Literal["clock", "world_outlook"] = Field(default="clock", exclude_if=lambda value: value == "clock")
     event_detail_program: EventDetailProgramIndex | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -3638,17 +3041,12 @@ class WorldOccurrenceProjection(FrozenModel):
     entity_revision: int = Field(ge=1)
     trigger_ref: str = Field(min_length=1)
     participant_refs: tuple[str, ...] = Field(min_length=1)
-    # Some real activities are non-spatial (for example researching a possible
-    # destination online).  Absence means that settlement proves no place at
-    # all; callers must not substitute a home or infer a visit.
     location_ref: str | None = Field(default=None, min_length=1)
     time_window: DueWindow
     precondition_refs: tuple[str, ...] = ()
     satisfied_precondition_refs: tuple[str, ...] = ()
     candidate_outcome_refs: tuple[str, ...] = Field(min_length=1)
     candidate_outcomes: tuple[OutcomeCandidateDescriptor, ...] = ()
-    # Exact chosen outcome is retained only after settlement.  Optional at the
-    # field level permits non-settled heads; the state validator closes shape.
     settled_outcome_ref: str | None = Field(default=None, min_length=1)
     observation_refs: tuple[str, ...] = ()
     visibility: PrivacyClass
@@ -3663,7 +3061,6 @@ class WorldOccurrenceProjection(FrozenModel):
     settlement_payload_hash: str | None = Field(default=None, min_length=64, max_length=64)
     settled_dynamic_life_direction_adopted: bool | None = None
     terminal_reason_ref: str | None = None
-
     @model_validator(mode="after")
     def settled_outcome_matches_lifecycle(self, info: ValidationInfo) -> WorldOccurrenceProjection:
         if self.status == "settled":
@@ -3692,27 +3089,19 @@ class WorldOccurrenceProjection(FrozenModel):
             if len({item.causal_authority for item in self.candidate_outcomes}) != 1:
                 raise ValueError("one occurrence candidate matrix must use one causal authority")
         return self
-
-
 class AppraisalHypothesis(FrozenModel):
     hypothesis_id: str = Field(min_length=1)
-    # A meaning is the character's source-bound, fallible interpretation. It
-    # is deliberately not a behavior-driving taxonomy; old enum labels remain
-    # valid strings and therefore replay byte-for-byte.
     meaning: str = Field(min_length=1, max_length=128)
     attribution: Literal["user", "companion", "npc", "situation", "third_party", "unknown"]
     controllability: Literal["controllable", "partly_controllable", "uncontrollable"]
     severity: Literal["low", "moderate", "high", "acute"]
     weight_bp: int = Field(ge=1, le=10_000)
-
     @field_validator("meaning")
     @classmethod
     def meaning_is_canonical_free_text(cls, value: str) -> str:
         if value != value.strip():
             raise ValueError("appraisal meaning cannot have surrounding whitespace")
         return value
-
-
 class AppraisalOrigin(FrozenModel):
     change_id: str = Field(min_length=1)
     transition_id: str = Field(min_length=1)
@@ -3720,8 +3109,6 @@ class AppraisalOrigin(FrozenModel):
     matrix_catalog_version: str = Field(min_length=1)
     clustering_policy_version: str = Field(min_length=1)
     accepted_event_ref: str = Field(min_length=1)
-
-
 class AppraisalProjection(FrozenModel):
     appraisal_id: str = Field(min_length=1)
     entity_revision: int = Field(ge=1)
@@ -3738,7 +3125,6 @@ class AppraisalProjection(FrozenModel):
     contradiction_refs: tuple[EvidenceRef, ...] = ()
     supersedes_appraisal_id: str | None = None
     superseded_by_appraisal_id: str | None = None
-
     @model_validator(mode="after")
     def normalized_and_lifecycle_consistent(self) -> AppraisalProjection:
         for name, value in (
@@ -3781,8 +3167,6 @@ class AppraisalProjection(FrozenModel):
         if self.status != "superseded" and self.superseded_by_appraisal_id:
             raise ValueError("only superseded appraisal carries successor link")
         return self
-
-
 class AppraisalMeaningRef(FrozenModel):
     appraisal_id: str = Field(min_length=1)
     accepted_entity_revision: Literal[1] = 1
@@ -3790,11 +3174,7 @@ class AppraisalMeaningRef(FrozenModel):
     source_cluster_ref: str = Field(min_length=1)
     accepted_change_id: str = Field(min_length=1)
     accepted_transition_id: str = Field(min_length=1)
-
-
 class AppraisalProposalProjection(FrozenModel):
-    """Persisted deliberation audit for one proposed appraisal transition."""
-
     proposal_id: str = Field(min_length=1)
     proposal_kind: Literal["appraisal_transition"] = "appraisal_transition"
     transition_kind: Literal["accept", "contradict", "supersede"]
@@ -3808,7 +3188,6 @@ class AppraisalProposalProjection(FrozenModel):
     evidence_refs: tuple[EvidenceRef, ...] = Field(min_length=1)
     policy_refs: tuple[str, ...] = Field(min_length=1)
     proposed_mutation: AppraisalProposedMutation
-
     @model_validator(mode="after")
     def source_is_part_of_the_proposal_evidence(self) -> AppraisalProposalProjection:
         if self.source_evidence_ref not in {ref.ref_id for ref in self.evidence_refs}:
@@ -3823,12 +3202,9 @@ class AppraisalProposalProjection(FrozenModel):
         if self.proposed_mutation.event_type != expected_event_type:
             raise ValueError("proposed mutation type does not match transition kind")
         return self
-
-
 class AppraisalProposedMutation(FrozenModel):
     event_type: Literal["AppraisalAccepted", "AppraisalContradicted", "AppraisalSuperseded"]
     payload_json: str = Field(min_length=2)
-
     @model_validator(mode="after")
     def payload_is_a_canonical_object(self) -> AppraisalProposedMutation:
         try:
@@ -3846,14 +3222,8 @@ class AppraisalProposedMutation(FrozenModel):
         if canonical != self.payload_json:
             raise ValueError("proposed mutation payload must use canonical JSON")
         return self
-
-
 AppraisalProposalProjection.model_rebuild()
-
-
 class CommitmentFulfillmentContract(FrozenModel):
-    """Frozen, target-bound proof required to settle a private commitment."""
-
     contract_kind: Literal["thread_resolution", "execution_receipt"]
     evidence_type: Literal["committed_world_event", "settled_external_result"]
     expected_ref_id: str | None = None
@@ -3861,14 +3231,11 @@ class CommitmentFulfillmentContract(FrozenModel):
     expected_world_revision: int | None = Field(default=None, ge=1)
     expected_event_type: str | None = None
     expected_action_id: str | None = None
-    # Action payloads use the canonical ``sha256:<hex>`` wire form.  Legacy
-    # commitments with bare 64-hex hashes remain replayable.
     expected_action_payload_hash: str | None = Field(default=None, min_length=64, max_length=71)
     expected_result_id: str | None = None
     expected_result_status: Literal["delivered"] | None = None
     expected_thread_id: str | None = None
     contract_version: Literal["commitment-fulfillment-contract.1"]
-
     @model_validator(mode="after")
     def contract_is_exact_and_supported(self) -> CommitmentFulfillmentContract:
         expected_evidence = {
@@ -3905,11 +3272,7 @@ class CommitmentFulfillmentContract(FrozenModel):
         ):
             raise ValueError("receipt fulfillment contract must pin delivered action payload")
         return self
-
-
 CommitmentStatus = Literal["open", "due", "fulfilled", "broken", "released"]
-
-
 class CommitmentValues(FrozenModel):
     owner_ref: Literal["actor:companion"] = "actor:companion"
     subject_ref: str | None = None
@@ -3939,7 +3302,6 @@ class CommitmentValues(FrozenModel):
     ) = None
     predecessor_commitment_ref: str | None = None
     lineage_kind: Literal["correction", "replacement", "renewal"] | None = None
-
     @model_validator(mode="after")
     def lifecycle_and_sources_are_complete(self) -> CommitmentValues:
         if self.due_window.opens_at.tzinfo is None or self.due_window.closes_at.tzinfo is None:
@@ -3960,8 +3322,6 @@ class CommitmentValues(FrozenModel):
         if bool(self.predecessor_commitment_ref) != bool(self.lineage_kind):
             raise ValueError("commitment predecessor and lineage kind must appear together")
         return self
-
-
 def commitment_semantic_fingerprint(
     *,
     owner_ref: str,
@@ -3999,16 +3359,12 @@ def commitment_semantic_fingerprint(
     return hashlib.sha256(
         json.dumps(material, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 class CommitmentOrigin(FrozenModel):
     authority_mode: Literal["accepted_proposal", "mechanical_clock"] = "accepted_proposal"
     change_id: str = Field(min_length=1)
     transition_id: str = Field(min_length=1)
     policy_refs: tuple[str, ...] = Field(min_length=1)
     accepted_event_ref: str = Field(min_length=1)
-
-
 class CommitmentProjection(FrozenModel):
     commitment_id: str = Field(min_length=1)
     entity_revision: int = Field(ge=1)
@@ -4017,7 +3373,6 @@ class CommitmentProjection(FrozenModel):
     origin: CommitmentOrigin
     opened_at: datetime
     updated_at: datetime
-
     @model_validator(mode="after")
     def fingerprint_matches_authority(self) -> CommitmentProjection:
         expected = commitment_semantic_fingerprint(
@@ -4034,8 +3389,6 @@ class CommitmentProjection(FrozenModel):
         if self.semantic_fingerprint != expected:
             raise ValueError("commitment semantic fingerprint does not match authority")
         return self
-
-
 class CommitmentTransitionProjection(FrozenModel):
     transition_id: str = Field(min_length=1)
     commitment_id: str = Field(min_length=1)
@@ -4047,8 +3400,6 @@ class CommitmentTransitionProjection(FrozenModel):
     authority_mode: Literal["accepted_proposal", "mechanical_clock"]
     accepted_event_ref: str = Field(min_length=1)
     accepted_at: datetime
-
-
 class CommitmentProposedMutation(FrozenModel):
     event_type: Literal[
         "PrivateCommitmentOpened",
@@ -4057,7 +3408,6 @@ class CommitmentProposedMutation(FrozenModel):
         "PrivateCommitmentReleased",
     ]
     payload_json: str = Field(min_length=2)
-
     @model_validator(mode="after")
     def payload_is_canonical(self) -> CommitmentProposedMutation:
         decoded = json.loads(self.payload_json)
@@ -4067,8 +3417,6 @@ class CommitmentProposedMutation(FrozenModel):
         if canonical != self.payload_json:
             raise ValueError("commitment mutation payload must use canonical JSON")
         return self
-
-
 class CommitmentProposalProjection(FrozenModel):
     proposal_id: str = Field(min_length=1)
     proposal_kind: Literal["commitment_transition"] = "commitment_transition"
@@ -4083,7 +3431,6 @@ class CommitmentProposalProjection(FrozenModel):
     evidence_refs: tuple[EvidenceRef, ...] = Field(min_length=1)
     policy_refs: tuple[str, ...] = Field(min_length=1)
     proposed_mutation: CommitmentProposedMutation
-
     @model_validator(mode="after")
     def transition_matches_event(self) -> CommitmentProposalProjection:
         expected = {
@@ -4095,12 +3442,7 @@ class CommitmentProposalProjection(FrozenModel):
         if self.proposed_mutation.event_type != expected:
             raise ValueError("commitment proposal transition does not match event")
         return self
-
-
-# Temporary compatibility alias for callers that imported the old placeholder.
 CommitmentStateProjection = CommitmentProjection
-
-
 def affect_decay_config_digest(
     *,
     kind: str,
@@ -4129,8 +3471,6 @@ def affect_decay_config_digest(
             separators=(",", ":"),
         ).encode("utf-8")
     ).hexdigest()
-
-
 class AffectDecayProfileProjection(FrozenModel):
     kind: Literal["exponential_half_life"] = "exponential_half_life"
     half_life_seconds: int = Field(gt=0)
@@ -4145,7 +3485,6 @@ class AffectDecayProfileProjection(FrozenModel):
     )
     rounding_mode: Literal["round-half-even"] = "round-half-even"
     config_digest: str = Field(min_length=64, max_length=64)
-
     @model_validator(mode="after")
     def config_digest_binds_every_decay_parameter(self) -> AffectDecayProfileProjection:
         expected = affect_decay_config_digest(
@@ -4161,8 +3500,6 @@ class AffectDecayProfileProjection(FrozenModel):
         if self.config_digest != expected:
             raise ValueError("affect decay config digest does not match parameters")
         return self
-
-
 class AffectBaselineProjection(FrozenModel):
     dimension: Literal[
         "hurt", "anger", "sadness", "loneliness", "anxiety", "resentment", "warmth", "joy"
@@ -4173,7 +3510,6 @@ class AffectBaselineProjection(FrozenModel):
     last_calibrated_at: datetime
     calibrated_through: datetime
     last_calibration_basis_hash: str = Field(min_length=64, max_length=64)
-
     @model_validator(mode="after")
     def calibration_times_are_ordered(self) -> AffectBaselineProjection:
         for value in (self.last_calibrated_at, self.calibrated_through):
@@ -4182,22 +3518,10 @@ class AffectBaselineProjection(FrozenModel):
         if self.calibrated_through > self.last_calibrated_at:
             raise ValueError("baseline cannot be calibrated through the future")
         return self
-
-
 class AffectCalibrationEpisodeRef(FrozenModel):
     episode_id: str = Field(min_length=1)
     terminal_entity_revision: int = Field(ge=2)
     component_id: str = Field(min_length=1)
-
-
-class AffectAggregateProjection(FrozenModel):
-    dimension: Literal[
-        "hurt", "anger", "sadness", "loneliness", "anxiety", "resentment", "warmth", "joy"
-    ]
-    intensity_bp: int = Field(ge=0, le=10_000)
-    active_component_count: int = Field(ge=0)
-
-
 class AffectComponentProjection(FrozenModel):
     component_id: str = Field(min_length=1)
     dimension: Literal[
@@ -4214,7 +3538,6 @@ class AffectComponentProjection(FrozenModel):
     last_updated_at: datetime
     decay_profile: AffectDecayProfileProjection
     residue_bp: int = Field(ge=0, le=10_000)
-
     @model_validator(mode="after")
     def component_time_moves_forward(self) -> AffectComponentProjection:
         times = (
@@ -4232,16 +3555,12 @@ class AffectComponentProjection(FrozenModel):
         if self.intensity_bp < lower_bound or self.decay_anchor_intensity_bp < lower_bound:
             raise ValueError("affect intensity cannot fall below floor or residue")
         return self
-
-
 class AffectOrigin(FrozenModel):
     change_id: str = Field(min_length=1)
     transition_id: str = Field(min_length=1)
     policy_refs: tuple[str, ...] = Field(min_length=1)
     matrix_catalog_version: str = Field(min_length=1)
     accepted_event_ref: str = Field(min_length=1)
-
-
 class AffectEpisodeProjection(FrozenModel):
     episode_id: str = Field(min_length=1)
     entity_revision: int = Field(ge=1)
@@ -4257,7 +3576,6 @@ class AffectEpisodeProjection(FrozenModel):
     resolution_refs: tuple[EvidenceRef, ...] = ()
     supersedes_episode_id: str | None = None
     superseded_by_episode_id: str | None = None
-
     @model_validator(mode="after")
     def affect_episode_is_structurally_consistent(self) -> AffectEpisodeProjection:
         if self.opened_at.tzinfo is None or self.opened_at.utcoffset() is None:
@@ -4293,8 +3611,6 @@ class AffectEpisodeProjection(FrozenModel):
         if self.status != "superseded" and self.superseded_by_episode_id:
             raise ValueError("only superseded affect episode carries successor identity")
         return self
-
-
 class AffectProposedMutation(FrozenModel):
     event_type: Literal[
         "AffectEpisodeOpened",
@@ -4304,7 +3620,6 @@ class AffectProposedMutation(FrozenModel):
         "AffectBaselineAdjusted",
     ]
     payload_json: str = Field(min_length=2)
-
     @model_validator(mode="after")
     def payload_is_a_canonical_object(self) -> AffectProposedMutation:
         try:
@@ -4317,19 +3632,13 @@ class AffectProposedMutation(FrozenModel):
         if canonical != self.payload_json:
             raise ValueError("proposed affect mutation payload must use canonical JSON")
         return self
-
-
 class AffectProposalAuditBinding(FrozenModel):
-    """Exact generic deliberation authority consumed by the Affect compiler."""
-
     proposal_event_ref: str = Field(min_length=1)
     proposal_event_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     model_result_ref: str = Field(min_length=1)
     capsule_id: str = Field(pattern=r"^[0-9a-f]{64}$")
     change_id: str = Field(min_length=1)
     change_payload_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
-
-
 class AffectProposalProjection(FrozenModel):
     proposal_id: str = Field(min_length=1)
     proposal_kind: Literal["affect_transition"] = "affect_transition"
@@ -4347,7 +3656,6 @@ class AffectProposalProjection(FrozenModel):
     source_audit: AffectProposalAuditBinding | None = None
     recorded_event_ref: str | None = Field(default=None, min_length=1)
     recorded_event_payload_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
-
     @model_validator(mode="after")
     def mutation_type_matches_transition(self) -> AffectProposalProjection:
         expected = {
@@ -4366,25 +3674,17 @@ class AffectProposalProjection(FrozenModel):
         if (self.authority_contract_ref is None) != (self.source_audit is None):
             raise ValueError("compiled affect proposal source authority must be complete or absent")
         return self
-
-
 class PrivateImpressionOrigin(FrozenModel):
-    """Accepted authority for an internal-only, revisable user impression."""
-
     change_id: str = Field(min_length=1)
     transition_id: str = Field(min_length=1)
     policy_refs: tuple[str, ...] = Field(min_length=1)
     accepted_event_ref: str = Field(min_length=1)
-
-
 class PrivateImpressionProjection(FrozenModel):
     impression_id: str = Field(min_length=1)
     entity_revision: int = Field(default=1, ge=1)
     subject_ref: str = Field(min_length=1)
     interpretation_refs: tuple[str, ...] = Field(min_length=1)
     source_refs: tuple[str, ...] = Field(min_length=1)
-    # Model-authored, source-bound self-understanding.  Historical impressions
-    # predate this field and retain the referenced appraisal wording.
     reflection_summary: str | None = Field(default=None, min_length=1, max_length=1_200)
     confidence_bp: int = Field(ge=0, le=10_000)
     first_seen: datetime
@@ -4393,7 +3693,6 @@ class PrivateImpressionProjection(FrozenModel):
     contradiction_refs: tuple[str, ...] = ()
     status: Literal["active", "contradicted", "expired", "superseded", "released"]
     origin: PrivateImpressionOrigin | None = None
-
     @model_validator(mode="after")
     def private_impression_is_temporally_consistent(self) -> PrivateImpressionProjection:
         if self.first_seen.tzinfo is None or self.first_seen.utcoffset() is None:
@@ -4407,12 +3706,9 @@ class PrivateImpressionProjection(FrozenModel):
         if len(self.source_refs) != len(set(self.source_refs)):
             raise ValueError("private impression source refs must be unique")
         return self
-
-
 class PrivateImpressionProposedMutation(FrozenModel):
     event_type: Literal["PrivateImpressionAccepted"]
     payload_json: str = Field(min_length=2)
-
     @model_validator(mode="after")
     def payload_is_canonical(self) -> PrivateImpressionProposedMutation:
         decoded = json.loads(self.payload_json)
@@ -4422,8 +3718,6 @@ class PrivateImpressionProposedMutation(FrozenModel):
         if canonical != self.payload_json:
             raise ValueError("private impression mutation payload must use canonical JSON")
         return self
-
-
 class PrivateImpressionProposalProjection(FrozenModel):
     proposal_id: str = Field(min_length=1)
     proposal_kind: Literal["private_impression_transition"] = "private_impression_transition"
@@ -4453,7 +3747,6 @@ class PrivateImpressionProposalProjection(FrozenModel):
         pattern=r"^[0-9a-f]{64}$",
     )
     proposed_mutation: PrivateImpressionProposedMutation
-
     @model_validator(mode="after")
     def transition_matches_installed_mutation(self) -> PrivateImpressionProposalProjection:
         if self.proposed_mutation.event_type != "PrivateImpressionAccepted":
@@ -4467,8 +3760,6 @@ class PrivateImpressionProposalProjection(FrozenModel):
         if any(lineage) and not all(lineage):
             raise ValueError("private impression proposal reflection lineage is incomplete")
         return self
-
-
 class RelationshipVariablesProjection(FrozenModel):
     trust_bp: int = Field(default=0, ge=0, le=10_000)
     closeness_bp: int = Field(default=0, ge=0, le=10_000)
@@ -4476,8 +3767,6 @@ class RelationshipVariablesProjection(FrozenModel):
     reliability_bp: int = Field(default=0, ge=0, le=10_000)
     mutuality_bp: int = Field(default=0, ge=0, le=10_000)
     repair_confidence_bp: int = Field(default=0, ge=0, le=10_000)
-
-
 class RelationshipVariableDeltas(FrozenModel):
     trust_bp: int = Field(default=0, ge=-10_000, le=10_000)
     closeness_bp: int = Field(default=0, ge=-10_000, le=10_000)
@@ -4485,13 +3774,9 @@ class RelationshipVariableDeltas(FrozenModel):
     reliability_bp: int = Field(default=0, ge=-10_000, le=10_000)
     mutuality_bp: int = Field(default=0, ge=-10_000, le=10_000)
     repair_confidence_bp: int = Field(default=0, ge=-10_000, le=10_000)
-
-
 RelationshipStage = Literal[
     "stranger", "acquaintance", "friend", "close_friend", "ambiguous", "lover"
 ]
-
-
 class RelationshipHysteresisProjection(FrozenModel):
     candidate_stage: (
         Literal["stranger", "acquaintance", "friend", "close_friend", "ambiguous"] | None
@@ -4499,7 +3784,6 @@ class RelationshipHysteresisProjection(FrozenModel):
     direction: Literal["promote", "demote"] | None = None
     candidate_since: datetime | None = None
     confirming_adjustment_count: int = Field(default=0, ge=0)
-
     @model_validator(mode="after")
     def candidate_state_is_complete(self) -> RelationshipHysteresisProjection:
         values = (self.candidate_stage, self.direction, self.candidate_since)
@@ -4514,44 +3798,22 @@ class RelationshipHysteresisProjection(FrozenModel):
         ):
             raise ValueError("relationship hysteresis time must be timezone-aware")
         return self
-
-
 class RelationshipStateOrigin(FrozenModel):
-    """Exact accepted mutation that materialized the current relationship head.
-
-    A relationship head is a reducer-derived aggregate, but its latest values
-    are wholly asserted by one accepted ``RelationshipSlowVariableAdjusted``
-    event.  Keeping that event identity on the head lets the Context resolver
-    expose the state without treating a projection snapshot as authority.
-    ``None`` is reserved for legacy decoded heads and therefore fails closed
-    at the Context boundary.
-    """
-
     change_id: str = Field(min_length=1)
     transition_id: str = Field(min_length=1)
     policy_refs: tuple[str, ...] = Field(min_length=1)
     accepted_event_ref: str = Field(min_length=1)
-
-
 class RelationshipSignalOrigin(FrozenModel):
     change_id: str = Field(min_length=1)
     transition_id: str = Field(min_length=1)
     policy_refs: tuple[str, ...] = Field(min_length=1)
     accepted_event_ref: str = Field(min_length=1)
-
-
 class RelationshipCommitmentOrigin(FrozenModel):
-    """Exact role-authored transition accepted by relationship authority."""
-
     change_id: str = Field(min_length=1)
     transition_id: str = Field(min_length=1)
     policy_refs: tuple[str, ...] = Field(min_length=1)
     accepted_event_ref: str = Field(min_length=1)
-
-
 class RelationshipCommitmentDeliveryProof(FrozenModel):
-    """Exact delivered expression authority for a visible commitment."""
-
     expression_proposal_id: str = Field(min_length=1)
     expression_acceptance_id: str = Field(min_length=1)
     expression_plan_id: str = Field(min_length=1)
@@ -4572,15 +3834,7 @@ class RelationshipCommitmentDeliveryProof(FrozenModel):
     receipt_event_ref: str = Field(min_length=1)
     receipt_event_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     receipt_world_revision: int = Field(ge=1)
-
-
 class RelationshipCommitmentProjection(FrozenModel):
-    """One explicit relationship-stage commitment authored by the character.
-
-    This projection records the typed decision; it is never inferred from
-    visible wording or from a relationship signal.
-    """
-
     commitment_id: str = Field(min_length=1)
     relationship_id: str = Field(min_length=1)
     subject_ref: str = Field(min_length=1)
@@ -4596,7 +3850,6 @@ class RelationshipCommitmentProjection(FrozenModel):
     evidence_refs: tuple[EvidenceRef, ...] = Field(min_length=1)
     origin: RelationshipCommitmentOrigin
     committed_at: datetime
-
     @field_validator("committed_stage", mode="before")
     @classmethod
     def stage_uses_installed_commitment_protocol(cls, value: object) -> object:
@@ -4609,7 +3862,6 @@ class RelationshipCommitmentProjection(FrozenModel):
         }:
             raise ValueError("relationship commitment requires an installed stage")
         return value
-
     @model_validator(mode="after")
     def commitment_is_a_real_transition(self) -> RelationshipCommitmentProjection:
         if self.stage_before == self.committed_stage:
@@ -4621,8 +3873,6 @@ class RelationshipCommitmentProjection(FrozenModel):
         if self.committed_at.tzinfo is None or self.committed_at.utcoffset() is None:
             raise ValueError("relationship commitment time must be timezone-aware")
         return self
-
-
 def relationship_signal_fingerprint(
     *,
     subject_ref: str,
@@ -4651,8 +3901,6 @@ def relationship_signal_fingerprint(
         material, ensure_ascii=False, sort_keys=True, separators=(",", ":")
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
-
-
 class RelationshipSignalProjection(FrozenModel):
     signal_id: str = Field(min_length=1)
     semantic_fingerprint: str = Field(min_length=64, max_length=64)
@@ -4663,14 +3911,10 @@ class RelationshipSignalProjection(FrozenModel):
     persistence: Literal["session", "durable"]
     contradiction_group_ref: str | None = None
     rationale_code: str = Field(min_length=1)
-    # The model's bounded candidate is retained as an auditable *input* for
-    # the later slow-variable compiler.  It is not a relationship mutation;
-    # the compiler/reducer may clip it, decline it, or leave it unconsumed.
     suggested_deltas: RelationshipVariableDeltas = Field(default_factory=RelationshipVariableDeltas)
     evidence_refs: tuple[EvidenceRef, ...] = Field(min_length=1)
     origin: RelationshipSignalOrigin
     accepted_at: datetime
-
     @model_validator(mode="after")
     def fingerprint_matches_semantic_evidence(self) -> RelationshipSignalProjection:
         expected = relationship_signal_fingerprint(
@@ -4682,8 +3926,6 @@ class RelationshipSignalProjection(FrozenModel):
         if self.semantic_fingerprint != expected:
             raise ValueError("relationship signal semantic fingerprint does not match authority")
         return self
-
-
 class RelationshipProposedMutation(FrozenModel):
     event_type: Literal[
         "RelationshipSignalAccepted",
@@ -4692,7 +3934,6 @@ class RelationshipProposedMutation(FrozenModel):
         "BoundaryChanged",
     ]
     payload_json: str = Field(min_length=2)
-
     @model_validator(mode="after")
     def payload_is_canonical(self) -> RelationshipProposedMutation:
         decoded = json.loads(self.payload_json)
@@ -4702,25 +3943,13 @@ class RelationshipProposedMutation(FrozenModel):
         if canonical != self.payload_json:
             raise ValueError("relationship mutation payload must use canonical JSON")
         return self
-
-
 class RelationshipProposalAuditBinding(FrozenModel):
-    """Exact generic deliberation audit consumed by the relationship compiler.
-
-    Legacy typed relationship proposals deliberately have no binding while the
-    archive remains readable.  New production signal proposals carry all of
-    these fields, making the model suggestion, its capsule and the compiled
-    typed candidate reverse-verifiable as one immutable lineage.
-    """
-
     proposal_event_ref: str = Field(min_length=1)
     proposal_event_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     model_result_ref: str = Field(min_length=1)
     capsule_id: str = Field(pattern=r"^[0-9a-f]{64}$")
     change_id: str = Field(min_length=1)
     change_payload_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
-
-
 class RelationshipProposalProjection(FrozenModel):
     proposal_id: str = Field(min_length=1)
     proposal_kind: Literal["relationship_transition"] = "relationship_transition"
@@ -4746,7 +3975,6 @@ class RelationshipProposalProjection(FrozenModel):
     source_audit: RelationshipProposalAuditBinding | None = None
     recorded_event_ref: str | None = Field(default=None, min_length=1)
     recorded_event_payload_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
-
     @model_validator(mode="after")
     def transition_matches_event(self) -> RelationshipProposalProjection:
         expected = {
@@ -4763,8 +3991,6 @@ class RelationshipProposalProjection(FrozenModel):
         if (self.recorded_event_ref is None) != (self.recorded_event_payload_hash is None):
             raise ValueError("relationship proposal event provenance must be complete or absent")
         return self
-
-
 class RelationshipAdjustmentProjection(FrozenModel):
     adjustment_id: str = Field(min_length=1)
     subject_ref: str = Field(min_length=1)
@@ -4788,15 +4014,11 @@ class RelationshipAdjustmentProjection(FrozenModel):
     policy_digest: str = Field(min_length=64, max_length=64)
     adjusted_at: datetime
     compensates_adjustment_id: str | None = None
-
-
 class RelationshipBoundaryOrigin(FrozenModel):
     change_id: str = Field(min_length=1)
     transition_id: str = Field(min_length=1)
     policy_refs: tuple[str, ...] = Field(min_length=1)
     accepted_event_ref: str = Field(min_length=1)
-
-
 class BoundaryProjection(FrozenModel):
     boundary_id: str = Field(min_length=1)
     entity_revision: int = Field(ge=1)
@@ -4810,7 +4032,6 @@ class BoundaryProjection(FrozenModel):
     policy_version: str = Field(min_length=1)
     opened_at: datetime
     updated_at: datetime
-
     @model_validator(mode="after")
     def boundary_time_is_ordered(self) -> BoundaryProjection:
         if self.updated_at < self.opened_at:
@@ -4818,8 +4039,6 @@ class BoundaryProjection(FrozenModel):
         if self.expires_at is not None and self.expires_at <= self.opened_at:
             raise ValueError("boundary expiry must follow opening")
         return self
-
-
 class RelationshipStateProjection(FrozenModel):
     relationship_id: str = Field(min_length=1)
     subject_ref: str = Field(min_length=1)
@@ -4837,20 +4056,6 @@ class RelationshipStateProjection(FrozenModel):
     commitment_refs: tuple[str, ...] = ()
     last_adjusted_at: datetime | None = None
     origin: RelationshipStateOrigin | None = None
-
-
-class ConversationThreadProjection(FrozenModel):
-    thread_id: str = Field(min_length=1)
-    kind: str = Field(min_length=1)
-    opened_by_ref: str = Field(min_length=1)
-    source_refs: tuple[str, ...] = Field(min_length=1)
-    importance_bp: int = Field(ge=0, le=10_000)
-    due_window: tuple[datetime, datetime] | None = None
-    expected_response_ref: str | None = None
-    status: Literal["open", "answered", "skipped", "superseded", "cancelled", "expired"]
-    resolution_ref: str | None = None
-
-
 ThreadKind = Literal[
     "question_pending",
     "topic_open",
@@ -4860,8 +4065,6 @@ ThreadKind = Literal[
     "reply_reconsideration",
 ]
 ThreadStatus = Literal["open", "resolved", "superseded", "cancelled", "expired"]
-
-
 def thread_semantic_fingerprint(
     *,
     kind: ThreadKind,
@@ -4871,8 +4074,6 @@ def thread_semantic_fingerprint(
     resolution_contract_ref: str,
     policy_refs: tuple[str, ...],
 ) -> str:
-    """Stable active-thread identity; intentionally excludes IDs and tunable labels."""
-
     material = {
         "kind": kind,
         "subject_ref": subject_ref,
@@ -4895,8 +4096,6 @@ def thread_semantic_fingerprint(
     return hashlib.sha256(
         json.dumps(material, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 class ThreadValues(FrozenModel):
     kind: ThreadKind
     subject_ref: str = Field(min_length=1)
@@ -4917,7 +4116,6 @@ class ThreadValues(FrozenModel):
     cancellation_evidence_ref: str | None = None
     superseded_by_thread_ref: str | None = None
     predecessor_thread_refs: tuple[str, ...] = ()
-
     @model_validator(mode="after")
     def lifecycle_shape_is_explicit(self) -> ThreadValues:
         temporal_values = (
@@ -4962,16 +4160,12 @@ class ThreadValues(FrozenModel):
         ):
             raise ValueError("only cancelled thread may carry a cancellation reason")
         return self
-
-
 class ThreadOrigin(FrozenModel):
     authority_mode: Literal["accepted_proposal", "mechanical_clock"] = "accepted_proposal"
     change_id: str = Field(min_length=1)
     transition_id: str = Field(min_length=1)
     policy_refs: tuple[str, ...] = Field(min_length=1)
     accepted_event_ref: str = Field(min_length=1)
-
-
 class ThreadProjection(FrozenModel):
     thread_id: str = Field(min_length=1)
     entity_revision: int = Field(ge=1)
@@ -4980,7 +4174,6 @@ class ThreadProjection(FrozenModel):
     origin: ThreadOrigin
     opened_at: datetime
     updated_at: datetime
-
     @model_validator(mode="after")
     def semantic_identity_matches_sources(self) -> ThreadProjection:
         expected = thread_semantic_fingerprint(
@@ -4994,8 +4187,6 @@ class ThreadProjection(FrozenModel):
         if self.semantic_fingerprint != expected:
             raise ValueError("thread semantic fingerprint does not match its sources")
         return self
-
-
 class ThreadTransitionProjection(FrozenModel):
     transition_id: str = Field(min_length=1)
     thread_id: str = Field(min_length=1)
@@ -5008,8 +4199,6 @@ class ThreadTransitionProjection(FrozenModel):
     accepted_event_ref: str = Field(min_length=1)
     accepted_at: datetime
     compensates_transition_id: str | None = None
-
-
 class ThreadProposedMutation(FrozenModel):
     event_type: Literal[
         "ThreadOpened",
@@ -5020,7 +4209,6 @@ class ThreadProposedMutation(FrozenModel):
         "ThreadCompensated",
     ]
     payload_json: str = Field(min_length=2)
-
     @model_validator(mode="after")
     def payload_is_canonical(self) -> ThreadProposedMutation:
         decoded = json.loads(self.payload_json)
@@ -5030,8 +4218,6 @@ class ThreadProposedMutation(FrozenModel):
         if canonical != self.payload_json:
             raise ValueError("thread mutation payload must use canonical JSON")
         return self
-
-
 class ThreadProposalProjection(FrozenModel):
     proposal_id: str = Field(min_length=1)
     proposal_kind: Literal["thread_transition"] = "thread_transition"
@@ -5046,7 +4232,6 @@ class ThreadProposalProjection(FrozenModel):
     evidence_refs: tuple[EvidenceRef, ...] = Field(min_length=1)
     policy_refs: tuple[str, ...] = Field(min_length=1)
     proposed_mutation: ThreadProposedMutation
-
     @model_validator(mode="after")
     def transition_matches_event(self) -> ThreadProposalProjection:
         expected = {
@@ -5060,8 +4245,6 @@ class ThreadProposalProjection(FrozenModel):
         if self.proposed_mutation.event_type != expected:
             raise ValueError("thread proposal transition does not match event")
         return self
-
-
 MemorySourceKind = Literal["fact", "experience", "terminal_thread", "prehistory"]
 MemoryCandidateStatus = Literal["pending", "active", "rejected", "forgotten"]
 MemoryRetentionRationale = Literal[
@@ -5105,8 +4288,6 @@ MEMORY_SALIENCE_MATRIX_DIGEST = hashlib.sha256(
         separators=(",", ":"),
     ).encode()
 ).hexdigest()
-
-
 class MemorySourceBinding(FrozenModel):
     source_kind: MemorySourceKind
     source_id: str = Field(min_length=1)
@@ -5115,12 +4296,9 @@ class MemorySourceBinding(FrozenModel):
     authority_world_revision: int = Field(ge=1)
     authority_payload_hash: str = Field(min_length=64, max_length=64)
     source_values_hash: str = Field(min_length=64, max_length=64)
-
     @property
     def authority_identity(self) -> tuple[str, str, int]:
         return self.source_kind, self.source_id, self.source_entity_revision
-
-
 def memory_source_authority_id(binding: MemorySourceBinding) -> str:
     encoded = json.dumps(
         binding.model_dump(mode="json"),
@@ -5129,8 +4307,6 @@ def memory_source_authority_id(binding: MemorySourceBinding) -> str:
         separators=(",", ":"),
     ).encode()
     return hashlib.sha256(encoded).hexdigest()
-
-
 class MemorySalienceVector(FrozenModel):
     autobiographical_relevance_bp: int = Field(ge=0, le=10_000)
     relationship_relevance_bp: int = Field(ge=0, le=10_000)
@@ -5142,21 +4318,16 @@ class MemorySalienceVector(FrozenModel):
     world_continuity_bp: int = Field(ge=0, le=10_000)
     matrix_version: Literal["memory-salience-matrix.1"] = MEMORY_SALIENCE_MATRIX_VERSION
     matrix_digest: str = Field(min_length=64, max_length=64)
-
     @model_validator(mode="after")
     def matrix_artifact_is_installed(self) -> MemorySalienceVector:
         if self.matrix_digest != MEMORY_SALIENCE_MATRIX_DIGEST:
             raise ValueError("memory salience matrix artifact is not installed")
         return self
-
-
 def memory_retrieval_strength_bp(salience: MemorySalienceVector) -> int:
     weighted = sum(
         getattr(salience, field) * weight for field, weight in _MEMORY_SALIENCE_WEIGHTS.items()
     )
     return weighted // sum(_MEMORY_SALIENCE_WEIGHTS.values())
-
-
 class MemoryCandidateValues(FrozenModel):
     summary_ref: str = Field(min_length=1)
     summary_payload_hash: str = Field(min_length=64, max_length=64)
@@ -5174,7 +4345,6 @@ class MemoryCandidateValues(FrozenModel):
     last_reinforced_at: datetime | None = None
     reviewed_at: datetime | None = None
     forgotten_at: datetime | None = None
-
     @model_validator(mode="after")
     def lifecycle_and_sources_are_explicit(self) -> MemoryCandidateValues:
         identities = tuple(item.authority_identity for item in self.source_bindings)
@@ -5219,8 +4389,6 @@ class MemoryCandidateValues(FrozenModel):
         ):
             raise ValueError("forgotten memory must retain explicit terminal timing")
         return self
-
-
 def memory_candidate_semantic_fingerprint(
     *, values: MemoryCandidateValues, policy_refs: tuple[str, ...]
 ) -> str:
@@ -5239,8 +4407,6 @@ def memory_candidate_semantic_fingerprint(
     return hashlib.sha256(
         json.dumps(material, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 def memory_source_cluster_fingerprint(
     *, values: MemoryCandidateValues, policy_refs: tuple[str, ...]
 ) -> str:
@@ -5254,15 +4420,11 @@ def memory_source_cluster_fingerprint(
     return hashlib.sha256(
         json.dumps(material, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 class MemoryCandidateOrigin(FrozenModel):
     change_id: str = Field(min_length=1)
     transition_id: str = Field(min_length=1)
     policy_refs: tuple[str, ...] = Field(min_length=1)
     accepted_event_ref: str = Field(min_length=1)
-
-
 class MemoryCandidateProjection(FrozenModel):
     candidate_id: str = Field(min_length=1)
     entity_revision: int = Field(ge=1)
@@ -5273,7 +4435,6 @@ class MemoryCandidateProjection(FrozenModel):
     origin: MemoryCandidateOrigin
     opened_at: datetime
     updated_at: datetime
-
     @model_validator(mode="after")
     def semantic_identity_is_source_bound(self) -> MemoryCandidateProjection:
         expected = memory_candidate_semantic_fingerprint(
@@ -5313,8 +4474,6 @@ class MemoryCandidateProjection(FrozenModel):
         ):
             raise ValueError("memory candidate times must be timezone-aware")
         return self
-
-
 class MemoryCandidateTransitionProjection(FrozenModel):
     transition_id: str = Field(min_length=1)
     candidate_id: str = Field(min_length=1)
@@ -5348,8 +4507,6 @@ class MemoryCandidateTransitionProjection(FrozenModel):
         ]
         | None
     ) = None
-
-
 class MemoryRetrievalDecision(FrozenModel):
     candidate_id: str = Field(min_length=1)
     eligible: bool
@@ -5357,8 +4514,6 @@ class MemoryRetrievalDecision(FrozenModel):
     stale_source_ids: tuple[str, ...] = ()
     suppression_reasons: tuple[Literal["not_active", "stale_source", "privacy_ceiling"], ...] = ()
     review_required: bool = False
-
-
 class MemoryCandidateProposedMutation(FrozenModel):
     event_type: Literal[
         "MemoryCandidateOpened",
@@ -5370,7 +4525,6 @@ class MemoryCandidateProposedMutation(FrozenModel):
         "MemoryCandidateForgotten",
     ]
     payload_json: str = Field(min_length=2)
-
     @model_validator(mode="after")
     def payload_is_canonical(self) -> MemoryCandidateProposedMutation:
         decoded = json.loads(self.payload_json)
@@ -5380,8 +4534,6 @@ class MemoryCandidateProposedMutation(FrozenModel):
         if canonical != self.payload_json:
             raise ValueError("memory candidate mutation payload must use canonical JSON")
         return self
-
-
 class MemoryCandidateProposalProjection(FrozenModel):
     proposal_id: str = Field(min_length=1)
     proposal_kind: Literal["memory_candidate_transition"] = "memory_candidate_transition"
@@ -5396,7 +4548,6 @@ class MemoryCandidateProposalProjection(FrozenModel):
     evidence_refs: tuple[EvidenceRef, ...] = Field(min_length=1)
     policy_refs: tuple[str, ...] = Field(min_length=1)
     proposed_mutation: MemoryCandidateProposedMutation
-
     @model_validator(mode="after")
     def transition_matches_event(self) -> MemoryCandidateProposalProjection:
         expected = {
@@ -5411,8 +4562,6 @@ class MemoryCandidateProposalProjection(FrozenModel):
         if self.proposed_mutation.event_type != expected:
             raise ValueError("memory candidate proposal transition does not match event")
         return self
-
-
 class PrincipalActionEvidence(FrozenModel):
     source_event_ref: str = Field(min_length=1)
     payload_hash: str = Field(min_length=64, max_length=64)
@@ -5425,7 +4574,6 @@ class PrincipalActionEvidence(FrozenModel):
     expires_at: datetime
     authentication_policy_version: str = Field(min_length=1)
     authentication_policy_digest: str = Field(min_length=64, max_length=64)
-
     @model_validator(mode="after")
     def evidence_window_is_bounded(self) -> PrincipalActionEvidence:
         if self.observed_at.tzinfo is None or self.expires_at.tzinfo is None:
@@ -5433,8 +4581,6 @@ class PrincipalActionEvidence(FrozenModel):
         if self.expires_at <= self.observed_at:
             raise ValueError("principal action evidence expiry must follow observation")
         return self
-
-
 class AuthorizationOrigin(FrozenModel):
     transition_id: str = Field(min_length=1)
     event_ref: str = Field(min_length=1)
@@ -5452,7 +4598,6 @@ class AuthorizationOrigin(FrozenModel):
     root_keyset_digest: str = Field(min_length=64, max_length=64)
     root_nonce_hash: str = Field(min_length=64, max_length=64)
     root_proof_hash: str = Field(min_length=64, max_length=64)
-
     @model_validator(mode="after")
     def enforcement_origin_is_closed(self) -> AuthorizationOrigin:
         is_enforcement = self.attestation_environment == "enforcement"
@@ -5465,8 +4610,6 @@ class AuthorizationOrigin(FrozenModel):
         if not is_enforcement and self.principal_possession_status != "not_evaluated":
             raise ValueError("shadow authorization cannot claim principal possession verification")
         return self
-
-
 class CapabilityGrantValues(FrozenModel):
     capability_kind: Literal[
         "message_send",
@@ -5503,8 +4646,6 @@ class CapabilityGrantValues(FrozenModel):
     valid_from: datetime
     expires_at: datetime | None = None
     state: Literal["active", "revoked", "expired"]
-
-
 class CapabilityStateProjection(FrozenModel):
     grant_id: str = Field(min_length=1)
     entity_revision: int = Field(ge=1)
@@ -5513,8 +4654,6 @@ class CapabilityStateProjection(FrozenModel):
     policy_digest: str = Field(min_length=64, max_length=64)
     origin: AuthorizationOrigin
     updated_at: datetime
-
-
 class CapabilityTransitionProjection(FrozenModel):
     transition_id: str = Field(min_length=1)
     grant_id: str = Field(min_length=1)
@@ -5525,8 +4664,6 @@ class CapabilityTransitionProjection(FrozenModel):
     origin: AuthorizationOrigin
     changed_at: datetime
     compensates_transition_id: str | None = None
-
-
 class ActorAuthorityValues(FrozenModel):
     principal_ref: str = Field(min_length=1)
     principal_kind: Literal["deployment_operator", "user_consent_principal", "service_operator"]
@@ -5548,7 +4685,6 @@ class ActorAuthorityValues(FrozenModel):
     valid_from: datetime
     expires_at: datetime | None = None
     status: Literal["active", "revoked"]
-
     @model_validator(mode="after")
     def validity_and_operations_are_canonical(self) -> ActorAuthorityValues:
         if self.valid_from.tzinfo is None or self.valid_from.utcoffset() is None:
@@ -5564,8 +4700,6 @@ class ActorAuthorityValues(FrozenModel):
         if len(self.allowed_operations) != len(set(self.allowed_operations)):
             raise ValueError("actor authority operations must be unique")
         return self
-
-
 class ActorAuthorityOrigin(FrozenModel):
     transition_id: str = Field(min_length=1)
     event_ref: str = Field(min_length=1)
@@ -5574,8 +4708,6 @@ class ActorAuthorityOrigin(FrozenModel):
     root_keyset_digest: str = Field(min_length=64, max_length=64)
     root_nonce_hash: str = Field(min_length=64, max_length=64)
     root_proof_hash: str = Field(min_length=64, max_length=64)
-
-
 class ActorAuthorityProjection(FrozenModel):
     authority_id: str = Field(min_length=1)
     entity_revision: int = Field(ge=1)
@@ -5584,8 +4716,6 @@ class ActorAuthorityProjection(FrozenModel):
     policy_digest: str = Field(min_length=64, max_length=64)
     origin: ActorAuthorityOrigin
     updated_at: datetime
-
-
 class ActorAuthorityTransitionProjection(FrozenModel):
     transition_id: str = Field(min_length=1)
     authority_id: str = Field(min_length=1)
@@ -5605,7 +4735,6 @@ class ActorAuthorityTransitionProjection(FrozenModel):
     accepted_payload_hash: str | None = Field(default=None, min_length=64, max_length=64)
     changed_at: datetime
     compensates_transition_id: str | None = None
-
     @model_validator(mode="after")
     def accepted_event_binding_is_complete(
         self, info: ValidationInfo
@@ -5623,8 +4752,6 @@ class ActorAuthorityTransitionProjection(FrozenModel):
         if any(item is None for item in binding):
             raise ValueError("ActorAuthority accepted event binding cannot be partial")
         return self
-
-
 def validate_actor_authority_event_bindings(
     authorities: tuple[ActorAuthorityProjection, ...],
     transitions: tuple[ActorAuthorityTransitionProjection, ...],
@@ -5673,8 +4800,6 @@ def validate_actor_authority_event_bindings(
             or authority.updated_at != latest.changed_at
         ):
             raise ValueError("ActorAuthority head origin does not match latest accepted event")
-
-
 class ConsentGrantValues(FrozenModel):
     grantor_ref: str = Field(min_length=1)
     grantee_ref: str = Field(min_length=1)
@@ -5708,8 +4833,6 @@ class ConsentGrantValues(FrozenModel):
     expires_at: datetime | None = None
     revocable: bool
     status: Literal["active", "revoked", "expired"]
-
-
 class ConsentStateProjection(FrozenModel):
     consent_id: str = Field(min_length=1)
     entity_revision: int = Field(ge=1)
@@ -5718,8 +4841,6 @@ class ConsentStateProjection(FrozenModel):
     policy_digest: str = Field(min_length=64, max_length=64)
     origin: AuthorizationOrigin
     updated_at: datetime
-
-
 class ConsentTransitionProjection(FrozenModel):
     transition_id: str = Field(min_length=1)
     consent_id: str = Field(min_length=1)
@@ -5730,13 +4851,6 @@ class ConsentTransitionProjection(FrozenModel):
     origin: AuthorizationOrigin
     changed_at: datetime
     compensates_transition_id: str | None = None
-
-
-class NamedPolicyRef(FrozenModel):
-    name: str = Field(min_length=1)
-    value_ref: str = Field(min_length=1)
-
-
 class PrivacyPolicyValues(FrozenModel):
     subject_ref: str = Field(min_length=1)
     data_class_refs: tuple[
@@ -5770,8 +4884,6 @@ class PrivacyPolicyValues(FrozenModel):
     effective_at: datetime
     expires_at: datetime | None = None
     status: Literal["active", "revoked", "expired"]
-
-
 class PrivacyPolicyProjection(FrozenModel):
     policy_id: str = Field(min_length=1)
     entity_revision: int = Field(ge=1)
@@ -5780,8 +4892,6 @@ class PrivacyPolicyProjection(FrozenModel):
     policy_digest: str = Field(min_length=64, max_length=64)
     origin: AuthorizationOrigin
     updated_at: datetime
-
-
 class PrivacyTransitionProjection(FrozenModel):
     transition_id: str = Field(min_length=1)
     policy_id: str = Field(min_length=1)
@@ -5792,18 +4902,7 @@ class PrivacyTransitionProjection(FrozenModel):
     origin: AuthorizationOrigin
     changed_at: datetime
     compensates_transition_id: str | None = None
-
-
 class ProviderMediaGrant(FrozenModel):
-    """Enforcement authority for an internal media-provider operation.
-
-    The grant is a frozen, first-class ledger record.  It cannot be inferred
-    from a generic capability: it pins the exact capability, consent and
-    privacy revisions that were approved for a particular provider and media
-    stage.  A later revocation/revision is observed by the ActionPump before
-    it makes a side effect.
-    """
-
     grant_id: str = Field(min_length=1)
     entity_revision: Literal[1] = 1
     provider_ref: str = Field(min_length=1)
@@ -5819,7 +4918,6 @@ class ProviderMediaGrant(FrozenModel):
     issued_at: datetime
     expires_at: datetime | None = None
     enforcement_contract_version: Literal["provider-media-grant.1"] = "provider-media-grant.1"
-
     @model_validator(mode="after")
     def expiry_follows_issue(self) -> ProviderMediaGrant:
         if self.issued_at.tzinfo is None or self.issued_at.utcoffset() is None:
@@ -5830,28 +4928,12 @@ class ProviderMediaGrant(FrozenModel):
             if self.expires_at <= self.issued_at:
                 raise ValueError("provider media grant expiry must follow issue")
         return self
-
-
-class MediaCandidateProjection(FrozenModel):
-    candidate_id: str = Field(min_length=1)
-    experience_ref: str = Field(min_length=1)
-    source_refs: tuple[str, ...] = Field(min_length=1)
-    privacy_class: PrivacyClass
-    status: Literal["candidate", "selected", "dismissed", "expired"]
-
-
-class VersionRef(FrozenModel):
-    name: str = Field(min_length=1)
-    version: str = Field(min_length=1)
-
-
 class ActionAuthorityPage(FrozenModel):
     world_id: str = Field(min_length=1)
     cursor: ProjectionCursor
     actions: tuple[Action, ...]
     next_after_action_id: str | None = None
     complete: bool
-
     @model_validator(mode="after")
     def continuation_matches_completeness(self) -> ActionAuthorityPage:
         if self.complete and self.next_after_action_id is not None:
@@ -5859,74 +4941,6 @@ class ActionAuthorityPage(FrozenModel):
         if not self.complete and self.next_after_action_id is None:
             raise ValueError("incomplete authority page requires a continuation")
         return self
-
-
-class InternalWorldSnapshot(FrozenModel):
-    schema_version: SchemaVersion = "world-v2.1"
-    snapshot_id: str = Field(min_length=1)
-    snapshot_hash: str = Field(min_length=64, max_length=64)
-    world_id: str = Field(min_length=1)
-    cursor: ProjectionCursor
-    semantic_hash: str = Field(min_length=64, max_length=64)
-    logical_time: datetime | None = None
-    updated_at: datetime
-    snapshot_purpose: Literal["situation_context"] = "situation_context"
-    projection_policy_version: str = Field(min_length=1)
-    character_core: CharacterCoreProjection | None = None
-    facts: tuple[FactProjection, ...] = ()
-    experiences: tuple[ExperienceAuthorityProjection, ...] = ()
-    appraisals: tuple[AppraisalProjection, ...] = ()
-    npcs: tuple[NpcProjection, ...] = ()
-    world_occurrences: tuple[WorldOccurrenceProjection, ...] = ()
-    outcome_observations: tuple[OutcomeObservationProjection, ...] = ()
-    current_situation: SituationStateProjection | None = None
-    plans: tuple[PlanStateProjection, ...] = ()
-    commitments: tuple[CommitmentStateProjection, ...] = ()
-    affect_episodes: tuple[AffectEpisodeProjection, ...] = ()
-    affect_baselines: tuple[AffectBaselineProjection, ...] = ()
-    affect_aggregates: tuple[AffectAggregateProjection, ...] = ()
-    private_impressions: tuple[PrivateImpressionProjection, ...] = ()
-    relationship_state: RelationshipStateProjection | None = None
-    relationship_boundaries: tuple[BoundaryProjection, ...] = ()
-    conversation_threads: tuple[ConversationThreadProjection, ...] = ()
-    capabilities: tuple[CapabilityStateProjection, ...] = ()
-    consents: tuple[ConsentStateProjection, ...] = ()
-    privacy_policy: PrivacyPolicyProjection | None = None
-    pending_actions: tuple[Action, ...] = ()
-    appearance_states: tuple[AppearanceStateProjection, ...] = ()
-    visible_physical_states: tuple[VisiblePhysicalStateProjection, ...] = ()
-    photo_candidates: tuple[PhotoCandidate, ...] = ()
-    media_opportunities: tuple[MediaOpportunity, ...] = ()
-    media_plans: tuple[MediaPlan, ...] = ()
-    media_unrenderable_opportunity_ids: tuple[str, ...] = ()
-    media_artifacts: tuple[MediaArtifact, ...] = ()
-    media_inspections: tuple[MediaInspectionRecord, ...] = ()
-    media_previews: tuple[MediaPreview, ...] = ()
-    media_failed_plan_ids: tuple[str, ...] = ()
-    budget_accounts: tuple[BudgetAccount, ...] = ()
-    budget_reservations: tuple[BudgetReservation, ...] = ()
-    pending_external_observations: tuple[ExternalObservation, ...] = ()
-    media_candidates: tuple[MediaCandidateProjection, ...] = ()
-    reducer_versions: tuple[VersionRef, ...]
-    slice_windows: tuple[ProjectionSliceWindow, ...] = ()
-    system_health: ProjectionSystemHealth = Field(default_factory=ProjectionSystemHealth)
-
-    @computed_field
-    @property
-    def world_revision(self) -> int:
-        return self.cursor.world_revision
-
-    @computed_field
-    @property
-    def deliberation_revision(self) -> int:
-        return self.cursor.deliberation_revision
-
-    @computed_field
-    @property
-    def ledger_sequence(self) -> int:
-        return self.cursor.ledger_sequence
-
-
 class WorldEvent(FrozenModel):
     schema_version: SchemaVersion
     event_id: str = Field(min_length=1)
@@ -5942,7 +4956,6 @@ class WorldEvent(FrozenModel):
     idempotency_key: str = Field(min_length=1)
     payload_json: str
     payload_hash: str
-
     @model_validator(mode="after")
     def payload_hash_matches_immutable_bytes(self) -> WorldEvent:
         actual = hashlib.sha256(self.payload_json.encode("utf-8")).hexdigest()
@@ -5952,7 +4965,6 @@ class WorldEvent(FrozenModel):
         if not isinstance(decoded, dict):
             raise ValueError("event payload must be a JSON object")
         return self
-
     @classmethod
     def from_payload(cls, *, payload: dict[str, Any], **envelope: Any) -> WorldEvent:
         payload_json = json.dumps(
@@ -5963,24 +4975,16 @@ class WorldEvent(FrozenModel):
         )
         payload_hash = hashlib.sha256(payload_json.encode("utf-8")).hexdigest()
         return cls(payload_json=payload_json, payload_hash=payload_hash, **envelope)
-
     def payload(self) -> dict[str, Any]:
         value = json.loads(self.payload_json)
         if not isinstance(value, dict):
             raise ValueError("event payload must decode to an object")
         return value
-
-
 class CommitResult(FrozenModel):
     world_revision: int = Field(ge=0)
     deliberation_revision: int = Field(ge=0)
     ledger_sequence: int = Field(ge=0)
     event_ids: tuple[str, ...]
-
-
-# These contracts depend on ``WorldEvent`` / ``ProjectionCursor`` above.  Keep
-# the imports at this seam so the Fact audit module can in turn use the core
-# event and cursor models without creating a module-import cycle.
 from .accepted_effect_contracts import AcceptanceManifestRefV3  # noqa: E402
 from .fact_proposal_audit_v2 import FactCommitProposalAuditRefV2  # noqa: E402
 from .external_perception_events import (  # noqa: E402
@@ -5990,8 +4994,6 @@ from .external_perception_events import (  # noqa: E402
 from .external_perception_acceptance_manifest import (  # noqa: E402
     ExternalPerceptionAcceptanceManifest,
 )
-
-
 class LedgerProjection(FrozenModel):
     schema_version: SchemaVersion = "world-v2.1"
     reducer_bundle_version: str = "world-v2-reducers.56"
@@ -6153,7 +5155,6 @@ class LedgerProjection(FrozenModel):
     acceptance_decisions: tuple[AcceptanceDecisionRef, ...] = ()
     outcome_proposals: tuple[OutcomeProposalProjection, ...] = ()
     semantic_hash: str
-
     @model_validator(mode="after")
     def pending_index_matches_actions(self) -> LedgerProjection:
         terminal = {"delivered", "failed", "unknown", "cancelled", "expired"}

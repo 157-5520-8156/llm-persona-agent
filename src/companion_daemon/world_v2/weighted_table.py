@@ -1,19 +1,9 @@
-"""Replayable weighted draws. The seed is the function input; no RandomDraw event.
-
-The table decides whether an opportunity exists. She decides the content and meaning.
-"""
-
 from __future__ import annotations
-
 import hashlib
 import json
 from collections.abc import Mapping
-
-
 def _canonical(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
 def pick_weighted_token(weights: Mapping[str, int], seed_material: object) -> str:
     items = [(token, int(mass)) for token, mass in sorted(weights.items()) if int(mass) > 0]
     if not items:
@@ -27,8 +17,6 @@ def pick_weighted_token(weights: Mapping[str, int], seed_material: object) -> st
         if draw < cursor:
             return token
     raise AssertionError("weighted table draw fell off the end")
-
-
 def inject_nothing_mass(
     weights: Mapping[str, int],
     *,
@@ -38,6 +26,4 @@ def inject_nothing_mass(
     result = {token: int(mass) for token, mass in weights.items() if token != nothing_ref}
     result[nothing_ref] = max(space_bp - sum(result.values()), 0)
     return result
-
-
 __all__ = ["inject_nothing_mass", "pick_weighted_token"]

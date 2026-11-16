@@ -1,11 +1,8 @@
 from __future__ import annotations
-
 import asyncio
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
-
 import pytest
-
 from companion_daemon.world_v2.accepted_ledger_batch import AcceptedLedgerBatchIssuer
 from companion_daemon.world_v2.batch_invariants import validate_commit_batch
 from companion_daemon.world_v2.expression_plan_acceptance import (
@@ -41,16 +38,10 @@ from companion_daemon.world_v2.schemas import (
     ProjectionCursor,
     WorldEvent,
 )
-
-
 NOW = datetime(2026, 7, 16, 10, 0, tzinfo=UTC)
 WORLD = "world:multi-expression"
-
-
 def _hash(value: str) -> str:
     return "sha256:" + sha256(value.encode()).hexdigest()
-
-
 def _proposal() -> DecisionProposal:
     first, second = "先接住你这句话。", "然后我想认真说：我在听。"
     first_hash, second_hash = _hash(first), _hash(second)
@@ -149,8 +140,6 @@ def _proposal() -> DecisionProposal:
         display_strategy="paced",
         conversation_thread_changes=(),
     )
-
-
 def _audit() -> ProposalAuditProjection:
     proposal = _proposal()
     return ProposalAuditProjection(
@@ -168,8 +157,6 @@ def _audit() -> ProposalAuditProjection:
         event_ref="event:proposal:1",
         event_payload_hash="b" * 64,
     )
-
-
 def _policy() -> ExpressionPlanBudgetPolicy:
     return ExpressionPlanBudgetPolicy(
         account_id="account:chat:1",
@@ -178,8 +165,6 @@ def _policy() -> ExpressionPlanBudgetPolicy:
         allowed_targets=("user:primary",),
         recovery_policy="effect_once",
     )
-
-
 def _material():
     return derive_expression_plan_material(
         audit=_audit(),
@@ -194,8 +179,6 @@ def _material():
         trace_id="trace:1",
         correlation_id="correlation:1",
     )
-
-
 def _proactive_v2_audit(*, tamper: str | None = None) -> ProposalAuditProjection:
     proposal = _proposal()
     source_hash = _hash("proactive-source")
@@ -262,8 +245,6 @@ def _proactive_v2_audit(*, tamper: str | None = None) -> ProposalAuditProjection
         event_ref="event:proposal:proactive-v2",
         event_payload_hash="c" * 64,
     )
-
-
 @pytest.mark.parametrize("tamper", ("hash", "target"))
 def test_acceptance_rejects_tampered_proactive_v2_plan_source_binding(tamper: str) -> None:
     with pytest.raises(ExpressionPlanAcceptanceError, match="proactive_source_plan_binding_invalid"):
@@ -280,8 +261,6 @@ def test_acceptance_rejects_tampered_proactive_v2_plan_source_binding(tamper: st
             trace_id="trace:proactive-v2",
             correlation_id="correlation:proactive-v2",
         )
-
-
 def test_acceptance_rejects_a_tampered_deferred_non_text_beat() -> None:
     proposal = _proposal()
     payload = proposal.proposed_changes[0].payload.value()
@@ -316,8 +295,6 @@ def test_acceptance_rejects_a_tampered_deferred_non_text_beat() -> None:
             trace_id="trace:deferred-modality",
             correlation_id="correlation:deferred-modality",
         )
-
-
 def _event_share_audit(*, claim_updates: dict[str, object]) -> ProposalAuditProjection:
     proposal = _proposal()
     source_ref = "event:occurrence:settled:1"
@@ -373,8 +350,6 @@ def _event_share_audit(*, claim_updates: dict[str, object]) -> ProposalAuditProj
             "proposal_hash": proposal.proposal_hash,
         }
     )
-
-
 @pytest.mark.parametrize(
     "claim_updates",
     [
@@ -408,8 +383,6 @@ def test_event_share_acceptance_rejects_forged_source_recipient_or_visible_claim
             trace_id="trace:1",
             correlation_id="correlation:1",
         )
-
-
 @pytest.mark.parametrize("other_trigger", [False, True])
 def test_event_share_acceptance_rejects_free_text_without_claim_binding(other_trigger) -> None:
     audit = _event_share_audit(claim_updates={})
@@ -436,7 +409,6 @@ def test_event_share_acceptance_rejects_free_text_without_claim_binding(other_tr
             "trigger_ref": proposal.trigger_ref,
         }
     )
-
     with pytest.raises(ExpressionPlanAcceptanceError, match="event_share_claim_invalid"):
         derive_expression_plan_material(
             audit=audit,
@@ -458,8 +430,6 @@ def test_event_share_acceptance_rejects_free_text_without_claim_binding(other_tr
             trace_id="trace:1",
             correlation_id="correlation:1",
         )
-
-
 def test_accepted_expression_plan_materializes_all_beats_actions_dependencies_and_delay() -> None:
     material = _material()
     assert len(material.beats) == 2
@@ -513,8 +483,6 @@ def test_accepted_expression_plan_materializes_all_beats_actions_dependencies_an
     assert tuple(action.action_id for action in state.pending_actions) == tuple(
         item.action.action_id for item in material.beats
     )
-
-
 def test_role_owned_media_request_survives_acceptance_and_durable_plan_event() -> None:
     proposal = _proposal()
     change = proposal.proposed_changes[0]
@@ -546,7 +514,6 @@ def test_role_owned_media_request_survives_acceptance_and_durable_plan_event() -
         trace_id="trace:media-request",
         correlation_id="correlation:media-request",
     )
-
     assert material.media_request == "consider_available_candidate"
     issuer = AcceptedLedgerBatchIssuer()
     handle = ExpressionPlanAtomicRecorder(batch_issuer=issuer).prepare_batch(
@@ -563,8 +530,6 @@ def test_role_owned_media_request_survives_acceptance_and_durable_plan_event() -
     plan_event = next(item for item in events if item.event_type == "ExpressionPlanAccepted")
     payload = ExpressionPlanAcceptedPayload.model_validate_json(plan_event.payload_json)
     assert payload.media_request == "consider_available_candidate"
-
-
 def test_acceptance_manifest_cannot_elevate_a_role_owned_media_request() -> None:
     material = _material()
     issuer = AcceptedLedgerBatchIssuer()
@@ -611,11 +576,8 @@ def test_acceptance_manifest_cannot_elevate_a_role_owned_media_request() -> None
             for index in range(4)
         ),
     )
-
     with pytest.raises(ValueError, match="manifest does not exactly bind proposal"):
         reduce_event(state, forged)
-
-
 def test_sidecar_payloads_are_stored_outside_ledger_and_descriptor_authorized(tmp_path) -> None:
     proposal = _proposal()
     encrypted = {
@@ -729,20 +691,14 @@ def test_sidecar_payloads_are_stored_outside_ledger_and_descriptor_authorized(tm
         ledger_sequence=7 + len(events),
         state=state,
     )
-
     class _Reader:
         world_id = WORLD
         blocks_event_loop = False
-
         def project(self):
             return projection
-
     reader = LedgerAuthorizedPayloadReader(ledger=_Reader(), expression_payload_store=store)
     resolved = asyncio.run(reader.resolve(material.beats[1].action))
     assert resolved.body == encoded
-    # Lifecycle state legitimately changes after authorization.  The payload
-    # reader must retain the immutable authorization image while allowing a
-    # delayed beat to be scheduled before it becomes due.
     scheduled = material.beats[1].action.model_copy(update={"state": "scheduled"})
     assert asyncio.run(reader.resolve(scheduled)).body == encoded
     path = str(tmp_path / "expression-sidecar.sqlite")
@@ -761,8 +717,6 @@ def test_sidecar_payloads_are_stored_outside_ledger_and_descriptor_authorized(tm
     reopened = SQLiteImmutableExpressionPayloadStore(path=path, world_id=WORLD)
     assert reopened.read_exact(payload_ref="payload:restart:1").encoded_payload == "bytes"
     reopened.close()
-
-
 def test_rejects_intent_layer_or_delay_binding_that_does_not_match_frozen_beat() -> None:
     proposal = _proposal()
     bad_layer = proposal.model_copy(
@@ -821,15 +775,12 @@ def test_rejects_intent_layer_or_delay_binding_that_does_not_match_frozen_beat()
             trace_id="trace:1",
             correlation_id="correlation:1",
         )
-
-
 def test_compact_inbound_reply_with_settled_world_event_evidence_succeeds() -> None:
     from companion_daemon.world_v2.proposal_audit_schemas import (
         ModelResultAuditProjection,
         RecordedModelResultAudit,
     )
     from companion_daemon.world_v2.schemas import Observation
-
     obs = Observation(
         schema_version="world-v2.1",
         world_id=WORLD,
@@ -949,4 +900,3 @@ def test_compact_inbound_reply_with_settled_world_event_evidence_succeeds() -> N
         model_result_audits=(mr_audit,),
     )
     assert len(material.beats) == 2
-

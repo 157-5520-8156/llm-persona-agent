@@ -1,26 +1,16 @@
-"""Durable, source-bound background opportunity for a read-only tool decision."""
-
 from __future__ import annotations
-
 import hashlib
 import json
-
 from .event_identity import domain_idempotency_key
 from .schemas import Observation, TriggerProcess, WorldEvent
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 def read_only_tool_trigger_identity(*, world_id: str, observation_id: str) -> str:
     return "trigger:read-only-tool:" + _digest(
         {"contract": "read-only-tool-trigger.1", "world_id": world_id, "observation_id": observation_id}
     )
-
-
 def read_only_tool_trigger_event(*, observation: Observation, observation_event: WorldEvent) -> WorldEvent:
     if (
         observation_event.world_id != observation.world_id
@@ -61,6 +51,4 @@ def read_only_tool_trigger_event(*, observation: Observation, observation_event:
         idempotency_key=identity,
         payload=payload,
     )
-
-
 __all__ = ["read_only_tool_trigger_event", "read_only_tool_trigger_identity"]

@@ -1,23 +1,9 @@
-"""Short-lived, source-bound authority for visible physical state.
-
-This is intentionally a narrow fact module.  It records only observable,
-time-bounded cues that a committed life event can support; it is neither a
-health record, an arousal model, nor an image-prompt vocabulary.  The state is
-useful precisely because a historical resolver can distinguish an absent state
-from an explicit clear/counter-evidence state.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime, timedelta
 from typing import Literal
-
 from pydantic import Field, model_validator
-
 from .appearance_state import APPEARANCE_SOURCE_EVENT_TYPES
 from .schema_core import FrozenModel, PrivacyClass
-
-
 VisiblePhysicalCueId = Literal[
     "perspiration",
     "flush",
@@ -50,9 +36,7 @@ VisiblePhysicalRegion = Literal[
     "leg",
     "clothing",
 ]
-
 MAX_VISIBLE_PHYSICAL_STATE_LIFETIME = timedelta(hours=4)
-
 _COUNTER_EVIDENCE: dict[VisiblePhysicalNegativeCueId, frozenset[VisiblePhysicalCueId]] = {
     "dry": frozenset({"perspiration", "rain_damp_fabric", "wet_skin"}),
     "dry_hair": frozenset({"damp_hair"}),
@@ -61,40 +45,26 @@ _COUNTER_EVIDENCE: dict[VisiblePhysicalNegativeCueId, frozenset[VisiblePhysicalC
     "rested_posture": frozenset({"sleepy_face", "posture_fatigue"}),
     "relaxed_muscles": frozenset({"muscle_tension"}),
 }
-
-
 class VisiblePhysicalCue(FrozenModel):
-    """One positive, observable cue with bounded intensity and region."""
-
     cue_id: VisiblePhysicalCueId
     intensity: VisiblePhysicalCueIntensity
     visible_regions: tuple[VisiblePhysicalRegion, ...] = Field(min_length=1, max_length=8)
     evidence_ref: str | None = Field(default=None, min_length=1, max_length=512)
-
     @model_validator(mode="after")
     def has_unique_regions(self) -> "VisiblePhysicalCue":
         if len(self.visible_regions) != len(set(self.visible_regions)):
             raise ValueError("visible physical cue regions must be unique")
         return self
-
-
 class VisiblePhysicalNegativeCue(FrozenModel):
-    """Structured counter-evidence; free-text negation is deliberately absent."""
-
     cue_id: VisiblePhysicalNegativeCueId
     visible_regions: tuple[VisiblePhysicalRegion, ...] = Field(min_length=1, max_length=8)
     evidence_ref: str | None = Field(default=None, min_length=1, max_length=512)
-
     @model_validator(mode="after")
     def has_unique_regions(self) -> "VisiblePhysicalNegativeCue":
         if len(self.visible_regions) != len(set(self.visible_regions)):
             raise ValueError("visible physical negative cue regions must be unique")
         return self
-
-
 class VisiblePhysicalStateProjection(FrozenModel):
-    """Immutable state version whose validity is always short and explicit."""
-
     physical_state_id: str = Field(min_length=1, max_length=256)
     subject_ref: str = Field(min_length=1, max_length=256)
     entity_revision: int = Field(ge=1)
@@ -106,7 +76,6 @@ class VisiblePhysicalStateProjection(FrozenModel):
     visibility: PrivacyClass
     positive_cues: tuple[VisiblePhysicalCue, ...] = Field(max_length=8)
     negative_cues: tuple[VisiblePhysicalNegativeCue, ...] = Field(max_length=6)
-
     @model_validator(mode="after")
     def is_short_lived_source_bound_state(self) -> "VisiblePhysicalStateProjection":
         if self.source_event_type not in APPEARANCE_SOURCE_EVENT_TYPES:
@@ -131,43 +100,29 @@ class VisiblePhysicalStateProjection(FrozenModel):
                 ):
                     raise ValueError("visible physical positive and negative cues conflict")
         return self
-
     @property
     def has_positive_cues(self) -> bool:
-        """A clear/negative-only state is meaningful but not a positive basis."""
-
         return bool(self.positive_cues)
-
-
 class VisiblePhysicalStateRecordedPayload(FrozenModel):
     state: VisiblePhysicalStateProjection
-
-
 class VisiblePhysicalStateRecordCommand(FrozenModel):
-    """Host request without forgeable source coordinates or revision fields."""
-
     command_id: str = Field(min_length=1, max_length=256)
     source_event_ref: str = Field(min_length=1, max_length=512)
     subject_ref: str = Field(min_length=1, max_length=256)
     positive_cues: tuple[VisiblePhysicalCue, ...] = Field(max_length=8)
     negative_cues: tuple[VisiblePhysicalNegativeCue, ...] = Field(max_length=6)
     valid_until: datetime | None = None
-
     @model_validator(mode="after")
     def contains_evidence(self) -> "VisiblePhysicalStateRecordCommand":
         if not self.positive_cues and not self.negative_cues:
             raise ValueError("visible physical state requires positive or negative evidence")
         return self
-
-
 def visible_physical_state_at(
     states: tuple[VisiblePhysicalStateProjection, ...],
     *,
     subject_ref: str,
     at_logical_time: datetime,
 ) -> VisiblePhysicalStateProjection | None:
-    """Resolve exactly the version active at a historical logical time."""
-
     matches = tuple(
         state
         for state in states
@@ -177,13 +132,9 @@ def visible_physical_state_at(
     if not matches:
         return None
     return max(matches, key=lambda state: (state.valid_from, state.entity_revision))
-
-
 VISIBLE_PHYSICAL_STATE_PAYLOAD_MODELS = {
     "VisiblePhysicalStateRecorded": VisiblePhysicalStateRecordedPayload,
 }
-
-
 __all__ = [
     "MAX_VISIBLE_PHYSICAL_STATE_LIFETIME",
     "VISIBLE_PHYSICAL_STATE_PAYLOAD_MODELS",

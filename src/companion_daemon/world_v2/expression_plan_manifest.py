@@ -1,50 +1,21 @@
-"""Closed manifest for a fully materialized expression plan.
-
-Unlike the compatibility ``minimal_reply`` lane this manifest represents the
-normal expression acceptance boundary: one audited proposal can freeze an
-ordered DAG of one or more message beats.  The manifest contains every byte
-which will later be dispatched (and every reservation which pays for it), so
-neither a scheduler nor a reconsideration worker can smuggle new prose into an
-already accepted plan.
-"""
-
 from __future__ import annotations
-
 import hashlib
 import json
 from typing import TYPE_CHECKING, Literal
-
 from pydantic import Field, model_validator
-
 from .minimal_reply_acceptance import ExpressionBeatMaterial
 from .schema_core import FrozenModel
 from .schemas import ResponseExpectationAuthority, RevisitIntentionAuthority
 from .schemas import Action, BudgetReservation
-
 if TYPE_CHECKING:
     from .expression_plan_acceptance import ExpressionPlanAcceptanceMaterial
-
-
 EXPRESSION_PLAN_ACCEPTANCE_MANIFEST_VERSION = "expression-plan-acceptance.1"
 EXPRESSION_PLAN_ACCEPTANCE_MANIFEST_VERSIONS = (EXPRESSION_PLAN_ACCEPTANCE_MANIFEST_VERSION, "expression-plan-acceptance.2")
-
-
 def _canonical_json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
-
-
 def canonical_expression_plan_value_hash(value: object) -> str:
     return hashlib.sha256(_canonical_json(_compatibility_normalize(value)).encode("utf-8")).hexdigest()
-
-
 def _compatibility_normalize(value: object) -> object:
-    """Remove default sidecar metadata from pre-sidecar inline values.
-
-    Existing .24 manifests and their component hashes were committed before
-    these fields existed.  They must remain byte-identical after a replay;
-    actual sidecar values retain every field and therefore remain authority
-    bearing.
-    """
     if isinstance(value, dict):
         normalized = {key: _compatibility_normalize(item) for key, item in value.items()}
         if normalized.get("storage_kind") == "inline_text":
@@ -57,8 +28,6 @@ def _compatibility_normalize(value: object) -> object:
     if isinstance(value, list):
         return [_compatibility_normalize(item) for item in value]
     return value
-
-
 def canonical_expression_plan_manifest_hash(value: dict[str, object]) -> str:
     material = dict(value)
     material.pop("manifest_hash", None)
@@ -72,7 +41,6 @@ def canonical_expression_plan_manifest_hash(value: dict[str, object]) -> str:
     if isinstance(expectation, ResponseExpectationAuthority):
         material["response_expectation"] = expectation.model_dump(mode="json")
     elif expectation is None:
-        # Preserve every pre-initiative manifest hash byte-for-byte.
         material.pop("response_expectation", None)
     leftover = material.get("revisit")
     if isinstance(leftover, RevisitIntentionAuthority):
@@ -80,11 +48,7 @@ def canonical_expression_plan_manifest_hash(value: dict[str, object]) -> str:
     elif leftover is None:
         material.pop("revisit", None)
     return canonical_expression_plan_value_hash(material)
-
-
 class ExpressionPlanBeatManifest(FrozenModel):
-    """One immutable Beat/Action/Budget triple in an accepted expression plan."""
-
     beat: ExpressionBeatMaterial
     intent_id: str = Field(min_length=1, max_length=256)
     intent_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -94,7 +58,6 @@ class ExpressionPlanBeatManifest(FrozenModel):
     reservation_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     action: Action
     action_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
     @model_validator(mode="after")
     def triple_is_closed(self) -> "ExpressionPlanBeatManifest":
         if (
@@ -114,8 +77,6 @@ class ExpressionPlanBeatManifest(FrozenModel):
         ):
             raise ValueError("expression plan beat/action/reservation is not closed")
         return self
-
-
 class ExpressionPlanAcceptanceManifest(FrozenModel):
     visible_source_review_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$", exclude_if=lambda value: value is None)
     manifest_version: str = EXPRESSION_PLAN_ACCEPTANCE_MANIFEST_VERSION
@@ -138,7 +99,6 @@ class ExpressionPlanAcceptanceManifest(FrozenModel):
         default="none", exclude_if=lambda value: value == "none"
     )
     manifest_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
     @model_validator(mode="after")
     def manifest_is_self_bound_and_dag_is_closed(self) -> "ExpressionPlanAcceptanceManifest":
         expected_version = "expression-plan-acceptance.2" if self.visible_source_review_hash is not None else EXPRESSION_PLAN_ACCEPTANCE_MANIFEST_VERSION
@@ -180,12 +140,9 @@ class ExpressionPlanAcceptanceManifest(FrozenModel):
         ):
             raise ValueError("revisit leftover does not bind this expression")
         return self
-
-
 def build_expression_plan_manifest(
     *, acceptance_id: str, material: "ExpressionPlanAcceptanceMaterial"
 ) -> ExpressionPlanAcceptanceManifest:
-    # Import lazily to keep manifest values acyclic with the compiler module.
     values: dict[str, object] = {
         "manifest_version": EXPRESSION_PLAN_ACCEPTANCE_MANIFEST_VERSION,
         "acceptance_id": acceptance_id,
@@ -224,8 +181,6 @@ def build_expression_plan_manifest(
         values["media_request"] = material.media_request
     values["manifest_hash"] = canonical_expression_plan_manifest_hash(values)
     return ExpressionPlanAcceptanceManifest.model_validate(values, strict=True)
-
-
 __all__ = [
     "EXPRESSION_PLAN_ACCEPTANCE_MANIFEST_VERSION",
     "EXPRESSION_PLAN_ACCEPTANCE_MANIFEST_VERSIONS",

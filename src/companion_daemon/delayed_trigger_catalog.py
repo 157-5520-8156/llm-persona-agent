@@ -1,48 +1,25 @@
-"""Read-only static declarations for delayed trigger mechanisms.
-
-This module compares versioned declarations with explicit runtime-owned names.
-It does not execute a public host scenario and therefore cannot establish host
-qualification or production release readiness.  A separate qualification layer
-must prove those properties through the real public host.
-"""
-
 from __future__ import annotations
-
 from pathlib import Path
 from typing import Any, Literal, Protocol
-
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-
-
 class _FrozenModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-
-
 class DelayedTriggerCatalogError(ValueError):
     """The matrix is malformed or disagrees with an explicit registry."""
-
-
 class DueIdentity(_FrozenModel):
     coordinates: tuple[str, ...] = Field(min_length=1)
     logical_deadline: str = Field(min_length=1)
     merge_dedup_key: str = Field(min_length=1)
-
-
 class ControlledInjection(_FrozenModel):
     public_seams: tuple[str, ...] = ()
     upstream_material: tuple[str, ...] = Field(min_length=1)
-
-
 class ModelContract(_FrozenModel):
     purpose: str = Field(min_length=1)
     contract_identity: str = Field(min_length=1)
-
-
 class RetryPolicy(_FrozenModel):
     policy_id: str = Field(min_length=1)
     seconds: tuple[int, ...] = ()
-
     @model_validator(mode="after")
     def positive_monotonic_delays(self) -> RetryPolicy:
         if any(value <= 0 for value in self.seconds):
@@ -50,22 +27,12 @@ class RetryPolicy(_FrozenModel):
         if tuple(sorted(self.seconds)) != self.seconds:
             raise ValueError("retry delays must be monotonic")
         return self
-
-
 class HostScenarioEvidence(_FrozenModel):
-    """One static cross-link to a committed public-host qualification test.
-
-    This is evidence inventory only.  It cannot authorize a runtime route,
-    change a mechanism's release status, or report a host-qualified verdict.
-    """
-
     scenario_id: str = Field(min_length=1)
     mechanism_ids: tuple[str, ...] = Field(min_length=1)
     test_nodeid: str = Field(min_length=1)
     qualification_scope: str = Field(min_length=1)
     excluded_scope: tuple[str, ...] = Field(min_length=1)
-
-
 class DelayedTriggerMechanism(_FrozenModel):
     mechanism_id: str = Field(min_length=1)
     purpose: str = Field(min_length=1)
@@ -93,15 +60,12 @@ class DelayedTriggerMechanism(_FrozenModel):
     model_contract: ModelContract | None = None
     retry_policy: RetryPolicy | None = None
     activation_note: str = Field(min_length=1)
-
-
 class DelayedTriggerCatalog(_FrozenModel):
     schema_version: Literal[1]
     matrix_id: str = Field(min_length=1)
     qualification_layer: Literal["declaration_only"]
     mechanisms: tuple[DelayedTriggerMechanism, ...] = Field(min_length=1)
     host_scenario_evidence: tuple[HostScenarioEvidence, ...] = ()
-
     @model_validator(mode="after")
     def unique_ids(self) -> DelayedTriggerCatalog:
         identities = [row.mechanism_id for row in self.mechanisms]
@@ -114,31 +78,20 @@ class DelayedTriggerCatalog(_FrozenModel):
         if len(nodeids) != len(set(nodeids)):
             raise ValueError("host scenario evidence nodeids must be unique")
         return self
-
     def host_scenario(self, scenario_id: str) -> HostScenarioEvidence:
-        """Return one declared test-evidence cross-link by its stable identity."""
-
         for evidence in self.host_scenario_evidence:
             if evidence.scenario_id == scenario_id:
                 return evidence
         raise KeyError(f"unknown delayed-trigger host scenario {scenario_id!r}")
-
-
 class _VerticalRow(Protocol):
     lane_id: str
     delayed_trigger_ids: tuple[str, ...]
-
-
 def load_delayed_trigger_catalog(path: Path) -> DelayedTriggerCatalog:
-    """Load and strictly validate one versioned matrix without side effects."""
-
     try:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         return DelayedTriggerCatalog.model_validate(raw)
     except (OSError, ValueError, TypeError) as exc:
         raise DelayedTriggerCatalogError(f"invalid delayed trigger catalog: {exc}") from exc
-
-
 def verify_delayed_trigger_catalog(
     catalog: DelayedTriggerCatalog,
     *,
@@ -146,14 +99,6 @@ def verify_delayed_trigger_catalog(
     mechanism_rows: tuple[dict[str, Any], ...],
     owner_registry: tuple[object, ...] | None = None,
 ) -> None:
-    """Cross-check static declarations against explicit registry metadata.
-
-    This intentionally does not inspect Python source or infer ownership from
-    field names.  Both directions are checked so an unregistered matrix row and
-    an orphan registry claim fail the same declaration check.  Success does not
-    mean that a public host scenario has qualified the mechanism.
-    """
-
     errors: list[str] = []
     from .world_v2.delayed_trigger_owner_registry import (
         DELAYED_TRIGGER_OWNERS,
@@ -161,7 +106,6 @@ def verify_delayed_trigger_catalog(
         INSTALLED_PROJECTION_DUE_FIELDS,
         PUBLIC_QUALIFICATION_SEAMS,
     )
-
     matrix_ids = {row.mechanism_id for row in catalog.mechanisms}
     release_status_by_id = {
         row.mechanism_id: row.release_status for row in catalog.mechanisms
@@ -206,7 +150,6 @@ def verify_delayed_trigger_catalog(
         for row in catalog.mechanisms
         for closure in row.closure_mechanisms
     }
-
     evidence_scenario_ids: set[str] = set()
     evidence_nodeids: set[str] = set()
     required_excluded_scope = {
@@ -248,7 +191,6 @@ def verify_delayed_trigger_catalog(
                     f"{evidence.scenario_id}: host evidence cannot upgrade dormant "
                     f"mechanism {mechanism_id!r}"
                 )
-
     for row in catalog.mechanisms:
         owner = owners.get(row.mechanism_id)
         if owner is None:
@@ -386,7 +328,6 @@ def verify_delayed_trigger_catalog(
                 errors.append(
                     f"{row.mechanism_id}: {seam!r} has no explicit public seam owner"
                 )
-
     for missing in sorted(expected_vertical_pairs - vertical_pairs):
         errors.append(f"{missing[0]}: missing vertical pair {missing[1]!r}")
     for extra in sorted(vertical_pairs - expected_vertical_pairs):
@@ -401,13 +342,10 @@ def verify_delayed_trigger_catalog(
         errors.append(f"{unclaimed}: matrix identity has no mechanism closure claim")
     for orphan in sorted(set(owners) - matrix_ids):
         errors.append(f"{orphan}: delayed-trigger owner is absent from the matrix")
-
     if errors:
         raise DelayedTriggerCatalogError(
             "delayed trigger static declaration drift:\n- " + "\n- ".join(errors)
         )
-
-
 __all__ = [
     "ControlledInjection",
     "DelayedTriggerCatalog",

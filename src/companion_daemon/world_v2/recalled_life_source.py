@@ -1,13 +1,5 @@
-"""Exact settled-life recall carrier and its visible-source bridge.
-
-Recall selection grants no new authority. The carrier keeps the original
-settlement/descriptor bindings and only the World prose actually shown.
-"""
 from __future__ import annotations
-
 import json
-
-
 def validate_recalled_life(document):
     item = document.settled_life
     content = item.content
@@ -51,16 +43,12 @@ def validate_recalled_life(document):
     if (document.source_item_ref != item.occurrence_id + ':' + field or field not in fields
         or document.text != fields[field].text[:1024]):
         raise ValueError('recalled life text differs from the selected field')
-
-
 def presented_recalled_life(*, table, audits, materials):
-    # Import at the seam to avoid turning recall's source type into a review dependency.
     from .context_capsule import ResolvedSourceBinding, source_bindings_hash
     from .model_facing_context import compact_model_facing_context
     from .recall_model_reading import interior_recall_item, supports_life_reading
     from .schema_core import canonicalize_json_value
     from .visible_recall_sources import _hash, _json
-
     base = table.as_dict()
     pin, actor = base['pin'], base['subjects']['companion_actor_ref']
     entries, used, seen = [], [], set()

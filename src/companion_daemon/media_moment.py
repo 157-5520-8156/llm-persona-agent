@@ -1,30 +1,16 @@
-"""Frozen, recipient-aware life-moment contracts for character media.
-
-This is deliberately separate from pose, facial display and camera geometry.
-It answers the small but important question those contracts cannot answer alone:
-why does this frame feel like it was taken *during a life moment*, rather than
-as a finished generic portrait?
-"""
-
 from __future__ import annotations
-
 from dataclasses import asdict, dataclass
 from functools import lru_cache
 from hashlib import sha256
 import json
 from pathlib import Path
 from typing import Mapping, Sequence
-
 import yaml
-
 from companion_daemon.media_address import TEMPORAL_BEATS
 from companion_daemon.media_camera import CAPTURE_MODES
-
-
 DEFAULT_MOMENT_CONFIG = Path("configs/media_moment_templates.yaml")
 MOMENT_CAPTURE_VERSION_V1 = "moment-capture-v1"
 MOMENT_CAPTURE_VERSION = "moment-capture-v2"
-
 MOMENT_MODES = {
     "uninterrupted_activity",
     "interrupted_transition",
@@ -54,12 +40,6 @@ SCENE_ANCHORS = {
 }
 @dataclass(frozen=True)
 class MomentCapture:
-    """A signed, shot-local continuity contract.
-
-    It never creates facts. ``scene_anchor`` only decides how already selected
-    event evidence should participate in the frame.
-    """
-
     strategy_id: str
     moment_mode: str
     camera_relation: str
@@ -69,7 +49,6 @@ class MomentCapture:
     evidence_refs: tuple[str, ...]
     contract_signature: str
     version: str = MOMENT_CAPTURE_VERSION
-
     @classmethod
     def create(
         cls,
@@ -93,17 +72,13 @@ class MomentCapture:
         }
         _validate(payload)
         return cls(**payload, contract_signature=_signature(payload))
-
     def to_payload(self) -> dict[str, object]:
         payload = asdict(self)
         payload["evidence_refs"] = list(self.evidence_refs)
         return payload
-
     def bind_evidence(
         self, *, primary_evidence_ref: str, supporting_evidence_refs: Sequence[str]
     ) -> "MomentCapture":
-        """Bind the already selected event evidence without reinterpreting the moment."""
-
         return self.create(
             strategy_id=self.strategy_id,
             moment_mode=self.moment_mode,
@@ -113,7 +88,6 @@ class MomentCapture:
             anti_static_direction=self.anti_static_direction,
             evidence_refs=(primary_evidence_ref, *supporting_evidence_refs),
         )
-
     @classmethod
     def from_payload(cls, value: object) -> "MomentCapture":
         if not isinstance(value, dict):
@@ -146,8 +120,6 @@ class MomentCapture:
             contract_signature=str(value["contract_signature"]),
             version=version,
         )
-
-
 def choose_moment_capture(
     *,
     temporal_beat: str,
@@ -156,8 +128,6 @@ def choose_moment_capture(
     stable_seed: str,
     config_path: Path = DEFAULT_MOMENT_CONFIG,
 ) -> MomentCapture:
-    """Return the bounded life-moment interpretation for one candidate."""
-
     catalog = load_moment_catalog(config_path)
     base = catalog["temporal_beats"].get(temporal_beat)
     if not isinstance(base, dict):
@@ -178,8 +148,6 @@ def choose_moment_capture(
         continuity_cue=str(strategy["continuity_cue"]),
         anti_static_direction=str(strategy["anti_static_direction"]),
     )
-
-
 @lru_cache(maxsize=8)
 def load_moment_catalog(config_path: Path = DEFAULT_MOMENT_CONFIG) -> dict[str, object]:
     raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
@@ -228,8 +196,6 @@ def load_moment_catalog(config_path: Path = DEFAULT_MOMENT_CONFIG) -> dict[str, 
     if set(beats) != TEMPORAL_BEATS:
         raise ValueError("incomplete moment temporal beat catalog")
     return raw
-
-
 def _scene_anchor(*, visual_form: str) -> str:
     if visual_form == "social_frame":
         return "social_context"
@@ -238,8 +204,6 @@ def _scene_anchor(*, visual_form: str) -> str:
     if visual_form in {"portrait_context", "wide_scene", "full_body"}:
         return "transient_environment"
     return "memory_context"
-
-
 def _scene_anchor_from_evidence(primary_ref: str) -> str:
     if primary_ref.startswith("/participants/"):
         return "social_context"
@@ -252,8 +216,6 @@ def _scene_anchor_from_evidence(primary_ref: str) -> str:
     if primary_ref.startswith(("/location/", "/environment/")):
         return "transient_environment"
     return "primary_evidence"
-
-
 def _validate(value: Mapping[str, object]) -> None:
     if not value["strategy_id"]:
         raise ValueError("missing moment strategy id")
@@ -268,14 +230,10 @@ def _validate(value: Mapping[str, object]) -> None:
     refs = value.get("evidence_refs", ())
     if not isinstance(refs, tuple) or any(not item.startswith("/") for item in refs):
         raise ValueError("invalid moment evidence references")
-
-
 def _signature(value: Mapping[str, object]) -> str:
     return sha256(
         json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 def _signature_v1(value: Mapping[str, object]) -> str:
     legacy = {
         name: value[name]
@@ -289,8 +247,6 @@ def _signature_v1(value: Mapping[str, object]) -> str:
         )
     }
     return _signature(legacy)
-
-
 def _stable_index(seed: str, length: int) -> int:
     if length < 1:
         raise ValueError("empty moment alternatives")

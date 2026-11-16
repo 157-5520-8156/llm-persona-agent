@@ -1,13 +1,7 @@
-"""Read exact owned Plan lifecycle heads without granting intention or outcome truth."""
 from __future__ import annotations
-
 from .schemas import ProjectionCursor, validate_plan_authority_state
 from .world_life_context import ActivityLifecycleStateContextItem, WorldLifeSourceBinding
-
-
 MAX_LIFECYCLE_STATES = 3
-
-
 def lifecycle_states_from_projection(*, projection, actor_ref, cursor, viewer_privacy_ceiling,
                                      focus_event_ref=None):
     if cursor is None or cursor != ProjectionCursor(
@@ -27,12 +21,6 @@ def lifecycle_states_from_projection(*, projection, actor_ref, cursor, viewer_pr
     ))[:MAX_LIFECYCLE_STATES])
     if not selected:
         return ()
-    # The exact trigger, when it is still an eligible owned lifecycle head,
-    # precedes unrelated recent heads. This never adds a stale/current-state
-    # inference or expands the same three-item attention bound.
-    # Bound attention before validation/material construction. The complete
-    # projection is already reducer-validated; verify this read's exact heads
-    # together so the committed-event index is built only once.
     validate_plan_authority_state(selected, projection.committed_world_event_refs,
                                   logical_time=projection.logical_time)
     states = []

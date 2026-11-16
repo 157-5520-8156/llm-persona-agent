@@ -1,20 +1,8 @@
-"""Application-owned lifecycle for a durable ``reply_later`` responsibility.
-
-The legacy social-task queue treated a delayed reply as an implementation
-detail.  World v2 treats it as a private commitment whose only fulfillment is
-the exact terminal receipt of one scheduled Action.  This module is the small
-write seam that keeps platform hosts from constructing proposals, acceptance
-records, or commitment after-images themselves.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
-
 from pydantic import Field, model_validator
-
 from .commitment_events import (
     CommitmentChangedPayload,
     CommitmentClockTransitionPayload,
@@ -29,16 +17,10 @@ from .schemas import (
     CommitmentValues, EvidenceRef, Observation, ProjectionCursor, WorldEvent,
     commitment_semantic_fingerprint,
 )
-
-
 POLICY_REFS = ("policy:commitment-v1",)
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
                                     separators=(",", ":")).encode()).hexdigest()
-
-
 class ReplyLaterCommand(FrozenModel):
     command_id: str = Field(min_length=1, max_length=256)
     world_id: str = Field(min_length=1, max_length=256)
@@ -56,7 +38,6 @@ class ReplyLaterCommand(FrozenModel):
     budget_account_id: str = Field(min_length=1, max_length=512)
     budget_amount: int = Field(ge=0)
     recovery_policy: str = Field(min_length=1, max_length=128)
-
     @model_validator(mode="after")
     def stable_lifecycle_is_valid(self) -> "ReplyLaterCommand":
         if self.commitment_id == self.action_id:
@@ -66,29 +47,15 @@ class ReplyLaterCommand(FrozenModel):
         if self.due_closes_at <= self.due_opens_at:
             raise ValueError("reply-later due window must move forward")
         return self
-
-
 class _LegacyReplyLaterAuthority:
     __slots__ = ()
-
-
 _LEGACY_REPLY_LATER_AUTHORITY = _LegacyReplyLaterAuthority()
-
-
 class DeferredReplyRuntime:
-    """Settle deferred responsibilities; legacy command authoring is isolated.
-
-    Production authoring goes through ``SocialActionWorker``.  The opt-in
-    command seam exists only so archived fixtures/migrations can replay old
-    authority without becoming a second live decision path.
-    """
-
     def __init__(self, *, ledger, actor: str = "actor:companion",
                  source: str = "world-v2:reply-later") -> None:
         if not actor:
             raise ValueError("reply-later runtime needs a companion actor")
         self._ledger, self._actor, self._source = ledger, actor, source
-
     def _defer_legacy(self, command: ReplyLaterCommand, *, authority: _LegacyReplyLaterAuthority,
                       logical_time: datetime, created_at: datetime, trace_id: str,
                       causation_id: str, correlation_id: str):
@@ -213,12 +180,9 @@ class DeferredReplyRuntime:
             return action_commit[1]
         return self._ledger.commit_at_cursor((acceptance_event, mutation_event, reserve_event, action_event),
             expected_cursor=cursor, commit_id="reply-later:accept:" + _digest([command.world_id, command.command_id]))
-
     def _event_id(self, role: str, command_id: str) -> str:
         return "event:reply-later:" + role + ":" + _digest([self._ledger.world_id, command_id])
-
     def clock_events(self, *, projection, clock_event: WorldEvent) -> tuple[WorldEvent, ...]:
-        """Derive deterministic due/break transitions after a committed clock tick."""
         logical_time = clock_event.logical_time
         clock_evidence = EvidenceRef(
             ref_id=f"clock:{logical_time.isoformat()}", evidence_type="clock_observation",
@@ -270,14 +234,8 @@ class DeferredReplyRuntime:
                     payload=payload))
                 current = after
         return tuple(events)
-
     def settle_terminal_action(self, *, action_id: str, logical_time: datetime, created_at: datetime,
                                 trace_id: str, causation_id: str, correlation_id: str):
-        """Close every active reply-later commitment bound to one terminal receipt.
-
-        Delivered receipts fulfill; failed/cancelled/expired receipts break;
-        unknown receipts release rather than silently leaving a promise open.
-        """
         projection = self._ledger.project()
         action = next((item for item in projection.actions if item.action_id == action_id), None)
         if action is None or action.state not in {"delivered", "failed", "cancelled", "expired", "unknown"}:
@@ -293,10 +251,6 @@ class DeferredReplyRuntime:
             and action.state in {"failed", "cancelled", "expired", "unknown"}
             and action.expression_plan_id is not None
         ):
-            # A deferred multi-beat promise is fulfilled only by its terminal
-            # Action, but an earlier terminal failure makes that Action
-            # unreachable. Close the same plan-bound commitment from the
-            # exact failed receipt instead of leaving it open until deadline.
             plan_action_ids = {
                 item.action_id
                 for item in projection.actions
@@ -347,16 +301,7 @@ class DeferredReplyRuntime:
             causation_id=causation_id,
             correlation_id=correlation_id,
         )
-
     def recover_one_terminal_commitment(self):
-        """Join one receipt left between Action settlement and continuation.
-
-        A process may stop after the Action receipt commit but before
-        ``settle_terminal_action`` records the commitment transition.  Scan
-        only active reply-later commitments and their plan siblings so restart
-        recovery is bounded by live responsibility, not ledger history.
-        """
-
         projection = self._ledger.project()
         active = tuple(
             item
@@ -417,7 +362,6 @@ class DeferredReplyRuntime:
                 correlation_id=action.correlation_id,
             )
         return None
-
     def release_interrupted_action(
         self,
         *,
@@ -429,12 +373,6 @@ class DeferredReplyRuntime:
         causation_id: str,
         correlation_id: str,
     ):
-        """Release an interrupted deferred promise from exact committed input.
-
-        This is a recovery seam, not a social decision seam: the Action must
-        already be durably cancelled and the later Observation must already be
-        committed.  Replaying it joins the same terminal transition.
-        """
         projection = self._ledger.project()
         action = next((item for item in projection.actions if item.action_id == action_id), None)
         target = next(
@@ -489,7 +427,6 @@ class DeferredReplyRuntime:
             causation_id=causation_id,
             correlation_id=correlation_id,
         )
-
     def _record_terminal_transition(
         self,
         *,
@@ -557,6 +494,4 @@ class DeferredReplyRuntime:
         cursor = ProjectionCursor(world_revision=current.world_revision, deliberation_revision=current.deliberation_revision, ledger_sequence=current.ledger_sequence)
         return self._ledger.commit_at_cursor((acceptance_event, mutation_event), expected_cursor=cursor,
             commit_id="reply-later:terminal:" + _digest([proposal_id]))
-
-
 __all__ = ["DeferredReplyRuntime", "ReplyLaterCommand"]

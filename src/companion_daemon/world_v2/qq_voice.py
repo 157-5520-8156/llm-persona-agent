@@ -1,23 +1,4 @@
-"""Bidirectional QQ voice message support (Inbound ASR+Tone & Outbound Character TTS).
-
-Architecture boundaries (per ADR 0010 & AGENTS.md):
-- Inbound: When the user sends a OneBot ``record`` (voice) message, this adapter-boundary
-  helper resolves the audio via NapCat ``/get_record`` (or URL/file fallback) and uses
-  DashScope ``qwen3-omni-flash`` (with ``qwen3-asr-flash`` fallback) to extract both the
-  verbatim spoken transcript and brief paralinguistic cues (tone, emotion, background
-  sound) into the normalized ``QQIngressFragment.text`` so the character hears what the
-  counterpart said and how they sounded on the same turn.
-- Outbound: Never uses random dice rolls, keyword triggers, or regex heuristics to force
-  voice over text. The character model autonomously chooses when to speak a bubble as a
-  voice message (via ``{"voice": "..."}`` or a leading ``[CQ:voice]`` tag) based on her
-  current situation (e.g., alone in dorm/walking vs. library/class) and mood. When she
-  chooses voice, ``synthesize_companion_voice_note`` synthesizes natural speech via
-  DashScope ``qwen3-tts-flash`` using the existing ``QWEN_API_KEY`` and archives a
-  playable copy under ``output/voice-delivered/``.
-"""
-
 from __future__ import annotations
-
 import base64
 from collections import OrderedDict
 from dataclasses import dataclass, replace
@@ -33,15 +14,10 @@ import subprocess
 import tempfile
 import wave
 from typing import Any, Mapping
-
 import httpx
-
 from companion_daemon.config import Settings, get_settings
 from .qq_ingress_policy import onebot_attachment_ref
-
-
 _LOG = logging.getLogger(__name__)
-
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _VOICE_DELIVERED_DIR = _REPO_ROOT / "output" / "voice-delivered"
 _VOICE_TRANSCRIPT_CACHE_DIR = _REPO_ROOT / "data" / "attachments" / "voice-transcripts"
@@ -51,31 +27,23 @@ _DEFAULT_RVC_REF_WAV = (
     else _REPO_ROOT / "data" / "voice_ref" / "shen_zhizhi_zhenti_ref.wav"
 )
 _SEED_VC_GRADIO_BASE = "https://plachta-seed-vc.hf.space/gradio_api"
-
 _MAX_AUDIO_BYTES = 12 * 1024 * 1024
 _MAX_CACHE_ENTRIES = 256
 _VOICE_TRANSCRIPT_CACHE: OrderedDict[str, str] = OrderedDict()
-
 _FFMPEG_FALLBACK_PATHS = (
     "/opt/homebrew/bin/ffmpeg",
     "/usr/local/bin/ffmpeg",
     "/Users/geoff/homebrew/Caskroom/miniconda/base/envs/openface-env/bin/ffmpeg",
 )
-
-# Matches leading [CQ:voice], [voice], or [语音] tags, optionally preceded by [CQ:reply,id=...]
 _LEADING_VOICE_TAG_RE = re.compile(
     r"^\s*(?:\[CQ:reply,id=(?:qq-message:)?[^\],]+\]\s*)?(?:\[CQ:voice\]|\[voice\]|\[语音\])\s*(.+)\Z",
     re.DOTALL | re.IGNORECASE,
 )
-
-# Strip non-spoken stage direction brackets like （轻声）、（压低声音，带点困意的嘟囔） or (笑) when synthesizing speech
 _STAGE_DIRECTION_RE = re.compile(
     r"[（(][^）)\n]{1,80}[）)]|【[^】\n]{1,80}】|\*[^*\n]{1,60}\*"
 )
 _COT_TAG_RE = re.compile(r"<cot\s+text=([^>]+)>(.*?)</cot>", re.DOTALL | re.IGNORECASE)
 _COT_OPEN_OR_CLOSE_RE = re.compile(r"</?cot[^>]*>", re.IGNORECASE)
-
-
 def _find_ffmpeg() -> str | None:
     found = shutil.which("ffmpeg")
     if found:
@@ -84,14 +52,7 @@ def _find_ffmpeg() -> str | None:
         if os.path.isfile(path) and os.access(path, os.X_OK):
             return path
     return None
-
-
 def extract_voice_tag_and_clean_text(text: str) -> tuple[bool, str]:
-    """Return ``(is_voice, cleaned_text)`` for an outbound message bubble.
-
-    If the bubble carries a leading ``[CQ:voice]`` / ``[voice]`` / ``[语音]`` tag,
-    returns ``(True, spoken_text)`` with the voice marker stripped.
-    """
     if not isinstance(text, str) or not text.strip():
         return False, ""
     match = _LEADING_VOICE_TAG_RE.match(text)
@@ -101,14 +62,9 @@ def extract_voice_tag_and_clean_text(text: str) -> tuple[bool, str]:
     if not remainder:
         return False, text
     return True, remainder
-
-
 _LEADING_WRITTEN_LAUGH_RE = re.compile(r"^\s*(?:噗嗤|噗哈哈|噗)[，,。、…\s]*")
 _LEADING_WRITTEN_YAWN_RE = re.compile(r"^\s*哈啊[…，,。、\s]*(?:唔[…，,。、\s]*)?")
-
-
 def _extract_acting_cue_and_spoken_text(text: str) -> tuple[str, str]:
-    """Return ``(acting_cue, spoken_text)`` from an outbound voice bubble."""
     cleaned = re.sub(r"\[CQ:[^\]]+\]", "", text)
     cleaned = re.sub(r"^(?:\[CQ:voice\]|\[voice\]|\[语音\])\s*", "", cleaned, flags=re.IGNORECASE)
     cues = [m.group(0).strip("（）()【】* ") for m in _STAGE_DIRECTION_RE.finditer(cleaned)]
@@ -127,23 +83,17 @@ def _extract_acting_cue_and_spoken_text(text: str) -> tuple[str, str]:
         if not any(k in c for c in cues for k in ("困", "哈欠", "迷糊")):
             cues.append("刚睡醒最困倦迷糊、软绵绵撒娇")
     return ("、".join(c for c in cues if c), spoken)
-
-
 def _sanitize_cot_label(raw_cue: str) -> str:
     cue = re.sub(r"^(?:请用|用)", "", raw_cue.strip()).strip()
     cue = re.sub(r"(?:的语气(?:说话|说)?|说话|说)$", "", cue).strip()
     cue = re.sub(r"[\s\"'<>《》【】（）()！？；：:]+", "", cue)
     return cue.strip("，,、。")[:36]
-
-
 def _wrap_clause_with_cot(segment: str, cue_label: str) -> str:
     seg = segment.strip()
     if not seg or not cue_label:
         return seg
-    # Official Doubao Seed-ICL 2.0 expressive rule: single <cot> span should be <64 chars
     if len(seg) + len(cue_label) + 16 <= 60:
         return f"<cot text={cue_label}>{seg}</cot>"
-    # Split at the first clause boundary so the <cot> span stays well within 64 chars
     m = re.search(r"[，,。！？；…]", seg)
     if m and 2 <= m.end() <= 42:
         head = seg[: m.end()]
@@ -152,14 +102,7 @@ def _wrap_clause_with_cot(segment: str, cue_label: str) -> str:
     head = seg[:36]
     tail = seg[36:]
     return f"<cot text={cue_label}>{head}</cot>{tail}"
-
-
 def _build_doubao_inline_cot_text(raw_text: str, acting_cue: str, spoken_text: str) -> str:
-    """Build inline ``<cot text=...>...</cot>`` tagged text for ``seed-tts-2.0-expressive``.
-
-    Supports both explicit ``<cot text=...>...</cot>`` tags authored by the model and
-    inline parenthetical cues ``（小声试探）哎，能不能一起撑伞呀？（害羞小声）其实我盼这场雨好久了。``
-    """
     cleaned = re.sub(r"\[CQ:[^\]]+\]", "", raw_text)
     cleaned = re.sub(r"^(?:\[CQ:voice\]|\[voice\]|\[语音\])\s*", "", cleaned, flags=re.IGNORECASE).strip()
     if "<cot" in cleaned.lower() and "</cot>" in cleaned.lower():
@@ -169,10 +112,8 @@ def _build_doubao_inline_cot_text(raw_text: str, acting_cue: str, spoken_text: s
             inner = _LEADING_WRITTEN_LAUGH_RE.sub("", inner, count=1).strip()
             inner = _LEADING_WRITTEN_YAWN_RE.sub("", inner, count=1).strip()
             return _wrap_clause_with_cot(inner, lbl) if lbl else inner
-
         out = _COT_TAG_RE.sub(_norm_cot, cleaned)
         return _STAGE_DIRECTION_RE.sub("", out).strip()
-
     parts = [
         p
         for p in re.split(r"([（(][^）)\n]{1,80}[）)]|【[^】\n]{1,80}】|\*[^*\n]{1,60}\*)", cleaned)
@@ -201,16 +142,10 @@ def _build_doubao_inline_cot_text(raw_text: str, acting_cue: str, spoken_text: s
         joined = "".join(rebuilt).strip()
         if joined:
             return joined
-
     return spoken_text
-
-
 def clean_spoken_text_for_tts(text: str) -> str:
-    """Clean stage directions or CQ tags from text before passing to TTS."""
     _, spoken = _extract_acting_cue_and_spoken_text(text)
     return spoken
-
-
 _FRIENDLY_VOICE_LABELS: dict[str, str] = {
     "cosyvoice-v3-plus-zhizhip-9fc067564dad42f18084cf5a10aa47ef": "沈知栀真题女生定制音色(v3-plus+RVC)+MEMS/SILK手机声学仿真",
     "zh_female_vv_uranus_bigtts": "豆包Vivi 2.0·超拟真年轻女声+MEMS/SILK手机声学仿真",
@@ -234,24 +169,16 @@ _FRIENDLY_VOICE_LABELS: dict[str, str] = {
     "Momo": "茉兔(Momo)·软萌撒娇女声+MEMS/SILK手机声学仿真",
     "longwan_v3": "龙婉v3·细腻温柔女声+MEMS/SILK手机声学仿真",
 }
-
-
 def _friendly_voice_label(voice_name: str) -> str:
     return _FRIENDLY_VOICE_LABELS.get(voice_name, voice_name)
-
-
 def _inject_cosyvoice_breath_tags(spoken_text: str, acting_cue: str) -> str:
-    """Keep spoken text clean without prepending artificial ``[breath]`` gasps."""
     text = spoken_text.strip()
     if not text or "[breath]" in text or "[laughter]" in text:
         return text
     if any(k in acting_cue for k in ("笑出声", "轻笑", "扑哧", "咯咯")):
         return f"[laughter]{text}"
     return text
-
-
 def _cosyvoice_emotion_instruction(model_name: str, voice_name: str, acting_cue: str) -> str | None:
-    """Return official CosyVoice v3 emotion instruction for voices that support ``Instruct``."""
     if model_name != "cosyvoice-v3-flash":
         return None
     if voice_name.startswith("cosyvoice-v3-flash-"):
@@ -268,22 +195,7 @@ def _cosyvoice_emotion_instruction(model_name: str, voice_name: str, acting_cue:
     if any(k in acting_cue for k in ("生气", "恼", "凶")):
         return "你说话的情感是angry。"
     return "你说话的情感是neutral。"
-
-
 def _mix_stochastic_handheld_mic_layer(wav_bytes: bytes) -> bytes:
-    """Simulate real indoor smartphone MEMS mic aeroacoustics & ASIC/AGC high-frequency edge.
-
-    Based on smartphone MEMS transducer + WeChat/QQ voice message acoustic analysis:
-    1. Speech-Correlated Mouth Air-Jet / Plosive Turbulence (no constant fake wind):
-       When syllable onsets/plosives (positive envelope attack ``d_env``) hit the bottom
-       0.8mm MEMS port at 6-12cm distance, they produce brief low-frequency diaphragm
-       pressure puffs (75-210 Hz) and port-mesh vortex friction (1.8-4.8 kHz).
-    2. Indoor ASIC/RF High-Frequency Crispy Floor + AGC Release Pumping:
-       Smartphone MEMS pre-amp + 5-8kHz Helmholtz cavity resonance + aggressive AGC
-       lifts a subtle, slightly harsh high-frequency sibilant/electronic air floor
-       (2.8-6.8 kHz + narrowband spectral-gate shimmer) during speech and 180ms AGC
-       release tails, while gating down during silence.
-    """
     if not wav_bytes.startswith(b"RIFF"):
         return wav_bytes
     try:
@@ -291,7 +203,6 @@ def _mix_stochastic_handheld_mic_layer(wav_bytes: bytes) -> bytes:
         import io
         import math
         import random
-
         with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
             if wf.getnchannels() != 1 or wf.getsampwidth() != 2:
                 return wav_bytes
@@ -302,10 +213,8 @@ def _mix_stochastic_handheld_mic_layer(wav_bytes: bytes) -> bytes:
         n = len(samples)
         if n < 400 or rate <= 0:
             return wav_bytes
-
         seed = int.from_bytes(hashlib.sha256(raw_frames[:2048]).digest()[:8], "little")
         rng = random.Random(seed)
-
         fast_env = 0.0
         slow_env = 0.0
         agc_hold = 0.0
@@ -317,20 +226,15 @@ def _mix_stochastic_handheld_mic_layer(wav_bytes: bytes) -> bytes:
         rf_phase2 = rng.uniform(0.0, 2.0 * math.pi)
         w_res1 = 2.0 * math.pi * rng.uniform(4350.0, 4850.0) / rate
         w_res2 = 2.0 * math.pi * rng.uniform(5450.0, 6100.0) / rate
-
         for i in range(n):
             x = samples[i] / 32768.0
             abs_x = abs(x)
             fast_env = fast_env * 0.94 + abs_x * 0.06
             slow_env = slow_env * 0.9965 + abs_x * 0.0035
-
-            # AGC envelope: attacks fast on speech, holds ~240ms release tail, gates down in silence
             if fast_env > agc_hold:
                 agc_hold = agc_hold * 0.82 + fast_env * 0.18
             else:
                 agc_hold = agc_hold * 0.9995
-
-            # 1. Mouth air-jet / plosive turbulence on syllable onset (speech-correlated only)
             onset = max(0.0, fast_env - slow_env * 1.12)
             plosive_puff = 0.0
             if onset > 0.007:
@@ -342,23 +246,16 @@ def _mix_stochastic_handheld_mic_layer(wav_bytes: bytes) -> bytes:
                 plosive_puff = puff_gain * (0.68 * plosive_lp + 0.32 * mesh_hi)
             else:
                 plosive_lp *= 0.93
-
-            # 2. Indoor MEMS/ASIC high-frequency harsh edge + AGC-pumped spectral shimmer
             w_asic = rng.uniform(-1.0, 1.0)
             asic_lp1 = 0.48 * asic_lp1 + 0.52 * w_asic
             asic_lp2 = 0.82 * asic_lp2 + 0.18 * asic_lp1
-            # High-passed 3.0-6.8 kHz crisp thermal/sibilant edge
             hf_crisp = (w_asic - asic_lp1) + 0.50 * (asic_lp1 - asic_lp2)
-            # Narrowband MEMS cavity / spectral-gate shimmer ("刺耳的高频毛刺感")
             rf_phase1 += w_res1 + rng.uniform(-0.025, 0.025)
             rf_phase2 += w_res2 + rng.uniform(-0.030, 0.030)
             shimmer = 0.58 * math.sin(rf_phase1) + 0.42 * math.sin(rf_phase2)
-
-            # Active AGC gain lifts harsh HF floor during speech & short breath gaps
             agc_gate = min(1.0, agc_hold * 11.5)
             hf_gain = 0.0015 + 0.0085 * agc_gate
             sibilant_grit = 0.014 * min(0.12, abs_x) * hf_crisp
-
             total_mod = (
                 x
                 + plosive_puff
@@ -371,7 +268,6 @@ def _mix_stochastic_handheld_mic_layer(wav_bytes: bytes) -> bytes:
             elif mixed < -32768:
                 mixed = -32768
             samples[i] = mixed
-
         out_buf = io.BytesIO()
         with wave.open(out_buf, "wb") as out_wf:
             out_wf.setnchannels(1)
@@ -382,19 +278,7 @@ def _mix_stochastic_handheld_mic_layer(wav_bytes: bytes) -> bytes:
     except Exception:
         _LOG.debug("Stochastic handheld mic layer failed; using input wav", exc_info=True)
         return wav_bytes
-
-
 def apply_phone_mic_voice_realism(wav_bytes: bytes) -> bytes:
-    """Transform studio TTS audio into an authentic smartphone QQ/WeChat voice message.
-
-    1. Randomized thumb-press lead-in (85-140ms) and release tail (130-210ms).
-    2. Physical smartphone MEMS transducer response:
-       - Sub-bass HPF at 115 Hz + close-mic proximity warmth at 215 Hz (+2.0 dB)
-       - High-Q MEMS Helmholtz cavity resonance peak at 5350 Hz (+5.5 dB) and 3450 Hz (+2.8 dB)
-         that produces the characteristic crispy/slightly harsh smartphone sibilant edge.
-    3. Speech-correlated mouth air-jet plosive turbulence & AGC-pumped high-frequency ASIC edge.
-    4. Real low-bitrate SILK-WB / Opus VoIP (14 kbps) encode-decode pass via ``libopus``.
-    """
     ffmpeg = _find_ffmpeg()
     if ffmpeg is None or not wav_bytes.startswith(b"RIFF"):
         return wav_bytes
@@ -443,8 +327,6 @@ def apply_phone_mic_voice_realism(wav_bytes: bytes) -> bytes:
             if proc.returncode == 0 and os.path.isfile(mems_path):
                 mems_bytes = Path(mems_path).read_bytes()
                 if mems_bytes.startswith(b"RIFF") and len(mems_bytes) > 44:
-                    # 1. Encode through 16kbps VoIP libopus (SILK-WB LPC mode) first so voice
-                    #    timbre stays natural while acquiring subtle SILK codec texture
                     p_enc = subprocess.run(
                         [
                             ffmpeg,
@@ -489,8 +371,6 @@ def apply_phone_mic_voice_realism(wav_bytes: bytes) -> bytes:
                         if p_dec.returncode == 0 and os.path.isfile(dst_path):
                             out_bytes = Path(dst_path).read_bytes()
                             if out_bytes.startswith(b"RIFF") and len(out_bytes) > 44:
-                                # 2. Apply mouth air-jet plosive turbulence & AGC-pumped ASIC harsh
-                                #    floor AFTER SILK decoding so the codec does not suppress them
                                 return _mix_stochastic_handheld_mic_layer(out_bytes)
                     return _mix_stochastic_handheld_mic_layer(mems_bytes)
         finally:
@@ -502,14 +382,10 @@ def apply_phone_mic_voice_realism(wav_bytes: bytes) -> bytes:
     except Exception:
         _LOG.debug("Phone mic realism filter failed; using raw audio", exc_info=True)
     return wav_bytes
-
-
 def _pcm24k_to_wav_bytes(pcm_bytes: bytes, *, sample_rate: int = 24000) -> bytes:
-    """Wrap raw 16-bit mono little-endian PCM bytes in a standard RIFF WAV container."""
     if pcm_bytes.startswith(b"RIFF"):
         return pcm_bytes
     import io
-
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
         wf.setnchannels(1)
@@ -517,14 +393,11 @@ def _pcm24k_to_wav_bytes(pcm_bytes: bytes, *, sample_rate: int = 24000) -> bytes
         wf.setframerate(sample_rate)
         wf.writeframes(pcm_bytes)
     return buf.getvalue()
-
-
 def _wav_duration_seconds(wav_bytes: bytes) -> float | None:
     if not wav_bytes.startswith(b"RIFF"):
         return None
     try:
         import io
-
         with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
             frames = wf.getnframes()
             rate = wf.getframerate()
@@ -539,12 +412,8 @@ def _wav_duration_seconds(wav_bytes: bytes) -> float | None:
     except Exception:
         return None
     return None
-
-
 @dataclass(frozen=True, slots=True)
 class SynthesizedVoiceNote:
-    """Result of synthesizing one outbound character voice note."""
-
     voice_id: str
     spoken_text: str
     voice_name: str
@@ -552,8 +421,6 @@ class SynthesizedVoiceNote:
     audio_bytes: bytes
     audio_path: Path | None = None
     duration_seconds: float | None = None
-
-
 def _persist_delivered_voice_note(
     *,
     spoken_text: str,
@@ -597,14 +464,11 @@ def _persist_delivered_voice_note(
         audio_path=audio_path,
         duration_seconds=duration,
     )
-
-
 def recent_delivered_voice_notes(
     *,
     delivered_dir: Path | None = None,
     limit: int = 8,
 ) -> list[dict[str, Any]]:
-    """Return metadata for the most recently synthesized outbound voice notes."""
     target_dir = delivered_dir or _VOICE_DELIVERED_DIR
     if not target_dir.is_dir():
         return []
@@ -636,14 +500,11 @@ def recent_delivered_voice_notes(
         if len(items) >= limit:
             break
     return items
-
-
 def resolve_delivered_voice_audio_path(
     voice_id: str,
     *,
     delivered_dir: Path | None = None,
 ) -> Path | None:
-    """Safely resolve a ``voice_id`` to its archived ``.wav`` file path."""
     if not re.fullmatch(r"voice-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{10}", voice_id):
         return None
     target_dir = (delivered_dir or _VOICE_DELIVERED_DIR).resolve()
@@ -651,8 +512,6 @@ def resolve_delivered_voice_audio_path(
     if candidate.parent != target_dir or not candidate.is_file():
         return None
     return candidate
-
-
 async def _synthesize_via_omni_acting(
     *,
     spoken_text: str,
@@ -663,7 +522,6 @@ async def _synthesize_via_omni_acting(
     base_url: str,
     client: httpx.AsyncClient,
 ) -> bytes | None:
-    """Use ``qwen3-omni-flash`` end-to-end audio generation for natural, non-robotic speech."""
     for cue_to_use in ([acting_cue, ""] if acting_cue else [""]):
         cue_clause = (
             f"说话时的神态与语气提示：{cue_to_use}（只体现在声音情绪、呼吸感与语调里，绝对不要把提示词念出来）。"
@@ -748,8 +606,6 @@ async def _synthesize_via_omni_acting(
                 continue
         return _pcm24k_to_wav_bytes(raw_pcm, sample_rate=24000)
     return None
-
-
 async def _synthesize_via_cosyvoice_ws(
     *,
     spoken_text: str,
@@ -758,10 +614,8 @@ async def _synthesize_via_cosyvoice_ws(
     api_key: str,
     instruction: str | None = None,
 ) -> bytes | None:
-    """Synthesize natural speech via DashScope CosyVoice v3/v2 WebSocket API."""
     import uuid
     import websockets
-
     task_id = uuid.uuid4().hex
     audio_bytes = bytearray()
     params: dict[str, Any] = {
@@ -843,27 +697,15 @@ async def _synthesize_via_cosyvoice_ws(
     if raw_wav.startswith(b"RIFF") and len(raw_wav) > 44:
         return _pcm24k_to_wav_bytes(raw_wav[44:], sample_rate=24000)
     return raw_wav
-
-
 def _build_doubao_context_instruction(
     acting_cue: str,
     spoken_text: str = "",
     *,
     is_cloned_speaker: bool = True,
 ) -> str:
-    """Build an official Volcengine Doubao 2.0 instruction for ``context_texts``.
-
-    Follows the official Volcengine Doubao documentation:
-    - ``《声音复刻 2.0 最佳实践》`` (for ``seed-icl-2.0`` / ``S_...`` cloned voices):
-      Uses the colon-terminated superlative emotion format
-      ``"用<具象情绪描述>的语气演绎下面这句话："``.
-    - ``《语音指令与标签》`` (for ``seed-tts-2.0`` native 2.0 voices):
-      Uses concise console instruction format ``"用<具象情绪描述>的语气说"``.
-    """
     cue = acting_cue.strip().strip("。，、；：: ")
     text = spoken_text.strip()
     combined = f"{cue} {text}"
-
     has_yawn = any(k in combined for k in ("哈欠", "困", "刚醒", "刚睡醒", "迷糊", "睁不开眼", "眼皮"))
     has_cry = any(k in combined for k in ("哭腔", "哽咽", "委屈", "眼眶", "抽泣", "吸鼻子", "快哭"))
     has_shy = any(k in combined for k in ("害羞", "试探", "犹豫", "不好意思", "小鹿乱撞"))
@@ -871,7 +713,6 @@ def _build_doubao_context_instruction(
     has_laugh = any(k in combined for k in ("笑", "哈哈", "嘿嘿", "忍俊不禁", "调侃", "打趣"))
     has_sigh = any(k in combined for k in ("叹", "唉", "累", "酸", "乏", "松了口气"))
     has_whisper = any(k in cue for k in ("压低", "小声", "悄悄", "气声", "耳语"))
-
     if not cue:
         if has_cry:
             tone_desc = "最委屈、声音微颤带着哭腔和鼻音"
@@ -890,26 +731,19 @@ def _build_doubao_context_instruction(
     else:
         tone_desc = re.sub(r"^(?:请用|用)", "", cue).strip()
         tone_desc = re.sub(r"(?:的语气(?:说话|说|演绎下面这句话)?|说话|说)$", "", tone_desc).strip()
-
     if is_cloned_speaker:
         if has_whisper and "悄悄话" not in tone_desc and "小声" not in tone_desc:
             return f"用压低声音说悄悄话、{tone_desc}的语气演绎下面这句话："
         return f"用{tone_desc}的语气演绎下面这句话："
-
     if has_whisper:
         return f"你嗓门再小点，用{tone_desc}的语气像说悄悄话一样轻声说"
     return f"用{tone_desc}的语气说"
-
-
 _LOCAL_SEED_VC_DIR = Path(__file__).resolve().parents[3] / "data" / "seed_vc_engine"
-
-
 def _sync_local_seed_vc_convert(
     wav_bytes: bytes,
     *,
     ref_wav_path: Path,
 ) -> bytes | None:
-    """Run Stage-2 Seed-VC timbre conversion locally on Apple Silicon M2 MPS if installed."""
     venv_py = _LOCAL_SEED_VC_DIR / ".venv" / "bin" / "python"
     runner_py = _LOCAL_SEED_VC_DIR / "local_convert.py"
     if not (venv_py.is_file() and runner_py.is_file()):
@@ -967,19 +801,15 @@ def _sync_local_seed_vc_convert(
                 os.unlink(p)
             except OSError:
                 pass
-
-
 def _sync_seed_vc_convert(
     wav_bytes: bytes,
     *,
     acting_cue: str = "",
     ref_wav_path: Path | None = None,
 ) -> bytes | None:
-    """Synchronous Seed-VC (RVC) call (prefers local M2 MPS engine, falls back to Gradio)."""
     import random
     import urllib.request
     import uuid
-
     ref_path = ref_wav_path or _DEFAULT_RVC_REF_WAV
     if not ref_path.is_file() or not wav_bytes.startswith(b"RIFF"):
         return None
@@ -992,7 +822,6 @@ def _sync_seed_vc_convert(
         f"{random.randint(11, 220)}.{random.randint(1, 254)}."
         f"{random.randint(1, 254)}.{random.randint(1, 254)}"
     )
-
     def _upload(name: str, data: bytes) -> str:
         boundary = "----WebKitFormBoundary" + uuid.uuid4().hex
         body = (
@@ -1011,7 +840,6 @@ def _sync_seed_vc_convert(
         )
         with urllib.request.urlopen(req, timeout=25) as r:
             return str(json.loads(r.read().decode("utf-8"))[0])
-
     ref_remote = _upload(ref_path.name, ref_path.read_bytes())
     src_remote = _upload("source.wav", wav_bytes)
     payload = {
@@ -1039,7 +867,6 @@ def _sync_seed_vc_convert(
         ev_id = (json.loads(r.read().decode("utf-8")) or {}).get("event_id")
     if not ev_id:
         return None
-
     final_url: str | None = None
     req_stream = urllib.request.Request(
         f"{_SEED_VC_GRADIO_BASE}/call/predict_1/{ev_id}",
@@ -1066,7 +893,6 @@ def _sync_seed_vc_convert(
                 continue
     if not final_url:
         return None
-
     with urllib.request.urlopen(
         urllib.request.Request(
             final_url,
@@ -1077,7 +903,6 @@ def _sync_seed_vc_convert(
         raw_content = dl.read()
     if not raw_content.startswith(b"RIFF"):
         return None
-
     ffmpeg = _find_ffmpeg()
     if ffmpeg is not None:
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
@@ -1102,17 +927,13 @@ def _sync_seed_vc_convert(
                 except OSError:
                     pass
     return raw_content
-
-
 async def _convert_timbre_via_seed_vc(
     wav_bytes: bytes,
     *,
     acting_cue: str = "",
     ref_wav_path: Path | None = None,
 ) -> bytes | None:
-    """Convert synthesized speech timbre to the real reference voice via Seed-VC (RVC)."""
     import asyncio
-
     try:
         return await asyncio.to_thread(
             _sync_seed_vc_convert,
@@ -1123,8 +944,6 @@ async def _convert_timbre_via_seed_vc(
     except Exception:
         _LOG.debug("Seed-VC RVC timbre conversion skipped; using base TTS audio", exc_info=True)
         return None
-
-
 async def _synthesize_via_doubao_seed_tts(
     *,
     spoken_text: str,
@@ -1136,7 +955,6 @@ async def _synthesize_via_doubao_seed_tts(
     app_id: str | None = None,
     client: httpx.AsyncClient,
 ) -> bytes | None:
-    """Synthesize speech via Volcengine Doubao Seed-TTS 2.0 / Seed-ICL 2.0 V3 streaming API."""
     is_cloned_speaker = voice_name.startswith("S_")
     if is_cloned_speaker:
         candidate_resources = (
@@ -1223,8 +1041,6 @@ async def _synthesize_via_doubao_seed_tts(
         if raw_pcm:
             return _pcm24k_to_wav_bytes(raw_pcm, sample_rate=24000)
     return None
-
-
 async def _synthesize_via_qwen_tts_http(
     *,
     spoken_text: str,
@@ -1233,7 +1049,6 @@ async def _synthesize_via_qwen_tts_http(
     api_key: str,
     client: httpx.AsyncClient,
 ) -> bytes | None:
-    """Synthesize speech via DashScope ``qwen3-tts-flash`` HTTP endpoint."""
     resp = await client.post(
         "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation",
         headers={
@@ -1270,8 +1085,6 @@ async def _synthesize_via_qwen_tts_http(
         if dl.status_code == 200 and dl.content:
             return dl.content
     return None
-
-
 async def synthesize_companion_voice_note(
     text: str,
     *,
@@ -1279,7 +1092,6 @@ async def synthesize_companion_voice_note(
     http_client: httpx.AsyncClient | None = None,
     delivered_dir: Path | None = None,
 ) -> SynthesizedVoiceNote | None:
-    """Synthesize a spoken Chinese voice note (Doubao Seed-TTS 2.0 / CosyVoice v3-plus / Omni)."""
     cfg = settings or get_settings()
     if not cfg.voice_enabled:
         return None
@@ -1294,13 +1106,10 @@ async def synthesize_companion_voice_note(
     model_name = (cfg.voice_tts_model or "cosyvoice-v3-plus").strip()
     voice_name = (cfg.voice_tts_voice or "longanhuan").strip()
     base_url = (cfg.qwen_base_url or "https://dashscope.aliyuncs.com/compatible-mode/v1").rstrip("/")
-
     async def _run(client: httpx.AsyncClient) -> SynthesizedVoiceNote | None:
         audio_bytes: bytes | None = None
         used_model = model_name
         used_voice = voice_name
-
-        # 1. Prefer Volcengine Doubao Seed-TTS 2.0 / Seed-ICL 2.0 when DOUBAO_SPEECH_API_KEY is configured
         is_doubao_cloned = False
         if doubao_key and (
             model_name.startswith(("seed-tts", "seed-icl", "doubao-tts", "volc.seedicl", "volc.megatts"))
@@ -1340,8 +1149,6 @@ async def synthesize_companion_voice_note(
                     if is_doubao_cloned
                     else _friendly_voice_label(doubao_voice)
                 )
-
-        # 2. DashScope CosyVoice v3-plus / v3-flash / Omni / Qwen3-TTS
         if not audio_bytes and api_key:
             if model_name.startswith("cosyvoice") or voice_name.startswith(("long", "cosyvoice-")):
                 if voice_name.startswith("cosyvoice-v2-"):
@@ -1403,7 +1210,6 @@ async def synthesize_companion_voice_note(
                     api_key=api_key,
                     client=client,
                 )
-
         if not audio_bytes:
             return None
         if getattr(cfg, "voice_phone_mic_realism", True) and http_client is None and not is_doubao_cloned:
@@ -1423,7 +1229,6 @@ async def synthesize_companion_voice_note(
             audio_bytes=audio_bytes,
             delivered_dir=delivered_dir,
         )
-
     try:
         if http_client is not None:
             return await _run(http_client)
@@ -1432,11 +1237,6 @@ async def synthesize_companion_voice_note(
     except Exception:
         _LOG.warning("Companion voice note synthesis failed; falling back to text", exc_info=True)
         return None
-
-
-# -- Inbound Voice Message Understanding (ASR + Paralinguistic Cues) ----------
-
-
 def _sniff_audio_format(data: bytes) -> str | None:
     if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WAVE":
         return "wav"
@@ -1449,10 +1249,7 @@ def _sniff_audio_format(data: bytes) -> str | None:
     if b"#!SILK_V3" in data[:16]:
         return "silk"
     return None
-
-
 def _transcode_to_wav_if_needed(data: bytes) -> tuple[bytes, str]:
-    """Ensure audio bytes are in a format DashScope accepts (wav or mp3)."""
     fmt = _sniff_audio_format(data)
     if fmt in {"wav", "mp3"}:
         return data, fmt
@@ -1495,8 +1292,6 @@ def _transcode_to_wav_if_needed(data: bytes) -> tuple[bytes, str]:
         except Exception:
             _LOG.debug("ffmpeg audio transcode failed", exc_info=True)
     return data, fmt or "wav"
-
-
 def _extract_record_segments(event: Mapping[str, Any]) -> tuple[tuple[str, Mapping[str, Any]], ...]:
     if event.get("post_type") != "message" or event.get("message_type") == "group":
         return ()
@@ -1511,8 +1306,6 @@ def _extract_record_segments(event: Mapping[str, Any]) -> tuple[tuple[str, Mappi
         data = data if isinstance(data, Mapping) else {}
         found.append((onebot_attachment_ref("record", data), data))
     return tuple(found)
-
-
 async def _fetch_record_audio_bytes(
     data: Mapping[str, Any],
     *,
@@ -1520,9 +1313,7 @@ async def _fetch_record_audio_bytes(
     access_token: str | None,
     client: httpx.AsyncClient,
 ) -> bytes | None:
-    """Resolve audio bytes for one OneBot ``record`` segment."""
     from companion_daemon.onebot_adapter import get_onebot_record
-
     file_id = str(data.get("file") or "").strip()
     if file_id and api_url:
         try:
@@ -1551,7 +1342,6 @@ async def _fetch_record_audio_bytes(
                     return resp.content[:_MAX_AUDIO_BYTES]
         except Exception:
             _LOG.debug("OneBot get_record resolution failed; trying direct fallback", exc_info=True)
-
     for key in ("path", "file"):
         local_candidate = str(data.get(key) or "").strip()
         if local_candidate.startswith("file://"):
@@ -1563,7 +1353,6 @@ async def _fetch_record_audio_bytes(
                     return raw[:_MAX_AUDIO_BYTES]
             except OSError:
                 pass
-
     url = str(data.get("url") or "").strip()
     if url.startswith(("http://", "https://")):
         try:
@@ -1573,14 +1362,10 @@ async def _fetch_record_audio_bytes(
         except Exception:
             _LOG.debug("Direct record URL download failed", exc_info=True)
     return None
-
-
 def _parse_omni_voice_understanding(content: str) -> tuple[str, str]:
-    """Extract ``(transcript, tone_note)`` from ``qwen3-omni-flash`` output."""
     text = content.strip()
     if not text:
         return "", ""
-    # Try JSON first if the model returned a JSON block
     try:
         cleaned_json = text
         if "```" in cleaned_json:
@@ -1616,15 +1401,12 @@ def _parse_omni_voice_understanding(content: str) -> tuple[str, str]:
             ).strip()
             tone = second.rstrip("。.")
     return transcript, tone
-
-
 async def transcribe_and_understand_voice_bytes(
     audio_bytes: bytes,
     *,
     settings: Settings | None = None,
     http_client: httpx.AsyncClient | None = None,
 ) -> str | None:
-    """Transcribe an inbound voice message and summarize its tone/emotion."""
     cfg = settings or get_settings()
     if not cfg.voice_enabled:
         return None
@@ -1636,9 +1418,7 @@ async def transcribe_and_understand_voice_bytes(
     mime = "audio/mpeg" if fmt == "mp3" else "audio/wav"
     base_url = (cfg.qwen_base_url or "https://dashscope.aliyuncs.com/compatible-mode/v1").rstrip("/")
     asr_model = (cfg.voice_asr_model or "qwen3-omni-flash").strip()
-
     async def _call(client: httpx.AsyncClient) -> str | None:
-        # 1. Primary: qwen3-omni-flash (transcript + paralinguistic tone/background cue)
         try:
             resp = await client.post(
                 f"{base_url}/chat/completions",
@@ -1685,8 +1465,6 @@ async def transcribe_and_understand_voice_bytes(
                         return f"【对方发来一条语音：「{transcript}」】"
         except Exception:
             _LOG.debug("Primary qwen3-omni-flash voice understanding failed", exc_info=True)
-
-        # 2. Fallback: qwen3-asr-flash (audio-only message with emotion annotation)
         try:
             resp2 = await client.post(
                 f"{base_url}/chat/completions",
@@ -1733,13 +1511,10 @@ async def transcribe_and_understand_voice_bytes(
         except Exception:
             _LOG.debug("Fallback qwen3-asr-flash transcription failed", exc_info=True)
         return None
-
     if http_client is not None:
         return await _call(http_client)
     async with httpx.AsyncClient(trust_env=False) as client:
         return await _call(client)
-
-
 def _read_cached_transcript(attachment_ref: str) -> str | None:
     cached = _VOICE_TRANSCRIPT_CACHE.get(attachment_ref)
     if cached:
@@ -1757,8 +1532,6 @@ def _read_cached_transcript(attachment_ref: str) -> str | None:
         except Exception:
             pass
     return None
-
-
 def _write_cached_transcript(attachment_ref: str, summary: str) -> None:
     if len(_VOICE_TRANSCRIPT_CACHE) >= _MAX_CACHE_ENTRIES:
         _VOICE_TRANSCRIPT_CACHE.popitem(last=False)
@@ -1780,8 +1553,6 @@ def _write_cached_transcript(attachment_ref: str, summary: str) -> None:
         )
     except Exception:
         pass
-
-
 async def enrich_qq_fragment_with_voice_message(
     fragment: Any,
     *,
@@ -1789,7 +1560,6 @@ async def enrich_qq_fragment_with_voice_message(
     settings: Settings | None = None,
     http_client: httpx.AsyncClient | None = None,
 ) -> Any:
-    """When an inbound QQ fragment contains a ``record`` (voice) segment, transcribe it."""
     if raw_event is None:
         return fragment
     cfg = settings or get_settings()
@@ -1801,7 +1571,6 @@ async def enrich_qq_fragment_with_voice_message(
     records = _extract_record_segments(raw_event)
     if not records:
         return fragment
-
     async def _process(client: httpx.AsyncClient) -> list[str]:
         summaries: list[str] = []
         for attachment_ref, seg_data in records:
@@ -1826,7 +1595,6 @@ async def enrich_qq_fragment_with_voice_message(
                 _write_cached_transcript(attachment_ref, summary)
                 summaries.append(summary)
         return summaries
-
     try:
         if http_client is not None:
             voice_lines = await _process(http_client)
@@ -1836,10 +1604,8 @@ async def enrich_qq_fragment_with_voice_message(
     except Exception:
         _LOG.warning("Inbound QQ voice enrichment failed; keeping original fragment", exc_info=True)
         return fragment
-
     if not voice_lines:
         return fragment
-
     joined_voice = "\n".join(voice_lines)
     if isinstance(existing_text, str) and existing_text.strip():
         enriched_text = f"{existing_text}\n{joined_voice}"[:12_000]
@@ -1851,8 +1617,6 @@ async def enrich_qq_fragment_with_voice_message(
         else getattr(fragment, "content_shape", "text")
     )
     return replace(fragment, text=enriched_text, content_shape=new_shape)
-
-
 __all__ = [
     "SynthesizedVoiceNote",
     "clean_spoken_text_for_tts",

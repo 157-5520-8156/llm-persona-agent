@@ -1,33 +1,23 @@
-"""Process-local wake timer for the nearest ledger-authorized Action due time."""
-
 from __future__ import annotations
-
 import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 import logging
 from threading import Lock
-
 from .errors import IdempotencyConflict
-
-
 logger = logging.getLogger(__name__)
 _WAKE_RETRY_DELAYS_SECONDS = (1.0, 5.0, 30.0)
-
-
 class ActionDueWakeDiagnostics:
     def __init__(self) -> None:
         self._lock = Lock()
         self._wake_latency_ms: list[float] = []
         self._failure_count = 0
         self._permanent_failure_count = 0
-
     def record(self, value: float) -> None:
         with self._lock:
             self._wake_latency_ms.append(max(0.0, value))
             if len(self._wake_latency_ms) > 2_048:
                 del self._wake_latency_ms[: len(self._wake_latency_ms) - 2_048]
-
     def snapshot(self) -> dict[str, float | int | None]:
         with self._lock:
             values = sorted(self._wake_latency_ms)
@@ -46,20 +36,14 @@ class ActionDueWakeDiagnostics:
             "failure_count": failure_count,
             "permanent_failure_count": permanent_failure_count,
         }
-
     def record_failure(self) -> None:
         with self._lock:
             self._failure_count += 1
-
     def record_permanent_failure(self) -> None:
         with self._lock:
             self._failure_count += 1
             self._permanent_failure_count += 1
-
-
 class ActionDueWake:
-    """Wake the ActionPump near due; projection checks remain authoritative."""
-
     def __init__(
         self,
         *,
@@ -81,10 +65,7 @@ class ActionDueWake:
         self._task: asyncio.Task[None] | None = None
         self._closed = False
         self._generation = 0
-
     async def refresh(self) -> datetime | None:
-        """Rebuild the nearest timer solely from the current projection."""
-
         if self._closed:
             return None
         self._generation += 1
@@ -119,13 +100,11 @@ class ActionDueWake:
                 name=f"action-due-wake:{due.isoformat()}",
             )
         return due
-
     async def _read_nearest_due(self) -> datetime | None:
         projection = self._project()
         if isinstance(projection, Awaitable):
             projection = await projection
         return self.nearest_due(projection)
-
     async def _retry_projection(self, *, generation: int) -> None:
         for delay in (1.0, 5.0, 30.0):
             try:
@@ -150,7 +129,6 @@ class ActionDueWake:
                     delay,
                 )
         logger.error("action due projection retries exhausted")
-
     @staticmethod
     def nearest_due(projection: object) -> datetime | None:
         actions = getattr(projection, "actions", ())
@@ -167,7 +145,6 @@ class ActionDueWake:
             and action.claim_lease is not None
         )
         return min(due) if due else None
-
     async def _wait_and_wake(self, *, due: datetime, generation: int) -> None:
         try:
             delay = max(0.0, (due - self._now()).total_seconds())
@@ -211,17 +188,12 @@ class ActionDueWake:
                     return
                 continue
             if getattr(result, "status", None) == "deferred_ingress":
-                # A persisted interjection must become an Observation before
-                # this old tail is reconsidered. Re-arming the already-due
-                # timer would spin; the ingress completion/scheduler refresh
-                # rebuilds it after the durable head changes (or on restart).
                 if generation == self._generation:
                     self._task = None
                 return
             if generation == self._generation:
                 await self.refresh()
             return
-
     async def aclose(self) -> None:
         self._closed = True
         self._generation += 1
@@ -233,9 +205,6 @@ class ActionDueWake:
                 await task
             except asyncio.CancelledError:
                 pass
-
     def diagnostics(self) -> dict[str, float | int | None]:
         return self._diagnostics.snapshot()
-
-
 __all__ = ["ActionDueWake", "ActionDueWakeDiagnostics"]

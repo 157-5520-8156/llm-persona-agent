@@ -1,20 +1,8 @@
-"""Source-bound declaration contract for planner-readable visual evidence.
-
-An image evidence declaration is a narrow, accepted assertion that an already
-committed life event carries a displayable visual slice.  It is deliberately
-not a prompt, a new world event, or authority to render/deliver media.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime
 from typing import Literal
-
 from pydantic import Field, model_validator
-
 from .schema_core import FrozenModel, PrivacyClass
-
-
 DECLARABLE_SOURCE_EVENT_TYPES = frozenset({
     "ActivityStarted",
     "ActivityResumed",
@@ -30,7 +18,6 @@ _ALLOWED_EVIDENCE_KEYS = frozenset({
     "objects", "environment", "situational_context", "existing_media",
     "requires_readable_text",
 })
-
 CharacterCaptureCapability = Literal[
     "character_front_camera",
     "character_rear_camera",
@@ -51,27 +38,14 @@ NonSensitiveBodyRegion = Literal[
     "ankle",
     "foot",
 ]
-
-
 class CharacterBodyDetailGroundingV1(FrozenModel):
-    """One event-bound, non-sensitive body-detail subject and its visible object."""
-
     body_region: NonSensitiveBodyRegion
     object_ref: str = Field(min_length=1, max_length=512)
-
-
 class CharacterMediaEvidenceV1(FrozenModel):
-    """P2-only facts that can later support a bounded character-media candidate.
-
-    This is source evidence, not a shot instruction.  The fact binder owns
-    deciding whether a specific character-media kind is eligible.
-    """
-
     character_ref: str = Field(min_length=1, max_length=512)
     present: Literal[True]
     capture_capabilities: tuple[CharacterCaptureCapability, ...] = Field(min_length=1, max_length=6)
     body_detail: CharacterBodyDetailGroundingV1 | None = None
-
     @model_validator(mode="after")
     def capture_capabilities_are_unique(self) -> "CharacterMediaEvidenceV1":
         if len(set(self.capture_capabilities)) != len(self.capture_capabilities):
@@ -81,15 +55,7 @@ class CharacterMediaEvidenceV1(FrozenModel):
         }.intersection(self.capture_capabilities):
             raise ValueError("character media body detail requires front/rear capture")
         return self
-
-
 class MediaSituationalContextV1(FrozenModel):
-    """Source-declared life coordinates that keep a picture in its real phase.
-
-    These values describe the already-current environment.  They are neither
-    a scene menu nor an instruction to render or share anything.
-    """
-
     season: Literal["spring", "summer", "autumn", "winter"]
     academic_phase: str | None = Field(default=None, min_length=1, max_length=64)
     academic_year: int | None = Field(default=None, ge=1, le=12)
@@ -100,7 +66,6 @@ class MediaSituationalContextV1(FrozenModel):
     life_arc_context_tags: tuple[str, ...] = Field(default=(), max_length=32)
     active_life_arc_ids: tuple[str, ...] = Field(default=(), max_length=16)
     source_event_refs: tuple[str, ...] = Field(min_length=1, max_length=17)
-
     @model_validator(mode="after")
     def context_coordinates_are_canonical(self) -> "MediaSituationalContextV1":
         groups = (
@@ -120,8 +85,6 @@ class MediaSituationalContextV1(FrozenModel):
                 "media situational context source refs must be sorted and unique"
             )
         return self
-
-
 _ORDINARY_SOURCE_PRIVACY = frozenset({"public", "shareable", "personal", "private"})
 _PRIVACY_RANK = {
     "public": 0,
@@ -130,16 +93,12 @@ _PRIVACY_RANK = {
     "private": 3,
     "withhold": 4,
 }
-
-
 class ImageEvidenceV1(FrozenModel):
     """A typed envelope; leaf-level planner checks remain fail-closed downstream.
-
     ``personal`` / ``private`` here are still ordinary life photos for the
     companion's unique recipient.  They are not P3 intimate evidence; that
     wire stays on ``RecipientScopedImageEvidenceDeclared``.
     """
-
     visibility: Literal["public", "shareable", "personal", "private"]
     summary: str | None = Field(default=None, max_length=480)
     outcome: str | None = Field(default=None, max_length=480)
@@ -152,33 +111,24 @@ class ImageEvidenceV1(FrozenModel):
     existing_media: tuple[dict[str, object], ...] = Field(default=(), max_length=16)
     requires_readable_text: Literal[False] = False
     character_media: CharacterMediaEvidenceV1 | None = None
-
     @model_validator(mode="after")
     def contains_a_concrete_visual_slice(self) -> "ImageEvidenceV1":
         if not any((self.location, self.activity, self.participants, self.objects, self.environment, self.existing_media)):
             raise ValueError("image evidence requires a concrete visual slice")
         return self
-
     def planner_payload(self) -> dict[str, object]:
-        """Return only explicitly present values for the snapshot compiler."""
-
         return {
             key: value
             for key, value in self.model_dump(mode="json", exclude_none=True).items()
             if key in _ALLOWED_EVIDENCE_KEYS
         }
-
-
 class ImageEvidenceDeclaredPayload(FrozenModel):
-    """Bind one ordinary-life visual slice to one immutable life event."""
-
     source_event_ref: str = Field(min_length=1, max_length=512)
     source_event_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     source_event_type: str = Field(min_length=1, max_length=128)
     source_privacy_ceiling: PrivacyClass
     image_evidence: ImageEvidenceV1
     declared_at: datetime
-
     @model_validator(mode="after")
     def source_is_supported_and_not_more_private_than_its_anchor(self) -> "ImageEvidenceDeclaredPayload":
         if self.source_event_type not in DECLARABLE_SOURCE_EVENT_TYPES:
@@ -191,13 +141,9 @@ class ImageEvidenceDeclaredPayload(FrozenModel):
         ):
             raise ValueError("image evidence visibility exceeds its source privacy")
         return self
-
-
 IMAGE_EVIDENCE_PAYLOAD_MODELS = {
     "ImageEvidenceDeclared": ImageEvidenceDeclaredPayload,
 }
-
-
 __all__ = [
     "CharacterBodyDetailGroundingV1",
     "CharacterCaptureCapability",

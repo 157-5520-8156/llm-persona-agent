@@ -1,21 +1,13 @@
-"""Central-authored NPC actions using ordinary plan/lifecycle events, with zero models."""
-
 from __future__ import annotations
-
 from datetime import timedelta
 from types import SimpleNamespace
 from .life_events import ActivityPlannedPayload, ActivityTransitionPayload, NpcStatusChangedPayload
 from .schemas import DueWindow, PlanStateProjection, ProjectionCursor, WorldEvent
 from .world_outlook import digest, outlook_clock_evidence
 from .event_identity import domain_idempotency_key
-
 NPC_EXECUTION_KINDS = frozenset({"npc_activity", "npc_cancel_activity", "npc_status"})
-
-
 def plan_ref(world_id, owner, node_id):
     return "plan:world-outlook:" + digest([world_id, owner, node_id])
-
-
 def validate_npc_execution(
     node, *, projection, npc_refs, location_refs, check_busy, location_capabilities=()
 ):
@@ -69,8 +61,6 @@ def validate_npc_execution(
         for plan in projection.plans:
             if plan.status not in {"planned", "active", "paused"}:
                 continue
-            # A protagonist intention mentioning an NPC is not that NPC's
-            # accepted commitment. Reserve only NPC-authored/central plans.
             if plan.owner_actor_ref not in npc_refs:
                 continue
             if not participants & ({plan.owner_actor_ref} | set(plan.participant_refs)):
@@ -83,12 +73,9 @@ def validate_npc_execution(
                 window = occurrence.time_window
                 if window.opens_at < end and now < window.closes_at:
                     raise ValueError("NPC activity conflicts with an active shared occurrence")
-
-
 class CentralNpcExecutor:
     def __init__(self, *, ledger, actor_ref):
         self.ledger, self.owner = ledger, actor_ref
-
     def _cursor(self):
         state = self.ledger.project()
         return ProjectionCursor(
@@ -97,7 +84,6 @@ class CentralNpcExecutor:
                 for k in ("world_revision", "deliberation_revision", "ledger_sequence")
             }
         )
-
     def _evidence(self, wake_event_ref):
         state = self.ledger.project()
         located = self.ledger.lookup_event_commit(wake_event_ref)
@@ -108,7 +94,6 @@ class CentralNpcExecutor:
         ):
             raise ValueError("NPC script requires the current committed clock")
         return outlook_clock_evidence(state, located[0])
-
     def _event(self, event_type, ref, payload, *, wake):
         now = self.ledger.project().logical_time
         return WorldEvent.from_payload(
@@ -129,10 +114,8 @@ class CentralNpcExecutor:
             or ref,
             payload=payload,
         )
-
     def _identity(self, node):
         return digest([self.ledger.world_id, self.owner, node.opportunity_id])
-
     def recover(self, node):
         identity = self._identity(node)
         effect_ref = "event:outlook-npc:effect:" + identity
@@ -174,11 +157,9 @@ class CentralNpcExecutor:
                 effect_event_ref=effect_ref,
             )
         return None
-
     def has_effect(self, node):
         ref = "event:outlook-npc:effect:" + self._identity(node)
         return self.ledger.lookup_event_commit(ref) is not None
-
     def execute(self, *, node, wake_event_ref, origin):
         if node.npc_ref == self.owner or self.owner in node.execution.participant_npc_refs:
             raise ValueError("central NPC execution cannot control its protagonist")
@@ -191,7 +172,6 @@ class CentralNpcExecutor:
         e = node.execution
         from .life_development_draft import LifeDevelopmentLocationCapability
         import json
-
         capabilities = tuple(
             LifeDevelopmentLocationCapability.model_validate_json(json.dumps(c))
             for c in origin.get("location_capabilities", ())
@@ -315,9 +295,7 @@ class CentralNpcExecutor:
             reason_code="outlook.npc_effect_committed",
             effect_event_ref=effect_ref,
         )
-
     def advance(self, *, wake_event_ref):
-        """Only centrally committed NPC activities; no protagonist plans or new choices."""
         with self.ledger.serialized_commit_sequence():
             state = self.ledger.project()
             evidence = self._evidence(wake_event_ref)
@@ -353,7 +331,6 @@ class CentralNpcExecutor:
                     ),
                     expected_cursor=self._cursor(),
                 )
-
     def next_due(self):
         state = self.ledger.project()
         return min(
@@ -368,7 +345,6 @@ class CentralNpcExecutor:
             ),
             default=None,
         )
-
     def _owns_plan(self, plan):
         if plan.authority_origin is None:
             return False

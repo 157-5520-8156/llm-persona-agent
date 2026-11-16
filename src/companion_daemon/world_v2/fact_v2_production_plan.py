@@ -1,17 +1,6 @@
-"""Opaque production-plan issuance for the first Fact-v2 accepted effect.
-
-This is deliberately separate from the inert candidate-manifest builder.  A
-plan binds one issuer-owned acceptance envelope, proposal-audit pin, sealed
-preparation capability and proof-backed source capability.  It validates the
-sealed compile and reverse-verify path both on issuance and revalidation, but
-does not construct ``WorldEvent`` values or write a ledger.
-"""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 from weakref import WeakKeyDictionary
-
 from .accepted_effect_contracts import DurableEffectCompilerAuthorityV1
 from .fact_accepted_contracts import FactCommitMaterializedPayloadV2
 from .fact_proof_backed_evidence import ResolvedFactCommitSourcesV2
@@ -32,37 +21,22 @@ from .sealed_production_fact_registry_v2 import (
     SealedProductionFactPreparationRegistryV2,
     SealedProductionFactRegistryErrorV2,
 )
-
-
 class FactV2ProductionPlanError(ValueError):
     """Stable failure at the Fact-v2 production-plan boundary."""
-
-
 class FactV2ProductionExecutionPlan(FrozenModel):
-    """Inspectable evidence of an issued Fact plan; not a write capability."""
-
     envelope: FactV2AcceptanceEnvelopeAuthorityV2
     proposal_audit: FactCommitProposalAuditProjectionV2
     payload: FactCommitMaterializedPayloadV2
     durable_authority: DurableEffectCompilerAuthorityV1
-
-
 class FactV2ProductionExecutionPlanHandle:
-    """Opaque issuer-owned plan capability consumed only by ManifestBuilder."""
-
     __slots__ = ("__weakref__",)
-
     def __reduce__(self) -> object:
         raise TypeError("Fact v2 production plan handles cannot be serialized")
-
     def __copy__(self) -> object:
         raise TypeError("Fact v2 production plan handles cannot be copied")
-
     def __deepcopy__(self, memo: object) -> object:
         del memo
         raise TypeError("Fact v2 production plan handles cannot be copied")
-
-
 @dataclass(frozen=True, slots=True)
 class _FactV2ProductionPlanMaterial:
     envelope_handle: FactV2AcceptanceEnvelopeAuthorityHandle
@@ -70,13 +44,8 @@ class _FactV2ProductionPlanMaterial:
     prepared: PreparedFactCommitMaterializationV2
     sources: ResolvedFactCommitSourcesV2
     plan: FactV2ProductionExecutionPlan
-
-
 class FactV2ProductionPlanIssuer:
-    """Issue and revalidate first-vertical Fact production plan handles."""
-
     __slots__ = ("__registry", "__reader", "__envelope_issuer", "__handles")
-
     def __init__(
         self,
         *,
@@ -96,7 +65,6 @@ class FactV2ProductionPlanIssuer:
         self.__handles: WeakKeyDictionary[
             FactV2ProductionExecutionPlanHandle, _FactV2ProductionPlanMaterial
         ] = WeakKeyDictionary()
-
     def issue(
         self,
         *,
@@ -130,17 +98,13 @@ class FactV2ProductionPlanIssuer:
             plan=plan,
         )
         return handle
-
     def inspect(
         self, *, handle: FactV2ProductionExecutionPlanHandle
     ) -> FactV2ProductionExecutionPlan:
         return self.__material(handle).plan.model_copy(deep=True)
-
     def revalidate(
         self, *, handle: FactV2ProductionExecutionPlanHandle
     ) -> FactV2ProductionExecutionPlan:
-        """Recompute compilation from the original opaque capabilities."""
-
         material = self.__material(handle)
         try:
             envelope = self.__envelope_issuer.envelope(handle=material.envelope_handle)
@@ -163,10 +127,8 @@ class FactV2ProductionPlanIssuer:
                 "Fact production plan no longer matches its sealed capabilities"
             )
         return current.model_copy(deep=True)
-
     def owns(self, value: object) -> bool:
         return type(value) is FactV2ProductionExecutionPlanHandle and value in self.__handles
-
     def __compile_and_reverse_verify(
         self,
         *,
@@ -203,7 +165,6 @@ class FactV2ProductionPlanIssuer:
         if verified != compiled.payload:
             raise FactV2ProductionPlanError("Fact production payload failed reverse verification")
         return compiled
-
     def __material(
         self, handle: FactV2ProductionExecutionPlanHandle
     ) -> _FactV2ProductionPlanMaterial:
@@ -213,8 +174,6 @@ class FactV2ProductionPlanIssuer:
         if material is None:
             raise FactV2ProductionPlanError("Fact production plan handle belongs to another issuer")
         return material
-
-
 __all__ = [
     "FactV2ProductionExecutionPlan",
     "FactV2ProductionExecutionPlanHandle",

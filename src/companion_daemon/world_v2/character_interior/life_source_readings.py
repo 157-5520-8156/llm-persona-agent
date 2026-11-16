@@ -1,13 +1,6 @@
-"""Exact, presented field readings for a bounded set of Life source families.
-
-Code restricts source use and byte identity; it never classifies a candidate or
-judges entailment. Unknown families and unshown fields receive no default grant.
-"""
 from __future__ import annotations
-
 from dataclasses import dataclass
 import json
-
 from ..present_prompt import appraisal_material_rows, recent_dialogue_material_entries
 from ..visible_prehistory_readings import prehistory_field_permissions
 from ..visible_source_closure_protocol import _eligible_reference, _review_material
@@ -20,13 +13,9 @@ from .life_affect_history_readings import affect_history_reading
 from .life_source_view import LifeSourceView
 from .life_biographical_readings import biographical_reading
 from .life_fact_readings import EXACT_VALUE_REVIEW_CONTRACTS, fact_value_reading
-
 CONTRACT = "life-source-readings.3"
 EXACT_VALUE_CONTRACT = "life-source-readings.4"
-
-
 def life_permission_choices(readings):
-    """Enumerate immutable reading permissions in their original wire order."""
     choices = []
     for row in readings['readings']:
         fact = row['source_family'] == 'accepted_fact_value'
@@ -37,14 +26,9 @@ def life_permission_choices(readings):
                 'requires_exact_fact_quote': fact,
                 **({'accepted_value': row['accepted_value']} if fact and 'accepted_value' in row else {})})
     return choices
-
-
 def _fields(row):
-    """Explicit source-family contracts, with no general scalar fallback."""
     material = row['review_material']
     if material.get('lane') == 'recent_dialogue' and material.get('authority') == 'counterpart_report_only':
-        # Life has no implicit current-counterpart binding. The exact recorded
-        # speaker can still own a report; this grants no objective event truth.
         from ..recent_dialogue import RecentDialogueItem
         if not _review_material(material)[1]:
             return None
@@ -84,11 +68,7 @@ def _fields(row):
         scope = {'appraisals': 'appraisals', 'affect_episodes': 'affect'}.get(material.get('lane'))
         if scope is not None:
             return 'subjective_history', (scope,), source_subject_permissions(row=row, pointers=paths)
-    # Fact values use the separate hash-bound quotation reader, never this
-    # scalar path's unconditional field permission.
     return None
-
-
 def _ref_items(value, source_ref):
     if isinstance(value, dict):
         if value.get('source_ref') == source_ref:
@@ -99,8 +79,6 @@ def _ref_items(value, source_ref):
     elif isinstance(value, list):
         for child in value:
             yield from _ref_items(child, source_ref)
-
-
 def _presented_items(rendered, *, scope, source_ref):
     material = rendered['materials'].get(scope)
     if scope == 'recent_dialogue':
@@ -110,33 +88,25 @@ def _presented_items(rendered, *, scope, source_ref):
         if not isinstance(columns, list) or 'ref' not in columns or 'readings' not in columns:
             return []
         ref_index, reading_index = columns.index('ref'), columns.index('readings')
-        # Invert only the known compact meaning column, preserving order.
         return [{'hypotheses': [{'meaning': reading[0]} for reading in row[reading_index]
                                 if isinstance(reading, list) and reading and isinstance(reading[0], str)]}
                 for row in appraisal_material_rows(material)
                 if len(row) == len(columns) and row[ref_index] == source_ref
                 and isinstance(row[reading_index], list)]
     return list(_ref_items(material, source_ref))
-
-
 def _shown_exact_field(shown, pointer, expected, family):
     if not isinstance(shown, dict):
         return False
     if family == 'settled_life' and 'world_consequence' in shown:
-        # week_diary removes the outer content wrapper, not source semantics.
         shown = {'content': {'world_consequence': shown['world_consequence']}}
     try:
         value, numeric = _reading({'item': {'value': shown}}, pointer)
     except ValueError:
         return False
     return not numeric and value == expected
-
-
 def _planning_reading(row, *, rendered, snapshot):
-    """Read only the exact published arrangement, with no attendance authority."""
     from ..context_capsule import ResolvedSourceBinding, source_bindings_hash
     from ..world_life_context import WorldLifeContextItem
-
     material = row['review_material']
     item = material.get('item', {})
     value = item.get('value', {})
@@ -166,9 +136,6 @@ def _planning_reading(row, *, rendered, snapshot):
     if row['source_ref'] not in {state.occurrence_id, source.authority_event_ref}:
         return None, 'not_the_planning_publication_reference'
     scope = 'world_planning'
-    # The compact inventory keeps one row per source, whose first scope can
-    # be week_diary. Prove this exact field in the actual planning material
-    # below; a source's first display scope is not its field authority.
     if not any(i.get('source_ref') == state.occurrence_id
                for i in rendered.get('source_inventory', ())):
         return None, 'source_not_in_presented_family'
@@ -181,33 +148,25 @@ def _planning_reading(row, *, rendered, snapshot):
             'shown_scopes': [scope], 'source_owner_ref': snapshot.actor_ref,
             'permissions': [['external_arrangement', 'general']],
             'scope': 'Published external arrangement only; no attendance, participation, intention, completed action or private future outcome.'}, None
-
-
 @dataclass(frozen=True)
 class PreparedLifeSourceReadings:
     payload_json: str
-
     def as_dict(self):
         return json.loads(self.payload_json)
-
     def verify(self, *, view: LifeSourceView, snapshot):
         expected = prepare_life_source_readings(view=view, snapshot=snapshot)
         if self.payload_json != expected.payload_json:
             raise ValueError('Life field readings differ from the pinned source/view compilation')
         return expected
-
     def require_reading(self, *, reading_id: str, claim_scope: str, subject_role: str, view: LifeSourceView, snapshot):
         checked = self.verify(view=view, snapshot=snapshot)
         reading = next((item for item in checked.as_dict()['readings'] if item['reading_id'] == reading_id), None)
         if reading is None or [claim_scope, subject_role] not in reading['permissions']:
             raise ValueError('Life reading selection exceeds its source field permission')
-        # Returning an exact source field never establishes candidate entailment.
         return reading
-
     def require_fact_value(self, *, reading_id: str, quoted_value: str, claim_scope: str,
                            subject_ref: str, view: LifeSourceView, snapshot):
         from ..fact_observation_value import FactObservationValueBinding
-
         checked = self.verify(view=view, snapshot=snapshot)
         reading = next((item for item in checked.as_dict()['readings'] if item['reading_id'] == reading_id), None)
         if (reading is None or reading['source_family'] != 'accepted_fact_value'
@@ -216,14 +175,11 @@ class PreparedLifeSourceReadings:
             raise ValueError('Life Fact selection exceeds its predicate/subject/status permission')
         binding = FactObservationValueBinding.model_validate_json(canonical(reading['value_binding']), strict=True)
         value = binding.select(source_excerpt=reading['value'], quoted_value=quoted_value)
-        # The candidate's semantic relation to this predicate still needs review.
         return {'reading_id': reading_id, 'quoted_value': value, 'claim_scope': claim_scope,
                 'subject_ref': subject_ref, 'fact_context': reading['fact_context'],
                 **({'accepted_value': value, 'observation_event_ref': reading['observation_event_ref']}
                    if 'accepted_value' in reading else {'observation_context': reading['value']}),
                 'write_authority': False, 'semantic_coverage': 'not_assessed'}
-
-
 def prepare_life_source_readings(*, view: LifeSourceView, snapshot) -> PreparedLifeSourceReadings:
     view = view.verify_snapshot(snapshot)
     table = json.loads(view.source_table_json)

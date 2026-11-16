@@ -1,18 +1,14 @@
 """Compile one audited role-authored interaction act into a typed candidate.
-
 The compiler does not classify dialogue or choose an act kind.  It verifies
 the exact generic proposal, source bytes, participant authority and current
 entity revision, then records an inert ``InteractionActProposalRecorded``.
 Acceptance and projection mutation remain separate authorities.
 """
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
 from typing import Literal
-
 from .decision_proposal_authority import DecisionProposalAuthorityReader
 from .event_identity import domain_idempotency_key
 from .interaction_act_identity import (
@@ -49,11 +45,7 @@ from .schemas import (
     ProjectionCursor,
     WorldEvent,
 )
-
-
 _CONTRACT = "interaction-act-proposal-compiler.1"
-
-
 def _canonical_hash(value: object) -> str:
     encoded = json.dumps(
         canonicalize_json_value(value),
@@ -63,14 +55,10 @@ def _canonical_hash(value: object) -> str:
         separators=(",", ":"),
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
-
-
 class InteractionActProposalCompilerError(ValueError):
     def __init__(self, code: str) -> None:
         self.code = f"interaction_act_proposal_compiler.{code}"
         super().__init__(self.code)
-
-
 class InteractionActProposalCompilation(FrozenModel):
     status: Literal["no_change", "candidate_recorded"]
     source_proposal_id: str
@@ -79,21 +67,14 @@ class InteractionActProposalCompilation(FrozenModel):
     typed_proposal_event_ref: str | None = None
     commit: CommitResult | None = None
     acceptance_cursor: ProjectionCursor | None = None
-
-
 class InteractionActProposalCompiler:
-    """Source-close the generic ``interaction_act`` change at one cursor."""
-
     __slots__ = ("_ledger", "_reader")
-
     def __init__(self, *, ledger: LedgerPort) -> None:
         self._ledger = ledger
         self._reader = DecisionProposalAuthorityReader(ledger=ledger)
-
     @property
     def ledger(self) -> LedgerPort:
         return self._ledger
-
     def record_rebased(
         self,
         *,
@@ -286,7 +267,6 @@ class InteractionActProposalCompiler:
             commit=commit,
             acceptance_cursor=acceptance_cursor,
         )
-
     @staticmethod
     def _current_acts(projection: object) -> tuple[InteractionActProjection, ...]:
         values = getattr(projection, "interaction_acts", ())
@@ -299,7 +279,6 @@ class InteractionActProposalCompiler:
             )
         except (TypeError, ValueError) as exc:
             raise InteractionActProposalCompilerError("current_projection_invalid") from exc
-
     @staticmethod
     def _verify_change_coordinates(*, change, authored, current) -> None:
         if authored.operation == "declare":
@@ -331,7 +310,6 @@ class InteractionActProposalCompiler:
             or authored.object_ref != current_object_ref
         ):
             raise InteractionActProposalCompilerError("immutable_coordinates_changed")
-
     def _observed_source(self, *, authority, change, cursor):
         located = self._ledger.lookup_event_commit(authority.proposal.trigger_ref)
         if located is None:
@@ -366,7 +344,6 @@ class InteractionActProposalCompiler:
         ):
             raise InteractionActProposalCompilerError("source_evidence_invalid")
         return event, commit, observation
-
     def _delivered_source(
         self,
         *,
@@ -462,7 +439,6 @@ class InteractionActProposalCompiler:
         )
         if len(plan_terminal) != 1 or len(beat_terminal) != 1:
             raise InteractionActProposalCompilerError("delivered_terminal_not_exact")
-
         plan_event, _ = self._pinned_event(
             projection=projection,
             cursor=cursor,
@@ -519,7 +495,6 @@ class InteractionActProposalCompiler:
             or stored_payload.message.content_type != stored.content_type
         ):
             raise InteractionActProposalCompilerError("delivered_expression_event_mismatch")
-
         action_events = self._committed_payload_events(
             projection=projection,
             cursor=cursor,
@@ -588,7 +563,6 @@ class InteractionActProposalCompiler:
             ),
             stored_event,
         )
-
     def _pinned_event(
         self,
         *,
@@ -621,7 +595,6 @@ class InteractionActProposalCompiler:
         ):
             raise InteractionActProposalCompilerError("source_event_mismatch")
         return event, authority
-
     def _committed_payload_events(
         self,
         *,
@@ -662,7 +635,6 @@ class InteractionActProposalCompiler:
                 raise InteractionActProposalCompilerError("source_event_payload_invalid") from exc
             matches.append((event, commit, parsed))
         return tuple(matches)
-
     @staticmethod
     def _proposal_event(
         *,
@@ -706,8 +678,6 @@ class InteractionActProposalCompiler:
             idempotency_key=idempotency_key,
             payload=payload,
         )
-
-
 __all__ = [
     "InteractionActProposalCompilation",
     "InteractionActProposalCompiler",

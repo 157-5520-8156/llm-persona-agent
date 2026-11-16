@@ -1,27 +1,11 @@
-"""Bounded model choice for one temporary lived-world event.
-
-The model is allowed to choose among authority-built situations and to write a
-small subjective moment.  It never supplies a participant id, location ref,
-event id, hash, time window, privacy level, or ledger mutation.
-"""
-
 from __future__ import annotations
-
 import json
 from typing import Literal, Protocol
-
 from pydantic import Field, model_validator
-
 from .schema_core import FrozenModel, PrivacyClass
-
-
 class OpenWorldEventModel(Protocol):
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.4) -> str: ...
-
-
 class OpenWorldEventSituation(FrozenModel):
-    """One source-bound situation offered to the model."""
-
     token: str = Field(min_length=1, max_length=256)
     event_kind: Literal[
         "noticed_small_thing",
@@ -36,25 +20,19 @@ class OpenWorldEventSituation(FrozenModel):
     location_token: str = Field(min_length=1, max_length=256)
     privacy: PrivacyClass
     duration_minutes: int = Field(ge=5, le=60)
-
     @model_validator(mode="after")
     def participant_tokens_are_unique(self) -> "OpenWorldEventSituation":
         if len(self.participant_tokens) != len(set(self.participant_tokens)):
             raise ValueError("open-world situation participant tokens must be unique")
         return self
-
-
 class OpenWorldEventDraft(FrozenModel):
     decision: Literal["select", "no_op"]
     situation_token: str | None = Field(default=None, max_length=256)
     moment: str | None = Field(default=None, min_length=1, max_length=720)
-    # This is deliberately a required declaration for selected moments.  The
-    # prose is a character's subjective impression, not external evidence.
     moment_scope: Literal["subjective"] | None = None
     user_channel_completion: Literal["none"] | None = None
     model: str = Field(min_length=1, max_length=256)
     raw_output: str = Field(min_length=1)
-
     @model_validator(mode="after")
     def selected_shape_is_complete(self) -> "OpenWorldEventDraft":
         if self.decision == "select" and (
@@ -72,8 +50,6 @@ class OpenWorldEventDraft(FrozenModel):
         ):
             raise ValueError("open-world no_op cannot carry a situation or moment")
         return self
-
-
 def parse_open_world_event_draft(
     *, raw: str, offered: tuple[OpenWorldEventSituation, ...], model: str
 ) -> OpenWorldEventDraft:
@@ -124,8 +100,6 @@ def parse_open_world_event_draft(
         model=model,
         raw_output=raw,
     )
-
-
 def _reject_duplicates(items: list[tuple[str, object]]) -> dict[str, object]:
     value: dict[str, object] = {}
     for key, item in items:
@@ -133,8 +107,6 @@ def _reject_duplicates(items: list[tuple[str, object]]) -> dict[str, object]:
             raise ValueError("open-world model output has duplicate keys")
         value[key] = item
     return value
-
-
 __all__ = [
     "OpenWorldEventDraft",
     "OpenWorldEventModel",

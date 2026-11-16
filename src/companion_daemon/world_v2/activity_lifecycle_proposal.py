@@ -1,13 +1,4 @@
-"""Compile an opaque activity choice into a source-bound lifecycle proposal.
-
-This is deliberately a pure authority module.  The model chooses an opaque
-catalog token, while this compiler re-resolves that token at one pinned
-projection and derives every authority-bearing field itself.  It has no
-ledger-write capability and cannot turn a no-op into an activity transition.
-"""
-
 from __future__ import annotations
-
 import hashlib
 import json
 from .activity_lifecycle_draft import ActivityLifecycleModelDraft
@@ -24,19 +15,11 @@ from .life_ecology_contract import life_ecology_trigger_id
 from .plan_evidence import canonical_plan_evidence_hash
 from .schema_core import EvidenceRef
 from .schemas import LedgerProjection
-
-
 ACTIVITY_LIFECYCLE_PROPOSAL_POLICY_VERSION = "activity-lifecycle-proposal.2"
-
-
 def _canonical(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(_canonical(value).encode("utf-8")).hexdigest()
-
-
 ACTIVITY_LIFECYCLE_PROPOSAL_POLICY_DIGEST = _digest(
     {
         "contract": ACTIVITY_LIFECYCLE_PROPOSAL_POLICY_VERSION,
@@ -48,26 +31,18 @@ ACTIVITY_LIFECYCLE_PROPOSAL_POLICY_DIGEST = _digest(
         ),
     }
 )
-
 class ActivityLifecycleProposalError(ValueError):
     def __init__(self, code: str) -> None:
         self.code = f"activity_lifecycle_proposal.{code}"
         super().__init__(self.code)
-
-
 class ActivityLifecycleProposal(ActivityLifecycleProposalRecordedPayload):
     """Compiler-facing name for the persisted proposal shape."""
-
-
 class ActivityLifecycleProposalCompiler:
-    """Re-resolve a model draft without granting it plan or ledger authority."""
-
     def __init__(self, *, catalog: ActivityOpeningCatalog, ecology_catalog_version: str) -> None:
         if not ecology_catalog_version:
             raise ValueError("activity lifecycle proposal needs ecology catalog version")
         self._catalog = catalog
         self._ecology_catalog_version = ecology_catalog_version
-
     def compile(
         self,
         *,
@@ -76,12 +51,8 @@ class ActivityLifecycleProposalCompiler:
         ecology_trigger_id: str,
         draft: ActivityLifecycleModelDraft,
     ) -> ActivityLifecycleProposal | None:
-        """Return a closed proposal, or ``None`` only for a genuine no-op."""
-
         if draft.decision == "no_op":
             if draft.model is not None:
-                # A model-declared no-op is a valid quiet outcome.  It is not
-                # a proposal and therefore cannot be accepted as an effect.
                 return None
             return None
         if draft.opening_token is None or draft.model is None:
@@ -188,7 +159,6 @@ class ActivityLifecycleProposalCompiler:
             normalized_output_hash=draft.normalized_output_hash,
             character_interior_model_result=draft.character_interior_model_result,
         )
-
     def _wake(self, *, projection: LedgerProjection, wake_event_ref: str):
         wake = next(
             (item for item in projection.committed_world_event_refs if item.event_id == wake_event_ref),
@@ -202,7 +172,6 @@ class ActivityLifecycleProposalCompiler:
         ):
             raise ActivityLifecycleProposalError("wake_not_current_clock_authority")
         return wake
-
     def _claimed_ecology_trigger(
         self, *, projection: LedgerProjection, ecology_trigger_id: str, wake_event_ref: str
     ) -> None:
@@ -213,8 +182,6 @@ class ActivityLifecycleProposalCompiler:
         )
         if ecology_trigger_id != expected_id:
             raise ActivityLifecycleProposalError("ecology_trigger_not_claimed")
-
-
 __all__ = [
     "ACTIVITY_LIFECYCLE_PROPOSAL_POLICY_DIGEST",
     "ACTIVITY_LIFECYCLE_PROPOSAL_POLICY_VERSION",

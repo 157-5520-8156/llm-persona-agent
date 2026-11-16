@@ -1,5 +1,4 @@
 from __future__ import annotations
-
 import ast
 import asyncio
 from datetime import UTC, datetime, timedelta
@@ -9,10 +8,8 @@ import logging
 from pathlib import Path
 import sqlite3
 from types import SimpleNamespace
-
 import pytest
 from fastapi.testclient import TestClient
-
 from companion_daemon.config import Settings
 from companion_daemon.llm import FakeCompanionModel
 from companion_daemon.world_v2.action_due_wake import ActionDueWake
@@ -60,16 +57,11 @@ from companion_daemon.world_v2.system_notice import (
     SYSTEM_NOTICE_TEXT,
     SQLiteSystemNoticeDispatcher,
 )
-
-
 NOW = datetime(2026, 7, 16, 12, 0, tzinfo=UTC)
-
-
 class _NamedNoCallModel:
     def __init__(self, model: str) -> None:
         self.model = model
         self.semantic_authority_id = f"semantic-authority:test:{model.casefold()}"
-
     async def complete(
         self,
         _messages: list[dict[str, str]],
@@ -78,21 +70,15 @@ class _NamedNoCallModel:
     ) -> str:
         del temperature
         raise AssertionError(f"unexpected composition-only model call: {self.model}")
-
-
 class _NamedCompactReviewNoCallModel(_NamedNoCallModel):
     def supports_strict_output_contract(self, contract: str) -> bool:
         return contract == "visible-beat-source-verdict.1"
-
-
 class _NamedStrictFullReviewNoCallModel(_NamedNoCallModel):
     def supports_strict_output_contract(self, contract: str) -> bool:
         return contract in {
             "report-relative-entailment-adjudication.3",
             "source-closure-review.7",
         }
-
-
 @pytest.mark.asyncio
 async def test_qq_snapshot_reads_retry_due_from_installed_world_stimulus(tmp_path, monkeypatch) -> None:
     host = build_qq_c2c_host(
@@ -108,11 +94,9 @@ async def test_qq_snapshot_reads_retry_due_from_installed_world_stimulus(tmp_pat
         assert runtime is not None
         due = NOW + timedelta(minutes=10)
         calls = []
-
         async def peek():
             calls.append(due)
             return due
-
         monkeypatch.setattr(runtime, "retry_next_due", peek)
         before = app._ledger.project()  # noqa: SLF001
         snapshot = await host.scheduler_wake_snapshot()
@@ -123,8 +107,6 @@ async def test_qq_snapshot_reads_retry_due_from_installed_world_stimulus(tmp_pat
         assert app._ledger.project() == before  # noqa: SLF001
     finally:
         await host.aclose()
-
-
 @pytest.mark.asyncio
 async def test_qq_composition_wires_compact_proactive_source_guard(
     tmp_path: Path,
@@ -145,7 +127,6 @@ async def test_qq_composition_wires_compact_proactive_source_guard(
         interior = host._host._application._turns._runtime._character_interior  # noqa: SLF001
         runtime = interior._background_driver._proactive  # noqa: SLF001
         adapter = runtime._turn._deliberation._main  # noqa: SLF001
-
         assert adapter._identity_frame is not None  # noqa: SLF001
         assert adapter._source_closure_reviewer is None  # noqa: SLF001
         assert adapter._inventory_model is None  # noqa: SLF001
@@ -164,18 +145,12 @@ async def test_qq_composition_wires_compact_proactive_source_guard(
         assert host.life_source_authority_health()["status"] == "unsafe_shared_runtime"
     finally:
         await host.aclose()
-
-
 def test_qq_c2c_production_builder_has_no_quick_reaction_injection() -> None:
-    """Visible quick reactions cannot be enabled through the QQ composition API."""
-
     assert "quick_reaction_model" not in inspect.signature(build_qq_c2c_host).parameters
     assert (
         "_test_only_expression_episode_mode"
         not in inspect.signature(build_qq_c2c_host).parameters
     )
-
-
 @pytest.mark.asyncio
 async def test_qq_c2c_production_builder_rejects_bypassed_visible_episode_setting(
     tmp_path: Path,
@@ -200,8 +175,6 @@ async def test_qq_c2c_production_builder_rejects_bypassed_visible_episode_settin
     finally:
         if host is not None:
             await host.aclose()
-
-
 def test_claimed_action_due_timer_waits_for_lease_instead_of_past_not_before() -> None:
     projection = SimpleNamespace(
         actions=(
@@ -212,10 +185,7 @@ def test_claimed_action_due_timer_waits_for_lease_instead_of_past_not_before() -
             ),
         )
     )
-
     assert ActionDueWake.nearest_due(projection) == NOW + timedelta(minutes=2)
-
-
 @pytest.mark.asyncio
 async def test_action_due_timer_rebuilds_after_transient_wake_failure() -> None:
     action = SimpleNamespace(
@@ -224,17 +194,14 @@ async def test_action_due_timer_rebuilds_after_transient_wake_failure() -> None:
         claim_lease=None,
     )
     attempts = 0
-
     async def wake() -> None:
         nonlocal attempts
         attempts += 1
         if attempts == 1:
             raise RuntimeError("transient")
         action.state = "delivered"
-
     async def immediate_sleep(_: float) -> None:
         await asyncio.sleep(0)
-
     timer = ActionDueWake(
         project=lambda: SimpleNamespace(actions=(action,)),
         wake=wake,
@@ -252,22 +219,17 @@ async def test_action_due_timer_rebuilds_after_transient_wake_failure() -> None:
         assert timer.diagnostics()["failure_count"] == 1
     finally:
         await timer.aclose()
-
-
 @pytest.mark.asyncio
 async def test_action_due_timer_rebuilds_after_initial_projection_failure() -> None:
     reads = 0
-
     def project() -> SimpleNamespace:
         nonlocal reads
         reads += 1
         if reads == 1:
             raise RuntimeError("transient projection failure")
         return SimpleNamespace(actions=())
-
     async def immediate_sleep(_: float) -> None:
         await asyncio.sleep(0)
-
     timer = ActionDueWake(
         project=project,
         wake=lambda: asyncio.sleep(0),
@@ -284,15 +246,12 @@ async def test_action_due_timer_rebuilds_after_initial_projection_failure() -> N
         assert timer.diagnostics()["failure_count"] == 1
     finally:
         await timer.aclose()
-
-
 @pytest.mark.asyncio
 async def test_stale_action_timer_does_not_jump_to_new_future_due() -> None:
     class Host:
         def __init__(self) -> None:
             self.tick_calls = 0
             self.drain_calls = 0
-
         async def action_due_projection(self) -> SimpleNamespace:
             return SimpleNamespace(
                 actions=(
@@ -303,19 +262,14 @@ async def test_stale_action_timer_does_not_jump_to_new_future_due() -> None:
                     ),
                 )
             )
-
         async def current_logical_time(self) -> datetime:
             return NOW
-
         async def tick(self, _: object) -> None:
             self.tick_calls += 1
-
         async def drain_actions_once(self) -> None:
             self.drain_calls += 1
-
         def close(self) -> None:
             return None
-
     platform = Host()
     host = QQC2CHost(
         host=platform,  # type: ignore[arg-type]
@@ -329,8 +283,6 @@ async def test_stale_action_timer_does_not_jump_to_new_future_due() -> None:
         assert platform.drain_calls == 0
     finally:
         await host.aclose()
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("cognition_seconds", "dispatch_delay_seconds"),
@@ -347,7 +299,6 @@ async def test_qq_visible_reply_still_reaches_delivery_after_cognition_exhausts_
     wall = {"now": NOW}
     delivered: list[str] = []
     visible_reply_count = 0
-
     class _BudgetExhaustingHost:
         async def inbound(self, _inbound):  # type: ignore[no-untyped-def]
             monotonic["now"] += cognition_seconds
@@ -357,7 +308,6 @@ async def test_qq_visible_reply_still_reaches_delivery_after_cognition_exhausts_
                 authorized_action_ids=("action:visible-reply",),
                 scheduled_action_ids=(),
             )
-
         async def drain_action(self, action_id: str):  # type: ignore[no-untyped-def]
             await asyncio.sleep(dispatch_delay_seconds)
             delivered.append(action_id)
@@ -367,18 +317,14 @@ async def test_qq_visible_reply_still_reaches_delivery_after_cognition_exhausts_
                 status="settled",
                 provider_status="delivered",
             )
-
         def close(self) -> None:
             return None
-
     async def advance(seconds: float) -> None:
         monotonic["now"] += seconds
         wall["now"] += timedelta(seconds=seconds)
-
     def record_visible_reply() -> None:
         nonlocal visible_reply_count
         visible_reply_count += 1
-
     monkeypatch.setattr(
         "companion_daemon.world_v2.qq_c2c_host.record_visible_reply",
         record_visible_reply,
@@ -409,12 +355,9 @@ async def test_qq_visible_reply_still_reaches_delivery_after_cognition_exhausts_
         )
     finally:
         await host.aclose()
-
     assert result.status == "action_authorized"
     assert delivered == ["action:visible-reply"]
     assert visible_reply_count == 1
-
-
 @pytest.mark.asyncio
 async def test_qq_user_perceived_reply_log_uses_observation_clock_not_virtual_pacing_clock(
     tmp_path: Path,
@@ -422,11 +365,8 @@ async def test_qq_user_perceived_reply_log_uses_observation_clock_not_virtual_pa
 ) -> None:
     pacing_clock = {"now": NOW}
     observation_clock_ns = {"now": 1_000_000_000}
-
     class _Host:
         async def inbound(self, _inbound):  # type: ignore[no-untyped-def]
-            # A real model/provider wait advances the observation clock while
-            # the fast audit's pacing clock intentionally stays frozen.
             observation_clock_ns["now"] += 7_000_000_000
             return SimpleNamespace(
                 status="action_authorized",
@@ -436,7 +376,6 @@ async def test_qq_user_perceived_reply_log_uses_observation_clock_not_virtual_pa
                 ),
                 scheduled_action_ids=(),
             )
-
         async def drain_action(self, action_id: str):  # type: ignore[no-untyped-def]
             observation_clock_ns["now"] += 2_000_000_000
             return ActionPumpResult(
@@ -445,13 +384,10 @@ async def test_qq_user_perceived_reply_log_uses_observation_clock_not_virtual_pa
                 status="settled",
                 provider_status="delivered",
             )
-
         def close(self) -> None:
             return None
-
     async def skip_pacing(seconds: float) -> None:
         pacing_clock["now"] += timedelta(seconds=max(0.0, seconds))
-
     host = QQC2CHost(
         host=_Host(),  # type: ignore[arg-type]
         recipient_id="10001",
@@ -471,7 +407,6 @@ async def test_qq_user_perceived_reply_log_uses_observation_clock_not_virtual_pa
         )
     finally:
         await host.aclose()
-
     assert result.status == "action_authorized"
     latency_messages = [
         record.getMessage()
@@ -481,8 +416,6 @@ async def test_qq_user_perceived_reply_log_uses_observation_clock_not_virtual_pa
     assert len(latency_messages) == 1
     assert "user_perceived_reply_ms=9000.0" in latency_messages[0]
     assert "measurement_clock=monotonic" in latency_messages[0]
-
-
 @pytest.mark.asyncio
 async def test_qq_inbound_drains_every_immediately_due_beat_from_its_expression_plan(
     tmp_path: Path,
@@ -491,7 +424,6 @@ async def test_qq_inbound_drains_every_immediately_due_beat_from_its_expression_
     drained: list[str] = []
     visible_reply_count = 0
     clock = {"now": NOW}
-
     class _MultiBeatHost:
         async def inbound(self, _inbound):  # type: ignore[no-untyped-def]
             return SimpleNamespace(
@@ -503,7 +435,6 @@ async def test_qq_inbound_drains_every_immediately_due_beat_from_its_expression_
                 ),
                 scheduled_action_ids=(),
             )
-
         async def drain_action(self, action_id: str) -> ActionPumpResult:
             drained.append(action_id)
             return ActionPumpResult(
@@ -512,17 +443,13 @@ async def test_qq_inbound_drains_every_immediately_due_beat_from_its_expression_
                 status="settled",
                 provider_status="delivered",
             )
-
         def close(self) -> None:
             return None
-
     async def advance(seconds: float) -> None:
         clock["now"] += timedelta(seconds=seconds)
-
     def record_visible_reply() -> None:
         nonlocal visible_reply_count
         visible_reply_count += 1
-
     monkeypatch.setattr(
         "companion_daemon.world_v2.qq_c2c_host.record_visible_reply",
         record_visible_reply,
@@ -544,7 +471,6 @@ async def test_qq_inbound_drains_every_immediately_due_beat_from_its_expression_
         )
     finally:
         await host.aclose()
-
     assert result.status == "action_authorized"
     assert drained == [
         "action:typing",
@@ -552,8 +478,6 @@ async def test_qq_inbound_drains_every_immediately_due_beat_from_its_expression_
         "action:text:substantive",
     ]
     assert visible_reply_count == 1
-
-
 @pytest.mark.asyncio
 async def test_qq_authorized_action_without_provider_acceptance_is_not_counted_visible(
     tmp_path: Path,
@@ -561,7 +485,6 @@ async def test_qq_authorized_action_without_provider_acceptance_is_not_counted_v
 ) -> None:
     visible_reply_count = 0
     clock = {"now": NOW}
-
     class _UndeliveredHost:
         async def inbound(self, _inbound):  # type: ignore[no-untyped-def]
             return SimpleNamespace(
@@ -569,20 +492,15 @@ async def test_qq_authorized_action_without_provider_acceptance_is_not_counted_v
                 authorized_action_ids=("action:not-yet-visible",),
                 scheduled_action_ids=(),
             )
-
         async def drain_action(self, _action_id):  # type: ignore[no-untyped-def]
             return None
-
         def close(self) -> None:
             return None
-
     async def advance(seconds: float) -> None:
         clock["now"] += timedelta(seconds=seconds)
-
     def record_visible_reply() -> None:
         nonlocal visible_reply_count
         visible_reply_count += 1
-
     monkeypatch.setattr(
         "companion_daemon.world_v2.qq_c2c_host.record_visible_reply",
         record_visible_reply,
@@ -604,11 +522,8 @@ async def test_qq_authorized_action_without_provider_acceptance_is_not_counted_v
         )
     finally:
         await host.aclose()
-
     assert result.status == "action_authorized"
     assert visible_reply_count == 0
-
-
 @pytest.mark.asyncio
 async def test_qq_provider_ack_is_recorded_but_not_claimed_as_user_visible(
     tmp_path: Path,
@@ -618,7 +533,6 @@ async def test_qq_provider_ack_is_recorded_but_not_claimed_as_user_visible(
     visible_reply_count = 0
     dispatch_ack_count = 0
     clock = {"now": NOW}
-
     class _AckOnlyHost:
         async def inbound(self, _inbound):  # type: ignore[no-untyped-def]
             return SimpleNamespace(
@@ -626,7 +540,6 @@ async def test_qq_provider_ack_is_recorded_but_not_claimed_as_user_visible(
                 authorized_action_ids=("action:ack-only",),
                 scheduled_action_ids=(),
             )
-
         async def drain_action(self, action_id: str) -> ActionPumpResult:
             return ActionPumpResult(
                 action_id=action_id,
@@ -634,21 +547,16 @@ async def test_qq_provider_ack_is_recorded_but_not_claimed_as_user_visible(
                 status="settled",
                 provider_status="provider_accepted",
             )
-
         def close(self) -> None:
             return None
-
     def record_visible_reply() -> None:
         nonlocal visible_reply_count
         visible_reply_count += 1
-
     def record_dispatch_ack() -> None:
         nonlocal dispatch_ack_count
         dispatch_ack_count += 1
-
     async def advance(seconds: float) -> None:
         clock["now"] += timedelta(seconds=seconds)
-
     monkeypatch.setattr(
         "companion_daemon.world_v2.qq_c2c_host.record_visible_reply",
         record_visible_reply,
@@ -677,20 +585,16 @@ async def test_qq_provider_ack_is_recorded_but_not_claimed_as_user_visible(
         )
     finally:
         await host.aclose()
-
     assert result.status == "action_authorized"
     assert dispatch_ack_count == 1
     assert visible_reply_count == 0
     assert not any("user_perceived_reply_ms=" in record.getMessage() for record in caplog.records)
-
-
 @pytest.mark.asyncio
 async def test_delivered_role_owned_media_request_wakes_existing_media_conductor(
     tmp_path: Path,
 ) -> None:
     clock = {"now": NOW}
     media_wakes: list[tuple[str, str]] = []
-
     class _MediaRequestHost:
         async def inbound(self, _inbound):  # type: ignore[no-untyped-def]
             return SimpleNamespace(
@@ -698,7 +602,6 @@ async def test_delivered_role_owned_media_request_wakes_existing_media_conductor
                 authorized_action_ids=("action:media-request",),
                 scheduled_action_ids=(),
             )
-
         async def drain_action(self, action_id: str) -> ActionPumpResult:
             return ActionPumpResult(
                 action_id=action_id,
@@ -706,26 +609,20 @@ async def test_delivered_role_owned_media_request_wakes_existing_media_conductor
                 status="settled",
                 provider_status="delivered",
             )
-
         async def delivered_text_character_count(self, _action_id: str) -> int:
             return 8
-
         async def media_request_for_actions(self, action_ids: tuple[str, ...]) -> bool:
             assert action_ids == ("action:media-request",)
             return True
-
         async def drain_media_preview_once(
             self, *, trace_id: str, correlation_id: str
         ) -> SimpleNamespace:
             media_wakes.append((trace_id, correlation_id))
             return SimpleNamespace(status="planned", reason_code=None)
-
         def close(self) -> None:
             return None
-
     async def advance(seconds: float) -> None:
         clock["now"] += timedelta(seconds=seconds)
-
     host = QQC2CHost(
         host=_MediaRequestHost(),  # type: ignore[arg-type]
         recipient_id="10001",
@@ -743,37 +640,28 @@ async def test_delivered_role_owned_media_request_wakes_existing_media_conductor
         )
     finally:
         await host.aclose()
-
     assert result.status == "action_authorized"
     assert len(media_wakes) == 1
     assert media_wakes[0][0].endswith(":media-request")
-
-
 @pytest.mark.asyncio
 async def test_qq_verified_scheduled_delivery_records_visibility_without_fake_latency(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     visible_reply_count = 0
-
     class _VerifiedDeliveryHost:
         async def drain_actions_once(self) -> ActionPumpResult:
-            # This is the result ActionPump returns after a provider ACK is
-            # upgraded by get_msg (or equivalent strong delivery evidence).
             return ActionPumpResult(
                 action_id="action:verified-later",
                 action_kind="reply",
                 status="settled",
                 provider_status="delivered",
             )
-
         def close(self) -> None:
             return None
-
     def record_visible_reply() -> None:
         nonlocal visible_reply_count
         visible_reply_count += 1
-
     monkeypatch.setattr(
         "companion_daemon.world_v2.qq_c2c_host.record_visible_reply",
         record_visible_reply,
@@ -789,12 +677,9 @@ async def test_qq_verified_scheduled_delivery_records_visibility_without_fake_la
         result = await host._drain_scheduled_action_once()  # noqa: SLF001
     finally:
         await host.aclose()
-
     assert result.provider_status == "delivered"
     assert visible_reply_count == 1
     assert not any("user_perceived_reply_ms=" in record.getMessage() for record in caplog.records)
-
-
 @pytest.mark.asyncio
 async def test_qq_scheduler_does_not_hold_ingress_lock_during_slow_background_and_rebases_tick(
     tmp_path: Path,
@@ -802,43 +687,33 @@ async def test_qq_scheduler_does_not_hold_ingress_lock_during_slow_background_an
     entered_background = asyncio.Event()
     release_background = asyncio.Event()
     clock = {"now": NOW}
-
     class _ConcurrentHost:
         def __init__(self) -> None:
             self.background_calls = 0
             self.ticks = []
-
         async def inbound(self, _inbound):  # type: ignore[no-untyped-def]
             return SimpleNamespace(
                 status="observed_only", authorized_action_ids=(), scheduled_action_ids=()
             )
-
         async def drain_action(self, _action_id):  # type: ignore[no-untyped-def]
             return None
-
         async def drain_background_once(self):  # type: ignore[no-untyped-def]
             self.background_calls += 1
             if self.background_calls == 1:
                 entered_background.set()
                 await release_background.wait()
             return None
-
         async def current_logical_time(self):  # type: ignore[no-untyped-def]
             return NOW
-
         async def tick(self, tick):  # type: ignore[no-untyped-def]
             self.ticks.append(tick)
             return SimpleNamespace(status="observed_only")
-
         async def drain_scheduled_work(self, **_kwargs):  # type: ignore[no-untyped-def]
             return SimpleNamespace(action_statuses=(), background_statuses=())
-
         def close(self) -> None:
             return None
-
     async def _advance_ingress_window(_delay: float) -> None:
         clock["now"] += timedelta(seconds=1)
-
     platform = _ConcurrentHost()
     host = QQC2CHost(
         host=platform,  # type: ignore[arg-type]
@@ -874,10 +749,7 @@ async def test_qq_scheduler_does_not_hold_ingress_lock_during_slow_background_an
         if not scheduler.done():
             scheduler.cancel()
         await host.aclose()
-
     assert platform.ticks == []
-
-
 @pytest.mark.asyncio
 async def test_qq_scheduler_zero_background_budget_does_not_force_cognition(
     tmp_path: Path,
@@ -886,24 +758,18 @@ async def test_qq_scheduler_zero_background_budget_does_not_force_cognition(
         def __init__(self) -> None:
             self.background_calls = 0
             self.scheduled_kwargs: dict[str, object] | None = None
-
         async def current_logical_time(self):  # type: ignore[no-untyped-def]
             return NOW
-
         async def tick(self, _tick):  # type: ignore[no-untyped-def]
             return SimpleNamespace(status="observed_only")
-
         async def drain_background_once(self):  # type: ignore[no-untyped-def]
             self.background_calls += 1
             raise AssertionError("zero background budget must not enter cognition")
-
         async def drain_scheduled_work(self, **kwargs):  # type: ignore[no-untyped-def]
             self.scheduled_kwargs = kwargs
             return SimpleNamespace(action_statuses=(), background_statuses=())
-
         def close(self) -> None:
             return None
-
     platform = _IngressOnlyHost()
     host = QQC2CHost(
         host=platform,  # type: ignore[arg-type]
@@ -920,50 +786,37 @@ async def test_qq_scheduler_zero_background_budget_does_not_force_cognition(
         )
     finally:
         await host.aclose()
-
     assert result.action_statuses == ()
     assert result.background_statuses == ()
     assert platform.background_calls == 0
     assert platform.scheduled_kwargs is not None
     assert platform.scheduled_kwargs["max_background_units"] == 0
-
-
 @pytest.mark.asyncio
 async def test_qq_scheduler_isolates_direct_post_tick_background_failure(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A retry wake must not let the direct preflight bypass host isolation."""
-
     retry_due = NOW + timedelta(minutes=10)
-
     class _FailingPostTickHost:
         def __init__(self) -> None:
             self.logical_time = NOW
             self.scheduled_kwargs: dict[str, object] | None = None
             self.background_calls = 0
-
         async def current_logical_time(self):  # type: ignore[no-untyped-def]
             return self.logical_time
-
         async def action_due_projection(self):  # type: ignore[no-untyped-def]
             return SimpleNamespace(logical_time=self.logical_time, actions=())
-
         async def tick(self, tick):  # type: ignore[no-untyped-def]
             self.logical_time = tick.logical_time_to
             return SimpleNamespace(status="observed_only", authorized_action_ids=())
-
         async def drain_background_once(self):  # type: ignore[no-untyped-def]
             self.background_calls += 1
             raise ValueError("historical background trigger")
-
         async def drain_scheduled_work(self, **kwargs):  # type: ignore[no-untyped-def]
             self.scheduled_kwargs = kwargs
             return SimpleNamespace(action_statuses=(), background_statuses=())
-
         def close(self) -> None:
             return None
-
     monkeypatch.setattr(
         qq_c2c_host_module,
         "next_expression_retry_due",
@@ -975,7 +828,6 @@ async def test_qq_scheduler_isolates_direct_post_tick_background_failure(
         lambda _projection: None,
         raising=False,
     )
-    # Wake selection reads expression retry via declared_due's local import.
     monkeypatch.setattr(
         "companion_daemon.world_v2.expression_episode_lifecycle.next_expression_retry_due",
         lambda _projection: retry_due,
@@ -997,47 +849,35 @@ async def test_qq_scheduler_isolates_direct_post_tick_background_failure(
         )
     finally:
         await host.aclose()
-
     assert platform.background_calls == 1
     assert drained.background_statuses == ("technical_failure:valueerror",)
     assert platform.scheduled_kwargs is not None
     assert platform.scheduled_kwargs["max_background_units"] == 0
-
-
 @pytest.mark.asyncio
 async def test_qq_scheduler_isolates_direct_pre_tick_background_failure(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The pre-tick bounded unit has the same technical-failure boundary."""
-
     class _FailingPreTickHost:
         def __init__(self) -> None:
             self.logical_time = NOW
             self.scheduled_kwargs: dict[str, object] | None = None
             self.background_calls = 0
-
         async def current_logical_time(self):  # type: ignore[no-untyped-def]
             return self.logical_time
-
         async def action_due_projection(self):  # type: ignore[no-untyped-def]
             return SimpleNamespace(logical_time=self.logical_time, actions=())
-
         async def tick(self, tick):  # type: ignore[no-untyped-def]
             self.logical_time = tick.logical_time_to
             return SimpleNamespace(status="observed_only", authorized_action_ids=())
-
         async def drain_background_once(self):  # type: ignore[no-untyped-def]
             self.background_calls += 1
             raise ValueError("historical background trigger")
-
         async def drain_scheduled_work(self, **kwargs):  # type: ignore[no-untyped-def]
             self.scheduled_kwargs = kwargs
             return SimpleNamespace(action_statuses=(), background_statuses=())
-
         def close(self) -> None:
             return None
-
     monkeypatch.setattr(
         qq_c2c_host_module,
         "next_expression_retry_due",
@@ -1066,26 +906,20 @@ async def test_qq_scheduler_isolates_direct_pre_tick_background_failure(
         )
     finally:
         await host.aclose()
-
     assert platform.background_calls == 1
     assert drained.background_statuses == ("technical_failure:valueerror",)
     assert platform.scheduled_kwargs is not None
     assert platform.scheduled_kwargs["max_background_units"] == 0
-
-
 @pytest.mark.asyncio
 async def test_qq_scheduler_dispatches_retry_actions_before_more_background(
     tmp_path: Path,
 ) -> None:
     events: list[str] = []
-
     class _RetryActionHost:
         def __init__(self) -> None:
             self.background_calls = 0
-
         async def current_logical_time(self):  # type: ignore[no-untyped-def]
             return NOW
-
         async def drain_background_once(self):  # type: ignore[no-untyped-def]
             self.background_calls += 1
             events.append(f"background:{self.background_calls}")
@@ -1097,22 +931,17 @@ async def test_qq_scheduler_dispatches_retry_actions_before_more_background(
                 status="action_authorized",
                 authorized_action_ids=("action:retry:1", "action:retry:2"),
             )
-
         async def drain_action(self, action_id):  # type: ignore[no-untyped-def]
             events.append(f"dispatch:{action_id}")
             return SimpleNamespace(status="settled")
-
         async def tick(self, tick):  # type: ignore[no-untyped-def]
             events.append(f"tick:{tick.logical_time_to.isoformat()}")
             return SimpleNamespace(status="observed_only")
-
         async def drain_scheduled_work(self, **_kwargs):  # type: ignore[no-untyped-def]
             events.append("scheduled-work")
             return SimpleNamespace(action_statuses=(), background_statuses=())
-
         def close(self) -> None:
             return None
-
     platform = _RetryActionHost()
     host = QQC2CHost(
         host=platform,  # type: ignore[arg-type]
@@ -1128,7 +957,6 @@ async def test_qq_scheduler_dispatches_retry_actions_before_more_background(
         )
     finally:
         await host.aclose()
-
     assert events[0] == "background:1"
     assert events[1:3] == [
         "dispatch:action:retry:1",
@@ -1136,8 +964,6 @@ async def test_qq_scheduler_dispatches_retry_actions_before_more_background(
     ]
     assert drained.action_statuses == ("settled", "settled")
     assert platform.background_calls == 1
-
-
 @pytest.mark.asyncio
 async def test_qq_scheduler_advances_all_exact_due_boundaries_before_expression_retry(
     tmp_path: Path,
@@ -1151,16 +977,13 @@ async def test_qq_scheduler_advances_all_exact_due_boundaries_before_expression_
     observation_id = "observation:one"
     observation_event_id = "event:observation:one"
     payload_hash = "a" * 64
-
     class _MultipleBoundaryHost:
         def __init__(self) -> None:
             self.logical_time = NOW
             self.tick_targets: list[datetime] = []
             self.background_logical_times: list[datetime] = []
-
         async def current_logical_time(self):  # type: ignore[no-untyped-def]
             return self.logical_time
-
         async def action_due_projection(self):  # type: ignore[no-untyped-def]
             return SimpleNamespace(
                 logical_time=self.logical_time,
@@ -1215,12 +1038,10 @@ async def test_qq_scheduler_advances_all_exact_due_boundaries_before_expression_
                 minimal_reply_manifests=(),
                 expression_plan_manifests=(),
             )
-
         async def tick(self, tick):  # type: ignore[no-untyped-def]
             self.tick_targets.append(tick.logical_time_to)
             self.logical_time = tick.logical_time_to
             return SimpleNamespace(status="observed_only", authorized_action_ids=())
-
         async def drain_background_once(self):  # type: ignore[no-untyped-def]
             self.background_logical_times.append(self.logical_time)
             if self.logical_time < retry_due:
@@ -1232,13 +1053,10 @@ async def test_qq_scheduler_advances_all_exact_due_boundaries_before_expression_
                 work_status="expression-retry",
                 authorized_action_ids=(),
             )
-
         async def drain_scheduled_work(self, **_kwargs):  # type: ignore[no-untyped-def]
             return SimpleNamespace(action_statuses=(), background_statuses=())
-
         def close(self) -> None:
             return None
-
     platform = _MultipleBoundaryHost()
     host = QQC2CHost(
         host=platform,  # type: ignore[arg-type]
@@ -1256,36 +1074,28 @@ async def test_qq_scheduler_advances_all_exact_due_boundaries_before_expression_
         )
     finally:
         await host.aclose()
-
     assert platform.tick_targets == [*action_due_times, retry_due]
     assert platform.background_logical_times == [retry_due]
     assert drained.background_statuses == ("expression-retry",)
-
-
 @pytest.mark.asyncio
 async def test_qq_scheduler_advances_exactly_to_proactive_technical_retry(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     retry_due = NOW + timedelta(minutes=10)
-
     class _ProactiveRetryHost:
         def __init__(self) -> None:
             self.logical_time = NOW
             self.tick_reasons: list[tuple[datetime, str]] = []
             self.background_logical_times: list[datetime] = []
-
         async def current_logical_time(self):  # type: ignore[no-untyped-def]
             return self.logical_time
-
         async def action_due_projection(self):  # type: ignore[no-untyped-def]
             return SimpleNamespace(logical_time=self.logical_time, actions=())
-
         async def tick(self, tick):  # type: ignore[no-untyped-def]
             self.tick_reasons.append((tick.logical_time_to, tick.reason))
             self.logical_time = tick.logical_time_to
             return SimpleNamespace(status="observed_only", authorized_action_ids=())
-
         async def drain_background_once(self):  # type: ignore[no-untyped-def]
             self.background_logical_times.append(self.logical_time)
             if self.logical_time < retry_due:
@@ -1295,13 +1105,10 @@ async def test_qq_scheduler_advances_exactly_to_proactive_technical_retry(
                 work_status="proactive-technical-retry",
                 authorized_action_ids=(),
             )
-
         async def drain_scheduled_work(self, **_kwargs):  # type: ignore[no-untyped-def]
             return SimpleNamespace(action_statuses=(), background_statuses=())
-
         def close(self) -> None:
             return None
-
     monkeypatch.setattr(
         qq_c2c_host_module,
         "next_expression_retry_due",
@@ -1334,39 +1141,30 @@ async def test_qq_scheduler_advances_exactly_to_proactive_technical_retry(
         )
     finally:
         await host.aclose()
-
     assert platform.tick_reasons == [(retry_due, "qq_c2c_proactive_retry_wake")]
     assert platform.background_logical_times == [retry_due]
     assert drained.background_statuses == ("proactive-technical-retry",)
-
-
 @pytest.mark.asyncio
 async def test_qq_scheduler_advances_exactly_to_social_initiative_cadence(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     cadence_due = NOW + timedelta(hours=7)
-
     class _InitiativeCadenceHost:
         def __init__(self) -> None:
             self.logical_time = NOW
             self.tick_reasons: list[tuple[datetime, str]] = []
             self.background_logical_times: list[datetime] = []
-
         async def current_logical_time(self):  # type: ignore[no-untyped-def]
             return self.logical_time
-
         async def action_due_projection(self):  # type: ignore[no-untyped-def]
             return SimpleNamespace(logical_time=self.logical_time, actions=())
-
         async def social_initiative_next_due(self):  # type: ignore[no-untyped-def]
             return cadence_due
-
         async def tick(self, tick):  # type: ignore[no-untyped-def]
             self.tick_reasons.append((tick.logical_time_to, tick.reason))
             self.logical_time = tick.logical_time_to
             return SimpleNamespace(status="observed_only", authorized_action_ids=())
-
         async def drain_background_once(self):  # type: ignore[no-untyped-def]
             self.background_logical_times.append(self.logical_time)
             if self.logical_time < cadence_due:
@@ -1376,13 +1174,10 @@ async def test_qq_scheduler_advances_exactly_to_social_initiative_cadence(
                 work_status="proactive-cadence",
                 authorized_action_ids=(),
             )
-
         async def drain_scheduled_work(self, **_kwargs):  # type: ignore[no-untyped-def]
             return SimpleNamespace(action_statuses=(), background_statuses=())
-
         def close(self) -> None:
             return None
-
     platform = _InitiativeCadenceHost()
     monkeypatch.setattr(
         qq_c2c_host_module,
@@ -1411,48 +1206,37 @@ async def test_qq_scheduler_advances_exactly_to_social_initiative_cadence(
         )
     finally:
         await host.aclose()
-
     assert platform.tick_reasons == [(cadence_due, "qq_c2c_social_initiative_due_wake")]
     assert platform.background_logical_times[-1] == cadence_due
     assert drained.background_statuses == ("proactive-cadence",)
-
-
 @pytest.mark.asyncio
 async def test_qq_scheduler_wakes_a_projection_due_not_on_the_old_hand_list(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     appraisal_due = NOW + timedelta(hours=2)
-
     class _AppraisalDueHost:
         def __init__(self) -> None:
             self.logical_time = NOW
             self.tick_reasons: list[tuple[datetime, str]] = []
-
         async def current_logical_time(self):  # type: ignore[no-untyped-def]
             return self.logical_time
-
         async def action_due_projection(self):  # type: ignore[no-untyped-def]
             return SimpleNamespace(
                 logical_time=self.logical_time,
                 actions=(),
                 appraisals=(SimpleNamespace(status="active", expires_at=appraisal_due),),
             )
-
         async def tick(self, tick):  # type: ignore[no-untyped-def]
             self.tick_reasons.append((tick.logical_time_to, tick.reason))
             self.logical_time = tick.logical_time_to
             return SimpleNamespace(status="observed_only", authorized_action_ids=())
-
         async def drain_background_once(self):  # type: ignore[no-untyped-def]
             return None
-
         async def drain_scheduled_work(self, **_kwargs):  # type: ignore[no-untyped-def]
             return SimpleNamespace(action_statuses=(), background_statuses=())
-
         def close(self) -> None:
             return None
-
     platform = _AppraisalDueHost()
     monkeypatch.setattr(
         qq_c2c_host_module,
@@ -1481,12 +1265,9 @@ async def test_qq_scheduler_wakes_a_projection_due_not_on_the_old_hand_list(
         )
     finally:
         await host.aclose()
-
     assert platform.tick_reasons == [
         (appraisal_due, "qq_c2c_declared_due_wake:appraisal.expiry")
     ]
-
-
 @pytest.mark.asyncio
 async def test_qq_scheduler_preserves_retry_unit_when_slow_background_crosses_due(
     tmp_path: Path,
@@ -1498,16 +1279,13 @@ async def test_qq_scheduler_preserves_retry_unit_when_slow_background_crosses_du
     observation_event_id = "event:observation:slow-crossing"
     payload_hash = "b" * 64
     wall_clock = {"now": NOW}
-
     class _SlowCrossingHost:
         def __init__(self) -> None:
             self.logical_time = NOW
             self.background_logical_times: list[datetime] = []
             self.tick_targets: list[datetime] = []
-
         async def current_logical_time(self):  # type: ignore[no-untyped-def]
             return self.logical_time
-
         async def action_due_projection(self):  # type: ignore[no-untyped-def]
             return SimpleNamespace(
                 logical_time=self.logical_time,
@@ -1555,12 +1333,10 @@ async def test_qq_scheduler_preserves_retry_unit_when_slow_background_crosses_du
                 minimal_reply_manifests=(),
                 expression_plan_manifests=(),
             )
-
         async def tick(self, tick):  # type: ignore[no-untyped-def]
             self.tick_targets.append(tick.logical_time_to)
             self.logical_time = tick.logical_time_to
             return SimpleNamespace(status="observed_only", authorized_action_ids=())
-
         async def drain_background_once(self):  # type: ignore[no-untyped-def]
             self.background_logical_times.append(self.logical_time)
             if len(self.background_logical_times) == 1:
@@ -1577,13 +1353,10 @@ async def test_qq_scheduler_preserves_retry_unit_when_slow_background_crosses_du
                 work_status="expression-retry",
                 authorized_action_ids=(),
             )
-
         async def drain_scheduled_work(self, **_kwargs):  # type: ignore[no-untyped-def]
             return SimpleNamespace(action_statuses=(), background_statuses=())
-
         def close(self) -> None:
             return None
-
     platform = _SlowCrossingHost()
     host = QQC2CHost(
         host=platform,  # type: ignore[arg-type]
@@ -1601,15 +1374,12 @@ async def test_qq_scheduler_preserves_retry_unit_when_slow_background_crosses_du
         )
     finally:
         await host.aclose()
-
     assert platform.tick_targets == [retry_due]
     assert platform.background_logical_times == [NOW, retry_due]
     assert drained.background_statuses == (
         "unrelated-background",
         "expression-retry",
     )
-
-
 @pytest.mark.asyncio
 async def test_qq_scheduler_persists_only_one_idle_heartbeat_per_ten_minutes(
     tmp_path: Path,
@@ -1618,27 +1388,20 @@ async def test_qq_scheduler_persists_only_one_idle_heartbeat_per_ten_minutes(
         def __init__(self) -> None:
             self.logical_time = NOW
             self.ticks = []
-
         async def current_logical_time(self):  # type: ignore[no-untyped-def]
             return self.logical_time
-
         async def life_ecology_next_due(self):  # type: ignore[no-untyped-def]
             return NOW + timedelta(hours=8)
-
         async def tick(self, tick):  # type: ignore[no-untyped-def]
             self.ticks.append(tick)
             self.logical_time = tick.logical_time_to
             return SimpleNamespace(status="observed_only")
-
         async def drain_background_once(self):  # type: ignore[no-untyped-def]
             return None
-
         async def drain_scheduled_work(self, **_kwargs):  # type: ignore[no-untyped-def]
             return SimpleNamespace(action_statuses=(), background_statuses=())
-
         def close(self) -> None:
             return None
-
     platform = _HeartbeatHost()
     host = QQC2CHost(
         host=platform,  # type: ignore[arg-type]
@@ -1657,42 +1420,32 @@ async def test_qq_scheduler_persists_only_one_idle_heartbeat_per_ten_minutes(
             )
     finally:
         await host.aclose()
-
     assert platform.ticks == []
-
-
 @pytest.mark.asyncio
 async def test_qq_inbound_advances_stale_world_clock_without_waiting_for_heartbeat(
     tmp_path: Path,
 ) -> None:
     clock = {"now": NOW + timedelta(minutes=3)}
-
     class _InboundClockHost:
         def __init__(self) -> None:
             self.logical_time = NOW
             self.ticks = []
             self.inbounds = []
-
         async def current_logical_time(self):  # type: ignore[no-untyped-def]
             return self.logical_time
-
         async def tick(self, tick):  # type: ignore[no-untyped-def]
             self.ticks.append(tick)
             self.logical_time = tick.logical_time_to
             return SimpleNamespace(status="observed_only")
-
         async def inbound(self, inbound):  # type: ignore[no-untyped-def]
             self.inbounds.append(inbound)
             return SimpleNamespace(
                 status="observed_only", authorized_action_ids=(), scheduled_action_ids=()
             )
-
         def close(self) -> None:
             return None
-
     async def advance(seconds: float) -> None:
         clock["now"] += timedelta(seconds=seconds)
-
     platform = _InboundClockHost()
     host = QQC2CHost(
         host=platform,  # type: ignore[arg-type]
@@ -1712,25 +1465,16 @@ async def test_qq_inbound_advances_stale_world_clock_without_waiting_for_heartbe
         )
     finally:
         await host.aclose()
-
     assert result.status == "observed_only"
     assert len(platform.ticks) == 1
     assert platform.ticks[0].reason == "qq_c2c_inbound"
     assert platform.ticks[0].logical_time_to == platform.inbounds[0].observed_at
-
-
 def _visible(delivery: "_Delivery") -> list[tuple[str, str]]:
-    """Delivered visible content, excluding a model-selected typing beat."""
-
     return [item for item in delivery.sent if item[1] != "typing:composing"]
-
-
 async def _schedule_through(
     host: QQC2CHost, *, through: datetime, observed_at: datetime,
     max_action_units: int = 8, max_background_units: int = 8,
 ) -> None:
-    """Honor earlier Life handoffs while reaching a specific recovery boundary."""
-
     for _ in range(16):
         previous = await host._host.current_logical_time()  # noqa: SLF001
         await host.scheduler_once(
@@ -1744,34 +1488,24 @@ async def _schedule_through(
             return
         assert previous is None or current > previous, "scheduler stalled before recovery due"
     pytest.fail("scheduler did not reach the recovery boundary in 16 bounded passes")
-
-
 class _Delivery:
     def __init__(self) -> None:
         self.sent: list[tuple[str, str]] = []
-
     async def send_text(self, recipient_id: str, text: str) -> dict[str, object]:
         self.sent.append((recipient_id, text))
         return {"status": "ok", "data": {"message_id": f"qq-{len(self.sent)}"}}
-
     async def send_reaction(
         self, recipient_id: str, *, message_id: str, reaction_id: str
     ) -> dict[str, object]:
         self.sent.append((recipient_id, f"reaction:{message_id}:{reaction_id}"))
         return {"status": "ok", "data": {"message_id": f"reaction-{len(self.sent)}"}}
-
     async def send_sticker(self, recipient_id: str, *, sticker_id: str) -> dict[str, object]:
         self.sent.append((recipient_id, f"sticker:{sticker_id}"))
         return {"status": "ok", "data": {"message_id": f"sticker-{len(self.sent)}"}}
-
     async def send_typing(self, recipient_id: str, *, state: str) -> dict[str, object]:
         self.sent.append((recipient_id, f"typing:{state}"))
         return {"status": "ok", "data": {"message_id": f"typing-{len(self.sent)}"}}
-
-
 class _RetryPendingLifecycleHost:
-    """Projection with a durable second-attempt terminal for the Notice seam."""
-
     def __init__(self) -> None:
         first_attempt_id = "attempt:expression-episode:notice:1"
         attempt_id = "attempt:expression-episode:notice:2"
@@ -1791,7 +1525,6 @@ class _RetryPendingLifecycleHost:
         )
         self.active = False
         self.newer_inbound = False
-
     async def inbound(self, _inbound):  # type: ignore[no-untyped-def]
         self.active = True
         return SimpleNamespace(
@@ -1805,7 +1538,6 @@ class _RetryPendingLifecycleHost:
             ),
             terminal_errors=(),
         )
-
     async def action_due_projection(self):  # type: ignore[no-untyped-def]
         process = self.process
         observations = (
@@ -1869,11 +1601,8 @@ class _RetryPendingLifecycleHost:
             acceptance_decisions=(),
             actions=(),
         )
-
     def close(self) -> None:
         return None
-
-
 @pytest.mark.asyncio
 async def test_qq_host_sends_distinct_system_notice_for_terminal_turn_failure(
     tmp_path: Path,
@@ -1888,7 +1617,6 @@ async def test_qq_host_sends_distinct_system_notice_for_terminal_turn_failure(
                 deferred_refs=(),
                 terminal_errors=("character_interior.invalid_role_result",),
             )
-
         async def action_due_projection(self):  # type: ignore[no-untyped-def]
             return SimpleNamespace(
                 message_observations=(
@@ -1898,15 +1626,11 @@ async def test_qq_host_sends_distinct_system_notice_for_terminal_turn_failure(
                     ),
                 )
             )
-
         def close(self) -> None:
             return None
-
     clock = {"now": NOW}
-
     async def advance(seconds: float) -> None:
         clock["now"] += timedelta(seconds=seconds)
-
     delivery = _Delivery()
     notice = SQLiteSystemNoticeDispatcher(
         path=str(tmp_path / "system-notice-host.sqlite"),
@@ -1938,12 +1662,9 @@ async def test_qq_host_sends_distinct_system_notice_for_terminal_turn_failure(
         )
     finally:
         await host.aclose()
-
     assert result.status == "failed_safe"
     assert duplicate.status == "failed_safe"
     assert delivery.sent == [("10001", SYSTEM_NOTICE_TEXT)]
-
-
 @pytest.mark.asyncio
 async def test_qq_host_does_not_send_system_notice_while_expression_retry_is_pending(
     tmp_path: Path,
@@ -1960,15 +1681,11 @@ async def test_qq_host_does_not_send_system_notice_while_expression_retry_is_pen
                 ),
                 terminal_errors=(),
             )
-
         def close(self) -> None:
             return None
-
     clock = {"now": NOW}
-
     async def advance(seconds: float) -> None:
         clock["now"] += timedelta(seconds=seconds)
-
     delivery = _Delivery()
     notice = SQLiteSystemNoticeDispatcher(
         path=str(tmp_path / "system-notice-retryable.sqlite"),
@@ -1994,11 +1711,8 @@ async def test_qq_host_does_not_send_system_notice_while_expression_retry_is_pen
         )
     finally:
         await host.aclose()
-
     assert result.status == "deferred"
     assert delivery.sent == []
-
-
 @pytest.mark.asyncio
 async def test_qq_host_delays_pending_retry_notice_and_rebuilds_effect_once_after_restart(
     tmp_path: Path,
@@ -2008,16 +1722,13 @@ async def test_qq_host_delays_pending_retry_notice_and_rebuilds_effect_once_afte
     timer_started = asyncio.Event()
     release_timer = asyncio.Event()
     timer_delays: list[float] = []
-
     async def ingress_advance(seconds: float) -> None:
         clock["now"] += timedelta(seconds=seconds)
-
     async def controlled_timer(seconds: float) -> None:
         timer_delays.append(seconds)
         timer_started.set()
         await release_timer.wait()
         clock["now"] += timedelta(seconds=seconds)
-
     delivery = _Delivery()
     lifecycle = _RetryPendingLifecycleHost()
     first = QQC2CHost(
@@ -2047,7 +1758,6 @@ async def test_qq_host_delays_pending_retry_notice_and_rebuilds_effect_once_afte
         assert result.status == "deferred"
         assert delivery.sent == []
         assert timer_delays and timer_delays[-1] >= 119
-
         release_timer.set()
         for _ in range(100):
             if delivery.sent:
@@ -2056,11 +1766,9 @@ async def test_qq_host_delays_pending_retry_notice_and_rebuilds_effect_once_afte
         assert delivery.sent == [("10001", SYSTEM_NOTICE_TEXT)]
     finally:
         await first.aclose()
-
     async def restart_timer(seconds: float) -> None:
         clock["now"] += timedelta(seconds=seconds)
         await asyncio.sleep(0)
-
     restarted_lifecycle = _RetryPendingLifecycleHost()
     restarted_lifecycle.active = True
     restarted = QQC2CHost(
@@ -2085,8 +1793,6 @@ async def test_qq_host_delays_pending_retry_notice_and_rebuilds_effect_once_afte
         assert delivery.sent == [("10001", SYSTEM_NOTICE_TEXT)]
     finally:
         await restarted.aclose()
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "terminal_outcome",
@@ -2099,15 +1805,12 @@ async def test_qq_host_cancels_delayed_retry_notice_after_role_turn_finishes(
     clock = {"now": NOW}
     timer_started = asyncio.Event()
     release_timer = asyncio.Event()
-
     async def ingress_advance(seconds: float) -> None:
         clock["now"] += timedelta(seconds=seconds)
-
     async def controlled_timer(seconds: float) -> None:
         timer_started.set()
         await release_timer.wait()
         clock["now"] += timedelta(seconds=seconds)
-
     delivery = _Delivery()
     lifecycle = _RetryPendingLifecycleHost()
     path = tmp_path / f"notice-finished-{terminal_outcome.rsplit(':', 1)[-1]}.sqlite"
@@ -2144,8 +1847,6 @@ async def test_qq_host_cancels_delayed_retry_notice_after_role_turn_finishes(
         assert delivery.sent == []
     finally:
         await host.aclose()
-
-
 @pytest.mark.asyncio
 async def test_qq_host_cancels_delayed_retry_notice_after_newer_inbound(
     tmp_path: Path,
@@ -2153,15 +1854,12 @@ async def test_qq_host_cancels_delayed_retry_notice_after_newer_inbound(
     clock = {"now": NOW}
     timer_started = asyncio.Event()
     release_timer = asyncio.Event()
-
     async def ingress_advance(seconds: float) -> None:
         clock["now"] += timedelta(seconds=seconds)
-
     async def controlled_timer(seconds: float) -> None:
         timer_started.set()
         await release_timer.wait()
         clock["now"] += timedelta(seconds=seconds)
-
     delivery = _Delivery()
     lifecycle = _RetryPendingLifecycleHost()
     path = tmp_path / "notice-superseded-before-grace.sqlite"
@@ -2196,8 +1894,6 @@ async def test_qq_host_cancels_delayed_retry_notice_after_newer_inbound(
         assert delivery.sent == []
     finally:
         await host.aclose()
-
-
 @pytest.mark.asyncio
 async def test_qq_host_does_not_send_terminal_notice_after_a_newer_inbound(
     tmp_path: Path,
@@ -2212,7 +1908,6 @@ async def test_qq_host_does_not_send_terminal_notice_after_a_newer_inbound(
                 deferred_refs=(),
                 terminal_errors=("character_interior.invalid_role_result",),
             )
-
         async def action_due_projection(self):  # type: ignore[no-untyped-def]
             return SimpleNamespace(
                 message_observations=(
@@ -2220,15 +1915,11 @@ async def test_qq_host_does_not_send_terminal_notice_after_a_newer_inbound(
                     SimpleNamespace(observation_id="observation:new", world_revision=2),
                 )
             )
-
         def close(self) -> None:
             return None
-
     clock = {"now": NOW}
-
     async def advance(seconds: float) -> None:
         clock["now"] += timedelta(seconds=seconds)
-
     delivery = _Delivery()
     notice = SQLiteSystemNoticeDispatcher(
         path=str(tmp_path / "system-notice-superseded.sqlite"),
@@ -2254,11 +1945,8 @@ async def test_qq_host_does_not_send_terminal_notice_after_a_newer_inbound(
         )
     finally:
         await host.aclose()
-
     assert result.status == "failed_safe"
     assert delivery.sent == []
-
-
 @pytest.mark.asyncio
 async def test_terminal_notice_rechecks_latest_inbound_after_dispatch_lock_wait(
     tmp_path: Path,
@@ -2268,7 +1956,6 @@ async def test_terminal_notice_rechecks_latest_inbound_after_dispatch_lock_wait(
             self.newer = False
             self.post_inbound_read = asyncio.Event()
             self.inbound_calls = 0
-
         async def inbound(self, _inbound):  # type: ignore[no-untyped-def]
             self.inbound_calls += 1
             if self.inbound_calls > 1:
@@ -2289,7 +1976,6 @@ async def test_terminal_notice_rechecks_latest_inbound_after_dispatch_lock_wait(
                 deferred_refs=(),
                 terminal_errors=("character_interior.invalid_role_result",),
             )
-
         async def action_due_projection(self):  # type: ignore[no-untyped-def]
             observations = [
                 SimpleNamespace(observation_id="observation:old", world_revision=1)
@@ -2301,32 +1987,26 @@ async def test_terminal_notice_rechecks_latest_inbound_after_dispatch_lock_wait(
             if self.inbound_calls:
                 self.post_inbound_read.set()
             return SimpleNamespace(message_observations=tuple(observations), actions=())
-
         def close(self) -> None:
             return None
-
     class _BlockedNoticeDelivery(_Delivery):
         def __init__(self) -> None:
             super().__init__()
             self.started = asyncio.Event()
             self.release = asyncio.Event()
-
         async def send_text(self, recipient_id: str, text: str) -> dict[str, object]:
             self.sent.append((recipient_id, text))
             self.started.set()
             await self.release.wait()
             return {"status": "ok", "data": {"message_id": f"qq-{len(self.sent)}"}}
-
     path = tmp_path / "terminal-notice-lock-race.sqlite"
     clock = {"now": NOW}
     hold_newer_ingress = {"value": False}
     release_newer_ingress = asyncio.Event()
-
     async def advance(seconds: float) -> None:
         if hold_newer_ingress["value"]:
             await release_newer_ingress.wait()
         clock["now"] += timedelta(seconds=seconds)
-
     delivery = _BlockedNoticeDelivery()
     dispatcher = SQLiteSystemNoticeDispatcher(
         path=str(path),
@@ -2388,12 +2068,9 @@ async def test_terminal_notice_rechecks_latest_inbound_after_dispatch_lock_wait(
         newer_result = await newer
     finally:
         await host.aclose()
-
     assert result.status == "failed_safe"
     assert newer_result.status == "observed_only"
     assert delivery.sent == [("10001", SYSTEM_NOTICE_TEXT)]
-
-
 @pytest.mark.asyncio
 async def test_terminal_notice_rechecks_pending_ingress_after_authority_read(
     tmp_path: Path,
@@ -2404,7 +2081,6 @@ async def test_terminal_notice_rechecks_pending_ingress_after_authority_read(
             self.inbound_calls = 0
             self.final_read_started = asyncio.Event()
             self.release_final_read = asyncio.Event()
-
         async def inbound(self, _inbound):  # type: ignore[no-untyped-def]
             self.inbound_calls += 1
             if self.inbound_calls > 1:
@@ -2424,7 +2100,6 @@ async def test_terminal_notice_rechecks_pending_ingress_after_authority_read(
                 deferred_refs=(),
                 terminal_errors=("character_interior.invalid_role_result",),
             )
-
         async def action_due_projection(self):  # type: ignore[no-untyped-def]
             self.projection_reads += 1
             if self.projection_reads >= 2:
@@ -2439,20 +2114,16 @@ async def test_terminal_notice_rechecks_pending_ingress_after_authority_read(
                 ),
                 actions=(),
             )
-
         def close(self) -> None:
             return None
-
     path = tmp_path / "terminal-notice-authority-read-race.sqlite"
     clock = {"now": NOW}
     hold_newer_ingress = {"value": False}
     release_newer_ingress = asyncio.Event()
-
     async def advance(seconds: float) -> None:
         if hold_newer_ingress["value"]:
             await release_newer_ingress.wait()
         clock["now"] += timedelta(seconds=seconds)
-
     delivery = _Delivery()
     dispatcher = SQLiteSystemNoticeDispatcher(
         path=str(path),
@@ -2505,12 +2176,9 @@ async def test_terminal_notice_rechecks_pending_ingress_after_authority_read(
         newer_result = await newer
     finally:
         await host.aclose()
-
     assert result.status == "failed_safe"
     assert newer_result.status == "observed_only"
     assert delivery.sent == []
-
-
 @pytest.mark.asyncio
 async def test_delayed_notice_rechecks_terminal_episode_after_dispatch_lock_wait(
     tmp_path: Path,
@@ -2520,13 +2188,11 @@ async def test_delayed_notice_rechecks_terminal_episode_after_dispatch_lock_wait
             super().__init__()
             self.started = asyncio.Event()
             self.release = asyncio.Event()
-
         async def send_text(self, recipient_id: str, text: str) -> dict[str, object]:
             self.sent.append((recipient_id, text))
             self.started.set()
             await self.release.wait()
             return {"status": "ok", "data": {"message_id": f"qq-{len(self.sent)}"}}
-
     path = tmp_path / "delayed-notice-lock-race.sqlite"
     delivery = _BlockedNoticeDelivery()
     dispatcher = SQLiteSystemNoticeDispatcher(
@@ -2575,10 +2241,7 @@ async def test_delayed_notice_rechecks_terminal_episode_after_dispatch_lock_wait
         await blocker
     finally:
         await host.aclose()
-
     assert delivery.sent == [("10001", SYSTEM_NOTICE_TEXT)]
-
-
 @pytest.mark.asyncio
 async def test_delayed_notice_retries_after_transient_final_authority_read(
     tmp_path: Path,
@@ -2588,14 +2251,12 @@ async def test_delayed_notice_retries_after_transient_final_authority_read(
             super().__init__()
             self.fail_next_projection = False
             self.projection_calls = 0
-
         async def action_due_projection(self):  # type: ignore[no-untyped-def]
             self.projection_calls += 1
             if self.fail_next_projection:
                 self.fail_next_projection = False
                 raise RuntimeError("transient authority read")
             return await super().action_due_projection()
-
     path = tmp_path / "delayed-notice-transient-authority-read.sqlite"
     delivery = _Delivery()
     lifecycle = _TransientAuthorityReadHost()
@@ -2625,20 +2286,14 @@ async def test_delayed_notice_retries_after_transient_final_authority_read(
         )
         assert delivery.sent == []
         assert host._technical_notice_attempted_keys == set()  # noqa: SLF001
-
         await host._notify_due_expression_technical_failures(  # noqa: SLF001
             through=through,
             projection=projection,
         )
     finally:
         await host.aclose()
-
     assert delivery.sent == [("10001", SYSTEM_NOTICE_TEXT)]
-    # Host construction may perform an independent ActionDueWake refresh; the
-    # authority read itself must nevertheless be retried after the transient.
     assert lifecycle.projection_calls >= 3
-
-
 @pytest.mark.asyncio
 async def test_delayed_notice_waits_for_inflight_expression_retry(
     tmp_path: Path,
@@ -2664,7 +2319,6 @@ async def test_delayed_notice_waits_for_inflight_expression_retry(
     )
     recovery_started = asyncio.Event()
     release_recovery = asyncio.Event()
-
     async def finish_retry() -> None:
         async with host._scheduled_work_lock:  # noqa: SLF001
             recovery_started.set()
@@ -2675,7 +2329,6 @@ async def test_delayed_notice_waits_for_inflight_expression_retry(
                     "runtime_outcome_ref": "expression-episode:authorized",
                 }
             )
-
     recovery = asyncio.create_task(finish_retry())
     await asyncio.wait_for(recovery_started.wait(), timeout=0.5)
     clock["now"] = NOW + timedelta(minutes=2)
@@ -2688,10 +2341,7 @@ async def test_delayed_notice_waits_for_inflight_expression_retry(
         await wake
     finally:
         await host.aclose()
-
     assert delivery.sent == []
-
-
 @pytest.mark.asyncio
 async def test_terminal_notice_latest_inbound_check_retries_one_transient_read(
     tmp_path: Path,
@@ -2700,7 +2350,6 @@ async def test_terminal_notice_latest_inbound_check_retries_one_transient_read(
         def __init__(self) -> None:
             self.armed = False
             self.armed_calls = 0
-
         async def action_due_projection(self):  # type: ignore[no-untyped-def]
             if self.armed:
                 self.armed_calls += 1
@@ -2715,10 +2364,8 @@ async def test_terminal_notice_latest_inbound_check_retries_one_transient_read(
                 ),
                 actions=(),
             )
-
         def close(self) -> None:
             return None
-
     projection_host = _TransientProjectionHost()
     host = QQC2CHost(
         host=projection_host,  # type: ignore[arg-type]
@@ -2727,8 +2374,6 @@ async def test_terminal_notice_latest_inbound_check_retries_one_transient_read(
         ingress_store=SQLiteQQIngressStore(tmp_path / "transient-latest-read.sqlite"),
     )
     try:
-        # Let the restart timer perform its unrelated initial projection read,
-        # then inject the failure only into the terminal Notice authority check.
         await asyncio.sleep(0)
         projection_host.armed = True
         assert await host._outcome_owns_latest_inbound(  # noqa: SLF001
@@ -2737,8 +2382,6 @@ async def test_terminal_notice_latest_inbound_check_retries_one_transient_read(
         assert projection_host.armed_calls == 2
     finally:
         await host.aclose()
-
-
 class _CanonicalStreamingFixture:
     async def complete_json_stream_with_usage(
         self,
@@ -2762,21 +2405,16 @@ class _CanonicalStreamingFixture:
             "provider_usage_ref": "usage:fixture:canonical-stream",
         }
         import hashlib
-
         usage_hash = hashlib.sha256(
             json.dumps(material, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
         return raw, ModelUsageProvenance(**material, provider_usage_hash=usage_hash)
-
-
 class _OneExpressionModel(_CanonicalStreamingFixture):
     model = "fixture:one-expression"
-
     def __init__(self, beat: dict[str, str]) -> None:
         self.beat = beat
         self.calls = 0
         self.prompt_kinds: list[str] = []
-
     async def complete(self, messages, *, temperature=0.8):  # type: ignore[no-untyped-def]
         del temperature
         self.calls += 1
@@ -2813,12 +2451,9 @@ class _OneExpressionModel(_CanonicalStreamingFixture):
                 "expression_draft": expression,
             }
         )
-
-
 class _StreamingExpressionModel(_OneExpressionModel):
     model = "fixture:one-streaming-expression"
     reports_exact_request_emission = True
-
     def __init__(self, *, leading_typing: bool = False) -> None:
         super().__init__({"modality": "text", "text": "unused"})
         self.leading_typing = leading_typing
@@ -2826,7 +2461,6 @@ class _StreamingExpressionModel(_OneExpressionModel):
         self.tail_release = asyncio.Event()
         self.tail_releases = [self.tail_release]
         self.cancelled_stream_ordinals: list[int] = []
-
     async def complete_json_stream_with_usage(
         self,
         messages,  # type: ignore[no-untyped-def]
@@ -2915,7 +2549,6 @@ class _StreamingExpressionModel(_OneExpressionModel):
             "provider_usage_ref": "usage:fixture:stream",
         }
         import hashlib
-
         usage_hash = hashlib.sha256(
             json.dumps(
                 material,
@@ -2927,14 +2560,10 @@ class _StreamingExpressionModel(_OneExpressionModel):
             **material,
             provider_usage_hash=usage_hash,
         )
-
-
 class _SilentExpressionModel(_CanonicalStreamingFixture):
     model = "fixture:silent-expression"
-
     def __init__(self) -> None:
         self.calls = 0
-
     async def complete(self, messages, *, temperature=0.8):  # type: ignore[no-untyped-def]
         del temperature
         self.calls += 1
@@ -2970,11 +2599,8 @@ class _SilentExpressionModel(_CanonicalStreamingFixture):
                 "expression_draft": expression,
             }
         )
-
-
 class _CombinedCharacterInteriorModel(_CanonicalStreamingFixture):
     model = "fixture:combined-character-interior"
-
     async def complete(self, _messages, *, temperature=0.8):  # type: ignore[no-untyped-def]
         del temperature
         return json.dumps(
@@ -3002,11 +2628,7 @@ class _CombinedCharacterInteriorModel(_CanonicalStreamingFixture):
             },
             ensure_ascii=False,
         )
-
-
 class _DurableExpressionRetryModel:
-    """Script one failed interactive attempt followed by a legal later retry."""
-
     def __init__(
         self,
         *,
@@ -3019,7 +2641,6 @@ class _DurableExpressionRetryModel:
         self.initial_delay_seconds = initial_delay_seconds
         self.prompts: list[str] = []
         self._fallback = FakeCompanionModel()
-
     async def complete(self, messages, *, temperature=0.8):  # type: ignore[no-untyped-def]
         joined = "\n".join(message["content"] for message in messages)
         self.prompts.append(joined)
@@ -3071,11 +2692,8 @@ class _DurableExpressionRetryModel:
             },
             ensure_ascii=False,
         )
-
-
 class _IdentityAwareModel(_CanonicalStreamingFixture):
     model = "fixture:identity-aware"
-
     async def complete(self, messages, *, temperature=0.8):  # type: ignore[no-untyped-def]
         del temperature
         system = messages[0]["content"]
@@ -3111,15 +2729,10 @@ class _IdentityAwareModel(_CanonicalStreamingFixture):
             },
             ensure_ascii=False,
         )
-
-
 class _SelectingLifeEcologyModel:
-    """Select available life authority and drive it to completion."""
-
     model = "test-qq-life-ecology"
     semantic_authority_id = "semantic-authority:test:qq-life-ecology-author"
     supports_required_tool_choice = True
-
     async def complete_json(
         self,
         messages,
@@ -3128,7 +2741,6 @@ class _SelectingLifeEcologyModel:
         tools=None,
         tool_choice=None,
     ):  # type: ignore[no-untyped-def]
-        # The author may end with system guidance; the original JSON is the user body.
         capsule = json.loads(messages[1]["content"])
         purpose = capsule.get("inner_turn", {}).get("purpose")
         if purpose == "activity_lifecycle_choice":
@@ -3160,7 +2772,6 @@ class _SelectingLifeEcologyModel:
             assert tools is None
             assert tool_choice is None
         return await self.complete(messages, temperature=temperature)
-
     async def complete(self, messages, *, temperature: float = 0.2):  # type: ignore[no-untyped-def]
         del temperature
         system = messages[0]["content"]
@@ -3354,14 +2965,9 @@ class _SelectingLifeEcologyModel:
                 "opening_token": selected["opening_token"],
             }
         )
-
-
 class _SupportingLifeSourceReviewer:
-    """Independent fixture authority for the production life vertical."""
-
     model = "test-qq-life-source-reviewer"
     semantic_authority_id = "semantic-authority:test:qq-life-source-reviewer"
-
     async def complete(self, messages, *, temperature: float = 0.0):  # type: ignore[no-untyped-def]
         del temperature
         system = messages[0]["content"]
@@ -3386,44 +2992,30 @@ class _SupportingLifeSourceReviewer:
                 "reason": "The proposal-scoped novel facts are declared and source-closed.",
             }
         )
-
-
 class _DurableMediaTransport:
     provider = "media:durable-test"
-
     async def send(self, request: MediaProviderDispatchRequest) -> PlatformDispatchReceipt:
         raise AssertionError(f"unexpected provider call for {request.action_id}")
-
     async def lookup(
         self, *, idempotency_key: str, request_fingerprint: str
     ) -> PlatformDispatchReceipt | None:
         return None
-
     async def lookup_execution_result(
         self, *, action_id: str, idempotency_key: str, request_fingerprint: str
     ) -> None:
         return None
-
-
 class _NoCallMediaPlanner:
     async def lookup(self, *, planning_request_id: str):  # type: ignore[no-untyped-def]
         del planning_request_id
         return None
-
     async def plan(self, **_kwargs):  # type: ignore[no-untyped-def]
         raise AssertionError("entry construction must not plan without an accepted candidate")
-
-
 class _SelectionModel(FakeCompanionModel):
     model = "test-onebot-media-selection"
-
-
 class _LaterQQModel:
     model = "test-qq-later"
-
     def __init__(self) -> None:
         self.calls = 0
-
     async def complete(self, _messages, *, temperature: float = 0.2):  # type: ignore[no-untyped-def]
         del temperature
         self.calls += 1
@@ -3456,17 +3048,12 @@ class _LaterQQModel:
             },
             ensure_ascii=False,
         )
-
-
 @pytest.mark.asyncio
 async def test_qq_production_composition_ticks_life_from_plan_through_experience(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The actual QQ host installs and advances the complete life vertical."""
-
     import companion_daemon.world_v2.life_development_runtime as life_dev_runtime
-
     monkeypatch.setattr(
         life_dev_runtime.LifeDevelopmentRuntime,
         "_resolve_occasion_draw",
@@ -3499,9 +3086,6 @@ async def test_qq_production_composition_ticks_life_from_plan_through_experience
                 reason="qq_production_life_vertical_test",
             )
             previous = at
-
-        # The plan can complete before the occurrence's full-outcome window:
-        # this five-minute plan started one tick before the occurrence opened.
         started = host._host._application._ledger.project().plans[0]  # type: ignore[attr-defined]
         assert started.status == "active"
         assert started.scheduled_window is not None
@@ -3519,8 +3103,6 @@ async def test_qq_production_composition_ticks_life_from_plan_through_experience
         assert plan_completed_at < occurrence.time_window.closes_at
         assert occurrence.status == "active"
         assert before_end.experiences == ()
-
-        # Realize a complete frozen result only at its accepted boundary.
         settle_at = occurrence.time_window.closes_at
         await host.tick(
             tick_id="tick:qq-life:settle",
@@ -3529,14 +3111,11 @@ async def test_qq_production_composition_ticks_life_from_plan_through_experience
             observed_at=settle_at,
             reason="qq_production_life_vertical_test",
         )
-        # Settlement creates the world event. Experience needs her separate
-        # Character Life Response, consumed by the installed background lane.
         assert host._host._application._ledger.project().experiences == ()  # noqa: SLF001
         await host.drain(max_action_units=0, max_background_units=8)
         projection = host._host._application._ledger.project()  # type: ignore[attr-defined]
     finally:
         await host.aclose()
-
     completed = [item for item in projection.plans if item.status == "completed"]
     assert len(completed) == 1
     assert completed[0].plan_id == started.plan_id
@@ -3548,8 +3127,6 @@ async def test_qq_production_composition_ticks_life_from_plan_through_experience
     assert binding.settlement.occurrence_id == occurrence.occurrence_id
     assert binding.response.response_text == "fixture life response"
     assert binding.response.origin.source_event_ref == binding.settlement.authority_event_ref
-
-
 @pytest.mark.asyncio
 async def test_qq_shared_reply_audit_reaches_deferred_followup_with_one_main_call(
     tmp_path: Path,
@@ -3578,16 +3155,11 @@ async def test_qq_shared_reply_audit_reaches_deferred_followup_with_one_main_cal
         projection = host._host._application._ledger.project()  # type: ignore[attr-defined]
     finally:
         await host.aclose()
-
     assert result.status == "deferred" and result.action_id is None
     assert _visible(delivery) == []
-    # This fixture isolates the deferred-plan contract from the independently
-    # covered two-slot shadow race.
     assert model.calls == 1
     assert len(projection.actions) == len(projection.commitments) == 1
     assert projection.actions[0].kind == "followup"
-
-
 @pytest.mark.asyncio
 async def test_qq_stream_mode_sends_two_units_from_one_role_author_request(
     tmp_path: Path,
@@ -3649,7 +3221,6 @@ async def test_qq_stream_mode_sends_two_units_from_one_role_author_request(
             return_exceptions=True,
         )
         await host.aclose()
-
     assert result.status == "action_authorized"
     assert model.stream_calls == 1
     assert model.prompt_kinds.count("combined_stream") == 1
@@ -3669,8 +3240,6 @@ async def test_qq_stream_mode_sends_two_units_from_one_role_author_request(
         ("10001", "第一条先发。"),
         ("10001", "第二条再跟上。"),
     ]
-
-
 @pytest.mark.asyncio
 async def test_qq_stream_mode_dispatches_model_selected_typing_before_visible_text(
     tmp_path: Path,
@@ -3722,15 +3291,12 @@ async def test_qq_stream_mode_dispatches_model_selected_typing_before_visible_te
             return_exceptions=True,
         )
         await host.aclose()
-
     assert result.status == "action_authorized"
     assert [item.kind for item in projection.actions[:2]] == ["typing", "reply"]
     assert [item.state for item in projection.actions[:2]] == [
         "provider_accepted",
         "provider_accepted",
     ]
-
-
 @pytest.mark.asyncio
 async def test_new_user_message_supersedes_an_unfinished_stream_tail(
     tmp_path: Path,
@@ -3767,7 +3333,6 @@ async def test_new_user_message_supersedes_an_unfinished_stream_tail(
                 break
             await asyncio.sleep(0.01)
         assert _visible(delivery) == [("10001", "第一条先发。")]
-
         second = asyncio.create_task(
             host.inbound_text(
                 message_id="qq-stream-interrupt-2",
@@ -3805,11 +3370,8 @@ async def test_new_user_message_supersedes_an_unfinished_stream_tail(
             return_exceptions=True,
         )
         await host.aclose()
-
     visible = _visible(delivery)
     assert ("10001", "第二条再跟上。") not in visible
-
-
 @pytest.mark.asyncio
 async def test_qq_c2c_host_runs_text_ingress_and_restart_recovery_without_a_legacy_sender(
     tmp_path: Path,
@@ -3838,12 +3400,10 @@ async def test_qq_c2c_host_runs_text_ingress_and_restart_recovery_without_a_lega
         )
     finally:
         await first.aclose()
-
     assert result.status == "action_authorized"
     assert result.action_id is not None
     assert duplicate.action_id == result.action_id
     assert len(_visible(first_delivery)) == 1
-
     with sqlite3.connect(database) as connection:
         rows = connection.execute(
             "SELECT event_json FROM world_v2_events "
@@ -3854,9 +3414,6 @@ async def test_qq_c2c_host_runs_text_ingress_and_restart_recovery_without_a_lega
     assert observation["source_event_id"].startswith("qq:10001:qq-coalesced:")
     assert observation["coalescing_metadata"]["source_event_ids"] == ["onebot-message-1"]
     assert observation["coalescing_metadata"]["policy_version"] == ("world-v2-qq-ingress-matrix.2")
-
-    # OneBot only acknowledged acceptance.  A fresh process cannot prove the
-    # terminal send, so it recovers to unknown rather than emitting a duplicate.
     second_delivery = _Delivery()
     restarted = build_qq_c2c_host(
         settings=Settings(database_path=database, PRIMARY_USER_ID="geoff"),
@@ -3873,10 +3430,7 @@ async def test_qq_c2c_host_runs_text_ingress_and_restart_recovery_without_a_lega
         )
     finally:
         await restarted.aclose()
-
     assert _visible(second_delivery) == []
-    # The timer or scheduler can perform the recovery. "settled" is a work
-    # status, not the receipt's observed state; assert the exact durable action.
     from companion_daemon.world_v2.sqlite_ledger import SQLiteWorldLedger
     recovered = SQLiteWorldLedger(path=database, world_id="world:companion-v2:qq-c2c:geoff")
     try:
@@ -3889,14 +3443,10 @@ async def test_qq_c2c_host_runs_text_ingress_and_restart_recovery_without_a_lega
         assert recovered.rebuild() == projection
     finally:
         recovered.close()
-
-
 @pytest.mark.asyncio
 async def test_qq_restart_scheduler_retries_a_deferred_expression_failure_once(
     tmp_path: Path,
 ) -> None:
-    """A validation outage must not turn one accepted Observation into permanent silence."""
-
     database = tmp_path / "qq-expression-technical-retry.sqlite"
     retry_state = {"ready": False}
     primary = _DurableExpressionRetryModel(
@@ -3923,9 +3473,6 @@ async def test_qq_restart_scheduler_retries_a_deferred_expression_failure_once(
         model=primary,
         world_support_model=FakeCompanionModel(),
         delivery=first_delivery,
-        # Keep the timer authority in the same deterministic epoch as the
-        # replayed Observation; otherwise real wall time makes a 30-second
-        # projection deadline appear months overdue inside this fixture.
         action_due_now=lambda: NOW,
         interactive_turn_budget_policy=budget,
         use_configured_recall_embedding=False,
@@ -3940,7 +3487,6 @@ async def test_qq_restart_scheduler_retries_a_deferred_expression_failure_once(
         waiting_before_restart = await first.world_health_diagnostics()
     finally:
         await first.aclose()
-
     assert failed.status == "deferred"
     assert _visible(first_delivery) == []
     assert any(
@@ -3967,7 +3513,6 @@ async def test_qq_restart_scheduler_retries_a_deferred_expression_failure_once(
         "warning": False,
         "warning_reasons": [],
     }
-
     retry_state["ready"] = True
     retry_delivery = _Delivery()
     restarted = build_qq_c2c_host(
@@ -3993,9 +3538,6 @@ async def test_qq_restart_scheduler_retries_a_deferred_expression_failure_once(
             waiting_after_restart["mechanisms"]["expression_retry"]
             == waiting_before_restart["mechanisms"]["expression_retry"]
         )
-        # The first same-model retry is due before the two-minute Notice
-        # boundary.  Recover at that first due boundary, before any platform
-        # prompt can become eligible.
         overdue_at = NOW + timedelta(seconds=31)
         await restarted.tick(
             tick_id="tick:expression-technical-retry-overdue",
@@ -4040,18 +3582,11 @@ async def test_qq_restart_scheduler_retries_a_deferred_expression_failure_once(
         await restarted.scheduler_once(
             observed_at=NOW + timedelta(minutes=20, seconds=2),
             max_action_units=8,
-            # This regression is about the superseded visible-expression
-            # recovery lane.  Background appraisal may legitimately use the
-            # combined cognition contract and therefore contains the same
-            # ExpressionDraft marker without authorizing a visible retry.
             max_background_units=0,
         )
     finally:
         await restarted.aclose()
-
     assert _visible(retry_delivery) == [("10001", "这次接住了。")]
-
-
 @pytest.mark.asyncio
 async def test_restart_waits_for_foreign_reclaimed_attempt_that_crashed_before_model(
     tmp_path: Path,
@@ -4089,7 +3624,6 @@ async def test_restart_waits_for_foreign_reclaimed_attempt_that_crashed_before_m
     finally:
         await first.aclose()
     assert failed.status == "deferred"
-
     retry_state["ready"] = True
     crashed = build_qq_c2c_host(
         settings=settings,
@@ -4103,12 +3637,10 @@ async def test_restart_waits_for_foreign_reclaimed_attempt_that_crashed_before_m
     )
     runtime = crashed._host._application._turns._runtime  # noqa: SLF001
     crash_count = 0
-
     async def crash_before_retry_model(**_kwargs):  # type: ignore[no-untyped-def]
         nonlocal crash_count
         crash_count += 1
         raise RuntimeError("fault injection after reclaim")
-
     monkeypatch.setattr(
         runtime._pinned_turn,  # noqa: SLF001
         "audit_observation",
@@ -4120,8 +3652,6 @@ async def test_restart_waits_for_foreign_reclaimed_attempt_that_crashed_before_m
             max_action_units=8,
             max_background_units=1,
         )
-        # The retry crash is isolated; the now-supported offline FactDraft
-        # worker can finish its independent no-change in the same unit.
         assert crashed_result.background_statuses == ("no_change",)
         assert crash_count == 1
         crashed_projection = await crashed._host.action_due_projection()  # noqa: SLF001
@@ -4133,7 +3663,6 @@ async def test_restart_waits_for_foreign_reclaimed_attempt_that_crashed_before_m
         assert len(crashed_episode.attempt_ids) == 2
     finally:
         await crashed.aclose()
-
     delivered = _Delivery()
     resumed = build_qq_c2c_host(
         settings=settings,
@@ -4161,10 +3690,6 @@ async def test_restart_waits_for_foreign_reclaimed_attempt_that_crashed_before_m
         assert waiting_episode.claim_lease == crashed_episode.claim_lease
         assert waiting_episode.attempt_ids == crashed_episode.attempt_ids
         assert _visible(delivered) == []
-
-        # This is a different Runtime instance. With no durable ModelResult
-        # from the reclaimed attempt, it cannot infer a crash and borrow the
-        # live generation claim before the exact lease deadline.
         await _schedule_through(
             resumed,
             through=waiting_episode.claim_lease.expires_at,
@@ -4175,21 +3700,16 @@ async def test_restart_waits_for_foreign_reclaimed_attempt_that_crashed_before_m
         projection = await resumed._host.action_due_projection()  # noqa: SLF001
     finally:
         await resumed.aclose()
-
     episode = next(
         item for item in projection.trigger_processes if item.process_kind == "expression_episode"
     )
     assert len(episode.attempt_ids) == 3
     assert episode.state == "terminal"
     assert _visible(delivered) == [("10001", "这次接住了。")]
-
-
 @pytest.mark.asyncio
 async def test_newer_qq_inbound_supersedes_older_technical_expression_retry_after_restart(
     tmp_path: Path,
 ) -> None:
-    """Recovery must never answer an old failed turn after a newer turn succeeds."""
-
     database = tmp_path / "qq-expression-retry-superseded.sqlite"
     retry_state = {"ready": False}
     primary = _DurableExpressionRetryModel(
@@ -4227,7 +3747,6 @@ async def test_newer_qq_inbound_supersedes_older_technical_expression_retry_afte
         )
         assert failed.status == "deferred"
         assert _visible(first_delivery) == []
-
         retry_state["ready"] = True
         newer = await first.inbound_text(
             message_id="expression-superseded-new",
@@ -4237,10 +3756,8 @@ async def test_newer_qq_inbound_supersedes_older_technical_expression_retry_afte
         )
     finally:
         await first.aclose()
-
     assert newer.status == "action_authorized"
     assert _visible(first_delivery) == [("10001", "这次接住了。")]
-
     def expression_prompt_count() -> int:
         return sum(
             "Return one raw JSON ExpressionDraft" in prompt
@@ -4252,7 +3769,6 @@ async def test_newer_qq_inbound_supersedes_older_technical_expression_retry_afte
             )
             for prompt in primary.prompts
         )
-
     calls_after_newer_reply = expression_prompt_count()
     restarted_delivery = _Delivery()
     restarted = build_qq_c2c_host(
@@ -4271,9 +3787,6 @@ async def test_newer_qq_inbound_supersedes_older_technical_expression_retry_afte
         use_configured_recall_embedding=False,
     )
     try:
-        # Catch up the newer reply's provider-acceptance recovery deadline
-        # first.  The scheduler advances exact due boundaries in order rather
-        # than jumping past them on restart.
         await restarted.scheduler_once(
             observed_at=NOW + timedelta(minutes=10, seconds=1),
             max_action_units=8,
@@ -4296,7 +3809,6 @@ async def test_newer_qq_inbound_supersedes_older_technical_expression_retry_afte
         assert old_episode.runtime_outcome_ref == "expression-episode:superseded-by-newer-inbound"
         assert expression_prompt_count() == calls_after_newer_reply
         assert _visible(restarted_delivery) == []
-
         await restarted.scheduler_once(
             observed_at=NOW + timedelta(minutes=20, seconds=2),
             max_action_units=8,
@@ -4304,10 +3816,7 @@ async def test_newer_qq_inbound_supersedes_older_technical_expression_retry_afte
         )
     finally:
         await restarted.aclose()
-
     assert _visible(restarted_delivery) == []
-
-
 @pytest.mark.asyncio
 async def test_restart_recovers_an_observation_crash_before_reply_model_call(
     tmp_path: Path,
@@ -4329,10 +3838,8 @@ async def test_restart_recovers_an_observation_crash_before_reply_model_call(
         use_configured_recall_embedding=False,
     )
     runtime = first._host._application._turns._runtime  # noqa: SLF001
-
     async def crash_before_model(**_kwargs):  # type: ignore[no-untyped-def]
         raise RuntimeError("fault injection after ObservationRecorded")
-
     monkeypatch.setattr(runtime._pinned_turn, "audit_observation", crash_before_model)  # noqa: SLF001
     try:
         with pytest.raises(RuntimeError, match="fault injection"):
@@ -4346,7 +3853,6 @@ async def test_restart_recovers_an_observation_crash_before_reply_model_call(
             )
     finally:
         await first.aclose()
-
     assert model.calls == 0
     delivery = _Delivery()
     restarted = build_qq_c2c_host(
@@ -4368,10 +3874,6 @@ async def test_restart_recovers_an_observation_crash_before_reply_model_call(
             max_action_units=8,
             max_background_units=1,
         )
-        # A new Runtime cannot know that the previous process died rather
-        # than remaining inside its provider call.  The durable claim
-        # therefore protects the original invocation until lease expiry;
-        # recovery becomes immediate work at that exact boundary.
         assert model.calls == 0
         assert _visible(delivery) == []
         await _schedule_through(
@@ -4379,21 +3881,13 @@ async def test_restart_recovers_an_observation_crash_before_reply_model_call(
             through=NOW + timedelta(seconds=120),
             observed_at=NOW + timedelta(seconds=121),
             max_action_units=8,
-            # One recovered CharacterInterior unit owns appraisal, affect and
-            # expression at the same pinned cursor.
             max_background_units=2,
         )
     finally:
         await restarted.aclose()
-
-    # Recovery invokes the one canonical CharacterInterior author once.  Its
-    # audited combined result settles same-turn inner state and expression;
-    # the retired Appraisal-then-Expression side path must not reappear.
     assert model.calls == 1
     assert model.prompt_kinds == ["combined"]
     assert _visible(delivery) == [("10001", "刚才中断了，但这句我接回来了。")]
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("choice", ("now", "silent", "later"))
 @pytest.mark.asyncio
@@ -4424,38 +3918,30 @@ async def test_restart_continues_exact_durable_reply_proposal_without_regenerati
         use_configured_recall_embedding=False,
     )
     runtime = first._host._application._turns._runtime  # noqa: SLF001
-
     if choice == "now":
-
         async def crash_after_proposal(**_kwargs):  # type: ignore[no-untyped-def]
             raise RuntimeError("fault injection before ActionAuthorized")
-
         monkeypatch.setattr(
             runtime,
             "_commit_visible_acceptance",
             crash_after_proposal,
         )
     elif choice == "later":
-
         async def crash_after_proposal(_observation_id):  # type: ignore[no-untyped-def]
             raise RuntimeError("fault injection before deferred ActionAuthorized")
-
         monkeypatch.setattr(
             runtime._social_action_worker,  # noqa: SLF001
             "run_observation",
             crash_after_proposal,
         )
     else:
-
         async def crash_after_proposal(**_kwargs):  # type: ignore[no-untyped-def]
             raise RuntimeError("fault injection before model-silent completion")
-
         monkeypatch.setattr(
             runtime,
             "_complete_expression_episode",
             crash_after_proposal,
         )
-
     try:
         with pytest.raises(RuntimeError, match="fault injection"):
             await first._host._application.inbound(  # noqa: SLF001
@@ -4468,7 +3954,6 @@ async def test_restart_continues_exact_durable_reply_proposal_without_regenerati
             )
     finally:
         await first.aclose()
-
     assert model.calls == 1
     delivery = _Delivery()
     restarted = build_qq_c2c_host(
@@ -4498,11 +3983,6 @@ async def test_restart_continues_exact_durable_reply_proposal_without_regenerati
                 max_action_units=8,
                 max_background_units=0,
             )
-            # The boundary pass may settle the due ExpressionEpisode and
-            # enqueue its Action after the pump snapshot was taken. A normal
-            # scheduler tick drains that newly authorized Action next; allow
-            # that durable handoff instead of making this test depend on
-            # same-tick producer/consumer ordering.
             await restarted.scheduler_once(
                 observed_at=NOW + timedelta(seconds=62),
                 max_action_units=8,
@@ -4511,7 +3991,6 @@ async def test_restart_continues_exact_durable_reply_proposal_without_regenerati
         projection = await restarted._host.action_due_projection()  # noqa: SLF001
     finally:
         await restarted.aclose()
-
     assert model.calls == 1
     episode = next(
         item for item in projection.trigger_processes if item.process_kind == "expression_episode"
@@ -4524,8 +4003,6 @@ async def test_restart_continues_exact_durable_reply_proposal_without_regenerati
         assert _visible(delivery) == [("10001", "晚点我来找你。")]
     else:
         assert _visible(delivery) == [("10001", "这条只生成一次。")]
-
-
 @pytest.mark.asyncio
 async def test_qq_c2c_host_turns_a_combined_inner_turn_into_a_delivered_action(
     tmp_path: Path,
@@ -4552,12 +4029,9 @@ async def test_qq_c2c_host_turns_a_combined_inner_turn_into_a_delivered_action(
         )
     finally:
         await host.aclose()
-
     assert result.status == "action_authorized"
     assert result.action_id is not None
     assert _visible(delivery) == [("10001", "我在，刚看到。")]
-
-
 @pytest.mark.asyncio
 async def test_qq_c2c_host_supplies_companion_and_user_identity_to_the_reply_model(
     tmp_path: Path,
@@ -4580,11 +4054,8 @@ async def test_qq_c2c_host_supplies_companion_and_user_identity_to_the_reply_mod
         )
     finally:
         await host.aclose()
-
     assert result.status == "action_authorized"
     assert _visible(delivery) == [("10001", "我是沈知栀，你是 Geoff。")]
-
-
 @pytest.mark.asyncio
 async def test_qq_c2c_host_accepts_pure_attachment_without_fabricating_text(
     tmp_path: Path,
@@ -4623,13 +4094,10 @@ async def test_qq_c2c_host_accepts_pure_attachment_without_fabricating_text(
         )
     finally:
         await host.aclose()
-
     assert result.status in {"observed_only", "action_authorized"}
     observation = json.loads(event.payload_json)
     assert observation["text"] is None
     assert observation["attachment_refs"] == ["qq-attachment:image:sha256:" + "a" * 64]
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("beat", "expected"),
@@ -4666,19 +4134,13 @@ async def test_napcat_expression_is_selected_by_the_single_main_model_and_reache
         projection = host._host._application._ledger.project()  # type: ignore[attr-defined]
     finally:
         await host.aclose()
-
     assert result.status == "action_authorized"
     assert model.calls == 1
     assert delivery.sent[-1] == ("10001", expected)
     assert len([item for item in delivery.sent if item[1] != "typing:composing"]) <= 1
-    # NapCat's synchronous response proves provider acceptance, not terminal
-    # delivery.  A dependent next beat must wait for a later terminal receipt;
-    # the generic lifecycle tests cover that exact receipt-driven transition.
     assert projection.actions[-1].state == "provider_accepted"
     assert projection.expression_beats[-1].state == "authorized"
     assert projection.expression_plans[-1].state == "authorized"
-
-
 @pytest.mark.asyncio
 async def test_napcat_typing_only_choice_cannot_become_a_silent_expression_plan(
     tmp_path: Path,
@@ -4707,13 +4169,10 @@ async def test_napcat_typing_only_choice_cannot_become_a_silent_expression_plan(
         projection = host._host._application._ledger.project()  # type: ignore[attr-defined]
     finally:
         await host.aclose()
-
     assert result.status == "deferred"
     assert projection.actions == ()
     assert projection.expression_plans == ()
     assert delivery.sent == []
-
-
 @pytest.mark.asyncio
 async def test_napcat_main_model_can_choose_silence_without_host_owned_typing(
     tmp_path: Path,
@@ -4742,13 +4201,10 @@ async def test_napcat_main_model_can_choose_silence_without_host_owned_typing(
         projection = host._host._application._ledger.project()  # type: ignore[attr-defined]
     finally:
         await host.aclose()
-
     assert result.status == "observed_only" and result.action_id is None
     assert model.calls == 1
     assert delivery.sent == [] and projection.actions == ()
     assert projection.proposal_audits[-1].proposal_id.startswith("proposal:expression:")
-
-
 @pytest.mark.asyncio
 async def test_qq_c2c_host_rejects_an_unconfigured_user_before_it_can_enter_the_world(
     tmp_path: Path,
@@ -4770,8 +4226,6 @@ async def test_qq_c2c_host_rejects_an_unconfigured_user_before_it_can_enter_the_
             )
     finally:
         await host.aclose()
-
-
 @pytest.mark.asyncio
 async def test_qq_c2c_host_composes_only_an_explicit_durable_media_transport(
     tmp_path: Path,
@@ -4788,8 +4242,6 @@ async def test_qq_c2c_host_composes_only_an_explicit_durable_media_transport(
         assert host._host._application._media_execution_worker is not None
     finally:
         await host.aclose()
-
-
 def test_real_onebot_entry_carries_complete_media_deployment_and_defaults_unavailable(
     tmp_path: Path,
 ) -> None:
@@ -4839,7 +4291,6 @@ def test_real_onebot_entry_carries_complete_media_deployment_and_defaults_unavai
         default_application = default.state.qq_c2c_host._host._application  # type: ignore[attr-defined]
         assert default_application._media_preview_conductor is None  # type: ignore[attr-defined]
         assert default_application._media_execution_worker is None  # type: ignore[attr-defined]
-
     with pytest.raises(ValueError, match="must be supplied together"):
         create_qq_c2c_onebot_app(
             adapter="napcat",
@@ -4850,8 +4301,6 @@ def test_real_onebot_entry_carries_complete_media_deployment_and_defaults_unavai
             use_fake_model=True,
             media_transport=_DurableMediaTransport(),
         )
-
-
 def test_real_onebot_entry_refuses_an_implicit_fake_character_provider(
     tmp_path: Path,
 ) -> None:
@@ -4870,15 +4319,12 @@ def test_real_onebot_entry_refuses_an_implicit_fake_character_provider(
             ),
             use_fake_model=False,
         )
-
-
 def test_onebot_entry_accepts_explicit_distinct_test_authorities_without_provider_env(
     tmp_path: Path,
 ) -> None:
     author = _NamedNoCallModel("isolated-explicit-author")
     reviewer = _NamedCompactReviewNoCallModel("isolated-explicit-reviewer")
     life_reviewer = _NamedNoCallModel("isolated-explicit-life-reviewer")
-
     app = create_qq_c2c_onebot_app(
         adapter="napcat",
         settings=Settings(
@@ -4894,7 +4340,6 @@ def test_onebot_entry_accepts_explicit_distinct_test_authorities_without_provide
         _test_only_source_closure_model=reviewer,
         _test_only_life_source_closure_model=life_reviewer,
     )
-
     try:
         health = app.state.qq_c2c_host.proactive_source_authority_health()
         assert health["status"] == "fact_effects_fail_closed"
@@ -4906,8 +4351,6 @@ def test_onebot_entry_accepts_explicit_distinct_test_authorities_without_provide
         )
     finally:
         asyncio.run(app.state.qq_c2c_host.aclose())
-
-
 def test_onebot_test_authority_injection_rejects_legacy_full_reviewer(
     tmp_path: Path,
 ) -> None:
@@ -4927,8 +4370,6 @@ def test_onebot_test_authority_injection_rejects_legacy_full_reviewer(
                 "legacy-full-reviewer"
             ),
         )
-
-
 def test_qq_health_reports_a_running_scheduler_even_when_the_world_is_starved(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -4944,14 +4385,11 @@ def test_qq_health_reports_a_running_scheduler_even_when_the_world_is_starved(
         use_fake_model=True,
         scheduler_interval_seconds=3_600,
     )
-
     async def _healthy_but_no_world_work(**_kwargs: object) -> QQC2CDrainResult:
         return QQC2CDrainResult(action_statuses=(), background_statuses=())
-
     monkeypatch.setattr(app.state.qq_c2c_host, "scheduler_once", _healthy_but_no_world_work)
     with TestClient(app) as client:
         response = client.get("/health")
-
     assert response.status_code == 200
     scheduler = response.json()["scheduler"]
     assert scheduler["status"] == "running"
@@ -5081,14 +4519,11 @@ def test_qq_health_reports_a_running_scheduler_even_when_the_world_is_starved(
                 "runtime": None,
             },
         }
-    # Default Life review is structural (provider-free), reported plainly.
     assert scheduler["life_source_authority"]["status"] == "structural"
     assert scheduler["life_source_authority"]["warning"] is False
     assert scheduler["life_source_authority"]["last_transport_winner"] is None
     if scheduler["recall_semantic"]["enabled"]:
         assert scheduler["recall_semantic"]["embedding_version"].startswith("openai-compatible:")
-
-
 def test_qq_public_health_forwards_expression_diagnostics_without_removing_old_fields(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -5103,14 +4538,11 @@ def test_qq_public_health_forwards_expression_diagnostics_without_removing_old_f
         use_fake_model=True,
         scheduler_interval_seconds=3_600,
     )
-
     async def _healthy_without_world_work(**_kwargs: object) -> QQC2CDrainResult:
         return QQC2CDrainResult(action_statuses=(), background_statuses=())
-
     monkeypatch.setattr(app.state.qq_c2c_host, "scheduler_once", _healthy_without_world_work)
     with TestClient(app) as client:
         response = client.get("/health")
-
     assert response.status_code == 200
     scheduler = response.json()["scheduler"]
     assert scheduler["expression_episode"] == {
@@ -5172,18 +4604,14 @@ def test_qq_public_health_forwards_expression_diagnostics_without_removing_old_f
     assert isinstance(reliability["dispatch_acks_24h"], int)
     assert isinstance(reliability["visible_replies_24h"], int)
     assert "failsafe_rate_24h" in reliability
-
-
 @pytest.mark.asyncio
 async def test_qq_c2c_scheduler_diagnostics_record_real_pass_progress() -> None:
     completed = asyncio.Event()
     scheduler_kwargs: dict[str, object] = {}
-
     class _Host:
         async def scheduler_once(self, **kwargs: object) -> None:
             scheduler_kwargs.update(kwargs)
             completed.set()
-
     diagnostics = QQC2CSchedulerDiagnostics(interval_seconds=60)
     task = asyncio.create_task(
         _scheduler_loop(_Host(), interval_seconds=60, diagnostics=diagnostics)  # type: ignore[arg-type]
@@ -5218,21 +4646,16 @@ async def test_qq_c2c_scheduler_diagnostics_record_real_pass_progress() -> None:
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["technical_failure", "technical_failure:valueerror"])
 async def test_qq_c2c_scheduler_diagnostics_surface_returned_background_failure(failure) -> None:
     completed = asyncio.Event()
-
     class _Host:
         async def scheduler_once(self, **_kwargs: object) -> SimpleNamespace:
             completed.set()
             return SimpleNamespace(background_statuses=(failure,))
-
         async def maintain_wal_once(self):
             return None
-
     diagnostics = QQC2CSchedulerDiagnostics(interval_seconds=60)
     task = asyncio.create_task(
         _scheduler_loop(_Host(), interval_seconds=60, diagnostics=diagnostics)  # type: ignore[arg-type]
@@ -5251,8 +4674,6 @@ async def test_qq_c2c_scheduler_diagnostics_surface_returned_background_failure(
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
-
-
 @pytest.mark.asyncio
 async def test_qq_scheduler_health_is_failing_when_latest_pass_failed() -> None:
     diagnostics = QQC2CSchedulerDiagnostics(interval_seconds=30)
@@ -5270,8 +4691,6 @@ async def test_qq_scheduler_health_is_failing_when_latest_pass_failed() -> None:
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
-
-
 @pytest.mark.asyncio
 async def test_qq_health_reports_a_due_model_consideration_without_mutating_a_draw(
     tmp_path: Path,
@@ -5302,11 +4721,9 @@ async def test_qq_health_reports_a_due_model_consideration_without_mutating_a_dr
             observed_at=NOW + timedelta(seconds=61),
             reason="health_projection_test",
         )
-
         diagnostics = await host.world_health_diagnostics()
     finally:
         await host.aclose()
-
     assert diagnostics["spontaneous_candidate_due"] is True
     assert diagnostics["pending_proactive_opportunity_count"] == 1
     assert diagnostics["pending_proactive_process_count"] == 0
@@ -5315,8 +4732,6 @@ async def test_qq_health_reports_a_due_model_consideration_without_mutating_a_dr
     assert (
         diagnostics["recall_semantic"]["turn_summary"]["character_outcome"] == "action_authorized"
     )
-
-
 @pytest.mark.asyncio
 async def test_qq_health_reads_a_recorded_delay_draw_as_model_consideration_cadence(
     tmp_path: Path,
@@ -5352,9 +4767,6 @@ async def test_qq_health_reads_a_recorded_delay_draw_as_model_consideration_cade
             observed_at=logical_time,
             reason="health_projection_draw_test",
         )
-        # ``inbound_text`` deliberately leaves non-visible cognition on the
-        # owned scheduler lane.  Join it before injecting a direct authority
-        # event so this health test does not race a legitimate background CAS.
         await host._join_owned_scheduler_lane_tasks()  # noqa: SLF001
         ledger = host._host._application._ledger  # type: ignore[attr-defined]
         projection = ledger.project()
@@ -5389,44 +4801,31 @@ async def test_qq_health_reads_a_recorded_delay_draw_as_model_consideration_cade
                 )
                 break
             except ConcurrencyConflict:
-                # Direct test injection is outside the production scheduler's
-                # normal CAS retry loop. Re-pin both the head and logical time
-                # after a legitimate background projection wins the cursor.
                 await host._join_owned_scheduler_lane_tasks()  # noqa: SLF001
         else:
             raise AssertionError("health fixture could not obtain a stable ledger cursor")
-
         diagnostics = await host.world_health_diagnostics()
     finally:
         await host.aclose()
-
     assert diagnostics["spontaneous_candidate_due"] is True
     assert diagnostics["pending_proactive_opportunity_count"] == 1
     assert diagnostics["initiative_state"] == "consideration_due"
     assert diagnostics["initiative_cadence_reason_codes"]
-
-
 def test_qq_c2c_identity_is_one_recipient_to_one_explicit_reply_target() -> None:
     resolver = QQC2CIdentityResolver(recipient_id="10001", canonical_user_id="geoff")
-
     assert resolver.resolve(platform="qq", platform_user_id="10001") == (
         "user:geoff",
         "conversation:qq:c2c:10001",
     )
     assert qq_c2c_target("10001") == "conversation:qq:c2c:10001"
-
     with pytest.raises(ValueError, match="not configured"):
         resolver.resolve(platform="qq", platform_user_id="20002")
-
-
 def test_cli_defaults_a_compatible_private_text_deployment_to_world_v2(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import companion_daemon.napcat_cli as napcat_cli
-
     monkeypatch.delenv("WORLD_V2_QQ_C2C_ENABLED", raising=False)
     monkeypatch.delenv("WORLD_V2_QQ_C2C_MODE", raising=False)
-
     assert (
         napcat_cli.resolve_cli_world_v2_c2c_selection(
             settings=Settings(
@@ -5438,13 +4837,10 @@ def test_cli_defaults_a_compatible_private_text_deployment_to_world_v2(
         )
         is True
     )
-
-
 def test_programmatic_napcat_factory_uses_the_same_compatible_v2_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import companion_daemon.napcat_cli as napcat_cli
-
     settings = Settings(
         QQ_ADAPTER="napcat",
         NAPCAT_ALLOWED_PRIVATE_USER_IDS="10001",
@@ -5452,11 +4848,9 @@ def test_programmatic_napcat_factory_uses_the_same_compatible_v2_default(
     )
     sentinel = object()
     captured: dict[str, object] = {}
-
     def _build_v2(**kwargs: object) -> object:
         captured.update(kwargs)
         return sentinel
-
     monkeypatch.delenv("WORLD_V2_QQ_C2C_ENABLED", raising=False)
     monkeypatch.delenv("WORLD_V2_QQ_C2C_MODE", raising=False)
     monkeypatch.setattr(napcat_cli, "get_settings", lambda: settings)
@@ -5464,18 +4858,13 @@ def test_programmatic_napcat_factory_uses_the_same_compatible_v2_default(
         "companion_daemon.world_v2.qq_c2c_onebot_app.create_qq_c2c_onebot_app",
         _build_v2,
     )
-
     result = napcat_cli.create_app(adapter="napcat", use_fake_model=True)
-
     assert result is sentinel
     assert captured["settings"] is settings
-
-
 def test_programmatic_napcat_archive_override_is_explicit_and_rejects_v2_media(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import companion_daemon.napcat_cli as napcat_cli
-
     monkeypatch.setattr(
         napcat_cli,
         "get_settings",
@@ -5484,7 +4873,6 @@ def test_programmatic_napcat_archive_override_is_explicit_and_rejects_v2_media(
             NAPCAT_ALLOWED_PRIVATE_USER_IDS="10001",
         ),
     )
-
     with pytest.raises(ValueError, match="media deployment requires"):
         napcat_cli.create_app(
             adapter="napcat",
@@ -5493,8 +4881,6 @@ def test_programmatic_napcat_archive_override_is_explicit_and_rejects_v2_media(
             media_preview=object(),  # type: ignore[arg-type]
             media_transport=object(),  # type: ignore[arg-type]
         )
-
-
 @pytest.mark.parametrize(
     ("settings", "mode", "expected"),
     (
@@ -5526,23 +4912,17 @@ def test_cli_migration_gate_archives_unsupported_or_explicitly_archived_qq_shape
     expected: bool,
 ) -> None:
     import companion_daemon.napcat_cli as napcat_cli
-
     monkeypatch.delenv("WORLD_V2_QQ_C2C_ENABLED", raising=False)
     monkeypatch.setenv("WORLD_V2_QQ_C2C_MODE", mode)
-
     assert (
         napcat_cli.resolve_cli_world_v2_c2c_selection(settings=settings, requested=None) is expected
     )
-
-
 def test_cli_forced_v2_rejects_an_unsupported_qq_shape(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import companion_daemon.napcat_cli as napcat_cli
-
     monkeypatch.delenv("WORLD_V2_QQ_C2C_ENABLED", raising=False)
     monkeypatch.setenv("WORLD_V2_QQ_C2C_MODE", "v2")
-
     with pytest.raises(ValueError, match="requires exactly one"):
         napcat_cli.resolve_cli_world_v2_c2c_selection(
             settings=Settings(
@@ -5551,8 +4931,6 @@ def test_cli_forced_v2_rejects_an_unsupported_qq_shape(
             ),
             requested=None,
         )
-
-
 def test_qq_c2c_v2_host_has_no_legacy_chat_or_coalescer_imports() -> None:
     path = Path(__file__).parents[2] / "src/companion_daemon/world_v2/qq_c2c_host.py"
     tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -5561,7 +4939,6 @@ def test_qq_c2c_v2_host_has_no_legacy_chat_or_coalescer_imports() -> None:
         for node in ast.walk(tree)
         if isinstance(node, ast.ImportFrom) and node.module is not None
     }
-
     forbidden = (
         "companion_daemon.engine",
         "companion_daemon.world",
@@ -5569,13 +4946,10 @@ def test_qq_c2c_v2_host_has_no_legacy_chat_or_coalescer_imports() -> None:
         "companion_daemon.companion_turn",
         "companion_daemon.qq_websocket",
     )
-    # Match Python module boundaries: world_v2 is not legacy world authority.
     assert not any(
         module == prefix or module.startswith(prefix + ".")
         for module in imports for prefix in forbidden
     )
-
-
 def test_qq_fake_composition_keeps_open_life_fact_effects_fail_closed(
     tmp_path: Path,
 ) -> None:
@@ -5622,46 +4996,34 @@ def test_qq_fake_composition_keeps_open_life_fact_effects_fail_closed(
         assert ecology._open_world_followup is None  # noqa: SLF001
     finally:
         host._host._application.close()  # type: ignore[attr-defined]
-
-
 @pytest.mark.asyncio
 async def test_onebot_lifespan_consumes_host_shutdown_lease(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import companion_daemon.world_v2.qq_c2c_onebot_app as onebot_v2
-
     events: list[str] = []
-
     class _LeasedHost:
         closed = False
         quiescent = False
-
         async def scheduler_once(self, **_kwargs: object) -> None:
             await asyncio.Future()
-
         async def aclose(self) -> None:
             self.closed = True
             events.append("close")
-
         @property
         def shutdown_pending_task_count(self) -> int:
             return int(self.closed and not self.quiescent)
-
         async def wait_for_shutdown_quiescence(self) -> None:
             assert self.closed is True
             events.append("wait")
             self.quiescent = True
-
     async def _blocked_backfill(**_kwargs: object) -> None:
         await asyncio.Future()
-
     host = _LeasedHost()
     build_kwargs: dict[str, object] = {}
-
     def _build_host(**kwargs: object) -> _LeasedHost:
         build_kwargs.update(kwargs)
         return host
-
     monkeypatch.setattr(onebot_v2, "build_qq_c2c_host", _build_host)
     monkeypatch.setattr(
         onebot_v2,
@@ -5677,24 +5039,18 @@ async def test_onebot_lifespan_consumes_host_shutdown_lease(
         ),
         use_fake_model=True,
     )
-
     async with app.router.lifespan_context(app):
         await asyncio.sleep(0)
-
     assert events == ["close", "wait"]
     assert host.shutdown_pending_task_count == 0
     assert build_kwargs["scheduler_interval_seconds"] == 15.0
-
-
 def test_napcat_v2_branch_never_builds_legacy_engine_and_normalizes_supported_shapes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import companion_daemon.napcat_cli as napcat_cli
     import companion_daemon.world_v2.qq_c2c_onebot_app as onebot_v2
-
     class _Host:
         inbound_calls: list[dict[str, object]] = []
-
         async def accept_inbound_fragment(self, fragment):  # type: ignore[no-untyped-def]
             self.inbound_calls.append({"fragment": fragment})
             return type(
@@ -5706,7 +5062,6 @@ def test_napcat_v2_branch_never_builds_legacy_engine_and_normalizes_supported_sh
                     "canonical_user_id": "geoff",
                 },
             )()
-
         async def inbound_fragment(self, fragment):  # type: ignore[no-untyped-def]
             self.inbound_calls.append({"fragment": fragment})
             return type(
@@ -5718,13 +5073,10 @@ def test_napcat_v2_branch_never_builds_legacy_engine_and_normalizes_supported_sh
                     "canonical_user_id": "geoff",
                 },
             )()
-
         async def scheduler_once(self, **_kwargs: object):
             return None
-
         async def aclose(self) -> None:
             return None
-
     host = _Host()
     settings = Settings(
         QQ_ADAPTER="napcat",
@@ -5734,7 +5086,6 @@ def test_napcat_v2_branch_never_builds_legacy_engine_and_normalizes_supported_sh
     )
     monkeypatch.setattr(napcat_cli, "get_settings", lambda: settings)
     monkeypatch.setattr(onebot_v2, "build_qq_c2c_host", lambda **_kwargs: host)
-
     app = napcat_cli.create_app(adapter="napcat", use_fake_model=True, world_v2_c2c=True)
     with TestClient(app) as client:
         text = client.post(
@@ -5782,7 +5133,6 @@ def test_napcat_v2_branch_never_builds_legacy_engine_and_normalizes_supported_sh
                 "raw_message": "太" * 12_001,
             },
         )
-
     assert text.json() == {
         "status": "accepted",
         "world_action_id": None,
@@ -5801,8 +5151,6 @@ def test_napcat_v2_branch_never_builds_legacy_engine_and_normalizes_supported_sh
     assert isinstance(text_fragment.observed_at, datetime)
     assert sticker_fragment.content_shape == "reaction"
     assert sticker_fragment.reaction_refs == ("qq-face:1",)
-
-
 def test_qq_c2c_onebot_adapter_has_no_legacy_chat_or_coalescer_imports() -> None:
     path = Path(__file__).parents[2] / "src/companion_daemon/world_v2/qq_c2c_onebot_app.py"
     tree = ast.parse(path.read_text(encoding="utf-8"))

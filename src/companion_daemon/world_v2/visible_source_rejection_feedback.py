@@ -1,40 +1,16 @@
-"""Bound source-review feedback without cutting a legal Beat or a JSON record.
-
-Only a prefix is quoted. Exact Unicode offsets address the complete immutable
-candidate. Diagnostics are reviewer data, never new facts or role instructions.
-The caller must first verify the review invocation and parse its full verdict.
-"""
-
 from __future__ import annotations
-
 import hashlib
 import json
-
-
 def _json(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-
-
 def _excerpt_prefix(text: str) -> str:
-    # Bound serialized size too: control characters need six JSON characters.
     result = ""
     for character in text:
         if len(_json(result + character)) > 32:
             break
         result += character
     return result
-
-
 def rejection_feedback(*, prepared, rejection, review) -> str:
-    """Fit all sixteen validated diagnostics in Core and terminal audit limits.
-
-    Each row <=186 characters: Beat index <=15, offsets <=4096, excerpt JSON
-    <=32, reason JSON <=96, eight source indexes of <=4 digits, punctuation.
-    The 512000-byte source table bound and each row's required 64-hex material
-    identity imply fewer than 4096 source rows. Sixteen rows <=2993 characters;
-    fixed prose/columns/four hashes fit in the remaining 907 of our 3900 bound.
-    No span-size restriction or diagnostic dropping is needed.
-    """
     value = prepared.as_dict()
     rows = []
     for diagnostic in rejection.rejections:
@@ -61,7 +37,6 @@ def rejection_feedback(*, prepared, rejection, review) -> str:
             "rows": rows,
         })
     )
-    # This is an internal bound proof assertion, not a smaller role input limit.
     if len(feedback) > 3900:
         raise ValueError("validated source diagnostics exceeded the proven feedback bound")
     feedback = (

@@ -1,20 +1,10 @@
-"""Separate current character authorship from a field's factual obligations.
-
-Historical .7-.12 requests retain their original construction for replay.
-Current requests are built directly in life_source_review_request. Inspection
-is shared: no field name or local text rule grants a factual bypass.
-"""
 from __future__ import annotations
-
 import json
-
 from jsonschema import Draft202012Validator
-
 from .current_life_authorship import current_life_authorship_authority
 from .life_claim_authority import CONTRACT as CLAIM_AUTHORITY_CONTRACT
 from .life_candidate_reading import _object, _unique
 from .life_source_origin import canonical, digest
-
 LEGACY_CONTRACT = 'life-source-review.7'
 TEMPORAL_CONTRACT = 'life-source-review.8'
 COVERAGE_CONTRACT = 'life-source-review.9'
@@ -22,8 +12,6 @@ PERMISSION_CONTRACT = 'life-source-review.10'
 EXACT_VALUE_CONTRACT = 'life-source-review.11'
 BOUND_PERMISSION_CONTRACT = 'life-source-review.12'
 CONTRACT = 'life-source-review.13'
-# .15 is a lean presentation of .13: same authority and the same temporal,
-# coverage and exact-value obligations, only a smaller wire.
 LEAN_CONTRACT = 'life-source-review.15'
 COMPACT_CONTRACT = 'life-source-review.16'
 INTENT_CONTRACT = 'life-source-review.17'
@@ -40,8 +28,6 @@ EXACT_VALUE_CONTRACTS = {EXACT_VALUE_CONTRACT, BOUND_PERMISSION_CONTRACT, CONTRA
     LEAN_CONTRACT, COMPACT_CONTRACT, INTENT_CONTRACT, NATIVE_REPAIR_CONTRACT, STATE_ALIGNMENT_CONTRACT, RUNTIME_READING_CONTRACT, COMPACT_RUNTIME_CONTRACT, PLANNING_READING_CONTRACT, PINNED_CONTEXT_CONTRACT, SCOPED_INVENTORY_CONTRACT, HISTORICAL_INTENTION_CONTRACT, SUBJECT_PRESENCE_CONTRACT}
 TEMPORAL_CONTRACTS = {TEMPORAL_CONTRACT, COVERAGE_CONTRACT, PERMISSION_CONTRACT, *EXACT_VALUE_CONTRACTS}
 COVERAGE_CONTRACTS = {COVERAGE_CONTRACT, PERMISSION_CONTRACT, *EXACT_VALUE_CONTRACTS}
-
-
 def prepare_legacy_authorship_review(*, baseline_json, actor_ref, logical_time, contract):
     if contract not in {LEGACY_CONTRACT, TEMPORAL_CONTRACT, COVERAGE_CONTRACT,
                         PERMISSION_CONTRACT, EXACT_VALUE_CONTRACT, BOUND_PERMISSION_CONTRACT}:
@@ -185,7 +171,6 @@ def prepare_legacy_authorship_review(*, baseline_json, actor_ref, logical_time, 
         request['tool_choice']['function']['name'] = 'review_life_candidate_v5'
     if contract in EXACT_VALUE_CONTRACTS:
         from .life_fact_readings import fact_snapshot_display
-
         packet['author_snapshot_display'] = fact_snapshot_display(
             packet.pop('actual_author_snapshot'), packet['source_readings'])
         request['messages'][1]['content'] = canonical(packet)
@@ -208,10 +193,7 @@ def prepare_legacy_authorship_review(*, baseline_json, actor_ref, logical_time, 
     if len(prepared.encode()) > 256_000:
         raise ValueError('Life review request exceeds its audit bound')
     return prepared
-
-
 def _configure_bound_permission_review(*, request, packet, schema):
-    """New wire only: omit a redundant value echo, never the bound Fact value."""
     if packet['source_readings']['contract'] != 'life-source-readings.4':
         raise ValueError('permission-only review requires exact accepted Fact readings')
     properties = schema['properties']['fields']['items']['properties']
@@ -266,8 +248,6 @@ def _configure_bound_permission_review(*, request, packet, schema):
     request['messages'][1]['content'] = canonical(packet)
     request['tools'][0]['function']['name'] = 'review_life_candidate_v7'
     request['tool_choice']['function']['name'] = 'review_life_candidate_v7'
-
-
 def inspect(*, raw, prepared_json, validate_support, validate_claim=None):
     if not isinstance(raw, str) or len(raw.encode()) > 64_000:
         raise ValueError('Life review response exceeds its audit bound')

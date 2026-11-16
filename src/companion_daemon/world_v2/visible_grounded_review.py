@@ -1,18 +1,9 @@
-"""One contextual semantic review, with exact source and invocation authority.
-
-The reviewer interprets the whole utterance. Code validates its source choices,
-complete Beat coverage and immutable receipt; it does not infer what prose means.
-Historical multi-reader compilers remain separate and unchanged.
-"""
-
 from dataclasses import dataclass
 import hashlib
 import json
 from functools import lru_cache
 from typing import Literal
-
 from pydantic import Field, model_validator
-
 from .private_cognition_scope import INSTRUCTION as PRIVATE_COGNITION_INSTRUCTION
 from .schema_core import FrozenModel
 from .shared_string_view import pack_shared_strings
@@ -25,8 +16,6 @@ from .visible_source_review_receipt import (
     VisibleReviewAuthorBinding, VisibleReviewInvocationBinding, compile_visible_candidate_material,
 )
 from .visible_source_witness_experiment import _json, _unique, prepare_witness_experiment
-
-
 PROTOCOL = "visible-grounded-review.1"
 PROTOCOL_V2 = "visible-grounded-review.2"
 RECEIPT_CONTRACT = "visible-source-review-receipt.24"
@@ -38,7 +27,6 @@ _RECEIPTS = {
 }
 MAX_BYTES = 2_097_152
 _MAX_RESPONSE_BYTES = 131_072
-
 _PHASE4_BANTER_CLAUSE = (
     "建议、应答、否定、幽默、夸张比喻、反事实调侃（明显顺着语境开玩笑或抬杠而非声称真实外部过往）"
     "或假设不自动预设用户正在做某动作，也不要求先前曾存在一个提出该建议的事件，归入 non_record_expressions；"
@@ -46,7 +34,6 @@ _PHASE4_BANTER_CLAUSE = (
 _PRE_PHASE4_BANTER_CLAUSE = (
     "建议、应答、否定、幽默或假设不自动预设用户正在做某动作，也不要求先前曾存在一个提出该建议的事件；"
 )
-
 _INSTRUCTION = """你是只读的完整表达审核者，不是角色作者。结合当前用户消息、完整对话语境、全部原气泡和来源材料，一次判断表达是否有来源或属于无需记录的自然表达；不要先把原话拆成脱离语境的模式再推断。
 每条 Beat 恰好一个 beat_decision。facts 列出原句中依赖记录的实际断言、前提和预设；text 是该气泡的原文片段，proposition 保留其实际含义、主体、时间、否定及范围。non_record_expressions 列出当前感受、意愿、回应、真正未决的假设或问题等无需记录的内容。没有事实也必须读完全部原话；作者 world_claims 为空不是免审理由。若事实确实缺少支持，source_support=false；只有无法判断的实际歧义才放 unresolved_details。review_complete=true 表示已检查整条气泡及其语境，不能遗漏前提。
 当前用户报告允许自然承接其主观状态或报告内容，无须额外写“你说”；不因此变成客观事实或角色经历。区分当前状态、过去状态与说过某事，不因“已经”等单词自动构造另一段历史。建议、应答、否定、幽默、夸张比喻、反事实调侃（明显顺着语境开玩笑或抬杠而非声称真实外部过往）或假设不自动预设用户正在做某动作，也不要求先前曾存在一个提出该建议的事件，归入 non_record_expressions；结合本轮消息理解。若句子确实另带已发生经历，则须独立核验。
@@ -54,25 +41,18 @@ source_support=true 必须选非空证据。reading_ids 只能选原字段；cla
 accepted_fact/historical_accepted_fact 必须用 fact_value_selections 选择对应的 accepted_value 原文字节和 source_owner_ref；Observation 的完整 source_excerpt 只供理解语境，不是整段获准事实。普通 reading_ids 不得使用此类 Fact。每个事实的 claim_scope 同时约束其 Fact value 选择。
 披露仍遵守原来源权限和隐私。未知或缺少记录不证明事件没发生。不得改写候选、规定角色措辞或选择沉默；只返回审核数据。直接返回一个符合 output_schema 的紧凑 JSON 对象，不调用工具。
 """ + PRIVATE_COGNITION_INSTRUCTION + "\n" + PREHISTORY_INSTRUCTION + "\n" + LIFECYCLE_INSTRUCTION
-
 _LEGACY_BASE_INSTRUCTIONS = {
     "pre_phase4_banter.1": _INSTRUCTION.replace(_PHASE4_BANTER_CLAUSE, _PRE_PHASE4_BANTER_CLAUSE, 1),
 }
-
-
 Scope = Literal[
     "utterance_record", "accepted_intention", "activity_lifecycle", "environment",
     "external_fact", "report_uptake", "subjective_history", "accepted_fact",
     "historical_accepted_fact",
 ]
-
-
 class _FactValueSelection(FrozenModel):
     reading_id: str = Field(min_length=1, max_length=64)
     quoted_value: str = Field(min_length=1, max_length=4096)
     subject_ref: str = Field(min_length=1, max_length=512)
-
-
 class _Fact(FrozenModel):
     text: str = Field(min_length=1, max_length=4096)
     proposition: str = Field(min_length=1, max_length=2048)
@@ -82,51 +62,33 @@ class _Fact(FrozenModel):
     fact_value_selections: tuple[_FactValueSelection, ...] = Field(max_length=8)
     source_support: bool
     rationale: str = Field(min_length=1, max_length=1024)
-
-
 class _NonRecordExpression(FrozenModel):
     text: str = Field(min_length=1, max_length=4096)
     rationale: str = Field(min_length=1, max_length=1024)
-
-
 class _BeatDecision(FrozenModel):
     beat_index: int = Field(ge=0, le=15)
     review_complete: bool
     facts: tuple[_Fact, ...] = Field(max_length=16)
     non_record_expressions: tuple[_NonRecordExpression, ...] = Field(max_length=16)
     unresolved_details: tuple[str, ...] = Field(max_length=16)
-
-
 class _Response(FrozenModel):
     contract: Literal["visible-grounded-review.1"]
     beat_decisions: tuple[_BeatDecision, ...] = Field(min_length=1, max_length=16)
-
-
 class _FactV2(_Fact):
     segment_index: int = Field(ge=0, le=31)
-
-
 class _NonRecordExpressionV2(_NonRecordExpression):
     segment_index: int = Field(ge=0, le=31)
-
-
 class _BeatDecisionV2(FrozenModel):
     beat_index: int = Field(ge=0, le=15)
     review_complete: bool
     facts: tuple[_FactV2, ...] = Field(max_length=16)
     non_record_expressions: tuple[_NonRecordExpressionV2, ...] = Field(max_length=16)
     unresolved_details: tuple[str, ...] = Field(max_length=16)
-
-
 class _ResponseV2(FrozenModel):
     contract: Literal["visible-grounded-review.2"]
     beat_decisions: tuple[_BeatDecisionV2, ...] = Field(min_length=1, max_length=16)
-
-
 def _hash(raw):
     return hashlib.sha256(raw.encode()).hexdigest()
-
-
 def _packet(raw):
     if not isinstance(raw, str) or len(raw.encode()) > MAX_BYTES:
         raise ValueError("grounded review exceeds its byte bound")
@@ -134,20 +96,14 @@ def _packet(raw):
     if not isinstance(value, dict) or _json(value) != raw:
         raise ValueError("grounded review requires canonical JSON")
     return value
-
-
 @dataclass(frozen=True)
 class PreparedGroundedReview:
     payload_json: str
-
     def as_dict(self):
         return _packet(self.payload_json)
-
     def request(self):
         return self.as_dict()["request"]
-
     def with_wire_feedback(self, *, raw, reason):
-        """One bound repair request, never a re-ask of a definite verdict."""
         pin = self.as_dict()
         if pin.get("wire_feedback"):
             raise ValueError("grounded review wire repair is already used")
@@ -161,19 +117,16 @@ class PreparedGroundedReview:
             "instruction": "上一份审核不是合法判定。按原气泡、原来源和原权限重新提交一次完整审核；修正所列格式错误，不改写角色原话，不把缺失证据改成有支持。",
         })})
         return PreparedGroundedReview(_json(pin))
-
     @property
     def identity_extras(self):
         protocol = self.as_dict()["protocol"]
         return {"visible_grounded_review": {
             "protocol": protocol, "preparation_sha256": _hash(self.payload_json),
         }}
-
     @property
     def request_hash(self):
         from companion_daemon.llm import provider_invocation_request_hash
         return provider_invocation_request_hash(**self.request(), identity_extras=self.identity_extras)
-
     def inspect_response(self, raw):
         pin = _restore(self)
         if not isinstance(raw, str) or len(raw.encode()) > _MAX_RESPONSE_BYTES:
@@ -189,13 +142,9 @@ class PreparedGroundedReview:
             response_model = _ResponseV2 if protocol == PROTOCOL_V2 else _Response
             if pin.get("wire_carrier"):
                 from .grounded_review_wire import decode
-
                 raw = _json(decode(raw, beats=pin["beat_mapping"], carrier=pin["wire_carrier"]))
             response = response_model.model_validate_json(raw, strict=True)
         except ValueError as exc:
-            # Transport shape only.  The reviewer produced no usable answer, so
-            # the existing bounded transport re-ask owns this class instead of
-            # the turn dying without any delivery or correction.
             raise GroundedReviewWireFailure(
                 "grounded review response is not the declared contract: "
                 + type(exc).__name__ + ":" + " ".join(str(exc).split())[:240]
@@ -279,19 +228,13 @@ class PreparedGroundedReview:
                     "unresolved_details": list(decision.unresolved_details)})
             outcomes.append("unclosed" if rejected else "closed" if decision.facts else "source_free")
         return {"beat_outcomes": outcomes, "diagnostics": diagnostics, "inconclusive": inconclusive}
-
-
 def uses_legacy_catalog_paths(pin: dict) -> bool:
-    """Detect pre-ad55404d receipts whose catalog preceded summary/schedule direct pointers."""
     return not any(
         reading.get("pointer") in {"/material/value/summary", "/material/value/context_summary"}
         or str(reading.get("pointer", "")).startswith("/item/value/world_planning/scheduled_items/")
         for reading in pin.get("catalog", ())
     )
-
-
 def detect_legacy_review_options(pin: dict) -> dict[str, object]:
-    """Extract allowlisted historical grounded-review compilation flags from a receipt pin."""
     sys_msg_content = pin.get("request", {}).get("messages", [{}])[0].get("content", "")
     legacy_reasoned: str | bool = (
         (
@@ -320,8 +263,6 @@ def detect_legacy_review_options(pin: dict) -> dict[str, object]:
         "legacy_catalog_paths": uses_legacy_catalog_paths(pin),
         "legacy_instruction_version": legacy_instruction_version,
     }
-
-
 def prepare_grounded_review(*, candidate, source_table, source_ref_aliases, protocol=PROTOCOL,
                             ordered_native=False, faithful_proposition=False, reference_wire=False,
                             material_presentation=None, legacy_reasoned_instruction=False,
@@ -339,15 +280,11 @@ def prepare_grounded_review(*, candidate, source_table, source_ref_aliases, prot
         bool(legacy_catalog_paths),
         legacy_instruction_version,
     ))
-
-
 @lru_cache(maxsize=8)
 def _compiled_grounded_bytes(candidate_json, source_table_json, aliases_json,
                             protocol, ordered_native, faithful_proposition, reference_wire,
                             material_presentation, legacy_reasoned_instruction=False,
                             legacy_catalog_paths=False, legacy_instruction_version=None):
-    # Exact immutable inputs include candidate, full source pin/permissions and
-    # protocol options. Cache compilation only, NEVER a semantic verdict.
     from .proposal_envelope import DecisionProposal
     return _compile_grounded_review(
         candidate=DecisionProposal.model_validate_json(candidate_json, strict=True),
@@ -358,8 +295,6 @@ def _compiled_grounded_bytes(candidate_json, source_table_json, aliases_json,
         legacy_catalog_paths=legacy_catalog_paths,
         legacy_instruction_version=legacy_instruction_version,
     ).payload_json
-
-
 def _compile_grounded_review(*, candidate, source_table, source_ref_aliases, protocol,
                             ordered_native, faithful_proposition, reference_wire, material_presentation,
                             legacy_reasoned_instruction=False, legacy_catalog_paths=False,
@@ -432,19 +367,14 @@ def _compile_grounded_review(*, candidate, source_table, source_ref_aliases, pro
             REASONED_RECALL_INSTRUCTION, REASONED_STICKER_INSTRUCTION, REASONED_VOICE_INSTRUCTION,
             tool_request,
         )
-
         carrier_id = CONTRACT if ordered_native is True else ordered_native
         if carrier_id not in {CONTRACT, V3_CONTRACT, V2_CONTRACT, LEGACY_CONTRACT, REASONED_CONTRACT}:
             raise ValueError("unsupported grounded review wire carrier")
-
         body.pop("output_schema")
         body["wire_carrier"] = carrier_id
-        # The old two-array instructions remain frozen for old receipts only.
         native_instruction = base_instruction.replace(
             "直接返回一个符合 output_schema 的紧凑 JSON 对象，不调用工具。", ""
         )
-        # Only the lifecycle authority paragraph applies to this carrier;
-        # global segment numbering is replaced by the single native array.
         lifecycle_start = instruction.index(" 新来源边界：", len(base_instruction))
         native_instruction += instruction[lifecycle_start:]
         wire_instruction = (
@@ -470,8 +400,6 @@ def _compile_grounded_review(*, candidate, source_table, source_ref_aliases, pro
                 " 本传输不要求另写 unresolved_details。review_complete 必须明确给出；"
                 "任何事实含义、前提、覆盖或证据无法确定，都必须写 false，不得以缺字段代替判断。"
                 "每个rationale只需一句精确理由，不要复述整个上下文。")
-            # Drop transport proof duplicates from the MODEL VIEW only. The
-            # immutable source table/catalog retained in the receipt is intact.
             from copy import deepcopy
             compact_cards = deepcopy(cards)
             for card in compact_cards:
@@ -531,15 +459,9 @@ def _compile_grounded_review(*, candidate, source_table, source_ref_aliases, pro
                                             "catalog": catalog, "request": request, **carrier}))
     prepared.as_dict()
     return prepared
-
-
 def _restore(prepared):
     _verified_prepared_bytes(prepared.payload_json)
-    # Every caller gets an independent tree, so mutating a view cannot poison
-    # future receipt checks. No mutable evidence or response is cached.
     return json.loads(prepared.payload_json)
-
-
 @lru_cache(maxsize=8)
 def _verified_prepared_bytes(raw):
     from .proposal_envelope import DecisionProposal
@@ -566,11 +488,8 @@ def _verified_prepared_bytes(raw):
     if expected.payload_json != prepared.payload_json:
         raise ValueError("grounded review differs from original candidate/source preparation")
     return raw
-
-
 class GroundedReviewWireFailure(ValueError):
     """The reviewer's answer is not a usable verdict at all.
-
     This is deliberately separate from a verdict.  A response that is not one
     instance of the declared contract, repeats a member, quotes text that is
     not in the candidate Beat, or cites a reading that does not exist carries
@@ -578,12 +497,8 @@ class GroundedReviewWireFailure(ValueError):
     runtime may therefore re-ask the same reviewer inside its existing bounded
     validation phase.  A definite verdict is never routed here.
     """
-
-
 class GroundedReviewInconclusive(ValueError):
     """Unresolved interpretation cannot acquire a passing receipt."""
-
-
 class GroundedVisibleReviewRejected(ValueError):
     def __init__(self, *, prepared, outcomes, diagnostics):
         self.outcomes = tuple(outcomes)
@@ -594,18 +509,11 @@ class GroundedVisibleReviewRejected(ValueError):
         if len(self.feedback) > 3900:
             raise ValueError("grounded review rejection feedback exceeds its complete diagnostic bound")
         super().__init__("the complete candidate contains an unsupported grounded claim")
-
-
 def _outcomes(*, prepared, author, review, raw_response):
     return _verify_bound_response(prepared.payload_json, author.model_dump_json(),
                                   review.model_dump_json(), raw_response)
-
-
 @lru_cache(maxsize=8)
 def _verify_bound_response(prepared_json, author_json, review_json, raw_response):
-    # Reuse deterministic verification of these EXACT immutable bytes only.
-    # The key includes full source/candidate/contract, both invocation bindings,
-    # and the original response. It cannot classify or reuse a new utterance.
     prepared = PreparedGroundedReview(prepared_json)
     pin = _restore(prepared)
     author = VisibleReviewAuthorBinding.model_validate_json(author_json, strict=True)
@@ -623,8 +531,6 @@ def _verify_bound_response(prepared_json, author_json, review_json, raw_response
     if result["inconclusive"]:
         raise GroundedReviewInconclusive("grounded whole-Beat reading is incomplete or unresolved")
     return tuple(result["beat_outcomes"])
-
-
 class GroundedVisibleReviewReceipt(FrozenModel):
     contract: Literal["visible-source-review-receipt.24", "visible-source-review-receipt.25"] = RECEIPT_CONTRACT
     prepared_json: str = Field(min_length=2, max_length=MAX_BYTES)
@@ -633,7 +539,6 @@ class GroundedVisibleReviewReceipt(FrozenModel):
     raw_response: str = Field(min_length=2, max_length=_MAX_RESPONSE_BYTES)
     beat_outcomes: tuple[Literal["closed", "source_free"], ...] = Field(min_length=1, max_length=16)
     receipt_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
     @model_validator(mode="after")
     def record_is_self_consistent(self):
         if len(self.model_dump_json().encode()) > MAX_BYTES:
@@ -647,8 +552,6 @@ class GroundedVisibleReviewReceipt(FrozenModel):
         if self.receipt_hash != _hash(_json(self.model_dump(mode="json", exclude={"receipt_hash"}))):
             raise ValueError("grounded receipt hash differs from its full record")
         return self
-
-
 def record_grounded_review_receipt(*, prepared, author, review, raw_response):
     outcomes = _outcomes(prepared=prepared, author=author, review=review, raw_response=raw_response)
     protocol = prepared.as_dict()["protocol"]
@@ -657,10 +560,7 @@ def record_grounded_review_receipt(*, prepared, author, review, raw_response):
         "raw_response": raw_response, "beat_outcomes": outcomes}
     value["receipt_hash"] = _hash(_json(value))
     return GroundedVisibleReviewReceipt.model_validate_json(_json(value), strict=True)
-
-
 def verify_grounded_review_receipt(*, receipt, expected_prepared, expected_author, expected_invocation):
-    """Expected authority must come from immutable author and provider audits."""
     receipt = GroundedVisibleReviewReceipt.model_validate_json(receipt.model_dump_json(), strict=True)
     _restore(expected_prepared)
     if (receipt.prepared_json != expected_prepared.payload_json or receipt.author != expected_author

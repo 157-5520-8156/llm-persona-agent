@@ -1,16 +1,6 @@
-"""Compile a pinned World v2 evidence slice for the image machine.
-
-This module is deliberately the only seam that maps committed World evidence
-to the versioned image-event snapshot.  It never reads a moving projection
-after ``compile`` begins, resolves a ``value_ref``, invents visual prose, or
-accepts caller-provided snapshot JSON.
-"""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 from typing import Protocol
-
 from .ledger import LedgerPort
 from .image_evidence_contract import ImageEvidenceDeclaredPayload
 from .visual_fact import VisualFactContentV1, VisualFactRecordedPayload
@@ -33,8 +23,6 @@ from .media_v2 import (
 )
 from .schemas import ProjectionCursor, WorldEvent
 from .schema_core import PrivacyClass
-
-
 _PUBLIC_VISIBILITIES = frozenset({"public", "shareable"})
 _ORDINARY_VISIBILITIES = frozenset({"public", "shareable", "personal", "private"})
 _PRIVACY_RANK = {"public": 0, "shareable": 1, "personal": 2, "private": 3, "withhold": 4}
@@ -66,23 +54,15 @@ _SECTION_FIELDS: dict[str, frozenset[str]] = {
     "object": frozenset({"id", "kind", "description", "ownership", "visibility"}),
     "existing_media": frozenset({"artifact_ref", "artifact_hash", "accessible", "reuse_authorized", "source"}),
 }
-
-
 class MediaEvidenceNotRenderable(ValueError):
-    """A source-bound reason the caller must record or route explicitly."""
-
     def __init__(self, reason_code: str) -> None:
         super().__init__(reason_code)
         self.reason_code = reason_code
-
-
 @dataclass(frozen=True, slots=True)
 class MediaEvidenceCompileRequest:
     candidate: PhotoCandidate
     category: str
     cursor: ProjectionCursor
-
-
 @dataclass(frozen=True, slots=True)
 class CompiledMediaEvidence:
     snapshot: FrozenMediaEvidenceSnapshot
@@ -92,18 +72,12 @@ class CompiledMediaEvidence:
     image_event_snapshot_body: str
     image_event_snapshot_hash: str
     evidence_index_digest: str
-
-
 class _ProjectionLike(Protocol):
     world_revision: int
     logical_time: object
     committed_world_event_refs: tuple[object, ...]
-
-
 def _escape_pointer_token(value: str) -> str:
     return value.replace("~", "~0").replace("/", "~1")
-
-
 def _leaf_pointers(value: object, pointer: str) -> tuple[str, ...]:
     if isinstance(value, dict):
         return tuple(
@@ -118,30 +92,22 @@ def _leaf_pointers(value: object, pointer: str) -> tuple[str, ...]:
             for child in _leaf_pointers(nested, pointer + "/" + str(index))
         )
     return (pointer,)
-
-
 def _visibility(
     value: object, *, reason: str, allowed: frozenset[str] = _ORDINARY_VISIBILITIES
 ) -> PrivacyClass:
     if value not in allowed:
         raise MediaEvidenceNotRenderable(reason)
     return value  # type: ignore[return-value]
-
-
 def _plain_leaf(value: object, *, reason: str) -> str | int | float | bool | None:
     if value is None or type(value) in {str, int, float, bool}:
         return value  # type: ignore[return-value]
     raise MediaEvidenceNotRenderable(reason)
-
-
 def _plain_context_value(
     value: object, *, reason: str
 ) -> str | int | float | bool | None | tuple[str, ...]:
     if isinstance(value, list) and all(isinstance(item, str) for item in value):
         return tuple(value)
     return _plain_leaf(value, reason=reason)
-
-
 def _clean_mapping(
     value: object, *, fields: frozenset[str], reason: str,
     fallback_visibility: PrivacyClass, allowed_visibilities: frozenset[str] = _ORDINARY_VISIBILITIES,
@@ -168,23 +134,10 @@ def _clean_mapping(
         },
         visibility,
     )
-
-
 class MediaEvidenceSnapshotCompiler:
-    """Compile one candidate at one pinned cursor into immutable evidence bytes.
-
-    The interface has one operation and three caller inputs.  The implementation
-    performs source lookup, cursor/payload pinning, visibility filtering, JSON
-    pointer provenance, and canonical hash construction behind that seam.
-    """
-
     def __init__(self, *, ledger: LedgerPort, visual_fact_sidecar=None) -> None:  # type: ignore[no-untyped-def]
         self._ledger = ledger
-        # This capability is intentionally optional so embedded readers do
-        # not silently treat a descriptor hash as visual content.  The
-        # production composition injects the immutable media sidecar.
         self._visual_fact_sidecar = visual_fact_sidecar
-
     def compile(self, request: MediaEvidenceCompileRequest) -> CompiledMediaEvidence:
         candidate = request.candidate
         if candidate.family not in {"life_share", "character_media"} or candidate.privacy_ceiling not in _ORDINARY_VISIBILITIES:
@@ -211,7 +164,6 @@ class MediaEvidenceSnapshotCompiler:
         if not life_events:
             raise MediaEvidenceNotRenderable("image_evidence_has_no_life_source")
         primary = max(life_events, key=lambda item: (item.logical_time, item.event_id))
-
         body: dict[str, object] = {
             "schema_version": "world-image-event-snapshot-v1",
             "event": {
@@ -260,7 +212,6 @@ class MediaEvidenceSnapshotCompiler:
             self._merge_explicit_evidence(
                 target=body, origins=origins, event=event, fallback_visibility=candidate.privacy_ceiling,
             )
-
         supplemental_events: tuple[WorldEvent, ...] = ()
         if candidate.family == "character_media":
             supplemental_events = self._freeze_character_evidence(
@@ -271,22 +222,15 @@ class MediaEvidenceSnapshotCompiler:
                 body=body,
                 origins=origins,
             )
-
         source_events = tuple(
             MediaEvidenceSource(event_ref=event.event_id, payload_hash=event.payload_hash)
             for event in sorted({event.event_id: event for event in (*events, *supplemental_events)}.values(), key=lambda item: item.event_id)
         )
-
-        # An event envelope proves that something happened, not that there is
-        # a photographable fact.  Do not let the downstream planner turn an
-        # otherwise empty snapshot into a generic lifestyle image: at least
-        # one concrete, source-indexed visual slice must have been committed.
         if not any(
             body[name]
             for name in ("location", "activity", "participants", "objects", "environment", "existing_media")
         ):
             raise MediaEvidenceNotRenderable("no_visual_evidence")
-
         evidence_index = self._build_index(body=body, origins=origins)
         character_authorization = body.pop("character_media_authorization", None)
         image_event_snapshot = (
@@ -337,14 +281,12 @@ class MediaEvidenceSnapshotCompiler:
                 for pointer, entry in image_snapshot.evidence_index.items()
             }),
         )
-
     @staticmethod
     def _require_exact_cursor(projection: _ProjectionLike, cursor: ProjectionCursor) -> None:
         actual = (getattr(projection, "world_revision", None), getattr(projection, "deliberation_revision", None), getattr(projection, "ledger_sequence", None))
         expected = (cursor.world_revision, cursor.deliberation_revision, cursor.ledger_sequence)
         if actual != expected:
             raise ValueError("media evidence compiler requires the exact pinned projection cursor")
-
     def _load_sources(
         self, *, candidate: PhotoCandidate, projection: _ProjectionLike, cursor: ProjectionCursor,
     ) -> tuple[WorldEvent, ...]:
@@ -373,7 +315,6 @@ class MediaEvidenceSnapshotCompiler:
             cursor=cursor,
             reason="situational_context_source_unavailable",
         )
-
     def _expand_situational_context_sources(
         self,
         *,
@@ -382,8 +323,6 @@ class MediaEvidenceSnapshotCompiler:
         cursor: ProjectionCursor,
         reason: str,
     ) -> tuple[WorldEvent, ...]:
-        """Resolve the explicit biography/Life Arc manifest at the same cursor."""
-
         projection_refs = {
             getattr(item, "event_id", None): item
             for item in projection.committed_world_event_refs
@@ -462,7 +401,6 @@ class MediaEvidenceSnapshotCompiler:
             expanded[event_ref]
             for event_ref in sorted(expanded)
         )
-
     def _merge_explicit_evidence(
         self, *, target: dict[str, object], origins: dict[str, tuple[WorldEvent, PrivacyClass]],
         event: WorldEvent, fallback_visibility: PrivacyClass, raw: object | None = None,
@@ -473,8 +411,6 @@ class MediaEvidenceSnapshotCompiler:
             payload = event.payload()
             raw = payload.get("image_evidence")
         if raw is None:
-            # In particular, ``value_ref`` / ``value_hash`` never give this
-            # compiler authority to read a fact payload or invent its content.
             return
         if not isinstance(raw, dict):
             raise MediaEvidenceNotRenderable("malformed_image_evidence")
@@ -548,12 +484,9 @@ class MediaEvidenceSnapshotCompiler:
             for index, (_item, item_visibility) in enumerate(media_with_visibility):
                 origins[f"/existing_media/{index}"] = (event, item_visibility)
         if raw.get("requires_readable_text") is True:
-            # P0 has no text-artifact reuse route.  It must not fake a ticket,
-            # screen, menu, or sign from a fact description.
             raise MediaEvidenceNotRenderable("readable_text_requires_artifact")
         if "requires_readable_text" in raw and raw["requires_readable_text"] is not False:
             raise MediaEvidenceNotRenderable("malformed_image_evidence")
-
     def _merge_visual_fact_evidence(
         self,
         *,
@@ -562,13 +495,11 @@ class MediaEvidenceSnapshotCompiler:
         event: WorldEvent,
     ) -> None:
         """Read explicit object/food bytes only through their immutable sidecar.
-
         A ``VisualFactRecorded`` ledger event intentionally contains the
         content ref/hash, not a shadow copy of a food or object description.
         Missing, re-bound, malformed or privacy-escalating sidecar bytes make
         the candidate unrenderable; they never trigger a textual fallback.
         """
-
         try:
             descriptor = VisualFactRecordedPayload.model_validate_json(event.payload_json)
         except ValueError as exc:
@@ -600,7 +531,6 @@ class MediaEvidenceSnapshotCompiler:
             fallback_visibility=descriptor.visibility,
             raw=content.as_image_evidence(),
         )
-
     def _freeze_character_evidence(
         self,
         *,
@@ -611,8 +541,6 @@ class MediaEvidenceSnapshotCompiler:
         body: dict[str, object],
         origins: dict[str, tuple[WorldEvent, PrivacyClass]],
     ) -> tuple[WorldEvent, ...]:
-        """Freeze P2 character facts, not a current projection or prompt hint."""
-
         contract = candidate.character_media_contract
         if contract is None:  # The outer gate keeps this explicit for type checkers.
             raise MediaEvidenceNotRenderable("character_media_contract_missing")
@@ -645,11 +573,6 @@ class MediaEvidenceSnapshotCompiler:
             "subject_ref": contract.subject_ref,
             "presence": {"present": True},
         }
-        # The planner may read every leaf of ``character``.  Capture modes,
-        # contract kind, and the digest are authorization coordinates, not
-        # visual evidence, so they belong exclusively to the V2 adapter-only
-        # allowance below.  Keeping the two planes separate prevents the
-        # image planner from treating an internal permission as image content.
         body["character_media_authorization"] = CharacterMediaSnapshotAuthorization(
             candidate_id=candidate.candidate_id,
             candidate_revision=candidate.entity_revision,
@@ -697,11 +620,9 @@ class MediaEvidenceSnapshotCompiler:
             origins["/character/visible_physical_state"] = (record, _visibility(physical.visibility, reason="visible_physical_state_not_publishable"))
             extras.extend((record, anchor))
         return tuple(extras)
-
     @staticmethod
     def _visible_at_candidate_ceiling(*, value: object, ceiling: object) -> bool:
         return value in _ORDINARY_VISIBILITIES and _PRIVACY_RANK[value] <= _PRIVACY_RANK[ceiling]
-
     @staticmethod
     def _character_contract_is_proven(*, contract, declaration: ImageEvidenceDeclaredPayload) -> bool:  # type: ignore[no-untyped-def]
         evidence = declaration.image_evidence
@@ -736,10 +657,7 @@ class MediaEvidenceSnapshotCompiler:
                 )
             )
         return False
-
     def _state_events(self, *, projection: _ProjectionLike, state, event_type: str, payload_model):  # type: ignore[no-untyped-def]
-        """Find the exact state record and its separately committed anchor."""
-
         refs = {item.event_id: item for item in projection.committed_world_event_refs}
         record: WorldEvent | None = None
         for ref in refs.values():
@@ -769,7 +687,6 @@ class MediaEvidenceSnapshotCompiler:
         ):
             raise MediaEvidenceNotRenderable("active_state_anchor_unavailable")
         return record, anchor_found[0]
-
     @staticmethod
     def _build_index(
         *, body: dict[str, object], origins: dict[str, tuple[WorldEvent, PrivacyClass]],
@@ -794,8 +711,6 @@ class MediaEvidenceSnapshotCompiler:
                     visibility=visibility,
                 )
         return index
-
-
 __all__ = [
     "CompiledMediaEvidence", "MediaEvidenceCompileRequest", "MediaEvidenceNotRenderable",
     "MediaEvidenceSnapshotCompiler",

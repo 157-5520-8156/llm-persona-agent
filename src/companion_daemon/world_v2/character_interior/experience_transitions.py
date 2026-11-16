@@ -1,19 +1,4 @@
-"""Source-closed long-horizon choices authored inside one Interior experience.
-
-This module is deliberately a capability boundary, not a behaviour policy.
-It tells the character which already-authoritative Goal/Thread/Commitment heads
-and which retention-eligible source are available at the pinned cursor.  The
-character may choose one transition or none.  It may not invent an entity,
-revision, evidence ref, or content authority.
-
-The resulting :class:`TypedChange` is still inert by itself.  The settlement
-object at the bottom of this module is the sole adapter that can compile that
-exact authored choice into the already-installed typed domain authorities.
-It records a separate proposal and only then accepts the mutation under CAS.
-"""
-
 from __future__ import annotations
-
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime
@@ -21,9 +6,7 @@ import hashlib
 import logging
 import json
 from typing import Annotated, Literal
-
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-
 from ..commitment_events import CommitmentChangedPayload, commitment_mutation_hash
 from ..errors import ConcurrencyConflict
 from ..event_identity import domain_idempotency_key
@@ -77,11 +60,7 @@ from ..schemas import (
     thread_semantic_fingerprint,
 )
 from ..thread_events import ThreadChangedPayload, thread_mutation_hash
-
-
 _LOG = logging.getLogger(__name__)
-
-
 _GOAL_REASON_KINDS = (
     "priority_shift",
     "resource_constraint",
@@ -107,8 +86,6 @@ _MEMORY_RATIONALES = (
     "world_continuity",
 )
 EXPERIENCE_SETTLEMENT_POLICY_REF = "policy:character-interior-experience-settlement.1"
-
-
 def _canonical(value: object) -> str:
     return json.dumps(
         canonicalize_json_value(value),
@@ -117,11 +94,7 @@ def _canonical(value: object) -> str:
         separators=(",", ":"),
         allow_nan=False,
     )
-
-
 def _canonical_mutation(value: object) -> str:
-    # Typed domain hashes preserve non-UTC offsets. Their embedded proposal
-    # bodies must use the same codec or reducer replay rejects the hash.
     return json.dumps(
         canonicalize_utc_json_value(value),
         ensure_ascii=False,
@@ -129,52 +102,31 @@ def _canonical_mutation(value: object) -> str:
         separators=(",", ":"),
         allow_nan=False,
     )
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(_canonical(value).encode("utf-8")).hexdigest()
-
-
 def _aware(value: datetime | None, *, field: str) -> datetime | None:
     if value is not None and (value.tzinfo is None or value.utcoffset() is None):
         raise ValueError(f"{field} must be timezone-aware")
     return value
-
-
 def _datetime_wire(value: object) -> object:
     if isinstance(value, str):
         return datetime.fromisoformat(value.replace("Z", "+00:00"))
     return value
-
-
 class _ExperienceDraftBase(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
     source_refs: list[str] = Field(min_length=1, max_length=16)
     reason_summary: str = Field(min_length=1, max_length=480)
-
     @model_validator(mode="after")
     def sources_are_unique(self) -> "_ExperienceDraftBase":
         if len(self.source_refs) != len(set(self.source_refs)):
             raise ValueError("experience transition source refs must be unique")
         return self
-
-
 class GoalExperienceTransitionDraft(_ExperienceDraftBase):
-    """A choice over an already-authoritative Goal head.
-
-    Goal creation is intentionally absent.  The current Goal authority has no
-    content-addressed outcome author, so accepting free text here would create
-    an opaque second truth source.
-    """
-
     domain: Literal["goal"]
     operation: Literal["pause", "resume", "abandon"]
     target_id: str = Field(min_length=1, max_length=512)
     expected_entity_revision: int = Field(ge=1)
     reason_kind: Literal[*_GOAL_REASON_KINDS]
-
-
 class ThreadExperienceTransitionDraft(_ExperienceDraftBase):
     domain: Literal["thread"]
     operation: Literal["open", "update", "resolve", "cancel"]
@@ -198,12 +150,10 @@ class ThreadExperienceTransitionDraft(_ExperienceDraftBase):
     cancellation_reason_code: (
         Literal["user_withdrew", "obsolete", "invalid", "duplicate"] | None
     ) = None
-
     @field_validator("due_at", "expires_at", mode="before")
     @classmethod
     def parse_datetime_wire(cls, value: object) -> object:
         return _datetime_wire(value)
-
     @model_validator(mode="after")
     def operation_shape_is_closed(self) -> "ThreadExperienceTransitionDraft":
         _aware(self.due_at, field="thread due_at")
@@ -260,8 +210,6 @@ class ThreadExperienceTransitionDraft(_ExperienceDraftBase):
         ):
             raise ValueError("thread cancel needs one offered head and cancellation reason")
         return self
-
-
 class CommitmentExperienceTransitionDraft(_ExperienceDraftBase):
     domain: Literal["commitment"]
     operation: Literal["open", "release"]
@@ -281,12 +229,10 @@ class CommitmentExperienceTransitionDraft(_ExperienceDraftBase):
         ]
         | None
     ) = None
-
     @field_validator("due_at", mode="before")
     @classmethod
     def parse_datetime_wire(cls, value: object) -> object:
         return _datetime_wire(value)
-
     @model_validator(mode="after")
     def operation_shape_is_closed(self) -> "CommitmentExperienceTransitionDraft":
         _aware(self.due_at, field="commitment due_at")
@@ -312,13 +258,8 @@ class CommitmentExperienceTransitionDraft(_ExperienceDraftBase):
         ):
             raise ValueError("commitment release needs one offered head and reason")
         return self
-
-
 class MemorySalienceDraft(BaseModel):
-    """Character-authored salience; policy derives retrieval strength from it."""
-
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
     autobiographical_relevance_bp: int = Field(ge=0, le=10_000)
     relationship_relevance_bp: int = Field(ge=0, le=10_000)
     emotional_residue_bp: int = Field(ge=0, le=10_000)
@@ -327,7 +268,6 @@ class MemorySalienceDraft(BaseModel):
     novelty_bp: int = Field(ge=0, le=10_000)
     future_utility_bp: int = Field(ge=0, le=10_000)
     world_continuity_bp: int = Field(ge=0, le=10_000)
-
     @property
     def retrieval_strength_bp(self) -> int:
         weighted = (
@@ -341,8 +281,6 @@ class MemorySalienceDraft(BaseModel):
             + self.world_continuity_bp * 10
         )
         return weighted // 100
-
-
 class MemoryCandidateExperienceTransitionDraft(_ExperienceDraftBase):
     domain: Literal["memory_candidate"]
     operation: Literal["retain"]
@@ -362,14 +300,11 @@ class MemoryCandidateExperienceTransitionDraft(_ExperienceDraftBase):
         max_length=8,
     )
     salience: MemorySalienceDraft
-
     @model_validator(mode="after")
     def retention_reasons_are_unique(self) -> "MemoryCandidateExperienceTransitionDraft":
         if len(self.retention_rationales) != len(set(self.retention_rationales)):
             raise ValueError("memory retention rationales must be unique")
         return self
-
-
 ExperienceTransitionDraft = Annotated[
     GoalExperienceTransitionDraft
     | ThreadExperienceTransitionDraft
@@ -377,21 +312,15 @@ ExperienceTransitionDraft = Annotated[
     | MemoryCandidateExperienceTransitionDraft,
     Field(discriminator="domain"),
 ]
-
-
 class _GoalHeadCapability(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
     target_id: str
     entity_revision: int = Field(ge=1)
     status: Literal["active", "paused", "blocked"]
     authority_source_ref: str
     allowed_operations: tuple[Literal["pause", "resume", "abandon"], ...]
-
-
 class _ThreadHeadCapability(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
     target_id: str
     entity_revision: int = Field(ge=1)
     authority_source_ref: str
@@ -400,11 +329,8 @@ class _ThreadHeadCapability(BaseModel):
     due_at: datetime | None
     expires_at: datetime | None
     allowed_operations: tuple[Literal["update", "resolve", "cancel"], ...]
-
-
 class _CommitmentHeadCapability(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
     target_id: str
     entity_revision: int = Field(ge=1)
     authority_source_ref: str
@@ -412,21 +338,15 @@ class _CommitmentHeadCapability(BaseModel):
     due_at: datetime
     persistence: Literal["session", "durable"]
     allowed_operations: tuple[Literal["release"], ...] = ("release",)
-
-
 class _CommitmentThreadCapability(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
     thread_id: str
     entity_revision: int = Field(ge=1)
     authority_source_ref: str
     resolution_contract_ref: str
     privacy_class: PrivacyClass
-
-
 class _MemorySourceCapability(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
     source_token: str
     source_kind: Literal["fact", "experience", "terminal_thread"]
     source_id: str
@@ -436,13 +356,8 @@ class _MemorySourceCapability(BaseModel):
     authority_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     source_values_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     privacy_ceiling: PrivacyClass
-
-
 class ExperienceTransitionCapability(BaseModel):
-    """Typed capability offered to one exact Interior stimulus turn."""
-
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
     contract: Literal["character-interior-experience-transitions.1"] = (
         "character-interior-experience-transitions.1"
     )
@@ -457,17 +372,12 @@ class ExperienceTransitionCapability(BaseModel):
     commitment_open_threads: tuple[_CommitmentThreadCapability, ...] = ()
     commitment_heads: tuple[_CommitmentHeadCapability, ...] = ()
     memory_sources: tuple[_MemorySourceCapability, ...] = ()
-
     def model_view(self) -> dict[str, object]:
-        """Compact model view: identities/lifecycle only, no proof hashes."""
-
         value = self.model_dump(mode="json")
         for source in value["memory_sources"]:
             source.pop("authority_payload_hash", None)
             source.pop("source_values_hash", None)
         return value
-
-
 def _committed_authority(projection: object, event_ref: str) -> object | None:
     return next(
         (
@@ -477,8 +387,6 @@ def _committed_authority(projection: object, event_ref: str) -> object | None:
         ),
         None,
     )
-
-
 def _memory_source(
     *,
     projection: object,
@@ -488,7 +396,6 @@ def _memory_source(
     stimulus_authority = _committed_authority(projection, event_ref)
     if stimulus_authority is None:
         return None
-
     source_kind: Literal["fact", "experience", "terminal_thread"]
     source: object | None
     source = next(
@@ -540,11 +447,9 @@ def _memory_source(
             source = transition.values_after
             privacy = source.privacy_class
             source_authority_ref = transition.accepted_event_ref
-
     authority = _committed_authority(projection, source_authority_ref)
     if authority is None:
         return None
-
     entity_revision = (
         source.entity_revision if hasattr(source, "entity_revision") else transition.entity_revision
     )
@@ -582,20 +487,15 @@ def _memory_source(
         source_token="memory-source:" + _digest(material),
         **material,
     )
-
-
 def build_experience_transition_capability(
     *,
     projection: object,
     actor_ref: str,
     source_event: object,
 ) -> ExperienceTransitionCapability:
-    """Offer only heads and sources proven at ``projection``'s cursor."""
-
     source_ref = source_event.event_id
     if _committed_authority(projection, source_ref) is None:
         raise ValueError("experience transition source is not committed at this cursor")
-
     goals: list[_GoalHeadCapability] = []
     for item in getattr(projection, "goals", ()):
         if item.actor_ref != actor_ref or item.values.status not in {"active", "paused", "blocked"}:
@@ -618,7 +518,6 @@ def build_experience_transition_capability(
                 allowed_operations=allowed,
             )
         )
-
     threads: list[_ThreadHeadCapability] = []
     commitment_threads: list[_CommitmentThreadCapability] = []
     for item in getattr(projection, "threads", ()):
@@ -648,7 +547,6 @@ def build_experience_transition_capability(
                 privacy_class=item.values.privacy_class,
             )
         )
-
     commitments: list[_CommitmentHeadCapability] = []
     for item in getattr(projection, "commitments", ()):
         if item.values.owner_ref != actor_ref or item.values.status not in {"open", "due"}:
@@ -665,7 +563,6 @@ def build_experience_transition_capability(
                 persistence=item.values.persistence_level,
             )
         )
-
     memory = _memory_source(projection=projection, source_event=source_event)
     return ExperienceTransitionCapability(
         current_source_ref=source_ref,
@@ -678,19 +575,14 @@ def build_experience_transition_capability(
         commitment_heads=tuple(sorted(commitments, key=lambda item: item.target_id)[:16]),
         memory_sources=(() if memory is None else (memory,)),
     )
-
-
 def validate_experience_transition_draft(
     draft: ExperienceTransitionDraft,
     *,
     capability: ExperienceTransitionCapability,
 ) -> None:
-    """Reject stale, invented, or cross-capability material before any write."""
-
     selected = set(draft.source_refs)
     if capability.current_source_ref not in selected:
         raise ValueError("experience transition omitted its current stimulus authority")
-
     if isinstance(draft, GoalExperienceTransitionDraft):
         head = next(
             (item for item in capability.goal_heads if item.target_id == draft.target_id),
@@ -704,7 +596,6 @@ def validate_experience_transition_draft(
         ):
             raise ValueError("goal transition is outside the offered head capability")
         return
-
     if isinstance(draft, ThreadExperienceTransitionDraft):
         if draft.operation == "open":
             if not capability.thread_open_available or selected != {capability.current_source_ref}:
@@ -722,7 +613,6 @@ def validate_experience_transition_draft(
         ):
             raise ValueError("thread transition is outside the offered head capability")
         return
-
     if isinstance(draft, CommitmentExperienceTransitionDraft):
         if draft.operation == "open":
             thread = next(
@@ -759,7 +649,6 @@ def validate_experience_transition_draft(
         ):
             raise ValueError("commitment release is outside the offered head capability")
         return
-
     source = next(
         (item for item in capability.memory_sources if item.source_token == draft.source_token),
         None,
@@ -769,16 +658,12 @@ def validate_experience_transition_draft(
         source.authority_event_ref,
     }:
         raise ValueError("memory retention source is not an offered authority")
-
-
 def _binding(*, object_ref: str, schema: str, material: object) -> dict[str, object]:
     return {
         "object_ref": object_ref,
         "schema_version": schema,
         "payload_hash": "sha256:" + _digest(material),
     }
-
-
 def materialize_experience_transition_change(
     draft: ExperienceTransitionDraft,
     *,
@@ -786,8 +671,6 @@ def materialize_experience_transition_change(
     projection: object,
     identity: str,
 ) -> TypedChange:
-    """Materialize one validated choice into the existing typed envelope."""
-
     validate_experience_transition_draft(draft, capability=capability)
     change_id = f"change:character-interior:experience:{draft.domain}:{identity}"
     if isinstance(draft, GoalExperienceTransitionDraft):
@@ -850,7 +733,6 @@ def materialize_experience_transition_change(
                 },
             ),
         )
-
     if isinstance(draft, ThreadExperienceTransitionDraft):
         current = (
             next(item for item in projection.threads if item.thread_id == draft.target_id)
@@ -908,7 +790,6 @@ def materialize_experience_transition_change(
                 },
             ),
         )
-
     if isinstance(draft, CommitmentExperienceTransitionDraft):
         current = (
             next(item for item in projection.commitments if item.commitment_id == draft.target_id)
@@ -945,7 +826,6 @@ def materialize_experience_transition_change(
                 },
             ),
         )
-
     source = next(
         item for item in capability.memory_sources if item.source_token == draft.source_token
     )
@@ -995,8 +875,6 @@ def materialize_experience_transition_change(
             },
         ),
     )
-
-
 _LIVE_EXPERIENCE_KINDS = frozenset(
     {
         "v2_goal_transition",
@@ -1007,16 +885,12 @@ _LIVE_EXPERIENCE_KINDS = frozenset(
 )
 _THREAD_POLICY_REFS = ("policy:thread-v1",)
 _COMMITMENT_POLICY_REFS = ("policy:commitment-v1",)
-
-
 def _projection_cursor(projection: object) -> ProjectionCursor:
     return ProjectionCursor(
         world_revision=projection.world_revision,
         deliberation_revision=projection.deliberation_revision,
         ledger_sequence=projection.ledger_sequence,
     )
-
-
 class ExperienceTransitionSettlementResult(FrozenModel):
     status: Literal["no_change", "accepted", "expired"]
     source_proposal_id: str
@@ -1024,8 +898,6 @@ class ExperienceTransitionSettlementResult(FrozenModel):
     mutation_event_ref: str | None = None
     outcome_code: Literal["thread_intent_expired"] | None = None
     replayed: bool = False
-
-
 @dataclass(frozen=True, slots=True)
 class _CompiledExperienceAuthority:
     proposal: object
@@ -1036,18 +908,7 @@ class _CompiledExperienceAuthority:
     mutation_event_id: str
     proposal_id: str
     acceptance_id: str
-
-
 class ExperienceTransitionSettlement:
-    """Settle one model-authored long-horizon choice through typed authority.
-
-    This adapter never chooses an operation or fills missing character text.
-    It only translates the complete, source-closed ``TypedChange`` into the
-    existing Goal/Thread/Commitment/Memory proposal contracts.  Proposal and
-    accepted mutation remain separate commits, and every identity is stable
-    across restart.
-    """
-
     def __init__(
         self,
         *,
@@ -1062,11 +923,9 @@ class ExperienceTransitionSettlement:
         self._owner_id = owner_id
         self._companion_actor_ref = companion_actor_ref
         self._source = source
-
     @property
     def ledger(self) -> object:
         return self._ledger
-
     async def process(
         self,
         *,
@@ -1082,11 +941,9 @@ class ExperienceTransitionSettlement:
                 proposal_id=proposal_id,
                 source_event=source_event,
             )
-
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(run)
         return run()
-
     def is_pending(
         self,
         *,
@@ -1103,12 +960,6 @@ class ExperienceTransitionSettlement:
                 source_event=source_event,
             )
         except ValueError:
-            # A proposal whose authored audit is absent from the pinned
-            # cursor cannot be proven pending.  Treating it as not-pending
-            # lets the stimulus lane move on instead of re-raising on the
-            # same stale process every scheduler pass (observed as an
-            # unbounded error loop after bundle migration).  The immutable
-            # _process path still fails closed on the same condition.
             _LOG.warning(
                 "experience settlement source audit is unavailable; "
                 "treating proposal %s as not pending",
@@ -1122,13 +973,7 @@ class ExperienceTransitionSettlement:
         if self._thread_intent_expired(projection=projection, change=change):
             return False
         return not self._accepted_change(projection, change=change)
-
     def is_pending_in_projection(self, *, projection, audit, source_event) -> bool:
-        """Select recovery work without replaying its historical projection.
-
-        Selection grants no execution permission; _process still pins and
-        authenticates the original proposal before any mutation.
-        """
         if audit not in projection.proposal_audits:
             raise ValueError("experience recovery audit is not in the projection")
         if audit.trigger_ref != source_event.event_id:
@@ -1142,7 +987,6 @@ class ExperienceTransitionSettlement:
             return True  # The full processing path diagnoses malformed audits.
         return any(not self._thread_intent_expired(projection=projection, change=c)
                    and not self._accepted_change(projection, change=c) for c in changes)
-
     def _process(
         self,
         *,
@@ -1174,16 +1018,11 @@ class ExperienceTransitionSettlement:
                 replayed=True,
             )
         if self._thread_intent_expired(projection=projected, change=change):
-            # The original role-authored time window is now closed. Treating
-            # that immutable choice as a compile error caused the same
-            # trigger to fail and retry forever. It is a completed, explicit
-            # no-op: do not invent a fresh due window or reopen the choice.
             return ExperienceTransitionSettlementResult(
                 status="expired",
                 source_proposal_id=proposal_id,
                 outcome_code="thread_intent_expired",
             )
-
         for _attempt in range(8):
             projected = self._ledger.project()
             accepted = self._accepted_change(projected, change=change)
@@ -1227,7 +1066,6 @@ class ExperienceTransitionSettlement:
                     continue
             elif located[0] != proposal_event:
                 raise ValueError("experience typed proposal identity has conflicting bytes")
-
             projected = self._ledger.project()
             accepted = self._accepted_change(projected, change=change)
             if accepted is not None:
@@ -1246,7 +1084,6 @@ class ExperienceTransitionSettlement:
                     projection=projected,
                 )
                 continue
-
             acceptance_event, mutation_event = self._accepted_events(
                 compiled=compiled,
                 source_event=source_event,
@@ -1268,11 +1105,8 @@ class ExperienceTransitionSettlement:
                 mutation_event_ref=compiled.mutation_event_id,
             )
         raise ConcurrencyConflict("experience settlement exhausted bounded CAS retries")
-
     @staticmethod
     def _thread_intent_expired(*, projection: object, change: TypedChange) -> bool:
-        """Whether an authored open/update Thread window has already closed."""
-
         if change.kind != "thread_transition" or change.transition not in {"open", "update"}:
             return False
         try:
@@ -1286,7 +1120,6 @@ class ExperienceTransitionSettlement:
             deadline is not None and deadline <= logical_time
             for deadline in (intent.due, intent.expires_at)
         )
-
     def _authored_change(
         self,
         *,
@@ -1317,7 +1150,6 @@ class ExperienceTransitionSettlement:
         if len(changes) > 1:
             raise ValueError("one Interior experience authored multiple durable directions")
         return audit, proposal, (changes[0] if changes else None)
-
     @staticmethod
     def _accepted_change(
         projection: object,
@@ -1343,7 +1175,6 @@ class ExperienceTransitionSettlement:
             )
             return proposal_id, transition.accepted_event_ref
         return None
-
     def _compile(
         self,
         *,
@@ -1410,7 +1241,6 @@ class ExperienceTransitionSettlement:
             proposal_id=ids["proposal_id"],
             acceptance_id=ids["acceptance_id"],
         )
-
     @staticmethod
     def _selected_evidence(
         *,
@@ -1432,7 +1262,6 @@ class ExperienceTransitionSettlement:
             )
             for ref in change.evidence_refs
         )
-
     @staticmethod
     def _merge_evidence(
         inherited: tuple[EvidenceRef, ...],
@@ -1446,14 +1275,8 @@ class ExperienceTransitionSettlement:
             seen.add(item.ref_id)
             merged.append(item)
         return tuple(merged)
-
     def _compile_goal(self, **_: object) -> tuple[object, object, str]:
-        # GoalAuthority carries a richer internal-intention/content contract
-        # than the legacy envelope.  Until that complete author is wired, a
-        # Goal choice remains retryable and cannot be turned into a guessed
-        # after-image by this mechanical settlement adapter.
         raise ValueError("v2 Goal lifecycle content authority is unavailable")
-
     def _compile_thread(
         self,
         *,
@@ -1552,7 +1375,6 @@ class ExperienceTransitionSettlement:
                 raise ValueError("unsupported CharacterInterior thread transition")
             opened_at = current.opened_at
             before = current
-
         origin = ThreadOrigin(
             change_id=change.change_id,
             transition_id=ids["transition_id"],
@@ -1610,7 +1432,6 @@ class ExperienceTransitionSettlement:
             ),
         )
         return proposal, mutation, event_type
-
     def _compile_commitment(
         self,
         *,
@@ -1696,7 +1517,6 @@ class ExperienceTransitionSettlement:
             event_type = "PrivateCommitmentReleased"
         else:
             raise ValueError("unsupported CharacterInterior commitment transition")
-
         origin = CommitmentOrigin(
             change_id=change.change_id,
             transition_id=ids["transition_id"],
@@ -1756,7 +1576,6 @@ class ExperienceTransitionSettlement:
             ),
         )
         return proposal, mutation, event_type
-
     def _compile_memory(
         self,
         *,
@@ -1883,7 +1702,6 @@ class ExperienceTransitionSettlement:
             ),
         )
         return proposal, mutation, event_type
-
     def _world_event(
         self,
         *,
@@ -1915,7 +1733,6 @@ class ExperienceTransitionSettlement:
             or "world-v2:character-interior:experience:" + _digest([event_type, payload]),
             payload=payload,
         )
-
     def _proposal_event(
         self,
         *,
@@ -1932,7 +1749,6 @@ class ExperienceTransitionSettlement:
             logical_time=logical_time,
             causation_id=audit_event_ref,
         )
-
     def _accepted_events(
         self,
         *,
@@ -1965,7 +1781,6 @@ class ExperienceTransitionSettlement:
             causation_id=acceptance.event_id,
         )
         return acceptance, mutation
-
     def _record_stale_if_needed(
         self,
         *,
@@ -2007,8 +1822,6 @@ class ExperienceTransitionSettlement:
             )
         except ConcurrencyConflict:
             return
-
-
 __all__ = [
     "CommitmentExperienceTransitionDraft",
     "ExperienceTransitionCapability",

@@ -1,11 +1,7 @@
-"""Initial plan opportunities use real clocks and never imply life outcomes."""
-
 from __future__ import annotations
-
 from datetime import timedelta
 import hashlib
 import json
-
 from .chat_life_intent_runtime import (
     PLAN_PREFIX,
     derive_chat_life_plan,
@@ -24,10 +20,7 @@ from .world_life_intent_runtime import (
     derive_world_life_plan,
     validate_world_life_plan_event,
 )
-
 SOURCE = "world-v2:chat-life-plan-consideration"
-
-
 def _plan_source(plan_id):
     from .world_plan_management import ROLE_PLAN_PREFIX, ROLE_EVENT_PREFIX, _reader_origin, derive_replacement, validate_role_replacement
     if plan_id.startswith(ROLE_PLAN_PREFIX):
@@ -43,18 +36,12 @@ def _plan_source(plan_id):
     if plan_id.startswith(PLAN_PREFIX):
         return PLAN_PREFIX, "event:chat-life-intent:", "chat_intent_origin", derive_chat_life_plan, validate_chat_life_plan_event
     return None
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 def consideration_id(plan_event_ref: str, attempt_ordinal: int) -> str:
     return "event:chat-life-plan-consideration:" + _digest([plan_event_ref, attempt_ordinal])
-
-
 def _next_opportunity(state, *, plan_id: str, initial_due):
     previous = tuple(
         x for x in state.chat_life_plan_considerations if x.opportunity.plan_id == plan_id
@@ -64,8 +51,6 @@ def _next_opportunity(state, *, plan_id: str, initial_due):
     if previous[-1].terminal:
         return None
     return previous[-1].opportunity.attempt_ordinal + 1, previous[-1].next_retry_at
-
-
 def _completion_fields(*, state, opportunity, status, recorded_at):
     if status != "technical_failure":
         return dict(terminal=True, terminal_reason="role_decision", next_retry_at=None)
@@ -76,8 +61,6 @@ def _completion_fields(*, state, opportunity, status, recorded_at):
     if retry_at >= plan.scheduled_window.closes_at:
         return dict(terminal=True, terminal_reason="window_expired", next_retry_at=None)
     return dict(terminal=False, terminal_reason=None, next_retry_at=retry_at)
-
-
 def opportunity_from_state(
     state, *, world_id: str, opportunity: ChatLifePlanOpportunity
 ) -> ChatLifePlanOpportunity:
@@ -126,8 +109,6 @@ def opportunity_from_state(
         due_at=due_at,
         attempt_ordinal=ordinal,
     )
-
-
 def pending_opportunities(
     ledger, *, owner_actor_ref: str, projection=None
 ) -> tuple[ChatLifePlanOpportunity, ...]:
@@ -144,7 +125,6 @@ def pending_opportunities(
             or plan.status != "planned"
         ):
             continue
-        # A closed window belongs to the existing abandon/close opportunity.
         if (
             projection.logical_time is None
             or plan.scheduled_window.closes_at <= projection.logical_time
@@ -175,8 +155,6 @@ def pending_opportunities(
             )
         )
     return tuple(sorted(pending, key=lambda x: (x.due_at, x.plan_event_ref)))
-
-
 def reduce_consideration(state, event: WorldEvent):
     value = ChatLifePlanConsideration.model_validate_json(event.payload_json)
     expected = opportunity_from_state(state, world_id=event.world_id, opportunity=value.opportunity)
@@ -244,9 +222,7 @@ def reduce_consideration(state, event: WorldEvent):
         from .character_interior.audit import recorded_character_interior_model_result
         from .character_interior.contracts import InnerDecision
         from .character_interior.run_result import CausalOpportunityRuntime
-
         from .projection_lookup import lookup_first
-
         result = InnerDecision.model_validate_json(value.character_decision_json)
         decision = result.decision
         source_refs = tuple(sorted((clock.event_id, expected.plan_event_ref)))
@@ -318,7 +294,6 @@ def reduce_consideration(state, event: WorldEvent):
             raise ValueError("chat_life_plan.role_result_mismatch")
         if value.status == "selected":
             from .activity_lifecycle_contract import ActivityLifecycleProposalRecordedPayload
-
             proposal = ActivityLifecycleProposalRecordedPayload.model_validate_json(
                 value.lifecycle_proposal_json or "{}"
             )
@@ -340,8 +315,6 @@ def reduce_consideration(state, event: WorldEvent):
     return state.model_copy(
         update={"chat_life_plan_considerations": (*state.chat_life_plan_considerations, value)}
     )
-
-
 def record_consideration(
     *,
     ledger,

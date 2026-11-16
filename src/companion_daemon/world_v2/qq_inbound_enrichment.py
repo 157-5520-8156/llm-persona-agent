@@ -1,13 +1,4 @@
-"""Unified inbound private QQ enrichment for voice, forwards, videos, files, and Bilibili links.
-
-Both the live OneBot webhook ingress (`qq_c2c_onebot_app.py`) and startup
-history backfill (`qq_history_backfill.py`) call `enrich_inbound_qq_fragment`
-so all private-chat interaction modalities are expanded deterministically before
-debounced batching, without duplicating code or fabricating unread content.
-"""
-
 from __future__ import annotations
-
 import asyncio
 import base64
 from dataclasses import replace
@@ -20,12 +11,9 @@ import re
 from typing import Any, Awaitable, Callable, Mapping
 import xml.etree.ElementTree as ET
 import zipfile
-
 import httpx
-
 from companion_daemon.config import Settings, get_settings
 from companion_daemon.onebot_adapter import get_onebot_file, get_onebot_forward_msg
-
 from .external_world_perception.bilibili import enrich_qq_fragment_with_bilibili_video
 from .qq_ingress_policy import format_onebot_segments_summary, onebot_attachment_ref
 from .qq_voice import enrich_qq_fragment_with_voice_message
@@ -35,9 +23,7 @@ from .video_understanding import (
     extract_video_storyboard_sync,
     remux_or_transcode_video_clip_sync,
 )
-
 _LOG = logging.getLogger(__name__)
-
 _FORWARD_MAX_DEPTH = 2
 _FORWARD_MAX_MESSAGES = 18
 _FORWARD_MAX_CHARS = 1200
@@ -62,8 +48,6 @@ _IMAGE_MIME_BY_EXT = {
 }
 _INBOUND_VIDEO_CACHE_DIR = Path("data/attachments/qq-inbound-video")
 _INBOUND_FILE_CACHE_DIR = Path("data/attachments/qq-inbound-file")
-
-
 def _extract_segments_by_type(
     raw_event: Mapping[str, Any] | None, target_type: str
 ) -> list[dict[str, Any]]:
@@ -78,8 +62,6 @@ def _extract_segments_by_type(
             data = seg.get("data")
             found.append(dict(data) if isinstance(data, Mapping) else {})
     return found
-
-
 def _append_fragment_text(fragment: Any, addition: str) -> Any:
     clean_add = addition.strip()
     if not clean_add:
@@ -92,8 +74,6 @@ def _append_fragment_text(fragment: Any, addition: str) -> Any:
     shape = getattr(fragment, "content_shape", "text")
     new_shape = "mixed" if shape == "attachment" else shape
     return replace(fragment, text=combined, content_shape=new_shape)
-
-
 def _format_size_human(size_bytes: int | None) -> str:
     if size_bytes is None or size_bytes <= 0:
         return "大小未知"
@@ -102,8 +82,6 @@ def _format_size_human(size_bytes: int | None) -> str:
     if size_bytes < 1024 * 1024:
         return f"{size_bytes / 1024:.1f} KB"
     return f"{size_bytes / (1024 * 1024):.1f} MB"
-
-
 def _parse_int_size(value: object) -> int | None:
     if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
         return int(value)
@@ -111,10 +89,7 @@ def _parse_int_size(value: object) -> int | None:
         parsed = int(value.strip())
         return parsed if parsed > 0 else None
     return None
-
-
 def _cq_string_to_readable(raw_text: str) -> str:
-    # Strip verbose CQ parameter tails inside nested string forward nodes cleanly.
     def _replace_cq(match: re.Match[str]) -> str:
         cq_type = match.group(1).lower()
         mapping = {
@@ -127,10 +102,7 @@ def _cq_string_to_readable(raw_text: str) -> str:
             "forward": "[合并转发]",
         }
         return mapping.get(cq_type, f"[{cq_type}]")
-
     return re.sub(r"\[CQ:([a-zA-Z0-9_]+)(?:,[^\]]*)?\]", _replace_cq, raw_text).strip()
-
-
 async def _expand_forward_bundle(
     *,
     forward_id: str,
@@ -154,7 +126,6 @@ async def _expand_forward_bundle(
     raw_nodes = data.get("messages") or data.get("message") or []
     if not isinstance(raw_nodes, list) or not raw_nodes:
         return []
-
     lines: list[str] = []
     for node in raw_nodes[:_FORWARD_MAX_MESSAGES]:
         if not isinstance(node, Mapping):
@@ -170,7 +141,6 @@ async def _expand_forward_bundle(
             or payload.get("user_id")
             or "成员"
         ).strip()[:28]
-
         body_obj = payload.get("content")
         if body_obj is None:
             body_obj = payload.get("message")
@@ -193,11 +163,9 @@ async def _expand_forward_bundle(
             body_text = format_onebot_segments_summary([body_obj])
         elif isinstance(body_obj, str):
             body_text = _cq_string_to_readable(body_obj)
-
         if body_text:
             indent = "  " * depth
             lines.append(f"{indent}- {sender_name}：{body_text[:240]}")
-
         for sub_id in nested_ids[:2]:
             nested_lines = await _expand_forward_bundle(
                 forward_id=sub_id,
@@ -208,15 +176,12 @@ async def _expand_forward_bundle(
             )
             lines.extend(nested_lines[:6])
     return lines
-
-
 def _extract_forward_ids_from_event(raw_event: Mapping[str, Any] | None) -> list[str]:
     ids: list[str] = []
     for seg in _extract_segments_by_type(raw_event, "forward"):
         fid = str(seg.get("id") or seg.get("resid") or seg.get("file_name") or "").strip()
         if fid and fid not in ids:
             ids.append(fid)
-    # Also inspect multimsg JSON cards carrying resid when NapCat wraps forwards as JSON.
     for seg in _extract_segments_by_type(raw_event, "json"):
         raw = seg.get("data")
         parsed: dict[str, Any] | None = None
@@ -236,8 +201,6 @@ def _extract_forward_ids_from_event(raw_event: Mapping[str, Any] | None) -> list
             if resid and resid not in ids:
                 ids.append(resid)
     return ids[:3]
-
-
 async def _enrich_forward_messages(
     fragment: Any,
     *,
@@ -281,8 +244,6 @@ async def _enrich_forward_messages(
         updated_text = updated_text.replace("[QQ合并转发聊天记录]", expanded, 1)
         return replace(fragment, text=updated_text[:12_000])
     return _append_fragment_text(fragment, expanded)
-
-
 async def _resolve_onebot_media_bytes(
     *,
     seg_data: Mapping[str, Any],
@@ -292,16 +253,12 @@ async def _resolve_onebot_media_bytes(
     file_fetcher: Callable[..., Awaitable[dict[str, Any]]] | None,
     max_bytes: int,
 ) -> tuple[bytes | None, Path | None, str]:
-    """Resolve raw bytes or local path from OneBot file/video segment data."""
-
     raw_file = str(seg_data.get("file") or "").strip()
     file_id = str(seg_data.get("file_id") or "").strip()
     url = str(seg_data.get("url") or "").strip()
     display_name = str(
         seg_data.get("name") or seg_data.get("file_name") or (Path(raw_file).name if raw_file else "")
     ).strip()
-
-    # 1. Existing direct local file path on host.
     if raw_file:
         local_candidate = Path(raw_file)
         try:
@@ -309,8 +266,6 @@ async def _resolve_onebot_media_bytes(
                 return local_candidate.read_bytes(), local_candidate, display_name or local_candidate.name
         except OSError:
             pass
-
-    # 2. OneBot get_file endpoint (NapCat resolves local cache path, base64, or temp URL).
     resolved: dict[str, Any] = {}
     if file_fetcher is not None:
         try:
@@ -327,7 +282,6 @@ async def _resolve_onebot_media_bytes(
             )
         except Exception:
             resolved = {}
-
     if isinstance(resolved, Mapping):
         display_name = display_name or str(resolved.get("file_name") or "").strip()
         resolved_b64 = str(resolved.get("base64") or "").strip()
@@ -349,8 +303,6 @@ async def _resolve_onebot_media_bytes(
         resolved_url = str(resolved.get("url") or "").strip()
         if resolved_url.startswith(("http://", "https://")):
             url = resolved_url
-
-    # 3. Direct HTTP(S) download with strict size cap.
     if url.startswith(("http://", "https://")):
         try:
             async with http_client.stream("GET", url, timeout=20.0, follow_redirects=True) as resp:
@@ -364,10 +316,7 @@ async def _resolve_onebot_media_bytes(
                         return bytes(buf), None, display_name
         except Exception:
             _LOG.debug("Failed downloading QQ attachment URL", exc_info=True)
-
     return None, None, display_name
-
-
 def _read_disk_summary_cache(cache_dir: Path, key: str) -> str | None:
     safe_key = hashlib.sha256(key.encode("utf-8")).hexdigest()[:32]
     path = cache_dir / f"{safe_key}.txt"
@@ -378,8 +327,6 @@ def _read_disk_summary_cache(cache_dir: Path, key: str) -> str | None:
     except Exception:
         pass
     return None
-
-
 def _write_disk_summary_cache(cache_dir: Path, key: str, summary: str) -> None:
     if not summary.strip():
         return
@@ -389,8 +336,6 @@ def _write_disk_summary_cache(cache_dir: Path, key: str, summary: str) -> None:
         (cache_dir / f"{safe_key}.txt").write_text(summary.strip(), encoding="utf-8")
     except Exception:
         pass
-
-
 async def _enrich_inbound_videos(
     fragment: Any,
     *,
@@ -407,7 +352,6 @@ async def _enrich_inbound_videos(
     videos = _extract_segments_by_type(raw_event, "video")
     if not videos:
         return fragment
-
     summaries: list[str] = []
     for seg_data in videos[:2]:
         cache_key = onebot_attachment_ref("video", seg_data)
@@ -415,7 +359,6 @@ async def _enrich_inbound_videos(
         if cached:
             summaries.append(f"【对方发来一段QQ短视频：{cached}】")
             continue
-
         raw_bytes, local_path, display_name = await _resolve_onebot_media_bytes(
             seg_data=seg_data,
             api_url=api_url,
@@ -432,7 +375,6 @@ async def _enrich_inbound_videos(
             if cached_by_hash:
                 summaries.append(f"【对方发来一段QQ短视频：{cached_by_hash}】")
                 continue
-
         video_summary: str | None = None
         if raw_bytes is not None and qwen_api_key:
             media_input: bytes | Path = local_path if local_path is not None else raw_bytes
@@ -473,12 +415,9 @@ async def _enrich_inbound_videos(
             summaries.append(
                 f"【对方发来一段QQ短视频{name_part}；未能获取到可播放画面内容】"
             )
-
     if not summaries:
         return fragment
     return _append_fragment_text(fragment, "\n".join(summaries))
-
-
 def _decode_text_bytes(raw_bytes: bytes) -> str | None:
     if len(raw_bytes) > 512 * 1024:
         raw_bytes = raw_bytes[: 512 * 1024]
@@ -493,8 +432,6 @@ def _decode_text_bytes(raw_bytes: bytes) -> str | None:
         except UnicodeDecodeError:
             continue
     return None
-
-
 def _extract_docx_text_sync(raw_bytes: bytes) -> str | None:
     if len(raw_bytes) > 6 * 1024 * 1024:
         return None
@@ -525,8 +462,6 @@ def _extract_docx_text_sync(raw_bytes: bytes) -> str | None:
         return joined[:1200] if joined else None
     except Exception:
         return None
-
-
 def _extract_zip_manifest_sync(raw_bytes: bytes) -> str | None:
     try:
         with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
@@ -536,8 +471,6 @@ def _extract_zip_manifest_sync(raw_bytes: bytes) -> str | None:
         return ", ".join(names[:10])[:400]
     except Exception:
         return None
-
-
 async def _enrich_inbound_files(
     fragment: Any,
     *,
@@ -554,7 +487,6 @@ async def _enrich_inbound_files(
     files = _extract_segments_by_type(raw_event, "file")
     if not files:
         return fragment
-
     summaries: list[str] = []
     for seg_data in files[:2]:
         raw_bytes, _local_path, display_name = await _resolve_onebot_media_bytes(
@@ -574,13 +506,11 @@ async def _enrich_inbound_files(
             size_val = len(raw_bytes)
         size_label = _format_size_human(size_val)
         ext = Path(fname).suffix.lower()
-
         if raw_bytes is None:
             summaries.append(
                 f"【对方发来文件《{fname}》（{size_label}）；当前仅收到文件元数据，未能拉取文件内容】"
             )
             continue
-
         if ext in _IMAGE_MIME_BY_EXT and qwen_api_key and len(raw_bytes) <= 4 * 1024 * 1024:
             mime = _IMAGE_MIME_BY_EXT[ext]
             data_url = f"data:{mime};base64,{base64.b64encode(raw_bytes).decode('ascii')}"
@@ -599,7 +529,6 @@ async def _enrich_inbound_files(
                     f"【对方发来图片文件《{fname}》（{size_label}），画面内容：{cached_img}】"
                 )
                 continue
-
         if ext == ".docx":
             docx_text = await asyncio.to_thread(_extract_docx_text_sync, raw_bytes)
             if docx_text:
@@ -607,7 +536,6 @@ async def _enrich_inbound_files(
                     f"【对方发来文件《{fname}》（{size_label}），正文摘录：\n{docx_text}】"
                 )
                 continue
-
         if ext == ".zip":
             listing = await asyncio.to_thread(_extract_zip_manifest_sync, raw_bytes)
             if listing:
@@ -615,7 +543,6 @@ async def _enrich_inbound_files(
                     f"【对方发来压缩包《{fname}》（{size_label}），内含文件：{listing}】"
                 )
                 continue
-
         if ext in _TEXT_FILE_EXTENSIONS or (not ext and len(raw_bytes) <= 256 * 1024):
             decoded_txt = _decode_text_bytes(raw_bytes)
             if decoded_txt:
@@ -626,17 +553,13 @@ async def _enrich_inbound_files(
             if decoded_txt == "":
                 summaries.append(f"【对方发来空文件《{fname}》（0 B）】")
                 continue
-
         ext_label = ext or "二进制"
         summaries.append(
             f"【对方发来文件《{fname}》（{size_label}，{ext_label}格式）；已收到文件，当前未直接解析该格式正文】"
         )
-
     if not summaries:
         return fragment
     return _append_fragment_text(fragment, "\n".join(summaries))
-
-
 async def enrich_inbound_qq_fragment(
     fragment: Any,
     *,
@@ -646,21 +569,16 @@ async def enrich_inbound_qq_fragment(
     forward_fetcher: Callable[..., Awaitable[dict[str, Any]]] | None = None,
     file_fetcher: Callable[..., Awaitable[dict[str, Any]]] | None = None,
 ) -> Any:
-    """Enrich one private-chat QQIngressFragment across voice, forwards, video, file, and Bilibili."""
-
     cfg = settings or get_settings()
     api_url = str(getattr(cfg, "napcat_api_url", "") or "").strip()
     access_token = getattr(cfg, "napcat_access_token", None)
     qwen_api_key = str(getattr(cfg, "qwen_api_key", "") or "").strip()
-
-    # 1. Voice message transcription + prosody hint.
     fragment = await enrich_qq_fragment_with_voice_message(
         fragment,
         raw_event=raw_event,
         settings=cfg,
         http_client=http_client,
     )
-
     async def _run_enrichments(client: httpx.AsyncClient) -> Any:
         current = fragment
         current = await _enrich_forward_messages(
@@ -694,13 +612,10 @@ async def enrich_inbound_qq_fragment(
             vision_api_key=qwen_api_key or None,
         )
         return current
-
     if http_client is not None:
         return await _run_enrichments(http_client)
     async with httpx.AsyncClient(trust_env=False) as client:
         return await _run_enrichments(client)
-
-
 __all__ = [
     "enrich_inbound_qq_fragment",
 ]

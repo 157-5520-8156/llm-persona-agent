@@ -1,15 +1,9 @@
-"""Validation for the machine-readable world mechanism closure catalog."""
-
 from __future__ import annotations
-
 import ast
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-
 import yaml
-
-
 ACTION_TERMINAL_STATES = frozenset(
     {"delivered", "failed", "cancelled", "expired", "unknown"}
 )
@@ -29,26 +23,18 @@ _REQUIRED_FIELDS = (
     "tests",
 )
 _V2_REQUIRED_FIELDS = ("phase", "runtime_activation", "limitations")
-
-
 class CatalogValidationError(ValueError):
     """Raised when catalog evidence is malformed or cannot be located."""
-
-
 @dataclass(frozen=True)
 class CatalogVerificationReport:
     schema_version: int
     mechanism_count: int
     errors: tuple[str, ...]
-
-
 def verify_mechanism_catalog(
     catalog_path: Path,
     *,
     repo_root: Path,
 ) -> CatalogVerificationReport:
-    """Verify catalog shape and that file/test evidence exists in this checkout."""
-
     raw = yaml.safe_load(catalog_path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise CatalogValidationError("catalog root must be a mapping")
@@ -58,7 +44,6 @@ def verify_mechanism_catalog(
     mechanisms = raw.get("mechanisms")
     if not isinstance(mechanisms, list) or not mechanisms:
         raise CatalogValidationError("mechanisms must be a non-empty list")
-
     errors: list[str] = []
     if schema_version == 2:
         _verify_v2_runtime_authority(raw, errors)
@@ -92,7 +77,6 @@ def verify_mechanism_catalog(
             errors.append(f"duplicate mechanism id: {mechanism_id}")
         seen_ids.add(str(mechanism_id))
         label = str(mechanism_id)
-
         status = mechanism.get("status")
         if status not in MECHANISM_STATUSES:
             errors.append(f"{label}.status must be one of {sorted(MECHANISM_STATUSES)}")
@@ -104,7 +88,6 @@ def verify_mechanism_catalog(
                 errors.append(f"{label}.{field} entries must be non-empty strings")
         if schema_version == 2:
             _verify_v2_mechanism_fields(mechanism, label=label, errors=errors)
-
         actions = _string_list(mechanism.get("actions"))
         terminal_states = set(_string_list(mechanism.get("terminal_states")))
         if status == "closed" and actions and terminal_states != ACTION_TERMINAL_STATES:
@@ -112,7 +95,6 @@ def verify_mechanism_catalog(
                 f"{label}.terminal_states must contain exactly "
                 f"{sorted(ACTION_TERMINAL_STATES)} for a closed action mechanism"
             )
-
         if status != "deferred":
             for field in (
                 "sources",
@@ -122,14 +104,12 @@ def verify_mechanism_catalog(
             ):
                 if not _string_list(mechanism.get(field)):
                     errors.append(f"{label}.{field} must not be empty when status={status}")
-
         events = _string_list(mechanism.get("events"))
         reducers = _string_list(mechanism.get("reducers"))
         if status in {"closed", "partial"} and not events:
             errors.append(f"{label}.events must not be empty when status={status}")
         if events and not reducers:
             errors.append(f"{label}.reducers must not be empty when events are declared")
-
         reducer_consumption: set[str] = set()
         for reducer in reducers:
             reducer_path, separator, reducer_scope = reducer.partition("::")
@@ -149,13 +129,6 @@ def verify_mechanism_catalog(
                 reducer_consumption.update(_consumed_event_names(reducer_node))
         for event_name in events:
             if schema_version == 2:
-                # V2 reducers are registered through a catalog and several
-                # event families are expanded from typed payload registries.
-                # The v1 AST heuristic (a direct `event_type ==` comparison
-                # plus a tuple literal emission) would incorrectly call those
-                # live paths absent.  Require the event to be present in the
-                # installed v2 source artifact instead; individual evidence
-                # tests remain mandatory per mechanism.
                 if event_name not in v2_event_literals:
                     errors.append(f"{label}.events {event_name} is not present in world_v2 source")
             else:
@@ -167,14 +140,12 @@ def verify_mechanism_catalog(
                     errors.append(f"{label}.events {event_name} has no production emission")
         for node_id in _string_list(mechanism.get("tests")):
             _verify_test_node(label, node_id, repo_root, errors)
-
     _verify_world_only_scopes(
         world_only_scopes,
         legacy_behavior_writers=legacy_behavior_writers,
         repo_root=repo_root,
         errors=errors,
     )
-
     if errors:
         raise CatalogValidationError("; ".join(errors))
     return CatalogVerificationReport(
@@ -182,25 +153,11 @@ def verify_mechanism_catalog(
         mechanism_count=len(mechanisms),
         errors=(),
     )
-
-
 def _string_list(value: Any) -> list[str]:
     if not isinstance(value, list):
         return []
     return [item for item in value if isinstance(item, str) and item.strip()]
-
-
 def _verify_v2_runtime_authority(raw: dict[str, Any], errors: list[str]) -> None:
-    """Require the deployment caveats that make a v2 closure catalog honest.
-
-    Version 1 catalogs only proved that a list of old-world mechanisms named
-    files and tests.  A v2 catalog must additionally state which runtime owns
-    routed writes and whether its evidence is production, harness-only, or
-    still external.  This is deliberately metadata validation: it prevents a
-    mechanically green catalog from silently becoming a product-completion
-    claim.
-    """
-
     authority = raw.get("runtime_authority")
     if not isinstance(authority, dict):
         errors.append("catalog.runtime_authority must be a mapping for schema_version=2")
@@ -220,8 +177,6 @@ def _verify_v2_runtime_authority(raw: dict[str, Any], errors: list[str]) -> None
     for field in ("legacy_status", "external_evidence"):
         if not isinstance(authority.get(field), str) or not authority[field].strip():
             errors.append(f"catalog.runtime_authority.{field} must be a non-empty string")
-
-
 def _verify_v2_mechanism_fields(
     mechanism: dict[str, Any], *, label: str, errors: list[str]
 ) -> None:
@@ -241,8 +196,6 @@ def _verify_v2_mechanism_fields(
         errors.append(f"{label}.limitations must be a non-empty list")
     elif any(not isinstance(item, str) or not item.strip() for item in limitations):
         errors.append(f"{label}.limitations entries must be non-empty strings")
-
-
 def _validated_string_list(
     raw: dict[str, Any],
     field: str,
@@ -257,16 +210,12 @@ def _validated_string_list(
     if any(not isinstance(item, str) or not item.strip() for item in value):
         errors.append(f"{label}.{field} entries must be non-empty strings")
     return _string_list(value)
-
-
 def _parse_python(path: Path, errors: list[str], *, label: str) -> ast.Module | None:
     try:
         return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     except (OSError, SyntaxError) as exc:
         errors.append(f"{label} cannot parse {path}: {exc}")
         return None
-
-
 def _consumed_event_names(tree: ast.AST) -> set[str]:
     consumed: set[str] = set()
     for node in ast.walk(tree):
@@ -279,22 +228,16 @@ def _consumed_event_names(tree: ast.AST) -> set[str]:
             for case in node.cases:
                 consumed.update(_string_literals(case.pattern))
     return consumed
-
-
 def _is_event_type_expression(node: ast.AST) -> bool:
     return isinstance(node, ast.Attribute) and node.attr == "event_type" or (
         isinstance(node, ast.Name) and node.id == "event_type"
     )
-
-
 def _string_literals(node: ast.AST) -> set[str]:
     return {
         child.value
         for child in ast.walk(node)
         if isinstance(child, ast.Constant) and isinstance(child.value, str)
     }
-
-
 def _production_event_emissions(repo_root: Path, errors: list[str]) -> set[str]:
     source_root = repo_root / "src"
     emitted: set[str] = set()
@@ -309,17 +252,7 @@ def _production_event_emissions(repo_root: Path, errors: list[str]) -> set[str]:
         visitor.visit(tree)
         emitted.update(visitor.emitted)
     return emitted
-
-
 def _v2_event_literals(repo_root: Path, errors: list[str]) -> set[str]:
-    """Return string literals in the installed v2 artifact.
-
-    This deliberately stays static: the verifier must not instantiate a world
-    or import a live adapter merely to check documentation.  It is used only by
-    schema v2, whose per-mechanism tests and reducer paths are separately
-    checked above.
-    """
-
     source_root = repo_root / "src" / "companion_daemon" / "world_v2"
     if not source_root.is_dir():
         errors.append("catalog world_v2 source root is missing")
@@ -331,29 +264,21 @@ def _v2_event_literals(repo_root: Path, errors: list[str]) -> set[str]:
             continue
         literals.update(_string_literals(tree))
     return literals
-
-
 class _EventEmissionVisitor(ast.NodeVisitor):
-    """Find event pairs only where code returns or appends them for projection."""
-
     def __init__(self) -> None:
         self.emitted: set[str] = set()
-
     def visit_Return(self, node: ast.Return) -> None:  # noqa: N802
         if node.value is not None:
             self.emitted.update(_event_pairs_in(node.value))
         self.generic_visit(node)
-
     def visit_Assign(self, node: ast.Assign) -> None:  # noqa: N802
         if any(_is_event_collection_target(target) for target in node.targets):
             self.emitted.update(_event_pairs_in(node.value))
         self.generic_visit(node)
-
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:  # noqa: N802
         if node.value is not None and _is_event_collection_target(node.target):
             self.emitted.update(_event_pairs_in(node.value))
         self.generic_visit(node)
-
     def visit_Call(self, node: ast.Call) -> None:  # noqa: N802
         call_name = _call_leaf_name(node.func)
         if call_name == "emit" and node.args:
@@ -363,8 +288,6 @@ class _EventEmissionVisitor(ast.NodeVisitor):
             for argument in [*node.args, *(keyword.value for keyword in node.keywords)]:
                 self.emitted.update(_event_pairs_in(argument))
         self.generic_visit(node)
-
-
 def _event_pairs_in(node: ast.AST) -> set[str]:
     return {
         event_name
@@ -373,28 +296,20 @@ def _event_pairs_in(node: ast.AST) -> set[str]:
         and len(child.elts) == 2
         and (event_name := _constant_string(child.elts[0])) is not None
     }
-
-
 def _is_event_collection_target(node: ast.AST) -> bool:
     return isinstance(node, ast.Name) and (
         "event" in node.id.lower() or node.id.lower() in {"specs", "specifications"}
     )
-
-
 def _constant_string(node: ast.AST) -> str | None:
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
     return None
-
-
 def _call_leaf_name(node: ast.AST) -> str | None:
     if isinstance(node, ast.Name):
         return node.id
     if isinstance(node, ast.Attribute):
         return node.attr
     return None
-
-
 def _verify_world_only_scopes(
     scopes: list[str],
     *,
@@ -430,8 +345,6 @@ def _verify_world_only_scopes(
                     f"world_only_scopes {scope}:{node.lineno} calls legacy behavior writer "
                     f"{resolved_call_name}"
                 )
-
-
 def _import_aliases(tree: ast.Module) -> dict[str, str]:
     aliases: dict[str, str] = {}
     for node in ast.walk(tree):
@@ -441,8 +354,6 @@ def _import_aliases(tree: ast.Module) -> dict[str, str]:
             local_name = imported.asname or imported.name
             aliases[local_name] = imported.name.rsplit(".", 1)[-1]
     return aliases
-
-
 def _resolve_qualified_scope(tree: ast.Module, qualified_name: str) -> ast.AST | None:
     current_body: list[ast.stmt] = tree.body
     current: ast.AST | None = None
@@ -460,8 +371,6 @@ def _resolve_qualified_scope(tree: ast.Module, qualified_name: str) -> ast.AST |
             return None
         current_body = current.body  # type: ignore[union-attr]
     return current
-
-
 def _verify_test_node(label: str, node_id: str, repo_root: Path, errors: list[str]) -> None:
     test_path, separator, test_name = node_id.partition("::")
     path = repo_root / test_path

@@ -1,16 +1,12 @@
 from __future__ import annotations
-
 from datetime import UTC, datetime, timedelta
 import hashlib
 import json
 from pathlib import Path
 import sqlite3
-
 import pytest
-
 from companion_daemon.world_v2.accepted_ledger_batch import AcceptedLedgerBatchIssuer
 from legacy_migration_support import read_head_state_json, strip_v16_state_fields
-
 from companion_daemon.world_v2.batch_invariants import appraisal_trigger_identity
 from companion_daemon.world_v2.appraisal_events import appraisal_mutation_hash
 from companion_daemon.world_v2.character_interior import CharacterInterior
@@ -81,14 +77,10 @@ from test_proactive_action_production import (
     _ProactiveInteriorProjection,
     _ProactiveInteriorWireModel,
 )
-
-
 WORLD_ID = "world-v2-life-test"
 NOW = datetime(2026, 7, 14, 12, 0, tzinfo=UTC)
 LIFE_TIME = NOW + timedelta(minutes=5)
 OPERATOR_HASH = "b" * 64
-
-
 def evidence(
     ref_id: str,
     evidence_type: str,
@@ -100,8 +92,6 @@ def evidence(
         claim_purpose=claim_purpose,
         immutable_hash=(OPERATOR_HASH if evidence_type == "operator_observation" else None),
     ).model_dump(mode="json")
-
-
 def model_hash(value) -> str:
     return hashlib.sha256(
         json.dumps(
@@ -111,8 +101,6 @@ def model_hash(value) -> str:
             separators=(",", ":"),
         ).encode("utf-8")
     ).hexdigest()
-
-
 def register_operator_observations(ledger: LedgerPort, *refs: str) -> None:
     commit(
         ledger,
@@ -125,8 +113,6 @@ def register_operator_observations(ledger: LedgerPort, *refs: str) -> None:
             for ref in refs
         ],
     )
-
-
 def world_evidence(ledger: LedgerPort, event_id: str, claim_purpose: str) -> dict[str, object]:
     committed = next(
         ref for ref in ledger.project().committed_world_event_refs if ref.event_id == event_id
@@ -138,8 +124,6 @@ def world_evidence(ledger: LedgerPort, event_id: str, claim_purpose: str) -> dic
         source_world_revision=committed.world_revision,
         immutable_hash=committed.payload_hash,
     ).model_dump(mode="json")
-
-
 def event(
     event_id: str,
     event_type: str,
@@ -167,8 +151,6 @@ def event(
         idempotency_key=idempotency_key or f"identity:{event_id}",
         payload=payload,
     )
-
-
 def mutation(
     event_id: str,
     *,
@@ -182,8 +164,6 @@ def mutation(
         "evidence_refs": evidence_refs,
         "policy_refs": ["policy:life-v1"],
     }
-
-
 def commit(
     ledger: LedgerPort,
     events: list[WorldEvent],
@@ -194,8 +174,6 @@ def commit(
         expected_world_revision=projection.world_revision,
         expected_deliberation_revision=projection.deliberation_revision,
     )
-
-
 def advance_life_clock(ledger: LedgerPort) -> None:
     commit(
         ledger,
@@ -210,8 +188,6 @@ def advance_life_clock(ledger: LedgerPort) -> None:
             )
         ],
     )
-
-
 def seed_through_proposal(
     ledger: LedgerPort,
     *,
@@ -281,7 +257,6 @@ def seed_through_proposal(
             )
         ],
     )
-
     message = ledger.project().message_observations[0]
     plan_evidence = EvidenceRef(
         ref_id="message:plan-tea",
@@ -324,7 +299,6 @@ def seed_through_proposal(
             )
         ],
     )
-
     occurrence_evidence = EvidenceRef(
         ref_id="plan-tea",
         evidence_type="active_plan",
@@ -363,7 +337,6 @@ def seed_through_proposal(
             )
         ],
     )
-
     commit(
         ledger,
         [
@@ -384,7 +357,6 @@ def seed_through_proposal(
             )
         ],
     )
-
     observation = OutcomeObservationProjection(
         observation_id="observation-tea",
         occurrence_id="occurrence-tea",
@@ -414,7 +386,6 @@ def seed_through_proposal(
             )
         ],
     )
-
     semantic_hash_before_proposal = ledger.project().semantic_hash
     proposed_change_hash = outcome_mutation_hash(
         change_id="change:outcome-proposed",
@@ -462,12 +433,9 @@ def seed_through_proposal(
     )
     assert ledger.project().semantic_hash == semantic_hash_before_proposal
     return semantic_hash_before_proposal
-
-
 def test_rejected_outcome_proposal_remains_as_deliberation_audit() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     seed_through_proposal(ledger)
-
     commit(
         ledger,
         [
@@ -483,14 +451,11 @@ def test_rejected_outcome_proposal_remains_as_deliberation_audit() -> None:
             )
         ],
     )
-
     projection = ledger.project()
     assert projection.acceptance_decisions[-1].status == "rejected"
     assert tuple(item.outcome_proposal_id for item in projection.outcome_proposals) == (
         "outcome-proposal-tea",
     )
-
-
 def test_acceptance_fails_closed_when_legacy_and_registered_stores_claim_one_id() -> None:
     proposal_id = "proposal:authority-collision"
     relationship = RelationshipProposalProjection.model_construct(
@@ -522,7 +487,6 @@ def test_acceptance_fails_closed_when_legacy_and_registered_stores_claim_one_id(
             ProposalRevisionRef(proposal_id=proposal_id, evaluated_world_revision=0),
         ),
     )
-
     with pytest.raises(AmbiguousTypedProposalAuthority, match="multiple typed stores"):
         reduce_event(
             state,
@@ -539,8 +503,6 @@ def test_acceptance_fails_closed_when_legacy_and_registered_stores_claim_one_id(
                 },
             ),
         )
-
-
 def settlement_batch(
     *, participant_refs: tuple[str, ...] = ("npc:lin",)
 ) -> list[WorldEvent]:
@@ -682,8 +644,6 @@ def settlement_batch(
             at=settled_at,
         ),
     ]
-
-
 def experience_proposal_event(
     *, participant_refs: tuple[str, ...] = ("npc:lin",)
 ) -> WorldEvent:
@@ -717,20 +677,14 @@ def experience_proposal_event(
         proposal.model_dump(mode="json"),
         at=LIFE_TIME,
     )
-
-
 def assert_completed_vertical(ledger: LedgerPort) -> None:
     projection = ledger.project()
     assert projection.world_occurrences[0].status == "settled"
     assert projection.world_occurrences[0].result_id == "result-tea-good"
     assert projection.experiences[0].experience_id == "experience-tea"
     assert projection.trigger_processes[0].process_kind == "npc_world_appraisal"
-
-
 @pytest.mark.asyncio
 async def test_settled_world_occurrence_reaches_model_owned_proactive_action() -> None:
-    """A real life settlement enters the V3 event window, never a direct-send lane."""
-
     class Router:
         async def route(self, _request) -> ModelRoute:  # type: ignore[no-untyped-def]
             return ModelRoute(
@@ -738,14 +692,11 @@ async def test_settled_world_occurrence_reaches_model_owned_proactive_action() -
                 reason_code="settled-world-event-test",
                 router_version="test.1",
             )
-
     class DraftModel:
         model = "test-proactive-flash"
-
         def __init__(self) -> None:
             self.calls = 0
             self.proactive_opportunity: dict[str, object] | None = None
-
         async def complete(self, messages, *, temperature=0.8):  # type: ignore[no-untyped-def]
             del temperature
             self.calls += 1
@@ -764,7 +715,6 @@ async def test_settled_world_occurrence_reaches_model_owned_proactive_action() -
                 },
                 ensure_ascii=False,
             )
-
     issuer = AcceptedLedgerBatchIssuer()
     ledger = WorldLedger.in_memory(world_id=WORLD_ID, accepted_batch_issuer=issuer)
     seed_through_proposal(
@@ -831,18 +781,11 @@ async def test_settled_world_occurrence_reaches_model_owned_proactive_action() -
         social_initiative=SocialInitiativeCompiler(
             ledger=ledger,
             actor_ref="actor:companion",
-            # Isolate the ambient clock lane tested below. Situation-led
-            # outreach has its own source-binding and timing qualifications.
             policy=SocialInitiativePolicy(shared_outreach_daily_limit=0),
         ),
     )
-
     not_due = await runtime.drain_one()
     assert not_due.status == "idle"
-
-    # Spontaneous idle is due after a few hours, but local 07:00 is a hard
-    # mute: 12:05 UTC + 8h lands at 04:05 Asia/Shanghai and must not ping.
-    # Stay inside the 12h spontaneous window and after the morning floor.
     consideration_due_at = LIFE_TIME + timedelta(hours=11, minutes=1)
     commit(
         ledger,
@@ -858,10 +801,8 @@ async def test_settled_world_occurrence_reaches_model_owned_proactive_action() -
             )
         ],
     )
-
     opened = await runtime.drain_one()
     authorized = await runtime.drain_one()
-
     assert opened.status == "opened"
     assert opened.source_ref == "message-plan-tea"
     assert authorized.status == "authorized"
@@ -921,31 +862,23 @@ async def test_settled_world_occurrence_reaches_model_owned_proactive_action() -
     assert projection.world_occurrences[0].status == "settled"
     assert projection.outcome_observations[0].observation_id == "observation-tea"
     assert projection.experiences[0].experience_id == "experience-tea"
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("event_visibility", ["personal", "private", "withhold"])
 @pytest.mark.asyncio
 async def test_non_shareable_settled_occurrence_never_reaches_proactive_model(
     event_visibility: str,
 ) -> None:
-    """Recipient-unsafe life facts are not proactive opportunities."""
-
     class NeverCalledModel:
         model = "test-proactive-never-called"
-
         def __init__(self) -> None:
             self.calls = 0
-
         async def complete(self, _messages, *, temperature=0.8):  # type: ignore[no-untyped-def]
             del temperature
             self.calls += 1
             raise AssertionError("non-shareable occurrence reached proactive deliberation")
-
     class Router:
         async def route(self, _request) -> ModelRoute:  # type: ignore[no-untyped-def]
             return ModelRoute(tier="flash", reason_code="privacy-test", router_version="test.1")
-
     issuer = AcceptedLedgerBatchIssuer()
     ledger = WorldLedger.in_memory(world_id=WORLD_ID, accepted_batch_issuer=issuer)
     seed_through_proposal(ledger, event_visibility=event_visibility)
@@ -987,25 +920,19 @@ async def test_non_shareable_settled_occurrence_never_reaches_proactive_model(
         ),
         owner_id="worker:proactive:privacy-test",
     )
-
     result = await runtime.drain_one()
-
     assert result.status == "idle"
     assert model.calls == 0
     assert not any(
         item.process_kind == "proactive_action_deliberation"
         for item in ledger.project().trigger_processes
     )
-
-
 def test_lived_world_settlement_creates_experience_and_appraisal_atomically() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     seed_through_proposal(ledger)
     commit(ledger, settlement_batch())
     assert_completed_vertical(ledger)
     assert ledger.rebuild() == ledger.project()
-
-
 def test_lived_world_vertical_replays_identically_after_sqlite_restart(
     tmp_path: Path,
 ) -> None:
@@ -1016,20 +943,16 @@ def test_lived_world_vertical_replays_identically_after_sqlite_restart(
     expected = ledger.project()
     assert ledger.rebuild() == expected
     ledger.close()
-
     reopened = SQLiteWorldLedger(path=path, world_id=WORLD_ID)
     assert reopened.project() == expected
     assert_completed_vertical(reopened)
     reopened.close()
-
-
 def test_sqlite_state_hash_rejects_tampered_proposal_audit(tmp_path: Path) -> None:
     path = tmp_path / "life-tampered.sqlite3"
     ledger = SQLiteWorldLedger(path=path, world_id=WORLD_ID)
     seed_through_proposal(ledger)
     semantic_hash = ledger.project().semantic_hash
     ledger.close()
-
     with sqlite3.connect(path) as connection:
         state = json.loads(read_head_state_json(connection, WORLD_ID))
         state["outcome_proposals"][0]["candidate_result_ref"] = "result:forged"
@@ -1037,7 +960,6 @@ def test_sqlite_state_hash_rejects_tampered_proposal_audit(tmp_path: Path) -> No
             "UPDATE world_v2_heads SET state_json = ? WHERE world_id = ?",
             (json.dumps(state, separators=(",", ":")), WORLD_ID),
         )
-
     with pytest.raises(LedgerIntegrityError, match="state hash"):
         SQLiteWorldLedger(path=path, world_id=WORLD_ID)
     with sqlite3.connect(path) as connection:
@@ -1047,47 +969,33 @@ def test_sqlite_state_hash_rejects_tampered_proposal_audit(tmp_path: Path) -> No
             ).fetchone()[0]
             == semantic_hash
         )
-
-
 def test_occurrence_cannot_settle_without_matching_appraisal_trigger() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     seed_through_proposal(ledger)
-
     with pytest.raises(ValueError, match="exactly one matching"):
         commit(ledger, settlement_batch()[:4])
-
     assert ledger.project().world_occurrences[0].status == "active"
     assert ledger.project().experiences == ()
-
-
 def test_occurrence_cannot_settle_without_revision_pinned_acceptance() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     seed_through_proposal(ledger)
     batch = settlement_batch()
-
     with pytest.raises(ValueError, match="revision-pinned accepted"):
         commit(ledger, batch[1:])
-
     assert ledger.project().world_occurrences[0].status == "active"
-
-
 def test_occurrence_can_settle_without_materializing_optional_experience() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     seed_through_proposal(ledger)
     batch = settlement_batch()
-
     commit(ledger, [batch[0], batch[1], batch[4]])
     assert ledger.project().world_occurrences[0].status == "settled"
     assert ledger.project().experiences == ()
-
-
 def test_appraisal_worker_claims_only_after_settlement_opened_trigger() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     seed_through_proposal(ledger)
     commit(ledger, settlement_batch())
     opened = ledger.project().trigger_processes[0]
     assert opened.state == "open"
-
     claimed = opened.model_copy(
         update={
             "state": "claimed",
@@ -1111,8 +1019,6 @@ def test_appraisal_worker_claims_only_after_settlement_opened_trigger() -> None:
         ],
     )
     assert ledger.project().trigger_processes[0].state == "claimed"
-
-
 def test_claimed_world_trigger_can_commit_multi_hypothesis_appraisal() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     seed_through_proposal(ledger)
@@ -1273,8 +1179,6 @@ def test_claimed_world_trigger_can_commit_multi_hypothesis_appraisal() -> None:
     )
     assert len(ledger.project().appraisals[0].hypotheses) == 2
     assert ledger.project().appraisals[0].appraisal_id == "appraisal:tea-result"
-
-
 def test_settlement_cannot_open_a_second_appraisal_continuation() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     seed_through_proposal(ledger)
@@ -1286,7 +1190,6 @@ def test_settlement_cannot_open_a_second_appraisal_continuation() -> None:
         source_evidence_ref="occurrence-settled",
         state="open",
     )
-
     with pytest.raises(ValueError, match="settled world event"):
         commit(
             ledger,
@@ -1298,17 +1201,12 @@ def test_settlement_cannot_open_a_second_appraisal_continuation() -> None:
                 )
             ],
         )
-
-
 def test_occurrence_acceptance_must_precede_settlement_in_the_commit() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     seed_through_proposal(ledger)
     batch = settlement_batch()
-
     with pytest.raises(ValueError, match="accepted decision"):
         commit(ledger, [batch[1], batch[3], batch[0], batch[2]])
-
-
 def test_sqlite_migrates_a_real_v3_life_trigger_with_derived_provenance(
     tmp_path: Path,
 ) -> None:
@@ -1318,7 +1216,6 @@ def test_sqlite_migrates_a_real_v3_life_trigger_with_derived_provenance(
     commit(ledger, settlement_batch())
     expected = ledger.project()
     ledger.close()
-
     with sqlite3.connect(path) as connection:
         state_json = read_head_state_json(connection, WORLD_ID)
         raw_state = json.loads(state_json)
@@ -1414,13 +1311,10 @@ def test_sqlite_migrates_a_real_v3_life_trigger_with_derived_provenance(
                 "appraisal-triggered",
             ),
         )
-
     reopened = SQLiteWorldLedger(path=path, world_id=WORLD_ID)
     assert reopened.project() == expected
     assert reopened.rebuild() == expected
     reopened.close()
-
-
 def test_outcome_proposal_cannot_escape_committed_candidate_matrix() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     seed_through_proposal(ledger)
@@ -1513,8 +1407,6 @@ def test_outcome_proposal_cannot_escape_committed_candidate_matrix() -> None:
         proposal.outcome_proposal_id == "outcome-proposal-impossible"
         for proposal in ledger.project().outcome_proposals
     )
-
-
 def test_life_event_cannot_forge_a_second_domain_identity() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     npc = NpcProjection(
@@ -1552,20 +1444,16 @@ def test_life_event_cannot_forge_a_second_domain_identity() -> None:
         idempotency_key="caller-chosen-key",
         payload=payload,
     )
-
     with pytest.raises(ValueError, match="does not match its domain identity"):
         ledger.commit(
             [forged],
             expected_world_revision=0,
             expected_deliberation_revision=0,
         )
-
-
 def test_same_life_identity_with_different_bytes_conflicts() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     advance_life_clock(ledger)
     register_operator_observations(ledger, "operator:npc-lin")
-
     def registration(event_id: str, trait: str) -> WorldEvent:
         npc = NpcProjection(
             npc_id="lin",
@@ -1592,7 +1480,6 @@ def test_same_life_identity_with_different_bytes_conflicts() -> None:
                 "npc": npc.model_dump(mode="json"),
             },
         )
-
     commit(ledger, [registration("npc-first", "trait:quiet")])
     projection = ledger.project()
     with pytest.raises(IdempotencyConflict, match="idempotency key"):
@@ -1601,8 +1488,6 @@ def test_same_life_identity_with_different_bytes_conflicts() -> None:
             expected_world_revision=projection.world_revision,
             expected_deliberation_revision=projection.deliberation_revision,
         )
-
-
 def test_activity_lifecycle_is_revisioned_and_terminal() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     seed_through_proposal(ledger)
@@ -1641,7 +1526,6 @@ def test_activity_lifecycle_is_revisioned_and_terminal() -> None:
     assert plan.authority_origin.accepted_event_type == "ActivityCompleted"
     assert plan.authority_origin.accepted_event_ref == "activity-completed"
     assert plan.authority_origin.accepted_world_revision == ledger.project().world_revision
-
     projection = ledger.project()
     with pytest.raises(ValueError, match="cannot transition"):
         ledger.commit(
@@ -1664,8 +1548,6 @@ def test_activity_lifecycle_is_revisioned_and_terminal() -> None:
             expected_world_revision=projection.world_revision,
             expected_deliberation_revision=projection.deliberation_revision,
         )
-
-
 def test_plan_authority_allows_later_transition_of_earlier_plan_but_rejects_same_tick_swap() -> (
     None
 ):
@@ -1721,7 +1603,6 @@ def test_plan_authority_allows_later_transition_of_earlier_plan_but_rejects_same
                 )
             },
         )
-
     event_b = CommittedWorldEventRef(
         event_id="event:plan-b",
         event_type="ActivityPlanned",
@@ -1752,7 +1633,6 @@ def test_plan_authority_allows_later_transition_of_earlier_plan_but_rejects_same
             (event_b, event_a_later),
             logical_time=LIFE_TIME,
         )
-
     for update in (
         {"activity_kind": "forged"},
         {"importance_bp": 9_999},
@@ -1774,8 +1654,6 @@ def test_plan_authority_allows_later_transition_of_earlier_plan_but_rejects_same
                 (event_b, event_a_later),
                 logical_time=LIFE_TIME,
             )
-
-
 def test_sqlite_migrates_ownerless_v15_plan_lifecycle_and_reopens(tmp_path: Path) -> None:
     path = tmp_path / "legacy-plan-lifecycle.sqlite3"
     ledger = SQLiteWorldLedger(path=path, world_id=WORLD_ID)
@@ -1871,7 +1749,6 @@ def test_sqlite_migrates_ownerless_v15_plan_lifecycle_and_reopens(tmp_path: Path
         ledger_sequence=ledger.project().ledger_sequence,
     )
     ledger.close()
-
     with sqlite3.connect(path) as connection:
         connection.row_factory = sqlite3.Row
         row = connection.execute(
@@ -1929,7 +1806,6 @@ def test_sqlite_migrates_ownerless_v15_plan_lifecycle_and_reopens(tmp_path: Path
                 WORLD_ID,
             ),
         )
-
     reopened = SQLiteWorldLedger(path=path, world_id=WORLD_ID)
     migrated = reopened.project()
     assert migrated.plans[0].status == "paused"

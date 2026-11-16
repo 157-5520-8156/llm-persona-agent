@@ -1,58 +1,25 @@
-"""Conversational lifetime of a media-selection send decision.
-
-She decides "I want him to see this" inside one sitting.  That decision may
-start render and keep auto-delivery armed; it must not still fire after the
-conversation has moved on.  The host does not discard the candidate.  It
-refuses to auto-send, and the next conversation-adjacent occasion may ask
-her again.
-
-Twenty to thirty minutes is the band that fits the two clocks this lane
-already has:
-
-- typical render-plus-inspect in this deployment is several minutes (the
-  silent bookstore send sat about seven minutes).  Twenty minutes already
-  covers that plus one repair; thirty minutes is the top of the band so a
-  slow same-sitting finish still ships.
-- a "等我倒水" pause is minutes.  Forty minutes is a different chapter.
-- the occasion gate that *asks* her is two hours.  Asking and sending are
-  different acts: the ask window may stay open while this send window
-  closes.
-
-``approval_ttl`` (hours) remains the ActionPump artefact-binding expiry.
-This module measures the *character* decision, from the latest recorded
-selection proposal, not from inspection-complete approval.
-"""
-
 from __future__ import annotations
-
 from collections import OrderedDict
 from datetime import datetime, timedelta
 from threading import RLock
-
 from .projection_lookup import lookup_all, lookup_first
-
 _PAYLOAD_CACHE_LOCK = RLock()
 _DISPLAY_PAYLOAD_CACHE: OrderedDict[tuple[str, str], object] = OrderedDict()
 _ATTEMPT_PAYLOAD_CACHE: OrderedDict[tuple[str, str], object] = OrderedDict()
 _MAX_PAYLOAD_CACHE = 512
-
 CONVERSATION_SELECTION_TTL = timedelta(minutes=30)
 MEDIA_DECLINE_COOLDOWN = timedelta(hours=4)
 REASK_STATUSES = frozenset({"selected", "planned", "generated"})
-
-
 def latest_selection_decided_at(
     projection: object, *, candidate_id: str
 ) -> datetime | None:
     """Latest ``MediaSelectionProposalRecorded`` time for this candidate.
-
     The revision carries ``decided_at`` because the proposal event is
     DELIBERATION-class and is therefore absent from
     ``committed_world_event_refs``.  Revisions written before that field
     existed still resolve through the world-ref lookup when their proposal
     happens to be mirrored there.
     """
-
     if not isinstance(candidate_id, str) or not candidate_id:
         return None
     committed_refs = getattr(projection, "committed_world_event_refs", ()) or ()
@@ -72,8 +39,6 @@ def latest_selection_decided_at(
         if isinstance(at, datetime):
             times.append(at)
     return max(times) if times else None
-
-
 def candidate_has_delivery(projection: object, *, candidate_id: str) -> bool:
     opportunity_ids = {
         getattr(item, "opportunity_id", None)
@@ -89,21 +54,12 @@ def candidate_has_delivery(projection: object, *, candidate_id: str) -> bool:
         getattr(item, "plan_id", None) in plan_ids
         for item in getattr(projection, "media_deliveries", ()) or ()
     )
-
-
 def selection_decision_at(
     projection: object,
     *,
     candidate_id: str | None = None,
     plan: object | None = None,
 ) -> datetime | None:
-    """Best available time her send decision was recorded.
-
-    Prefer the latest selection proposal.  Fall back to the plan freeze so
-    previews that predate proposal coordinates still have a same-sitting
-    clock instead of a 24h approval clock.
-    """
-
     resolved_candidate = candidate_id
     if resolved_candidate is None and plan is not None:
         opportunity_id = getattr(plan, "opportunity_id", None)
@@ -121,14 +77,10 @@ def selection_decision_at(
             return decided
     frozen = getattr(plan, "frozen_at", None) if plan is not None else None
     return frozen if isinstance(frozen, datetime) else None
-
-
 def conversation_window_expires_at(
     decided_at: datetime, *, ttl: timedelta = CONVERSATION_SELECTION_TTL
 ) -> datetime:
     return decided_at + ttl
-
-
 def conversation_send_allowed(
     projection: object,
     *,
@@ -143,8 +95,6 @@ def conversation_send_allowed(
     if decided is None:
         return False
     return logical_time < conversation_window_expires_at(decided, ttl=ttl)
-
-
 def is_reask_eligible(
     projection: object,
     *,
@@ -152,13 +102,6 @@ def is_reask_eligible(
     logical_time: datetime,
     ttl: timedelta = CONVERSATION_SELECTION_TTL,
 ) -> bool:
-    """True when a prior send decision lapsed and she may be asked again.
-
-    The candidate is not discarded.  Status may stay ``generated``; this
-    only answers whether the *send decision* is spent and the photo is
-    still choosable.
-    """
-
     candidate_id = getattr(candidate, "candidate_id", None)
     status = getattr(candidate, "status", None)
     if not isinstance(candidate_id, str) or status not in REASK_STATUSES:
@@ -180,8 +123,6 @@ def is_reask_eligible(
     if decided is None:
         return False
     return logical_time >= conversation_window_expires_at(decided, ttl=ttl)
-
-
 def _plan_for_candidate(projection: object, *, candidate_id: str) -> object | None:
     opportunity_ids = {
         getattr(item, "opportunity_id", None)
@@ -192,11 +133,7 @@ def _plan_for_candidate(projection: object, *, candidate_id: str) -> object | No
         if getattr(item, "opportunity_id", None) in opportunity_ids:
             return item
     return None
-
-
 _CROSS_LANE_CLAUSE_MAX = 220
-
-
 def _delivery_count(projection: object) -> int:
     deliveries = getattr(projection, "media_deliveries", ()) or ()
     actions = getattr(projection, "actions", ()) or ()
@@ -207,16 +144,12 @@ def _delivery_count(projection: object) -> int:
         and getattr(item, "state", None) in {"provider_accepted", "delivered"}
     )
     return max(len(deliveries), action_deliveries)
-
-
 def media_cross_lane_timing_clause(
     projection: object,
     *,
     logical_time: datetime | None = None,
     max_chars: int = _CROSS_LANE_CLAUSE_MAX,
 ) -> str:
-    """Neutral media send-window facts for text/expiry lanes. She still decides."""
-
     at = logical_time or getattr(projection, "logical_time", None)
     if at is None:
         return ""
@@ -271,26 +204,19 @@ def media_cross_lane_timing_clause(
     suffix = " Timing evidence only; she still decides."
     room = max(0, max_chars - len(suffix))
     return (body[:room].rstrip() + suffix) if room else suffix[:max_chars]
-
-
 _HER_MEDIA_REQUEST_WINDOW = timedelta(hours=2)
-
-
 def _has_active_media_request_or_display(
     projection: object,
     *,
     logical_time: datetime | None,
     ledger: object | None,
 ) -> tuple[bool, bool]:
-    """Return ``(her_media_request_active, live_declared_display_active)``."""
-
     for process in getattr(projection, "trigger_processes", ()) or ():
         if (
             getattr(process, "process_kind", None) == "media_request"
             and getattr(process, "state", None) != "terminal"
         ):
             return True, False
-
     committed_refs = getattr(projection, "committed_world_event_refs", ()) or ()
     if isinstance(logical_time, datetime):
         for manifest in getattr(projection, "expression_plan_manifests", ()) or ():
@@ -308,7 +234,6 @@ def _has_active_media_request_or_display(
                 and logical_time - accepted_at <= _HER_MEDIA_REQUEST_WINDOW
             ):
                 return True, False
-
     live_displays = False
     lookup = getattr(ledger, "lookup_event_commit", None)
     if callable(lookup):
@@ -319,7 +244,6 @@ def _has_active_media_request_or_display(
             DeclaredDisplayRecordedPayload,
             DeclaredDisplayWithdrawnPayload,
         )
-
         recorded_refs = lookup_all(committed_refs, "event_type", DECLARED_DISPLAY_RECORDED)
         withdrawn_refs = lookup_all(committed_refs, "event_type", DECLARED_DISPLAY_WITHDRAWN)
         if not recorded_refs and not withdrawn_refs:
@@ -393,8 +317,6 @@ def _has_active_media_request_or_display(
                 elif event_type == "DeclaredDisplayWithdrawn":
                     live_displays = False
     return False, live_displays
-
-
 def active_declined_candidate_revisions(
     projection: object,
     *,
@@ -403,13 +325,11 @@ def active_declined_candidate_revisions(
     cooldown: timedelta = MEDIA_DECLINE_COOLDOWN,
 ) -> set[tuple[str, int]]:
     """Return declined ``(candidate_id, entity_revision)`` pairs still under cooldown.
-
     Replaces permanent blacklisting with a bounded cooldown from the recorded
     ``MediaSelectionAttemptRecorded`` timestamp, bypassed when she asks to
     consider sharing media (``her_media_request``) or opens a live recipient
     display intent (``DeclaredDisplayRecorded``) for private/personal photos.
     """
-
     raw_declined: list[tuple[str, int]] = []
     for item in getattr(projection, "media_declined_candidate_revisions", ()) or ():
         cid = getattr(item, "candidate_id", None)
@@ -418,19 +338,16 @@ def active_declined_candidate_revisions(
             raw_declined.append((cid, rev))
     if not raw_declined:
         return set()
-
     at = logical_time if isinstance(logical_time, datetime) else getattr(projection, "logical_time", None)
     her_media_request, live_display = _has_active_media_request_or_display(
         projection, logical_time=at, ledger=ledger
     )
     if her_media_request:
         return set()
-
     candidate_privacy = {
         getattr(item, "candidate_id", None): getattr(item, "privacy_ceiling", None)
         for item in getattr(projection, "photo_candidates", ()) or ()
     }
-
     declined_at_map: dict[tuple[str, int], datetime] = {}
     latest_attempt_ref_at: datetime | None = None
     lookup = getattr(ledger, "lookup_event_commit", None)
@@ -461,7 +378,6 @@ def active_declined_candidate_revisions(
             if located is None or located[0].payload_hash != payload_hash:
                 continue
             from .media_selection_attempt import MediaSelectionAttemptRecordedPayload
-
             try:
                 payload = MediaSelectionAttemptRecordedPayload.model_validate_json(
                     located[0].payload_json
@@ -482,7 +398,6 @@ def active_declined_candidate_revisions(
             prev = declined_at_map.get(key)
             if prev is None or ev_time > prev:
                 declined_at_map[key] = ev_time
-
     active: set[tuple[str, int]] = set()
     for cid, rev in raw_declined:
         if live_display and candidate_privacy.get(cid) in {"personal", "private"}:
@@ -492,8 +407,6 @@ def active_declined_candidate_revisions(
             continue
         active.add((cid, rev))
     return active
-
-
 __all__ = [
     "CONVERSATION_SELECTION_TTL",
     "MEDIA_DECLINE_COOLDOWN",

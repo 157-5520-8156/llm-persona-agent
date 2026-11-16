@@ -1,5 +1,4 @@
 from __future__ import annotations
-
 import asyncio
 from concurrent.futures import Future
 import json
@@ -7,9 +6,7 @@ from datetime import UTC, datetime
 from hashlib import sha256
 import threading
 import time
-
 import pytest
-
 from companion_daemon.world_v2.biographical_claim_authority import (
     biographical_coordinate_authorities,
 )
@@ -65,8 +62,6 @@ from companion_daemon.world_v2.recall_runtime import (
     perform_character_recall,
     verify_trusted_recall_trace,
 )
-
-
 def _request() -> ModelInput:
     return ModelInput(
         call_id="call:1",
@@ -77,39 +72,26 @@ def _request() -> ModelInput:
         evaluated_world_revision=3,
         model_content_json='{"capsule":"authoritative"}',
     )
-
-
 class _StreamReservationAuthor:
     def propose(self, _request: ModelInput) -> object:
         raise AssertionError("the stale stream publication test must not author a turn")
-
     def stream_provider_available(self, _request: ModelInput) -> bool:
         return True
-
-
 @pytest.mark.asyncio
 async def test_late_cancelled_stream_head_publication_is_ignored_after_attention_advance() -> None:
     faculty = InboundTurnFaculty(author=_StreamReservationAuthor())
     request = _request()
-
     assert faculty.transport_available(transport="stream", payload=request) is True
     faculty.advance_attention(attention_ref="attention:newer-message")
-
-    # The superseded provider task may unwind after advance_attention() has
-    # cleared its reservation. Its cancellation publication must not mask the
-    # original supersession with a second invariant error.
     faculty.publish_transport(
         transport="stream_head",
         payload=request,
         output=None,
     )
-
-
 def test_shape_repair_reselects_the_complete_grounded_expression() -> None:
     instruction = shape_repair_instruction(
         "beats.0.text: Field required",
     )
-
     assert "complete expression" in instruction.lower()
     assert "same pinned Context" in instruction
     assert "private_turn_state" in instruction
@@ -117,8 +99,6 @@ def test_shape_repair_reselects_the_complete_grounded_expression() -> None:
     assert "attended_source_refs" in instruction
     assert "preserving the visible reply" not in instruction
     assert "fixes only this problem" not in instruction
-
-
 def _provider_request_hash(
     messages: list[dict[str, str]],
     temperature: float,
@@ -134,23 +114,16 @@ def _provider_request_hash(
             separators=(",", ":"),
         ).encode()
     ).hexdigest()
-
-
 def test_production_qq_capabilities_require_the_model_owned_private_state() -> None:
     assert qq_expression_capabilities("napcat").private_turn_state_mode == "required"
     assert qq_expression_capabilities("text-only").private_turn_state_mode == "required"
-
-
 def test_qq_media_request_capability_is_enabled_only_by_a_real_deployment() -> None:
     unavailable = qq_expression_capabilities("napcat")
     available = qq_expression_capabilities("napcat", media_request_available=True)
-
     assert unavailable.media_request_mode == "unavailable"
     assert available.media_request_mode == "candidate_only"
     assert available.prompt_value()["media_request_mode"] == "candidate_only"
     assert available.prompt_value()["media_request_timing"] == "now_only"
-
-
 def test_media_source_selection_becomes_durable_event_evidence_not_private_audit() -> None:
     source_ref = "event:life-aftermath:experience:walk"
     request = _qq_request().model_copy(
@@ -204,14 +177,11 @@ def test_media_source_selection_becomes_durable_event_evidence_not_private_audit
         ),
         private_state_context_json=request.model_content_json,
     )
-
     evidence = next(item for item in proposal.evidence_refs if item.ref_id == source_ref)
     assert evidence.evidence_kind == "committed_experience"
     assert proposal.private_turn_state is not None
     change = proposal.proposed_changes[0]
     assert change.payload.value()["media_source_refs"] == [source_ref]
-
-
 def test_media_request_accepts_a_snapshot_pinned_photo_candidate() -> None:
     source_ref = "event:photo-candidate:opened:bookstore"
     request = _qq_request().model_copy(
@@ -284,8 +254,6 @@ def test_media_request_accepts_a_snapshot_pinned_photo_candidate() -> None:
     assert proposal.proposed_changes[0].payload.value()["media_source_refs"] == [
         source_ref
     ]
-
-
 def test_media_request_survives_chat_compaction_of_shareable_photo_bindings() -> None:
     source_ref = "event:character-media-candidate:" + "ab" * 32
     digest = "9" * 64
@@ -343,8 +311,6 @@ def test_media_request_survives_chat_compaction_of_shareable_photo_bindings() ->
     assert proposal.proposed_changes[0].payload.value()["media_source_refs"] == [
         source_ref
     ]
-
-
 def test_media_request_survives_overflow_attended_refs() -> None:
     source_ref = "event:photo-candidate:opened:bookstore"
     extras = [f"event:appraisal:compiled:{index:02d}" for index in range(9)]
@@ -407,8 +373,6 @@ def test_media_request_survives_overflow_attended_refs() -> None:
     assert proposal.proposed_changes[0].payload.value()["media_source_refs"] == [
         source_ref
     ]
-
-
 def test_media_request_still_rejects_an_unpinned_photo_candidate() -> None:
     request = _qq_request().model_copy(
         update={"model_content_json": json.dumps({"logical_time": "2026-08-19T06:00:45+00:00", "slices": {}})}
@@ -436,20 +400,13 @@ def test_media_request_still_rejects_an_unpinned_photo_candidate() -> None:
             ),
             private_state_context_json=request.model_content_json,
         )
-
-
 def test_private_turn_state_contract_does_not_license_invented_life_context() -> None:
     contract = expression_draft_shape_contract()
-
     assert "do not invent a current activity, place, bodily event" in contract
     assert "Visible beats may contain factual first-person life claims only" in contract
     assert "only what the pinned Context presents" in contract
     assert "optimize the conversation" in contract
-
-
 def test_expression_draft_shape_contract_speaks_her_language() -> None:
-    """Everything addressed to her is Chinese; only literal JSON stays English."""
-
     contract = expression_draft_shape_contract()
     chinese = sum(1 for char in contract if "\u4e00" <= char <= "\u9fff")
     assert chinese / len(contract) > 0.28
@@ -477,14 +434,10 @@ def test_expression_draft_shape_contract_speaks_her_language() -> None:
     assert "140" in contract
     assert "120" in contract
     assert "10000" in contract
-
-
 def _strict_source_reselection_fixture(
     messages: list[dict[str, str]],
     raw: str,
 ) -> str:
-    """Migrate legacy author fixtures onto the negotiated realtime test wire."""
-
     strict_contract = False
     for message in reversed(messages):
         if message.get("role") != "user":
@@ -566,16 +519,12 @@ def _strict_source_reselection_fixture(
         },
         ensure_ascii=False,
     )
-
-
 class _Model:
     model = "deepseek-v4-flash"
     strict_reselection_wire = True
-
     def __init__(self, reply: str) -> None:
         self._reply = reply
         self.calls: list[tuple[list[dict[str, str]], float]] = []
-
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         self.calls.append((messages, temperature))
         return (
@@ -583,18 +532,12 @@ class _Model:
             if self.strict_reselection_wire
             else self._reply
         )
-
     @property
     def semantic_authority_id(self) -> str:
-        """Give test doubles an explicit checkpoint identity declaration."""
-
         return f"semantic-authority:test:{self.model.casefold()}"
-
     @property
     def last_system_prompt(self) -> str:
         return self.calls[-1][0][0]["content"]
-
-
 class _MeteredModel(_Model):
     async def complete_with_usage(
         self, messages: list[dict[str, str]], *, temperature: float = 0.8
@@ -620,12 +563,9 @@ class _MeteredModel(_Model):
             else self._reply
         )
         return reply, ModelUsageProvenance(**material, provider_usage_hash=digest)
-
-
 class _JsonModel(_Model):
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         raise AssertionError("structured proposal path must request JSON mode when available")
-
     async def complete_json(
         self, messages: list[dict[str, str]], *, temperature: float = 0.8
     ) -> str:
@@ -635,14 +575,11 @@ class _JsonModel(_Model):
             if self.strict_reselection_wire
             else self._reply
         )
-
-
 class _JsonMeteredModel(_MeteredModel):
     async def complete_with_usage(
         self, messages: list[dict[str, str]], *, temperature: float = 0.8
     ) -> tuple[str, ModelUsageProvenance]:
         raise AssertionError("structured metered proposal path must preserve JSON request mode")
-
     async def complete_json_with_usage(
         self, messages: list[dict[str, str]], *, temperature: float = 0.8
     ) -> tuple[str, ModelUsageProvenance]:
@@ -651,16 +588,12 @@ class _JsonMeteredModel(_MeteredModel):
             messages,
             temperature=temperature,
         )
-
-
 class _ForcedToolExpressionCorrectionModel(_JsonMeteredModel):
     supports_required_tool_choice = True
-
     def __init__(self, invalid: str, corrected: str) -> None:
         super().__init__(invalid)
         self._corrected = corrected
         self.tool_calls: list[tuple[list[dict[str, object]] | None, object | None]] = []
-
     async def complete_json_with_usage(
         self,
         messages: list[dict[str, str]],
@@ -694,8 +627,6 @@ class _ForcedToolExpressionCorrectionModel(_JsonMeteredModel):
         else:
             raw = self._reply
         return raw, ModelUsageProvenance(**material, provider_usage_hash=digest)
-
-
 @pytest.mark.asyncio
 async def test_expression_structural_correction_uses_required_tool_without_plain_fallback() -> None:
     invalid = json.dumps(
@@ -742,27 +673,19 @@ async def test_expression_structural_correction_uses_required_tool_without_plain
         separators=(",", ":"),
     )
     provider = _ForcedToolExpressionCorrectionModel(invalid, corrected)
-
     with pytest.raises(ValidationTechnicalFailure, match="authored_expression_reselection_invalid"):
         await _ExpressionDraftWire(
             model=provider,
             expression_capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES,
         ).propose(_qq_request())
-
     assert len(provider.tool_calls) == 1
-
-
 class _EventFrameStreamingModel(_Model):
-    """Release one complete expression event before the remaining event array."""
-
     reports_exact_request_emission = True
     boundary_marker = ',{"type":"beat"'
-
     def __init__(self, reply: str) -> None:
         super().__init__(reply)
         self.release_tail = asyncio.Event()
         self.cancelled = asyncio.Event()
-
     async def complete_json_stream_with_usage(
         self,
         messages: list[dict[str, str]],
@@ -804,17 +727,10 @@ class _EventFrameStreamingModel(_Model):
             **material,
             provider_usage_hash=digest,
         )
-
-
 class _HeadOnlyEventFrameStreamingModel(_EventFrameStreamingModel):
     boundary_marker = ',{"type":"end"'
-
-
 class _CanonicalExpressionStreamingModel(_EventFrameStreamingModel):
-    """Return the ordinary semantic ExpressionDraft without transport framing."""
-
     boundary_marker: str | None = None
-
     async def complete_json_stream_with_usage(
         self,
         messages: list[dict[str, str]],
@@ -856,24 +772,16 @@ class _CanonicalExpressionStreamingModel(_EventFrameStreamingModel):
             **material,
             provider_usage_hash=digest,
         )
-
-
 class _BlockingStreamPrefetch:
-    """Hold one old route before its stream operation can be entered."""
-
     is_closed = False
-
     def __init__(self, blocked_trigger_ref: str) -> None:
         self.blocked_trigger_ref = blocked_trigger_ref
         self.entered = asyncio.Event()
         self.release = asyncio.Event()
-
     def is_available(self, _cursor: RecallCursor, *, trigger_ref: str) -> bool:
         return True
-
     def scheduled_prefetch_token(self, *, expected_cursor: RecallCursor, trigger_ref: str) -> str:
         return f"prefetch:{expected_cursor.ledger_sequence}:{trigger_ref}"
-
     async def await_scheduled_prefetch(
         self,
         *,
@@ -887,7 +795,6 @@ class _BlockingStreamPrefetch:
             self.entered.set()
             await self.release.wait()
         return None
-
     def discard_scheduled_prefetch(
         self,
         _cursor: RecallCursor,
@@ -896,15 +803,12 @@ class _BlockingStreamPrefetch:
         job_token: str,
     ) -> None:
         del trigger_ref, job_token
-
-
 class _CorrectingEventFrameStreamingModel(_EventFrameStreamingModel):
     def __init__(self, stream_reply: str, corrected_reply: str) -> None:
         super().__init__(stream_reply)
         self.corrected_reply = corrected_reply
         self.stream_task: asyncio.Task[object] | None = None
         self.correction_saw_stream_cancelling = False
-
     async def complete_json_stream_with_usage(
         self,
         messages: list[dict[str, str]],
@@ -918,7 +822,6 @@ class _CorrectingEventFrameStreamingModel(_EventFrameStreamingModel):
             temperature=temperature,
             on_text_delta=on_text_delta,
         )
-
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         stream_task = self.stream_task
         self.correction_saw_stream_cancelling = bool(
@@ -926,8 +829,6 @@ class _CorrectingEventFrameStreamingModel(_EventFrameStreamingModel):
         )
         self.calls.append((messages, temperature))
         return _strict_source_reselection_fixture(messages, self.corrected_reply)
-
-
 @pytest.mark.asyncio
 async def test_expression_event_stream_reuses_one_author_call_and_releases_head_early() -> None:
     raw = json.dumps(
@@ -963,13 +864,11 @@ async def test_expression_event_stream_reuses_one_author_call_and_releases_head_
     tail_task = asyncio.create_task(
         adapter.propose_stream_tail(request.model_copy(update={"call_id": "call:tail"}))
     )
-
     head = await asyncio.wait_for(head_task, timeout=0.5)
     assert len(model.calls) == 1
     assert head.raw_proposal["episode_disposition"] == "append"
     assert len(head.raw_proposal["action_intents"]) == 1
     assert not tail_task.done()
-
     model.release_tail.set()
     tail = await asyncio.wait_for(tail_task, timeout=0.5)
     assert len(model.calls) == 1
@@ -978,8 +877,6 @@ async def test_expression_event_stream_reuses_one_author_call_and_releases_head_
     assert tail.winning_model_call_id != head.winning_model_call_id
     assert tail.raw_proposal["episode_disposition"] == "append"
     assert len(tail.raw_proposal["action_intents"]) == 1
-
-
 @pytest.mark.asyncio
 async def test_expression_event_stream_releases_one_singular_beat_frame_before_tail() -> None:
     raw = json.dumps(
@@ -1015,7 +912,6 @@ async def test_expression_event_stream_releases_one_singular_beat_frame_before_t
     tail_task = asyncio.create_task(
         adapter.propose_stream_tail(request.model_copy(update={"call_id": "call:event-tail"}))
     )
-
     head = await asyncio.wait_for(head_task, timeout=0.5)
     assert "Return one raw JSON ExpressionDraft" in model.calls[0][0][0]["content"]
     assert "protocol=expression-events.1" not in model.calls[0][0][0]["content"]
@@ -1023,14 +919,11 @@ async def test_expression_event_stream_releases_one_singular_beat_frame_before_t
     head_payload = json.loads(head.raw_proposal["proposed_changes"][0]["payload"]["canonical_json"])
     assert [beat["inline_text"] for beat in head_payload["beat_drafts"]] == ["第一帧先到。"]
     assert not tail_task.done()
-
     model.release_tail.set()
     tail = await asyncio.wait_for(tail_task, timeout=0.5)
     assert len(model.calls) == 1
     tail_payload = json.loads(tail.raw_proposal["proposed_changes"][0]["payload"]["canonical_json"])
     assert [beat["inline_text"] for beat in tail_payload["beat_drafts"]] == ["第二帧随后到。"]
-
-
 @pytest.mark.asyncio
 async def test_fast_expression_interface_accepts_legacy_plural_beats_in_event_head() -> None:
     raw = json.dumps(
@@ -1057,13 +950,9 @@ async def test_fast_expression_interface_accepts_legacy_plural_beats_in_event_he
         model=model,
         expression_capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES,
     )
-
     head = await asyncio.wait_for(adapter.propose_stream_head(_qq_request()), timeout=0.5)
     payload = json.loads(head.raw_proposal["proposed_changes"][0]["payload"]["canonical_json"])
-
     assert [beat["inline_text"] for beat in payload["beat_drafts"]] == ["旧包装也不能失声。"]
-
-
 @pytest.mark.asyncio
 async def test_fast_expression_interface_accepts_canonical_multi_beat_draft() -> None:
     raw = json.dumps(
@@ -1072,8 +961,6 @@ async def test_fast_expression_interface_accepts_canonical_multi_beat_draft() ->
             "stance": "two_bubble_reply",
             "brief_rationale": "I chose two messages.",
             "world_claims": [],
-            # The ordinary semantic field is last for fast transport. The
-            # host, not the role model, partitions the authored beat sequence.
             "beats": [
                 {"modality": "text", "text": "第一条。"},
                 {"modality": "text", "text": "第二条。"},
@@ -1089,45 +976,34 @@ async def test_fast_expression_interface_accepts_canonical_multi_beat_draft() ->
         expression_capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES,
     )
     request = _qq_request()
-
     head_task = asyncio.create_task(adapter.propose_stream_head(request))
     tail_task = asyncio.create_task(
         adapter.propose_stream_tail(request.model_copy(update={"call_id": "call:canonical-tail"}))
     )
     head = await asyncio.wait_for(head_task, timeout=0.5)
     payload = json.loads(head.raw_proposal["proposed_changes"][0]["payload"]["canonical_json"])
-
     assert [beat["inline_text"] for beat in payload["beat_drafts"]] == ["第一条。"]
     assert head.episode_disposition == "append"
     assert not tail_task.done()
     assert "serialize beats as the final top-level field" in model.calls[0][0][0]["content"]
-
     model.release_tail.set()
     tail = await asyncio.wait_for(tail_task, timeout=0.5)
     tail_payload = json.loads(tail.raw_proposal["proposed_changes"][0]["payload"]["canonical_json"])
     assert [beat["inline_text"] for beat in tail_payload["beat_drafts"]] == ["第二条。"]
     assert tail.episode_disposition == "append"
     assert len(model.calls) == 1
-
-
 def test_fast_canonical_prefix_cannot_be_overridden_after_beats() -> None:
     raw = (
         '{"timing_choice":"now","stance":"reply","brief_rationale":"chosen",'
         '"world_claims":[],"beats":[{"modality":"text","text":"先发。"}],'
         '"turn_posture":"supersede"}'
     )
-
     with pytest.raises(ValueError, match="beats must remain the final field"):
         _stream_first_expression(raw)
-
-
 def test_fast_canonical_stream_rejects_duplicate_semantic_fields() -> None:
     raw = '{"timing_choice":"now","timing_choice":"silent","world_claims":[],"beats":[]}'
-
     with pytest.raises(ValueError, match="duplicated field: timing_choice"):
         _stream_first_expression(raw)
-
-
 def test_fast_canonical_stream_collapses_identical_transport_fields() -> None:
     raw_prefix = (
         '{"result_kind":"decision","protocol":"character-interior-events.1",'
@@ -1136,16 +1012,12 @@ def test_fast_canonical_stream_collapses_identical_transport_fields() -> None:
         '"stance":"reply","brief_rationale":"chosen","world_claims":[],'
         '"beat":{"modality":"text","text":"我在听。"}}'
     )
-
     first = _incremental_first_expression(raw_prefix, forced_tool=True)
-
     assert first is not None
     parsed = json.loads(first)
     assert parsed["expression_draft"]["beats"] == [
         {"modality": "text", "text": "我在听。"}
     ]
-
-
 def test_fast_canonical_stream_rejects_conflicting_transport_fields() -> None:
     raw_prefix = (
         '{"result_kind":"decision","protocol":"character-interior-events.1",'
@@ -1154,22 +1026,16 @@ def test_fast_canonical_stream_rejects_conflicting_transport_fields() -> None:
         '"stance":"reply","brief_rationale":"chosen","world_claims":[],'
         '"beat":{"modality":"text","text":"这条不能授权。"}}'
     )
-
     with pytest.raises(ValueError, match="conflicting duplicated field: type"):
         _incremental_first_expression(raw_prefix, forced_tool=True)
-
-
 def test_fast_canonical_stream_rejects_duplicate_fields_inside_first_beat() -> None:
     raw_prefix = (
         '{"timing_choice":"now","stance":"reply","brief_rationale":"chosen",'
         '"world_claims":[],"beats":['
         '{"modality":"text","text":"甲","text":"乙"}'
     )
-
     with pytest.raises(ValueError, match="duplicated field: text"):
         _incremental_first_expression(raw_prefix)
-
-
 def test_expression_event_stream_requires_role_owned_timing_before_head_release() -> None:
     raw = json.dumps(
         {
@@ -1188,14 +1054,9 @@ def test_expression_event_stream_requires_role_owned_timing_before_head_release(
         ensure_ascii=False,
         separators=(",", ":"),
     )
-
     with pytest.raises(ValueError, match="requires explicit timing_choice"):
         _stream_first_expression(raw)
-
-
 def test_strict_forced_stream_removes_only_null_union_siblings() -> None:
-    """DeepSeek strict root padding must not invalidate the event envelope."""
-
     raw = json.dumps(
         {
             "result_kind": "decision",
@@ -1220,14 +1081,11 @@ def test_strict_forced_stream_removes_only_null_union_siblings() -> None:
         ensure_ascii=False,
         separators=(",", ":"),
     )
-
     first = json.loads(_stream_first_expression(raw))
     tail = json.loads(_stream_tail_expression(raw))
     assert first["appraisal_draft"]["affect"] == "no_change"
     assert first["expression_draft"]["beats"][0]["text"] == "先说一句。"
     assert tail["expression_draft"]["timing_choice"] == "silent"
-
-
 def _compact_full_turn_event_envelope() -> dict[str, object]:
     return {
         "protocol": "character-interior-events.1",
@@ -1245,8 +1103,6 @@ def _compact_full_turn_event_envelope() -> dict[str, object]:
             {"type": "end"},
         ],
     }
-
-
 def test_compact_gate_recall_control_transfer_waits_for_complete_exact_object() -> None:
     value: dict[str, object] = {
         "result_kind": "recall",
@@ -1266,15 +1122,11 @@ def test_compact_gate_recall_control_transfer_waits_for_complete_exact_object() 
         },
     }
     raw = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-
     assert _incremental_first_expression(raw[:-1], forced_tool=True) is None
     first = json.loads(_stream_first_expression(raw))
     tail = json.loads(_stream_tail_expression(raw))
-
     assert set(first) == {"private_turn_state", "recall_request"}
     assert tail == first
-
-
 def test_compact_full_turn_recursively_uses_existing_event_parser() -> None:
     envelope = _compact_full_turn_event_envelope()
     raw = json.dumps(
@@ -1294,17 +1146,13 @@ def test_compact_full_turn_recursively_uses_existing_event_parser() -> None:
         ensure_ascii=False,
         separators=(",", ":"),
     )
-
     first = json.loads(_stream_first_expression(raw))
     tail = json.loads(_stream_tail_expression(raw))
-
     assert first["appraisal_draft"] == envelope["appraisal_draft"]
     assert first["expression_draft"]["beats"][0]["text"] == (
         "完整能力仍在同一次调用里。"
     )
     assert tail["expression_draft"]["timing_choice"] == "silent"
-
-
 def test_compact_full_turn_unescapes_inner_head_before_outer_string_finishes() -> None:
     envelope = _compact_full_turn_event_envelope()
     raw = json.dumps(
@@ -1321,7 +1169,6 @@ def test_compact_full_turn_unescapes_inner_head_before_outer_string_finishes() -
     )
     end_marker = ',{\\"type\\":\\"end\\"}'
     prefix = raw[: raw.index(end_marker)]
-
     assert (
         _incremental_first_expression(
             prefix,
@@ -1331,14 +1178,11 @@ def test_compact_full_turn_unescapes_inner_head_before_outer_string_finishes() -
         is None
     )
     first_raw = _incremental_first_expression(prefix, forced_tool=True)
-
     assert first_raw is not None
     first = json.loads(first_raw)
     assert first["expression_draft"]["beats"][0]["text"] == (
         "完整能力仍在同一次调用里。"
     )
-
-
 def _compact_reply_only_outer() -> dict[str, object]:
     return {
         "result_kind": "reply_only",
@@ -1380,15 +1224,12 @@ def _compact_reply_only_outer() -> dict[str, object]:
         "private_turn_state": None,
         "recall_request": None,
     }
-
-
 def test_compact_reply_waits_for_complete_outer_union_before_head_authority() -> None:
     raw = json.dumps(
         _compact_reply_only_outer(),
         ensure_ascii=False,
         separators=(",", ":"),
     )
-
     assert (
         _incremental_first_expression(
             raw[:-1],
@@ -1405,8 +1246,6 @@ def test_compact_reply_waits_for_complete_outer_union_before_head_authority() ->
         )
         is not None
     )
-
-
 @pytest.mark.parametrize("result_kind", ("reply_only", "full_turn"))
 def test_compact_visible_branch_rejects_late_cross_branch_sibling(
     result_kind: str,
@@ -1433,15 +1272,12 @@ def test_compact_visible_branch_rejects_late_cross_branch_sibling(
             "recall_request": None,
         }
     raw = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-
     with pytest.raises(ValueError, match="compact gate|reply-only"):
         _incremental_first_expression(
             raw,
             forced_tool=True,
             compact_gate=True,
         )
-
-
 def test_compact_gate_control_transfer_rejects_cross_branch_payload() -> None:
     raw = json.dumps(
         {
@@ -1456,11 +1292,8 @@ def test_compact_gate_control_transfer_rejects_cross_branch_payload() -> None:
         ensure_ascii=False,
         separators=(",", ":"),
     )
-
     with pytest.raises(ValueError, match="compact gate"):
         _stream_first_expression(raw)
-
-
 @pytest.mark.parametrize(
     ("outcome", "raw_code", "expected"),
     (
@@ -1481,11 +1314,8 @@ def test_source_review_attempt_failure_code_never_persists_provider_content(
         raw_code,
         outcome=outcome,
     )
-
     assert normalized == expected
     assert "SECRET" not in (normalized or "")
-
-
 def test_strict_forced_stream_accepts_empty_sibling_beat_transport_padding() -> None:
     raw = json.dumps(
         {
@@ -1506,11 +1336,8 @@ def test_strict_forced_stream_accepts_empty_sibling_beat_transport_padding() -> 
         ensure_ascii=False,
         separators=(",", ":"),
     )
-
     first = json.loads(_stream_first_expression(raw))
     assert first["expression_draft"]["beats"][0]["text"] == "这一句先说。"
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("timing_choice", "head_fields"),
@@ -1563,14 +1390,10 @@ async def test_expression_event_stream_does_not_invent_a_tail_for_silent_or_late
                 )
             }
         )
-
     head = await asyncio.wait_for(adapter.propose_stream_head(request), timeout=0.5)
     model.release_tail.set()
-
     assert head.episode_disposition == "complete_without_more"
     assert head.raw_proposal["episode_disposition"] == "complete_without_more"
-
-
 @pytest.mark.asyncio
 async def test_expression_event_stream_rejects_a_false_protocol_before_releasing_head() -> None:
     raw = json.dumps(
@@ -1602,8 +1425,6 @@ async def test_expression_event_stream_rejects_a_false_protocol_before_releasing
     task = asyncio.create_task(adapter.propose_stream_head(_qq_request()))
     try:
         await asyncio.sleep(0.01)
-        # An invalid head cannot release a caller that would cancel the
-        # physical stream; the peer may still send its original usage tail.
         assert not task.done()
         model.release_tail.set()
         result = await asyncio.wait_for(
@@ -1613,10 +1434,7 @@ async def test_expression_event_stream_rejects_a_false_protocol_before_releasing
     finally:
         adapter.cancel_expression_unit_streams()
         await asyncio.gather(task, return_exceptions=True)
-
     assert isinstance(result[0], BaseException)
-
-
 @pytest.mark.asyncio
 async def test_expression_event_stream_preserves_character_chosen_typing_before_first_text() -> (
     None
@@ -1649,14 +1467,10 @@ async def test_expression_event_stream_preserves_character_chosen_typing_before_
         model=model,
         expression_capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES,
     )
-
     head = await adapter.propose_stream_head(_qq_request())
-
     action_intents = head.raw_proposal["action_intents"]
     assert [item["kind"] for item in action_intents] == ["typing", "reply"]
     assert len(model.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_expression_draft_drops_only_a_duplicate_top_level_private_state_contract() -> None:
     draft = {
@@ -1680,13 +1494,9 @@ async def test_expression_draft_drops_only_a_duplicate_top_level_private_state_c
             update={"private_turn_state_mode": "required"}
         ),
     )
-
     output = await adapter.propose(_qq_request())
-
     payload = json.loads(output.raw_proposal["proposed_changes"][0]["payload"]["canonical_json"])
     assert payload["beat_drafts"][0]["inline_text"] == "前后两句我都看到了。"
-
-
 @pytest.mark.asyncio
 async def test_expression_draft_drops_stray_root_private_state_contract() -> None:
     draft = {
@@ -1703,13 +1513,9 @@ async def test_expression_draft_drops_stray_root_private_state_contract() -> Non
         model=_SequenceJsonModel([json.dumps(draft, ensure_ascii=False)]),
         expression_capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES,
     )
-
     output = await adapter.propose(_qq_request())
-
     payload = json.loads(output.raw_proposal["proposed_changes"][0]["payload"]["canonical_json"])
     assert payload["beat_drafts"][0]["inline_text"] == "这样就舒服一点了。"
-
-
 @pytest.mark.asyncio
 async def test_expression_event_stream_preserves_role_owned_supersede_lifecycle() -> None:
     raw = json.dumps(
@@ -1733,12 +1539,9 @@ async def test_expression_event_stream_preserves_role_owned_supersede_lifecycle(
     model = _HeadOnlyEventFrameStreamingModel(raw)
     model.release_tail.set()
     adapter = _ExpressionDraftWire(model=model)
-
     head = await adapter.propose_stream_head(_qq_request())
     assert head.raw_proposal["turn_posture"] == "supersede"
     assert head.raw_proposal["episode_disposition"] == "supersede_pending"
-
-
 @pytest.mark.asyncio
 async def test_expression_event_stream_derives_redundant_disposition() -> None:
     raw = json.dumps(
@@ -1766,20 +1569,14 @@ async def test_expression_event_stream_derives_redundant_disposition() -> None:
         model=model,
         expression_capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES,
     )
-
     request = _qq_request()
     head = await adapter.propose_stream_head(request)
     tail = await adapter.propose_stream_tail(
         request.model_copy(update={"call_id": "call:derived-disposition-tail"})
     )
-
-    # The early head cannot infer whether continuation bytes are still in
-    # flight. The completed envelope can and yields the lifecycle terminal.
     assert head.episode_disposition == "append"
     assert tail.episode_disposition == "complete_without_more"
     assert tail.raw_proposal["episode_disposition"] == "complete_without_more"
-
-
 @pytest.mark.asyncio
 async def test_expression_event_stream_cancels_provider_when_its_last_waiter_is_superseded() -> (
     None
@@ -1815,12 +1612,9 @@ async def test_expression_event_stream_cancels_provider_when_its_last_waiter_is_
         adapter.propose_stream_tail(request.model_copy(update={"call_id": "call:tail-cancel"}))
     )
     await asyncio.wait_for(head_task, timeout=0.5)
-
     tail_task.cancel()
     await asyncio.gather(tail_task, return_exceptions=True)
     await asyncio.wait_for(model.cancelled.wait(), timeout=0.5)
-
-
 @pytest.mark.asyncio
 async def test_newer_thinking_cursor_rejects_old_flash_at_stream_operation_boundary() -> None:
     raw = json.dumps(
@@ -1889,13 +1683,10 @@ async def test_newer_thinking_cursor_rejects_old_flash_at_stream_operation_bound
         if not old_task.done():
             old_task.cancel()
         await asyncio.gather(old_task, return_exceptions=True)
-
     assert new_head.raw_proposal["episode_disposition"] == "append"
     assert flash.calls == []
     assert len(thinking.calls) == 1
     assert isinstance(old_result[0], asyncio.CancelledError)
-
-
 @pytest.mark.asyncio
 async def test_structural_reselection_cancels_original_sse_before_correction_starts() -> None:
     first = {
@@ -1949,16 +1740,12 @@ async def test_structural_reselection_cancels_original_sse_before_correction_sta
             )
     finally:
         model.release_tail.set()
-
     assert model.correction_saw_stream_cancelling is False
-
-
 class _SequenceJsonModel(_Model):
     def __init__(self, replies: list[str]) -> None:
         super().__init__("")
         self.responses = tuple(replies)
         self._replies = list(replies)
-
     async def complete_json(
         self, messages: list[dict[str, str]], *, temperature: float = 0.8
     ) -> str:
@@ -1969,15 +1756,10 @@ class _SequenceJsonModel(_Model):
             if self.strict_reselection_wire
             else reply
         )
-
-
 class _FirstReplyThenBlockJsonModel(_SequenceJsonModel):
-    """Expose cancellation after a nested role request crossed the boundary."""
-
     def __init__(self, reply: str) -> None:
         super().__init__([reply])
         self.nested_call_entered = asyncio.Event()
-
     async def complete_json(
         self, messages: list[dict[str, str]], *, temperature: float = 0.8
     ) -> str:
@@ -1987,26 +1769,19 @@ class _FirstReplyThenBlockJsonModel(_SequenceJsonModel):
         self.nested_call_entered.set()
         await asyncio.Future()
         raise AssertionError("unreachable after nested provider cancellation")
-
-
 class _StrictInventorySequenceJsonModel(_SequenceJsonModel):
     def supports_strict_output_contract(self, contract: str) -> bool:
         return contract == "candidate-external-proposition-inventory.5"
-
-
 class _FullSourceReviewSequenceJsonModel(_SequenceJsonModel):
     def supports_strict_output_contract(self, contract: str) -> bool:
         return contract in {
             "source-closure-review.7",
             "report-relative-entailment-adjudication.3",
         }
-
-
 class _ReplyThenTransportFailureModel(_Model):
     def __init__(self, reply: str) -> None:
         super().__init__("")
         self.reply = reply
-
     async def complete_json(
         self,
         messages: list[dict[str, str]],
@@ -2017,8 +1792,6 @@ class _ReplyThenTransportFailureModel(_Model):
         if len(self.calls) == 1:
             return self.reply
         raise RuntimeError("simulated reviewer transport failure")
-
-
 class _SequenceMeteredModel(_SequenceJsonModel):
     def __init__(
         self,
@@ -2032,7 +1805,6 @@ class _SequenceMeteredModel(_SequenceJsonModel):
         self._route_class = route_class
         self._provider = provider
         self._thinking_tokens = thinking_tokens
-
     async def complete_with_usage(
         self, messages: list[dict[str, str]], *, temperature: float = 0.8
     ) -> tuple[str, ModelUsageProvenance]:
@@ -2064,14 +1836,11 @@ class _SequenceMeteredModel(_SequenceJsonModel):
             **material,
             provider_usage_hash=digest,
         )
-
-
 class _SequenceJsonMeteredModel(_SequenceMeteredModel):
     async def complete_with_usage(
         self, messages: list[dict[str, str]], *, temperature: float = 0.8
     ) -> tuple[str, ModelUsageProvenance]:
         raise AssertionError("all structured metered calls must preserve JSON mode")
-
     async def complete_json_with_usage(
         self, messages: list[dict[str, str]], *, temperature: float = 0.8
     ) -> tuple[str, ModelUsageProvenance]:
@@ -2080,24 +1849,18 @@ class _SequenceJsonMeteredModel(_SequenceMeteredModel):
             messages,
             temperature=temperature,
         )
-
-
 class _StrictCoverageSequenceJsonMeteredModel(_SequenceJsonMeteredModel):
     def supports_strict_output_contract(self, contract: str) -> bool:
         return contract == "candidate-external-proposition-coverage.5"
-
-
 class _BlockingPrefetchEmbedding:
     version = "blocking-prefetch-fixture.1"
     dimensions = FeatureHashRecallEmbedding.dimensions
-
     def __init__(self) -> None:
         self.started = threading.Event()
         self.release = threading.Event()
         self.closed = threading.Event()
         self.used_after_close = threading.Event()
         self._delegate = FeatureHashRecallEmbedding()
-
     def embed(self, texts: tuple[str, ...]) -> tuple[tuple[float, ...], ...]:
         if "并行预取" in texts:
             self.started.set()
@@ -2105,70 +1868,51 @@ class _BlockingPrefetchEmbedding:
         if self.closed.is_set():
             self.used_after_close.set()
         return self._delegate.embed(texts)
-
     def close(self) -> None:
         self.closed.set()
-
-
 class _ObservablePrefetchEmbedding:
     version = "observable-prefetch-fixture.1"
     dimensions = FeatureHashRecallEmbedding.dimensions
-
     def __init__(self) -> None:
         self.finished = threading.Event()
         self._delegate = FeatureHashRecallEmbedding()
-
     def embed(self, texts: tuple[str, ...]) -> tuple[tuple[float, ...], ...]:
         result = self._delegate.embed(texts)
         if "窗边听雨" in texts:
             self.finished.set()
         return result
-
-
 class _MalformedPrefetchEmbedding:
     version = "malformed-prefetch-fixture.1"
     dimensions = FeatureHashRecallEmbedding.dimensions
-
     def __init__(self) -> None:
         self._delegate = FeatureHashRecallEmbedding()
         self.calls = 0
-
     def embed(self, texts: tuple[str, ...]) -> tuple[tuple[float, ...], ...]:
         self.calls += 1
         if "损坏的查询" in texts:
             return ()
         return self._delegate.embed(texts)
-
-
 class _DelayedSemanticPrefetchEmbedding:
     version = "delayed-semantic-prefetch-fixture.1"
     dimensions = FeatureHashRecallEmbedding.dimensions
-
     def __init__(self) -> None:
         self._delegate = FeatureHashRecallEmbedding()
         self.calls = 0
-
     def embed(self, texts: tuple[str, ...]) -> tuple[tuple[float, ...], ...]:
         self.calls += 1
         if "稍晚完成的语义查询" in texts:
             time.sleep(0.45)
         return self._delegate.embed(texts)
-
-
 class _ControlledSemanticPrefetchEmbedding:
-    """Make lexical fallback and semantic completion observably different."""
-
     version = "controlled-semantic-prefetch-fixture.1"
     dimensions = 2
     dense_match_threshold_bp = 9_000
-
     def __init__(self, *, released: bool = False) -> None:
         self.started = threading.Event()
         self.release = threading.Event()
         self.finished = threading.Event()
         if released:
             self.release.set()
-
     def embed(self, texts: tuple[str, ...]) -> tuple[tuple[float, ...], ...]:
         if "直说的词面线索" in texts:
             self.started.set()
@@ -2178,8 +1922,6 @@ class _ControlledSemanticPrefetchEmbedding:
             (0.0, 1.0) if text in {"直说的词面线索", "完全不同措辞的语义回忆"} else (1.0, 0.0)
             for text in texts
         )
-
-
 class _ReleaseSemanticSequenceJsonModel(_SequenceJsonModel):
     def __init__(
         self,
@@ -2191,7 +1933,6 @@ class _ReleaseSemanticSequenceJsonModel(_SequenceJsonModel):
         super().__init__(replies)
         self._semantic = semantic
         self._prefetch_future = prefetch_future
-
     async def complete_json(
         self, messages: list[dict[str, str]], *, temperature: float = 0.8
     ) -> str:
@@ -2199,12 +1940,8 @@ class _ReleaseSemanticSequenceJsonModel(_SequenceJsonModel):
         reply = self._replies.pop(0)
         if len(self.calls) == 1:
             self._semantic.release.set()
-            # Embedding completion precedes search and trusted trace publication.
-            # This fixture promises the whole prefetch is ready before followup.
             await asyncio.wait_for(asyncio.wrap_future(self._prefetch_future), 0.5)
         return reply
-
-
 def _single_semantic_prefetch_coordinator(
     semantic: _ControlledSemanticPrefetchEmbedding,
     *,
@@ -2248,8 +1985,6 @@ def _single_semantic_prefetch_coordinator(
         ),
         cursor,
     )
-
-
 @pytest.mark.asyncio
 async def test_character_may_pull_one_source_bound_recall_before_deciding() -> None:
     canonical_recall_ref = "event:fact:counterpart-tea:sha256:" + "c" * 64
@@ -2262,8 +1997,6 @@ async def test_character_may_pull_one_source_bound_recall_before_deciding() -> N
                         "memory_kinds": ["semantic"],
                         "limit": 3,
                     },
-                    # Recall choices use the same order-independent JSON
-                    # object semantics as complete ExpressionDraft objects.
                     "private_turn_state": {
                         "inner_state_summary": (
                             "这句话让我想起似乎还有一段关于凤凰单丛的细节，"
@@ -2365,7 +2098,6 @@ async def test_character_may_pull_one_source_bound_recall_before_deciding() -> N
         accessibility_seed="recall-prefetch:trigger:1:5",
         trigger_ref=request.trigger_ref,
     )
-
     output = await _ExpressionDraftWire(
         model=model,
         recall_coordinator=coordinator,
@@ -2373,7 +2105,6 @@ async def test_character_may_pull_one_source_bound_recall_before_deciding() -> N
             update={"private_turn_state_mode": "required"}
         ),
     ).propose(request)
-
     assert len(model.calls) == 2
     assert output.recall_trace is not None
     assert output.prefetch_trace is not None
@@ -2401,8 +2132,6 @@ async def test_character_may_pull_one_source_bound_recall_before_deciding() -> N
         if item["ref_id"] == canonical_recall_ref
     )
     assert recalled_evidence["immutable_hash"] == "sha256:" + "c" * 64
-
-
 @pytest.mark.asyncio
 async def test_ready_prefetch_is_visible_before_role_model_may_decline_a_deeper_pull() -> None:
     canonical_recall_ref = "event:fact:counterpart-tea:sha256:" + "d" * 64
@@ -2490,7 +2219,6 @@ async def test_ready_prefetch_is_visible_before_role_model_may_decline_a_deeper_
         accessibility_seed="recall-prefetch:trigger:1:5",
         trigger_ref=request.trigger_ref,
     )
-
     output = await _ExpressionDraftWire(
         model=model,
         recall_coordinator=coordinator,
@@ -2498,7 +2226,6 @@ async def test_ready_prefetch_is_visible_before_role_model_may_decline_a_deeper_
             update={"private_turn_state_mode": "required"}
         ),
     ).propose(request)
-
     assert len(model.calls) == 1
     provider_payload = json.loads(model.calls[0][0][-1]["content"])
     compact_context = json.loads(provider_payload["request"]["model_content_json"])
@@ -2513,8 +2240,6 @@ async def test_ready_prefetch_is_visible_before_role_model_may_decline_a_deeper_
     assert output.recall_trace is None
     assert output.raw_proposal["private_turn_state"]["attended_source_refs"] == ["fact:tea"]
     assert output.raw_proposal["timing_choice"] == "now"
-
-
 @pytest.mark.asyncio
 async def test_invalid_required_recall_choice_reselects_a_final_expression_once() -> None:
     invalid_visible_text = "这句无效草稿不能锚定最终表达。"
@@ -2554,13 +2279,9 @@ async def test_invalid_required_recall_choice_reselects_a_final_expression_once(
             update={"private_turn_state_mode": "required"}
         ),
     )
-
     with pytest.raises(ValidationTechnicalFailure, match="authored_expression_reselection_invalid"):
         await adapter.propose(_qq_request())
-
     assert len(model.calls) == 1
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("invalid_recall", "expected_code", "expected_path"),
@@ -2628,13 +2349,9 @@ async def test_invalid_recall_payload_gets_one_sanitized_final_reselection(
             update={"private_turn_state_mode": "required"}
         ),
     )
-
     with pytest.raises(ValidationTechnicalFailure, match="authored_expression_reselection_invalid"):
         await adapter.propose(_qq_request())
-
     assert len(model.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_invalid_recall_reselection_cannot_open_a_third_role_call() -> None:
     first_invalid_marker = "第一次非法 Recall 原文不能回灌"
@@ -2674,15 +2391,11 @@ async def test_invalid_recall_reselection_cannot_open_a_third_role_call() -> Non
             update={"private_turn_state_mode": "required"}
         ),
     )
-
     with pytest.raises(ValidationTechnicalFailure) as caught:
         await adapter.propose(_qq_request())
-
     assert caught.value.failure_code == "authored_expression_reselection_invalid"
     assert len(model.calls) == 1
     assert first_invalid_marker not in json.dumps(model.calls[0][0], ensure_ascii=False)
-
-
 @pytest.mark.asyncio
 async def test_invalid_recall_final_reselection_cannot_trigger_another_shape_repair() -> None:
     model = _SequenceJsonModel(
@@ -2732,14 +2445,10 @@ async def test_invalid_recall_final_reselection_cannot_trigger_another_shape_rep
             update={"private_turn_state_mode": "required"}
         ),
     )
-
     with pytest.raises(ValidationTechnicalFailure) as caught:
         await adapter.propose(_qq_request())
-
     assert caught.value.failure_code == "authored_expression_reselection_invalid"
     assert len(model.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_parallel_prefetch_cannot_delay_a_first_pass_final_answer() -> None:
     embedding = _BlockingPrefetchEmbedding()
@@ -2811,12 +2520,9 @@ async def test_parallel_prefetch_cannot_delay_a_first_pass_final_answer() -> Non
     finally:
         embedding.release.set()
         coordinator.close()
-
     assert len(model.calls) == 1
     assert output.prefetch_trace is None
     assert output.recall_trace is None
-
-
 @pytest.mark.asyncio
 async def test_ready_parallel_prefetch_is_visible_in_first_pass_and_audited() -> None:
     embedding = _ObservablePrefetchEmbedding()
@@ -2877,7 +2583,6 @@ async def test_ready_parallel_prefetch_is_visible_in_first_pass_and_audited() ->
             ensure_ascii=False,
         )
     )
-
     request = _qq_request().model_copy(
         update={
             "model_content_json": json.dumps(
@@ -2896,7 +2601,6 @@ async def test_ready_parallel_prefetch_is_visible_in_first_pass_and_audited() ->
         model=model,
         recall_coordinator=coordinator,
     ).propose(request)
-
     assert len(model.calls) == 1
     assert output.prefetch_trace is not None
     assert output.recall_trace is None
@@ -2905,8 +2609,6 @@ async def test_ready_parallel_prefetch_is_visible_in_first_pass_and_audited() ->
     assert trace.mode == "prefetch"
     assert trace.trigger_ref == "trigger:1"
     assert trace.hits[0].document.source_refs == ("event:first-pass",)
-
-
 @pytest.mark.asyncio
 async def test_first_pass_does_not_wait_for_remote_semantic_query_latency() -> None:
     semantic = _DelayedSemanticPrefetchEmbedding()
@@ -2954,14 +2656,10 @@ async def test_first_pass_does_not_wait_for_remote_semantic_query_latency() -> N
         accessibility_seed="draw:delayed-semantic",
         trigger_ref="trigger:delayed-semantic",
     )
-
     started = time.monotonic()
     first_pass = await coordinator.await_scheduled_prefetch(
         expected_cursor=cursor,
         trigger_ref="trigger:delayed-semantic",
-        # This case proves that the caller's explicit latency ceiling wins.
-        # The production default is separately covered by the measured
-        # 450 ms semantic-first-pass join regression.
         timeout_seconds=0.35,
     )
     elapsed = time.monotonic() - started
@@ -2975,7 +2673,6 @@ async def test_first_pass_does_not_wait_for_remote_semantic_query_latency() -> N
             break
         await asyncio.sleep(0.01)
     coordinator.close()
-
     assert first_pass is not None
     first_pass_audit = verify_trusted_recall_trace(first_pass)
     assert first_pass_audit.hits[0].document.source_item_ref == "fact:delayed-semantic"
@@ -2986,12 +2683,8 @@ async def test_first_pass_does_not_wait_for_remote_semantic_query_latency() -> N
     assert completed_audit.hits[0].document.source_item_ref == "fact:delayed-semantic"
     assert completed_audit.embedding_version == semantic.version
     assert semantic.calls > 0
-
-
 @pytest.mark.asyncio
 async def test_technical_recovery_reuses_the_primary_prefetch_at_the_same_pinned_cursor() -> None:
-    """A provider fallback must not lose the memory the timed-out primary saw."""
-
     cursor = RecallCursor(
         world_revision=3,
         deliberation_revision=0,
@@ -3068,20 +2761,16 @@ async def test_technical_recovery_reuses_the_primary_prefetch_at_the_same_pinned
         model=model,
         recall_coordinator=coordinator,
     )
-
     await adapter.propose(request)
     await adapter.recover(
         request.model_copy(update={"call_id": "call:technical-recovery"}),
         "main_timeout",
     )
     coordinator.close()
-
     assert len(model.calls) == 2
     assert remembered_text in model.calls[0][0][1]["content"]
     assert remembered_text in model.calls[1][0][1]["content"]
     assert "This is a recovery attempt after a technical failure" in model.calls[1][0][0]["content"]
-
-
 @pytest.mark.asyncio
 async def test_blocked_prefetch_is_daemonized_and_close_remains_bounded() -> None:
     embedding = _BlockingPrefetchEmbedding()
@@ -3116,12 +2805,9 @@ async def test_blocked_prefetch_is_daemonized_and_close_remains_bounded() -> Non
         assert not embedding.closed.is_set()
     finally:
         embedding.release.set()
-
     assert elapsed < 0.1
     assert await asyncio.to_thread(embedding.closed.wait, 0.5)
     assert not embedding.used_after_close.is_set()
-
-
 @pytest.mark.asyncio
 async def test_close_tracks_prefetch_after_timeout_removed_its_future() -> None:
     embedding = _BlockingPrefetchEmbedding()
@@ -3159,11 +2845,8 @@ async def test_close_tracks_prefetch_after_timeout_removed_its_future() -> None:
         assert not embedding.closed.is_set()
     finally:
         embedding.release.set()
-
     assert await asyncio.to_thread(embedding.closed.wait, 0.5)
     assert not embedding.used_after_close.is_set()
-
-
 @pytest.mark.asyncio
 async def test_close_cancels_an_active_prefetch_consumer_without_republishing_replay() -> None:
     embedding = _BlockingPrefetchEmbedding()
@@ -3194,7 +2877,6 @@ async def test_close_cancels_an_active_prefetch_consumer_without_republishing_re
         )
     )
     await asyncio.sleep(0)
-
     coordinator.close()
     try:
         assert await asyncio.wait_for(consumer, timeout=0.1) is None
@@ -3208,8 +2890,6 @@ async def test_close_cancels_an_active_prefetch_consumer_without_republishing_re
         )
     finally:
         embedding.release.set()
-
-
 @pytest.mark.asyncio
 async def test_stale_prefetch_job_token_cannot_discard_replacement_generation() -> None:
     embedding = _BlockingPrefetchEmbedding()
@@ -3247,7 +2927,6 @@ async def test_stale_prefetch_job_token_cannot_discard_replacement_generation() 
         accessibility_seed="draw:generation:new",
         trigger_ref="trigger:generation",
     )
-
     assert await stale_waiter is None
     coordinator.discard_scheduled_prefetch(
         cursor,
@@ -3262,12 +2941,9 @@ async def test_stale_prefetch_job_token_cannot_discard_replacement_generation() 
         job_token=current,
     )
     coordinator.close()
-
     assert current != stale
     assert trace is not None
     assert verify_trusted_recall_trace(trace).trigger_ref == "trigger:generation"
-
-
 @pytest.mark.asyncio
 async def test_concurrent_prefetch_discard_is_idempotent() -> None:
     embedding = _BlockingPrefetchEmbedding()
@@ -3291,21 +2967,17 @@ async def test_concurrent_prefetch_discard_is_idempotent() -> None:
     )
     assert await asyncio.to_thread(embedding.started.wait, 0.5)
     barrier = threading.Barrier(8)
-
     def discard() -> None:
         barrier.wait(timeout=1)
         coordinator.discard_scheduled_prefetch(
             cursor,
             trigger_ref="trigger:concurrent-discard",
         )
-
     try:
         await asyncio.gather(*(asyncio.to_thread(discard) for _ in range(8)))
     finally:
         embedding.release.set()
         coordinator.close()
-
-
 def test_closed_coordinator_cannot_publish_a_new_prefetch_worker() -> None:
     cursor = RecallCursor(
         world_revision=3,
@@ -3323,7 +2995,6 @@ def test_closed_coordinator_cannot_publish_a_new_prefetch_worker() -> None:
         trigger_ref="trigger:closed-prefetch",
     )
     coordinator.close()
-
     with pytest.raises(RuntimeError, match="coordinator is closed"):
         coordinator.schedule_prefetch(
             expected_cursor=cursor,
@@ -3331,8 +3002,6 @@ def test_closed_coordinator_cannot_publish_a_new_prefetch_worker() -> None:
             accessibility_seed="draw:closed-prefetch",
             trigger_ref="trigger:closed-prefetch",
         )
-
-
 @pytest.mark.asyncio
 async def test_close_defers_embedding_shutdown_until_deep_recall_finishes() -> None:
     embedding = _BlockingPrefetchEmbedding()
@@ -3366,12 +3035,9 @@ async def test_close_defers_embedding_shutdown_until_deep_recall_finishes() -> N
         assert not embedding.closed.is_set()
     finally:
         embedding.release.set()
-
     await task
     assert await asyncio.to_thread(embedding.closed.wait, 0.5)
     assert not embedding.used_after_close.is_set()
-
-
 @pytest.mark.asyncio
 async def test_first_pass_timeout_preserves_prefetch_and_only_joins_once() -> None:
     embedding = _BlockingPrefetchEmbedding()
@@ -3420,7 +3086,6 @@ async def test_first_pass_timeout_preserves_prefetch_and_only_joins_once() -> No
         trigger_ref="trigger:preserved",
     )
     assert await asyncio.to_thread(embedding.started.wait, 0.5)
-
     fallback = await coordinator.await_scheduled_prefetch(
         expected_cursor=cursor,
         trigger_ref="trigger:preserved",
@@ -3437,7 +3102,6 @@ async def test_first_pass_timeout_preserves_prefetch_and_only_joins_once() -> No
     )
     assert repeated_fallback == fallback
     assert loop.time() - started < 0.05
-
     embedding.release.set()
     trace = None
     for _ in range(50):
@@ -3449,11 +3113,8 @@ async def test_first_pass_timeout_preserves_prefetch_and_only_joins_once() -> No
             break
         await asyncio.sleep(0.01)
     coordinator.close()
-
     assert trace is not None
     assert verify_trusted_recall_trace(trace).hits[0].document.source_item_ref == "fact:preserved"
-
-
 @pytest.mark.asyncio
 async def test_completed_semantic_prefetch_upgrades_the_same_turn_local_replay() -> None:
     semantic = _ControlledSemanticPrefetchEmbedding()
@@ -3522,7 +3183,6 @@ async def test_completed_semantic_prefetch_upgrades_the_same_turn_local_replay()
         trigger_ref="trigger:semantic-upgrade",
     )
     assert await asyncio.to_thread(semantic.started.wait, 0.5)
-
     local = await coordinator.await_scheduled_prefetch(
         expected_cursor=cursor,
         trigger_ref="trigger:semantic-upgrade",
@@ -3539,7 +3199,6 @@ async def test_completed_semantic_prefetch_upgrades_the_same_turn_local_replay()
             trace=local,
         )
     )
-
     semantic.release.set()
     assert await asyncio.to_thread(semantic.finished.wait, 0.5)
     late_ready_health: dict[str, object] = {}
@@ -3564,7 +3223,6 @@ async def test_completed_semantic_prefetch_upgrades_the_same_turn_local_replay()
         )
     )
     coordinator.close()
-
     completed_audit = verify_trusted_recall_trace(completed)
     assert completed_audit.embedding_version == semantic.version
     assert "experience:semantic-only" in {
@@ -3575,8 +3233,6 @@ async def test_completed_semantic_prefetch_upgrades_the_same_turn_local_replay()
     assert health["prefetch_first_pass_local_count"] == 1
     assert health["prefetch_late_semantic_ready_count"] == 1
     assert health["prefetch_late_semantic_consumed_count"] == 1
-
-
 @pytest.mark.asyncio
 async def test_ready_semantic_prefetch_enters_the_first_pass_without_local_replay() -> None:
     semantic = _ControlledSemanticPrefetchEmbedding(released=True)
@@ -3591,7 +3247,6 @@ async def test_ready_semantic_prefetch_enters_the_first_pass_without_local_repla
         trigger_ref="trigger:ready-semantic",
     )
     assert await asyncio.to_thread(semantic.finished.wait, 0.5)
-
     trace = await coordinator.await_scheduled_prefetch(
         expected_cursor=cursor,
         trigger_ref="trigger:ready-semantic",
@@ -3606,7 +3261,6 @@ async def test_ready_semantic_prefetch_enters_the_first_pass_without_local_repla
         )
     )
     coordinator.close()
-
     audit = verify_trusted_recall_trace(trace)
     assert audit.embedding_version == semantic.version
     assert audit.hits[0].document.source_item_ref == "experience:ready-semantic"
@@ -3614,8 +3268,6 @@ async def test_ready_semantic_prefetch_enters_the_first_pass_without_local_repla
     assert health["last_prefetch_delivery_status"] == "semantic_first_pass"
     assert health["prefetch_first_pass_semantic_count"] == 1
     assert health["prefetch_first_pass_local_count"] == 0
-
-
 @pytest.mark.asyncio
 async def test_semantic_prefetch_finishing_inside_the_join_is_counted_as_first_pass() -> None:
     semantic = _ControlledSemanticPrefetchEmbedding()
@@ -3631,7 +3283,6 @@ async def test_semantic_prefetch_finishing_inside_the_join_is_counted_as_first_p
     )
     assert await asyncio.to_thread(semantic.started.wait, 0.5)
     asyncio.get_running_loop().call_later(0.02, semantic.release.set)
-
     trace = await coordinator.await_scheduled_prefetch(
         expected_cursor=cursor,
         trigger_ref="trigger:joined-semantic",
@@ -3646,7 +3297,6 @@ async def test_semantic_prefetch_finishing_inside_the_join_is_counted_as_first_p
         )
     )
     coordinator.close()
-
     audit = verify_trusted_recall_trace(trace)
     assert audit.embedding_version == semantic.version
     assert audit.hits[0].document.source_item_ref == "experience:joined-semantic"
@@ -3655,8 +3305,6 @@ async def test_semantic_prefetch_finishing_inside_the_join_is_counted_as_first_p
     assert health["prefetch_first_pass_semantic_count"] == 1
     assert health["prefetch_first_pass_local_count"] == 0
     assert health["prefetch_late_semantic_ready_count"] == 0
-
-
 @pytest.mark.asyncio
 async def test_zero_first_pass_budget_returns_local_recall_without_a_timeout_warning(
     caplog: pytest.LogCaptureFixture,
@@ -3673,7 +3321,6 @@ async def test_zero_first_pass_budget_returns_local_recall_without_a_timeout_war
         trigger_ref="trigger:zero-join",
     )
     assert await asyncio.to_thread(semantic.started.wait, 0.5)
-
     loop = asyncio.get_running_loop()
     started = loop.time()
     trace = await coordinator.await_scheduled_prefetch(
@@ -3682,7 +3329,6 @@ async def test_zero_first_pass_budget_returns_local_recall_without_a_timeout_war
         timeout_seconds=0,
     )
     elapsed = loop.time() - started
-
     try:
         assert trace is not None
         assert elapsed < 0.05
@@ -3695,8 +3341,6 @@ async def test_zero_first_pass_budget_returns_local_recall_without_a_timeout_war
         semantic.release.set()
         assert await asyncio.to_thread(semantic.finished.wait, 0.5)
         coordinator.close()
-
-
 @pytest.mark.asyncio
 async def test_character_recall_followup_absorbs_ready_semantic_prefetch_without_waiting() -> None:
     semantic = _ControlledSemanticPrefetchEmbedding()
@@ -3812,7 +3456,6 @@ async def test_character_recall_followup_absorbs_ready_semantic_prefetch_without
             )
         }
     )
-
     output = await _ExpressionDraftWire(
         model=model,
         recall_coordinator=coordinator,
@@ -3821,7 +3464,6 @@ async def test_character_recall_followup_absorbs_ready_semantic_prefetch_without
         ),
     ).propose(request)
     coordinator.close()
-
     assert len(model.calls) == 2
     assert output.prefetch_trace is not None
     prefetch = verify_trusted_recall_trace(output.prefetch_trace)
@@ -3840,8 +3482,6 @@ async def test_character_recall_followup_absorbs_ready_semantic_prefetch_without
     assert verify_trusted_recall_trace(later_presented.trace).embedding_version == semantic.version
     assert first_presented.model_call_id != later_presented.model_call_id
     assert later_presented.model_call_id == output.winning_model_call_id
-
-
 @pytest.mark.asyncio
 async def test_prefetch_capacity_saturation_keeps_source_bound_local_fallback() -> None:
     embedding = _BlockingPrefetchEmbedding()
@@ -3890,7 +3530,6 @@ async def test_prefetch_capacity_saturation_keeps_source_bound_local_fallback() 
             trigger_ref=f"trigger:capacity:{index_number}",
         )
     assert await asyncio.to_thread(embedding.started.wait, 0.5)
-
     fallback = await coordinator.await_scheduled_prefetch(
         expected_cursor=cursor,
         trigger_ref="trigger:capacity:4",
@@ -3907,11 +3546,8 @@ async def test_prefetch_capacity_saturation_keeps_source_bound_local_fallback() 
     assert health["turn_summary"]["hits"] == 1
     assert health["turn_summary"]["fallback_channels"] == ["lexical"]
     assert health["turn_summary"]["character_outcome"] == "reported_by_turn_application"
-
     embedding.release.set()
     coordinator.close()
-
-
 @pytest.mark.asyncio
 async def test_automatic_prefetch_uses_the_configured_semantic_lane() -> None:
     cursor = RecallCursor(
@@ -3959,14 +3595,12 @@ async def test_automatic_prefetch_uses_the_configured_semantic_lane() -> None:
         accessibility_seed="draw:malformed",
         trigger_ref="trigger:malformed",
     )
-
     trace = await coordinator.await_scheduled_prefetch(
         expected_cursor=cursor,
         trigger_ref="trigger:malformed",
         timeout_seconds=0.5,
     )
     coordinator.close()
-
     assert trace is not None
     audit = verify_trusted_recall_trace(trace)
     assert audit.hits[0].document.source_item_ref == "fact:malformed"
@@ -3977,8 +3611,6 @@ async def test_automatic_prefetch_uses_the_configured_semantic_lane() -> None:
     assert health["last_prefetch_embedding_status"] == "degraded"
     assert health["last_prefetch_hit_count"] == 1
     assert "lexical" in health["last_prefetch_match_channels"]
-
-
 def test_character_recall_uses_older_pinned_context_after_newer_refresh() -> None:
     cursor = RecallCursor(
         world_revision=3,
@@ -4031,7 +3663,6 @@ def test_character_recall_uses_older_pinned_context_after_newer_refresh() -> Non
         logical_time=datetime(2026, 7, 27, 12, 1, tzinfo=UTC),
         sources=RecallCorpusSources(),
     )
-
     trace = verify_trusted_recall_trace(
         coordinator.recall(
             request=CharacterRecallRequest(query_text="凤凰单丛"),
@@ -4040,11 +3671,8 @@ def test_character_recall_uses_older_pinned_context_after_newer_refresh() -> Non
             trigger_ref="trigger:older-context",
         )
     )
-
     assert trace.index_cursor == cursor
     assert trace.hits[0].document.source_item_ref == "fact:tea"
-
-
 @pytest.mark.asyncio
 async def test_automatic_prefetch_uses_its_exact_pinned_cursor_after_newer_refresh() -> None:
     older_cursor = RecallCursor(
@@ -4100,7 +3728,6 @@ async def test_automatic_prefetch_uses_its_exact_pinned_cursor_after_newer_refre
         sources=RecallCorpusSources(),
         trigger_ref="trigger:newer-prefetch",
     )
-
     coordinator.schedule_prefetch(
         expected_cursor=older_cursor,
         query_text="桂花糕",
@@ -4113,19 +3740,14 @@ async def test_automatic_prefetch_uses_its_exact_pinned_cursor_after_newer_refre
         timeout_seconds=0.5,
     )
     coordinator.close()
-
     assert trace is not None
     audit = verify_trusted_recall_trace(trace)
     assert audit.evaluated_cursor == older_cursor
     assert audit.hits[0].document.source_item_ref == "fact:older-prefetch"
-
-
 class _RaisingModel(_Model):
     async def complete(self, messages, *, temperature=0.8):  # type: ignore[no-untyped-def]
         del messages, temperature
         raise KeyError("reviewer fixture has no review contract")
-
-
 @pytest.mark.asyncio
 async def test_prompt_models_a_mutually_established_future_continuation_as_optional_expectation() -> (
     None
@@ -4156,14 +3778,10 @@ async def test_prompt_models_a_mutually_established_future_continuation_as_optio
             )
         }
     )
-
     output = await adapter.propose(request)
-
     system = model.last_system_prompt
     assert "genuinely expect a reply" in system
     assert "对方忙完后回来继续聊天" in json.dumps(output.raw_proposal, ensure_ascii=False)
-
-
 @pytest.mark.asyncio
 async def test_pending_expectation_is_assessed_inside_the_normal_inbound_cognition() -> None:
     model = _Model(
@@ -4206,16 +3824,12 @@ async def test_pending_expectation_is_assessed_inside_the_normal_inbound_cogniti
             ),
         }
     )
-
     output = await _ExpressionDraftWire(model=model).propose(request)
-
     assert output.raw_proposal["response_expectation_assessment"] == {
         "status": "fulfilled",
         "reason": "The counterpart directly said whether the trip was enjoyable.",
     }
     assert "same cognition" in model.calls[0][0][0]["content"]
-
-
 @pytest.mark.asyncio
 async def test_missing_expectation_assessment_does_not_discard_a_valid_reply() -> None:
     missing = json.dumps(
@@ -4250,13 +3864,9 @@ async def test_missing_expectation_assessment_does_not_discard_a_valid_reply() -
             ),
         }
     )
-
     output = await _ExpressionDraftWire(model=model).propose(request)
-
     assert output.raw_proposal.get("response_expectation_assessment") is None
     assert len(model.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_quick_recovery_keeps_reply_when_expectation_assessment_is_missing() -> None:
     missing = json.dumps(
@@ -4291,13 +3901,9 @@ async def test_quick_recovery_keeps_reply_when_expectation_assessment_is_missing
             ),
         }
     )
-
     output = await _ExpressionDraftWire(model=model).recover(request, "main_attempt_failed")
-
     assert output.raw_proposal["proposal_kind"] == "minimal"
     assert output.raw_proposal.get("response_expectation_assessment") is None
-
-
 @pytest.mark.asyncio
 async def test_quick_recovery_preserves_a_valid_expectation_assessment() -> None:
     recovered = json.dumps(
@@ -4335,18 +3941,14 @@ async def test_quick_recovery_preserves_a_valid_expectation_assessment() -> None
             ),
         }
     )
-
     output = await _ExpressionDraftWire(model=_JsonModel(recovered)).recover(
         request, "main_attempt_failed"
     )
-
     assert output.raw_proposal["proposal_kind"] == "minimal"
     assert output.raw_proposal["response_expectation_assessment"] == {
         "status": "fulfilled",
         "reason": "The current message directly answers the open question.",
     }
-
-
 @pytest.mark.asyncio
 async def test_future_continuation_remains_the_models_choice() -> None:
     model = _Model(
@@ -4368,13 +3970,9 @@ async def test_future_continuation_remains_the_models_choice() -> None:
             )
         }
     )
-
     output = await _ExpressionDraftWire(model=model).propose(request)
-
     payload = json.loads(output.raw_proposal["proposed_changes"][0]["payload"]["canonical_json"])
     assert payload["response_expectation"] is None
-
-
 @pytest.mark.asyncio
 async def test_paraphrased_mutual_resume_intent_normalizes_without_one_fixed_sentence() -> None:
     model = _Model(
@@ -4396,15 +3994,11 @@ async def test_paraphrased_mutual_resume_intent_normalizes_without_one_fixed_sen
             )
         }
     )
-
     output = await _ExpressionDraftWire(model=model).propose(request)
-
     assert (
         '"response_expectation":null'
         in output.raw_proposal["proposed_changes"][0]["payload"]["canonical_json"]
     )
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("trigger", "reply"),
@@ -4436,20 +4030,14 @@ async def test_generic_farewell_or_one_sided_pause_does_not_create_response_gap(
             "trigger_message": _qq_request().trigger_message.model_copy(update={"text": trigger})
         }
     )
-
     output = await _ExpressionDraftWire(model=model).propose(request)
-
     payload = json.loads(output.raw_proposal["proposed_changes"][0]["payload"]["canonical_json"])
     assert payload["response_expectation"] is None
-
-
 @pytest.mark.asyncio
 async def test_adapter_keeps_chat_model_output_inert_and_binds_request_to_prompt() -> None:
     model = _Model('{"proposal_id":"proposal:1"}')
     adapter = _ExpressionDraftWire(model=model)
-
     output = await adapter.propose(_request())
-
     assert output.model_id == "deepseek-v4-flash"
     assert output.raw_proposal == {"proposal_id": "proposal:1"}
     messages, temperature = model.calls[0]
@@ -4458,8 +4046,6 @@ async def test_adapter_keeps_chat_model_output_inert_and_binds_request_to_prompt
     supplied = json.loads(messages[1]["content"])
     assert supplied["request"]["trigger_ref"] == "trigger:1"
     assert supplied["request"]["evaluated_world_revision"] == 3
-
-
 @pytest.mark.asyncio
 async def test_chat_prompt_keeps_values_but_omits_capsule_proof_noise() -> None:
     noisy_context = json.dumps(
@@ -4492,9 +4078,7 @@ async def test_chat_prompt_keeps_values_but_omits_capsule_proof_noise() -> None:
     )
     model = _Model('{"proposal_id":"proposal:1"}')
     request = _request().model_copy(update={"model_content_json": noisy_context})
-
     await _ExpressionDraftWire(model=model).propose(request)
-
     supplied = json.loads(model.calls[0][0][1]["content"])
     compact = json.loads(supplied["request"]["model_content_json"])
     dialogue = compact["slices"]["recent_dialogue"]
@@ -4502,42 +4086,28 @@ async def test_chat_prompt_keeps_values_but_omits_capsule_proof_noise() -> None:
     assert dialogue["items"][0]["source_ref"] == "dialogue:user:1"
     assert "resolver_proof" not in dialogue
     assert len(json.dumps(compact, ensure_ascii=False)) < len(noisy_context) // 4
-
-
 @pytest.mark.asyncio
 async def test_adapter_composes_provider_usage_with_the_same_completion() -> None:
     adapter = _ExpressionDraftWire(model=_MeteredModel('{"proposal_id":"proposal:metered"}'))
-
     output = await adapter.propose(_request())
-
     assert output.input_tokens == 12
     assert output.output_tokens == 3
     assert output.usage is not None
     assert output.usage.route_class == "chat"
     assert output.usage.token_provenance == "provider_reported"
-
-
 @pytest.mark.asyncio
 async def test_adapter_requests_provider_json_mode_when_available() -> None:
     adapter = _ExpressionDraftWire(model=_JsonModel('{"proposal_id":"proposal:json"}'))
-
     output = await adapter.propose(_request())
-
     assert output.raw_proposal == {"proposal_id": "proposal:json"}
-
-
 @pytest.mark.asyncio
 async def test_adapter_preserves_provider_json_mode_with_metered_completion() -> None:
     adapter = _ExpressionDraftWire(
         model=_JsonMeteredModel('{"proposal_id":"proposal:metered-json"}')
     )
-
     output = await adapter.propose(_request())
-
     assert output.raw_proposal == {"proposal_id": "proposal:metered-json"}
     assert output.usage is not None
-
-
 @pytest.mark.asyncio
 async def test_identity_frame_carries_personality_boundaries_and_world_claim_discipline() -> None:
     model = _Model('{"proposal_id":"proposal:persona"}')
@@ -4554,9 +4124,7 @@ async def test_identity_frame_carries_personality_boundaries_and_world_claim_dis
             boundaries=("不编造真实线下行动证据",),
         ),
     )
-
     await adapter.propose(_request())
-
     system = model.last_system_prompt
     assert all(
         value in system
@@ -4564,35 +4132,25 @@ async def test_identity_frame_carries_personality_boundaries_and_world_claim_dis
     )
     assert "刚认识" not in system
     assert "copy a listed alias or exact canonical ref without editing it" in system
-
-
 def test_static_relationship_frame_is_not_stable_identity_authority() -> None:
     identity = CompanionIdentityFrame(
         companion_name="沈知栀",
         counterpart_name="geoff",
         stable_identity_facts=("汉语言文学专业",),
     )
-
     stable_material = identity.model_dump(mode="json", exclude_none=True)
-
     assert "relationship_frame" not in stable_material
-
-
 @pytest.mark.asyncio
 async def test_source_contract_states_truth_boundary_without_suggesting_a_social_move() -> None:
     model = _Model('{"proposal_id":"proposal:source-boundary"}')
     adapter = _ExpressionDraftWire(model=model)
-
     await adapter.propose(_request())
-
     system = model.last_system_prompt
     assert "copy a listed alias or exact canonical ref without editing it" in system
     assert "directly supported by matching pinned Context" in system
     assert "This factual boundary never chooses your social response" in system
     assert "ask an open question" not in system
     assert "questions, and freely chosen" not in system
-
-
 @pytest.mark.asyncio
 async def test_private_identity_frame_exposes_one_exact_auditable_source_ref() -> None:
     identity = CompanionIdentityFrame(
@@ -4620,9 +4178,7 @@ async def test_private_identity_frame_exposes_one_exact_auditable_source_ref() -
         )
     )
     adapter = _ExpressionDraftWire(model=model, identity_frame=identity)
-
     output = await adapter.propose(_qq_request())
-
     payload = output.raw_proposal["proposed_changes"][0]["payload"]
     decoded = json.loads(payload["canonical_json"])
     assert decoded["world_claims"] == [
@@ -4635,8 +4191,6 @@ async def test_private_identity_frame_exposes_one_exact_auditable_source_ref() -
     system = model.calls[0][0][0]["content"]
     assert source_ref in system
     assert '"scope":"stable_identity"' in system
-
-
 @pytest.mark.asyncio
 async def test_private_identity_frame_exposes_shared_history_with_its_exact_scope_ref() -> None:
     identity = CompanionIdentityFrame(
@@ -4675,9 +4229,7 @@ async def test_private_identity_frame_exposes_shared_history_with_its_exact_scop
             update={"private_turn_state_mode": "required"}
         ),
     )
-
     output = await adapter.propose(_qq_request())
-
     payload = output.raw_proposal["proposed_changes"][0]["payload"]
     decoded = json.loads(payload["canonical_json"])
     assert decoded["world_claims"][0] == {
@@ -4688,8 +4240,6 @@ async def test_private_identity_frame_exposes_shared_history_with_its_exact_scop
     system = model.calls[0][0][0]["content"]
     assert source_ref in system
     assert '"scope":"shared_history"' in system
-
-
 @pytest.mark.asyncio
 async def test_private_identity_shared_history_ref_cannot_authorize_counterpart_history() -> None:
     identity = CompanionIdentityFrame(
@@ -4716,9 +4266,6 @@ async def test_private_identity_shared_history_ref_cannot_authorize_counterpart_
             ensure_ascii=False,
         )
     )
-
-    # The retired wire correction reports its historical failure code without
-    # issuing another model call; it must not erase the invalid declaration.
     with pytest.raises(
         ValidationTechnicalFailure, match="authored_expression_reselection_invalid"
     ):
@@ -4726,10 +4273,7 @@ async def test_private_identity_shared_history_ref_cannot_authorize_counterpart_
             model=model,
             identity_frame=identity,
         ).propose(_qq_request())
-
     assert len(model.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_static_counterpart_history_ref_cannot_authorize_a_current_location() -> None:
     identity = CompanionIdentityFrame(
@@ -4756,7 +4300,6 @@ async def test_static_counterpart_history_ref_cannot_authorize_a_current_locatio
             ensure_ascii=False,
         )
     )
-
     with pytest.raises(
         ValidationTechnicalFailure, match="authored_expression_reselection_invalid"
     ):
@@ -4764,13 +4307,9 @@ async def test_static_counterpart_history_ref_cannot_authorize_a_current_locatio
             model=model,
             identity_frame=identity,
         ).propose(_qq_request())
-
-
     assert history_ref not in model.calls[0][0][0]["content"]
     assert "historical context only" in model.calls[0][0][0]["content"]
     assert len(model.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_current_location_claim_accepts_a_pinned_supersedable_user_fact() -> None:
     source_ref = "event:user-fact:current-location:shenzhen"
@@ -4821,12 +4360,8 @@ async def test_current_location_claim_accepts_a_pinned_supersedable_user_fact() 
             ensure_ascii=False,
         )
     )
-
     output = await _ExpressionDraftWire(model=model).propose(request)
-
     assert output.raw_proposal["action_intents"][0]["kind"] == "reply"
-
-
 @pytest.mark.asyncio
 async def test_private_identity_frame_rejects_a_forged_source_ref_without_another_call() -> None:
     identity = CompanionIdentityFrame(
@@ -4853,16 +4388,11 @@ async def test_private_identity_frame_rejects_a_forged_source_ref_without_anothe
         )
     )
     adapter = _ExpressionDraftWire(model=model, identity_frame=identity)
-
     with pytest.raises(
         ValidationTechnicalFailure, match="authored_expression_reselection_invalid"
     ):
         await adapter.propose(_qq_request())
-
     assert len(model.calls) == 1
-
-
-
 @pytest.mark.asyncio
 async def test_identity_prompt_keeps_companion_identity_stable_when_challenged() -> None:
     model = _Model('{"proposal_id":"proposal:persona"}')
@@ -4873,14 +4403,10 @@ async def test_identity_prompt_keeps_companion_identity_stable_when_challenged()
             counterpart_name="geoff",
         ),
     )
-
     await adapter.propose(_request())
-
     system = model.calls[0][0][0]["content"]
     assert "independent person" in system
     assert "Keep companion and counterpart identities distinct" in system
-
-
 @pytest.mark.asyncio
 async def test_identity_prompt_resolves_topic_references_before_defending_self_identity() -> None:
     model = _Model('{"proposal_id":"proposal:topic-reference"}')
@@ -4891,13 +4417,9 @@ async def test_identity_prompt_resolves_topic_references_before_defending_self_i
             counterpart_name="geoff",
         ),
     )
-
     await adapter.propose(_request())
-
     system = model.calls[0][0][0]["content"]
     assert "Keep companion and counterpart identities distinct" in system
-
-
 def _identity_review(
     *,
     decision: str,
@@ -4917,8 +4439,6 @@ def _identity_review(
         },
         ensure_ascii=False,
     )
-
-
 def _source_closure_review(
     *,
     unsupported_claim_indexes: tuple[int, ...] = (),
@@ -4970,8 +4490,6 @@ def _source_closure_review(
         value,
         ensure_ascii=False,
     )
-
-
 @pytest.mark.asyncio
 async def test_source_closure_diagnostic_reason_cannot_erase_a_supported_reply() -> None:
     reply = json.dumps(
@@ -4996,15 +4514,11 @@ async def test_source_closure_diagnostic_reason_cannot_erase_a_supported_reply()
             )
         ]
     )
-
     output = await _ExpressionDraftWire(
         model=_Model(reply),
         source_closure_reviewer=reviewer,
     ).propose(_qq_request())
-
     assert "好，去吧。" in json.dumps(output.raw_proposal, ensure_ascii=False)
-
-
 @pytest.mark.asyncio
 async def test_source_closure_fails_closed_before_review_when_a_ref_has_no_visible_evidence() -> (
     None
@@ -5031,7 +4545,6 @@ async def test_source_closure_fails_closed_before_review_when_a_ref_has_no_visib
         ensure_ascii=False,
     )
     reviewer = _SequenceJsonModel([_source_closure_review()])
-
     with pytest.raises(ValidationTechnicalFailure) as exc_info:
         await review_expression_source_closure(
             reviewer=reviewer,
@@ -5039,19 +4552,15 @@ async def test_source_closure_fails_closed_before_review_when_a_ref_has_no_visib
             raw=raw,
             identity_frame=None,
         )
-
     assert exc_info.value.failure_code == "source_review_exception"
     assert reviewer.calls == []
     assert exc_info.value.__cause__ is not None
     assert "missing:source" in str(exc_info.value.__cause__)
-
-
 @pytest.mark.asyncio
 async def test_source_closure_appeal_keeps_evidence_resolution_in_reviewer_failure_domain() -> None:
     from companion_daemon.world_v2.character_interior.inbound_wire import (
         _ContextualClaimSupportReview,
     )
-
     raw = json.dumps(
         {
             "timing_choice": "now",
@@ -5086,7 +4595,6 @@ async def test_source_closure_appeal_keeps_evidence_resolution_in_reviewer_failu
         unsupported_claim_indexes=(0,),
         brief_reason="The grounded current-world claim lacks matching evidence.",
     )
-
     with pytest.raises(ValidationTechnicalFailure) as exc_info:
         await review_expression_source_closure_appeal(
             reviewer=reviewer,
@@ -5095,10 +4603,8 @@ async def test_source_closure_appeal_keeps_evidence_resolution_in_reviewer_failu
             disputed_review=disputed_review,
             identity_frame=None,
         )
-
     assert exc_info.value.failure_code == "source_review_exception"
     assert reviewer.calls == []
-
 @pytest.mark.asyncio
 async def test_unextractable_effect_keeps_the_existing_structure_only_reselection() -> None:
     invalid = json.dumps(
@@ -5124,7 +4630,6 @@ async def test_unextractable_effect_keeps_the_existing_structure_only_reselectio
         ensure_ascii=False,
     )
     author = _SequenceJsonModel([invalid, corrected])
-
     with pytest.raises(ValidationTechnicalFailure, match="authored_expression_reselection_invalid"):
         await _ExpressionDraftWire(
             model=author,
@@ -5132,14 +4637,9 @@ async def test_unextractable_effect_keeps_the_existing_structure_only_reselectio
                 update={"private_turn_state_mode": "required"}
             ),
         ).propose(_qq_request())
-
     assert len(author.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_legacy_first_contact_reviewer_cannot_replace_a_visible_draft() -> None:
-    """The retired reviewer is not an authoring path for optional drafts."""
-
     authored_text = "沈知栀，你现在在嘉兴吗？"
     main = _Model(
         json.dumps(
@@ -5161,7 +4661,6 @@ async def test_legacy_first_contact_reviewer_cannot_replace_a_visible_draft() ->
             )
         ]
     )
-
     output = await _ExpressionDraftWire(
         model=main,
         identity_frame=CompanionIdentityFrame(
@@ -5170,13 +4669,10 @@ async def test_legacy_first_contact_reviewer_cannot_replace_a_visible_draft() ->
         ),
         semantic_boundary_reviewer=legacy_reviewer,
     ).propose(_qq_request())
-
     rendered = output.raw_proposal["proposed_changes"][0]["payload"]["canonical_json"]
     assert authored_text in rendered
     assert "这不是角色重新选择出的回复。" not in rendered
     assert legacy_reviewer.calls == []
-
-
 @pytest.mark.asyncio
 async def test_required_private_turn_state_never_enters_legacy_first_contact_review() -> None:
     authored_text = "你刚把这件事处理完，心里会不会一下松下来？"
@@ -5197,7 +4693,6 @@ async def test_required_private_turn_state_never_enters_legacy_first_contact_rev
         )
     )
     legacy_reviewer = _SequenceJsonModel([])
-
     output = await _ExpressionDraftWire(
         model=main,
         identity_frame=CompanionIdentityFrame(
@@ -5207,11 +4702,8 @@ async def test_required_private_turn_state_never_enters_legacy_first_contact_rev
         semantic_boundary_reviewer=legacy_reviewer,
         expression_capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES,
     ).propose(_qq_request())
-
     assert authored_text in output.raw_proposal["proposed_changes"][0]["payload"]["canonical_json"]
     assert legacy_reviewer.calls == []
-
-
 @pytest.mark.asyncio
 async def test_legacy_first_contact_reviewer_is_not_a_visible_authoring_path() -> None:
     main = _Model(
@@ -5242,14 +4734,10 @@ async def test_legacy_first_contact_reviewer_is_not_a_visible_authoring_path() -
         ),
         semantic_boundary_reviewer=reviewer,
     )
-
     output = await adapter.propose(_qq_request())
-
     rendered = output.raw_proposal["proposed_changes"][0]["payload"]["canonical_json"]
     assert "嗨，沈知栀。你是群里那个在成都的？" in rendered
     assert reviewer.calls == []
-
-
 @pytest.mark.asyncio
 async def test_required_private_state_skips_the_retired_identity_reviewer() -> None:
     main = _SequenceJsonModel(
@@ -5304,15 +4792,11 @@ async def test_required_private_state_skips_the_retired_identity_reviewer() -> N
             update={"private_turn_state_mode": "required"}
         ),
     )
-
     output = await adapter.propose(_qq_request())
-
     rendered = json.dumps(output.raw_proposal, ensure_ascii=False)
     assert len(main.calls) == 1
     assert "你还是住在成都吗？" in rendered
     assert reviewer.calls == []
-
-
 @pytest.mark.asyncio
 async def test_legacy_first_contact_reviewer_cannot_replace_a_counterpart_premise() -> None:
     main = _Model(
@@ -5343,14 +4827,10 @@ async def test_legacy_first_contact_reviewer_cannot_replace_a_counterpart_premis
         ),
         semantic_boundary_reviewer=reviewer,
     )
-
     output = await adapter.propose(_qq_request())
-
     rendered = output.raw_proposal["proposed_changes"][0]["payload"]["canonical_json"]
     assert "你在成都住得还习惯吗？" in rendered
     assert reviewer.calls == []
-
-
 @pytest.mark.asyncio
 async def test_legacy_first_contact_reviewer_does_not_inspect_an_open_question() -> None:
     text = "你平时更喜欢安静一点，还是热闹一点？"
@@ -5375,13 +4855,9 @@ async def test_legacy_first_contact_reviewer_does_not_inspect_an_open_question()
         ),
         semantic_boundary_reviewer=reviewer,
     )
-
     output = await adapter.propose(_qq_request())
-
     assert text in output.raw_proposal["proposed_changes"][0]["payload"]["canonical_json"]
     assert reviewer.calls == []
-
-
 @pytest.mark.asyncio
 async def test_legacy_name_pattern_is_not_a_host_side_identity_gate() -> None:
     main = _Model(
@@ -5405,15 +4881,11 @@ async def test_legacy_name_pattern_is_not_a_host_side_identity_gate() -> None:
         ),
         semantic_boundary_reviewer=reviewer,
     )
-
     output = await adapter.propose(_qq_request())
-
     assert (
         "你好，沈知栀。" in output.raw_proposal["proposed_changes"][0]["payload"]["canonical_json"]
     )
     assert reviewer.calls == []
-
-
 @pytest.mark.asyncio
 async def test_companion_name_address_is_not_rejected_by_a_local_regex() -> None:
     main = _Model(
@@ -5435,14 +4907,10 @@ async def test_companion_name_address_is_not_rejected_by_a_local_regex() -> None
             counterpart_name="geoff",
         ),
     )
-
     output = await adapter.propose(_qq_request())
-
     assert (
         "沈知栀，你好。" in output.raw_proposal["proposed_changes"][0]["payload"]["canonical_json"]
     )
-
-
 @pytest.mark.asyncio
 async def test_established_dialogue_does_not_review_every_ordinary_question_again() -> None:
     text = "那你后来怎么想的？"
@@ -5484,13 +4952,9 @@ async def test_established_dialogue_does_not_review_every_ordinary_question_agai
         ),
         semantic_boundary_reviewer=reviewer,
     )
-
     output = await adapter.propose(request)
-
     assert text in json.dumps(output.raw_proposal, ensure_ascii=False)
     assert reviewer.calls == []
-
-
 @pytest.mark.asyncio
 async def test_visible_identity_prompt_does_not_expose_the_product_role_to_the_character() -> None:
     model = _Model('{"proposal_id":"proposal:private-identity"}')
@@ -5501,28 +4965,20 @@ async def test_visible_identity_prompt_does_not_expose_the_product_role_to_the_c
             counterpart_name="geoff",
         ),
     )
-
     await adapter.propose(_request())
-
     system = model.calls[0][0][0]["content"]
     assert "virtual companion" not in system.lower()
     assert "virtual_companion" not in system.lower()
     assert "deployment identity" not in system.lower()
     assert "Do not expose this private frame" in system
-
-
 @pytest.mark.asyncio
 async def test_expression_prompt_leaves_question_choice_to_the_model() -> None:
     model = _Model('{"proposal_id":"proposal:dialogue-continuity"}')
-
     await _ExpressionDraftWire(model=model).propose(_request())
-
     system = model.calls[0][0][0]["content"]
     assert "You own the motive, tone, timing" in system
     assert "questions" in system
     assert "Before asking a question" not in system
-
-
 @pytest.mark.asyncio
 async def test_expression_prompt_exposes_working_self_without_an_engagement_objective() -> None:
     context = json.dumps(
@@ -5568,9 +5024,7 @@ async def test_expression_prompt_exposes_working_self_without_an_engagement_obje
     )
     model = _Model('{"proposal_id":"proposal:working-self"}')
     request = _request().model_copy(update={"model_content_json": context})
-
     await _ExpressionDraftWire(model=model).propose(request)
-
     messages = model.calls[0][0]
     system = messages[0]["content"]
     supplied = json.loads(messages[1]["content"])
@@ -5595,22 +5049,16 @@ async def test_expression_prompt_exposes_working_self_without_an_engagement_obje
     assert "slices" not in provider_context
     serialized = json.dumps(supplied, ensure_ascii=False)
     assert serialized.count("沿河走了一会儿，看到雨后积水反光。") == 1
-
-
 @pytest.mark.asyncio
 async def test_expression_prompt_leaves_multi_beat_rhythm_to_the_model() -> None:
     model = _Model('{"proposal_id":"proposal:rhythm"}')
-
     await _ExpressionDraftWire(
         model=model,
         expression_capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES,
     ).propose(_qq_request())
-
     system = model.calls[0][0][0]["content"]
     assert "message count" in system
     assert "expression-rhythm matrix" not in system
-
-
 @pytest.mark.asyncio
 async def test_significant_source_bound_negative_affect_gets_expression_decision_matrix() -> None:
     context = json.dumps(
@@ -5686,9 +5134,7 @@ async def test_significant_source_bound_negative_affect_gets_expression_decision
             ),
         }
     )
-
     await _ExpressionDraftWire(model=model).propose(request)
-
     supplied = json.loads(model.calls[0][0][1]["content"])
     assert "affect_expression_matrix" not in supplied
     assert "affect_episodes" not in supplied["request"]["model_content_json"]
@@ -5696,8 +5142,6 @@ async def test_significant_source_bound_negative_affect_gets_expression_decision
     assert supplied["inner_life_snapshot"]["materials"]["affect"][0]["source_ref"] == (
         "affect:source-bound-hurt"
     )
-
-
 @pytest.mark.asyncio
 async def test_minor_or_positive_affect_does_not_trigger_the_negative_expression_floor() -> None:
     context = json.dumps(
@@ -5722,37 +5166,27 @@ async def test_minor_or_positive_affect_does_not_trigger_the_negative_expression
         }
     )
     model = _Model('{"proposal_id":"proposal:minor-affect"}')
-
     await _ExpressionDraftWire(model=model).propose(
         _request().model_copy(update={"model_content_json": context})
     )
-
     supplied = json.loads(model.calls[0][0][1]["content"])
     assert "affect_expression_matrix" not in supplied
-
-
 @pytest.mark.asyncio
 async def test_quick_recovery_uses_lower_temperature_and_accepts_fenced_json() -> None:
     model = _Model('```json\n{"proposal_id":"proposal:quick"}\n```')
     adapter = _ExpressionDraftWire(model=model, temperature=1.1)
-
     output = await adapter.recover(_request(), "main_timeout")
-
     assert output.raw_proposal == {"proposal_id": "proposal:quick"}
     messages, temperature = model.calls[0]
     assert temperature == 0.25
     assert "recovery attempt" in messages[0]["content"].lower()
     assert json.loads(messages[1]["content"])["quick_recovery_failure"] == "main_timeout"
-
-
 @pytest.mark.asyncio
 async def test_adapter_rejects_non_object_or_malformed_model_output() -> None:
     for reply in ("not json", "[]", "```json\n{}"):
         adapter = _ExpressionDraftWire(model=_Model(reply))
         with pytest.raises(ValueError, match="JSON"):
             await adapter.propose(_request())
-
-
 @pytest.mark.asyncio
 async def test_routed_adapter_uses_thinking_only_for_the_explicit_thinking_route() -> None:
     flash = _Model('{"proposal_id":"proposal:flash"}')
@@ -5760,7 +5194,6 @@ async def test_routed_adapter_uses_thinking_only_for_the_explicit_thinking_route
     adapter = _RoutedExpressionDraftWire(
         flash_model=flash, thinking_model=thinking, temperature=0.8
     )
-
     flash_output = await adapter.propose(_request())
     thinking_output = await adapter.propose(
         _request().model_copy(
@@ -5772,14 +5205,11 @@ async def test_routed_adapter_uses_thinking_only_for_the_explicit_thinking_route
         )
     )
     quick_output = await adapter.recover(_request(), "main_timeout")
-
     assert flash_output.raw_proposal == {"proposal_id": "proposal:flash"}
     assert thinking_output.raw_proposal == {"proposal_id": "proposal:thinking"}
     assert quick_output.raw_proposal == {"proposal_id": "proposal:flash"}
     assert len(flash.calls) == 2
     assert len(thinking.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_routed_adapter_fails_closed_when_thinking_was_selected_without_a_thinking_model() -> (
     None
@@ -5790,11 +5220,8 @@ async def test_routed_adapter_fails_closed_when_thinking_was_selected_without_a_
             "route": ModelRoute(tier="thinking", reason_code="ambiguity", router_version="test.1")
         }
     )
-
     with pytest.raises(RuntimeError, match="not configured"):
         await adapter.propose(thinking_request)
-
-
 @pytest.mark.asyncio
 async def test_adapter_materializes_a_verified_reply_draft_into_a_hash_bound_minimal_proposal() -> (
     None
@@ -5826,9 +5253,7 @@ async def test_adapter_materializes_a_verified_reply_draft_into_a_hash_bound_min
         }
     )
     adapter = _ExpressionDraftWire(model=model)
-
     output = await adapter.propose(request)
-
     assert output.raw_proposal["trigger_ref"] == "trigger:1"
     assert output.raw_proposal["response_text"] == text
     assert output.raw_proposal["action_intents"][0]["target"] == "user:primary"
@@ -5837,8 +5262,6 @@ async def test_adapter_materializes_a_verified_reply_draft_into_a_hash_bound_min
         == "sha256:" + sha256(text.encode("utf-8")).hexdigest()
     )
     assert output.raw_proposal["evidence_refs"][0]["ref_id"] == "observation:1"
-
-
 @pytest.mark.asyncio
 async def test_adapter_accepts_provider_named_expression_draft_wrapper() -> None:
     model = _Model(
@@ -5865,14 +5288,10 @@ async def test_adapter_accepts_provider_named_expression_draft_wrapper() -> None
             update={"private_turn_state_mode": "required"}
         ),
     )
-
     output = await adapter.propose(_qq_request())
-
     assert output.raw_proposal["proposal_kind"] == "decision"
     assert output.raw_proposal["timing_choice"] == "now"
     assert output.raw_proposal["action_intents"][0]["kind"] == "reply"
-
-
 @pytest.mark.asyncio
 async def test_adapter_normalizes_an_unambiguous_text_beat_without_modality() -> None:
     model = _Model(
@@ -5890,12 +5309,8 @@ async def test_adapter_normalizes_an_unambiguous_text_beat_without_modality() ->
         model=model,
         expression_capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES,
     )
-
     output = await adapter.propose(_qq_request())
-
     assert output.raw_proposal["action_intents"][0]["kind"] == "reply"
-
-
 @pytest.mark.asyncio
 async def test_expression_world_claim_must_cite_its_semantic_context_lane() -> None:
     reply = {
@@ -5934,12 +5349,10 @@ async def test_expression_world_claim_must_cite_its_semantic_context_lane() -> N
             )
         }
     )
-
     accepted = await _ExpressionDraftWire(
         model=_Model(json.dumps(reply, ensure_ascii=False))
     ).propose(request)
     assert accepted.raw_proposal["action_intents"][0]["kind"] == "reply"
-
     forged = {
         **reply,
         "world_claims": [
@@ -5956,8 +5369,6 @@ async def test_expression_world_claim_must_cite_its_semantic_context_lane() -> N
     ):
         await _ExpressionDraftWire(model=forged_model).propose(request)
     assert len(forged_model.calls) == 1
-
-
 def _biographical_claim_evidence_context(*, clock_hash: str = "b" * 64) -> dict[str, object]:
     return {
         "logical_time": "2026-08-09T15:00:00Z",
@@ -6010,8 +5421,6 @@ def _biographical_claim_evidence_context(*, clock_hash: str = "b" * 64) -> dict[
             },
         },
     }
-
-
 def _biographical_claim_draft(source_ref: str) -> ExpressionDraft:
     return ExpressionDraft(
         timing_choice="now",
@@ -6026,8 +5435,6 @@ def _biographical_claim_draft(source_ref: str) -> ExpressionDraft:
             },
         ),
     )
-
-
 def test_biographical_claim_evidence_deduplicates_projection_aliases() -> None:
     context = _biographical_claim_evidence_context()
     coordinate = biographical_coordinate_authorities(context)[0]
@@ -6037,20 +5444,16 @@ def test_biographical_claim_evidence_deduplicates_projection_aliases() -> None:
             update={"model_content_json": json.dumps(context, ensure_ascii=False)}
         ),
     )
-
     assert {item.ref_id for item in evidence} == {
         "event:biography-configured",
         "event:clock-advanced",
     }
-
-
 def test_biographical_claim_evidence_still_rejects_conflicting_projection() -> None:
     context = _biographical_claim_evidence_context()
     context["slices"]["current_situation"]["items"][0]["source_bindings"][0][
         "immutable_hash"
     ] = "c" * 64
     coordinate = biographical_coordinate_authorities(context)[0]
-
     with pytest.raises(ValueError, match="ambiguous authority binding"):
         _world_claim_evidence(
             draft=_biographical_claim_draft(coordinate.source_ref),
@@ -6058,15 +5461,12 @@ def test_biographical_claim_evidence_still_rejects_conflicting_projection() -> N
                 update={"model_content_json": json.dumps(context, ensure_ascii=False)}
             ),
         )
-
-
 def test_biographical_claim_evidence_rejects_unknown_authority_alias() -> None:
     context = _biographical_claim_evidence_context()
     context["slices"]["current_situation"]["items"][0]["source_bindings"][0][
         "authority_type"
     ] = "untrusted_projection"
     coordinate = biographical_coordinate_authorities(context)[0]
-
     with pytest.raises(ValueError, match="ambiguous authority binding"):
         _world_claim_evidence(
             draft=_biographical_claim_draft(coordinate.source_ref),
@@ -6074,8 +5474,6 @@ def test_biographical_claim_evidence_rejects_unknown_authority_alias() -> None:
                 update={"model_content_json": json.dumps(context, ensure_ascii=False)}
             ),
         )
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "returned_ref", ("S1", "dialogue:observation:qq:user:long-message:000000000000000001")
@@ -6130,14 +5528,12 @@ async def test_expression_source_ref_alias_and_canonical_ref_materialize_identic
             )
         }
     )
-
     output = await _ExpressionDraftWire(
         model=model,
         expression_capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES.model_copy(
             update={"private_turn_state_mode": "required"}
         ),
     ).propose(request)
-
     supplied = json.loads(model.calls[0][0][1]["content"])
     assert supplied["expression_hard_boundaries"]["source_ref_aliases"] == {"S1": canonical_ref}
     counterpart_refs = supplied["expression_hard_boundaries"]["world_claim_source_refs"][
@@ -6148,8 +5544,6 @@ async def test_expression_source_ref_alias_and_canonical_ref_materialize_identic
     assert output.raw_proposal["private_turn_state"]["attended_source_refs"] == [canonical_ref]
     plan = json.loads(output.raw_proposal["proposed_changes"][0]["payload"]["canonical_json"])
     assert plan["world_claims"][0]["source_refs"] == [canonical_ref]
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "draft_update",
@@ -6208,7 +5602,6 @@ async def test_expression_rejects_unknown_source_ref_alias(
             )
         }
     )
-
     with pytest.raises(ValidationTechnicalFailure, match="authored_expression_reselection_invalid"):
         await _ExpressionDraftWire(
             model=_Model(json.dumps(draft, ensure_ascii=False)),
@@ -6216,8 +5609,6 @@ async def test_expression_rejects_unknown_source_ref_alias(
                 update={"private_turn_state_mode": "required"}
             ),
         ).propose(request)
-
-
 @pytest.mark.asyncio
 async def test_current_observation_can_source_a_counterpart_report_claim() -> None:
     output = await _ExpressionDraftWire(
@@ -6240,10 +5631,7 @@ async def test_current_observation_can_source_a_counterpart_report_claim() -> No
             )
         )
     ).propose(_qq_request())
-
     assert output.raw_proposal["action_intents"][0]["kind"] == "reply"
-
-
 @pytest.mark.asyncio
 async def test_elliptical_just_woke_up_expression_is_model_owned() -> None:
     model = _Model(
@@ -6263,11 +5651,8 @@ async def test_elliptical_just_woke_up_expression_is_model_owned() -> None:
             ensure_ascii=False,
         )
     )
-
     output = await _ExpressionDraftWire(model=model).propose(_qq_request())
     assert output.raw_proposal["action_intents"][0]["kind"] == "reply"
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("text", "message"),
@@ -6290,12 +5675,9 @@ async def test_uncertain_schedule_wording_is_not_keyword_rejected(text: str, mes
             ensure_ascii=False,
         )
     )
-
     del message
     output = await _ExpressionDraftWire(model=model).propose(_qq_request())
     assert output.raw_proposal["action_intents"][0]["kind"] == "reply"
-
-
 @pytest.mark.asyncio
 async def test_subjective_reaction_to_user_story_is_not_companion_autobiography() -> None:
     model = _Model(
@@ -6315,23 +5697,15 @@ async def test_subjective_reaction_to_user_story_is_not_companion_autobiography(
             ensure_ascii=False,
         )
     )
-
     output = await _ExpressionDraftWire(model=model).propose(_qq_request())
-
     assert output.raw_proposal["action_intents"][0]["kind"] == "reply"
-
-
 @pytest.mark.asyncio
 async def test_expression_prompt_does_not_direct_third_party_responses() -> None:
     model = _Model('{"proposal_id":"proposal:third-party-attunement"}')
-
     await _ExpressionDraftWire(model=model).propose(_request())
-
     system = model.calls[0][0][0]["content"]
     assert "third party" not in system
     assert "You own the motive, tone, timing" in system
-
-
 @pytest.mark.asyncio
 async def test_current_world_question_without_matching_authority_fails_closed_before_review() -> (
     None
@@ -6378,16 +5752,12 @@ async def test_current_world_question_without_matching_authority_fails_closed_be
             ),
         }
     )
-
     output = await _ExpressionDraftWire(model=main, semantic_boundary_reviewer=reviewer).propose(
         request
     )
-
     intent = output.raw_proposal["action_intents"][0]
     assert intent["payload_hash"] != ""
     assert reviewer.calls == []
-
-
 @pytest.mark.asyncio
 async def test_consecutive_unsupported_world_probes_recover_without_template_repetition_or_second_rtt() -> (
     None
@@ -6445,21 +5815,17 @@ async def test_consecutive_unsupported_world_probes_recover_without_template_rep
                 ),
             }
         )
-
         output = await adapter.propose(request)
         payload = json.loads(
             output.raw_proposal["proposed_changes"][0]["payload"]["canonical_json"]
         )
         visible.append(payload["beat_drafts"][0]["inline_text"])
-
     assert len(set(visible)) == 1
     assert reviewer.calls == []
     assert len(main.calls) == len(probes)
     joined = "\n".join(visible)
     assert joined
     assert not any(term in joined for term in ("审计", "权威", "校验", "世界状态"))
-
-
 @pytest.mark.asyncio
 async def test_unsupported_setting_probe_distinguishes_setting_from_lived_experience() -> None:
     main = _Model(
@@ -6492,16 +5858,12 @@ async def test_unsupported_setting_probe_distinguishes_setting_from_lived_experi
             ),
         }
     )
-
     output = await _ExpressionDraftWire(
         model=main, semantic_boundary_reviewer=_SequenceJsonModel([])
     ).propose(request)
     payload = json.loads(output.raw_proposal["proposed_changes"][0]["payload"]["canonical_json"])
     text = payload["beat_drafts"][0]["inline_text"]
-
     assert text == "按角色设定我今天去上课了。"
-
-
 @pytest.mark.asyncio
 async def test_current_activity_authority_reaches_independent_grounding_review() -> None:
     reply = json.dumps(
@@ -6554,19 +5916,13 @@ async def test_current_activity_authority_reaches_independent_grounding_review()
             ),
         }
     )
-
     output = await _ExpressionDraftWire(
         model=_Model(reply), semantic_boundary_reviewer=reviewer
     ).propose(request)
-
     assert output.raw_proposal["action_intents"]
     assert reviewer.calls == []
-
-
 @pytest.mark.asyncio
 async def test_open_life_probe_retries_claim_free_review_when_settled_evidence_exists() -> None:
-    """An invalid draft is not evidence that the companion has no lived event."""
-
     main = _Model(
         json.dumps(
             {
@@ -6635,16 +5991,12 @@ async def test_open_life_probe_retries_claim_free_review_when_settled_evidence_e
             ),
         }
     )
-
     output = await _ExpressionDraftWire(model=main, semantic_boundary_reviewer=reviewer).propose(
         request
     )
-
     payload = json.loads(output.raw_proposal["proposed_changes"][0]["payload"]["canonical_json"])
     assert "图书馆" in payload["beat_drafts"][0]["inline_text"]
     assert reviewer.calls == []
-
-
 @pytest.mark.asyncio
 async def test_grounding_rewrite_rejects_a_forged_source_ref() -> None:
     main = _Model(
@@ -6701,14 +6053,11 @@ async def test_grounding_rewrite_rejects_a_forged_source_ref() -> None:
             ),
         }
     )
-
     output = await _ExpressionDraftWire(model=main, semantic_boundary_reviewer=reviewer).propose(
         request
     )
     assert output.raw_proposal["action_intents"]
     assert reviewer.calls == []
-
-
 @pytest.mark.asyncio
 async def test_grounding_review_tolerates_empty_accept_replacement_and_long_reason() -> None:
     reply = json.dumps(
@@ -6741,14 +6090,10 @@ async def test_grounding_review_tolerates_empty_accept_replacement_and_long_reas
             ),
         }
     )
-
     output = await _ExpressionDraftWire(
         model=_Model(reply), semantic_boundary_reviewer=reviewer
     ).propose(request)
-
     assert output.raw_proposal["action_intents"]
-
-
 @pytest.mark.asyncio
 async def test_grounding_reviewer_failure_still_materializes_a_safe_reply() -> None:
     main = _Model(
@@ -6769,14 +6114,10 @@ async def test_grounding_reviewer_failure_still_materializes_a_safe_reply() -> N
             ),
         }
     )
-
     output = await _ExpressionDraftWire(
         model=main, semantic_boundary_reviewer=_RaisingModel("")
     ).propose(request)
-
     assert output.raw_proposal["action_intents"]
-
-
 @pytest.mark.asyncio
 async def test_grounding_reviewer_failure_preserves_available_world_authority_for_recovery() -> (
     None
@@ -6829,24 +6170,18 @@ async def test_grounding_reviewer_failure_preserves_available_world_authority_fo
             ),
         }
     )
-
     output = await _ExpressionDraftWire(
         model=main, semantic_boundary_reviewer=_RaisingModel("")
     ).propose(request)
     assert output.raw_proposal["action_intents"]
-
-
 @pytest.mark.asyncio
 async def test_named_expression_draft_cannot_smuggle_a_complete_proposal() -> None:
     adapter = _ExpressionDraftWire(
         model=_Model('{"expression_draft":{"proposal_id":"proposal:forged"}}'),
         expression_capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES,
     )
-
     with pytest.raises(ValidationTechnicalFailure, match="authored_expression_reselection_invalid"):
         await adapter.propose(_qq_request())
-
-
 @pytest.mark.asyncio
 async def test_quick_recovery_accepts_one_text_expression_draft_as_minimal_reply() -> None:
     model = _Model(
@@ -6875,14 +6210,10 @@ async def test_quick_recovery_accepts_one_text_expression_draft_as_minimal_reply
             update={"private_turn_state_mode": "required"}
         ),
     )
-
     output = await adapter.recover(_qq_request(), "main_invalid_output")
-
     assert output.raw_proposal["proposal_kind"] == "minimal"
     assert output.raw_proposal["response_text"] == "是第一次，刚认识。"
     assert output.raw_proposal["private_turn_state"]["attended_source_refs"] == ["observation:qq:1"]
-
-
 @pytest.mark.parametrize(
     "character_choice",
     (
@@ -6914,10 +6245,7 @@ async def test_quick_recovery_keeps_nondefault_character_choices_in_full_express
     output = await _ExpressionDraftWire(
         model=_Model(json.dumps(draft, ensure_ascii=False)),
     ).recover(_qq_request(), "main_invalid_output")
-
     assert output.raw_proposal["proposal_kind"] == "decision"
-
-
 @pytest.mark.asyncio
 async def test_quick_recovery_preserves_the_character_choice_to_stay_silent() -> None:
     model = _Model(
@@ -6945,16 +6273,12 @@ async def test_quick_recovery_preserves_the_character_choice_to_stay_silent() ->
             update={"private_turn_state_mode": "required"}
         ),
     )
-
     output = await adapter.recover(_qq_request(), "main_timeout")
-
     assert output.raw_proposal["proposal_kind"] == "decision"
     assert output.raw_proposal["timing_choice"] == "silent"
     assert output.raw_proposal["action_intents"] == []
     assert "must be now" not in model.calls[0][0][0]["content"]
     assert "exactly one useful text beat" not in model.calls[0][0][0]["content"]
-
-
 @pytest.mark.asyncio
 async def test_quick_recovery_preserves_a_character_selected_multi_beat_reply() -> None:
     model = _Model(
@@ -6985,16 +6309,12 @@ async def test_quick_recovery_preserves_a_character_selected_multi_beat_reply() 
             update={"private_turn_state_mode": "required"}
         ),
     )
-
     output = await adapter.recover(_qq_request(), "main_invalid_output")
-
     assert output.raw_proposal["proposal_kind"] == "decision"
     assert [item["kind"] for item in output.raw_proposal["action_intents"]] == [
         "reply",
         "reply",
     ]
-
-
 @pytest.mark.asyncio
 async def test_quick_recovery_reselects_once_when_private_state_is_missing() -> None:
     model = _SequenceJsonModel(
@@ -7033,13 +6353,9 @@ async def test_quick_recovery_reselects_once_when_private_state_is_missing() -> 
             update={"private_turn_state_mode": "required"}
         ),
     )
-
     with pytest.raises(ValidationTechnicalFailure, match="authored_expression_reselection_invalid"):
         await adapter.recover(_qq_request(), "main_invalid_output")
-
     assert len(model.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_quick_recovery_keeps_open_vocabulary_stance_in_full_expression() -> None:
     model = _Model(
@@ -7055,14 +6371,10 @@ async def test_quick_recovery_keeps_open_vocabulary_stance_in_full_expression() 
         )
     )
     adapter = _ExpressionDraftWire(model=model)
-
     output = await adapter.recover(_qq_request(), "main_invalid_output")
-
     assert output.raw_proposal["proposal_kind"] == "decision"
     assert output.raw_proposal["action_intents"]
     assert output.raw_proposal["stance"] == "clarify_my_name_warmly"
-
-
 @pytest.mark.asyncio
 async def test_quick_recovery_does_not_apply_keyword_autobiography_gate() -> None:
     model = _Model(
@@ -7077,13 +6389,10 @@ async def test_quick_recovery_does_not_apply_keyword_autobiography_gate() -> Non
             ensure_ascii=False,
         )
     )
-
     output = await _ExpressionDraftWire(model=model).recover(_qq_request(), "main_invalid_output")
     assert output.raw_proposal["proposal_kind"] == "decision"
     assert output.raw_proposal["stance"] == "recover_with_a_personal_detail"
     assert output.raw_proposal["action_intents"]
-
-
 @pytest.mark.parametrize(
     "text",
     ("我正好也翻翻书。晚点聊。", "我去洗澡了。", "那我先出门一趟。"),
@@ -7104,12 +6413,8 @@ async def test_expression_may_choose_a_near_future_self_activity(
             ensure_ascii=False,
         )
     )
-
     output = await _ExpressionDraftWire(model=model).propose(_qq_request())
-
     assert output.raw_proposal["action_intents"][0]["kind"] == "reply"
-
-
 @pytest.mark.asyncio
 async def test_honest_correction_is_not_forced_through_a_keyword_claim_protocol() -> None:
     model = _Model(
@@ -7129,12 +6434,8 @@ async def test_honest_correction_is_not_forced_through_a_keyword_claim_protocol(
             ensure_ascii=False,
         )
     )
-
     output = await _ExpressionDraftWire(model=model).propose(_qq_request())
-
     assert output.raw_proposal["action_intents"][0]["kind"] == "reply"
-
-
 @pytest.mark.asyncio
 async def test_user_first_person_future_does_not_become_a_companion_life_intent() -> None:
     request = _qq_request().model_copy(
@@ -7158,12 +6459,8 @@ async def test_user_first_person_future_does_not_become_a_companion_life_intent(
             ensure_ascii=False,
         )
     )
-
     output = await _ExpressionDraftWire(model=model).propose(request)
-
     assert output.raw_proposal["proposal_kind"] == "decision"
-
-
 @pytest.mark.asyncio
 async def test_adapter_rejects_a_reply_draft_without_a_verified_current_message() -> None:
     adapter = _ExpressionDraftWire(
@@ -7171,11 +6468,8 @@ async def test_adapter_rejects_a_reply_draft_without_a_verified_current_message(
             '{"response_text":"hi","stance":"plain","brief_rationale":"ordinary response"}'
         )
     )
-
     with pytest.raises(ValidationTechnicalFailure, match="authored_expression_reselection_invalid"):
         await adapter.propose(_request())
-
-
 def _qq_request() -> ModelInput:
     return _request().model_copy(
         update={
@@ -7192,8 +6486,6 @@ def _qq_request() -> ModelInput:
             )
         }
     )
-
-
 def test_pending_counterpart_report_joins_the_current_report_packet() -> None:
     request = _qq_request()
     pending_ref = "dialogue:observation:observation:qq:pending"
@@ -7236,13 +6528,9 @@ def test_pending_counterpart_report_joins_the_current_report_packet() -> None:
             }
         },
     }
-
     refs = current_counterpart_report_source_refs(context=context, request=request)
-
     assert pending_ref in refs
     assert current_ref in refs
-
-
 @pytest.mark.asyncio
 async def test_missing_model_owned_audit_metadata_reselects_the_complete_expression() -> None:
     model = _SequenceJsonModel(
@@ -7269,13 +6557,9 @@ async def test_missing_model_owned_audit_metadata_reselects_the_complete_express
             ),
         ]
     )
-
     with pytest.raises(ValidationTechnicalFailure, match="authored_expression_reselection_invalid"):
         await _ExpressionDraftWire(model=model).propose(_qq_request())
-
     assert len(model.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_production_authored_wire_reselects_missing_timing_and_confidence() -> None:
     model = _SequenceJsonModel(
@@ -7302,16 +6586,12 @@ async def test_production_authored_wire_reselects_missing_timing_and_confidence(
             ),
         ]
     )
-
     with pytest.raises(ValidationTechnicalFailure, match="authored_expression_reselection_invalid"):
         await _ExpressionDraftWire(
             model=model,
             require_explicit_authored_decision_fields=True,
         ).propose(_qq_request())
-
     assert len(model.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_structural_reselection_propagates_its_episode_disposition() -> None:
     model = _SequenceJsonModel(
@@ -7340,16 +6620,12 @@ async def test_structural_reselection_propagates_its_episode_disposition() -> No
             ),
         ]
     )
-
     with pytest.raises(ValidationTechnicalFailure, match="authored_expression_reselection_invalid"):
         await _ExpressionDraftWire(
             model=model,
             require_explicit_authored_decision_fields=True,
         ).propose(_qq_request())
-
     assert len(model.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_recorded_cadence_requires_the_character_to_choose_cadence() -> None:
     model = _SequenceJsonModel(
@@ -7379,7 +6655,6 @@ async def test_recorded_cadence_requires_the_character_to_choose_cadence() -> No
             ),
         ]
     )
-
     output = await _ExpressionDraftWire(
         model=model,
         expression_capabilities=TEXT_ONLY_EXPRESSION_CAPABILITIES.model_copy(
@@ -7387,13 +6662,8 @@ async def test_recorded_cadence_requires_the_character_to_choose_cadence() -> No
         ),
         require_explicit_authored_decision_fields=True,
     ).propose(_qq_request())
-
-    # Cadence is only explicit when recorded cadence is on (2026-08-08);
-    # shadow mode accepts the conversational default without reselection.
     assert output.raw_proposal["stance"] == "respond"
     assert len(model.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_complete_production_shadow_cadence_draft_needs_no_correction() -> None:
     model = _SequenceJsonModel(
@@ -7419,14 +6689,10 @@ async def test_complete_production_shadow_cadence_draft_needs_no_correction() ->
         ),
         require_explicit_authored_decision_fields=True,
     )
-
     output = await adapter.propose(_qq_request())
-
     assert output.raw_proposal["stance"] == "respond"
     assert len(model.calls) == 1
     assert "recorded_cadence_mode is shadow or on" in model.calls[0][0][0]["content"]
-
-
 @pytest.mark.asyncio
 async def test_required_private_state_is_independent_of_json_field_order() -> None:
     draft = {
@@ -7437,7 +6703,6 @@ async def test_required_private_state_is_independent_of_json_field_order() -> No
         "brief_rationale": "Choose from the current pinned turn.",
         "confidence": 8000,
         "world_claims": [],
-        # DeepSeek and strict-output providers may serialize this member last.
         "private_turn_state": {
             "contract": "private-turn-state.1",
             "inner_state_summary": "她刚说麻烦事终于做完，我替她松了口气。",
@@ -7445,20 +6710,16 @@ async def test_required_private_state_is_independent_of_json_field_order() -> No
         },
     }
     model = _SequenceJsonModel([json.dumps(draft, ensure_ascii=False)])
-
     output = await _ExpressionDraftWire(
         model=model,
         expression_capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES.model_copy(
             update={"private_turn_state_mode": "required"}
         ),
     ).propose(_qq_request())
-
     assert len(model.calls) == 1
     assert output.raw_proposal["private_turn_state"]["inner_state_summary"] == (
         "她刚说麻烦事终于做完，我替她松了口气。"
     )
-
-
 @pytest.mark.asyncio
 async def test_private_state_reselection_usage_is_part_of_the_model_output_audit() -> None:
     model = _SequenceMeteredModel(
@@ -7489,7 +6750,6 @@ async def test_private_state_reselection_usage_is_part_of_the_model_output_audit
             ),
         ]
     )
-
     with pytest.raises(ValidationTechnicalFailure, match="authored_expression_reselection_invalid"):
         await _ExpressionDraftWire(
             model=model,
@@ -7497,10 +6757,7 @@ async def test_private_state_reselection_usage_is_part_of_the_model_output_audit
                 update={"private_turn_state_mode": "required"}
             ),
         ).propose(_qq_request())
-
     assert len(model.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_metered_structural_reselection_preserves_provider_json_mode() -> None:
     model = _SequenceJsonMeteredModel(
@@ -7531,7 +6788,6 @@ async def test_metered_structural_reselection_preserves_provider_json_mode() -> 
             ),
         ]
     )
-
     with pytest.raises(ValidationTechnicalFailure, match="authored_expression_reselection_invalid"):
         await _ExpressionDraftWire(
             model=model,
@@ -7539,10 +6795,7 @@ async def test_metered_structural_reselection_preserves_provider_json_mode() -> 
                 update={"private_turn_state_mode": "required"}
             ),
         ).propose(_qq_request())
-
     assert len(model.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_recovery_private_state_reselection_usage_is_not_hidden_in_backup_cost() -> None:
     model = _SequenceMeteredModel(
@@ -7574,7 +6827,6 @@ async def test_recovery_private_state_reselection_usage_is_not_hidden_in_backup_
         ],
         thinking_tokens=5,
     )
-
     with pytest.raises(ValidationTechnicalFailure, match="authored_expression_reselection_invalid"):
         await _ExpressionDraftWire(
             model=model,
@@ -7582,10 +6834,7 @@ async def test_recovery_private_state_reselection_usage_is_not_hidden_in_backup_
                 update={"private_turn_state_mode": "required"}
             ),
         ).recover(_qq_request(), "main_timeout")
-
     assert len(model.calls) == 1
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "invalid_draft",
@@ -7680,13 +6929,9 @@ async def test_required_private_state_failures_enter_full_reselection(
             update={"private_turn_state_mode": "required"}
         ),
     )
-
     with pytest.raises(ValidationTechnicalFailure, match="authored_expression_reselection_invalid"):
         await adapter.propose(_qq_request())
-
     assert len(model.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_private_state_source_reselection_uses_a_sanitized_field_error() -> None:
     private_source = "memory:PRIVATE-SOURCE-TEXT"
@@ -7718,16 +6963,12 @@ async def test_private_state_source_reselection_uses_a_sanitized_field_error() -
             json.dumps(corrected, ensure_ascii=False),
         ]
     )
-
     with pytest.raises(ValidationTechnicalFailure, match="authored_expression_reselection_invalid"):
         await _ExpressionDraftWire(
             model=model,
             expression_capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES,
         ).propose(_qq_request())
-
     assert len(model.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_private_state_cannot_cite_a_capsule_proof_ref_hidden_from_the_provider() -> None:
     hidden_ref = "event:hidden-authority-proof"
@@ -7783,7 +7024,6 @@ async def test_private_state_cannot_cite_a_capsule_proof_ref_hidden_from_the_pro
             )
         }
     )
-
     with pytest.raises(ValidationTechnicalFailure, match="authored_expression_reselection_invalid"):
         await _ExpressionDraftWire(
             model=model,
@@ -7791,12 +7031,9 @@ async def test_private_state_cannot_cite_a_capsule_proof_ref_hidden_from_the_pro
                 update={"private_turn_state_mode": "required"}
             ),
         ).propose(request)
-
     first_provider_request = json.dumps(model.calls[0][0], ensure_ascii=False)
     assert hidden_ref not in first_provider_request
     assert len(model.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_private_state_can_cite_an_explicit_recent_dialogue_observation_alias() -> None:
     observation_ref = "observation:qq:older-turn"
@@ -7841,14 +7078,12 @@ async def test_private_state_can_cite_an_explicit_recent_dialogue_observation_al
             )
         }
     )
-
     output = await _ExpressionDraftWire(
         model=model,
         expression_capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES.model_copy(
             update={"private_turn_state_mode": "required"}
         ),
     ).propose(request)
-
     supplied = json.loads(model.calls[0][0][1]["content"])
     model_context = json.loads(supplied["request"]["model_content_json"])
     dialogue_item = model_context["slices"]["recent_dialogue"]["items"][0]
@@ -7857,8 +7092,6 @@ async def test_private_state_can_cite_an_explicit_recent_dialogue_observation_al
         observation_ref,
         "observation:qq:1",
     ]
-
-
 @pytest.mark.asyncio
 async def test_recent_dialogue_attention_alias_does_not_authorize_a_world_claim() -> None:
     observation_ref = "observation:qq:older-turn"
@@ -7909,7 +7142,6 @@ async def test_recent_dialogue_attention_alias_does_not_authorize_a_world_claim(
             )
         }
     )
-
     with pytest.raises(
         ValidationTechnicalFailure, match="authored_expression_reselection_invalid"
     ):
@@ -7919,10 +7151,7 @@ async def test_recent_dialogue_attention_alias_does_not_authorize_a_world_claim(
                 update={"private_turn_state_mode": "required"}
             ),
         ).propose(request)
-
     assert len(model.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_expression_draft_materializes_model_selected_multimodal_beats_without_provider_authority() -> (
     None
@@ -7948,9 +7177,7 @@ async def test_expression_draft_materializes_model_selected_multimodal_beats_wit
         model=model,
         expression_capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES,
     )
-
     output = await adapter.propose(_qq_request())
-
     assert output.raw_proposal["proposal_kind"] == "decision"
     assert output.raw_proposal["timing_choice"] == "now"
     intents = output.raw_proposal["action_intents"]
@@ -7970,8 +7197,6 @@ async def test_expression_draft_materializes_model_selected_multimodal_beats_wit
     }
     assert drafts[2]["inline_text"] == "这下真的可以松口气了。"
     assert all(intent["target"] == "conversation:qq:c2c:owner" for intent in intents)
-
-
 @pytest.mark.asyncio
 async def test_explicit_shared_history_is_not_keyword_rejected() -> None:
     adapter = _ExpressionDraftWire(
@@ -7993,11 +7218,8 @@ async def test_explicit_shared_history_is_not_keyword_rejected() -> None:
             )
         )
     )
-
     output = await adapter.propose(_qq_request())
     assert output.raw_proposal["action_intents"]
-
-
 @pytest.mark.asyncio
 async def test_subject_omitted_shared_history_is_not_keyword_rejected() -> None:
     adapter = _ExpressionDraftWire(
@@ -8019,11 +7241,8 @@ async def test_subject_omitted_shared_history_is_not_keyword_rejected() -> None:
             )
         )
     )
-
     output = await adapter.propose(_qq_request())
     assert output.raw_proposal["action_intents"]
-
-
 @pytest.mark.asyncio
 async def test_paraphrased_elliptical_shared_episode_is_not_keyword_rejected() -> None:
     adapter = _ExpressionDraftWire(
@@ -8045,11 +7264,8 @@ async def test_paraphrased_elliptical_shared_episode_is_not_keyword_rejected() -
             )
         )
     )
-
     output = await adapter.propose(_qq_request())
     assert output.raw_proposal["action_intents"]
-
-
 @pytest.mark.asyncio
 async def test_subject_omitted_shared_history_is_allowed_with_recent_dialogue_authority() -> None:
     source_ref = "dialogue:group-chat:1"
@@ -8112,20 +7328,13 @@ async def test_subject_omitted_shared_history_is_allowed_with_recent_dialogue_au
             ),
         }
     )
-
     output = await adapter.propose(request)
-
     assert output.raw_proposal["action_intents"][0]["kind"] == "reply"
     change = output.raw_proposal["proposed_changes"][0]
     payload = json.loads(change["payload"]["canonical_json"])
     assert payload["world_claims"][0]["source_refs"] == [source_ref]
-
-
 @pytest.mark.asyncio
 async def test_deterministic_validator_preserves_prose_beyond_declared_claims() -> None:
-    # This deterministic boundary validates authored declarations. It cannot
-    # discover the undeclared weekend visit; that remains a semantic gap, not
-    # evidence that the visit happened or that the full production chain passed.
     adapter = _ExpressionDraftWire(
         model=_Model(
             json.dumps(
@@ -8173,15 +7382,12 @@ async def test_deterministic_validator_preserves_prose_beyond_declared_claims() 
             ),
         }
     )
-
     output = await adapter.propose(request)
     assert output.raw_proposal["action_intents"]
     change = output.raw_proposal["proposed_changes"][0]
     payload = json.loads(change["payload"]["canonical_json"])
     assert payload["world_claims"][0]["scope"] == "counterpart_history"
     assert payload["world_claims"][0]["source_refs"] == ["dialogue:bookshop:1"]
-
-
 @pytest.mark.asyncio
 async def test_unprompted_autobiographical_prose_is_model_owned() -> None:
     adapter = _ExpressionDraftWire(
@@ -8198,11 +7404,8 @@ async def test_unprompted_autobiographical_prose_is_model_owned() -> None:
             )
         )
     )
-
     output = await adapter.propose(_qq_request())
     assert output.raw_proposal["action_intents"]
-
-
 @pytest.mark.asyncio
 async def test_family_business_prose_is_not_keyword_rejected() -> None:
     adapter = _ExpressionDraftWire(
@@ -8224,11 +7427,8 @@ async def test_family_business_prose_is_not_keyword_rejected() -> None:
             )
         )
     )
-
     output = await adapter.propose(_qq_request())
     assert output.raw_proposal["action_intents"]
-
-
 @pytest.mark.asyncio
 async def test_education_background_prose_is_not_keyword_rejected() -> None:
     adapter = _ExpressionDraftWire(
@@ -8245,11 +7445,8 @@ async def test_education_background_prose_is_not_keyword_rejected() -> None:
             )
         )
     )
-
     output = await adapter.propose(_qq_request())
     assert output.raw_proposal["action_intents"]
-
-
 @pytest.mark.asyncio
 async def test_family_background_is_allowed_with_character_core_authority() -> None:
     core_ref = "core:companion:family-background"
@@ -8298,12 +7495,8 @@ async def test_family_background_is_allowed_with_character_core_authority() -> N
             ),
         }
     )
-
     output = await adapter.propose(request)
-
     assert output.raw_proposal["action_intents"][0]["kind"] == "reply"
-
-
 @pytest.mark.asyncio
 async def test_family_background_rejects_a_forged_character_core_ref() -> None:
     adapter = _ExpressionDraftWire(
@@ -8331,14 +7524,10 @@ async def test_family_background_rejects_a_forged_character_core_ref() -> None:
             )
         )
     )
-
     with pytest.raises(
         ValidationTechnicalFailure, match="authored_expression_reselection_invalid"
     ):
         await adapter.propose(_qq_request())
-
-
-
 @pytest.mark.asyncio
 async def test_subjective_family_concern_does_not_require_background_authority() -> None:
     adapter = _ExpressionDraftWire(
@@ -8355,12 +7544,8 @@ async def test_subjective_family_concern_does_not_require_background_authority()
             )
         )
     )
-
     output = await adapter.propose(_qq_request())
-
     assert output.raw_proposal["action_intents"][0]["kind"] == "reply"
-
-
 @pytest.mark.asyncio
 async def test_subjective_inner_life_does_not_require_occurrence_authority() -> None:
     adapter = _ExpressionDraftWire(
@@ -8382,12 +7567,8 @@ async def test_subjective_inner_life_does_not_require_occurrence_authority() -> 
             )
         )
     )
-
     output = await adapter.propose(_qq_request())
-
     assert output.raw_proposal["action_intents"][0]["kind"] == "reply"
-
-
 @pytest.mark.asyncio
 async def test_epistemic_denial_does_not_need_evidence_for_the_denied_event() -> None:
     adapter = _ExpressionDraftWire(
@@ -8409,12 +7590,8 @@ async def test_epistemic_denial_does_not_need_evidence_for_the_denied_event() ->
             )
         )
     )
-
     output = await adapter.propose(_qq_request())
-
     assert output.raw_proposal["action_intents"][0]["kind"] == "reply"
-
-
 @pytest.mark.asyncio
 async def test_temporal_stable_trait_is_not_misclassified_as_an_occurrence() -> None:
     adapter = _ExpressionDraftWire(
@@ -8437,12 +7614,8 @@ async def test_temporal_stable_trait_is_not_misclassified_as_an_occurrence() -> 
             )
         )
     )
-
     output = await adapter.propose(_qq_request())
-
     assert output.raw_proposal["action_intents"][0]["kind"] == "reply"
-
-
 @pytest.mark.asyncio
 async def test_current_first_person_activity_is_not_keyword_rejected() -> None:
     adapter = _ExpressionDraftWire(
@@ -8459,11 +7632,8 @@ async def test_current_first_person_activity_is_not_keyword_rejected() -> None:
             )
         )
     )
-
     output = await adapter.propose(_qq_request())
     assert output.raw_proposal["action_intents"]
-
-
 @pytest.mark.asyncio
 async def test_expression_draft_preserves_text_typing_text_execution_order() -> None:
     adapter = _ExpressionDraftWire(
@@ -8484,9 +7654,7 @@ async def test_expression_draft_preserves_text_typing_text_execution_order() -> 
         ),
         expression_capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES,
     )
-
     output = await adapter.propose(_qq_request())
-
     intents = output.raw_proposal["action_intents"]
     assert [intent["kind"] for intent in intents] == ["reply", "typing", "reply"]
     assert intents[0]["dependencies"] == []
@@ -8501,8 +7669,6 @@ async def test_expression_draft_preserves_text_typing_text_execution_order() -> 
         "version": "expression-typing.1",
     }
     assert beats[2]["inline_text"] == "……还有一句，我其实挺在意的。"
-
-
 @pytest.mark.asyncio
 async def test_expression_draft_rejects_typing_after_visible_content() -> None:
     adapter = _ExpressionDraftWire(
@@ -8522,11 +7688,8 @@ async def test_expression_draft_rejects_typing_after_visible_content() -> None:
         ),
         expression_capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES,
     )
-
     with pytest.raises(ValidationTechnicalFailure, match="authored_expression_reselection_invalid"):
         await adapter.propose(_qq_request())
-
-
 @pytest.mark.asyncio
 async def test_expression_draft_rejects_a_modality_missing_from_the_deployment_profile() -> None:
     adapter = _ExpressionDraftWire(
@@ -8542,11 +7705,8 @@ async def test_expression_draft_rejects_a_modality_missing_from_the_deployment_p
         ),
         expression_capabilities=TEXT_ONLY_EXPRESSION_CAPABILITIES,
     )
-
     with pytest.raises(ValidationTechnicalFailure, match="authored_expression_reselection_invalid"):
         await adapter.propose(_qq_request())
-
-
 @pytest.mark.asyncio
 async def test_expression_draft_silent_choice_persists_a_no_action_decision() -> None:
     adapter = _ExpressionDraftWire(
@@ -8570,16 +7730,12 @@ async def test_expression_draft_silent_choice_persists_a_no_action_decision() ->
             update={"private_turn_state_mode": "required"}
         ),
     )
-
     output = await adapter.propose(_qq_request())
-
     assert output.raw_proposal["proposal_kind"] == "decision"
     assert output.raw_proposal["private_turn_state"]["attended_source_refs"] == ["trigger:1"]
     assert output.raw_proposal["timing_choice"] == "silent"
     assert output.raw_proposal["proposed_changes"] == []
     assert output.raw_proposal["action_intents"] == []
-
-
 @pytest.mark.asyncio
 async def test_expression_draft_later_choice_freezes_relative_window_on_every_beat() -> None:
     request = _qq_request().model_copy(
@@ -8605,9 +7761,7 @@ async def test_expression_draft_later_choice_freezes_relative_window_on_every_be
         ),
         expression_capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES,
     )
-
     output = await adapter.propose(request)
-
     assert output.raw_proposal["timing_choice"] == "later"
     intents = output.raw_proposal["action_intents"]
     assert [item["kind"] for item in intents] == ["followup", "followup", "followup"]
@@ -8620,8 +7774,6 @@ async def test_expression_draft_later_choice_freezes_relative_window_on_every_be
     assert all(
         item["due_window"] == ["2026-07-16T12:01:00Z", "2026-07-16T12:10:00Z"] for item in intents
     )
-
-
 @pytest.mark.asyncio
 async def test_expression_draft_losslessly_promotes_exact_nested_later_envelope() -> None:
     request = _qq_request().model_copy(
@@ -8647,16 +7799,12 @@ async def test_expression_draft_losslessly_promotes_exact_nested_later_envelope(
         ),
         expression_capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES,
     )
-
     output = await adapter.propose(request)
-
     assert output.raw_proposal["timing_choice"] == "later"
     assert output.raw_proposal["action_intents"][0]["due_window"] == [
         "2026-07-16T12:01:00Z",
         "2026-07-16T12:10:00Z",
     ]
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "invalid_update",
@@ -8684,11 +7832,8 @@ async def test_expression_draft_nested_later_envelope_conflicts_remain_invalid(
         model=_Model(json.dumps(value, ensure_ascii=False)),
         expression_capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES,
     )
-
     with pytest.raises(ValidationTechnicalFailure, match="authored_expression_reselection_invalid"):
         await adapter.propose(_qq_request())
-
-
 @pytest.mark.asyncio
 async def test_expression_draft_later_rejects_uninstalled_nontext_effect() -> None:
     adapter = _ExpressionDraftWire(
@@ -8709,24 +7854,19 @@ async def test_expression_draft_later_rejects_uninstalled_nontext_effect() -> No
         ),
         expression_capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES,
     )
-
     with pytest.raises(ValidationTechnicalFailure, match="authored_expression_reselection_invalid"):
         await adapter.propose(_qq_request())
-
-
 def test_expression_prompt_exposes_exact_executable_field_types() -> None:
     adapter = _ExpressionDraftWire(
         model=_Model("{}"),
         expression_capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES,
     )
-
     system = adapter._messages(  # noqa: SLF001 - contract regression test
         request=_qq_request(),
         quick_recovery=False,
         provisional=False,
         failure_code=None,
     )[0]["content"]
-
     assert 'modality="text"' in system
     assert "never use content" in system
     assert "confidence is an integer from 0 through 10000" in system
@@ -8738,8 +7878,6 @@ def test_expression_prompt_exposes_exact_executable_field_types() -> None:
     )
     assert "subjective_or_hypothetical is legacy replay input" in system
     assert "response_expectation_assessment" in system
-
-
 def test_private_turn_state_prompt_describes_a_private_self_not_a_reply_optimizer() -> None:
     adapter = _ExpressionDraftWire(
         model=_Model("{}"),
@@ -8747,14 +7885,12 @@ def test_private_turn_state_prompt_describes_a_private_self_not_a_reply_optimize
             update={"private_turn_state_mode": "required"}
         ),
     )
-
     system = adapter._messages(  # noqa: SLF001 - provider contract regression
         request=_qq_request(),
         quick_recovery=False,
         provisional=False,
         failure_code=None,
     )[0]["content"]
-
     assert "表达之前你自己真正搁着的感觉、注意、欲望或抵触、联想和不确定" in system
     assert "what reply would satisfy the counterpart or optimize the conversation" in system
     assert "You own the motive, tone, timing" in system
@@ -8768,8 +7904,6 @@ def test_private_turn_state_prompt_describes_a_private_self_not_a_reply_optimize
         "objective truth or your own Experience" in system
     )
     assert "This factual boundary never chooses your social response" in system
-
-
 def test_expression_prompt_exposes_machine_readable_hard_boundary_manifest() -> None:
     adapter = _ExpressionDraftWire(
         model=_Model("{}"),
@@ -8824,7 +7958,6 @@ def test_expression_prompt_exposes_machine_readable_hard_boundary_manifest() -> 
             )
         }
     )
-
     messages = adapter._messages(  # noqa: SLF001 - provider contract regression
         request=request,
         quick_recovery=False,
@@ -8833,7 +7966,6 @@ def test_expression_prompt_exposes_machine_readable_hard_boundary_manifest() -> 
     )
     user = json.loads(messages[1]["content"])
     boundary = user["expression_hard_boundaries"]
-
     assert boundary["contract"] == "expression-hard-boundaries.present.2"
     assert boundary["authority"] == "checked_after_expression"
     assert "single_report_epistemic_scope" not in boundary
@@ -8857,8 +7989,6 @@ def test_expression_prompt_exposes_machine_readable_hard_boundary_manifest() -> 
     assert "occurrence:walk" not in boundary["world_claim_source_refs"]["stable_identity"]
     assert set(boundary["source_ref_aliases"]) == {"S1"}
     assert boundary["source_ref_aliases"]["S1"].startswith("biography-coordinate:sha256:")
-
-
 def test_expression_boundary_separates_companion_life_authority_availability() -> None:
     current_ref = "current-situation:" + ("a" * 64)
     active_ref = "active-occurrence:" + ("b" * 64)
@@ -8922,7 +8052,6 @@ def test_expression_boundary_separates_companion_life_authority_availability() -
             )
         }
     )
-
     user = json.loads(
         adapter._messages(  # noqa: SLF001 - provider boundary contract regression
             request=request,
@@ -8934,7 +8063,6 @@ def test_expression_boundary_separates_companion_life_authority_availability() -
     boundary = user["expression_hard_boundaries"]
     availability = boundary["companion_life_authority_availability"]
     aliases = boundary["source_ref_aliases"]
-
     assert availability["authority"] == "pinned_claim_capability_only"
     assert availability["behavior_advice"] is False
     assert (
@@ -8950,8 +8078,6 @@ def test_expression_boundary_separates_companion_life_authority_availability() -
         experience_ref
     ]
     assert "biography:attention-only" not in json.dumps(availability, ensure_ascii=False)
-
-
 def test_empty_companion_life_authority_is_not_a_negative_world_fact() -> None:
     adapter = _ExpressionDraftWire(
         model=_Model("{}"),
@@ -8981,7 +8107,6 @@ def test_empty_companion_life_authority_is_not_a_negative_world_fact() -> None:
             )
         }
     )
-
     user = json.loads(
         adapter._messages(  # noqa: SLF001 - provider boundary contract regression
             request=request,
@@ -8990,7 +8115,6 @@ def test_empty_companion_life_authority_is_not_a_negative_world_fact() -> None:
             failure_code=None,
         )[1]["content"]
     )
-
     assert user["expression_hard_boundaries"]["companion_life_authority_availability"] == {
         "authority": "pinned_claim_capability_only",
         "behavior_advice": False,
@@ -9000,8 +8124,6 @@ def test_empty_companion_life_authority_is_not_a_negative_world_fact() -> None:
         "active_activity_source_refs": [],
         "committed_experience_source_refs": [],
     }
-
-
 @pytest.mark.asyncio
 async def test_companion_expression_cannot_source_counterpart_history_claim() -> None:
     companion_dialogue_ref = "dialogue:expression:plan:previous:beat:1"
@@ -9058,14 +8180,10 @@ async def test_companion_expression_cannot_source_counterpart_history_claim() ->
         },
         ensure_ascii=False,
     )
-
     with pytest.raises(
         ValidationTechnicalFailure, match="authored_expression_reselection_invalid"
     ):
         await _ExpressionDraftWire(model=_Model(draft)).propose(request)
-
-
-
 @pytest.mark.asyncio
 async def test_cancelled_recall_followup_keeps_the_exact_nested_provider_identity() -> None:
     author = _FirstReplyThenBlockJsonModel(
@@ -9148,7 +8266,6 @@ async def test_cancelled_recall_followup_keeps_the_exact_nested_provider_identit
             )
         )
     )
-
     try:
         await asyncio.wait_for(author.nested_call_entered.wait(), timeout=0.5)
         task.cancel()
@@ -9156,7 +8273,6 @@ async def test_cancelled_recall_followup_keeps_the_exact_nested_provider_identit
             await task
     finally:
         coordinator.close()
-
     failure = getattr(
         raised.value,
         "world_v2_validation_technical_failure",
@@ -9177,13 +8293,6 @@ async def test_cancelled_recall_followup_keeps_the_exact_nested_provider_identit
     assert nested.request_hash == _provider_request_hash(*author.calls[1])
     assert nested.response_hash is None
     assert nested.outcome == "timeout"
-
-
-# ---------------------------------------------------------------------------
-# Declared-claims fail-closed without a second model (H1d).
-# ---------------------------------------------------------------------------
-
-
 def _v8_request(*, trigger_text: str = "我今天终于把那件麻烦事做完了。") -> ModelInput:
     request = _qq_request()
     if trigger_text == request.trigger_message.text:
@@ -9193,8 +8302,6 @@ def _v8_request(*, trigger_text: str = "我今天终于把那件麻烦事做完�
             "trigger_message": request.trigger_message.model_copy(update={"text": trigger_text})
         }
     )
-
-
 def _v8_reply(
     *,
     text: str = "听起来挺不错的。",
@@ -9213,8 +8320,6 @@ def _v8_reply(
         },
         ensure_ascii=False,
     )
-
-
 def _v8_supported_claim() -> list[dict[str, object]]:
     return [
         {
@@ -9223,8 +8328,6 @@ def _v8_supported_claim() -> list[dict[str, object]]:
             "source_refs": ["observation:qq:1"],
         }
     ]
-
-
 @pytest.mark.asyncio
 async def test_v8_lane_claim_free_expression_skips_reviewer_call() -> None:
     reviewer = _SequenceJsonModel([])
@@ -9232,11 +8335,8 @@ async def test_v8_lane_claim_free_expression_skips_reviewer_call() -> None:
         model=_JsonModel(_v8_reply(claims=[])),
         source_closure_reviewer=reviewer,
     ).propose(_v8_request())
-
     assert output.raw_proposal["action_intents"]
     assert reviewer.calls == []
-
-
 @pytest.mark.asyncio
 async def test_inventory_guard_treats_an_empty_terminal_expression_as_empty_inventory() -> None:
     inventory = _StrictInventorySequenceJsonModel([])
@@ -9252,7 +8352,6 @@ async def test_inventory_guard_treats_an_empty_terminal_expression_as_empty_inve
         },
         ensure_ascii=False,
     )
-
     result = await review_expression_with_candidate_external_coverage(
         reviewer=reviewer,
         inventory_model=inventory,
@@ -9260,12 +8359,9 @@ async def test_inventory_guard_treats_an_empty_terminal_expression_as_empty_inve
         raw=raw,
         identity_frame=None,
     )
-
     assert result.review is None
     assert inventory.calls == []
     assert reviewer.calls == []
-
-
 @pytest.mark.asyncio
 async def test_v8_lane_mechanically_invalid_ref_cannot_be_whitened_by_reviewer() -> None:
     claims = [
@@ -9282,13 +8378,8 @@ async def test_v8_lane_mechanically_invalid_ref_cannot_be_whitened_by_reviewer()
             source_closure_reviewer=reviewer,
         ).propose(_v8_request())
     assert reviewer.calls == []
-
-
 @pytest.mark.asyncio
 async def test_combined_envelope_releases_first_visible_beat_before_stream_ends() -> None:
-    """DeepSeek often ignores the events protocol and emits the combined
-    envelope; the incremental scanner must still release the head early."""
-
     complete = json.dumps(
         {
             "appraisal_draft": {
@@ -9316,12 +8407,10 @@ async def test_combined_envelope_releases_first_visible_beat_before_stream_ends(
         },
         ensure_ascii=False,
     )
-
     chunks = ["{"]
     for index in range(1, len(complete) - 1, 24):
         chunks.append(complete[index : index + 24])
     chunks.append("}")
-
     buffer = ""
     released: str | None = None
     for chunk in chunks:
@@ -9336,8 +8425,6 @@ async def test_combined_envelope_releases_first_visible_beat_before_stream_ends(
     assert head["expression_draft"]["beats"] == [{"modality": "text", "text": "怎么了？"}]
     assert buffer != complete or True
     assert len(buffer) < len(complete), "head must release before the whole stream"
-
-
 @pytest.mark.asyncio
 async def test_declared_known_claim_skips_second_model_inventory_and_review() -> None:
     reviewer = _SequenceJsonModel([])
@@ -9347,12 +8434,9 @@ async def test_declared_known_claim_skips_second_model_inventory_and_review() ->
         source_closure_reviewer=reviewer,
         candidate_external_proposition_inventory_model=inventory,
     ).propose(_v8_request())
-
     assert output.raw_proposal["action_intents"]
     assert reviewer.calls == []
     assert inventory.calls == []
-
-
 @pytest.mark.asyncio
 async def test_missing_source_ref_fails_closed_without_a_second_model() -> None:
     reviewer = _SequenceJsonModel([_source_closure_review()])
@@ -9374,7 +8458,6 @@ async def test_missing_source_ref_fails_closed_without_a_second_model() -> None:
         },
         ensure_ascii=False,
     )
-
     with pytest.raises(ValidationTechnicalFailure) as exc_info:
         await review_expression_with_candidate_external_coverage(
             reviewer=reviewer,
@@ -9383,7 +8466,6 @@ async def test_missing_source_ref_fails_closed_without_a_second_model() -> None:
             raw=raw,
             identity_frame=None,
         )
-
     assert exc_info.value.failure_code == "source_review_exception"
     assert reviewer.calls == []
     assert inventory.calls == []

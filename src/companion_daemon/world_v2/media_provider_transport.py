@@ -1,39 +1,4 @@
-"""Durable media provider transport around the legacy image machine.
-
-The World v2 media lane needs one provider adapter that satisfies two
-contracts at once:
-
-- :class:`~.platform_action_executor.MediaProviderTransport` — dispatch one
-  authorized ``media_render`` / ``media_repair`` / ``media_inspection``
-  Action and answer recovery ``lookup`` calls with the exact original
-  receipt;
-- :class:`~.media_provider_results.MediaProviderResultTransport` — return
-  the idempotency-keyed opaque result bytes after a restart, so
-  ``MediaExecutionWorker`` can materialize artifacts and inspections without
-  a second paid provider call.
-
-The in-process ``EventMediaExecutionAdapter`` deliberately cannot be that
-transport: its render→inspection cache dies with the process.  This adapter
-persists every terminal receipt and result in the same SQLite file as the
-world ledger before the receipt is returned, so a crash between dispatch and
-settlement recovers to the identical bytes instead of re-rendering.
-
-The legacy ``MediaRenderer.render`` performs generation, visual acceptance
-and at most one internal targeted repair in one call, and only returns a
-``RenderedMedia`` whose inspection passed.  The transport therefore stores
-that passed inspection alongside the artifact, keyed by the artifact sidecar
-ref; the later ``media_inspection`` Action replays it as its own durable
-provider result.  A render failure becomes a terminal ``failed`` receipt and
-the preview lane fails closed downstream.
-
-Civitai template workflows are the exception: submit is effect-once, but the
-image may still be ``preparing``.  That outcome is ``DispatchPending`` — not a
-stored terminal receipt — so later ActionPump lookup/re-dispatch GETs the
-same workflow id and never POSTs a second billed job.
-"""
-
 from __future__ import annotations
-
 import asyncio
 from contextvars import ContextVar
 from datetime import datetime, UTC, timedelta
@@ -45,9 +10,7 @@ import sqlite3
 from threading import RLock
 from typing import Callable
 from urllib.parse import urlsplit
-
 import httpx
-
 from .media_provider_results import (
     MediaProviderArtifactResult,
     MediaProviderExecutionResult,
@@ -61,10 +24,7 @@ from .platform_action_executor import (
 )
 from .schemas import DispatchPending
 from .sqlite_coordination import configure_shared_sqlite_connection, sqlite_write_lock
-
-
 _LOG = logging.getLogger(__name__)
-
 _PLAN_CONTENT_TYPE = "application/vnd.world-v2.media-plan+json"
 _ARTIFACT_CONTENT_TYPE = "application/vnd.world-v2.media-artifact+json"
 _INSPECTION_CONTENT_TYPE = "application/vnd.world-v2.media-inspection+json"
@@ -72,12 +32,8 @@ _SAFE_PROVIDER_CODE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,79}$")
 _CIVITAI_PENDING_REASON_PREFIX = "image_provider_pending"
 _CIVITAI_LOOKUP_AFTER = timedelta(seconds=30)
 _CIVITAI_ABANDON_AFTER = timedelta(hours=4)
-
-
 def _is_civitai_pending_reason(reason: object) -> bool:
     return str(reason or "").startswith(_CIVITAI_PENDING_REASON_PREFIX)
-
-
 def _civitai_dispatch_pending(
     request: MediaProviderDispatchRequest, *, provider: str, now: datetime
 ) -> DispatchPending:
@@ -91,8 +47,6 @@ def _civitai_dispatch_pending(
         dispatch_started_at=now,
         idempotency_mode="effect_once",
     )
-
-
 def _safe_label(value: object, *, limit: int = 120) -> str | None:
     if not isinstance(value, str) or not value:
         return None
@@ -100,8 +54,6 @@ def _safe_label(value: object, *, limit: int = 120) -> str | None:
     if not value or any(ord(char) < 32 for char in value):
         return None
     return value[:limit]
-
-
 def _safe_endpoint_hostname(endpoint: object) -> str | None:
     if not isinstance(endpoint, str) or not endpoint:
         return None
@@ -110,8 +62,6 @@ def _safe_endpoint_hostname(endpoint: object) -> str | None:
     except ValueError:
         return None
     return _safe_label(hostname, limit=253)
-
-
 def _timeout_class(exception: BaseException, cause: BaseException | None) -> str | None:
     candidates = tuple(item for item in (cause, exception) if item is not None)
     if any(isinstance(item, httpx.ConnectTimeout) for item in candidates):
@@ -135,8 +85,6 @@ def _timeout_class(exception: BaseException, cause: BaseException | None) -> str
         if marker in detail or marker in type(exception).__name__:
             return category
     return None
-
-
 def _safe_provider_code(detail: object, secret_values: tuple[str, ...]) -> str | None:
     if not isinstance(detail, str):
         return None
@@ -146,13 +94,9 @@ def _safe_provider_code(detail: object, secret_values: tuple[str, ...]) -> str |
         return None
     if not _SAFE_PROVIDER_CODE.fullmatch(candidate):
         return None
-    # Do not persist strings that are recognizably credential-like even when
-    # the caller did not pass the configured key to this seam.
     if lowered.startswith(("sk-", "bearer-", "token-", "key-")):
         return None
     return candidate
-
-
 def sanitize_media_provider_error(
     *,
     stage: str,
@@ -164,15 +108,6 @@ def sanitize_media_provider_error(
     secret_values: tuple[str, ...] = (),
     timeout_seconds: float | None = None,
 ) -> dict[str, object]:
-    """Convert a provider exception into a non-sensitive diagnostic record.
-
-    The legacy image/inspection adapters intentionally expose only a compact
-    ``ImageGenerationProviderError``.  Its chained ``httpx`` cause still
-    carries the useful timeout class, while the diagnostic sidecar records
-    endpoint/model/timing without retaining the exception message, request,
-    headers, prompt, response body, or image bytes.
-    """
-
     cause = exception.__cause__ or exception.__context__
     detail = getattr(exception, "detail", None)
     response_hash = (
@@ -204,39 +139,22 @@ def sanitize_media_provider_error(
         "retry_after": retry_after,
         "response_hash": response_hash,
     }
-
-
 class MediaProviderDiagnosticRecorder:
-    """Task-local bridge from provider wrappers to durable transport."""
-
     def __init__(self) -> None:
         self._latest: ContextVar[dict[str, object] | None] = ContextVar(
             f"media_provider_diagnostic_{id(self)}", default=None
         )
-
     def clear(self) -> None:
         self._latest.set(None)
-
     def record(self, diagnostic: dict[str, object]) -> None:
         self._latest.set(dict(diagnostic))
-
     def consume(self) -> dict[str, object] | None:
         current = self._latest.get()
         value = dict(current) if current is not None else None
         self._latest.set(None)
         return value
-
-
 class SQLiteDurableMediaProviderTransport:
-    """Effect-once render/inspection provider bound to durable SQLite rows.
-
-    One idempotency key maps to at most one *terminal* receipt and result.
-    Re-dispatch of a still-preparing Civitai workflow returns DispatchPending
-    without storing a failure, so lookup/re-send GETs the same billed job.
-    """
-
     provider = "provider:event-media"
-
     def __init__(
         self,
         *,
@@ -255,13 +173,8 @@ class SQLiteDurableMediaProviderTransport:
         self._now = now or (lambda: datetime.now(UTC))
         self._diagnostic_recorder = diagnostic_recorder
         self._lock = RLock()
-        # Image provider calls are expensive and not transactionally
-        # cancellable. Serialize this low-volume lane so receipt lookup and
-        # provider dispatch form one in-process idempotency boundary.
         self._send_lock = asyncio.Lock()
         self._database_write_lock = sqlite_write_lock(path)
-        # Autocommit like every other sidecar on this file: an implicit open
-        # transaction would pin the shared WAL checkpoint.
         self._connection = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
         with self._database_write_lock:
             configure_shared_sqlite_connection(self._connection)
@@ -299,13 +212,9 @@ class SQLiteDurableMediaProviderTransport:
                 """
             )
             self._connection.commit()
-
     def close(self) -> None:
         with self._lock:
             self._connection.close()
-
-    # -- MediaProviderTransport ------------------------------------------
-
     async def send(
         self, request: MediaProviderDispatchRequest
     ) -> PlatformDispatchReceipt | DispatchPending:
@@ -323,17 +232,13 @@ class SQLiteDurableMediaProviderTransport:
             raise ValueError(
                 "durable media provider transport does not dispatch this Action kind"
             )
-
     async def lookup(
         self, *, idempotency_key: str, request_fingerprint: str
     ) -> PlatformDispatchReceipt | DispatchPending | None:
         return self._stored_receipt(
             idempotency_key=idempotency_key, request_fingerprint=request_fingerprint
         )
-
     def lookup_diagnostic(self, *, idempotency_key: str) -> dict[str, object] | None:
-        """Read the sanitized diagnostic bound to one durable provider attempt."""
-
         with self._lock:
             row = self._connection.execute(
                 "SELECT diagnostic_json FROM world_v2_media_provider_diagnostic "
@@ -344,9 +249,6 @@ class SQLiteDurableMediaProviderTransport:
             return None
         value = json.loads(str(row[0]))
         return dict(value) if isinstance(value, dict) else None
-
-    # -- MediaProviderResultTransport --------------------------------------
-
     async def lookup_execution_result(
         self, *, action_id: str, idempotency_key: str, request_fingerprint: str
     ) -> MediaProviderExecutionResult | None:
@@ -370,9 +272,6 @@ class SQLiteDurableMediaProviderTransport:
         if result.action_id != action_id or result.idempotency_key != idempotency_key:
             raise ValueError("durable media result does not bind the recovering Action")
         return result
-
-    # -- render / repair ----------------------------------------------------
-
     async def _render(
         self, request: MediaProviderDispatchRequest
     ) -> PlatformDispatchReceipt | DispatchPending:
@@ -380,12 +279,7 @@ class SQLiteDurableMediaProviderTransport:
             MediaPlan as LegacyMediaPlan,
             MediaRenderFailure,
         )
-
         if request.content_type == _INSPECTION_CONTENT_TYPE and request.kind == "media_repair":
-            # The repair Action's authorized payload is the failed inspection
-            # sidecar.  The current renderer already spends its single bounded
-            # repair inside ``render``, so a second external repair pass would
-            # exceed the one-repair contract.  Fail closed instead.
             return self._persist_failure(
                 request, error_class="repair_route_not_composed"
             )
@@ -420,11 +314,8 @@ class SQLiteDurableMediaProviderTransport:
                 error_class=str(rendered.reason)[:120] or "render_failed",
                 diagnostic=self._consume_diagnostic(),
             )
-        # A transient failure may have been retried inside MediaRenderer and
-        # then recovered.  Do not carry that stale diagnostic into a success.
         self._consume_diagnostic()
         import base64
-
         image_bytes = rendered.path.read_bytes()
         artifact_body = json.dumps(
             {
@@ -468,9 +359,6 @@ class SQLiteDurableMediaProviderTransport:
             pending_inspection=(artifact_ref, inspection_payload),
         )
         return receipt
-
-    # -- inspection ---------------------------------------------------------
-
     def _inspect(self, request: MediaProviderDispatchRequest) -> PlatformDispatchReceipt:
         if request.content_type != _ARTIFACT_CONTENT_TYPE:
             return self._persist_failure(request, error_class="unexpected_inspection_payload")
@@ -481,9 +369,6 @@ class SQLiteDurableMediaProviderTransport:
                 (self._world_id, request.payload_ref),
             ).fetchone()
         if row is None:
-            # The paired render never persisted an acceptance record for this
-            # artifact (foreign artifact or partial write).  Never invent a
-            # visual verdict: fail this Action and let the preview fail closed.
             return self._persist_failure(request, error_class="inspection_record_unavailable")
         payload = json.loads(str(row[0]))
         inspection_body = json.dumps(
@@ -505,9 +390,6 @@ class SQLiteDurableMediaProviderTransport:
             inspection_payload_hash=media_payload_hash(inspection_body),
             inspection_content_type=_INSPECTION_CONTENT_TYPE,
             inspection_body=inspection_body,
-            # The legacy renderer has already spent its one bounded repair
-            # before returning an artifact, so a failed replayed inspection is
-            # terminal rather than opening a second repair.
             repairable=False,
             repair_scope=(),
         )
@@ -526,9 +408,6 @@ class SQLiteDurableMediaProviderTransport:
         )
         self._persist(request=request, receipt=receipt, result=result)
         return receipt
-
-    # -- durable rows ---------------------------------------------------------
-
     def _persist_failure(
         self,
         request: MediaProviderDispatchRequest,
@@ -556,7 +435,6 @@ class SQLiteDurableMediaProviderTransport:
             diagnostic=diagnostic,
         )
         return receipt
-
     def _persist(
         self,
         *,
@@ -573,7 +451,6 @@ class SQLiteDurableMediaProviderTransport:
                 (self._world_id, request.idempotency_key),
             ).fetchone()
             if existing is not None:
-                # A concurrent dispatcher won the durable insert; keep its bytes.
                 return
             self._connection.execute(
                 "INSERT INTO world_v2_media_provider_dispatch VALUES (?, ?, ?, ?, ?, ?)",
@@ -616,12 +493,10 @@ class SQLiteDurableMediaProviderTransport:
                     ),
                 )
             self._connection.commit()
-
     def _consume_diagnostic(self) -> dict[str, object] | None:
         if self._diagnostic_recorder is None:
             return None
         return self._diagnostic_recorder.consume()
-
     def _stored_receipt(
         self, *, idempotency_key: str, request_fingerprint: str
     ) -> PlatformDispatchReceipt | None:
@@ -638,8 +513,6 @@ class SQLiteDurableMediaProviderTransport:
                 "media provider idempotency key is already bound to a different request"
             )
         return PlatformDispatchReceipt.model_validate_json(str(row[1]))
-
-
 __all__ = [
     "MediaProviderDiagnosticRecorder",
     "SQLiteDurableMediaProviderTransport",

@@ -1,30 +1,10 @@
-"""Conversation-adjacent media occasions and source-bound candidate facts.
-
-This module does not decide whether she shares a photo.  It only answers two
-host questions:
-
-1. Is now a moment when the already-opened candidate may be *offered*?
-2. Which ledger-closed world facts may she see while choosing?
-
-Occasions are built from her own structured ``media_request`` field, open
-threads whose evidence overlaps the candidate, and a live conversation:
-either he spoke recently relative to *now*, or a candidate opened around
-when he last spoke.  Counterpart message *text* is never inspected.  Lived facts keep ``source_ref`` and a privacy class so they can
-be dropped the same way Inner Life materials are redacted; the host does not
-author a "reason to share".
-"""
-
 from __future__ import annotations
-
 from datetime import datetime, timedelta
 from typing import Literal
-
 from .event_ecology_media import occurrence_world_fact_slice
 from .image_evidence_contract import ImageEvidenceDeclaredPayload
 from .private_image_evidence_contract import RecipientScopedImageEvidenceDeclaredPayload
 from .schema_core import FrozenModel
-
-
 CONVERSATION_OCCASION_WINDOW = timedelta(hours=2)
 _TEXT_LIMIT = 240
 _PRIVACY_RANK = {
@@ -39,40 +19,25 @@ OccasionKind = Literal[
     "open_thread_overlap",
     "live_conversation_fresh_candidate",
 ]
-
-
 class CandidateOccasion(FrozenModel):
-    """Host-only timing gate.  Never copied into the model-facing payload."""
-
     kind: OccasionKind
     source_refs: tuple[str, ...] = ()
-
-
 def privacy_allows(privacy: object, *, ceiling: object) -> bool:
-    """Keep a fact only when it is no more private than the candidate ceiling."""
-
     if privacy not in _PRIVACY_RANK or ceiling not in _PRIVACY_RANK:
         return False
     if privacy == "withhold":
         return False
     return _PRIVACY_RANK[privacy] <= _PRIVACY_RANK[ceiling]
-
-
 def is_counterpart_actor(actor: object, *, character_actor_ref: str) -> bool:
-    """Counterpart identity is the ``user:`` actor namespace, not message text."""
-
     if not isinstance(actor, str) or not actor or actor == character_actor_ref:
         return False
     return actor.startswith("user:")
-
-
 def clip_fact_text(value: object, *, limit: int = _TEXT_LIMIT) -> str | None:
     if not isinstance(value, str):
         return None
     raw = value.strip()
     if raw.startswith("{"):
         import json
-
         try:
             parsed = json.loads(raw)
         except json.JSONDecodeError:
@@ -97,8 +62,6 @@ def clip_fact_text(value: object, *, limit: int = _TEXT_LIMIT) -> str | None:
     if not clipped:
         return None
     return clipped[:limit]
-
-
 def _observation_keys(obs: object) -> tuple[str, ...]:
     keys: list[str] = []
     for attr in ("source_event_id", "observation_id"):
@@ -106,11 +69,7 @@ def _observation_keys(obs: object) -> tuple[str, ...]:
         if isinstance(value, str) and value:
             keys.append(value)
     return tuple(keys)
-
-
 def _event_matches_observation(event_id: str, keys: tuple[str, ...]) -> bool:
-    """QQ coalesced ids live inside the WorldEvent id; this is identity, not text."""
-
     if not event_id:
         return False
     for key in keys:
@@ -119,8 +78,6 @@ def _event_matches_observation(event_id: str, keys: tuple[str, ...]) -> bool:
         if len(key) >= 24 and key in event_id:
             return True
     return False
-
-
 def counterpart_last_spoke_at(
     projection: object, *, character_actor_ref: str
 ) -> datetime | None:
@@ -151,8 +108,6 @@ def counterpart_last_spoke_at(
         if isinstance(at, datetime) and (latest is None or at > latest):
             latest = at
     return latest
-
-
 def _thread_evidence_refs(thread: object) -> set[str]:
     values = getattr(thread, "values", None)
     refs: set[str] = set()
@@ -170,8 +125,6 @@ def _thread_evidence_refs(thread: object) -> set[str]:
         if isinstance(item, str) and item:
             refs.add(item)
     return refs
-
-
 def compile_candidate_occasion(
     *,
     projection: object,
@@ -179,18 +132,12 @@ def compile_candidate_occasion(
     logical_time: datetime,
     character_actor_ref: str,
 ) -> CandidateOccasion | None:
-    """Return one conversation-adjacent occasion, or None to withhold the ask.
-
-    A missing occasion is not a decline.  The candidate stays available.
-    """
-
     source_refs = {
         getattr(item, "event_ref", None) or item
         for item in getattr(candidate, "source_events", ()) or ()
     }
     source_refs.update(getattr(candidate, "source_event_refs", ()) or ())
     source_refs = {item for item in source_refs if isinstance(item, str) and item}
-
     for process in getattr(projection, "trigger_processes", ()):
         if getattr(process, "process_kind", None) != "media_request":
             continue
@@ -199,7 +146,6 @@ def compile_candidate_occasion(
         evidence = getattr(process, "source_evidence_ref", None)
         refs = (evidence,) if isinstance(evidence, str) and evidence else ()
         return CandidateOccasion(kind="her_media_request", source_refs=refs)
-
     committed = {
         getattr(item, "event_id", None): item
         for item in getattr(projection, "committed_world_event_refs", ())
@@ -216,7 +162,6 @@ def compile_candidate_occasion(
             continue
         refs = (acceptance_ref,) if isinstance(acceptance_ref, str) else ()
         return CandidateOccasion(kind="her_media_request", source_refs=refs)
-
     for thread in (
         *getattr(projection, "threads", ()),
         *getattr(projection, "conversation_threads", ()),
@@ -244,7 +189,6 @@ def compile_candidate_occasion(
             if isinstance(item, str) and item
         )
         return CandidateOccasion(kind="open_thread_overlap", source_refs=refs)
-
     last_spoke = counterpart_last_spoke_at(
         projection, character_actor_ref=character_actor_ref
     )
@@ -284,7 +228,6 @@ def compile_candidate_occasion(
         return CandidateOccasion(
             kind="live_conversation_fresh_candidate", source_refs=refs
         )
-
     character_last_spoke: datetime | None = None
     character_spoken_ref: str | None = None
     has_active_expectation = False
@@ -324,7 +267,6 @@ def compile_candidate_occasion(
             if character_last_spoke is None or accepted_at > character_last_spoke:
                 character_last_spoke = accepted_at
                 character_spoken_ref = event_ref if isinstance(event_ref, str) else None
-
     unanswered_media_deliveries = sum(
         1
         for item in getattr(projection, "media_deliveries", ()) or ()
@@ -348,7 +290,6 @@ def compile_candidate_occasion(
                     guarded_intensity = max(guarded_intensity, intensity)
         if guarded_intensity >= 5_000 and guarded_intensity >= approach_intensity:
             return None
-
     character_live_now = (
         isinstance(character_last_spoke, datetime)
         and abs(logical_time - character_last_spoke) <= CONVERSATION_OCCASION_WINDOW
@@ -377,8 +318,6 @@ def compile_candidate_occasion(
             kind="live_conversation_fresh_candidate", source_refs=refs
         )
     return None
-
-
 def _plain_mapping(value: object, *, keys: tuple[str, ...]) -> dict[str, object]:
     if not isinstance(value, dict):
         return {}
@@ -392,8 +331,6 @@ def _plain_mapping(value: object, *, keys: tuple[str, ...]) -> dict[str, object]
         elif isinstance(item, (int, float, bool)):
             out[key] = item
     return out
-
-
 def _lookup_declared_evidence(ledger: object, event_ref: str, payload_hash: str) -> object | None:
     lookup = getattr(ledger, "lookup_event_commit", None)
     if not callable(lookup):
@@ -418,8 +355,6 @@ def _lookup_declared_evidence(ledger: object, event_ref: str, payload_hash: str)
     except ValueError:
         return None
     return None
-
-
 def compile_lived_facts(
     *,
     projection: object,
@@ -428,8 +363,6 @@ def compile_lived_facts(
     material_reader: object | None = None,
     character_actor_ref: str = "",
 ) -> tuple[dict[str, object], ...]:
-    """Source-closed facts she may judge.  No host-authored share rationale."""
-
     ceiling = getattr(candidate, "privacy_ceiling", None)
     source_refs = {
         getattr(item, "event_ref", None)
@@ -439,7 +372,6 @@ def compile_lived_facts(
     source_refs = {item for item in source_refs if isinstance(item, str) and item}
     facts: list[dict[str, object]] = []
     seen: set[tuple[str, str]] = set()
-
     def add(fact: dict[str, object]) -> None:
         source_ref = fact.get("source_ref")
         kind = fact.get("kind")
@@ -455,7 +387,6 @@ def compile_lived_facts(
             return
         seen.add(key)
         facts.append(fact)
-
     if ledger is not None:
         for source in getattr(candidate, "source_events", ()) or ():
             event_ref = getattr(source, "event_ref", None)
@@ -491,7 +422,6 @@ def compile_lived_facts(
             )
             kind = activity_slice.get("kind")
             if isinstance(kind, str) and ("." in kind or len(kind) > 48):
-                # Catalog opening tokens are authority handles, not lived facts.
                 activity_slice.pop("kind", None)
             if activity_slice:
                 fact["activity"] = activity_slice
@@ -515,7 +445,6 @@ def compile_lived_facts(
                 if situation_slice:
                     fact["situation"] = situation_slice
             add(fact)
-
     for occurrence in getattr(projection, "world_occurrences", ()):
         settlement = getattr(occurrence, "settlement_event_ref", None)
         trigger = getattr(occurrence, "trigger_ref", None)
@@ -564,7 +493,6 @@ def compile_lived_facts(
                     if text:
                         fact["what_happened"] = text
         add(fact)
-
     for thread in (
         *getattr(projection, "threads", ()),
         *getattr(projection, "conversation_threads", ()),
@@ -599,7 +527,6 @@ def compile_lived_facts(
         if isinstance(kind, str) and kind:
             fact["thread_kind"] = kind
         add(fact)
-
     committed = {
         getattr(item, "event_id", None): item
         for item in getattr(projection, "committed_world_event_refs", ())
@@ -627,7 +554,6 @@ def compile_lived_facts(
                 "media_request": "consider_available_candidate",
             }
         )
-
     for process in getattr(projection, "trigger_processes", ()):
         if getattr(process, "process_kind", None) != "media_request":
             continue
@@ -644,32 +570,22 @@ def compile_lived_facts(
                 "media_request": "consider_available_candidate",
             }
         )
-
     for fact in compile_text_cross_lane_facts(
         projection,
         logical_time=logical_time if isinstance(logical_time, datetime) else None,
     ):
         add(fact)
-
     return tuple(facts)
-
-
 def compile_text_cross_lane_facts(
     projection: object,
     *,
     logical_time: datetime | None,
 ) -> tuple[dict[str, object], ...]:
-    """Text-lane timing facts visible while she chooses a photo.
-
-    Source-closed excerpts only; the host does not infer intent from wording.
-    """
-
     from .later_expression_freshness import queued_later_facts
     from .response_expectation_view import (
         living_unanswered_hope,
         pending_response_expectation,
     )
-
     facts: list[dict[str, object]] = []
     at = logical_time or getattr(projection, "logical_time", None)
     try:
@@ -760,11 +676,7 @@ def compile_text_cross_lane_facts(
             }
         )
     return tuple(facts)
-
-
 def safe_summary_from_lived_facts(facts: tuple[dict[str, object], ...]) -> str:
-    """Derive the short label *after* privacy filtering, like lived_moment."""
-
     base = "一件已确认、可选择但不必分享的生活事件"
     for fact in facts:
         kind = fact.get("kind")
@@ -780,8 +692,6 @@ def safe_summary_from_lived_facts(facts: tuple[dict[str, object], ...]) -> str:
         if clipped:
             return f"{base}｜具体发生：{clipped}"
     return base
-
-
 __all__ = [
     "CONVERSATION_OCCASION_WINDOW",
     "CandidateOccasion",

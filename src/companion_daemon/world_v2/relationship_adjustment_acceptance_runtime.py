@@ -1,17 +1,8 @@
-"""Production acceptance vertical for relationship ``adjust`` proposals only.
-
-This lane is intentionally not a second signal accepter and does not accept a
-compensation.  Slow-variable policy is allowed to create an ordinary
-``adjust`` candidate only after the signal ledger has supplied its input.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
-
 from .accepted_ledger_batch import AcceptedLedgerBatchHandle, AcceptedLedgerBatchIssuer
 from .event_identity import domain_idempotency_key
 from .ledger import LedgerPort, WorldLedger
@@ -29,23 +20,15 @@ from .relationship_events import (
 )
 from .schemas import CommitResult, ProjectionCursor, WorldEvent
 from .sqlite_ledger import SQLiteWorldLedger
-
-
 RELATIONSHIP_ADJUSTMENT_ACCEPTANCE_POLICY_VERSION = (
     "relationship-adjustment-acceptance-policy.1"
 )
-
-
 def _canonical_json(value: object) -> str:
     return json.dumps(
         value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")
     )
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(_canonical_json(value).encode("utf-8")).hexdigest()
-
-
 RELATIONSHIP_ADJUSTMENT_ACCEPTANCE_POLICY_DIGEST = _digest(
     {
         "contract": RELATIONSHIP_ADJUSTMENT_ACCEPTANCE_POLICY_VERSION,
@@ -55,24 +38,16 @@ RELATIONSHIP_ADJUSTMENT_ACCEPTANCE_POLICY_DIGEST = _digest(
         "requires_trigger_completion": False,
     }
 )
-
-
 class RelationshipAdjustmentAcceptanceError(ValueError):
-    """Stable failure at the relationship slow-variable acceptance seam."""
-
     def __init__(self, code: str) -> None:
         self.code = f"relationship_adjustment_acceptance.{code}"
         super().__init__(self.code)
-
-
 def relationship_adjustment_acceptance_event_id(
     *, world_id: str, proposal_id: str, change_id: str
 ) -> str:
     return "event:relationship-adjustment-acceptance:" + _digest(
         {"world_id": world_id, "proposal_id": proposal_id, "change_id": change_id}
     )
-
-
 def relationship_adjustment_mutation_event_id(
     *, world_id: str, proposal_id: str, transition_id: str
 ) -> str:
@@ -84,13 +59,8 @@ def relationship_adjustment_mutation_event_id(
             "event_type": "RelationshipSlowVariableAdjusted",
         }
     )
-
-
 class RelationshipAdjustmentAtomicRecorder:
-    """Sole materializer for a closed accepted relationship adjustment batch."""
-
     __slots__ = ("__reader", "__batch_issuer")
-
     def __init__(
         self,
         *,
@@ -99,7 +69,6 @@ class RelationshipAdjustmentAtomicRecorder:
     ) -> None:
         self.__reader = proposal_reader
         self.__batch_issuer = batch_issuer
-
     def prepare_batch(
         self,
         *,
@@ -232,13 +201,8 @@ class RelationshipAdjustmentAtomicRecorder:
             registry_digest=RELATIONSHIP_ADJUSTMENT_ACCEPTANCE_POLICY_DIGEST,
             commit_id=commit_id,
         )
-
-
 class RelationshipAdjustmentAcceptanceRuntime:
-    """Composition root for the isolated relationship ``adjust`` lane."""
-
     __slots__ = ("ledger", "_reader", "_recorder")
-
     def __init__(self, *, ledger: LedgerPort, batch_issuer: AcceptedLedgerBatchIssuer) -> None:
         self.ledger = ledger
         self._reader = RelationshipProposalAuthorityReader(ledger=ledger)
@@ -246,7 +210,6 @@ class RelationshipAdjustmentAcceptanceRuntime:
             proposal_reader=self._reader,
             batch_issuer=batch_issuer,
         )
-
     @classmethod
     def in_memory(cls, *, world_id: str) -> "RelationshipAdjustmentAcceptanceRuntime":
         issuer = AcceptedLedgerBatchIssuer()
@@ -254,7 +217,6 @@ class RelationshipAdjustmentAcceptanceRuntime:
             ledger=WorldLedger.in_memory(world_id=world_id, accepted_batch_issuer=issuer),
             batch_issuer=issuer,
         )
-
     @classmethod
     def open(
         cls, *, path: Path, world_id: str
@@ -264,12 +226,10 @@ class RelationshipAdjustmentAcceptanceRuntime:
             ledger=SQLiteWorldLedger(path=path, world_id=world_id, accepted_batch_issuer=issuer),
             batch_issuer=issuer,
         )
-
     def close(self) -> None:
         close = getattr(self.ledger, "close", None)
         if close is not None:
             close()
-
     def pin_proposal(
         self, *, cursor: ProjectionCursor, proposal_id: str
     ) -> PinnedRelationshipProposalAuthorityHandle:
@@ -278,7 +238,6 @@ class RelationshipAdjustmentAcceptanceRuntime:
             cursor=cursor,
             proposal_id=proposal_id,
         )
-
     def accept(
         self,
         *,
@@ -303,7 +262,6 @@ class RelationshipAdjustmentAcceptanceRuntime:
             correlation_id=correlation_id,
         )
         return self.ledger.commit_accepted(batch, expected_cursor=cursor)
-
     def accept_runtime_owned(
         self, *, handle: PinnedRelationshipProposalAuthorityHandle, actor: str, source: str
     ) -> CommitResult:
@@ -319,8 +277,6 @@ class RelationshipAdjustmentAcceptanceRuntime:
             trace_id=proposal_event.trace_id,
             correlation_id=proposal_event.correlation_id,
         )
-
-
 __all__ = [
     "RELATIONSHIP_ADJUSTMENT_ACCEPTANCE_POLICY_DIGEST",
     "RELATIONSHIP_ADJUSTMENT_ACCEPTANCE_POLICY_VERSION",

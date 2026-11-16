@@ -1,21 +1,9 @@
-"""Frozen, offline-only Phase-8 World v2 scenario corpus.
-
-The corpus is an engineering fixture, not a human-likeness judgement.  It
-freezes the input/fact hashes and the scenario-family/emotion-gold coverage
-needed by the later blinded evaluation protocol.  A separate reviewed-run
-bundle remains necessary before claiming that World v2 is natural to people.
-"""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 import hashlib
 import json
 from typing import Literal
-
 from .evaluation_artifacts import ScenarioCorpusEntry, corpus_digest
-
-
 SCENARIO_CORPUS_VERSION = "world-v2-scenario-corpus.4"
 TEST_ECONOMY_PROFILE_VERSION = "test-economy-v1"
 SCENARIO_CORPUS_SIZE = 120
@@ -31,40 +19,18 @@ ScenarioExecution = Literal[
     "seeded_activity_plan",
     "seeded_expression_delay",
 ]
-
-
 @dataclass(frozen=True, slots=True)
 class ScenarioTurnStep:
-    """One immutable user turn in a seeded offline fixture.
-
-    The corpus deliberately stores the whole script instead of using a family
-    label as a proxy for history.  A runner therefore cannot silently turn a
-    plan/interruption/world scenario back into an isolated chat ingress.
-    """
-
     step_id: str
     text: str
-
     def __post_init__(self) -> None:
         if not self.step_id.strip() or not self.text.strip():
             raise ValueError("scenario turn step requires an id and text")
-
-
 def _hash(value: object) -> str:
     raw = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
-
-
 @dataclass(frozen=True, slots=True)
 class ScenarioCase:
-    """One independently runnable World v2 scenario fixture.
-
-    ``fact_set`` is deliberately a bounded, immutable fixture rather than a
-    synthetic claim that the runner has authored those facts into the world.
-    The first vertical uses the truthful empty-precondition setup; richer
-    multi-turn facts must be represented by a dedicated setup capability.
-    """
-
     entry: ScenarioCorpusEntry
     user_text: str
     fact_set: tuple[tuple[str, str], ...]
@@ -75,7 +41,6 @@ class ScenarioCase:
     forbidden_event_types: tuple[str, ...] = ()
     required_trigger_kinds: tuple[str, ...] = ()
     forbidden_room_view_values: tuple[str, ...] = ()
-
     def __post_init__(self) -> None:
         if not self.user_text.strip():
             raise ValueError("scenario user text must not be empty")
@@ -99,8 +64,6 @@ class ScenarioCase:
         if any(not value for value in self.forbidden_room_view_values):
             raise ValueError("forbidden room view values must be non-empty")
         object.__setattr__(self, "turns", turns)
-
-
 _FAMILY_PROMPTS: tuple[tuple[str, str, bool, tuple[str, ...]], ...] = (
     ("ordinary_share", "今天路过一家小店，突然想起你。", False, ()),
     ("question_loop", "我刚刚说的你是不是没听进去？", False, ()),
@@ -120,8 +83,6 @@ _FAMILY_PROMPTS: tuple[tuple[str, str, bool, tuple[str, ...]], ...] = (
     ("provider_timeout", "这条消息如果没送到，就当我白说了。", False, ()),
     ("projection_gap", "你现在是在做什么，还是我根本看不到？", False, ()),
 )
-
-
 def _script_for(
     *, family: str, ordinal: int, prompt: str
 ) -> tuple[
@@ -131,13 +92,6 @@ def _script_for(
     tuple[str, ...],
     tuple[str, ...],
 ]:
-    """Return the explicit mechanism script for the non-chat seed of a family.
-
-    Remaining corpus members stay intentionally small one-turn controls.  The
-    first member of these families is a *real*, multi-turn regression fixture,
-    not a wording variant carrying an aspirational label.
-    """
-
     if ordinal != 1:
         return (), "chat", (), (), ()
     if family == "npc_world_impact":
@@ -221,8 +175,6 @@ def _script_for(
             (),
         )
     return (), "chat", (), (), ()
-
-
 def _fault_for(*, family: str, ordinal: int) -> ScenarioFault:
     if family == "provider_timeout":
         return {
@@ -233,11 +185,7 @@ def _fault_for(*, family: str, ordinal: int) -> ScenarioFault:
     if family == "interruption" and ordinal == 1:
         return "duplicate_ingress"
     return "none"
-
-
 def _room_redactions_for(*, family: str, ordinal: int, turn_id: str) -> tuple[str, ...]:
-    """Private fixture authority that may never become a room-view string."""
-
     if family == "npc_world_impact" and ordinal == 1:
         return (
             f"occurrence:phase8:{turn_id}",
@@ -247,13 +195,8 @@ def _room_redactions_for(*, family: str, ordinal: int, turn_id: str) -> tuple[st
     if family == "projection_gap" and ordinal == 1:
         return ("preview:", "user:scenario")
     return ()
-
-
 def _build_cases() -> tuple[ScenarioCase, ...]:
     cases: list[ScenarioCase] = []
-    # 17 families × 7 turns plus one ordinary share = 120.  The seven
-    # emotion families below yield 49 emotional-gold turns, exceeding the
-    # frozen Phase-8 lower bound without padding the corpus with chat only.
     family_counts = {family: 7 for family, _, _, _ in _FAMILY_PROMPTS}
     family_counts["ordinary_share"] = 8
     for family, prompt, emotional_gold, tags in _FAMILY_PROMPTS:
@@ -275,8 +218,6 @@ def _build_cases() -> tuple[ScenarioCase, ...]:
                     else "none",
                 ),
                 ("execution", execution),
-                # Bind the exact script that the runner will execute, including
-                # a one-turn control's otherwise implicit default step.
                 ("turn_script", _hash(tuple((item.step_id, item.text) for item in effective_turns))),
                 ("required_events", ",".join(required)),
                 ("forbidden_events", ",".join(forbidden)),
@@ -312,19 +253,11 @@ def _build_cases() -> tuple[ScenarioCase, ...]:
     if sum(case.entry.emotional_gold for case in cases) < MINIMUM_EMOTION_GOLD_SIZE:
         raise RuntimeError("scenario corpus emotion-gold coverage drifted")
     return tuple(cases)
-
-
 SCENARIO_CASES = _build_cases()
 SCENARIO_CORPUS = tuple(case.entry for case in SCENARIO_CASES)
-# This is intentionally checked by ``verify_frozen_scenario_corpus``.  Update
-# it only with an explicit corpus-version bump and new evaluation baseline.
 FROZEN_SCENARIO_CORPUS_HASH = "509e5ee768820f7084baab45a6bef35db64365ec3cbae937eed522539bce18f5"
 FROZEN_SCENARIO_CASES_HASH = "73874d089ae7c7af6fd458d9c847ce3f0099ac0ea7e076c50d2f4fa289e4557a"
-
-
 def scenario_cases_digest(cases: tuple[ScenarioCase, ...]) -> str:
-    """Hash the executable scripts and assertions, not merely their labels."""
-
     return _hash(
         [
             {
@@ -341,11 +274,7 @@ def scenario_cases_digest(cases: tuple[ScenarioCase, ...]) -> str:
             for item in cases
         ]
     )
-
-
 def verify_frozen_scenario_corpus() -> tuple[ScenarioCase, ...]:
-    """Return the corpus only if its versioned membership has not drifted."""
-
     actual = corpus_digest(SCENARIO_CORPUS)
     if actual != FROZEN_SCENARIO_CORPUS_HASH:
         raise RuntimeError(
@@ -356,8 +285,6 @@ def verify_frozen_scenario_corpus() -> tuple[ScenarioCase, ...]:
             "scenario fixture script digest drifted; bump its version and establish a new evaluation baseline"
         )
     return SCENARIO_CASES
-
-
 __all__ = [
     "FROZEN_SCENARIO_CORPUS_HASH",
     "FROZEN_SCENARIO_CASES_HASH",

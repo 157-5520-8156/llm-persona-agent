@@ -1,11 +1,7 @@
-"""Narrow original-capability readings, checked again by the World authority."""
 from datetime import datetime
 import json
-
 from ..schemas import ExecutionReceipt
 from .life_source_origin import canonical, digest
-
-
 def runtime_readings(*, view, snapshot, include_pinned_context=False):
     payload = view.author_payload()
     manifest = payload.get('capability_manifest', {})
@@ -35,7 +31,6 @@ def runtime_readings(*, view, snapshot, include_pinned_context=False):
     if at > snapshot.logical_time:
         raise ValueError('Life receipt is newer than the original pin')
     receipt = ExecutionReceipt.model_validate_json(canonical(source['payload']['receipt']), strict=True)
-
     def add(family, pointer, value, scope):
         descriptor = {'source_family': family, 'source_owner_ref': snapshot.actor_ref,
                       'item_ref': ref, 'pointer': pointer, 'value': value,
@@ -43,7 +38,6 @@ def runtime_readings(*, view, snapshot, include_pinned_context=False):
                       'permissions': [['external_fact', 'companion']],
                       'scope': scope, 'capability_payload_hash': manifest['payload_hash']}
         readings.append({'reading_id': 'life-reading:sha256:' + digest(canonical(descriptor)), **descriptor})
-
     add('delivery_receipt', '/capability_manifest/payload/source_event/payload/receipt', {
         'receipt_kind': receipt.receipt_kind, 'observed_state': receipt.observed_state,
         'is_terminal': receipt.is_terminal, 'recorded_at': source['logical_time'],
@@ -53,36 +47,22 @@ def runtime_readings(*, view, snapshot, include_pinned_context=False):
         if (gap.get('contract') != 'silence-observation.1' or ref not in gap.get('source_event_refs', [])
             or datetime.fromisoformat(gap['observed_at']) != snapshot.logical_time):
             raise ValueError('Life silence chronology differs from its original pin')
-        # The acceptance authority independently recompiles this exact object
-        # from the pinned ledger before accepting any proposed inner effect.
         add('channel_reply_gap', '/capability_manifest/payload/silence_observation',
             {k: v for k, v in gap.items() if k not in {'instruction', 'source_event_refs'}},
             'Recorded channel chronology only; no read status, motive, emotional interpretation or reply obligation.')
     return readings
-
-
 def _pinned_context_readings(*, view, snapshot):
-    """Read the original trusted pin and exact already-presented memory fields.
-
-    The MemoryCandidate controls retrieval only. Its typed Experience excerpt
-    was separately verified by MemoryRetrievalCompiler against the original
-    World/response/descriptor closure; no summary or retention rationale grants
-    a new fact permission here.
-    """
     from ..memory_retrieval import MemoryRetrievalItem
-
     snapshot.life_source_origin.verify_snapshot(snapshot)
     capsule = snapshot.life_source_origin.capsule()
     rendered = view.host_inner_life(snapshot)
     readings = []
-
     def add(family, item_ref, pointer, value, permissions, scope, identity, owner=None):
         descriptor = {'source_family': family, 'source_owner_ref': owner, 'item_ref': item_ref,
                       'pointer': pointer, 'value': value, 'permissions': permissions,
                       'shown_scopes': ['cursor' if family == 'current_world_clock' else 'remembered_material'],
                       'scope': scope, 'material_identity': identity}
         readings.append({'reading_id': 'life-reading:sha256:' + digest(canonical(descriptor)), **descriptor})
-
     at = rendered.get('cursor', {}).get('logical_time')
     if capsule.logical_time is not None:
         if not isinstance(at, str) or datetime.fromisoformat(at) != snapshot.logical_time:
@@ -91,7 +71,6 @@ def _pinned_context_readings(*, view, snapshot):
             [['external_fact', 'general']],
             'Pinned World time only; no daylight, location, perception, action or outcome authority.',
             capsule.snapshot_hash)
-
     selected = capsule.active_memory_candidates
     if selected.availability != 'available':
         return readings

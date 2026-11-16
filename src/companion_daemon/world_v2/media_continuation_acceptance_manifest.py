@@ -1,19 +1,10 @@
-"""Self-hashing proof for one accepted Media v2 continuation."""
-
 from __future__ import annotations
-
 import hashlib
 import json
 from typing import Literal
-
 from pydantic import Field, model_validator
-
 from .schema_core import FrozenModel
-
-
 MEDIA_CONTINUATION_ACCEPTANCE_MANIFEST_VERSION = "media-continuation-acceptance.1"
-
-
 def canonical_media_continuation_hash(value: object) -> str:
     return hashlib.sha256(
         json.dumps(
@@ -24,22 +15,16 @@ def canonical_media_continuation_hash(value: object) -> str:
             separators=(",", ":"),
         ).encode("utf-8")
     ).hexdigest()
-
-
 def canonical_media_continuation_manifest_hash(value: dict[str, object]) -> str:
     material = dict(value)
     material.pop("manifest_hash", None)
     return canonical_media_continuation_hash(material)
-
-
 def media_continuation_event_identity(
     *, event_type: str, world_id: str, payload: dict[str, object]
 ) -> str:
     return "world-v2:media-continuation:" + canonical_media_continuation_hash(
         {"event_type": event_type, "world_id": world_id, "payload": payload}
     )
-
-
 class MediaContinuationAcceptanceManifest(FrozenModel):
     manifest_version: Literal["media-continuation-acceptance.1"] = (
         MEDIA_CONTINUATION_ACCEPTANCE_MANIFEST_VERSION
@@ -71,7 +56,6 @@ class MediaContinuationAcceptanceManifest(FrozenModel):
     completion_event_ref: str = Field(min_length=1, max_length=512)
     completion_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     manifest_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
     @model_validator(mode="after")
     def exact_self_hash(self) -> "MediaContinuationAcceptanceManifest":
         if self.manifest_hash != canonical_media_continuation_manifest_hash(
@@ -79,8 +63,6 @@ class MediaContinuationAcceptanceManifest(FrozenModel):
         ):
             raise ValueError("media continuation acceptance manifest hash is invalid")
         return self
-
-
 def build_media_continuation_acceptance_manifest(
     **values: object,
 ) -> MediaContinuationAcceptanceManifest:
@@ -91,8 +73,6 @@ def build_media_continuation_acceptance_manifest(
     }
     material["manifest_hash"] = canonical_media_continuation_manifest_hash(material)
     return MediaContinuationAcceptanceManifest.model_validate(material, strict=True)
-
-
 __all__ = [
     "MEDIA_CONTINUATION_ACCEPTANCE_MANIFEST_VERSION",
     "MediaContinuationAcceptanceManifest",

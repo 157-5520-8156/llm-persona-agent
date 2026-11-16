@@ -1,17 +1,9 @@
-"""Test-only overlay for the pre-ADR-0012 authored LifeAuthor stories."""
-
 from __future__ import annotations
-
 from copy import deepcopy
 from pathlib import Path
-
 import yaml
-
-
 def _outcome(outcome_id: str, text: str, **extra: object) -> dict[str, object]:
     return {"id": outcome_id, "text": text, "privacy": "private", **extra}
-
-
 def _opening(
     opening_id: str,
     activity_kind: str,
@@ -40,11 +32,7 @@ def _opening(
         result["location_id"] = location_id
     result.update(extra)
     return result
-
-
 def write_legacy_story_seed(path: Path) -> Path:
-    """Merge removed fixed plots into a temporary fixture, never production."""
-
     raw = yaml.safe_load(Path("configs/world_seed.yaml").read_text(encoding="utf-8"))
     catalog = deepcopy(raw["life_author_catalog"])
     catalog["version"] = "test-only-legacy-story.1"

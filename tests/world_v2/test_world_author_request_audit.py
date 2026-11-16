@@ -1,16 +1,8 @@
-"""Original WA requests at public runtime, SQLite recovery and sidecar seams.
-
-Only the model provider and explicit storage/commit faults are fixtures. No
-accepted model result, audit Proposal or final effect is seeded by these tests.
-"""
-
 from copy import deepcopy
 import hashlib
 import json
 import sqlite3
-
 import pytest
-
 from companion_daemon.world_v2.life_content_store import (
     InMemoryImmutableLifeContentStore, SQLiteImmutableLifeContentStore,
 )
@@ -28,12 +20,8 @@ from test_life_development_runtime import (
     _replace_event_payload,
     _seed_clock,
 )
-
-
 def _json(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
 @pytest.mark.parametrize("fault", [None, "unbound", "wrong_name", "wrong_receipt",
                                   "dangling", "multiple_calls", "empty_arguments",
                                   "extra_field", "nontext_receipt"])
@@ -74,24 +62,18 @@ def test_native_rejection_audit_preserves_exact_bound_pair_and_rejects_malformed
     assert messages == before
     assert read_world_author_request(content_store=store, binding=binding,
                                     expected_request_hash=binding.content_payload_hash) == before
-
-
 class _CurrentManifest(_StaticManifestCompiler):
     def compile(self, **kwargs):
         return (
             super().compile(**kwargs).model_copy(update={"outcome_contract": "world-consequence.2"})
         )
-
-
 class _ReceivedAuthor:
     model = "fixture:request-audit-author"
-
     def __init__(self, store, outputs):
         self.store = store
         self.outputs = list(outputs)
         self.received = []
         self.stored_before_call = []
-
     async def complete(self, messages, *, temperature=0.2):
         raw = _json(messages)
         self.received.append(raw)
@@ -104,8 +86,6 @@ class _ReceivedAuthor:
         if isinstance(result, BaseException):
             raise result
         return result
-
-
 def _runtime(ledger, store, wake, author, *, current=True, world_author_transport="auto"):
     return LifeDevelopmentRuntime(
         ledger=ledger,
@@ -121,16 +101,12 @@ def _runtime(ledger, store, wake, author, *, current=True, world_author_transpor
         owner_actor_ref=OWNER,
         world_author_transport=world_author_transport,
     )
-
-
 async def _advance(runtime, wake):
     return await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:original-request",
         correlation_id="correlation:original-request",
     )
-
-
 def _audited(ledger):
     projection = ledger.project()
     assert projection.model_result_audits
@@ -144,15 +120,10 @@ def _audited(ledger):
     assert len(metadata) == 1
     attempts = sorted(projection.model_result_audits, key=lambda item: item.attempt_index)
     return metadata[0], attempts
-
-
 class _BeforeFinalEffect(RuntimeError):
     pass
-
-
 async def _interrupt_before_final(ledger, runtime, wake, monkeypatch):
     original = ledger.commit_at_cursor
-
     def stop(events, **kwargs):
         if any(
             event.event_type == "ProposalRecorded"
@@ -162,13 +133,10 @@ async def _interrupt_before_final(ledger, runtime, wake, monkeypatch):
             _audited(ledger)  # The actual model/audit commit precedes this fault.
             raise _BeforeFinalEffect("final effect has not been committed")
         return original(events, **kwargs)
-
     with monkeypatch.context() as patch:
         patch.setattr(ledger, "commit_at_cursor", stop)
         with pytest.raises(_BeforeFinalEffect):
             await _advance(runtime, wake)
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("corrective", [False, True])
 async def test_original_request_is_audited_before_final_effect_and_cold_recovers(
@@ -220,8 +188,6 @@ async def test_original_request_is_audited_before_final_effect_and_cold_recovers
     finally:
         store.close()
         ledger.close()
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fault", ["missing", "wrong_kind", "corrupt"])
 async def test_missing_or_changed_original_request_refuses_cold_recovery(
@@ -241,7 +207,6 @@ async def test_missing_or_changed_original_request_refuses_cold_recovery(
         reference = metadata["request_bindings"][0]["content_ref"]
         store.close()
         ledger.close()
-        # This fault targets only this test's temporary sidecar after shutdown.
         with sqlite3.connect(path) as database:
             if fault == "missing":
                 database.execute(
@@ -272,8 +237,6 @@ async def test_missing_or_changed_original_request_refuses_cold_recovery(
     finally:
         store.close()
         ledger.close()
-
-
 @pytest.mark.asyncio
 async def test_request_storage_failure_blocks_the_provider_call(tmp_path, monkeypatch):
     path = tmp_path / "storage-failure.sqlite"
@@ -283,13 +246,11 @@ async def test_request_storage_failure_blocks_the_provider_call(tmp_path, monkey
         wake = _seed_clock(ledger)
         original = store.put_if_absent
         request_writes = []
-
         def fail_request(record):
             if record.content_kind == "raw_model_request":
                 request_writes.append(record.content_ref)
                 raise OSError("fixture request storage unavailable")
             return original(record)
-
         monkeypatch.setattr(store, "put_if_absent", fail_request)
         author = _ReceivedAuthor(store, ())
         result = await _advance(_runtime(ledger, store, wake, author), wake)
@@ -302,8 +263,6 @@ async def test_request_storage_failure_blocks_the_provider_call(tmp_path, monkey
     finally:
         store.close()
         ledger.close()
-
-
 @pytest.mark.asyncio
 async def test_failed_provider_call_still_has_its_original_pre_call_request(tmp_path):
     path = tmp_path / "failed-call.sqlite"
@@ -325,8 +284,6 @@ async def test_failed_provider_call_still_has_its_original_pre_call_request(tmp_
     finally:
         store.close()
         ledger.close()
-
-
 @pytest.mark.asyncio
 async def test_legacy_manifest_adds_no_request_binding_or_sidecar(tmp_path):
     path = tmp_path / "legacy.sqlite"
@@ -347,8 +304,6 @@ async def test_legacy_manifest_adds_no_request_binding_or_sidecar(tmp_path):
     finally:
         store.close()
         ledger.close()
-
-
 @pytest.mark.asyncio
 async def test_final_proposal_cannot_replace_the_original_request_binding(tmp_path, monkeypatch):
     path = tmp_path / "binding-replacement.sqlite"
@@ -359,7 +314,6 @@ async def test_final_proposal_cannot_replace_the_original_request_binding(tmp_pa
         author = _ReceivedAuthor(store, ('{"decision":"no_op"}',))
         original = ledger.commit_at_cursor
         before_final = []
-
         def replace_final_binding(events, **kwargs):
             changed = []
             for event in events:
@@ -372,14 +326,12 @@ async def test_final_proposal_cannot_replace_the_original_request_binding(tmp_pa
                     before_final.append(ledger.project())
                     authority = payload["world_author_deliberation"]
                     authority["request_bindings"][0]["content_payload_hash"] = "0" * 64
-                    # Keep the carrier's hash valid, so the audit join must reject it.
                     payload["world_author_deliberation_hash"] = hashlib.sha256(
                         _json(authority).encode()
                     ).hexdigest()
                     event = _replace_event_payload(event, payload=payload)
                 changed.append(event)
             return original(tuple(changed), **kwargs)
-
         monkeypatch.setattr(ledger, "commit_at_cursor", replace_final_binding)
         with pytest.raises(ValueError, match="metadata|ModelResult"):
             await _advance(_runtime(ledger, store, wake, author), wake)
@@ -388,14 +340,11 @@ async def test_final_proposal_cannot_replace_the_original_request_binding(tmp_pa
     finally:
         store.close()
         ledger.close()
-
-
 def test_request_roundtrip_and_exact_utf8_byte_cap_survive_sqlite_restart(tmp_path):
     from companion_daemon.world_v2.world_author_request_audit import (
         read_world_author_request,
         record_world_author_request,
     )
-
     path = tmp_path / "byte-cap.sqlite"
     store = SQLiteImmutableLifeContentStore(path=str(path), world_id=WORLD_ID)
     overhead = len(_json([{"role": "user", "content": ""}]).encode())

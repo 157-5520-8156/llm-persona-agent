@@ -1,36 +1,18 @@
-"""Source-bound application command for creating one lived-world activity plan.
-
-This is deliberately a small *application* seam, rather than a convenience
-writer exposed to a platform.  Schedulers or offline fixtures can ask for a
-plan with one source Observation, while this module owns the evidence pin,
-revision-zero creation invariant, event identity and cursor CAS.  Callers
-cannot provide an ``EvidenceRef`` or an arbitrary event image.
-"""
-
 from __future__ import annotations
-
 import hashlib
 import json
 from datetime import datetime
 from typing import Literal
-
 from pydantic import Field, model_validator
-
 from .event_identity import domain_idempotency_key
 from .life_events import ActivityPlannedPayload, ActivityTransitionPayload
 from .schema_core import FrozenModel, PrivacyClass
 from .schemas import CommitResult, DueWindow, EvidenceRef, PlanStateProjection, ProjectionCursor, WorldEvent
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
-
-
 class ActivityPlanCommand(FrozenModel):
-    """A scheduler-owned plan request bound to an existing observed message."""
-
     command_id: str = Field(min_length=1, max_length=256)
     world_id: str = Field(min_length=1, max_length=256)
     source_observation_id: str = Field(min_length=1, max_length=512)
@@ -44,7 +26,6 @@ class ActivityPlanCommand(FrozenModel):
     privacy_class: PrivacyClass = "private"
     policy_refs: tuple[str, ...] = ()
     supersedes_plan_id: str | None = Field(default=None, min_length=1, max_length=512)
-
     @model_validator(mode="after")
     def ids_are_distinct_and_participants_canonical(self) -> "ActivityPlanCommand":
         if self.plan_id == self.activity_id:
@@ -54,23 +35,18 @@ class ActivityPlanCommand(FrozenModel):
         if tuple(sorted(set(self.policy_refs))) != self.policy_refs:
             raise ValueError("activity plan policies must be sorted and unique")
         return self
-
-
 class ActivityPlanRuntime:
     """Create one revision-one ActivityPlanned event from authoritative ingress.
-
     The sole interface is :meth:`plan`.  Its implementation hides projection
     lookup, exact observed-message provenance, event construction and CAS so
     hosts never need ledger write access.
     """
-
     def __init__(self, *, ledger, owner_actor_ref: str, source: str = "world-v2:activity-plan") -> None:
         if not owner_actor_ref:
             raise ValueError("activity plan runtime needs an owner actor")
         self._ledger = ledger
         self._owner_actor_ref = owner_actor_ref
         self._source = source
-
     def plan(
         self,
         command: ActivityPlanCommand,
@@ -162,7 +138,6 @@ class ActivityPlanRuntime:
             expected_cursor=cursor,
             commit_id="activity-plan:" + _digest([command.world_id, command.command_id]),
         )
-
     def transition(
         self,
         command: "ActivityPlanTransitionCommand",
@@ -173,12 +148,6 @@ class ActivityPlanRuntime:
         causation_id: str,
         correlation_id: str,
     ) -> CommitResult:
-        """Move an existing plan through its durable lifecycle.
-
-        This is intentionally source-bound.  A platform or scheduler may ask
-        for a transition but cannot manufacture a reason/evidence reference or
-        skip the entity revision CAS checked by the reducer.
-        """
         if command.world_id != self._ledger.world_id:
             raise ValueError("activity transition command belongs to another world")
         projection = self._ledger.project()
@@ -217,7 +186,6 @@ class ActivityPlanRuntime:
             causation_id=causation_id, correlation_id=correlation_id,
         )
         return self._commit_idempotently(event=event, projection=projection, command_id=command.command_id)
-
     def replace(
         self,
         command: ActivityPlanCommand,
@@ -229,11 +197,6 @@ class ActivityPlanRuntime:
         causation_id: str,
         correlation_id: str,
     ) -> CommitResult:
-        """Atomically abandon a live plan and install its explicit successor.
-
-        No ``ActivityCompleted`` or Experience event is emitted: a substituted
-        plan is a change of intent, not a fabricated lived result.
-        """
         if command.supersedes_plan_id != predecessor_plan_id:
             raise ValueError("replacement plan must name its exact predecessor")
         if command.world_id != self._ledger.world_id:
@@ -288,14 +251,12 @@ class ActivityPlanRuntime:
         cursor = ProjectionCursor(world_revision=projection.world_revision, deliberation_revision=projection.deliberation_revision, ledger_sequence=projection.ledger_sequence)
         return self._ledger.commit_at_cursor(events, expected_cursor=cursor,
             commit_id="activity-replacement:" + _digest([command.world_id, command.command_id]))
-
     def _event(self, *, event_type: str, command_id: str, payload: dict[str, object], logical_time: datetime, created_at: datetime, trace_id: str, causation_id: str, correlation_id: str) -> WorldEvent:
         return WorldEvent.from_payload(
             schema_version="world-v2.1", event_id="event:activity:" + _digest([self._ledger.world_id, event_type, command_id, payload]),
             world_id=self._ledger.world_id, event_type=event_type, logical_time=logical_time, created_at=created_at,
             actor=self._owner_actor_ref, source=self._source, trace_id=trace_id, causation_id=causation_id,
             correlation_id=correlation_id, idempotency_key=domain_idempotency_key(event_type=event_type, world_id=self._ledger.world_id, payload=payload) or "activity:" + _digest([command_id, event_type]), payload=payload)
-
     def _commit_idempotently(self, *, event: WorldEvent, projection, command_id: str) -> CommitResult:
         existing = self._ledger.lookup_event_commit(event.event_id)
         if existing is not None:
@@ -306,8 +267,6 @@ class ActivityPlanRuntime:
         cursor = ProjectionCursor(world_revision=projection.world_revision, deliberation_revision=projection.deliberation_revision, ledger_sequence=projection.ledger_sequence)
         return self._ledger.commit_at_cursor((event,), expected_cursor=cursor,
             commit_id="activity-transition:" + _digest([self._ledger.world_id, command_id]))
-
-
 class ActivityPlanTransitionCommand(FrozenModel):
     command_id: str = Field(min_length=1, max_length=256)
     world_id: str = Field(min_length=1, max_length=256)
@@ -315,12 +274,9 @@ class ActivityPlanTransitionCommand(FrozenModel):
     plan_id: str = Field(min_length=1, max_length=512)
     operation: Literal["start", "pause", "resume", "complete", "abandon"]
     policy_refs: tuple[str, ...] = ()
-
     @model_validator(mode="after")
     def policies_are_canonical(self) -> "ActivityPlanTransitionCommand":
         if tuple(sorted(set(self.policy_refs))) != self.policy_refs:
             raise ValueError("activity transition policies must be sorted and unique")
         return self
-
-
 __all__ = ["ActivityPlanCommand", "ActivityPlanRuntime", "ActivityPlanTransitionCommand"]

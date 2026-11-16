@@ -1,15 +1,7 @@
-"""Shared typed source compilation for character evidence consumers.
-
-No ModelInput, candidate, provider, ledger or acceptance port belongs here.
-Consumer-specific input and participant bindings remain with their adapters.
-"""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 import hashlib
 import json
-
 from .biographical_claim_authority import biographical_coordinate_authorities
 from .context_capsule import CapsuleItem, ContextCapsule
 from .life_content import RecentExperienceContextItem
@@ -26,50 +18,30 @@ from .world_life_context import (
     HistoricalActivityIntentionContextItem,
     WorldLifeContextItem,
 )
-
-
 VISIBLE_SOURCE_TABLE_CONTRACT = "visible-source-row-table.1"
 PLANNED_SOURCE_TABLE_CONTRACT = "visible-source-row-table.2"
 SETTLED_LIFE_SOURCE_TABLE_CONTRACT = "visible-source-row-table.3"
 PREHISTORY_SOURCE_TABLE_CONTRACT = "visible-source-row-table.4"
 SUBJECTIVE_SOURCE_TABLE_CONTRACT = "visible-source-row-table.6"
-
-
 def _json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
 def _hash(value: object) -> str:
     return hashlib.sha256(_json(value).encode("utf-8")).hexdigest()
-
-
 @dataclass(frozen=True, slots=True)
 class SelectedSourceTable:
-    """Immutable serialized result; mutable views are independent copies.
-
-    The future receipt must bind the complete payload, including original pin,
-    ordered row table, material identities and qualifications, not a ref set.
-    """
-
     payload_json: str
-
     @property
     def payload_hash(self) -> str:
         return hashlib.sha256(self.payload_json.encode("utf-8")).hexdigest()
-
     def as_dict(self) -> dict[str, object]:
         return json.loads(self.payload_json)
-
     def source_references(self) -> tuple[dict[str, object], ...]:
-        """Return isolated host rows for the existing indexed review parser."""
         payload = self.as_dict()
         materials = payload["source_materials"]
         return tuple(
             {**row, "review_material": materials[row["material_index"]]["material"]}
             for row in payload["source_references"]
         )
-
-
 def _selected_item(item: CapsuleItem) -> dict[str, object]:
     return {
         "item_ref": item.item_ref,
@@ -79,8 +51,6 @@ def _selected_item(item: CapsuleItem) -> dict[str, object]:
         "source_bindings": [binding.model_dump(mode="json") for binding in item.source_bindings],
         "value": json.loads(item.payload_json),
     }
-
-
 def _entry(lane: str, item: CapsuleItem) -> dict[str, object]:
     return {
         "kind": "pinned_context_item",
@@ -97,8 +67,6 @@ def _entry(lane: str, item: CapsuleItem) -> dict[str, object]:
         ),
         "item": _selected_item(item),
     }
-
-
 def _world_entries(capsule: ContextCapsule, *, include_lifecycle_states: bool = False) -> tuple[list[dict], dict, set[str]]:
     entries, selections, unsupported = [], {}, set()
     biography_items = []
@@ -144,8 +112,6 @@ def _world_entries(capsule: ContextCapsule, *, include_lifecycle_states: bool = 
                     entries.append({**_entry(lane, item), "actor_ref": capsule.actor_ref})
                     continue
                 if isinstance(typed, BiographicalWorldContextItem):
-                    # The broad parent is attention context. Only the existing
-                    # coordinate reader may expose its narrow claim materials.
                     biography_items.append(_selected_item(item))
                     continue
                 if typed.owner_actor_ref != capsule.actor_ref:
@@ -165,8 +131,6 @@ def _world_entries(capsule: ContextCapsule, *, include_lifecycle_states: bool = 
                 or experience.values.privacy_class == "withhold"
             ):
                 raise ValueError("selected Experience differs from its original actor or privacy")
-            # Its two authors remain readable, but the composite's private
-            # interpretation cannot authorize a new external event or action.
             entries.append({
                 **_entry("recent_experiences", item),
                 "authority": "non_authoritative_advisory_not_external_fact",
@@ -194,10 +158,7 @@ def _world_entries(capsule: ContextCapsule, *, include_lifecycle_states: bool = 
         for coordinate in coordinates
     )
     return entries, selections, unsupported
-
-
 def _prehistory_entries(capsule: ContextCapsule) -> list[dict]:
-    """Read only retained excerpts already selected in the original Capsule."""
     selected = capsule.active_memory_candidates
     if selected.availability != "available":
         return []
@@ -213,8 +174,6 @@ def _prehistory_entries(capsule: ContextCapsule) -> list[dict]:
         if (item.privacy_class == "withhold" or memory.privacy_ceiling == "withhold"
             or any(source.prehistory.actor_ref != capsule.actor_ref for source in historical)):
             raise ValueError("selected prehistory differs from its original actor or privacy")
-        # Mixed-source cues have no whole-item historical qualification. They
-        # remain readable context; each other source kind needs its own reader.
         entries.append({
             **_entry("active_memory_candidates", item),
             "authority": (
@@ -232,16 +191,12 @@ def _prehistory_entries(capsule: ContextCapsule) -> list[dict]:
             ],
         })
     return entries
-
-
 def _indexed_materials(entries: list[dict], subjects: dict) -> tuple[list[dict], list[dict]]:
     rows, materials = [], []
     material_indexes = {}
     represented = set()
     committed = {}
     for entry in entries:
-        # Two projections of one committed event may have different authority
-        # labels, but cannot disagree about that event's immutable bytes/pin.
         for binding in entry.get("item", {}).get("source_bindings", ()):
             if binding["source_kind"] != "committed_event":
                 continue
@@ -249,8 +204,6 @@ def _indexed_materials(entries: list[dict], subjects: dict) -> tuple[list[dict],
             previous = committed.setdefault(binding["ref"], identity)
             if previous != identity:
                 raise ValueError("selected sources disagree about an immutable event binding")
-        # Keep the old public projection unchanged. Calling it for each exact
-        # entry prevents its legacy global-ref dedup from hiding another view.
         projected = compact_source_reference_table({"subjects": subjects, "entries": [entry]})
         for row in projected:
             material = row["review_material"]
@@ -275,14 +228,11 @@ def _indexed_materials(entries: list[dict], subjects: dict) -> tuple[list[dict],
                 }
             )
     return rows, materials
-
-
 def _compose_source_materials(
     *, capsule: ContextCapsule, proof: dict, include_subjective_history: bool,
     supplemental_entries: tuple[dict, ...] = (),
     include_lifecycle_states: bool = False,
 ) -> dict:
-    """Compose already validated selection; preserve historical row ordering."""
     entries, selections, unsupported = _world_entries(capsule, include_lifecycle_states=include_lifecycle_states)
     entries.extend(proof["entries"])
     history_entries = _prehistory_entries(capsule)
@@ -375,19 +325,10 @@ def _compose_source_materials(
         "materials_hash": _hash(materials),
     }
     return payload
-
-
 def compile_selected_source_table(
     *, capsule: ContextCapsule, include_subjective_history: bool = False,
     include_lifecycle_states: bool = False,
 ) -> SelectedSourceTable:
-    """Prepare candidate-independent evidence from one trusted original Capsule.
-
-    This pin proves only the Capsule selection, not what a Life author saw.
-    There is no current counterpart report or inferred counterpart identity.
-    Life acceptance must additionally bind its original snapshot, provider view,
-    candidate and semantic result; this table grants no write authority.
-    """
     if type(include_subjective_history) is not bool:
         raise TypeError("subjective history selection flag must be boolean")
     if type(include_lifecycle_states) is not bool:

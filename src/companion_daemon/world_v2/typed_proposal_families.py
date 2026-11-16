@@ -1,11 +1,7 @@
-"""Store-free ownership manifest for installed typed-proposal families."""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 import json
 from typing import Literal, Protocol
-
 from .affect_events import (
     AffectBaselineAdjustedPayload,
     AffectEpisodeOpenedPayload,
@@ -74,30 +70,19 @@ from .typed_proposals import (
     TypedProposalRegistryError,
     UnknownTypedProposalContract,
 )
-
-
 RecordMode = Literal["legacy_kind", "dedicated_event", "explicit_contract"]
 IdentityComponents = tuple[object, ...] | None
-
-
 class TypedProposalFamilyCodec(Protocol):
     def decode_record(self, *, event_type: str, payload: dict[str, object]) -> object: ...
-
     def bind(self, proposal: object) -> ProposalAuthorityBinding: ...
-
     def decode_mutation(self, *, event_type: str, payload: dict[str, object]) -> object: ...
-
     def bind_mutation(self, mutation: object) -> AcceptedMutationBinding: ...
-
     def record_identity(
         self, *, world_id: str, event_type: str, payload: dict[str, object]
     ) -> IdentityComponents: ...
-
     def mutation_identity(
         self, *, world_id: str, event_type: str, payload: dict[str, object]
     ) -> IdentityComponents: ...
-
-
 @dataclass(frozen=True, slots=True)
 class TypedProposalFamily:
     contract_ref: str
@@ -106,19 +91,13 @@ class TypedProposalFamily:
     requires_separate_deliberation_commit: bool
     mutation_event_types: tuple[str, ...]
     codec: TypedProposalFamilyCodec
-
-
 def _nested(payload: dict[str, object], parent: str, child: str) -> object:
     value = payload.get(parent)
     return value.get(child) if isinstance(value, dict) else None
-
-
 def _validate_json(model: object, payload: dict[str, object]) -> object:
     return model.model_validate_json(  # type: ignore[attr-defined,no-any-return]
         json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     )
-
-
 def _accepted_binding(
     mutation: object, *, proposal_id_field: str = "proposal_id"
 ) -> AcceptedMutationBinding:
@@ -129,8 +108,6 @@ def _accepted_binding(
         change_id=str(getattr(mutation, "change_id")),
         accepted_change_hash=str(getattr(mutation, "accepted_change_hash")),
     )
-
-
 class _AppraisalFamilyCodec:
     def decode_record(
         self, *, event_type: str, payload: dict[str, object]
@@ -138,7 +115,6 @@ class _AppraisalFamilyCodec:
         if event_type != "ProposalRecorded":
             raise ValueError("appraisal codec only accepts ProposalRecorded")
         return _validate_json(AppraisalProposalProjection, payload)  # type: ignore[return-value]
-
     def bind(self, proposal: object) -> ProposalAuthorityBinding:
         if not isinstance(proposal, AppraisalProposalProjection):
             raise TypeError("appraisal codec received an incompatible proposal")
@@ -152,7 +128,6 @@ class _AppraisalFamilyCodec:
             expected_entity_revision=proposal.expected_entity_revision,
             mutation_event_type=proposal.proposed_mutation.event_type,
         )
-
     def decode_mutation(self, *, event_type: str, payload: dict[str, object]) -> object:
         model = {
             "AppraisalAccepted": AppraisalAcceptedPayload,
@@ -160,15 +135,12 @@ class _AppraisalFamilyCodec:
             "AppraisalSuperseded": AppraisalSupersededPayload,
         }[event_type]
         return _validate_json(model, payload)
-
     def bind_mutation(self, mutation: object) -> AcceptedMutationBinding:
         return _accepted_binding(mutation)
-
     def record_identity(
         self, *, world_id: str, event_type: str, payload: dict[str, object]
     ) -> IdentityComponents:
         return world_id, payload.get("proposal_id"), payload.get("change_id")
-
     def mutation_identity(
         self, *, world_id: str, event_type: str, payload: dict[str, object]
     ) -> IdentityComponents:
@@ -177,8 +149,6 @@ class _AppraisalFamilyCodec:
                 "transition_id"
             )
         return payload.get("appraisal_id"), payload.get("transition_id")
-
-
 class _AffectFamilyCodec:
     _MUTATION_MODELS = {
         "AffectEpisodeOpened": AffectEpisodeOpenedPayload,
@@ -187,14 +157,12 @@ class _AffectFamilyCodec:
         "AffectEpisodeSuperseded": AffectEpisodeSupersededPayload,
         "AffectBaselineAdjusted": AffectBaselineAdjustedPayload,
     }
-
     def decode_record(
         self, *, event_type: str, payload: dict[str, object]
     ) -> AffectProposalProjection:
         if event_type != "ProposalRecorded":
             raise ValueError("affect codec only accepts ProposalRecorded")
         return _validate_json(AffectProposalProjection, payload)  # type: ignore[return-value]
-
     def bind(self, proposal: object) -> ProposalAuthorityBinding:
         if not isinstance(proposal, AffectProposalProjection):
             raise TypeError("affect codec received an incompatible proposal")
@@ -208,13 +176,10 @@ class _AffectFamilyCodec:
             expected_entity_revision=proposal.expected_entity_revision,
             mutation_event_type=proposal.proposed_mutation.event_type,
         )
-
     def decode_mutation(self, *, event_type: str, payload: dict[str, object]) -> object:
         return _validate_json(self._MUTATION_MODELS[event_type], payload)
-
     def bind_mutation(self, mutation: object) -> AcceptedMutationBinding:
         return _accepted_binding(mutation)
-
     def record_identity(
         self, *, world_id: str, event_type: str, payload: dict[str, object]
     ) -> IdentityComponents:
@@ -228,9 +193,7 @@ class _AffectFamilyCodec:
                 payload.get("change_id"),
                 source.get("proposal_event_ref"),
             )
-        # Legacy Affect ProposalRecorded events had no installed domain identity.
         return None
-
     def mutation_identity(
         self, *, world_id: str, event_type: str, payload: dict[str, object]
     ) -> IdentityComponents:
@@ -252,8 +215,6 @@ class _AffectFamilyCodec:
             payload.get("expected_entity_revision"),
             payload.get("transition_id"),
         )
-
-
 class _OutcomeFamilyCodec:
     def decode_record(
         self, *, event_type: str, payload: dict[str, object]
@@ -264,7 +225,6 @@ class _OutcomeFamilyCodec:
         if not isinstance(recorded, OutcomeProposalRecordedPayload):
             raise TypeError("outcome codec decoded an incompatible record")
         return OutcomeProposalProjection.model_validate(recorded.model_dump())
-
     def bind(self, proposal: object) -> ProposalAuthorityBinding:
         if not isinstance(proposal, OutcomeProposalProjection):
             raise TypeError("outcome codec received an incompatible proposal")
@@ -278,20 +238,16 @@ class _OutcomeFamilyCodec:
             expected_entity_revision=proposal.evaluated_entity_revision,
             mutation_event_type="WorldOccurrenceSettled",
         )
-
     def decode_mutation(self, *, event_type: str, payload: dict[str, object]) -> object:
         if event_type != "WorldOccurrenceSettled":
             raise ValueError("outcome codec only owns WorldOccurrenceSettled")
         return _validate_json(WorldOccurrenceSettledPayload, payload)
-
     def bind_mutation(self, mutation: object) -> AcceptedMutationBinding:
         return _accepted_binding(mutation, proposal_id_field="outcome_proposal_id")
-
     def record_identity(
         self, *, world_id: str, event_type: str, payload: dict[str, object]
     ) -> IdentityComponents:
         return world_id, payload.get("outcome_proposal_id")
-
     def mutation_identity(
         self, *, world_id: str, event_type: str, payload: dict[str, object]
     ) -> IdentityComponents:
@@ -300,15 +256,12 @@ class _OutcomeFamilyCodec:
             payload.get("result_id"),
             payload.get("expected_entity_revision"),
         )
-
-
 class _InteractionBidFamilyCodec:
     def decode_record(self, *, event_type: str, payload: dict[str, object]) -> InteractionBidProposalProjection:
         if event_type != "InteractionBidProposalRecorded":
             raise ValueError("interaction bid codec only accepts InteractionBidProposalRecorded")
         recorded = _validate_json(InteractionBidProposalRecordedPayload, payload)
         return InteractionBidProposalProjection.model_validate(recorded.model_dump())
-
     def bind(self, proposal: object) -> ProposalAuthorityBinding:
         if not isinstance(proposal, InteractionBidProposalProjection):
             raise TypeError("interaction bid codec received an incompatible proposal")
@@ -322,22 +275,16 @@ class _InteractionBidFamilyCodec:
             expected_entity_revision=0,
             mutation_event_type="InteractionBidOpened",
         )
-
     def decode_mutation(self, *, event_type: str, payload: dict[str, object]) -> object:
         if event_type != "InteractionBidOpened":
             raise ValueError("interaction bid codec only owns InteractionBidOpened")
         return _validate_json(InteractionBidOpenedPayload, payload)
-
     def bind_mutation(self, mutation: object) -> AcceptedMutationBinding:
         return _accepted_binding(mutation)
-
     def record_identity(self, *, world_id: str, event_type: str, payload: dict[str, object]) -> IdentityComponents:
         return world_id, payload.get("interaction_bid_proposal_id")
-
     def mutation_identity(self, *, world_id: str, event_type: str, payload: dict[str, object]) -> IdentityComponents:
         return world_id, _nested(payload, "bid", "bid_id")
-
-
 class _RelationshipFamilyCodec:
     def decode_record(
         self, *, event_type: str, payload: dict[str, object]
@@ -345,7 +292,6 @@ class _RelationshipFamilyCodec:
         if event_type != "ProposalRecorded":
             raise ValueError("relationship codec only accepts ProposalRecorded")
         return _validate_json(RelationshipProposalProjection, payload)  # type: ignore[return-value]
-
     def bind(self, proposal: object) -> ProposalAuthorityBinding:
         if not isinstance(proposal, RelationshipProposalProjection):
             raise TypeError("relationship codec received an incompatible proposal")
@@ -359,13 +305,10 @@ class _RelationshipFamilyCodec:
             expected_entity_revision=proposal.expected_entity_revision,
             mutation_event_type=proposal.proposed_mutation.event_type,
         )
-
     def decode_mutation(self, *, event_type: str, payload: dict[str, object]) -> object:
         return _validate_json(RELATIONSHIP_PAYLOAD_MODELS[event_type], payload)
-
     def bind_mutation(self, mutation: object) -> AcceptedMutationBinding:
         return _accepted_binding(mutation)
-
     def record_identity(
         self, *, world_id: str, event_type: str, payload: dict[str, object]
     ) -> IdentityComponents:
@@ -375,7 +318,6 @@ class _RelationshipFamilyCodec:
             payload.get("change_id"),
             payload.get("authority_contract_ref"),
         )
-
     def mutation_identity(
         self, *, world_id: str, event_type: str, payload: dict[str, object]
     ) -> IdentityComponents:
@@ -399,8 +341,6 @@ class _RelationshipFamilyCodec:
             payload.get("expected_entity_revision"),
             payload.get("transition_id"),
         )
-
-
 class _ThreadFamilyCodec:
     def decode_record(
         self, *, event_type: str, payload: dict[str, object]
@@ -408,7 +348,6 @@ class _ThreadFamilyCodec:
         if event_type != "ProposalRecorded":
             raise ValueError("thread codec only accepts ProposalRecorded")
         return _validate_json(ThreadProposalProjection, payload)  # type: ignore[return-value]
-
     def bind(self, proposal: object) -> ProposalAuthorityBinding:
         if not isinstance(proposal, ThreadProposalProjection):
             raise TypeError("thread codec received an incompatible proposal")
@@ -422,13 +361,10 @@ class _ThreadFamilyCodec:
             expected_entity_revision=proposal.expected_entity_revision,
             mutation_event_type=proposal.proposed_mutation.event_type,
         )
-
     def decode_mutation(self, *, event_type: str, payload: dict[str, object]) -> object:
         return _validate_json(THREAD_PAYLOAD_MODELS[event_type], payload)
-
     def bind_mutation(self, mutation: object) -> AcceptedMutationBinding:
         return _accepted_binding(mutation)
-
     def record_identity(
         self, *, world_id: str, event_type: str, payload: dict[str, object]
     ) -> IdentityComponents:
@@ -438,7 +374,6 @@ class _ThreadFamilyCodec:
             payload.get("change_id"),
             payload.get("authority_contract_ref"),
         )
-
     def mutation_identity(
         self, *, world_id: str, event_type: str, payload: dict[str, object]
     ) -> IdentityComponents:
@@ -448,8 +383,6 @@ class _ThreadFamilyCodec:
             payload.get("expected_entity_revision"),
             payload.get("transition_id"),
         )
-
-
 class _CommitmentFamilyCodec:
     def decode_record(
         self, *, event_type: str, payload: dict[str, object]
@@ -457,7 +390,6 @@ class _CommitmentFamilyCodec:
         if event_type != "ProposalRecorded":
             raise ValueError("commitment codec only accepts ProposalRecorded")
         return _validate_json(CommitmentProposalProjection, payload)  # type: ignore[return-value]
-
     def bind(self, proposal: object) -> ProposalAuthorityBinding:
         if not isinstance(proposal, CommitmentProposalProjection):
             raise TypeError("commitment codec received an incompatible proposal")
@@ -471,13 +403,10 @@ class _CommitmentFamilyCodec:
             expected_entity_revision=proposal.expected_entity_revision,
             mutation_event_type=proposal.proposed_mutation.event_type,
         )
-
     def decode_mutation(self, *, event_type: str, payload: dict[str, object]) -> object:
         return _validate_json(CommitmentChangedPayload, payload)
-
     def bind_mutation(self, mutation: object) -> AcceptedMutationBinding:
         return _accepted_binding(mutation)
-
     def record_identity(
         self, *, world_id: str, event_type: str, payload: dict[str, object]
     ) -> IdentityComponents:
@@ -487,7 +416,6 @@ class _CommitmentFamilyCodec:
             payload.get("change_id"),
             payload.get("authority_contract_ref"),
         )
-
     def mutation_identity(
         self, *, world_id: str, event_type: str, payload: dict[str, object]
     ) -> IdentityComponents:
@@ -497,8 +425,6 @@ class _CommitmentFamilyCodec:
             payload.get("expected_entity_revision"),
             payload.get("transition_id"),
         )
-
-
 class _FactFamilyCodec:
     def decode_record(
         self, *, event_type: str, payload: dict[str, object]
@@ -506,7 +432,6 @@ class _FactFamilyCodec:
         if event_type != "ProposalRecorded":
             raise ValueError("fact codec only accepts ProposalRecorded")
         return _validate_json(FactProposalProjection, payload)  # type: ignore[return-value]
-
     def bind(self, proposal: object) -> ProposalAuthorityBinding:
         if not isinstance(proposal, FactProposalProjection):
             raise TypeError("fact codec received an incompatible proposal")
@@ -520,13 +445,10 @@ class _FactFamilyCodec:
             expected_entity_revision=proposal.expected_entity_revision,
             mutation_event_type=proposal.proposed_mutation.event_type,
         )
-
     def decode_mutation(self, *, event_type: str, payload: dict[str, object]) -> object:
         return _validate_json(FactChangedPayload, payload)
-
     def bind_mutation(self, mutation: object) -> AcceptedMutationBinding:
         return _accepted_binding(mutation)
-
     def record_identity(
         self, *, world_id: str, event_type: str, payload: dict[str, object]
     ) -> IdentityComponents:
@@ -536,7 +458,6 @@ class _FactFamilyCodec:
             payload.get("change_id"),
             payload.get("authority_contract_ref"),
         )
-
     def mutation_identity(
         self, *, world_id: str, event_type: str, payload: dict[str, object]
     ) -> IdentityComponents:
@@ -546,8 +467,6 @@ class _FactFamilyCodec:
             payload.get("expected_entity_revision"),
             payload.get("transition_id"),
         )
-
-
 class _PrivateImpressionFamilyCodec:
     def decode_record(
         self, *, event_type: str, payload: dict[str, object]
@@ -555,7 +474,6 @@ class _PrivateImpressionFamilyCodec:
         if event_type != "ProposalRecorded":
             raise ValueError("private impression codec only accepts ProposalRecorded")
         return _validate_json(PrivateImpressionProposalProjection, payload)  # type: ignore[return-value]
-
     def bind(self, proposal: object) -> ProposalAuthorityBinding:
         if not isinstance(proposal, PrivateImpressionProposalProjection):
             raise TypeError("private impression codec received an incompatible proposal")
@@ -569,17 +487,14 @@ class _PrivateImpressionFamilyCodec:
             expected_entity_revision=proposal.expected_entity_revision,
             mutation_event_type=proposal.proposed_mutation.event_type,
         )
-
     def decode_mutation(self, *, event_type: str, payload: dict[str, object]) -> object:
         if event_type != "PrivateImpressionAccepted":
             raise ValueError("private impression codec received unsupported mutation")
         return _validate_json(PrivateImpressionAcceptedPayload, payload)
-
     def bind_mutation(self, mutation: object) -> AcceptedMutationBinding:
         if not isinstance(mutation, PrivateImpressionAcceptedPayload):
             raise TypeError("private impression codec received an incompatible mutation")
         return _accepted_binding(mutation)
-
     def record_identity(
         self, *, world_id: str, event_type: str, payload: dict[str, object]
     ) -> IdentityComponents:
@@ -589,7 +504,6 @@ class _PrivateImpressionFamilyCodec:
             payload.get("change_id"),
             payload.get("authority_contract_ref"),
         )
-
     def mutation_identity(
         self, *, world_id: str, event_type: str, payload: dict[str, object]
     ) -> IdentityComponents:
@@ -599,8 +513,6 @@ class _PrivateImpressionFamilyCodec:
             payload.get("expected_entity_revision"),
             payload.get("transition_id"),
         )
-
-
 class _ExperienceFamilyCodec:
     def decode_record(
         self, *, event_type: str, payload: dict[str, object]
@@ -608,7 +520,6 @@ class _ExperienceFamilyCodec:
         if event_type != "ProposalRecorded":
             raise ValueError("experience codec only accepts ProposalRecorded")
         return _validate_json(ExperienceProposalProjection, payload)  # type: ignore[return-value]
-
     def bind(self, proposal: object) -> ProposalAuthorityBinding:
         if not isinstance(proposal, ExperienceProposalProjection):
             raise TypeError("experience codec received an incompatible proposal")
@@ -622,13 +533,10 @@ class _ExperienceFamilyCodec:
             expected_entity_revision=proposal.expected_entity_revision,
             mutation_event_type=proposal.proposed_mutation.event_type,
         )
-
     def decode_mutation(self, *, event_type: str, payload: dict[str, object]) -> object:
         return _validate_json(ExperienceCommittedPayload, payload)
-
     def bind_mutation(self, mutation: object) -> AcceptedMutationBinding:
         return _accepted_binding(mutation)
-
     def record_identity(
         self, *, world_id: str, event_type: str, payload: dict[str, object]
     ) -> IdentityComponents:
@@ -638,7 +546,6 @@ class _ExperienceFamilyCodec:
             payload.get("change_id"),
             payload.get("authority_contract_ref"),
         )
-
     def mutation_identity(
         self, *, world_id: str, event_type: str, payload: dict[str, object]
     ) -> IdentityComponents:
@@ -648,8 +555,6 @@ class _ExperienceFamilyCodec:
             payload.get("expected_entity_revision"),
             payload.get("transition_id"),
         )
-
-
 class _MemoryCandidateFamilyCodec:
     def decode_record(
         self, *, event_type: str, payload: dict[str, object]
@@ -657,7 +562,6 @@ class _MemoryCandidateFamilyCodec:
         if event_type != "ProposalRecorded":
             raise ValueError("memory candidate codec only accepts ProposalRecorded")
         return _validate_json(MemoryCandidateProposalProjection, payload)  # type: ignore[return-value]
-
     def bind(self, proposal: object) -> ProposalAuthorityBinding:
         if not isinstance(proposal, MemoryCandidateProposalProjection):
             raise TypeError("memory candidate codec received an incompatible proposal")
@@ -671,13 +575,10 @@ class _MemoryCandidateFamilyCodec:
             expected_entity_revision=proposal.expected_entity_revision,
             mutation_event_type=proposal.proposed_mutation.event_type,
         )
-
     def decode_mutation(self, *, event_type: str, payload: dict[str, object]) -> object:
         return _validate_json(MemoryCandidateChangedPayload, payload)
-
     def bind_mutation(self, mutation: object) -> AcceptedMutationBinding:
         return _accepted_binding(mutation)
-
     def record_identity(
         self, *, world_id: str, event_type: str, payload: dict[str, object]
     ) -> IdentityComponents:
@@ -687,7 +588,6 @@ class _MemoryCandidateFamilyCodec:
             payload.get("change_id"),
             payload.get("authority_contract_ref"),
         )
-
     def mutation_identity(
         self, *, world_id: str, event_type: str, payload: dict[str, object]
     ) -> IdentityComponents:
@@ -697,8 +597,6 @@ class _MemoryCandidateFamilyCodec:
             payload.get("expected_entity_revision"),
             payload.get("transition_id"),
         )
-
-
 class _CharacterCoreFamilyCodec:
     def decode_record(
         self, *, event_type: str, payload: dict[str, object]
@@ -706,7 +604,6 @@ class _CharacterCoreFamilyCodec:
         if event_type != "ProposalRecorded":
             raise ValueError("character core codec only accepts ProposalRecorded")
         return _validate_json(CharacterCoreProposalProjection, payload)  # type: ignore[return-value]
-
     def bind(self, proposal: object) -> ProposalAuthorityBinding:
         if not isinstance(proposal, CharacterCoreProposalProjection):
             raise TypeError("character core codec received an incompatible proposal")
@@ -720,13 +617,10 @@ class _CharacterCoreFamilyCodec:
             expected_entity_revision=proposal.expected_entity_revision,
             mutation_event_type=proposal.proposed_mutation.event_type,
         )
-
     def decode_mutation(self, *, event_type: str, payload: dict[str, object]) -> object:
         return _validate_json(CharacterCoreChangedPayload, payload)
-
     def bind_mutation(self, mutation: object) -> AcceptedMutationBinding:
         return _accepted_binding(mutation)
-
     def record_identity(
         self, *, world_id: str, event_type: str, payload: dict[str, object]
     ) -> IdentityComponents:
@@ -736,7 +630,6 @@ class _CharacterCoreFamilyCodec:
             payload.get("change_id"),
             payload.get("authority_contract_ref"),
         )
-
     def mutation_identity(
         self, *, world_id: str, event_type: str, payload: dict[str, object]
     ) -> IdentityComponents:
@@ -746,8 +639,6 @@ class _CharacterCoreFamilyCodec:
             payload.get("expected_entity_revision"),
             payload.get("transition_id"),
         )
-
-
 class _V2GoalFamilyCodec:
     def decode_record(
         self, *, event_type: str, payload: dict[str, object]
@@ -755,7 +646,6 @@ class _V2GoalFamilyCodec:
         if event_type != "ProposalRecorded":
             raise ValueError("Goal codec only accepts ProposalRecorded")
         return _validate_json(V2GoalProposalProjection, payload)  # type: ignore[return-value]
-
     def bind(self, proposal: object) -> ProposalAuthorityBinding:
         if not isinstance(proposal, V2GoalProposalProjection):
             raise TypeError("Goal codec received an incompatible proposal")
@@ -769,7 +659,6 @@ class _V2GoalFamilyCodec:
             expected_entity_revision=proposal.expected_entity_revision,
             mutation_event_type=proposal.proposed_mutation.event_type,
         )
-
     def decode_mutation(self, *, event_type: str, payload: dict[str, object]) -> object:
         mutation = _validate_json(V2GoalChangedPayload, payload)
         require_goal_event_operation(
@@ -777,12 +666,10 @@ class _V2GoalFamilyCodec:
             operation=mutation.operation,  # type: ignore[attr-defined]
         )
         return mutation
-
     def bind_mutation(self, mutation: object) -> AcceptedMutationBinding:
         if not isinstance(mutation, V2GoalChangedPayload):
             raise TypeError("Goal codec received an incompatible mutation")
         return _accepted_binding(mutation)
-
     def record_identity(
         self, *, world_id: str, event_type: str, payload: dict[str, object]
     ) -> IdentityComponents:
@@ -792,7 +679,6 @@ class _V2GoalFamilyCodec:
             payload.get("change_id"),
             payload.get("authority_contract_ref"),
         )
-
     def mutation_identity(
         self, *, world_id: str, event_type: str, payload: dict[str, object]
     ) -> IdentityComponents:
@@ -802,8 +688,6 @@ class _V2GoalFamilyCodec:
             payload.get("expected_entity_revision"),
             payload.get("transition_id"),
         )
-
-
 class _V2LocationFamilyCodec:
     def decode_record(
         self, *, event_type: str, payload: dict[str, object]
@@ -811,7 +695,6 @@ class _V2LocationFamilyCodec:
         if event_type != "ProposalRecorded":
             raise ValueError("Location codec only accepts ProposalRecorded")
         return _validate_json(V2LocationProposalProjection, payload)  # type: ignore[return-value]
-
     def bind(self, proposal: object) -> ProposalAuthorityBinding:
         if not isinstance(proposal, V2LocationProposalProjection):
             raise TypeError("Location codec received an incompatible proposal")
@@ -825,7 +708,6 @@ class _V2LocationFamilyCodec:
             expected_entity_revision=proposal.expected_entity_revision,
             mutation_event_type=proposal.proposed_mutation.event_type,
         )
-
     def decode_mutation(self, *, event_type: str, payload: dict[str, object]) -> object:
         mutation = _validate_json(V2LocationChangedPayload, payload)
         require_location_event_operation(
@@ -833,12 +715,10 @@ class _V2LocationFamilyCodec:
             operation=mutation.operation,  # type: ignore[attr-defined]
         )
         return mutation
-
     def bind_mutation(self, mutation: object) -> AcceptedMutationBinding:
         if not isinstance(mutation, V2LocationChangedPayload):
             raise TypeError("Location codec received an incompatible mutation")
         return _accepted_binding(mutation)
-
     def record_identity(
         self, *, world_id: str, event_type: str, payload: dict[str, object]
     ) -> IdentityComponents:
@@ -848,7 +728,6 @@ class _V2LocationFamilyCodec:
             payload.get("change_id"),
             payload.get("authority_contract_ref"),
         )
-
     def mutation_identity(
         self, *, world_id: str, event_type: str, payload: dict[str, object]
     ) -> IdentityComponents:
@@ -858,8 +737,6 @@ class _V2LocationFamilyCodec:
             payload.get("expected_entity_revision"),
             payload.get("transition_id"),
         )
-
-
 class _V2AttentionFamilyCodec:
     def decode_record(
         self, *, event_type: str, payload: dict[str, object]
@@ -867,7 +744,6 @@ class _V2AttentionFamilyCodec:
         if event_type != "ProposalRecorded":
             raise ValueError("Attention codec only accepts ProposalRecorded")
         return _validate_json(V2AttentionProposalProjection, payload)  # type: ignore[return-value]
-
     def bind(self, proposal: object) -> ProposalAuthorityBinding:
         if not isinstance(proposal, V2AttentionProposalProjection):
             raise TypeError("Attention codec received an incompatible proposal")
@@ -881,7 +757,6 @@ class _V2AttentionFamilyCodec:
             expected_entity_revision=proposal.expected_entity_revision,
             mutation_event_type=proposal.proposed_mutation.event_type,
         )
-
     def decode_mutation(self, *, event_type: str, payload: dict[str, object]) -> object:
         mutation = _validate_json(V2AttentionChangedPayload, payload)
         require_attention_event_operation(
@@ -889,12 +764,10 @@ class _V2AttentionFamilyCodec:
             operation=mutation.operation,  # type: ignore[attr-defined]
         )
         return mutation
-
     def bind_mutation(self, mutation: object) -> AcceptedMutationBinding:
         if not isinstance(mutation, V2AttentionChangedPayload):
             raise TypeError("Attention codec received an incompatible mutation")
         return _accepted_binding(mutation)
-
     def record_identity(
         self, *, world_id: str, event_type: str, payload: dict[str, object]
     ) -> IdentityComponents:
@@ -904,7 +777,6 @@ class _V2AttentionFamilyCodec:
             payload.get("change_id"),
             payload.get("authority_contract_ref"),
         )
-
     def mutation_identity(
         self, *, world_id: str, event_type: str, payload: dict[str, object]
     ) -> IdentityComponents:
@@ -914,7 +786,6 @@ class _V2AttentionFamilyCodec:
             payload.get("expected_entity_revision"),
             payload.get("transition_id"),
         )
-
 INSTALLED_TYPED_PROPOSAL_FAMILIES = tuple(
     sorted(
         (
@@ -1061,7 +932,6 @@ INSTALLED_TYPED_PROPOSAL_FAMILIES = tuple(
         key=lambda item: item.contract_ref,
     )
 )
-
 def validate_typed_proposal_family_manifest(
     families: tuple[TypedProposalFamily, ...],
 ) -> tuple[TypedProposalFamily, ...]:
@@ -1086,8 +956,6 @@ def validate_typed_proposal_family_manifest(
                 )
             mutations.add(event_type)
     return families
-
-
 INSTALLED_TYPED_PROPOSAL_FAMILIES = validate_typed_proposal_family_manifest(
     INSTALLED_TYPED_PROPOSAL_FAMILIES
 )
@@ -1097,8 +965,6 @@ _BY_MUTATION = {
     for item in INSTALLED_TYPED_PROPOSAL_FAMILIES
     for event_type in item.mutation_event_types
 }
-
-
 def family_for_record(
     event_type: str, payload: dict[str, object]
 ) -> TypedProposalFamily | None:
@@ -1134,7 +1000,5 @@ def family_for_record(
         if family.record_mode == "dedicated_event" and event_type == family.selector.event_type:
             return family
     return None
-
-
 def family_for_mutation(event_type: str) -> TypedProposalFamily | None:
     return _BY_MUTATION.get(event_type)

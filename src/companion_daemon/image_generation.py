@@ -14,52 +14,35 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable, Protocol
-
 import httpx
-
 from companion_daemon.image_requests import detect_style_tags
 from companion_daemon.visual_identity import load_visual_identity
-
 if TYPE_CHECKING:
     from companion_daemon.world_v2.model_usage_budget import WorldV2UsageStore
-
-
 _LOG = logging.getLogger(__name__)
 _PAID_GENERATE_LOCK = asyncio.Lock()
 _IMAGE_SPEND_STORE: ContextVar[object | None] = ContextVar(
     "image_generation_spend_store", default=None
 )
-
-
 @dataclass(frozen=True)
 class GeneratedImage:
     path: Path
     prompt: str
     attempts: int = 1
     content_type: str = "application/octet-stream"
-
-
-# Provider filenames and Content-Type headers are not authoritative.  Civitai
-# currently returns JPEG bytes while callers request ``.png``.
 _IMAGE_MAGIC: tuple[tuple[bytes, str, str], ...] = (
     (b"\xff\xd8\xff", "image/jpeg", ".jpg"),
     (b"\x89PNG\r\n\x1a\n", "image/png", ".png"),
     (b"GIF87a", "image/gif", ".gif"),
     (b"GIF89a", "image/gif", ".gif"),
 )
-
-
 def sniff_generated_image_media_type(data: bytes) -> str | None:
-    """Identify image bytes by signature. Never trust a provider filename."""
-
     for magic, media_type, _suffix in _IMAGE_MAGIC:
         if data.startswith(magic):
             return media_type
     if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "image/webp"
     return None
-
-
 def sniff_generated_image_suffix(data: bytes) -> str | None:
     media_type = sniff_generated_image_media_type(data)
     if media_type == "image/webp":
@@ -68,19 +51,13 @@ def sniff_generated_image_suffix(data: bytes) -> str | None:
         if candidate == media_type:
             return suffix
     return None
-
-
 def persist_generated_image_bytes(output_path: Path, content: bytes) -> tuple[Path, str]:
-    """Write image bytes using a suffix that matches the payload, not the request."""
-
     output_path.parent.mkdir(parents=True, exist_ok=True)
     suffix = sniff_generated_image_suffix(content)
     media_type = sniff_generated_image_media_type(content) or "application/octet-stream"
     actual_path = output_path.with_suffix(suffix) if suffix else output_path
     actual_path.write_bytes(content)
     return actual_path, media_type
-
-
 def _existing_generated_image(output_path: Path) -> Path | None:
     candidates = [output_path]
     for suffix in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
@@ -91,8 +68,6 @@ def _existing_generated_image(output_path: Path) -> Path | None:
         if path.is_file() and path.stat().st_size > 0:
             return path
     return None
-
-
 def _generated_from_bytes(
     output_path: Path, content: bytes, prompt: str, *, attempts: int = 1
 ) -> GeneratedImage:
@@ -100,14 +75,6 @@ def _generated_from_bytes(
     return GeneratedImage(
         path=path, prompt=prompt, attempts=attempts, content_type=content_type
     )
-
-
-@dataclass(frozen=True)
-class ImageQualityResult:
-    passed: bool
-    reason: str
-
-
 class ImageGenerator(Protocol):
     async def generate(
         self,
@@ -118,30 +85,7 @@ class ImageGenerator(Protocol):
         quality: str = "medium",
         reference_images: Iterable[Path] = (),
     ) -> GeneratedImage: ...
-
-
-class ImageQualityGate(Protocol):
-    async def assess(
-        self,
-        image_path: Path,
-        *,
-        prompt: str,
-        reference_images: Iterable[Path] = (),
-    ) -> ImageQualityResult: ...
-
-
-class ImageQualityRejected(ValueError):
-    """A generated image failed every allowed visual acceptance attempt."""
-
-
 class ImageGenerationProviderError(RuntimeError):
-    """A sanitized, machine-actionable failure returned by an image provider.
-
-    The renderer uses ``retryable`` to distinguish a temporary provider outage
-    from a prompt/policy rejection.  Do not include request headers, prompts,
-    or response bodies here: this value is persisted with media actions.
-    """
-
     def __init__(
         self,
         *,
@@ -161,12 +105,9 @@ class ImageGenerationProviderError(RuntimeError):
                 if part not in (None, "")
             )
         )
-
     @property
     def retryable(self) -> bool:
         return self.kind in {"transient", "transport"}
-
-
 class OpenAIImageGenerator:
     def __init__(
         self,
@@ -186,7 +127,6 @@ class OpenAIImageGenerator:
         self.transport = transport
         self.spend_store = spend_store
         self.usage_store = usage_store
-
     async def generate(
         self,
         prompt: str,
@@ -259,8 +199,6 @@ class OpenAIImageGenerator:
                                 "output_format": "png",
                             },
                         )
-                    # Once send starts, absence of a response does not prove
-                    # that the provider did no paid work. Preserve that exposure.
                     request_emitted = True
                     response = await client.send(request)
                     if response.status_code != 200:
@@ -315,13 +253,9 @@ class OpenAIImageGenerator:
                 raise ImageGenerationProviderError(
                     provider="openai", kind="invalid_response", detail=type(exc).__name__
                 ) from exc
-
-
 def openai_provider_error(
     response: httpx.Response, *, provider: str = "openai_image"
 ) -> ImageGenerationProviderError:
-    """Classify an OpenAI response without persisting raw provider payloads."""
-
     detail = ""
     try:
         payload = response.json()
@@ -343,18 +277,6 @@ def openai_provider_error(
         status_code=response.status_code,
         detail=detail or f"http_{response.status_code}",
     )
-
-
-def bind_image_spend_store(store: object | None):
-    """Tests inject a CompanionStore; production uses DATABASE_PATH when set."""
-
-    return _IMAGE_SPEND_STORE.set(store)
-
-
-def reset_image_spend_store(token) -> None:
-    _IMAGE_SPEND_STORE.reset(token)
-
-
 def _image_spend_store(explicit: object | None) -> object | None:
     if explicit is not None:
         return explicit
@@ -370,10 +292,7 @@ def _image_spend_store(explicit: object | None) -> object | None:
     if not path.is_file():
         return None
     from companion_daemon.db import CompanionStore
-
     return CompanionStore(path)
-
-
 def _refuse_unbounded_image_spend(
     *,
     model: str,
@@ -389,13 +308,11 @@ def _refuse_unbounded_image_spend(
         BackgroundSpendCapDenied,
         WorldV2UsageStore,
     )
-
     monthly, daily, soft, monthly_images = 80.0, 3.0, 2.0, 20
     vision_limit, audio_limit = 120, 60
     if not os.environ.get("PYTEST_CURRENT_TEST"):
         try:
             from companion_daemon.config import Settings
-
             settings = Settings()
             monthly = float(settings.monthly_budget_cny)
             daily = float(settings.daily_budget_cny)
@@ -410,8 +327,6 @@ def _refuse_unbounded_image_spend(
     )
     shared_spend = usage_store is not None or getattr(store, "path", None) is not None
     if store is not None and hasattr(store, "usage_count"):
-        # This existing gate owns image counts/gaps only. Money is admitted
-        # atomically against both text and image exposure by the shared store.
         gate = BudgetGate(
             store,  # type: ignore[arg-type]
             monthly_budget_cny=float("inf") if shared_spend else monthly,
@@ -454,11 +369,7 @@ def _refuse_unbounded_image_spend(
             detail="image_generation_spend_cap:" + str(exc),
         ) from exc
     return usage_store, token
-
-
 def _complete_openai_image_usage(payload: dict[str, object] | None) -> dict[str, int] | None:
-    """Accept a final token bill only when every priced component is evidenced."""
-
     usage = payload.get("usage") if isinstance(payload, dict) else None
     if not isinstance(usage, dict):
         return None
@@ -490,8 +401,6 @@ def _complete_openai_image_usage(payload: dict[str, object] | None) -> dict[str,
         "output_tokens": output_tokens,
         "total_tokens": total_tokens,
     }
-
-
 def _record_paid_image_generation(
     *,
     model: str,
@@ -502,19 +411,14 @@ def _record_paid_image_generation(
     spend_store: object | None,
     reservation: "tuple[WorldV2UsageStore, str] | None" = None,
 ) -> None:
-    """HTTP 200 without complete usage records a revisable render estimate."""
-
     from companion_daemon.usage_metrics import (
         CNY_PER_USD,
         estimate_gpt_image_2_cost_usd,
         parse_openai_image_usage,
     )
-
     parsed = _complete_openai_image_usage(usage_payload)
     usage_complete = parsed is not None
     if parsed is None:
-        # Keep the paid-image count and estimate without finalizing missing or
-        # malformed billing evidence. A later real bill may reconcile this call.
         parsed = parse_openai_image_usage(None)
     usd, pricing_version = estimate_gpt_image_2_cost_usd(
         size=size,
@@ -543,119 +447,7 @@ def _record_paid_image_generation(
         store = _image_spend_store(spend_store)
         if store is not None and hasattr(store, "record_usage"):
             store.record_usage("image_generation", cny, note=note)
-
-
-class VolcArkImageGenerator:
-    """Seedream adapter for the same reference-image seam as OpenAI edits.
-
-    Ark accepts base64 reference images in its OpenAI-shaped image generation
-    endpoint.  Keeping that conversion here lets MediaRenderer continue to
-    own identity-reference selection and keeps providers out of MediaPlan.
-    """
-
-    def __init__(
-        self,
-        api_key: str,
-        *,
-        base_url: str = "https://ark.cn-beijing.volces.com/api/v3",
-        model: str = "doubao-seedream-4-0-250828",
-        image_size: str = "2K",
-        transport: httpx.AsyncBaseTransport | None = None,
-    ):
-        self.api_key = api_key
-        self.base_url = base_url.rstrip("/")
-        self.model = model
-        self.image_size = image_size
-        self.transport = transport
-
-    async def generate(
-        self,
-        prompt: str,
-        *,
-        output_path: Path,
-        size: str = "1024x1536",
-        quality: str = "medium",
-        reference_images: Iterable[Path] = (),
-    ) -> GeneratedImage:
-        del size, quality  # Ark uses its own configured quality/size vocabulary.
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        references = tuple(path for path in reference_images if path.is_file())
-        payload: dict[str, object] = {
-            "model": self.model,
-            "prompt": prompt,
-            "size": self.image_size,
-            "stream": False,
-            "response_format": "b64_json",
-            "watermark": False,
-        }
-        # Seedream 4.0 needs this switch to prevent an unplanned image set.
-        # Seedream 5.0 Pro rejects the parameter altogether, and already
-        # produces a single image for this endpoint.
-        if not self.model.startswith("doubao-seedream-5-0-pro-"):
-            payload["sequential_image_generation"] = "disabled"
-        if references:
-            # Ark accepts URL or base64 image input.  A MIME-qualified data URL
-            # makes the encoding unambiguous: bare base64 was interpreted as a
-            # URL by the production endpoint.  Keep identity assets local;
-            # they must never need a public object-store URL.
-            payload["image"] = [
-                "data:"
-                f"{mimetypes.guess_type(path.name)[0] or 'application/octet-stream'}"
-                ";base64,"
-                f"{base64.b64encode(path.read_bytes()).decode('ascii')}"
-                for path in references
-            ]
-        async with httpx.AsyncClient(
-            timeout=180,
-            trust_env=False,
-            transport=self.transport,
-        ) as client:
-            response = await client.post(
-                f"{self.base_url}/images/generations",
-                headers={"Authorization": f"Bearer {self.api_key}"},
-                json=payload,
-            )
-            if response.is_error:
-                raise _ark_request_error(response)
-            data = response.json().get("data", [])
-            if not isinstance(data, list) or not data or not isinstance(data[0], dict):
-                raise ValueError("Ark image response did not include image data")
-            first = data[0]
-            image_b64 = first.get("b64_json") or first.get("image_base64")
-            image_url = first.get("url")
-            if isinstance(image_b64, str) and image_b64:
-                return _generated_from_bytes(output_path, base64.b64decode(image_b64), prompt)
-            elif isinstance(image_url, str) and image_url:
-                download = await client.get(image_url)
-                download.raise_for_status()
-                return _generated_from_bytes(output_path, download.content, prompt)
-            else:
-                raise ValueError("Ark image response did not include b64_json or url")
-
-
-def _ark_request_error(response: httpx.Response) -> ValueError:
-    """Expose a safe actionable Ark failure without surfacing request headers."""
-
-    try:
-        error = response.json().get("error", {})
-    except (ValueError, json.JSONDecodeError):
-        error = {}
-    if isinstance(error, dict):
-        code = str(error.get("code") or "")
-        message = str(error.get("message") or "")
-        if code == "ModelNotOpen":
-            return ValueError(
-                "Ark image model is not enabled for this account; activate the configured "
-                "ARK_IMAGE_MODEL in Ark Console or set ARK_IMAGE_MODEL to an enabled endpoint/model."
-            )
-        if code or message:
-            return ValueError(f"Ark image request failed ({code or response.status_code}): {message[:360]}")
-    return ValueError(f"Ark image request failed with HTTP {response.status_code}")
-
-
 class CivitaiWorkflowImageGenerator:
-    """Pinned Civitai Orchestration workflow with bounded identity variation."""
-
     def __init__(
         self,
         api_key: str,
@@ -682,7 +474,6 @@ class CivitaiWorkflowImageGenerator:
         self.allow_mature_content = allow_mature_content
         self.proxy_url = proxy_url
         self.transport = transport
-
     async def generate(
         self,
         prompt: str,
@@ -710,9 +501,6 @@ class CivitaiWorkflowImageGenerator:
             "outputFormat": "png",
         }
         if references:
-            # The provider's SDXL variant API takes one source.  The renderer
-            # places its canonical identity anchor first, avoiding conflicts
-            # from loading a whole reference catalog into one request.
             input_payload.update(
                 {
                     "operation": "createVariant",
@@ -764,8 +552,6 @@ class CivitaiWorkflowImageGenerator:
                 image_url = _civitai_image_url(payload)
                 if not image_url:
                     raise _civitai_terminal_error(payload)
-                # Civitai returns a signed blob URL which currently redirects
-                # once to its content endpoint. A 301 is not an empty image.
                 artifact = await client.get(image_url, follow_redirects=True)
                 if artifact.is_error:
                     raise _civitai_provider_error(artifact)
@@ -780,171 +566,14 @@ class CivitaiWorkflowImageGenerator:
             raise ImageGenerationProviderError(
                 provider="civitai_image", kind="invalid_response", detail=type(exc).__name__
             ) from exc
-
-
-class CivitaiKrea2ImageGenerator(CivitaiWorkflowImageGenerator):
-    """Civitai's generic ``imageGen`` Krea2 path with pinned AIR LoRAs.
-
-    This intentionally differs from the SDXL variant adapter above: Krea2's
-    documented generic workflow accepts a LoRA stack but does not expose that
-    adapter's source-image variant contract.  Identity is therefore supplied
-    by the account's Krea2 AIR LoRA, while the media planner still freezes the
-    same identity-reference selection for audit and inspection.
-    """
-
-    def __init__(
-        self,
-        api_key: str,
-        *,
-        model: str,
-        loras: Iterable[tuple[str, float]],
-        base_url: str = "https://orchestration.civitai.com/v2/consumer",
-        steps: int = 8,
-        cfg_scale: float = 1.0,
-        sampler: str = "euler",
-        scheduler: str = "simple",
-        allow_mature_content: bool = True,
-        proxy_url: str | None = None,
-        transport: httpx.AsyncBaseTransport | None = None,
-    ) -> None:
-        super().__init__(
-            api_key,
-            model=model,
-            base_url=base_url,
-            ecosystem="krea2",
-            engine="comfy",
-            steps=steps,
-            cfg_scale=cfg_scale,
-            allow_mature_content=allow_mature_content,
-            proxy_url=proxy_url,
-            transport=transport,
-        )
-        normalized = tuple((str(air).strip(), float(weight)) for air, weight in loras)
-        if not normalized or any(not air for air, _ in normalized):
-            raise ValueError("Civitai Krea2 requires at least one AIR LoRA")
-        self.loras = normalized
-        self.sampler = sampler
-        self.scheduler = scheduler
-
-    async def generate(
-        self,
-        prompt: str,
-        *,
-        output_path: Path,
-        size: str = "1024x1536",
-        quality: str = "medium",
-        reference_images: Iterable[Path] = (),
-    ) -> GeneratedImage:
-        del quality
-        # Krea2 generic imageGen currently has no verified source-image field.
-        # Refuse neither plan nor generation when references exist: the frozen
-        # identity selection remains audit data and the identity LoRA is the
-        # cloud identity mechanism, not an accidental SDXL img2img fallback.
-        del reference_images
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        width, height = _civitai_dimensions(size)
-        input_payload: dict[str, object] = {
-            "engine": "comfy",
-            "ecosystem": "krea2",
-            "model": self.model,
-            "operation": "createImage",
-            "prompt": prompt,
-            "negativePrompt": _civitai_negative_prompt(),
-            "width": width,
-            "height": height,
-            "steps": self.steps,
-            "cfgScale": self.cfg_scale,
-            "sampler": self.sampler,
-            "scheduler": self.scheduler,
-            "quantity": 1,
-            "outputFormat": "png",
-            "loras": [
-                {"model": air, "strength": weight} for air, weight in self.loras
-            ],
-        }
-        workflow = {
-            "ephemeral": True,
-            "allowMatureContent": self.allow_mature_content,
-            "externalId": _civitai_external_id(
-                prompt,
-                (),
-                model=f"krea2:{self.model}",
-                width=width,
-                height=height,
-            ),
-            "steps": [{"$type": "imageGen", "input": input_payload}],
-        }
-        try:
-            async with _openai_client(
-                timeout=195,
-                proxy_url=self.proxy_url,
-                transport=self.transport,
-            ) as client:
-                response = await client.post(
-                    f"{self.base_url}/workflows",
-                    params={"wait": 180},
-                    headers={"Authorization": f"Bearer {self.api_key}"},
-                    json=workflow,
-                )
-                if response.is_error:
-                    raise _civitai_provider_error(response)
-                payload = response.json()
-                workflow_id = str(payload.get("id") or "") if isinstance(payload, dict) else ""
-                while _civitai_workflow_pending(payload):
-                    if not workflow_id:
-                        raise ValueError("missing workflow id")
-                    await _sleep_briefly()
-                    response = await client.get(
-                        f"{self.base_url}/workflows/{workflow_id}",
-                        headers={"Authorization": f"Bearer {self.api_key}"},
-                    )
-                    if response.is_error:
-                        raise _civitai_provider_error(response)
-                    payload = response.json()
-                image_url = _civitai_image_url(payload)
-                if not image_url:
-                    raise _civitai_terminal_error(payload)
-                artifact = await client.get(image_url, follow_redirects=True)
-                if artifact.is_error:
-                    raise _civitai_provider_error(artifact)
-                return _generated_from_bytes(output_path, artifact.content, prompt)
-        except ImageGenerationProviderError:
-            raise
-        except httpx.TransportError as exc:
-            raise ImageGenerationProviderError(
-                provider="civitai_krea2", kind="transport", detail=type(exc).__name__
-            ) from exc
-        except (KeyError, IndexError, TypeError, ValueError) as exc:
-            raise ImageGenerationProviderError(
-                provider="civitai_krea2", kind="invalid_response", detail=type(exc).__name__
-            ) from exc
-
-
 class CivitaiTemplateWorkflowImageGenerator(CivitaiWorkflowImageGenerator):
-    """Render through one reviewed Civitai workflow template.
-
-    The template owns the provider-specific recipe: model ecosystem, LoRA
-    stack, sampler, scheduler, negative prompt and mature-content setting.
-    Callers can only provide a frozen MediaPlan prompt and output geometry.
-    A reviewed workflow may run reference-free, retain a fixed face-only
-    input, or explicitly opt into the dynamic identity placeholder used by
-    older reference-edit recipes.  A caller can require the reference-free
-    form for a profile such as the Celia high-private Krea2 route.  This keeps
-    Hermes at the semantic planning seam; it cannot mutate Civitai nodes,
-    LoRA weights, or provider controls.
-    """
-
     _PROMPT_SLOT = "{{render_prompt}}"
     _IDENTITY_SLOT = "{{identity_reference_data_url}}"
     _SEED_SLOT = "{{seed}}"
-    # Submit with a short wait, persist the workflow id, then reconcile on
-    # later drain/tick.  Never block this call for minutes: a preparing LoRA
-    # can outlive any synchronous poll, and a timeout-then-retry POSTs twice.
     _SUBMISSION_WAIT_SECONDS = 8
     _REQUEST_TIMEOUT_SECONDS = 20
     _RECONCILE_MIN_INTERVAL_SECONDS = 15
     _ABANDON_AFTER = timedelta(hours=4)
-
     def __init__(
         self,
         api_key: str,
@@ -977,7 +606,6 @@ class CivitaiTemplateWorkflowImageGenerator(CivitaiWorkflowImageGenerator):
             proxy_url=proxy_url,
             transport=transport,
         )
-
     async def generate(
         self,
         prompt: str,
@@ -1024,9 +652,6 @@ class CivitaiTemplateWorkflowImageGenerator(CivitaiWorkflowImageGenerator):
             width=width,
             height=height,
         )
-        # Retention is required for GET reconciliation.  Ephemeral workflows
-        # 404 after they finish, which would turn a billed success into a lost
-        # image and a second POST.
         workflow["ephemeral"] = False
         try:
             async with _openai_client(
@@ -1052,8 +677,6 @@ class CivitaiTemplateWorkflowImageGenerator(CivitaiWorkflowImageGenerator):
         except ImageGenerationProviderError:
             raise
         except httpx.TimeoutException as exc:
-            # A timed-out provider request may have been accepted remotely;
-            # do not let the caller automatically duplicate it.
             raise ImageGenerationProviderError(
                 provider="civitai_template", kind="unknown", detail="request_timeout"
             ) from exc
@@ -1065,7 +688,6 @@ class CivitaiTemplateWorkflowImageGenerator(CivitaiWorkflowImageGenerator):
             raise ImageGenerationProviderError(
                 provider="civitai_template", kind="invalid_response", detail=type(exc).__name__
             ) from exc
-
     async def _submit_or_reconcile(
         self,
         client: httpx.AsyncClient,
@@ -1131,7 +753,6 @@ class CivitaiTemplateWorkflowImageGenerator(CivitaiWorkflowImageGenerator):
             prompt=prompt,
             workflow_id=workflow_id,
         )
-
     async def _get_workflow(
         self,
         client: httpx.AsyncClient,
@@ -1171,7 +792,6 @@ class CivitaiTemplateWorkflowImageGenerator(CivitaiWorkflowImageGenerator):
         if response.is_error:
             raise _civitai_provider_error(response)
         return response.json()
-
     async def _materialize_or_pending(
         self,
         client: httpx.AsyncClient,
@@ -1246,15 +866,11 @@ class CivitaiTemplateWorkflowImageGenerator(CivitaiWorkflowImageGenerator):
             kind="pending",
             detail=f"workflow_pending:{workflow_id}",
         )
-
-
 def _load_civitai_imagegen_template(
     path: Path,
     *,
     require_reference_free: bool = False,
 ) -> dict[str, object]:
-    """Load a reviewed template and reject any free-form provider recipe."""
-
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -1321,8 +937,6 @@ def _load_civitai_imagegen_template(
     if not all(isinstance(image_input.get(field), str) and image_input[field] for field in ("sampler", "scheduler")):
         raise ValueError("Civitai workflow template must pin sampler and scheduler")
     return raw
-
-
 def _template_imagegen_input(workflow: dict[str, object]) -> dict[str, object]:
     steps = workflow.get("steps")
     if not isinstance(steps, list) or len(steps) != 1 or not isinstance(steps[0], dict):
@@ -1331,19 +945,13 @@ def _template_imagegen_input(workflow: dict[str, object]) -> dict[str, object]:
     if step.get("$type") != "imageGen" or not isinstance(step.get("input"), dict):
         raise ValueError("Civitai workflow template must contain an imageGen input")
     return step["input"]
-
-
 def _template_positive_int(input_payload: dict[str, object], field: str) -> None:
     value = input_payload.get(field)
     if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
         raise ValueError(f"Civitai workflow template {field} must be a positive integer")
-
-
 def _civitai_template_seed(prompt: str, *, width: int, height: int) -> int:
     digest = sha256(f"{prompt}|{width}x{height}".encode("utf-8")).digest()
     return int.from_bytes(digest[:4], "big")
-
-
 async def _civitai_upload_reference(
     client: httpx.AsyncClient,
     *,
@@ -1351,14 +959,6 @@ async def _civitai_upload_reference(
     api_key: str,
     reference: Path,
 ) -> str:
-    """Upload one frozen identity anchor and return its Civitai blob ID.
-
-    Generic Krea2 imageGen's ``images`` array expects a Civitai blob, not a
-    local filename or a data URL.  Uploading happens inside the renderer so
-    the workflow template remains reusable and the planner never learns a
-    provider-specific asset protocol.
-    """
-
     presign = await client.get(
         f"{base_url}/blobs/upload",
         headers={"Authorization": f"Bearer {api_key}"},
@@ -1387,21 +987,15 @@ async def _civitai_upload_reference(
     if not blob_id or not bool(payload.get("available")):
         raise ValueError("Civitai blob upload unavailable")
     return blob_id
-
-
 def _civitai_dimensions(size: str) -> tuple[int, int]:
     try:
         width, height = (int(part) for part in size.lower().split("x", maxsplit=1))
     except (AttributeError, TypeError, ValueError):
         return (1024, 1536)
     return (min(2048, max(64, width)), min(2048, max(64, height)))
-
-
 def _civitai_data_url(path: Path) -> str:
     mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
     return f"data:{mime};base64,{base64.b64encode(path.read_bytes()).decode('ascii')}"
-
-
 def _civitai_external_id(
     prompt: str,
     references: tuple[Path, ...],
@@ -1416,16 +1010,12 @@ def _civitai_external_id(
     if references:
         digest.update(references[0].read_bytes())
     return "media-" + digest.hexdigest()[:40]
-
-
 def _civitai_negative_prompt() -> str:
     return (
         "text, watermark, logo, public figure, malformed hands, extra fingers, extra limbs, "
         "impossible mirror geometry, visible genitals, explicit sexual activity, transparent clothing, "
         "coercion, fetishized body-part crop"
     )
-
-
 def _civitai_workflow_pending(payload: object) -> bool:
     return isinstance(payload, dict) and str(payload.get("status") or "") in {
         "unassigned",
@@ -1433,22 +1023,16 @@ def _civitai_workflow_pending(payload: object) -> bool:
         "scheduled",
         "processing",
     }
-
-
 def _template_lora_airs(template: dict[str, object]) -> tuple[str, ...]:
     loras = _template_imagegen_input(template).get("loras")
     if not isinstance(loras, dict):
         return ()
     return tuple(str(air) for air in loras if isinstance(air, str) and air)
-
-
 def _civitai_resources_root(base_url: str) -> str:
     root = base_url.rstrip("/")
     if root.endswith("/consumer"):
         return root[: -len("consumer")] + "resources"
     return root.rsplit("/", 1)[0] + "/resources"
-
-
 async def _assert_civitai_airs_schedulable(
     client: httpx.AsyncClient,
     *,
@@ -1456,8 +1040,6 @@ async def _assert_civitai_airs_schedulable(
     api_key: str,
     airs: tuple[str, ...],
 ) -> None:
-    """Fail closed before POST when orchestration cannot resolve a LoRA AIR."""
-
     missing: list[str] = []
     root = _civitai_resources_root(base_url)
     for air in airs:
@@ -1483,12 +1065,8 @@ async def _assert_civitai_airs_schedulable(
             status_code=404,
             detail=f"lora_not_schedulable:{labels}",
         )
-
-
 def _civitai_receipt_path(output_path: Path) -> Path:
     return output_path.with_suffix(output_path.suffix + ".civitai.json")
-
-
 def _read_civitai_workflow_receipt(output_path: Path) -> dict[str, object]:
     path = _civitai_receipt_path(output_path)
     if not path.is_file():
@@ -1498,8 +1076,6 @@ def _read_civitai_workflow_receipt(output_path: Path) -> dict[str, object]:
     except (OSError, json.JSONDecodeError):
         return {}
     return raw if isinstance(raw, dict) else {}
-
-
 def _civitai_parse_time(value: object) -> datetime | None:
     if not isinstance(value, str) or not value:
         return None
@@ -1510,8 +1086,6 @@ def _civitai_parse_time(value: object) -> datetime | None:
     if parsed.tzinfo is None:
         return parsed.replace(tzinfo=timezone.utc)
     return parsed.astimezone(timezone.utc)
-
-
 def _civitai_receipt_abandoned(
     receipt: dict[str, object], *, abandon_after: timedelta
 ) -> bool:
@@ -1519,8 +1093,6 @@ def _civitai_receipt_abandoned(
     if submitted is None:
         return False
     return datetime.now(timezone.utc) - submitted >= abandon_after
-
-
 def _civitai_receipt_polled_recently(
     receipt: dict[str, object], *, min_interval_seconds: int
 ) -> bool:
@@ -1528,8 +1100,6 @@ def _civitai_receipt_polled_recently(
     if polled is None:
         return False
     return (datetime.now(timezone.utc) - polled).total_seconds() < min_interval_seconds
-
-
 def _civitai_debit_buzz(payload: object) -> tuple[int | None, str | None]:
     if not isinstance(payload, dict):
         return None, None
@@ -1556,8 +1126,6 @@ def _civitai_debit_buzz(payload: object) -> tuple[int | None, str | None]:
         if isinstance(total, int) and not isinstance(total, bool) and total > 0:
             return total, "yellow"
     return None, None
-
-
 def _civitai_preparing_resource(payload: object) -> str | None:
     if not isinstance(payload, dict):
         return None
@@ -1570,8 +1138,6 @@ def _civitai_preparing_resource(payload: object) -> str | None:
         return None
     resource = preparation.get("resource")
     return resource if isinstance(resource, str) and resource else None
-
-
 def _write_civitai_workflow_receipt(
     output_path: Path,
     *,
@@ -1584,13 +1150,6 @@ def _write_civitai_workflow_receipt(
     has_output: bool | None = None,
     billed_no_output: bool | None = None,
 ) -> None:
-    """Persist durable Civitai task state beside a generated artifact.
-
-    A billed workflow may continue remotely after this process returns.
-    The receipt is the effect-once source for later GET reconciliation and
-    the audit trail for buzz spent with or without an image.
-    """
-
     previous = _read_civitai_workflow_receipt(output_path)
     now = datetime.now(timezone.utc).isoformat()
     status = str(previous.get("status") or "unknown")
@@ -1630,8 +1189,6 @@ def _write_civitai_workflow_receipt(
         json.dumps(receipt, ensure_ascii=False, sort_keys=True),
         encoding="utf-8",
     )
-
-
 def _record_civitai_buzz_usage(
     *,
     yellow_buzz: int,
@@ -1640,8 +1197,6 @@ def _record_civitai_buzz_usage(
     spend_store: object | None,
     billed_no_output: bool = False,
 ) -> None:
-    """Record buzz as buzz. Do not invent a USD/CNY exchange rate."""
-
     if yellow_buzz <= 0:
         return
     status = "billed_no_output" if billed_no_output else ("succeeded" if has_output else "billed")
@@ -1664,7 +1219,6 @@ def _record_civitai_buzz_usage(
     try:
         from companion_daemon.llm import ModelCallUsage
         from companion_daemon.world_v2.model_usage_budget import WorldV2UsageStore
-
         WorldV2UsageStore(path=str(db_path)).record(
             ModelCallUsage(
                 purpose="image_generation",
@@ -1682,8 +1236,6 @@ def _record_civitai_buzz_usage(
         )
     except Exception:
         _LOG.exception("civitai buzz world-v2 usage record failed")
-
-
 def _civitai_image_url(payload: object) -> str:
     if not isinstance(payload, dict):
         return ""
@@ -1696,11 +1248,7 @@ def _civitai_image_url(payload: object) -> str:
         return ""
     url = images[0].get("url")
     return str(url) if isinstance(url, str) and url else ""
-
-
 def _civitai_ready_image_url(payload: object) -> str:
-    """Return a fetchable blob URL. Advertised but unavailable blobs stay pending."""
-
     if not isinstance(payload, dict):
         return ""
     steps = payload.get("steps")
@@ -1715,8 +1263,6 @@ def _civitai_ready_image_url(payload: object) -> str:
         return ""
     url = image.get("url")
     return str(url) if isinstance(url, str) and url else ""
-
-
 def _civitai_terminal_error(payload: object) -> ImageGenerationProviderError:
     detail = "workflow_failed"
     if isinstance(payload, dict):
@@ -1728,8 +1274,6 @@ def _civitai_terminal_error(payload: object) -> ImageGenerationProviderError:
                 detail = str(errors[0])[:240]
     kind = "policy" if any(word in detail.lower() for word in ("policy", "safety", "mature")) else "invalid_request"
     return ImageGenerationProviderError(provider="civitai_image", kind=kind, detail=detail)
-
-
 def _civitai_provider_error(response: httpx.Response) -> ImageGenerationProviderError:
     detail = ""
     try:
@@ -1740,9 +1284,6 @@ def _civitai_provider_error(response: httpx.Response) -> ImageGenerationProvider
         pass
     raw_text = response.text.lower()
     if "insufficientbuzz" in raw_text or "insufficient buzz" in raw_text:
-        # Do not persist arbitrary provider bodies. This stable provider code
-        # is safe and lets the world layer distinguish an account quota from a
-        # malformed prompt.
         detail = "insufficient_buzz"
     elif not detail:
         detail = f"http_{response.status_code}"
@@ -1758,161 +1299,18 @@ def _civitai_provider_error(response: httpx.Response) -> ImageGenerationProvider
     return ImageGenerationProviderError(
         provider="civitai_image", kind=kind, status_code=response.status_code, detail=detail
     )
-
-
-class OpenAIImageQualityGate:
-    """A compact visual check for face/hand failures before an image is delivered."""
-
-    def __init__(
-        self,
-        api_key: str,
-        *,
-        base_url: str = "https://api.openai.com/v1",
-        model: str = "gpt-4o-mini",
-        proxy_url: str | None = None,
-        transport: httpx.AsyncBaseTransport | None = None,
-    ):
-        self.api_key = api_key
-        self.base_url = base_url.rstrip("/")
-        self.model = model
-        self.proxy_url = proxy_url
-        self.transport = transport
-
-    async def assess(
-        self,
-        image_path: Path,
-        *,
-        prompt: str,
-        reference_images: Iterable[Path] = (),
-    ) -> ImageQualityResult:
-        encoded = base64.b64encode(image_path.read_bytes()).decode("ascii")
-        primary_reference = next(iter(reference_images), None)
-        reference_content: list[dict[str, object]] = []
-        identity_instruction = ""
-        if primary_reference and primary_reference.is_file():
-            reference_encoded = base64.b64encode(primary_reference.read_bytes()).decode("ascii")
-            reference_mime = mimetypes.guess_type(primary_reference.name)[0] or "image/png"
-            reference_content = [
-                {"type": "text", "text": "Identity reference image (not the requested output):"},
-                {
-                    "type": "image_url",
-                    "image_url": {"url": f"data:{reference_mime};base64,{reference_encoded}"},
-                },
-            ]
-            identity_instruction = " It must remain recognizably the same fictional character as the identity reference."
-        request = {
-            "model": self.model,
-            "temperature": 0,
-            "response_format": {"type": "json_object"},
-            "messages": [{
-                "role": "user",
-                "content": [
-                    {
-                        "type": "text",
-                        "text": (
-                            "Review this fictional-character image for delivery. Return JSON only: "
-                            '{"passed": boolean, "reason": string}. Pass only if the face is coherent, '
-                            "hands are not visibly malformed, it contains no text/watermark, and it fits the request."
-                            " When the request contains a 'Frozen world media shot plan', every listed "
-                            "non-negotiable camera, pose, companion, and scene constraint is a delivery "
-                            "requirement; reject an image that contradicts one."
-                            " When it contains a 'Motion requirement', reject a visibly static result: a "
-                            "front-facing posed stance, both arms hanging still, or no visible evidence of "
-                            "the required step, interaction, observation, or candid exchange."
-                            f"{identity_instruction} "
-                            f"Request: {prompt[:1600]}"
-                        ),
-                    },
-                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{encoded}"}},
-                    *reference_content,
-                ],
-            }],
-        }
-        async with _openai_client(
-            timeout=45,
-            proxy_url=self.proxy_url,
-            transport=self.transport,
-        ) as client:
-            response = await client.post(
-                f"{self.base_url}/chat/completions",
-                headers={"Authorization": f"Bearer {self.api_key}"},
-                json=request,
-            )
-            response.raise_for_status()
-        content = response.json()["choices"][0]["message"]["content"]
-        decision = json.loads(content)
-        return ImageQualityResult(bool(decision.get("passed")), str(decision.get("reason") or "unspecified"))
-
-
 def _openai_client(
     *,
     timeout: float,
     proxy_url: str | None,
     transport: httpx.AsyncBaseTransport | None,
 ) -> httpx.AsyncClient:
-    """Keep OpenAI routing explicit instead of inheriting stale global proxies."""
     options: dict[str, Any] = {"timeout": timeout, "trust_env": False}
     if proxy_url:
         options["proxy"] = proxy_url
     if transport is not None:
         options["transport"] = transport
     return httpx.AsyncClient(**options)
-
-
-async def render_character_image(
-    generator: Any,
-    prompt: str,
-    *,
-    output_path: Path,
-    reference_images: Iterable[Path] = (),
-    size: str = "1024x1536",
-    quality: str = "medium",
-    quality_gate: ImageQualityGate | None = None,
-) -> GeneratedImage:
-    """Call new renderers with references while keeping existing test doubles valid."""
-    references = tuple(reference_images)
-    active_prompt = prompt
-    max_attempts = 2 if quality_gate else 1
-    for attempt in range(max_attempts):
-        try:
-            generated = await generator.generate(
-                active_prompt,
-                output_path=output_path,
-                size=size,
-                quality=quality,
-                reference_images=references,
-            )
-        except TypeError as exc:
-            if not any(name in str(exc) for name in ("reference_images", "quality")):
-                raise
-            generated = await generator.generate(active_prompt, output_path=output_path, size=size)
-        if quality_gate is None:
-            return replace(generated, attempts=attempt + 1)
-        try:
-            assessment = await quality_gate.assess(
-                generated.path,
-                prompt=active_prompt,
-                reference_images=references[:1],
-            )
-        except TypeError as exc:
-            if "reference_images" not in str(exc):
-                raise
-            assessment = await quality_gate.assess(generated.path, prompt=active_prompt)
-        except Exception:
-            raise ImageQualityRejected("visual acceptance unavailable")
-        if assessment.passed:
-            return replace(generated, attempts=attempt + 1)
-        if attempt + 1 == max_attempts:
-            raise ImageQualityRejected(assessment.reason)
-        active_prompt = (
-            f"{prompt}\n\nCorrect the prior rejected render: {assessment.reason}. "
-            "Keep the same fictional character and requested scene; repair only the rejected visual defects. "
-            "Make the requested motion evidence visibly happen; do not substitute a front-facing posed stance "
-            "or both arms hanging still."
-        )
-    raise AssertionError("image render loop exhausted unexpectedly")
-
-
 def visual_reference_paths(
     visual_identity_path: Path | None,
     *,
@@ -1932,62 +1330,9 @@ def visual_reference_paths(
     available = tuple(path for asset in assets if (path := Path(asset)).is_file())
     if not available or max_references <= 0:
         return ()
-    # Keep the canonical identity anchor fixed and choose only one contextual
-    # variation.  Sending every candidate costs more and lets conflicting
-    # hairstyles/camera angles dilute the identity signal.
     anchor = available[0]
     if max_references == 1 or len(available) == 1:
         return (anchor,)
     seed = f"{profile}|{relationship_tier or ''}|{scene_hint}".encode("utf-8")
     variant = available[1:][int.from_bytes(sha256(seed).digest()[:4], "big") % (len(available) - 1)]
     return (anchor, variant)
-
-
-def life_image_prompt(
-    topic: str,
-    *,
-    kind: str = "life",
-    profile: str = "everyday_selfie",
-    relationship_tier: str | None = None,
-    capture_mode: str = "handheld_selfie",
-    visual_identity_path: Path | None = Path("configs/visual_identity.yaml"),
-) -> str:
-    style_tags = detect_style_tags(topic)
-    if kind in {"selfie", "character_media"}:
-        identity_block = ""
-        capture_block = ""
-        if visual_identity_path and visual_identity_path.exists():
-            identity = load_visual_identity(str(visual_identity_path))
-            capture_style = identity.capture_prompt(capture_mode)
-            identity_block = "\n" + identity.prompt_block(
-                relationship_tier=relationship_tier if profile == "relationship_private" else None,
-                camera_style=capture_style,
-            )
-            capture_block = "\nCapture mode (must follow):\n" + capture_style
-        privacy_line = (
-            " It is a private, tender moment between established fictional partners; "
-            "still fully clothed, non-explicit, and never pornographic."
-            if profile == "relationship_private" and not relationship_tier
-            else ""
-        )
-        camera_line = (
-            "Create an original virtual-life selfie-style image of沈知栀 / Celia Shen, "
-            if capture_mode == "handheld_selfie"
-            else "Create an original virtual-life personal media photo of沈知栀 / Celia Shen, "
-        )
-        return (
-            camera_line + "a gentle Chinese college student with shoulder-length dark hair and a subtle teal hairpin. "
-            "It should feel like a tasteful fictional character life photo, not a real person's photo. "
-            f"Moment/topic: {topic}. Style: {style_tags}. No text, no watermark.{privacy_line}"
-            f"{capture_block}{identity_block}"
-        )
-    if kind == "food":
-        return (
-            "Create a cozy phone-photo style image of a small meal or snack a Chinese college student might share. "
-            f"Moment/topic: {topic}. Style: {style_tags}. Natural lighting, realistic but clearly AI-generated, no text, no watermark."
-        )
-    return (
-        "Create a cozy phone-photo style fictional life snapshot from a Chinese college student's day. "
-        f"Moment/topic: {topic}. Style: {style_tags}. No text, no watermark."
-    )
-

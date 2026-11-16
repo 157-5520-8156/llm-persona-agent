@@ -1,15 +1,8 @@
-"""Replay-only payload codecs for immutable events from retired LifeAuthorRuntime."""
-
 from __future__ import annotations
-
 from typing import Literal
-
 from pydantic import Field, model_validator
-
 from .schema_core import FrozenModel
 from .schemas import ProjectionCursor
-
-
 class LifeAuthorDecisionRecordedPayload(FrozenModel):
     decision_id: str = Field(min_length=1, max_length=256)
     attempt_id: str = Field(min_length=1, max_length=256)
@@ -31,7 +24,6 @@ class LifeAuthorDecisionRecordedPayload(FrozenModel):
     context_model_content_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     context_snapshot_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     context_cursor: ProjectionCursor | None = None
-
     @model_validator(mode="after")
     def selection_is_bound_to_the_drawn_candidate(self) -> "LifeAuthorDecisionRecordedPayload":
         if self.decision == "select":
@@ -51,11 +43,7 @@ class LifeAuthorDecisionRecordedPayload(FrozenModel):
         ):
             raise ValueError("life author Context identity must be complete")
         return self
-
-
 class LifeAvailabilitySnapshotRecordedPayload(FrozenModel):
-    """Exact reviewed availability recorded by the historical planner."""
-
     snapshot_id: str = Field(min_length=1, max_length=256)
     wake_event_ref: str = Field(min_length=1)
     wake_event_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -70,7 +58,6 @@ class LifeAvailabilitySnapshotRecordedPayload(FrozenModel):
     location_ref: str | None = Field(default=None, min_length=1)
     participant_refs: tuple[str, ...] = ()
     availability_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
     @model_validator(mode="after")
     def participants_are_registered_npc_refs(self) -> "LifeAvailabilitySnapshotRecordedPayload":
         if self.participant_refs != tuple(sorted(set(self.participant_refs))):
@@ -78,8 +65,6 @@ class LifeAvailabilitySnapshotRecordedPayload(FrozenModel):
         if any(not item.startswith("npc:") for item in self.participant_refs):
             raise ValueError("life author availability snapshot accepts registered NPC refs only")
         return self
-
-
 __all__ = [
     "LifeAuthorDecisionRecordedPayload",
     "LifeAvailabilitySnapshotRecordedPayload",

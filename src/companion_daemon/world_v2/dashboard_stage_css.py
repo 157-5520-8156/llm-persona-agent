@@ -1,11 +1,3 @@
-"""Stylesheet for the owner Dashboard "stage" presentation.
-
-Dark, cinematic and projector-friendly.  Each domain owns one accent hue so
-the information hierarchy reads at a glance: jade = life, rose = bonds,
-lavender = fate, amber = feeling, sky = perception.  All motion respects
-``prefers-reduced-motion``.
-"""
-
 STAGE_CSS = r"""
 :root{
   --bg:#080b11;--bg2:#0d121a;--panel:rgba(255,255,255,.035);--panel2:rgba(255,255,255,.06);
@@ -28,7 +20,6 @@ a{color:inherit}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 .muted{color:var(--ink3)}.center{text-align:center}
 .empty{color:var(--ink3);font-size:13px;margin:8px 0;padding:14px 16px;border:1px dashed var(--line2);border-radius:14px}
-
 /* backdrop -------------------------------------------------------------- */
 .backdrop{position:fixed;inset:0;z-index:-1;overflow:hidden;pointer-events:none}
 .aurora{position:absolute;width:70vmax;height:70vmax;border-radius:50%;filter:blur(90px);opacity:.22;animation:drift 38s ease-in-out infinite alternate}
@@ -37,7 +28,6 @@ a{color:inherit}
 .a3{background:#6b2f4a;left:20vw;bottom:-45vmax;animation-duration:54s;opacity:.15}
 @keyframes drift{to{transform:translate(8vmax,6vmax) scale(1.12)}}
 .grain{position:absolute;inset:-50%;opacity:.06;background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>")}
-
 /* topbar ---------------------------------------------------------------- */
 .topbar{position:sticky;top:0;z-index:40;display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:20px;padding:12px clamp(16px,3vw,40px);background:rgba(8,11,17,.62);backdrop-filter:blur(18px) saturate(1.4);-webkit-backdrop-filter:blur(18px) saturate(1.4);border-bottom:1px solid var(--line)}
 .brand{display:flex;align-items:center;gap:10px;text-decoration:none}
@@ -72,7 +62,6 @@ a{color:inherit}
 .tool.wide{width:100%;padding:11px}
 .logout{margin:0}
 .capture-notice,.pause-label{position:sticky;top:61px;z-index:39;margin:0;padding:8px 20px;text-align:center;font-size:12.5px;background:rgba(255,207,134,.12);color:var(--amber);border-bottom:1px solid rgba(255,207,134,.2)}
-
 /* layout ---------------------------------------------------------------- */
 .wrap{max-width:1480px;margin:0 auto;padding:0 clamp(16px,3vw,40px) 60px}
 .scene{padding:72px 0 8px;scroll-margin-top:70px}
@@ -97,7 +86,6 @@ a{color:inherit}
 .reveal.in{opacity:1;transform:none}
 [role="button"]{cursor:pointer}
 :focus-visible{outline:2px solid var(--cream);outline-offset:3px}
-
 /* 01 hero --------------------------------------------------------------- */
 .hero{position:relative;isolation:isolate;margin-top:24px;padding:56px clamp(22px,4vw,64px) 30px;border-radius:32px;overflow:hidden;border:1px solid var(--line2);min-height:640px;display:flex;flex-direction:column;justify-content:space-between;scroll-margin-top:90px}
 .sky{position:absolute;inset:0;z-index:-1;transition:background 2s}
@@ -164,7 +152,6 @@ body[data-phase="night"] .sky-sun{background:radial-gradient(circle,rgba(200,215
 .odo-num{display:block;font-family:var(--mono);font-size:clamp(20px,2.2vw,30px);font-weight:500;color:#fff;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
 .odo-label{display:block;font-size:12.5px;color:var(--ink);margin-top:2px}
 .odo-note{display:block;font-size:11px;color:var(--ink3)}
-
 /* 02 inner -------------------------------------------------------------- */
 .live-pills{display:flex;gap:8px;flex-wrap:wrap}
 .live-pill{display:inline-flex;align-items:center;gap:8px;padding:7px 14px;border-radius:999px;border:1px solid color-mix(in srgb,var(--hue) 50%,transparent);background:color-mix(in srgb,var(--hue) 12%,transparent);color:var(--hue);font-size:13px}
@@ -212,7 +199,6 @@ body[data-phase="night"] .sky-sun{background:radial-gradient(circle,rgba(200,215
 .impression{padding:14px 16px;border-radius:14px;background:linear-gradient(160deg,rgba(255,207,134,.06),transparent);border:1px solid rgba(255,207,134,.14)}
 .imp-when{font-size:11px;color:var(--ink3);font-family:var(--mono)}
 .imp-text{margin:6px 0 0;font-family:var(--serif);font-size:13.5px;line-height:1.85;color:var(--ink)}
-
 /* 03 fate --------------------------------------------------------------- */
 .seg{display:inline-flex;padding:3px;border-radius:999px;background:var(--panel);border:1px solid var(--line)}
 .seg-btn{padding:6px 14px;border:0;border-radius:999px;background:transparent;cursor:pointer;font-size:12.5px;color:var(--ink2)}
@@ -286,7 +272,6 @@ body[data-phase="night"] .sky-sun{background:radial-gradient(circle,rgba(200,215
 .route-legend{display:flex;flex-wrap:wrap;gap:16px;margin-top:16px;align-items:center}
 .route-legend .lg.realized{color:var(--jade)}.route-legend .lg.candidate{color:var(--violet)}.route-legend .lg.ended{color:var(--ink4)}.route-legend .lg.cross{color:var(--rose)}.route-legend .lg.fork{color:var(--amber)}
 .lg-note{font-size:11.5px;color:var(--ink3)}
-
 /* 04 week --------------------------------------------------------------- */
 .week-nav{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .week-range{font-family:var(--mono);font-size:13px;color:var(--ink);padding:0 6px}
@@ -329,7 +314,6 @@ body[data-phase="night"] .sky-sun{background:radial-gradient(circle,rgba(200,215
 .week-now b{position:absolute;top:-1px;left:5px;font-family:var(--mono);font-size:9.5px;color:var(--cream)}
 .week-foot{display:flex;gap:18px;flex-wrap:wrap;margin-top:12px;font-size:11.5px;color:var(--ink3)}
 .week-foot .warn{color:var(--amber)}
-
 /* 05 bonds / 06 mind ---------------------------------------------------- */
 .duo{display:block}
 .bonds-grid{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:22px}
@@ -393,7 +377,6 @@ body[data-phase="night"] .sky-sun{background:radial-gradient(circle,rgba(200,215
 .tl-item strong{display:inline-block;margin-left:8px;font-size:11px;color:var(--amber);font-weight:500}
 .tl-item p{margin:3px 0 0;font-size:13px;line-height:1.7}
 .tl-item:hover p{color:#fff}
-
 /* 07 seen --------------------------------------------------------------- */
 .ticker{display:flex;align-items:center;gap:14px;margin-bottom:18px;padding:10px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);overflow:hidden;mask-image:linear-gradient(90deg,transparent,#000 8%,#000 92%,transparent)}
 .ticker-label{position:relative;z-index:2;background:var(--bg);padding-right:12px;flex:none;font-size:11px;letter-spacing:.2em;color:var(--sky);padding-left:30px}
@@ -434,7 +417,6 @@ body[data-phase="night"] .sky-sun{background:radial-gradient(circle,rgba(200,215
 .voice.playing .wave i:nth-child(3n){animation-delay:.2s}.voice.playing .wave i:nth-child(4n){animation-delay:.45s}
 @keyframes eq{to{transform:scaleY(.4)}}
 .voice-dur{font-family:var(--mono);font-size:11px;color:var(--ink3)}
-
 /* 08 station ------------------------------------------------------------ */
 .ix-badges{display:flex;gap:8px;flex-wrap:wrap}
 .station-grid{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(320px,1fr);gap:22px;align-items:start}
@@ -465,7 +447,6 @@ body[data-phase="night"] .sky-sun{background:radial-gradient(circle,rgba(200,215
 .ix-preset{padding:5px 11px;border-radius:999px;border:1px solid var(--line2);background:transparent;cursor:pointer;font-size:12px}
 .ix-preset:hover{border-color:var(--cream)}
 .ix-feedback{margin:0;font-size:12.5px;color:var(--jade)}
-
 /* 09 engine ------------------------------------------------------------- */
 .engine-top{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(280px,.8fr);gap:18px}
 .mech{padding:14px}
@@ -557,7 +538,6 @@ body[data-phase="night"] .sky-sun{background:radial-gradient(circle,rgba(200,215
 .tech{margin-top:14px}.tech summary{cursor:pointer;font-size:12px;color:var(--ink3)}
 .authority{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
 .coverage{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:4px 16px;margin-top:10px;font-size:11.5px;color:var(--ink3);font-family:var(--mono)}
-
 /* detail dialog / lightbox ------------------------------------------------ */
 .detail{width:min(640px,calc(100% - 32px));max-height:min(80vh,820px);padding:0;border:1px solid var(--line2);border-radius:24px;background:linear-gradient(180deg,#121722,#0c1018);color:var(--ink);box-shadow:0 40px 120px rgba(0,0,0,.6)}
 .detail[open]{animation:dlg .45s var(--ease)}
@@ -581,10 +561,8 @@ body[data-phase="night"] .sky-sun{background:radial-gradient(circle,rgba(200,215
 .lightbox-fig{margin:0;max-width:min(900px,92vw);display:grid;gap:12px;justify-items:center}
 .lightbox-fig img{max-width:100%;max-height:74vh;border-radius:8px;box-shadow:0 30px 80px rgba(0,0,0,.6)}
 .lightbox-fig figcaption{display:grid;text-align:center;gap:2px;font-size:13px}.lightbox-fig figcaption span{color:var(--ink3);font-size:12px}
-
 /* footer, presentation ------------------------------------------------- */
 .footer{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-top:70px;padding-top:22px;border-top:1px solid var(--line);font-size:11.5px;color:var(--ink4)}
-#footerMeta{font-family:var(--mono)}
 .present-hud{position:fixed;right:24px;bottom:20px;z-index:60;display:flex;gap:14px;padding:8px 16px;border-radius:999px;background:rgba(8,11,17,.7);border:1px solid var(--line2);backdrop-filter:blur(12px);font-size:12px;color:var(--ink3)}
 .present-hud #presentIndex{font-family:var(--mono);color:var(--cream)}
 body.presenting .operator-only{display:none!important}
@@ -594,7 +572,6 @@ body.presenting .duo{display:block}
 body.presenting .scene-head h2{font-size:clamp(36px,4vw,58px)}
 body.presenting{font-size:15px}
 body.paused .sync-dot{animation:none;background:var(--ink3)}
-
 /* responsive ------------------------------------------------------------- */
 @media(max-width:1180px){
   .topbar{grid-template-columns:auto 1fr;}

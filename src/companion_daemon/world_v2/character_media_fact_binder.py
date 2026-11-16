@@ -1,16 +1,6 @@
-"""Discover ordinary character-media candidates from committed visual facts.
-
-The binder is the only P2 seam allowed to turn a typed character-presence and
-capture-capability declaration into a ``character_media`` candidate.  It does
-not compose prompts, choose a pose, authorize an opportunity, or infer a
-camera from a location/activity description.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime, timedelta
 from typing import Protocol
-
 from .image_evidence_contract import ImageEvidenceDeclaredPayload
 from .private_image_evidence_contract import RecipientScopedImageEvidenceDeclaredPayload
 from .media_v2 import (
@@ -26,30 +16,18 @@ from .media_v2 import (
 )
 from .event_identity import domain_idempotency_key
 from .schemas import ProjectionCursor, WorldEvent
-
-
 _PUBLIC_VISIBILITIES = frozenset({"public", "shareable"})
-
-
 class CharacterMediaFactBinderError(ValueError):
     """A declaration was malformed or unavailable at the pinned cursor."""
-
-
 class _Ledger(Protocol):
     world_id: str
-
     def project_at(self, cursor: ProjectionCursor): ...  # type: ignore[no-untyped-def]
     def lookup_event_commit(self, event_id: str): ...  # type: ignore[no-untyped-def]
-
-
 class CharacterMediaFactBinder:
-    """Derive only fact-proven ordinary character-media candidate contracts."""
-
     def __init__(self, *, ledger: _Ledger, default_expiry: timedelta = timedelta(hours=24)) -> None:
         if default_expiry <= timedelta(0):
             raise ValueError("character media candidate expiry must be positive")
         self._ledger, self._default_expiry = ledger, default_expiry
-
     def discover(
         self, *, cursor: ProjectionCursor, logical_time: datetime,
     ) -> tuple[PhotoCandidate, ...]:
@@ -79,12 +57,6 @@ class CharacterMediaFactBinder:
                     )
             except ValueError:
                 continue
-            # The P3 selection/acceptance contract is private-only.  Keep
-            # that boundary at discovery as well: a recipient-scoped
-            # ``personal`` declaration is not an implicit downgrade to the
-            # private lane, nor may it leave a candidate that no later stage
-            # can lawfully select.  A future personal product surface needs
-            # its own candidate/selection/authorization contract.
             if (
                 declaration_event.event_type == "RecipientScopedImageEvidenceDeclared"
                 and declaration.image_evidence.visibility not in {"private", "personal"}
@@ -140,7 +112,6 @@ class CharacterMediaFactBinder:
                     character_media_contract=contract,
                 ))
         return tuple(sorted(discovered, key=lambda item: item.candidate_id))
-
     def _event_at(self, event_id: str, *, committed: dict[str, object]) -> WorldEvent | None:
         ref = committed.get(event_id)
         found = self._ledger.lookup_event_commit(event_id)
@@ -150,7 +121,6 @@ class CharacterMediaFactBinder:
         if event.world_id != self._ledger.world_id or event.payload_hash != ref.payload_hash:
             return None
         return event
-
     @staticmethod
     def _contracts(
         *, evidence, recipient_scoped: bool,
@@ -159,9 +129,6 @@ class CharacterMediaFactBinder:
         assert character is not None
         modes = set(character.capture_capabilities)
         values: list[tuple[CharacterMediaKind, tuple[CharacterCaptureMode, ...], tuple[CharacterVisibility, ...]]] = []
-        # P3 is the recipient-scoped wire, not "the life event happened at home".
-        # Ordinary ImageEvidenceDeclared, including private home life, stays on
-        # the OpenAI character-media lane.
         if recipient_scoped:
             if evidence.visibility not in {"private", "personal"}:
                 return ()
@@ -201,20 +168,10 @@ class CharacterMediaFactBinder:
             if allowed:
                 values.append(("body_detail", allowed, ("body_detail",)))
         return tuple(values)
-
-
 class CharacterMediaCandidateRuntime:
-    """Open the binder's immutable candidates after one declaration wake.
-
-    This is a mechanical lifecycle seam: it cannot choose a candidate, create
-    an opportunity or authorize an image.  A later selector still has to make
-    the social choice and Acceptance still owns budget/provider authority.
-    """
-
     def __init__(self, *, ledger: _Ledger, binder: CharacterMediaFactBinder | None = None) -> None:
         self._ledger = ledger
         self._binder = binder or CharacterMediaFactBinder(ledger=ledger)
-
     def open_once(
         self, *, wake_event_ref: str, logical_time: datetime, actor: str, trace_id: str,
         correlation_id: str,
@@ -270,8 +227,6 @@ class CharacterMediaCandidateRuntime:
             commit_id="commit:character-media-candidates:" + media_digest([event.event_id for event in events]),
         )
         return tuple(candidate.candidate_id for candidate in candidates)
-
-
 __all__ = [
     "CharacterMediaCandidateRuntime",
     "CharacterMediaFactBinder",

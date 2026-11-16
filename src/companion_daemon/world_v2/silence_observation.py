@@ -1,6 +1,4 @@
-"""Chronology for a silence opportunity; no interpretation of another mind."""
 from .silence_appraisal_trigger import _VISIBLE_MESSAGE_ACTION_KINDS, answerable_expression_anchors
-
 SILENCE_CONTEXT_NOTE = (
     "This opportunity concerns the continuing reply gap at the CURRENT World time. "
     "The receipt is its historical delivery anchor, not new feedback from the counterpart. "
@@ -10,8 +8,6 @@ SILENCE_CONTEXT_NOTE = (
     "interpretation, feeling and next choice (including no change) by what was at stake, "
     "how long the gap has lasted, and how many expression groups went unanswered."
 )
-
-
 def _format_duration_cn(seconds: int | None) -> str:
     if seconds is None or seconds < 0:
         return "未知"
@@ -25,8 +21,6 @@ def _format_duration_cn(seconds: int | None) -> str:
         return f"{hours}小时{mins}分" if mins else f"{hours}小时"
     days, rem_hours = divmod(hours, 24)
     return f"{days}天{rem_hours}小时" if rem_hours else f"{days}天"
-
-
 def silence_observation(projection, *, anchor_event_ref, actor_ref):
     base_instruction = (
         '这次机会关注发送后的回应空缺；旧送达回执仅代表消息已送达且尚无新回复（不将猜测的线下状态当作客观世界事实）。'
@@ -53,8 +47,6 @@ def silence_observation(projection, *, anchor_event_ref, actor_ref):
         return {**base, 'status': 'unavailable'}
     observations = projection.message_observations
     actors = {o.actor for o in observations}
-    # This lane currently belongs to a private one-counterpart World. Never
-    # merge unrelated people or incomplete legacy identities into silence.
     if len(actors) != 1 or None in actors:
         return {**base, 'status': 'unavailable'}
     latest = max(observations, key=lambda o: o.world_revision)
@@ -64,8 +56,6 @@ def silence_observation(projection, *, anchor_event_ref, actor_ref):
     if incoming is None or incoming.logical_time > now:
         return {**base, 'status': 'unavailable'}
     groups = answerable_expression_anchors(projection, actor_ref=actor_ref, target=action.target)
-    # A delayed Beat from an expression begun before his reply is not a new
-    # contact after that reply. Group before applying the inbound boundary.
     groups = {key: first for key, first in groups.items()
               if first.world_revision > latest.world_revision}
     first = min(groups.values(), key=lambda e: e.world_revision, default=None)

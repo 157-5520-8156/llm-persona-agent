@@ -1,30 +1,20 @@
-"""Narrow audited-decision bridge for optional vision/transcription requests."""
-
 from __future__ import annotations
-
 import hashlib
 import json
 from typing import Protocol
-
 from .decision_proposal_authority import DecisionProposalAuthorityReader
 from .perception import PerceptionAcceptanceRuntime, PerceptionProposal
 from .perception_input_source import PerceptionInputSource
 from .schema_core import FrozenModel
 from .schemas import Observation, PerceptionAuthorizationBinding, ProjectionCursor
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 def perception_input_ref(*, proposal_id: str, change_id: str) -> str:
     return "proposal-audit-perception-input:" + _digest(
         {"proposal": proposal_id, "change": change_id}
     )
-
-
 class PerceptionAuthorizationResolver(Protocol):
     def resolve(
         self,
@@ -35,19 +25,13 @@ class PerceptionAuthorizationResolver(Protocol):
         target: str,
         logical_time: object,
     ) -> PerceptionAuthorizationBinding: ...
-
-
 class PerceptionProposalCompilerError(ValueError):
     pass
-
-
 class PerceptionProposalCompilation(FrozenModel):
     status: str
     source_proposal_id: str
     request_id: str | None = None
     action_id: str | None = None
-
-
 class PerceptionProposalCompiler:
     def __init__(
         self,
@@ -72,11 +56,9 @@ class PerceptionProposalCompiler:
             budget_account_id,
             budget_limit,
         )
-
     @property
     def ledger(self):
         return self._ledger
-
     def accept(
         self, *, world_id: str, cursor: ProjectionCursor, proposal_id: str, actor: str, source: str
     ) -> PerceptionProposalCompilation:
@@ -186,8 +168,6 @@ class PerceptionProposalCompiler:
             request_id=accepted.request_id,
             action_id=accepted.action_id,
         )
-
-
 __all__ = [
     "PerceptionAuthorizationResolver",
     "PerceptionProposalCompilation",

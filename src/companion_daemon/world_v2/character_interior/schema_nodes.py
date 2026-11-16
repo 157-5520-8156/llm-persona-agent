@@ -1,7 +1,4 @@
-"""Map JSON Schema child positions without interpreting literal JSON data."""
 from copy import deepcopy
-
-
 def map_schema_children(node, visit, *, union_visit=None):
     result = deepcopy(node)
     for key in ("properties", "patternProperties", "dependentSchemas"):

@@ -1,7 +1,4 @@
-"""An index of already-present typed result fields, not new fact authority."""
 from ..shared_string_view import unpack_shared_strings
-
-
 def personal_action_evidence(snapshot):
     if not isinstance(snapshot, dict):
         return None
@@ -11,7 +8,6 @@ def personal_action_evidence(snapshot):
     if not isinstance(materials, dict):
         return None
     found, seen = [], set()
-
     def visit(value, source_ref=None):
         if isinstance(value, list):
             for item in value:
@@ -30,7 +26,6 @@ def personal_action_evidence(snapshot):
             for item in value.values():
                 if isinstance(item, (dict, list)):
                     visit(item, ref)
-
     for key in ('recent_self_experiences', 'week_diary', 'remembered_material'):
         visit(materials.get(key))
     plans, seen_plans = [], set()

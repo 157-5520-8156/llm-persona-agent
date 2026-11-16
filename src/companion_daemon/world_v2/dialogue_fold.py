@@ -1,24 +1,16 @@
-"""Deterministic extractive folds for dialogue that would otherwise be dropped."""
-
 from __future__ import annotations
-
 import json
-
 from .present_prompt import (
     PRESENT_DIALOGUE_FOLD_CHUNK_ITEMS,
     PRESENT_DIALOGUE_FOLD_LINE_CHARACTERS,
     PRESENT_DIALOGUE_SEQUENCE_SCALE,
     PRESENT_DIALOGUE_SLICE_CHARACTERS,
 )
-
-
 def dialogue_fold_bucket(sequence: object) -> int | None:
     if not isinstance(sequence, int) or isinstance(sequence, bool) or sequence < 1:
         return None
     span = PRESENT_DIALOGUE_FOLD_CHUNK_ITEMS * PRESENT_DIALOGUE_SEQUENCE_SCALE
     return sequence // span
-
-
 def fold_dialogue_line(entry: dict[str, object]) -> str:
     speaker = entry.get("speaker")
     text = entry.get("text")
@@ -27,8 +19,6 @@ def fold_dialogue_line(entry: dict[str, object]) -> str:
     if len(body) > PRESENT_DIALOGUE_FOLD_LINE_CHARACTERS:
         body = body[:PRESENT_DIALOGUE_FOLD_LINE_CHARACTERS]
     return f"{label}: {body}"
-
-
 def _fold_chunk(entries: list[dict[str, object]]) -> dict[str, object]:
     ids = [
         item["dialogue_id"]
@@ -48,8 +38,6 @@ def _fold_chunk(entries: list[dict[str, object]]) -> dict[str, object]:
         chunk["from"] = occurred[0]
         chunk["to"] = occurred[-1]
     return chunk
-
-
 def _encoded_size(
     folds: list[dict[str, object]],
     verbatim: list[dict[str, object]],
@@ -61,8 +49,6 @@ def _encoded_size(
             separators=(",", ":"),
         )
     )
-
-
 def fold_dialogue_entries(
     entries: list[dict[str, object]],
     *,
@@ -99,8 +85,6 @@ def fold_dialogue_entries(
         folds.append(_fold_chunk(groups[0]))
         groups = groups[1:]
     return folds, [item for group in groups for item in group]
-
-
 __all__ = [
     "dialogue_fold_bucket",
     "fold_dialogue_entries",

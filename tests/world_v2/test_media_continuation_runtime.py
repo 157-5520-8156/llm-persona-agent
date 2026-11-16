@@ -1,11 +1,8 @@
 from __future__ import annotations
-
 from datetime import UTC, datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
-
 import pytest
-
 from companion_daemon.world_v2.accepted_ledger_batch import AcceptedLedgerBatchIssuer
 from companion_daemon.world_v2.action_pump import ActionPump
 from companion_daemon.world_v2.event_identity import domain_idempotency_key
@@ -37,20 +34,14 @@ from companion_daemon.world_v2.schemas import (
 )
 from companion_daemon.world_v2.sqlite_ledger import SQLiteWorldLedger
 from companion_daemon.world_v2.settlement import SettlementPlanner
-
-
 NOW = datetime(2026, 7, 16, 12, 0, tzinfo=UTC)
 WORLD = "world:media-continuation-test"
-
-
 def _cursor(projection) -> ProjectionCursor:
     return ProjectionCursor(
         world_revision=projection.world_revision,
         deliberation_revision=projection.deliberation_revision,
         ledger_sequence=projection.ledger_sequence,
     )
-
-
 def _event(*, event_type: str, event_id: str, payload: dict[str, object], cause: str) -> WorldEvent:
     return WorldEvent.from_payload(
         schema_version="world-v2.1", event_id=event_id, event_type=event_type,
@@ -63,8 +54,6 @@ def _event(*, event_type: str, event_id: str, payload: dict[str, object], cause:
         ),
         payload=payload,
     )
-
-
 async def _seed_settled_plan(*, ledger: SQLiteWorldLedger, store, monkeypatch) -> MediaPlan:
     monkeypatch.setattr(
         "companion_daemon.world_v2.reducers.require_provider_media_grant", lambda **_kwargs: object()
@@ -125,27 +114,21 @@ async def _seed_settled_plan(*, ledger: SQLiteWorldLedger, store, monkeypatch) -
         plan_payload_ref=plan_payload.payload_ref, plan_payload_hash=plan_payload.payload_hash,
         frozen_at=NOW,
     )
-
     class Planner:
         async def lookup(self, *, planning_request_id: str):
             assert planning_request_id == action.idempotency_key
             return None
-
         async def plan(self, *, opportunity: MediaOpportunity, planning_request_id: str):
             assert opportunity.opportunity_id == plan.opportunity_id
             assert planning_request_id == plan.planning_request_id
             return MediaPlanningResult(plan=plan, plan_payload=plan_payload)
-
     result = await MediaPlanningWorker(
         ledger=ledger, runtime=planning, planner=Planner(), owner_id="worker:planning"
     ).drain_once()
     assert result.status == "planned"
     return plan
-
-
 async def _deliver_action(*, ledger: SQLiteWorldLedger, action_id: str) -> None:
     planner = SettlementPlanner(world_id=WORLD)
-
     async def settle(result: ExternalObservation) -> None:
         before = ledger.project()
         trigger_id = f"trigger:settlement:{result.source}:{result.source_event_id}"
@@ -159,7 +142,6 @@ async def _deliver_action(*, ledger: SQLiteWorldLedger, action_id: str) -> None:
             plan.events, expected_cursor=_cursor(after),
             commit_id="commit:test:media-result-settlement:" + action_id,
         )
-
     class Executor:
         async def dispatch(self, action):
             return ProviderReceipt(
@@ -169,16 +151,12 @@ async def _deliver_action(*, ledger: SQLiteWorldLedger, action_id: str) -> None:
                 status="delivered", artifact_refs=(), cost_actual=0, received_at=NOW,
                 raw_payload_hash="sha256:" + "9" * 64,
             )
-
         async def lookup_result(self, action):
             return await self.dispatch(action)
-
     result = await ActionPump(
         ledger=ledger, executor=Executor(), settle=settle, owner_id="worker:test-action"
     ).drain_action(action_id)
     assert result.status == "settled"
-
-
 @pytest.mark.asyncio
 async def test_sqlite_restart_joins_proposal_then_accepts_once(monkeypatch, tmp_path) -> None:
     path = tmp_path / "media-continuation.sqlite3"
@@ -199,7 +177,6 @@ async def test_sqlite_restart_joins_proposal_then_accepts_once(monkeypatch, tmp_
     assert not any(item.kind == "media_render" for item in ledger.project().actions)
     ledger.close()
     store.close()
-
     reopened = SQLiteWorldLedger(path=path, world_id=WORLD, accepted_batch_issuer=issuer)
     reopened_store = SQLiteImmutableMediaPayloadStore(path=str(path), world_id=WORLD)
     resumed = MediaContinuationRuntime(
@@ -239,8 +216,6 @@ async def test_sqlite_restart_joins_proposal_then_accepts_once(monkeypatch, tmp_
     ).action_id == action.action_id
     reopened.close()
     reopened_store.close()
-
-
 @pytest.mark.asyncio
 async def test_direct_render_authorization_is_not_an_authority_bypass(monkeypatch, tmp_path) -> None:
     path = tmp_path / "media-continuation-direct.sqlite3"
@@ -259,8 +234,6 @@ async def test_direct_render_authorization_is_not_an_authority_bypass(monkeypatc
     assert not any(item.kind == "media_render" for item in ledger.project().actions)
     ledger.close()
     store.close()
-
-
 @pytest.mark.asyncio
 async def test_render_artifact_opens_and_accepts_inspection_after_sqlite_restart(
     monkeypatch, tmp_path
@@ -320,7 +293,6 @@ async def test_render_artifact_opens_and_accepts_inspection_after_sqlite_restart
     assert commit is not None
     ledger.close()
     store.close()
-
     reopened = SQLiteWorldLedger(path=path, world_id=WORLD, accepted_batch_issuer=issuer)
     reopened_store = SQLiteImmutableMediaPayloadStore(path=str(path), world_id=WORLD)
     resumed = MediaContinuationRuntime(
@@ -344,8 +316,6 @@ async def test_render_artifact_opens_and_accepts_inspection_after_sqlite_restart
     assert not projection.media_deliveries
     reopened.close()
     reopened_store.close()
-
-
 @pytest.mark.asyncio
 async def test_competing_acceptance_has_one_action_and_loser_joins(monkeypatch, tmp_path) -> None:
     path = tmp_path / "media-continuation-race.sqlite3"
@@ -367,20 +337,16 @@ async def test_competing_acceptance_has_one_action_and_loser_joins(monkeypatch, 
     )
     seed_ledger.close()
     seed_store.close()
-
     barrier = Barrier(2)
-
     def contender() -> tuple[str, str | None]:
         ledger = SQLiteWorldLedger(path=path, world_id=WORLD, accepted_batch_issuer=issuer)
         store = SQLiteImmutableMediaPayloadStore(path=str(path), world_id=WORLD)
         execution = MediaExecutionRuntime(ledger=ledger, sidecar=store)
         original = execution.prepare_render_authorization
-
         def synchronized(**kwargs):
             material = original(**kwargs)
             barrier.wait(timeout=5)
             return material
-
         execution.prepare_render_authorization = synchronized  # type: ignore[method-assign]
         runtime = MediaContinuationRuntime(
             ledger=ledger, execution=execution, batch_issuer=issuer
@@ -400,13 +366,11 @@ async def test_competing_acceptance_has_one_action_and_loser_joins(monkeypatch, 
         finally:
             ledger.close()
             store.close()
-
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = tuple(pool.map(lambda _index: contender(), range(2)))
     accepted_ids = tuple(action for status, action in results if status == "accepted")
     assert accepted_ids
     assert len(set(accepted_ids)) == 1
-
     joined_ledger = SQLiteWorldLedger(path=path, world_id=WORLD, accepted_batch_issuer=issuer)
     joined_store = SQLiteImmutableMediaPayloadStore(path=str(path), world_id=WORLD)
     joined = MediaContinuationRuntime(

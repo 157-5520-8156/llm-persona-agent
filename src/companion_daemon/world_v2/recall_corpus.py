@@ -1,21 +1,9 @@
-"""Compile ledger-derived Context domains into disposable recall documents.
-
-This module performs no summarization and assigns no behavioural meaning.  It
-only restores exact source text already exposed by trusted World read models,
-attaches the immutable event closure, and classifies storage form as episodic,
-semantic, or reflective.  Reflective material remains a defeasible private
-interpretation and can never become factual authority through retrieval.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime, timedelta
 import hashlib
 import json
 from collections.abc import Iterable
-
 from pydantic import Field
-
 from .context_capsule import FactRecallItem, HistoricalFactRecallItem
 from .fact_reducers import INSTALLED_FACT_PREDICATE_GUIDE
 from .life_content import RecentExperienceContextItem
@@ -39,21 +27,11 @@ from .schemas import (
     ThreadProjection,
 )
 from .world_life_context import BiographicalWorldContextItem, WorldLifeContextItem
-
-
-
-
 class AffectOpeningRecallItem(FrozenModel):
-    """One opening Affect image plus exact authority for its subject scope."""
-
     episode: AffectEpisodeProjection
     subject_refs: tuple[str, ...] = Field(min_length=1, max_length=8)
     subject_authority_refs: tuple[str, ...] = Field(min_length=1, max_length=8)
-
-
 class NpcIdentityRecallItem(FrozenModel):
-    """Public/shared NPC identity material, never the NPC's private interior."""
-
     npc_ref: str = Field(pattern=r"^npc:")
     descriptor: str = Field(min_length=1, max_length=4_000)
     descriptor_content_ref: str = Field(min_length=1)
@@ -62,11 +40,7 @@ class NpcIdentityRecallItem(FrozenModel):
     privacy_class: PrivacyClass
     bindings: tuple[RecallSourceBinding, ...] = Field(min_length=2, max_length=3)
     link_refs: tuple[str, ...] = ()
-
-
 class RecallCorpusSources(FrozenModel):
-    """The bounded, typed World views from which a recall sidecar is rebuilt."""
-
     recent_dialogue: tuple[RecentDialogueItem, ...] = ()
     relevant_facts: tuple[FactRecallItem, ...] = ()
     historical_facts: tuple[HistoricalFactRecallItem, ...] = ()
@@ -76,8 +50,6 @@ class RecallCorpusSources(FrozenModel):
     active_memory_candidates: tuple[MemoryRetrievalItem, ...] = ()
     affect_openings: tuple[AffectOpeningRecallItem, ...] = ()
     appraisals: tuple[AppraisalProjection, ...] = ()
-    # Exact interpretation basis for durable impressions, independent of the
-    # recent appraisal search window. These do not create extra search rows.
     reflection_appraisals: tuple[AppraisalProjection, ...] = ()
     memory_understandings: tuple[UnderstandingVersion, ...] = ()
     historical_memory_understandings: tuple[UnderstandingVersion, ...] = ()
@@ -85,11 +57,7 @@ class RecallCorpusSources(FrozenModel):
     npc_identities: tuple[NpcIdentityRecallItem, ...] = ()
     biographical_context: tuple[BiographicalWorldContextItem, ...] = ()
     authority_bindings: tuple[RecallSourceBinding, ...] = ()
-
-
 def required_recall_authority_refs(sources: RecallCorpusSources) -> frozenset[str]:
-    """Return only immutable event refs reachable from the bounded corpus."""
-
     refs: set[str] = set()
     for item in sources.recent_dialogue:
         refs.update(claim.authority_event_ref for claim in item.source_claims)
@@ -118,9 +86,6 @@ def required_recall_authority_refs(sources: RecallCorpusSources) -> frozenset[st
         refs.add(item.origin.accepted_event_ref)
         refs.update(ref.ref_id for ref in item.evidence_refs)
     for item in sources.private_impressions:
-        # Historical understanding is retained in the disposable index.
-        # RecallQuery.include_historical, not corpus construction, controls
-        # access to replaced readings; the ordinary live set stays unchanged.
         refs.update(item.source_refs)
         if item.origin is not None:
             refs.add(item.origin.accepted_event_ref)
@@ -140,20 +105,13 @@ def required_recall_authority_refs(sources: RecallCorpusSources) -> frozenset[st
             if arc.context_summary_ref is not None:
                 refs.add(arc.context_summary_ref)
     return frozenset(ref for ref in refs if ref)
-
-
 def select_recall_authority_bindings(
     *,
     sources: RecallCorpusSources,
     candidates: Iterable[RecallSourceBinding],
 ) -> tuple[RecallSourceBinding, ...]:
-    """Select the source closure without scaling with total ledger history."""
-
     required = required_recall_authority_refs(sources)
     return _canonical_bindings(tuple(binding for binding in candidates if binding.ref in required))
-
-
-# Conversation episodes (2026-10-22): one sitting, in order, bounded.
 _EPISODE_REF_PREFIX = "dialogue-episode:"
 _EPISODE_SESSION_GAP = timedelta(minutes=45)
 _EPISODE_MAX_LINES = 8
@@ -161,20 +119,14 @@ _EPISODE_MAX_BINDINGS = 16
 _EPISODE_LINE_CHARACTERS = 260
 _RECALL_EXCERPT_CHARACTERS = 1024
 _EPISODE_PRIVACY_RANK = {"public": 0, "shareable": 1, "personal": 2, "private": 3, "withhold": 4}
-
-
 def _episode_line(item: RecentDialogueItem) -> str:
     text = " ".join(item.text.split())
     if len(text) > _EPISODE_LINE_CHARACTERS:
         text = text[:_EPISODE_LINE_CHARACTERS - 1] + "…"
     return ("我：" if item.speaker == "companion" else "他：") + text
-
-
 def _document_id(*parts: str) -> str:
     encoded = json.dumps(parts, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return f"recall:{hashlib.sha256(encoded.encode()).hexdigest()}"
-
-
 def _canonical_bindings(
     values: tuple[RecallSourceBinding, ...],
 ) -> tuple[RecallSourceBinding, ...]:
@@ -197,17 +149,10 @@ def _canonical_bindings(
             ),
         )
     )
-
-
 def _subjects(*values: str) -> tuple[str, ...]:
     return tuple(sorted(set(value for value in values if value)))
-
-
 class RecallCorpusCompiler:
-    """Deep compiler for a source-closed hybrid recall corpus."""
-
     VERSION = "world-v2-recall-corpus.14"
-
     def __init__(
         self,
         *,
@@ -227,7 +172,6 @@ class RecallCorpusCompiler:
             self.VERSION = "world-v2-recall-corpus.15-situational-resonance"
         elif prehistory_parent_context:
             self.VERSION = "world-v2-recall-corpus.14-parent-context"
-
     def compile(
         self,
         *,
@@ -241,7 +185,6 @@ class RecallCorpusCompiler:
         authority = {item.ref: item for item in _canonical_bindings(sources.authority_bindings)}
         documents: list[RecallDocument] = []
         episode_lines: list[tuple[RecentDialogueItem, str, tuple[RecallSourceBinding, ...]]] = []
-
         for item in sources.recent_dialogue:
             if item.speaker == "companion":
                 speaker_ref = item.speaker_ref or actor_ref
@@ -305,11 +248,9 @@ class RecallCorpusCompiler:
                 )
             )
             episode_lines.append((item, speaker_ref, bindings))
-
         documents.extend(
             self._conversation_episode_documents(episode_lines, actor_ref=actor_ref)
         )
-
         facts_by_id = {item.fact_id: item for item in sources.relevant_facts}
         fact_memory_links: dict[str, set[str]] = {}
         for candidate in sources.active_memory_candidates:
@@ -377,7 +318,6 @@ class RecallCorpusCompiler:
                     accepted_fact=item if item.accepted_value_binding is not None else None,
                 )
             )
-
         for item in sources.historical_facts:
             bindings = _canonical_bindings(
                 (
@@ -431,7 +371,6 @@ class RecallCorpusCompiler:
                     accepted_fact=item if item.accepted_value_binding is not None else None,
                 )
             )
-
         historical_documents: dict[str, RecallDocument] = {}
         for candidate in sources.active_memory_candidates:
             for excerpt in candidate.source_excerpts:
@@ -461,18 +400,10 @@ class RecallCorpusCompiler:
                         ref=edge.authority.event_ref, source_world_revision=edge.authority.world_revision,
                         immutable_hash=edge.authority.payload_hash,
                     ) for edge in historical.story.relations if edge.authority is not None))))
-                # Both proofs must be reachable in this pinned corpus. The
-                # archive contributes identity labels, never additional text.
                 if not all(authority.get(binding.ref) == binding for binding in bindings):
                     continue
                 assert excerpt.text is not None
-                # Recover full text only from the typed record privately
-                # attached by MemoryRetrievalCompiler after its exact source,
-                # archive, owner and active-candidate proofs. Recheck its
-                # content identity here so a hand-built excerpt/private attr
-                # cannot introduce alternate index prose.
                 from .prehistory_memory_source import prehistory_record_content_hash as prehistory_record_digest
-
                 source_record = excerpt._recall_source_record
                 full_text = excerpt.text
                 if (
@@ -502,9 +433,6 @@ class RecallCorpusCompiler:
                         memory_kind="episodic", source_item_ref=window_ref,
                         source_slice="active_memory_candidates", bindings=bindings,
                         text=text,
-                        # Full prehistory bytes stay in this local, source-bound
-                        # index compiler. Each document carries only one exact
-                        # bounded window and already-retained identity labels.
                         retrieval_text=(
                             text + "\n" + "\n".join(pre_meta_parts)
                             if pre_meta_parts
@@ -531,7 +459,6 @@ class RecallCorpusCompiler:
                         })
                     historical_documents[document.document_id] = document
         documents.extend(historical_documents.values())
-
         experiences_by_id = {item.experience_id: item for item in sources.recent_experiences}
         experience_memory_links: dict[str, set[str]] = {}
         for candidate in sources.active_memory_candidates:
@@ -738,7 +665,6 @@ class RecallCorpusCompiler:
                     privacy_class=item.privacy_class,
                 )
             )
-
         for item in sources.npc_identities:
             bindings = _canonical_bindings(item.bindings)
             if not all(authority.get(binding.ref) == binding for binding in bindings):
@@ -765,7 +691,6 @@ class RecallCorpusCompiler:
                     privacy_class=item.privacy_class,
                 )
             )
-
         for item in sources.biographical_context:
             item_bindings_by_ref = {
                 binding.authority_event_ref: self._prefer_exact_binding(
@@ -849,7 +774,6 @@ class RecallCorpusCompiler:
                         privacy_class=item.privacy_class,
                     )
                 )
-
         dialogue_by_ref: dict[str, RecentDialogueItem] = {}
         for item in sources.recent_dialogue:
             dialogue_by_ref[item.dialogue_id] = item
@@ -903,7 +827,6 @@ class RecallCorpusCompiler:
                     privacy_class=item.values.privacy_class,
                 )
             )
-
         meanings: dict[str, tuple[AppraisalProjection, AppraisalHypothesis]] = {}
         for appraisal in (*sources.appraisals, *sources.reflection_appraisals):
             for hypothesis in appraisal.hypotheses:
@@ -911,7 +834,6 @@ class RecallCorpusCompiler:
                     appraisal,
                     hypothesis,
                 )
-
         for item in sources.affect_openings:
             episode = item.episode
             if not set(item.subject_refs).issubset(subject_refs):
@@ -922,9 +844,6 @@ class RecallCorpusCompiler:
                 *item.subject_authority_refs,
             }
             if len(refs) > 16:
-                # A partial evidence set would make the emotional association
-                # look better grounded than it is. Oversized episodes simply
-                # remain available in the live Affect projection.
                 continue
             bindings = self._bindings_for_refs(refs, authority)
             if bindings is None:
@@ -984,16 +903,12 @@ class RecallCorpusCompiler:
                     interpretation_scope="remembered_feeling_not_current_mood",
                 )
             )
-
         for item in sources.appraisals:
             refs = {
                 item.origin.accepted_event_ref,
                 *(ref.ref_id for ref in item.evidence_refs),
             }
             if len(refs) > 16:
-                # RecallDocument intentionally has a small complete-source
-                # envelope. Never truncate a legal appraisal's evidence and
-                # accidentally upgrade a partial interpretation.
                 continue
             bindings = self._bindings_for_refs(refs, authority)
             if bindings is None:
@@ -1033,7 +948,6 @@ class RecallCorpusCompiler:
                     authority="defeasible_interpretation",
                 )
             )
-
         impression_ids_by_event = {
             item.origin.accepted_event_ref: item.impression_id
             for item in sources.private_impressions if item.origin is not None
@@ -1071,17 +985,12 @@ class RecallCorpusCompiler:
                     text=text,
                     actor_ref=actor_ref,
                     subject_refs=_subjects(item.subject_ref),
-                    # Selected impression-source associations are not proof
-                    # of replacement. Shared subjects/appraisals alone do not
-                    # link unrelated understandings.
                     link_refs=(
                         *item.interpretation_refs, item.expiry_condition,
                         f"private-impression:{item.impression_id}",
                         *(f"private-impression:{impression_ids_by_event[ref]}"
                           for ref in item.source_refs if ref in impression_ids_by_event),
                     ),
-                    # An inherited first_seen dates the underlying concern;
-                    # last_supported dates this particular authored wording.
                     occurred_from=item.last_supported,
                     occurred_to=item.last_supported,
                     valid_from=item.last_supported,
@@ -1094,7 +1003,6 @@ class RecallCorpusCompiler:
                     ),
                 )
             )
-
         for item in (*sources.memory_understandings, *sources.historical_memory_understandings):
             if item.actor_ref != actor_ref:
                 continue
@@ -1122,7 +1030,6 @@ class RecallCorpusCompiler:
         if any(item.source_world_revision > cursor.world_revision for item in ordered):
             raise ValueError("recall corpus contains future source authority")
         return ordered
-
     @staticmethod
     def _bindings_for_refs(
         refs: set[str],
@@ -1131,7 +1038,6 @@ class RecallCorpusCompiler:
         if not refs or not refs.issubset(authority):
             return None
         return _canonical_bindings(tuple(authority[ref] for ref in refs))
-
     @staticmethod
     def _prefer_binding(
         *,
@@ -1147,7 +1053,6 @@ class RecallCorpusCompiler:
         ):
             raise ValueError("recall source disagrees with committed event authority")
         return exact
-
     @classmethod
     def _prefer_exact_binding(
         cls,
@@ -1162,23 +1067,12 @@ class RecallCorpusCompiler:
         ):
             raise ValueError("recall source has the wrong authority type")
         return binding
-
     def _conversation_episode_documents(
         self,
         lines: list[tuple[RecentDialogueItem, str, tuple[RecallSourceBinding, ...]]],
         *,
         actor_ref: str,
     ) -> list[RecallDocument]:
-        """Keep a conversation together as one remembered exchange.
-
-        Single utterances stay indexed for deliberate search, but a person
-        remembers "that evening he told me his friends stood him up on Qixi and
-        I said ..." as one episode, not "哈哈哈" on its own.  Lines from one
-        sitting (gaps under 45 minutes) are grouped in order into windows of up
-        to eight lines, sixteen source bindings and the final excerpt budget.
-        The text is the exact exchange; nothing is summarised, interpreted or invented.
-        """
-
         ordered = sorted(lines, key=lambda row: (row[0].occurred_at, row[0].sequence, row[0].dialogue_id))
         episode_max_lines = 24 if self._situational_resonance else _EPISODE_MAX_LINES
         episode_max_bindings = 32 if self._situational_resonance else _EPISODE_MAX_BINDINGS
@@ -1205,8 +1099,6 @@ class RecallCorpusCompiler:
                 windows.append((first_new_id, current))
                 if gap >= _EPISODE_SESSION_GAP:
                     last_counterpart = None
-                # Carry one actual counterpart line when her replies continue
-                # into another window, retaining both context and source proof.
                 carry = last_counterpart if item.speaker != "counterpart" else None
                 current = [carry] if carry is not None else []
                 bound = {(b.source_kind, b.ref) for _i, _r, bindings in current for b in bindings}
@@ -1221,12 +1113,9 @@ class RecallCorpusCompiler:
             bound |= identities
         if current:
             windows.append((first_new_id, current))
-
         documents: list[RecallDocument] = []
         for first_new_id, window in windows:
             if not any(item.speaker == "counterpart" for item, _r, _b in window):
-                # Her solitary session stays single records; a lone counterpart
-                # message remains an episode.
                 continue
             if not any(
                 any(ch.isalnum() or "\u4e00" <= ch <= "\u9fff" for ch in item.text)
@@ -1248,7 +1137,6 @@ class RecallCorpusCompiler:
                     text=body,
                     max_text_characters=episode_max_chars,
                     actor_ref=actor_ref,
-                    # She was party to every exchange she remembers.
                     subject_refs=_subjects(actor_ref, *(speaker_ref for _i, speaker_ref, _b in window)),
                     link_refs=tuple(dict.fromkeys(
                         claim.authority_event_ref
@@ -1263,7 +1151,6 @@ class RecallCorpusCompiler:
                 )
             )
         return documents
-
     def _document(
         self, *,
         memory_kind: str,
@@ -1292,15 +1179,11 @@ class RecallCorpusCompiler:
         source_window_start: int | None = None,
         context_only: bool = False,
     ) -> RecallDocument:
-        # All current proof checks in compile() precede this pure material seam.
-        # Include every input, including nested story/source metadata and timezone
-        # representation, so no cross-cursor authority or presentation is guessed.
         inputs = tuple((name, value) for name, value in locals().items() if name != "self")
         return self._materials.materialize(
             (actor_ref, source_slice, source_item_ref, source_window_start), inputs,
             lambda: self._build_document(**dict(inputs)),
         )
-
     @staticmethod
     def _build_document(
         *, memory_kind, source_item_ref, source_slice, bindings, text, max_text_characters, retrieval_text,
@@ -1323,12 +1206,7 @@ class RecallCorpusCompiler:
             source_bindings=canonical,
             context_only=context_only,
             source_world_revision=max(item.source_world_revision for item in canonical),
-            # Recall exposes a source-bound excerpt, not an unbounded payload
-            # archive.  The immutable binding still points to the complete
-            # authority while this prefix keeps the replay audit compact.
             text=text[:max_text_characters],
-            # Parent records never enter search or embedding. Retaining a
-            # second copy of their full text needlessly fills receipt budgets.
             retrieval_text=(retrieval_text[:4_096] if retrieval_text is not None and not context_only else None),
             actor_ref=actor_ref,
             subject_refs=_subjects(*subject_refs),
@@ -1355,8 +1233,6 @@ class RecallCorpusCompiler:
             settled_life_json=settled_life.model_dump_json() if settled_life is not None else None,
             source_window_start=source_window_start,
         ))
-
-
 __all__ = [
     "AffectOpeningRecallItem",
     "NpcIdentityRecallItem",

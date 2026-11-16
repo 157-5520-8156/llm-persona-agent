@@ -1,20 +1,15 @@
 """Source-bound, non-mutating tool request and result authority.
-
 This module deliberately does not expose a general write-tool abstraction.
 One accepted request creates exactly one ``read_only_tool`` Action; a terminal
 provider result becomes a ``ToolResultAccepted`` projection only when it is
 bound to that Action and to an immutable result sidecar descriptor.
 """
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
 from typing import Protocol
-
 from pydantic import Field
-
 from .event_identity import domain_idempotency_key
 from .schema_core import FrozenModel
 from .schemas import (
@@ -29,24 +24,14 @@ from .schemas import (
     WorldEvent,
 )
 from .read_only_tool_authorization import require_read_only_tool_authorization
-
-
 READ_ONLY_TOOL_CONTRACT_VERSION = "read-only-tool.1"
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 def external_result_trigger_id(*, world_id: str, result_id: str) -> str:
     return "trigger:external-result:" + _digest({"world_id": world_id, "result_id": result_id})
-
-
 class ReadOnlyToolProposal(FrozenModel):
-    """A structured proposal whose source is one committed observation/event."""
-
     proposal_id: str = Field(min_length=1)
     source_event_ref: str = Field(min_length=1)
     source_world_revision: int = Field(ge=0)
@@ -58,7 +43,6 @@ class ReadOnlyToolProposal(FrozenModel):
     budget_account_id: str = Field(min_length=1)
     budget_limit: int = Field(ge=0)
     authorization: ReadOnlyToolAuthorizationBinding
-
     @property
     def request_id(self) -> str:
         return "tool-request:" + _digest(
@@ -69,30 +53,18 @@ class ReadOnlyToolProposal(FrozenModel):
                 "query_hash": self.query_hash,
             }
         )
-
     @property
     def action_id(self) -> str:
         return "action:read-only-tool:" + _digest({"request_id": self.request_id})
-
-
 class ToolRequestAcceptedPayload(FrozenModel):
     request: ReadOnlyToolRequestProjection
-
-
 class ToolResultAcceptedPayload(FrozenModel):
     result: ToolResultProjection
-
-
 class ReadOnlyToolAcceptanceError(ValueError):
     pass
-
-
 class ReadOnlyToolAcceptanceRuntime:
-    """Accept a source-bound read-only request in one reservation/action UoW."""
-
     def __init__(self, *, ledger) -> None:
         self._ledger = ledger
-
     def accept(
         self,
         *,
@@ -201,7 +173,6 @@ class ReadOnlyToolAcceptanceRuntime:
                 {"cursor": cursor.model_dump(mode="json"), "request": request.request_id}
             ),
         )
-
     @staticmethod
     def _cursor(projection) -> ProjectionCursor:
         return ProjectionCursor(
@@ -209,8 +180,6 @@ class ReadOnlyToolAcceptanceRuntime:
             deliberation_revision=projection.deliberation_revision,
             ledger_sequence=projection.ledger_sequence,
         )
-
-
 def accepted_tool_result_events(
     *,
     world_id: str,
@@ -219,15 +188,6 @@ def accepted_tool_result_events(
     request: ReadOnlyToolRequestProjection,
     accepted_event_ref: str,
 ) -> tuple[tuple[str, str, dict[str, object]], ...]:
-    """Derive the accepted immutable result projection.
-
-    The helper has no ledger access: settlement supplies the exact accepted
-    receipt event and the reducer repeats all source bindings before projecting
-    the effect.  The former independent ``external_result_deliberation`` author
-    is retired; CharacterInterior may consume the accepted result through its
-    ordinary sourced context instead of opening a worker-less side lane.
-    """
-
     if result.status != "delivered" or result.result_ref is None or result.result_hash is None:
         return ()
     if result.action_id != request.action_id:
@@ -247,26 +207,13 @@ def accepted_tool_result_events(
     return (
         ("ToolResultAccepted", "tool-result", {"result": tool_result.model_dump(mode="json")}),
     )
-
-
 class ToolQueryReader(Protocol):
     async def resolve(self, action: Action) -> tuple[str, str, str, str]: ...
-
-
-class ReadOnlyToolProvider(Protocol):
-    provider: str
-
-    async def execute(
-        self, *, target: str, tool_name: str, query_ref: str, query_hash: str, body: str, idempotency_key: str
-    ) -> tuple[str, str, str, int]: ...
-
-
 __all__ = [
     "READ_ONLY_TOOL_CONTRACT_VERSION",
     "ReadOnlyToolAcceptanceError",
     "ReadOnlyToolAcceptanceRuntime",
     "ReadOnlyToolProposal",
-    "ReadOnlyToolProvider",
     "ToolQueryReader",
     "ToolRequestAcceptedPayload",
     "ToolResultAcceptedPayload",

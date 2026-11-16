@@ -1,11 +1,7 @@
-"""Advertise canonical action-specific shapes; keep stored draft parsing unchanged."""
-
 from copy import deepcopy
 from datetime import timedelta
 from zoneinfo import ZoneInfo
 from .world_outlook import WorldOutlookDraft
-
-
 def outlook_author_schema(*, basis_refs=None, npc_privacy_floors=(), prior_opportunities=(), now=None,
                           rolling_planning=False, prior_threads=(), identity=None, preparation=None, history_offer=None,
                           new_opportunity_ids=None, story_planning=False, world_changes=(),
@@ -108,8 +104,6 @@ def outlook_author_schema(*, basis_refs=None, npc_privacy_floors=(), prior_oppor
                                 "properties": {key: {"const": due[key]} for key in ("planning_key", "supersedes_occurrence_ref")}}}}}}}
                 for due in preparation["due"]]
     else:
-        # Old pinned dialects must not advertise capabilities they never offered,
-        # or pay the input cost of the rolling schema.
         schema["properties"].pop("long_term")
         schema["$defs"].pop("OutlookStage")
         schema["$defs"].pop("PlanningPhase")
@@ -133,14 +127,11 @@ def outlook_author_schema(*, basis_refs=None, npc_privacy_floors=(), prior_oppor
         properties = {"kind": {"const": kind, "type": "string"},
                       **{key: fields[key] for key in (*common, *extra)}}
         for key in required:
-            # Required type-specific values cannot be null. Old persisted
-            # models keep their existing null/default compatibility rules.
             definition = properties[key]
             properties[key] = next(option for option in definition["anyOf"] if option.get("type") != "null")
         if "participant_npc_refs" in properties:
             properties["participant_npc_refs"] = {**properties["participant_npc_refs"], "uniqueItems": True}
         if kind == "planning":
-            # World planning carries its own title/detail/event_text; text is optional and derived if omitted.
             required_fields = ["kind", *required]
         else:
             properties["text"] = next(option for option in properties["text"]["anyOf"] if option.get("type") != "null") if "anyOf" in properties["text"] else properties["text"]
@@ -183,8 +174,6 @@ def outlook_author_schema(*, basis_refs=None, npc_privacy_floors=(), prior_oppor
         })
     prior_opportunities = tuple(n for n in prior_opportunities if now is None or n.closes_at > now)
     if prior_opportunities:
-        # Old basis is legal only for an entire unchanged prior node. Do not
-        # grant its historical authority to new or edited opportunities.
         schema["$defs"]["OutlookOpportunity"] = {"anyOf": [
             opportunity,
             ({"type": "object", "additionalProperties": False,
@@ -201,24 +190,16 @@ def outlook_author_schema(*, basis_refs=None, npc_privacy_floors=(), prior_oppor
         {"required": ["ready_statuses"], "properties": {"ready_statuses": {"minItems": 1}}},
         {"required": ["unchanged_token"], "properties": {"unchanged_token": {"type": "string"}}},
     ]
-    # Pydantic's display titles/defaults are annotation only. Keeping the
-    # actual fields, types and constraints makes the richer schema affordable.
     def without_annotations(value):
         if isinstance(value, dict):
-            # Enum/const contain literal authored data, not schema nodes.
-            # In particular, a prior timetable's title is a required value.
             return {key: child if key in {"enum", "const"} else without_annotations(child) for key, child in value.items()
                     if not (key == "default" or key == "title" and isinstance(child, str))}
         if isinstance(value, list):
             return [without_annotations(child) for child in value]
         return value
-
     return without_annotations(schema)
-
-
 def outlook_result_tool(draft_schema, *, allow_keep=True, json_object=False, retained_changes=False,
                         keep_review_deadline=None):
-    """Native object-root carrier for the same two canonical result shapes."""
     schema = deepcopy(draft_schema)
     definitions = schema.pop("$defs")
     tool = {"type": "function", "function": {"name": "world_outlook_v6",
@@ -243,16 +224,12 @@ def outlook_result_tool(draft_schema, *, allow_keep=True, json_object=False, ret
         parameters['allOf'][0]['then']['required'].append('change_responses')
         parameters['allOf'][0]['else']['not']['anyOf'].append({'required': ['change_responses']})
     if not allow_keep:
-        # Missing coverage already requires a revision. Do not advertise the
-        # keep-only fields and rely on a conditional schema to forbid them.
         parameters = tool["function"]["parameters"]
         parameters["properties"].pop("review_at")
         parameters["properties"].pop("reason")
         parameters["required"] = ["decision", "draft"]
         parameters.pop("allOf")
     elif json_object:
-        # Same accepted objects, but each JSON branch shows only its own fields.
-        # Native callers retain the original object-root carrier and saved ABI.
         parameters = tool["function"]["parameters"]
         fields = parameters["properties"]
         tool["function"]["parameters"] = {"$defs": definitions, "oneOf": [

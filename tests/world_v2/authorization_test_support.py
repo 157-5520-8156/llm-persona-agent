@@ -1,12 +1,7 @@
-"""Small, explicit factory for enforcement-grade authorization test ledgers."""
-
 from __future__ import annotations
-
 from datetime import datetime, timedelta
 import json
-
 from nacl.signing import SigningKey
-
 from companion_daemon.world_v2.actor_authority_events import (
     ROOT_KEYSET_DIGEST,
     actor_authority_mutation_hash,
@@ -25,13 +20,7 @@ from companion_daemon.world_v2.authorization_events import (
 from companion_daemon.world_v2.event_identity import domain_idempotency_key
 from companion_daemon.world_v2.ledger import WorldLedger
 from companion_daemon.world_v2.schemas import WorldEvent
-
-
-# Matches the deliberately installed insecure development root used by the
-# World v2 authorization contract tests.
 ROOT_KEY = SigningKey(bytes.fromhex("11" * 32))
-
-
 def enforcement_tool_ledger(
     monkeypatch,
     *,
@@ -44,8 +33,6 @@ def enforcement_tool_ledger(
     action_scope: str = "read_only_tool",
     data_scope: str = "data:location",
 ) -> tuple[WorldLedger, dict[str, object]]:
-    """Build a replayable ledger with exact active tool authorization sources."""
-
     monkeypatch.setenv("WORLD_V2_ENABLE_INSECURE_TEST_ROOT", "1")
     user_authority = "authority:user:test"
     operator_authority = "authority:operator:test"
@@ -165,8 +152,6 @@ def enforcement_tool_ledger(
         "privacy_policy_id": "privacy:tool",
         "privacy_policy_revision": 1,
     }
-
-
 def _actor_bootstrap(world_id, now, authority_id, principal, kind, operations, transition):
     payload = {
         "world_id": world_id,
@@ -192,8 +177,6 @@ def _actor_bootstrap(world_id, now, authority_id, principal, kind, operations, t
     }
     payload["root_proof"]["signed_mutation_hash"] = actor_authority_mutation_hash(payload)
     return payload
-
-
 def _authorization_mutation(
     world_id, now, domain, entity_id, after, authority_id, principal, transition
 ):
@@ -237,8 +220,6 @@ def _authorization_mutation(
     payload["principal_action_evidence"]["scope_hash"] = authorization_scope_hash(domain, after)
     payload["principal_action_evidence"]["intent_hash"] = authorization_intent_hash(domain, payload)
     return payload
-
-
 def _proof(transition):
     return {
         "keyset_version": "deployment-root-keyset.1",
@@ -248,8 +229,6 @@ def _proof(transition):
         "signed_mutation_hash": "0" * 64,
         "signature_hex": "0" * 128,
     }
-
-
 def _commit(ledger, world_id, now, event_id, event_type, payload):
     if event_type.startswith("ActorAuthority"):
         digest = actor_authority_mutation_hash(json.loads(json.dumps(payload)))

@@ -1,13 +1,8 @@
-"""USGS Earthquake Hazards Program GeoJSON source adapter."""
-
 from __future__ import annotations
-
 from datetime import UTC, datetime
 import json
 from typing import Any
-
 import httpx
-
 from ._source_http import fetch_source_bytes
 from .contracts import (
     ExternalSignalPlace,
@@ -16,18 +11,11 @@ from .contracts import (
     ExternalSignalSourcePage,
     SourceCursor,
 )
-
-
 USGS_ALL_HOUR_URL = "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_hour.geojson"
 USGS_ALL_DAY_URL = "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_day.geojson"
 _ALLOWED_FEED_URLS = frozenset({USGS_ALL_HOUR_URL, USGS_ALL_DAY_URL})
-
-
 class UsgsEarthquakeGeoJsonAdapter:
-    """Acquire one fixed USGS summary feed without assigning World truth."""
-
     source_id = "usgs.earthquake.global.v1"
-
     def __init__(
         self,
         *,
@@ -38,7 +26,6 @@ class UsgsEarthquakeGeoJsonAdapter:
             raise ValueError("USGS feed URL is not in the exact endpoint allowlist")
         self._http_client = http_client
         self._feed_url = feed_url
-
     async def fetch(
         self,
         *,
@@ -87,8 +74,6 @@ class UsgsEarthquakeGeoJsonAdapter:
             parser_rejected_item_count=rejected,
             parser_failure_codes=("usgs_feature_malformed",) if rejected else (),
         )
-
-
 def _source_item(value: Any, *, feed_url: str) -> ExternalSignalSourceItem:
     if not isinstance(value, dict) or value.get("type") != "Feature":
         raise ValueError("USGS feature is invalid")
@@ -138,14 +123,10 @@ def _source_item(value: Any, *, feed_url: str) -> ExternalSignalSourceItem:
             source_provided_certainty=status,
         ),
     )
-
-
 def _required_text(value: object) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError("USGS text field is missing")
     return value.strip()
-
-
 def _coordinate(value: object, *, minimum: float, maximum: float) -> float:
     if not isinstance(value, int | float) or isinstance(value, bool):
         raise ValueError("USGS coordinate is invalid")
@@ -153,14 +134,10 @@ def _coordinate(value: object, *, minimum: float, maximum: float) -> float:
     if coordinate < minimum or coordinate > maximum:
         raise ValueError("USGS coordinate is out of range")
     return coordinate
-
-
 def _epoch_milliseconds(value: object) -> datetime:
     if not isinstance(value, int | float) or isinstance(value, bool):
         raise ValueError("USGS timestamp is invalid")
     return datetime.fromtimestamp(float(value) / 1_000, tz=UTC)
-
-
 __all__ = [
     "USGS_ALL_DAY_URL",
     "USGS_ALL_HOUR_URL",

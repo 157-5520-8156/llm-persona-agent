@@ -1,18 +1,13 @@
-"""Bounded multi-source choice by the same CharacterInterior; no substitute author."""
 from __future__ import annotations
-
 import json
 from .character_interior.life_memory import _memory_opportunity, _decision_payload, _memory_retention_capability
 from .character_interior.purpose_context import InteriorPurposeContext
 from .fact_memory_draft import FactMemoryDraftTechnicalFailure, materialize_fact_memory_draft
 from .prehistory_memory_source import prehistory_memory_reading
-
 PURPOSE = 'prehistory_memory_batch'
 CONTRACT = 'character-interior-prehistory-memory-batch.1'
 MAX_BATCH_SIZE = 8
 MAX_BATCH_TEXT_CHARACTERS = 7200
-
-
 def batch_opportunity(*, world_id, rows, archive, cursor, attempt_ordinal=1):
     if type(attempt_ordinal) is not int or not 1 <= attempt_ordinal <= 3:
         raise ValueError("historical batch retry ordinal is invalid")
@@ -44,8 +39,6 @@ def batch_opportunity(*, world_id, rows, archive, cursor, attempt_ordinal=1):
         context=InteriorPurposeContext(inner_turn_ref='prehistory-batch:' + rows[0].accepted_event_ref,
             trigger_ref=rows[0].accepted_event_ref, cursor=cursor, logical_time=rows[0].accepted_at,
             source_refs=source_refs), capability_payload=capability)
-
-
 def batch_opportunity_from_refs(*, world_id, projection, source_refs, cursor, attempt_ordinal=1):
     rows = tuple(r for r in projection.prehistory_records if r.accepted_event_ref in source_refs)
     if not rows:
@@ -58,8 +51,6 @@ def batch_opportunity_from_refs(*, world_id, projection, source_refs, cursor, at
     if opportunity.source_refs != tuple(source_refs):
         raise ValueError('historical batch source closure differs from its import')
     return opportunity
-
-
 def parse_batch_choices(payload, offered_ids):
     value = {k: v for k, v in payload.items() if k != 'contract'}
     if set(value) != {'choices'} or not isinstance(value['choices'], list) or len(value['choices']) > MAX_BATCH_SIZE:
@@ -71,22 +62,15 @@ def parse_batch_choices(payload, offered_ids):
         ref, decision = item['source_id'], item['retention']
         if not isinstance(ref, str) or ref not in offered_ids or ref in choices or not isinstance(decision, dict):
             raise ValueError('batch retention source is unoffered, duplicate or malformed')
-        # Provider strict schemas use nullable siblings; null conveys no choice.
         decision = {key: val for key, val in decision.items() if val is not None}
         choices[ref] = materialize_fact_memory_draft(json.dumps(decision))
     return choices
-
-
 def batch_drafts(result, opportunity):
     payload = _decision_payload(result=result, opportunity=opportunity, purpose=PURPOSE,
         technical_failure=FactMemoryDraftTechnicalFailure)
     return parse_batch_choices(payload, frozenset(opportunity.capability_manifest.payload['source_ids']))
-
-
 def validate_batch_payload(payload, offered_tokens):
     parse_batch_choices(payload, offered_tokens)
-
-
 def batch_tool_contract(*, capability_payload, source_refs, recall_allowed):
     from pydantic import BaseModel, ConfigDict, Field, create_model
     from .character_interior.structured_role import _MemoryRetentionPayload

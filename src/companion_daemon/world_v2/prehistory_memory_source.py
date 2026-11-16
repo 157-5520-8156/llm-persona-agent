@@ -1,15 +1,7 @@
-"""Exact historical source proof for the existing MemoryCandidate authority.
-
-This module neither selects memories nor grants access to an archive. The
-retrieval compiler calls it only after candidate status/privacy selection.
-"""
 from __future__ import annotations
-
 from datetime import datetime
 from typing import TYPE_CHECKING, Literal
-
 from pydantic import Field, model_validator
-
 from .character_prehistory import (
     HistoricalEntity,
     PrehistoryArchiveProjection,
@@ -26,11 +18,7 @@ from .story_episode import EpisodeMembershipReading
 from .prehistory_story import CompactStoryMemoryReading, StoryMemoryReading, story_memory_reading
 if TYPE_CHECKING:
     from .schemas import CommittedWorldEventRef, MemorySourceBinding
-
-
 class PrehistoryMemoryReading(FrozenModel):
-    """Historical scope, without a second unbounded copy of the source text."""
-
     episodes: tuple[EpisodeMembershipReading, ...] = Field(default=(), max_length=32, exclude_if=lambda v: not v)
     story: StoryMemoryReading | CompactStoryMemoryReading | None = Field(default=None, exclude_if=lambda value: value is None)
     actor_ref: str = Field(min_length=1, max_length=256)
@@ -46,7 +34,6 @@ class PrehistoryMemoryReading(FrozenModel):
     archive_event_ref: str = Field(min_length=1, max_length=256)
     archive_world_revision: int = Field(ge=1)
     archive_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
     @model_validator(mode="after")
     def historical_scope_is_closed(self):
         for value in (self.occurred_from, self.occurred_until, self.world_started_at):
@@ -59,37 +46,26 @@ class PrehistoryMemoryReading(FrozenModel):
         if entity_refs != expected_refs or len(entity_refs) != len(self.entities):
             raise ValueError("prehistory memory must expose only exact referenced historical identities")
         return self
-
-
 @immutable_value_cache(maxsize=2048)
 def prehistory_record_content_hash(record: PrehistoryRecord) -> str:
     return digest(record)
-
-
 @immutable_value_cache(maxsize=128)
 def _manifest_hash(manifest: PrehistoryArchiveManifest) -> str:
     return digest(manifest)
-
-
 @immutable_value_cache(maxsize=2048)
 def _record_payload_hash(row: PrehistoryRecordProjection) -> str:
     return digest(PrehistoryRecordImportedPayload(
         archive_id=row.archive_id, archive_manifest_hash=row.archive_manifest_hash,
         record=row.record,
     ))
-
-
 @immutable_value_cache(maxsize=128)
 def _archive_payload_hash(archive: PrehistoryArchiveProjection) -> str:
     return digest(archive.model_dump(mode="json", exclude={
         "accepted_event_ref", "accepted_world_revision", "accepted_payload_hash", "accepted_at",
     }))
-
-
 @immutable_value_cache(maxsize=2048)
 def prehistory_memory_binding(record: PrehistoryRecordProjection) -> MemorySourceBinding:
     from .schemas import MemorySourceBinding
-
     return MemorySourceBinding(
         source_kind="prehistory", source_id=record.record.record_id,
         source_entity_revision=1, authority_event_ref=record.accepted_event_ref,
@@ -97,8 +73,6 @@ def prehistory_memory_binding(record: PrehistoryRecordProjection) -> MemorySourc
         authority_payload_hash=record.accepted_payload_hash,
         source_values_hash=prehistory_record_content_hash(record.record),
     )
-
-
 def resolve_prehistory_memory_source(
     binding: MemorySourceBinding,
     *,
@@ -115,8 +89,6 @@ def resolve_prehistory_memory_source(
             binding, records=records, archives=archives, committed_events=committed_events,
         ),
     )
-
-
 def _resolve_prehistory_memory_source(
     binding: MemorySourceBinding,
     *,
@@ -124,7 +96,6 @@ def _resolve_prehistory_memory_source(
     archives: tuple[PrehistoryArchiveProjection, ...],
     committed_events: tuple[CommittedWorldEventRef, ...],
 ) -> tuple[PrehistoryRecordProjection, PrehistoryArchiveProjection]:
-    """Require the reviewed manifest and its exact separately committed record."""
     row = lookup_first(records, "record.record_id", binding.source_id)
     if row is None or binding != prehistory_memory_binding(row):
         raise ValueError("memory source does not resolve exact prehistory authority")
@@ -139,9 +110,6 @@ def _resolve_prehistory_memory_source(
                         predicate=lambda pin: pin.record_hash == binding.source_values_hash) is None
     ):
         raise ValueError("prehistory memory source lost its reviewed archive")
-    # Cache only pure hashes of fully immutable values. Source presence, actor,
-    # privacy/candidate eligibility and the current committed event closure are
-    # still checked on every read; a prior successful read grants no authority.
     if _record_payload_hash(row) != row.accepted_payload_hash or _archive_payload_hash(archive) != archive.accepted_payload_hash:
         raise ValueError("prehistory memory source body differs from its authority")
     for source, event_type in ((row, "CharacterPrehistoryRecordImported"),
@@ -158,8 +126,6 @@ def _resolve_prehistory_memory_source(
         raise ValueError("prehistory memory source precedes its archive")
     validate_story_boundary(row.record, actor_ref=row.actor_ref, world_started_at=row.world_started_at)
     return row, archive
-
-
 def prehistory_memory_reading(
     row: PrehistoryRecordProjection, archive: PrehistoryArchiveProjection,
     *, initialization_snapshot: bool = False,
@@ -168,8 +134,6 @@ def prehistory_memory_reading(
     entity_refs = {*record.participant_refs, record.location_ref}
     story = story_memory_reading(record.story, statement=record.statement) if record.story else None
     related = record.related_record_refs
-    # Durable retention opportunities are replayed byte-for-byte. Their old .2
-    # reading has no canonical coordinates; .3 has no later edge-proof fields.
     if story is not None and (not initialization_snapshot or archive.manifest.import_context is not None):
         from .story_import import canonical_event_ref
         from .prehistory_story import StoryRelationReading, StoryRelationAuthority
@@ -200,11 +164,8 @@ def prehistory_memory_reading(
         archive_event_ref=archive.accepted_event_ref, archive_world_revision=archive.accepted_world_revision,
         archive_payload_hash=archive.accepted_payload_hash,
     )
-
-
 def restrict_story_reading(reading: PrehistoryMemoryReading, visible_record_ids: set[str], *,
                            record_id: str | None = None, cross_story_relations=()) -> PrehistoryMemoryReading:
-    """No metadata route around the current readable memory set."""
     if reading.story is None:
         return reading
     relations = tuple(dict.fromkeys((*reading.story.relations, *(

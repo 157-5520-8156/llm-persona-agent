@@ -1,10 +1,6 @@
-"""Deterministic authority for private commitments, with no behavioral effects."""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
-
 from .commitment_events import CommitmentChangedPayload, CommitmentClockTransitionPayload
 from .schemas import (
     Action,
@@ -16,8 +12,6 @@ from .schemas import (
     ThreadProjection,
     ThreadTransitionProjection,
 )
-
-
 ACTIVE_COMMITMENT_STATUSES = frozenset({"open", "due"})
 TERMINAL_COMMITMENT_STATUSES = frozenset({"fulfilled", "broken", "released"})
 COMMITMENT_DEADLINE_POLICY_VERSION = "commitment-deadline-policy.1"
@@ -25,8 +19,6 @@ COMMITMENT_DEADLINE_POLICY_DIGEST = hashlib.sha256(
     COMMITMENT_DEADLINE_POLICY_VERSION.encode()
 ).hexdigest()
 _PRIVACY_RANK = {"public": 0, "shareable": 1, "personal": 2, "private": 3, "withhold": 4}
-
-
 def reduce_commitment(
     commitments: tuple[CommitmentProjection, ...],
     history: tuple[CommitmentTransitionProjection, ...],
@@ -118,8 +110,6 @@ def reduce_commitment(
     if any(item.transition_id == transition.transition_id for item in history):
         raise ValueError("commitment transition identity already exists")
     return updated, (*history, transition)
-
-
 def reduce_commitment_clock(
     commitments: tuple[CommitmentProjection, ...],
     history: tuple[CommitmentTransitionProjection, ...],
@@ -127,7 +117,6 @@ def reduce_commitment_clock(
     *,
     logical_time: datetime,
 ) -> tuple[tuple[CommitmentProjection, ...], tuple[CommitmentTransitionProjection, ...]]:
-    """Reduce a Phase-5 advance proposal; this authority module never schedules its own tick."""
     current = next(
         (
             item
@@ -203,8 +192,6 @@ def reduce_commitment_clock(
         after if item.commitment_id == after.commitment_id else item for item in commitments
     )
     return updated, (*history, transition)
-
-
 def _validate_open_contract_is_future(
     commitment: CommitmentProjection,
     *,
@@ -224,8 +211,6 @@ def _validate_open_contract_is_future(
         )
         if thread is not None and thread.values.status == "resolved":
             raise ValueError("commitment cannot open after its thread was resolved")
-
-
 def _validate_immutable_authority(
     current: CommitmentProjection,
     after: CommitmentProjection,
@@ -259,8 +244,6 @@ def _validate_immutable_authority(
         raise ValueError("commitment source evidence is append-only")
     if _PRIVACY_RANK[values.privacy_class] < _PRIVACY_RANK[before.privacy_class]:
         raise ValueError("commitment privacy cannot be loosened")
-
-
 def _validate_terminal_transition(
     current: CommitmentProjection,
     after: CommitmentProjection,
@@ -325,8 +308,6 @@ def _validate_terminal_transition(
             execution_receipts=execution_receipts,
             message_observations=message_observations,
         )
-
-
 def _validate_fulfillment_contract(
     commitment: CommitmentProjection,
     evidence,
@@ -388,8 +369,6 @@ def _validate_fulfillment_contract(
         or (contract.expected_immutable_hash and evidence.immutable_hash != contract.expected_immutable_hash)
     ):
         raise ValueError("commitment fulfillment contract thread resolution does not match")
-
-
 def _validate_evidence_bound_failure(
     commitment: CommitmentProjection,
     evidence,
@@ -443,8 +422,6 @@ def _validate_evidence_bound_failure(
         or not (direct_failure or plan_predecessor_failure)
     ):
         raise ValueError("commitment break evidence does not match its target action")
-
-
 def _validate_privacy(commitment: CommitmentProjection) -> None:
     source_minimum = {
         "committed_fact": 0,
@@ -474,8 +451,6 @@ def _validate_privacy(commitment: CommitmentProjection) -> None:
     )
     if _PRIVACY_RANK[commitment.values.privacy_class] < required:
         raise ValueError("commitment evidence/privacy matrix rejects broad visibility")
-
-
 def _validate_release_chronology(
     commitment: CommitmentProjection,
     evidence,
@@ -546,8 +521,6 @@ def _validate_release_chronology(
         valid = False
     if not valid:
         raise ValueError("commitment release evidence does not postdate opening authority")
-
-
 def _validate_predecessor_lineage(
     commitments: tuple[CommitmentProjection, ...],
     candidate: CommitmentProjection,

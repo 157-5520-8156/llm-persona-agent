@@ -1,17 +1,14 @@
 from __future__ import annotations
-
 import asyncio
 import hashlib
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-
 import pytest
 from world_v2_application import (
     build_sqlite_world_v2_test_application,
     compose_fixture_character_interior,
 )
-
 from companion_daemon.world_v2.character_interior.structured_role import StructuredCharacterRoleFaculty
 from companion_daemon.world_v2.character_interior.life_source_view import LifeSourceView
 from companion_daemon.world_v2.deliberation import ModelInput, ModelOutput, ModelRoute, RouteRequest
@@ -22,24 +19,16 @@ from companion_daemon.world_v2.production_turn_application import (
     WorldV2TurnApplicationConfig,
 )
 from companion_daemon.world_v2.proposal_envelope import DecisionProposal
-
 NOW = datetime(2026, 7, 16, 12, 0, tzinfo=UTC)
-
-
 class _Identities:
     def resolve(self, *, platform: str, platform_user_id: str):
         return "user:primary", "user:primary"
-
-
 class _Router:
     async def route(self, _request: RouteRequest) -> ModelRoute:
         return ModelRoute(tier="flash", reason_code="test", router_version="test.1")
-
-
 class _NoChangeModel:
     def __init__(self) -> None:
         self.requests: list[ModelInput] = []
-
     async def propose(self, _request: ModelInput) -> ModelOutput:
         self.requests.append(_request)
         proposal = DecisionProposal(
@@ -65,63 +54,42 @@ class _NoChangeModel:
             model_version="test.1",
             raw_proposal=proposal.model_dump(mode="json"),
         )
-
-
 class _Platform:
     provider = "platform:test"
-
     async def send(self, _request):
         raise AssertionError("no-change test must not send a reply")
-
     async def lookup(self, **_kwargs):
         return None
-
-
 class _Inputs:
     body = "durable-image-bytes"
     digest = "sha256:" + hashlib.sha256(body.encode()).hexdigest()
-
     def describe(self, *, attachment_ref: str, analysis_kind: str):
         return PerceptionInputDescriptor(
             attachment_ref=attachment_ref,
             analysis_kind=analysis_kind,
             content_hash=self.digest,
         )
-
     async def resolve(self, action):
         return action.payload_ref, action.payload_hash, self.body
-
-
 class _PerceptionProvider:
     provider = "perception:test"
-
     async def analyze(self, **_kwargs):
         raise AssertionError("no-change model must not invoke perception provider")
-
     async def lookup(self, **_kwargs):
         return None
-
     def read_exact(self, *, result_ref: str):
         return None
-
     def dispatched_count_since(self, cutoff: datetime) -> int:
         del cutoff
         return 0
-
     def has_result_for_input(self, *, input_hash: str) -> bool:
         del input_hash
         return False
-
-
 class _PerceptionPurposeFaculty:
-    """Test-only character Faculty; production always uses the structured role."""
-
     name = "fixture-qq-attachment-perception"
     purposes = ("qq_attachment_perception",)
-
     def __init__(self, *, select: bool) -> None:
         self.select = select
-
     @staticmethod
     def _author_lineage(request) -> dict[str, object]:  # type: ignore[no-untyped-def]
         request_hash = hashlib.sha256(request.model_dump_json().encode()).hexdigest()
@@ -135,14 +103,12 @@ class _PerceptionPurposeFaculty:
             "attempt_ordinal": request.correction_ordinal,
             "parent_model_call_id": None,
         }
-
     async def experience(self, request):  # pragma: no cover - consider-only
         return {
             "status": "no_change",
             "summary": "fixture no change",
             "author_lineage": self._author_lineage(request),
         }
-
     async def consider(self, request):
         if not self.select:
             return {
@@ -169,58 +135,41 @@ class _PerceptionPurposeFaculty:
                 },
             },
         }
-
-
 class _TechnicalPerceptionPurposeFaculty(_PerceptionPurposeFaculty):
     name = "fixture-technical-qq-attachment-perception"
-
     def __init__(self) -> None:
         super().__init__(select=False)
-
     async def consider(self, request):
         del request
         raise RuntimeError("fixture provider outage")
-
-
 class _DurablePerceptionProvider:
     provider = "perception:test"
     body = '{"description":"a cat on a windowsill"}'
     result_ref = "perception-result:production-e2e"
     result_hash = "sha256:" + hashlib.sha256(body.encode()).hexdigest()
-
     def __init__(self) -> None:
         self.calls = 0
-
     async def analyze(self, **_kwargs):
         self.calls += 1
         return self.result_ref, self.result_hash, "provider:result:1", 2, NOW
-
     async def lookup(self, **_kwargs):
         return self.result_ref, self.result_hash, "provider:result:1", 2, NOW
-
     def read_exact(self, *, result_ref: str):
         if result_ref != self.result_ref:
             return None
         return PerceptionResultContent(
             result_ref=result_ref, result_hash=self.result_hash, text=self.body
         )
-
     def dispatched_count_since(self, cutoff: datetime) -> int:
         del cutoff
         return 0
-
     def has_result_for_input(self, *, input_hash: str) -> bool:
         del input_hash
         return False
-
-
 class _PerceptionResultExperienceFaculty(StructuredCharacterRoleFaculty):
-    """Fake provider response through the real source preparation and parser."""
-
     supports_required_tool_choice = True
     name = "fixture-perception-result-experience"
     purposes = ("world_stimulus_appraisal",)
-
     def __init__(self, *, activate: bool = True) -> None:
         self.activate = activate
         self.requests = []
@@ -228,13 +177,11 @@ class _PerceptionResultExperienceFaculty(StructuredCharacterRoleFaculty):
         self.provider_messages = []
         super().__init__(model=self, model_id="fixture-perception-result-character")
         self.purposes = ("world_stimulus_appraisal",)
-
     async def experience(self, request):
         self.requests.append(request)
         result = await super().experience(request)
         self.results.append(result)
         return result
-
     async def complete_json(self, messages, *, temperature=0.8, tools=None, tool_choice=None):
         assert tools is not None
         assert tool_choice == {
@@ -242,7 +189,6 @@ class _PerceptionResultExperienceFaculty(StructuredCharacterRoleFaculty):
             "function": {"name": "character_role_world_stimulus_appraisal_v8"},
         }
         return await self.complete(messages, temperature=temperature)
-
     async def complete(self, messages, *, temperature=0.8):
         del temperature
         self.provider_messages.append(messages)
@@ -285,10 +231,8 @@ class _PerceptionResultExperienceFaculty(StructuredCharacterRoleFaculty):
             "recall_query": None,
             "proposals": [result],
         }, ensure_ascii=False)
-
     async def consider(self, request):  # pragma: no cover - experience-only
         raise AssertionError(f"unexpected consider request: {request.purpose}")
-
 def _config() -> WorldV2TurnApplicationConfig:
     return WorldV2TurnApplicationConfig(
         world_id="world:perception-production-composition",
@@ -298,13 +242,8 @@ def _config() -> WorldV2TurnApplicationConfig:
         character_memory_enabled=False,
         perception_budget_limit=5,
     )
-
-
 def _copy_perception_authority(monkeypatch, *, ledger) -> None:
-    """Install signed enforcement fixtures into the production SQLite ledger."""
-
     from perception_test_support import perception_authorized_ledger
-
     fixture, _binding = perception_authorized_ledger(
         monkeypatch,
         world_id=ledger.world_id,
@@ -323,8 +262,6 @@ def _copy_perception_authority(monkeypatch, *, ledger) -> None:
             expected_world_revision=head.world_revision,
             expected_deliberation_revision=head.deliberation_revision,
         )
-
-
 def test_production_has_no_perception_result_noop_or_parallel_deliberator() -> None:
     root = Path(__file__).resolve().parents[2]
     composition = (
@@ -333,15 +270,12 @@ def test_production_has_no_perception_result_noop_or_parallel_deliberator() -> N
     runtime = (root / "src/companion_daemon/world_v2/runtime.py").read_text(
         encoding="utf-8"
     )
-
     assert "NoopPerceptionResultDeliberator" not in composition
     assert "perception_result_deliberator" not in composition
     assert "perception_result_deliberator" not in runtime
     assert not (
         root / "src/companion_daemon/world_v2/perception_result_trigger_runtime.py"
     ).exists()
-
-
 def test_perception_production_composition_requires_all_explicit_dependencies(
     tmp_path: Path,
 ) -> None:
@@ -358,8 +292,6 @@ def test_perception_production_composition_requires_all_explicit_dependencies(
             perception_input_source=_Inputs(),
             now=NOW,
         )
-
-
 @pytest.mark.asyncio
 async def test_attachment_opens_optional_perception_worker_but_text_does_not(
     tmp_path: Path,
@@ -399,7 +331,6 @@ async def test_attachment_opens_optional_perception_worker_but_text_does_not(
         assert drained is not None
         assert drained.status == "processed"
         assert drained.work_status == "no_change"
-
         await app.inbound(
             platform="test",
             platform_user_id="primary",
@@ -416,9 +347,6 @@ async def test_attachment_opens_optional_perception_worker_but_text_does_not(
         assert len(after) == 1 and after[0].state == "terminal"
     finally:
         app.close()
-
-    # The terminal decision and budget configuration are durable; rebuilding
-    # the complete opt-in composition does not reopen or duplicate the trigger.
     rebuilt = build_sqlite_world_v2_test_application(
         path=path,
         config=_config(),
@@ -442,8 +370,6 @@ async def test_attachment_opens_optional_perception_worker_but_text_does_not(
         assert len(triggers) == 1 and triggers[0].state == "terminal"
     finally:
         rebuilt.close()
-
-
 @pytest.mark.asyncio
 async def test_character_interior_technical_failure_stays_retryable(
     tmp_path: Path,
@@ -480,7 +406,6 @@ async def test_character_interior_technical_failure_stays_retryable(
             if item.process_kind == "perception_deliberation"
         )
         assert process.state == "claimed" and len(process.attempt_ids) == 1
-
         projection = app._ledger.project()  # noqa: SLF001
         await app.tick(
             tick_id="perception-technical-retry:clock",
@@ -505,8 +430,6 @@ async def test_character_interior_technical_failure_stays_retryable(
         assert process.state == "claimed" and len(process.attempt_ids) == 2
     finally:
         app.close()
-
-
 @pytest.mark.asyncio
 async def test_selected_attachment_without_enforcement_authority_fails_closed(
     tmp_path: Path,
@@ -549,8 +472,6 @@ async def test_selected_attachment_without_enforcement_authority_fails_closed(
         assert provider.calls == 0
     finally:
         app.close()
-
-
 @pytest.mark.asyncio
 async def test_sqlite_attachment_reaches_provider_and_next_turn_context_exactly_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -559,7 +480,6 @@ async def test_sqlite_attachment_reaches_provider_and_next_turn_context_exactly_
     main_model = _NoChangeModel()
     provider = _DurablePerceptionProvider()
     result_experience = _PerceptionResultExperienceFaculty()
-
     def dependencies() -> dict[str, object]:
         return {
             "identities": _Identities(),
@@ -576,7 +496,6 @@ async def test_sqlite_attachment_reaches_provider_and_next_turn_context_exactly_
             "perception_transport": provider,
             "now": NOW,
         }
-
     app = build_sqlite_world_v2_test_application(path=path, config=_config(), **dependencies())
     _copy_perception_authority(monkeypatch, ledger=app._ledger)  # noqa: SLF001
     try:
@@ -590,7 +509,6 @@ async def test_sqlite_attachment_reaches_provider_and_next_turn_context_exactly_
             attachment_refs=("attachment:image:opaque:e2e",),
         )
         assert outcome.status == "observed_only"
-
         raced = await asyncio.gather(
             app.drain_background_once(), app.drain_background_once(), return_exceptions=True
         )
@@ -601,16 +519,12 @@ async def test_sqlite_attachment_reaches_provider_and_next_turn_context_exactly_
         )
         assert len(perception_actions) == 1
         assert perception_actions[0].payload_ref == "attachment:image:opaque:e2e"
-
         settled = await app.drain_actions_once()
         assert settled is not None and settled.status == "settled"
         assert provider.calls == 1
         assert len(app._ledger.project().perception_results) == 1  # noqa: SLF001
     finally:
         app.close()
-
-    # Restart between provider settlement and result-trigger consumption. The
-    # result remains exactly-once and becomes source-bound Context next turn.
     rebuilt = build_sqlite_world_v2_test_application(path=path, config=_config(), **dependencies())
     try:
         for _ in range(8):
@@ -650,7 +564,6 @@ async def test_sqlite_attachment_reaches_provider_and_next_turn_context_exactly_
         assert len(result_experience.requests) == 1
         assert (await rebuilt.drain_actions_once()).status == "idle"
         assert provider.calls == 1
-
         await rebuilt.inbound(
             platform="test",
             platform_user_id="primary",
@@ -671,8 +584,6 @@ async def test_sqlite_attachment_reaches_provider_and_next_turn_context_exactly_
         )
     finally:
         rebuilt.close()
-
-
 def test_forged_perception_result_content_is_rejected() -> None:
     with pytest.raises(ValueError, match="does not match result_hash"):
         PerceptionResultContent(
@@ -680,8 +591,6 @@ def test_forged_perception_result_content_is_rejected() -> None:
             result_hash="sha256:" + "0" * 64,
             text="model claims it saw content that the provider did not return",
         )
-
-
 @pytest.mark.asyncio
 async def test_perception_before_expression_exposes_perception_result_in_same_turn_context(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -731,4 +640,3 @@ async def test_perception_before_expression_exposes_perception_result_in_same_tu
         assert result_value["text"] == _DurablePerceptionProvider.body
     finally:
         app.close()
-

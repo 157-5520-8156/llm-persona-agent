@@ -1,22 +1,10 @@
-"""Independent semantic truth closure for model-authored life development.
-
-The World Author remains free to invent proposal-scoped environmental
-possibilities.  This module has a deliberately narrower authority: it checks
-only whether material presented as *existing* World truth is entailed by the
-exact cited sources, whether factual prose escaped the claim declarations, and
-whether an executable typed location contradicts the proposal it coordinates.
-"""
-
 from __future__ import annotations
-
 import hashlib
 import json
 from datetime import datetime
 from collections.abc import Iterator
 from typing import Literal
-
 from pydantic import Field, TypeAdapter, ValidationError, field_validator, model_validator
-
 from .background_context_profile import (
     background_context_profile_for_purpose,
     slice_background_capsule_context,
@@ -42,8 +30,6 @@ from .world_consequence_contract import publication_timing
 from .world_life_context import (
     BiographicalWorldContextItem, WorldLifeContextItem, WorldLifeModelContextItem,
 )
-
-
 _REVIEW_CONTRACT = "life-development-source-closure-review.1"
 _TEMPORAL_PUBLICATION_GUIDANCE = (
     "\ntemporal_publication gives the exact availability time of each prose field. "
@@ -56,15 +42,11 @@ _TEMPORAL_PUBLICATION_GUIDANCE = (
     "outside that field's authorized time. Premise violations use the existing premise "
     "coordinates. Do not reject an invented event that stays inside its own publication time."
 )
-
-
 def _review_publication_timing(*, context, manifest, draft):
     if manifest.semantic_source_review_version != "2":
         return None
     return publication_timing(manifest=manifest, draft=draft,
                               logical_time=datetime.fromisoformat(context["logical_time"]))
-
-
 _WORLD_LIFE_ITEM_ADAPTER = TypeAdapter(WorldLifeModelContextItem)
 _PRIVACY_RANK = {"shareable": 0, "personal": 1, "private": 2, "withhold": 3}
 _NOVEL_ORIGIN_CONTRACT = "life-development-novel-origin-review.5"
@@ -80,11 +62,6 @@ _OUTCOME_PREREQUISITE_AUTHORITY_KINDS = (
     "completed_user_channel_act",
     "character_interior_authorship",
 )
-# These slices carry existing-world semantics needed to distinguish a genuinely
-# novel branch from imported current/prior truth.  Context Capsule is already
-# the bounded/ranked retrieval authority.  This transport boundary keeps every
-# source-bound item in those slices; it must not introduce a second truncation
-# that could hide the last accepted fact or experience.
 _NOVEL_ORIGIN_EVIDENCE_SLICES = (
     "character_core",
     "current_situation",
@@ -99,27 +76,17 @@ _NOVEL_ORIGIN_EVIDENCE_SLICES = (
     "private_impressions",
     "perception_results",
 )
-
-
 def _canonicalize_unique_string_set(value: object) -> object:
     if isinstance(value, (list, tuple)) and all(isinstance(item, str) for item in value):
         if len(value) != len(set(value)):
             raise ValueError("source-closure coordinates must be unique")
         return tuple(sorted(set(value)))
     return value
-
-
 class LifeDevelopmentTypedLocationConflict(FrozenModel):
-    """One exact prose coordinate that contradicts the typed execution place."""
-
     typed_location_ref: str = Field(min_length=1, max_length=512)
     prose_path: str = Field(min_length=1, max_length=256)
     conflicting_fragment: str = Field(min_length=1, max_length=1_000)
-
-
 class LifeDevelopmentSourceClosureReview(FrozenModel):
-    """One model-authored semantic adjudication with deterministic coordinates."""
-
     decision: Literal["supported", "unsupported"]
     unsupported_claim_ids: tuple[str, ...] = Field(default=(), max_length=24)
     undeclared_fact_fragments: tuple[str, ...] = Field(default=(), max_length=32)
@@ -129,7 +96,6 @@ class LifeDevelopmentSourceClosureReview(FrozenModel):
         max_length=8,
     )
     reason: str = Field(min_length=1, max_length=2_000)
-
     @field_validator(
         "unsupported_claim_ids",
         "undeclared_fact_fragments",
@@ -139,12 +105,10 @@ class LifeDevelopmentSourceClosureReview(FrozenModel):
     @classmethod
     def canonicalize_coordinates(cls, value: object) -> object:
         return _canonicalize_unique_string_set(value)
-
     @field_validator("typed_location_conflicts", mode="before")
     @classmethod
     def tupleize_location_coordinates(cls, value: object) -> object:
         return tuple(value) if isinstance(value, list) else value
-
     @model_validator(mode="after")
     def decision_matches_coordinates(self) -> "LifeDevelopmentSourceClosureReview":
         if any(
@@ -172,8 +136,6 @@ class LifeDevelopmentSourceClosureReview(FrozenModel):
         if self.decision == "unsupported" and not any(coordinates):
             raise ValueError("unsupported review requires at least one exact coordinate")
         return self
-
-
 NovelOriginViolationKind = Literal[
     "retroactive_relationship_or_shared_history",
     "completed_character_experience",
@@ -182,23 +144,17 @@ NovelOriginViolationKind = Literal[
     "imported_current_or_prior_prerequisite",
     "objective_transition_not_entailed_by_candidate",
 ]
-
-
 class LifeDevelopmentNovelOriginClaimFinding(FrozenModel):
-    """One exact novel-claim coordinate rejected by the focused critic."""
-
     claim_id: str = Field(min_length=1, max_length=128)
     violation_kinds: tuple[NovelOriginViolationKind, ...] = Field(
         min_length=1,
         max_length=4,
     )
     exact_fragments: tuple[str, ...] = Field(min_length=1, max_length=8)
-
     @field_validator("violation_kinds", "exact_fragments", mode="before")
     @classmethod
     def canonicalize_coordinates(cls, value: object) -> object:
         return _canonicalize_unique_string_set(value)
-
     @model_validator(mode="after")
     def coordinates_are_nonempty(self) -> "LifeDevelopmentNovelOriginClaimFinding":
         if any(not item.strip() for item in self.exact_fragments):
@@ -208,54 +164,38 @@ class LifeDevelopmentNovelOriginClaimFinding(FrozenModel):
                 "completed_user_channel_act belongs on outcomes.N.text, not unsupported_claims"
             )
         return self
-
-
 class LifeDevelopmentNovelOriginNpcFinding(FrozenModel):
-    """One exact provisional-NPC coordinate rejected by the focused critic."""
-
     local_ref: str = Field(min_length=1, max_length=80)
     violation_kinds: tuple[NovelOriginViolationKind, ...] = Field(
         min_length=1,
         max_length=4,
     )
     exact_fragments: tuple[str, ...] = Field(min_length=1, max_length=8)
-
     @field_validator("violation_kinds", "exact_fragments", mode="before")
     @classmethod
     def canonicalize_coordinates(cls, value: object) -> object:
         return _canonicalize_unique_string_set(value)
-
     @model_validator(mode="after")
     def coordinates_are_nonempty(self) -> "LifeDevelopmentNovelOriginNpcFinding":
         if any(not item.strip() for item in self.exact_fragments):
             raise ValueError("novel-origin NPC fragments cannot be blank")
         return self
-
-
 class LifeDevelopmentNovelOriginPlaceFinding(FrozenModel):
-    """One exact provisional-place coordinate rejected by the focused critic."""
-
     local_ref: str = Field(min_length=1, max_length=80)
     violation_kinds: tuple[NovelOriginViolationKind, ...] = Field(
         min_length=1, max_length=4
     )
     exact_fragments: tuple[str, ...] = Field(min_length=1, max_length=8)
-
     @field_validator("violation_kinds", "exact_fragments", mode="before")
     @classmethod
     def canonicalize_coordinates(cls, value: object) -> object:
         return _canonicalize_unique_string_set(value)
-
     @model_validator(mode="after")
     def coordinates_are_nonempty(self) -> "LifeDevelopmentNovelOriginPlaceFinding":
         if any(not item.strip() for item in self.exact_fragments):
             raise ValueError("novel-origin place fragments cannot be blank")
         return self
-
-
 class LifeDevelopmentOutcomePrerequisiteFinding(FrozenModel):
-    """One exact outcome fragment outside World Author fact or actor authority."""
-
     prose_path: str = Field(
         pattern=r"^outcomes\.(0|[1-9][0-9]*)\.text$",
         max_length=256,
@@ -267,12 +207,10 @@ class LifeDevelopmentOutcomePrerequisiteFinding(FrozenModel):
         max_length=4,
     )
     exact_fragments: tuple[str, ...] = Field(min_length=1, max_length=8)
-
     @field_validator("violation_kinds", "exact_fragments", mode="before")
     @classmethod
     def canonicalize_coordinates(cls, value: object) -> object:
         return _canonicalize_unique_string_set(value)
-
     @model_validator(mode="after")
     def coordinates_are_nonempty(
         self,
@@ -285,11 +223,7 @@ class LifeDevelopmentOutcomePrerequisiteFinding(FrozenModel):
                 "outside the current proposal branch or an actor-authority violation"
             )
         return self
-
-
 class LifeDevelopmentObjectiveTransitionFinding(FrozenModel):
-    """One exact objective-transition summary rejected as imported history."""
-
     prose_path: str = Field(
         pattern=(
             r"^outcomes\.(0|[1-9][0-9]*)\."
@@ -302,12 +236,10 @@ class LifeDevelopmentObjectiveTransitionFinding(FrozenModel):
         max_length=4,
     )
     exact_fragments: tuple[str, ...] = Field(min_length=1, max_length=8)
-
     @field_validator("violation_kinds", "exact_fragments", mode="before")
     @classmethod
     def canonicalize_coordinates(cls, value: object) -> object:
         return _canonicalize_unique_string_set(value)
-
     @model_validator(mode="after")
     def coordinates_are_nonempty(
         self,
@@ -315,11 +247,7 @@ class LifeDevelopmentObjectiveTransitionFinding(FrozenModel):
         if any(not item.strip() for item in self.exact_fragments):
             raise ValueError("objective-transition fragments cannot be blank")
         return self
-
-
 class LifeDevelopmentDynamicLifeDirectionFinding(FrozenModel):
-    """An exact authored durable-context string, never a local semantic verdict."""
-
     prose_path: str = Field(
         pattern=(
             r"^outcomes\.(0|[1-9][0-9]*)\.dynamic_life_direction\."
@@ -336,22 +264,16 @@ class LifeDevelopmentDynamicLifeDirectionFinding(FrozenModel):
         ], ...
     ] = Field(min_length=1, max_length=3)
     exact_fragments: tuple[str, ...] = Field(min_length=1, max_length=8)
-
     @field_validator("violation_kinds", "exact_fragments", mode="before")
     @classmethod
     def canonicalize_coordinates(cls, value: object) -> object:
         return _canonicalize_unique_string_set(value)
-
     @model_validator(mode="after")
     def fragments_are_nonempty(self) -> "LifeDevelopmentDynamicLifeDirectionFinding":
         if any(not item.strip() for item in self.exact_fragments):
             raise ValueError("dynamic-life-direction fragments cannot be blank")
         return self
-
-
 class LifeDevelopmentNovelOriginReview(FrozenModel):
-    """Independent model verdict over novel fact origin, not story quality."""
-
     decision: Literal["supported", "unsupported"]
     unsupported_claims: tuple[LifeDevelopmentNovelOriginClaimFinding, ...] = Field(
         default=(),
@@ -376,12 +298,8 @@ class LifeDevelopmentNovelOriginReview(FrozenModel):
     unsupported_dynamic_life_directions: tuple[
         LifeDevelopmentDynamicLifeDirectionFinding, ...,
     ] = Field(default=(), max_length=32, exclude_if=lambda value: not value)
-    # Reuse the historical slot without changing supported review payloads.
-    # `.3` admits exact premise fragments for unsupported truth or character
-    # authorship: the installed general closure checks refs, not prose meaning.
     undeclared_premise_fragments: tuple[str, ...] = Field(default=(), max_length=32)
     reason: str = Field(min_length=1, max_length=2_000)
-
     @field_validator(
         "unsupported_claims",
         "unsupported_provisional_npcs",
@@ -394,12 +312,10 @@ class LifeDevelopmentNovelOriginReview(FrozenModel):
     @classmethod
     def tupleize_findings(cls, value: object) -> object:
         return tuple(value) if isinstance(value, list) else value
-
     @field_validator("undeclared_premise_fragments", mode="before")
     @classmethod
     def canonicalize_premise_coordinates(cls, value: object) -> object:
         return _canonicalize_unique_string_set(value)
-
     @model_validator(mode="after")
     def decision_matches_coordinates(self) -> "LifeDevelopmentNovelOriginReview":
         if any(not item.strip() for item in self.undeclared_premise_fragments):
@@ -444,14 +360,7 @@ class LifeDevelopmentNovelOriginReview(FrozenModel):
         if self.decision == "unsupported" and not any(coordinates):
             raise ValueError("unsupported novel-origin review requires exact coordinates")
         return self
-
-
 class LifeDevelopmentWorldConsequenceFinding(LifeDevelopmentOutcomePrerequisiteFinding):
-    """An exact authored field in the new carrier, never a legacy text alias."""
-
-    # Keep the full existing vocabulary: supplementary classifications remain
-    # legal alongside an authority finding. The legacy text-carrier schema is
-    # frozen; only the current carrier publishes this existing parser rule.
     violation_kinds: tuple[
         NovelOriginViolationKind | Literal["character_interior_authorship"], ...
     ] = Field(
@@ -469,45 +378,26 @@ class LifeDevelopmentWorldConsequenceFinding(LifeDevelopmentOutcomePrerequisiteF
         ),
         max_length=256,
     )
-
-
 class LifeDevelopmentWorldConsequenceObjectiveFinding(LifeDevelopmentObjectiveTransitionFinding):
-    """An exact objective field, including state labels, under the current wire."""
-
     prose_path: str = Field(pattern=(
         r"^outcomes\.(0|[1-9][0-9]*)\.objective_biographical_transition\."
         r"(summary|coordinate_ref|(context_tags|replaces_context_tag_prefixes)\.(0|[1-9][0-9]*))$"
     ), max_length=256)
-
-
 class LifeDevelopmentWorldConsequenceReview(LifeDevelopmentNovelOriginReview):
-    """The existing focused verdict with explicitly versioned consequence paths."""
-
     unsupported_outcome_prerequisites: tuple[LifeDevelopmentWorldConsequenceFinding, ...] = Field(
         default=(), max_length=8
     )
-
-
 class LifeDevelopmentPreparedDetailFinding(LifeDevelopmentWorldConsequenceFinding):
     prose_path: str = Field(
         pattern=r"^(outcomes\.(0|[1-9][0-9]*)\.world_consequence\.(environment_text|authorized_attempt_result\.text)|event_details\.(0|[1-9][0-9]*)\.text)$",
         max_length=256,
     )
-
-
 class LifeDevelopmentPreparedDetailReview(LifeDevelopmentWorldConsequenceReview):
-    # Only drafts with this newly offered capability gain future coordinates.
     unsupported_outcome_prerequisites: tuple[LifeDevelopmentPreparedDetailFinding, ...] = Field(default=(), max_length=8)
-
-
 class LifeDevelopmentObjectiveFieldsReview(LifeDevelopmentWorldConsequenceReview):
     unsupported_objective_transitions: tuple[LifeDevelopmentWorldConsequenceObjectiveFinding, ...] = Field(default=(), max_length=8)
-
-
 class LifeDevelopmentObjectiveFieldsDetailReview(LifeDevelopmentPreparedDetailReview):
     unsupported_objective_transitions: tuple[LifeDevelopmentWorldConsequenceObjectiveFinding, ...] = Field(default=(), max_length=8)
-
-
 class LifeDevelopmentSourceClosureError(ValueError):
     def __init__(
         self,
@@ -520,16 +410,12 @@ class LifeDevelopmentSourceClosureError(ValueError):
         self.code = code
         self.detail = detail
         self.violations = violations
-
-
 def _unwrap_review_transport_envelope(
     decoded: dict[str, object],
     *,
     error_code: str,
     review_label: str,
 ) -> dict[str, object]:
-    """Decode the current strict-provider envelope without breaking old bytes."""
-
     if set(decoded) != {"review"}:
         return decoded
     review = decoded["review"]
@@ -539,24 +425,17 @@ def _unwrap_review_transport_envelope(
             f"{review_label} transport envelope must contain one review object",
         )
     return review
-
-
 def _review_output_contract(
     *,
     contract: str,
     review_model: type[FrozenModel],
 ) -> dict[str, object]:
-    """Describe the transport envelope and the semantic verdict invariant."""
-
     return {
         "contract": contract,
         "transport_envelope": {
             "required_root_key": "review",
             "additional_root_fields": False,
         },
-        # Provider strict-schema installation remains the execution boundary.
-        # The model-visible copy needs the exact structural keywords, not
-        # Pydantic's repeated human-facing titles/descriptions.
         "review_schema": _compact_review_schema(
             review_model.model_json_schema(mode="validation")
         ),
@@ -565,11 +444,7 @@ def _review_output_contract(
             "unsupported": "at_least_one_rejection_coordinate_array_non_empty",
         },
     }
-
-
 def _compact_review_schema(value: object) -> object:
-    """Drop annotation-only JSON Schema metadata without changing structure."""
-
     if isinstance(value, dict):
         return {
             key: _compact_review_schema(item)
@@ -579,15 +454,11 @@ def _compact_review_schema(value: object) -> object:
     if isinstance(value, list):
         return [_compact_review_schema(item) for item in value]
     return value
-
-
 def parse_life_development_source_closure_review(
     *,
     raw: str,
     draft: LifeDevelopmentPossibilityDraft,
 ) -> LifeDevelopmentSourceClosureReview:
-    """Decode one bounded reviewer result without inventing a local verdict."""
-
     if not isinstance(raw, str) or len(raw.encode("utf-8")) > 16_000:
         raise LifeDevelopmentSourceClosureError(
             "invalid_source_closure_output",
@@ -710,25 +581,15 @@ def parse_life_development_source_closure_review(
             update={"undeclared_fact_fragments": exact_fragments}
         )
     return review
-
-
 def novel_origin_review_tool_contract(
     draft: LifeDevelopmentPossibilityDraft,
 ) -> dict[str, object]:
-    """Enforce the existing review object's transport, never its verdict.
-
-    The logical review request already carries this canonical model's schema.
-    Provider usage/capture retains the actual tool-bearing HTTP request too.
-    Historical message compilation and parsing remain unchanged.
-    """
     return _review_tool_contract(
         _novel_review_model(draft), "life_novel_origin_review_v1",
         "Return one complete source-origin review using the supplied evidence. "
         "Keep reason within its supplied length bound; put findings in the exact "
         "coordinate arrays instead of repeating the full candidate or source texts.",
     )
-
-
 def source_closure_review_tool_contract() -> dict[str, object]:
     contract = _review_tool_contract(
         LifeDevelopmentSourceClosureReview, "life_source_closure_review_v1",
@@ -736,17 +597,12 @@ def source_closure_review_tool_contract() -> dict[str, object]:
         "Keep reason under 600 characters; put findings in the exact coordinate arrays. "
         "Do not repeat the source texts or full candidate in reason.",
     )
-    # DeepSeek's strict subset drops maxLength but supports pattern. Mirror
-    # the existing canonical bound at the provider too; keep local validation.
     maximum = LifeDevelopmentSourceClosureReview.model_json_schema()["properties"]["reason"]["maxLength"]
     contract["tools"][0]["function"]["parameters"]["properties"]["review"]["properties"]["reason"]["pattern"] = rf"^[\s\S]{{1,{maximum}}}$"
     return contract
-
-
 def _review_tool_contract(review_model, name: str, description: str) -> dict[str, object]:
     from .character_interior.structured_role_tool_contract import _provider_schema
     from .character_interior.inbound_tool_contract import deepseek_strict_tool_schema
-
     def require_fields(value):
         if isinstance(value, list):
             return [require_fields(item) for item in value]
@@ -756,17 +612,11 @@ def _review_tool_contract(review_model, name: str, description: str) -> dict[str
         if isinstance(result.get("properties"), dict):
             result["required"] = list(result["properties"])
         return result
-
-    # Canonical default-empty finding arrays must remain arrays, not the
-    # nullable placeholders used by optional role-result union branches.
     review_schema = require_fields(_provider_schema(review_model))
     parameters = deepseek_strict_tool_schema({
         "type": "object", "properties": {"review": review_schema},
         "required": ["review"], "additionalProperties": False,
     })
-    # DeepSeek omits maxLength in its strict subset, but accepts pattern.
-    # Carry the canonical reason limit through the same supported constraint
-    # already used by the general reviewer, without truncating authored text.
     maximum = review_model.model_json_schema()["properties"]["reason"]["maxLength"]
     parameters["properties"]["review"]["properties"]["reason"]["pattern"] = rf"^[\s\S]{{1,{maximum}}}$"
     return {
@@ -777,15 +627,11 @@ def _review_tool_contract(review_model, name: str, description: str) -> dict[str
         }}],
         "tool_choice": {"type": "function", "function": {"name": name}},
     }
-
-
 def parse_life_development_novel_origin_review(
     *,
     raw: str,
     draft: LifeDevelopmentPossibilityDraft,
 ) -> LifeDevelopmentNovelOriginReview:
-    """Decode a focused novel-origin verdict and verify every model coordinate."""
-
     if not isinstance(raw, str) or len(raw.encode("utf-8")) > 16_000:
         raise LifeDevelopmentSourceClosureError(
             "invalid_novel_origin_output",
@@ -842,13 +688,11 @@ def parse_life_development_novel_origin_review(
             detail[:8_000],
             violations=structured,
         ) from exc
-
     if any(fragment not in draft.premise for fragment in review.undeclared_premise_fragments):
         raise LifeDevelopmentSourceClosureError(
             "unknown_novel_origin_premise_fragment",
             "focused critic premise fragment is absent from the exact premise",
         )
-
     novel_claims = {
         item.claim_id: item.summary
         for item in draft.claim_declarations
@@ -866,7 +710,6 @@ def parse_life_development_novel_origin_review(
                 "unknown_novel_origin_claim_fragment",
                 "focused critic claim fragment is absent from the exact claim summary",
             )
-
     npc_summaries: dict[str, list[str]] = {}
     for outcome in draft.outcomes:
         for npc in outcome.provisional_npcs:
@@ -945,22 +788,12 @@ def parse_life_development_novel_origin_review(
                 "focused critic fragment is absent from the exact direction field",
             )
     return review
-
-
 def _uses_world_consequence(draft: LifeDevelopmentPossibilityDraft) -> bool:
     return any(outcome.world_consequence is not None for outcome in draft.outcomes)
-
-
 def _objective_labels_enabled(draft):
-    # Explicit new review dialect. Keeping .6 reconstructible preserves its
-    # original paid request hashes; it never inherits the new label coverage.
     return _uses_world_consequence(draft) and _WORLD_CONSEQUENCE_REVIEW_CONTRACT != "life-development-novel-origin-review.6"
-
-
 def _general_review_contract(draft):
     return "life-development-source-closure-review.2" if _objective_labels_enabled(draft) else _REVIEW_CONTRACT
-
-
 def _novel_review_model(draft: LifeDevelopmentPossibilityDraft):
     if _objective_labels_enabled(draft):
         return LifeDevelopmentObjectiveFieldsDetailReview if draft.event_details else LifeDevelopmentObjectiveFieldsReview
@@ -971,16 +804,12 @@ def _novel_review_model(draft: LifeDevelopmentPossibilityDraft):
         if _uses_world_consequence(draft)
         else LifeDevelopmentNovelOriginReview
     )
-
-
 def _novel_review_contract(draft: LifeDevelopmentPossibilityDraft) -> str:
     return (
         _WORLD_CONSEQUENCE_REVIEW_CONTRACT
         if _uses_world_consequence(draft)
         else _NOVEL_ORIGIN_CONTRACT
     )
-
-
 def _outcome_prose_coordinates(draft: LifeDevelopmentPossibilityDraft) -> dict[str, str]:
     return {
         **{f"outcomes.{index}.{path}": text
@@ -988,14 +817,10 @@ def _outcome_prose_coordinates(draft: LifeDevelopmentPossibilityDraft) -> dict[s
            for path, text in outcome.prose_fields.items()},
         **{f"event_details.{index}.text": step.text for index, step in enumerate(draft.event_details)},
     }
-
-
 def _outcome_prose_surface(outcome: LifeDevelopmentOutcomeDraft) -> dict[str, object]:
     if outcome.world_consequence is None:
         return {"text": outcome.text}
     return {"world_consequence": outcome.world_consequence.model_dump(mode="json")}
-
-
 def _required_execution_authority(value: dict[str, object] | None, *, manifest) -> dict[str, object]:
     if not isinstance(value, dict):
         raise ValueError("world-consequence review requires the original execution_authority")
@@ -1004,10 +829,7 @@ def _required_execution_authority(value: dict[str, object] | None, *, manifest) 
     if value.get("active_attempt_consequence") != expected:
         raise ValueError("active attempt reading differs from the original verified author evidence")
     return value
-
-
 def _completed_lifecycle_guidance(*, manifest, execution_authority) -> str:
-    """Explain only the new, audit-verified reading; old requests stay exact."""
     completion = manifest.completed_activity_consequence
     expected = completion.lifecycle_reading if completion is not None else None
     supplied = (
@@ -1033,8 +855,6 @@ def _completed_lifecycle_guidance(*, manifest, execution_authority) -> str:
         "embedded history, emotion or completed Experience. Continue to review every such "
         "additional claim against its own authority, including new candidate consequence prose."
     )
-
-
 def _generated_attempt_claim_guidance(draft) -> str:
     if not any(c.subject_scope == "authorized_attempt_result" for c in draft.claim_declarations):
         return ""
@@ -1048,8 +868,6 @@ def _generated_attempt_claim_guidance(draft) -> str:
         "the premise or unrelated environment prose. Still reject added actions outside the original "
         "attempt, invented earlier history, feelings, decisions or user-channel delivery."
     )
-
-
 def _world_consequence_actor_boundary() -> str:
     return (
         "Inspect every world_consequence.environment_text and optional "
@@ -1073,10 +891,7 @@ def _world_consequence_actor_boundary() -> str:
         "verbatim fragment from that one field. A structured label never proves "
         "that its prose respects this boundary. "
     )
-
-
 def _objective_transition_coordinates(draft: LifeDevelopmentPossibilityDraft) -> dict[str, str]:
-    """Structured labels can assert facts too; give reviewers exact coordinates."""
     values = {}
     for index, outcome in enumerate(draft.outcomes):
         effect = outcome.objective_biographical_transition
@@ -1089,8 +904,6 @@ def _objective_transition_coordinates(draft: LifeDevelopmentPossibilityDraft) ->
             for field in ("context_tags", "replaces_context_tag_prefixes"):
                 values.update({f"{prefix}.{field}.{i}": text for i, text in enumerate(getattr(effect, field))})
     return values
-
-
 def _dynamic_life_direction_coordinates(
     draft: LifeDevelopmentPossibilityDraft,
 ) -> dict[str, str]:
@@ -1105,13 +918,9 @@ def _dynamic_life_direction_coordinates(
             for item_index, text in enumerate(getattr(direction, field)):
                 coordinates[f"{prefix}.{field}.{item_index}"] = text
     return coordinates
-
-
 def _general_source_prose_coordinates(
     draft: LifeDevelopmentPossibilityDraft,
 ) -> dict[str, str]:
-    """Return prose over which the general reviewer has negative authority."""
-
     values: dict[str, str] = {"premise": draft.premise, **_objective_transition_coordinates(draft)}
     for outcome_index, outcome in enumerate(draft.outcomes):
         prefix = f"outcomes.{outcome_index}"
@@ -1149,19 +958,13 @@ def _general_source_prose_coordinates(
                 f"{prefix}.visual_evidence.objects.{object_index}.description"
             ] = item.description
     return values
-
-
 def _typed_location_prose_coordinates(
     draft: LifeDevelopmentPossibilityDraft,
 ) -> dict[str, str]:
-    """Expose semantic execution prose only to the typed-location boundary."""
-
     return {
         **_general_source_prose_coordinates(draft),
         **_outcome_prose_coordinates(draft),
     }
-
-
 def _review_manifest_binding(
     *,
     context: dict[str, object],
@@ -1169,15 +972,6 @@ def _review_manifest_binding(
     draft: LifeDevelopmentPossibilityDraft,
     review_lane: Literal["general", "focused"],
 ) -> dict[str, object]:
-    """Bind the exact reviewed capabilities without sending the whole menu.
-
-    The parser has already checked that every selected typed capability belongs
-    to this immutable manifest.  A reviewer needs the selected location, the
-    existing-entity inventory and the full manifest identity; unrelated places,
-    scheduling affordances and policy limits cannot prove any claim in this
-    draft and only increase transport latency.
-    """
-
     selected_locations = ()
     descriptor: dict[str, object] | None = None
     if review_lane == "general":
@@ -1239,10 +1033,6 @@ def _review_manifest_binding(
         "manifest_hash": manifest.manifest_hash,
         "owner_actor_ref": manifest.owner_actor_ref,
         "pinned_cursor": manifest.pinned_cursor.model_dump(mode="json"),
-        # The manifest supplies only the authorized refs.  A descriptor is
-        # added solely when a pinned, source-bound Context item contains that
-        # exact ref.  There is no name-field guess, alias heuristic or substring
-        # match here; a missing join is therefore explicitly non-evidence.
         "authorized_entity_refs": list(manifest.entity_refs),
         "known_entity_index": known_entity_index,
         "known_entity_index_scope": (
@@ -1262,11 +1052,7 @@ def _review_manifest_binding(
         ]
         binding["selected_location_descriptor"] = descriptor
     return binding
-
-
 def _context_identity(context: dict[str, object]) -> dict[str, object]:
-    """Keep immutable capsule identity while omitting non-authoritative bulk."""
-
     names = (
         "snapshot_id",
         "snapshot_hash",
@@ -1286,21 +1072,11 @@ def _context_identity(context: dict[str, object]) -> dict[str, object]:
     if cursor:
         identity["cursor"] = cursor
     return identity
-
-
 def _selected_location_descriptor_evidence(
     *,
     context: dict[str, object],
     location_ref: str | None,
 ) -> dict[str, object] | None:
-    """Return a source-bound descriptor when Context actually carries one.
-
-    Current production Context generally exposes only the opaque location ref,
-    privacy and scene coordinates—not a canonical human name/city/kind.  The
-    packet says so explicitly rather than letting a reviewer treat the ref as
-    semantic evidence it does not contain.
-    """
-
     if location_ref is None:
         return None
     slices = context.get("slices")
@@ -1369,11 +1145,7 @@ def _selected_location_descriptor_evidence(
         "source_bindings": [],
         "absence_is_not_evidence": True,
     }
-
-
 def _compact_source_bound_item(item: object) -> dict[str, object] | None:
-    """Retain semantic value plus its exact capsule/source identity only."""
-
     if not isinstance(item, dict) or "value" not in item:
         return None
     review_value_hash = _canonical_hash(item["value"])
@@ -1434,10 +1206,6 @@ def _compact_source_bound_item(item: object) -> dict[str, object] | None:
         compact["value_hash"] = review_value_hash
         compact["authority_scope"] = "exact_source_bound_existing_truth"
         return compact
-    # Some model-view slices (notably compact dialogue) retain only item/value
-    # identity, while the displayed value may itself be a projection of the
-    # original CapsuleItem. Keep the two hashes semantically distinct. These
-    # bytes may alert the critic but cannot prove a claim.
     if not isinstance(compact.get("item_ref"), str):
         return None
     capsule_item_source_hash = compact.pop("source_hash", None)
@@ -1454,11 +1222,7 @@ def _compact_source_bound_item(item: object) -> dict[str, object] | None:
     compact["review_value_hash"] = review_value_hash
     compact["authority_scope"] = "capsule_bound_reviewer_baseline_only"
     return compact
-
-
 def _contains_exact_ref(value: object, *, ref: str) -> bool:
-    """Match a canonical ref by value equality, never by prose heuristics."""
-
     if isinstance(value, str):
         return value == ref
     if isinstance(value, dict):
@@ -1466,20 +1230,11 @@ def _contains_exact_ref(value: object, *, ref: str) -> bool:
     if isinstance(value, (list, tuple)):
         return any(_contains_exact_ref(item, ref=ref) for item in value)
     return False
-
-
 def _entity_descriptor_evidence(
     *,
     context: dict[str, object],
     entity_ref: str,
 ) -> list[dict[str, object]]:
-    """Join one manifest entity to exact source-bound Context evidence.
-
-    This is a deterministic structural join.  It does not decide whether the
-    evidence describes a name, alias, relationship, status or any other
-    semantic property; that remains the independent reviewer's job.
-    """
-
     slices = context.get("slices")
     if not isinstance(slices, dict):
         return []
@@ -1518,18 +1273,9 @@ def _entity_descriptor_evidence(
                     }
                 )
     return evidence
-
-
 def _novel_origin_existing_world_evidence(
     context: dict[str, object],
 ) -> dict[str, object]:
-    """Compile bounded existing truth for the focused origin critic.
-
-    This is evidence selection, not a verdict: fixed source domains and the
-    Context compiler's existing rank order decide what is transported.  No
-    keyword, motive, mood or story-quality rule is applied here.
-    """
-
     slices = context.get("slices")
     compact_slices: dict[str, list[dict[str, object]]] = {}
     if isinstance(slices, dict):
@@ -1569,8 +1315,6 @@ def _novel_origin_existing_world_evidence(
             },
         },
     }
-
-
 def _visual_evidence_reviewed_surface(
     visual_evidence,
 ) -> dict[str, object] | None:
@@ -1581,13 +1325,9 @@ def _visual_evidence_reviewed_surface(
     if isinstance(location, dict) and location.get("mirror_available") is None:
         location.pop("mirror_available", None)
     return dumped
-
-
 def _general_reviewed_surface(
     draft: LifeDevelopmentPossibilityDraft,
 ) -> dict[str, object]:
-    """Expose only prose/coordinates owned by the general reviewer."""
-
     return {
         **({"prepared_event_details": [step.model_dump(mode="json") for step in draft.event_details],
             "prepared_detail_scope": "future_external_context_only_not_happened_not_character_actions_or_feelings; independent steps must hold under every outcome; dependent steps wait for the exact outcome_index"}
@@ -1602,8 +1342,6 @@ def _general_reviewed_surface(
         "outcomes": [
             {
                 "experienced_by_ref": outcome.experienced_by_ref,
-                # Outcome text is visible here only for typed-location
-                # consistency; it has no general undeclared-fact coordinate.
                 **(_outcome_prose_surface(outcome) if draft.location_ref is not None else {}),
                 "claim_refs": list(outcome.claim_refs),
                 "provisional_npcs": [
@@ -1624,13 +1362,9 @@ def _general_reviewed_surface(
             for outcome in draft.outcomes
         ],
     }
-
-
 def _novel_origin_reviewed_surface(
     draft: LifeDevelopmentPossibilityDraft,
 ) -> dict[str, object]:
-    """Expose the whole current premise as well as exact novel coordinates."""
-
     return {
         **({"prepared_event_details": [step.model_dump(mode="json") for step in draft.event_details],
             "prepared_detail_scope": "future_external_context_only_not_happened_not_character_actions_or_feelings; independent steps must hold under every outcome; dependent steps wait for the exact outcome_index"}
@@ -1670,8 +1404,6 @@ def _novel_origin_reviewed_surface(
             for outcome in draft.outcomes
         ],
     }
-
-
 def _canonical_hash(value: object) -> str:
     return hashlib.sha256(
         json.dumps(
@@ -1681,8 +1413,6 @@ def _canonical_hash(value: object) -> str:
             separators=(",", ":"),
         ).encode("utf-8")
     ).hexdigest()
-
-
 def _evidence_packet_binding(
     *,
     contract: str,
@@ -1699,13 +1429,9 @@ def _evidence_packet_binding(
             }
         ),
     }
-
-
 def life_development_review_packet_identity(
     messages: list[dict[str, str]],
 ) -> tuple[str, str]:
-    """Read the canonical evidence identity from a compiled reviewer request."""
-
     if len(messages) < 2 or messages[-1].get("role") != "user":
         raise ValueError("life review messages have no evidence packet")
     try:
@@ -1723,13 +1449,9 @@ def life_development_review_packet_identity(
     ):
         raise ValueError("life review evidence packet identity is malformed")
     return contract, packet_hash
-
-
 def _iter_pinned_context_items(
     context: dict[str, object],
 ) -> "list[tuple[str, dict[str, object]]]":
-    """Enumerate (slice_name, item) pairs already exposed to the World Author."""
-
     slices = context.get("slices") if isinstance(context, dict) else None
     nested = context.get("pinned_world_context") if isinstance(context, dict) else None
     if isinstance(nested, dict) and isinstance(nested.get("slices"), (dict, list)):
@@ -1754,8 +1476,6 @@ def _iter_pinned_context_items(
                 if isinstance(item, dict):
                     pairs.append((str(name), item))
     return pairs
-
-
 def _legacy_item_matches_ref(item: dict[str, object], ref: str) -> bool:
     if item.get("item_ref") == ref or item.get("source_ref") == ref:
         return True
@@ -1789,16 +1509,9 @@ def _legacy_item_matches_ref(item: dict[str, object], ref: str) -> bool:
         if ref in serialized:
             return True
     return False
-
-
 def _pinned_item_refs(
     name: str, item: dict[str, object], *, bind_content: bool = False,
 ) -> set[str]:
-    """Read identities from validated envelopes and typed biography fields.
-
-    The Capsule is the source selector. Neither a nested prose value nor an
-    authority *type* is an identity. An opaque ref still proves no semantics.
-    """
     try:
         compact = _compact_source_bound_item(item)
     except (TypeError, ValueError):
@@ -1873,8 +1586,6 @@ def _pinned_item_refs(
                 return set()
             refs.update((life.reviewed_timeline_ref, life.timeline_source_event_ref))
     return refs
-
-
 def _available_pinned_items(
     context: dict[str, object],
 ) -> Iterator[tuple[str, dict[str, object]]]:
@@ -1890,17 +1601,12 @@ def _available_pinned_items(
             for item in items:
                 if isinstance(item, dict):
                     yield name, item
-
-
 def pinned_context_grounding_refs(context: dict[str, object]) -> tuple[str, ...]:
-    """Expose only the refs the current pinned-material reader can resolve."""
     return tuple(sorted({
         ref
         for name, item in _available_pinned_items(context)
         for ref in _pinned_item_refs(name, item)
     }))
-
-
 def resolve_cited_pinned_material(
     *,
     context: dict[str, object],
@@ -1908,17 +1614,8 @@ def resolve_cited_pinned_material(
     ref: str,
     version: Literal["1", "2", "3"] = "2",
 ) -> dict[str, object] | None:
-    """Resolve one cited ref to its exact author-visible pinned material.
-
-    The World Author is offered these refs in the same pinned Context or
-    capability manifest.  The reviewer must judge entailment against exactly
-    the material the author could read, never against the bare opaque ref.
-    """
-
     if version not in {"1", "2", "3"}:
         raise ValueError("unknown pinned source material reader")
-    # The legacy matcher exists only to recompile persisted request bytes.
-    # New manifests explicitly select the strict reader; it is never fallback.
     if version == "1":
         matches = [
             {"slice": name, "item": item}
@@ -1953,8 +1650,6 @@ def resolve_cited_pinned_material(
             "materials": capabilities,
         }
     return None
-
-
 REGISTERED_NPC_IDENTITY_CONTRACT = "pinned-world-npc-identities.1"
 _REGISTERED_NPC_IDENTITY_GUIDANCE = (
     " registered_npc_identities contains exact identity bytes from the same pinned "
@@ -1972,8 +1667,6 @@ _REGISTERED_NPC_IDENTITY_GUIDANCE = (
     "an unsupported prior prerequisite. Judge every extra assertion against its "
     "own exact sources; registration is not permission to invent that person's history."
 )
-
-
 def _registered_identity_review_view(*, material, manifest, draft):
     if material is None:
         return None
@@ -2014,8 +1707,6 @@ def _registered_identity_review_view(*, material, manifest, draft):
                              if step.outcome_index is not None else None),
         )
     return {**material, "publication_privacy": privacy}
-
-
 def life_development_source_closure_messages(
     *,
     context: dict[str, object],
@@ -2027,8 +1718,6 @@ def life_development_source_closure_messages(
     reviewer_is_independent: bool | None = None,
     registered_npc_identities: dict[str, object] | None = None,
 ) -> list[dict[str, str]]:
-    """Compile the independent reviewer request from the exact pinned inputs."""
-
     current = _uses_world_consequence(draft)
     existing_claim_refs = {
         ref
@@ -2246,8 +1935,6 @@ def life_development_source_closure_messages(
         ),
     }
     if reviewer_is_independent is not None:
-        # Runtime review authority differs from historical reference checks even
-        # when resuming an old manifest. The request hash binds this boundary.
         system += (
             "\nReview authority contract: life-development-semantic-source-review.1. "
             "This model must judge the exact supplied evidence; reference existence "
@@ -2269,16 +1956,12 @@ def life_development_source_closure_messages(
             ),
         },
     ]
-
-
 def life_development_source_closure_correction_message(
     *,
     raw: str,
     error: LifeDevelopmentSourceClosureError,
     draft: LifeDevelopmentPossibilityDraft,
 ) -> dict[str, str]:
-    """Ask the same reviewer to repair only its invalid wire result."""
-
     return {
         "role": "user",
         "content": json.dumps(
@@ -2310,13 +1993,9 @@ def life_development_source_closure_correction_message(
             separators=(",", ":"),
         ),
     }
-
-
 def _source_closure_coordinate_catalog(
     draft: LifeDevelopmentPossibilityDraft,
 ) -> dict[str, object]:
-    """Expose only deterministic coordinates already present in the draft."""
-
     prose_paths = sorted(_general_source_prose_coordinates(draft))
     typed_location_paths = sorted(_typed_location_prose_coordinates(draft))
     return {
@@ -2334,8 +2013,6 @@ def _source_closure_coordinate_catalog(
             "prose_paths": typed_location_paths,
         },
     }
-
-
 def life_development_novel_origin_messages(
     *,
     context: dict[str, object],
@@ -2345,8 +2022,6 @@ def life_development_novel_origin_messages(
     reviewer_is_independent: bool | None = None,
     registered_npc_identities: dict[str, object] | None = None,
 ) -> list[dict[str, str]]:
-    """Compile an independent hard-boundary review of novel fact origin."""
-
     profile = background_context_profile_for_purpose("life_development_novel_origin_review")
     context = slice_background_capsule_context(context, profile)
     current = _uses_world_consequence(draft)
@@ -2553,8 +2228,6 @@ def life_development_novel_origin_messages(
         ),
     }
     if reviewer_is_independent is not None:
-        # Runtime review authority differs from historical reference checks even
-        # when resuming an old manifest. The request hash binds this boundary.
         system += (
             "\nReview authority contract: life-development-semantic-source-review.1. "
             "This model must judge the exact supplied evidence; reference existence "
@@ -2576,15 +2249,11 @@ def life_development_novel_origin_messages(
             ),
         },
     ]
-
-
 def life_development_novel_origin_correction_message(
     *,
     error: LifeDevelopmentSourceClosureError,
     draft: LifeDevelopmentPossibilityDraft,
 ) -> dict[str, str]:
-    """Ask the same focused critic to repair only an invalid wire result."""
-
     return {
         "role": "user",
         "content": json.dumps(
@@ -2631,13 +2300,9 @@ def life_development_novel_origin_correction_message(
             separators=(",", ":"),
         ),
     }
-
-
 def _novel_origin_coordinate_catalog(
     draft: LifeDevelopmentPossibilityDraft,
 ) -> dict[str, object]:
-    """Expose exact focused-review coordinates without assigning a verdict."""
-
     return {
         "undeclared_premise_fragments": {
             "prose_path": "premise",
@@ -2674,15 +2339,11 @@ def _novel_origin_coordinate_catalog(
             "character_interior_authorship",
         ],
     }
-
-
 def possibility_draft_from_outcome_texts(
     *,
     texts: tuple[str, ...],
     owner_actor_ref: str,
 ) -> tuple[LifeDevelopmentPossibilityDraft, LifeDevelopmentCapabilityManifest]:
-    """Adapter draft so the focused critic can inspect arbitrary outcome prose."""
-
     padded = list(texts[:4])
     while len(padded) < 2:
         padded.append("她待在原地，这段候选变化没有发生。")
@@ -2735,8 +2396,6 @@ def possibility_draft_from_outcome_texts(
         max_window_minutes=12 * 60,
     )
     return draft, manifest
-
-
 __all__ = [
     "LifeDevelopmentObjectiveTransitionFinding",
     "LifeDevelopmentOutcomePrerequisiteFinding",

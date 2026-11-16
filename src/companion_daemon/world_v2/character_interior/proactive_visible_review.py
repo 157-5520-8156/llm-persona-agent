@@ -1,19 +1,10 @@
-"""Whole-candidate review inside the sole proactive role's Core boundary.
-
-The existing StructuredRole still authors and normalizes every decision. This
-adapter captures the actual metered invocation and adds evidence before Core
-can record its terminal. Core alone owns the one constrained correction.
-"""
-
 from __future__ import annotations
-
 from companion_daemon.world_v2.visible_review_protocols import SUPPORTED_REVIEW_VERSIONS
 import asyncio
 from collections import OrderedDict
 from contextvars import ContextVar
 from dataclasses import dataclass
 import json
-
 from companion_daemon.llm import model_request_emission_scope
 from ..deliberation import (
     AuthoredCandidateInvocationAudit,
@@ -34,30 +25,20 @@ from ..visible_source_runtime import canonical, digest, review_candidate
 from .inbound_turn import _recall_control_transfer_audit, _sanitized_role_technical_failure
 from .ports import _InteriorRoleResult, _RoleResultContractError
 from .structured_role import StructuredCharacterRoleFaculty
-
-
 @dataclass
 class _Invocation:
     owner_task: asyncio.Task | None = None
     parameters: dict | None = None
     raw: str | None = None
     usage: ModelUsageProvenance | None = None
-
-
 _INVOCATION: ContextVar[_Invocation | None] = ContextVar(
     "proactive_review_invocation", default=None
 )
-
-
 class _MeteredProactiveModel:
-    """Task-local metering over the same injected model, limits and HTTP pool."""
-
     def __init__(self, model):
         self._wrapped = model
-
     def __getattr__(self, name):
         return getattr(self._wrapped, name)
-
     async def complete_json(self, messages, *, temperature=0.8, **kwargs):
         invocation = _INVOCATION.get()
         if invocation is None or invocation.owner_task is not asyncio.current_task():
@@ -70,8 +51,6 @@ class _MeteredProactiveModel:
         invocation.raw = raw
         invocation.usage = ModelUsageProvenance.model_validate(usage)
         return raw
-
-
 class ReviewedProactiveStructuredRoleFaculty(StructuredCharacterRoleFaculty):
     def __init__(
         self,
@@ -103,14 +82,11 @@ class ReviewedProactiveStructuredRoleFaculty(StructuredCharacterRoleFaculty):
         self._visible_reviewer = reviewer
         self._visible_capabilities = expression_capabilities
         self._rejected: OrderedDict[str, tuple[tuple, tuple]] = OrderedDict()
-
     def visible_review_protocol(self):
         from ..visible_independent_review_receipt import independent_review_protocol
         return independent_review_protocol(self._visible_source_review_version)
-
     def ordinary_text_review_mode(self):
         return self._ordinary_text_review_mode
-
     def _remember_rejected(self, request, candidate, reviews):
         previous, _ = self._rejected.get(request.inner_turn_id, ((), ()))
         candidates = (*previous, candidate)
@@ -119,7 +95,6 @@ class ReviewedProactiveStructuredRoleFaculty(StructuredCharacterRoleFaculty):
         while len(self._rejected) > 128:
             self._rejected.popitem(last=False)
         return candidates
-
     def _candidate_audit(self, invocation, *, model_call_id, request_hash):
         return AuthoredCandidateInvocationAudit(
             purpose="proactive_visible_candidate",
@@ -131,7 +106,6 @@ class ReviewedProactiveStructuredRoleFaculty(StructuredCharacterRoleFaculty):
             outcome="validation_rejected",
             usage=invocation.usage,
         )
-
     def _fail_review(self, *, request, author, candidate, prior_candidates, failure):
         semantic_rejection = failure.failure_code == "paired_expression_reselection_invalid"
         if not semantic_rejection:
@@ -139,10 +113,6 @@ class ReviewedProactiveStructuredRoleFaculty(StructuredCharacterRoleFaculty):
         candidates = (*prior_candidates, candidate)
         self._remember_rejected(request, candidate, failure.provider_subcall_audits)
         if semantic_rejection and request.correction_ordinal == 0:
-            # Review has ended, so its inflight flag no longer protects the
-            # same-role correction from the original author deadline. Transfer
-            # to this candidate's existing one-shot correction/final-review
-            # phase before Core invokes that role again, as inbound does.
             if begin_validation_reselection_recovery():
                 raise _RoleResultContractError(
                     "role_result_source_invalid" if failure.rejected_expression is not None else "role_result_schema_invalid",
@@ -161,7 +131,6 @@ class ReviewedProactiveStructuredRoleFaculty(StructuredCharacterRoleFaculty):
         raise _sanitized_role_technical_failure(
             failure, failure_code=failure.failure_code
         ) from None
-
     @staticmethod
     def _capability_view(manifest, *, compact_memory: bool = False):
         view = StructuredCharacterRoleFaculty._capability_view(
@@ -172,7 +141,6 @@ class ReviewedProactiveStructuredRoleFaculty(StructuredCharacterRoleFaculty):
                 key: value for key, value in view["payload"].items() if key != REQUIREMENT_KEY
             }
         return view
-
     async def _complete(self, request):
         if request.purpose != "proactive_contact":
             return await super()._complete(request)
@@ -182,8 +150,6 @@ class ReviewedProactiveStructuredRoleFaculty(StructuredCharacterRoleFaculty):
             and manifest.payload.get("contract") == "character-interior-proactive-capability.1"
             and manifest.capability_ref.startswith("capability:proactive:")
         ):
-            # Atomic inbound authoring can be enabled independently. Historical
-            # proactive capability bytes retain their original Structured path.
             return await super()._complete(request)
         from ..proactive_action import (
             _ProactiveGroundingViolation,
@@ -191,7 +157,6 @@ class ReviewedProactiveStructuredRoleFaculty(StructuredCharacterRoleFaculty):
             _validate_proactive_grounding,
             proactive_draft_from_role_result,
         )
-
         original = qualified_input(manifest)
         payload = json.loads(manifest.payload_json)
         if (
@@ -237,9 +202,6 @@ class ReviewedProactiveStructuredRoleFaculty(StructuredCharacterRoleFaculty):
                     ) from None
             raise
         except asyncio.CancelledError as exc:
-            # Only the enclosing Deliberation deadline may promote this
-            # evidence to a technical result. External cancellation still
-            # propagates through Core without authoring a terminal decision.
             candidates, reviews = self._rejected.pop(request.inner_turn_id, ((), ()))
             recall, _ = _recall_control_transfer_audit(request)
             if recall is not None and all(
@@ -258,11 +220,7 @@ class ReviewedProactiveStructuredRoleFaculty(StructuredCharacterRoleFaculty):
                 )
             raise
         except Exception as exc:
-            # A failed corrective author must still retire the preceding paid
-            # candidate and reviewer. No completed result or usage is invented
-            # for the failed current invocation.
             from ..model_usage_budget import BackgroundSpendCapDenied, ModelUsageAdmissionError
-
             candidates, reviews = self._rejected.pop(request.inner_turn_id, ((), ()))
             recall, _ = _recall_control_transfer_audit(request)
             if recall is not None and all(
@@ -301,8 +259,6 @@ class ReviewedProactiveStructuredRoleFaculty(StructuredCharacterRoleFaculty):
         result = result.model_copy(
             update={"author_usage_json": canonical(invocation.usage.model_dump(mode="json"))}
         )
-        # Recall is still the Core-owned control transfer. Its eventual complete
-        # decision is reviewed against this original selected Capsule.
         if result.status != "decision":
             return result.model_dump(mode="python")
         author = result.author_lineage
@@ -397,9 +353,6 @@ class ReviewedProactiveStructuredRoleFaculty(StructuredCharacterRoleFaculty):
                 ) from exc
         except asyncio.CancelledError as exc:
             self._rejected.pop(request.inner_turn_id, None)
-            # The current author completed, but its pending review did not.
-            # Preserve only completed evidence; the provider usage ledger
-            # independently retains any unknown charge for the cancelled RPC.
             nested_failure = getattr(exc, "world_v2_validation_technical_failure", None)
             exc.world_v2_validation_technical_failure = ValidationTechnicalFailure(
                 "source_review_timeout",
@@ -426,8 +379,6 @@ class ReviewedProactiveStructuredRoleFaculty(StructuredCharacterRoleFaculty):
                 failure=exc,
             )
         except (TypeError, ValueError) as exc:
-            # Local preparation/receipt errors are infrastructure failures.
-            # Only the typed source-lane violation above can spend correction.
             failure = ValidationTechnicalFailure(
                 "source_review_exception",
                 model_call_id=author.model_call_id,

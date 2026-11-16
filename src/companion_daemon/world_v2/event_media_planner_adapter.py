@@ -1,36 +1,15 @@
-"""Frozen preview bridge from World v2 evidence to ``event_media``.
-
-This Module is intentionally *not* a World reader.  Its sole public seam is
-the World v2 ``MediaPlanner`` interface: it opens an already immutable
-opportunity sidecar, validates the embedded ``world-image-event-snapshot-v1``
-contract, and asks the legacy image planner to interpret exactly those bytes.
-
-It does not compile snapshots, choose candidates, create prompts, or read a
-projection.  It admits ordinary-life P0 ``life_share`` (including private
-home photos), fact-bound P2 ``character_media`` selfies on the same OpenAI
-lane, and the narrow recipient-scoped P3 preview contract.
-P2/P3 authorization remains outer-sidecar data and never reaches the legacy
-planner's snapshot as free-form authority.
-The result-store seam is deliberately required for live use: without a
-durable idempotency lookup the bridge reports unavailable rather than risking
-another planner call after a crash.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
 import sqlite3
 from threading import RLock
 from typing import Mapping, Protocol
-
 from companion_daemon import event_media
 from companion_daemon.media_eligibility import (
     DECLARED_DISPLAY_EVIDENCE_REF,
     PrivateExpressionBasis,
 )
-
 from .media_v2 import (
     CharacterMediaSnapshotAuthorization,
     PrivateMediaSnapshotAuthorization,
@@ -49,8 +28,6 @@ from .media_v2 import (
     planning_request_id as expected_planning_request_id,
 )
 from .sqlite_coordination import configure_shared_sqlite_connection, sqlite_write_lock
-
-
 _OPPORTUNITY_CONTENT_TYPE = "application/vnd.world-v2.media-opportunity+json"
 _PLAN_CONTENT_TYPE = "application/vnd.world-v2.media-plan+json"
 _P0_IMAGE_EVENT_SCHEMA = "world-image-event-snapshot-v1"
@@ -59,48 +36,19 @@ _P3_IMAGE_EVENT_SCHEMA = "world-image-event-snapshot-v3"
 _ORDINARY_VISIBILITIES = frozenset({"public", "shareable", "personal", "private"})
 _P3_VISIBILITIES = frozenset({"personal", "private"})
 _STRUCTURAL_SNAPSHOT_KEYS = frozenset({"schema_version", "evidence_index"})
-
-
 class EventMediaPlanningResultStore(Protocol):
-    """Durable terminal-result lookup owned by the composed provider adapter.
-
-    The World v2 action worker performs ``lookup`` before ``plan``; the bridge
-    repeats that check because the legacy planner accepts no idempotency key.
-    A production adapter must implement this using a provider receipt store or
-    equivalent durable database.  This Module deliberately provides no
-    in-memory default.
-    """
-
     async def lookup(self, *, planning_request_id: str) -> MediaPlanningResult | None: ...
-
     async def put_if_absent(
         self, *, planning_request_id: str, result: MediaPlanningResult
     ) -> None: ...
-
-
 _RESULT_STORE_SCHEMA_VERSION = "world-v2.event-media-planning-result.v1"
-
-
 class SQLiteEventMediaPlanningResultStore:
-    """Durable, world-scoped terminal receipts for the legacy planner bridge.
-
-    This adapter persists the *complete* World v2 terminal value, including an
-    optional opaque plan sidecar.  It owns no planner policy and deliberately
-    does not resolve the payload reference: a request id can only ever be
-    rebound to byte-for-byte identical canonical result bytes.
-    """
-
     def __init__(self, *, path: str, world_id: str) -> None:
         if not path or not world_id:
             raise ValueError("event-media planning result store needs path and world id")
         self._world_id = world_id
         self._lock = RLock()
         self._database_write_lock = sqlite_write_lock(path)
-        # Autocommit: the default isolation level opens an implicit
-        # transaction on any DML and keeps it (and its WAL read snapshot)
-        # open until an explicit commit.  The idempotent-replay path below
-        # (INSERT OR IGNORE with rowcount 0) used to return without one,
-        # permanently pinning the shared WAL's checkpoint/reset point.
         self._connection = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
         with self._database_write_lock:
             configure_shared_sqlite_connection(self._connection)
@@ -116,11 +64,9 @@ class SQLiteEventMediaPlanningResultStore:
                 """
             )
             self._connection.commit()
-
     def close(self) -> None:
         with self._lock:
             self._connection.close()
-
     async def lookup(self, *, planning_request_id: str) -> MediaPlanningResult | None:
         if not planning_request_id:
             raise ValueError("planning request id is required")
@@ -140,7 +86,6 @@ class SQLiteEventMediaPlanningResultStore:
             result_hash=str(row[0]),
             result_json=str(row[1]),
         )
-
     async def put_if_absent(
         self, *, planning_request_id: str, result: MediaPlanningResult
     ) -> None:
@@ -177,7 +122,6 @@ class SQLiteEventMediaPlanningResultStore:
         )
         if stored != result:
             raise ValueError("planning request id is already bound to a different immutable terminal result")
-
     def recent_plan_payloads(
         self, *, exclude_planning_request_id: str = "", limit: int = 12
     ) -> tuple[dict[str, object], ...]:
@@ -210,11 +154,7 @@ class SQLiteEventMediaPlanningResultStore:
             except Exception:
                 continue
         return tuple(plans)
-
-
 def _encode_result(*, planning_request_id: str, result: MediaPlanningResult) -> str:
-    """Encode the closed ``MediaPlanningResult`` union with explicit wire version."""
-
     terminal_request_id = (
         result.plan.planning_request_id if result.plan is not None
         else result.not_renderable.planning_request_id if result.not_renderable is not None
@@ -242,13 +182,9 @@ def _encode_result(*, planning_request_id: str, result: MediaPlanningResult) -> 
         ),
     }
     return canonical_media_json(wire)
-
-
 def _decode_result(
     *, planning_request_id: str, result_hash: str, result_json: str
 ) -> MediaPlanningResult:
-    """Restore and validate a result without trusting SQLite's stored text."""
-
     if result_hash != media_payload_hash(result_json):
         raise ValueError("event-media planning result hash does not bind stored bytes")
     try:
@@ -288,11 +224,7 @@ def _decode_result(
         )
     except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
         raise ValueError("stored event-media planning result is malformed") from exc
-
-
 class EventMediaPlannerAdapter:
-    """Validate one frozen P0 opportunity and delegate it once to image v5."""
-
     def __init__(
         self,
         *,
@@ -304,48 +236,24 @@ class EventMediaPlannerAdapter:
         self._legacy_planner = legacy_planner
         self._result_store = result_store
         self._provider_call_count = 0
-
     @property
     def provider_call_count(self) -> int:
-        """Number of legacy planner calls made by this composed adapter.
-
-        This is diagnostic state only; durable replay authority remains the
-        result store.  Qualification harnesses use it to distinguish a cold
-        lookup from an accidental second provider call.
-        """
-
         return self._provider_call_count
-
     def close(self) -> None:
-        """Release durable sidecars after an application restart boundary.
-
-        The planner adapter is normally owned by a long-lived deployment
-        bundle, so the application cannot close it as part of its ledger
-        shutdown.  Offline qualification and restart tests do have an
-        explicit ownership boundary; closing only the durable stores here
-        prevents the previous bundle from retaining SQLite handles while a
-        fresh bundle is composed against the same scratch world.
-        """
-
         for resource in (self._result_store, self._sidecar):
             close = getattr(resource, "close", None)
             if callable(close):
                 close()
-
     async def aclose(self) -> None:
-        """Close durable sidecars and the planner's async provider client."""
-
         self.close()
         model = getattr(self._legacy_planner, "model", None)
         close = getattr(model, "aclose", None)
         if callable(close):
             await close()
-
     async def lookup(self, *, planning_request_id: str) -> MediaPlanningResult | None:
         if self._result_store is None:
             return None
         return await self._result_store.lookup(planning_request_id=planning_request_id)
-
     async def plan(
         self, *, opportunity: MediaOpportunity, planning_request_id: str
     ) -> MediaPlanningResult:
@@ -359,9 +267,6 @@ class EventMediaPlannerAdapter:
             )
         lane = self._authorized_lane(opportunity)
         if lane is None:
-            # Preserve P0's public error contract for legacy/invalid
-            # opportunities.  A valid P2 opportunity reaches its distinct
-            # authorization checks below.
             return self._not_renderable(opportunity, planning_request_id, "p0_opportunity_not_authorized")
         try:
             prior = await self._result_store.lookup(planning_request_id=planning_request_id)
@@ -371,7 +276,6 @@ class EventMediaPlannerAdapter:
             )
         if prior is not None:
             return prior
-
         snapshot, error = self._load_image_event_snapshot(opportunity, lane=lane)
         if error is not None:
             return self._not_renderable(opportunity, planning_request_id, error)
@@ -430,12 +334,7 @@ class EventMediaPlannerAdapter:
             legacy_result=legacy_result,
         )
         return await self._store_terminal(planning_request_id=planning_request_id, result=result)
-
     def _authorized_lane(self, opportunity: MediaOpportunity) -> str | None:
-        # ``privacy_ceiling`` is World visibility in the current persisted
-        # model.  ``media_privacy_ceiling`` will be added by the snapshot
-        # migration; accepting a future non-ordinary value here would silently
-        # expand P0, so treat an absent field as the only compatible ordinary.
         if (
             opportunity.family == "life_share"
             and opportunity.delivery_mode == "preview"
@@ -472,7 +371,6 @@ class EventMediaPlannerAdapter:
         ):
             return "p3"
         return None
-
     async def _store_terminal(
         self, *, planning_request_id: str, result: MediaPlanningResult
     ) -> MediaPlanningResult:
@@ -483,15 +381,10 @@ class EventMediaPlannerAdapter:
             )
             stored = await self._result_store.lookup(planning_request_id=planning_request_id)
         except Exception:
-            # The legacy planner result must not escape as replay-safe unless
-            # it reached the durable store.  Returning a terminal unavailable
-            # value makes the worker record the absence rather than retrying
-            # an untracked model call.
             return self._not_renderable_from_result(result, "planning_result_store_unavailable")
         return stored if stored is not None else self._not_renderable_from_result(
             result, "planning_result_store_unavailable"
         )
-
     def _load_image_event_snapshot(
         self, opportunity: MediaOpportunity, *, lane: str
     ) -> tuple[dict[str, object] | None, str | None]:
@@ -506,14 +399,8 @@ class EventMediaPlannerAdapter:
             raw = json.loads(record.body)
             if not isinstance(raw, dict):
                 return None, "malformed_frozen_snapshot"
-            # Validate the whole immutable wire.  In particular, P2's outer
-            # authorization is only valid when it is paired with its V2 inner
-            # snapshot; stripping that inner value would weaken the contract.
             evidence = FrozenMediaEvidenceSnapshot.model_validate_json(record.body)
         except (TypeError, ValueError, json.JSONDecodeError):
-            # Preserve the legacy diagnostic boundary: once the outer record
-            # exists and carries an inner image snapshot object, malformed
-            # inner provenance is reported as an image-snapshot failure.
             return None, (
                 "malformed_image_event_snapshot"
                 if isinstance(raw.get("image_event_snapshot"), dict)
@@ -541,7 +428,6 @@ class EventMediaPlannerAdapter:
             snapshot=snapshot, source_hashes=source_hashes, lane=lane,
         )
         return (snapshot, error) if error is not None else (snapshot, None)
-
     @staticmethod
     def _validate_p3_outer_authorization(
         *, opportunity: MediaOpportunity, evidence: FrozenMediaEvidenceSnapshot,
@@ -576,7 +462,6 @@ class EventMediaPlannerAdapter:
         ):
             return "p3_private_authorization_mismatch"
         return None
-
     @staticmethod
     def _validate_p2_outer_authorization(
         *, opportunity: MediaOpportunity, evidence: FrozenMediaEvidenceSnapshot,
@@ -610,7 +495,6 @@ class EventMediaPlannerAdapter:
         ):
             return "p2_character_authorization_mismatch"
         return None
-
     @staticmethod
     def _validate_image_event_snapshot(
         *, snapshot: Mapping[str, object], source_hashes: Mapping[str, str], lane: str
@@ -644,8 +528,6 @@ class EventMediaPlannerAdapter:
         if not isinstance(snapshot.get("existing_media"), list):
             return "malformed_image_event_snapshot"
         if lane != "p3" and snapshot.get("relationship_media_context") is not None:
-            # P0 must not allow relationship/audience information into the
-            # legacy planner, even if an upstream writer accidentally froze it.
             return "p0_private_media_context_not_authorized"
         event = snapshot["event"]
         assert isinstance(event, dict)
@@ -654,17 +536,10 @@ class EventMediaPlannerAdapter:
         visual_requirements = snapshot["visual_requirements"]
         assert isinstance(visual_requirements, dict)
         if visual_requirements.get("requires_readable_text") is True:
-            # Artifact reuse verification is a later P0 compiler lane.  Until
-            # then a bridge cannot turn a textual description into an image.
             return "readable_text_requires_artifact"
         existing_media = snapshot["existing_media"]
         assert isinstance(existing_media, list)
         if existing_media:
-            # The World snapshot deliberately carries an artifact ref/hash,
-            # never a mutable local path.  P0 has no provider-backed lookup
-            # port yet, so exposing this to the legacy planner would let it
-            # treat metadata as a reusable file.  Reject rather than invent a
-            # path or silently switch to a generated image.
             return "existing_media_lookup_unavailable"
         evidence_index = snapshot["evidence_index"]
         assert isinstance(evidence_index, dict)
@@ -692,7 +567,6 @@ class EventMediaPlannerAdapter:
         if lane == "p3" and not isinstance(snapshot.get("relationship_media_context"), dict):
             return "p3_relationship_media_context_missing"
         return None
-
     def _translate_legacy_result(
         self,
         *,
@@ -781,7 +655,6 @@ class EventMediaPlannerAdapter:
             plan_payload_hash=payload.payload_hash,
             frozen_at=frozen_at,
         ), plan_payload=payload)
-
     @staticmethod
     def _not_renderable(
         opportunity: MediaOpportunity, planning_request_id: str, reason_code: str
@@ -793,7 +666,6 @@ class EventMediaPlannerAdapter:
             reason_code=reason_code,
             planner_version="event-media-planner-adapter.p0",
         ))
-
     def _not_renderable_from_result(
         self, result: MediaPlanningResult, reason_code: str
     ) -> MediaPlanningResult:
@@ -807,7 +679,6 @@ class EventMediaPlannerAdapter:
             ))
         assert result.not_renderable is not None
         return MediaPlanningResult(not_renderable=result.not_renderable.model_copy(update={"reason_code": reason_code}))
-
     def _p2_authorization_from_sidecar(
         self, opportunity: MediaOpportunity,
     ) -> CharacterMediaSnapshotAuthorization | None:
@@ -823,7 +694,6 @@ class EventMediaPlannerAdapter:
             ).character_media_authorization
         except (TypeError, ValueError, json.JSONDecodeError):
             return None
-
     def _p3_authorization_from_sidecar(
         self, opportunity: MediaOpportunity,
     ) -> PrivateMediaSnapshotAuthorization | None:
@@ -834,7 +704,6 @@ class EventMediaPlannerAdapter:
             return FrozenMediaEvidenceSnapshot.model_validate_json(record.body).private_media_authorization
         except (TypeError, ValueError, json.JSONDecodeError):
             return None
-
     @staticmethod
     def _p3_audience(snapshot: Mapping[str, object]) -> event_media.AudienceContext:
         context = snapshot.get("relationship_media_context")
@@ -845,7 +714,6 @@ class EventMediaPlannerAdapter:
             recipient_ref=str(audience.get("recipient_ref") or ""),
             relationship_stage=str(audience.get("relationship_stage") or ""),
         )
-
     @staticmethod
     def _p3_basis(snapshot: Mapping[str, object]) -> PrivateExpressionBasis:
         context = snapshot.get("relationship_media_context")
@@ -857,14 +725,8 @@ class EventMediaPlannerAdapter:
             evidence_refs=(str(basis.get("evidence_ref") or ""),),
             required_charge=str(basis.get("required_charge") or ""),
         )
-
-
 def _snapshot_leaves(value: object, pointer: str = "") -> set[str]:
-    """Return RFC 6901 pointers for evidence-bearing leaves only."""
     if value is None:
-        # The top-level absent relationship slot is wire structure in P0/P2.
-        # Nested nulls, however, are explicit values in a V3 typed context and
-        # must match the compiler's closed evidence index exactly.
         return set() if pointer == "/relationship_media_context" else {pointer}
     if isinstance(value, dict):
         leaves: set[str] = set()
@@ -880,17 +742,7 @@ def _snapshot_leaves(value: object, pointer: str = "") -> set[str]:
             leaves |= _snapshot_leaves(item, pointer + "/" + str(index))
         return leaves
     return {pointer}
-
-
 def _p3_allowed_evidence_refs(snapshot: Mapping[str, object]) -> tuple[str, ...]:
-    """Leaf allow-list plus the host-derived declared-display parent object.
-
-    Freeze validation reads ``/relationship_media_context/declared_display`` as
-    a mapping.  ``_snapshot_leaves`` only emits ``.../media_intent`` and other
-    fields.  Adding the parent is not a character decision: she already wrote
-    the declaration; the host carries that World fact into the planner.
-    """
-
     allowed = set(_snapshot_leaves(snapshot))
     context = snapshot.get("relationship_media_context")
     if isinstance(context, Mapping):
@@ -898,8 +750,6 @@ def _p3_allowed_evidence_refs(snapshot: Mapping[str, object]) -> tuple[str, ...]
         if isinstance(display, Mapping) and display:
             allowed.add(DECLARED_DISPLAY_EVIDENCE_REF)
     return tuple(sorted(allowed))
-
-
 def _snapshot_logical_time(snapshot: Mapping[str, object]) -> datetime:
     event = snapshot.get("event")
     if not isinstance(event, Mapping) or not isinstance(event.get("logical_at"), str):
@@ -908,16 +758,11 @@ def _snapshot_logical_time(snapshot: Mapping[str, object]) -> datetime:
     if value.tzinfo is None or value.utcoffset() is None:
         raise ValueError("image snapshot logical time must be timezone-aware")
     return value
-
-
 def _reason_code(value: object) -> str:
-    """Map legacy free-form reasons into the bounded World result field."""
     if not isinstance(value, str):
         return "legacy_not_renderable"
     compact = "".join(char if char.isalnum() or char in {"_", "-"} else "_" for char in value)
     return compact[:128] or "legacy_not_renderable"
-
-
 __all__ = [
     "EventMediaPlanningResultStore",
     "EventMediaPlannerAdapter",

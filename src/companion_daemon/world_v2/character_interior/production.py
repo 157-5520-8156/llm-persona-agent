@@ -1,20 +1,10 @@
-"""Private production composition for :class:`CharacterInterior`.
-
-Only this package may know the historical provider Adapter shapes while they
-are used as Faculty implementations.  Hosts, Runtime and the application
-builder receive one ``CharacterInterior`` and cannot construct or call those
-Adapters independently.
-"""
-
 from __future__ import annotations
-
 import asyncio
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 import hashlib
 import json
-
 from ..accepted_ledger_batch import AcceptedLedgerBatchIssuer
 from ..projection_lookup import lookup_last
 from ..immediate_emotion_proposal_worker import ImmediateEmotionProposalWorker
@@ -105,25 +95,18 @@ from .world_stimulus import (
     _WorldStimulusRelationshipSignalSettlement,
 )
 from ..memory_understanding import MemoryUnderstandingReader
-
-
 class _DeferredProjection:
-    """One-shot late binding from provider composition to the ledger Capsule."""
-
     def __init__(self) -> None:
         self._delegate: object | None = None
-
     def bind(self, delegate: object) -> None:
         if self._delegate is not None:
             raise RuntimeError("CharacterInterior projection is already bound")
         if not callable(getattr(delegate, "project", None)):
             raise TypeError("CharacterInterior projection delegate must provide project")
         self._delegate = delegate
-
     @property
     def is_bound(self) -> bool:
         return self._delegate is not None
-
     async def project(
         self,
         *,
@@ -132,8 +115,6 @@ class _DeferredProjection:
         if self._delegate is None:
             raise RuntimeError("CharacterInterior production projection is not bound")
         return await self._delegate.project(subject=subject)
-
-
 @dataclass(frozen=True, slots=True)
 class _LedgerCapsuleInteriorProjection:
     ledger: LedgerPort
@@ -146,7 +127,6 @@ class _LedgerCapsuleInteriorProjection:
         repr=False,
         compare=False,
     )
-
     async def project(
         self,
         *,
@@ -202,7 +182,6 @@ class _LedgerCapsuleInteriorProjection:
         compile_capsule = self.capsules.compile
         if subject.purpose == "proactive_contact" and subject.capability_manifest is not None:
             from ..proactive_action import compile_proactive_self_history_advisories
-
             target = subject.capability_manifest.payload.get("target_ref")
             if isinstance(target, str) and target:
                 advisories = compile_proactive_self_history_advisories(
@@ -218,13 +197,8 @@ class _LedgerCapsuleInteriorProjection:
             and subject.capability_manifest is not None
             and subject.capability_manifest.payload.get("source_kind") in {"character_prehistory", "character_prehistory_batch"}
         ):
-            # Initialization deliberately retains the complete import snapshot
-            # across earlier retention writes. Only the exact durable import
-            # opportunity may use the bounded historical reader; an ordinary
-            # stale chat/role request still fails the live-head check.
             from ..prehistory_memory_decision import initialization_opportunity
             from ..prehistory_memory_source import prehistory_memory_binding, resolve_prehistory_memory_source
-
             row = next((item for item in projection.prehistory_records
                         if item.accepted_event_ref == subject.trigger_ref), None)
             found = self.ledger.lookup_event_commit(subject.trigger_ref)
@@ -246,8 +220,6 @@ class _LedgerCapsuleInteriorProjection:
                     row=row, archive=archive, cursor=imported_cursor)
             if subject != expected:
                 raise ValueError("prehistory initialization must bind its exact import opportunity")
-            # Returns source-bound bytes, never a new action/deliberation
-            # authorization. Nested readers are restricted to this prefix.
             compile_capsule = self.capsules.compile_for_audit_recovery
         capsule = (
             await asyncio.to_thread(compile_capsule, query)
@@ -339,7 +311,6 @@ class _LedgerCapsuleInteriorProjection:
             snapshot=snapshot,
             subject=subject,
         )
-
     async def _bind_projection_aspirations(
         self,
         *,
@@ -347,14 +318,6 @@ class _LedgerCapsuleInteriorProjection:
         projection: LedgerProjection,
         subject: InteriorStimulus | InteriorOpportunity,
     ) -> InnerLifeSnapshot:
-        """Join active wishes through their latest meaning-bearing authority.
-
-        Reinforcement advances the lifecycle revision without rewriting the
-        character's direction.  The source for model-visible meaning is
-        therefore the latest explicit revision, or the planting event when no
-        revision exists; counters remain reducer-derived state.
-        """
-
         privacy_rank = {
             "public": 0,
             "shareable": 1,
@@ -497,7 +460,6 @@ class _LedgerCapsuleInteriorProjection:
                     privacy_class=aspiration.privacy_class,
                 )
             )
-
         aspiration_refs = tuple(str(item["source_ref"]) for item in entries)
         source_refs = tuple(dict.fromkeys((*snapshot.source_refs, *aspiration_refs)))
         materials = dict(snapshot.materials)
@@ -549,7 +511,6 @@ class _LedgerCapsuleInteriorProjection:
             snapshot_compiler=snapshot.snapshot_compiler,
             truncation=snapshot.truncation,
         )
-
     async def _bind_capability_evidence(
         self,
         *,
@@ -627,13 +588,10 @@ class _LedgerCapsuleInteriorProjection:
             snapshot_compiler=snapshot.snapshot_compiler,
             truncation=snapshot.truncation,
         )
-
-
 @dataclass(slots=True)
 class _CoordinatorRecallPort:
     coordinator: RecallCoordinator
     _prefetch_tokens: dict[str, object] = field(default_factory=dict)
-
     @staticmethod
     def _trace_result(
         trace: TrustedRecallTrace,
@@ -659,7 +617,6 @@ class _CoordinatorRecallPort:
                 separators=(",", ":"),
             ),
         }
-
     async def prefetch(self, request: object) -> dict[str, object] | None:
         cursor = RecallCursor(
             world_revision=request.cursor.world_revision,
@@ -686,7 +643,6 @@ class _CoordinatorRecallPort:
             request=request,
             trace_field="prefetch_trace_json",
         )
-
     async def recall(self, request: object) -> dict[str, object] | None:
         cursor = RecallCursor(
             world_revision=request.cursor.world_revision,
@@ -736,7 +692,6 @@ class _CoordinatorRecallPort:
         if prefetched is not None:
             result["prefetch"] = prefetched
         return result
-
     def record_prefetch_presentation(
         self,
         *,
@@ -752,7 +707,6 @@ class _CoordinatorRecallPort:
                 trace=trace,
             )
         )
-
     def finish_turn(
         self,
         *,
@@ -773,17 +727,8 @@ class _CoordinatorRecallPort:
             trigger_ref=trigger_ref,
             job_token=token,
         )
-
-
 @dataclass(slots=True)
 class _CharacterInteriorBackgroundDriver:
-    """Private scheduler implementation installed into CharacterInterior.
-
-    It owns no character semantics: every such choice crosses the Module's
-    ``consider``/``experience`` seam.  The contained workers retain only their
-    durable scheduling, claim, CAS, Action and receipt authorities.
-    """
-
     _ledger: LedgerPort
     _world_stimulus: CharacterInteriorWorldStimulusRuntime | None = None
     _silence_opener: SilenceAppraisalTriggerOpener | None = None
@@ -793,13 +738,10 @@ class _CharacterInteriorBackgroundDriver:
     _private_impression_opener: PrivateImpressionTriggerOpener | None = None
     _private_impression: PrivateImpressionTriggerRuntime | None = None
     _private_impression_policy: PrivateImpressionDrainPolicy | None = None
-
     def is_bound_to(self, ledger: LedgerPort) -> bool:
         return self._ledger is ledger
-
     async def world_stimulus_retry_next_due(self):
         return await self._world_stimulus.retry_next_due() if self._world_stimulus is not None else None
-
     async def drain_world_stimulus_once(self) -> object | None:
         if self._world_stimulus is None:
             return None
@@ -812,13 +754,7 @@ class _CharacterInteriorBackgroundDriver:
                 if trigger_id is not None:
                     opened_trigger_ids.append(trigger_id)
             except (ConcurrencyConflict, IdempotencyConflict):
-                # Both opportunities are deterministically derived again on
-                # the next pass; a concurrent ledger winner is ordinary CAS.
                 pass
-        # A newly accepted source is routed through the source-bound L4 seam
-        # before falling back to historical/recovery selection.  The seam only
-        # narrows which durable trigger may be claimed; the same Interior
-        # consumer, model contract and authorities still do all semantic work.
         if opened_trigger_ids:
             projection = (
                 await asyncio.to_thread(self._ledger.project)
@@ -841,29 +777,21 @@ class _CharacterInteriorBackgroundDriver:
                 )
                 if result.status not in {"idle", "owned_elsewhere"}:
                     return result
-        # The background driver routes through the unified opportunity seam;
-        # the historical ``drain_one`` compatibility entry point is reserved
-        # for direct runtime/replay tests and is not a production bypass.
         result = await self._world_stimulus.advance_due_once()
         return None if result.status in {"idle", "owned_elsewhere"} else result
-
     async def drain_reconsideration_once(self) -> object | None:
         if self._reconsideration is None:
             return None
         result = await self._reconsideration.drain_one()
         return None if result.status == "idle" else result
-
     async def drain_proactive_once(self) -> object | None:
         if self._proactive is None:
             return None
         result = await self._proactive.advance_due_once()
         return None if result.status in {"idle", "retry_wait"} else result
-
     async def drain_private_impression_once(self) -> object | None:
         if self._private_impression is None:
             return None
-        # Completing a persisted paid choice spends no model call and must
-        # survive disabled, idle-only, off-peak, or exhausted reflection gates.
         recovery = await self._private_impression.recover_paid_once()
         if recovery.status != "idle":
             return recovery
@@ -896,7 +824,6 @@ class _CharacterInteriorBackgroundDriver:
             return None
         result = await self._private_impression.advance_due_once()
         return None if result.status in {"idle", "owned_elsewhere"} else result
-
     async def hitch_paid_inbound_impression(
         self,
         *,
@@ -913,8 +840,6 @@ class _CharacterInteriorBackgroundDriver:
             model_result_ref=model_result_ref,
             source_event=source_event,
         )
-
-
 def _bind_production_character_interior(
     *,
     interior: CharacterInterior,
@@ -952,10 +877,7 @@ def _bind_production_character_interior(
     style_memory_store: object | None = None,
     **_unused: object,
 ) -> None:
-    """Bind ledger authorities and private background scheduling exactly once."""
-
     del _unused
-
     projection = interior._projection  # noqa: SLF001 - same deep Module package
     if not isinstance(projection, _DeferredProjection):
         raise RuntimeError("production CharacterInterior lacks its deferred projection")
@@ -998,10 +920,8 @@ def _bind_production_character_interior(
         or expression_capabilities.private_turn_state_mode != "required"
     ):
         raise RuntimeError("production CharacterInterior topology is incomplete")
-
     purpose_faculties = set(health["purpose_faculties"])
     identity_frame = getattr(interior, "_production_identity_frame", None)
-
     proactive_runtime = None
     if "proactive_contact" in purpose_faculties:
         proactive_runtime = ProactiveActionRuntime(
@@ -1040,7 +960,6 @@ def _bind_production_character_interior(
             immediate_emotion_worker=immediate_emotion_worker,
             inbound_relationship_worker=inbound_relationship_worker,
         )
-
     reconsideration_reviewer = (
         CharacterInteriorExpressionReconsiderationReviewer(
             character_interior=interior,
@@ -1059,7 +978,6 @@ def _bind_production_character_interior(
         if reconsideration_reviewer is not None
         else None
     )
-
     private_opener: PrivateImpressionTriggerOpener | None = None
     private_runtime: PrivateImpressionTriggerRuntime | None = None
     authority_handlers: list[object] = []
@@ -1078,7 +996,6 @@ def _bind_production_character_interior(
             owner_id=private_impression_worker_owner,
         )
         authority_handlers.append(_PrivateImpressionInteriorAuthorityHandler(private_runtime))
-
     world_stimulus_runtime: CharacterInteriorWorldStimulusRuntime | None = None
     silence_opener: SilenceAppraisalTriggerOpener | None = None
     disruption_opener: PlanDisruptionAppraisalTriggerOpener | None = None
@@ -1126,7 +1043,6 @@ def _bind_production_character_interior(
                 ledger=ledger,
                 owner_id=inner_state_settlement_owner,
             )
-
     authority = interior._authority  # noqa: SLF001 - same deep Module package
     if authority_handlers:
         if not isinstance(authority, _DeferredInteriorAuthority):
@@ -1134,7 +1050,6 @@ def _bind_production_character_interior(
                 "production CharacterInterior with typed purposes lacks deferred authority"
             )
         authority.bind(tuple(authority_handlers))
-
     driver = _CharacterInteriorBackgroundDriver(
         _ledger=ledger,
         _world_stimulus=world_stimulus_runtime,
@@ -1155,8 +1070,6 @@ def _bind_production_character_interior(
     bound_health = interior.runtime_health()
     if authority_handlers and bound_health["authority_bound"] is not True:
         raise RuntimeError("production CharacterInterior typed authority is unbound")
-
-
 def compose_production_character_interior(
     *,
     flash_model: ChatCompletionModel,
@@ -1191,16 +1104,12 @@ def compose_production_character_interior(
     turn_owner_id: str = "character-interior:production",
     **_unused: object,
 ) -> CharacterInterior:
-    """Build and freeze every protagonist author Faculty exactly once."""
-
     del _unused
-
     if expression_capabilities.private_turn_state_mode != "required":
         raise ValueError(
             "production expression requires a final PrivateTurnState; "
             "legacy_optional is historical replay/test only"
         )
-
     resolved_author_temp = float(character_temperature) if character_temperature is not None else 1.3
     author = _InboundCharacterAuthor(
         temperature=resolved_author_temp,
@@ -1236,7 +1145,6 @@ def compose_production_character_interior(
         author=author,
     )
     from .living_frame import configured_living_frame
-
     character_disposition = configured_living_frame(identity_frame)
     provider_label = str(getattr(flash_model, "provider", "")).lower()
     model_label = str(flash_model_id).lower()
@@ -1253,7 +1161,6 @@ def compose_production_character_interior(
         interactive_role_temp = 0.8
     if whole_candidate_mode:
         from .proactive_visible_review import ReviewedProactiveStructuredRoleFaculty
-
         role = ReviewedProactiveStructuredRoleFaculty(
             model=flash_model, model_id=flash_model_id,
             temperature=interactive_role_temp,
@@ -1280,7 +1187,6 @@ def compose_production_character_interior(
             character_disposition=character_disposition,
             life_source_reviewer=life_source_reviewer, reference_wire=reference_wire,
         )
-        # Freeze exactly one owner per purpose before installing the registry.
         role.purposes = tuple(p for p in role.purposes if p not in background_role.purposes)
         faculties = (*faculties, background_role)
     interior = CharacterInterior(
@@ -1292,26 +1198,14 @@ def compose_production_character_interior(
         turn_owner_id=turn_owner_id,
         turn_lease_seconds=background_turn_lease_seconds,
     )
-    # Immutable composition material used only by source-closure/capsule
-    # authorities after the ledger is bound.  It is not an extractable role
-    # adapter and cannot author a second semantic path.
     interior._production_identity_frame = identity_frame  # type: ignore[attr-defined]  # noqa: SLF001
     return interior
-
-
 def compose_fixture_character_interior(
     *,
     model: ChatCompletionModel,
     projection: object | None = None,
     recall_coordinator: RecallCoordinator | None = None,
 ) -> CharacterInterior:
-    """Build and optionally bind the production Module topology for fixtures.
-
-    ``projection`` and ``recall_coordinator`` are boundary fixtures, not
-    alternate character authors.  Supplying them exercises the same deferred
-    Capsule projection and source-bound Recall ports installed in production.
-    """
-
     interior = compose_production_character_interior(
         flash_model=model,
         thinking_model=None,
@@ -1338,6 +1232,4 @@ def compose_fixture_character_interior(
             _CoordinatorRecallPort(recall_coordinator)
         )
     return interior
-
-
 __all__: list[str] = []

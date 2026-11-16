@@ -1,13 +1,8 @@
-"""Source-bound compiler and closed manifest for deferred social actions."""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
-
 from pydantic import Field, model_validator
-
 from .commitment_events import CommitmentChangedPayload, commitment_mutation_hash
 from .expression_plan_acceptance import (
     ExpressionPlanAcceptanceError,
@@ -35,8 +30,6 @@ from .schemas import (
     commitment_semantic_fingerprint,
 )
 from .thread_events import ThreadChangedPayload
-
-
 LEGACY_SOCIAL_DEFERRED_ACCEPTANCE_MANIFEST_VERSION = (
     "social-deferred-acceptance.1"
 )
@@ -47,27 +40,17 @@ SOCIAL_DEFERRED_ACCEPTANCE_MANIFEST_VERSIONS = (
 )
 SOCIAL_DEFERRED_POLICY_VERSION = "social-deferred-policy.1"
 _POLICY_REFS = ("policy:commitment-v1",)
-
-
 def _canonical_json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(_canonical_json(value).encode("utf-8")).hexdigest()
-
-
 def social_deferred_commitment_event_id(*, world_id: str, acceptance_id: str) -> str:
     return "event:social-deferred:commitment:" + _digest(
         {"contract": "social-deferred-commitment-event.1", "world_id": world_id, "acceptance_id": acceptance_id}
     )
-
-
 def social_deferred_authority_event_types(
     beat_count: int,
 ) -> tuple[str, ...]:
-    """Exact variable prefix committed before deferred-thread Acceptance."""
-
     if not 1 <= beat_count <= 32:
         raise ValueError("social deferred beat count is out of bounds")
     return (
@@ -80,19 +63,14 @@ def social_deferred_authority_event_types(
             * beat_count
         ),
     )
-
-
 class SocialDeferredPolicy(FrozenModel):
     expression: ExpressionPlanBudgetPolicy
     importance_bp: int = Field(default=5_000, ge=0, le=10_000)
     persistence_level: str = Field(default="session", min_length=1, max_length=128)
     policy_version: str = SOCIAL_DEFERRED_POLICY_VERSION
-
     @property
     def digest(self) -> str:
         return _digest(self.model_dump(mode="json"))
-
-
 class SocialDeferredAcceptanceMaterial(FrozenModel):
     acceptance_id: str = Field(min_length=1, max_length=256)
     expression: ExpressionPlanAcceptanceMaterial
@@ -102,7 +80,6 @@ class SocialDeferredAcceptanceMaterial(FrozenModel):
     source_observation_event_ref: str = Field(min_length=1, max_length=512)
     source_observation_event_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     thread_payload: ThreadChangedPayload
-
     @model_validator(mode="after")
     def effects_are_one_closed_defer(self) -> "SocialDeferredAcceptanceMaterial":
         if not self.expression.beats:
@@ -141,8 +118,6 @@ class SocialDeferredAcceptanceMaterial(FrozenModel):
         ):
             raise ValueError("social defer commitment does not bind its followup Action")
         return self
-
-
 class _SocialDeferredAcceptanceManifestBase(FrozenModel):
     acceptance_id: str = Field(min_length=1, max_length=256)
     proposal_id: str = Field(min_length=1, max_length=256)
@@ -164,15 +139,10 @@ class _SocialDeferredAcceptanceManifestBase(FrozenModel):
     thread_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     action_id: str = Field(min_length=1, max_length=512)
     manifest_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
-
 class LegacySocialDeferredAcceptanceManifest(
     _SocialDeferredAcceptanceManifestBase
 ):
-    """Exact immutable schema of the historical single-Action contract."""
-
     manifest_version: str = LEGACY_SOCIAL_DEFERRED_ACCEPTANCE_MANIFEST_VERSION
-
     @model_validator(mode="after")
     def manifest_is_self_bound(
         self,
@@ -196,14 +166,9 @@ class LegacySocialDeferredAcceptanceManifest(
         ):
             raise ValueError("social deferred manifest is not closed")
         return self
-
-
 class SocialDeferredAcceptanceManifest(_SocialDeferredAcceptanceManifestBase):
-    """V2 closure for one dependency-ordered deferred expression plan."""
-
     manifest_version: str = SOCIAL_DEFERRED_ACCEPTANCE_MANIFEST_VERSION
     action_ids: tuple[str, ...] = Field(min_length=1, max_length=32)
-
     @model_validator(mode="after")
     def manifest_is_self_bound(self) -> "SocialDeferredAcceptanceManifest":
         expression = self.expression_manifest
@@ -234,15 +199,11 @@ class SocialDeferredAcceptanceManifest(_SocialDeferredAcceptanceManifestBase):
         ):
             raise ValueError("social deferred manifest is not closed")
         return self
-
-
 def social_deferred_manifest_hash(value: dict[str, object]) -> str:
     material = dict(value)
     material.pop("manifest_hash", None)
     material.setdefault("manifest_version", SOCIAL_DEFERRED_ACCEPTANCE_MANIFEST_VERSION)
     return _digest(material)
-
-
 def parse_social_deferred_acceptance_manifest(
     value: dict[str, object] | str,
 ) -> (
@@ -261,8 +222,6 @@ def parse_social_deferred_acceptance_manifest(
             encoded, strict=True
         )
     raise ValueError("social deferred manifest version is unsupported")
-
-
 def derive_social_deferred_material(
     *,
     acceptance_id: str,
@@ -404,8 +363,6 @@ def derive_social_deferred_material(
         source_observation_event_hash=source_observation.event_payload_hash,
         thread_payload=thread_payload,
     )
-
-
 def build_social_deferred_manifest(material: SocialDeferredAcceptanceMaterial) -> SocialDeferredAcceptanceManifest:
     expression = build_expression_plan_manifest(
         acceptance_id=material.acceptance_id, material=material.expression
@@ -441,8 +398,6 @@ def build_social_deferred_manifest(material: SocialDeferredAcceptanceMaterial) -
     }
     values["manifest_hash"] = social_deferred_manifest_hash(values)
     return SocialDeferredAcceptanceManifest.model_validate_json(_canonical_json(values), strict=True)
-
-
 __all__ = [
     "LEGACY_SOCIAL_DEFERRED_ACCEPTANCE_MANIFEST_VERSION",
     "SOCIAL_DEFERRED_ACCEPTANCE_MANIFEST_VERSION",

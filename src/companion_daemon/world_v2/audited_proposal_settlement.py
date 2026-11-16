@@ -1,10 +1,6 @@
-"""Durable terminal settlement for one audited typed change with no legal effect."""
-
 from __future__ import annotations
-
 import json
 from typing import Literal
-
 from .audited_change_terminal import (
     RELATIONSHIP_COMMITMENT_TERMINAL_REASON,
     RELATIONSHIP_COMMITMENT_TERMINAL_REASONS,
@@ -24,18 +20,12 @@ from .proposal_envelope import (
 )
 from .schema_core import FrozenModel
 from .schemas import CommitResult, ProjectionCursor, WorldEvent
-
-
 class AuditedChangeTerminalSettlement(FrozenModel):
-    """One derived typed-change proposal closed without authorizing a World effect."""
-
     status: Literal["rejected", "stale"]
     reason_code: str
     source_change_id: str
     derived_proposal_id: str
     commit: CommitResult
-
-
 def _require_exact_source_change(
     *,
     audit: ProposalAuditProjection,
@@ -51,16 +41,12 @@ def _require_exact_source_change(
     matches = tuple(item for item in proposal.proposed_changes if item == change)
     if matches != (change,):
         raise ValueError("audited change terminal source change is not exact")
-
-
 def find_terminal_audited_change(
     *,
     ledger: LedgerPort,
     audit: ProposalAuditProjection,
     change: TypedChange,
 ) -> AuditedChangeTerminalSettlement | None:
-    """Return the one installed marker for this exact change, if it exists."""
-
     _require_exact_source_change(audit=audit, change=change)
     event_id = audited_change_terminal_event_id(audit=audit, change=change)
     located = ledger.lookup_event_commit(event_id)
@@ -109,8 +95,6 @@ def find_terminal_audited_change(
         derived_proposal_id=payload["proposal_id"],
         commit=commit,
     )
-
-
 def settle_terminal_audited_change(
     *,
     ledger: LedgerPort,
@@ -121,13 +105,6 @@ def settle_terminal_audited_change(
     source: str,
     reason_code: str = RELATIONSHIP_COMMITMENT_TERMINAL_REASON,
 ) -> AuditedChangeTerminalSettlement:
-    """Append an effect-free terminal for one exact audited typed change.
-
-    The derived proposal identity excludes sibling changes from the same role
-    output.  This is only a lifecycle terminal: it cannot authorize a mutation,
-    infer a replacement character choice, or close another semantic lane.
-    """
-
     if not actor or not source:
         raise ValueError("audited change terminal coordinates are invalid")
     if reason_code not in RELATIONSHIP_COMMITMENT_TERMINAL_REASONS:
@@ -171,7 +148,6 @@ def settle_terminal_audited_change(
         or proposal_commit.ledger_sequence > current_cursor.ledger_sequence
     ):
         raise ValueError("audited change terminal source event is not pinned")
-
     payload = audited_change_terminal_payload(
         audit=audit,
         change=change,
@@ -216,8 +192,6 @@ def settle_terminal_audited_change(
         source_change_id=change.change_id,
         commit=commit,
     )
-
-
 __all__ = [
     "AuditedChangeTerminalSettlement",
     "find_terminal_audited_change",

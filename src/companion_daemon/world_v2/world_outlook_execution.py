@@ -1,15 +1,7 @@
-"""Execute a frozen central script through ordinary occurrence authority.
-
-No model call and no protagonist Action, intention or inner state is written.
-NPC speech stays an attributed statement, not evidence that its claims are true.
-"""
-
 from __future__ import annotations
-
 from datetime import timedelta
 import json
 from types import SimpleNamespace
-
 from .event_identity import domain_idempotency_key
 from .life_content_store import life_content_payload_hash
 from .life_events import WorldOccurrenceActivatedPayload, WorldOccurrenceTerminalPayload
@@ -17,37 +9,26 @@ from .occurrence_content_coordinator import OccurrenceContentCommitRequest, Outc
 from .schemas import DueWindow, ProjectionCursor, WorldEvent, WorldOccurrenceProjection
 from .world_consequence_contract import WorldConsequenceV2
 from .world_outlook import OutlookOpportunity, digest, outlook_clock_evidence
-
-
 def occurrence_ref(world_id, actor_ref, node_id):
     return "occurrence:world-outlook:" + digest([world_id, actor_ref, node_id])
-
-
 class WorldOutlookExecutor:
     def __init__(self, *, ledger, occurrence_content, actor_ref):
         if occurrence_content.ledger is not ledger:
             raise ValueError("outlook executor must use the same World")
         self._ledger, self._content, self._owner = ledger, occurrence_content, actor_ref
         from .world_outlook_npc import CentralNpcExecutor
-
         self._npcs = CentralNpcExecutor(ledger=ledger, actor_ref=actor_ref)
-
     def advance_npcs(self, *, wake_event_ref):
         self._npcs.advance(wake_event_ref=wake_event_ref)
-
     def next_npc_due(self):
         return self._npcs.next_due()
-
     def has_effect(self, node):
         from .world_outlook_npc import NPC_EXECUTION_KINDS
-
         if node["execution"]["kind"] in NPC_EXECUTION_KINDS:
             return self._npcs.has_effect(OutlookOpportunity.model_validate_json(json.dumps(node)))
         ref = occurrence_ref(self._ledger.world_id, self._owner, node["opportunity_id"])
         return any(o.occurrence_id == ref for o in self._ledger.project().world_occurrences)
-
     def cancel_pending(self, *, node, wake_event_ref):
-        """Retire an unactivated intermediate write whose conditions no longer hold."""
         with self._ledger.serialized_commit_sequence():
             state = self._ledger.project()
             ref = occurrence_ref(state.world_id, self._owner, node["opportunity_id"])
@@ -96,10 +77,8 @@ class WorldOutlookExecutor:
                     }
                 ),
             )
-
     def recover(self, *, node):
         from .world_outlook_npc import NPC_EXECUTION_KINDS
-
         if node["execution"]["kind"] in NPC_EXECUTION_KINDS:
             return self._npcs.recover(OutlookOpportunity.model_validate_json(json.dumps(node)))
         ref = occurrence_ref(self._ledger.world_id, self._owner, node["opportunity_id"])
@@ -115,7 +94,6 @@ class WorldOutlookExecutor:
             reason_code="world_outlook.executed_recovered",
             occurrence_id=ref,
         )
-
     def execute(self, *, node, wake_event_ref, origin, expected_cursor):
         node = OutlookOpportunity.model_validate_json(
             json.dumps({k: v for k, v in node.items() if k != "state"})
@@ -145,7 +123,6 @@ class WorldOutlookExecutor:
             if not node.opens_at <= state.logical_time < node.closes_at:
                 return SimpleNamespace(status="rejected", reason_code="outlook_window_not_open")
             from .world_outlook_npc import NPC_EXECUTION_KINDS
-
             if node.execution.kind in NPC_EXECUTION_KINDS:
                 return self._npcs.execute(node=node, wake_event_ref=wake_event_ref, origin=origin)
             if (origin.get("planning_instance_origin", {}).get("planning_contract") == "world-planning.3"
@@ -154,8 +131,6 @@ class WorldOutlookExecutor:
             ref = occurrence_ref(state.world_id, self._owner, node.opportunity_id)
             existing = next((o for o in state.world_occurrences if o.occurrence_id == ref), None)
             if existing is None:
-                # Only the currently selected script enters World, never the
-                # full private outlook or unchosen future branches.
                 body = node.execution.planning.public_text() if node.execution.planning else node.execution.text
                 if node.lane == "npc":
                     npc = next(
@@ -182,7 +157,6 @@ class WorldOutlookExecutor:
                         separators=(",", ":"),
                     )
                 from .lived_story import LivedStoryNavigation
-
                 consequence = WorldConsequenceV2(
                     contract="world-consequence.3" if node.execution.planning else "world-consequence.2",
                     world_planning=node.execution.planning,
@@ -199,9 +173,6 @@ class WorldOutlookExecutor:
                     sort_keys=True,
                     separators=(",", ":"),
                 )
-                # Bind both script and the original author/navigation bytes.
-                # A later clock retries the same proposal; a genuinely revised
-                # author binding gets its own immutable candidate and audit.
                 identity = digest([state.world_id, self._owner, node.model_dump(mode="json"), origin])
                 content = OutcomeCandidateContent(
                     candidate_result_ref="candidate:outlook:" + identity,
@@ -214,8 +185,6 @@ class WorldOutlookExecutor:
                     text=text,
                     causal_authority="world_contingency",
                 )
-                # The immutable execution receipt records original authoring,
-                # not a fabricated provider call at execution time.
                 proposal_id = "event:world-outlook:execution:" + identity
                 payload = {
                     "proposal_id": "proposal:world-outlook:" + identity,

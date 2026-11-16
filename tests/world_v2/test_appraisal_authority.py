@@ -1,11 +1,8 @@
 from __future__ import annotations
-
 from datetime import UTC, datetime, timedelta
 import json
 from types import SimpleNamespace
-
 import pytest
-
 from companion_daemon.world_v2.appraisal_events import appraisal_mutation_hash
 from companion_daemon.world_v2.appraisal_trigger import (
     CHARACTER_INTERIOR_INBOUND_ATTEMPT_PREFIX,
@@ -48,12 +45,8 @@ from companion_daemon.world_v2.schemas import (
     affect_decay_config_digest,
 )
 from companion_daemon.world_v2.sqlite_ledger import SQLiteWorldLedger
-
-
 WORLD_ID = "world-v2-appraisal-authority"
 NOW = datetime(2026, 7, 14, 12, 0, tzinfo=UTC)
-
-
 def event(
     event_id: str,
     event_type: str,
@@ -77,11 +70,7 @@ def event(
         idempotency_key=identity or f"identity:{event_id}",
         payload=payload,
     )
-
-
 Ledger = WorldLedger | SQLiteWorldLedger
-
-
 def commit(ledger: Ledger, events: list[WorldEvent]) -> None:
     head = ledger.project()
     ledger.commit(
@@ -89,8 +78,6 @@ def commit(ledger: Ledger, events: list[WorldEvent]) -> None:
         expected_world_revision=head.world_revision,
         expected_deliberation_revision=head.deliberation_revision,
     )
-
-
 def message_payload(observation_id: str) -> dict[str, object]:
     return {
         "schema_version": "world-v2.1",
@@ -110,8 +97,6 @@ def message_payload(observation_id: str) -> dict[str, object]:
         "payload_hash": "a" * 64,
         "received_at": NOW.isoformat(),
     }
-
-
 def prepare_claimed_interaction(
     ledger: Ledger | None = None,
     *,
@@ -175,13 +160,9 @@ def prepare_claimed_interaction(
         immutable_hash=message.event_payload_hash,
     )
     return ledger, claimed, evidence
-
-
 def prepare_claimed_proactive(
     ledger: Ledger | None = None,
 ) -> tuple[Ledger, TriggerProcess, EvidenceRef]:
-    """Claim a proactive deliberation trigger bound to one Observation event."""
-
     ledger = ledger or WorldLedger.in_memory(world_id=WORLD_ID)
     observation_payload = message_payload("message:1")
     commit(
@@ -240,8 +221,6 @@ def prepare_claimed_proactive(
         immutable_hash=source.payload_hash,
     )
     return ledger, claimed, evidence
-
-
 def accepted_payload(
     ledger: Ledger, trigger: TriggerProcess, evidence: EvidenceRef
 ) -> dict[str, object]:
@@ -296,8 +275,6 @@ def accepted_payload(
     }
     payload["accepted_change_hash"] = appraisal_mutation_hash(payload)
     return payload
-
-
 def record_proposal(
     ledger: Ledger,
     trigger: TriggerProcess,
@@ -306,8 +283,6 @@ def record_proposal(
     additional_evidence: tuple[EvidenceRef, ...] = (),
 ) -> None:
     commit(ledger, [proposal_event(trigger, evidence, payload, additional_evidence)])
-
-
 def proposal_event(
     trigger: TriggerProcess,
     evidence: EvidenceRef,
@@ -344,8 +319,6 @@ def proposal_event(
             },
         },
     )
-
-
 def authorized_batch(trigger: TriggerProcess, payload: dict[str, object]) -> list[WorldEvent]:
     return [
         event(
@@ -373,21 +346,15 @@ def authorized_batch(trigger: TriggerProcess, payload: dict[str, object]) -> lis
             },
         ),
     ]
-
-
 def test_observed_message_can_follow_the_shared_appraisal_authority_path() -> None:
     ledger, trigger, evidence = prepare_claimed_interaction()
     payload = accepted_payload(ledger, trigger, evidence)
     record_proposal(ledger, trigger, evidence, payload)
-
     commit(ledger, authorized_batch(trigger, payload))
-
     assert ledger.project().appraisals[0].hypotheses[0].meaning == "disappointment"
     assert ledger.project().trigger_processes[0].state == "terminal"
     assert ledger.project().appraisal_proposals == ()
     assert ledger.project().appraisal_proposal_ids == ("proposal:interaction-appraisal:1",)
-
-
 def test_sqlite_replays_the_complete_interaction_appraisal_authority_path(
     tmp_path,
 ) -> None:
@@ -401,13 +368,10 @@ def test_sqlite_replays_the_complete_interaction_appraisal_authority_path(
     expected = ledger.project()
     assert ledger.rebuild() == expected
     ledger.close()
-
     reopened = SQLiteWorldLedger(path=path, world_id=WORLD_ID)
     assert reopened.project() == expected
     assert reopened.rebuild() == expected
     reopened.close()
-
-
 @pytest.mark.parametrize("persistent", [False, True])
 @pytest.mark.asyncio
 async def test_typed_affect_acceptance_replays_and_decays(
@@ -419,7 +383,6 @@ async def test_typed_affect_acceptance_replays_and_decays(
     appraisal_payload = accepted_payload(ledger, trigger, evidence)
     record_proposal(ledger, trigger, evidence, appraisal_payload)
     commit(ledger, authorized_batch(trigger, appraisal_payload))
-
     accepted = ledger.project().appraisals[0]
     meaning = AppraisalMeaningRef(
         appraisal_id=accepted.appraisal_id,
@@ -545,7 +508,6 @@ async def test_typed_affect_acceptance_replays_and_decays(
             event(opened_event_id, "AffectEpisodeOpened", affect_payload),
         ],
     )
-
     projection = ledger.project()
     assert projection.affect_episodes == (episode,)
     assert projection.affect_proposals == ()
@@ -580,8 +542,6 @@ async def test_typed_affect_acceptance_replays_and_decays(
         assert await WorldRuntime(world_id=WORLD_ID, ledger=reopened).advance(clock) == first
         assert reopened.project() == projection
         reopened.close()
-
-
 @pytest.mark.parametrize("persistent", [False, True])
 @pytest.mark.asyncio
 async def test_accepted_appraisal_opens_a_replayable_relationship_trigger(
@@ -600,12 +560,6 @@ async def test_accepted_appraisal_opens_a_replayable_relationship_trigger(
         appraisal_event=appraisal_event, owner_id="worker:relationship"
     )
     commit(ledger, list(trigger_events))
-
-    # The independent relationship-deliberation author was retired by the
-    # CharacterInterior migration.  Opening and claiming the trigger must now
-    # derive a deterministic retired-technical outcome instead of invoking a
-    # parallel worker: the process is terminal, replayable, and no worker is
-    # ever asked to produce a second character decision.
     projection = ledger.project()
     trigger_id = relationship_deliberation_trigger_id(
         world_id=WORLD_ID, appraisal_event_id="interaction-appraisal-accepted"
@@ -619,13 +573,10 @@ async def test_accepted_appraisal_opens_a_replayable_relationship_trigger(
     )
     assert trigger_id in projection.completed_trigger_ids
     assert ledger.rebuild() == projection
-
     class _Worker:
         calls: list[str] = []
-
         async def process(self, *, world_id, cursor, source_event):  # type: ignore[no-untyped-def]
             self.calls.append((world_id, cursor, source_event.event_id))
-
     worker = _Worker()
     runtime = RelationshipTriggerRuntime(
         ledger=ledger, worker=worker, owner_id="worker:relationship"
@@ -639,8 +590,6 @@ async def test_accepted_appraisal_opens_a_replayable_relationship_trigger(
         assert reopened.project() == projection
         assert reopened.rebuild() == projection
         reopened.close()
-
-
 @pytest.mark.asyncio
 async def test_ordinary_relationship_opportunity_recovers_after_sqlite_restart(
     tmp_path,
@@ -661,14 +610,11 @@ async def test_ordinary_relationship_opportunity_recovers_after_sqlite_restart(
     )
     opened_projection = ledger.project()
     ledger.close()
-
     reopened = SQLiteWorldLedger(path=path, world_id=WORLD_ID)
     assert reopened.project() == opened_projection
     assert reopened.rebuild() == opened_projection
-
     class _Worker:
         calls: list[str] = []
-
         async def process(self, *, world_id, cursor, source_event):  # type: ignore[no-untyped-def]
             assert world_id == WORLD_ID
             assert source_event.event_id == "message-event:1"
@@ -679,7 +625,6 @@ async def test_ordinary_relationship_opportunity_recovers_after_sqlite_restart(
             )
             self.calls.append(source_event.event_id)
             return SimpleNamespace(status="no_change")
-
     worker = _Worker()
     runtime = RelationshipTriggerRuntime(
         ledger=reopened,
@@ -688,7 +633,6 @@ async def test_ordinary_relationship_opportunity_recovers_after_sqlite_restart(
     )
     result = await runtime.drain_one()
     projection = reopened.project()
-
     assert result.trigger_id == relationship_continuity_trigger_id(
         world_id=WORLD_ID, observation_event_id="message-event:1"
     )
@@ -698,8 +642,6 @@ async def test_ordinary_relationship_opportunity_recovers_after_sqlite_restart(
     assert reopened.rebuild() == projection
     assert (await runtime.drain_one()).status == "idle"
     reopened.close()
-
-
 def test_delayed_relationship_trigger_claims_at_current_logical_time_and_replays(
     tmp_path,
 ) -> None:
@@ -726,14 +668,12 @@ def test_delayed_relationship_trigger_claims_at_current_logical_time_and_replays
             )
         ],
     )
-
     opened, claimed = relationship_deliberation_trigger_events(
         appraisal_event=appraisal_event,
         owner_id="worker:downstream",
         claimed_at=claimed_at,
     )
     commit(ledger, [opened, claimed])
-
     process = ledger.project().trigger_processes[-1]
     assert opened.logical_time == appraisal_event.logical_time
     assert claimed.logical_time == claimed_at
@@ -743,16 +683,12 @@ def test_delayed_relationship_trigger_claims_at_current_logical_time_and_replays
     projection = ledger.project()
     assert ledger.rebuild() == projection
     ledger.close()
-
     reopened = SQLiteWorldLedger(path=path, world_id=WORLD_ID)
     assert reopened.project() == projection
     assert reopened.rebuild() == projection
     reopened.close()
-
-
 def test_relationship_trigger_rejects_an_invalid_claim_time() -> None:
     appraisal_event = event("event:accepted-appraisal", "AppraisalAccepted", {})
-
     with pytest.raises(ValueError, match="timezone-aware"):
         relationship_deliberation_trigger_events(
             appraisal_event=appraisal_event,
@@ -765,25 +701,17 @@ def test_relationship_trigger_rejects_an_invalid_claim_time() -> None:
             owner_id="worker:downstream",
             claimed_at=NOW - timedelta(microseconds=1),
         )
-
-
 def test_appraisal_acceptance_cannot_be_synthesized_without_persisted_proposal() -> None:
     ledger, trigger, evidence = prepare_claimed_interaction()
     payload = accepted_payload(ledger, trigger, evidence)
-
     with pytest.raises(ValueError, match="unknown proposal"):
         commit(ledger, authorized_batch(trigger, payload))
-
-
 def test_typed_accepted_decision_cannot_commit_without_its_mutation() -> None:
     ledger, trigger, evidence = prepare_claimed_interaction()
     payload = accepted_payload(ledger, trigger, evidence)
     record_proposal(ledger, trigger, evidence, payload)
-
     with pytest.raises(ValueError, match="domain mutation immediately"):
         commit(ledger, [authorized_batch(trigger, payload)[0]])
-
-
 def test_world_change_cannot_intervene_between_acceptance_and_mutation() -> None:
     ledger, trigger, evidence = prepare_claimed_interaction()
     payload = accepted_payload(ledger, trigger, evidence)
@@ -797,11 +725,8 @@ def test_world_change_cannot_intervene_between_acceptance_and_mutation() -> None
             {"observation_id": "observation:intervening"},
         ),
     )
-
     with pytest.raises(ValueError, match="domain mutation immediately"):
         commit(ledger, batch)
-
-
 def test_rejected_decision_matches_and_terminalizes_its_proposal() -> None:
     ledger, trigger, evidence = prepare_claimed_interaction()
     payload = accepted_payload(ledger, trigger, evidence)
@@ -817,11 +742,8 @@ def test_rejected_decision_matches_and_terminalizes_its_proposal() -> None:
         },
     )
     commit(ledger, [rejection])
-
     assert ledger.project().appraisal_proposals == ()
     assert ledger.project().acceptance_decisions[0].status == "rejected"
-
-
 def test_appraisal_proposal_rejects_nonexistent_evidence() -> None:
     ledger, trigger, evidence = prepare_claimed_interaction()
     payload = accepted_payload(ledger, trigger, evidence)
@@ -834,7 +756,6 @@ def test_appraisal_proposal_rejects_nonexistent_evidence() -> None:
     ]
     payload["accepted_change_hash"] = "0" * 64
     payload["accepted_change_hash"] = appraisal_mutation_hash(payload)
-
     with pytest.raises(ValueError, match="observed-message evidence"):
         record_proposal(
             ledger,
@@ -843,8 +764,6 @@ def test_appraisal_proposal_rejects_nonexistent_evidence() -> None:
             payload,
             additional_evidence=(missing,),
         )
-
-
 def test_interaction_trigger_cannot_open_for_an_unobserved_message() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     invalid = TriggerProcess(
@@ -854,7 +773,6 @@ def test_interaction_trigger_cannot_open_for_an_unobserved_message() -> None:
         source_evidence_ref="message:missing",
         state="open",
     )
-
     with pytest.raises(ValueError, match="observed message"):
         commit(
             ledger,
@@ -866,19 +784,14 @@ def test_interaction_trigger_cannot_open_for_an_unobserved_message() -> None:
                 )
             ],
         )
-
-
 def test_proposal_and_acceptance_require_separate_atomic_commits() -> None:
     ledger, trigger, evidence = prepare_claimed_interaction()
     payload = accepted_payload(ledger, trigger, evidence)
-
     with pytest.raises(ValueError, match="separate deliberation commit"):
         commit(
             ledger,
             [proposal_event(trigger, evidence, payload), *authorized_batch(trigger, payload)],
         )
-
-
 def test_proposal_reducer_rejects_a_forged_stale_caller_revision() -> None:
     ledger, trigger, evidence = prepare_claimed_interaction()
     payload = accepted_payload(ledger, trigger, evidence)
@@ -887,25 +800,19 @@ def test_proposal_reducer_rejects_a_forged_stale_caller_revision() -> None:
     payload["accepted_change_hash"] = appraisal_mutation_hash(payload)
     proposed = proposal_event(trigger, evidence, payload)
     head = ledger.project()
-
     with pytest.raises(ValueError, match="current world revision"):
         ledger.commit(
             [proposed],
             expected_world_revision=0,
             expected_deliberation_revision=head.deliberation_revision,
         )
-
-
 def test_acceptance_must_precede_the_authorized_mutation() -> None:
     ledger, trigger, evidence = prepare_claimed_interaction()
     payload = accepted_payload(ledger, trigger, evidence)
     record_proposal(ledger, trigger, evidence, payload)
     batch = authorized_batch(trigger, payload)
-
     with pytest.raises(ValueError, match="AcceptanceRecorded"):
         commit(ledger, [batch[1], batch[0], batch[2]])
-
-
 def test_interaction_trigger_identity_is_deterministic() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     commit(
@@ -919,7 +826,6 @@ def test_interaction_trigger_identity_is_deterministic() -> None:
         source_evidence_ref="message:1",
         state="open",
     )
-
     with pytest.raises(ValueError, match="identity is not deterministic"):
         commit(
             ledger,
@@ -931,8 +837,6 @@ def test_interaction_trigger_identity_is_deterministic() -> None:
                 )
             ],
         )
-
-
 def test_observed_message_rejects_forged_provenance_metadata() -> None:
     ledger, trigger, evidence = prepare_claimed_interaction()
     payload = accepted_payload(ledger, trigger, evidence)
@@ -942,17 +846,13 @@ def test_observed_message_rejects_forged_provenance_metadata() -> None:
     payload["appraisal"]["evidence_refs"] = [forged_dump]
     payload["accepted_change_hash"] = "0" * 64
     payload["accepted_change_hash"] = appraisal_mutation_hash(payload)
-
     with pytest.raises(ValueError, match="provenance"):
         record_proposal(ledger, trigger, forged, payload)
-
-
 def test_acceptance_identity_rejects_a_conflicting_second_decision() -> None:
     ledger, trigger, evidence = prepare_claimed_interaction()
     payload = accepted_payload(ledger, trigger, evidence)
     record_proposal(ledger, trigger, evidence, payload)
     commit(ledger, authorized_batch(trigger, payload))
-
     with pytest.raises(IdempotencyConflict):
         commit(
             ledger,
@@ -969,8 +869,6 @@ def test_acceptance_identity_rejects_a_conflicting_second_decision() -> None:
                 )
             ],
         )
-
-
 def test_uninstalled_appraisal_policy_cannot_authorize_a_transition() -> None:
     ledger, trigger, evidence = prepare_claimed_interaction()
     payload = accepted_payload(ledger, trigger, evidence)
@@ -978,11 +876,8 @@ def test_uninstalled_appraisal_policy_cannot_authorize_a_transition() -> None:
     payload["appraisal"]["origin"]["policy_refs"] = ["policy:does-not-exist"]
     payload["accepted_change_hash"] = "0" * 64
     payload["accepted_change_hash"] = appraisal_mutation_hash(payload)
-
     with pytest.raises(ValueError, match="uninstalled policy"):
         record_proposal(ledger, trigger, evidence, payload)
-
-
 def test_consumed_proposal_identity_cannot_be_reused() -> None:
     ledger, trigger, evidence = prepare_claimed_interaction()
     payload = accepted_payload(ledger, trigger, evidence)
@@ -991,14 +886,11 @@ def test_consumed_proposal_identity_cannot_be_reused() -> None:
     reused = proposal_event(trigger, evidence, payload).payload()
     reused["change_id"] = "change:reused-proposal-id"
     reused["evaluated_world_revision"] = ledger.project().world_revision
-
     with pytest.raises(ValueError, match="identity is already registered"):
         commit(
             ledger,
             [event("reused-appraisal-proposal", "ProposalRecorded", reused)],
         )
-
-
 def test_generic_observation_cannot_masquerade_as_a_message() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     commit(
@@ -1018,7 +910,6 @@ def test_generic_observation_cannot_masquerade_as_a_message() -> None:
         source_evidence_ref="tool-result:1",
         state="open",
     )
-
     with pytest.raises(ValueError, match="observed message"):
         commit(
             ledger,
@@ -1030,8 +921,6 @@ def test_generic_observation_cannot_masquerade_as_a_message() -> None:
                 )
             ],
         )
-
-
 def test_partial_observation_shape_cannot_become_message_authority() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     partial = message_payload("partial:1")
@@ -1067,8 +956,6 @@ def test_partial_observation_shape_cannot_become_message_authority() -> None:
         ],
     )
     assert ledger.project().message_observations[0].observation_id == "partial:1"
-
-
 def test_observation_id_cannot_alias_different_message_bytes() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     first = message_payload("message:alias")
@@ -1078,17 +965,13 @@ def test_observation_id_cannot_alias_different_message_bytes() -> None:
         "payload_hash": "d" * 64,
     }
     commit(ledger, [event("message-alias-first", "ObservationRecorded", first)])
-
     with pytest.raises(ValueError, match="observation identity"):
         commit(
             ledger,
             [event("message-alias-second", "ObservationRecorded", second)],
         )
-
-
 def test_acceptance_without_a_proposal_is_rejected_at_ingress() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
-
     with pytest.raises(ValueError, match="proposal_id"):
         commit(
             ledger,
@@ -1100,8 +983,6 @@ def test_acceptance_without_a_proposal_is_rejected_at_ingress() -> None:
                 )
             ],
         )
-
-
 def test_baseline_calibration_rejects_single_round_evidence_without_episode_history() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     commit(
@@ -1196,8 +1077,6 @@ def test_baseline_calibration_rejects_single_round_evidence_without_episode_hist
                 )
             ],
         )
-
-
 def test_acceptance_identity_is_globally_unique_across_proposals() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     commit(
@@ -1230,7 +1109,6 @@ def test_acceptance_identity_is_globally_unique_across_proposals() -> None:
             )
         ],
     )
-
     with pytest.raises(ValueError, match="acceptance identity"):
         commit(
             ledger,
@@ -1247,12 +1125,8 @@ def test_acceptance_identity_is_globally_unique_across_proposals() -> None:
                 )
             ],
         )
-
-
 def _canonical_json(payload: dict[str, object]) -> str:
     return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
 def _record_resolved_affect_episode(
     ledger: SQLiteWorldLedger,
     *,
@@ -1290,7 +1164,6 @@ def _record_resolved_affect_episode(
             )
         ],
     )
-
     trigger_id = interaction_appraisal_trigger_identity(WORLD_ID, observation_id)
     trigger = TriggerProcess(
         trigger_id=trigger_id,
@@ -1345,7 +1218,6 @@ def _record_resolved_affect_episode(
         source_world_revision=observation.world_revision,
         immutable_hash=observation.event_payload_hash,
     )
-
     appraisal_id = f"appraisal:baseline:{index}"
     appraisal_change_id = f"change:baseline-appraisal:{index}"
     appraisal_transition_id = f"transition:baseline-appraisal:{index}"
@@ -1454,7 +1326,6 @@ def _record_resolved_affect_episode(
             ),
         ],
     )
-
     meaning = AppraisalMeaningRef(
         appraisal_id=appraisal_id,
         hypothesis_id=appraisal.hypotheses[0].hypothesis_id,
@@ -1572,7 +1443,6 @@ def _record_resolved_affect_episode(
             event(affect_event_id, "AffectEpisodeOpened", affect_payload, at=at),
         ],
     )
-
     resolve_proposal_id = f"proposal:baseline-affect-resolve:{index}"
     resolve_change_id = f"change:baseline-affect-resolve:{index}"
     resolve_transition_id = f"transition:baseline-affect-resolve:{index}"
@@ -1652,8 +1522,6 @@ def _record_resolved_affect_episode(
     return next(
         item for item in ledger.project().affect_episodes if item.episode_id == episode.episode_id
     )
-
-
 def _baseline_payload(
     ledger: SQLiteWorldLedger,
     episodes: tuple[AffectEpisodeProjection, ...],
@@ -1698,8 +1566,6 @@ def _baseline_payload(
     }
     payload["accepted_change_hash"] = affect_mutation_hash(payload)
     return AffectBaselineAdjustedPayload.model_validate(payload).model_dump(mode="json")
-
-
 def _baseline_proposal_event(payload: dict[str, object]) -> WorldEvent:
     return event(
         f"event:{payload['proposal_id']}",
@@ -1722,8 +1588,6 @@ def _baseline_proposal_event(payload: dict[str, object]) -> WorldEvent:
             },
         },
     )
-
-
 def test_sqlite_replays_complete_affect_baseline_authority_chain(tmp_path) -> None:
     path = tmp_path / "affect-baseline-authority.sqlite3"
     ledger = SQLiteWorldLedger(path=path, world_id=WORLD_ID)
@@ -1784,13 +1648,11 @@ def test_sqlite_replays_complete_affect_baseline_authority_chain(tmp_path) -> No
             ),
         ],
     )
-
     expected = ledger.project()
     assert expected.affect_baselines[0].baseline_bp == 200
     assert expected.affect_baselines[0].calibration_revision == 1
     assert expected.affect_proposals == ()
     assert ledger.rebuild() == expected
-
     stale_payload = _baseline_payload(
         ledger,
         episodes,
@@ -1802,7 +1664,6 @@ def test_sqlite_replays_complete_affect_baseline_authority_chain(tmp_path) -> No
         commit(ledger, [_baseline_proposal_event(stale_payload)])
     assert ledger.project() == expected
     ledger.close()
-
     reopened = SQLiteWorldLedger(path=path, world_id=WORLD_ID)
     assert reopened.project() == expected
     assert reopened.rebuild() == expected

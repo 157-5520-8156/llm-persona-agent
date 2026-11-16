@@ -1,19 +1,8 @@
-"""Controlled write seam for recipient-scoped P3 visual declarations.
-
-This intentionally mirrors the public declaration runtime without sharing its
-wire: a caller provides only an immutable source reference, recipient, and a
-typed visual slice.  The ledger resolves the exact source bytes and privacy
-ceiling, so a host cannot relabel a public event as private (or vice versa).
-"""
-
 from __future__ import annotations
-
 import hashlib
 import json
 from datetime import datetime
-
 from pydantic import Field
-
 from .event_identity import domain_idempotency_key
 from .image_evidence_runtime import ImageEvidenceDeclarationRuntime
 from .private_image_evidence_contract import (
@@ -22,29 +11,18 @@ from .private_image_evidence_contract import (
 )
 from .schema_core import FrozenModel
 from .schemas import CommitResult, ProjectionCursor, WorldEvent
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 class RecipientScopedImageEvidenceDeclarationCommand(FrozenModel):
-    """Request one recipient-bound declaration from an already committed source."""
-
     command_id: str = Field(min_length=1, max_length=256)
     source_event_ref: str = Field(min_length=1, max_length=512)
     recipient_ref: str = Field(min_length=1, max_length=512)
     image_evidence: RecipientScopedImageEvidenceV1
-
-
 class RecipientScopedImageEvidenceDeclarationRuntime:
-    """Resolve all source coordinates before committing the P3 declaration."""
-
     def __init__(self, *, ledger, source: str = "world-v2:recipient-scoped-image-evidence") -> None:  # type: ignore[no-untyped-def]
         self._ledger, self._source = ledger, source
-
     def declare(
         self,
         command: RecipientScopedImageEvidenceDeclarationCommand,
@@ -118,8 +96,6 @@ class RecipientScopedImageEvidenceDeclarationRuntime:
                 {"cursor": cursor.model_dump(mode="json"), "event_id": event.event_id}
             ),
         )
-
-
 __all__ = [
     "RecipientScopedImageEvidenceDeclarationCommand",
     "RecipientScopedImageEvidenceDeclarationRuntime",

@@ -1,15 +1,10 @@
-"""Durable live attention bridge from sourced sidecar windows to V2 acceptance."""
-
 from __future__ import annotations
-
 import asyncio
 from datetime import datetime, timedelta
 import json
 import sqlite3
 import unicodedata
-
 from pydantic import ValidationError
-
 from ..errors import ConcurrencyConflict
 from ..external_perception_acceptance import ExternalPerceptionAcceptanceReceipt
 from ..external_perception_events import (
@@ -39,22 +34,11 @@ from .contracts import (
     LivePerceptionWindow,
     PerceptionAdvanceResult,
 )
-
-
 def _quote_comparison_text(value: str) -> str:
     return "".join(unicodedata.normalize("NFKC", value).casefold().split())
-
-
 def _reproduces_non_quotable_text(
     *, output: str, source: str, minimum_protected_characters: int = 8
 ) -> bool:
-    """Detect exact protected prose reuse without making a semantic choice.
-
-    This is a narrow licensing boundary, not a style heuristic. Short source
-    summaries must be copied in full to fail; longer summaries fail on any
-    exact 32-character span after Unicode/whitespace normalization.
-    """
-
     protected = _quote_comparison_text(source)
     candidate = _quote_comparison_text(output)
     if len(protected) < minimum_protected_characters:
@@ -62,14 +46,9 @@ def _reproduces_non_quotable_text(
     if len(protected) <= 32:
         return protected in candidate
     return any(protected[index : index + 32] in candidate for index in range(len(protected) - 31))
-
-
 class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
-    """Live-only coordinator with a durable acceptance outbox."""
-
     _runtime: LiveAttentionRuntime
     _requires_durable_snapshot: bool = True
-
     def _create_schema(self) -> None:
         super()._create_schema()
         self._connection.executescript(
@@ -87,7 +66,6 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
                 committed_at TEXT,
                 superseded_at TEXT
             );
-
             CREATE INDEX IF NOT EXISTS external_perception_live_outbox_due
             ON external_perception_live_outbox (state, next_attempt_at);
             """
@@ -105,7 +83,6 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
                 ADD COLUMN last_acceptance_attempt_at TEXT
                 """
             )
-
     def _delete_expired_attempts(self, observed_at: datetime) -> None:
         super()._delete_expired_attempts(observed_at)
         with self._database_write_lock, self._lock:
@@ -118,10 +95,7 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
                 )
                 """
             )
-
     def _sync_pending_opportunity(self, observed_at: datetime) -> sqlite3.Row | None:
-        """Open a fresh epoch after stale CAS without mutating the old attempt."""
-
         with self._database_write_lock, self._lock:
             self._connection.execute("BEGIN IMMEDIATE")
             try:
@@ -205,7 +179,6 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
             except Exception:
                 self._connection.execute("ROLLBACK")
                 raise
-
     def _freeze_window(
         self,
         *,
@@ -316,7 +289,6 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
                 self._connection.execute("ROLLBACK")
                 raise
         return window
-
     def _freeze_durable_snapshots(
         self,
         *,
@@ -392,7 +364,6 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
                 )
             )
         return tuple(snapshots)
-
     def _load_frozen_request(
         self, window_id: str
     ) -> tuple[LivePerceptionWindow, LiveCharacterAttentionContext]:
@@ -410,7 +381,6 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
             LivePerceptionWindow.model_validate_json(str(row["window_json"])),
             LiveCharacterAttentionContext.model_validate_json(str(row["context_json"])),
         )
-
     def _cursor_is_stale(self, window: LivePerceptionWindow) -> bool:
         checker = getattr(self._runtime.context_port, "cursor_is_current", None)
         if not callable(checker):
@@ -421,7 +391,6 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
                 cursor=window.pinned_world_cursor,
             )
         )
-
     def _has_due_delivery(self, observed_at: datetime) -> bool:
         with self._lock:
             row = self._connection.execute(
@@ -434,7 +403,6 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
                 (_iso_utc(observed_at),),
             ).fetchone()
         return row is not None
-
     def _first_stale_retry_wait_window(
         self, observed_at: datetime
     ) -> LivePerceptionWindow | None:
@@ -460,7 +428,6 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
             if observed_at < window.expires_at and self._cursor_is_stale(window):
                 return window
         return None
-
     def _supersede_stale_retry_wait_attempt(
         self, *, observed_at: datetime
     ) -> PerceptionAdvanceResult | None:
@@ -480,7 +447,6 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
             next_wake_at=self.next_wake_at(),
             more_due=self.has_due_work(observed_at),
         )
-
     async def advance_once(self, *, observed_at: datetime) -> PerceptionAdvanceResult | None:
         self._delete_expired_attempts(observed_at)
         if not self._has_due_delivery(observed_at):
@@ -488,7 +454,6 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
             if superseded is not None:
                 return superseded
         return await super().advance_once(observed_at=observed_at)
-
     def _recoverable_attempt(self, observed_at: datetime) -> sqlite3.Row | None:
         with self._lock:
             return self._connection.execute(
@@ -510,7 +475,6 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
                 """,
                 (_iso_utc(observed_at), _iso_utc(observed_at)),
             ).fetchone()
-
     async def _advance_attempt(
         self, *, row: sqlite3.Row, observed_at: datetime
     ) -> PerceptionAdvanceResult:
@@ -528,7 +492,6 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
                 observed_at=observed_at,
             )
         return await super()._advance_attempt(row=row, observed_at=observed_at)
-
     def _supersede_claimed_attempt(
         self,
         *,
@@ -547,7 +510,6 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
             next_wake_at=self.next_wake_at(),
             more_due=self.has_due_work(observed_at),
         )
-
     def _handle_model_technical_failure(
         self,
         *,
@@ -579,7 +541,6 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
             observed_at=completed_at,
             failure_code=bounded_code,
         )
-
     async def _call_model(
         self,
         *,
@@ -704,7 +665,6 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
                 failure_code="model:invalid_selection_after_reselection",
             )
         raise AssertionError("live attention reselection loop fell through")
-
     @staticmethod
     def _serialize_raw_result(raw_result: object) -> tuple[str, str]:
         if isinstance(raw_result, AuditedLiveCharacterAttentionResult):
@@ -715,7 +675,6 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
         if len(encoded) > 262_144:
             raise ValueError("attention_result_too_large")
         return encoded.decode("utf-8"), _sha256_bytes(encoded)
-
     @classmethod
     def _validate_live_result(
         cls,
@@ -768,7 +727,6 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
         if audit.proposal_hash != expected_proposal_hash:
             failures.append("audit_proposal_hash_mismatch")
         return tuple(dict.fromkeys(failures))
-
     def _build_delivery(
         self,
         *,
@@ -828,7 +786,6 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
             attention_model_result=audited.model_result,
             selections=tuple(selections),
         )
-
     def _persist_delivery(
         self, *, delivery: ExternalPerceptionLiveDelivery, observed_at: datetime
     ) -> bool:
@@ -880,7 +837,6 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
             except Exception:
                 self._connection.execute("ROLLBACK")
                 raise
-
     async def _advance_delivery(
         self, *, attention_attempt_id: str, observed_at: datetime
     ) -> PerceptionAdvanceResult:
@@ -933,7 +889,6 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
             next_wake_at=self.next_wake_at(),
             more_due=self.has_due_work(observed_at),
         )
-
     def _claim_delivery(
         self, *, attention_attempt_id: str, observed_at: datetime
     ) -> sqlite3.Row | None:
@@ -1000,7 +955,6 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
             except Exception:
                 self._connection.execute("ROLLBACK")
                 raise
-
     def _record_delivery_failure(
         self, *, attention_attempt_id: str, observed_at: datetime, failure_code: str
     ) -> PerceptionAdvanceResult:
@@ -1045,7 +999,6 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
             progressed_units=1,
             next_wake_at=wake,
         )
-
     def _mark_superseded(
         self,
         *,
@@ -1117,7 +1070,6 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
             except Exception:
                 self._connection.execute("ROLLBACK")
                 raise
-
     def _finalize_delivery(
         self,
         *,
@@ -1199,14 +1151,12 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
             except Exception:
                 self._connection.execute("ROLLBACK")
                 raise
-
     def has_due_work(self, observed_at: datetime) -> bool:
         return (
             self._has_due_delivery(observed_at)
             or super().has_due_work(observed_at)
             or self._first_stale_retry_wait_window(observed_at) is not None
         )
-
     def next_wake_at(self) -> datetime | None:
         base = super().next_wake_at()
         with self._lock:
@@ -1223,7 +1173,6 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
             if any(item is not None for item in (base, delivery))
             else None
         )
-
     def health_snapshot(self, *, as_of: datetime):
         base = super().health_snapshot(as_of=as_of)
         with self._lock:
@@ -1278,6 +1227,4 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
                 "outbox_backlog_count": pending,
             }
         )
-
-
 __all__ = ["SQLiteLiveAttentionCoordinator"]

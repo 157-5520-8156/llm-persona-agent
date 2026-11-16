@@ -1,26 +1,20 @@
 """Pure, source-bound activity openings for the first Life Ecology vertical.
-
 The catalog is deliberately a read-only deep module.  A caller supplies one
 already-pinned ledger projection and an immutable ``ClockAdvanced`` reference;
 the module validates that authority, computes every legal successor for the
 companion-owned abstract plans, and returns only opaque, deterministic tokens.
 It cannot claim a trigger, call a model, or append an event.
-
 Catalog-era location and registered-NPC plans still need the historical
 availability snapshot.  Open-life plans already bound a location capability
 when the world author accepted them; a bare location_ref remains blocked.
 """
-
 from __future__ import annotations
-
 import hashlib
 import json
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
-
 from pydantic import Field, model_validator
-
 from .clock_authority import clock_policy_is_installed
 from .activity_timing import (
     activity_completion_allowed,
@@ -30,46 +24,14 @@ from .activity_timing import (
 from .schema_core import FrozenModel
 from .projection_lookup import lookup_first, lookup_last
 from .schemas import LedgerProjection, PlanStateProjection, plan_authority_projection_hash
-
-
 ACTIVITY_OPENING_CATALOG_VERSION = "activity-opening.10"
 """Current frozen semantics of the abstract-plan opening catalog."""
-
-# ``activity-opening.1`` and ``.2`` were already persisted by long-lived
-# processes before the one-minute early-completion guard was installed.  Their
-# event envelopes are immutable, so replay must retain the exact old operation
-# matrix for those versions while new wakes use the bumped catalog version.
 _LEGACY_ACTIVITY_OPENING_CATALOG_VERSIONS = frozenset(
     {"activity-opening.1", "activity-opening.2"}
 )
-
-# ``activity-opening.3`` guarded completion with only a one-minute floor, so
-# a sixty-minute activity could truthfully be "completed" after one minute.
-# Its committed proposals replay against that exact rule; every newer catalog
-# version offers ordinary completion by the accepted schedule window instead.
 _ELAPSED_ONLY_COMPLETION_CATALOG_VERSIONS = frozenset({"activity-opening.3"})
-
-# ``activity-opening.4`` exposed not-yet-open future plans to every ordinary
-# scheduler wake with "abandon" as their only legal operation, and offered
-# pause/resume without any dwell time.  In production this abandoned a
-# three-days-away commitment after an hour of repeated prompting and produced
-# a pause/resume oscillation.  ``.5`` keeps future commitments out of the
-# ordinary catalog entirely and requires a bounded dwell before a transition
-# can be reversed; ``.4`` proposals replay against their exact old matrix.
 _NO_FUTURE_SHIELD_CATALOG_VERSIONS = frozenset({"activity-opening.4"})
-
-# ``activity-opening.5`` dwell-gated only the ordinary *pause*, leaving
-# "abandon" as the sole ordinary operation offered in an activity's first
-# minutes.  In production every started activity was therefore abandoned on
-# the very next scheduler wake — the model was asked "abandon or nothing?"
-# forty seconds into every plan and reliably picked the only forward-looking
-# token.  ``.6`` dwell-gates the ordinary abandon exactly like the ordinary
-# pause; ``.5`` proposals replay against their exact old matrix.
 _NO_ABANDON_DWELL_CATALOG_VERSIONS = frozenset({"activity-opening.5"})
-
-# ``activity-opening.6`` and earlier required LifeAvailabilitySnapshotRecorded
-# on every location or NPC plan.  That event has no producer on the open-life
-# path; ``.7`` treats an already-accepted open_life plan as the binding.
 _SNAPSHOT_REQUIRED_LOCATION_CATALOG_VERSIONS = frozenset(
     {
         "activity-opening.1",
@@ -80,7 +42,6 @@ _SNAPSHOT_REQUIRED_LOCATION_CATALOG_VERSIONS = frozenset(
         "activity-opening.6",
     }
 )
-
 ActivityOpeningOperation = Literal["start", "pause", "resume", "complete", "abandon"]
 ActivityOpeningKind = Literal[
     "ordinary", "user_influence", "interruption", "change_plan", "repair",
@@ -95,7 +56,6 @@ ActivityOpeningCatalogStatus = Literal[
 MissingActivityCapability = Literal[
     "location_authority_binding", "npc_availability", "participant_availability"
 ]
-
 _OPERATIONS_BY_STATUS: dict[str, tuple[ActivityOpeningOperation, ...]] = {
     "planned": ("start", "abandon"),
     "active": ("pause", "complete", "abandon"),
@@ -106,19 +66,14 @@ _CAPABILITY_ORDER: tuple[MissingActivityCapability, ...] = (
     "npc_availability",
     "participant_availability",
 )
-
-
 @dataclass(frozen=True, slots=True)
 class _OpeningBinding:
-    """Trusted catalog material that must never enter model output."""
-
     plan_id: str
     plan_revision: int
     operation: ActivityOpeningOperation
     opening_kind: ActivityOpeningKind
     cause_kind: ActivityOpeningCauseKind | None = None
     cause_observation_id: str | None = None
-
     def hash_material(self) -> dict[str, object]:
         return {
             "plan_id": self.plan_id,
@@ -128,26 +83,13 @@ class _OpeningBinding:
             "cause_kind": self.cause_kind,
             "cause_observation_id": self.cause_observation_id,
         }
-
-
 class ActivityOpening(FrozenModel):
-    """One model-selectable operation with no plan identity or evidence refs.
-
-    ``opening_token`` is the only identity a deliberator may return.  The
-    catalog hash binds the hidden plan identity/revision and is part of the
-    token material, so a token cannot be transplanted between wakes or pins.
-    """
-
     opening_token: str = Field(pattern=r"^[0-9a-f]{64}$")
     operation: ActivityOpeningOperation
     opening_kind: ActivityOpeningKind
     cause_kind: ActivityOpeningCauseKind | None = None
     safe_summary: str = Field(min_length=1, max_length=160)
-
-
 class ResolvedActivityOpening(FrozenModel):
-    """Authority-only resolution of an opaque catalog token."""
-
     opening_token: str = Field(pattern=r"^[0-9a-f]{64}$")
     plan_id: str = Field(min_length=1)
     plan_revision: int = Field(ge=1)
@@ -157,16 +99,7 @@ class ResolvedActivityOpening(FrozenModel):
     cause_observation_id: str | None = Field(default=None, min_length=1)
     catalog_version: str = Field(min_length=1)
     catalog_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
-
 class ActivityOpeningCatalogResult(FrozenModel):
-    """Complete immutable outcome of one catalog scan.
-
-    ``blocked_plan_count`` and ``blocked_capabilities`` are aggregate only:
-    they explain missing authority without leaking a plan, NPC, or location
-    identifier into a model-visible result.
-    """
-
     status: ActivityOpeningCatalogStatus
     catalog_version: str = Field(min_length=1)
     catalog_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -175,7 +108,6 @@ class ActivityOpeningCatalogResult(FrozenModel):
     blocked_plan_count: int = Field(default=0, ge=0)
     blocked_capabilities: tuple[MissingActivityCapability, ...] = ()
     reason_code: str | None = None
-
     @model_validator(mode="after")
     def outcome_is_unambiguous(self) -> "ActivityOpeningCatalogResult":
         if self.status == "openings_available" and not self.openings:
@@ -195,18 +127,7 @@ class ActivityOpeningCatalogResult(FrozenModel):
         if self.status == "rejected_wake" and not self.reason_code:
             raise ValueError("rejected wake requires a stable reason code")
         return self
-
-
 class ActivityOpeningCatalog:
-    """Enumerate safe successors through one pure public interface.
-
-    The interface intentionally accepts neither a plan ID nor an operation;
-    all candidate selection stays behind this seam.  It expects a projection
-    that was already pinned by a future scheduler/trigger authority.  This
-    module verifies the wake against that projection but does not read a
-    ledger, so it has no unpinned read or write capability.
-    """
-
     def __init__(
         self,
         *,
@@ -219,12 +140,9 @@ class ActivityOpeningCatalog:
             raise ValueError("activity opening catalog version must not be empty")
         self._owner_actor_ref = owner_actor_ref
         self._catalog_version = catalog_version
-
     def openings_for(
         self, *, projection: LedgerProjection, wake_event_ref: str
     ) -> ActivityOpeningCatalogResult:
-        """Return the frozen, deterministic catalog for one exact clock wake."""
-
         if not self._has_exact_clock_wake(projection=projection, wake_event_ref=wake_event_ref):
             return self._result(
                 status="rejected_wake",
@@ -233,7 +151,6 @@ class ActivityOpeningCatalog:
                 catalog_material={"wake_validation": "rejected"},
                 reason_code="activity_opening.wake_not_exact_clock_authority",
             )
-
         eligible_bindings: list[_OpeningBinding] = []
         blocked_capabilities: set[MissingActivityCapability] = set()
         blocked_plan_count = 0
@@ -272,7 +189,6 @@ class ActivityOpeningCatalog:
                         cause_observation_id=cause_observation_id,
                     )
                 )
-
         catalog_material = {
             "catalog_version": self._catalog_version,
             "world_id": projection.world_id,
@@ -285,10 +201,6 @@ class ActivityOpeningCatalog:
             ],
         }
         if self._catalog_version in {"activity-opening.8", "activity-opening.9", "activity-opening.10"}:
-            # Audit-only writes must not revoke an already offered activity.
-            # Bind the exact world, clock and eligible plans instead of every
-            # unrelated deliberation in the projection. Older catalogues keep
-            # their complete original material for immutable replay.
             wake = lookup_first(
                 projection.committed_world_event_refs,
                 "event_id",
@@ -357,7 +269,6 @@ class ActivityOpeningCatalog:
             blocked_plan_count=blocked_plan_count,
             blocked_capabilities=canonical_blocks,
         )
-
     def resolve_opening(
         self,
         *,
@@ -365,8 +276,6 @@ class ActivityOpeningCatalog:
         wake_event_ref: str,
         opening_token: str,
     ) -> ResolvedActivityOpening | None:
-        """Resolve an offered token without accepting a caller plan identity."""
-
         catalog = self.openings_for(projection=projection, wake_event_ref=wake_event_ref)
         if catalog.status != "openings_available" or opening_token not in {
             item.opening_token for item in catalog.openings
@@ -421,7 +330,6 @@ class ActivityOpeningCatalog:
                         catalog_hash=catalog.catalog_hash,
                     )
         raise AssertionError("activity opening catalog advertised an unresolvable token")
-
     def _result(
         self,
         *,
@@ -451,7 +359,6 @@ class ActivityOpeningCatalog:
             wake_event_ref=wake_event_ref,
             reason_code=reason_code,
         )
-
     def _has_exact_clock_wake(self, *, projection: LedgerProjection, wake_event_ref: str) -> bool:
         if not wake_event_ref or projection.logical_time is None:
             return False
@@ -480,10 +387,8 @@ class ActivityOpeningCatalog:
                 digest=transition.installed_policy_digest,
             )
         )
-
     def _is_companion_live_plan(self, plan: PlanStateProjection) -> bool:
         return plan.owner_actor_ref == self._owner_actor_ref and plan.status in _OPERATIONS_BY_STATUS
-
     def _missing_capabilities(
         self, plan: PlanStateProjection, *, projection: LedgerProjection
     ) -> tuple[MissingActivityCapability, ...]:
@@ -512,7 +417,6 @@ class ActivityOpeningCatalog:
         ):
             missing.add("participant_availability")
         return tuple(capability for capability in _CAPABILITY_ORDER if capability in missing)
-
     @staticmethod
     def _observed_message_for_plan(
         plan: PlanStateProjection, *, projection: LedgerProjection
@@ -530,7 +434,6 @@ class ActivityOpeningCatalog:
             ):
                 return observation
         return None
-
     def _has_exact_observed_participant_scope(
         self, *, plan: PlanStateProjection, participant_ref: str,
         projection: LedgerProjection,
@@ -541,7 +444,6 @@ class ActivityOpeningCatalog:
             and observation.actor is not None
             and observation.actor == participant_ref
         )
-
     def _opening_authority_shape(
         self,
         *,
@@ -551,7 +453,6 @@ class ActivityOpeningCatalog:
     ) -> tuple[ActivityOpeningKind, ActivityOpeningCauseKind | None, str | None]:
         source_observation = self._observed_message_for_plan(plan, projection=projection)
         if operation == "resume":
-            # Repair authorizes resuming; it is not itself a fresh occasion.
             return "repair", "plan_authority", None
         if operation == "pause" or self._catalog_version == "activity-opening.10":
             origin_revision = getattr(
@@ -593,8 +494,6 @@ class ActivityOpeningCatalog:
                 (source_observation.observation_id if source_observation is not None else None),
             )
         if self._catalog_version == "activity-opening.10" and plan.status != "planned":
-            # The accepted intent's old provenance remains valid authority,
-            # but is not a new reason to revise an already adopted activity.
             if (
                 source_observation is not None
                 and plan.privacy_class in {"private", "withhold"}
@@ -619,7 +518,6 @@ class ActivityOpeningCatalog:
                 source_observation.observation_id,
             )
         return "ordinary", None, None
-
     def _dwell_suppressed(
         self,
         *,
@@ -628,17 +526,7 @@ class ActivityOpeningCatalog:
         opening_kind: ActivityOpeningKind,
         logical_time: datetime,
     ) -> bool:
-        """Replay the frozen dwell rule only for catalogues that used it.
-
-        Current .10 keeps choices immediately available. Its worker separates
-        real consideration sources from technical wakes instead of deciding
-        that the owner may not reverse a recent choice. Old proposals retain
-        the exact timing rule under which they were accepted.
-        """
-
         if self._catalog_version == "activity-opening.10":
-            # Fresh consideration is source-bound by the original Occasion
-            # seam. Every legal pause/abandon remains available immediately.
             return False
         if self._catalog_version in _LEGACY_ACTIVITY_OPENING_CATALOG_VERSIONS or (
             self._catalog_version in _ELAPSED_ONLY_COMPLETION_CATALOG_VERSIONS
@@ -655,7 +543,6 @@ class ActivityOpeningCatalog:
         ):
             return not activity_transition_dwell_elapsed(plan, logical_time=logical_time)
         return False
-
     @staticmethod
     def _has_exact_availability_snapshot(
         plan: PlanStateProjection, *, projection: LedgerProjection
@@ -671,7 +558,6 @@ class ActivityOpeningCatalog:
             ):
                 return True
         return False
-
     @staticmethod
     def _operations_for(
         plan: PlanStateProjection,
@@ -680,11 +566,6 @@ class ActivityOpeningCatalog:
         catalog_version: str = ACTIVITY_OPENING_CATALOG_VERSION,
     ) -> tuple[ActivityOpeningOperation, ...]:
         operations = _OPERATIONS_BY_STATUS[plan.status]
-        # A paused attempt cannot resume execution outside its accepted time
-        # authority. The old catalog let an expired activity resume, then the
-        # next clock offered pause for that very same expired window forever.
-        # A new intention can establish a new window after the owner lets go;
-        # this boundary neither abandons the plan nor chooses its replacement.
         if (
             catalog_version in {"activity-opening.9", "activity-opening.10"}
             and plan.status == "paused"
@@ -712,16 +593,8 @@ class ActivityOpeningCatalog:
         if plan.scheduled_window.opens_at <= logical_time < plan.scheduled_window.closes_at:
             return operations
         if not pre_shield and logical_time < plan.scheduled_window.opens_at:
-            # A commitment whose time has not come is not up for casual
-            # revision on an ordinary wake: offering only "abandon" every
-            # thirty seconds eventually talks the model into it.  Disrupting
-            # a future plan needs a cause-bound interruption/change opening.
             return ()
-        # A missed plan remains abandonnable, but may not be falsely started
-        # outside its accepted time relation.
         return tuple(operation for operation in operations if operation != "start")
-
-
 def _safe_summary(
     operation: ActivityOpeningOperation, opening_kind: ActivityOpeningKind
 ) -> str:
@@ -741,14 +614,10 @@ def _safe_summary(
         "shared_private": " in verified private shared participant scope",
     }[opening_kind]
     return operation_summary + qualifier
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
-
-
 __all__ = [
     "ACTIVITY_OPENING_CATALOG_VERSION",
     "ActivityOpening",

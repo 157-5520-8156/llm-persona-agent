@@ -1,5 +1,4 @@
 from __future__ import annotations
-
 from collections.abc import Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -10,7 +9,6 @@ import json
 import math
 from threading import RLock
 from typing import Protocol
-
 from .accepted_ledger_batch import (
     AcceptedLedgerBatchHandle,
     AcceptedLedgerBatchIssuer,
@@ -49,24 +47,17 @@ from .schemas import (
     ProjectionCursor,
     WorldEvent,
 )
-
-
 OBSERVATION_HISTORY_MAX_BYTES = 16 * 1024 * 1024
 OBSERVATION_HISTORY_MAX_COMMIT_EVENTS = 4096
 _COMMIT_PREFLIGHT_MAX_DEPTH = 32
 _COMMIT_PREFLIGHT_MAX_NODES = 16_384
 _COMMIT_PREFLIGHT_MAX_KEY_CHARS = 512
 _COMMIT_PREFLIGHT_MAX_INTEGER = (1 << 63) - 1
-
-
 def _verify_immutable_audit_event(
     audit: ProposalAuditProjection | ModelResultAuditProjection, event: WorldEvent,
 ) -> None:
     event_type = "ProposalRecorded" if isinstance(audit, ProposalAuditProjection) else "ModelResultRecorded"
     payload_type = ProposalRecordedV2Payload if isinstance(audit, ProposalAuditProjection) else ModelResultRecordedPayload
-    # Historical valid records may omit defaults or carry explicit nulls.
-    # Compare the same typed projection the reducer builds, keeping the raw
-    # event/hash verification below and in the owning ledger unchanged.
     recorded = payload_type.model_validate_json(event.payload_json)
     if (
         event.event_type != event_type
@@ -75,17 +66,11 @@ def _verify_immutable_audit_event(
         or recorded.model_dump(mode="json") != audit.model_dump(mode="json", exclude={"event_ref", "event_payload_hash"})
     ):
         raise LedgerIntegrityError("proposal audit does not match its immutable event")
-
-
 class LedgerPort(Protocol):
-    """Persistence seam consumed by WorldRuntime; adapters own concurrency semantics."""
-
     @property
     def world_id(self) -> str: ...
-
     @property
     def blocks_event_loop(self) -> bool: ...
-
     def commit(
         self,
         events: Sequence[WorldEvent],
@@ -94,7 +79,6 @@ class LedgerPort(Protocol):
         expected_deliberation_revision: int,
         commit_id: str | None = None,
     ) -> CommitResult: ...
-
     def commit_at_cursor(
         self,
         events: Sequence[WorldEvent],
@@ -102,41 +86,22 @@ class LedgerPort(Protocol):
         expected_cursor: ProjectionCursor,
         commit_id: str | None = None,
     ) -> CommitResult:
-        """Append only when the complete projection cursor is still current.
-
-        Unlike ``commit``, this is suitable for an audited manifest recorder:
-        the ledger sequence is part of the compare-and-swap precondition rather
-        than merely an informational result field.
-        """
         ...
-
     def commit_accepted(
         self,
         batch: AcceptedLedgerBatchHandle,
         *,
         expected_cursor: ProjectionCursor,
     ) -> CommitResult: ...
-
     def project(self) -> LedgerProjection: ...
-
     def project_at(self, cursor: ProjectionCursor) -> LedgerProjection: ...
-
     def observation_events_at(
         self, locators: Sequence[ObservationEventLocator], *, cursor: ProjectionCursor
     ) -> tuple[HistoricalLedgerEvent, ...]:
-        """Read exact pinned events without granting authority.
-
-        The caller must enumerate every message/operator locator for an observation ref
-        from one pinned projection. Missing results must be rejected upstream; callers
-        must not fall back to aliases or a different event family.
-        """
         ...
-
     def lookup_event_commit(self, event_id: str) -> tuple[WorldEvent, CommitResult] | None: ...
-
     def events_after(self, *, cursor: ProjectionCursor, after_sequence: int,
                      event_types: frozenset[str], limit: int = 256): ...
-
     def recent_events_by_type(
         self,
         *,
@@ -144,7 +109,6 @@ class LedgerPort(Protocol):
         since: datetime,
         limit: int,
     ) -> tuple[WorldEvent, ...]: ...
-
     def recent_fact_transition_events(
         self,
         *,
@@ -152,38 +116,23 @@ class LedgerPort(Protocol):
         cursor: ProjectionCursor,
         limit: int,
     ) -> tuple[WorldEvent, ...]: ...
-
     def find_trigger_completion(self, trigger_id: str) -> WorldEvent | None: ...
-
     def resolve_committed_event_refs(
         self, event_ids: Sequence[str], *, at_world_revision: int
     ) -> dict[str, CommittedWorldEventRef]: ...
-
     def resolve_initial_world_event_ref(
         self, *, at_world_revision: int
     ) -> CommittedWorldEventRef: ...
-
-
 @dataclass(frozen=True, slots=True)
 class HistoricalLedgerEvent:
     event: WorldEvent
     event_cursor: ProjectionCursor
     event_envelope_hash: str
-
-
 @dataclass(frozen=True, slots=True)
 class ObservationEventLocator:
-    """Exact, non-authorizing identity derived from a pinned projection.
-
-    Callers must enumerate both message and operator refs sharing an observation id.
-    A locator only enables exact ledger reads; missing events require upstream rejection
-    and must never trigger an alias or event-family fallback.
-    """
-
     observation_id: str
     event_type: str
     idempotency_key: str
-
     def __post_init__(self) -> None:
         if type(self.observation_id) is not str or not 1 <= len(
             self.observation_id
@@ -198,7 +147,6 @@ class ObservationEventLocator:
             self.idempotency_key
         ) <= 512:
             raise ValueError("idempotency_key must contain between 1 and 512 chars")
-
     @classmethod
     def for_message(
         cls,
@@ -232,7 +180,6 @@ class ObservationEventLocator:
             event_type="ObservationRecorded",
             idempotency_key=identity,
         )
-
     @classmethod
     def for_operator(
         cls, *, world_id: str, observation_id: str
@@ -255,22 +202,16 @@ class ObservationEventLocator:
             event_type="OperatorObservationRecorded",
             idempotency_key=identity,
         )
-
-
 @dataclass(frozen=True, slots=True)
 class _StoredEvent:
     ledger_sequence: int
     world_revision: int
     deliberation_revision: int
     event: WorldEvent
-
-
 @dataclass(frozen=True, slots=True)
 class _StoredCommit:
     request_hash: str
     result: CommitResult
-
-
 def canonical_event_json(event: WorldEvent) -> str:
     return json.dumps(
         event.model_dump(mode="json"),
@@ -278,13 +219,10 @@ def canonical_event_json(event: WorldEvent) -> str:
         sort_keys=True,
         separators=(",", ":"),
     )
-
-
 def _bounded_plain_storage_string_count(value: object, *, limit: int) -> int:
     active: set[int] = set()
     nodes = 0
     string_characters = 0
-
     def visit(item: object, depth: int) -> None:
         nonlocal nodes, string_characters
         nodes += 1
@@ -325,11 +263,8 @@ def _bounded_plain_storage_string_count(value: object, *, limit: int) -> int:
                     visit(nested, depth + 1)
         finally:
             active.remove(identity)
-
     visit(value, 0)
     return string_characters
-
-
 def _rebuild_preflight_world_event(
     event: object, *, remaining_bytes: int
 ) -> WorldEvent:
@@ -347,11 +282,7 @@ def _rebuild_preflight_world_event(
         return WorldEvent.model_validate(dict(storage), strict=True)
     except Exception as exc:
         raise ValueError("commit event storage is invalid") from exc
-
-
 def _preflight_commit_events(events: Sequence[WorldEvent]) -> tuple[WorldEvent, ...]:
-    """Materialize and enforce the shared adapter write budget before side effects."""
-
     if isinstance(events, (str, bytes)):
         raise ValueError("commit events must be a sequence")
     if type(events) in {list, tuple}:
@@ -383,8 +314,6 @@ def _preflight_commit_events(events: Sequence[WorldEvent]) -> tuple[WorldEvent, 
             raise ValueError("commit event bytes exceed the write contract")
         rebuilt.append(validated)
     return tuple(rebuilt)
-
-
 def _validated_observation_locators(
     locators: Sequence[ObservationEventLocator],
 ) -> tuple[ObservationEventLocator, ...]:
@@ -428,29 +357,19 @@ def _validated_observation_locators(
     if len(set(idempotency_keys)) != len(idempotency_keys):
         raise ValueError("locator idempotency keys must be unique")
     return validated
-
-
 def _observation_id(event: WorldEvent) -> str | None:
     if event.event_type not in {"ObservationRecorded", "OperatorObservationRecorded"}:
         return None
     observation_id = event.payload().get("observation_id")
     return observation_id if isinstance(observation_id, str) and observation_id else None
-
-
 def commit_request_hash(events: Sequence[WorldEvent]) -> str:
     encoded = (
         "[" + ",".join(canonical_event_json(event) for event in events) + "]"
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
-
-
 def derived_commit_id(events: Sequence[WorldEvent]) -> str:
     return f"commit:{commit_request_hash(events)}"
-
-
 class WorldLedger:
-    """Append-only World v2 ledger with separated revision streams."""
-
     def __init__(
         self,
         *,
@@ -475,7 +394,6 @@ class WorldLedger:
         self._world_revision = 0
         self._deliberation_revision = 0
         self._state = ReducerState()
-
     @classmethod
     def in_memory(
         cls,
@@ -484,21 +402,16 @@ class WorldLedger:
         accepted_batch_issuer: AcceptedLedgerBatchIssuer | None = None,
     ) -> WorldLedger:
         return cls(world_id=world_id, accepted_batch_issuer=accepted_batch_issuer)
-
     @property
     def world_id(self) -> str:
         return self._world_id
-
     @property
     def blocks_event_loop(self) -> bool:
         return False
-
     @contextmanager
     def serialized_commit_sequence(self):
-        """Same public coordination seam as SQLite, using the commit lock."""
         with self._thread_lock:
             yield
-
     def commit(
         self,
         events: Sequence[WorldEvent],
@@ -515,7 +428,6 @@ class WorldLedger:
                 expected_deliberation_revision=expected_deliberation_revision,
                 commit_id=commit_id,
             )
-
     def commit_at_cursor(
         self,
         events: Sequence[WorldEvent],
@@ -532,7 +444,6 @@ class WorldLedger:
                 expected_ledger_sequence=expected_cursor.ledger_sequence,
                 commit_id=commit_id,
             )
-
     def commit_accepted(
         self,
         batch: AcceptedLedgerBatchHandle,
@@ -555,7 +466,6 @@ class WorldLedger:
                 accepted_manifest_v3_authorized=True,
                 commit_id=commit_id,
             )
-
     def _commit_locked(
         self,
         events: Sequence[WorldEvent],
@@ -575,20 +485,17 @@ class WorldLedger:
             if existing_commit.request_hash != request_hash:
                 raise IdempotencyConflict(f"commit_id {commit_id!r} has different content")
             return existing_commit.result
-
         validate_commit_batch(
             events,
             expected_world_revision=expected_world_revision,
             accepted_manifest_v3_authorized=accepted_manifest_v3_authorized,
         )
-
         event_ids = [event.event_id for event in events]
         idempotency_keys = [event.idempotency_key for event in events]
         if len(set(event_ids)) != len(event_ids):
             raise IdempotencyConflict("duplicate event_id inside one commit")
         if len(set(idempotency_keys)) != len(idempotency_keys):
             raise IdempotencyConflict("duplicate idempotency key inside one commit")
-
         definitions = []
         for event in events:
             if event.world_id != self._world_id:
@@ -604,7 +511,6 @@ class WorldLedger:
                     f"idempotency key {event.idempotency_key!r} already exists under "
                     "a different commit"
                 )
-
         revision_classes = {definition.revision_class for definition in definitions}
         if (
             RevisionClass.WORLD in revision_classes
@@ -622,7 +528,6 @@ class WorldLedger:
             or expected_ledger_sequence != len(self._events)
         ):
             raise ConcurrencyConflict("stale projection cursor")
-
         next_world_revision = self._world_revision
         next_deliberation_revision = self._deliberation_revision
         next_state = self._state
@@ -641,15 +546,12 @@ class WorldLedger:
                     event=event,
                 )
             )
-
         result = CommitResult(
             world_revision=next_world_revision,
             deliberation_revision=next_deliberation_revision,
             ledger_sequence=len(self._events) + len(staged),
             event_ids=tuple(event.event_id for event in events),
         )
-        # Mutations below cannot fail after reducer/identity validation: MMR and
-        # sparse-map appends only consume deterministic, bounded ledger values.
         prefix_leaf_hashes: list[tuple[_StoredEvent, bytes, int]] = []
         for stored in staged:
             event = stored.event
@@ -688,7 +590,6 @@ class WorldLedger:
             locator_root=self._prefix_locator_map.root.hex(), mmr_leaf_count=self._prefix_mmr.leaf_count + 1,
         )
         self._prefix_mmr.append(checkpoint.digest())
-
         self._events.extend(staged)
         self._by_idempotency.update((stored.event.idempotency_key, stored) for stored in staged)
         self._by_event_id.update((stored.event.event_id, stored) for stored in staged)
@@ -703,7 +604,6 @@ class WorldLedger:
             (result.world_revision, result.deliberation_revision, result.ledger_sequence)
         )
         return result
-
     def project(self) -> LedgerProjection:
         return make_projection(
             world_id=self._world_id,
@@ -712,7 +612,6 @@ class WorldLedger:
             ledger_sequence=len(self._events),
             state=self._state,
         )
-
     def events_after(self, *, cursor: ProjectionCursor, after_sequence: int,
                      event_types: frozenset[str], limit: int = 256):
         if not 0 <= after_sequence <= cursor.ledger_sequence or not 1 <= limit <= 512:
@@ -725,7 +624,6 @@ class WorldLedger:
                 if len(result) == limit:
                     break
         return tuple(result)
-
     def project_at(self, cursor: ProjectionCursor) -> LedgerProjection:
         head_cursor = ProjectionCursor(
             world_revision=self._world_revision,
@@ -770,7 +668,6 @@ class WorldLedger:
             ledger_sequence=ledger_sequence,
             state=state,
         )
-
     def observation_events_at(
         self, locators: Sequence[ObservationEventLocator], *, cursor: ProjectionCursor
     ) -> tuple[HistoricalLedgerEvent, ...]:
@@ -820,7 +717,6 @@ class WorldLedger:
             key=lambda item: (item[0], item[1].event.event_type, item[1].event.event_id)
         )
         return tuple(candidate for _, candidate in candidates)
-
     def _require_observation_commit_budget(self, commit_id: str) -> None:
         stored_events = self._commit_events.get(commit_id)
         if stored_events is None:
@@ -839,10 +735,7 @@ class WorldLedger:
                     raise ValueError("commit event bytes exceed the write contract")
         except ValueError as exc:
             raise LedgerIntegrityError("observation history byte budget exceeded") from exc
-
     def lookup_event_commit(self, event_id: str) -> tuple[WorldEvent, CommitResult] | None:
-        """Return the immutable event and its original commit result, if present."""
-
         stored = self._by_event_id.get(event_id)
         if stored is None:
             return None
@@ -850,20 +743,15 @@ class WorldLedger:
             if event_id in commit.result.event_ids:
                 return stored.event, commit.result
         raise RuntimeError(f"event {event_id!r} has no owning commit")
-
     def _proposal_audit_at(
         self, *, proposal_id: str, cursor: ProjectionCursor
     ) -> ProposalAuditProjection | None:
         return self._immutable_audit_at(identity=proposal_id, cursor=cursor, proposal=True)
-
     def _model_result_audit_at(
         self, *, model_result_ref: str, cursor: ProjectionCursor
     ) -> ModelResultAuditProjection | None:
         return self._immutable_audit_at(identity=model_result_ref, cursor=cursor, proposal=False)
-
     def _immutable_audit_at(self, *, identity: str, cursor: ProjectionCursor, proposal: bool):
-        """Read append-only model/proposal audits, never mutable historical state."""
-
         with self._thread_lock:
             zero = ProjectionCursor(world_revision=0, deliberation_revision=0, ledger_sequence=0)
             if cursor.ledger_sequence > len(self._events):
@@ -890,7 +778,6 @@ class WorldLedger:
                 return None
             _verify_immutable_audit_event(audit, stored.event)
             return audit
-
     def recent_events_by_type(
         self,
         *,
@@ -906,7 +793,6 @@ class WorldLedger:
             if stored.event.event_type in event_types and stored.event.logical_time >= since
         ]
         return tuple(reversed(output[:limit]))
-
     def recent_fact_transition_events(
         self,
         *,
@@ -933,10 +819,7 @@ class WorldLedger:
                 if len(output) >= limit:
                     break
         return tuple(output)
-
     def find_trigger_completion(self, trigger_id: str) -> WorldEvent | None:
-        """Find the immutable terminal audit for one compacted trigger."""
-
         for stored in reversed(tuple(self._by_event_id.values())):
             event = stored.event
             if event.event_type != "TriggerProcessCompleted":
@@ -944,17 +827,9 @@ class WorldLedger:
             if event.payload().get("trigger_id") == trigger_id:
                 return event
         return None
-
     def _find_appraisal_proposal_event(
         self, *, proposal_id: str, cursor: ProjectionCursor
     ) -> WorldEvent | None:
-        """Internal exact lookup used by the Appraisal acceptance reader.
-
-        Typed Appraisal proposals predate the generic proposal-audit projection,
-        so this narrow read preserves their original immutable envelope without
-        adding a public unbounded-history query to ``LedgerPort``.
-        """
-
         with self._thread_lock:
             candidates = tuple(
                 stored.event
@@ -967,12 +842,9 @@ class WorldLedger:
         if len(candidates) > 1:
             raise LedgerIntegrityError("Appraisal proposal identity has multiple envelopes")
         return candidates[0] if candidates else None
-
     def _find_affect_proposal_event(
         self, *, proposal_id: str, cursor: ProjectionCursor
     ) -> WorldEvent | None:
-        """Internal exact lookup used by the Affect acceptance reader."""
-
         with self._thread_lock:
             candidates = tuple(
                 stored.event
@@ -985,13 +857,9 @@ class WorldLedger:
         if len(candidates) > 1:
             raise LedgerIntegrityError("Affect proposal identity has multiple envelopes")
         return candidates[0] if candidates else None
-
-
     def resolve_committed_event_refs(
         self, event_ids: Sequence[str], *, at_world_revision: int
     ) -> dict[str, CommittedWorldEventRef]:
-        """Resolve a bounded source set through the in-memory event-id index."""
-
         identities = tuple(sorted(set(event_ids)))
         if len(identities) != len(event_ids):
             raise ValueError("committed event source identities must be unique")
@@ -1006,7 +874,6 @@ class WorldLedger:
                 raise ValueError("Situation source is not a committed world event")
             resolved[event_id] = _committed_ref(stored)
         return resolved
-
     def resolve_initial_world_event_ref(
         self, *, at_world_revision: int
     ) -> CommittedWorldEventRef:
@@ -1016,24 +883,15 @@ class WorldLedger:
         if stored.event.event_type != "WorldStarted" or stored.world_revision > at_world_revision:
             raise ValueError("world has no pinned WorldStarted authority")
         return _committed_ref(stored)
-
     def rebuild(self, *, reducer_bundle_version: str = REDUCER_BUNDLE_VERSION) -> LedgerProjection:
         require_reducer_bundle(reducer_bundle_version)
         with self._thread_lock:
             return self._rebuild_at_locked(
                 ledger_sequence=len(self._events), reducer_bundle_version=reducer_bundle_version
             )
-
     def export_replay_evidence(
         self, *, at_cursor: ProjectionCursor | None = None
     ) -> ReplayEvidence:
-        """Export head, replay, commits and events from one lock-held cursor.
-
-        The caller receives immutable values only.  This avoids the previous
-        ``project()``/``rebuild()`` race while keeping storage and locking
-        mechanics inside this adapter.
-        """
-
         with self._thread_lock:
             head_cursor = ProjectionCursor(
                 world_revision=self._world_revision,
@@ -1050,7 +908,6 @@ class WorldLedger:
                 raise ValueError("replay evidence cursor is not a committed batch boundary")
             if cursor.ledger_sequence > len(self._events):
                 raise ValueError("replay evidence cursor is outside the ledger range")
-
             if cursor == head_cursor:
                 projection = make_projection(
                     world_id=self._world_id,
@@ -1067,7 +924,6 @@ class WorldLedger:
             )
             if replay != projection:
                 raise LedgerIntegrityError("replay evidence does not match projection")
-
             selected = tuple(
                 stored for stored in self._events if stored.ledger_sequence <= cursor.ledger_sequence
             )
@@ -1093,7 +949,6 @@ class WorldLedger:
                         ).hexdigest(),
                     )
                 )
-
             commit_evidence: list[ReplayCommitEvidence] = []
             for commit_id in commit_ids:
                 stored_commit = self._commits.get(commit_id)
@@ -1129,7 +984,6 @@ class WorldLedger:
                 events=tuple(event_evidence),
                 commits=tuple(commit_evidence),
             )
-
     def _rebuild_at_locked(
         self, *, ledger_sequence: int, reducer_bundle_version: str
     ) -> LedgerProjection:
@@ -1163,8 +1017,6 @@ class WorldLedger:
             state=state,
             reducer_bundle_version=reducer_bundle_version,
         )
-
-
 def _committed_ref(stored: _StoredEvent) -> CommittedWorldEventRef:
     event = stored.event
     return CommittedWorldEventRef(

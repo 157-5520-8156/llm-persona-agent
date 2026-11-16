@@ -1,12 +1,9 @@
-"""Replay the reviewed archive grant and each exact historical record."""
 from .projection_lookup import append_indexed
 from .character_prehistory import (
     IMPORT_ACTOR, SOURCE, COMPILED_SOURCE, PrehistoryArchiveAcceptedPayload, PrehistoryArchiveProjection,
     PrehistoryRecordImportedPayload, PrehistoryRecordProjection, digest, prehistory_event_id,
     validate_historical_references, validate_story_boundary,
 )
-
-
 def _envelope(state, event, payload, *, compiled=False):
     if (
         event.actor != IMPORT_ACTOR or event.source != (COMPILED_SOURCE if compiled else SOURCE)
@@ -15,8 +12,6 @@ def _envelope(state, event, payload, *, compiled=False):
         or event.idempotency_key != event.event_id
     ):
         raise ValueError("prehistory import envelope is not the reviewed importer")
-
-
 def archive_accepted(state, event):
     payload = PrehistoryArchiveAcceptedPayload.model_validate_json(event.payload_json)
     _envelope(state, event, payload, compiled=payload.compilation is not None)
@@ -48,8 +43,6 @@ def archive_accepted(state, event):
         accepted_payload_hash=event.payload_hash, accepted_at=event.logical_time,
     )
     return state.model_copy(update={"prehistory_archives": (*state.prehistory_archives, projection)})
-
-
 def record_imported(state, event):
     payload = PrehistoryRecordImportedPayload.model_validate_json(event.payload_json)
     archive = next((x for x in state.prehistory_archives if x.manifest.archive_id == payload.archive_id), None)

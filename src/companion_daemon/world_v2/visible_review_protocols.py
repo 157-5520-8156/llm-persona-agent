@@ -1,8 +1,3 @@
-"""Version identities shared by composition, transport and immutable receipts.
-
-No provider or domain imports: entry points can agree on support without
-importing the reviewer implementation or maintaining divergent allowlists.
-"""
 PROTOCOL = "visible-independent-review.1"
 RESELECTING_PROTOCOL = "visible-independent-review.2"
 SHARED_STRING_PROTOCOL = "visible-independent-review.3"
@@ -33,8 +28,6 @@ SHARED_STRING_PROTOCOLS = frozenset((SHARED_STRING_PROTOCOL, *SUBJECTIVE_HISTORY
 RESELECTING_PROTOCOLS = frozenset((RESELECTING_PROTOCOL, *SHARED_STRING_PROTOCOLS))
 REVIEW_PROTOCOLS = {"9": PROTOCOL, "10": RESELECTING_PROTOCOL, "11": SHARED_STRING_PROTOCOL, "12": SUBJECTIVE_HISTORY_PROTOCOL, "13": CONTENT_FIELD_PROTOCOL, "14": PRESUPPOSITION_PROTOCOL, "15": PREHISTORY_PROTOCOL, "16": CONDITION_WIRE_PROTOCOL, "17": CONTEXTUAL_PROTOCOL, "18": SCOPED_COVERAGE_PROTOCOL, "19": FACT_VALUE_PROTOCOL, "20": PRIVATE_COGNITION_PROTOCOL, "21": RECORD_DEPENDENCY_PROTOCOL, "22": LIFECYCLE_FIELD_PROTOCOL, "23": SOURCE_USE_DISPLAY_PROTOCOL}
 RECEIPT_PROTOCOLS = {p: f"visible-source-review-receipt.{v}" for v, p in REVIEW_PROTOCOLS.items()}
-# The single-review path has its own compiler. Each revision retains its exact
-# request and receipt compiler; v25 narrows lifecycle-source permissions.
 GROUNDED_REVIEW_V24_PROTOCOL = "visible-grounded-review.1"
 GROUNDED_REVIEW_VERSION = "25"
 GROUNDED_REVIEW_PROTOCOL = "visible-grounded-review.2"
@@ -45,7 +38,5 @@ GROUNDED_REVIEW_PROTOCOLS = {
 GROUNDED_REVIEW_VERSIONS = frozenset(GROUNDED_REVIEW_PROTOCOLS)
 PINNED_REVIEW_PROTOCOLS = {**REVIEW_PROTOCOLS, **GROUNDED_REVIEW_PROTOCOLS}
 SUPPORTED_REVIEW_VERSIONS = ("1", "2", "3", "4", "5", "6", "7", "8", *PINNED_REVIEW_PROTOCOLS)
-
-
 def visible_review_protocol(version):
     return PINNED_REVIEW_PROTOCOLS.get(version)

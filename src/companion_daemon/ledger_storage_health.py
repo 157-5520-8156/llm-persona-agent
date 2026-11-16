@@ -1,19 +1,12 @@
-"""Bounded read-only storage growth diagnostics for the production ledger."""
-
 from __future__ import annotations
-
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 import sqlite3
 from threading import Lock
 import time
-
-
 _CACHE_LOCK = Lock()
 _CACHE: dict[str, tuple[float, dict[str, object]]] = {}
 _CACHE_SECONDS = 30.0
-
-
 def ledger_storage_snapshot(
     database: str | Path, *, now: datetime | None = None
 ) -> dict[str, object]:
@@ -74,6 +67,4 @@ def ledger_storage_snapshot(
         with _CACHE_LOCK:
             _CACHE[cache_key] = (time.monotonic(), snapshot)
     return dict(snapshot)
-
-
 __all__ = ["ledger_storage_snapshot"]

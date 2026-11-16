@@ -1,16 +1,6 @@
-"""Purpose-specific background context profiles for CharacterInterior lanes.
-
-Each background model call declares which snapshot materials and Context Capsule
-slices it needs.  Undeclared content is withheld from the provider view only;
-the canonical InnerLifeSnapshot and Context Capsule remain unchanged for replay
-and acceptance.
-"""
-
 from __future__ import annotations
-
 from collections.abc import Mapping
 from dataclasses import dataclass
-
 from .present_prompt import (
     _MATERIAL_ORDER,
     appraisal_material_rows,
@@ -18,10 +8,7 @@ from .present_prompt import (
     present_inner_life,
     recent_dialogue_material_entries,
 )
-
 BackgroundPurpose = str
-
-# Stable-first slice ordering for DeepSeek prefix cache within one lane.
 _BACKGROUND_CAPSULE_SLICE_ORDER = (
     "character_core",
     "current_situation",
@@ -42,12 +29,8 @@ _BACKGROUND_CAPSULE_SLICE_ORDER = (
     "perception_results",
     "pinned_time",
 )
-
-
 @dataclass(frozen=True, slots=True)
 class BackgroundContextProfile:
-    """One auditable background-lane provider view."""
-
     profile_id: str
     purposes: frozenset[BackgroundPurpose]
     snapshot_material_keys: tuple[str, ...] = ()
@@ -56,20 +39,9 @@ class BackgroundContextProfile:
     capsule_slice_limits: Mapping[str, int] = ()
     capsule_item_exclusions: Mapping[str, frozenset[str]] = ()
     capsule_actor_facts_only: bool = False
-    # Compacting the rendered inventory is presentation only.  Proven by a
-    # structural diff against the full rendering: it removes exactly
-    # content_hash, direct_source_refs and authority_refs, adds nothing and
-    # changes no other path.  None of the three is referenced in
-    # structured_role, so the model's own output contract cannot use them.
     compact_source_inventory: bool = False
-    # Fresh explicit protocols may retain each presented family for one source.
     preserve_inventory_scopes: bool = False
-    # Unlike the historical compact view, this preserves every row, scope,
-    # revision, privacy and expiry. Only hashes and duplicate host proof edges
-    # stay in the canonical snapshot instead of being sent to the role.
     omit_inventory_proofs: bool = False
-
-
 def _dialogue_entry_speaker(item: object) -> str | None:
     if not isinstance(item, dict):
         return None
@@ -82,8 +54,6 @@ def _dialogue_entry_speaker(item: object) -> str | None:
         if isinstance(nested, str) and nested:
             return nested
     return None
-
-
 def _limit_dialogue_tail(entries: list[object], limit: int) -> list[object]:
     if len(entries) <= limit or limit <= 0:
         return entries
@@ -92,9 +62,6 @@ def _limit_dialogue_tail(entries: list[object], limit: int) -> list[object]:
         return tail
     if any(_dialogue_entry_speaker(item) == "counterpart" for item in tail):
         return tail
-    # When she sends a multi-bubble run longer than the window, a pure tail
-    # slice would evict his last message and leave only speaker="companion"
-    # turns. Retain the most recent counterpart turn at the head as anchor.
     last_counterpart = next(
         (
             item
@@ -106,16 +73,10 @@ def _limit_dialogue_tail(entries: list[object], limit: int) -> list[object]:
     if last_counterpart is None:
         return tail
     return [last_counterpart, *entries[-(limit - 1):]]
-
-
 def _limit_material_items(value: object, limit: int, *, key: str) -> object:
     if limit <= 0 or not isinstance(limit, int):
         return value
     if key == "appraisals" and isinstance(value, dict) and "columns" in value:
-        # The provider view uses a compact table, sometimes already split for
-        # prefix caching.  When `since` timestamps are present,
-        # compact_appraisals_for_model_view sorts chronologically (oldest ->
-        # newest), so keep the newest `limit` rows; otherwise keep head rows.
         rows = appraisal_material_rows(value)
         columns = value.get("columns")
         since_idx = columns.index("since") if isinstance(columns, list) and "since" in columns else -1
@@ -129,7 +90,6 @@ def _limit_material_items(value: object, limit: int, *, key: str) -> object:
                if k not in {"rows", "stable_rows", "volatile_last_row"}},
             "rows": sliced_rows,
         }
-
     if key == "private_impressions" and isinstance(value, list):
         deduped: list[object] = []
         subject_counts: dict[str, int] = {}
@@ -143,11 +103,8 @@ def _limit_material_items(value: object, limit: int, *, key: str) -> object:
                     subject_counts[subj] = subject_counts.get(subj, 0) + 1
             deduped.append(item)
         value = deduped
-
     if key == "recent_dialogue" and isinstance(value, dict) and "stable_turns" in value:
         return _limit_dialogue_tail(recent_dialogue_material_entries(value), limit)
-    # Dialogue is chronological, unlike ranked facts/experiences.  Taking its
-    # first N items erased the most recent answer while retaining the question.
     keep_tail = key in {"recent_dialogue", "folded_dialogue"}
     if isinstance(value, dict):
         items = value.get("items")
@@ -160,11 +117,8 @@ def _limit_material_items(value: object, limit: int, *, key: str) -> object:
             return _limit_dialogue_tail(value, limit)
         return value[-limit:] if keep_tail else value[:limit]
     return value
-
-
 def _material_source_refs(materials: Mapping[str, object]) -> set[str]:
     refs: set[str] = set()
-
     def walk(value: object) -> None:
         if isinstance(value, dict):
             source_ref = value.get("source_ref")
@@ -181,12 +135,9 @@ def _material_source_refs(materials: Mapping[str, object]) -> set[str]:
         elif isinstance(value, list):
             for item in value:
                 walk(item)
-
     for item in materials.values():
         walk(item)
     return refs
-
-
 def _order_materials(materials: Mapping[str, object]) -> dict[str, object]:
     ordered: dict[str, object] = {}
     for key in _MATERIAL_ORDER:
@@ -196,8 +147,6 @@ def _order_materials(materials: Mapping[str, object]) -> dict[str, object]:
         if key not in ordered:
             ordered[key] = value
     return ordered
-
-
 def _filter_faculties(
     faculties: Mapping[str, object],
     kept_material_keys: set[str],
@@ -217,8 +166,6 @@ def _filter_faculties(
             "material_keys": keys,
         }
     return filtered
-
-
 _LIFE_ECOLOGY_MATERIALS = (
     "stable_self",
     "biographical_context",
@@ -236,7 +183,6 @@ _LIFE_ECOLOGY_MATERIALS = (
     "relevant_facts",
     "recent_self_experiences",
 )
-
 _LIFE_ECOLOGY_CAPSULE_SLICES = (
     "character_core",
     "current_situation",
@@ -247,13 +193,6 @@ _LIFE_ECOLOGY_CAPSULE_SLICES = (
     "affect_episodes",
     "open_threads",
 )
-
-# The protagonist keeps the same life, memories and unfinished concerns when
-# the purpose changes.  A transport budget may bound these materials, but must
-# not turn life choices into an amnesiac scheduler or contact into a separate
-# chat-only self.  These are her source-bound context, never behavior rules.
-# World Author and source-review profiles deliberately do not inherit this:
-# access to the protagonist's private readings is actor-scoped.
 _CHARACTER_CONTINUITY_MATERIALS = (
     "stable_self",
     "biographical_context",
@@ -303,15 +242,11 @@ _CHARACTER_CONTINUITY_LIMITS = {
     "memory_understandings": 6,
     "relevant_facts": 8,
 }
-
 _PROFILES: tuple[BackgroundContextProfile, ...] = (
     BackgroundContextProfile(
         profile_id="world_consequence_author",
         capsule_actor_facts_only=True,
         purposes=frozenset({"world_consequence_draft"}),
-        # The external World author does not decide or continue her private
-        # emotional arc. Character cognition retains its full continuity
-        # profile. Exact attempts are supplied separately by their reader.
         capsule_slices=("character_core", "current_situation", "relevant_facts", "world_life"),
         capsule_item_exclusions={"world_life": frozenset({"active_activity", "completed_activity", "planned_activity", "historical_activity_intention"})},
         capsule_slice_limits={"world_life": 6, "relevant_facts": 8},
@@ -336,8 +271,6 @@ _PROFILES: tuple[BackgroundContextProfile, ...] = (
         snapshot_material_keys=_LIFE_ECOLOGY_MATERIALS,
         snapshot_material_limits={"world_planning": 4, "recent_self_experiences": 4, "relevant_facts": 8},
         capsule_slices=_LIFE_ECOLOGY_CAPSULE_SLICES,
-        # This typed item carries the protagonist's accepted inner intention.
-        # Her own continuity may read it; an external World Author may not.
         capsule_item_exclusions={"world_life": frozenset({"active_activity", "completed_activity", "planned_activity", "historical_activity_intention"})},
         capsule_slice_limits={
             "recent_experiences": 4,
@@ -371,8 +304,6 @@ _PROFILES: tuple[BackgroundContextProfile, ...] = (
         profile_id="memory_consolidation",
         omit_inventory_proofs=True,
         purposes=frozenset({"memory_consolidation"}),
-        # Exact source memories and standing models are already in the pinned
-        # capability. Do not pay for a duplicate memory/album/world archive.
         snapshot_material_keys=("stable_self", "situation", "relationship", "appraisals", "affect"),
         snapshot_material_limits={"appraisals":4, "affect":4},
     ),
@@ -457,50 +388,26 @@ _PROFILES: tuple[BackgroundContextProfile, ...] = (
         },
     ),
 )
-
 _PURPOSE_TO_PROFILE: dict[BackgroundPurpose, BackgroundContextProfile] = {}
 for profile in _PROFILES:
     for purpose in profile.purposes:
         if purpose in _PURPOSE_TO_PROFILE:
             raise ValueError(f"duplicate background context profile for purpose {purpose!r}")
         _PURPOSE_TO_PROFILE[purpose] = profile
-
 BACKGROUND_CONTEXT_PROFILE_IDS: tuple[str, ...] = tuple(
     profile.profile_id for profile in _PROFILES
 )
 REGISTERED_BACKGROUND_PURPOSES: frozenset[BackgroundPurpose] = frozenset(
     _PURPOSE_TO_PROFILE
 )
-
-
 def background_context_profile_for_purpose(purpose: BackgroundPurpose) -> BackgroundContextProfile:
     try:
         return _PURPOSE_TO_PROFILE[purpose]
     except KeyError as exc:
         raise KeyError(f"no BackgroundContextProfile registered for purpose {purpose!r}") from exc
-
-
-# The rendered inventory is read only for identity and permission bounds.
 _PRESENTED_INVENTORY_COLUMNS = ("source_ref", "scope", "privacy_class", "expires_at")
-
-# The inventory restates refs the materials already carry, one entry per material
-# item, with no cap and no dedup.  It is derived *after* slicing, so it escapes
-# SliceBudget: along one continuation chain it grew 12089 -> 24714 characters
-# while the budgeted slices stayed flat (routine_background 1304 -> 1304,
-# situation 1478 -> 1460).  Bounding it changes presentation only - it restates
-# sources a reader can already find in the materials - so it is not a semantic
-# decision about what she may know.
 _PRESENTED_INVENTORY_LIMIT = 96
-
-
 def collapse_presented_source_inventory(items, *, limit=_PRESENTED_INVENTORY_LIMIT, preserve_scopes=False):
-    """Bound read columns; old views deduplicate sources, fresh views scopes.
-
-    Each mode keeps first-occurrence order and the same row-count limit.
-    Preserving a scope only advertises its coordinate; exact field/source
-    proof and permission checks remain with the consumer.
-    """
-
     collapsed: list[dict[str, object]] = []
     seen: set[object] = set()
     for item in items:
@@ -517,37 +424,29 @@ def collapse_presented_source_inventory(items, *, limit=_PRESENTED_INVENTORY_LIM
         if len(collapsed) >= limit:
             break
     return collapsed
-
-
 def slice_background_inner_life_snapshot(
     snapshot: Mapping[str, object],
     profile: BackgroundContextProfile,
     *,
     lean_source_inventory: bool = False,
 ) -> dict[str, object]:
-    """Filter one InnerLifeSnapshot provider view to a lane profile."""
-
     if not profile.snapshot_material_keys:
         return {
             **dict(snapshot),
             "background_context_profile": profile.profile_id,
         }
-
     materials = snapshot.get("materials")
     if not isinstance(materials, dict):
         return {
             **dict(snapshot),
             "background_context_profile": profile.profile_id,
         }
-
     filtered: dict[str, object] = {}
     for key in profile.snapshot_material_keys:
         if key not in materials:
             continue
         value = materials[key]
         if key == "advisories" and "proactive_contact" in profile.purposes:
-            # Keep the already-redacted self-history aggregate, not a second
-            # copy of unrelated scheduling or opportunity instructions.
             items = value.get("items", ()) if isinstance(value, dict) else value
             kept = [item for item in items if isinstance(item, dict)
                     and item.get("kind") == "proactive_self_history"] if isinstance(items, list) else []
@@ -556,37 +455,21 @@ def slice_background_inner_life_snapshot(
         if limit is not None:
             value = _limit_material_items(value, limit, key=key)
         filtered[key] = value
-
     visible_refs = _material_source_refs(filtered)
     selected_recall = filtered.get("selected_recall")
     if isinstance(selected_recall, dict):
-        # The recall merger binds these to the canonical snapshot. A result
-        # may carry prose rather than nested source_ref objects; its wrapper
-        # must still keep the returned authority in the presented inventory.
         visible_refs.update(ref for ref in selected_recall.get("source_refs", ()) if isinstance(ref, str))
     result = dict(snapshot)
     result["materials"] = _order_materials(filtered)
     result["background_context_profile"] = profile.profile_id
-
     faculties = snapshot.get("faculties")
     if isinstance(faculties, dict):
         result["faculties"] = _filter_faculties(faculties, set(filtered.keys()))
-
     source_refs = snapshot.get("source_refs")
     if isinstance(source_refs, list):
         result["source_refs"] = [ref for ref in source_refs if ref in visible_refs]
-
     source_inventory = snapshot.get("source_inventory")
     if isinstance(source_inventory, list):
-        # Keep only the columns the rendered inventory is actually read for.
-        # Every reader of it - affect, biographical, fact, source-family and
-        # lifecycle - asks whether a given (source_ref, scope) was presented,
-        # plus the privacy bound. content_hash, direct_source_refs and
-        # authority_refs have no reader at all: they are the host's own
-        # bookkeeping, and they were over half of this block.
-        #
-        # Only the lean wire sets this, so every existing presentation keeps its
-        # exact bytes.
         kept = [
             item
             for item in source_inventory
@@ -608,29 +491,22 @@ def slice_background_inner_life_snapshot(
             ]
         else:
             result["source_inventory"] = kept
-
     return present_inner_life(result)
-
-
 def slice_background_capsule_context(
     context: Mapping[str, object],
     profile: BackgroundContextProfile,
 ) -> dict[str, object]:
-    """Filter one deliberation Context object to a lane profile."""
-
     if not profile.capsule_slices:
         return {
             **dict(context),
             "background_context_profile": profile.profile_id,
         }
-
     slices = context.get("slices")
     if not isinstance(slices, dict):
         return {
             **dict(context),
             "background_context_profile": profile.profile_id,
         }
-
     filtered_slices: dict[str, object] = {}
     for name in profile.capsule_slices:
         lane = slices.get(name)
@@ -639,8 +515,6 @@ def slice_background_capsule_context(
         excluded_kinds = dict(profile.capsule_item_exclusions).get(name, frozenset())
         items = lane.get("items")
         if name == "relevant_facts" and profile.capsule_actor_facts_only and isinstance(items, list):
-            # External authoring needs this actor's facts, not the user's
-            # private profile. Causal World events and capabilities stay intact.
             actor = context.get("actor_ref")
             selected = []
             for item in items:
@@ -672,7 +546,6 @@ def slice_background_capsule_context(
         ):
             lane = {**lane, "items": lane["items"][:limit]}
         filtered_slices[name] = lane
-
     ordered_slices = ordered_mapping(
         filtered_slices,
         key_order=_BACKGROUND_CAPSULE_SLICE_ORDER,
@@ -681,33 +554,6 @@ def slice_background_capsule_context(
     result["slices"] = ordered_slices
     result["background_context_profile"] = profile.profile_id
     return result
-
-
-def structured_role_background_purposes() -> frozenset[BackgroundPurpose]:
-    from .character_interior.structured_role import _BUILTIN_CONTRACTS
-
-    return frozenset(contract.purpose for contract in _BUILTIN_CONTRACTS)
-
-
-def life_development_background_purposes() -> frozenset[BackgroundPurpose]:
-    return frozenset({"life_development_draft", "life_development_novel_origin_review"})
-
-
-def required_background_context_purposes() -> frozenset[BackgroundPurpose]:
-    return structured_role_background_purposes() | life_development_background_purposes()
-
-
-def assert_background_context_profile_coverage() -> None:
-    """Fail closed when a background purpose lacks an explicit profile."""
-
-    missing = sorted(required_background_context_purposes() - REGISTERED_BACKGROUND_PURPOSES)
-    if missing:
-        raise AssertionError(
-            "background context profile coverage incomplete; missing purposes: "
-            + ", ".join(missing)
-        )
-
-
 def profile_audit_record(profile: BackgroundContextProfile) -> dict[str, object]:
     return {
         "contract": "background-context-profile.3",
@@ -725,19 +571,13 @@ def profile_audit_record(profile: BackgroundContextProfile) -> dict[str, object]
            {"inventory_presentation": "source-inventory-without-host-proofs.1"}
            if profile.omit_inventory_proofs else {}),
     }
-
-
 __all__ = [
     "BACKGROUND_CONTEXT_PROFILE_IDS",
     "BackgroundContextProfile",
     "BackgroundPurpose",
     "REGISTERED_BACKGROUND_PURPOSES",
-    "assert_background_context_profile_coverage",
     "background_context_profile_for_purpose",
-    "life_development_background_purposes",
     "profile_audit_record",
-    "required_background_context_purposes",
     "slice_background_capsule_context",
     "slice_background_inner_life_snapshot",
-    "structured_role_background_purposes",
-]
+    ]

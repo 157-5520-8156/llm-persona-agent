@@ -1,8 +1,6 @@
-"""Authorize a public preview from one selected, source-bound candidate."""
 from __future__ import annotations
 from datetime import datetime
 from companion_daemon.media_eligibility import P3_RELATIONSHIP_STAGE_FLOOR
-
 from .adult_media_authority import adult_media_is_authorized
 from .declared_display_contract import live_declared_display
 from .media_evidence_snapshot import MediaEvidenceCompileRequest, MediaEvidenceSnapshotCompiler
@@ -16,8 +14,6 @@ from .relationship_media_context import PrivateTransitionEvidenceV1
 from .relationship_media_context import RelationshipMediaContextResolver
 from .media_selection import MediaSelection
 from .schemas import ProjectionCursor
-
-
 class MediaOpportunityAuthorizer:
     def __init__(
         self, *, ledger, compiler: MediaEvidenceSnapshotCompiler, catalog_version: str,
@@ -29,7 +25,6 @@ class MediaOpportunityAuthorizer:
         self._private_compiler = private_compiler or PrivateMediaEvidenceSnapshotCompiler(ledger=ledger)
         self._relationship_context_resolver = relationship_context_resolver or RelationshipMediaContextResolver()
         self._adult_media_enabled = adult_media_enabled
-
     def authorize(self, *, cursor: ProjectionCursor, selection: MediaSelection, category: str,
                   observed_at: datetime, expires_at: datetime) -> tuple[MediaOpportunity, object]:
         projection = self._ledger.project_at(cursor)
@@ -130,13 +125,10 @@ class MediaOpportunityAuthorizer:
             ecology_observed_at=candidate.ecology_observed_at, expires_at=candidate.expires_at,
         )
         return opportunity, compiled
-
     @staticmethod
     def _snapshot_lineage(
         *, candidate: PhotoCandidate, compiled: object
     ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[object, ...]]:
-        """Bind full expanded snapshot lineage while preserving candidate root refs."""
-
         snapshot = getattr(compiled, "snapshot", None)
         raw_sources = getattr(snapshot, "source_events", ()) if snapshot is not None else ()
         if raw_sources:
@@ -146,7 +138,6 @@ class MediaOpportunityAuthorizer:
                 raise ValueError("compiled snapshot source events must include candidate sources")
             return source_refs, candidate.source_event_refs, sources
         return candidate.source_event_refs, candidate.source_event_refs, ()
-
     def _authorize_p3(
         self, *, cursor: ProjectionCursor, projection, candidate, selection: MediaSelection,
         category: str, observed_at: datetime, expires_at: datetime,
@@ -188,9 +179,6 @@ class MediaOpportunityAuthorizer:
         ranks = {"subtle": 1, "charged": 2, "veiled": 3}
         if ranks[selection.expression_charge_ceiling] > ranks[maximum]:
             raise ValueError("media_authorizer.p3_expression_charge_exceeds_relationship_bound")
-        # Lane and charge are re-derived at the accepted cursor.  His grant
-        # opens adult possibility; her live declaration chooses intensity.
-        # Omission keeps the historical alluring cap.
         authorized_charge = (
             maximum if lane in ADULT_PRIVATE_MEDIA_LANES else selection.expression_charge_ceiling
         )
@@ -231,22 +219,10 @@ class MediaOpportunityAuthorizer:
             catalog_version=self._catalog_version, ecology_category=candidate.ecology_category,
             ecology_observed_at=observed_at, expires_at=expires_at,
         ), compiled
-
     @staticmethod
     def _p3_lane_for_stage(
         stage: str, *, adult_eligible: bool, declared_intent: str | None = None,
     ) -> tuple[str, str]:
-        """Stage is a floor; his grant opens possibility; her declaration picks intensity.
-
-        Charge rank is ``subtle < charged < veiled``.  ``veiled`` is the higher
-        erotic charge (``partial_reveal``, private wardrobe required), not a
-        weaker or more-covered setting.  ``sexual_suggestive`` therefore maps
-        to ``charged``; ``explicit_adult`` maps to ``veiled``.  Adult
-        eligibility does not choose a lane by itself.  Without a live
-        character-authored intent the historical alluring cap remains; that
-        omission is legal and common, not a fail-closed error.
-        """
-
         if stage not in P3_RELATIONSHIP_STAGE_FLOOR:
             raise ValueError("media_authorizer.p3_relationship_stage_not_eligible")
         if adult_eligible and declared_intent == "explicit_adult":
@@ -256,10 +232,7 @@ class MediaOpportunityAuthorizer:
         if stage not in {"ambiguous", "lover"}:
             return "alluring_life", "subtle"
         return "alluring_life", "charged"
-
     def _private_transition(self, *, candidate, expires_at: datetime):  # type: ignore[no-untyped-def]
-        """Re-read an exact P3 declaration; never trust selection prose."""
-
         matches = []
         for source in candidate.source_events:
             located = self._ledger.lookup_event_commit(source.event_ref)
@@ -289,6 +262,4 @@ class MediaOpportunityAuthorizer:
             recipient_ref=declaration.recipient_ref, activity_id=activity["id"],
             activity_kind=activity["kind"], valid_until=expires_at,
         )
-
-
 __all__ = ["MediaOpportunityAuthorizer"]

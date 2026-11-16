@@ -1,35 +1,16 @@
-"""Replay-stable lexical prefetch over already source-bound Context candidates.
-
-This is the first, deliberately narrow Recall Index adapter.  It never reads
-the ledger, invents semantic labels, or recommends behavior.  Its input has
-already passed cursor, privacy, supersession, and source-proof checks; it only
-selects a small evidence set whose surface form is reactivated by the current
-message.  Dense, temporal-query, and structured-link adapters can later replace
-or join it behind the same compiler seam.
-"""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 from functools import lru_cache
 import hashlib
 import re
 import unicodedata
-
 from .lexical_feature_cache import lexical_feature_cache
-
-
 ASSOCIATIVE_PREFETCH_POLICY_VERSION = "associative-prefetch.lexical-ngram.1"
-
-
 @dataclass(frozen=True, slots=True)
 class AssociativeRecallCandidate:
-    """One source-bound Context item eligible for non-authoritative prefetch."""
-
     slice_name: str
     item_ref: str
     texts: tuple[str, ...]
-
     def __post_init__(self) -> None:
         if self.slice_name not in {
             "open_threads",
@@ -39,15 +20,9 @@ class AssociativeRecallCandidate:
             raise ValueError("associative recall candidate has an unsupported slice")
         if not self.item_ref or not self.texts or any(not text for text in self.texts):
             raise ValueError("associative recall candidate requires bounded source text")
-
-
 @dataclass(frozen=True, slots=True)
 class AssociativeRecallSelection:
-    """Stable item identities to promote inside the existing Context budget."""
-
     item_refs: frozenset[tuple[str, str]]
-
-
 def _flush_feature_run(
     features: set[str],
     *,
@@ -58,9 +33,6 @@ def _flush_feature_run(
         return
     value = "".join(run)
     if kind == "cjk":
-        # Character n-grams avoid pretending whitespace is a word boundary in
-        # Chinese/Japanese text.  Two-grams preserve exact short names while
-        # three-grams provide the specificity threshold used below.
         for width in (2, 3):
             features.update(
                 value[offset : offset + width]
@@ -69,11 +41,7 @@ def _flush_feature_run(
         return
     if len(value) >= 3:
         features.add(value)
-
-
 def _uncached_recall_features(texts: tuple[str, ...]) -> frozenset[str]:
-    """Build language-light lexical cues without interpreting their meaning."""
-
     features: set[str] = set()
     for raw in texts:
         text = unicodedata.normalize("NFKC", raw).casefold()
@@ -100,19 +68,13 @@ def _uncached_recall_features(texts: tuple[str, ...]) -> frozenset[str]:
                 run.append(character)
         _flush_feature_run(features, run=run, kind=kind)
     return frozenset(features)
-
-
 @lexical_feature_cache(max_bytes=64 * 1024 * 1024, maxsize=8192)
 def _text_recall_features(text: str) -> frozenset[str]:
     return _uncached_recall_features((text,))
-
-
 def _recall_features(texts: tuple[str, ...]) -> frozenset[str]:
     if len(texts) == 1:
         return _text_recall_features(texts[0])
     return frozenset(term for text in texts for term in _text_recall_features(text))
-
-
 @lru_cache(maxsize=4096)
 def _cached_lexical_relevance_bp(query_text: str, document_texts: tuple[str, ...]) -> int:
     query = _recall_features((query_text,))
@@ -125,19 +87,12 @@ def _cached_lexical_relevance_bp(query_text: str, document_texts: tuple[str, ...
     numerator = sum(len(feature) * len(feature) for feature in overlap)
     denominator = max(1, sum(len(feature) * len(feature) for feature in query))
     return min(10_000, numerator * 10_000 // denominator)
-
-
 def lexical_relevance_bp(query_text: str, document_texts: tuple[str, ...]) -> int:
-    # Numeric surface overlap only, keyed by every exact input byte. No actor
-    # selection, source eligibility, time or relevance-policy decision is cached.
-    # Limit retained input size as well as entry count.
     if (type(query_text) is str and type(document_texts) is tuple
         and all(type(text) is str for text in document_texts)
         and len(query_text) + sum(map(len, document_texts)) <= 1024):
         return _cached_lexical_relevance_bp(query_text, document_texts)
     return _cached_lexical_relevance_bp.__wrapped__(query_text, document_texts)
-
-
 _GENERIC_CONVERSATIONAL_NGRAMS = frozenset(
     {
         "今天",
@@ -200,16 +155,11 @@ _GENERIC_CONVERSATIONAL_NGRAMS = frozenset(
         "以前",
     }
 )
-
-
 class AssociativeRecallCompiler:
-    """Select a bounded evidence-only prefetch set behind one small Interface."""
-
     def __init__(self, *, max_items: int = 4) -> None:
         if not 1 <= max_items <= 8:
             raise ValueError("associative recall item budget is invalid")
         self._max_items = max_items
-
     def compile(
         self,
         *,
@@ -293,8 +243,6 @@ class AssociativeRecallCompiler:
                 for _, slice_name, item_ref in top
             )
         )
-
-
 __all__ = [
     "ASSOCIATIVE_PREFETCH_POLICY_VERSION",
     "AssociativeRecallCandidate",

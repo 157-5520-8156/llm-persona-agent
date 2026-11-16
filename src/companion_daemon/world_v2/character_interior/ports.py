@@ -1,13 +1,8 @@
-"""Private ports used to compose Character Interior faculties and authorities."""
-
 from __future__ import annotations
-
 from datetime import datetime
 import json
 from typing import Any, Literal, Mapping, Protocol
-
 from pydantic import Field, field_validator, model_validator
-
 from ..schema_core import FrozenModel
 from ..recall_audit import CharacterRecallRequest
 from ..visible_rejection_context import RejectedVisibleExpression
@@ -21,18 +16,8 @@ from .contracts import (
 from .rejected_role_result import RejectedRoleResult
 from .life_source_view import LifeSourceView
 from .life_source_review import LifeSourceReviewReceipt
-
 PINNED_SOURCE_REFERENCE_CONTRACT = "pinned-role-sources.1"
-
-
 class _RoleResultContractError(ValueError):
-    """A provider result that violates a Character Interior wire contract.
-
-    This is deliberately distinct from provider/runtime exceptions so the
-    orchestrator can offer the same character author one bounded structural
-    correction without treating an outage as an authored choice.
-    """
-
     def __init__(
         self,
         code: str,
@@ -58,14 +43,10 @@ class _RoleResultContractError(ValueError):
         self.request_hash = request_hash
         self.model_call_id = model_call_id
         super().__init__(code)
-
-
 class _ViewMaterial(FrozenModel):
     availability: Literal["available", "unavailable"]
     content: dict[str, Any] = Field(default_factory=dict)
     source_refs: tuple[str, ...] = ()
-
-
 class _ProjectionMaterial(FrozenModel):
     world_id: str = Field(min_length=1)
     actor_ref: str = Field(min_length=1)
@@ -74,14 +55,11 @@ class _ProjectionMaterial(FrozenModel):
     situation: _ViewMaterial
     continuity: _ViewMaterial
     facets: dict[str, _ViewMaterial]
-
     @model_validator(mode="after")
     def all_facets_are_present_once(self) -> "_ProjectionMaterial":
         if tuple(self.facets) != FACET_NAMES:
             raise ValueError("projection must provide all eight ordered interior facets")
         return self
-
-
 class _RecallRequest(FrozenModel):
     inner_turn_id: str = Field(min_length=1)
     world_id: str = Field(min_length=1)
@@ -92,11 +70,7 @@ class _RecallRequest(FrozenModel):
     recall_parameters: CharacterRecallRequest | None = Field(default=None, exclude_if=lambda v: v is None)
     subject_source_refs: tuple[str, ...] = Field(min_length=1)
     snapshot: InnerLifeSnapshot
-
-
 class _PrefetchRequest(FrozenModel):
-    """One cursor-bound chance to expose already-scheduled memory candidates."""
-
     inner_turn_id: str = Field(min_length=1)
     world_id: str = Field(min_length=1)
     actor_ref: str = Field(min_length=1)
@@ -104,11 +78,7 @@ class _PrefetchRequest(FrozenModel):
     trigger_ref: str = Field(min_length=1)
     subject_source_refs: tuple[str, ...] = Field(min_length=1)
     snapshot: InnerLifeSnapshot
-    # Chat faculties join for at most about one second; background cognition
-    # has no visible latency and may wait longer for an unbidden association.
     join_seconds: float = Field(ge=0, le=30)
-
-
 class _PrefetchResult(FrozenModel):
     world_id: str = Field(min_length=1)
     actor_ref: str = Field(min_length=1)
@@ -116,15 +86,12 @@ class _PrefetchResult(FrozenModel):
     content: dict[str, Any]
     source_refs: tuple[str, ...] = Field(default=(), max_length=16)
     prefetch_trace_json: str | None = None
-
     @field_validator("source_refs")
     @classmethod
     def prefetch_sources_are_unique(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         if len(value) != len(set(value)):
             raise ValueError("prefetch source refs must be unique")
         return value
-
-
 class _RecallResult(FrozenModel):
     world_id: str = Field(min_length=1)
     actor_ref: str = Field(min_length=1)
@@ -133,15 +100,12 @@ class _RecallResult(FrozenModel):
     source_refs: tuple[str, ...] = Field(default=(), max_length=16)
     recall_trace_json: str | None = None
     prefetch: _PrefetchResult | None = None
-
     @field_validator("source_refs")
     @classmethod
     def recall_sources_are_unique(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         if len(value) != len(set(value)):
             raise ValueError("recall source refs must be unique")
         return value
-
-
 class _InteriorRoleRequest(FrozenModel):
     inner_turn_id: str = Field(min_length=1)
     phase: Literal["experience", "consider"]
@@ -158,9 +122,6 @@ class _InteriorRoleRequest(FrozenModel):
     recall_completed: bool = False
     recall_parent_author_lineage: _InteriorAuthorLineage | None = None
     recall_parent_usage_json: str | None = Field(default=None, max_length=8_192)
-    # One bounded, same-author structural correction.  These fields describe
-    # a rejected wire result; they never prescribe the character's semantic
-    # choice and never expose a second provider route.
     correction_ordinal: Literal[0, 1] = 0
     correction_failure_code: str | None = Field(
         default=None,
@@ -172,21 +133,17 @@ class _InteriorRoleRequest(FrozenModel):
         min_length=1,
         max_length=4_096,
     )
-
     correction_rejected_expression: RejectedVisibleExpression | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
     correction_rejected_role_result: RejectedRoleResult | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
-
     @property
     def attention_source_refs(self) -> tuple[str, ...]:
-        """The complete pinned attention catalog, independent of effect authority."""
         capability_refs = self.capability_manifest.source_refs if self.capability_manifest else ()
         return tuple(dict.fromkeys((*capability_refs, *self.subject_source_refs,
                                     self.trigger_ref, *self.snapshot.source_refs)))
-
     @model_validator(mode="after")
     def correction_lineage_is_explicit(self) -> "_InteriorRoleRequest":
         if self.correction_rejected_role_result is not None:
@@ -210,8 +167,6 @@ class _InteriorRoleRequest(FrozenModel):
         ):
             raise ValueError("Recall parent usage lacks its author lineage")
         return self
-
-
 class _InteriorRoleResult(FrozenModel):
     status: Literal["transition", "no_change", "decision", "silent", "recall_request"]
     summary: str = Field(min_length=1, max_length=1_024)
@@ -222,14 +177,12 @@ class _InteriorRoleResult(FrozenModel):
     proposals: tuple[dict[str, Any], ...] = Field(default=(), max_length=32)
     author_lineage: _InteriorAuthorLineage | None = None
     author_usage_json: str | None = Field(default=None, max_length=8_192)
-
     life_source_view: LifeSourceView | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
     life_source_review: LifeSourceReviewReceipt | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
-
     @model_validator(mode="after")
     def decision_payload_matches_status(self) -> "_InteriorRoleResult":
         if self.life_source_view is not None and (
@@ -263,8 +216,6 @@ class _InteriorRoleResult(FrozenModel):
         if len(self.attended_source_refs) != len(set(self.attended_source_refs)):
             raise ValueError("role attention refs must be unique")
         return self
-
-
 class _AuthorityRequest(FrozenModel):
     inner_turn_id: str = Field(min_length=1)
     world_id: str = Field(min_length=1)
@@ -281,32 +232,4 @@ class _AuthorityRequest(FrozenModel):
     private_self_lineage_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     decision_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     proposals: tuple[dict[str, Any], ...] = Field(min_length=1, max_length=32)
-
-
-class _ProjectionPort(Protocol):
-    def project(
-        self,
-        *,
-        subject: object,
-    ) -> Mapping[str, object] | InnerLifeSnapshot: ...
-
-
-class _RecallPort(Protocol):
-    def prefetch(self, request: _PrefetchRequest) -> Mapping[str, object] | None: ...
-
-    def recall(self, request: _RecallRequest) -> Mapping[str, object] | None: ...
-
-
-class _RoleFaculty(Protocol):
-    name: str
-
-    def experience(self, request: _InteriorRoleRequest) -> Mapping[str, object]: ...
-
-    def consider(self, request: _InteriorRoleRequest) -> Mapping[str, object]: ...
-
-
-class _AuthorityPort(Protocol):
-    def submit(self, request: _AuthorityRequest) -> tuple[str, ...]: ...
-
-
 __all__: list[str] = []

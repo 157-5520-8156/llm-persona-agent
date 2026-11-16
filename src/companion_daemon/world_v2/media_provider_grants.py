@@ -1,42 +1,26 @@
 """Ledger-backed enforcement for media-provider Actions.
-
 The old capability/consent/privacy projections remain useful for shadow
 evaluation, but they are intentionally not executable.  A real media provider
 call requires an explicit ``ProviderMediaGrant`` whose source revisions carry
 the enforcement origin.  This module is the single verifier used by both the
 ``ActionAuthorized`` reducer and the ActionPump immediately before dispatch.
 """
-
 from __future__ import annotations
-
 from datetime import datetime
-
 from .schema_core import FrozenModel
 from .schemas import Action, LedgerProjection, ProviderMediaGrant, ProviderMediaGrantBinding
-
-
 PROVIDER_MEDIA_ACTION_KINDS = frozenset(
     {"media_planning", "media_render", "media_inspection", "media_repair"}
 )
-
-
 class ProviderMediaGrantError(ValueError):
     """A declared provider-media authorization rejection."""
-
-
 class ProviderMediaGrantRecordedPayload(FrozenModel):
     grant: ProviderMediaGrant
-
-
 def is_provider_media_action(action: Action) -> bool:
     return action.kind in PROVIDER_MEDIA_ACTION_KINDS
-
-
 def require_provider_media_grant(
     *, action: Action, projection: LedgerProjection, logical_time: datetime
 ) -> ProviderMediaGrant:
-    """Return the exact active grant or fail closed before a provider call."""
-
     if not is_provider_media_action(action):
         raise ProviderMediaGrantError(
             "provider media grant verifier received a non-provider-media Action"
@@ -64,7 +48,6 @@ def require_provider_media_grant(
         raise ProviderMediaGrantError(
             "provider media grant is outside its validity window"
         )
-
     capability = _exact(
         projection.capability_grants, "grant_id", grant.capability_grant_id,
         "provider media capability grant",
@@ -85,7 +68,6 @@ def require_provider_media_grant(
         raise ProviderMediaGrantError(
             "provider media capability is not enforcement eligible and active"
         )
-
     consent = _exact(projection.consent_grants, "consent_id", grant.consent_id, "provider media consent")
     if consent.entity_revision != grant.consent_revision:
         raise ProviderMediaGrantError("provider media consent revision is stale")
@@ -102,7 +84,6 @@ def require_provider_media_grant(
         raise ProviderMediaGrantError(
             "provider media consent is not enforcement eligible and active"
         )
-
     privacy = _exact(
         projection.privacy_policies, "policy_id", grant.privacy_policy_id, "provider media privacy policy"
     )
@@ -124,13 +105,9 @@ def require_provider_media_grant(
             "provider media privacy policy is not enforcement eligible and active"
         )
     return grant
-
-
 def validate_provider_media_grant_record(
     *, grant: ProviderMediaGrant, projection: LedgerProjection, logical_time: datetime
 ) -> None:
-    """Reducer-time validation before recording the immutable grant."""
-
     if grant.issued_at != logical_time:
         raise ValueError("provider media grant must be issued at authoritative logical time")
     synthetic_action = Action.model_construct(
@@ -155,27 +132,18 @@ def validate_provider_media_grant_record(
         state="authorized",
         recovery_policy="none",
     )
-    # Reuse the dispatch verifier, replacing only the just-created immutable
-    # collection.  The Action is never persisted; this closes the same set of
-    # source bindings at grant and at dispatch time.
     require_provider_media_grant(
         action=synthetic_action,
         projection=projection.model_copy(update={"provider_media_grants": (*projection.provider_media_grants, grant)}),
         logical_time=logical_time,
     )
-
-
 def _active(start: datetime, end: datetime | None, logical_time: datetime) -> bool:
     return start <= logical_time and (end is None or logical_time < end)
-
-
 def _exact(items: tuple[object, ...], attribute: str, value: str, label: str):
     matches = tuple(item for item in items if getattr(item, attribute) == value)
     if len(matches) != 1:
         raise ProviderMediaGrantError(f"{label} is missing or ambiguous")
     return matches[0]
-
-
 __all__ = [
     "PROVIDER_MEDIA_ACTION_KINDS",
     "ProviderMediaGrantError",

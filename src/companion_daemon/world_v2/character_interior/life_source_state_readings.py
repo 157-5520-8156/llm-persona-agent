@@ -1,29 +1,17 @@
-"""Life .13 presentation and narrow lifecycle reader; earlier pins stay frozen."""
 from __future__ import annotations
-
 from dataclasses import replace
-
 from ..background_context_profile import background_context_profile_for_purpose
 from ..context_capsule import ResolvedSourceBinding, source_bindings_hash
 from ..world_life_context import ActivityLifecycleStateContextItem
 from .life_source_origin import canonical, digest
-
 CONTRACT = 'life-source-review.13'
 STATE_REVIEW_CONTRACTS = frozenset({'life-source-review.13', 'life-source-review.14',
     'life-source-review.15', 'life-source-review.16', 'life-source-review.17', 'life-source-review.18', 'life-source-review.19', 'life-source-review.20', 'life-source-review.21', 'life-source-review.22', 'life-source-review.23', 'life-source-review.24', 'life-source-review.25', 'life-source-review.26'})
 SCOPE = 'activity_lifecycle_states'
 FIELDS = ('plan_id', 'plan_entity_revision', 'owner_actor_ref', 'status', 'transitioned_at', 'lifecycle_scope')
-
-
 COMPACT_INVENTORY_CONTRACTS = frozenset({'life-source-review.16', 'life-source-review.17', 'life-source-review.18', 'life-source-review.19', 'life-source-review.20', 'life-source-review.21', 'life-source-review.22', 'life-source-review.23', 'life-source-review.24', 'life-source-review.25', 'life-source-review.26'})
-
-
 def life_source_profile(review_contract):
     profile = background_context_profile_for_purpose('world_stimulus_appraisal')
-    # LifeSourceView has its own fixed catalogue, including persisted views
-    # without a reviewer. New ordinary character-continuity materials must not
-    # silently change that catalogue's author identity. Fresh .25 presentations
-    # opt in explicitly; earlier paid views keep their exact field catalogue.
     excluded = set() if review_contract in {'life-source-review.25', 'life-source-review.26'} else {'historical_activity_intentions'}
     if review_contract not in {'life-source-review.22', 'life-source-review.23', 'life-source-review.24', 'life-source-review.25', 'life-source-review.26'}:
         excluded.add('world_planning')
@@ -35,9 +23,6 @@ def life_source_profile(review_contract):
                                   if key not in excluded},
     )
     if review_contract in {f'life-source-review.{version}' for version in range(1, 17)}:
-        # These immutable reviewer wires predate standing understandings.
-        # Extending the current background profile must not alter their
-        # recorded author-view identity, even when the old snapshot has none.
         profile = replace(
             profile,
             snapshot_material_keys=tuple(key for key in profile.snapshot_material_keys
@@ -59,15 +44,10 @@ def life_source_profile(review_contract):
             snapshot_material_keys=(*profile.snapshot_material_keys, SCOPE),
         )
     if review_contract is not None and review_contract not in COMPACT_INVENTORY_CONTRACTS:
-        # Every contract that predates .16 keeps the inventory it was written
-        # with.  ``None`` is the unreviewed production lane, which is never
-        # pinned, so it follows the registered profile.
         profile = replace(profile, compact_source_inventory=False)
     if review_contract in {'life-source-review.24', 'life-source-review.25', 'life-source-review.26'}:
         profile = replace(profile, preserve_inventory_scopes=True)
     return profile
-
-
 def lifecycle_state_reading(row, *, rendered, snapshot):
     material = row['review_material']
     item = material.get('item', {})

@@ -1,17 +1,9 @@
-"""Historical recovery for the retired paid-attention occurrence path.
-
-New environmental events use LifeDevelopment's World Author proposals.
-Character-authored attention cannot grant objective event authority.
-"""
-
 from __future__ import annotations
-
 from datetime import timedelta
 import hashlib
 import json
 import logging
 from typing import Protocol
-
 from .event_identity import domain_idempotency_key
 from .life_content_store import ImmutableLifeContentStore, life_content_payload_hash
 from .life_events import WorldOccurrenceActivatedPayload, WorldOccurrenceCommittedPayload
@@ -22,31 +14,20 @@ from .open_world_event_draft import (
 )
 from .schema_core import FrozenModel
 from .schemas import DueWindow, EvidenceRef, ProjectionCursor, WorldEvent, WorldOccurrenceProjection
-
-
 _LOG = logging.getLogger(__name__)
 _POLICY = "policy:open-world-event-v1"
-
-
 class OpenWorldSituationSource(Protocol):
     def situations(self, *, projection: object, wake_event_ref: str) -> tuple[OpenWorldEventSituation, ...]: ...
-
-
 class OpenWorldEventRunResult(FrozenModel):
     status: str
     reason_code: str
     proposal_id: str | None = None
     occurrence_id: str | None = None
-
-
 class ActivePlanSituationSource:
-    """Derive safe temporary-event situations from the current active plan."""
-
     def __init__(self, *, owner_actor_ref: str) -> None:
         if not owner_actor_ref:
             raise ValueError("open-world situation source needs an owner")
         self._owner = owner_actor_ref
-
     def situations(self, *, projection: object, wake_event_ref: str) -> tuple[OpenWorldEventSituation, ...]:
         plans = tuple(
             item for item in getattr(projection, "plans", ())
@@ -103,8 +84,6 @@ class ActivePlanSituationSource:
                     )
                 )
         return tuple(situations)
-
-
 class OpenWorldEventRuntime:
     def __init__(
         self,
@@ -133,7 +112,6 @@ class OpenWorldEventRuntime:
             if model is not None
             else "paid-turn"
         )
-
     async def advance_once(
         self, *, wake_event_ref: str, trace_id: str, correlation_id: str
     ) -> OpenWorldEventRunResult:
@@ -145,10 +123,6 @@ class OpenWorldEventRuntime:
             )
         situations = self._source.situations(projection=projection, wake_event_ref=wake_event_ref)
         if not situations:
-            # An empty situation set is deterministically recomputable from
-            # the pinned projection, so it needs no durable no-op record.
-            # Writing one per quiet wake would append one noise event per
-            # scheduler tick forever.
             return OpenWorldEventRunResult(
                 status="no_op", reason_code="open_world_event.no_verified_situation",
             )
@@ -203,7 +177,6 @@ class OpenWorldEventRuntime:
             proposal_id=proposal_id,
             occurrence_id=occurrence_id,
         )
-
     def commit_from_paid_moment(
         self,
         *,
@@ -214,27 +187,16 @@ class OpenWorldEventRuntime:
         trace_id: str,
         correlation_id: str,
     ) -> OpenWorldEventRunResult:
-        """Reject the retired subjective-attention-to-world-authority shortcut.
-
-        ``noticed`` is the character's report of what occupied her attention.
-        It is neither a World Author proposal nor a settled objective event.
-        Existing recorded occurrences remain replayable through ``advance_once``;
-        new environmental events use LifeDevelopment's source-bound authority.
-        """
-
         del moment, wake_event_ref, model, raw_output, trace_id, correlation_id
         return OpenWorldEventRunResult(
             status="rejected",
             reason_code="open_world_event.subjective_attention_not_world_authority",
         )
-
     def _commit_occurrence(
         self, *, projection, wake: WorldEvent, proposal_event: WorldEvent,
         occurrence_id: str, situation: OpenWorldEventSituation, moment: str,
         trace_id: str, correlation_id: str,
     ) -> WorldOccurrenceProjection:
-        # Historical recovery only.  These frozen legacy branches must retain
-        # their original bytes; new production proposals cannot reach this path.
         suffix = _digest({"occurrence": occurrence_id, "moment": moment})
         texts = (
             moment,
@@ -311,7 +273,6 @@ class OpenWorldEventRuntime:
             commit_id="commit:open-world-event:committed:" + suffix,
         )
         return occurrence
-
     def _activate(self, *, occurrence, wake: WorldEvent, trace_id: str, correlation_id: str) -> None:
         projection = self._ledger.project()
         current = next(item for item in projection.world_occurrences if item.occurrence_id == occurrence.occurrence_id)
@@ -355,7 +316,6 @@ class OpenWorldEventRuntime:
             (event,), expected_cursor=_cursor(projection),
             commit_id="commit:open-world-event:activated:" + _digest(current.occurrence_id),
         )
-
     def _proposal_event(self, proposal_id: str) -> WorldEvent | None:
         located = self._ledger.lookup_event_commit(
             "event:open-world-event:proposal:" + _digest(proposal_id)
@@ -365,13 +325,11 @@ class OpenWorldEventRuntime:
         if located[0].payload().get("proposal_id") != proposal_id:
             return None
         return located[0]
-
     def _existing_occurrence(self, occurrence_id: str):
         return next(
             (item for item in self._ledger.project().world_occurrences if item.occurrence_id == occurrence_id),
             None,
         )
-
     def _proposal_moment(self, proposal_event: WorldEvent) -> str:
         ref = proposal_event.payload().get("moment_ref")
         expected = proposal_event.payload().get("moment_hash")
@@ -381,7 +339,6 @@ class OpenWorldEventRuntime:
         if stored is None or stored.content_payload_hash != expected:
             raise ValueError("open-world proposal moment sidecar is unavailable")
         return stored.text
-
     @staticmethod
     def _messages(situations: tuple[OpenWorldEventSituation, ...]) -> list[dict[str, str]]:
         return [
@@ -408,14 +365,12 @@ class OpenWorldEventRuntime:
                 ),
             },
         ]
-
     def _wake(self, projection, wake_event_ref: str) -> WorldEvent | None:
         return self._locate_wake(
             projection,
             wake_event_ref,
             allowed_types={"ClockAdvanced", "ActivityStarted", "ActivityResumed", "ActivityCompleted"},
         )
-
     def _paid_wake(self, projection, wake_event_ref: str) -> WorldEvent | None:
         return self._locate_wake(
             projection,
@@ -428,7 +383,6 @@ class OpenWorldEventRuntime:
                 "ObservationRecorded",
             },
         )
-
     def _locate_wake(
         self,
         projection,
@@ -454,26 +408,18 @@ class OpenWorldEventRuntime:
         ):
             return None
         return event
-
-
 def _token(plan_id: str, wake_event_ref: str, kind: str) -> str:
     return "situation:" + _digest({"plan": plan_id, "wake": wake_event_ref, "kind": kind})
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 def _cursor(projection) -> ProjectionCursor:
     return ProjectionCursor(
         world_revision=projection.world_revision,
         deliberation_revision=projection.deliberation_revision,
         ledger_sequence=projection.ledger_sequence,
     )
-
-
 __all__ = [
     "ActivePlanSituationSource",
     "OpenWorldEventRunResult",

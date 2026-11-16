@@ -1,19 +1,12 @@
-"""Publish exact versioned consequence bytes after their durable settlement."""
-
 from __future__ import annotations
-
 from .world_consequence_contract import WORLD_CONSEQUENCE_CONTRACTS
-
 from .event_identity import domain_idempotency_key
 from .life_content_store import StoredLifeContent, life_content_payload_hash
 from .life_content_events import LifeContentRecordedPayload
 from .proposal_audit_schemas import canonical_json
 from .schemas import ProjectionCursor, WorldEvent
 from .world_consequence_contract import WorldConsequenceV2
-
 _PRIVACY = {"public": 0, "shareable": 1, "personal": 2, "private": 3, "withhold": 4}
-
-
 def read_world_consequence_candidate(*, content_store, candidate) -> StoredLifeContent:
     if candidate.result_contract not in WORLD_CONSEQUENCE_CONTRACTS or content_store is None:
         raise ValueError("world consequence requires its configured immutable content store")
@@ -31,10 +24,7 @@ def read_world_consequence_candidate(*, content_store, candidate) -> StoredLifeC
     if canonical_json(parsed.model_dump(mode="json")) != stored.text:
         raise ValueError("world consequence candidate content is not canonical")
     return stored
-
-
 def require_published_world_consequence(*, projection, occurrence, content_store) -> None:
-    """A role must not be asked to read a consequence whose publication failed."""
     selected = next((item for item in occurrence.candidate_outcomes
                      if item.candidate_result_ref == occurrence.settled_outcome_ref), None)
     if selected is None or occurrence.status != "settled":
@@ -60,15 +50,10 @@ def require_published_world_consequence(*, projection, occurrence, content_store
         or published.text != original.text
     ):
         raise ValueError("world consequence published source body is unavailable")
-
-
 class OccurrenceResultContentRuntime:
-    """Recoverable sidecar publication; it creates no Experience or character decision."""
-
     def __init__(self, *, ledger, content_store) -> None:
         self._ledger = ledger
         self._store = content_store
-
     def materialize(self, *, occurrence_id: str):
         projection = self._ledger.project()
         occurrence = next(

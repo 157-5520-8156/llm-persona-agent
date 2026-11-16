@@ -1,33 +1,17 @@
-"""Read-only health summary for provider timing and whole-turn local overhead.
-
-Latency traces are process evidence, never World facts.  This module only
-summarizes the recorder's completed real-transport samples for operators; its
-warning result has no path back into deliberation, expression, or dispatch.
-"""
-
 from __future__ import annotations
-
 import math
 from typing import Iterable
-
 from .production_latency_trace import ProductionLatencySample
-
-
 API_EXTERNAL_OVERHEAD_WARNING_MS = 500.0
 USER_VISIBLE_LATENCY_WARNING_MS = 5_000.0
-# Retained for health clients that still label the original first-entry field.
 FIRST_ROLE_PROVIDER_WARNING_MS = API_EXTERNAL_OVERHEAD_WARNING_MS
 _SEGMENT = "ingress_to_first_role_provider"
 _EXTERNAL_OVERHEAD_SEGMENT = "api_external_overhead"
 _VISIBLE_SEGMENT = "ingress_to_visible"
 _ENVIRONMENT = "real_transport"
-
-
 def _nearest_rank(values: tuple[float, ...], fraction: float) -> float:
     ordered = sorted(values)
     return ordered[math.ceil(fraction * len(ordered)) - 1]
-
-
 def _provider_timing_summary(
     samples: tuple[ProductionLatencySample, ...],
     *,
@@ -73,8 +57,6 @@ def _provider_timing_summary(
             "sample_ms_max": max(completions) if completions else None,
         },
     }
-
-
 def _external_overhead_summary(
     values: tuple[float, ...],
     *,
@@ -104,8 +86,6 @@ def _external_overhead_summary(
         "over_threshold_count": over_threshold,
         "over_threshold_rate": round(over_threshold / len(values), 4),
     }
-
-
 def _user_visible_latency_summary(values: tuple[float, ...]) -> dict[str, object]:
     threshold_ms = USER_VISIBLE_LATENCY_WARNING_MS
     if not values:
@@ -132,8 +112,6 @@ def _user_visible_latency_summary(values: tuple[float, ...]) -> dict[str, object
         "over_threshold_count": over_threshold,
         "over_threshold_rate": round(over_threshold / len(values), 4),
     }
-
-
 def _pipeline_stage_summary(
     samples: tuple[ProductionLatencySample, ...], *, segment: str
 ) -> dict[str, object]:
@@ -150,8 +128,6 @@ def _pipeline_stage_summary(
         "sample_ms_p95": _nearest_rank(values, 0.95) if values else None,
         "sample_ms_max": max(values) if values else None,
     }
-
-
 def _stream_pipeline_summary(
     samples: tuple[ProductionLatencySample, ...],
 ) -> dict[str, object]:
@@ -170,13 +146,9 @@ def _stream_pipeline_summary(
         "action_dispatch": _pipeline_stage_summary(samples, segment="dispatch"),
         "provider_receipt": _pipeline_stage_summary(samples, segment="receipt"),
     }
-
-
 def production_latency_health_snapshot(
     samples: Iterable[ProductionLatencySample],
 ) -> dict[str, object]:
-    """Summarize role-provider entry/completion without changing runtime behavior."""
-
     threshold_ms = API_EXTERNAL_OVERHEAD_WARNING_MS
     observed_samples = tuple(samples)
     entry_samples = tuple(
@@ -226,7 +198,6 @@ def production_latency_health_snapshot(
             "role_provider_timing": role_provider_timing,
             "stream_pipeline": stream_pipeline,
         }
-
     p50 = _nearest_rank(values, 0.50)
     p95 = _nearest_rank(values, 0.95)
     maximum = max(values)
@@ -250,11 +221,6 @@ def production_latency_health_snapshot(
             warning_reasons.append("api_external_overhead_p50_over_threshold")
         if external_p95 > threshold_ms:
             warning_reasons.append("api_external_overhead_p95_over_threshold")
-        # A completed fast trace must not hide another trace whose foreground
-        # provider coverage is still open/unmatched.  Pair by trace identity
-        # and retain the first-role entry as a conservative compatibility
-        # signal only for those uncovered turns; never substitute it into the
-        # measured api_external_overhead distribution.
         measured_trace_ids = {sample.trace_id for sample in external_samples}
         uncovered_values = tuple(
             sample.duration_ms
@@ -277,10 +243,6 @@ def production_latency_health_snapshot(
                     "unmeasured_first_role_provider_p95_over_threshold"
                 )
     else:
-        # Older process samples do not contain closed provider intervals. Keep
-        # the historical first-entry warning until enough new traces replace
-        # that bounded health window; never pretend the whole-turn objective
-        # was measured from those legacy samples.
         if over_threshold:
             warning_reasons.append("first_role_provider_single_over_threshold")
         if p50 > threshold_ms:
@@ -306,8 +268,6 @@ def production_latency_health_snapshot(
         "role_provider_timing": role_provider_timing,
         "stream_pipeline": stream_pipeline,
     }
-
-
 __all__ = [
     "API_EXTERNAL_OVERHEAD_WARNING_MS",
     "FIRST_ROLE_PROVIDER_WARNING_MS",

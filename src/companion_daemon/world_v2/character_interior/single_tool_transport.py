@@ -1,26 +1,13 @@
-"""Choose a provider-compatible carrier before request identity is compiled.
-
-The schema and its decoder continue to bind one exact named result. Auto does
-not permit text unless its separate JSON-object carrier is explicitly configured. A separately configured JSON-object text carrier is versioned
-in request identity; it never repairs fields or bypasses host validation.
-Unconfigured providers keep their original wire/identity.
-"""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 import hashlib
 import json
 import re
 from typing import Mapping, Sequence
-
-
 @dataclass(frozen=True)
 class SingleToolTransport:
     tool_choice: object
     identity: Mapping[str, str]
-
-
 def resolve_single_tool_transport(
     *,
     provider: object,
@@ -69,8 +56,6 @@ def resolve_single_tool_transport(
         or identity.get("tool_name") != name
     ):
         raise ValueError("auto transport cannot change the schema's expected function")
-    # The wrapped identity is explicitly a schema/decoder reference, not a
-    # claim that the provider enforces a forced-function selection.
     schema_identity = json.dumps(dict(identity), sort_keys=True, separators=(",", ":"))
     auto_identity = {
         "contract_id": "single-tool-auto-transport",

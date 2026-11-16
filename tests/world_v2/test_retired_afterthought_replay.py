@@ -1,11 +1,6 @@
-"""Replay compatibility for the retired independent afterthought lane."""
-
 from datetime import UTC, datetime, timedelta
-
 from companion_daemon.world_v2.reducers import ReducerState, reduce_event
 from companion_daemon.world_v2.schemas import ClaimLease, TriggerProcess, WorldEvent
-
-
 def test_historical_afterthought_trigger_events_still_replay_to_terminal() -> None:
     now = datetime(2026, 7, 1, 12, 0, tzinfo=UTC)
     lease = ClaimLease(
@@ -28,7 +23,6 @@ def test_historical_afterthought_trigger_events_still_replay_to_terminal() -> No
             "attempt_ids": (lease.attempt_id,),
         }
     )
-
     def historical_event(
         event_id: str,
         event_type: str,
@@ -49,7 +43,6 @@ def test_historical_afterthought_trigger_events_still_replay_to_terminal() -> No
             idempotency_key=f"idempotency:{event_id}",
             payload=payload,
         )
-
     state = ReducerState()
     state = reduce_event(
         state,
@@ -81,7 +74,6 @@ def test_historical_afterthought_trigger_events_still_replay_to_terminal() -> No
             },
         ),
     )
-
     assert state.trigger_processes == (
         claimed.model_copy(
             update={

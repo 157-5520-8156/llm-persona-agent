@@ -1,23 +1,12 @@
-"""Compact, non-authoritative model view of a verified Context Capsule.
-
-The complete Capsule remains the only acceptance/audit authority.  Provider
-models need its typed values and copyable semantic source refs, but not the
-cryptographic transport envelopes that the host has already verified.
-"""
-
 from __future__ import annotations
-
 import hashlib
 import json
-
-
 from .present_prompt import (
     PRESENT_RECENT_DIALOGUE_ITEM_LIMIT,
     PRESENT_SHARED_MEDIA_ITEM_LIMIT,
     ordered_json_dumps,
     ordered_mapping,
 )
-
 _CHAT_OMITTED_SLICES = frozenset({"action_budget", "available_capabilities"})
 CHAT_RECENT_DIALOGUE_ITEM_LIMIT = PRESENT_RECENT_DIALOGUE_ITEM_LIMIT
 _PINNED_TIME_CONTRACT = "pinned-time-context.1"
@@ -36,18 +25,11 @@ _CHAT_ITEM_LIMITS = {
     "open_threads": 4,
     "private_impressions": 8,
     "active_memory_candidates": 8,
-    # A same-turn semantic pass can legitimately return several orthogonal
-    # coordinates (affect, thread, boundary, interruption).  Treating the
-    # slice as one item here silently discarded all but the lexicographic tail
-    # after the trusted Capsule had already preserved the full matrix.
     "advisories": 12,
     "media_deliveries": PRESENT_SHARED_MEDIA_ITEM_LIMIT,
     "perception_results": 4,
 }
 _SHAREABLE_PHOTO_SLICE = "shareable_photos"
-# Stable-first root and slice ordering for DeepSeek prefix cache. Volatile cursor
-# coordinates and truncation metadata trail so turn-to-turn stable prose shares
-# a long byte-identical prefix.
 _CONTEXT_COMPACT_ROOT_ORDER = (
     "world_id",
     "actor_ref",
@@ -115,10 +97,6 @@ _RECOVERY_SLICE_LIMITS = {
     _PINNED_TIME_SLICE: 1,
     "relevant_facts": 12,
     "active_memory_candidates": 8,
-    # A selected private impression may be the exact memory the primary role
-    # chose before a later truth-review failure. Technical recovery receives
-    # that same pinned attention result instead of reconstructing a new motive
-    # or answering from a thinner Context.
     "private_impressions": 4,
     "recent_experiences": 6,
     "current_situation": 1,
@@ -129,28 +107,14 @@ _RECOVERY_SLICE_LIMITS = {
     "appraisals": 4,
     "open_threads": 4,
 }
-
-
 def _pinned_time_view(
     *,
     context: dict[str, object],
     slices: dict[str, object],
 ) -> tuple[dict[str, object], dict[str, object]] | None:
-    """Derive one replay-stable attention source from verified clock coordinates.
-
-    ``logical_time`` is a top-level Capsule coordinate rather than a slice item,
-    so it previously had no copyable source token.  The derived token is
-    intentionally rebuilt here instead of trusting any caller-supplied
-    ``pinned_time`` field or slice.  Production reaches this view only through a
-    verified Context Capsule; the digest binds the exact turn coordinates and
-    the verified current-situation segment without granting World mutation
-    authority.
-    """
-
     logical_time = context.get("logical_time")
     if not isinstance(logical_time, str) or not logical_time:
         return None
-
     time_segment: str | None = None
     local_logical_time: str | None = None
     situation_source_ref: str | None = None
@@ -176,7 +140,6 @@ def _pinned_time_view(
                 if isinstance(raw_source_ref, str) and raw_source_ref:
                     situation_source_ref = raw_source_ref
                 break
-
     source_material: dict[str, object] = {
         "contract": _PINNED_TIME_CONTRACT,
         "logical_time": logical_time,
@@ -199,7 +162,6 @@ def _pinned_time_view(
             separators=(",", ":"),
         ).encode()
     ).hexdigest()
-
     value: dict[str, object] = {
         "contract": _PINNED_TIME_CONTRACT,
         "authority": "derived_from_verified_context",
@@ -222,17 +184,7 @@ def _pinned_time_view(
             ],
         },
     )
-
-
 def _copy_event_source_bindings(item: dict[str, object]) -> list[dict[str, object]] | None:
-    """Keep immutable proof for selected photos and actual life statements.
-
-    Most slices omit proof metadata from their compact model view. Photos and
-    world-life material retain it because expression rematerialization uses
-    this same JSON to bind the character's selected citations. Keeping the
-    envelope does not add unselected Context refs to a Proposal.
-    """
-
     raw = item.get("source_bindings")
     if not isinstance(raw, list):
         return None
@@ -256,23 +208,12 @@ def _copy_event_source_bindings(item: dict[str, object]) -> list[dict[str, objec
         ):
             copied.append({key: binding[key] for key in _EVENT_BINDING_KEYS})
     return copied or None
-
-
 def _attention_source_refs(
     *,
     slice_name: str,
     item_ref: str | None,
     value: object,
 ) -> list[str]:
-    """Name the exact non-authorizing refs a model may cite as attended.
-
-    Inbound dialogue uses a semantic item ref wrapped around the durable
-    Observation ref. Models can see both inside the verified dialogue value,
-    so the compact view names both aliases explicitly instead of leaving one
-    visible-but-rejected. These refs authorize no factual claim or World
-    mutation; claim lanes continue to use their separate source closure.
-    """
-
     refs = [item_ref] if isinstance(item_ref, str) else []
     if slice_name != "recent_dialogue" or not isinstance(value, dict):
         return refs
@@ -283,23 +224,13 @@ def _attention_source_refs(
         if observation_ref.startswith("observation:"):
             refs.append(observation_ref)
     return list(dict.fromkeys(refs))
-
-
 def _context_items_for_chat(name: str, items: list[object], limit: int) -> list[object]:
-    """Keep the newest dialogue and highest-ranked items without guessing values."""
-
     if name != "recent_dialogue":
         injected = [
             item for item in items if isinstance(item, dict) and item.get("recall_injected") is True
         ]
         if not injected:
             return items[:limit]
-        # Audited recall hits supplement the slice instead of competing with
-        # it for the ordinary budget.  The previous shared cap meant a
-        # successful retrieval evicted the capsule's own ranked items, so net
-        # remembered material stayed flat even when the recall channel worked.
-        # Injection is already bounded upstream (prefetch/pull limit <= 8), so
-        # the provider view grows by at most that many verified items.
         injected_ids = {id(item) for item in injected}
         remainder = [item for item in items if id(item) not in injected_ids]
         return injected + remainder[:limit]
@@ -318,8 +249,6 @@ def _context_items_for_chat(name: str, items: list[object], limit: int) -> list[
         occurred_at = value.get("occurred_at")
         sequence = value.get("sequence")
         if not isinstance(occurred_at, str) and not isinstance(sequence, int):
-            # Small synthetic/legacy packets may not expose chronology; keep
-            # their established tail behavior rather than inventing an order.
             return ordinary[-limit:] + injected
         keyed.append(
             (
@@ -332,11 +261,7 @@ def _context_items_for_chat(name: str, items: list[object], limit: int) -> list[
             )
         )
     return [item for _, item in sorted(keyed, key=lambda pair: pair[0])[-limit:]] + injected
-
-
 def compact_model_facing_context(raw: str) -> str:
-    """Remove proof noise while preserving typed values and source tokens."""
-
     try:
         context = json.loads(raw)
     except (TypeError, json.JSONDecodeError):
@@ -362,13 +287,6 @@ def compact_model_facing_context(raw: str) -> str:
     }
     inner_life_snapshot = context.get("inner_life_snapshot")
     if isinstance(inner_life_snapshot, dict):
-        # CharacterInterior already produced a bounded provider view. Preserve
-        # its semantic materials/source refs while removing proof-only hashes;
-        # dropping this field would make the supposedly unified role call run
-        # without the character's current private perspective. The aggregate
-        # source_inventory is audit metadata: every material already carries
-        # its own source refs and the hard-boundary manifest names the claim
-        # scope, so the provider view drops it to save prompt budget.
         snapshot_view = _semantic_value(inner_life_snapshot)
         if isinstance(snapshot_view, dict):
             snapshot_view.pop("source_inventory", None)
@@ -396,18 +314,11 @@ def compact_model_facing_context(raw: str) -> str:
             for item in items:
                 if not isinstance(item, dict):
                     continue
-                # Production capsules use ``item_ref``.  A few trusted
-                # compatibility packets already expose the normalized name
-                # ``source_ref``; retain either spelling so a recovery model
-                # does not lose the semantic source token while we compact
-                # proof metadata.
                 item_ref = item.get("item_ref")
                 if not isinstance(item_ref, str):
                     item_ref = item.get("source_ref")
                 material: dict[str, object] = {"value": item.get("value")}
                 if isinstance(item_ref, str):
-                    # item_ref is an accepted semantic source token in the
-                    # complete Capsule's claim validator.
                     material["source_ref"] = item_ref
                 attention_refs = _attention_source_refs(
                     slice_name=name,
@@ -450,8 +361,6 @@ def compact_model_facing_context(raw: str) -> str:
     return ordered_json_dumps(
         ordered_mapping(compact, key_order=_CONTEXT_COMPACT_ROOT_ORDER),
     )
-
-
 def _semantic_value(value: object) -> object:
     if isinstance(value, list):
         return [_semantic_value(item) for item in value]
@@ -470,17 +379,7 @@ def _semantic_value(value: object) -> object:
             continue
         result[key] = _semantic_value(item)
     return result
-
-
 def compact_chat_model_facing_context(raw: str) -> str:
-    """Produce the bounded semantic view used only by interactive cognition.
-
-    The complete Context Capsule remains unchanged and is still the acceptance
-    authority.  This derivative removes nested proof/accounting material,
-    unavailable placeholders and old dialogue beyond the conversational
-    working set.  Every retained item keeps its accepted semantic ``source_ref``.
-    """
-
     compacted = compact_model_facing_context(raw)
     try:
         context = json.loads(compacted)
@@ -501,9 +400,6 @@ def compact_chat_model_facing_context(raw: str) -> str:
         if not isinstance(items, list) or not items:
             continue
         limit = _CHAT_ITEM_LIMITS.get(name, 8)
-        # Capsule items are emitted in rank order (highest first). Keeping
-        # the tail silently preferred stale dialogue/facts when the resolver
-        # returned more than the chat budget.
         selected = _context_items_for_chat(name, items, limit)
         semantic_items: list[dict[str, object]] = []
         for item in selected:
@@ -570,18 +466,7 @@ def compact_chat_model_facing_context(raw: str) -> str:
         sort_keys=True,
         separators=(",", ":"),
     )
-
-
 def compact_recovery_model_facing_context(raw: str) -> str:
-    """Small claim-capable view for the latency-bounded recovery call.
-
-    Recovery does not need capabilities, budgets, advisories, private media,
-    or every social mechanism.  It does need the recent conversational thread
-    and every bounded fact/memory source token that could authorize an answer.
-    This is a provider view only; the full Context remains the acceptance
-    authority when the returned claim refs are materialized.
-    """
-
     compacted = compact_chat_model_facing_context(raw)
     try:
         context = json.loads(compacted)
@@ -602,14 +487,7 @@ def compact_recovery_model_facing_context(raw: str) -> str:
                 "items": _context_items_for_chat(name, items, limit),
             }
     context["slices"] = retained
-    # Recovery keeps the source-bearing slice because validators and the
-    # reviewer resolve attention refs through slice items.  Its duplicate
-    # top-level convenience view is unnecessary on this deliberately tiny
-    # fallback path.
     context.pop("pinned_time", None)
-    # CharacterInterior injects its canonical typed snapshot after this
-    # generic compaction step. Avoid repeating actor identity at the recovery
-    # envelope root, where it has no authority and only consumes payload.
     context.pop("actor_ref", None)
     return json.dumps(
         context,
@@ -617,18 +495,7 @@ def compact_recovery_model_facing_context(raw: str) -> str:
         sort_keys=True,
         separators=(",", ":"),
     )
-
-
 def mechanism_consumption_summary(raw: str) -> dict[str, object]:
-    """Summarize which verified context mechanisms reached a model turn.
-
-    This is operator evidence, not a second authority.  It intentionally
-    reports counts and bounded status labels rather than prose, memory text,
-    or private source values.  Keeping this summary beside the provider view
-    makes a missing mechanism distinguishable from a model choosing not to
-    mention a mechanism that was actually supplied.
-    """
-
     try:
         context = json.loads(raw)
     except (TypeError, json.JSONDecodeError):
@@ -636,7 +503,6 @@ def mechanism_consumption_summary(raw: str) -> dict[str, object]:
     slices = context.get("slices") if isinstance(context, dict) else None
     if not isinstance(slices, dict):
         return {"status": "missing_slices", "slices": {}}
-
     result: dict[str, object] = {
         "status": "ok",
         "world_revision": context.get("world_revision"),
@@ -705,8 +571,6 @@ def mechanism_consumption_summary(raw: str) -> dict[str, object]:
         summary_slices[name] = value
     result["slices"] = summary_slices
     return result
-
-
 __all__ = [
     "compact_chat_model_facing_context",
     "compact_model_facing_context",

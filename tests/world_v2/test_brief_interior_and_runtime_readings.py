@@ -1,18 +1,12 @@
-"""Brief cognition is model-owned; runtime sources retain narrow authority."""
-
 import json
 from datetime import UTC, datetime
 from types import SimpleNamespace as N
-
 import pytest
 from pydantic import ValidationError
-
 from companion_daemon.world_v2.character_interior.life_runtime_readings import runtime_readings
 from companion_daemon.world_v2.character_interior.life_source_origin import canonical, digest
 from companion_daemon.world_v2.proposal_envelope import validate_proposal_envelope
 from test_character_interior_world_stimulus import _RoleModel, _runtime
-
-
 class BriefRole(_RoleModel):
     async def complete(self, messages, *, temperature=0.8):
         value = json.loads(await super().complete(messages, temperature=temperature))
@@ -27,8 +21,6 @@ class BriefRole(_RoleModel):
         )
         p["meaning_candidates"] = [{"meaning": "开心。", "confidence": 6000}]
         return json.dumps(value, ensure_ascii=False)
-
-
 @pytest.mark.asyncio
 async def test_brief_feeling_reaches_affect_without_inventing_behavior_explanations():
     model = BriefRole(decision="activate", include_affect=True)
@@ -46,17 +38,12 @@ async def test_brief_feeling_reaches_affect_without_inventing_behavior_explanati
     packet = json.loads(model.messages[0][1]["content"])
     assert "proposal_example_activate" not in packet["purpose_contract"]
     assert packet["reflection_scope"]["contract"] == "role-owned-reflection-depth.1"
-
-
 def test_absent_explanation_cannot_sneak_into_visible_action_proposal():
     from test_expression_plan_acceptance import _proposal
-
     raw = _proposal().model_dump(mode="json")
     raw.update(interior_reflection_depth="brief", behavior_tendency=None)
     with pytest.raises(ValidationError, match="internal-only"):
         validate_proposal_envelope(raw)
-
-
 def receipt_case():
     at = datetime(2026, 9, 28, tzinfo=UTC)
     receipt = dict(
@@ -109,16 +96,12 @@ def receipt_case():
         },
     )
     return N(author_payload=lambda: {"capability_manifest": manifest}), snapshot, manifest
-
-
 def test_receipt_grants_transport_evidence_not_another_persons_attention():
     view, snapshot, _ = receipt_case()
     (row,) = runtime_readings(view=view, snapshot=snapshot)
     assert row["value"]["observed_state"] == "delivered"
     assert "read" in row["scope"] and "does not prove" in row["scope"]
     assert not {"provider_ref", "action_id", "raw_payload_hash"}.intersection(row["value"])
-
-
 @pytest.mark.parametrize("fault", ["payload", "pin", "hash"])
 def test_runtime_readings_need_original_capability_event_and_snapshot(fault):
     view, snapshot, manifest = receipt_case()
@@ -132,8 +115,6 @@ def test_runtime_readings_need_original_capability_event_and_snapshot(fault):
             6 if fault == "pin" else "wrong"
         )
         assert runtime_readings(view=view, snapshot=snapshot) == []
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize('dimension', ['anger', 'hurt', 'loneliness'])
 async def test_brief_negative_affect_is_accepted_persisted_and_not_reauthored(dimension):
@@ -146,7 +127,6 @@ async def test_brief_negative_affect_is_accepted_persisted_and_not_reauthored(di
             value['proposals'][0]['brief_rationale'] = text
             value['proposals'][0]['meaning_candidates'][0]['meaning'] = text
             return json.dumps(value, ensure_ascii=False)
-
     model = NegativeRole(decision='activate', include_affect=True)
     runtime, ledger, _ = _runtime(model=model)
     assert (await runtime.drain_one()).work_status == 'accepted'

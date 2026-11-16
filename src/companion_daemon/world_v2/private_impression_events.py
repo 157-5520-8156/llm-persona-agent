@@ -1,25 +1,13 @@
-"""Source-bound authority events for a character's private impressions.
-
-An impression is deliberately an *internal, revisable hypothesis*, not a fact
-about the user.  Its model-authored reading remains closed over exact accepted
-appraisal sources and never becomes World fact authority.
-"""
-
 from __future__ import annotations
-
 from collections.abc import Mapping
 from dataclasses import dataclass
 import hashlib
 import json
 from typing import Any, Literal
-
 from pydantic import Field, field_validator, model_validator
 from pydantic_core import to_jsonable_python
-
 from .projection_lookup import lookup_all
 from .schemas import AppraisalMeaningRef, EvidenceRef, FrozenModel, PrivateImpressionProjection
-
-
 PRIVATE_IMPRESSION_POLICY_REFS = ("policy:private-impression.1",)
 _ALLOWED_EVIDENCE_TYPES = {
     "committed_fact",
@@ -31,31 +19,20 @@ _ALLOWED_EVIDENCE_TYPES = {
     "active_plan",
     "clock_observation",
 }
-
-
 @dataclass(frozen=True, slots=True)
 class PrivateImpressionReflectionBinding:
     source_ref: str
     source_kind: str
     authority_event_ref: str
-
-
 class PrivateImpressionPredecessorRef(FrozenModel):
-    """Exact active impression revision selected by the role model to replace."""
-
     impression_id: str = Field(min_length=1, max_length=512)
     expected_entity_revision: int = Field(ge=1)
-
-
 def offered_private_impression_reflection_bindings(
     projection: object,
     *,
     appraisal: object,
 ) -> tuple[PrivateImpressionReflectionBinding, ...]:
-    """Derive the exact bounded source manifest shown to reflection."""
-
     sources: list[PrivateImpressionReflectionBinding] = []
-
     def add(source_ref: str, source_kind: str, authority_event_ref: str) -> None:
         if not authority_event_ref or any(item.source_ref == source_ref for item in sources):
             return
@@ -66,7 +43,6 @@ def offered_private_impression_reflection_bindings(
                 authority_event_ref=authority_event_ref,
             )
         )
-
     subject_ref = getattr(appraisal, "subject_ref")
     related_appraisals = [
         item
@@ -88,7 +64,6 @@ def offered_private_impression_reflection_bindings(
                 "appraisal",
                 item.origin.accepted_event_ref,
             )
-
     core = getattr(projection, "character_core")
     if core is not None and core.origin is not None:
         add(
@@ -96,7 +71,6 @@ def offered_private_impression_reflection_bindings(
             "character_core",
             core.origin.accepted_event_ref,
         )
-
     for relationship in reversed(getattr(projection, "relationship_states")):
         if relationship.subject_ref != subject_ref or relationship.origin is None:
             continue
@@ -106,7 +80,6 @@ def offered_private_impression_reflection_bindings(
             relationship.origin.accepted_event_ref,
         )
         break
-
     appraisal_ids = {item.appraisal_id for item in related_appraisals}
     affects = [
         item
@@ -124,7 +97,6 @@ def offered_private_impression_reflection_bindings(
             "affect",
             episode.origin.accepted_event_ref,
         )
-
     experiences = [
         item
         for item in getattr(projection, "experiences")
@@ -137,7 +109,6 @@ def offered_private_impression_reflection_bindings(
             "experience",
             experience.origin.accepted_event_ref,
         )
-
     impressions = [
         item
         for item in getattr(projection, "private_impressions")
@@ -152,8 +123,6 @@ def offered_private_impression_reflection_bindings(
             impression.origin.accepted_event_ref,
         )
     return tuple(sources)
-
-
 class PrivateImpressionAuthorizedPayload(FrozenModel):
     change_id: str = Field(min_length=1)
     transition_id: str = Field(min_length=1)
@@ -167,9 +136,6 @@ class PrivateImpressionAuthorizedPayload(FrozenModel):
     proposal_id: str = Field(min_length=1)
     evaluated_world_revision: int = Field(ge=0)
     accepted_change_hash: str = Field(min_length=64, max_length=64)
-    # Absent only on immutable legacy events. New commits are rejected by the
-    # commit-batch boundary unless this complete role-reflection lineage is
-    # present.
     reflection_contract: Literal[
         "private-impression-draft.3",
         "private-impression-draft.4",
@@ -182,7 +148,6 @@ class PrivateImpressionAuthorizedPayload(FrozenModel):
         default=None,
         pattern=r"^[0-9a-f]{64}$",
     )
-
     @model_validator(mode="after")
     def evidence_and_policy_are_narrow(self) -> PrivateImpressionAuthorizedPayload:
         if self.policy_refs != PRIVATE_IMPRESSION_POLICY_REFS:
@@ -254,11 +219,8 @@ class PrivateImpressionAuthorizedPayload(FrozenModel):
         elif self.transition_kind != "open" or self.predecessor_refs:
             raise ValueError("legacy private impression cannot replace predecessors")
         return self
-
-
 class PrivateImpressionAcceptedPayload(PrivateImpressionAuthorizedPayload):
     impression: PrivateImpressionProjection
-
     @model_validator(mode="after")
     def accepts_a_sourced_private_hypothesis(self) -> PrivateImpressionAcceptedPayload:
         if self.transition_kind == "release":
@@ -312,20 +274,10 @@ class PrivateImpressionAcceptedPayload(PrivateImpressionAuthorizedPayload):
         if self.accepted_change_hash != private_impression_mutation_hash(self):
             raise ValueError("accepted change hash does not match private impression transition")
         return self
-
-
 PRIVATE_IMPRESSION_USER_CHANNEL_AUTHORITY_LIMITED = (
     "PrivateImpressionUserChannelAuthorityLimited"
 )
-
-
 class PrivateImpressionUserChannelAuthorityLimitedPayload(FrozenModel):
-    """Later compensating event: named impressions are not user-channel facts.
-
-    Append-only. Does not rewrite the accepted impression payload. Reader paths
-    simply stop showing those impression ids as present-tense inner material.
-    """
-
     impression_ids: tuple[str, ...] = Field(min_length=1, max_length=16)
     limitation: Literal["not_user_channel_authority"] = "not_user_channel_authority"
     reason_code: Literal["impression_prose_is_not_user_channel_authority"] = (
@@ -333,25 +285,19 @@ class PrivateImpressionUserChannelAuthorityLimitedPayload(FrozenModel):
     )
     inspected_media_delivery_count: int = Field(ge=0)
     inspected_media_delivery_action_count: int = Field(ge=0)
-
     @field_validator("impression_ids", mode="before")
     @classmethod
     def canonicalize_impression_ids(cls, value: object) -> object:
         if isinstance(value, (list, tuple)) and all(isinstance(item, str) for item in value):
             return tuple(sorted({item for item in value if item}))
         return value
-
     @field_validator("impression_ids")
     @classmethod
     def impression_ids_are_sorted_and_unique(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         if not value or value != tuple(sorted(set(value))) or any(not item for item in value):
             raise ValueError("user-channel impression limit ids must be sorted unique non-empty")
         return value
-
-
 def collect_user_channel_limited_impression_ids(*, ledger, projection) -> frozenset[str]:
-    """Read compensating impression limits from the ledger, never from prose."""
-
     refs: set[str] = set()
     for item in lookup_all(
         projection.committed_world_event_refs,
@@ -371,16 +317,12 @@ def collect_user_channel_limited_impression_ids(*, ledger, projection) -> frozen
         )
         refs.update(payload.impression_ids)
     return frozenset(refs)
-
-
 PRIVATE_IMPRESSION_PAYLOAD_MODELS = {
     "PrivateImpressionAccepted": PrivateImpressionAcceptedPayload,
     PRIVATE_IMPRESSION_USER_CHANNEL_AUTHORITY_LIMITED: (
         PrivateImpressionUserChannelAuthorityLimitedPayload
     ),
 }
-
-
 def private_impression_mutation_hash(
     payload: PrivateImpressionAuthorizedPayload | Mapping[str, Any],
 ) -> str:
@@ -389,13 +331,9 @@ def private_impression_mutation_hash(
         material.pop(field, None)
     encoded = json.dumps(material, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(encoded.encode()).hexdigest()
-
-
 def private_impression_reflection_digest(
     payload: PrivateImpressionAcceptedPayload | Mapping[str, Any],
 ) -> str:
-    """Bind the exact role-authored reflection carried by a typed mutation."""
-
     value = (
         payload
         if isinstance(payload, PrivateImpressionAcceptedPayload)
@@ -419,8 +357,6 @@ def private_impression_reflection_digest(
         confidence_bp=value.impression.confidence_bp,
         expiry_condition=value.impression.expiry_condition,
     )
-
-
 def private_impression_reflection_value_digest(
     *,
     decision: str | None = None,
@@ -450,13 +386,9 @@ def private_impression_reflection_value_digest(
     )
     encoded = json.dumps(material, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(encoded.encode()).hexdigest()
-
-
 def private_impression_payload_material(
     payload: PrivateImpressionAuthorizedPayload | Mapping[str, Any],
 ) -> dict[str, Any]:
-    """Preserve pre-reflection event bytes while validating them with the new schema."""
-
     if not isinstance(payload, PrivateImpressionAuthorizedPayload):
         return to_jsonable_python(dict(payload))
     material = payload.model_dump(mode="json")

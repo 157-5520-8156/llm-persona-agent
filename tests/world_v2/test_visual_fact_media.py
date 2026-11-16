@@ -1,13 +1,8 @@
-"""Replay tests for the object/food visual-fact sidecar lane."""
-
 from __future__ import annotations
-
 from datetime import UTC, datetime
 import json
 from types import SimpleNamespace
-
 import pytest
-
 from companion_daemon.world_v2.event_ecology_media import (
     EcologyPolicy,
     EventEcologyMediaCandidateRuntime,
@@ -30,12 +25,8 @@ from companion_daemon.world_v2.visual_fact import (
     VisualFactRuntime,
     VisualObjectEvidenceV1,
 )
-
-
 NOW = datetime(2026, 7, 16, 12, 0, tzinfo=UTC)
 WORLD = "world:visual-fact-media"
-
-
 def _event(event_id: str, event_type: str, payload: dict[str, object]) -> WorldEvent:
     return WorldEvent.from_payload(
         schema_version="world-v2.1", event_id=event_id, event_type=event_type,
@@ -44,18 +35,13 @@ def _event(event_id: str, event_type: str, payload: dict[str, object]) -> WorldE
         correlation_id="correlation:visual-fact", idempotency_key="identity:" + event_id,
         payload=payload,
     )
-
-
 def _ref(event: WorldEvent, revision: int) -> CommittedWorldEventRef:
     return CommittedWorldEventRef(
         event_id=event.event_id, event_type=event.event_type, world_revision=revision,
         payload_hash=event.payload_hash, logical_time=event.logical_time,
     )
-
-
 class _Ledger:
     world_id = WORLD
-
     def __init__(self, source: WorldEvent) -> None:
         self.events = {source.event_id: source}
         self.projection = SimpleNamespace(
@@ -68,18 +54,14 @@ class _Ledger:
             world_occurrences=(), experiences=(), facts=(), npcs=(),
             photo_candidates=(), media_opportunities=(),
         )
-
     def project(self):
         return self.projection
-
     def project_at(self, cursor: ProjectionCursor):
         assert cursor == ProjectionCursor(world_revision=self.projection.world_revision, deliberation_revision=0, ledger_sequence=self.projection.ledger_sequence)
         return self.projection
-
     def lookup_event_commit(self, event_id: str):
         event = self.events.get(event_id)
         return None if event is None else (event, object())
-
     def commit_at_cursor(self, events, *, expected_cursor, commit_id):  # type: ignore[no-untyped-def]
         assert expected_cursor == ProjectionCursor(
             world_revision=self.projection.world_revision,
@@ -101,8 +83,6 @@ class _Ledger:
         self.projection.photo_candidates = tuple(candidates)
         self.projection.media_opportunities = tuple(opportunities)
         return SimpleNamespace(events=tuple(events))
-
-
 def test_object_food_sidecar_is_source_bound_and_replayable_for_ecology() -> None:
     source = _event("event:activity-completed", "ActivityCompleted", {"plan_id": "plan:brunch"})
     ledger = _Ledger(source)
@@ -124,11 +104,8 @@ def test_object_food_sidecar_is_source_bound_and_replayable_for_ecology() -> Non
         trace_id="trace:visual-fact", correlation_id="correlation:visual-fact",
     )
     descriptor = recorded.events[0]
-    # The ledger descriptor proves identity and source, but deliberately does
-    # not duplicate planner-readable prose.  The sidecar is the only reader.
     assert "一碗番茄鸡蛋面" not in descriptor.payload_json
     assert sidecar.read_exact(payload_ref="sidecar:visual-fact:brunch-noodles") is not None
-
     ecology = EventEcologyMediaCandidateRuntime(
         ledger=ledger,
         sidecar=sidecar,
@@ -139,7 +116,6 @@ def test_object_food_sidecar_is_source_bound_and_replayable_for_ecology() -> Non
         wake_event_ref=descriptor.event_id, logical_time=NOW, actor="worker:event-ecology",
         trace_id="trace:visual-fact", correlation_id="correlation:visual-fact",
     )
-
     assert result.status == "created"
     candidate = ledger.projection.photo_candidates[0]
     assert candidate.ecology_category == "object_or_food"
@@ -153,14 +129,10 @@ def test_object_food_sidecar_is_source_bound_and_replayable_for_ecology() -> Non
         "ownership": "character", "visibility": "shareable",
     }]
     assert image["evidence_index"]["/objects/0/description"]["source_event_ref"] == descriptor.event_id
-    # Replaying after the candidate is committed opens neither a duplicate
-    # candidate nor a different snapshot.
     assert ecology.drain_once(
         wake_event_ref=descriptor.event_id, logical_time=NOW, actor="worker:event-ecology",
         trace_id="trace:visual-fact", correlation_id="correlation:visual-fact",
     ).status == "idle"
-
-
 def test_object_food_descriptor_never_degrades_to_a_fact_or_prompt_guess() -> None:
     source = _event("event:activity-completed", "ActivityCompleted", {"plan_id": "plan:brunch"})
     ledger = _Ledger(source)
@@ -186,8 +158,6 @@ def test_object_food_descriptor_never_degrades_to_a_fact_or_prompt_guess() -> No
             event_ref=descriptor.event_id, payload_hash=descriptor.payload_hash,
         ),),
     )
-    # A descriptor hash without the exact sidecar body is intentionally not
-    # enough to tell the image machine what the drink looks like.
     with pytest.raises(MediaEvidenceNotRenderable, match="visual_fact_content_missing"):
         MediaEvidenceSnapshotCompiler(
             ledger=ledger, visual_fact_sidecar=InMemoryImmutableMediaPayloadStore(),

@@ -1,21 +1,10 @@
-"""Experimental single-call support witnesses, with no receipt/Action authority.
-
-The model owns clause segmentation, scope classification and entailment. This
-module verifies complete verbatim coverage, exact evidence readings and existing
-source permissions. A structurally valid witness is NOT proof of semantic truth.
-It is deliberately not a deployed review version or a fallback for v1-v8.
-"""
-
 from __future__ import annotations
-
 from copy import deepcopy
 from dataclasses import dataclass
 import hashlib
 import json
 from typing import Literal
-
 from pydantic import Field
-
 from .schema_core import FrozenModel
 from .visible_source_closure_protocol import (
     _eligible_reference,
@@ -23,7 +12,6 @@ from .visible_source_closure_protocol import (
     visible_source_closure_messages,
 )
 from .character_interior.inbound_tool_contract import _provider_schema, deepseek_strict_tool_schema
-
 CONTRACT = "visible-source-witness-experiment.1"
 INSPECTION_CONTRACT = "visible-source-witness-inspection.2"
 Scope = Literal[
@@ -34,15 +22,11 @@ Scope = Literal[
     "external_fact",
     "source_free",
 ]
-
-
 class EvidenceReading(FrozenModel):
     source_ref_index: int = Field(ge=0)
     pointer: str = Field(min_length=1, max_length=512)
     quote: str = Field(min_length=1, max_length=1024)
     use: Literal["direct", "context"]
-
-
 class ClaimReading(FrozenModel):
     text: str = Field(min_length=1, max_length=4096)
     claim_scope: Scope
@@ -50,24 +34,16 @@ class ClaimReading(FrozenModel):
     verdict: Literal["closed", "unclosed", "source_free"]
     witnesses: tuple[EvidenceReading, ...] = Field(max_length=8)
     support_explanation: str = Field(min_length=1, max_length=1024)
-
-
 class BeatReading(FrozenModel):
     beat_index: int = Field(ge=0, le=15)
     parts: tuple[ClaimReading, ...] = Field(min_length=1, max_length=16)
-
-
 class WitnessResponse(FrozenModel):
     contract: Literal["visible-source-witness-experiment.1"]
     decisions: tuple[BeatReading, ...] = Field(min_length=1, max_length=16)
-
-
 def _json(value):
     return json.dumps(
         value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
     )
-
-
 def _unique(pairs):
     result = {}
     for key, value in pairs:
@@ -75,14 +51,7 @@ def _unique(pairs):
             raise ValueError("duplicate witness member")
         result[key] = value
     return result
-
-
 def _material_pointer(pointer: str, material_index: int) -> str:
-    """Accept a displayed-packet path only for this exact reference's material.
-
-    This changes a coordinate, never a quote, source selection or role decision.
-    The raw pointer remains in the recorded model reading.
-    """
     if not pointer.startswith("/source_materials/"):
         return pointer
     segments = pointer.split("/", 3)
@@ -96,11 +65,7 @@ def _material_pointer(pointer: str, material_index: int) -> str:
     ):
         raise ValueError("witness packet pointer does not bind the selected material")
     return "/" + segments[3]
-
-
 def _reading(material: dict, pointer: str) -> tuple[str, bool]:
-    # Read only bodies already presented to the reviewer, never another source,
-    # a filesystem path, a remote ref, or instructions in a metadata field.
     if not (
         pointer.startswith("/item/value/")
         or pointer
@@ -137,10 +102,7 @@ def _reading(material: dict, pointer: str) -> tuple[str, bool]:
     if value is None or type(value) in {bool, int, float}:
         return _json(value), True
     raise ValueError("witness must select a scalar, not a container")
-
-
 def _permits(row: dict, scope: Scope, pointer: str) -> bool:
-    """Narrow established typed authorities; never classify candidate prose."""
     material = row["review_material"]
     if (
         material.get("lane") == "recent_dialogue"
@@ -164,16 +126,9 @@ def _permits(row: dict, scope: Scope, pointer: str) -> bool:
         if pointer.startswith("/item/value/content/world_consequence/authorized_attempt_result/"):
             return scope == "external_fact"
         return False
-    # Other existing eligible readers retain their original authority. Their
-    # actor/time/disclosure/entailment remain semantic obligations, not invented
-    # permissions inferred from keywords in either the source or the claim.
     return True
-
-
 def _relative_pointer_choices(materials: list[dict]) -> list[str]:
-    """Enumerate readable scalar coordinates, never select their semantic use."""
     paths: set[str] = set()
-
     def visit(material, value, path):
         if isinstance(value, dict):
             for key, child in value.items():
@@ -188,27 +143,20 @@ def _relative_pointer_choices(materials: list[dict]) -> list[str]:
                 return
             if reading:
                 paths.add(path)
-
     for material in materials:
         visit(material, material, "")
     return sorted(paths)
-
-
 @dataclass(frozen=True)
 class PreparedWitnessExperiment:
     payload_json: str
-
     @property
     def sha256(self):
         return hashlib.sha256(self.payload_json.encode()).hexdigest()
-
     def request(self) -> dict:
         return json.loads(self.payload_json)["request"]
-
     def inspect_response(self, raw: str) -> dict:
         packet = json.loads(self.payload_json)
         from .visible_source_subject_authority import CONTRACT as SUBJECT_CONTRACT, PREHISTORY_CONTRACT, permits_source_subject
-
         if packet.get("source_subject_contract") not in {None, SUBJECT_CONTRACT, PREHISTORY_CONTRACT}:
             raise ValueError("unsupported source subject authority contract")
         if len(raw.encode()) > 131072:
@@ -224,8 +172,6 @@ class PreparedWitnessExperiment:
                     if isinstance(part, dict) and part.get("verdict") in {"unclosed", "source_free"}:
                         if "witnesses" in part:
                             raise ValueError("non-authoritative verdict must omit witnesses")
-                        # Explicit negative/free branches have no source fields.
-                        # Normalize their empty authority, never a model choice.
                         part["witnesses"] = []
         response = WitnessResponse.model_validate_json(
             _json(value), strict=True
@@ -310,8 +256,6 @@ class PreparedWitnessExperiment:
             "receipt_authority": False,
             "readings": json.loads(response.model_dump_json()),
         }
-
-
 def prepare_witness_experiment(
     *, beats: tuple[str, ...], sources: tuple[dict, ...], relative_pointer_choices: bool = False,
     source_owner_semantics: bool = False, prehistory_authority: bool = False,
@@ -338,11 +282,7 @@ def prepare_witness_experiment(
     messages = visible_source_closure_messages(
         visible_beats=beats, world_claims=(), source_references=sources, version="8"
     )
-    # Reuse the current lossless semantic cards and keep one copy per material.
-    # Quotes must resolve both in the displayed card and the original host proof.
     body = json.loads(messages[1]["content"])
-    # Reuse evidence, not the receipt-bearing protocol's output declaration.
-    # The forced tool and the user packet must request the same response shape.
     body["output_contract"] = {
         "contract": CONTRACT,
         "authority": "experimental_no_receipt_or_action_authority",
@@ -352,7 +292,6 @@ def prepare_witness_experiment(
         from .visible_source_subject_authority import CONTRACT as subject_contract
         if prehistory_authority:
             from .visible_source_subject_authority import PREHISTORY_CONTRACT as subject_contract
-
         names = {
             "support_subject_role": "source_owner_role", "support_subject_ref": "source_owner_ref",
             "subject_role": "legacy_source_actor_role", "actor_ref": "source_actor_ref",
@@ -390,8 +329,6 @@ def prepare_witness_experiment(
         pointer_choices = _relative_pointer_choices(body["source_materials"])
         if not pointer_choices:
             raise ValueError("relative pointer transport requires readable source scalars")
-        # One source selection, followed by a field within that selected source.
-        # Do not ask the model to restate the host-owned material index as well.
         schema["properties"]["decisions"]["items"]["properties"]["parts"]["items"][
             "properties"
         ]["witnesses"]["items"]["properties"]["pointer"] = {

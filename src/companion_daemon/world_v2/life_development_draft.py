@@ -1,23 +1,12 @@
-"""Open, source-bound drafts for model-authored life development.
-
-The schema describes authority, evidence and executable shape.  It deliberately
-contains no plot opening, event-kind catalogue, motive taxonomy or fixed
-outcome prose.
-"""
-
 from __future__ import annotations
-
 from .event_detail_contract import EventDetailCapability, EventDetailStep, validate_event_details
-
 from datetime import date, datetime, time, timedelta
 import hashlib
 import json
 import re
 from typing import Literal, Protocol, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-
 from pydantic import Field, ValidationError, computed_field, field_validator, model_validator
-
 from .appearance_state import VisibleAppearanceAttribute
 from .chat_life_intent_contract import PlanResponseDraft
 from .schema_core import FrozenModel, PrivacyClass
@@ -31,8 +20,6 @@ from .schemas import (
     DynamicLifeArcContextDescriptor,
     ProjectionCursor,
 )
-
-
 _NARRATIVE_TAG = re.compile(r"^narrative:[a-z0-9][a-z0-9._-]{0,63}$")
 _LOCAL_NPC_REF_PATTERN = r"^local:npc:[a-z0-9][a-z0-9._-]{0,63}$"
 _LOCAL_NPC_REF = re.compile(_LOCAL_NPC_REF_PATTERN)
@@ -50,8 +37,6 @@ ORDINARY_LIFE_PHOTO_PRIVACY = ("public", "shareable", "personal", "private")
 _PRIVACY_RANK = {
     value: rank for rank, value in enumerate(LIFE_DEVELOPMENT_PRIVACY_ORDER)
 }
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(
@@ -61,24 +46,11 @@ def _digest(value: object) -> str:
             separators=(",", ":"),
         ).encode("utf-8")
     ).hexdigest()
-
-
 def _canonicalize_string_set(value: object) -> object:
-    """Canonicalize model-authored reference sets without changing authority."""
-
     if isinstance(value, (list, tuple)) and all(isinstance(item, str) for item in value):
         return tuple(sorted(set(value)))
     return value
-
-
 class LifeDevelopmentLocationCapability(FrozenModel):
-    """One source-bound way in which a reviewed location may be used.
-
-    Availability is executable authority, not a suggestion about whether the
-    character should go there.  Multiple capabilities may name the same place
-    (for example its reviewed public hours and one already accepted plan).
-    """
-
     location_ref: str = Field(min_length=1, max_length=512)
     privacy_class: PrivacyClass
     availability_kind: Literal[
@@ -114,7 +86,6 @@ class LifeDevelopmentLocationCapability(FrozenModel):
     narrative_tags: tuple[str, ...] = Field(
         default=(), max_length=16, exclude_if=lambda value: not value
     )
-
     @model_validator(mode="after")
     def availability_shape_is_closed(self) -> "LifeDevelopmentLocationCapability":
         try:
@@ -185,7 +156,6 @@ class LifeDevelopmentLocationCapability(FrozenModel):
             if value is not None and (value.tzinfo is None or value.utcoffset() is None):
                 raise ValueError("location absolute interval must be timezone-aware")
         return self
-
     @computed_field
     @property
     def capability_ref(self) -> str:
@@ -212,7 +182,6 @@ class LifeDevelopmentLocationCapability(FrozenModel):
         if self.narrative_tags:
             material["narrative_tags"] = self.narrative_tags
         return "location-capability:" + _digest(material)
-
     def authorizes(self, *, timing_mode: str, window: DueWindow) -> bool:
         if self.availability_kind == "current_presence":
             return (
@@ -242,31 +211,14 @@ class LifeDevelopmentLocationCapability(FrozenModel):
             local_windows=self.local_windows,
             weekdays=self.weekdays,
         )
-
-
 class LifeDevelopmentBiographicalCoordinateCapability(FrozenModel):
-    """One current coordinate identity exposed for conflict-safe replacement.
-
-    It is not a menu of life directions.  It only lets an open model-authored
-    consequence reuse the stable identity of state that already owns a tag
-    namespace, so a later settlement can rebase instead of inventing a rival
-    coordinate.
-    """
-
     coordinate_ref: str = Field(pattern=r"^biography:[a-z][a-z0-9._-]{0,63}$")
     context_tags: tuple[str, ...] = Field(min_length=1, max_length=16)
     replaces_context_tag_prefixes: tuple[str, ...] = Field(default=(), max_length=8)
     privacy_class: PrivacyClass
     entity_revision: int = Field(ge=1)
     settlement_event_ref: str = Field(min_length=1)
-
-
 class LifeDevelopmentNpcCapability(FrozenModel):
-    """One stable, source-bound person available to the World Author.
-
-    This carries identity facts, not a list of permitted plots or motives.
-    """
-
     npc_ref: str = Field(pattern=r"^npc:")
     lifecycle_state: str = Field(min_length=1, max_length=64)
     identity_content_ref: str = Field(min_length=1, max_length=512)
@@ -278,7 +230,6 @@ class LifeDevelopmentNpcCapability(FrozenModel):
     active_plan_refs: tuple[str, ...] = ()
     current_location_ref: str | None = None
     protagonist_closeness_bp: int | None = Field(default=None, ge=0, le=10_000)
-
     @model_validator(mode="after")
     def refs_are_canonical(self) -> "LifeDevelopmentNpcCapability":
         for values in (
@@ -289,18 +240,10 @@ class LifeDevelopmentNpcCapability(FrozenModel):
             if values != tuple(sorted(set(values))):
                 raise ValueError("NPC capability refs must be sorted and unique")
         return self
-
-
 class LifeDevelopmentNpcPrivacyFloor(FrozenModel):
-    """Pinned NPC privacy, available even without an identity descriptor."""
-
     npc_ref: str = Field(pattern=r"^npc:")
     privacy_class: PrivacyClass
-
-
 class LifeDevelopmentCapabilityManifest(FrozenModel):
-    """Pinned-input capability facts, never a menu of story choices."""
-
     version: str = Field(min_length=1, max_length=128)
     owner_actor_ref: str = Field(
         default="legacy:unknown-owner",
@@ -315,8 +258,6 @@ class LifeDevelopmentCapabilityManifest(FrozenModel):
     npc_capabilities: tuple[LifeDevelopmentNpcCapability, ...] = Field(
         default=(), exclude_if=lambda value: not value
     )
-    # None preserves the exact identity of historical manifests that did not
-    # carry this authority. New compilers supply every offered NPC's floor.
     npc_privacy_floors: tuple[LifeDevelopmentNpcPrivacyFloor, ...] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -330,37 +271,21 @@ class LifeDevelopmentCapabilityManifest(FrozenModel):
         default=(), exclude_if=lambda value: not value
     )
     allow_external_observation_outcomes: bool = False
-    # A missing marker is historical permission, never an implicit upgrade.
     outcome_contract: Literal["world-consequence.2"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-    # An absent marker retains the original execution reader set on replay.
-    # Version 2 additionally reads an already-started day-opening intention.
-    # Version 3 additionally follows the original role audit of a revised Plan.
-    # Version 4 offers execution only to a selected attempt/detail task, not an
-    # independent World opening; omitted/2/3 keep their original paid scope.
     execution_intention_sources_version: Literal["2", "3", "4"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-    # New requests use structural, source-bound material lookup. Absence is
-    # retained only for the exact historical request compiler on recovery.
-    # Version 3 also supplies readable pinned material for committed event refs.
     pinned_source_materials_version: Literal["2", "3"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-    # Absence retains historical identity; new proposals require model semantics,
-    # never the old deterministic reference-existence verdict. Version 2 also
-    # binds prose to its premise/settlement/detail-step publication time.
     semantic_source_review_version: Literal["1", "2"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-    # Omission preserves already-paid World Author requests. Fresh requests
-    # pin the tighter now-timing wire and substantive course guidance.
     world_author_output_contract: Literal["2"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-    # A separate request for the aftermath of one accepted attempt. Absence
-    # retains historical manifest/request bytes and ordinary opportunity scope.
     completed_activity_consequence: CompletedActivityConsequence | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
@@ -370,7 +295,6 @@ class LifeDevelopmentCapabilityManifest(FrozenModel):
     event_detail_capability: EventDetailCapability | None = Field(default=None, exclude_if=lambda value: value is None)
     max_future_days: int = Field(ge=1, le=366)
     max_window_minutes: int = Field(ge=5, le=7 * 24 * 60)
-
     @model_validator(mode="after")
     def refs_are_canonical(self) -> "LifeDevelopmentCapabilityManifest":
         completion = self.completed_activity_consequence
@@ -458,22 +382,15 @@ class LifeDevelopmentCapabilityManifest(FrozenModel):
             if floor_refs != offered_npcs:
                 raise ValueError("NPC privacy floors must exactly cover the offered NPC refs")
         return self
-
     @property
     def location_refs(self) -> tuple[str, ...]:
         return tuple(sorted({item.location_ref for item in self.location_capabilities}))
-
     @property
     def manifest_hash(self) -> str:
         material = self.model_dump(mode="json")
         if self.owner_actor_ref == "legacy:unknown-owner":
-            # `.1` manifests were committed before subject authority became
-            # explicit.  The decoded sentinel is not part of those immutable
-            # bytes and therefore must not alter their historical identity.
             material.pop("owner_actor_ref", None)
         return _digest(material)
-
-
 class LifeDevelopmentCapabilityManifestCompiler(Protocol):
     def compile(
         self,
@@ -482,8 +399,6 @@ class LifeDevelopmentCapabilityManifestCompiler(Protocol):
         wake: object,
         capsule: object,
     ) -> LifeDevelopmentCapabilityManifest: ...
-
-
 class LifeDevelopmentClaimDeclaration(FrozenModel):
     claim_id: str = Field(pattern=r"^local:claim:[a-z0-9][a-z0-9._-]{0,63}$")
     summary: str = Field(min_length=1, max_length=2_000)
@@ -497,12 +412,10 @@ class LifeDevelopmentClaimDeclaration(FrozenModel):
         "authorized_attempt_result",
     ]
     source_refs: tuple[str, ...] = Field(default=(), max_length=16)
-
     @field_validator("source_refs", mode="before")
     @classmethod
     def canonicalize_source_refs(cls, value: object) -> object:
         return _canonicalize_string_set(value)
-
     @model_validator(mode="after")
     def source_shape_matches_scope(self) -> "LifeDevelopmentClaimDeclaration":
         if self.source_refs != tuple(sorted(set(self.source_refs))):
@@ -521,8 +434,6 @@ class LifeDevelopmentClaimDeclaration(FrozenModel):
                     "novel-world claim cannot assert user/shared history or completed experience"
                 )
         return self
-
-
 class ProvisionalNpcDraft(FrozenModel):
     local_ref: str = Field(
         min_length=1,
@@ -532,12 +443,10 @@ class ProvisionalNpcDraft(FrozenModel):
     summary: str = Field(min_length=1, max_length=1_000)
     narrative_tags: tuple[str, ...] = Field(default=(), max_length=16)
     privacy_class: PrivacyClass
-
     @field_validator("narrative_tags", mode="before")
     @classmethod
     def canonicalize_narrative_tags(cls, value: object) -> object:
         return _canonicalize_string_set(value)
-
     @model_validator(mode="after")
     def is_local_and_open_ended(self) -> "ProvisionalNpcDraft":
         if _LOCAL_NPC_REF.fullmatch(self.local_ref) is None:
@@ -547,16 +456,7 @@ class ProvisionalNpcDraft(FrozenModel):
         ):
             raise ValueError("provisional NPC tags must be canonical narrative:* refs")
         return self
-
-
 class ProvisionalPlaceDraft(FrozenModel):
-    """A model-authored place identity that becomes reusable only if settled.
-
-    This is not a destination catalogue or proof that the character visited.
-    The surrounding outcome supplies that meaning; settlement merely gives the
-    described place a stable identity and attempt-only future capability.
-    """
-
     local_ref: str = Field(
         min_length=1,
         max_length=88,
@@ -566,12 +466,10 @@ class ProvisionalPlaceDraft(FrozenModel):
     narrative_tags: tuple[str, ...] = Field(default=(), max_length=16)
     timezone_name: str = Field(min_length=1, max_length=128)
     privacy_class: PrivacyClass
-
     @field_validator("narrative_tags", mode="before")
     @classmethod
     def canonicalize_narrative_tags(cls, value: object) -> object:
         return _canonicalize_string_set(value)
-
     @model_validator(mode="after")
     def is_local_and_open_ended(self) -> "ProvisionalPlaceDraft":
         if _LOCAL_PLACE_REF.fullmatch(self.local_ref) is None:
@@ -585,12 +483,7 @@ class ProvisionalPlaceDraft(FrozenModel):
         except ZoneInfoNotFoundError as exc:
             raise ValueError("provisional place timezone is unknown") from exc
         return self
-
-
-
 class LifeDevelopmentVisualLocationDraft(FrozenModel):
-    """Claim-bound visible coordinates, not a request to create a picture."""
-
     location_ref: str = Field(min_length=1, max_length=512)
     kind: str | None = Field(default=None, min_length=1, max_length=128)
     country: str | None = Field(default=None, min_length=1, max_length=128)
@@ -598,21 +491,16 @@ class LifeDevelopmentVisualLocationDraft(FrozenModel):
     city: str | None = Field(default=None, min_length=1, max_length=128)
     publicness: str | None = Field(default=None, min_length=1, max_length=64)
     mirror_available: bool | None = None
-
-
 class LifeDevelopmentVisualEnvironmentDraft(FrozenModel):
     light: str | None = Field(default=None, min_length=1, max_length=480)
     weather: str | None = Field(default=None, min_length=1, max_length=480)
     structure: str | None = Field(default=None, min_length=1, max_length=480)
     region: str | None = Field(default=None, min_length=1, max_length=128)
-
     @model_validator(mode="after")
     def has_visible_environment(self) -> "LifeDevelopmentVisualEnvironmentDraft":
         if not any((self.light, self.weather, self.structure, self.region)):
             raise ValueError("life-development visual environment cannot be empty")
         return self
-
-
 class LifeDevelopmentVisualObjectDraft(FrozenModel):
     local_ref: str = Field(pattern=r"^local:object:[a-z0-9][a-z0-9._-]{0,63}$")
     kind: str = Field(min_length=1, max_length=128)
@@ -620,16 +508,7 @@ class LifeDevelopmentVisualObjectDraft(FrozenModel):
     visibility: PrivacyClass | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-
-
 class LifeDevelopmentVisualEvidenceDraft(FrozenModel):
-    """Optional visual facts authored with one outcome in the same model call.
-
-    ``claim_refs`` binds every field to claims already used by that outcome.
-    Absence means the World Author supplied no safe visual interpretation;
-    downstream code must not infer one from prose.
-    """
-
     claim_refs: tuple[str, ...] = Field(min_length=1, max_length=16)
     activity_description: str | None = Field(default=None, min_length=1, max_length=1_000)
     location: LifeDevelopmentVisualLocationDraft | None = None
@@ -641,12 +520,10 @@ class LifeDevelopmentVisualEvidenceDraft(FrozenModel):
     visible_physical_cues: tuple[VisiblePhysicalCue, ...] = Field(
         default=(), max_length=8, exclude_if=lambda value: not value
     )
-
     @field_validator("claim_refs", mode="before")
     @classmethod
     def canonicalize_claim_refs(cls, value: object) -> object:
         return _canonicalize_string_set(value)
-
     @model_validator(mode="after")
     def is_claim_closed_and_concrete(self) -> "LifeDevelopmentVisualEvidenceDraft":
         if self.claim_refs != tuple(sorted(set(self.claim_refs))):
@@ -669,29 +546,18 @@ class LifeDevelopmentVisualEvidenceDraft(FrozenModel):
         if len(cue_ids) != len(set(cue_ids)):
             raise ValueError("life-development visible physical cue ids must be unique")
         return self
-
-
 class ObjectiveBiographicalTransitionDraft(FrozenModel):
-    """An objective coordinate consequence belonging to one candidate result.
-
-    The fields are open-ended. World Author may describe only a state made true
-    by that exact candidate branch; it cannot use this slot for a motive, plan,
-    or desired future.
-    """
-
     coordinate_ref: str = Field(pattern=r"^biography:[a-z][a-z0-9._-]{0,63}$")
     summary: str = Field(min_length=1, max_length=12_000)
     context_tags: tuple[str, ...] = Field(min_length=1, max_length=16)
     replaces_context_tag_prefixes: tuple[str, ...] = Field(default=(), max_length=8)
     privacy_class: PrivacyClass = "personal"
-
     @field_validator(
         "context_tags", "replaces_context_tag_prefixes", mode="before"
     )
     @classmethod
     def canonicalize_coordinates(cls, value: object) -> object:
         return _canonicalize_string_set(value)
-
     @model_validator(mode="after")
     def objective_coordinate_is_structurally_closed(
         self,
@@ -715,8 +581,6 @@ class ObjectiveBiographicalTransitionDraft(FrozenModel):
             privacy_class=self.privacy_class,
         )
         return self
-
-
 class DynamicLifeDirectionDraft(FrozenModel):
     summary: str = Field(min_length=1, max_length=12_000)
     context_tags: tuple[str, ...] = Field(min_length=1, max_length=16)
@@ -724,7 +588,6 @@ class DynamicLifeDirectionDraft(FrozenModel):
     narrative_tags: tuple[str, ...] = Field(default=(), max_length=16)
     duration_days: int | None = Field(default=None, ge=1, le=730)
     privacy_class: PrivacyClass = "personal"
-
     @field_validator(
         "context_tags",
         "supersedes_context_tag_prefixes",
@@ -734,7 +597,6 @@ class DynamicLifeDirectionDraft(FrozenModel):
     @classmethod
     def canonicalize_coordinates(cls, value: object) -> object:
         return _canonicalize_string_set(value)
-
     @model_validator(mode="after")
     def event_impact_is_structurally_closed(self) -> "DynamicLifeDirectionDraft":
         if (
@@ -757,17 +619,7 @@ class DynamicLifeDirectionDraft(FrozenModel):
             supersedes_context_tag_prefixes=self.supersedes_context_tag_prefixes,
         )
         return self
-
-
 class LifeDevelopmentOutcomeDraft(FrozenModel):
-    """An environmental consequence, with a separate frozen historical shape.
-
-    New candidates use ``world_consequence``. Its objective execution result
-    needs execution evidence already in the author's pinned request; it cannot
-    supply a new character action or response. ``text`` is retained solely to
-    decode old audits, whose missing protocol never grants the new authority.
-    """
-
     experienced_by_ref: str = Field(min_length=1, max_length=512)
     text: str | None = Field(
         default=None, min_length=1, max_length=12_000, exclude_if=lambda value: value is None
@@ -784,12 +636,10 @@ class LifeDevelopmentOutcomeDraft(FrozenModel):
     objective_biographical_transition: "ObjectiveBiographicalTransitionDraft | None" = None
     dynamic_life_direction: DynamicLifeDirectionDraft | None = None
     visual_evidence: LifeDevelopmentVisualEvidenceDraft | None = None
-
     @field_validator("claim_refs", mode="before")
     @classmethod
     def canonicalize_claim_refs(cls, value: object) -> object:
         return _canonicalize_string_set(value)
-
     @model_validator(mode="after")
     def local_refs_are_unique(self) -> "LifeDevelopmentOutcomeDraft":
         if (self.text is None) == (self.world_consequence is None):
@@ -825,10 +675,8 @@ class LifeDevelopmentOutcomeDraft(FrozenModel):
                     "recipient-unbound life-development visual evidence must be ordinary life privacy, not withhold"
                 )
         return self
-
     @property
     def prose_fields(self) -> dict[str, str]:
-        """Exact paths for the existing source review; no synthesized narrative."""
         if self.world_consequence is None:
             assert self.text is not None
             return {"text": self.text}
@@ -837,10 +685,8 @@ class LifeDevelopmentOutcomeDraft(FrozenModel):
         if attempt is not None:
             result["world_consequence.authorized_attempt_result.text"] = attempt.text
         return result
-
     @property
     def content_text(self) -> str:
-        """Store new material structurally so readers cannot merge its authors."""
         if self.world_consequence is None:
             assert self.text is not None
             return self.text
@@ -848,14 +694,11 @@ class LifeDevelopmentOutcomeDraft(FrozenModel):
             self.world_consequence.model_dump(mode="json"),
             ensure_ascii=False, sort_keys=True, separators=(",", ":"),
         )
-
-
 class LifeDevelopmentTimingDraft(FrozenModel):
     mode: Literal["now", "later"]
     duration_minutes: int | None = Field(default=None, ge=5)
     opens_at: datetime | None = None
     closes_at: datetime | None = None
-
     @model_validator(mode="after")
     def timing_shape_is_closed(self) -> "LifeDevelopmentTimingDraft":
         if self.mode == "now":
@@ -871,7 +714,6 @@ class LifeDevelopmentTimingDraft(FrozenModel):
         ):
             raise ValueError("later timing requires a valid opens_at/closes_at window")
         return self
-
     def resolve(
         self,
         *,
@@ -919,8 +761,6 @@ class LifeDevelopmentTimingDraft(FrozenModel):
                 "window_too_far", "later opens_at exceeds capability future horizon"
             )
         return DueWindow(opens_at=self.opens_at, closes_at=self.closes_at)
-
-
 class LifeDevelopmentPossibilityDraft(FrozenModel):
     decision: Literal["propose"]
     authored_subject_ref: str = Field(min_length=1, max_length=512)
@@ -948,7 +788,6 @@ class LifeDevelopmentPossibilityDraft(FrozenModel):
     privacy_class: PrivacyClass
     outcomes: tuple[LifeDevelopmentOutcomeDraft, ...] = Field(min_length=2, max_length=4)
     event_details: tuple[EventDetailStep, ...] = Field(default=(), max_length=12, exclude_if=lambda value: not value)
-
     @field_validator(
         "anchor_refs",
         "entity_refs",
@@ -958,7 +797,6 @@ class LifeDevelopmentPossibilityDraft(FrozenModel):
     @classmethod
     def canonicalize_reference_sets(cls, value: object) -> object:
         return _canonicalize_string_set(value)
-
     @model_validator(mode="after")
     def refs_are_canonical(self) -> "LifeDevelopmentPossibilityDraft":
         if any(
@@ -1026,28 +864,16 @@ class LifeDevelopmentPossibilityDraft(FrozenModel):
         ):
             raise ValueError("external contingency outcomes cannot be selected by the character")
         return self
-
-
 class LifeDevelopmentNoOpDraft(FrozenModel):
     decision: Literal["no_op"]
-
-
 LifeDevelopmentWorldDraft = LifeDevelopmentNoOpDraft | LifeDevelopmentPossibilityDraft
-
-
 class CharacterChoiceNoOpDraft(FrozenModel):
     decision: Literal["no_op"]
     plan_response: PlanResponseDraft | None = Field(default=None,exclude_if=lambda v:v is None)
-
-
 CHARACTER_CHOICE_CONTRACT = "character-interior-life-development-choice.2"
 LEGACY_CHARACTER_CHOICE_CONTRACT = "character-interior-life-development-choice.1"
 CHARACTER_CHOICE_AUTHORITY_CONTRACT = "life-development-character-choice-authority.2"
-
-
 class LegacyCharacterChoiceAcceptDraft(FrozenModel):
-    """Frozen v1 completion, readable only for an already-audited decision."""
-
     decision: Literal["accept"]
     intention_summary: str = Field(min_length=1, max_length=4_000)
     importance_bp: int = Field(ge=0, le=10_000)
@@ -1063,7 +889,6 @@ class LegacyCharacterChoiceAcceptDraft(FrozenModel):
             "accepted Plan concretizes it; null when it does not."
         ),
     )
-
     @model_validator(mode="after")
     def optional_window_is_complete(self) -> "LegacyCharacterChoiceAcceptDraft":
         if (self.opens_at is None) != (self.closes_at is None):
@@ -1077,11 +902,7 @@ class LegacyCharacterChoiceAcceptDraft(FrozenModel):
         if self.participant_refs != tuple(sorted(set(self.participant_refs))):
             raise ValueError("Character choice participants must be sorted and unique")
         return self
-
-
 class CharacterChoiceAcceptDraft(LegacyCharacterChoiceAcceptDraft):
-    """Current role-owned schedule; an opportunity window is only availability."""
-
     opens_at: datetime = Field(
         description="Your own planned start within the offered availability window; required."
     )
@@ -1091,11 +912,7 @@ class CharacterChoiceAcceptDraft(LegacyCharacterChoiceAcceptDraft):
             "Choose how long you intend to spend; availability is not your duration."
         )
     )
-
-
 CharacterChoiceDraft = CharacterChoiceNoOpDraft | CharacterChoiceAcceptDraft
-
-
 class LifeDevelopmentDraftError(ValueError):
     def __init__(
         self,
@@ -1110,8 +927,6 @@ class LifeDevelopmentDraftError(ValueError):
         self.detail = detail
         self.violations = violations
         self.failure_context = dict(failure_context or {})
-
-
 def _normalized_claim_id(value: object) -> str:
     if not isinstance(value, str) or not value:
         value = "anonymous"
@@ -1133,8 +948,6 @@ def _normalized_claim_id(value: object) -> str:
     if cleaned[0] not in "abcdefghijklmnopqrstuvwxyz0123456789":
         cleaned = "claim" + cleaned
     return "local:claim:" + cleaned[:64]
-
-
 def _normalized_object_ref(value: object) -> str:
     if not isinstance(value, str) or not value:
         value = "anonymous"
@@ -1161,8 +974,6 @@ def _normalized_object_ref(value: object) -> str:
     if cleaned[0] not in "abcdefghijklmnopqrstuvwxyz0123456789":
         cleaned = "obj" + cleaned
     return "local:object:" + cleaned[:64]
-
-
 def _normalize_visual_object_identifiers(decoded: dict[str, object]) -> dict[str, object]:
     outcomes = decoded.get("outcomes")
     if not isinstance(outcomes, list) or not outcomes:
@@ -1210,8 +1021,6 @@ def _normalize_visual_object_identifiers(decoded: dict[str, object]) -> dict[str
     if not changed:
         return decoded
     return {**decoded, "outcomes": rebuilt}
-
-
 def _normalize_claim_identifiers(decoded: dict[str, object]) -> dict[str, object]:
     declarations = decoded.get("claim_declarations")
     if not isinstance(declarations, list) or not declarations:
@@ -1235,12 +1044,10 @@ def _normalize_claim_identifiers(decoded: dict[str, object]) -> dict[str, object
         normalized_declarations.append({**declaration, "claim_id": candidate})
     if not any(old != new for old, new in mapping.items()):
         return decoded
-
     def rewrite(refs: object) -> object:
         if not isinstance(refs, list):
             return refs
         return [mapping.get(item, item) if isinstance(item, str) else item for item in refs]
-
     normalized: dict[str, object] = {
         **decoded,
         "claim_declarations": normalized_declarations,
@@ -1269,8 +1076,6 @@ def _normalize_claim_identifiers(decoded: dict[str, object]) -> dict[str, object
             for step in details
         ]
     return normalized
-
-
 def parse_world_author_draft(
     *,
     raw: str,
@@ -1286,9 +1091,6 @@ def parse_world_author_draft(
         first_newline = json_text.find("\n")
         opening = json_text[:first_newline].strip().casefold()
         if first_newline > 0 and opening in {"```", "```json"}:
-            # Tolerate only a single pure transport envelope.  Nothing inside
-            # is repaired or trusted: the extracted JSON still passes the
-            # complete strict schema and authority validation below.
             json_text = json_text[first_newline + 1 : -3].strip()
     try:
         decoded = json.loads(json_text)
@@ -1317,13 +1119,6 @@ def parse_world_author_draft(
             or decoded["decision"] == decoded["replacement"].get("decision")
         )
     ):
-        # Strict OpenAI-compatible schemas cannot place the no_op/propose
-        # union at the root.  The structured transport therefore moves that
-        # exact union below one `replacement` property.  Remove only this
-        # exact provider envelope (plus harmless echoed transport metadata)
-        # and run the ordinary complete semantic and authority validation
-        # below; the caller still retains `raw` unchanged for the immutable
-        # external-result audit.
         replacement = decoded.get("replacement")
         if not isinstance(replacement, dict):
             raise LifeDevelopmentDraftError(
@@ -1341,18 +1136,9 @@ def parse_world_author_draft(
         and set(decoded) == {"decision", "authored_subject_ref"}
         and decoded.get("authored_subject_ref") == manifest.owner_actor_ref
     ):
-        # ``authored_subject_ref`` is required on the other branch of the
-        # World Author union and models sometimes echo it onto an explicit
-        # no-op.  The matching owner ref cannot authorize an effect or add a
-        # fact, so discard only this exact harmless echo before constructing
-        # the canonical no-op.  Every other extra field remains forbidden.
         decoded = {"decision": "no_op"}
         json_text = '{"decision":"no_op"}'
     if decoded.get("decision") != "no_op" and manifest.owner_actor_ref == "legacy:unknown-owner":
-        # Historical immutable audits predate explicit subject authority.
-        # Decode them only under an equally explicit legacy manifest identity;
-        # every newly compiled production manifest names the real owner and
-        # therefore cannot enter this compatibility path.
         decoded = dict(decoded)
         decoded.setdefault("authored_subject_ref", manifest.owner_actor_ref)
         outcomes = decoded.get("outcomes")
@@ -1376,9 +1162,6 @@ def parse_world_author_draft(
             ensure_ascii=False,
             separators=(",", ":"),
         )
-    # Transport repair: a provider may declare claims it never references.
-    # Unused declarations cannot change the premise or any outcome, so drop
-    # only those exact unused declarations before strict closure validation.
     if isinstance(decoded, dict) and decoded.get("decision") != "no_op":
         declarations = decoded.get("claim_declarations")
         if (
@@ -1462,10 +1245,6 @@ def parse_world_author_draft(
                 refs = step.get("claim_refs") if isinstance(step, dict) else None
                 if isinstance(refs, list):
                     used_refs.update(item for item in refs if isinstance(item, str))
-            # Drop only when every referenced declaration is actually declared.
-            # If the draft references an undeclared id, filtering here would
-            # silently erase every declaration and turn a repairable closure
-            # violation into a misleading "too few declarations" schema error.
             if used_refs and used_refs <= declared_ids:
                 filtered = [item for item in declarations if item["claim_id"] in used_refs]
                 if len(filtered) != len(declarations):
@@ -1475,11 +1254,6 @@ def parse_world_author_draft(
                         ensure_ascii=False,
                         separators=(",", ":"),
                     )
-    # Transport repair: a provider may copy a grounded identity or timeline
-    # ref into anchor_refs.  Only exact manifest anchor members carry anchor
-    # authority; dropping other refs preserves every authored premise,
-    # outcome and anchor that was actually offered.  If no offered anchor
-    # remains, strict validation still fails closed.
     if isinstance(decoded, dict) and decoded.get("decision") != "no_op":
         anchors = decoded.get("anchor_refs")
         if isinstance(anchors, list) and anchors:
@@ -1933,13 +1707,9 @@ def parse_world_author_draft(
                 },
             )
     return draft
-
-
 def _visual_location_pairing_violations(
     decoded: dict[str, object],
 ) -> tuple[dict[str, str], ...]:
-    """Make cross-field visual-location failures addressable by a model."""
-
     proposal_location = decoded.get("location_ref")
     outcomes = decoded.get("outcomes")
     if not isinstance(outcomes, list):
@@ -1983,8 +1753,6 @@ def _visual_location_pairing_violations(
             }
         )
     return tuple(violations)
-
-
 def _window_fits_local_schedule(
     *,
     window: DueWindow,
@@ -2011,8 +1779,6 @@ def _window_fits_local_schedule(
             if local_open >= start and local_close <= end:
                 return True
     return False
-
-
 def _local_interval(
     *,
     candidate_date: date,
@@ -2036,8 +1802,6 @@ def _local_interval(
         tzinfo=zone,
     )
     return start, end
-
-
 def parse_character_choice(
     *,
     raw: str,
@@ -2055,8 +1819,6 @@ def parse_character_choice(
             accept_model=CharacterChoiceAcceptDraft,
         ),
     )
-
-
 def parse_legacy_character_choice(
     *,
     raw: str,
@@ -2064,7 +1826,6 @@ def parse_legacy_character_choice(
     offered_window: DueWindow,
     active_aspiration_source_refs: tuple[str, ...] = (),
 ) -> LegacyCharacterChoiceAcceptDraft | CharacterChoiceNoOpDraft:
-    """Decode v1 after its durable ModelResult/Proposal lineage was verified."""
     if json.loads(raw).get("plan_response") is not None:
         raise LifeDevelopmentDraftError("invalid_character_output","Legacy life choice cannot acquire Plan operations")
     return _parse_character_choice(
@@ -2074,8 +1835,6 @@ def parse_legacy_character_choice(
         active_aspiration_source_refs=active_aspiration_source_refs,
         accept_model=LegacyCharacterChoiceAcceptDraft,
     )
-
-
 def _parse_character_choice(
     *,
     raw: str,
@@ -2150,8 +1909,6 @@ def _parse_character_choice(
             "offered in the pinned capability manifest",
         )
     return draft
-
-
 __all__ = [
     "CHARACTER_CHOICE_CONTRACT",
     "CHARACTER_CHOICE_AUTHORITY_CONTRACT",

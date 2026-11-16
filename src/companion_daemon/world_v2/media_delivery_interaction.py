@@ -1,28 +1,11 @@
-"""Source-bound continuation opportunity after a *delivered* media share.
-
-This module deliberately does not decide whether a delivered photo should
-become a bid, an unfinished thread, both, or neither.  It only creates the
-durable, replayable opportunity for an audited deliberation lane to make that
-decision.  A preview, a provider acknowledgement, and failed/unknown delivery
-are intentionally not sources for this trigger.
-"""
-
 from __future__ import annotations
-
 import hashlib
 import json
-
 from .event_identity import domain_idempotency_key
 from .media_v2 import MediaDeliverySharedPayload
 from .schemas import TriggerProcess, WorldEvent
-
-
 MEDIA_DELIVERY_INTERACTION_TRIGGER_VERSION = "media-delivery-interaction-trigger.1"
-
-
 def media_delivery_interaction_trigger_id(*, world_id: str, delivery_id: str) -> str:
-    """Stable one-shot worker identity for an immutable delivery claim."""
-
     material = json.dumps(
         {
             "contract": MEDIA_DELIVERY_INTERACTION_TRIGGER_VERSION,
@@ -36,16 +19,12 @@ def media_delivery_interaction_trigger_id(*, world_id: str, delivery_id: str) ->
     return "trigger:media-delivery-interaction:" + hashlib.sha256(
         material.encode("utf-8")
     ).hexdigest()
-
-
 def media_delivery_interaction_trigger_event(*, source_event: WorldEvent) -> WorldEvent:
     """Derive the only valid interaction continuation from ``MediaDeliveryShared``.
-
     The caller must append this after the share in the same atomic settlement
     commit.  The reducer independently checks all bindings, so constructing a
     lookalike event cannot open a continuation from a preview or receipt.
     """
-
     if source_event.event_type != "MediaDeliveryShared":
         raise ValueError("media delivery interaction trigger requires MediaDeliveryShared")
     delivery = MediaDeliverySharedPayload.model_validate_json(source_event.payload_json).delivery
@@ -81,8 +60,6 @@ def media_delivery_interaction_trigger_event(*, source_event: WorldEvent) -> Wor
         idempotency_key=identity,
         payload=payload,
     )
-
-
 __all__ = [
     "MEDIA_DELIVERY_INTERACTION_TRIGGER_VERSION",
     "media_delivery_interaction_trigger_event",

@@ -1,18 +1,7 @@
-"""Pure `.16.0` LocationAuthority reducer.
-
-DORMANT — no producer: no production ledger holds a committed ``V2Location*``
-event and no runtime constructs these payloads (the tests guard replay
-semantics only).  Before wiring a producer, read the Producer-First Authority
-rule in CONTEXT.md and record the activation verdict in
-``configs/mechanism_closure.yaml`` (``v16-situation-constituents``).
-"""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
-
 from .actor_authority_reducers import ACTOR_AUTHORITY_V2_POLICY_DIGEST
 from .goal_situation_schemas import DomainOperatorAuthorityBinding
 from .location_authority_events import (
@@ -31,8 +20,6 @@ from .schemas import (
     ActorAuthorityProjection,
     CommittedWorldEventRef,
 )
-
-
 V2_LOCATION_POLICY_REFS = ("policy:v2-location-authority.1",)
 V2_LOCATION_POLICY_VERSION = "v2-location-authority-policy.1"
 V2_LOCATION_OPERATOR_OPERATION = "v2_location_governance"
@@ -49,7 +36,6 @@ _POLICY_ARTIFACT = {
 V2_LOCATION_POLICY_DIGEST = hashlib.sha256(
     json.dumps(_POLICY_ARTIFACT, sort_keys=True, separators=(",", ":")).encode()
 ).hexdigest()
-
 _PRIVACY_RANK = {
     "public": 0,
     "shareable": 1,
@@ -57,8 +43,6 @@ _PRIVACY_RANK = {
     "private": 3,
     "withhold": 4,
 }
-
-
 def reduce_v2_location(
     locations: tuple[V2LocationProjection, ...],
     history: tuple[V2LocationTransitionProjection, ...],
@@ -84,7 +68,6 @@ def reduce_v2_location(
         raise ValueError("random_authority_not_installed")
     if payload.authority_lane in {"settlement", "deliberative"}:
         raise ValueError("location_movement_authority_not_installed")
-
     after = payload.location_after
     if (
         after.origin.accepted_event_ref != event_id
@@ -106,12 +89,10 @@ def reduce_v2_location(
         or any(item.accepted_event_ref == event_id for item in history)
     ):
         raise ValueError("location transition identity already exists")
-
     matches = [item for item in locations if item.actor_ref == after.actor_ref]
     if len(matches) > 1:
         raise ValueError("actor has duplicate current location heads")
     current = matches[0] if matches else None
-
     if payload.operation == "establish":
         _resolve_operator(
             payload.cause_authority,
@@ -164,7 +145,6 @@ def reduce_v2_location(
             committed_events=committed_events,
             logical_time=logical_time,
         )
-
     replacement = after
     new_heads = tuple(
         sorted(
@@ -193,8 +173,6 @@ def reduce_v2_location(
         ),
     )
     return new_heads, (*history, transition)
-
-
 def _validate_current_and_revision(
     current: V2LocationProjection | None, payload: V2LocationChangedPayload
 ) -> None:
@@ -208,8 +186,6 @@ def _validate_current_and_revision(
         or after.updated_at < current.updated_at
     ):
         raise ValueError("location before image or entity revision is stale")
-
-
 def _validate_chronology_and_privacy(
     current: V2LocationProjection,
     after: V2LocationProjection,
@@ -224,8 +200,6 @@ def _validate_chronology_and_privacy(
         raise ValueError("location since does not follow identity-change chronology")
     if _PRIVACY_RANK[after.values.privacy_class] < _PRIVACY_RANK[current.values.privacy_class]:
         raise ValueError("location privacy cannot weaken across its lifetime")
-
-
 def _resolve_operator(
     cause: object,
     *,
@@ -275,8 +249,6 @@ def _resolve_operator(
         or cause.authority_policy_digest != authority.policy_digest
     ):
         raise ValueError("location operator cause lacks active exact ActorAuthority")
-
-
 def _validate_compensation(
     current: V2LocationProjection,
     after: V2LocationProjection,
@@ -343,8 +315,6 @@ def _validate_compensation(
         or after.values.since > logical_time
     ):
         raise ValueError("location compensation must restore exact prior values and privacy max")
-
-
 def _effective_lane(
     target: V2LocationTransitionProjection,
     same_actor: tuple[V2LocationTransitionProjection, ...],
@@ -368,8 +338,6 @@ def _effective_lane(
     if current.authority_lane != "operator":
         raise ValueError("location compensation lineage is not operator-authorized")
     return current.authority_lane
-
-
 def _canonical_hash(value: object) -> str:
     if hasattr(value, "model_dump"):
         value = value.model_dump(mode="json")  # type: ignore[attr-defined]

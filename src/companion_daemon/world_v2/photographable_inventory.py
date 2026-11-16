@@ -1,23 +1,12 @@
-"""Source-bound facts about photos she actually has in hand.
-
-This is not a share recommendation and not a media-selection occasion.  It
-answers one world question the inbound snapshot otherwise cannot: whether any
-already-opened ``PhotoCandidate`` is currently choosable, and which ledger
-events those candidates bind.  An empty inventory is itself a fact.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime
 from typing import Literal, Mapping
-
 from .media_conversation_window import (
     active_declined_candidate_revisions,
     candidate_has_delivery,
     is_reask_eligible,
 )
 from .schema_core import FrozenModel, PrivacyClass
-
 ShareableHoldReason = Literal[
     "expired",
     "already_shared",
@@ -35,11 +24,7 @@ _STATUS_HOLD: dict[str, ShareableHoldReason] = {
     "expired": "expired",
     "shared": "already_shared",
 }
-
-
 class PhotographableMomentFact(FrozenModel):
-    """One ledger-closed photo fact.  ``photo_in_hand`` is choosability now."""
-
     source_ref: str
     photo_in_hand: bool
     privacy_class: PrivacyClass
@@ -51,22 +36,14 @@ class PhotographableMomentFact(FrozenModel):
     family: str | None = None
     candidate_id: str | None = None
     taxonomy: str | None = None
-
-
 class PhotographableInventory(FrozenModel):
-    """Album state as a world fact.  ``available_count`` may be zero."""
-
     available_count: int
     already_sent_count: int
     moments: tuple[PhotographableMomentFact, ...]
     source_refs: tuple[str, ...]
-
-
 def available_photo_source_refs(
     projection: object, *, logical_time: datetime | None
 ) -> frozenset[str]:
-    """Settlement (or other) refs bound to a still-available photo candidate."""
-
     refs: set[str] = set()
     for item in getattr(projection, "photo_candidates", ()) or ():
         if _candidate_hold_reason(projection, item, logical_time) is not None:
@@ -79,8 +56,6 @@ def available_photo_source_refs(
             if isinstance(event_ref, str) and event_ref:
                 refs.add(event_ref)
     return frozenset(refs)
-
-
 def settlement_has_available_photo(
     projection: object, *, settlement_ref: str, logical_time: datetime | None
 ) -> bool:
@@ -89,8 +64,6 @@ def settlement_has_available_photo(
     return settlement_ref in available_photo_source_refs(
         projection, logical_time=logical_time
     )
-
-
 def _candidate_source_ref(candidate: object) -> str | None:
     opened = getattr(candidate, "opened_event_ref", None)
     if isinstance(opened, str) and opened:
@@ -99,8 +72,6 @@ def _candidate_source_ref(candidate: object) -> str | None:
         if isinstance(ref, str) and ref:
             return ref
     return None
-
-
 def _bound_location_ref(projection: object, candidate: object) -> str | None:
     bound = {
         ref
@@ -120,15 +91,10 @@ def _bound_location_ref(projection: object, candidate: object) -> str | None:
         if isinstance(location, str) and location:
             return location
     return None
-
-
 def _bound_what_happened(
     projection: object, candidate: object, *, ledger: object | None = None
 ) -> str | None:
-    """Short source-bound description of what the candidate photo depicts."""
-
     from .media_selection_occasion import clip_fact_text
-
     bound = {
         ref
         for ref in getattr(candidate, "source_event_refs", ()) or ()
@@ -191,8 +157,6 @@ def _bound_what_happened(
         if summary:
             return summary
     return None
-
-
 def _candidate_hold_reason(
     projection: object,
     candidate: object,
@@ -200,8 +164,6 @@ def _candidate_hold_reason(
     *,
     ledger: object | None = None,
 ) -> ShareableHoldReason | None:
-    """Why this candidate is not a fresh choosable photo.  None means it is."""
-
     candidate_id = getattr(candidate, "candidate_id", None)
     if isinstance(candidate_id, str) and candidate_id and candidate_has_delivery(
         projection, candidate_id=candidate_id
@@ -238,19 +200,13 @@ def _candidate_hold_reason(
     if status in {"selected", "planned", "generated"}:
         return "already_chosen"
     return "not_available"
-
-
 MAX_HELD_PHOTO_MOMENTS = 2
-
-
 def shareable_photo_facts(
     projection: object,
     *,
     logical_time: datetime | None,
     ledger: object | None = None,
 ) -> tuple[PhotographableMomentFact, ...]:
-    """One fact per opened candidate, including bounded recent held items."""
-
     facts: list[PhotographableMomentFact] = []
     for item in getattr(projection, "photo_candidates", ()) or ():
         source_ref = _candidate_source_ref(item)
@@ -281,8 +237,6 @@ def shareable_photo_facts(
         evict = set(held_indices[:-MAX_HELD_PHOTO_MOMENTS])
         facts = [fact for idx, fact in enumerate(facts) if idx not in evict]
     return tuple(facts)
-
-
 def _event_source_binding(projection: object, event_id: str) -> dict[str, object] | None:
     for item in getattr(projection, "committed_world_event_refs", ()) or ():
         if getattr(item, "event_id", None) != event_id:
@@ -303,16 +257,12 @@ def _event_source_binding(projection: object, event_id: str) -> dict[str, object
             "immutable_hash": digest,
         }
     return None
-
-
 def shareable_photo_slice_items(
     projection: object,
     *,
     logical_time: datetime | None,
     ledger: object | None = None,
 ) -> list[dict[str, object]]:
-    """Capsule-shaped items for ``shareable_photos``.  Empty list is a fact."""
-
     items: list[dict[str, object]] = []
     for fact in shareable_photo_facts(projection, logical_time=logical_time, ledger=ledger):
         value: dict[str, object] = {
@@ -345,16 +295,12 @@ def shareable_photo_slice_items(
             row["attention_source_refs"] = [binding["ref"]]
         items.append(row)
     return items
-
-
 def install_shareable_photos_context(
     context: Mapping[str, object],
     projection: object,
     *,
     ledger: object | None = None,
 ) -> dict[str, object]:
-    """Pin opened photo candidates into Context.  The capsule may omit world_life."""
-
     result = dict(context)
     slices = dict(context.get("slices") or {})
     logical_time = getattr(projection, "logical_time", None)
@@ -368,20 +314,12 @@ def install_shareable_photos_context(
     }
     result["slices"] = slices
     return result
-
-
 def compile_photographable_inventory(
     *,
     moments: tuple[PhotographableMomentFact, ...],
     already_sent_count: int,
     extra_source_refs: tuple[str, ...] = (),
 ) -> PhotographableInventory:
-    """Fold already-sourced moments into one inventory fact.
-
-    ``available_count`` is the number of moments with a photo in hand, not a
-    host suggestion to create more.
-    """
-
     if already_sent_count < 0:
         raise ValueError("already_sent_count cannot be negative")
     available = sum(1 for item in moments if item.photo_in_hand)
@@ -399,11 +337,7 @@ def compile_photographable_inventory(
         moments=moments,
         source_refs=source_refs,
     )
-
-
 def inventory_material(inventory: PhotographableInventory) -> dict[str, object]:
-    """Model-facing packet.  Empty album still has ``available_count: 0``."""
-
     items = [
         {
             "source_ref": item.source_ref,
@@ -437,11 +371,7 @@ def inventory_material(inventory: PhotographableInventory) -> dict[str, object]:
     if inventory.source_refs:
         payload["source_refs"] = list(inventory.source_refs)
     return payload
-
-
 def empty_inventory_material(*, source_refs: tuple[str, ...]) -> dict[str, object]:
-    """Explicit empty album.  ``source_refs`` must be ledger-closed."""
-
     refs = tuple(dict.fromkeys(ref for ref in source_refs if isinstance(ref, str) and ref))
     if not refs:
         return {"availability": "unavailable"}
@@ -452,8 +382,6 @@ def empty_inventory_material(*, source_refs: tuple[str, ...]) -> dict[str, objec
             extra_source_refs=refs,
         )
     )
-
-
 __all__ = [
     "PhotographableInventory",
     "PhotographableMomentFact",

@@ -1,11 +1,5 @@
-"""Shared provider reading limits; neither evidence nor a behavior policy.
-
-This packet is attached before request hashing. It never modifies source item
-schemas, expands permissions, or reconstructs an old provider request.
-"""
 from collections.abc import Mapping
 import re
-
 _LIVED_MOMENT_CLAUSE_PREFIXES: tuple[str, ...] = (
     '此刻正在：',
     '手头正忙：',
@@ -37,16 +31,12 @@ _LIVED_MOMENT_CLAUSE_PREFIXES: tuple[str, ...] = (
     '当前状态负荷：',
     '已连续清醒',
 )
-
 _LIVED_MOMENT_SEMICOLON_SPLIT_RE = re.compile(
     r'；(?=(?:'
     + '|'.join(re.escape(prefix) for prefix in _LIVED_MOMENT_CLAUSE_PREFIXES)
     + r'|今天已经过的：|还挂着|心里还搁着))'
 )
-
-
 def split_lived_moment_clauses(raw: str) -> list[str]:
-    """Split top-level lived_moment clauses without chopping internal '；' sub-items."""
     clauses: list[str] = []
     for part in raw.split('。'):
         part_s = part.strip()
@@ -57,14 +47,7 @@ def split_lived_moment_clauses(raw: str) -> list[str]:
             if sub_s:
                 clauses.append(sub_s)
     return clauses
-
-
 def present_context_evidence(packet: dict[str, object]) -> dict[str, object]:
-    """Type the derived transcript as reported speech, keeping all raw evidence.
-
-    Only the current author presenter calls this. Canonical snapshots, legacy
-    carriers and the source-reader's recent_dialogue records remain untouched.
-    """
     snapshot = packet.get('inner_life_snapshot')
     materials = snapshot.get('materials') if isinstance(snapshot, dict) else None
     lines = materials.get('conversation') if isinstance(materials, dict) else None
@@ -91,8 +74,6 @@ def present_context_evidence(packet: dict[str, object]) -> dict[str, object]:
                 'entries': links}
         presented['conversation'] = conversation
     if snapshot.get('contract') == 'inner-life-snapshot.1':
-        # These are known derived native views, never additional witnesses.
-        # Keep the registered source shapes and canonical snapshot intact.
         appraisals = materials.get('appraisals')
         if isinstance(appraisals, dict) and 'columns' in appraisals and 'rows' in appraisals:
             presented['appraisals'] = {**appraisals,
@@ -142,17 +123,9 @@ def present_context_evidence(packet: dict[str, object]) -> dict[str, object]:
     if presented == materials:
         return packet
     return {**packet, 'inner_life_snapshot': {**snapshot, 'materials': presented}}
-
-
 def _dialogue_display_links(snapshot, materials, lines):
-    """Match the native renderer exactly; unmatched display lines stay literal.
-
-    This is lossless presentation deduplication, not interpretation of speech.
-    Separate dialogue ids remain separate utterances even if their text agrees.
-    """
     from collections import defaultdict, deque
     from .character_interior.contracts import _instant, _rendered_conversation
-
     dialogue = materials.get('recent_dialogue')
     turns = dialogue.get('stable_turns') if isinstance(dialogue, dict) else dialogue
     if not isinstance(turns, list):
@@ -177,15 +150,11 @@ def _dialogue_display_links(snapshot, materials, lines):
         else:
             entries.append({'line': line})
     return entries if found else None
-
-
 def context_reading_scope(snapshot: Mapping[str, object] | None = None) -> dict[str, object]:
     materials = snapshot.get("materials") if snapshot is not None else None
     selected = materials.get("selected_recall") if isinstance(materials, Mapping) else None
     recall_presentation = "presented" if isinstance(selected, Mapping) else "not_presented"
     if isinstance(materials, Mapping) and materials.get("contract") == "shared-string-view.1":
-        # This transport is opaque until its existing decoder runs. Do not
-        # mistake encoded material keys for absence of a recalled result.
         recall_presentation = "encoded_view"
     return {
         "contract": "model-context-reading.2",

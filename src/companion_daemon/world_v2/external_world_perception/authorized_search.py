@@ -1,75 +1,50 @@
 """Adapter for already-accepted, read-only web-search result evidence.
-
 This is deliberately not a search executor.  It can only observe immutable
 ``ToolResultAccepted`` projections that already passed Action authorization,
 provider settlement, and result-hash verification.  The resulting signals
 still enter the ordinary Hub/attention path; a search result is never a World
 fact and never proves that the character noticed it.
 """
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
 from typing import Protocol
 from urllib.parse import urlsplit
-
 from pydantic import Field, model_validator
-
 from ..schema_core import FrozenModel
 from ..schemas import LedgerProjection
 from ..ledger import LedgerPort
 from .contracts import ExternalSignalSourceItem, ExternalSignalSourcePage, SourceCursor
-
-
 class ImmutableToolResultContent(FrozenModel):
     result_ref: str = Field(min_length=1, max_length=1_024)
     body: bytes = Field(max_length=2_000_000)
     body_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
-
     @model_validator(mode="after")
     def hash_matches_exact_bytes(self) -> ImmutableToolResultContent:
         actual = "sha256:" + hashlib.sha256(self.body).hexdigest()
         if actual != self.body_hash:
             raise ValueError("immutable tool result hash does not match exact bytes")
         return self
-
-
 class AcceptedToolResultProjectionReader(Protocol):
     def current_projection(self, *, world_id: str) -> LedgerProjection: ...
-
-
 class ImmutableToolResultReader(Protocol):
     def read_exact(self, *, result_ref: str) -> ImmutableToolResultContent | None: ...
-
-
 class LedgerAcceptedToolResultProjectionReader:
-    """Production read side for settled tool descriptors at the current head."""
-
     def __init__(self, *, ledger: LedgerPort) -> None:
         self._ledger = ledger
-
     def current_projection(self, *, world_id: str) -> LedgerProjection:
         if world_id != self._ledger.world_id:
             raise ValueError("accepted search projection requested another World")
         return self._ledger.project()
-
-
 def _canonical(value: object) -> bytes:
     return json.dumps(
         value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")
     ).encode()
-
-
 def _item_ref(*, accepted_event_ref: str, ordinal: int, value: object) -> str:
     digest = hashlib.sha256(_canonical(value)).hexdigest()
     return f"{accepted_event_ref}:item:{ordinal}:{digest}"
-
-
 class AcceptedWebSearchResultAdapter:
-    """Poll accepted web-search descriptors without gaining Action authority."""
-
     def __init__(
         self,
         *,
@@ -84,11 +59,9 @@ class AcceptedWebSearchResultAdapter:
         self._world_id = world_id
         self._projection_reader = projection_reader
         self._content_reader = content_reader
-
     @property
     def world_id(self) -> str:
         return self._world_id
-
     async def fetch(
         self,
         *,
@@ -108,7 +81,6 @@ class AcceptedWebSearchResultAdapter:
                 next_cursor=after,
                 not_modified=True,
             )
-
         requests = {item.request_id: item for item in projection.read_only_tool_requests}
         items: list[ExternalSignalSourceItem] = []
         evidence: list[dict[str, object]] = []
@@ -162,10 +134,6 @@ class AcceptedWebSearchResultAdapter:
                 except (KeyError, TypeError, ValueError):
                     rejected += 1
                     failures.add("accepted_search_item_invalid")
-
-        # A cursor checkpoint itself is exact evidence that no qualifying
-        # accepted result was present.  This avoids treating an unrelated V2
-        # revision as a source transport failure.
         page_evidence = _canonical(
             {
                 "world_id": self._world_id,
@@ -181,7 +149,6 @@ class AcceptedWebSearchResultAdapter:
             parser_rejected_item_count=rejected,
             parser_failure_codes=tuple(sorted(failures)),
         )
-
     @staticmethod
     def _normalize_item(
         *,
@@ -224,8 +191,6 @@ class AcceptedWebSearchResultAdapter:
             canonical_url=url,
             published_at=published,
         )
-
-
 __all__ = [
     "AcceptedToolResultProjectionReader",
     "AcceptedWebSearchResultAdapter",

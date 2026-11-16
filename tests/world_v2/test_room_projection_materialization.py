@@ -1,7 +1,5 @@
 from __future__ import annotations
-
 from datetime import UTC, datetime
-
 from companion_daemon.world_v2.attention_authority_schemas import (
     V2AttentionOrigin,
     V2AttentionProjection,
@@ -28,13 +26,9 @@ from companion_daemon.world_v2.schemas import (
     PlanStateProjection,
     ProjectionRequest,
 )
-
-
 NOW = datetime(2026, 7, 16, 10, 30, tzinfo=UTC)
 WORLD_ID = "world:room-projection"
 ACTOR = "actor:companion"
-
-
 def _location(*, privacy_class: str = "public") -> V2LocationProjection:
     values = V2LocationValues(
         location_ref="location:studio",
@@ -59,8 +53,6 @@ def _location(*, privacy_class: str = "public") -> V2LocationProjection:
         ),
         updated_at=NOW,
     )
-
-
 def _attention(*, privacy_class: str = "public") -> V2AttentionProjection:
     values = V2AttentionValues(
         mode="do_not_disturb",
@@ -85,8 +77,6 @@ def _attention(*, privacy_class: str = "public") -> V2AttentionProjection:
         ),
         updated_at=NOW,
     )
-
-
 def _plan(
     *,
     plan_id: str = "plan:studio-work",
@@ -112,8 +102,6 @@ def _plan(
         privacy_class=privacy_class,  # type: ignore[arg-type]
         owner_actor_ref=ACTOR,
     )
-
-
 def _projection(**changes: object) -> LedgerProjection:
     base = LedgerProjection(
         world_id=WORLD_ID,
@@ -123,12 +111,7 @@ def _projection(**changes: object) -> LedgerProjection:
         logical_time=NOW,
         semantic_hash="a" * 64,
     )
-    # Tests exercise the pure viewer materializer against a ledger snapshot.
-    # Its input is read-only; authority lifecycle validation is covered by the
-    # domain reducer suites rather than duplicated here.
     return base.model_copy(update=changes)
-
-
 def test_room_materializes_only_public_location_activity_and_attention() -> None:
     view = RoomProjectionMaterializer.materialize(
         _projection(
@@ -137,7 +120,6 @@ def test_room_materializes_only_public_location_activity_and_attention() -> None
             plans=(_plan(),),
         )
     )
-
     assert view.situation.location_ref == "location:studio"
     assert view.situation.activity == "focused_work"
     assert view.situation.activity_phase == "active"
@@ -145,8 +127,6 @@ def test_room_materializes_only_public_location_activity_and_attention() -> None
     assert view.situation.visible_status == "do_not_disturb"
     assert view.affect_display.display_state is None
     assert view.approved_media_refs == ()
-
-
 def test_room_redacts_private_situation_and_preview_media() -> None:
     preview = MediaPreview(
         preview_id="preview:private",
@@ -163,7 +143,6 @@ def test_room_redacts_private_situation_and_preview_media() -> None:
             media_previews=(preview,),
         )
     )
-
     assert view.situation.model_dump() == {
         "location_ref": None,
         "activity": None,
@@ -175,8 +154,6 @@ def test_room_redacts_private_situation_and_preview_media() -> None:
     for private_value in ("user:private", "preview:private", "artifact:private", "location:studio"):
         assert private_value not in serialized
     assert view.approved_media_refs == ()
-
-
 def test_room_fails_closed_for_ambiguous_location_and_uses_deterministic_activity_order() -> None:
     alternate = _location().model_copy(
         update={"entity_revision": 2, "updated_at": NOW.replace(minute=31)}
@@ -191,13 +168,10 @@ def test_room_fails_closed_for_ambiguous_location_and_uses_deterministic_activit
             ),
         )
     )
-
     assert view.situation.location_ref is None
     assert view.situation.activity == "focused_work"
     assert view.situation.activity_phase == "active"
     assert view.situation.visible_status == "active"
-
-
 def test_projection_compiler_uses_room_materializer() -> None:
     authority = ProjectionAuthority(
         grants=(
@@ -229,11 +203,9 @@ def test_projection_compiler_uses_room_materializer() -> None:
             authentication_context="test",
         ),
     )
-
     output = ProjectionCompiler(authority=authority).compile(
         _projection(locations=(_location(),), plans=(_plan(),)), signed
     )
-
     assert output.view.view_kind == "room"
     assert output.view.situation.location_ref == "location:studio"
     assert output.view.situation.activity_phase == "active"

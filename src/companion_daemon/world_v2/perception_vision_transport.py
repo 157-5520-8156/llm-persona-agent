@@ -1,18 +1,4 @@
-"""Durable DashScope-route vision provider for accepted perception Actions.
-
-The transport satisfies the perception vertical's :class:`PerceptionTransport`
-contract: every delivered analysis is persisted in one SQLite row keyed by the
-Action's idempotency key before it is returned, so a crash between provider
-settlement and ledger commit recovers through ``lookup`` instead of a second
-provider call, and ``read_exact`` replays the exact hash-bound text for later
-Context compilation.  The input body is the archive's canonical ``data:`` URL
-string; no provider URL or raw provider payload is persisted.  Production
-uses Qwen VL with thinking disabled; this is an objective captioner, not a
-role author.
-"""
-
 from __future__ import annotations
-
 from datetime import UTC, datetime
 import base64
 import hashlib
@@ -24,34 +10,19 @@ import sqlite3
 import threading
 from time import monotonic
 from typing import Any
-
 import httpx
 from PIL import Image
-
 from companion_daemon.llm import ModelCallUsage
 from companion_daemon.usage_metrics import estimate_model_cost
-
 from .model_usage_budget import WorldV2UsageStore
 from .perception_result_context import PerceptionResultContent
 from .sticker_vault import harvest_inbound_meme_from_data_url
-
-
 _LOG = logging.getLogger(__name__)
-
 _MAX_RESULT_CHARACTERS = 2_000
 _MAX_OUTPUT_TOKENS = 300
-# One Qwen3-VL image has at most 16,384 visual tokens. Reserve the full
-# supported image envelope without changing image detail or counting base64
-# bytes as text. Provider-reported usage replaces this planning estimate.
-# https://www.alibabacloud.com/help/zh/model-studio/vision (checked 2026-09-07)
 _IMAGE_TOKEN_RESERVE = 16_384
 _PERCEPTION_USAGE_PURPOSE = "qq_attachment_perception"
-
-# The provider text is her *view* of an image, never proof of who is in it.
-# Mirror the v1 multimodal guard: a summary that asserts the person is the
-# user gets replaced by a neutral observation.
 _IDENTITY_CLAIMS = ("用户本人", "这是用户", "图中是用户", "用户的自拍", "用户自拍", "theuser")
-
 _SYSTEM_PROMPT = (
     "你在帮一位虚拟伴侣看清对方刚在QQ发来的一张图片或表情包。"
     "用中文输出一段自然、准确的画面描述（不超过120字）："
@@ -60,21 +31,15 @@ _SYSTEM_PROMPT = (
     "3. 对低分辨率或缩略表情包，结合五官轮廓与四肢动作辨认主体（如猫狗动物头、火柴人、动漫小人等），看不清的细节或极小字不要硬猜；"
     "4. 不要编造画面外的信息，不要替接收者预设回复话术，不要断言真人照片的身份。"
 )
-
 _USER_PROMPT = (
     "请客观概括这张图的可见画面、动作神态与配字（若是表情包/抽象梗图请说明动作与搞怪氛围）。"
     "若像真人自拍或人物照，只描述可见特征，不认定身份。"
 )
-
 _ANIMATED_USER_PROMPT = (
     "这是一张GIF动态表情包/动图按时间顺序抽取的4帧关键画面（左上→右上→左下→右下）。"
     "请结合4帧变化描述它的连贯动作、角色神态、配字（留意后几帧出现的文字或动作变化）与整体氛围，不要把4宫格当成4张独立的图。"
 )
-
-
 def _prepare_vision_input(body: str) -> tuple[str, str]:
-    """Render multi-frame GIFs as a 2x2 keyframe sheet and upscale tiny stickers."""
-
     if not body.startswith("data:image/") or ";base64," not in body:
         return body, _USER_PROMPT
     try:
@@ -123,24 +88,15 @@ def _prepare_vision_input(body: str) -> tuple[str, str]:
     except Exception:
         return body, _USER_PROMPT
     return body, _USER_PROMPT
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 def _asserts_identity(summary: str) -> bool:
     compact = "".join(summary.split()).lower()
     return any(claim in compact for claim in _IDENTITY_CLAIMS)
-
-
 class SQLiteDurableVisionPerceptionTransport:
-    """Effect-once vision analysis bound to idempotency keys and hashes."""
-
     provider = "dashscope:vision"
-
     def __init__(
         self,
         path: Path | str,
@@ -185,12 +141,7 @@ class SQLiteDurableVisionPerceptionTransport:
             );
             """
         )
-
-    # -- deployment policy reads (shared with the decision adapter) ------------
-
     def dispatched_count_since(self, cutoff: datetime) -> int:
-        """How many analyses were actually delivered at or after ``cutoff``."""
-
         if cutoff.tzinfo is None or cutoff.utcoffset() is None:
             raise ValueError("perception dispatch cutoff must be timezone-aware")
         with self._lock:
@@ -206,19 +157,13 @@ class SQLiteDurableVisionPerceptionTransport:
             if received >= cutoff:
                 count += 1
         return count
-
     def has_result_for_input(self, *, input_hash: str) -> bool:
-        """Whether these exact bytes were already analyzed (re-sent image dedupe)."""
-
         with self._lock:
             row = self._connection.execute(
                 "SELECT 1 FROM world_v2_perception_dispatch WHERE input_hash=? LIMIT 1",
                 (input_hash,),
             ).fetchone()
         return row is not None
-
-    # -- PerceptionTransport ---------------------------------------------------
-
     async def analyze(
         self,
         *,
@@ -281,11 +226,9 @@ class SQLiteDurableVisionPerceptionTransport:
         final = self._stored(idempotency_key)
         assert final is not None
         return self._tuple(final)
-
     async def lookup(self, *, idempotency_key: str) -> tuple[str, str, str, int, datetime] | None:
         stored = self._stored(idempotency_key)
         return self._tuple(stored) if stored is not None else None
-
     def read_exact(self, *, result_ref: str) -> PerceptionResultContent | None:
         with self._lock:
             row = self._connection.execute(
@@ -303,13 +246,9 @@ class SQLiteDurableVisionPerceptionTransport:
         except ValueError:
             _LOG.warning("perception result row failed its hash binding ref=%s", result_ref)
             return None
-
     def close(self) -> None:
         with self._lock:
             self._connection.close()
-
-    # -- provider call -----------------------------------------------------------
-
     async def _call_provider(self, body: str, *, idempotency_key: str) -> tuple[str, str]:
         options: dict[str, Any] = {"timeout": self._timeout, "trust_env": False}
         if self._proxy_url:
@@ -352,8 +291,6 @@ class SQLiteDurableVisionPerceptionTransport:
             prompt_characters=len(_SYSTEM_PROMPT + user_prompt),
             estimated_cny=estimate.cny,
             world_id=self._world_id,
-            # The transport receives the accepted Action's effect-once key,
-            # not its chat-turn or Action ID. Keep that exact correlation.
             turn_id=idempotency_key,
         )
         started = monotonic()
@@ -420,7 +357,6 @@ class SQLiteDurableVisionPerceptionTransport:
                     error=f"vision_error:{type(failure).__name__}" if failure else "",
                 )
             )
-
     def _caption_result(self, payload: object) -> tuple[str, str]:
         choices = payload.get("choices") if isinstance(payload, dict) else None
         message = choices[0].get("message") if isinstance(choices, list) and choices else None
@@ -437,16 +373,12 @@ class SQLiteDurableVisionPerceptionTransport:
         text = text[:_MAX_RESULT_CHARACTERS]
         provider_ref = str(payload.get("id") or "") or "vision:" + _digest(text)
         return text, provider_ref
-
-    # -- helpers -----------------------------------------------------------------
-
     def _stored(self, idempotency_key: str) -> sqlite3.Row | None:
         with self._lock:
             return self._connection.execute(
                 "SELECT * FROM world_v2_perception_dispatch WHERE idempotency_key=?",
                 (idempotency_key,),
             ).fetchone()
-
     @staticmethod
     def _tuple(row: sqlite3.Row) -> tuple[str, str, str, int, datetime]:
         return (
@@ -456,11 +388,7 @@ class SQLiteDurableVisionPerceptionTransport:
             int(row["cost"]),
             datetime.fromisoformat(row["received_at"]),
         )
-
-
 def _token_count(source: object, key: str) -> int:
     value = source.get(key) if isinstance(source, dict) else None
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
-
-
 __all__ = ["SQLiteDurableVisionPerceptionTransport"]

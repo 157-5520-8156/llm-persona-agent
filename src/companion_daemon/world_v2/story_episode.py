@@ -1,10 +1,6 @@
-"""Authored episode membership, not another source of lived facts or decisions."""
 from __future__ import annotations
-
 from pydantic import Field, model_validator
 from .schema_core import FrozenModel
-
-
 class StoryEpisode(FrozenModel):
     contract: str = Field(default='story-episode.1', pattern=r'^story-episode\.1$')
     episode_ref: str = Field(pattern=r'^story-episode:[a-z0-9][a-z0-9._-]*$', max_length=180)
@@ -13,7 +9,6 @@ class StoryEpisode(FrozenModel):
     predecessor_hash: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$', exclude_if=lambda v: v is None)
     record_refs: tuple[str, ...] = Field(min_length=1, max_length=128,
         description='Authored process order. Does not assert exact dates or make any record readable.')
-
     @model_validator(mode='after')
     def explicit_revision_and_members(self):
         if (self.revision == 1) != (self.predecessor_hash is None):
@@ -22,8 +17,6 @@ class StoryEpisode(FrozenModel):
                 not ref.startswith('prehistory-record:') for ref in self.record_refs):
             raise ValueError('episode members must be distinct historical record references')
         return self
-
-
 def validate_episode_basis(episodes, prior_episodes):
     from .character_prehistory import digest
     latest = {}
@@ -38,19 +31,12 @@ def validate_episode_basis(episodes, prior_episodes):
                 raise ValueError('episode predecessor is unavailable')
         elif episode.revision != old.revision + 1 or episode.predecessor_hash != digest(old):
             raise ValueError('episode revision does not extend the accepted predecessor')
-
-
 from .prehistory_story import StoryRelationAuthority  # noqa: E402
-
-
 class EpisodeMembershipReading(FrozenModel):
     episode_ref: str = Field(pattern=r'^story-episode-view:[0-9a-f]{64}$')
     position: int = Field(ge=0, description='Order among currently readable members, never archive count.')
     authority: StoryRelationAuthority
-
-
 def readable_episode_memberships(*, archives, actor_ref, world_id, visible_record_ids):
-    """Only opaque navigation and currently readable members leave the archive."""
     from .character_prehistory import digest
     latest = {}
     for archive in archives:
@@ -72,24 +58,17 @@ def readable_episode_memberships(*, archives, actor_ref, world_id, visible_recor
             result.setdefault(ref, []).append(EpisodeMembershipReading(
                 episode_ref=view_ref, position=position, authority=authority))
     return {ref: tuple(sorted(items, key=lambda i: i.episode_ref)) for ref, items in result.items()}
-
-
 from typing import Literal  # noqa: E402
-
-
 class EpisodeWindowRequest(FrozenModel):
     episode_ref: str = Field(pattern=r'^story-episode-view:[0-9a-f]{64}$')
     mode: Literal['overview', 'detail'] = 'detail'
     after_record_ref: str | None = Field(default=None, pattern=r'^prehistory-record:[a-z0-9][a-z0-9._-]*$',
         exclude_if=lambda v: v is None)
-
     @model_validator(mode='after')
     def continuation_is_detail(self):
         if self.mode == 'overview' and self.after_record_ref is not None:
             raise ValueError('episode overview cannot use a detail continuation')
         return self
-
-
 def select_episode_page(*, eligible_rows, ranked, request, limit, index_version):
     from .recall_index import RecallHit, _canonical_json, RECALL_STORY_MODEL_READING_MAX_BYTES, RECALL_STORY_RESULT_MAX_BYTES
     from .recall_model_reading import interior_recall_item
@@ -112,13 +91,9 @@ def select_episode_page(*, eligible_rows, ranked, request, limit, index_version)
         ordered = ordered[ordered.index(request.after_record_ref) + 1:]
     count = min(6, limit)
     if request.mode == 'overview' and len(ordered) > count:
-        # Representative source entries only; no generated summary or claim
-        # that intermediate events did not happen.
         indices = [round(i * (len(ordered)-1) / (count-1)) for i in range(count)] if count > 1 else [0]
         ordered = [ordered[i] for i in indices]
     if request.mode == 'overview' and len(ordered) > 1:
-        # Reserve readable temporal extent before filling the middle. A byte
-        # limit must not turn an overview into only the beginning of a period.
         ordered = [ordered[0], ordered[-1], *ordered[1:-1]]
     selected = []
     for ref in ordered:

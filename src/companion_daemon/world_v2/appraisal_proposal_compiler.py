@@ -1,17 +1,8 @@
-"""Compile an audited generic appraisal decision into a typed Appraisal candidate.
-
-The compiler is deliberately the only bridge between a model's generic
-``appraisal_transition`` and the source-bound Appraisal acceptance lane.  It
-does not accept a proposal, interpret an uncommitted message, or call a model.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime, timedelta
 import hashlib
 import json
 from typing import Literal
-
 from .appraisal_acceptance_runtime import appraisal_mutation_event_id
 from .appraisal_events import AppraisalAcceptedPayload, appraisal_mutation_hash
 from .appraisal_source_identity import conversation_source_cluster_ref
@@ -32,13 +23,7 @@ from .schemas import (
     ProjectionCursor,
     WorldEvent,
 )
-
-
 _CONTRACT = "appraisal-proposal-compiler.1"
-# How long an unexpired reading stays available when she names no expiry.  The
-# reflection scheduler revisits a live wound on a 1h/3h/12h/24h rhythm, so a
-# shorter default would kill every wound before its second visit and make
-# "it keeps coming back to me" unreachable no matter what she chose.
 DEFAULT_APPRAISAL_WINDOW = timedelta(hours=48)
 _POLICY_REFS = ("policy:appraisal-v1",)
 _MATRIX_VERSION = "appraisal-matrix.2"
@@ -53,22 +38,14 @@ _EVIDENCE_TYPE_BY_KIND = {
     "observed_message": "observed_message",
     "active_plan": "active_plan",
 }
-
-
 def _canonical(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(_canonical(value).encode()).hexdigest()
-
-
 class AppraisalProposalCompilerError(ValueError):
     def __init__(self, code: str) -> None:
         self.code = f"appraisal_proposal_compiler.{code}"
         super().__init__(self.code)
-
-
 class AppraisalProposalCompilation(FrozenModel):
     status: Literal["no_change", "candidate_recorded"]
     source_proposal_id: str
@@ -76,30 +53,16 @@ class AppraisalProposalCompilation(FrozenModel):
     typed_proposal_id: str | None = None
     commit: CommitResult | None = None
     acceptance_cursor: ProjectionCursor | None = None
-
-
 class AppraisalProposalCompiler:
-    """Deep compiler for the source-bound ``activate`` Appraisal lane.
-
-    The public interface is intentionally one method.  It verifies generic
-    proposal authority at an exact cursor, derives all IDs and source bindings
-    internally, and records one deliberation-only typed candidate.  Acceptance
-    remains exclusively owned by :class:`AppraisalAcceptanceRuntime`.
-    """
-
     def __init__(self, *, ledger: LedgerPort, world_appraisal_subject_ref: str | None = None) -> None:
         if world_appraisal_subject_ref is not None and not world_appraisal_subject_ref:
             raise ValueError("world appraisal subject must not be empty")
         self._ledger = ledger
         self._reader = DecisionProposalAuthorityReader(ledger=ledger)
         self._world_appraisal_subject_ref = world_appraisal_subject_ref
-
     @property
     def ledger(self) -> LedgerPort:
-        """The immutable composition dependency shared with Acceptance."""
-
         return self._ledger
-
     def record(
         self, *, world_id: str, cursor: ProjectionCursor, proposal_id: str
     ) -> AppraisalProposalCompilation:
@@ -111,7 +74,6 @@ class AppraisalProposalCompiler:
             commit_cursor=cursor,
             identity_world_revision=None,
         )
-
     def record_rebased(
         self,
         *,
@@ -120,13 +82,6 @@ class AppraisalProposalCompiler:
         current_cursor: ProjectionCursor,
         proposal_id: str,
     ) -> AppraisalProposalCompilation:
-        """Compile the same audited Appraisal after its Expression settled.
-
-        The generic role decision is authenticated only at ``audit_cursor``.
-        The current cursor is authority solely for deterministic compilation,
-        and the source interaction trigger must still be claimed there.
-        """
-
         if (
             current_cursor.ledger_sequence < audit_cursor.ledger_sequence
             or current_cursor.world_revision < audit_cursor.world_revision
@@ -174,7 +129,6 @@ class AppraisalProposalCompiler:
             identity_world_revision=current_cursor.world_revision,
             projection=projection,
         )
-
     def _record_authority(
         self,
         *,
@@ -237,7 +191,6 @@ class AppraisalProposalCompiler:
                 ledger_sequence=commit.ledger_sequence,
             ),
         )
-
     def _existing_rebased_candidate(
         self,
         *,
@@ -302,7 +255,6 @@ class AppraisalProposalCompiler:
             else current_cursor
         )
         return candidate, commit, acceptance_cursor
-
     def _compile_activate(
         self,
         *,
@@ -312,8 +264,6 @@ class AppraisalProposalCompiler:
         source_event: WorldEvent,
         identity_world_revision: int | None = None,
     ):
-        """Bind one appraisal candidate to its exact claimed stimulus trigger."""
-
         if str(authority.proposal.proposal_id).startswith("proposal:proactive:"):
             trigger = next(
                 (
@@ -327,8 +277,6 @@ class AppraisalProposalCompiler:
             )
             if trigger is None:
                 raise AppraisalProposalCompilerError("source_trigger_not_claimed")
-            # Proactive evidence is the source event itself, not the
-            # inbound interaction-appraisal observation_id.
             source_evidence_ref = source_event.event_id
             source_evidence_type = "committed_world_event"
             subject_ref = (
@@ -395,8 +343,6 @@ class AppraisalProposalCompiler:
                 raise AppraisalProposalCompilerError("source_trigger_not_claimed")
             source_evidence_ref = source_event.event_id
             source_evidence_type = "committed_world_event"
-            # A silence appraisal is about her own unanswered message, so the
-            # companion is the appraised subject, mirroring the world lane.
             subject_ref = self._companion_subject(projection)
             source_cluster_ref = "silence:" + _digest({"event": source_event.event_id})
         elif source_event.event_type == "ActivityAbandoned":
@@ -417,8 +363,6 @@ class AppraisalProposalCompiler:
                 raise AppraisalProposalCompilerError("source_trigger_not_claimed")
             source_evidence_ref = source_event.event_id
             source_evidence_type = "committed_world_event"
-            # A disrupted plan is her own lived-world loss, so the companion
-            # is the appraised subject, mirroring the silence lane.
             subject_ref = self._companion_subject(projection)
             source_cluster_ref = "plan-disruption:" + _digest({"event": source_event.event_id})
         elif source_event.event_type == "PerceptionResultAccepted":
@@ -463,14 +407,6 @@ class AppraisalProposalCompiler:
                 {"event": source_event.event_id, "request": request.request_id}
             )
         elif source_event.event_type == "AppraisalAccepted":
-            # A reflection is a new, role-authored interpretation of an
-            # already accepted appraisal.  It is intentionally a distinct
-            # source kind from the original observation/world occurrence:
-            # the reflection trigger is claimed by the world-stimulus lane,
-            # and the accepted appraisal remains the only evidence exposed to
-            # this compiler.  Treating it as unsupported used to leave every
-            # reflection trigger stuck after the role had already authored a
-            # valid decision.
             accepted = AppraisalAcceptedPayload.model_validate_json(
                 source_event.payload_json
             )
@@ -507,7 +443,6 @@ class AppraisalProposalCompiler:
             source_cluster_ref=source_cluster_ref,
             identity_world_revision=identity_world_revision,
         )
-
     def _compile_bound_activate(
         self,
         *,
@@ -598,29 +533,18 @@ class AppraisalProposalCompiler:
                 "payload_json": _canonical(mutation),
             },
         )
-
     @staticmethod
     def _source_cluster(observation: Observation) -> str:
         return conversation_source_cluster_ref(
             actor_ref=observation.actor, channel=observation.channel,
         )
-
     def _companion_subject(self, projection) -> str:
         if self._world_appraisal_subject_ref is not None:
             return self._world_appraisal_subject_ref
         if projection.character_core is None:
             raise AppraisalProposalCompilerError("companion_subject_unavailable")
         return projection.character_core.actor_ref
-
     def _settled_world_subject(self, *, projection, source_event: WorldEvent) -> str:
-        """Resolve the person actually implicated by one settled occurrence.
-
-        A world occurrence with one exact NPC participant is about that NPC
-        for relationship/appraisal purposes.  Multiple NPCs are deliberately
-        not guessed apart; an explicit composition override or the companion
-        subject keeps that ambiguous event from contaminating every NPC.
-        """
-
         if self._world_appraisal_subject_ref is not None:
             return self._world_appraisal_subject_ref
         payload = WorldOccurrenceSettledPayload.model_validate_json(
@@ -644,7 +568,6 @@ class AppraisalProposalCompiler:
         if len(npc_refs) == 1:
             return npc_refs[0]
         return self._companion_subject(projection)
-
     @staticmethod
     def _expiry(*, raw: dict[str, object], at):
         expiry = raw["expiry"]
@@ -656,13 +579,8 @@ class AppraisalProposalCompiler:
             except ValueError as exc:
                 raise AppraisalProposalCompilerError("expiry_invalid") from exc
         if expiry <= at:
-            # Models frequently emit a stale/current-moment expiry despite the
-            # future-only contract; treat it as the default window instead of
-            # failing the whole appraisal (a technical failure is never a
-            # character no-change).
             return at + DEFAULT_APPRAISAL_WINDOW
         return expiry
-
     @staticmethod
     def _severity(value: int) -> str:
         if value <= 2_500:
@@ -672,7 +590,6 @@ class AppraisalProposalCompiler:
         if value <= 8_500:
             return "high"
         return "acute"
-
     def _hypotheses(self, *, raw: dict[str, object], identity: str):
         attribution = raw["attribution"]
         if attribution not in _ALLOWED_ATTRIBUTIONS:
@@ -707,7 +624,6 @@ class AppraisalProposalCompiler:
             )
             for index, item in enumerate(candidates)
         )
-
     def _evidence(self, *, proposal, refs: tuple[str, ...]) -> tuple[EvidenceRef, ...]:
         by_id = {item.ref_id: item for item in proposal.evidence_refs}
         if not refs or len(set(refs)) != len(refs) or any(ref not in by_id for ref in refs):
@@ -728,13 +644,11 @@ class AppraisalProposalCompiler:
                 )
             )
         return tuple(result)
-
     def _event(self, event_id: str) -> WorldEvent:
         located = self._ledger.lookup_event_commit(event_id)
         if located is None:
             raise AppraisalProposalCompilerError("source_event_missing")
         return located[0]
-
     @staticmethod
     def _observation(event: WorldEvent) -> Observation:
         if event.event_type != "ObservationRecorded":
@@ -743,7 +657,6 @@ class AppraisalProposalCompiler:
             return Observation.model_validate_json(event.payload_json)
         except ValueError as exc:
             raise AppraisalProposalCompilerError("trigger_observation_invalid") from exc
-
     def _proposal_event(
         self,
         *,
@@ -774,8 +687,6 @@ class AppraisalProposalCompiler:
             idempotency_key=identity,
             payload=payload,
         )
-
-
 __all__ = [
     "DEFAULT_APPRAISAL_WINDOW",
     "AppraisalProposalCompilation",

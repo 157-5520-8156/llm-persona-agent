@@ -1,28 +1,10 @@
-"""Closed structural view of one CharacterInterior inbound decision.
-
-The broad ``DecisionProposal`` envelope is not generic mutation authority.
-Ordinary inbound cognition may carry at most one ExpressionPlan, one
-Appraisal, the Affect exactly derived from that Appraisal, and one optional
-candidate for each installed role-authored semantic authority. This helper is
-shared by proposal grammar, specialized acceptance, and replay validation so
-those boundaries cannot silently disagree about the unified shape.
-"""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
-
 from .proposal_envelope import DecisionProposal, TypedChange
-
-
 class UnifiedInboundDecisionError(ValueError):
-    """The proposal is valid JSON/schema but not the closed inbound shape."""
-
     def __init__(self, code: str) -> None:
         self.code = code
         super().__init__(code)
-
-
 @dataclass(frozen=True, slots=True)
 class UnifiedInboundDecisionShape:
     expression: TypedChange | None
@@ -33,13 +15,9 @@ class UnifiedInboundDecisionShape:
     interaction_act: TypedChange | None
     life_intent: TypedChange | None
     plan_response: TypedChange | None
-
-
 def inspect_unified_inbound_decision(
     proposal: DecisionProposal,
 ) -> UnifiedInboundDecisionShape:
-    """Return exact typed components or fail closed on every other mutation."""
-
     expressions: list[TypedChange] = []
     appraisals: list[TypedChange] = []
     affects: list[TypedChange] = []
@@ -78,7 +56,6 @@ def inspect_unified_inbound_decision(
             life_intents.append(change)
         else:
             raise UnifiedInboundDecisionError("change_not_reachable")
-
     if len(plan_responses)>1 or (plan_responses and life_intents):
         raise UnifiedInboundDecisionError("plan_response_count_invalid")
     if len(life_intents) > 1:
@@ -95,7 +72,6 @@ def inspect_unified_inbound_decision(
         raise UnifiedInboundDecisionError("relationship_commitment_count_invalid")
     if len(interaction_acts) > 1:
         raise UnifiedInboundDecisionError("interaction_act_count_invalid")
-
     expression = expressions[0] if expressions else None
     appraisal = appraisals[0] if appraisals else None
     affect = affects[0] if affects else None
@@ -114,7 +90,6 @@ def inspect_unified_inbound_decision(
             raise UnifiedInboundDecisionError("affect_appraisal_binding_invalid")
     elif proposal.affect_decision != "no_change":
         raise UnifiedInboundDecisionError("affect_decision_invalid")
-
     if relationship_commitment is not None and expression is None:
         raise UnifiedInboundDecisionError("relationship_commitment_without_expression")
     if interaction_act is not None:
@@ -143,7 +118,6 @@ def inspect_unified_inbound_decision(
             and expression is None
         ):
             raise UnifiedInboundDecisionError("interaction_act_without_expression")
-
     if expression is None:
         if proposal.action_intents:
             raise UnifiedInboundDecisionError("action_without_expression")
@@ -154,7 +128,6 @@ def inspect_unified_inbound_decision(
         for intent in proposal.action_intents
     ):
         raise UnifiedInboundDecisionError("action_expression_binding_invalid")
-
     return UnifiedInboundDecisionShape(
         expression=expression,
         appraisal=appraisal,
@@ -165,8 +138,6 @@ def inspect_unified_inbound_decision(
         life_intent=life_intents[0] if life_intents else None,
         plan_response=plan_responses[0] if plan_responses else None,
     )
-
-
 __all__ = [
     "UnifiedInboundDecisionError",
     "UnifiedInboundDecisionShape",

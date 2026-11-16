@@ -1,15 +1,10 @@
-"""Stable Phase-1 contracts for external-world signal acquisition."""
-
 from __future__ import annotations
-
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, Literal, Protocol
 from urllib.parse import urlsplit
-
 from pydantic import Field, model_validator
-
 from ..external_perception_events import (
     ExternalPerceptionLiveDelivery,
     FrozenExternalSignalSnapshot,
@@ -17,21 +12,11 @@ from ..external_perception_events import (
 from ..proposal_audit_schemas import ModelResultRecordedPayload
 from ..schema_core import FrozenModel
 from ..schemas import ProjectionCursor
-
-
 MAX_EVIDENCE_BYTES = 2_000_000
 BoundedSignalText = Annotated[str, Field(min_length=1, max_length=256)]
-
-
 class SourceCursor(FrozenModel):
-    """Opaque provider checkpoint; the Hub never interprets its value."""
-
     opaque_value: str = Field(min_length=1, max_length=4_096)
-
-
 class ExternalSignalPlace(FrozenModel):
-    """Source-reported place scope; never inferred from private user location."""
-
     geometry_kind: Literal["point", "region_ref"]
     source_place_ref: str = Field(min_length=1, max_length=1_024)
     label: str | None = Field(default=None, max_length=512)
@@ -39,7 +24,6 @@ class ExternalSignalPlace(FrozenModel):
     longitude: float | None = Field(default=None, ge=-180, le=180)
     radius_meters: int | None = Field(default=None, gt=0, le=1_000_000)
     source_provided_certainty: str | None = Field(default=None, max_length=256)
-
     @model_validator(mode="after")
     def geometry_matches_kind(self) -> ExternalSignalPlace:
         has_coordinates = self.latitude is not None or self.longitude is not None
@@ -49,11 +33,7 @@ class ExternalSignalPlace(FrozenModel):
         elif has_coordinates or self.radius_meters is not None:
             raise ValueError("source region reference cannot smuggle point geometry")
         return self
-
-
 class ExternalSignalSourceItem(FrozenModel):
-    """One source-reported item before the Hub assigns an immutable revision."""
-
     upstream_item_id: str = Field(min_length=1, max_length=1_024)
     gateway_ref: str = Field(min_length=1, max_length=1_024)
     upstream_publisher_ref: str = Field(min_length=1, max_length=1_024)
@@ -62,9 +42,6 @@ class ExternalSignalSourceItem(FrozenModel):
     licensed_summary: str = Field(default="", max_length=8_000)
     canonical_url: str | None = Field(default=None, max_length=4_096)
     occurred_at: datetime | None = None
-    # Some ranking feeds expose only the gateway observation time. Keeping
-    # this nullable prevents the adapter from forging a publication time;
-    # downstream evidence carries the independently recorded observation time.
     published_at: datetime | None = None
     updated_at: datetime | None = None
     expires_at: datetime | None = None
@@ -72,7 +49,6 @@ class ExternalSignalSourceItem(FrozenModel):
     entities: tuple[BoundedSignalText, ...] = Field(default=(), max_length=64)
     source_provided_certainty: str | None = Field(default=None, max_length=256)
     place_scope: ExternalSignalPlace | None = None
-
     @model_validator(mode="after")
     def temporal_order_is_coherent(self) -> ExternalSignalSourceItem:
         for value in (
@@ -107,11 +83,7 @@ class ExternalSignalSourceItem(FrozenModel):
             ):
                 raise ValueError("source canonical URL is unsafe")
         return self
-
-
 class ExternalSignalSourcePage(FrozenModel):
-    """One atomically persisted source response and its normalized item reports."""
-
     evidence_media_type: str = Field(min_length=1, max_length=256)
     evidence_bytes: bytes
     next_cursor: SourceCursor | None = None
@@ -119,7 +91,6 @@ class ExternalSignalSourcePage(FrozenModel):
     parser_rejected_item_count: int = Field(default=0, ge=0, le=500)
     parser_failure_codes: tuple[BoundedSignalText, ...] = Field(default=(), max_length=32)
     not_modified: bool = False
-
     @model_validator(mode="after")
     def evidence_shape_is_bounded(self) -> ExternalSignalSourcePage:
         if len(self.evidence_bytes) > MAX_EVIDENCE_BYTES:
@@ -136,13 +107,8 @@ class ExternalSignalSourcePage(FrozenModel):
         if bool(self.parser_rejected_item_count) != bool(self.parser_failure_codes):
             raise ValueError("parser rejection count and failure codes must agree")
         return self
-
-
 class ExternalSignalSourcePort(Protocol):
-    """True-external source seam used by pull and recorded adapters."""
-
     source_id: str
-
     async def fetch(
         self,
         *,
@@ -151,20 +117,11 @@ class ExternalSignalSourcePort(Protocol):
         deadline_at: datetime,
         limit: int,
     ) -> ExternalSignalSourcePage: ...
-
-
 class ExternalSignalEmbedding(Protocol):
-    """Independent background embedding seam; it has no chat-runtime lease."""
-
     version: str
     dimensions: int
-
     def embed(self, texts: tuple[str, ...]) -> tuple[tuple[float, ...], ...]: ...
-
-
 class ExternalSignalSourceFailure(RuntimeError):
-    """Typed technical source failure; never equivalent to no new evidence."""
-
     def __init__(
         self,
         failure_code: str,
@@ -178,11 +135,7 @@ class ExternalSignalSourceFailure(RuntimeError):
         super().__init__(failure_code)
         self.failure_code = failure_code
         self.retry_after_seconds = retry_after_seconds
-
-
 class SourcePolicyRevision(FrozenModel):
-    """Audited usage rights pinned to every acquired source revision."""
-
     policy_revision: str = Field(min_length=1, max_length=256)
     may_fetch: bool
     may_cache_raw: bool
@@ -194,12 +147,8 @@ class SourcePolicyRevision(FrozenModel):
     maximum_raw_retention_seconds: int = Field(gt=0)
     maximum_signal_retention_seconds: int = Field(gt=0)
     maximum_normalized_retention_seconds: int = Field(gt=0)
-
-
 @dataclass(frozen=True, slots=True)
 class SourceProfile:
-    """Deployment-owned acquisition and retention limits for one source Adapter."""
-
     adapter: ExternalSignalSourcePort
     policy: SourcePolicyRevision
     poll_interval_seconds: int
@@ -208,7 +157,6 @@ class SourceProfile:
     normalized_retention_seconds: int | None = None
     fetch_deadline_seconds: int = 20
     page_limit: int = 200
-
     def __post_init__(self) -> None:
         if not self.adapter.source_id or len(self.adapter.source_id) > 512:
             raise ValueError("external signal source id is invalid")
@@ -242,34 +190,21 @@ class SourceProfile:
             > self.policy.maximum_normalized_retention_seconds
         ):
             raise ValueError("external signal normalized retention exceeds source policy")
-
     @property
     def effective_normalized_retention_seconds(self) -> int:
         return self.normalized_retention_seconds or self.signal_ttl_seconds
-
-
 class SourceBoundAttentionContextItem(FrozenModel):
-    """One current character-context item with exact World-side provenance."""
-
     context_ref: str = Field(min_length=1, max_length=1_024)
     context_kind: str = Field(min_length=1, max_length=128)
     text: str = Field(min_length=1, max_length=32_768)
     source_refs: tuple[BoundedSignalText, ...] = Field(min_length=1, max_length=32)
-
-
 class PerceptionChannelProof(FrozenModel):
-    """A current capability proving access, never attention or prior use."""
-
     channel_ref: str = Field(min_length=1, max_length=1_024)
     channel_kind: str = Field(min_length=1, max_length=128)
     evidence_refs: tuple[BoundedSignalText, ...] = Field(min_length=1, max_length=32)
     accessible_source_ids: tuple[BoundedSignalText, ...] = Field(min_length=1, max_length=64)
     valid_until: datetime
-
-
 class CharacterAttentionContext(FrozenModel):
-    """Source-bound current context frozen by a World-facing read-only port."""
-
     world_id: str = Field(min_length=1, max_length=512)
     actor_ref: str = Field(min_length=1, max_length=512)
     pinned_world_cursor: str = Field(min_length=1, max_length=1_024)
@@ -277,7 +212,6 @@ class CharacterAttentionContext(FrozenModel):
     situation: tuple[SourceBoundAttentionContextItem, ...] = Field(max_length=32)
     relevant_context: tuple[SourceBoundAttentionContextItem, ...] = Field(max_length=64)
     available_channels: tuple[PerceptionChannelProof, ...] = Field(max_length=32)
-
     @model_validator(mode="after")
     def refs_are_unambiguous(self) -> CharacterAttentionContext:
         context_refs = tuple(item.context_ref for item in (*self.situation, *self.relevant_context))
@@ -289,11 +223,7 @@ class CharacterAttentionContext(FrozenModel):
         if self.world_logical_time.tzinfo is None or self.world_logical_time.utcoffset() is None:
             raise ValueError("attention context logical time must be timezone-aware")
         return self
-
-
 class LicensedEvidenceView(FrozenModel):
-    """Exact licensed, untrusted source material shown as data to the model."""
-
     signal_revision_ref: str = Field(min_length=1, max_length=1_024)
     content_trust: Literal["untrusted_external_evidence"] = "untrusted_external_evidence"
     source_id: str = Field(min_length=1, max_length=512)
@@ -308,7 +238,6 @@ class LicensedEvidenceView(FrozenModel):
     expires_at: datetime
     source_provided_certainty: str | None = Field(default=None, max_length=256)
     place_scope: ExternalSignalPlace | None = None
-
     @model_validator(mode="after")
     def evidence_time_is_explicit(self) -> LicensedEvidenceView:
         if self.published_at is None and self.observed_at is None:
@@ -317,23 +246,15 @@ class LicensedEvidenceView(FrozenModel):
             if value is not None and (value.tzinfo is None or value.utcoffset() is None):
                 raise ValueError("external evidence times must be timezone-aware")
         return self
-
-
 class CorrectionEdge(FrozenModel):
     correction_revision_ref: str = Field(min_length=1, max_length=1_024)
     corrected_revision_ref: str = Field(min_length=1, max_length=1_024)
-
-
 class SourceDisagreement(FrozenModel):
-    """Structural conflict evidence; it deliberately carries no system verdict."""
-
     signal_revision_refs: tuple[BoundedSignalText, ...] = Field(min_length=2, max_length=32)
     differing_fields: tuple[Literal["headline", "licensed_summary", "certainty"], ...] = Field(
         min_length=1,
         max_length=3,
     )
-
-
 class PerceptionDossier(FrozenModel):
     candidate_ref: str = Field(min_length=1, max_length=1_024)
     exact_signal_revisions: tuple[BoundedSignalText, ...] = Field(min_length=1, max_length=32)
@@ -342,11 +263,7 @@ class PerceptionDossier(FrozenModel):
     accessible_channels: tuple[PerceptionChannelProof, ...] = Field(min_length=1, max_length=32)
     model_visible_material: tuple[LicensedEvidenceView, ...] = Field(min_length=1, max_length=32)
     evidence_digest: str = Field(min_length=64, max_length=64)
-
-
 class PerceptionWindow(FrozenModel):
-    """Frozen source packet offered to one shadow character-attention attempt."""
-
     window_id: str = Field(min_length=1, max_length=256)
     attention_attempt_id: str = Field(min_length=1, max_length=256)
     opportunity_id: str = Field(min_length=1, max_length=256)
@@ -361,7 +278,6 @@ class PerceptionWindow(FrozenModel):
     candidates: tuple[PerceptionDossier, ...] = Field(min_length=1, max_length=16)
     candidate_set_hash: str = Field(min_length=64, max_length=64)
     exposure_draw_ref: str = Field(min_length=1, max_length=256)
-
     @model_validator(mode="after")
     def window_identity_is_coherent(self) -> PerceptionWindow:
         if self.expires_at <= self.generated_at:
@@ -370,8 +286,6 @@ class PerceptionWindow(FrozenModel):
         if len(candidate_refs) != len(set(candidate_refs)):
             raise ValueError("perception window candidate refs must be unique")
         return self
-
-
 class CharacterAttentionSelection(FrozenModel):
     candidate_ref: str = Field(min_length=1, max_length=1_024)
     exact_signal_revision_refs: tuple[BoundedSignalText, ...] = Field(
@@ -382,14 +296,8 @@ class CharacterAttentionSelection(FrozenModel):
     subjective_summary: str = Field(min_length=1, max_length=8_000)
     epistemic_notes: str = Field(default="", max_length=4_000)
     attended_context_refs: tuple[BoundedSignalText, ...] = Field(default=(), max_length=64)
-
-
 class CharacterAttentionResult(FrozenModel):
-    """Character-authored attention; an empty tuple is an explicit model choice."""
-
     selections: tuple[CharacterAttentionSelection, ...] = Field(max_length=16)
-
-
 class CharacterAttentionRequest(FrozenModel):
     attention_attempt_id: str = Field(min_length=1, max_length=256)
     retry_ordinal: int = Field(ge=0)
@@ -398,7 +306,6 @@ class CharacterAttentionRequest(FrozenModel):
     current_context: CharacterAttentionContext
     validation_failure_codes: tuple[BoundedSignalText, ...] = Field(default=(), max_length=32)
     rejected_result_json: str | None = Field(default=None, max_length=65_536)
-
     @model_validator(mode="after")
     def reselection_fields_are_coherent(self) -> CharacterAttentionRequest:
         if self.attention_attempt_id != self.window.attention_attempt_id:
@@ -410,8 +317,6 @@ class CharacterAttentionRequest(FrozenModel):
         if self.selection_ordinal == 1 and not self.validation_failure_codes:
             raise ValueError("attention reselection requires exact validation failures")
         return self
-
-
 class CharacterAttentionContextPort(Protocol):
     async def freeze_attention_context(
         self,
@@ -420,28 +325,17 @@ class CharacterAttentionContextPort(Protocol):
         actor_ref: str,
         observed_at: datetime,
     ) -> CharacterAttentionContext: ...
-
-
 class CharacterAttentionModelPort(Protocol):
     model_id: str
-
     async def consider_attention(self, request: CharacterAttentionRequest) -> object: ...
-
-
 class CharacterAttentionTechnicalFailure(RuntimeError):
-    """Typed provider failure; never translated into a character choosing none."""
-
     def __init__(self, failure_code: str) -> None:
         if not failure_code or len(failure_code) > 128:
             raise ValueError("character attention failure code is invalid")
         super().__init__(failure_code)
         self.failure_code = failure_code
-
-
 @dataclass(frozen=True, slots=True)
 class ShadowAttentionRuntime:
-    """Explicit shadow-only capability bundle; it has no World writer."""
-
     world_id: str
     actor_ref: str
     attention_policy_revision: str
@@ -455,7 +349,6 @@ class ShadowAttentionRuntime:
     model_timeout_seconds: int = 120
     max_candidate_dossiers: int = 12
     attempt_retention_seconds: int = 604_800
-
     def __post_init__(self) -> None:
         for value, label in (
             (self.world_id, "world id"),
@@ -481,11 +374,7 @@ class ShadowAttentionRuntime:
                 raise ValueError(f"shadow attention {label} must be positive")
         if self.max_candidate_dossiers > 16:
             raise ValueError("shadow attention candidate limit exceeds the contract")
-
-
 class LiveCharacterAttentionContext(FrozenModel):
-    """World context pinned to the complete CAS cursor for a fresh live attempt."""
-
     world_id: str = Field(min_length=1, max_length=512)
     actor_ref: str = Field(min_length=1, max_length=512)
     pinned_world_cursor: ProjectionCursor
@@ -493,7 +382,6 @@ class LiveCharacterAttentionContext(FrozenModel):
     situation: tuple[SourceBoundAttentionContextItem, ...] = Field(max_length=32)
     relevant_context: tuple[SourceBoundAttentionContextItem, ...] = Field(max_length=64)
     available_channels: tuple[PerceptionChannelProof, ...] = Field(max_length=32)
-
     @model_validator(mode="after")
     def refs_and_time_are_closed(self) -> LiveCharacterAttentionContext:
         if self.world_logical_time.tzinfo is None or self.world_logical_time.utcoffset() is None:
@@ -505,11 +393,7 @@ class LiveCharacterAttentionContext(FrozenModel):
         if len(channel_refs) != len(set(channel_refs)):
             raise ValueError("perception channel refs must be unique")
         return self
-
-
 class LivePerceptionWindow(FrozenModel):
-    """Fresh live window; no shadow attempt can be promoted into this identity."""
-
     window_id: str = Field(min_length=1, max_length=256)
     attention_attempt_id: str = Field(min_length=1, max_length=256)
     opportunity_id: str = Field(min_length=1, max_length=256)
@@ -525,7 +409,6 @@ class LivePerceptionWindow(FrozenModel):
     durable_snapshots: tuple[FrozenExternalSignalSnapshot, ...] = Field(min_length=1, max_length=64)
     candidate_set_hash: str = Field(min_length=64, max_length=64)
     exposure_draw_ref: str = Field(min_length=1, max_length=256)
-
     @model_validator(mode="after")
     def live_window_is_closed(self) -> LivePerceptionWindow:
         if not self.deployment_mode_revision.startswith("live:"):
@@ -551,27 +434,13 @@ class LivePerceptionWindow(FrozenModel):
         ):
             raise ValueError("live window contains evidence not licensed for durable exposure")
         return self
-
-
 class LiveCharacterAttentionSelection(CharacterAttentionSelection):
-    """Character-authored encounter plus the privacy reading used downstream."""
-
     privacy_class: Literal["public", "shareable", "personal", "private", "withhold"]
-
-
 class LiveCharacterAttentionResult(FrozenModel):
-    """A live model may notice zero or many offered candidates."""
-
     selections: tuple[LiveCharacterAttentionSelection, ...] = Field(max_length=12)
-
-
 class AuditedLiveCharacterAttentionResult(FrozenModel):
-    """Exact character decision paired with its immutable provider/model audit."""
-
     decision: LiveCharacterAttentionResult
     model_result: ModelResultRecordedPayload
-
-
 class LiveCharacterAttentionRequest(FrozenModel):
     attention_attempt_id: str = Field(min_length=1, max_length=256)
     retry_ordinal: int = Field(ge=0)
@@ -580,7 +449,6 @@ class LiveCharacterAttentionRequest(FrozenModel):
     current_context: LiveCharacterAttentionContext
     validation_failure_codes: tuple[BoundedSignalText, ...] = Field(default=(), max_length=32)
     rejected_result_json: str | None = Field(default=None, max_length=65_536)
-
     @model_validator(mode="after")
     def request_is_pinned_and_reselection_is_bounded(self) -> LiveCharacterAttentionRequest:
         if self.attention_attempt_id != self.window.attention_attempt_id:
@@ -594,8 +462,6 @@ class LiveCharacterAttentionRequest(FrozenModel):
         if self.selection_ordinal == 1 and not self.validation_failure_codes:
             raise ValueError("attention reselection requires exact validation failures")
         return self
-
-
 class LiveCharacterAttentionContextPort(Protocol):
     async def freeze_attention_context(
         self,
@@ -604,24 +470,15 @@ class LiveCharacterAttentionContextPort(Protocol):
         actor_ref: str,
         observed_at: datetime,
     ) -> LiveCharacterAttentionContext: ...
-
-
 class LiveCharacterAttentionModelPort(Protocol):
     model_id: str
-
     async def consider_attention(self, request: LiveCharacterAttentionRequest) -> object: ...
-
-
 class ExternalPerceptionAcceptancePort(Protocol):
     async def accept_external_perception(
         self, delivery: ExternalPerceptionLiveDelivery
     ) -> object: ...
-
-
 @dataclass(frozen=True, slots=True)
 class LiveAttentionRuntime:
-    """Explicit live-only bundle; it cannot reuse a shadow attempt identity."""
-
     world_id: str
     actor_ref: str
     attention_policy_revision: str
@@ -636,7 +493,6 @@ class LiveAttentionRuntime:
     model_timeout_seconds: int = 120
     max_candidate_dossiers: int = 12
     attempt_retention_seconds: int = 604_800
-
     def __post_init__(self) -> None:
         for value, label in (
             (self.world_id, "world id"),
@@ -664,8 +520,6 @@ class LiveAttentionRuntime:
                 raise ValueError(f"live attention {label} must be positive")
         if self.max_candidate_dossiers > 16:
             raise ValueError("live attention candidate limit exceeds the contract")
-
-
 class ShadowAttentionHealthSnapshot(FrozenModel):
     state: Literal[
         "disabled",
@@ -702,8 +556,6 @@ class ShadowAttentionHealthSnapshot(FrozenModel):
     last_result: str | None = None
     last_failure_code: str | None = None
     next_attention_at: datetime | None = None
-
-
 DISABLED_SHADOW_ATTENTION_HEALTH = ShadowAttentionHealthSnapshot(
     state="disabled",
     eligible_signal_count=0,
@@ -718,8 +570,6 @@ DISABLED_SHADOW_ATTENTION_HEALTH = ShadowAttentionHealthSnapshot(
     invalid_result_count_24h=0,
     technical_failure_count_24h=0,
 )
-
-
 class PerceptionAdvanceResult(FrozenModel):
     status: Literal[
         "idle",
@@ -737,7 +587,6 @@ class PerceptionAdvanceResult(FrozenModel):
     committed_perception_count: int = Field(default=0, ge=0)
     next_wake_at: datetime | None = None
     more_due: bool = False
-
     @model_validator(mode="after")
     def commit_count_matches_the_authority_result(self) -> PerceptionAdvanceResult:
         if self.status == "perception_committed":
@@ -746,8 +595,6 @@ class PerceptionAdvanceResult(FrozenModel):
         elif self.committed_perception_count != 0:
             raise ValueError("non-commit perception result cannot report a commit")
         return self
-
-
 class SourceHealthSnapshot(FrozenModel):
     source_id: str = Field(min_length=1)
     policy_revision: str = Field(min_length=1)
@@ -772,8 +619,6 @@ class SourceHealthSnapshot(FrozenModel):
     duplicate_suppressed_count: int = Field(ge=0)
     rejected_item_count: int = Field(ge=0)
     last_page_rejected_item_count: int = Field(ge=0)
-
-
 class PerceptionHealthSnapshot(FrozenModel):
     state: Literal["healthy", "degraded", "warning"]
     as_of: datetime
@@ -801,11 +646,7 @@ class PerceptionHealthSnapshot(FrozenModel):
     duplicate_suppressed_count: int = Field(ge=0)
     shadow_attention: ShadowAttentionHealthSnapshot = DISABLED_SHADOW_ATTENTION_HEALTH
     warning_reasons: tuple[str, ...] = ()
-
-
 class RecordedSignalSourceAdapter:
-    """Deterministic recorded source used by interface and replay acceptance tests."""
-
     def __init__(
         self,
         *,
@@ -818,11 +659,9 @@ class RecordedSignalSourceAdapter:
         self._pages = pages
         self._ordinal = 0
         self._observed_cursors: list[str | None] = []
-
     @property
     def observed_cursors(self) -> tuple[str | None, ...]:
         return tuple(self._observed_cursors)
-
     async def fetch(
         self,
         *,
@@ -847,21 +686,11 @@ class RecordedSignalSourceAdapter:
         if isinstance(page, ExternalSignalSourceFailure):
             raise page
         return page
-
-
 WallClock = Callable[[], datetime]
-
-
 class WorldPerceptionHub(Protocol):
-    """Deep scheduler seam; ordinary callers never coordinate internal stages."""
-
     async def advance_once(self, *, observed_at: datetime) -> PerceptionAdvanceResult: ...
-
     def health_snapshot(self) -> PerceptionHealthSnapshot: ...
-
     async def aclose(self) -> None: ...
-
-
 __all__ = [
     "AuditedLiveCharacterAttentionResult",
     "CharacterAttentionContext",

@@ -1,25 +1,12 @@
-"""Read the role's exact authorized attempt, never infer it from a Plan label.
-
-All readers are pinned to the start/resume's committed prefix, bounded by the
-World Author's original prefix. Missing text or model lineage yields no usable
-execution material. Receipt content needs its own installed reader; a terminal
-state alone does not describe an action or grant one.
-"""
-
 from __future__ import annotations
-
 import hashlib
 from typing import Literal
-
 from pydantic import Field, model_validator
-
 from .schema_core import FrozenModel
 from .world_consequence_contract import (
     WorldConsequenceExecutionBinding,
     derive_world_consequence_authority,
 )
-
-
 class WorldConsequenceAuthorizedIntention(FrozenModel):
     text: str = Field(min_length=1, max_length=4_000)
     content_ref: str = Field(min_length=1)
@@ -32,8 +19,6 @@ class WorldConsequenceAuthorizedIntention(FrozenModel):
     epistemic_scope: Literal["authorized_intention_not_embedded_history_or_execution_success"] = (
         "authorized_intention_not_embedded_history_or_execution_success"
     )
-
-
 class WorldConsequenceExecutionMaterial(FrozenModel):
     contract: Literal["world-consequence-execution-material.1"] = (
         "world-consequence-execution-material.1"
@@ -47,7 +32,6 @@ class WorldConsequenceExecutionMaterial(FrozenModel):
         "receipt_content_reader_not_installed", "source_snapshot_unavailable",
         "activity_intention_unavailable", "character_audit_unavailable", "withheld",
     ] | None = Field(default=None, exclude_if=lambda value: value is None)
-
     @model_validator(mode="after")
     def availability_has_one_meaning(self):
         if self.status == "available":
@@ -56,28 +40,19 @@ class WorldConsequenceExecutionMaterial(FrozenModel):
         elif self.authorized_intention is not None or self.unavailable_reason is None:
             raise ValueError("unavailable execution material cannot grant a readable intention")
         return self
-
-
 def _cursor(state):
     from .schemas import ProjectionCursor
-
     return ProjectionCursor(
         world_revision=state.world_revision, deliberation_revision=state.deliberation_revision,
         ledger_sequence=state.ledger_sequence,
     )
-
-
 class _PinnedReadLedger:
-    """The two read operations existing role readers need, without current fallback."""
-
     def __init__(self, ledger, state):
         self._ledger = ledger
         self._state = state
         self.world_id = state.world_id
-
     def project(self):
         return self._state
-
     def lookup_event_commit(self, event_id):
         found = self._ledger.lookup_event_commit(event_id)
         if found is None:
@@ -92,12 +67,8 @@ class _PinnedReadLedger:
         )):
             return None
         return found
-
-
 class _Unavailable(ValueError):
     pass
-
-
 def _exact_event(reader, event_ref, event_type, payload_hash):
     found = reader.lookup_event_commit(event_ref)
     if found is None or any((
@@ -105,8 +76,6 @@ def _exact_event(reader, event_ref, event_type, payload_hash):
     )):
         raise _Unavailable("character_audit_unavailable")
     return found[0]
-
-
 def _role_model(reader, *, model_result_ref, model_result_payload_hash):
     model = next((item for item in reader.project().model_result_audits
                   if item.model_result_ref == model_result_ref), None)
@@ -114,8 +83,6 @@ def _role_model(reader, *, model_result_ref, model_result_payload_hash):
         raise _Unavailable("character_audit_unavailable")
     _exact_event(reader, model.event_ref, "ModelResultRecorded", model.event_payload_hash)
     return model
-
-
 def _read_intention(reader, content_store, binding, *, intention_reader_version):
     from .chat_life_intent_runtime import ChatLifeIntentActiveReader
     from .day_open_life_intent_runtime import DayOpenLifeIntentActiveReader
@@ -123,7 +90,6 @@ def _read_intention(reader, content_store, binding, *, intention_reader_version)
     from .life_events import ActivityPlannedPayload
     from .world_life_intent_runtime import WorldLifeIntentActiveReader
     from .world_plan_management import RolePlanResponseReader
-
     read = None
     source_readers = (
         ChatLifeIntentActiveReader(ledger=reader),
@@ -158,16 +124,12 @@ def _read_intention(reader, content_store, binding, *, intention_reader_version)
     if intention_reader_version in {"2", "3", "4"}:
         origin = origin or payload.day_open_intent_origin
     if intention_reader_version in {"3", "4"} and payload.role_response_proposal_id is not None:
-        # The shared reader verifies the original role decision, exact predecessor
-        # and replacement Plan. It is not an open-life World Author proposal.
         replacement = RolePlanResponseReader(ledger=reader).read_for_plan(plan_id=binding.plan_id)
         if replacement is None:
             raise _Unavailable("activity_intention_unavailable")
         origin = replacement.origin
     descriptor = read.accepted_intention
     if origin is not None:
-        # The public source-specific reader has already reverse-derived the
-        # exact role proposal/ModelResult and original Plan payload.
         if descriptor.truncated or origin.proposal_event_ref != proposal.event_id:
             raise _Unavailable("activity_intention_unavailable")
         text = descriptor.text
@@ -176,12 +138,7 @@ def _read_intention(reader, content_store, binding, *, intention_reader_version)
             model_result_payload_hash=origin.model_result_payload_hash,
         )
     else:
-        # Open-life's reader validates its accepted intention descriptor, but
-        # its display text is intentionally capped at 480 characters. Recover
-        # the full same-hash sidecar, and reuse the existing original-role audit
-        # verifier rather than treating the World Author's option as intention.
         from .reducers import _validate_life_development_character_interior_binding
-
         value = proposal.payload()
         interior = value.get("character_interior_decision")
         if not isinstance(interior, dict):
@@ -217,23 +174,11 @@ def _read_intention(reader, content_store, binding, *, intention_reader_version)
         model_result_event_ref=model.event_ref, model_result_payload_hash=model.event_payload_hash,
         model_result_ref=model.model_result_ref,
     )
-
-
 def build_world_consequence_execution_materials(
     *, ledger, content_store, pinned_state, actor_ref: str, source_events,
     intention_reader_version: Literal["1", "2", "3", "4"] = "1",
 ) -> tuple[WorldConsequenceExecutionMaterial, ...]:
-    """Return available or explicitly unavailable material for each exact source.
-
-    Only ``available`` bindings may be offered as objective-attempt authority.
-    No prefix, kind, or identifier is an action description. For receipts this
-    version intentionally reports unavailable: a configured Action payload /
-    receipt-content reader with its own source closure is still needed.
-    An immutable sidecar can be read later only at the already-committed hash;
-    a descriptor or model audit first introduced after either pin is excluded.
-    """
     from .schemas import ProjectionCursor
-
     if intention_reader_version not in {"1", "2", "3", "4"}:
         raise ValueError("execution intention reader version must be 1, 2, 3 or 4")
     author_cursor = _cursor(pinned_state)
@@ -276,8 +221,6 @@ def build_world_consequence_execution_materials(
             authorized_intention=intention, unavailable_reason=reason,
         ))
     return tuple(result)
-
-
 __all__ = [
     "WorldConsequenceAuthorizedIntention", "WorldConsequenceExecutionMaterial",
     "build_world_consequence_execution_materials",

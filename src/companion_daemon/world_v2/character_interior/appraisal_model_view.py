@@ -1,32 +1,12 @@
-"""Compact provider-facing appraisal material without dropping readings.
-
-The canonical ``InnerLifeSnapshot`` materials keep the full resolver envelope
-for replay and acceptance.  ``model_view`` alone replaces the verbose list with
-a row-oriented table that preserves every ``source_ref``, meaning, confidence,
-temporal bound, optional stimulus excerpt, and non-default hypothesis facets.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime
 from typing import Mapping
-
 _APPRAISAL_COLUMNS = ("ref", "conf", "since", "until", "readings", "excerpts")
 _READING_ATTR_KEYS = ("attribution", "controllability", "severity")
-
-
 def sanitize_inner_thought_prose(text: str) -> str:
-    """Return role-authored inner thought prose unchanged without regex or word replacements."""
-
     return text.strip() if isinstance(text, str) else text
-
-
 def sanitize_model_view_inner_materials(materials: dict[str, object]) -> dict[str, object]:
-    """Return materials without rewriting role-authored inner-thought prose."""
-
     return dict(materials)
-
-
 def _instant(value: object) -> datetime | None:
     if not isinstance(value, str) or not value:
         return None
@@ -35,8 +15,6 @@ def _instant(value: object) -> datetime | None:
     except ValueError:
         return None
     return parsed if parsed.tzinfo is not None and parsed.utcoffset() is not None else None
-
-
 def _elapsed_phrase(earlier: datetime, later: datetime) -> str | None:
     seconds = (later - earlier).total_seconds()
     if seconds < 0:
@@ -48,19 +26,6 @@ def _elapsed_phrase(earlier: datetime, later: datetime) -> str | None:
     if seconds < 86_400:
         return f"{int(seconds // 3_600)}小时前"
     return f"{int(seconds // 86_400)}天前"
-
-
-def _remaining_phrase(expires_at: datetime, logical_time: datetime) -> str | None:
-    seconds = (expires_at - logical_time).total_seconds()
-    if seconds <= 0:
-        return "已到期"
-    if seconds < 3_600:
-        return f"还剩{max(1, int(seconds // 60))}分钟"
-    if seconds < 86_400:
-        return f"还剩{max(1, int(seconds // 3_600))}小时"
-    return f"还剩{max(1, int(seconds // 86_400))}天"
-
-
 def _reading_entry(hypothesis: Mapping[str, object]) -> list[object]:
     meaning = hypothesis.get("meaning")
     if not isinstance(meaning, str) or not meaning:
@@ -83,8 +48,6 @@ def _reading_entry(hypothesis: Mapping[str, object]) -> list[object]:
     if attrs:
         item.append(attrs)
     return item
-
-
 def _compact_row(
     entry: Mapping[str, object],
     *,
@@ -121,15 +84,11 @@ def _compact_row(
         if kept:
             row.append(kept)
     return row
-
-
 def compact_appraisals_for_model_view(
     appraisals: object,
     *,
     logical_time: datetime | None,
 ) -> object:
-    """Return a compact appraisal table or the original value when not applicable."""
-
     if not isinstance(appraisals, list) or not appraisals:
         return appraisals
     subjects: set[str] = set()
@@ -163,53 +122,7 @@ def compact_appraisals_for_model_view(
     if len(subjects) == 1:
         payload["subject"] = next(iter(subjects))
     return payload
-
-
-def appraisal_meanings(material: object) -> list[str]:
-    """Extract every meaning string from either the canonical or compact view."""
-
-    meanings: list[str] = []
-    rows: list[object] = []
-    if isinstance(material, dict):
-        raw_rows = material.get("rows")
-        if isinstance(raw_rows, list):
-            rows = raw_rows
-        else:
-            stable = material.get("stable_rows")
-            volatile = material.get("volatile_last_row")
-            if isinstance(stable, list):
-                rows.extend(stable)
-            if isinstance(volatile, list):
-                rows.append(volatile)
-    if rows:
-        for row in rows:
-            if not isinstance(row, list) or len(row) < 5:
-                continue
-            readings = row[4]
-            if not isinstance(readings, list):
-                continue
-            for reading in readings:
-                if isinstance(reading, list) and reading and isinstance(reading[0], str):
-                    meanings.append(reading[0])
-        return meanings
-    if not isinstance(material, list):
-        return meanings
-    for entry in material:
-        if not isinstance(entry, dict):
-            continue
-        hypotheses = entry.get("hypotheses")
-        if not isinstance(hypotheses, list):
-            continue
-        for hypothesis in hypotheses:
-            if isinstance(hypothesis, dict):
-                meaning = hypothesis.get("meaning")
-                if isinstance(meaning, str) and meaning:
-                    meanings.append(meaning)
-    return meanings
-
-
 __all__ = [
-    "appraisal_meanings",
     "compact_appraisals_for_model_view",
     "sanitize_inner_thought_prose",
     "sanitize_model_view_inner_materials",

@@ -1,26 +1,18 @@
-"""Recovery-safe worker for optional attachment-perception decisions."""
-
 from __future__ import annotations
-
 from datetime import timedelta
 import hashlib
 import json
 from typing import Literal
-
 from .event_identity import domain_idempotency_key
 from .ledger import LedgerPort, ObservationEventLocator
 from .perception_proposal_compiler import PerceptionProposalCompiler
 from .pinned_turn import PinnedTurnCompiler
 from .schema_core import FrozenModel
 from .schemas import ClaimLease, Observation, ProjectionCursor, TriggerProcess, WorldEvent
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 class PerceptionTriggerRunResult(FrozenModel):
     trigger_id: str
     status: Literal["idle", "owned_elsewhere", "processed"]
@@ -30,11 +22,7 @@ class PerceptionTriggerRunResult(FrozenModel):
         "rejected",
         "technical_failure",
     ] | None = None
-
-
 class PerceptionTriggerRuntime:
-    """Let a closed model grammar decide whether an attachment needs analysis."""
-
     def __init__(
         self,
         *,
@@ -55,11 +43,9 @@ class PerceptionTriggerRuntime:
         self._compiler = compiler
         self._owner_id = owner_id
         self._lease_seconds = lease_seconds
-
     @property
     def ledger(self) -> LedgerPort:
         return self._ledger
-
     async def drain_one(self) -> PerceptionTriggerRunResult:
         projection = self._ledger.project()
         process = next(
@@ -85,10 +71,6 @@ class PerceptionTriggerRuntime:
             observation=observation, observation_event=source_event, cursor=cursor
         )
         if audit.proposal_id is None:
-            # A CharacterInterior model/projection/schema failure is not a
-            # decision to ignore the attachment. Keep the claim non-terminal;
-            # its finite lease makes the exact source retryable after recovery
-            # while the immutable ModelResult audit preserves this attempt.
             return PerceptionTriggerRunResult(
                 trigger_id=process.trigger_id,
                 status="processed",
@@ -103,9 +85,6 @@ class PerceptionTriggerRuntime:
                 source="world-v2:perception-trigger",
             )
         except ValueError:
-            # Missing/revoked/ambiguous enforcement authority is a terminal
-            # refusal for this exact audited proposal.  It must not spin or
-            # delay the already-completed text turn.
             self._complete(active, source_event, "rejected")
             return PerceptionTriggerRunResult(
                 trigger_id=process.trigger_id, status="processed", work_status="rejected"
@@ -116,7 +95,6 @@ class PerceptionTriggerRuntime:
             status="processed",
             work_status="accepted" if compiled.status == "accepted" else "no_change",
         )
-
     def _source(
         self, process: TriggerProcess, cursor: ProjectionCursor
     ) -> tuple[WorldEvent, Observation]:
@@ -152,7 +130,6 @@ class PerceptionTriggerRuntime:
         ):
             raise ValueError("perception trigger does not bind attachment evidence")
         return event, observation
-
     def _claim_or_reclaim(
         self, *, process: TriggerProcess, source_event: WorldEvent, projection
     ) -> TriggerProcess | None:
@@ -208,7 +185,6 @@ class PerceptionTriggerRuntime:
             commit_id="commit:perception-claim:" + _digest([process.trigger_id, attempt_id]),
         )
         return claimed
-
     def _complete(self, process: TriggerProcess, source_event: WorldEvent, outcome: str) -> None:
         if process.claim_lease is None:
             raise ValueError("perception completion requires a claim")
@@ -248,7 +224,6 @@ class PerceptionTriggerRuntime:
             expected_deliberation_revision=projection.deliberation_revision,
             commit_id="commit:perception-completed:" + _digest([process.trigger_id, outcome]),
         )
-
     @staticmethod
     def _cursor(projection) -> ProjectionCursor:
         return ProjectionCursor(
@@ -256,6 +231,4 @@ class PerceptionTriggerRuntime:
             deliberation_revision=projection.deliberation_revision,
             ledger_sequence=projection.ledger_sequence,
         )
-
-
 __all__ = ["PerceptionTriggerRunResult", "PerceptionTriggerRuntime"]

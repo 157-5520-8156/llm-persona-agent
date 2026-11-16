@@ -1,57 +1,26 @@
-"""Durable trigger derivation for a fresh relationship deliberation.
-
-This module turns either one accepted appraisal or one ordinary observed
-interaction into a durable work item.  It does not interpret either source,
-mutate relationship state, or choose a relationship stage; those remain the
-relationship deliberation and acceptance vertical's responsibilities.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime, timedelta
 import hashlib
 import json
-
 from .event_identity import domain_idempotency_key
 from .schemas import ClaimLease, TriggerProcess, WorldEvent
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 def relationship_deliberation_trigger_id(*, world_id: str, appraisal_event_id: str) -> str:
-    """Return the deterministic, effect-once trigger id for an appraisal."""
-
     return "trigger:relationship-deliberation:" + _digest(
         {"world_id": world_id, "appraisal_event_id": appraisal_event_id}
     )
-
-
 def relationship_continuity_trigger_id(
     *, world_id: str, observation_event_id: str
 ) -> str:
-    """Return the effect-once identity for ordinary-interaction consideration."""
-
     return "trigger:relationship-continuity:" + _digest(
         {"world_id": world_id, "observation_event_id": observation_event_id}
     )
-
-
 def relationship_continuity_trigger_open_event(
     *, observation_event: WorldEvent, owner_id: str
 ) -> WorldEvent:
-    """Open one neutral relationship opportunity from committed interaction.
-
-    Unlike the accepted-appraisal path this helper intentionally does not
-    claim the process.  Several ordinary turns can therefore join the one
-    still-open relationship opportunity before the worker owns it.  The
-    scheduler decides only that the source is available; the relationship
-    model remains the sole semantic authority for ``signal`` or ``no_change``.
-    """
-
     if observation_event.event_type != "ObservationRecorded":
         raise ValueError("relationship continuity trigger requires ObservationRecorded")
     if not owner_id:
@@ -91,8 +60,6 @@ def relationship_continuity_trigger_open_event(
         idempotency_key=identity,
         payload=payload,
     )
-
-
 def relationship_deliberation_trigger_events(
     *,
     appraisal_event: WorldEvent,
@@ -101,14 +68,12 @@ def relationship_deliberation_trigger_events(
     claimed_at: datetime | None = None,
 ) -> tuple[WorldEvent, WorldEvent]:
     """Open and claim one relationship turn for an ``AppraisalAccepted`` event.
-
     The opening event is source-bound to the accepted appraisal.  The claim is
     emitted in the same deterministic helper call so the producer can append
     both events atomically, while recovery still has a normal durable claim
     lease to reason about.  ``claimed_at`` is the caller's current projection
     Logical Time; omitting it preserves historical same-turn derivation.
     """
-
     if appraisal_event.event_type != "AppraisalAccepted":
         raise ValueError("relationship trigger requires AppraisalAccepted")
     if not owner_id or lease_seconds <= 0:
@@ -175,8 +140,6 @@ def relationship_deliberation_trigger_events(
             )
         )
     return events[0], events[1]
-
-
 __all__ = [
     "relationship_continuity_trigger_id",
     "relationship_continuity_trigger_open_event",

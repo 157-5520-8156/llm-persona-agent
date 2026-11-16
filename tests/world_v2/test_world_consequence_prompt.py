@@ -1,16 +1,12 @@
 from copy import deepcopy
 import hashlib
 import json
-
 import pytest
-
 from companion_daemon.world_v2.life_development_output_schema import life_possibility_output_schema
 from companion_daemon.world_v2.world_consequence_contract import (
     WorldConsequenceAuthority, WorldConsequenceAuthorCursor,
 )
 from companion_daemon.world_v2.world_consequence_prompt import compile_world_consequence_messages
-
-
 def _inputs():
     authority = WorldConsequenceAuthority(
         world_id="world:prompt", actor_ref="actor:companion",
@@ -29,15 +25,12 @@ def _inputs():
         "pinned_world_context": {"original_source": "The hail damaged a tree."},
     }
     return authority, context
-
-
 @pytest.mark.parametrize("wrapped", [False, True])
 def test_missing_nested_fields_do_not_hide_wrong_claim_namespace(wrapped):
     from datetime import UTC, datetime
     from companion_daemon.world_v2.life_development_draft import LifeDevelopmentCapabilityManifest, LifeDevelopmentDraftError
     from companion_daemon.world_v2.life_development_runtime import _world_author_repair_coordinates
     from companion_daemon.world_v2.schemas import ProjectionCursor
-
     draft = {"claim_declarations": [{"claim_id": "local:claim:scene"}],
              "premise_claim_refs": ["event:source"],
              "outcomes": [{"claim_refs": ["local:claim:scene"],
@@ -56,33 +49,23 @@ def test_missing_nested_fields_do_not_hide_wrong_claim_namespace(wrapped):
     assert closure["undeclared_claim_refs"] == ["event:source"]
     assert closure["declared_claim_ids"] == ["local:claim:scene"]
     assert json.loads(raw) == ({"replacement": draft} if wrapped else draft)
-
-
 def test_current_author_wire_explains_separate_reference_namespaces():
     authority, context = _inputs()
     messages = compile_world_consequence_messages(user_context=context, authority=authority, execution_materials=())
     assert "claim_declarations[*].claim_id" in messages[0]["content"]
     assert "claim_declarations[*].source_refs" in messages[0]["content"]
-
-
 def test_disturbance_prompt_preserves_every_supported_durable_effect_lane():
     authority, context = _inputs()
     context["occasion_mode"] = "disturbance"
     guidance = compile_world_consequence_messages(user_context=context, authority=authority, execution_materials=())[0]["content"]
     assert "provisional NPC/place" in guidance
     assert "at least one outcome needs dynamic_life_direction" not in guidance
-
-
 def test_historical_output_schema_keeps_the_exact_pre_protocol_fingerprint():
-    # Independently recovered from 4fed62c8, including original key insertion
-    # order and required-text semantics. New replay never upgrades this wire.
     schema = life_possibility_output_schema()
     digest = hashlib.sha256(json.dumps(
         schema, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
     ).encode()).hexdigest()
     assert digest == "04ed2aa92f4fbd96d66fbcc65b116ad5c427b673abc8945035efc553cace5720"
-
-
 def test_current_prompt_requires_new_consequences_and_removes_old_action_permissions():
     authority, context = _inputs()
     before = deepcopy(context)
@@ -101,8 +84,6 @@ def test_current_prompt_requires_new_consequences_and_removes_old_action_permiss
     assert "text" not in outcome["properties"]
     assert "world_consequence" in outcome["required"]
     assert outcome["properties"]["world_consequence"] == {"$ref": "#/$defs/WorldConsequenceV2"}
-
-
 def test_cached_prefix_preserves_all_values_and_the_system_level_of_request_guidance():
     authority, context = _inputs()
     old = compile_world_consequence_messages(user_context=context, authority=authority, execution_materials=())
@@ -113,14 +94,11 @@ def test_cached_prefix_preserves_all_values_and_the_system_level_of_request_guid
     assert "capability_manifest.anchor_refs is empty" in new[2]["content"]
     assert "following system message" in new[0]["content"]
     assert len(old) == 2
-
-
 def test_new_application_uses_cache_layout_with_equal_world_material_and_longer_prefix():
     from os.path import commonprefix
     from inspect import signature
     from companion_daemon.world_v2.production_turn_application import WorldV2TurnApplicationConfig
     from companion_daemon.world_v2.qq_c2c_host import build_qq_c2c_host
-
     config = WorldV2TurnApplicationConfig(world_id='world:prompt',
         companion_actor_ref='actor:companion', reply_target='user:test', action_pump_owner='pump:test')
     assert config.world_author_cache_stable_prefix
@@ -141,8 +119,6 @@ def test_new_application_uses_cache_layout_with_equal_world_material_and_longer_
         old.append(json.dumps(plain, ensure_ascii=False))
         new.append(json.dumps(cached, ensure_ascii=False))
     assert len(commonprefix(new)) > len(commonprefix(old))
-
-
 @pytest.mark.parametrize("wrong", ["owner", "cursor", "legacy"])
 def test_current_prompt_cannot_relabel_another_or_historical_manifest(wrong):
     authority, context = _inputs()
@@ -157,7 +133,6 @@ def test_current_prompt_cannot_relabel_another_or_historical_manifest(wrong):
         compile_world_consequence_messages(
             user_context=context, authority=authority, execution_materials=(),
         )
-
 def test_current_prompt_uses_one_offered_reference_list_and_teaches_windows():
     authority, context = _inputs()
     context["capability_manifest"].update(
@@ -167,12 +142,10 @@ def test_current_prompt_uses_one_offered_reference_list_and_teaches_windows():
         }
     )
     context["occasion_mode"] = "disturbance"
-
     messages = compile_world_consequence_messages(
         user_context=context, authority=authority, execution_materials=(),
     )
     system = messages[0]["content"]
-
     packet = json.loads(messages[1]['content'])
     assert packet['capability_manifest']['anchor_refs'] == ['event:anchor:offered']
     assert 'event:anchor:offered' not in system
@@ -181,8 +154,6 @@ def test_current_prompt_uses_one_offered_reference_list_and_teaches_windows():
     assert "capability_manifest.max_window_minutes" in system
     assert "location_capability_coordinates" in system
     assert 'dynamic_life_direction' in system
-
-
 def test_existing_pressure_does_not_turn_an_ordinary_opening_into_a_disturbance():
     authority, context = _inputs()
     context.update(occasion_mode="ordinary", pressure_surfaces=[{"summary": "ongoing repairs"}])
@@ -195,8 +166,6 @@ def test_existing_pressure_does_not_turn_an_ordinary_opening_into_a_disturbance(
     assert "This is a disturbance occasion" in compile_world_consequence_messages(
         user_context=context, authority=authority, execution_materials=(),
     )[0]["content"]
-
-
 def test_independent_scene_view_excludes_chat_agenda_without_changing_original_history():
     from companion_daemon.world_v2.world_environment_attention import independent_scene_context
     context = {"slices": {"current_situation": {"plans": ["personal task"]},
@@ -207,8 +176,6 @@ def test_independent_scene_view_excludes_chat_agenda_without_changing_original_h
     assert set(visible["slices"]) == {"world_life"}
     assert visible["slices"]["world_life"] == context["slices"]["world_life"]
     assert context == before
-
-
 def test_completed_activity_prompt_stabilizes_only_the_contract_prefix():
     authority, context = _inputs()
     context["capability_manifest"]["completed_activity_consequence"] = {
@@ -222,12 +189,10 @@ def test_completed_activity_prompt_stabilizes_only_the_contract_prefix():
             "recent_life_texture": {"evidence": ["a completed day"]},
         }
     )
-
     messages = compile_world_consequence_messages(
         user_context=context, authority=authority, execution_materials=(),
     )
     rendered = json.loads(messages[1]["content"])
-
     assert list(rendered)[:4] == [
         "output_contract",
         "claim_classification_contract",
@@ -238,21 +203,15 @@ def test_completed_activity_prompt_stabilizes_only_the_contract_prefix():
     assert rendered["pinned_world_context"] == context["pinned_world_context"]
     assert rendered["execution_authority"] == authority.model_dump(mode="json")
     assert rendered["execution_materials"] == []
-
-
 def test_active_attempt_prompt_retains_its_original_dynamic_first_order():
     authority, context = _inputs()
     context["capability_manifest"]["active_attempt_consequence"] = {
         "contract": "active-attempt-consequence.1"
     }
-
     messages = compile_world_consequence_messages(
         user_context=context, authority=authority, execution_materials=(),
     )
-
     assert list(json.loads(messages[1]["content"]))[0] == "capability_manifest"
-
-
 def test_recent_history_index_keeps_outcomes_separate_from_identity_and_current_state():
     authority, context = _inputs()
     consequence = {
@@ -288,8 +247,6 @@ def test_recent_history_index_keeps_outcomes_separate_from_identity_and_current_
     assert row["truncated"] is False
     assert row["character_response"] == history["value"]["content"]["character_response"]
     assert texture["items"][1] == legacy
-
-
 def test_bound_detail_prompt_cannot_offer_a_new_character_choice_or_independent_scene():
     from test_world_environment_attention import context as scene_context
     authority, context = scene_context()
@@ -302,8 +259,6 @@ def test_bound_detail_prompt_cannot_offer_a_new_character_choice_or_independent_
     assert packet['capability_manifest'] == context['capability_manifest']
     assert packet['pinned_world_context'] == context['pinned_world_context']
     assert packet['output_contract']['propose']['properties']['causal_authority']['const'] == 'world_contingency'
-
-
 def test_required_course_detail_prompt_has_exact_timing_without_no_op():
     authority, context = _inputs()
     context['capability_manifest']['event_detail_capability'] = {
@@ -320,8 +275,6 @@ def test_required_course_detail_prompt_has_exact_timing_without_no_op():
     assert 'protagonist' in messages[0]['content']
     assert 'narrative:' in messages[0]['content']
     assert 'outcome.claim_refs' in messages[0]['content']
-
-
 def test_ordinary_course_prompt_narrows_only_the_new_event_capability():
     authority, context = _inputs()
     context['capability_manifest']['event_detail_capability'] = {
@@ -338,11 +291,8 @@ def test_ordinary_course_prompt_narrows_only_the_new_event_capability():
     assert schema['$defs']['LifeDevelopmentOutcomeDraft']['properties']['visual_evidence'] == {'type': 'null'}
     assert 'no_op' not in packet['output_contract']
     assert 'Fate may schedule a separate encounter' in messages[0]['content']
-
-
 def test_new_course_prompt_requires_lesson_progress_and_exact_now_timing():
     from jsonschema import Draft202012Validator
-
     authority, context = _inputs()
     context['capability_manifest'].update({
         'world_author_output_contract': '2',
@@ -365,8 +315,6 @@ def test_new_course_prompt_requires_lesson_progress_and_exact_now_timing():
         'opens_at': '2026-10-21T08:15:00+08:00', 'closes_at': None})
     assert 'what is actually taught or done in this class' in messages[0]['content']
     assert 'companion attended' in messages[0]['content']
-
-
 def test_current_prompt_deduplicates_identical_location_capabilities_only():
     authority, context = _inputs()
     capabilities = [{'location_ref':'room:one', 'capability_ref':'cap:one', 'privacy_class':'private'}]
@@ -381,8 +329,6 @@ def test_current_prompt_deduplicates_identical_location_capabilities_only():
     context['cross_field_authority']['location_binding']['available_capabilities'][0]['privacy_class']='withhold'
     packet = json.loads(compile_world_consequence_messages(user_context=context,authority=authority,execution_materials=())[1]['content'])
     assert packet['cross_field_authority']['location_binding']['available_capabilities'][0]['privacy_class']=='withhold'
-
-
 def test_detail_claim_correction_covers_the_same_fields_as_the_unchanged_validator():
     from types import SimpleNamespace
     from companion_daemon.world_v2.life_development_draft import LifeDevelopmentDraftError
@@ -392,8 +338,6 @@ def test_detail_claim_correction_covers_the_same_fields_as_the_unchanged_validat
         manifest=SimpleNamespace(event_detail_capability=object()),hard_boundary_contract={},logical_time=None)
     assert 'event_details.*.claim_refs' in coordinates[0]['field_paths']
     assert 'event_details[*].claim_refs' in coordinates[0]['required_relation']
-
-
 def test_result_claim_permission_is_consistent_with_the_offered_attempt():
     from companion_daemon.world_v2.world_consequence_contract import ActivityExecutionBinding
     from companion_daemon.world_v2.world_consequence_execution_context import WorldConsequenceAuthorizedIntention, WorldConsequenceExecutionMaterial
@@ -421,8 +365,6 @@ def test_result_claim_permission_is_consistent_with_the_offered_attempt():
     assert 'duration_minutes' in timing['required']
     assert timing['properties']['duration_minutes']['minimum']==5
     assert timing['properties']['opens_at']==timing['properties']['closes_at']=={'type':'null'}
-
-
 def test_current_task_location_correction_cannot_change_to_later():
     from types import SimpleNamespace
     from test_life_development_runtime import _location_capability, NOW
@@ -435,8 +377,6 @@ def test_current_task_location_correction_cannot_change_to_later():
     coordinates=_world_author_repair_coordinates(raw='{}',error=failure,manifest=manifest,hard_boundary_contract={},logical_time=NOW)
     assert coordinates[0]['selected_location_later_interval'] is None
     assert not any('later' in item for item in coordinates[0]['legal_repairs'])
-
-
 def test_schema_compaction_preserves_domain_fields_and_validation_keywords():
     from companion_daemon.world_v2.world_consequence_prompt import _without_schema_annotations
     schema={'type':'object','title':'Display title','required':['title','default'],'additionalProperties':False,
@@ -450,8 +390,6 @@ def test_schema_compaction_preserves_domain_fields_and_validation_keywords():
     assert compact['properties']['default']['enum']==[{'title':'literal','default':'literal'}]
     assert compact['$defs']['text']=={'type':'string','pattern':'^[ab]+$','maxLength':3}
     assert compact['required']==schema['required'] and compact['additionalProperties'] is False
-
-
 def test_unoffered_attempt_schema_is_null_only_without_removing_general_choice():
     from jsonschema import Draft202012Validator
     authority,context=_inputs()
@@ -462,8 +400,6 @@ def test_unoffered_attempt_schema_is_null_only_without_removing_general_choice()
     assert 'character_choice' in schema['properties']['causal_authority']['enum']
     assert schema['$defs']['WorldConsequenceV2']['properties']['authorized_attempt_result']=={'type':'null'}
     assert not {'AuthorizedAttemptResult','ActivityExecutionBinding','ReceiptExecutionBinding'} & schema['$defs'].keys()
-
-
 def test_location_reselection_keeps_the_parsers_unlocated_option_and_visual_obligation():
     from companion_daemon.world_v2.ledger import WorldLedger
     from companion_daemon.world_v2.life_development_draft import (
@@ -476,7 +412,6 @@ def test_location_reselection_keeps_the_parsers_unlocated_option_and_visual_obli
         NOW, WORLD_ID, _manifest, _projection_cursor, _seed_clock,
     )
     from test_world_consequence_producer import _draft
-
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
     manifest = _manifest(wake, pinned_cursor=_projection_cursor(ledger)).model_copy(
@@ -484,14 +419,10 @@ def test_location_reselection_keeps_the_parsers_unlocated_option_and_visual_obli
     )
     assert manifest.location_capabilities
     value = _draft(wake)
-    # Removing only the visual remains invalid for an ordinary located event.
     for outcome in value['outcomes']:
         outcome['visual_evidence'] = None
     with pytest.raises(LifeDevelopmentDraftError, match='must carry visual_evidence'):
         parse_world_author_draft(raw=json.dumps(value), manifest=manifest, logical_time=NOW)
-
-    # A complete external alternative may genuinely have no location. Semantic
-    # source review remains a separate gate; this control proves structural legality.
     value.update(location_ref=None, location_capability_ref=None, premise='本地交通票价公布调整。')
     value['claim_declarations'][0]['summary'] = '本地交通票价调整。'
     for outcome, text in zip(value['outcomes'], ('票价保持不变。', '票价上调一元。'), strict=True):
@@ -507,7 +438,6 @@ def test_location_reselection_keeps_the_parsers_unlocated_option_and_visual_obli
     instruction = _world_author_reselection_instruction(failure_code=error.code)
     assert 'only when location_capabilities is empty' not in instruction
     assert 'place-dependent claims, prose and visuals' in instruction
-
     visual_error = LifeDevelopmentDraftError('invalid_shape', 'visual', violations=({
         'path': 'location_ref', 'message': 'outcome visual location must equal proposal',
         'type': 'value_error',
@@ -517,8 +447,6 @@ def test_location_reselection_keeps_the_parsers_unlocated_option_and_visual_obli
     )[0]
     assert 'omit_visual_evidence' not in visual_repair['allowed_repairs']
     assert 'omit_visual_evidence_only_if_unlocated_or_withhold' in visual_repair['allowed_repairs']
-
-
 def test_current_schema_exposes_canonical_coordinate_and_narrative_syntax():
     from jsonschema import Draft202012Validator
     authority, context = _inputs()
@@ -536,8 +464,6 @@ def test_current_schema_exposes_canonical_coordinate_and_narrative_syntax():
     tags = Draft202012Validator(definitions["DynamicLifeDirectionDraft"]["properties"]["narrative_tags"]["items"])
     assert tags.is_valid("narrative:community_contact")
     assert not tags.is_valid("community:contact")
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize('second_no_op', (False, True))
 async def test_disturbance_closure_gets_one_same_author_correction(second_no_op):
@@ -546,7 +472,6 @@ async def test_disturbance_closure_gets_one_same_author_correction(second_no_op)
         NOW, WORLD_ID, _manifest, _projection_cursor, _runtime, _seed_clock, _SequenceModel,
     )
     from test_world_consequence_producer import _draft
-
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
     raw = json.dumps(_draft(wake), ensure_ascii=False)

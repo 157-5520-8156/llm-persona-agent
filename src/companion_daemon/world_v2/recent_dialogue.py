@@ -1,13 +1,8 @@
-"""Replay-safe recent dialogue compiler backed only by accepted ledger authority."""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
-
 from pydantic import Field, model_validator
-
 from .expression_payload_store import ImmutableExpressionPayloadStore
 from .present_prompt import (
     PRESENT_COMPANION_DIALOGUE_ITEM_LIMIT,
@@ -24,20 +19,10 @@ from .schemas import (
     Observation,
     ProjectionCursor,
 )
-
-
 _DIALOGUE_SEQUENCE_SCALE = 100
-# ResolverProof only admits 32 authority refs for the whole dialogue slice.
-# Companion beats carry several claims each, so without a live-head boost the
-# lexicographic item_ref tie-break fills that budget with her lines and drops
-# his later ones. These caps mark the still-live tail so rank keeps it.
 _LIVE_COUNTERPART_ATTENTION = 24
 _LIVE_COMPANION_ATTENTION = 24
-
-
 def surface_dialogue_text(surfaces: tuple[ object, ...] | list[object]) -> str | None:
-    """Render platform surface evidence into the exact recent-dialogue label."""
-
     labels: list[str] = []
     for surface in surfaces:
         glyph = getattr(surface, "platform_render_glyph", None)
@@ -55,28 +40,13 @@ def surface_dialogue_text(surfaces: tuple[ object, ...] | list[object]) -> str |
             labels.append(provider_ref)
     joined = "、".join(labels)
     return joined[:4_096] if joined else None
-
-
 def trigger_dialogue_text(trigger: object) -> str | None:
-    """Expected RecentDialogueItem.text for a TriggerMessage."""
-
     text = getattr(trigger, "text", None)
     if isinstance(text, str) and text.strip():
         return text
     surfaces = getattr(trigger, "inbound_surfaces", ()) or ()
     return surface_dialogue_text(surfaces)
-
-
 def observation_dialogue_text(observation: Observation) -> str | None:
-    """Visible counterpart line for one Observation, including non-text reactions.
-
-    Text stays the Observation body when he actually typed.  A reaction or
-    sticker with no body uses the reviewed platform render label (glyph plus
-    catalog name) so continuity can mark that Observation as the current turn.
-    Unmatched ids stay as the provider ref.  This is the same catalog fact as
-    ``inbound_surfaces``; it is not a host reading of mood or intent.
-    """
-
     if observation.text is not None and observation.text.strip():
         return observation.text
     meta = observation.coalescing_metadata
@@ -104,23 +74,15 @@ def observation_dialogue_text(observation: Observation) -> str | None:
             sticker_provider_labels=sticker_provider_labels,
         )
     )
-
-
 def dialogue_causal_sequence(*, world_revision: int, position: int = 0) -> int:
-    """Map ledger authority plus an in-plan beat position onto one total order."""
-
     if world_revision < 1:
         raise ValueError("dialogue world revision must be positive")
     if not 0 <= position < _DIALOGUE_SEQUENCE_SCALE:
         raise ValueError("dialogue position exceeds sequence scale")
     return world_revision * _DIALOGUE_SEQUENCE_SCALE + position
-
-
 def _align_to_projection_timezone(
     moment: datetime, projection: LedgerProjection
 ) -> datetime:
-    """Present dialogue timestamps in the same timezone offset as logical_time."""
-
     logical_time = getattr(projection, "logical_time", None)
     if (
         logical_time is not None
@@ -129,22 +91,13 @@ def _align_to_projection_timezone(
     ):
         return moment.astimezone(logical_time.tzinfo)
     return moment
-
-
 class DialogueSourceClaim(FrozenModel):
     authority_event_ref: str = Field(min_length=1)
     authority_world_revision: int = Field(ge=1)
     authority_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
-
 class RecentDialogueItem(FrozenModel):
     dialogue_id: str = Field(min_length=1)
     speaker: Literal["counterpart", "companion"]
-    # The role label is convenient for presentation, but it cannot preserve
-    # whose report an old turn contains.  Production records the exact actor
-    # so recall can distinguish "the counterpart told me X" from a companion
-    # Experience.  The optional default keeps historical in-memory fixtures
-    # and replayed compatibility packets readable.
     speaker_ref: str | None = Field(
         default=None,
         min_length=1,
@@ -172,7 +125,6 @@ class RecentDialogueItem(FrozenModel):
         ],
         ...,
     ] = Field(default=(), exclude_if=lambda value: not value)
-
     @model_validator(mode="after")
     def sidecar_binding_is_complete(self) -> "RecentDialogueItem":
         if (self.sidecar_ref is None) != (self.sidecar_hash is None):
@@ -185,19 +137,11 @@ class RecentDialogueItem(FrozenModel):
         ):
             raise ValueError("recent dialogue acknowledgement refs must be unique")
         return self
-
-
 @dataclass(frozen=True, slots=True)
 class RecentDialogueCompilation:
-    """Bounded visible text plus full effect-once acknowledgement authority."""
-
     dialogue: tuple[RecentDialogueItem, ...]
     acknowledged_observation_event_refs: frozenset[str]
-
-
 class RecentDialogueCompiler:
-    """Compile recent inbound text and only provider-visible accepted expressions."""
-
     def __init__(
         self,
         *,
@@ -215,7 +159,6 @@ class RecentDialogueCompiler:
         self._payloads = expression_payload_store
         self._max_user = max_user_items
         self._max_companion = max_companion_items
-
     def compile(
         self,
         *,
@@ -230,7 +173,6 @@ class RecentDialogueCompiler:
             subject_refs=subject_refs,
             max_user_items=max_user_items,
         ).dialogue
-
     def compile_with_acknowledgements(
         self,
         *,
@@ -244,20 +186,13 @@ class RecentDialogueCompiler:
             raise ValueError("recent dialogue candidate window is invalid")
         committed_refs = projection.committed_world_event_refs
         ref_memo: dict[str, CommittedWorldEventRef | None] = {}
-
         def ref_by_id(event_id: str | None) -> CommittedWorldEventRef | None:
             if event_id is None:
                 return None
             if event_id not in ref_memo:
                 ref_memo[event_id] = lookup_last(committed_refs, "event_id", event_id)
             return ref_memo[event_id]
-
         inbound: list[RecentDialogueItem] = []
-        # Resolve only the bounded recent user slice.  Walking every message
-        # ever observed and then proving each source defeats the purpose of a
-        # bounded Context capsule once a long-lived room has hundreds of
-        # turns.  The projection already carries the actor and exact payload
-        # hash needed to select candidates without trusting model text.
         observation_candidates = sorted(
             (
                 item
@@ -308,10 +243,6 @@ class RecentDialogueCompiler:
                         observation.received_at, projection
                     ),
                     delivery_state="observed",
-                    # Observation timestamps are only second-granularity on
-                    # some platform paths.  Use the committed ledger revision
-                    # as the primary conversational order and reserve the
-                    # low digits for multi-beat replies.
                     sequence=dialogue_causal_sequence(
                         world_revision=event_ref.world_revision
                     ),
@@ -319,7 +250,6 @@ class RecentDialogueCompiler:
                 )
             )
         inbound = inbound[-user_limit:]
-
         companion: list[RecentDialogueItem] = []
         plans = {item.plan_id: item for item in projection.expression_plans}
         beats_by_id = {
@@ -408,11 +338,6 @@ class RecentDialogueCompiler:
                 for beat in beats
             )
         )
-        # Select a small recent manifest window before proving delivery
-        # receipts.  Manifests are already bound to an acceptance event in
-        # the projection; sorting by that committed revision retains the
-        # visible tail while avoiding one SQLite authority lookup per old
-        # reply on every turn.
         accepted_expressions = sorted(
             accepted_expressions,
             key=lambda item: (
@@ -463,9 +388,6 @@ class RecentDialogueCompiler:
                 event=located[0] if located is not None else None
             raw = event.payload().get("receipt") if event is not None else None
             try:
-                # Ledger JSON necessarily represents tuples and datetimes as
-                # arrays and strings.  Parse that JSON representation before
-                # applying the frozen receipt contract.
                 recorded_receipt = ExecutionReceipt.model_validate(raw, strict=False)
             except ValueError:
                 continue
@@ -596,11 +518,6 @@ class RecentDialogueCompiler:
                             world_revision=visible_receipt_event_ref.world_revision,
                             position=position,
                         ),
-                        # Keep the citable closure minimal: acceptance + payload
-                        # prove the spoken line. Delivery receipts and the ack
-                        # observation stay on delivery_state /
-                        # acknowledges_observation_event_refs so the 32-ref
-                        # ResolverProof budget can hold the live companion head.
                         source_claims=tuple(
                             sorted(
                                 (
@@ -632,7 +549,6 @@ class RecentDialogueCompiler:
             ),
             acknowledged_observation_event_refs=acknowledged_observation_event_refs,
         )
-
     @staticmethod
     def _claim(ref) -> DialogueSourceClaim:  # type: ignore[no-untyped-def]
         return DialogueSourceClaim(
@@ -640,8 +556,6 @@ class RecentDialogueCompiler:
             authority_world_revision=ref.world_revision,
             authority_payload_hash=ref.payload_hash,
         )
-
-
 def _with_continuity_reasons(
     item: RecentDialogueItem, *extra: str
 ) -> RecentDialogueItem:
@@ -649,21 +563,10 @@ def _with_continuity_reasons(
     if reasons == item.continuity_reasons:
         return item
     return item.model_copy(update={"continuity_reasons": reasons})
-
-
 def _mark_live_conversation_head(
     inbound: list[RecentDialogueItem],
     companion: list[RecentDialogueItem],
 ) -> tuple[list[RecentDialogueItem], list[RecentDialogueItem]]:
-    """Tag both live tails so a she-initiates turn keeps a real conversation.
-
-    Inbound continuity overwrites these reasons when a counterpart Observation
-    is the trigger. Receipt, clock, and impression triggers keep the tags.
-    His latest line is ordinary live history (``recent``), never ``current_turn``:
-    only the actual triggering observation is current. Packing, not a sticky
-    current mark, is what keeps his last few lines in the slice.
-    """
-
     inbound_by_seq = sorted(
         inbound, key=lambda item: (item.sequence, item.occurred_at, item.dialogue_id)
     )
@@ -681,8 +584,6 @@ def _mark_live_conversation_head(
         for item in companion
     ]
     return marked_inbound, marked_companion
-
-
 def delivered_photo_dialogue_item(
     *,
     delivery_id: str,
@@ -693,8 +594,6 @@ def delivered_photo_dialogue_item(
     authority_world_revision: int,
     authority_payload_hash: str,
 ) -> RecentDialogueItem:
-    """Companion line for one already-delivered photo. No prompt or artifact."""
-
     label = about.strip()
     return RecentDialogueItem(
         dialogue_id=f"dialogue:media-delivery:{delivery_id}",
@@ -713,8 +612,6 @@ def delivered_photo_dialogue_item(
         ),
         continuity_reasons=("recent_companion",),
     )
-
-
 __all__ = [
     "DialogueSourceClaim",
     "RecentDialogueCompilation",

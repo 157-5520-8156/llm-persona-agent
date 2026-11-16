@@ -1,13 +1,4 @@
-"""Bounded model extraction of one source-backed Fact-v2 proposal.
-
-The model decides only whether an explicit user assertion is worth retaining
-and how to classify it under an installed predicate.  All authority-bearing
-identities, evidence, hashes, policy refs and Fact-v2 envelope fields are
-derived by this adapter from one committed observation.
-"""
-
 from __future__ import annotations
-
 import asyncio
 from dataclasses import dataclass
 import hashlib
@@ -15,13 +6,10 @@ import json
 import re
 from typing import Protocol
 import unicodedata
-
 import httpx
 from pydantic import Field, model_validator
-
 from ..llm import ModelCircuitOpenError, model_call_scope
 from .model_usage_budget import BackgroundSpendCapDenied, ModelUsageAdmissionError
-
 from .fact_observation_value import encode_observation_summary_value_ref
 from .fact_reducers import (
     INSTALLED_FACT_PREDICATE_CARDINALITY,
@@ -42,25 +30,14 @@ from .proposal_envelope_v2 import (
 )
 from .schemas import Observation, WorldEvent
 from .schema_core import FrozenModel
-
-
 class FactDraftChatModel(Protocol):
     model: str
-
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.2) -> str: ...
-
-
 class FactDraftTechnicalFailure(RuntimeError):
-    """The bounded model route failed to produce a valid Fact decision."""
-
     def __init__(self, failure_code: str) -> None:
         super().__init__(failure_code)
         self.failure_code = failure_code
-
-
 class FactWithdrawalDraft(FrozenModel):
-    """Model-owned decision that one current single slot no longer holds."""
-
     predicate_code: str
     assertion_source_ref: str
     confidence_bp: int
@@ -70,38 +47,26 @@ class FactWithdrawalDraft(FrozenModel):
     target_binding: FactWithdrawalTargetBinding | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-
     @model_validator(mode="after")
     def target_is_bound(self):
         if (self.target_fact_ref is None) != (self.target_binding is None):
             raise ValueError("Fact member withdrawal requires its exact source binding")
         return self
-
-
 def _set_fact_source_view(sources: tuple[dict[str, object], ...]) -> tuple[dict[str, object], ...]:
-    """Present the exact text, member and times; host bindings keep the full rows."""
     fields = (
         "fact_id", "predicate_code", "source_text", "fact_committed_at", "fact_updated_at",
         "source_observation_logical_time", "source_observation_received_at",
     )
     return tuple({field: source[field] for field in fields} for source in sources)
-
-
 @dataclass(frozen=True, slots=True)
 class FactObservationSource:
-    """Exact committed evidence supplied to one Fact model decision."""
-
     observation: Observation
     event: WorldEvent
     world_revision: int
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 def _fact_draft_provider_failure_code(exc: BaseException) -> str:
     if isinstance(exc, BackgroundSpendCapDenied):
         return exc.reason
@@ -124,12 +89,8 @@ def _fact_draft_provider_failure_code(exc: BaseException) -> str:
     if isinstance(exc, TimeoutError):
         return "provider_timeout"
     return "provider_exception"
-
-
 def _raise_fact_draft_provider_failure(exc: BaseException) -> None:
     raise FactDraftTechnicalFailure(_fact_draft_provider_failure_code(exc)) from exc
-
-
 def _parse(raw: str) -> dict[str, object]:
     try:
         value = json.loads(extract_json_object_text(raw))
@@ -138,8 +99,6 @@ def _parse(raw: str) -> dict[str, object]:
     if not isinstance(value, dict):
         raise ValueError("FactDraft model did not return one JSON object")
     return value
-
-
 _NON_WORD_RE = re.compile(r"[\W_]+")
 _LATIN_TOKEN_RE = re.compile(r"[a-z0-9]+")
 _CJK_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
@@ -152,10 +111,7 @@ _LATIN_STOPWORDS = frozenset({
 _CJK_PARTICLES = frozenset(
     "的了着过是在和跟与把被也都很太才就还又而并但只让给从向对为于之吧吗呢啊呀哦嘛"
 )
-
-
 def _value_is_source_grounded(*, value: str, source_text: str) -> bool:
-    """Verify lexical provenance in source_text without forcing verbatim substrings."""
     if (
         not isinstance(value, str)
         or not isinstance(source_text, str)
@@ -199,25 +155,9 @@ def _value_is_source_grounded(*, value: str, source_text: str) -> bool:
         if ch in norm_source:
             hits += 1
     return (hits / total) >= 0.65
-
-
-# Backwards-compatible private name retained for downstream imports.  The
-# semantic meaning itself now lives beside the installed predicate catalog.
 _PREDICATE_GUIDE: dict[str, str] = dict(INSTALLED_FACT_PREDICATE_GUIDE)
-
-
 class FactObservationProposalAdapter:
-    """Materialize at most one Fact-v2 proposal from an exact message event."""
-
-    # Version 2 (2026-07-20): the version-1 policy retained only explicit,
-    # formal self-assertions and, over a four-day production world, committed
-    # zero facts from 63 user message batches.  Version 2 retains any clearly
-    # stated personal fact (still never an inference) and teaches the model
-    # the expanded predicate catalog.  The proposal identity contract below is
-    # unchanged for retain. Version 4 adds explicit set-member selection and
-    # host-bound target authority; the runtime versions its source context.
     VERSION = FACT_MEMBER_WITHDRAWAL_ADAPTER_VERSION
-
     def __init__(
         self,
         *,
@@ -232,15 +172,12 @@ class FactObservationProposalAdapter:
         self._model = model
         self._temperature = temperature
         self._timeout_seconds = timeout_seconds
-
     @property
     def model_id(self) -> str:
         return str(getattr(self._model, "model", type(self._model).__name__))[:256]
-
     @property
     def adapter_version(self) -> str:
         return self.VERSION
-
     async def propose(
         self,
         *,
@@ -253,9 +190,6 @@ class FactObservationProposalAdapter:
         allowed_subject_refs: tuple[str, ...] = (),
     ) -> FactCommitProposalEnvelopeV2 | FactWithdrawalDraft | None:
         if observation.text is None:
-            # Fact-v2 retains only explicit verbal assertions. A reaction,
-            # sticker, or attachment has no source content to ground a value;
-            # skipping the model is the hard boundary, not a mood reading.
             return None
         try:
             async with asyncio.timeout(self._timeout_seconds):
@@ -272,7 +206,6 @@ class FactObservationProposalAdapter:
             raise
         except TimeoutError as exc:
             raise FactDraftTechnicalFailure("provider_timeout") from exc
-
     async def propose_batch(
         self,
         *,
@@ -282,13 +215,6 @@ class FactObservationProposalAdapter:
         current_set_fact_sources: tuple[dict[str, object], ...] = (),
         allowed_subject_refs: tuple[str, ...] = (),
     ) -> tuple[FactCommitProposalEnvelopeV2 | FactWithdrawalDraft | None, ...]:
-        """Assess one short conversational burst in one semantic model call.
-
-        Every returned decision is still materialized against its own exact
-        Observation.  Batching therefore removes repeated prompt/model work;
-        it does not merge evidence or let one fragment authorize another.
-        """
-
         if not sources:
             return ()
         if len(sources) == 1:
@@ -340,7 +266,6 @@ class FactObservationProposalAdapter:
         for index, decision in zip(text_indexes, text_decisions, strict=True):
             decisions[index] = decision
         return tuple(decisions)
-
     async def _propose_batch_with_retry(
         self,
         *,
@@ -406,7 +331,6 @@ class FactObservationProposalAdapter:
                 raise FactDraftTechnicalFailure("invalid_output") from exc
             except Exception as exc:
                 _raise_fact_draft_provider_failure(exc)
-
     def _materialize_batch(
         self,
         *,
@@ -459,7 +383,6 @@ class FactObservationProposalAdapter:
             )
             output.append(result)
         return tuple(output)
-
     async def _propose_with_retry(
         self,
         *,
@@ -501,11 +424,6 @@ class FactObservationProposalAdapter:
             )
             return result
         except ValueError as violation:
-            # One bounded corrective pass.  A user identity fact stated once
-            # ("my name is ...") never restates itself, so silently consuming
-            # the trigger on a fixable format slip loses it forever.  The
-            # retry only restates the violated contract; every field is still
-            # strictly validated, and a second failure propagates unchanged.
             retry_messages = [
                 *messages,
                 {"role": "assistant", "content": raw},
@@ -546,7 +464,6 @@ class FactObservationProposalAdapter:
                 raise FactDraftTechnicalFailure("invalid_output") from exc
             except Exception as exc:
                 _raise_fact_draft_provider_failure(exc)
-
     async def _complete(self, messages: list[dict[str, str]]) -> str:
         complete_json = getattr(self._model, "complete_json", None)
         with model_call_scope("interaction_fact_draft"):
@@ -555,7 +472,6 @@ class FactObservationProposalAdapter:
                 if callable(complete_json)
                 else self._model.complete(messages, temperature=self._temperature)
             )
-
     @staticmethod
     def _validate_withdrawal_slot(
         result: FactCommitProposalEnvelopeV2 | FactWithdrawalDraft | None,
@@ -582,7 +498,6 @@ class FactObservationProposalAdapter:
                 raise ValueError(
                     "Fact withdrawal predicate is not one of the supplied current single facts"
                 )
-
     @staticmethod
     def _messages(
         observation: Observation,
@@ -619,7 +534,6 @@ class FactObservationProposalAdapter:
                 ),
             },
         ]
-
     @staticmethod
     def _system_contract(*, batch: bool) -> str:
         predicates = "\n".join(
@@ -687,7 +601,6 @@ class FactObservationProposalAdapter:
             + "\nDo not return ids, hashes, evidence refs, actions, memories, or world changes."
             + output_contract
         )
-
     @classmethod
     def _batch_messages(
         cls,
@@ -727,11 +640,7 @@ class FactObservationProposalAdapter:
                 ),
             },
         ]
-
-
 def _observation_has_committed_ingress(observation: Observation) -> bool:
-    """Whether this Observation carries any exact inbound evidence."""
-
     metadata = observation.coalescing_metadata
     refs = []
     for key in ("reaction_refs", "sticker_refs", "reply_refs"):
@@ -743,8 +652,6 @@ def _observation_has_committed_ingress(observation: Observation) -> bool:
         or bool(observation.attachment_refs)
         or bool(refs)
     )
-
-
 def materialize_fact_observation_draft(
     *,
     raw: str,
@@ -755,8 +662,6 @@ def materialize_fact_observation_draft(
     current_set_fact_sources: tuple[dict[str, object], ...] = (),
     allowed_subject_refs: tuple[str, ...] = (),
 ) -> FactCommitProposalEnvelopeV2 | FactWithdrawalDraft | None:
-    """Derive a closed Fact-v2 proposal from one exact model draft and event."""
-
     if (
         observation_event.event_type != "ObservationRecorded"
         or observation_event.world_id != observation.world_id
@@ -888,10 +793,6 @@ def materialize_fact_observation_draft(
         and 0.0 <= confidence <= 1.0
     ):
         confidence = round(confidence * 10_000)
-    # A direct-message observation has a hard ``personal`` visibility floor
-    # in Fact authority.  The classifier may choose a stricter class, but a
-    # broad ``public``/``shareable`` suggestion is safely tightened here
-    # before it can create an audit that the reducer must reject.
     if privacy in {"public", "shareable"}:
         privacy = "personal"
     if (
@@ -910,10 +811,6 @@ def materialize_fact_observation_draft(
     ):
         raise ValueError("FactDraft fields are invalid or not source-grounded")
     identity_payload: dict[str, object] = {
-        # Deliberately still the version-1 contract label: the identity
-        # material and derivation are unchanged in adapter version 2, and
-        # keeping the label stable lets crash recovery join audits that
-        # were recorded before the extraction-policy upgrade.
         "contract": "fact-observation-draft.1",
         "world_id": observation.world_id,
         "event_id": observation_event.event_id,
@@ -975,8 +872,6 @@ def materialize_fact_observation_draft(
         strict=True,
     )
     return normalize_fact_commit_proposal_v2(draft=draft_value, context=context)
-
-
 __all__ = [
     "FactDraftChatModel",
     "FactDraftTechnicalFailure",

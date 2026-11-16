@@ -1,15 +1,6 @@
-"""Source-exact overlapping life windows with search-only causal context.
-
-No summarizer or role decision runs here. Each text window is copied from an
-already verified settled field; identifiers and time improve
-retrieval, while only the original World reading supplies factual authority.
-"""
 from __future__ import annotations
-
 WINDOW_CHARACTERS = 480
 WINDOW_OVERLAP = 64
-
-
 def life_recall_windows(item):
     world = item.content.world_consequence
     fields = {'environment': world.environment}
@@ -36,10 +27,7 @@ def life_recall_windows(item):
             yield field, start, text, carrier, context + '\n' + text
             if start + WINDOW_CHARACTERS >= len(excerpt.text):
                 break
-
-
 def attempt_family(document):
-    """An exact execution-linked Plan, never a topic guessed from words."""
     life = document.settled_life
     if life is None:
         return None

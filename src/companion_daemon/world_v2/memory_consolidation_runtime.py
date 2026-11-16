@@ -1,10 +1,4 @@
-"""Bounded periodic memory review through CharacterInterior and ledger CAS.
-
-Time opens an opportunity. Only the character may retain or forget. Original
-Facts/Experiences and source bindings are never rewritten by this worker.
-"""
 from __future__ import annotations
-
 import asyncio
 from datetime import timedelta
 import hashlib
@@ -12,7 +6,6 @@ import json
 import logging
 import os
 from typing import Literal
-
 from .character_interior.audit import recorded_character_interior_model_result
 from .character_interior.life_memory import _decision_payload, _memory_opportunity
 from .character_interior.purpose_context import InteriorPurposeContext
@@ -29,26 +22,16 @@ from .memory_retrieval import MemoryRetrievalCompiler
 from .memory_review_lease import MemoryReviewLease
 from .schema_core import FrozenModel
 from .schemas import MemoryCandidateOrigin, MemoryCandidateProjection, MemoryCandidateProposalProjection, MemoryCandidateProposedMutation, TriggerProcess, memory_candidate_semantic_fingerprint
-
-
 def canonical(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
 def digest(value):
     return hashlib.sha256(canonical(value).encode()).hexdigest()
-
-
 class MemoryReviewTechnicalFailure(RuntimeError):
     pass
-
-
 class MemoryConsolidationRunResult(FrozenModel):
     trigger_id: str
     status: Literal["idle", "owned_elsewhere", "processed", "joined"]
     work_status: Literal["reviewed", "technical_failure"] | None = None
-
-
 UNDERSTANDING_INSTRUCTION = (
     "understandings=[]表示没有新的长期理解，完全正常。只有值得留下的才记录，整批最多3条，不设任何方向的强制配额。"
     "理解是你在回看记忆时沉淀下的第一人称长期体会与心智印象，可随真实感触自然落在不同切面（facet 由你命名，例如但不限于）："
@@ -73,20 +56,11 @@ UNDERSTANDING_INSTRUCTION = (
     "事实摘录的subject_ref和speaker_ref表示主体与说话者，不要把对方的‘我’当成你自己的经历。"
     "不要把与身边人的经历混淆成与聊天对象的事。"
 )
-
-
 def review_due(candidate):
     if candidate.values.status != "active":
         return None
     return candidate.values.review_due_at or (candidate.values.reviewed_at + timedelta(days=1))
-
-
 def balanced_memory_batch(ordered, *, limit=8):
-    """Bound attention without letting one storage lane crowd out all others.
-
-    Preserve due order within each lane. This selects evidence opportunities,
-    never a character's feeling, grouping decision or response.
-    """
     lanes = {}
     for candidate in ordered:
         key = tuple(sorted({b.source_kind for b in candidate.values.source_bindings}))
@@ -97,24 +71,19 @@ def balanced_memory_batch(ordered, *, limit=8):
             if lane and len(selected) < limit:
                 selected.append(lane.pop(0))
     return selected
-
-
 class MemoryConsolidationRuntime(MemoryReviewLease):
     PROCESS_KIND = "memory_consolidation_review"
-
     def __init__(self, *, content_store, understanding_embedding=None, **kwargs):
         super().__init__(source="world-v2:memory-consolidation", **kwargs)
         self._content = content_store
         self._understanding_embedding = understanding_embedding
         self._understandings = MemoryUnderstandingReader(
             ledger=self._ledger, content_store=content_store, actor_ref=self._actor_ref)
-
     def _incremental_due(self, candidate, snapshot):
         if (candidate.values.status == "active"
                 and support_fingerprint(candidate) not in snapshot.acknowledged):
             return candidate.updated_at + timedelta(hours=4)
         return None
-
     def _cooldown_until(self, projection):
         raw = os.environ.get("WORLD_V2_MEMORY_CONSOLIDATION_MIN_INTERVAL_SECONDS", "").strip()
         if not raw:
@@ -143,7 +112,6 @@ class MemoryConsolidationRuntime(MemoryReviewLease):
         if last_opened is None:
             return None
         return last_opened + timedelta(seconds=min_interval)
-
     async def next_due(self, *, future_only=False):
         projection = await self._project()
         pending = [p for p in projection.trigger_processes
@@ -161,7 +129,6 @@ class MemoryConsolidationRuntime(MemoryReviewLease):
         if cooldown_until is not None and cooldown_until > due:
             return cooldown_until
         return due
-
     async def _open(self, projection):
         now = projection.logical_time
         cooldown_until = self._cooldown_until(projection)
@@ -181,11 +148,6 @@ class MemoryConsolidationRuntime(MemoryReviewLease):
         clock, _ = await self._lookup(clocks[-1].event_id)
         compiler = MemoryRetrievalCompiler(ledger=self._ledger, life_content_store=self._content,
                                            max_excerpt_characters=1200)
-        # Remove only candidates the unchanged source reader cannot expose.
-        # Rebalance until all eight selected members are readable. At that
-        # point filtering later unreadable members cannot change the selection.
-        # This preserves the original full-filter result without reading the
-        # entire backlog for every job; no failure is turned into model text.
         readable = {}
         unreadable_seen = set()
         while due:
@@ -197,8 +159,6 @@ class MemoryConsolidationRuntime(MemoryReviewLease):
                 compiler.compile, cursor=self._cursor(projection), candidates=unread,
                 projection=projection, actor_ref=self._actor_ref, viewer_privacy_ceiling="private",
             )
-            # Reuse a reading only inside this one pinned job construction,
-            # just as the original complete compile read each candidate once.
             readable.update((item.candidate_id, item) for item in view.items)
             unreadable_ids = {c.candidate_id for c in unread} - readable.keys()
             if not unreadable_ids:
@@ -210,8 +170,6 @@ class MemoryConsolidationRuntime(MemoryReviewLease):
         due = balanced_memory_batch([c for c in due if c.candidate_id in readable])
         if not due or not any((d := due_at(c)) is not None and d <= now for c in due):
             return None
-        # Actual role cognition still resolves full receipt, source and privacy
-        # authority. Idle polling needs only the incremental review schedule.
         snapshot = await asyncio.to_thread(self._understandings.read, projection)
         related = self._understandings.context_candidates(projection, due, snapshot, exclude_ids=unreadable_seen)
         context_view = await asyncio.to_thread(
@@ -253,7 +211,6 @@ class MemoryConsolidationRuntime(MemoryReviewLease):
                             causation_id=clock.event_id, correlation_id=clock.correlation_id)
         await self._commit_at_cursor((event,), cursor=self._cursor(projection), commit_id="commit:memory-consolidation:open:" + token)
         return process
-
     async def drain_one(self):
         projection = await self._project()
         process = next((p for p in projection.trigger_processes if p.process_kind == self.PROCESS_KIND and p.state != "terminal"), None)
@@ -265,8 +222,6 @@ class MemoryConsolidationRuntime(MemoryReviewLease):
             if process is None:
                 return MemoryConsolidationRunResult(trigger_id="", status="idle")
             projection = await self._project()
-        # A failed/crashed attempt owns its lease until the bounded retry point,
-        # even for the same worker. Repeated drain calls cannot renew its spend.
         stored = await asyncio.to_thread(self._content.read_exact, content_ref=process.trigger_ref)
         if stored is None:
             raise MemoryReviewTechnicalFailure("memory_review_job_unavailable")
@@ -365,15 +320,7 @@ class MemoryConsolidationRuntime(MemoryReviewLease):
             content_ref=decision_ref, content_kind="capability_manifest_audit",
             content_payload_hash=hashlib.sha256(canonical(decision).encode()).hexdigest(), text=canonical(decision)))
         return await asyncio.to_thread(self._settle_decision, active, source_event, candidates, decision)
-
     def _settle_decision(self, process, source_event, candidates, decision):
-        """One paid batch, ordinary per-entity authority commits under a writer lock.
-
-        Only this exact batch's earlier effects may advance the pinned World.
-        An unrelated Clock/Fact/other change invalidates the remaining choices.
-        Saved decision + deterministic effect IDs resume a crash without a new
-        model call and without granting generic stale-proposal acceptance.
-        """
         batch = MemoryReviewBatch.model_validate_json(canonical(decision["batch"]))
         audit = ModelResultRecordedPayload.model_validate_json(canonical(decision["audit"]))
         if audit.proposal_hash != "sha256:" + digest(batch.model_dump(mode="json")):
@@ -412,7 +359,6 @@ class MemoryConsolidationRuntime(MemoryReviewLease):
                                           commit_id="commit:memory-consolidation:complete:" + digest(process.trigger_id))
         return MemoryConsolidationRunResult(trigger_id=process.trigger_id, status="processed",
                                                work_status=None if stale else "reviewed")
-
     @staticmethod
     def _proposal(mutation):
         return MemoryCandidateProposalProjection(proposal_id=mutation.proposal_id,
@@ -422,7 +368,6 @@ class MemoryConsolidationRuntime(MemoryReviewLease):
             proposed_change_hash=mutation.accepted_change_hash, evidence_refs=mutation.evidence_refs, policy_refs=MEMORY_POLICY_REFS,
             proposed_mutation=MemoryCandidateProposedMutation(event_type="MemoryCandidateForgotten" if mutation.operation == "forget" else "MemoryCandidateReviewed",
                 payload_json=canonical(mutation.model_dump(mode="json"))))
-
     def _persist_choice(self, projection, proposal, mutation, source):
         def event(event_id, kind, payload, cause):
             return self._event(event_id=event_id, event_type=kind, payload=payload, logical_time=projection.logical_time,
@@ -442,7 +387,6 @@ class MemoryConsolidationRuntime(MemoryReviewLease):
         effect = event(mutation.candidate_after.origin.accepted_event_ref, proposal.proposed_mutation.event_type,
                        mutation.model_dump(mode="json"), acceptance.event_id)
         self._ledger.commit_at_cursor((acceptance, effect), expected_cursor=self._cursor(projection), commit_id="commit:" + effect.event_id)
-
     @staticmethod
     def _mutation(candidate, choice, process, projection, audit):
         key = digest([process.trigger_id, candidate.candidate_id])
@@ -467,7 +411,6 @@ class MemoryConsolidationRuntime(MemoryReviewLease):
             raw.update(forget_authority=MemoryDeliberativeForgetAuthority(), strength_before_bp=candidate.values.retrieval_strength_bp,
                 strength_after_bp=0, reinforcement_count_before=candidate.values.reinforcement_count,
                 reinforcement_count_after=values.reinforcement_count, policy_version=MEMORY_POLICY_VERSION, policy_digest=MEMORY_POLICY_DIGEST)
-        # Defaults participate in the existing canonical mutation digest.
         for key in ("revise_kind", "reinforcement_reason", "rejection_reason", "forget_authority", "strength_before_bp",
                     "strength_after_bp", "reinforcement_count_before", "reinforcement_count_after", "policy_version", "policy_digest"):
             raw.setdefault(key, None)

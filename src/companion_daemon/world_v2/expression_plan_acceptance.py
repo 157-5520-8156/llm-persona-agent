@@ -1,15 +1,10 @@
-"""Compiler for the normal multi-beat ExpressionPlan acceptance lane."""
-
 from __future__ import annotations
-
 from datetime import datetime, timedelta
 import hashlib
 import json
 import logging
 from typing import Literal
-
 from pydantic import Field, model_validator
-
 from .minimal_reply_acceptance import ExpressionBeatMaterial, MessagePayloadMaterial
 from .expression_payload_store import (
     ImmutableExpressionPayloadStore,
@@ -40,31 +35,19 @@ from .unified_inbound_decision import (
     UnifiedInboundDecisionError,
     inspect_unified_inbound_decision,
 )
-
-
 EXPRESSION_PLAN_ACCEPTANCE_POLICY_VERSION = "expression-plan-acceptance.1"
 _LOG = logging.getLogger(__name__)
-
-
 class ExpressionPlanAcceptanceError(ValueError):
     def __init__(self, code: str) -> None:
         self.code = f"expression_plan_acceptance.{code}"
         super().__init__(self.code)
-
-
 def _canonical_json(value: object) -> str:
     return json.dumps(
         value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")
     )
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(_canonical_json(value).encode("utf-8")).hexdigest()
-
-
 class ExpressionPlanBudgetPolicy(FrozenModel):
-    """Composition-owned constraints, deliberately agnostic to the chosen prose."""
-
     account_id: str = Field(min_length=1, max_length=256)
     amount_limit_per_action: int = Field(ge=0, le=10_000_000)
     actor: str = Field(min_length=1, max_length=256)
@@ -73,7 +56,6 @@ class ExpressionPlanBudgetPolicy(FrozenModel):
     visible_source_review_required: bool = Field(default=False, exclude_if=lambda value: value is False)
     category: Literal["chat", "proactive"] = "chat"
     policy_version: str = EXPRESSION_PLAN_ACCEPTANCE_POLICY_VERSION
-
     @model_validator(mode="after")
     def target_set_is_canonical(self) -> "ExpressionPlanBudgetPolicy":
         if tuple(sorted(self.allowed_targets)) != self.allowed_targets or len(
@@ -81,20 +63,15 @@ class ExpressionPlanBudgetPolicy(FrozenModel):
         ) != len(self.allowed_targets):
             raise ValueError("expression plan target allow-list must be sorted and unique")
         return self
-
     @property
     def digest(self) -> str:
         return _digest(self.model_dump(mode="json"))
-
-
 class ExpressionPlanBeatMaterialized(FrozenModel):
     beat: ExpressionBeatMaterial
     intent_id: str = Field(min_length=1)
     intent_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     reservation: BudgetReservation
     action: Action
-
-
 class ExpressionPlanAcceptanceMaterial(FrozenModel):
     visible_source_review_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$", exclude_if=lambda value: value is None)
     proposal_id: str = Field(min_length=1)
@@ -118,7 +95,6 @@ class ExpressionPlanAcceptanceMaterial(FrozenModel):
     response_expectation: ResponseExpectationAuthority | None = None
     revisit: RevisitIntentionAuthority | None = None
     media_request: Literal["none", "consider_available_candidate"] = "none"
-
     @model_validator(mode="after")
     def material_is_closed(self) -> "ExpressionPlanAcceptanceMaterial":
         ids = {item.beat.beat_id for item in self.beats}
@@ -150,8 +126,6 @@ class ExpressionPlanAcceptanceMaterial(FrozenModel):
         ):
             raise ValueError("revisit leftover is not expression-bound")
         return self
-
-
 def derive_expression_plan_material(
     *,
     audit: ProposalAuditProjection,
@@ -167,15 +141,6 @@ def derive_expression_plan_material(
     source_observation: Observation | None = None,
     model_result_audits: tuple = (),
 ) -> ExpressionPlanAcceptanceMaterial:
-    """Fail closed unless all external expression work is one complete plan.
-
-    A unified inbound CharacterInterior decision may also carry one same-call
-    Appraisal and its optional, exactly-bound Affect.  Those state changes
-    remain inert here and are consumed by their own acceptance families.  No
-    other peer change is reachable, so accepting an ExpressionPlan cannot turn
-    a broad proposal envelope into generic mutation authority.
-    """
-
     if audit.evaluated_world_revision != cursor.world_revision:
         raise ExpressionPlanAcceptanceError("stale_revision")
     try:
@@ -216,10 +181,6 @@ def derive_expression_plan_material(
     by_beat = {item.beat_ref: item for item in external_intents}
     if None in by_beat or len(by_beat) != len(external_intents):
         raise ExpressionPlanAcceptanceError("expression_intents_not_exact")
-    # No future provider contract exists for a reaction, sticker or typing
-    # pulse. This acceptance check mirrors the model-visible capability fact
-    # so a forged/tampered plan cannot turn a deferred non-text beat into an
-    # authorized external effect.
     is_on_cadence_immediate = (
         payload.get("recorded_cadence_mode") == "on"
         and payload.get("overall_intent") == "expression:now"
@@ -283,13 +244,10 @@ def derive_expression_plan_material(
         or len(draw_refs) > 7
     ):
         raise ExpressionPlanAcceptanceError("cadence_invalid")
-
     identity_root = {
         "contract": "expression-plan-acceptance.1",
         "world_id": world_id,
         "proposal_id": proposal.proposal_id,
-        # Audit-only PrivateTurnState changes the immutable proposal record,
-        # but cannot authorize a distinct external effect.
         "proposal_hash": proposal.effect_hash,
         "policy_digest": policy.digest,
         "plan_id": plan_id,
@@ -393,7 +351,6 @@ def derive_expression_plan_material(
             {**identity_root, "beat_id": beat_id, "role": "action"}
         )
         parsed.append((draft, intent, beat.payload, beat, _digest(intent.model_dump(mode="json"))))
-
     materialized: list[ExpressionPlanBeatMaterialized] = []
     for draft, intent, _message, beat, intent_hash in parsed:
         beat_id = beat.beat_id
@@ -523,8 +480,6 @@ def derive_expression_plan_material(
         cadence_mode,
     )
     return material
-
-
 def _resolve_sidecar_payload(
     *,
     draft: dict[str, object],
@@ -532,13 +487,6 @@ def _resolve_sidecar_payload(
     payload_hash: str,
     payload_store: ImmutableExpressionPayloadStore | None,
 ) -> MessagePayloadMaterial:
-    """Materialize/verify opaque bytes before the ledger is allowed to refer to them.
-
-    An existing ``payload_ref`` must already be in the sidecar.  Inline
-    encrypted material is persisted first; an abandoned proposal can therefore
-    leave unreachable append-only bytes, but it can never cause a ledger
-    descriptor without a hash-verified record.
-    """
     if payload_store is None:
         raise ExpressionPlanAcceptanceError("sidecar_payload_store_unavailable")
     content_type = draft.get("content_type")
@@ -584,8 +532,6 @@ def _resolve_sidecar_payload(
         sidecar_kind=record.payload_kind,
         privacy_class=record.privacy_class,
     )
-
-
 def _validate_audit(
     *, audit: ProposalAuditProjection, proposal: ProposalInput, cursor: ProjectionCursor
 ) -> None:
@@ -596,8 +542,6 @@ def _validate_audit(
         or proposal.schema_registry_version not in {"world-v2-proposals.1", "world-v2-proposals.3", "world-v2-proposals.9"}
     ):
         raise ExpressionPlanAcceptanceError("authority_mismatch")
-
-
 def _reviewed_inbound_observation_matches(
     *,
     audit,
@@ -609,16 +553,10 @@ def _reviewed_inbound_observation_matches(
     proposal: ProposalInput | None = None,
     visible_source_review_required: bool = True,
 ) -> bool:
-    """Distinguish an already reviewed reply from an event-share trigger.
-
-    The full receipt was verified above. Reuse its immutable original input,
-    never a candidate-authored origin flag or today's reconstructed Context.
-    """
     if observation is None or observation.world_id != world_id:
         return False
     from .deliberation import ModelInput
     from .proposal_audit_schemas import RecordedModelResultAudit
-
     matches = [row for row in model_result_audits if row.model_result_ref == audit.model_result_ref]
     if len(matches) != 1:
         return False
@@ -659,8 +597,6 @@ def _reviewed_inbound_observation_matches(
         and trigger.text == observation.text
         and trigger.event_payload_hash == "sha256:" + _digest(observation.model_dump(mode="json"))
     )
-
-
 def _validate_event_share_claim(
     *,
     proposal: ProposalInput,
@@ -683,8 +619,6 @@ def _validate_event_share_claim(
         and proposal.trigger_ref not in {item.ref_id for item in settled}
         and all(getattr(intent, "kind", None) != "proactive_message" for intent in intents)
     ):
-        # Past settlement evidence in a normal reply is closed by that reply's
-        # original full review. It is not authority to emit an event-share.
         return
     if len(settled) != 1:
         raise ExpressionPlanAcceptanceError("event_share_claim_invalid")
@@ -740,8 +674,6 @@ def _validate_event_share_claim(
         or claim.recipient_ref not in policy.allowed_targets
     ):
         raise ExpressionPlanAcceptanceError("event_share_claim_invalid")
-
-
 def _validate_proactive_plan_source_binding(
     *,
     proposal: ProposalInput,
@@ -751,14 +683,6 @@ def _validate_proactive_plan_source_binding(
     intents: tuple[object, ...],
     policy: ExpressionPlanBudgetPolicy,
 ) -> None:
-    """Close a V2 proactive plan at the authorization boundary.
-
-    Runtime preflight is helpful for scheduling diagnostics but is not an
-    authority seam.  This independently binds the exact source opportunity,
-    ordered payload bytes and recipient just before Actions are authorized.
-    Historical single-beat bindings remain valid because they omit V2.
-    """
-
     raw_binding = payload.get("proactive_source_plan_binding_v2")
     if raw_binding is None:
         return
@@ -795,8 +719,6 @@ def _validate_proactive_plan_source_binding(
         or any(getattr(intent, "target", None) != binding.target_ref for intent in intents)
     ):
         raise ExpressionPlanAcceptanceError("proactive_source_plan_binding_invalid")
-
-
 __all__ = [
     "EXPRESSION_PLAN_ACCEPTANCE_POLICY_VERSION",
     "ExpressionPlanAcceptanceError",

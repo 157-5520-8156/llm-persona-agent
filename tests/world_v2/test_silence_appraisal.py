@@ -1,14 +1,9 @@
-"""Silence appraisal: one durable inner-feeling opportunity per unanswered reply."""
-
 from __future__ import annotations
-
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 import hashlib
 import json
-
 import pytest
-
 from companion_daemon.world_v2.accepted_ledger_batch import AcceptedLedgerBatchIssuer
 from companion_daemon.world_v2.batch_invariants import silence_appraisal_trigger_identity
 from companion_daemon.world_v2.deliberation import (
@@ -48,32 +43,20 @@ from companion_daemon.world_v2.silence_appraisal_trigger import (
     silence_appraisal_opportunity,
 )
 from companion_daemon.world_v2.world_turn_runtime import InboundTurn, WorldTurnRuntime
-
-
 WORLD_ID = "world:silence-appraisal"
 NOW = datetime(2026, 7, 15, 12, 0, tzinfo=UTC)
 IDLE_THRESHOLD = 3_600
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 class _Identities:
     def resolve(self, *, platform: str, platform_user_id: str) -> tuple[str, str]:
         return f"user:{platform_user_id}", f"user:{platform_user_id}"
-
-
 class _Router:
     async def route(self, _request: RouteRequest) -> ModelRoute:
         return ModelRoute(tier="flash", reason_code="test", router_version="test.1")
-
-
 class _ReplyModel:
-    """Deterministic minimal reply whose identities follow the trigger."""
-
     async def propose(self, request: ModelInput) -> ModelOutput:
         suffix = _digest(request.trigger_ref)[:12]
         text = "我在想你说的这件事，先抱一下。"
@@ -139,17 +122,12 @@ class _ReplyModel:
             input_tokens=1,
             output_tokens=1,
         )
-
     async def recover(self, request: ModelInput, _failure: str) -> ModelOutput:
         return await self.propose(request)
-
-
 class _Transport:
     provider = "platform:test"
-
     def __init__(self) -> None:
         self.sent: list[PlatformDispatchRequest] = []
-
     async def send(self, request: PlatformDispatchRequest) -> PlatformDispatchReceipt:
         self.sent.append(request)
         return PlatformDispatchReceipt(
@@ -161,11 +139,8 @@ class _Transport:
             idempotency_key=request.idempotency_key,
             request_fingerprint=request.fingerprint,
         )
-
     async def lookup(self, **_kwargs):  # type: ignore[no-untyped-def]
         return None
-
-
 def _seed_event(event_type: str, payload: dict[str, object], suffix: str) -> WorldEvent:
     return WorldEvent.from_payload(
         schema_version="world-v2.1",
@@ -182,12 +157,8 @@ def _seed_event(event_type: str, payload: dict[str, object], suffix: str) -> Wor
         idempotency_key=f"silence-fixture:{suffix}",
         payload=payload,
     )
-
-
 def _delivered_reply_world(
 ):
-    """One in-memory world where the companion's reply is already delivered."""
-
     issuer = AcceptedLedgerBatchIssuer()
     ledger = WorldLedger.in_memory(world_id=WORLD_ID, accepted_batch_issuer=issuer)
     account = BudgetAccount(
@@ -217,9 +188,6 @@ def _delivered_reply_world(
             ),
             companion_actor_ref="agent:companion",
         ),
-        # The .52 cutover folds every expression episode without a
-        # CharacterInterior inbound attempt.  Claiming the unified inbound
-        # state trigger keeps this fixture's reply on the production path.
         inbound_state_owner="worker:silence:inbound-state",
         reply_policy=ReplyBudgetPolicy(
             account_id=account.account_id,
@@ -235,8 +203,6 @@ def _delivered_reply_world(
         action_pump_owner="pump:silence",
     )
     return runtime, ledger, None, None
-
-
 async def _deliver_reply(runtime: WorldRuntime, *, message_id: str = "message:1") -> None:
     turn = WorldTurnRuntime(runtime=runtime, identities=_Identities())
     outcome = await turn.respond(
@@ -252,8 +218,6 @@ async def _deliver_reply(runtime: WorldRuntime, *, message_id: str = "message:1"
     assert outcome.status == "action_authorized"
     delivery = await turn.drain_actions_once()
     assert delivery is not None and delivery.status == "settled"
-
-
 def _receipt_event_id(ledger) -> str:
     refs = [
         item
@@ -262,8 +226,6 @@ def _receipt_event_id(ledger) -> str:
     ]
     assert refs, "fixture must have a committed delivery receipt"
     return refs[-1].event_id
-
-
 async def _advance(runtime: WorldRuntime, ledger, *, seconds: int, tick_id: str) -> None:
     current = ledger.project().logical_time
     await runtime.advance(
@@ -281,28 +243,20 @@ async def _advance(runtime: WorldRuntime, ledger, *, seconds: int, tick_id: str)
             reason="scheduled_tick",
         )
     )
-
-
-# --- projection layer -------------------------------------------------------
-
-
 @pytest.mark.asyncio
 async def test_opportunity_opens_only_after_idle_threshold_with_her_last_word() -> None:
     runtime, ledger, _worker, _turn = _delivered_reply_world()
     await _deliver_reply(runtime)
-
     assert (
         silence_appraisal_opportunity(
             ledger.project(), idle_seconds_threshold=IDLE_THRESHOLD
         )
         is None
     )
-
     await _advance(runtime, ledger, seconds=IDLE_THRESHOLD * 2, tick_id="tick-idle")
     opportunity = silence_appraisal_opportunity(
         ledger.project(), idle_seconds_threshold=IDLE_THRESHOLD
     )
-
     assert opportunity is not None
     assert opportunity.source_evidence_ref == _receipt_event_id(ledger)
     assert opportunity.action_kind == "reply"
@@ -310,12 +264,9 @@ async def test_opportunity_opens_only_after_idle_threshold_with_her_last_word() 
     assert opportunity.trigger_id == silence_appraisal_trigger_identity(
         WORLD_ID, opportunity.source_evidence_ref
     )
-    # Pure derivation: repeated evaluation of the same projection is identical.
     assert opportunity == silence_appraisal_opportunity(
         ledger.project(), idle_seconds_threshold=IDLE_THRESHOLD
     )
-
-
 @pytest.mark.asyncio
 async def test_user_reply_after_anchor_closes_the_silence() -> None:
     runtime, ledger, _worker, _turn = _delivered_reply_world()
@@ -332,24 +283,18 @@ async def test_user_reply_after_anchor_closes_the_silence() -> None:
             trace_id="trace:answer",
         )
     )
-
     assert (
         silence_appraisal_opportunity(
             ledger.project(), idle_seconds_threshold=IDLE_THRESHOLD
         )
         is None
     )
-
-
 @pytest.mark.asyncio
 async def test_disabled_threshold_never_produces_an_opportunity() -> None:
     runtime, ledger, _worker, _turn = _delivered_reply_world()
     await _deliver_reply(runtime)
     await _advance(runtime, ledger, seconds=IDLE_THRESHOLD * 2, tick_id="tick-idle")
-
     assert silence_appraisal_opportunity(ledger.project(), idle_seconds_threshold=0) is None
-
-
 @pytest.mark.asyncio
 async def test_opener_is_idempotent_per_silence_anchor() -> None:
     runtime, ledger, _worker, _turn = _delivered_reply_world()
@@ -358,10 +303,8 @@ async def test_opener_is_idempotent_per_silence_anchor() -> None:
     opener = SilenceAppraisalTriggerOpener(
         ledger=ledger, owner_id="worker:appraisal", idle_seconds_threshold=IDLE_THRESHOLD
     )
-
     trigger_id = await opener.open_once()
     duplicate = await opener.open_once()
-
     assert trigger_id is not None and duplicate is None
     process = next(
         item
@@ -372,11 +315,6 @@ async def test_opener_is_idempotent_per_silence_anchor() -> None:
     assert process.state == "open"
     assert process.source_evidence_ref == _receipt_event_id(ledger)
     assert process.trigger_ref == f"silence:{process.source_evidence_ref}"
-
-
-# --- reducer layer ----------------------------------------------------------
-
-
 def _opened_event(process: TriggerProcess) -> WorldEvent:
     payload = {"process": process.model_dump(mode="json")}
     identity = domain_idempotency_key(
@@ -398,8 +336,6 @@ def _opened_event(process: TriggerProcess) -> WorldEvent:
         idempotency_key=identity,
         payload=payload,
     )
-
-
 @pytest.mark.asyncio
 async def test_reducer_rejects_a_silence_trigger_bound_to_a_non_receipt_event() -> None:
     runtime, ledger, _worker, _turn = _delivered_reply_world()
@@ -417,14 +353,12 @@ async def test_reducer_rejects_a_silence_trigger_bound_to_a_non_receipt_event() 
         source_evidence_ref=observation_ref,
         state="open",
     )
-
     with pytest.raises(ValueError, match="requires a committed execution receipt"):
         ledger.commit(
             (_opened_event(forged),),
             expected_world_revision=projection.world_revision,
             expected_deliberation_revision=projection.deliberation_revision,
         )
-
 @pytest.mark.asyncio
 async def test_reducer_rejects_a_silence_trigger_with_a_forged_identity() -> None:
     runtime, ledger, _worker, _turn = _delivered_reply_world()
@@ -438,15 +372,12 @@ async def test_reducer_rejects_a_silence_trigger_with_a_forged_identity() -> Non
         source_evidence_ref=receipt_ref,
         state="open",
     )
-
     with pytest.raises(ValueError, match="identity is not deterministic"):
         ledger.commit(
             (_opened_event(forged),),
             expected_world_revision=projection.world_revision,
             expected_deliberation_revision=projection.deliberation_revision,
         )
-
-
 @pytest.mark.asyncio
 async def test_multi_stage_silence_appraisal_opens_progressive_ordinals_with_jitter() -> None:
     runtime, ledger, _worker, _turn = _delivered_reply_world()
@@ -455,15 +386,11 @@ async def test_multi_stage_silence_appraisal_opens_progressive_ordinals_with_jit
     opener = SilenceAppraisalTriggerOpener(
         ledger=ledger, owner_id="worker:appraisal", idle_seconds_threshold=IDLE_THRESHOLD
     )
-
     trigger_1 = await opener.open_once()
     assert trigger_1 is not None
     receipt_ref = _receipt_event_id(ledger)
     assert trigger_1 == silence_appraisal_trigger_identity(WORLD_ID, receipt_ref, ordinal=1)
-
-    # Terminalize stage 1 so stage 2 can open after the jittered half-day window (6x-9x)
     from companion_daemon.world_v2.schemas import ClaimLease
-
     proj = ledger.project()
     open_proc = next(item for item in proj.trigger_processes if item.trigger_id == trigger_1)
     claimed_proc = open_proc.model_copy(
@@ -527,12 +454,8 @@ async def test_multi_stage_silence_appraisal_opens_progressive_ordinals_with_jit
         expected_world_revision=proj.world_revision,
         expected_deliberation_revision=proj.deliberation_revision,
     )
-
-    # Advancing only 2 hours is still inside the stage-2 minimum gap / window
     await _advance(runtime, ledger, seconds=IDLE_THRESHOLD * 2, tick_id="tick-too-early")
     assert await opener.open_once() is None
-
-    # Advancing past 9x idle threshold opens stage 2 (:2)
     await _advance(runtime, ledger, seconds=IDLE_THRESHOLD * 6, tick_id="tick-stage-2")
     trigger_2 = await opener.open_once()
     assert trigger_2 == silence_appraisal_trigger_identity(WORLD_ID, receipt_ref, ordinal=2)

@@ -1,13 +1,4 @@
-"""Durable, platform-authored technical notices for the QQ host.
-
-System Notices are deliberately outside Character Expression and the World
-ledger.  They cannot create memories, relationship facts, affect, or shared
-history.  This sidecar owns only effect-once dispatch evidence and persistent
-rate limiting for a fixed platform message.
-"""
-
 from __future__ import annotations
-
 import asyncio
 from collections.abc import Awaitable
 from dataclasses import dataclass
@@ -17,41 +8,27 @@ import json
 import sqlite3
 from threading import RLock
 from typing import Callable, Literal, Mapping, Protocol
-
 from pydantic import Field
-
 from companion_daemon.qq_delivery import QQDelivery
-
 from .schema_core import FrozenModel
 from .schemas import ProjectionCursor
 from .sqlite_coordination import configure_shared_sqlite_connection, sqlite_write_lock
-
-
 SYSTEM_NOTICE_TEXT = (
     "【系统提示】回复服务暂时没有完成这次响应，请稍后再试。"
     "这不是角色选择了沉默。"
 )
-
-
 class SystemNoticeDelivery(Protocol):
     async def send_text(self, recipient_id: str, text: str) -> dict[str, object]: ...
-
-
 class SystemNoticeResult(FrozenModel):
     notice_key: str = Field(min_length=1)
     status: Literal["provider_accepted", "unknown", "suppressed", "already_attempted"]
     durable_terminal: bool
     provider_ref: str | None = None
     error_class: str | None = None
-
-
 @dataclass(frozen=True, slots=True)
 class SystemNoticeAuthority:
-    """Exact SQLite authority to re-prove while reserving one Notice effect."""
-
     expected_cursor: ProjectionCursor
     excluding_source_event_ids: tuple[str, ...] = ()
-
     def __post_init__(self) -> None:
         source_ids = self.excluding_source_event_ids
         if len(source_ids) > 16:
@@ -60,8 +37,6 @@ class SystemNoticeAuthority:
             raise ValueError("system notice ingress exclusions must not be empty")
         if len(set(source_ids)) != len(source_ids):
             raise ValueError("system notice ingress exclusions must be unique")
-
-
 def _provider_ref(response: object) -> str | None:
     candidates = [response]
     if isinstance(response, Mapping) and isinstance(response.get("data"), Mapping):
@@ -74,11 +49,7 @@ def _provider_ref(response: object) -> str | None:
             if value not in {None, ""}:
                 return f"platform:{key}:{value}"
     return None
-
-
 class SQLiteSystemNoticeDispatcher:
-    """Effect-once and rate-limited technical notice dispatcher."""
-
     def __init__(
         self,
         *,
@@ -115,7 +86,6 @@ class SQLiteSystemNoticeDispatcher:
                 )
                 """
             )
-
     async def notify(
         self,
         *,
@@ -151,10 +121,6 @@ class SQLiteSystemNoticeDispatcher:
                     if isinstance(current, SystemNoticeAuthority):
                         authority = current
                     elif current is not True:
-                        # Authority disappeared while this Notice waited behind a
-                        # different provider handoff.  Do not create an attempted
-                        # row: the obsolete candidate itself is the terminal
-                        # reason this external effect no longer exists.
                         return SystemNoticeResult(
                             notice_key=notice_key,
                             status="suppressed",
@@ -176,11 +142,6 @@ class SQLiteSystemNoticeDispatcher:
                     and not reserved.durable_terminal
                     and authority_ordinal == 0
                 ):
-                    # A concurrent unrelated World commit may invalidate only
-                    # the cursor token while leaving the semantic candidate
-                    # current.  Re-run the caller's final read once and reserve
-                    # against that fresh token; never relabel or reuse the old
-                    # proof.  A second race remains retryable and row-free.
                     continue
                 return reserved
             try:
@@ -231,11 +192,9 @@ class SQLiteSystemNoticeDispatcher:
                 durable_terminal=True,
                 provider_ref=provider_ref,
             )
-
     def close(self) -> None:
         with self._lock:
             self._connection.close()
-
     def _stored(self, notice_key: str) -> tuple[str, str | None, str | None] | None:
         with self._lock:
             row = self._connection.execute(
@@ -244,7 +203,6 @@ class SQLiteSystemNoticeDispatcher:
                 (self._world_id, notice_key),
             ).fetchone()
         return None if row is None else (str(row[0]), row[1], row[2])
-
     def _reserve_attempt(
         self,
         *,
@@ -253,8 +211,6 @@ class SQLiteSystemNoticeDispatcher:
         attempted_at: datetime,
         authority: SystemNoticeAuthority | None,
     ) -> SystemNoticeResult | None:
-        """Atomically re-prove authority, rate-limit, and reserve provider dispatch."""
-
         with self._database_write_lock, self._lock:
             self._connection.execute("BEGIN IMMEDIATE")
             try:
@@ -315,10 +271,7 @@ class SQLiteSystemNoticeDispatcher:
                 status="suppressed",
                 durable_terminal=True,
             )
-        # ``None`` means the durable dispatch_started row owns the provider
-        # handoff.  Every other outcome above is already terminal for notify.
         return None
-
     def _authority_is_current_locked(self, authority: SystemNoticeAuthority) -> bool:
         cursor = authority.expected_cursor
         head = self._connection.execute(
@@ -348,7 +301,6 @@ class SQLiteSystemNoticeDispatcher:
             source_ids,
         ).fetchone()
         return pending is None
-
     def _finish(
         self,
         *,
@@ -372,8 +324,6 @@ class SQLiteSystemNoticeDispatcher:
                     notice_key,
                 ),
             )
-
-
 __all__ = [
     "SYSTEM_NOTICE_TEXT",
     "SQLiteSystemNoticeDispatcher",

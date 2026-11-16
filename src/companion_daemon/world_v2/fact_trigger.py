@@ -1,33 +1,17 @@
-"""Deterministic low-priority fact-review trigger for a user message.
-
-This creates no Fact and makes no judgement about what the message means.
-It only leaves a recoverable work opportunity which a source-bound model
-adapter may later turn into an audited Fact-v2 proposal.
-"""
-
 from __future__ import annotations
-
 import hashlib
 import json
 from datetime import datetime
 from typing import Literal
-
 from pydantic import Field
-
 from .event_identity import domain_idempotency_key
 from .fact_memory_decision import FactMemoryDecisionRecordedPayload
 from .interaction_fact_decision import InteractionFactDecisionRecordedPayload
 from .schema_core import FrozenModel
 from .schemas import Observation, TriggerProcess, WorldEvent
-
-
 INTERACTION_FACT_TRIGGER_VERSION = "interaction-fact-trigger.1"
 INTERACTION_FACT_RETRY_DELAYS_SECONDS = (600, 1_800, 7_200)
-
-
 class InteractionFactTechnicalFailurePayload(FrozenModel):
-    """Durable retry boundary for one exact background model attempt."""
-
     trigger_id: str = Field(min_length=1)
     attempt_id: str = Field(min_length=1)
     phase: Literal["fact_draft", "memory_draft"]
@@ -35,19 +19,14 @@ class InteractionFactTechnicalFailurePayload(FrozenModel):
     failed_at: datetime
     retry_ordinal: int = Field(ge=1)
     next_retry_at: datetime
-
     def expected_delay_seconds(self) -> int:
         return INTERACTION_FACT_RETRY_DELAYS_SECONDS[
             min(max(self.retry_ordinal, 1), len(INTERACTION_FACT_RETRY_DELAYS_SECONDS)) - 1
         ]
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 def interaction_fact_trigger_identity(world_id: str, observation_id: str | None) -> str:
     if not world_id or not observation_id:
         raise ValueError("interaction fact identity requires world and observation")
@@ -58,16 +37,12 @@ def interaction_fact_trigger_identity(world_id: str, observation_id: str | None)
             "observation_id": observation_id,
         }
     )
-
-
 def interaction_fact_failure_event_id(*, trigger_id: str, attempt_id: str) -> str:
     if not trigger_id or not attempt_id:
         raise ValueError("interaction fact failure identity requires trigger and attempt")
     return "event:interaction-fact:technical-failure:" + _digest(
         {"trigger_id": trigger_id, "attempt_id": attempt_id}
     )
-
-
 def interaction_fact_decision_event_id(
     *, trigger_id: str, fact_context_hash: str
 ) -> str:
@@ -76,8 +51,6 @@ def interaction_fact_decision_event_id(
     return "event:interaction-fact:decision:" + _digest(
         {"trigger_id": trigger_id, "fact_context_hash": fact_context_hash}
     )
-
-
 def interaction_fact_decision_identity(
     *, trigger_id: str, fact_context_hash: str
 ) -> str:
@@ -86,8 +59,6 @@ def interaction_fact_decision_identity(
     return "interaction-fact-decision:" + _digest(
         {"trigger_id": trigger_id, "fact_context_hash": fact_context_hash}
     )
-
-
 def fact_memory_decision_event_id(
     *, trigger_id: str, fact_authority_event_ref: str
 ) -> str:
@@ -99,8 +70,6 @@ def fact_memory_decision_event_id(
             "fact_authority_event_ref": fact_authority_event_ref,
         }
     )
-
-
 def fact_memory_decision_identity(
     *, trigger_id: str, fact_authority_event_ref: str
 ) -> str:
@@ -112,13 +81,9 @@ def fact_memory_decision_identity(
             "fact_authority_event_ref": fact_authority_event_ref,
         }
     )
-
-
 def interaction_fact_trigger_event(
     *, observation: Observation, observation_event: WorldEvent
 ) -> WorldEvent:
-    """Derive the one open trigger only from its exact committed message."""
-
     if (
         observation_event.world_id != observation.world_id
         or observation_event.event_type != "ObservationRecorded"
@@ -158,8 +123,6 @@ def interaction_fact_trigger_event(
         idempotency_key=identity,
         payload=payload,
     )
-
-
 __all__ = [
     "INTERACTION_FACT_TRIGGER_VERSION",
     "INTERACTION_FACT_RETRY_DELAYS_SECONDS",

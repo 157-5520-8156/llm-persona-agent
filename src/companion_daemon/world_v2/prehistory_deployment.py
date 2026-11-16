@@ -1,16 +1,8 @@
-"""Explicit deployment of source-bound fictional backstory."""
 from pathlib import Path
-
 from pydantic import TypeAdapter
-
 from .character_prehistory import CompiledPrehistoryArchive, ReviewedPrehistoryArchive
-
 PrehistoryPackage = ReviewedPrehistoryArchive | CompiledPrehistoryArchive
-
-# Offline source/context receipts, independent of unchanged model-input budgets.
 MAX_PREHISTORY_PACKAGE_BYTES = 8_000_000
-
-
 def configured_prehistory(*, path: Path | None, supplied: PrehistoryPackage | None,
                          world_id: str, actor_ref: str) -> PrehistoryPackage | None:
     if path is None:

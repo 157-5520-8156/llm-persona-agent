@@ -1,56 +1,29 @@
-"""Small orchestration result owned by the unified CharacterInterior seam.
-
-This type deliberately contains no model port, prompt, or semantic author. It
-lets platform-neutral schedulers report one source-bound Interior work unit
-without importing the retired independent Appraisal/Affect runtimes merely to
-borrow their result classes.
-"""
-
 from __future__ import annotations
-
 import hashlib
 import json
 from datetime import datetime, timedelta
 from typing import Literal
-
 from pydantic import Field, model_validator
-
 from ..schema_core import FrozenModel
-
-
 CAUSAL_OPPORTUNITY_CONTRACT_VERSION = "causal-opportunity.1"
 CAUSAL_OPPORTUNITY_POLICY_VERSION = "causal-opportunity-policy.1"
-
-
 def canonical_source_refs(source_refs: tuple[str, ...] | list[str]) -> tuple[str, ...]:
-    """Return the complete, deterministic source set for one opportunity."""
-
     canonical = tuple(sorted(set(source_refs)))
     if not canonical or any(not isinstance(ref, str) or not ref for ref in canonical):
         raise ValueError("causal opportunity source refs must be non-empty strings")
     return canonical
-
-
 class CausalOpportunityPolicy(FrozenModel):
-    """Immutable merge/expiry policy carried by one opportunity identity."""
-
     policy_version: Literal["causal-opportunity-policy.1"] = CAUSAL_OPPORTUNITY_POLICY_VERSION
     merge_window_seconds: int = Field(ge=0)
     expiry_seconds: int = Field(gt=0)
-
     @property
     def policy_ref(self) -> str:
-        """Return the canonical, restart-readable policy coordinates."""
-
         return (
             f"{self.policy_version}:merge={self.merge_window_seconds}"
             f":expiry={self.expiry_seconds}"
         )
-
     @classmethod
     def from_ref(cls, policy_ref: str) -> "CausalOpportunityPolicy":
-        """Decode the durable policy coordinates without consulting config."""
-
         parts = policy_ref.split(":")
         if len(parts) != 3 or not parts[1].startswith("merge=") or not parts[2].startswith(
             "expiry="
@@ -69,34 +42,18 @@ class CausalOpportunityPolicy(FrozenModel):
         if policy.policy_ref != policy_ref:
             raise ValueError("causal opportunity policy ref is not canonical")
         return policy
-
-
 DEFAULT_CAUSAL_OPPORTUNITY_POLICY = CausalOpportunityPolicy(
     merge_window_seconds=300,
     expiry_seconds=7 * 24 * 60 * 60,
 )
-
-
 class CausalOpportunitySource(FrozenModel):
-    """Typed source coordinates consumed by the shared routing seam."""
-
     source_ref: str = Field(min_length=1)
     process_ref: str = Field(min_length=1)
     process_kind: str = Field(min_length=1)
     causal_key: str = Field(min_length=1)
     logical_time: datetime
     policy: CausalOpportunityPolicy
-
-
 class CausalOpportunityRuntime:
-    """Pure source-to-opportunity routing shared by every producer adapter.
-
-    This module owns only deterministic visibility coordinates: grouping,
-    identity construction, and expiry.  Ledger claim/CAS and the Character
-    Interior consumer remain in the producer adapter that owns their typed
-    source authority.
-    """
-
     def __init__(
         self,
         *,
@@ -111,13 +68,10 @@ class CausalOpportunityRuntime:
         self._actor_ref = actor_ref
         self._purpose = purpose
         self._contract_version = contract_version
-
     def group_sources(
         self,
         sources: tuple[CausalOpportunitySource, ...] | list[CausalOpportunitySource],
     ) -> tuple[tuple[CausalOpportunitySource, ...], ...]:
-        """Group same-kind sources around deterministic, non-transitive anchors."""
-
         remaining = sorted(
             sources,
             key=lambda item: (item.logical_time, item.source_ref, item.process_ref),
@@ -143,15 +97,12 @@ class CausalOpportunityRuntime:
             remaining = retained
             groups.append(tuple(group))
         return tuple(groups)
-
     def identity_for(
         self,
         sources: tuple[CausalOpportunitySource, ...] | list[CausalOpportunitySource],
         *,
         epoch: str | None = None,
     ) -> "CausalOpportunityIdentity":
-        """Build one canonical identity from a routed source group."""
-
         if not sources:
             raise ValueError("causal opportunity identity needs at least one source")
         policies = {source.policy.policy_ref for source in sources}
@@ -165,7 +116,6 @@ class CausalOpportunityRuntime:
             epoch=epoch or ordered[0].source_ref,
             policy=ordered[0].policy,
         )
-
     def identity_for_refs(
         self,
         source_refs: tuple[str, ...] | list[str],
@@ -173,8 +123,6 @@ class CausalOpportunityRuntime:
         epoch: str,
         policy: CausalOpportunityPolicy | None = None,
     ) -> "CausalOpportunityIdentity":
-        """Build the same identity when replay has refs but not source times."""
-
         if not source_refs:
             raise ValueError("causal opportunity identity needs at least one source")
         selected_policy = policy or DEFAULT_CAUSAL_OPPORTUNITY_POLICY
@@ -187,15 +135,12 @@ class CausalOpportunityRuntime:
             contract_version=self._contract_version,
             policy=selected_policy,
         )
-
     def is_expired(
         self,
         sources: tuple[CausalOpportunitySource, ...] | list[CausalOpportunitySource],
         *,
         at: datetime,
     ) -> bool:
-        """Evaluate expiry from the earliest source and its durable policy."""
-
         if not sources:
             raise ValueError("causal opportunity expiry needs at least one source")
         policies = {source.policy.policy_ref for source in sources}
@@ -205,27 +150,14 @@ class CausalOpportunityRuntime:
         return CausalOpportunityWindow(
             expires_at=anchor + timedelta(seconds=sources[0].policy.expiry_seconds),
         ).is_expired(at)
-
-
 def causal_opportunity_policy_from_attempt_id(
     attempt_id: str,
 ) -> CausalOpportunityPolicy | None:
-    """Recover a claimed opportunity's policy from durable lease identity."""
-
     marker = ":policy="
     if marker not in attempt_id:
         return None
     return CausalOpportunityPolicy.from_ref(attempt_id.rsplit(marker, 1)[1])
-
-
 class CausalOpportunityIdentity(FrozenModel):
-    """Canonical identity for one actor-visible source opportunity.
-
-    This is a read-only identity, not a new ledger authority.  Source refs are
-    retained as a set for identity purposes; the originating process and its
-    immutable source events remain the authority for visibility and meaning.
-    """
-
     world_id: str = Field(min_length=1)
     actor_ref: str = Field(min_length=1)
     purpose: str = Field(min_length=1)
@@ -234,7 +166,6 @@ class CausalOpportunityIdentity(FrozenModel):
     contract_version: str = CAUSAL_OPPORTUNITY_CONTRACT_VERSION
     policy_version: str = CAUSAL_OPPORTUNITY_POLICY_VERSION
     policy_ref: str = DEFAULT_CAUSAL_OPPORTUNITY_POLICY.policy_ref
-
     @model_validator(mode="after")
     def source_set_is_canonical(self) -> "CausalOpportunityIdentity":
         if len(self.source_refs) != len(set(self.source_refs)):
@@ -250,7 +181,6 @@ class CausalOpportunityIdentity(FrozenModel):
         if policy.policy_version != self.policy_version:
             raise ValueError("causal opportunity policy version is inconsistent")
         return self
-
     @classmethod
     def from_source_refs(
         cls,
@@ -263,12 +193,6 @@ class CausalOpportunityIdentity(FrozenModel):
         contract_version: str = CAUSAL_OPPORTUNITY_CONTRACT_VERSION,
         policy: CausalOpportunityPolicy | None = None,
     ) -> "CausalOpportunityIdentity":
-        """Construct an identity while making source-set canonicalization explicit.
-
-        ``epoch`` is deliberately required.  A wall-clock tick can affect due
-        or expiry, but it cannot silently create a new causal epoch.
-        """
-
         selected_policy = policy or DEFAULT_CAUSAL_OPPORTUNITY_POLICY
         return cls(
             world_id=world_id,
@@ -280,14 +204,10 @@ class CausalOpportunityIdentity(FrozenModel):
             policy_version=selected_policy.policy_version,
             policy_ref=selected_policy.policy_ref,
         )
-
     @property
     def opportunity_policy(self) -> CausalOpportunityPolicy:
         return CausalOpportunityPolicy.from_ref(self.policy_ref)
-
     def merge(self, other: "CausalOpportunityIdentity") -> "CausalOpportunityIdentity":
-        """Merge source evidence without changing the causal identity scope."""
-
         if not isinstance(other, CausalOpportunityIdentity):
             raise TypeError("causal opportunity merge needs another identity")
         if self.world_id != other.world_id:
@@ -309,13 +229,8 @@ class CausalOpportunityIdentity(FrozenModel):
                 )
             }
         )
-
     @property
     def opportunity_ref(self) -> str:
-        # Merge/expiry coordinates are routing metadata, not causal identity.
-        # Keep the L4 identity contract exactly actor + purpose + canonical
-        # source set + epoch + contract version so a policy reload cannot
-        # manufacture a second semantic opportunity.
         material = {
             "world_id": self.world_id,
             "actor_ref": self.actor_ref,
@@ -328,27 +243,9 @@ class CausalOpportunityIdentity(FrozenModel):
             json.dumps(material, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
         return f"opportunity:causal:{digest}"
-
-
-def merge_causal_opportunity_identities(
-    identities: tuple[CausalOpportunityIdentity, ...] | list[CausalOpportunityIdentity],
-) -> CausalOpportunityIdentity:
-    """Merge a non-empty identity batch and retain every source reference."""
-
-    if not identities:
-        raise ValueError("causal opportunity merge needs at least one identity")
-    merged = identities[0]
-    for identity in identities[1:]:
-        merged = merged.merge(identity)
-    return merged
-
-
 class CausalOpportunityWindow(FrozenModel):
-    """The temporal boundary around an opportunity, separate from identity."""
-
     due_at: datetime | None = None
     expires_at: datetime | None = None
-
     @model_validator(mode="after")
     def expiry_follows_due_time(self) -> "CausalOpportunityWindow":
         if (
@@ -358,16 +255,11 @@ class CausalOpportunityWindow(FrozenModel):
         ):
             raise ValueError("causal opportunity expiry cannot precede due time")
         return self
-
     def is_expired(self, at: datetime) -> bool:
         if self.expires_at is None:
             return False
         return at >= self.expires_at
-
-
 class CausalOpportunityHealth(FrozenModel):
-    """Read-only health for one source-to-opportunity lane."""
-
     contract: Literal["causal-opportunity-health.1"] = "causal-opportunity-health.1"
     world_id: str = Field(min_length=1)
     actor_ref: str = Field(min_length=1)
@@ -384,11 +276,7 @@ class CausalOpportunityHealth(FrozenModel):
     expired_count: int = Field(default=0, ge=0)
     accepted_count: int = Field(default=0, ge=0)
     technical_failure_count: int = Field(default=0, ge=0)
-
-
 class CharacterInteriorRunResult(FrozenModel):
-    """Outcome of one durable CharacterInterior background settlement unit."""
-
     trigger_id: str
     status: Literal["idle", "owned_elsewhere", "completed_existing", "processed"]
     work_status: Literal[
@@ -404,8 +292,6 @@ class CharacterInteriorRunResult(FrozenModel):
     source_refs: tuple[str, ...] = ()
     epoch: str | None = None
     contract_version: str | None = None
-
-
 __all__ = [
     "CAUSAL_OPPORTUNITY_CONTRACT_VERSION",
     "CAUSAL_OPPORTUNITY_POLICY_VERSION",
@@ -419,5 +305,4 @@ __all__ = [
     "DEFAULT_CAUSAL_OPPORTUNITY_POLICY",
     "canonical_source_refs",
     "causal_opportunity_policy_from_attempt_id",
-    "merge_causal_opportunity_identities",
-]
+    ]

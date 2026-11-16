@@ -1,42 +1,19 @@
-"""Compile a glanceable process-liveness verdict from nested /health probes.
-
-This module only classifies already-collected operational evidence.  It never
-writes the ledger, never calls a model, and never exits the process.  HTTP
-handlers must keep returning 200; launchd KeepAlive watches the process, not
-this JSON.
-"""
-
 from __future__ import annotations
-
 import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
-
-
 ProcessHealthStatus = Literal["ok", "running", "degraded", "unhealthy"]
 _FindingSeverity = Literal["unhealthy", "degraded"]
 _Finding = tuple[_FindingSeverity, str, str]
-
-
 @dataclass(frozen=True, slots=True)
 class ProcessHealth:
-    """Top-level process health: one status, one readable reason, stable codes."""
-
     status: ProcessHealthStatus
     reason: str
     reasons: tuple[str, ...]
-
-
 def ledger_path_is_writable(path: str | Path | None) -> bool:
-    """Return whether this process could open the ledger for write, without writing.
-
-    A missing file is still writable when its parent directory is.  The check
-    never creates the database or takes the writer lock.
-    """
-
     if path is None:
         return False
     target = Path(path).expanduser()
@@ -44,8 +21,6 @@ def ledger_path_is_writable(path: str | Path | None) -> bool:
         return os.access(target, os.W_OK)
     parent = target.parent
     return parent.exists() and os.access(parent, os.W_OK)
-
-
 def compile_process_health(
     *,
     healthy_status: Literal["ok", "running"] = "running",
@@ -63,13 +38,6 @@ def compile_process_health(
     ledger_writable: bool | None = None,
     diagnostics_error: str | None = None,
 ) -> ProcessHealth:
-    """Rank nested probes into ``unhealthy``, ``degraded``, or the healthy token.
-
-    Unhealthy means she cannot actually think or persist a turn.  Degraded means
-    a capability is limited or off-nominal while inbound chat can still proceed.
-    Disabled-by-configuration subsystems are not faults.
-    """
-
     findings: list[_Finding] = []
     if diagnostics_error:
         findings.append(
@@ -96,7 +64,6 @@ def compile_process_health(
     findings.extend(_budget_findings(budget))
     findings.extend(_recall_findings(recall_semantic))
     findings.extend(_external_perception_findings(external_perception))
-
     unhealthy = [item for item in findings if item[0] == "unhealthy"]
     if not findings:
         return ProcessHealth(status=healthy_status, reason="ok", reasons=())
@@ -106,14 +73,10 @@ def compile_process_health(
         reason="; ".join(item[2] for item in findings),
         reasons=tuple(item[1] for item in findings),
     )
-
-
 def _as_mapping(value: object) -> Mapping[str, object] | None:
     if isinstance(value, Mapping):
         return value
     return None
-
-
 def _as_str_list(value: object) -> tuple[str, ...] | None:
     if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
         return None
@@ -121,8 +84,6 @@ def _as_str_list(value: object) -> tuple[str, ...] | None:
     if len(items) != len(tuple(value)):
         return None
     return items
-
-
 def _capture_findings(capture: Mapping[str, object] | None) -> list[_Finding]:
     if capture is None:
         return []
@@ -155,8 +116,6 @@ def _capture_findings(capture: Mapping[str, object] | None) -> list[_Finding]:
             f"world v2 capture is {label}{detail}",
         )
     ]
-
-
 def _ledger_findings(
     *,
     storage: Mapping[str, object] | None,
@@ -196,8 +155,6 @@ def _ledger_findings(
             )
         )
     return findings
-
-
 def _character_interior_findings(
     health: Mapping[str, object] | None,
 ) -> list[_Finding]:
@@ -219,7 +176,6 @@ def _character_interior_findings(
                 "character interior is not installed",
             )
         ]
-
     findings: list[_Finding] = []
     issues = _as_str_list(health.get("topology_issues"))
     if issues is None:
@@ -238,7 +194,6 @@ def _character_interior_findings(
                 "character interior topology is incomplete: " + ", ".join(issues),
             )
         )
-
     author_count = health.get("semantic_author_count")
     if author_count != 1:
         findings.append(
@@ -275,7 +230,6 @@ def _character_interior_findings(
                 "character interior has legacy interface invocations",
             )
         )
-
     topology = _as_mapping(health.get("topology_evidence"))
     if topology is None:
         findings.append(
@@ -319,7 +273,6 @@ def _character_interior_findings(
                     "character interior semantic_author_ids is not a single author",
                 )
             )
-
     if findings:
         return findings
     if status == "degraded":
@@ -339,8 +292,6 @@ def _character_interior_findings(
             )
         ]
     return []
-
-
 def _scheduler_findings(status: str | None) -> list[_Finding]:
     if status in {None, "", "running", "starting"}:
         return []
@@ -375,8 +326,6 @@ def _scheduler_findings(status: str | None) -> list[_Finding]:
             f"scheduler status is {status}",
         )
     ]
-
-
 def _parse_aware_datetime(value: object) -> datetime | None:
     if isinstance(value, datetime):
         return value if value.tzinfo is not None else None
@@ -389,20 +338,11 @@ def _parse_aware_datetime(value: object) -> datetime | None:
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         return None
     return parsed
-
-
 def _ledger_stream_findings(
     *,
     scheduler: Mapping[str, object] | None,
     initiative: Mapping[str, object] | None,
 ) -> list[_Finding]:
-    """Empty loop: scheduler keeps finishing passes while the ledger does not.
-
-    Today's freeze was exactly this: ``passes_completed`` climbed and
-    ``created_at`` sat still, with a named overdue consider.  Healthy idle
-    (no pending due) does not alarm.
-    """
-
     snapshot = _as_mapping(scheduler)
     if snapshot is None:
         return []
@@ -434,8 +374,6 @@ def _ledger_stream_findings(
             f"ledger created_at is stalled while the scheduler keeps completing passes ({named} overdue)",
         )
     ]
-
-
 def _starved_findings(world_activity: Mapping[str, object] | None) -> list[_Finding]:
     payload = _as_mapping(world_activity)
     if payload is None or payload.get("starved") is not True:
@@ -449,17 +387,12 @@ def _starved_findings(world_activity: Mapping[str, object] | None) -> list[_Find
             f"world is not living now{detail}",
         )
     ]
-
-
 def _private_impression_findings(
     private_impression: Mapping[str, object] | None,
 ) -> list[_Finding]:
     payload = _as_mapping(private_impression)
     if payload is None:
         return []
-    # Daily-cap exhaustion with the farm process still open is the expected
-    # hang until local midnight (see private_impression_next_due).  Treating it
-    # as degraded made /health permanently noisy and hid real stalls.
     if payload.get("open_process") is True and payload.get("gate_reason") == "daily_cap":
         return []
     if payload.get("open_process") is True and payload.get("gate_reason") not in {
@@ -478,8 +411,6 @@ def _private_impression_findings(
             )
         ]
     return []
-
-
 def _initiative_findings(initiative: Mapping[str, object] | None) -> list[_Finding]:
     payload = _as_mapping(initiative)
     if payload is None:
@@ -502,11 +433,6 @@ def _initiative_findings(initiative: Mapping[str, object] | None) -> list[_Findi
                 "initiative has repeated technical failures",
             )
         )
-    # A provider that rejects our calls stops the whole character, and on
-    # 2026-09-22 it did so for 36 hours while this endpoint reported only
-    # "repeated technical failures".  The reason was an empty provider balance
-    # and it was visible nowhere in health.  Name the rejection so the operator
-    # checks the account before hunting for a code fault.
     last_failure = str(payload.get("last_failure_code") or "")
     window = _as_mapping(payload.get("reliability_24h")) or {}
     codes = _as_mapping(window.get("technical_failure_codes")) or {}
@@ -522,8 +448,6 @@ def _initiative_findings(initiative: Mapping[str, object] | None) -> list[_Findi
             )
         )
     return findings
-
-
 def _budget_findings(budget: Mapping[str, object] | None) -> list[_Finding]:
     payload = _as_mapping(budget)
     if payload is None:
@@ -549,8 +473,6 @@ def _budget_findings(budget: Mapping[str, object] | None) -> list[_Finding]:
             )
         )
     return findings
-
-
 def _recall_findings(recall: Mapping[str, object] | None) -> list[_Finding]:
     payload = _as_mapping(recall)
     if payload is None or payload.get("enabled") is not True:
@@ -567,8 +489,6 @@ def _recall_findings(recall: Mapping[str, object] | None) -> list[_Finding]:
             )
         ]
     return []
-
-
 def _external_perception_findings(
     perception: Mapping[str, object] | None,
 ) -> list[_Finding]:
@@ -585,8 +505,6 @@ def _external_perception_findings(
             )
         ]
     return []
-
-
 __all__ = [
     "ProcessHealth",
     "compile_process_health",

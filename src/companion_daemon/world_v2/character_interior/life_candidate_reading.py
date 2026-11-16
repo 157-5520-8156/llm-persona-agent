@@ -1,19 +1,9 @@
-"""Complete textual inventory of a Life candidate, before source adjudication.
-
-No World evidence is given to this reader. It interprets the candidate's claims
-without deciding their truth or rewriting the character's choices. Complete
-field coverage is deterministic; semantic completeness remains a model claim.
-This preparation/inspection boundary cannot authorize a Life write.
-"""
 from __future__ import annotations
-
 from dataclasses import dataclass
 import hashlib
 import json
 import re
-
 from jsonschema import Draft202012Validator
-
 LEGACY_CONTRACT = "life-candidate-reading.1"
 CONTRACT = "life-candidate-reading.2"
 _FACTUAL_MODES = ("actual_event_or_state", "past_utterance", "past_intention", "past_subjective_state")
@@ -24,8 +14,6 @@ MAX_FACTS = 128
 _TOP_FIELDS = frozenset({
     "status", "summary", "attended_source_refs", "decision", "recall_query", "proposals",
 })
-
-
 def _unique(pairs):
     value = {}
     for key, item in pairs:
@@ -33,38 +21,21 @@ def _unique(pairs):
             raise ValueError("duplicate JSON member in Life candidate reading")
         value[key] = item
     return value
-
-
 def _json(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
-
-
 def _hash(raw):
     return hashlib.sha256(raw.encode()).hexdigest()
-
-
 def _object(properties):
     return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
-
-
-# The host's own identifier grammar, not prose. A per-field review of "s0" or
-# of an opaque ref cannot find an unsupported claim, and 45 percent of one real
-# run's verdicts were exactly that. Prose never matches these shapes.
 _ALIAS_TEXT = re.compile(r"^s\d+$")
 _HEX_TEXT = re.compile(r"^[0-9a-f]{32,}$")
 _OPAQUE_REF_TEXT = re.compile(r"^[A-Za-z][A-Za-z0-9+._-]*(?::[A-Za-z0-9+._-]+)+$")
-
-
 def _is_identifier_only(text):
-    """True when one candidate string is an identifier rather than a statement."""
-
     return bool(
         _ALIAS_TEXT.match(text)
         or _HEX_TEXT.match(text)
         or _OPAQUE_REF_TEXT.match(text)
     )
-
-
 def _text_fields(value, path="", *, depth=0, drop_identifiers=False):
     if depth > 32:
         raise ValueError("Life candidate nesting exceeds its bound")
@@ -81,8 +52,6 @@ def _text_fields(value, path="", *, depth=0, drop_identifiers=False):
         for index, child in enumerate(value):
             yield from _text_fields(child, path + "/" + str(index), depth=depth + 1,
                                     drop_identifiers=drop_identifiers)
-
-
 def _candidate(raw, *, drop_identifier_fields=False, drop_protocol_fields=False):
     if not isinstance(raw, str) or len(raw.encode()) > MAX_CANDIDATE_BYTES:
         raise ValueError("Life candidate exceeds its byte bound")
@@ -98,13 +67,8 @@ def _candidate(raw, *, drop_identifier_fields=False, drop_protocol_fields=False)
     proposals = value["proposals"]
     if not isinstance(proposals, list) or len(proposals) != 1 or not isinstance(proposals[0], dict) or proposals[0].get("proposal_type") != "world_stimulus_appraisal_result":
         raise ValueError("Life reading requires exactly one complete Life proposal")
-    # Do not curate known prose fields: new nested prose must enter the same
-    # inventory. Null/numeric data remains in the full candidate for context.
     fields = list(_text_fields(value, drop_identifiers=drop_identifier_fields and not drop_protocol_fields))
     if drop_protocol_fields:
-        # These are the closed role-result envelope and capability identity,
-        # validated by the host, not narrative fields. New nested prose still
-        # enters the inventory; no topic, wording or semantic classifier here.
         protocol_paths = {"/status", "/proposals/0/proposal_type", "/proposals/0/contract",
                           "/proposals/0/capability_ref", "/proposals/0/payload/contract"}
         reference_fields = {
@@ -123,8 +87,6 @@ def _candidate(raw, *, drop_identifier_fields=False, drop_protocol_fields=False)
     if not fields or len(fields) > MAX_FIELDS:
         raise ValueError("Life candidate text inventory exceeds its bound")
     return value, fields
-
-
 def _schema(paths, version):
     contract = LEGACY_CONTRACT if version == "1" else CONTRACT
     readings_key = "facts" if version == "1" else "readings"
@@ -144,19 +106,14 @@ def _schema(paths, version):
         "contract": {"type": "string", "enum": [contract]},
         "fields": {"type": "array", "minItems": len(paths), "maxItems": len(paths), "items": field},
     })
-
-
 @dataclass(frozen=True)
 class PreparedLifeCandidateReading:
     payload_json: str
-
     @property
     def sha256(self):
         return _hash(self.payload_json)
-
     def request(self):
         return json.loads(self.payload_json)["request"]
-
     def inspect_response(self, raw):
         pin = json.loads(self.payload_json, object_pairs_hook=_unique)
         if pin.get("contract") not in {LEGACY_CONTRACT, CONTRACT}:
@@ -200,8 +157,6 @@ class PreparedLifeCandidateReading:
             "life_write_authority": False,
             **({"nonfactual_readings": nonfactual} if version == "2" else {}),
         }
-
-
 def prepare_life_candidate_reading(*, candidate_json: str, version: str = "2") -> PreparedLifeCandidateReading:
     if type(version) is not str or version not in {"1", "2"}:
         raise ValueError("unsupported Life reading version")

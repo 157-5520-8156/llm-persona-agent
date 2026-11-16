@@ -1,11 +1,7 @@
-"""Immutable initialization choices; imported history is not automatic memory."""
 from __future__ import annotations
-
 from datetime import datetime, timedelta
 from typing import Literal
-
 from pydantic import Field, model_validator
-
 from .character_interior.audit import recorded_character_interior_model_result
 from .character_interior.contracts import InnerDecision, InteriorOpportunity
 from .character_interior.life_memory import (
@@ -17,12 +13,9 @@ from .prehistory_memory_source import prehistory_memory_reading, resolve_prehist
 from .proposal_audit_schemas import ModelResultRecordedPayload
 from .schema_core import FrozenModel
 from .schemas import MemorySourceBinding
-
 EVENT_TYPE = "PrehistoryMemoryDecisionRecorded"
 ACTOR = "system:prehistory-memory"
 SOURCE = "world-v2:prehistory-memory-initialization"
-
-
 def initialization_opportunity(*, world_id, row, archive, cursor):
     capability = _memory_retention_capability(
         source_kind="character_prehistory", predicate_code="character.prehistory",
@@ -42,8 +35,6 @@ def initialization_opportunity(*, world_id, row, archive, cursor):
         ),
         capability_payload=capability,
     )
-
-
 def retention_draft(result, opportunity, source_id=None):
     if opportunity.purpose == "prehistory_memory_batch":
         from .prehistory_memory_batch import batch_drafts
@@ -53,8 +44,6 @@ def retention_draft(result, opportunity, source_id=None):
             raise FactMemoryDraftTechnicalFailure("prehistory_batch.item_missing")
         return choices[source_id]
     return _materialize_memory_retention(result=result, opportunity=opportunity, purpose=_FACT_MEMORY_PURPOSE)
-
-
 def retention_model_result(result, opportunity, source_id=None):
     draft = retention_draft(result, opportunity, source_id)
     return recorded_character_interior_model_result(
@@ -64,14 +53,10 @@ def retention_model_result(result, opportunity, source_id=None):
         router_version=("prehistory-memory-retention.2" if opportunity.purpose == "prehistory_memory_batch" else "prehistory-memory-retention.1"),
         proposal_hash="sha256:" + digest(draft.model_dump(mode="json") if draft is not None else {"retain": False}),
     )
-
-
 def decision_event_id(world_id, source, *, failure_ordinal=None):
     key = digest([world_id, source.model_dump(mode="json")])
     return (f"event:prehistory-memory:decision:{key}" if failure_ordinal is None
             else f"event:prehistory-memory:failure:{key}:{failure_ordinal}")
-
-
 class PrehistoryMemoryDecisionRecordedPayload(FrozenModel):
     contract: Literal["prehistory-memory-retention.1", "prehistory-memory-retention.2"] = "prehistory-memory-retention.1"
     source_binding: MemorySourceBinding
@@ -83,7 +68,6 @@ class PrehistoryMemoryDecisionRecordedPayload(FrozenModel):
     character_interior_model_result: ModelResultRecordedPayload | None = None
     failure_code: str | None = Field(default=None, min_length=1, max_length=512)
     next_retry_at: datetime | None = None
-
     @model_validator(mode="after")
     def choice_and_technical_failure_are_distinct(self):
         if (self.contract == "prehistory-memory-retention.2") != (self.opportunity.purpose == "prehistory_memory_batch"):
@@ -108,8 +92,6 @@ class PrehistoryMemoryDecisionRecordedPayload(FrozenModel):
             if self.character_interior_model_result != retention_model_result(self.result, self.opportunity, self.source_binding.source_id):
                 raise ValueError("prehistory retention lost its exact character author audit")
         return self
-
-
 def reduce_prehistory_memory_decision(state, event):
     payload = PrehistoryMemoryDecisionRecordedPayload.model_validate_json(event.payload_json)
     row, archive = resolve_prehistory_memory_source(
@@ -137,6 +119,4 @@ def reduce_prehistory_memory_decision(state, event):
             failure_ordinal=payload.attempt_ordinal if payload.status == "technical_failure" else None)
     ):
         raise ValueError("prehistory retention event does not bind the imported source and character")
-    # This is a durable author result. MemoryCandidate is accepted separately,
-    # and crash recovery rejoins these exact bytes instead of asking again.
     return state

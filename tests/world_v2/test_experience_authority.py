@@ -1,14 +1,10 @@
 from __future__ import annotations
-
 from datetime import UTC, datetime, timedelta
 import hashlib
 import json
 import sqlite3
-
 import pytest
-
 from legacy_migration_support import read_head_state_json, strip_v16_state_fields
-
 from companion_daemon.world_v2.event_identity import domain_idempotency_key
 from companion_daemon.world_v2.experience_events import (
     ExperienceCommittedPayload,
@@ -48,13 +44,9 @@ from companion_daemon.world_v2.schemas import (
     fact_semantic_fingerprint,
 )
 from companion_daemon.world_v2.sqlite_ledger import SQLiteWorldLedger
-
-
 NOW = datetime(2026, 7, 15, 14, 0, tzinfo=UTC)
 WORLD = "world-experience-authority"
 POLICY = ("policy:experience-v1",)
-
-
 def event(
     event_id: str,
     event_type: str,
@@ -79,8 +71,6 @@ def event(
         ) or f"identity:{event_id}",
         payload=payload,
     )
-
-
 def canonical_hash(value) -> str:
     return hashlib.sha256(json.dumps(
         value.model_dump(mode="json"),
@@ -88,8 +78,6 @@ def canonical_hash(value) -> str:
         sort_keys=True,
         separators=(",", ":"),
     ).encode()).hexdigest()
-
-
 def receipt() -> ExecutionReceipt:
     return ExecutionReceipt(
         receipt_id="receipt:experience",
@@ -105,8 +93,6 @@ def receipt() -> ExecutionReceipt:
         received_at=NOW - timedelta(minutes=1),
         raw_payload_hash="a" * 64,
     )
-
-
 def action() -> Action:
     return Action(
         schema_version="world-v2.1",
@@ -129,8 +115,6 @@ def action() -> Action:
         state="authorized",
         recovery_policy="manual",
     )
-
-
 def binding(
     *,
     receipt_id: str = "receipt:experience",
@@ -149,8 +133,6 @@ def binding(
         observed_state=authority.observed_state,
         raw_payload_hash=authority.raw_payload_hash,
     )
-
-
 def evidence(source: ExperienceExecutionReceiptBinding) -> EvidenceRef:
     return EvidenceRef(
         ref_id=source.receipt_id,
@@ -158,8 +140,6 @@ def evidence(source: ExperienceExecutionReceiptBinding) -> EvidenceRef:
         claim_purpose="past_experience",
         immutable_hash=source.receipt_hash,
     )
-
-
 def experience(
     *,
     source_bindings: tuple[ExperienceExecutionReceiptBinding, ...] | None = None,
@@ -198,8 +178,6 @@ def experience(
         origin=origin,
         status="committed",
     )
-
-
 def mutation(
     value: ExperienceProjection,
     *,
@@ -221,8 +199,6 @@ def mutation(
     }
     raw["accepted_change_hash"] = experience_mutation_hash(raw)
     return ExperienceCommittedPayload.model_validate(raw)
-
-
 def proposal(value: ExperienceCommittedPayload) -> ExperienceProposalProjection:
     return ExperienceProposalProjection(
         proposal_id=value.proposal_id,
@@ -246,8 +222,6 @@ def proposal(value: ExperienceCommittedPayload) -> ExperienceProposalProjection:
             ),
         ),
     )
-
-
 def initialized(kind=WorldLedger.in_memory):
     ledger = kind(world_id=WORLD)
     ledger.commit(
@@ -310,8 +284,6 @@ def initialized(kind=WorldLedger.in_memory):
         expected_deliberation_revision=0,
     )
     return ledger
-
-
 def seed_second_receipt_authority(
     ledger: WorldLedger,
 ) -> tuple[Action, ExecutionReceipt]:
@@ -361,8 +333,6 @@ def seed_second_receipt_authority(
             expected_deliberation_revision=projected.deliberation_revision,
         )
     return second_action, second_receipt
-
-
 def record_accept_mutate(ledger: WorldLedger, value: ExperienceCommittedPayload) -> None:
     projected = ledger.project()
     ledger.commit(
@@ -390,8 +360,6 @@ def record_accept_mutate(ledger: WorldLedger, value: ExperienceCommittedPayload)
         expected_world_revision=projected.world_revision,
         expected_deliberation_revision=projected.deliberation_revision,
     )
-
-
 def test_experience_commit_is_typed_exact_immutable_and_zero_cascade() -> None:
     ledger = initialized()
     value = mutation(
@@ -405,8 +373,6 @@ def test_experience_commit_is_typed_exact_immutable_and_zero_cascade() -> None:
     assert projected.facts == projected.threads == projected.commitments == ()
     assert projected.actions == (action().model_copy(update={"state": "cancelled"}),)
     assert projected.affect_episodes == ()
-
-
 def test_experience_rejects_receipt_alias_and_duplicate_source_identity() -> None:
     ledger = initialized()
     aliased = mutation(
@@ -443,8 +409,6 @@ def test_experience_rejects_receipt_alias_and_duplicate_source_identity() -> Non
         )
     with pytest.raises(ValueError, match="at most 1 item"):
         experience(source_bindings=(binding(), binding()))
-
-
 def test_experience_rejects_duplicate_transition_identity_before_live_append() -> None:
     ledger = initialized()
     first = mutation(
@@ -453,9 +417,7 @@ def test_experience_rejects_duplicate_transition_identity_before_live_append() -
         evaluated_world_revision=ledger.project().world_revision,
     )
     record_accept_mutate(ledger, first)
-
     second_action, second_receipt = seed_second_receipt_authority(ledger)
-
     duplicate = mutation(
         experience(
             source_bindings=(binding(
@@ -501,8 +463,6 @@ def test_experience_rejects_duplicate_transition_identity_before_live_append() -
             expected_world_revision=projected.world_revision,
             expected_deliberation_revision=projected.deliberation_revision,
         )
-
-
 def test_experience_rejects_cross_confused_receipt_hash() -> None:
     ledger = initialized()
     _, second_receipt = seed_second_receipt_authority(ledger)
@@ -517,8 +477,6 @@ def test_experience_rejects_cross_confused_receipt_hash() -> None:
     )
     with pytest.raises(ValueError, match="exact receipt authority"):
         record_accept_mutate(ledger, value)
-
-
 def test_experience_rejects_cross_confused_occurrence_settlement() -> None:
     occurrence_a = WorldOccurrenceProjection(
         occurrence_id="occurrence:a",
@@ -604,8 +562,6 @@ def test_experience_rejects_cross_confused_occurrence_settlement() -> None:
             candidate,
             logical_time=NOW,
         )
-
-
 @pytest.mark.parametrize("mode", ["missing", "rejected", "non-adjacent"])
 def test_experience_requires_accepted_adjacent_family_authority(mode: str) -> None:
     ledger = initialized()
@@ -664,17 +620,12 @@ def test_experience_requires_accepted_adjacent_family_authority(mode: str) -> No
             expected_world_revision=projected.world_revision,
             expected_deliberation_revision=projected.deliberation_revision,
         )
-
-
 def test_experience_rejects_receipt_authority_with_reversed_chronology() -> None:
     ledger = initialized()
     stored = ledger.project().execution_receipts[0]
     reversed_receipt = stored.model_copy(
         update={"received_at": action().logical_time - timedelta(seconds=1)}
     )
-    # The reducer state is deliberately forged here: the Experience reducer
-    # must defend itself even if an imported authority snapshot contains a
-    # chronologically invalid but otherwise exact receipt.
     ledger._state = ledger._state.model_copy(  # noqa: SLF001
         update={"execution_receipts": (reversed_receipt,)}
     )
@@ -691,8 +642,6 @@ def test_experience_rejects_receipt_authority_with_reversed_chronology() -> None
     )
     with pytest.raises(ValueError, match="chronology is reversed"):
         record_accept_mutate(ledger, value)
-
-
 def test_legacy_experience_shape_is_rejected_on_live_append() -> None:
     ledger = initialized()
     legacy = {
@@ -721,8 +670,6 @@ def test_legacy_experience_shape_is_rejected_on_live_append() -> None:
             expected_world_revision=projected.world_revision,
             expected_deliberation_revision=projected.deliberation_revision,
         )
-
-
 @pytest.mark.parametrize(
     ("candidate", "message"),
     [
@@ -747,8 +694,6 @@ def test_experience_rejects_privacy_or_time_that_does_not_cover_authority(
     )
     with pytest.raises(ValueError, match=message):
         record_accept_mutate(ledger, value)
-
-
 def test_experience_source_authority_cannot_be_reused_by_another_experience() -> None:
     ledger = initialized()
     first = mutation(
@@ -769,8 +714,6 @@ def test_experience_source_authority_cannot_be_reused_by_another_experience() ->
     )
     with pytest.raises(ValueError, match="already committed elsewhere"):
         record_accept_mutate(ledger, second)
-
-
 def test_committed_experience_evidence_resolves_exact_transition_event() -> None:
     ledger = initialized()
     first = mutation(
@@ -808,7 +751,6 @@ def test_committed_experience_evidence_resolves_exact_transition_event() -> None
         expected_world_revision=projected.world_revision,
         expected_deliberation_revision=projected.deliberation_revision,
     )
-
     wrong = exact.model_copy(update={"source_world_revision": authority.world_revision - 1})
     rejected = mutation(
         experience(
@@ -827,8 +769,6 @@ def test_committed_experience_evidence_resolves_exact_transition_event() -> None
             expected_world_revision=projected.world_revision,
             expected_deliberation_revision=projected.deliberation_revision,
         )
-
-
 def test_experience_cannot_weaken_committed_experience_actual_privacy() -> None:
     ledger = initialized()
     first = mutation(
@@ -864,8 +804,6 @@ def test_experience_cannot_weaken_committed_experience_actual_privacy() -> None:
     )
     with pytest.raises(ValueError, match="evidence/privacy matrix"):
         record_accept_mutate(ledger, weakened)
-
-
 def test_experience_cannot_weaken_committed_fact_actual_privacy() -> None:
     source = EvidenceRef(
         ref_id="operator:withheld-fact",
@@ -944,8 +882,6 @@ def test_experience_cannot_weaken_committed_fact_actual_privacy() -> None:
             candidate,
             logical_time=NOW,
         )
-
-
 @pytest.mark.parametrize("source_kind", ["active_plan", "settled_world_event"])
 def test_experience_cannot_weaken_plan_or_occurrence_actual_privacy(
     source_kind: str,
@@ -1014,8 +950,6 @@ def test_experience_cannot_weaken_plan_or_occurrence_actual_privacy(
             candidate,
             logical_time=NOW,
         )
-
-
 def test_experience_proposal_rejects_future_settlement_as_current_evidence() -> None:
     ledger = initialized()
     future = EvidenceRef(
@@ -1038,8 +972,6 @@ def test_experience_proposal_rejects_future_settlement_as_current_evidence() -> 
             expected_world_revision=projected.world_revision,
             expected_deliberation_revision=projected.deliberation_revision,
         )
-
-
 def test_sqlite_migrates_nonempty_v12_legacy_experience_without_fabricated_lineage(
     tmp_path,
 ) -> None:
@@ -1048,7 +980,6 @@ def test_sqlite_migrates_nonempty_v12_legacy_experience_without_fabricated_linea
         lambda *, world_id: SQLiteWorldLedger(path=path, world_id=world_id)
     )
     ledger.close()
-
     unpinned = {
         "ref_id": "event:older-experience",
         "evidence_type": "committed_experience",
@@ -1093,7 +1024,6 @@ def test_sqlite_migrates_nonempty_v12_legacy_experience_without_fabricated_linea
         idempotency_key="legacy-experience-v12:idempotency",
         payload=old_payload,
     )
-
     with sqlite3.connect(path) as connection:
         row = connection.execute(
             "SELECT world_revision, deliberation_revision, ledger_sequence "
@@ -1138,7 +1068,6 @@ def test_sqlite_migrates_nonempty_v12_legacy_experience_without_fabricated_linea
         raw_state.pop("experience_transitions")
         raw_state.pop("experience_proposals")
         raw_state.pop("experience_proposal_ids")
-
         commit_id = "commit:legacy-experience-v12"
         result = CommitResult(
             world_revision=next_world_revision,
@@ -1187,7 +1116,6 @@ def test_sqlite_migrates_nonempty_v12_legacy_experience_without_fabricated_linea
                 WORLD,
             ),
         )
-
     migrated = SQLiteWorldLedger(path=path, world_id=WORLD)
     projected = migrated.project()
     assert projected.reducer_bundle_version == "world-v2-reducers.56"
@@ -1197,7 +1125,6 @@ def test_sqlite_migrates_nonempty_v12_legacy_experience_without_fabricated_linea
     assert projected.experiences[0].status == "legacy-unverified"
     assert projected.experience_transitions == ()
     assert migrated.rebuild() == projected
-
     legacy_authority = next(
         item
         for item in projected.committed_world_event_refs
@@ -1231,7 +1158,6 @@ def test_sqlite_migrates_nonempty_v12_legacy_experience_without_fabricated_linea
             expected_deliberation_revision=projected.deliberation_revision,
         )
     migrated.close()
-
     reopened = SQLiteWorldLedger(path=path, world_id=WORLD)
     assert reopened.rebuild() == reopened.project()
     assert reopened.project().experience_transitions == ()

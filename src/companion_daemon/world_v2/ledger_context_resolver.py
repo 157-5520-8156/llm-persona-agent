@@ -1,13 +1,4 @@
-"""Ledger-backed composition seam for revision-pinned Context Capsules.
-
-This module is intentionally conservative: a projection value is exposed only
-when every typed authority reference can be resolved at the requested cursor.
-Missing authority makes that whole domain unavailable; it is never replaced by
-an inferred reference or hash.
-"""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
@@ -19,9 +10,7 @@ import threading
 import time
 from typing import Iterable, Mapping, Sequence
 from zoneinfo import ZoneInfo
-
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-
 from .affect_events import AffectEpisodeOpenedPayload
 from .appraisal_events import AppraisalAcceptedPayload
 from .appraisal_source_identity import conversation_source_cluster_ref
@@ -135,7 +124,6 @@ from .recall_corpus import (
     required_recall_authority_refs,
     select_recall_authority_bindings,
 )
-
 from .recall_attention import (
     build_automatic_recall_request,
     select_recent_dialogue_for_automatic_recall,
@@ -168,11 +156,7 @@ from .world_life_context import (
     WorldLifeContextItem,
     WorldLifeSourceBinding,
 )
-
-# This source reader is independently bounded; it is not the life corpus size.
 MAX_HISTORICAL_FACT_TRANSITIONS = 256
-
-
 _PRIVACY_FLOOR: dict[SliceName, PrivacyClass] = {
     "character_core": "withhold",
     "current_situation": "private",
@@ -203,19 +187,12 @@ _EXPERIENCE_CONTENT_UNAVAILABLE_REASONS = frozenset(
         "structured_content_unavailable",
     }
 )
-
 _LOG = logging.getLogger(__name__)
-
-
 @dataclass(frozen=True, slots=True)
 class ContextResolverPerformanceCounters:
-    """Non-authoritative evidence for cursor-pinned resolver reuse."""
-
     resolve_calls: int
     cache_hits: int
     cache_misses: int
-
-
 _ITEM_ID: dict[SliceName, str] = {
     "character_core": "core_id",
     "current_situation": "actor_ref",
@@ -236,16 +213,10 @@ _ITEM_ID: dict[SliceName, str] = {
     "media_deliveries": "delivery_id",
     "pending_outbound": "action_id",
 }
-
-
 class ContextRelevanceScope(BaseModel):
-    """Explicit actor/subject boundary for a ledger-backed Context resolver."""
-
     model_config = ConfigDict(frozen=True, extra="forbid")
-
     actor_ref: str = Field(min_length=1, max_length=256)
     related_subject_refs: tuple[str, ...] = ()
-
     @model_validator(mode="after")
     def refs_are_canonical(self) -> ContextRelevanceScope:
         if self.related_subject_refs != tuple(sorted(set(self.related_subject_refs))):
@@ -253,11 +224,9 @@ class ContextRelevanceScope(BaseModel):
         if self.actor_ref in self.related_subject_refs:
             raise ValueError("Context actor must not be repeated as a related subject")
         return self
-
     @property
     def subject_refs(self) -> frozenset[str]:
         return frozenset((self.actor_ref, *self.related_subject_refs))
-
     @property
     def digest(self) -> str:
         return hashlib.sha256(
@@ -268,27 +237,12 @@ class ContextRelevanceScope(BaseModel):
                 separators=(",", ":"),
             ).encode()
         ).hexdigest()
-
-
 def _bounded_recall_texts(values: object) -> tuple[str, ...]:
-    """Keep only usable lexical-recall source text from one domain item.
-
-    A memory candidate or fact can exist with an empty projected excerpt.  It
-    is still valid ledger state, but it carries no surface form for lexical
-    prefetch; skipping its text must not fail the whole Context resolution.
-    """
-
     if not isinstance(values, (list, tuple)):
         return ()
     return tuple(
         value for value in values if isinstance(value, str) and value
     )
-
-
-# Triggers where nobody spoke but she just lived something: a life event
-# settled, an activity changed, a feeling or impression formed.  These are the
-# moments a person is reminded of something unbidden ("this reminds me of...").
-# Memory-maintenance, retention and pure clock triggers are deliberately absent.
 _LIVED_MOMENT_RECALL_TRIGGER_PREFIXES = (
     "event:life-aftermath:settlement:",
     "event:outcome-settlement:",
@@ -300,15 +254,9 @@ _LIVED_MOMENT_RECALL_TRIGGER_PREFIXES = (
     "event:appraisal-mutation:",
 )
 _LIVED_MOMENT_CUE_CHARACTERS = 600
-
-
 def _lived_moment_recall_trigger(trigger_ref: str) -> bool:
     return trigger_ref.startswith(_LIVED_MOMENT_RECALL_TRIGGER_PREFIXES)
-
-
 def _readable_strings(value: object) -> list[str]:
-    """Human prose leaves of a typed life reading (never ids or refs)."""
-
     found: list[str] = []
     if isinstance(value, str):
         text = value.strip()
@@ -328,8 +276,6 @@ def _readable_strings(value: object) -> list[str]:
         for item in value:
             found.extend(_readable_strings(item))
     return found
-
-
 def _excerpt_cue_text(excerpt: object) -> str:
     text = getattr(excerpt, "text", None)
     if isinstance(text, str) and text.strip():
@@ -342,26 +288,15 @@ def _excerpt_cue_text(excerpt: object) -> str:
     if consequence is not None:
         parts.extend(_readable_strings(consequence.model_dump(mode="json")))
     return "\n".join(dict.fromkeys(part for part in parts if part))
-
-
 def lived_moment_recall_cue(
     *,
     trigger_ref: str,
     settled_items: tuple[object, ...],
     experience_items: tuple[object, ...],
 ) -> str | None:
-    """What she just lived, as an association cue, from already-bound content.
-
-    Prefer the Experience and settled result that the trigger names; when the
-    trigger is a feeling or impression that names neither, use her latest
-    lived moment.  Read-only selection over the pinned life excerpt; it never
-    interprets the text or decides that anything should be remembered.
-    """
-
     def names_trigger(*refs: object) -> bool:
         return any(isinstance(ref, str) and ref and (ref == trigger_ref or ref in trigger_ref)
                    for ref in refs)
-
     experiences = [
         item for item in experience_items
         if names_trigger(item.content.authority_event_ref, item.experience_id,
@@ -387,30 +322,18 @@ def lived_moment_recall_cue(
     ]
     cue = "\n".join(dict.fromkeys(part for part in parts if part)).strip()
     return cue[:_LIVED_MOMENT_CUE_CHARACTERS] or None
-
-
 def _automatic_recall_link_refs(
     *,
     projection: LedgerProjection,
     subject_refs: frozenset[str],
     link_refs: tuple[str, ...],
 ) -> tuple[str, ...]:
-    """Keep specific cues; known conversation membership is not relevance.
-
-    Derive exact scope identities from pinned message coordinates, never from
-    an opaque reference's spelling. Source documents, authority bindings and
-    subject eligibility stay unchanged. This only builds new automatic queries;
-    persisted queries and explicit character recall retain their original refs.
-    """
-
     conversation_scopes = {
         conversation_source_cluster_ref(actor_ref=item.actor, channel=item.channel)
         for item in projection.message_observations
         if item.actor is not None and item.actor in subject_refs and item.channel is not None
     }
     return tuple(sorted(set(link_refs) - conversation_scopes))
-
-
 def _prehistory_stage_cue(source: object) -> str:
     prehistory = getattr(source, "prehistory", None)
     occurred_from = getattr(prehistory, "occurred_from", None) or getattr(
@@ -427,18 +350,12 @@ def _prehistory_stage_cue(source: object) -> str:
     if ym < (2024, 8):
         return "高中 中学"
     return "大学"
-
-
 @lru_cache(maxsize=2048)
 def _parsed_affect_episode_opened(payload_json: str) -> AffectEpisodeOpenedPayload:
     return AffectEpisodeOpenedPayload.model_validate_json(payload_json)
-
-
 @lru_cache(maxsize=2048)
 def _parsed_appraisal_accepted(payload_json: str) -> AppraisalAcceptedPayload:
     return AppraisalAcceptedPayload.model_validate_json(payload_json)
-
-
 def _relevant_prehistory_memory_link_refs(
     items: tuple[MemoryRetrievalItem, ...],
     *,
@@ -447,16 +364,6 @@ def _relevant_prehistory_memory_link_refs(
     query_text: str,
     seed: str = "",
 ) -> tuple[str, ...]:
-    """Seed Recall from one active, actor-owned prehistory matching the trigger.
-
-    Each index document carries its exact active MemoryCandidate id as a
-    structured link. A lexical match against the exact current Observation can
-    anchor its separately source-closed story graph even when dense or fallback
-    ranking prefers an unrelated memory. Restrict this to one cue-relevant
-    source so optional link signals cannot dilute its structured score or turn
-    all history into always-on context.
-    """
-
     eligible = [
         item
         for item in items
@@ -468,11 +375,6 @@ def _relevant_prehistory_memory_link_refs(
             for excerpt in item.source_excerpts
         )
     ]
-    # Link one strongest lexical cue. Each hit can expand to a complete
-    # source-closed story graph; sending several candidate IDs would dilute
-    # structured relevance. Do not apply the context rank-override floor here:
-    # it is meant for explicitly attended items and would make unrelated
-    # memories tie with the current observation's actual match.
     compressed_query = re.sub(
         r"([\u4e00-\u9fff])[的了过着张个次场顿口份遍回]([\u4e00-\u9fff])",
         r"\1\2",
@@ -559,8 +461,6 @@ def _relevant_prehistory_memory_link_refs(
         return (fallback_scored[0][1],)
     ranked.sort(key=lambda row: (-row[0], -row[1], row[2]))
     return (ranked[0][2],) if ranked else ()
-
-
 def _expand_prehistory_story_cluster_candidates(
     items: Sequence[MemoryRetrievalItem],
     *,
@@ -569,7 +469,6 @@ def _expand_prehistory_story_cluster_candidates(
     actor_ref: str,
     max_total_candidates: int = 3,
 ) -> tuple[MemoryRetrievalItem, ...]:
-    """Promote the primary prehistory candidate plus up to 1-2 causal neighbors in its story cluster."""
     primary_items = [
         item
         for item in items
@@ -633,9 +532,6 @@ def _expand_prehistory_story_cluster_candidates(
     neighbor_scored.sort(key=lambda row: (row[0], row[1], row[2]))
     neighbors = [row[3] for row in neighbor_scored[:remaining_budget]]
     return tuple([*primary_items, *neighbors])
-
-
-
 def context_capsule_compiler_from_ledger(
     *,
     ledger: LedgerPort,
@@ -654,8 +550,6 @@ def context_capsule_compiler_from_ledger(
     retain_pinned_appraisals: bool = False,
     promote_prehistory_story_clusters: bool = False,
 ) -> ContextCapsuleCompiler:
-    """Composition-root factory for the production ledger-backed seam."""
-
     return ContextCapsuleCompiler(
         resolver=LedgerProjectionContextResolver(
             ledger=ledger,
@@ -675,8 +569,6 @@ def context_capsule_compiler_from_ledger(
         ),
         policy=policy,
     )
-
-
 def _item_ref(slice_name: SliceName, item: BaseModel) -> str:
     identity = str(
         getattr(
@@ -696,18 +588,14 @@ def _item_ref(slice_name: SliceName, item: BaseModel) -> str:
     if slice_name == "action_budget":
         identity = f"{identity}:{item.window_id}"
     return identity
-
-
 def _observation_event_aliases(projection: LedgerProjection) -> dict[str, str]:
     """Resolve legacy observation IDs only when their committed envelope is exact.
-
     Early typed psychological records cited an ``observation_id`` while the
     ledger authority is the corresponding ``ObservationRecorded`` event.  The
     projection retains an exact revision and envelope hash, so this is a
     deterministic normalization, not a text lookup or a permissive alias.
     An ambiguous or absent match deliberately remains unresolved.
     """
-
     by_identity: dict[tuple[int, str], list[CommittedWorldEventRef]] = {}
     for event in projection.committed_world_event_refs:
         if event.event_type == "ObservationRecorded":
@@ -720,15 +608,11 @@ def _observation_event_aliases(projection: LedgerProjection) -> dict[str, str]:
         if len(candidates) == 1:
             aliases[observation.observation_id] = candidates[0].event_id
     return aliases
-
-
 def _genesis_carried_fact_recall(item: FactRecallItem) -> bool:
     return (
         "WorldStarted" in item.accepted_fact_event_ref
         and item.accepted_fact_world_revision == 1
     )
-
-
 def _typed_refs(item: BaseModel, *, observation_aliases: dict[str, str]) -> tuple[str, ...] | None:
     if isinstance(item, RecentDialogueItem):
         return tuple(sorted(claim.authority_event_ref for claim in item.source_claims))
@@ -761,27 +645,16 @@ def _typed_refs(item: BaseModel, *, observation_aliases: dict[str, str]) -> tupl
     if isinstance(item, ExternalPerceptionLifeInfluenceView):
         return (item.source_event_ref,)
     if isinstance(item, FactProjection):
-        # A Fact's full assertion/evidence structure is committed by this
-        # exact Fact event. Its retained observation id is an internal anchor,
-        # not a second event authority that Context must resolve as an event.
         return (item.origin.accepted_event_ref,)
     if isinstance(item, AppraisalProjection):
-        # AppraisalAccepted commits the reading. Observation evidence ids are
-        # stimulus anchors inside that payload; requiring them as separate
-        # committed-event authorities drops the whole appraisals slice whenever
-        # message_observations no longer alias them (production photo-pressure
-        # turns then saw appraisal_affect unavailable despite AppraisalAccepted).
         return (item.origin.accepted_event_ref,)
     if isinstance(item, AffectEpisodeProjection):
-        # Same as appraisals: AffectEpisodeOpened is the Context authority.
         return (item.origin.accepted_event_ref,)
     if isinstance(item, FactRecallItem):
         if _genesis_carried_fact_recall(item):
             return (item.accepted_fact_event_ref,)
         return tuple(sorted((item.accepted_fact_event_ref, item.observation_event_ref)))
     if isinstance(item, PrivateImpressionProjection):
-        # Only accepted impressions are a valid Context source.  Their source
-        # refs are recorded event identities, never a model-generated summary.
         if item.origin is None:
             return None
         return tuple(sorted({item.origin.accepted_event_ref, *item.source_refs}))
@@ -794,8 +667,6 @@ def _typed_refs(item: BaseModel, *, observation_aliases: dict[str, str]) -> tupl
     for evidence in getattr(values, "source_evidence_refs", ()):
         refs.add(observation_aliases.get(evidence.ref_id, evidence.ref_id))
     for binding in getattr(values, "source_bindings", ()):
-        # Receipt authority has a typed immutable hash but no committed world
-        # revision.  It cannot satisfy a committed-event-only ledger resolver.
         if getattr(binding, "receipt_id", None) is not None:
             return None
         if value := getattr(binding, "authority_event_ref", None):
@@ -803,21 +674,9 @@ def _typed_refs(item: BaseModel, *, observation_aliases: dict[str, str]) -> tupl
     for evidence in getattr(item, "evidence_refs", ()):
         refs.add(observation_aliases.get(evidence.ref_id, evidence.ref_id))
     return tuple(sorted(refs)) or None
-
-
 def _normalize_observation_evidence(
     item: BaseModel, *, observation_aliases: dict[str, str]
 ) -> BaseModel:
-    """Return a Context-only view whose evidence refs use ledger event IDs.
-
-    Psychological projections written before the ledger Context boundary used
-    durable observation IDs as their evidence locators.  The resolver proves
-    the one-to-one event mapping from the retained revision and envelope hash,
-    then normalizes the *read model* as well as its metadata.  The underlying
-    projection remains untouched; a partial or ambiguous mapping is left
-    unchanged and consequently fails closed in ``_domain_slice``.
-    """
-
     evidence_refs = getattr(item, "evidence_refs", None)
     if not evidence_refs:
         return item
@@ -828,23 +687,8 @@ def _normalize_observation_evidence(
         for evidence in evidence_refs
     )
     return item.model_copy(update={"evidence_refs": normalized})
-
-
 _CONTEXT_AFFECT_APPRAISAL_REF_LIMIT = 8
-
-
 def _compact_affect_episode_context_view(item: BaseModel) -> BaseModel:
-    """Bound the non-authoritative Affect read view without erasing history.
-
-    The durable Affect projection intentionally retains every accepted
-    appraisal reference.  A long, dense conversation can therefore make one
-    active episode larger than the Context Capsule's per-item safety limit.
-    Provider context needs the episode's current state plus representative
-    causal endpoints, not a copy of the immutable ledger history.  Keep the
-    opening reference and the newest references for each component; the full
-    lineage remains in the projection and its accepted events.
-    """
-
     if not isinstance(item, AffectEpisodeProjection):
         return item
     components = []
@@ -858,13 +702,9 @@ def _compact_affect_episode_context_view(item: BaseModel) -> BaseModel:
         components.append(component.model_copy(update={"appraisal_refs": retained}))
         changed = True
     return item.model_copy(update={"components": tuple(components)}) if changed else item
-
-
 def _typed_authority_claims(
     item: BaseModel, *, observation_aliases: dict[str, str]
 ) -> tuple[tuple[str, int, str], ...] | None:
-    """Return exact embedded event claims, or None for an incomplete claim."""
-
     if isinstance(item, RecentDialogueItem):
         return tuple(
             sorted(
@@ -893,14 +733,8 @@ def _typed_authority_claims(
             ),
         )
     if isinstance(item, FactProjection):
-        # The source evidence remains immutable inside the Fact event payload
-        # and was verified by the Fact reducer. Context binds that complete
-        # payload through ``origin.accepted_event_ref`` instead of attempting
-        # to reinterpret its durable observation identifier as an event id.
         return ()
     if isinstance(item, (AppraisalProjection, AffectEpisodeProjection)):
-        # Accepted psychological events already sealed stimulus evidence. Context
-        # proves those acceptances; it does not re-prove observation envelopes.
         return ()
     if isinstance(item, FactRecallItem):
         if _genesis_carried_fact_recall(item):
@@ -1032,16 +866,7 @@ def _typed_authority_claims(
     if isinstance(item, MemoryRetrievalItem):
         claims.update(item.committed_source_claims())
     return tuple(sorted(claims))
-
-
 def _bounded_situation_context_view(situation, *, source_limit=MAX_SOURCE_REFS_PER_ITEM):
-    """Bound one Context item, never the durable life state or action catalog.
-
-    The full Situation remains in its compiler cache. Every displayed value
-    retains its exact event authority; omitted collections are explicitly partial.
-    The default captures the typed proof limit independently of collection
-    admission budgets; narrowing world_life admission must not break Situation.
-    """
     if len(situation.source_revisions) <= source_limit:
         return situation
     collections = {
@@ -1058,15 +883,11 @@ def _bounded_situation_context_view(situation, *, source_limit=MAX_SOURCE_REFS_P
                         if source.domain == "plan" and source.entity_ref == primary)
     if len(selected) > source_limit:
         raise ValueError("Situation base authority cannot fit its existing Context source budget")
-
     def rank(source):
         item = items.get((source.domain, source.entity_ref))
-        # Current execution is temporal evidence. This ordering does not start,
-        # cancel or fulfill anything; all plans remain in the lifecycle catalog.
         priority = (0 if getattr(item, "status", None) == "active" else
                     2 if getattr(item, "status", None) == "paused" else 3) if source.domain == "plan" else 1
         return priority, -(getattr(item, "importance_bp", None) or 0), source.identity
-
     optional = sorted((s for s in situation.source_revisions if s.domain in collections
                        and s.identity not in selected), key=rank)
     selected.update(s.identity for s in optional[:source_limit - len(selected)])
@@ -1086,8 +907,6 @@ def _bounded_situation_context_view(situation, *, source_limit=MAX_SOURCE_REFS_P
         and item.plan_id not in shown_plan_ids
         for item in situation.activity_slices
     ):
-        # A partial company list must not become an assertion of being alone or
-        # an exhaustive list of the people currently present.
         from .situation_compiler import SocialEnvironmentSlice
         updates["social_environment"] = SocialEnvironmentSlice(availability="unavailable", reason="budget_truncated")
     updates["context_omissions"] = tuple(sorted(omissions))
@@ -1096,16 +915,9 @@ def _bounded_situation_context_view(situation, *, source_limit=MAX_SOURCE_REFS_P
     material = view.model_dump(mode="json", exclude={"internal_semantic_hash"})
     return view.model_copy(update={"internal_semantic_hash": hashlib.sha256(
         json.dumps(material, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()})
-
-
 def _privacy(slice_name: SliceName, item: BaseModel) -> PrivacyClass:
     values = getattr(item, "values", None)
     candidates: list[PrivacyClass] = [_PRIVACY_FLOOR[slice_name]]
-    # The capsule compiler independently re-derives the typed value's privacy
-    # floor and rejects any metadata classified below it (typed authority must
-    # never be downgraded).  Stamp with the exact same derivation so composite
-    # values -- e.g. a current_situation whose activity or social-environment
-    # children carry ``withhold`` -- classify at least as strict as that floor.
     derived = derived_privacy_floor(slice_name, item)
     if derived is not None:
         candidates.append(derived)
@@ -1118,8 +930,6 @@ def _privacy(slice_name: SliceName, item: BaseModel) -> PrivacyClass:
         if value in _PRIVACY_RANK:
             candidates.append(value)
     return max(candidates, key=_PRIVACY_RANK.__getitem__)
-
-
 def _recency_bp(item: BaseModel, logical_time: datetime | None) -> int:
     if logical_time is None:
         return 0
@@ -1141,10 +951,7 @@ def _recency_bp(item: BaseModel, logical_time: datetime | None) -> int:
     if instant is None:
         return 0
     age_seconds = max(0, int((logical_time - instant).total_seconds()))
-    # Linear seven-day fixed-point window.  Integer arithmetic is replay stable.
     return max(0, 10_000 - age_seconds * 10_000 // RANK_RECENCY_WINDOW_SECONDS)
-
-
 def _signal_bp(slice_name: SliceName, item: BaseModel) -> int:
     if slice_name == "recent_dialogue" and isinstance(item, RecentDialogueItem):
         reasons = set(item.continuity_reasons)
@@ -1173,28 +980,20 @@ def _signal_bp(slice_name: SliceName, item: BaseModel) -> int:
         intensities = [getattr(value, "intensity_bp", 0) for value in components]
         return max(intensities, default=0)
     return RANK_DOMAIN_IMPORTANCE_BP[slice_name]
-
-
 _READ_SCORE_SLICES = frozenset({"active_memory_candidates", "relevant_facts"})
 CHAT_RECALL_AUTHORITY = "FactCommittedV2"
-
-
 def memory_read_score_bp(
     *,
     recency_bp: int,
     importance_bp: int,
     relevance_bp: int = 10_000,
 ) -> int:
-    """Park et al. recency × importance × relevance in basis points."""
-
     return (
         max(0, min(10_000, recency_bp))
         * max(0, min(10_000, importance_bp))
         * max(0, min(10_000, relevance_bp))
         // 100_000_000
     )
-
-
 def _item_relevance_texts(item: BaseModel) -> tuple[str, ...]:
     excerpt = getattr(item, "source_excerpt", None)
     if isinstance(excerpt, str) and excerpt.strip():
@@ -1212,8 +1011,6 @@ def _item_relevance_texts(item: BaseModel) -> tuple[str, ...]:
         if isinstance(getattr(part, "text", None), str) and part.text.strip()
     )
     return texts
-
-
 def memory_relevance_bp(query_text: str, item: BaseModel) -> int:
     if not query_text.strip():
         return 10_000
@@ -1221,8 +1018,6 @@ def memory_relevance_bp(query_text: str, item: BaseModel) -> int:
     if not texts:
         return 10_000
     return lexical_relevance_bp(query_text, texts)
-
-
 def _rank(
     slice_name: SliceName,
     item: BaseModel,
@@ -1232,25 +1027,17 @@ def _rank(
     focus_plan_id: str | None = None,
     world_revision: int = 0,
 ) -> int:
-    # Apply the existing grounding priority before bounded selection and
-    # source admission, not only after optional episodes consumed that budget.
     if slice_name == "world_life":
         source_bindings = ((item.source,) if isinstance(item, WorldLifeContextItem)
                            else getattr(item, "source_bindings", ()))
         if any(binding.authority_event_ref == trigger_ref for binding in source_bindings):
-            # The exact event being appraised precedes unrelated context.
-            # It retains the same typed source/owner/privacy proof below.
             return 10_000
         if isinstance(item, BiographicalWorldContextItem):
             return 10_000
         if isinstance(item, HistoricalActivityIntentionContextItem) and item.plan_id == focus_plan_id:
-            # Ground the exact lifecycle event in its original accepted choice.
-            # This is still past intention, never execution or a current duty.
             return 9_999
         if isinstance(item, WorldLifeContextItem) and item.world_planning is not None:
             return 9_950
-        # Current accepted execution/intent is grounding for the next choice.
-        # Recent scenery must not evict it before the model sees the World.
         if isinstance(item, ActiveActivityContextItem):
             return 9_935
         if (
@@ -1309,20 +1096,12 @@ def _rank(
         + _signal_bp(slice_name, item) * RANK_WEIGHT_BP["typed_signal"]
         + _recency_bp(item, logical_time) * RANK_WEIGHT_BP["recency"]
     ) // total_weight
-
-
 def _bounded_relevant_facts(
     items: tuple[BaseModel, ...],
     logical_time: datetime | None,
     rank_overrides: frozenset[tuple[str, str]],
     query_text: str,
 ) -> tuple[BaseModel, ...]:
-    """Stable single-slot Facts precede episodic set Facts.
-
-    Identity and residence slots must not compete on recency with
-    ``situation.recent`` entries from the same conversation week.
-    """
-
     slice_name: SliceName = "relevant_facts"
     stable: list[BaseModel] = []
     episodic: list[BaseModel] = []
@@ -1331,7 +1110,6 @@ def _bounded_relevant_facts(
             stable.append(item)
         else:
             episodic.append(item)
-
     def episodic_key(item: BaseModel) -> tuple[int, str]:
         override = (slice_name, _item_ref(slice_name, item)) in rank_overrides
         score = (
@@ -1340,7 +1118,6 @@ def _bounded_relevant_facts(
             else _rank(slice_name, item, logical_time, query_text)
         )
         return (-score, _item_ref(slice_name, item))
-
     stable_sorted = sorted(
         stable,
         key=lambda item: (
@@ -1352,8 +1129,6 @@ def _bounded_relevant_facts(
     episodic_sorted = sorted(episodic, key=episodic_key)
     merged = (*stable_sorted, *episodic_sorted)
     return merged[:MAX_INPUT_ITEMS_PER_SLICE]
-
-
 def _bounded_domain_items(
     slice_name: SliceName,
     items: tuple[BaseModel, ...],
@@ -1364,8 +1139,6 @@ def _bounded_domain_items(
     focus_plan_id: str | None = None,
     world_revision: int = 0,
 ) -> tuple[BaseModel, ...] | None:
-    """Apply the installed bounded selection policy before any ledger lookup."""
-
     if len(items) > MAX_RESOLVER_DOMAIN_SCAN_ITEMS:
         return None
     if slice_name == "relevant_facts":
@@ -1421,8 +1194,6 @@ def _bounded_domain_items(
             ]
     selected = ranked[:MAX_INPUT_ITEMS_PER_SLICE]
     return tuple(selected)
-
-
 def _binding(event: CommittedWorldEventRef) -> ResolvedSourceBinding:
     return ResolvedSourceBinding(
         source_kind="committed_event",
@@ -1431,19 +1202,13 @@ def _binding(event: CommittedWorldEventRef) -> ResolvedSourceBinding:
         source_world_revision=event.world_revision,
         immutable_hash=event.payload_hash,
     )
-
-
 def _shared_media_kind(*, family: str, contract_kind: str | None, ecology_category: str | None) -> str:
     raw = contract_kind or ecology_category
     if isinstance(raw, str) and raw.strip():
         return raw.strip().removeprefix("character_media:")
     return family
-
-
 _BOOK_LOCATION_MARKERS = ("book-market", "bookstore", "book_market")
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
-
-
 def _bound_shared_media_about(
     *,
     family: str,
@@ -1453,8 +1218,6 @@ def _bound_shared_media_about(
     opportunity: object | None = None,
     ledger: LedgerPort | None = None,
 ) -> str:
-    """Copy a place or activity already bound on the candidate. Never invent a scene."""
-
     base = _shared_media_about(family=family, kind=kind)
     bound_refs = {
         ref
@@ -1573,16 +1336,12 @@ def _bound_shared_media_about(
                 label = f"一张{when}{rest}（{act_desc}）"
                 return label[:150] + ("）" if len(label) > 150 and not label[:150].endswith("）") else "")
     return base
-
-
 def shared_media_delivery_items(
     *,
     ledger: LedgerPort,
     projection: LedgerProjection,
     recent_dialogue: tuple[RecentDialogueItem, ...],
 ) -> tuple[SharedMediaDeliveryContextItem, ...]:
-    """Bind delivered photos as source-closed world facts. Failed joins drop the item."""
-
     deliveries = {item.delivery_id: item for item in projection.media_deliveries}
     in_flight_media_actions = tuple(
         item
@@ -1778,15 +1537,11 @@ def shared_media_delivery_items(
         items.sort(key=lambda item: (item.shared_at, item.delivery_id), reverse=True)
         items = items[:PRESENT_SHARED_MEDIA_ITEM_LIMIT]
     return tuple(items)
-
-
 def pending_outbound_expression_items(
     *,
     projection: LedgerProjection,
     logical_time: datetime | None,
 ) -> tuple[PendingOutboundExpressionItem, ...]:
-    """Bind unsent later followups as source-closed world facts. Failed joins drop the row."""
-
     items: list[PendingOutboundExpressionItem] = []
     for fact in queued_later_facts(projection, logical_time=logical_time):
         if len(items) >= PRESENT_PENDING_OUTBOUND_ITEM_LIMIT:
@@ -1810,8 +1565,6 @@ def pending_outbound_expression_items(
         except ValueError:
             continue
     return tuple(items)
-
-
 def _epoch_genesis_fact_recall_item(
     *,
     fact: FactProjection,
@@ -1862,8 +1615,6 @@ def _epoch_genesis_fact_recall_item(
         assertion_payload_hash=observation.payload_hash,
         accepted_value_binding=FactObservationValueBinding.from_fact_values(fact.values),
     )
-
-
 def fact_recall_items(
     *,
     ledger: LedgerPort,
@@ -1871,13 +1622,6 @@ def fact_recall_items(
     facts: tuple[FactProjection, ...],
     archive_ledger: LedgerPort | None = None,
 ) -> tuple[FactRecallItem, ...]:
-    """Close active Facts over the exact messages which asserted them.
-
-    This is the only semantic reconstruction seam for persistent Facts.  Any
-    missing, legacy, ambiguous, or contradictory authority drops that item;
-    opaque refs and hashes are never presented as if they were prose.
-    """
-
     if not facts:
         return ()
     observations_by_id: dict[str, list[object]] = {}
@@ -1947,7 +1691,6 @@ def fact_recall_items(
             continue
         if not values_match:
             continue
-
         observation_candidates = observations_by_id.get(binding.source_ref, [])
         if len(observation_candidates) != 1:
             continue
@@ -2027,16 +1770,12 @@ def fact_recall_items(
             )
         )
     return tuple(output)
-
-
 def historical_fact_recall_items(
     *,
     ledger: LedgerPort,
     projection: LedgerProjection,
     subject_refs: frozenset[str],
 ) -> tuple[HistoricalFactRecallItem, ...]:
-    """Rehydrate superseded Fact before-images from immutable transition lineage."""
-
     reader = getattr(ledger, "recent_fact_transition_events", None)
     if callable(reader):
         events = reader(
@@ -2049,8 +1788,6 @@ def historical_fact_recall_items(
             limit=MAX_HISTORICAL_FACT_TRANSITIONS,
         )
     else:
-        # Compatibility for narrow test/decorator LedgerPorts.  Production
-        # SQLite uses the indexed method above and never scans this projection.
         fallback: list[WorldEvent] = []
         for transition in reversed(projection.fact_transitions):
             if (
@@ -2103,11 +1840,7 @@ def historical_fact_recall_items(
             )
         )
     return tuple(output)
-
-
 class _AuditRecoveryLedger:
-    """A read-only ledger prefix for all nested Context readers."""
-
     def __init__(self, ledger: LedgerPort, projection: LedgerProjection) -> None:
         self._ledger = ledger
         self._projection = projection
@@ -2117,20 +1850,16 @@ class _AuditRecoveryLedger:
             deliberation_revision=projection.deliberation_revision,
             ledger_sequence=projection.ledger_sequence,
         )
-
     def _require_prefix(self, cursor: ProjectionCursor) -> None:
         if any(getattr(cursor, key) > getattr(self._cursor, key) for key in (
             "world_revision", "deliberation_revision", "ledger_sequence",
         )):
             raise ValueError("Context recovery read exceeds its audited prefix")
-
     def project(self) -> LedgerProjection:
         return self._projection
-
     def project_at(self, cursor: ProjectionCursor) -> LedgerProjection:
         self._require_prefix(cursor)
         return self._projection if cursor == self._cursor else self._ledger.project_at(cursor)
-
     def lookup_event_commit(self, event_id: str):
         found = self._ledger.lookup_event_commit(event_id)
         if found is None:
@@ -2147,7 +1876,6 @@ class _AuditRecoveryLedger:
         except ValueError:
             return None
         return found
-
     def lookup_event_commits(self, event_ids):
         batch = (
             None
@@ -2178,26 +1906,20 @@ class _AuditRecoveryLedger:
                 continue
             out[event_id] = found
         return out
-
     def observation_events_at(self, locators, *, cursor: ProjectionCursor):
         self._require_prefix(cursor)
         return self._ledger.observation_events_at(locators, cursor=cursor)
-
     def execution_receipt_events_for_actions(self, *, action_ids, cursor: ProjectionCursor):
         self._require_prefix(cursor)
         reader = getattr(self._ledger, "execution_receipt_events_for_actions", None)
-        # The optional fast reader must retain the audited prefix. Adapters
-        # without it keep RecentDialogueCompiler's verified lookup fallback.
         if not callable(reader):
             return None
         return reader(action_ids=action_ids, cursor=cursor)
-
     def recent_fact_transition_events(self, *, subject_refs, cursor: ProjectionCursor, limit):
         self._require_prefix(cursor)
         return self._ledger.recent_fact_transition_events(
             subject_refs=subject_refs, cursor=cursor, limit=limit,
         )
-
     def resolve_committed_event_refs(self, event_ids, *, at_world_revision: int):
         if at_world_revision > self._cursor.world_revision or any(
             self.lookup_event_commit(event_id) is None for event_id in event_ids
@@ -2206,7 +1928,6 @@ class _AuditRecoveryLedger:
         return self._ledger.resolve_committed_event_refs(
             event_ids, at_world_revision=at_world_revision,
         )
-
     def resolve_initial_world_event_ref(self, *, at_world_revision: int):
         if at_world_revision > self._cursor.world_revision:
             raise ValueError("Context recovery source exceeds its audited prefix")
@@ -2214,21 +1935,14 @@ class _AuditRecoveryLedger:
         if self.lookup_event_commit(ref.event_id) is None:
             raise ValueError("Context recovery initial World source is unavailable")
         return ref
-
-
 @immutable_value_cache(maxsize=4096)
 def _recall_event_binding(event):
-    """Pure value conversion after current prefix/reference selection."""
     return RecallSourceBinding(
         source_kind="committed_event", authority_type=event.event_type,
         ref=event.event_id, source_world_revision=event.world_revision,
         immutable_hash=event.payload_hash,
     )
-
-
 class LedgerProjectionContextResolver(TrustedInternalContextResolver):
-    """Resolve Context domains from exactly one ledger projection cursor."""
-
     def __init__(
         self,
         *,
@@ -2271,8 +1985,6 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
         self._retain_pinned_appraisals = retain_pinned_appraisals
         self._promote_prehistory_story_clusters = promote_prehistory_story_clusters
         self._ledger = ledger
-        # Reconstruct the same configured readers at an audited prefix. In
-        # particular, nested activity readers must not consult the live head.
         self._audit_recovery_options = {
             "situation_compiler": situation_compiler,
             "relevance_scope": relevance_scope,
@@ -2348,16 +2060,11 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
             else None
         )
         self._recall = recall_coordinator
-        # Cache the complete resolver product at the module boundary instead
-        # of teaching every slice caller about dependencies. The exact query
-        # hash covers cursor, snapshot, actor, trigger, consumer profile and
-        # logical time; fixed resolver collaborators are instance-scoped.
         self._resolved_context_cache: dict[str, ResolvedContextResult] = {}
         self._resolve_guard = threading.RLock()
         self._resolve_calls = 0
         self._resolve_cache_hits = 0
         self._resolve_cache_misses = 0
-
     def for_audit_recovery(self, query: ContextCompileQuery) -> LedgerProjectionContextResolver:
         projection = self._ledger.project_at(query.cursor)
         self._validate_projection(query, projection)
@@ -2365,7 +2072,6 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
             ledger=_AuditRecoveryLedger(self._ledger, projection),
             **self._audit_recovery_options,
         )
-
     def _biographical_timeline_source(
         self,
         projection: LedgerProjection,
@@ -2404,19 +2110,15 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
             authority_world_revision=authority.world_revision,
             authority_payload_hash=authority.payload_hash,
         )
-
     def performance_counters(self) -> ContextResolverPerformanceCounters:
         return ContextResolverPerformanceCounters(
             resolve_calls=self._resolve_calls,
             cache_hits=self._resolve_cache_hits,
             cache_misses=self._resolve_cache_misses,
         )
-
     def _npc_identity_recall_items(
         self, projection: LedgerProjection
     ) -> tuple[NpcIdentityRecallItem, ...]:
-        """Close NPC descriptors over registration plus exact immutable bytes."""
-
         if self._life_content_store is None:
             return ()
         views = npc_identity_views(
@@ -2445,7 +2147,6 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
             except ValueError:
                 continue
             registrations.setdefault(f"npc:{payload.npc.npc_id}", []).append(authority)
-
         npc_by_ref = {f"npc:{item.npc_id}": item for item in projection.npcs}
         result: list[NpcIdentityRecallItem] = []
         for view in views:
@@ -2521,19 +2222,9 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
                 )
             )
         return tuple(sorted(result, key=lambda item: item.npc_ref))
-
     def _scope_for_query(
         self, query: ContextCompileQuery, projection: LedgerProjection
     ) -> ContextRelevanceScope:
-        """Derive the current interlocutor only for the default local scope.
-
-        A composition root can still install a fixed, narrower scope.  Without
-        one, an incoming Observation's committed actor is the only additional
-        subject whose relationship, appraisal, facts, and memories may enter
-        that turn.  This prevents the previous actor-only default from making
-        all user-specific psychological state invisible to a companion.
-        """
-
         if self._relevance_scope is not None:
             if self._relevance_scope.actor_ref != query.actor_ref:
                 raise ValueError("Context relevance scope belongs to another actor")
@@ -2557,23 +2248,9 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
         ):
             return ContextRelevanceScope(actor_ref=query.actor_ref)
         return ContextRelevanceScope(actor_ref=query.actor_ref, related_subject_refs=(event.actor,))
-
     def _budget_authority_refs(
         self, projection: LedgerProjection
     ) -> dict[str, tuple[str, ...] | None]:
-        """Return the finite event closure for each projected budget account.
-
-        ``BudgetAccount`` is a reducer aggregate: its live balances are changed
-        by reservation and settlement events, so a configuration event alone
-        cannot authoritatively describe it.  The account schema deliberately
-        has no mutable ``origin`` field.  Instead Context binds the closed
-        event lineage which the reducer uses to arrive at the pinned balance.
-
-        This is intentionally bounded.  A long-lived account whose complete
-        lineage no longer fits in the Context source envelope is unavailable,
-        rather than being presented with an incomplete balance history.
-        """
-
         accounts = {account.account_id for account in projection.budget_accounts}
         refs_by_account: dict[str, list[str]] = {account_id: [] for account_id in accounts}
         configuration_count: dict[str, int] = {account_id: 0 for account_id in accounts}
@@ -2592,28 +2269,15 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
             lookup_all(projection.committed_world_event_refs, "event_type", event_type)
             for event_type in budget_event_types
         )
-
-        # The action-budget slice has one bounded authority closure shared by
-        # all accounts.  Once the projection already contains more budget
-        # events than that envelope can hold, the slice is necessarily
-        # unavailable; walking every historical reservation just to discover
-        # that fact turns a normal chat Context build into an O(history)
-        # series of verified SQLite lookups.  Returning the optional slice as
-        # unavailable is the same fail-closed result as the bounded loop
-        # below, and does not expose or infer any balance.
         if sum(len(items) for items in by_type) > MAX_SOURCE_REFS_PER_ITEM:
             return {account_id: None for account_id in accounts}
         budget_refs = sorted(
             (ref for items in by_type for ref in items),
             key=lambda ref: (ref.world_revision, ref.event_id),
         )
-
         for ref in budget_refs:
             located = self._ledger.lookup_event_commit(ref.event_id)
             if located is None:
-                # The projection claims this event exists; missing storage is
-                # a broken authority chain for every potentially affected
-                # account, not an invitation to infer a balance.
                 return {account_id: None for account_id in accounts}
             event, commit = located
             if (
@@ -2640,37 +2304,19 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
                 account_id = reservation_accounts.get(reservation_id)
             if account_id in refs_by_account:
                 refs_by_account[account_id].append(ref.event_id)
-                # Once one live account exceeds the bounded authority closure,
-                # the slice is unavailable by contract.  Stop walking the
-                # remaining historical budget events instead of performing a
-                # verified SQLite lookup for every old reservation/settlement
-                # on every interactive turn.
                 if len(refs_by_account[account_id]) > MAX_SOURCE_REFS_PER_ITEM:
                     return {account_id: None for account_id in accounts}
-
         result: dict[str, tuple[str, ...] | None] = {}
         for account_id, refs in refs_by_account.items():
             if configuration_count[account_id] != 1 or len(refs) > MAX_SOURCE_REFS_PER_ITEM:
                 result[account_id] = None
             else:
                 result[account_id] = tuple(sorted(refs))
-        # ResolverProof bounds the authority closure for the whole slice, not
-        # only each account item.  Multiple individually valid long-lived
-        # accounts can otherwise exceed that envelope and crash an ordinary
-        # chat turn.  Until budget checkpoints provide a compact authority,
-        # fail the optional slice closed as unavailable instead of presenting
-        # a partial balance or raising after many turns.
         slice_refs = {ref for refs in result.values() if refs is not None for ref in refs}
         if len(slice_refs) > MAX_SOURCE_REFS_PER_ITEM:
             return {account_id: None for account_id in accounts}
         return result
-
     def prepare_recall_index(self, *, actor_ref: str) -> dict[str, object]:
-        """Resolve the ordinary source corpus without a model, turn or query.
-
-        The maintenance identity is a read handle only; it is never committed
-        as an event. Provider work happens after releasing the resolver guard.
-        """
         if self._recall is None:
             return {"status": "disabled"}
         from .context_resolver import query_from_projection
@@ -2683,16 +2329,11 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
             expected_cursor=RecallCursor(**query.cursor.model_dump()),
             trigger_ref=query.trigger_ref,
         )
-
     def resolve(self, query: ContextCompileQuery) -> ResolvedContextResult:
-        # Compilers with different presentation budgets share this resolver.
-        # Coalesce concurrent builds as well as sequential ones, so one pinned
-        # recall prefetch is not cancelled/restarted by a sibling consumer.
         with self._resolve_guard:
             result = self._resolve_pinned(query)
             assert result is not None
             return result
-
     def _resolve_pinned(self, query: ContextCompileQuery, *, recall_only: bool = False) -> ResolvedContextResult | None:
         started = time.perf_counter()
         self._resolve_calls += 1
@@ -2714,7 +2355,6 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
         projection = self._ledger.project_at(query.cursor)
         self._validate_projection(query, projection)
         from .character_interior.contracts import register_chat_disclosure_ledger
-
         register_chat_disclosure_ledger(projection, world_id=query.world_id)
         scope = self._scope_for_query(query, projection)
         with context_read_scope(self._life_content_store, projection):
@@ -2722,11 +2362,9 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
                 query, projection=projection, scope=scope, query_hash=query_hash,
                 started=started, recall_only=recall_only,
             )
-
     def _resolve_material_views(self, query, *, projection, scope, query_hash, started, recall_only):
         observation_aliases = _observation_event_aliases(projection)
         after_snapshot = time.perf_counter()
-
         situation_result = self._situation_compiler.compile(
             request_from_ledger_projection(
                 projection, actor_ref=query.actor_ref, event_resolver=self._ledger
@@ -2735,7 +2373,6 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
         if situation_result.internal is None:
             raise ValueError("internal Situation compilation did not return internal authority")
         situation = situation_result.internal
-
         subject_refs = scope.subject_refs
         domain_phase_started = time.perf_counter()
         recent_dialogue = self._recent_dialogue.compile_with_acknowledgements(
@@ -2923,9 +2560,6 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
                     viewer_privacy_ceiling="private", projection=projection, actor_ref=query.actor_ref,
                 )
             except Exception as exc:
-                # A failed broad Recall read must not erase an independently
-                # readable narrow Context. The ordinary optional-recall path
-                # below records/discards this same failure.
                 recall_preparation_error = exc
         if prepared_recall_memories is None:
             memory_retrievals = self._memory_retrieval.compile(
@@ -2955,10 +2589,6 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
             for ref in item.values.anchor_evidence_refs
             if ref.ref_id not in dialogue_text_by_ref
         }
-        # Older open-thread anchors may be outside the 64-message dialogue
-        # candidate window. Resolve a small, deterministic authority set
-        # directly instead of making recency a hidden prerequisite for topic
-        # reactivation.
         if len(missing_anchor_aliases) <= 64:
             anchor_events = self._resolve_exact(
                 missing_anchor_aliases.values(), query.world_revision
@@ -3107,11 +2737,6 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
             for item in projection.relationship_states
             if item.subject_ref in subject_refs and item.origin is not None
         )
-        # Current Affect stays in working Context. Historical affective
-        # accessibility is rebuilt from the appraisal acceptances that carry
-        # their own exact event/evidence closure; AffectEpisodeProjection does
-        # not retain every update event identity and therefore is not itself
-        # safe historical recall authority.
         all_scoped_recall_appraisals = sorted(
             (item for item in projection.appraisals if item.subject_ref in subject_refs),
             key=lambda item: (item.accepted_at, item.appraisal_id),
@@ -3149,9 +2774,6 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
         impression_meaning_refs = {
             ref for item in recall_impressions for ref in item.interpretation_refs
         }
-        # Keeping the impression while dropping its old appraisal basis made
-        # it silently disappear after the 32-most-recent-appraisals window.
-        # Supply that exact basis without indexing every old appraisal again.
         reflection_appraisals = tuple(
             item for item in projection.appraisals if item.subject_ref in subject_refs
             and any(f"appraisal:{item.appraisal_id}:{h.hypothesis_id}" in impression_meaning_refs
@@ -3254,15 +2876,6 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
                 ledger_sequence=query.ledger_sequence,
             )
             try:
-                # Dialogue inside the bounded working-memory window is already
-                # guaranteed a place in the compiled Context, so "recalling"
-                # it is a no-op that crowds facts, threads and older dialogue
-                # out of the small bounded hit set.  The 30-turn recall eval
-                # measured exactly that: 28 of 29 prefetch traces surfaced
-                # only in-window dialogue echoes.  Recall therefore searches
-                # what the character could have forgotten — everything
-                # outside the window — mirroring the chat recent_dialogue
-                # item budget below.
                 ordered_dialogue = sorted(
                     dialogue_candidates,
                     key=lambda item: (item.occurred_at, item.sequence, item.dialogue_id),
@@ -3281,10 +2894,6 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
                     else tuple(ordered_dialogue)
                 )
                 npc_identities = self._npc_identity_recall_items(projection)
-                # Index the readable source archive, not the 1440-character
-                # display window. Otherwise an older result (and its linked
-                # MemoryCandidate) disappears before lexical/vector ranking.
-                # Only selected recall hits enter the bounded model context.
                 if recall_preparation_error is not None:
                     raise recall_preparation_error
                 recall_memories = prepared_recall_memories
@@ -3554,11 +3163,6 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
                             limit=attention_request.limit,
                         )
                     except Exception as exc:
-                        # Automatic attention is optional; the successfully
-                        # refreshed cursor-pinned snapshot must remain
-                        # available for a later character-chosen pull.  Treat
-                        # only the failed job as degraded instead of rolling
-                        # back the whole recall context.
                         self._recall.discard_scheduled_prefetch(
                             recall_cursor,
                             trigger_ref=query.trigger_ref,
@@ -3570,10 +3174,6 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
                             type(exc).__name__,
                         )
                 elif _lived_moment_recall_trigger(query.trigger_ref):
-                    # Nobody spoke: she just lived something.  Let what
-                    # happened cue the same automatic association a message
-                    # would, so an old memory can surface on its own and she
-                    # may (or may not) think of it or bring it up.
                     lived_cue = lived_moment_recall_cue(
                         trigger_ref=query.trigger_ref,
                         settled_items=recall_life.settled_items,
@@ -3616,8 +3216,6 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
                                 logical_time=query.logical_time,
                                 query_text=lived_cue,
                             ),
-                            # Slightly wider than chat: the coordinator's
-                            # unbidden-attention filter may drop setting prose.
                             limit=6,
                         )
                         try:
@@ -3671,10 +3269,6 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
             ),
             "",
         )
-
-        # Preserve the original meaning of Plans present in this Situation
-        # before the resolver's source-proof budget, not only at Capsule fit.
-        # This join changes selection order; all source checks and caps remain.
         situation_plan_ids = {
             item.plan_id for item in situation.activity_slices
             if item.availability == 'available' and item.plan_id is not None
@@ -3690,12 +3284,7 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
             if isinstance(item, ActivityLifecycleStateContextItem)
             and item.activity_event_ref == query.trigger_ref
         ), None)
-
         domains: dict[SliceName, tuple[BaseModel, ...] | None] = {
-            # ``agent:companion`` is the canonical companion actor reference.
-            # Early character-core provisioning committed ``actor:companion``
-            # (legacy alias of the same companion core); accept both so an
-            # already-committed core remains consumable by the companion.
             "character_core": (
                 (projection.character_core,)
                 if projection.character_core is not None
@@ -3748,7 +3337,6 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
             )
             for slice_name, items in domains.items()
         }
-
         refs_by_item: dict[tuple[SliceName, str], tuple[str, ...] | None] = {}
         required_refs: set[str] = set()
         for slice_name, items in domains.items():
@@ -3763,7 +3351,6 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
                 refs_by_item[(slice_name, _item_ref(slice_name, item))] = refs
                 if refs is not None:
                     required_refs.update(refs)
-
         resolved_events = self._resolve_exact(required_refs, query.world_revision)
         after_refs = time.perf_counter()
         resolved: dict[str, object] = {
@@ -3806,7 +3393,6 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
                 focus_plan_id,
             )
             resolved[field] = built
-
         if self._retain_pinned_appraisals:
             from .pinned_appraisal_context import compile_pinned_appraisals
             resolved["pinned_appraisals"] = compile_pinned_appraisals(
@@ -3822,10 +3408,6 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
             world_revision=query.world_revision,
             deliberation_revision=query.deliberation_revision,
             ledger_sequence=query.ledger_sequence,
-            # Situation owns the deployment's civil-time presentation.  Keep
-            # the pinned instant, but expose the same local offset at the
-            # capsule root so the model does not receive contradictory UTC
-            # and local "current time" representations.
             logical_time=situation.logical_time,
             **resolved,
         )
@@ -3854,20 +3436,11 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
         while len(self._resolved_context_cache) > 16:
             self._resolved_context_cache.pop(next(iter(self._resolved_context_cache)))
         return result
-
     def resolve_advisory_slice(
         self,
         query: ContextCompileQuery,
         advisories: tuple[InnerAdvisoryProjection, ...],
     ) -> ResolvedSlice[tuple[InnerAdvisoryProjection, ...]]:
-        """Bind ephemeral advisory candidates to exact committed event sources.
-
-        Classifiers may propose these values, but cannot supply their own
-        authority.  This resolver verifies the event ids against the same
-        projection cursor used for the rest of the capsule and issues the
-        regular Context proof only after that verification succeeds.
-        """
-
         if len(advisories) > MAX_INPUT_ITEMS_PER_SLICE:
             raise ValueError("advisory overlay exceeds the Context input limit")
         projection = self._ledger.project()
@@ -3924,7 +3497,6 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
             resolver_proof=self._proof(query, "advisories", ordered_metadata, scope),
             item_metadata=ordered_metadata,
         )
-
     @staticmethod
     def _validate_projection(query: ContextCompileQuery, projection: LedgerProjection) -> None:
         if (
@@ -3937,7 +3509,6 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
             or projection.logical_time != query.logical_time
         ):
             raise ValueError("ledger projection does not match the exact Context query cursor")
-
     def _resolve_exact(
         self, refs: Iterable[str], world_revision: int
     ) -> dict[str, CommittedWorldEventRef]:
@@ -3974,17 +3545,11 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
                 stored_event.event_id != ref
                 or stored_event.event_type != event.event_type
                 or stored_event.payload_hash != event.payload_hash
-                # A batch may atomically append several world events.  The
-                # committed-event index records each event's own revision,
-                # whereas lookup_event_commit returns the batch's terminal
-                # cursor.  Equality would reject every non-final event in a
-                # valid settlement batch.
                 or commit.world_revision < event.world_revision
                 or commit.world_revision > world_revision
             ):
                 raise ValueError("resolved Context authority contradicts its committed event")
         return resolved
-
     @staticmethod
     def _proof(
         query: ContextCompileQuery,
@@ -4014,7 +3579,6 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
             authority_refs_digest=authority_refs_digest(refs),
             result_set_hash=resolved_result_set_hash(slice_name, metadata),
         )
-
     def _situation_slice(
         self,
         query: ContextCompileQuery,
@@ -4074,7 +3638,6 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
             resolver_proof=self._proof(query, "current_situation", metadata, scope),
             item_metadata=metadata,
         )
-
     def _domain_slice(
         self,
         query: ContextCompileQuery,
@@ -4143,13 +3706,6 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
                 else MAX_SOURCE_REFS_PER_ITEM
             )
             if len(selected_authority_refs | candidate_refs) > max_slice_authority_refs:
-                # ResolverProof has a fixed authority-closure bound. A long
-                # conversation may leave many independently valid appraisal
-                # or dialogue items; attempting to prove all of them used to
-                # raise during an ordinary reply once the 33rd ref appeared.
-                # Items arrive in deterministic relevance order, so retain the
-                # highest-ranked whole items that fit and keep every retained
-                # value fully source-bound.
                 continue
             metadata.append(
                 ResolvedItemMetadata(

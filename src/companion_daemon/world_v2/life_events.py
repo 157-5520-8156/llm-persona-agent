@@ -1,14 +1,9 @@
-"""Strict payload contracts for the World v2 lived-world vertical slice."""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
 from typing import Literal
-
 from pydantic import Field, model_validator
-
 from .activity_lifecycle_contract import ActivityLifecycleProposalRecordedPayload
 from .world_life_intent_contract import WorldPlanResponseRecordedPayload
 from .chat_life_intent_contract import ChatLifeIntentOrigin
@@ -25,19 +20,14 @@ from .schemas import (
     RecordedWorldDrawBinding,
     WorldOccurrenceProjection,
 )
-
-
 class DomainMutationPayload(FrozenModel):
     change_id: str = Field(min_length=1)
     transition_id: str = Field(min_length=1)
     expected_entity_revision: int = Field(ge=0)
     evidence_refs: tuple[EvidenceRef, ...] = Field(min_length=1)
     policy_refs: tuple[str, ...] = ()
-
-
 class NpcRegisteredPayload(DomainMutationPayload):
     npc: NpcProjection
-
     @model_validator(mode="after")
     def creates_revision_one_npc(self) -> NpcRegisteredPayload:
         if self.expected_entity_revision != 0 or self.npc.entity_revision != 1:
@@ -45,12 +35,9 @@ class NpcRegisteredPayload(DomainMutationPayload):
         if self.npc.status != "active":
             raise ValueError("NpcRegistered requires an active NPC")
         return self
-
-
 class NpcStatusChangedPayload(DomainMutationPayload):
     npc_before: NpcProjection
     npc_after: NpcProjection
-
     @model_validator(mode="after")
     def changes_only_lifecycle_status(self) -> "NpcStatusChangedPayload":
         before = self.npc_before
@@ -77,14 +64,9 @@ class NpcStatusChangedPayload(DomainMutationPayload):
         if any(getattr(after, field) != getattr(before, field) for field in immutable):
             raise ValueError("NPC status transition changed reviewed identity")
         return self
-
-
 class NpcStateChangedPayload(DomainMutationPayload):
-    """Advance one NPC-owned state without rewriting stable identity."""
-
     npc_before: NpcProjection
     npc_after: NpcProjection
-
     @model_validator(mode="after")
     def changes_only_mutable_social_state(self) -> "NpcStateChangedPayload":
         before = self.npc_before
@@ -112,8 +94,6 @@ class NpcStateChangedPayload(DomainMutationPayload):
         if any(getattr(after, field) != getattr(before, field) for field in immutable):
             raise ValueError("NPC subjective transition changed stable identity")
         return self
-
-
 class ActivityPlannedPayload(DomainMutationPayload):
     plan: PlanStateProjection
     chat_intent_origin: ChatLifeIntentOrigin | None = Field(
@@ -126,7 +106,6 @@ class ActivityPlannedPayload(DomainMutationPayload):
         default=None, exclude_if=lambda value: value is None
     )
     role_response_proposal_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
-
     @model_validator(mode="after")
     def creates_planned_activity(self) -> ActivityPlannedPayload:
         if sum(origin is not None for origin in (
@@ -138,8 +117,6 @@ class ActivityPlannedPayload(DomainMutationPayload):
         if self.plan.status != "planned":
             raise ValueError("ActivityPlanned requires planned state")
         return self
-
-
 class ActivityTransitionPayload(DomainMutationPayload):
     plan_id: str = Field(min_length=1)
     transitioned_at: datetime
@@ -148,7 +125,6 @@ class ActivityTransitionPayload(DomainMutationPayload):
     activity_lifecycle_proposal_id: str | None = Field(default=None, min_length=1)
     accepted_change_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     world_plan_response_proposal_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
-
     @model_validator(mode="after")
     def scheduler_acceptance_binding_is_complete(self) -> "ActivityTransitionPayload":
         if self.world_plan_response_proposal_id is not None and self.activity_lifecycle_proposal_id is not None:
@@ -163,8 +139,6 @@ class ActivityTransitionPayload(DomainMutationPayload):
         ):
             raise ValueError("activity lifecycle acceptance binding is incomplete")
         return self
-
-
 class WorldOccurrenceTerminalPayload(DomainMutationPayload):
     execution_content_proof: str | None = Field(
         default=None, max_length=64_000, exclude_if=lambda value: value is None)
@@ -173,17 +147,13 @@ class WorldOccurrenceTerminalPayload(DomainMutationPayload):
     reason_ref: str = Field(min_length=1)
     interrupted_execution_source_ref: str | None = Field(
         default=None, min_length=1, max_length=512, exclude_if=lambda value: value is None)
-
     @model_validator(mode="after")
     def execution_proof_has_source(self):
         if self.execution_content_proof is not None and self.interrupted_execution_source_ref is None:
             raise ValueError("execution content proof requires its interrupted source")
         return self
-
-
 class WorldOccurrenceCommittedPayload(DomainMutationPayload):
     occurrence: WorldOccurrenceProjection
-
     @model_validator(mode="after")
     def creates_committed_occurrence(self) -> WorldOccurrenceCommittedPayload:
         if self.expected_entity_revision != 0 or self.occurrence.entity_revision != 1:
@@ -202,18 +172,12 @@ class WorldOccurrenceCommittedPayload(DomainMutationPayload):
         ):
             raise ValueError("new occurrence cannot contain lifecycle results")
         return self
-
-
 class WorldOccurrenceActivatedPayload(DomainMutationPayload):
     occurrence_id: str = Field(min_length=1)
     activated_at: datetime
     satisfied_precondition_refs: tuple[str, ...] = ()
-
-
 class OutcomeObservationRecordedPayload(DomainMutationPayload):
     observation: OutcomeObservationProjection
-
-
 class OutcomeProposalRecordedPayload(FrozenModel):
     execution_content_proof: str | None = Field(
         default=None, max_length=64_000, exclude_if=lambda value: value is None)
@@ -226,8 +190,6 @@ class OutcomeProposalRecordedPayload(FrozenModel):
     evaluated_entity_revision: int = Field(ge=1)
     evaluated_world_revision: int = Field(ge=0)
     trigger_ref: str = Field(min_length=1)
-    # Legacy records predate the outcome worker.  New production records must
-    # bind both fields and are validated by the reducer before acceptance.
     deliberation_trigger_id: str | None = Field(default=None, min_length=1)
     source_observation_id: str | None = Field(default=None, min_length=1)
     candidate_result_ref: str = Field(min_length=1)
@@ -240,10 +202,6 @@ class OutcomeProposalRecordedPayload(FrozenModel):
     evidence_refs: tuple[EvidenceRef, ...] = Field(min_length=1)
     confidence_bp: int = Field(ge=0, le=10_000)
     expires_at: datetime
-    # Legacy and ordinary proposals predate character-owned consequential
-    # outcome selection. A long-lived biographical choice writes this complete
-    # group so the selected candidate is auditable against exactly one pinned
-    # Context Capsule and model result.
     decision_authority: (
         Literal[
             "character_model",
@@ -278,7 +236,6 @@ class OutcomeProposalRecordedPayload(FrozenModel):
     context_model_content_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     context_snapshot_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     context_cursor: ProjectionCursor | None = None
-
     @model_validator(mode="after")
     def proposed_change_hash_matches_fields(self) -> OutcomeProposalRecordedPayload:
         if self.execution_content_proof is not None and self.execution_source_ref is None:
@@ -400,8 +357,6 @@ class OutcomeProposalRecordedPayload(FrozenModel):
         if self.proposed_change_hash != expected:
             raise ValueError("outcome proposal change hash does not match proposed mutation")
         return self
-
-
 class WorldOccurrenceSettledPayload(DomainMutationPayload):
     execution_content_proof: str | None = Field(
         default=None, max_length=64_000, exclude_if=lambda value: value is None)
@@ -418,14 +373,9 @@ class WorldOccurrenceSettledPayload(DomainMutationPayload):
     result_payload_ref: str = Field(min_length=1)
     result_payload_hash: str = Field(min_length=1)
     settled_at: datetime
-    # A settlement opens protagonist appraisal only when the protagonist
-    # participated. NPC-private settlements retain objective ledger history
-    # without manufacturing a first-person experience. A later explicit
-    # perception has its own source-bound appraisal lane.
     appraisal_trigger_ref: str | None = Field(default=None, min_length=1)
     adopt_proposed_life_direction: bool | None = None
     character_life_direction: BiographicalCoordinateReplacement | None = None
-
     @model_validator(mode="after")
     def accepted_change_hash_matches_fields(self) -> WorldOccurrenceSettledPayload:
         if self.execution_content_proof is not None and self.execution_source_ref is None:
@@ -448,8 +398,6 @@ class WorldOccurrenceSettledPayload(DomainMutationPayload):
         if self.accepted_change_hash != expected:
             raise ValueError("settlement change hash does not match accepted mutation")
         return self
-
-
 def outcome_mutation_hash(
     *,
     change_id: str,
@@ -477,8 +425,6 @@ def outcome_mutation_hash(
         "result_payload_hash": result_payload_hash,
         "result_payload_ref": result_payload_ref,
     }
-    # Historical V2 hashes predate this independent character choice.  Omit
-    # the field only for those legacy records so cold replay stays byte exact.
     if adopt_proposed_life_direction is not None:
         material["adopt_proposed_life_direction"] = adopt_proposed_life_direction
     if character_life_direction is not None:
@@ -494,8 +440,6 @@ def outcome_mutation_hash(
         separators=(",", ":"),
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
-
-
 LIFE_PAYLOAD_MODELS = {
     "WorldPlanResponseRecorded": WorldPlanResponseRecordedPayload,
     "NpcRegistered": NpcRegisteredPayload,

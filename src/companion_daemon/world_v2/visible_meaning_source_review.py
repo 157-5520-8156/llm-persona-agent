@@ -1,18 +1,10 @@
-"""Experimental source review of a separately pinned candidate interpretation.
-
-The reviewer cannot weaken an event into an utterance or intention. It either
-supports the already interpreted proposition or rejects it. Both interpretation
-and entailment remain fallible model judgments, with no receipt/Action authority.
-"""
 from copy import deepcopy
 from dataclasses import dataclass
 import hashlib
 import json
-
 from .visible_candidate_meaning import PreparedCandidateMeaning
 from .visible_source_reading_experiment import CONTENT_FIELD_CONTRACTS, PREHISTORY_CONTRACT, _catalog, prepare_reading_experiment
 from .visible_source_witness_experiment import _json, _unique
-
 LEGACY_CONTRACT = "visible-meaning-source-review.1"
 CONTRACT = "visible-meaning-source-review.2"
 LEGACY_SOURCE_ONLY_CONTRACT = "visible-fixed-fact-source-probe.1"
@@ -23,15 +15,10 @@ _SCOPES = {
     "past_utterance": ("utterance_record",),
     "past_subjective_state": ("subjective_history",),
 }
-
-
 def _eligible_readings(fact: dict, catalog: list[dict]) -> dict[str, str]:
     choices = {}
     for reading in catalog:
         if reading.get('source_family') == 'accepted_fact_value':
-            # This is a permission to select an exact bound value, never to use
-            # the enclosing report as an ordinary scalar. Consumers must call
-            # require_fact_value_selection before granting support.
             if fact['mode'] == 'actual_event_or_state':
                 for scope, role in reading['value_selection_permissions']:
                     if role == fact['subject_role']:
@@ -42,11 +29,8 @@ def _eligible_readings(fact: dict, catalog: list[dict]) -> dict[str, str]:
                 choices[reading["reading_id"]] = scope
                 break
     return choices
-
-
 def _validation(raw: str, schema: dict) -> dict:
     from jsonschema import Draft202012Validator
-
     if len(raw.encode()) > 131072:
         raise ValueError("meaning source response exceeds bound")
     value = json.loads(raw, object_pairs_hook=_unique)
@@ -55,19 +39,14 @@ def _validation(raw: str, schema: dict) -> dict:
         path = "/" + "/".join(str(p) for p in error.absolute_path)
         raise ValueError(f"response violates meaning review schema at {path}")
     return value
-
-
 @dataclass(frozen=True)
 class PreparedMeaningSourceReview:
     payload_json: str
-
     @property
     def sha256(self) -> str:
         return hashlib.sha256(self.payload_json.encode()).hexdigest()
-
     def request(self) -> dict:
         return json.loads(self.payload_json)["request"]
-
     def inspect_response(self, raw: str) -> dict:
         packet = json.loads(self.payload_json)
         if packet.get("contract") not in {LEGACY_CONTRACT, CONTRACT, LEGACY_SOURCE_ONLY_CONTRACT, SOURCE_ONLY_CONTRACT}:
@@ -142,8 +121,6 @@ class PreparedMeaningSourceReview:
                if source_only else {"beat_outcomes": outcomes}),
             "fact_decisions": decisions, "reviewer_response": value,
         }
-
-
 def prepare_meaning_source_review(
     *, meaning: PreparedCandidateMeaning, meaning_raw: str, sources: tuple[dict, ...],
     source_only: bool = False,
@@ -159,9 +136,6 @@ def prepare_meaning_source_review(
     if len(interpreted["facts"]) > 32:
         raise ValueError("meaning source experiment exceeds 32 factual meanings")
     body = json.loads(reading.request()["messages"][1]["content"])
-    # A complete interpretation, including current expressions and question
-    # answers, lets this reviewer flag omissions instead of treating them as
-    # pre-authorized source-free speech.
     body["output_contract"]["contract"] = CONTRACT
     body["candidate_interpretation"] = interpreted["interpretation"]
     body["fixed_facts"] = [
@@ -193,9 +167,6 @@ def prepare_meaning_source_review(
         "required": ["contract", "candidate_reading_faithful", "unrepresented_facts", "interpretation_explanation", "fact_decisions"],
     }
     if not interpreted["facts"]:
-        # DeepSeek rejects a strict object with no properties. A source-free
-        # candidate still receives a semantic completeness/fidelity review;
-        # only the nonexistent per-fact object is absent in this wire branch.
         del schema["properties"]["fact_decisions"]
         schema["required"].remove("fact_decisions")
     name = "review_fixed_candidate_meanings_v2"
@@ -227,9 +198,6 @@ def prepare_meaning_source_review(
         "tool_choice": {"type": "function", "function": {"name": name}},
     }
     if source_only:
-        # This is a diagnostic separation, NOT removal of the original-text
-        # fidelity gate from a production reviewer. It can report support for
-        # fixed facts only; it cannot qualify a Beat or source-free expression.
         body.pop("visible_beats")
         body.pop("candidate_interpretation")
         body.pop("world_claims", None)

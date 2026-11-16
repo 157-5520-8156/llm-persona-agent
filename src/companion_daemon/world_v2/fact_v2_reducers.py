@@ -1,36 +1,22 @@
 """FactCommittedV2 projection adapter, independent of legacy proposal authority.
-
 The materialized.2 payload already contains a sealed before/after authority for
 the first Fact commit.  This module converts it into the shared Fact projection
 shape solely to reuse deterministic domain-invariant reduction; it never
 queries a legacy FactProposalProjection or legacy AcceptanceDecisionRef.
 """
-
 from __future__ import annotations
-
 from datetime import datetime
-
 from .fact_accepted_contracts import FactCommitMaterializedPayloadV2
 from .fact_events import FactChangedPayload, fact_mutation_hash
 from .schemas import FactOrigin, FactProjection, FactValues, fact_semantic_fingerprint
-
-
 class FactV2ReducerError(ValueError):
     """Stable failure while converting a sealed Fact-v2 commit for projection."""
-
-
 def materialized_fact_v2_as_projection_change(
     *,
     payload: FactCommitMaterializedPayloadV2,
     event_id: str,
     logical_time: datetime,
 ) -> FactChangedPayload:
-    """Derive the shared Fact projection change from exact materialized.2 bytes.
-
-    The caller remains responsible for manifest-v3 ordinal/authority checks.
-    This function deliberately has no state or ledger dependency.
-    """
-
     if type(payload) is not FactCommitMaterializedPayloadV2:
         raise FactV2ReducerError("Fact v2 payload must use its exact materialized contract")
     if type(event_id) is not str or not event_id:
@@ -79,6 +65,4 @@ def materialized_fact_v2_as_projection_change(
         return FactChangedPayload.model_validate(raw, strict=True)
     except Exception as exc:
         raise FactV2ReducerError("Fact v2 payload cannot form a valid Fact projection") from exc
-
-
 __all__ = ["FactV2ReducerError", "materialized_fact_v2_as_projection_change"]

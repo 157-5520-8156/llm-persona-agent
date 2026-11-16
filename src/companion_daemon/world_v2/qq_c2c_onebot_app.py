@@ -1,11 +1,4 @@
-"""NapCat/OneBot HTTP ingress for the normalized World v2 QQ C2C lane.
-
-The module owns only provider-envelope validation and lifecycle scheduling. It
-does not import the legacy engine, conversation turn, or coalescer modules.
-"""
-
 from __future__ import annotations
-
 import asyncio
 from collections.abc import Callable, Mapping
 from contextlib import asynccontextmanager
@@ -16,11 +9,9 @@ from pathlib import Path
 import secrets
 import time
 from urllib.parse import parse_qs
-
 from fastapi import FastAPI, Header, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-
 from companion_daemon.config import Settings
 from companion_daemon.llm import FakeCompanionModel
 from companion_daemon.ledger_storage_health import ledger_storage_snapshot
@@ -28,7 +19,6 @@ from companion_daemon.onebot_adapter import (
     event_token_is_valid,
     get_onebot_friend_msg_history,
 )
-
 from .platform_action_executor import MediaProviderTransport
 from .dashboard_runtime_observation import DashboardRuntimeObservationSampler
 from .model_completion import ChatCompletionModel
@@ -56,21 +46,14 @@ from .world_v2_dashboard_ui import (
     LOGIN_HTML,
     UNAVAILABLE_HTML,
 )
-
-
 logger = logging.getLogger(__name__)
-
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _DAEMON_STATIC = Path(__file__).resolve().parents[1] / "static"
 _LOCAL_DASHBOARD_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
-
-
 def _is_local_dashboard_request(request: Request) -> bool:
     client = request.client
     host = client.host.strip().lower() if client is not None else ""
     return host in _LOCAL_DASHBOARD_HOSTS
-
-
 def _require_safe_dashboard_host(request: Request) -> JSONResponse | None:
     if not _is_local_dashboard_request(request):
         return JSONResponse({"error": "Dashboard is loopback-only"}, status_code=403)
@@ -78,30 +61,20 @@ def _require_safe_dashboard_host(request: Request) -> JSONResponse | None:
     if host not in _LOCAL_DASHBOARD_HOSTS:
         return JSONResponse({"error": "invalid Dashboard host"}, status_code=403)
     return None
-
-
 def _same_dashboard_origin(request: Request) -> bool:
     supplied = dashboard_http_origin(request.headers.get("origin", ""))
     expected = dashboard_http_origin(str(request.base_url))
     return supplied is not None and supplied == expected
-
-
 def _dashboard_session_codec(asgi_app: FastAPI, settings: Settings) -> DashboardSessionCodec | None:
     token = (settings.world_v2_dashboard_operator_token or "").strip()
     secret = getattr(asgi_app.state, "dashboard_session_secret", None)
     if not token or not isinstance(secret, bytes):
         return None
     return DashboardSessionCodec(operator_token=token, instance_secret=secret)
-
-
 def _dashboard_session_is_valid(request: Request, settings: Settings) -> bool:
     codec = _dashboard_session_codec(request.app, settings)
     return codec is not None and codec.verify(request.cookies.get(DASHBOARD_SESSION_COOKIE))
-
-
 def _mount_dashboard_static_files(app: FastAPI) -> None:
-    """Serve the already-built room/dashboard assets from this World owner process."""
-
     app.mount("/assets", StaticFiles(directory=_REPO_ROOT / "assets"), name="assets")
     app.mount("/dashboard-static", StaticFiles(directory=_DAEMON_STATIC), name="dashboard-static")
     app.mount(
@@ -109,14 +82,10 @@ def _mount_dashboard_static_files(app: FastAPI) -> None:
         StaticFiles(directory=_REPO_ROOT / "prototypes" / "pixel-home"),
         name="pixel-home",
     )
-
-
 def _dashboard_host_probe(
     host: object,
     method_name: str,
 ) -> Callable[[], Mapping[str, object]]:
-    """Adapt optional test/host diagnostics without weakening production capture."""
-
     def capture() -> Mapping[str, object]:
         method = getattr(host, method_name, None)
         if not callable(method):
@@ -125,21 +94,14 @@ def _dashboard_host_probe(
         if not isinstance(payload, Mapping):
             raise RuntimeError("dashboard runtime probe returned an invalid payload")
         return payload
-
     return capture
-
-
 def _dashboard_latency_probe(host: object) -> dict[str, object]:
     method = getattr(host, "latency_samples", None)
     if not callable(method):
         raise RuntimeError("dashboard latency probe is not installed")
     return production_latency_health_snapshot(method())
-
-
 @dataclass
 class QQC2CSchedulerDiagnostics:
-    """Process-local evidence that the QQ scheduler is actually making progress."""
-
     interval_seconds: float
     task: asyncio.Task[None] | None = None
     passes_started: int = 0
@@ -150,7 +112,6 @@ class QQC2CSchedulerDiagnostics:
     last_success_at: datetime | None = None
     last_duration_ms: int | None = None
     last_error: str | None = None
-
     def snapshot(
         self, *, now: datetime, world: dict[str, object] | None = None
     ) -> dict[str, object]:
@@ -196,11 +157,6 @@ class QQC2CSchedulerDiagnostics:
                 and parsed_due_at.utcoffset() is not None
             ):
                 due_at = parsed_due_at
-        # "Two scheduler cycles" is an adapter liveness promise, so its
-        # threshold must come from this process's actual scheduler cadence.
-        # The application projection has no authority to invent a platform
-        # polling interval, and wall time lets this warning fire even when a
-        # failed scheduler has stopped advancing the World clock itself.
         last_considered_at = None
         last_considered_raw = world.get("initiative_last_considered_at")
         if isinstance(last_considered_raw, str):
@@ -245,9 +201,6 @@ class QQC2CSchedulerDiagnostics:
                 and parsed_last_lived.utcoffset() is not None
             ):
                 last_lived_at = parsed_last_lived
-        # Adapter wall clock is authoritative for "living now".  Nested world
-        # diagnostics may already set starved; recompute here so a frozen
-        # logical cursor cannot hide a 12h wall gap.
         starved = bool(world.get("starved", False))
         if last_lived_at is not None and (now - last_lived_at) > timedelta(hours=12):
             starved = True
@@ -348,18 +301,12 @@ class QQC2CSchedulerDiagnostics:
                     "dual_write_conflicts": 0,
                 },
             ),
-            # Keep the legacy ``world_activity`` contract stable while
-            # exposing the per-mechanism evidence needed to diagnose a live
-            # companion.  These values are read-only projection counts; they
-            # do not claim that a model used a slice merely because it exists.
             "mechanisms": world.get("mechanisms", {}),
             "recall_semantic": world.get(
                 "recall_semantic",
                 {"enabled": False},
             ),
         }
-
-
 def create_qq_c2c_onebot_app(
     *,
     adapter: str,
@@ -374,13 +321,6 @@ def create_qq_c2c_onebot_app(
     media_preview: MediaPreviewDeployment | None = None,
     media_transport: MediaProviderTransport | None = None,
 ) -> FastAPI:
-    """Create the opt-in v2 OneBot service for exactly one private QQ user.
-
-    ``NAPCAT_ALLOWED_PRIVATE_USER_IDS`` is intentionally required to contain
-    one id.  A missing or multi-user allowlist would create ambiguous target
-    ownership and must not silently map several relationships into one world.
-    """
-
     if adapter not in {"napcat", "onebot"}:
         raise ValueError(f"unsupported OneBot adapter: {adapter}")
     if scheduler_interval_seconds <= 0:
@@ -433,12 +373,6 @@ def create_qq_c2c_onebot_app(
         )
     media_bundle = None
     if media_preview is None and not use_fake_model:
-        # The production entry composes its own complete media deployment
-        # from Settings.  Missing credentials, an explicit off-switch, or an
-        # unprovisioned enforcement grant chain disable the lane with one log
-        # line inside the factory; an explicit injected deployment wins.
-        # Delivery is world-owned (selection Acceptance + composed
-        # guardrails); there is no human approval step.
         media_bundle = build_qq_media_preview_deployment(
             settings=settings, world_id=qq_c2c_world_id(settings.primary_user_id)
         )
@@ -450,9 +384,6 @@ def create_qq_c2c_onebot_app(
     ) or None
     perception_bundle = None
     if not use_fake_model:
-        # Perception is likewise composed from Settings: a zero budget,
-        # missing credentials, or an unprovisioned perception enforcement
-        # chain disables the lane with one log line inside the factory.
         perception_bundle = build_qq_perception_deployment(
             settings=settings,
             world_id=qq_c2c_world_id(settings.primary_user_id),
@@ -497,9 +428,7 @@ def create_qq_c2c_onebot_app(
         expression_episode=_dashboard_host_probe(host, "dashboard_expression_episode_health"),
         semantic_recall=_dashboard_host_probe(host, "dashboard_semantic_recall_health"),
     )
-
     api_url = settings.napcat_api_url if adapter == "napcat" else settings.onebot_api_url
-
     async def _fetch_recent_history() -> list[dict[str, object]]:
         return await get_onebot_friend_msg_history(
             api_url,
@@ -507,15 +436,7 @@ def create_qq_c2c_onebot_app(
             count=DEFAULT_BACKFILL_COUNT,
             access_token=access_token,
         )
-
     def _start_attachment_archive(raw_event: dict[str, object]) -> asyncio.Task | None:
-        """Pull inbound image bytes concurrently with the ingress composure wait.
-
-        The archiver owns its failures (a miss degrades to "no bytes to
-        perceive"); this hook only decides *when* it runs so a provider
-        download never delays accepting the message itself.
-        """
-
         if perception_bundle is None:
             return None
         if not QQOneBotAttachmentArchiver.image_segments(raw_event):
@@ -524,14 +445,8 @@ def create_qq_c2c_onebot_app(
             perception_bundle.archiver.archive_from_event(raw_event),
             name="world-v2-qq-attachment-archive",
         )
-
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        # Restart-window compensation: messages the user sent while this
-        # process was down exist only in provider history.  Replay them
-        # through the ordinary dedup ingress before live traffic resumes;
-        # the pass runs as a background task so startup and push ingress
-        # never block on a slow or absent provider history API.
         backfill_task = asyncio.create_task(
             backfill_missed_private_messages(
                 host=host,
@@ -572,13 +487,11 @@ def create_qq_c2c_onebot_app(
                 media_bundle.transport.close()
             if perception_bundle is not None:
                 perception_bundle.close()
-
     app = FastAPI(title=f"Girl-Agent {adapter.title()} World v2 C2C", lifespan=lifespan)
     app.state.qq_c2c_host = host
     app.state.dashboard_runtime_sampler = dashboard_runtime_sampler
     app.state.dashboard_session_secret = secrets.token_bytes(32)
     _mount_dashboard_static_files(app)
-
     @app.post("/onebot/event")
     async def onebot_event(
         request: Request,
@@ -616,7 +529,6 @@ def create_qq_c2c_onebot_app(
             fragment = stored_fragment
         else:
             from .qq_inbound_enrichment import enrich_inbound_qq_fragment
-
             fragment = await enrich_inbound_qq_fragment(
                 fragment, raw_event=raw_event, settings=settings
             )
@@ -631,11 +543,8 @@ def create_qq_c2c_onebot_app(
             "world_action_id": result.action_id,
             "canonical_user_id": result.canonical_user_id,
         }
-
     @app.get("/health")
     async def health():
-        # Report-only: this handler never exits the process.  launchd KeepAlive
-        # watches the PID, not this JSON, so a non-running status must not 5xx.
         diagnostics_error: str | None = None
         world: dict[str, object] = {}
         try:
@@ -659,11 +568,6 @@ def create_qq_c2c_onebot_app(
             scheduler_view["performance"] = production_latency_health_snapshot(
                 host.latency_samples()
             )
-            # Rolling process-local reliability counters (24h window): provider
-            # dispatch ACKs are reported separately from strongly evidenced
-            # visible replies, alongside failsafe engagements and repairs.  The
-            # ledger stays the durable audit; this makes the failsafe rate
-            # checkable at a glance without a ledger scan.
             scheduler_view["reliability"] = reliability_snapshot()
         except Exception as exc:  # health must stay available
             diagnostics_error = diagnostics_error or type(exc).__name__
@@ -729,21 +633,12 @@ def create_qq_c2c_onebot_app(
             "mode": "c2c-normalized-ingress",
             "scheduler": scheduler_view,
         }
-
     def _read_only_operator_access(
         *,
         token: str | None,
         configured: str | None,
         disabled_error: str,
     ) -> JSONResponse | None:
-        """Gate one read-only operator surface behind its composition secret.
-
-        Each surface stays disabled until its composition-specific credential
-        exists, and a wrong token is rejected without leaking owner state.  The
-        surface is deliberately observation-only — delivery is decided by the
-        world's own selection/acceptance chain and its composed guardrails.
-        """
-
         expected = (configured or "").strip()
         if not expected:
             return JSONResponse(
@@ -753,7 +648,6 @@ def create_qq_c2c_onebot_app(
         if not token or not secrets.compare_digest(token, expected):
             return JSONResponse({"error": "invalid operator token"}, status_code=403)
         return None
-
     @app.get("/internal/world-v2/dashboard/operator-snapshot")
     async def dashboard_operator_snapshot(
         request: Request,
@@ -782,7 +676,6 @@ def create_qq_c2c_onebot_app(
         if if_none_match == etag:
             return Response(status_code=304, headers=headers)
         return JSONResponse(content=snapshot.to_payload(), headers=headers)
-
     def _owner_dashboard_access(
         request: Request,
         token: str | None,
@@ -801,11 +694,8 @@ def create_qq_c2c_onebot_app(
                 "dashboard snapshot is disabled until its read-only operator token is configured"
             ),
         )
-
     @app.get("/world-v2/room")
     def world_v2_public_room():
-        """Return the public-only Room DTO from the already-open QQ World."""
-
         try:
             return host.dashboard_room().to_payload()
         except PermissionError:
@@ -815,7 +705,6 @@ def create_qq_c2c_onebot_app(
             )
         except RuntimeError as exc:
             return JSONResponse({"error": str(exc)}, status_code=503)
-
     @app.get("/world-v2/dashboard")
     def world_v2_dashboard_public(
         if_none_match: str | None = Header(None),
@@ -844,7 +733,6 @@ def create_qq_c2c_onebot_app(
         if if_none_match == etag:
             return Response(status_code=304, headers=headers)
         return JSONResponse(content=payload, headers=headers)
-
     @app.get("/dashboard", response_class=HTMLResponse)
     def owner_dashboard(request: Request):
         host_denied = _require_safe_dashboard_host(request)
@@ -860,7 +748,6 @@ def create_qq_c2c_onebot_app(
         if settings.world_v2_dashboard_auth_enabled and not _dashboard_session_is_valid(request, settings):
             return HTMLResponse(LOGIN_HTML, headers={"Cache-Control": "no-store"})
         return HTMLResponse(DASHBOARD_HTML, headers={"Cache-Control": "no-store"})
-
     @app.post("/world-v2/dashboard/session")
     async def world_v2_dashboard_login(request: Request):
         host_denied = _require_safe_dashboard_host(request)
@@ -906,7 +793,6 @@ def create_qq_c2c_onebot_app(
             path="/",
         )
         return response
-
     @app.post("/world-v2/dashboard/logout")
     def world_v2_dashboard_logout(request: Request):
         host_denied = _require_safe_dashboard_host(request)
@@ -919,7 +805,6 @@ def create_qq_c2c_onebot_app(
         )
         response.delete_cookie(DASHBOARD_SESSION_COOKIE, path="/", httponly=True, samesite="strict")
         return response
-
     @app.get("/world-v2/dashboard/app.js")
     def world_v2_dashboard_script():
         return Response(
@@ -927,7 +812,6 @@ def create_qq_c2c_onebot_app(
             media_type="application/javascript",
             headers={"Cache-Control": "no-store"},
         )
-
     @app.get("/world-v2/dashboard/home")
     async def world_v2_dashboard_home(
         request: Request,
@@ -950,7 +834,6 @@ def create_qq_c2c_onebot_app(
         if if_none_match == etag:
             return Response(status_code=304, headers=headers)
         return JSONResponse(content=snapshot.to_payload(), headers=headers)
-
     @app.get("/world-v2/dashboard/media/{preview_id}/image")
     async def world_v2_dashboard_media_image(
         preview_id: str,
@@ -972,7 +855,6 @@ def create_qq_c2c_onebot_app(
             media_type="image/png",
             headers={"Cache-Control": "private, max-age=3600"},
         )
-
     @app.get("/world-v2/dashboard/voice")
     async def world_v2_dashboard_voice_list(
         request: Request,
@@ -982,12 +864,10 @@ def create_qq_c2c_onebot_app(
         if denied is not None:
             return denied
         from .qq_voice import recent_delivered_voice_notes
-
         return JSONResponse(
             content={"voice_notes": recent_delivered_voice_notes(limit=8)},
             headers={"Cache-Control": "private, no-store"},
         )
-
     @app.get("/world-v2/dashboard/cost")
     async def world_v2_dashboard_cost(
         request: Request,
@@ -997,7 +877,6 @@ def create_qq_c2c_onebot_app(
         if denied is not None:
             return denied
         from .dashboard_cost_meter import build_dashboard_cost_snapshot
-
         payload = await asyncio.to_thread(
             build_dashboard_cost_snapshot, settings.database_path
         )
@@ -1005,7 +884,6 @@ def create_qq_c2c_onebot_app(
             content=payload,
             headers={"Cache-Control": "private, no-store"},
         )
-
     def _host_ledger_and_coordinator():
         inner_host = getattr(host, "_host", None)
         application = getattr(inner_host, "_application", None)
@@ -1013,7 +891,6 @@ def create_qq_c2c_onebot_app(
             getattr(application, "_ledger", None),
             getattr(application, "_occurrence_content", None),
         )
-
     async def _wake_host_for_interaction() -> None:
         try:
             sched_fn = getattr(host, "scheduler_once", None)
@@ -1030,7 +907,6 @@ def create_qq_c2c_onebot_app(
                     await drain_fn(max_action_units=4, max_background_units=4)
         except Exception:
             logger.debug("interaction aftermath wake skipped", exc_info=True)
-
     @app.get("/world-v2/dashboard/studio")
     async def world_v2_dashboard_studio(
         request: Request,
@@ -1040,7 +916,6 @@ def create_qq_c2c_onebot_app(
         if denied is not None:
             return denied
         from .counterpart_world_interaction import build_dashboard_studio_snapshot
-
         ledger, occ_coord = _host_ledger_and_coordinator()
         payload = await asyncio.to_thread(
             build_dashboard_studio_snapshot,
@@ -1052,7 +927,6 @@ def create_qq_c2c_onebot_app(
             content=payload,
             headers={"Cache-Control": "private, no-store"},
         )
-
     @app.post("/world-v2/dashboard/interactions")
     async def world_v2_dashboard_create_interaction(
         request: Request,
@@ -1065,14 +939,12 @@ def create_qq_c2c_onebot_app(
             build_dashboard_studio_snapshot,
             create_counterpart_interaction,
         )
-
         try:
             body = await request.json()
         except Exception:
             return JSONResponse({"error": "invalid json body"}, status_code=400)
         if not isinstance(body, dict):
             return JSONResponse({"error": "json object required"}, status_code=400)
-
         ledger, occ_coord = _host_ledger_and_coordinator()
         try:
             created = await asyncio.to_thread(
@@ -1089,10 +961,8 @@ def create_qq_c2c_onebot_app(
             )
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
-
         if int(body.get("eta_minutes") if body.get("eta_minutes") is not None else 15) <= 0:
             asyncio.create_task(_wake_host_for_interaction())
-
         studio = await asyncio.to_thread(
             build_dashboard_studio_snapshot,
             settings.database_path,
@@ -1103,7 +973,6 @@ def create_qq_c2c_onebot_app(
             content={"created": created, "studio": studio},
             headers={"Cache-Control": "private, no-store"},
         )
-
     @app.post("/world-v2/dashboard/interactions/{interaction_id}/receive")
     async def world_v2_dashboard_receive_interaction(
         interaction_id: str,
@@ -1117,14 +986,12 @@ def create_qq_c2c_onebot_app(
             build_dashboard_studio_snapshot,
             settle_counterpart_interaction_now,
         )
-
         try:
             body = await request.json()
         except Exception:
             body = {}
         if not isinstance(body, dict):
             body = {}
-
         ledger, occ_coord = _host_ledger_and_coordinator()
         try:
             settled = await asyncio.to_thread(
@@ -1137,7 +1004,6 @@ def create_qq_c2c_onebot_app(
             )
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=404)
-
         asyncio.create_task(_wake_host_for_interaction())
         studio = await asyncio.to_thread(
             build_dashboard_studio_snapshot,
@@ -1149,7 +1015,6 @@ def create_qq_c2c_onebot_app(
             content={"settled": settled, "studio": studio},
             headers={"Cache-Control": "private, no-store"},
         )
-
     @app.get("/world-v2/dashboard/voice/{voice_id}/audio")
     async def world_v2_dashboard_voice_audio(
         voice_id: str,
@@ -1160,7 +1025,6 @@ def create_qq_c2c_onebot_app(
         if denied is not None:
             return denied
         from .qq_voice import resolve_delivered_voice_audio_path
-
         audio_path = resolve_delivered_voice_audio_path(voice_id)
         if audio_path is None:
             return JSONResponse({"error": "voice audio is unavailable"}, status_code=404)
@@ -1169,7 +1033,6 @@ def create_qq_c2c_onebot_app(
             media_type="audio/wav",
             headers={"Cache-Control": "private, max-age=3600"},
         )
-
     @app.get("/internal/world-v2/media/previews")
     async def media_previews(
         x_world_v2_internal_token: str | None = Header(None),
@@ -1185,7 +1048,6 @@ def create_qq_c2c_onebot_app(
             return denied
         observer = host.media_preview_operator()
         return {"previews": list(observer.queue(materialize=True))}
-
     @app.get("/internal/world-v2/media/previews/{preview_id}/image")
     async def media_preview_image(
         preview_id: str,
@@ -1208,26 +1070,13 @@ def create_qq_c2c_onebot_app(
         if row is None or not row.get("image_path"):
             return JSONResponse({"error": "preview image is unavailable"}, status_code=404)
         return FileResponse(str(row["image_path"]), media_type="image/png")
-
     return app
-
-
 async def _scheduler_loop(
     host: QQC2CHost,
     *,
     interval_seconds: float,
     diagnostics: QQC2CSchedulerDiagnostics,
 ) -> None:
-    """Bounded recovery loop; each pass resumes from the durable v2 clock."""
-
-    # One model-backed background unit can fan out into a Life/NPC/Memory
-    # settlement and therefore take seconds or minutes.  Starting with the
-    # historical budget of eight units made a restart spend an unbounded
-    # foreground-looking burst on backlog recovery: /health remained in
-    # ``starting`` and the user-visible lane competed with stale cognition.
-    # Durable claims already provide fairness across wakes, so one unit per
-    # pass is the safer production quantum.  Action recovery remains at its
-    # normal bounded budget and inbound turns can preempt this lane.
     background_units_per_pass = 1
     while True:
         started_at = datetime.now(UTC)
@@ -1273,9 +1122,6 @@ async def _scheduler_loop(
         diagnostics.last_completed_at = datetime.now(UTC)
         diagnostics.last_duration_ms = round((time.monotonic() - started) * 1_000)
         try:
-            # Passive WAL compaction is scheduler upkeep, never reply work.
-            # The ledger self-throttles by WAL size and a minimum interval,
-            # and yields immediately to any active writer.
             result = await host.maintain_wal_once()
             if result is not None and getattr(result, "status", "skipped") != "skipped":
                 reclaimed = result.wal_bytes_after < result.wal_bytes_before
@@ -1298,8 +1144,6 @@ async def _scheduler_loop(
         except Exception:
             logger.exception("World v2 QQ WAL maintenance failed")
         await asyncio.sleep(interval_seconds)
-
-
 def _event_request_is_authorized(
     request: Request,
     expected_token: str | None,
@@ -1312,6 +1156,4 @@ def _event_request_is_authorized(
         return True
     client_host = request.client.host if request.client else None
     return bool(accept_unauthenticated_local and client_host in {"127.0.0.1", "::1"})
-
-
 __all__ = ["QQC2CSchedulerDiagnostics", "create_qq_c2c_onebot_app"]

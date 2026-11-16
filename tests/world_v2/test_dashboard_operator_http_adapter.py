@@ -1,18 +1,13 @@
 from __future__ import annotations
-
 from datetime import UTC, date, datetime
-
 import httpx
 import pytest
-
 from companion_daemon.world_v2.dashboard_home_snapshot import DashboardHomeSnapshotModule
 from companion_daemon.world_v2.dashboard_operator_http import (
     DashboardHomeSourceError,
     QQDashboardHomeHttpAdapter,
 )
 from companion_daemon.world_v2.ledger import WorldLedger
-
-
 @pytest.mark.asyncio
 async def test_daemon_adapter_reads_only_the_fixed_typed_owner_snapshot() -> None:
     snapshot = await DashboardHomeSnapshotModule(
@@ -23,7 +18,6 @@ async def test_daemon_adapter_reads_only_the_fixed_typed_owner_snapshot() -> Non
     ).capture()
     etag = f'"{snapshot.snapshot_hash}"'
     requests: list[httpx.Request] = []
-
     def respond(request: httpx.Request) -> httpx.Response:
         requests.append(request)
         if request.headers.get("If-None-Match") == etag:
@@ -33,17 +27,14 @@ async def test_daemon_adapter_reads_only_the_fixed_typed_owner_snapshot() -> Non
             json=snapshot.to_payload(),
             headers={"ETag": etag},
         )
-
     adapter = QQDashboardHomeHttpAdapter(
         base_url="http://127.0.0.1:8787",
         operator_token="machine-read-secret",
         transport=httpx.MockTransport(respond),
     )
-
     first = await adapter.fetch()
     unchanged = await adapter.fetch(if_none_match=etag)
     await adapter.fetch(week=date(2026, 8, 10), page=2)
-
     assert first.not_modified is False
     assert first.snapshot == snapshot
     assert first.etag == etag
@@ -62,8 +53,6 @@ async def test_daemon_adapter_reads_only_the_fixed_typed_owner_snapshot() -> Non
         for item in requests
     )
     assert "machine-read-secret" not in str(requests)
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("response", "expected_code"),
@@ -83,17 +72,13 @@ async def test_daemon_adapter_maps_owner_status_without_leaking_upstream_data(
         operator_token="machine-read-secret",
         transport=httpx.MockTransport(lambda _request: response),
     )
-
     with pytest.raises(DashboardHomeSourceError) as raised:
         await adapter.fetch()
-
     assert raised.value.code == expected_code
     assert str(raised.value) == f"dashboard owner source failed: {expected_code}"
     assert "machine-read-secret" not in str(raised.value)
     assert "private" not in str(raised.value)
     assert "attacker" not in str(raised.value)
-
-
 @pytest.mark.asyncio
 async def test_daemon_adapter_rejects_non_json_and_unverified_owner_snapshots() -> None:
     valid = await DashboardHomeSnapshotModule(
@@ -103,7 +88,6 @@ async def test_daemon_adapter_rejects_non_json_and_unverified_owner_snapshots() 
         clock=lambda: datetime(2026, 8, 12, 2, 0, tzinfo=UTC),
     ).capture()
     payload = valid.to_payload()
-
     responses = iter(
         (
             httpx.Response(
@@ -128,20 +112,16 @@ async def test_daemon_adapter_rejects_non_json_and_unverified_owner_snapshots() 
         operator_token="machine-read-secret",
         transport=httpx.MockTransport(lambda _request: next(responses)),
     )
-
     codes: list[str] = []
     for _ in range(3):
         with pytest.raises(DashboardHomeSourceError) as raised:
             await adapter.fetch()
         codes.append(raised.value.code)
-
     assert codes == [
         "invalid_content_type",
         "invalid_owner_contract",
         "etag_mismatch",
     ]
-
-
 @pytest.mark.asyncio
 async def test_daemon_adapter_bounds_payload_and_normalizes_connect_failure() -> None:
     oversized = QQDashboardHomeHttpAdapter(
@@ -156,36 +136,28 @@ async def test_daemon_adapter_bounds_payload_and_normalizes_connect_failure() ->
             )
         ),
     )
-
     def fail(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("contains-internal-network-name", request=request)
-
     unavailable = QQDashboardHomeHttpAdapter(
         base_url="http://127.0.0.1:8787",
         operator_token="machine-read-secret",
         transport=httpx.MockTransport(fail),
     )
-
     with pytest.raises(DashboardHomeSourceError) as too_large:
         await oversized.fetch()
     with pytest.raises(DashboardHomeSourceError) as unreachable:
         await unavailable.fetch()
-
     assert too_large.value.code == "response_too_large"
     assert unreachable.value.code == "owner_unreachable"
     assert "contains-internal-network-name" not in str(unreachable.value)
-
-
 @pytest.mark.asyncio
 async def test_daemon_adapter_stops_streaming_as_soon_as_the_body_limit_is_crossed() -> None:
     observed_chunks: list[bytes] = []
-
     class ChunkStream(httpx.AsyncByteStream):
         async def __aiter__(self):
             for chunk in (b"12345", b"67890", b"must-not-be-read"):
                 observed_chunks.append(chunk)
                 yield chunk
-
     adapter = QQDashboardHomeHttpAdapter(
         base_url="http://127.0.0.1:8787",
         operator_token="machine-read-secret",
@@ -198,14 +170,10 @@ async def test_daemon_adapter_stops_streaming_as_soon_as_the_body_limit_is_cross
             )
         ),
     )
-
     with pytest.raises(DashboardHomeSourceError) as raised:
         await adapter.fetch()
-
     assert raised.value.code == "response_too_large"
     assert observed_chunks == [b"12345", b"67890"]
-
-
 @pytest.mark.parametrize(
     "base_url",
     [

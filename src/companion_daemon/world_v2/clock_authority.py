@@ -1,16 +1,10 @@
-"""Immutable authority projection for the shared logical clock."""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
 from types import MappingProxyType
-
 from .projection_lookup import append_indexed, lookup_first
 from .schemas import ClockTransitionProjection, WorldEvent
-
-
 CLOCK_AUTHORITY_POLICY_VERSION = "world-clock-authority.1"
 _CLOCK_AUTHORITY_POLICY_ARTIFACT = {
     "version": CLOCK_AUTHORITY_POLICY_VERSION,
@@ -75,12 +69,8 @@ INSTALLED_CLOCK_AUTHORITY_POLICIES = MappingProxyType(
         CLOCK_EXPLICIT_POLICY_VERSION: CLOCK_EXPLICIT_POLICY_DIGEST,
     }
 )
-
-
 def clock_policy_is_installed(*, version: str, digest: str) -> bool:
     return INSTALLED_CLOCK_AUTHORITY_POLICIES.get(version) == digest
-
-
 def validate_clock_history(
     history: tuple[ClockTransitionProjection, ...],
     *,
@@ -117,8 +107,6 @@ def validate_clock_history(
             raise ValueError("clock authority history is ahead of logical time")
         if require_current and history[-1].logical_time_to != current_logical_time:
             raise ValueError("latest Clock authority is not installed or current")
-
-
 def append_clock_transition(
     history: tuple[ClockTransitionProjection, ...],
     *,
@@ -128,7 +116,6 @@ def append_clock_transition(
     prefix_validated: bool = False,
 ) -> tuple[ClockTransitionProjection, ...]:
     """Append one ClockAdvanced authority entry after full validation.
-
     ``prefix_validated=True`` is an opt-in for the reducer chain only.  There
     the ``history`` tuple is provably already valid: every ``ReducerState``
     is either fully validated on construction (``validate_clock_history``
@@ -136,7 +123,6 @@ def append_clock_transition(
     a replay starts from the empty state) or produced by a previous
     ``append_clock_transition`` whose incremental checks below preserve every
     invariant of :func:`validate_clock_history` over the immutable prefix:
-
     - per-entry legality (timezone-aware interval, ``to > from``, installed
       policy pair) holds for the prefix by induction and is checked for the
       new entry here;
@@ -147,10 +133,8 @@ def append_clock_transition(
       checked for the one new adjacent pair below;
     - the "history is not ahead of logical time / latest must be current"
       bound only ever constrains the last entry and is checked below.
-
     Callers outside the reducer chain keep the default full validation.
     """
-
     if prefix_validated:
         if history and (
             current_logical_time is None
@@ -231,10 +215,6 @@ def append_clock_transition(
         else ("clock_event_ref", "computed_world_revision"),
     )
     if prefix_validated:
-        # The new entry's own legality was fully established above (aware
-        # interval, forward movement, installed policy, unique revision and
-        # ref).  The only whole-history conditions a valid prefix can still
-        # violate involve the one new adjacent pair and the new last entry.
         if history and (
             projection.logical_time_from < history[-1].logical_time_to
             or projection.logical_time_to <= history[-1].logical_time_to
@@ -252,8 +232,6 @@ def append_clock_transition(
             require_current=True,
         )
     return updated
-
-
 def resolve_latest_clock(
     history: tuple[ClockTransitionProjection, ...],
     *,

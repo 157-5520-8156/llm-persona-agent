@@ -1,12 +1,4 @@
-"""Public, source-bound contracts for the unified Character Interior.
-
-The snapshot is a read-only interpretation of an already committed World head.
-It is not another authority store.  Character-authored effects remain sparse
-typed proposals and must pass their existing domain authorities.
-"""
-
 from __future__ import annotations
-
 import hashlib
 import json
 import re
@@ -18,7 +10,6 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from functools import lru_cache
 from types import MappingProxyType
-
 from .appraisal_model_view import (
     compact_appraisals_for_model_view,
     sanitize_model_view_inner_materials,
@@ -32,15 +23,11 @@ from .life_context_presentation import (
 )
 from typing import Annotated, Any, Literal, Mapping
 from zoneinfo import ZoneInfo
-
 from pydantic import Field, field_validator, model_validator
-
 from ..occasion import OccasionIdentity
 from ..schema_core import FrozenModel, PrivacyClass, canonicalize_json_value
 from ..schemas import ProjectionCursor
 from ..recall_audit import PrefetchPresentationAudit
-
-
 FACET_NAMES = (
     "private_self",
     "selective_memory",
@@ -51,8 +38,6 @@ FACET_NAMES = (
     "autonomous_impulses",
     "expression_stance",
 )
-
-
 _AffectDimension = Literal[
     "hurt",
     "anger",
@@ -63,42 +48,28 @@ _AffectDimension = Literal[
     "warmth",
     "joy",
 ]
-
-
 class InteriorAffectNewComponentTarget(FrozenModel):
-    """A role-authored target for a newly opened Affect component."""
-
     dimension: _AffectDimension
     target_intensity_bp: int = Field(ge=1, le=10_000)
-
-
 class InteriorAffectExistingComponentTarget(FrozenModel):
-    """A role-authored revision of one exact component offered at this cursor."""
-
     component_id: str = Field(min_length=1, max_length=512)
     dimension: _AffectDimension
     target_intensity_bp: int = Field(ge=1, le=10_000)
-
-
 class InteriorAffectOpenTransition(FrozenModel):
     operation: Literal["open"]
     component_targets: list[InteriorAffectNewComponentTarget] = Field(min_length=1, max_length=8)
-
     @model_validator(mode="after")
     def dimensions_are_unique(self) -> "InteriorAffectOpenTransition":
         dimensions = tuple(item.dimension for item in self.component_targets)
         if len(dimensions) != len(set(dimensions)):
             raise ValueError("new Affect component dimensions must be unique")
         return self
-
-
 class InteriorAffectUpdateTransition(FrozenModel):
     operation: Literal["update"]
     episode_id: str = Field(min_length=1, max_length=512)
     component_targets: list[InteriorAffectExistingComponentTarget] = Field(
         min_length=1, max_length=8
     )
-
     @model_validator(mode="after")
     def component_ids_are_unique(self) -> "InteriorAffectUpdateTransition":
         component_ids = tuple(item.component_id for item in self.component_targets)
@@ -107,27 +78,20 @@ class InteriorAffectUpdateTransition(FrozenModel):
                 "updated Affect component identities must be unique (each component_id may appear at most once in component_targets)"
             )
         return self
-
-
 class InteriorAffectResolveTransition(FrozenModel):
     operation: Literal["resolve"]
     episode_id: str = Field(min_length=1, max_length=512)
     resolution_summary: str = Field(min_length=1, max_length=1_200)
-
-
 class InteriorAffectSupersedeTransition(FrozenModel):
     operation: Literal["supersede"]
     episode_id: str = Field(min_length=1, max_length=512)
     component_targets: list[InteriorAffectNewComponentTarget] = Field(min_length=1, max_length=8)
-
     @model_validator(mode="after")
     def dimensions_are_unique(self) -> "InteriorAffectSupersedeTransition":
         dimensions = tuple(item.dimension for item in self.component_targets)
         if len(dimensions) != len(set(dimensions)):
             raise ValueError("successor Affect component dimensions must be unique")
         return self
-
-
 InteriorAffectTransition = Annotated[
     InteriorAffectOpenTransition
     | InteriorAffectUpdateTransition
@@ -135,8 +99,6 @@ InteriorAffectTransition = Annotated[
     | InteriorAffectSupersedeTransition,
     Field(discriminator="operation"),
 ]
-
-
 def _canonical_json(value: object) -> str:
     def json_value(item: object) -> object:
         if isinstance(item, dict):
@@ -146,7 +108,6 @@ def _canonical_json(value: object) -> str:
         if isinstance(item, datetime):
             return canonicalize_json_value(item)
         return item
-
     try:
         return json.dumps(
             json_value(value),
@@ -157,29 +118,14 @@ def _canonical_json(value: object) -> str:
         )
     except (TypeError, ValueError) as exc:
         raise ValueError("character interior material must be canonical JSON data") from exc
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(_canonical_json(value).encode("utf-8")).hexdigest()
-
-
 def _decoded_object(payload_json: str) -> Mapping[str, object]:
     decoded = json.loads(payload_json)
     if not isinstance(decoded, dict):
         raise ValueError("character interior view content must be an object")
-    # Return a fresh, shallow read-only copy. Nested mutation cannot alter the
-    # authoritative payload_json or its bound hash.
     return MappingProxyType(decoded)
-
-
-# Clock / identity metadata that is not copied from a privacy-bearing source.
-# Anything else in materials_json must be source-bound so `_redact_materials`
-# can drop it. Presentation that copies sourced prose belongs in model_view
-# after redaction, not here.
 COMPILE_TIME_SOURCELESS_ALLOWLIST = frozenset({"logical_time"})
-
-# Keys minted only in `model_view()` from already-redacted material. They must
-# not appear in `materials_json`; putting them there is the lived_moment leak.
 POST_REDACTION_ONLY_KEYS = frozenset(
     {
         "conversation",
@@ -190,25 +136,8 @@ POST_REDACTION_ONLY_KEYS = frozenset(
         "我最近留下的",
     }
 )
-
-# CharacterInterior._assemble_snapshot stores situation/continuity/facet
-# payloads under these names. That stub schema is not the compiler's
-# model-facing materials dict; the source-bound gate still applies to every
-# other key, including week_diary and folded_dialogue.
 _PROJECTION_STUB_MATERIAL_KEYS = frozenset(("situation", "continuity", *FACET_NAMES))
-
-
 def compile_time_material_is_source_bound(key: str, value: object) -> bool:
-    """Return whether one compile-time material can be covered by redaction.
-
-    `_redact_materials` keeps a list item when it is not a dict, when it has
-    no string `source_ref`, or when that ref is visible. A sourceless string,
-    a `{seconds: N}` dict, or a list of `{date, lines}` therefore survives
-    every purpose view: absence of `source_ref` is a bypass, not a public
-    default. The only compile-time exception is `logical_time`, which is the
-    snapshot clock and does not copy withhold/personal/private prose.
-    """
-
     if key in POST_REDACTION_ONLY_KEYS:
         return False
     if key in COMPILE_TIME_SOURCELESS_ALLOWLIST:
@@ -242,34 +171,18 @@ def compile_time_material_is_source_bound(key: str, value: object) -> bool:
             and all(isinstance(ref, str) and ref for ref in refs)
         )
     return False
-
-
 def assert_compile_time_materials_are_source_bound(
     materials: Mapping[str, object],
 ) -> None:
-    """Reject sourceless compile-time materials that `_redact_materials` cannot drop."""
-
     for scope, value in materials.items():
         if not compile_time_material_is_source_bound(scope, value):
             raise ValueError(
                 "character interior compile-time material must be source-bound"
                 f" ({scope})"
             )
-
-
 def _redact_materials(
     materials: dict[str, object], visible_source_refs: set[str]
 ) -> dict[str, object]:
-    """Delete non-visible source items while preserving explicit absence.
-
-    Coverage is by `source_ref` (or a container's `source_refs`). A sourceless
-    list item is kept so post-redaction presentation (conversation lines) can
-    be attached after this function; compile-time sourceless materials are
-    rejected by `InnerLifeSnapshot` identity instead of being silently shown.
-    An empty sourced inventory (`items: []` plus visible `source_refs`) stays:
-    available_count 0 and `now.photographable` false are facts, not missing keys.
-    """
-
     redacted: dict[str, object] = {}
     for key, value in materials.items():
         if isinstance(value, list):
@@ -325,24 +238,10 @@ def _redact_materials(
         if key in COMPILE_TIME_SOURCELESS_ALLOWLIST:
             redacted[key] = value
     return redacted
-
-
 _TRANSCRIPT_SPEAKERS = {"counterpart": "他", "companion": "我"}
-
-
 def _rendered_conversation(
     materials: Mapping[str, object], logical_time: datetime | None = None
 ) -> list[str]:
-    """Render the already-redacted dialogue as the chat log it actually is.
-
-    The same lines reach her as `recent_dialogue` objects keyed in English, which
-    reads as a record to transcribe rather than a conversation to answer.  This
-    is presentation only: it is derived here, after redaction, so it can carry
-    no source she may not see and mints no new authority.  Lines older than a
-    minute carry how long ago they occurred; that is a clock fact, not a
-    suggestion to drop the topic.
-    """
-
     entries = materials.get("recent_dialogue")
     if not isinstance(entries, list):
         entries = []
@@ -426,20 +325,13 @@ def _rendered_conversation(
             seen_photo.add(marker)
     rows.sort(key=lambda item: (item[0], item[1], item[2]))
     return [item[2] for item in rows]
-
-
 LIVED_MOMENT_MATERIAL_KEY = "lived_moment"
-
-
 def _walking_in_residue(appraisals: object, logical_time: datetime | None = None) -> str | None:
     if not isinstance(appraisals, list):
         return None
     dict_entries = [entry for entry in appraisals if isinstance(entry, dict)]
     if not dict_entries:
         return None
-    # Sort chronologically newest-first by accepted_at so hex-sorted SHA256
-    # source_refs (e.g. "028d...") do not pin stale overnight appraisals ahead of
-    # fresh ones.
     epoch = _instant("1970-01-01T00:00:00Z")
     ordered_entries = sorted(
         dict_entries,
@@ -485,13 +377,8 @@ def _walking_in_residue(appraisals: object, logical_time: datetime | None = None
         if excerpt:
             return f"还挂着{age_prefix}：{excerpt}"
     return None
-
-
 def _is_corrupted_sampling_text(text: str) -> bool:
-    """Detect high-entropy BPE tail corruption (repeated ASCII punctuation jammed inside CJK)."""
     return len(re.findall(r"[\u4e00-\u9fff][,:;][\u4e00-\u9fff]", text)) >= 2
-
-
 def _walking_in_impression(
     impressions: object, logical_time: datetime | None = None
 ) -> str | None:
@@ -525,8 +412,6 @@ def _walking_in_impression(
     if not parts:
         return None
     return "；".join(parts)
-
-
 def _walking_in_activity(
     *,
     current_activities: object,
@@ -699,8 +584,6 @@ def _walking_in_activity(
     if not parts:
         return None
     return "；".join(parts)
-
-
 def _sanitize_env_piece(text: str, limit: int = 90) -> str:
     cleaned = " ".join(text.strip().split())[:limit].strip()
     if len(cleaned) > 1:
@@ -709,17 +592,12 @@ def _sanitize_env_piece(text: str, limit: int = 90) -> str:
             + cleaned[-1].replace("；", "，").replace(";", "，")
         )
     return cleaned
-
-
 _OTHER_FEMALE_MARKERS = (
     "沈岚", "母亲", "妈妈", "周祺", "许桥", "林晚", "室友", "学姐", "老师", "朋友", "同学", "女生", "外婆", "阿姨", "姑姑"
 )
 _SELF_PRONOUN_RE = re.compile(r"(?<![说问回看听替给跟对找叫劝让帮陪等])她")
 _OBJECT_PRONOUN_RE = re.compile(r"(?<=[见问给让叫看听替跟对找劝帮陪等])她")
-
-
 def _to_first_person_self_reference(text: str) -> str:
-    """Convert third-person protagonist references ('沈知栀'/'知栀') and bound '她' into first-person '我'."""
     if "我" in text and "沈知栀" not in text and "知栀" not in text:
         return text
     out = (
@@ -750,8 +628,6 @@ def _to_first_person_self_reference(text: str) -> str:
                 last_subject = "self"
         rendered.append(part)
     return "".join(rendered)
-
-
 def _walking_in_environment(
     recent_experiences: object, logical_time: datetime | None = None
 ) -> str | None:
@@ -855,7 +731,6 @@ def _walking_in_environment(
                 env_raw = "，".join(pieces)
         if env_raw and env_raw.startswith(("华东师大校园学期日常安排", "嘉兴家里书店经营季安排")):
             env_raw = None
-
         if is_immediate:
             if immediate_attempt is None:
                 if attempt_text:
@@ -875,7 +750,6 @@ def _walking_in_environment(
                 env_piece = _sanitize_env_piece(env_raw, 80)
                 if env_piece and env_piece not in today_envs:
                     today_envs.append(env_piece)
-
     attempt_part: str | None = None
     if immediate_attempt:
         attempt_part = f"刚经历：{immediate_attempt}"
@@ -893,22 +767,17 @@ def _walking_in_environment(
     if combined:
         return "；".join(combined)
     return None
-
-
 _RESIDENCE_TAG_LABELS: dict[str, str] = {
     "residence:campus_dorm": "校内宿舍起居空间",
     "residence:off_campus": "校外住处起居空间",
     "residence:family_home": "家中起居空间",
 }
-
 _SEASON_LABELS: dict[str, str] = {
     "spring": "春季",
     "summer": "夏季",
     "autumn": "秋季",
     "winter": "冬季",
 }
-
-
 def _time_of_day_phrase(logical_time: datetime | None) -> str | None:
     if logical_time is None:
         return None
@@ -924,14 +793,11 @@ def _time_of_day_phrase(logical_time: datetime | None) -> str | None:
     if 18 <= hour < 22:
         return "晚间时段"
     return "深夜时段"
-
-
 def _walking_in_ambient_scene(
     biographical_context: object,
     *,
     logical_time: datetime | None = None,
 ) -> str | None:
-    """Collapse pinned biographical scene coordinates into a zero-latency ambient glance."""
     if isinstance(biographical_context, list):
         biographical_context = next(
             (item for item in biographical_context if isinstance(item, Mapping)),
@@ -1018,8 +884,6 @@ def _walking_in_ambient_scene(
     if not scene_pieces:
         return None
     return "眼前环境余光：" + "，".join(scene_pieces)
-
-
 _AFFECT_CN_LABELS: dict[str, str] = {
     "hurt": "委屈/受伤",
     "anger": "恼火/生气",
@@ -1030,8 +894,6 @@ _AFFECT_CN_LABELS: dict[str, str] = {
     "warmth": "温暖/熨帖",
     "joy": "雀跃/愉快",
 }
-
-
 _AFFECT_FELT_TEXTURE: dict[str, tuple[str, str]] = {
     "hurt": ("心里像被轻轻磕了一下，有点发酸", "胸口闷闷地发酸发胀，硌得慌"),
     "anger": ("心头有点冒火，一阵阵发烦", "火气直往上撞，太阳穴跟着发紧"),
@@ -1042,10 +904,7 @@ _AFFECT_FELT_TEXTURE: dict[str, tuple[str, str]] = {
     "warmth": ("心里暖融融的，肩颈都松快些", "心口像被温水泡开一样柔暖熨帖"),
     "joy": ("心情亮堂轻快，人很松弛", "心里亮闪闪的满是雀跃，轻快得像要飘起来"),
 }
-
-
 def _felt_affect_experiential_gloss(dim_peak: Mapping[str, int]) -> str:
-    """Surface pure internal somatic/affective texture scaled by intensity without scripting dialogue."""
     if not dim_peak:
         return ""
     ranked = sorted(
@@ -1067,8 +926,6 @@ def _felt_affect_experiential_gloss(dim_peak: Mapping[str, int]) -> str:
     if not notes:
         return ""
     return f"（此刻真切体感：{'，'.join(notes)}）"
-
-
 def _extract_authored_relationship_note(
     entry: Mapping[str, object], *, is_npc: bool = False
 ) -> str | None:
@@ -1102,16 +959,12 @@ def _extract_authored_relationship_note(
             )
         return f"我最近对我们关系的定性与感受：{note}"
     return None
-
-
 def _walking_in_relational_tension(
     relationship: object,
     protagonist_npc_relationships: object = None,
     *,
     companion_texts: Sequence[str] = (),
 ) -> str | None:
-    """Surface self-authored relationship notes without hardcoded attitude scripts."""
-
     _rel_stage_labels = {
         "acquaintance": "初识(acquaintance)",
         "friend": "普通朋友(friend)",
@@ -1167,7 +1020,6 @@ def _walking_in_relational_tension(
                 f"靠谱度{rel_val}bp、修复信心{rep_val}bp{extra_suffix}"
             )
             break
-
     npc_entries = (
         _material_entries(
             {"protagonist_npc_relationships": protagonist_npc_relationships},
@@ -1185,12 +1037,9 @@ def _walking_in_relational_tension(
                 npc_note += "（所涉私下处境未在聊天提过）"
             all_pieces.append(npc_note)
             break
-
     if all_pieces:
         return "此刻心里的关系拉扯：" + "｜".join(all_pieces)
     return None
-
-
 _GENERIC_CHAT_BIGRAMS: frozenset[str] = frozenset(
     {
         "今天", "昨天", "明天", "今晚", "明早", "上午", "中午", "下午", "晚上", "半夜",
@@ -1207,7 +1056,6 @@ _GENERIC_CHAT_BIGRAMS: frozenset[str] = frozenset(
         "那么", "还是", "或者", "因为", "所以", "如果", "虽然", "但是", "不过", "其实",
     }
 )
-
 _GENERIC_CHAT_TRIGRAMS: frozenset[str] = frozenset(
     {
         "第一次", "半小时", "下学期", "一个周", "个周末", "一上午", "一下午", "一整天",
@@ -1215,26 +1063,18 @@ _GENERIC_CHAT_TRIGRAMS: frozenset[str] = frozenset(
         "八点半", "九点半", "十点半", "十一点", "十二点",
     }
 )
-
-
 @dataclass(frozen=True)
 class ChatDisclosureLedger:
-    """All-time delivered companion messages, source-bound world_claims, and recent inner stream from the ledger."""
-
     all_companion_texts: tuple[str, ...] = ()
     disclosed_claims_by_ref: Mapping[str, dict[str, str]] = MappingProxyType({})
     recallable_own_messages: tuple[dict[str, object], ...] = ()
     enforce_recall_window: bool = False
     recent_inner_stream: tuple[str, ...] = ()
-
-
 _ACTIVE_CHAT_DISCLOSURE_LEDGER: ContextVar[ChatDisclosureLedger | None] = ContextVar(
     "_ACTIVE_CHAT_DISCLOSURE_LEDGER",
     default=None,
 )
 _DISCLOSURE_LEDGER_BY_CURSOR: OrderedDict[tuple[str, int, int, int], ChatDisclosureLedger] = OrderedDict()
-
-
 def _clip_inner_stream_thought(raw_text: str, *, max_chars: int = 88) -> str:
     cleaned = (
         re.sub(r"\s+", " ", raw_text)
@@ -1252,8 +1092,6 @@ def _clip_inner_stream_thought(raw_text: str, *, max_chars: int = 88) -> str:
         if cut >= max_chars // 2:
             return window[:cut].rstrip("，、 ") + "…"
     return window.rstrip("，、 ") + "…"
-
-
 _GENERIC_STANCE_PLACEHOLDERS = frozenset(
     {
         "no outward change.",
@@ -1269,8 +1107,6 @@ _GENERIC_STANCE_PLACEHOLDERS = frozenset(
         "defer",
     }
 )
-
-
 @lru_cache(maxsize=4096)
 def _extract_proposal_inner_thought(proposal_id: str, proposal_json: str) -> str | None:
     is_solo_stimulus = proposal_id.startswith("proposal:character-interior-world-stimulus:")
@@ -1282,8 +1118,6 @@ def _extract_proposal_inner_thought(proposal_id: str, proposal_json: str) -> str
         return None
     if not isinstance(proposal, Mapping):
         return None
-    # Legacy single-step speaking turns record utterances in recent_dialogue and
-    # must not re-enter future contexts as unverified expression authority.
     if proposal.get("action_intents"):
         return None
     if is_solo_stimulus:
@@ -1336,8 +1170,6 @@ def _extract_proposal_inner_thought(proposal_id: str, proposal_json: str) -> str
     if not clipped.startswith("[未开口]"):
         return f"[未开口]{clipped}"
     return clipped
-
-
 @lru_cache(maxsize=4096)
 def _extract_proposal_world_claims(
     proposal_id: str, proposal_json: str
@@ -1377,8 +1209,6 @@ def _extract_proposal_world_claims(
             if claim_text and srefs:
                 extracted.append((claim_text, scope, srefs))
     return tuple(extracted)
-
-
 def _expand_disclosed_ref_keys(ref: str) -> tuple[str, ...]:
     ref_s = ref.strip()
     if not ref_s:
@@ -1397,10 +1227,7 @@ def _expand_disclosed_ref_keys(ref: str) -> tuple[str, ...]:
         if base_rec and base_rec not in keys:
             keys.append(base_rec)
     return tuple(keys)
-
-
 def compile_chat_disclosure_ledger(projection: object) -> ChatDisclosureLedger:
-    """Compile all-time delivered companion messages, disclosed world_claim source_refs, and recent inner stream from a LedgerProjection."""
     raw_receipts = getattr(projection, "execution_receipts", None)
     raw_proposal_audits = getattr(projection, "proposal_audits", ()) or ()
     if raw_receipts is None and not raw_proposal_audits:
@@ -1459,7 +1286,6 @@ def compile_chat_disclosure_ledger(projection: object) -> ChatDisclosureLedger:
     disclosed_by_ref: dict[str, dict[str, str]] = {}
     recalled_own_ids: set[str] = set()
     recent_own_candidates: list[tuple[str, datetime, str]] = []
-
     for manifest in getattr(projection, "expression_plan_manifests", ()) or ():
         beats = getattr(manifest, "beats", ()) or ()
         delivered_beats = []
@@ -1515,7 +1341,6 @@ def compile_chat_disclosure_ledger(projection: object) -> ChatDisclosureLedger:
                 for sref in srefs:
                     for expanded in _expand_disclosed_ref_keys(sref):
                         disclosed_by_ref[expanded] = entry
-
     for m_reply in getattr(projection, "minimal_reply_manifests", ()) or ():
         act_id = getattr(m_reply, "action_id", None)
         if act_id not in delivered_actions:
@@ -1544,7 +1369,6 @@ def compile_chat_disclosure_ledger(projection: object) -> ChatDisclosureLedger:
             if isinstance(act_id, str) and act_id in receipt_msg_by_action:
                 msg_id, sent_dt = receipt_msg_by_action[act_id]
                 recent_own_candidates.append((msg_id, sent_dt, stripped_txt))
-
     recallable_tuples: list[dict[str, object]] = []
     if isinstance(proj_now, datetime) and recent_own_candidates:
         seen_recallable_ids: set[str] = set()
@@ -1565,7 +1389,6 @@ def compile_chat_disclosure_ledger(projection: object) -> ChatDisclosureLedger:
                 )
             if len(recallable_tuples) >= 4:
                 break
-
     event_time_by_id: dict[str, datetime] = {}
     rev_time_by_rev: dict[int, datetime] = {}
     if isinstance(proj_now, datetime):
@@ -1580,7 +1403,6 @@ def compile_chat_disclosure_ledger(projection: object) -> ChatDisclosureLedger:
             ev_rev = getattr(ev, "world_revision", None)
             if isinstance(ev_rev, int) and not isinstance(ev_rev, bool):
                 rev_time_by_rev[ev_rev] = ev_dt
-
     inner_stream_rev: list[str] = []
     seen_inner_thoughts: set[str] = set()
     audit_seq = list(raw_proposal_audits)
@@ -1624,7 +1446,6 @@ def compile_chat_disclosure_ledger(projection: object) -> ChatDisclosureLedger:
         if len(inner_stream_rev) >= 4:
             break
     inner_stream_rev.reverse()
-
     return ChatDisclosureLedger(
         all_companion_texts=tuple(texts),
         disclosed_claims_by_ref=MappingProxyType(disclosed_by_ref),
@@ -1632,8 +1453,6 @@ def compile_chat_disclosure_ledger(projection: object) -> ChatDisclosureLedger:
         enforce_recall_window=isinstance(proj_now, datetime),
         recent_inner_stream=tuple(inner_stream_rev),
     )
-
-
 def register_chat_disclosure_ledger(
     projection: object,
     *,
@@ -1660,8 +1479,6 @@ def register_chat_disclosure_ledger(
         while len(_DISCLOSURE_LEDGER_BY_CURSOR) > 64:
             _DISCLOSURE_LEDGER_BY_CURSOR.popitem(last=False)
     return ledger
-
-
 def lookup_chat_disclosure_ledger(
     *,
     world_id: str | None = None,
@@ -1686,8 +1503,6 @@ def lookup_chat_disclosure_ledger(
     return _DISCLOSURE_LEDGER_BY_CURSOR.get((w_id, w_rev, d_rev, l_seq)) or (
         _DISCLOSURE_LEDGER_BY_CURSOR.get(("", w_rev, d_rev, l_seq)) if not w_id else None
     )
-
-
 @contextmanager
 def chat_disclosure_ledger_scope(
     projection_or_ledger: object,
@@ -1707,16 +1522,12 @@ def chat_disclosure_ledger_scope(
         yield ledger
     finally:
         _ACTIVE_CHAT_DISCLOSURE_LEDGER.reset(token)
-
-
 def _has_disclosure_ledger(materials: Mapping[str, object] | None = None) -> bool:
     if _ACTIVE_CHAT_DISCLOSURE_LEDGER.get() is not None:
         return True
     if isinstance(materials, Mapping) and materials.get("chat_disclosure_ledger") is not None:
         return True
     return False
-
-
 def _lookup_disclosed_claim(
     refs: Sequence[object],
     materials: Mapping[str, object] | None = None,
@@ -1757,8 +1568,6 @@ def _lookup_disclosed_claim(
             ):
                 return entry
     return None
-
-
 def _extract_recent_inner_stream(
     materials: Mapping[str, object] | None = None,
 ) -> tuple[str, ...]:
@@ -1778,8 +1587,6 @@ def _extract_recent_inner_stream(
                 if isinstance(t, str) and str(t).strip()
             )
     return ()
-
-
 def _extract_companion_chat_texts(materials: Mapping[str, object]) -> tuple[str, ...]:
     texts: list[str] = []
     active = _ACTIVE_CHAT_DISCLOSURE_LEDGER.get()
@@ -1860,11 +1667,7 @@ def _extract_companion_chat_texts(materials: Mapping[str, object]) -> tuple[str,
                     elif seg_s.startswith("companion: "):
                         texts.append(seg_s.split("companion: ", 1)[1].strip())
     return tuple(dict.fromkeys(texts))
-
-
 _CJK_PARTICLES: frozenset[str] = frozenset("的了着过吗呢吧啊呀哦哈嘛呗呐和与跟在把被给向对从往到得地之")
-
-
 def _is_unshared_in_companion_dialogue(
     summary_text: str, companion_texts: Sequence[str]
 ) -> bool:
@@ -1905,8 +1708,6 @@ def _is_unshared_in_companion_dialogue(
     if trigrams:
         return matched_trigrams == 0 and matched_bigrams == 0
     return matched_bigrams == 0
-
-
 def _walking_in_life_weight(
     *,
     biographical_context: object = None,
@@ -1917,8 +1718,6 @@ def _walking_in_life_weight(
     logical_time: datetime | None = None,
     companion_texts: Sequence[str] = (),
 ) -> list[str]:
-    """Surface ongoing non-furniture life circumstances, active affect, relational tension, and today's class schedule."""
-
     clauses: list[str] = []
     bio = biographical_context
     if isinstance(bio, list):
@@ -1981,7 +1780,6 @@ def _walking_in_life_weight(
             weight_summaries = (unshared_weight_summaries + shared_weight_summaries)[:5]
             if weight_summaries:
                 clauses.append("近期身上悬着的处境：" + "｜".join(weight_summaries))
-
     affect_entries = _material_entries({"affect": affect}, "affect") if affect is not None else []
     dim_peak: dict[str, int] = {}
     for episode in affect_entries:
@@ -2026,7 +1824,6 @@ def _walking_in_life_weight(
             + "、".join(f"{_AFFECT_CN_LABELS[dim]}({val}bp)" for dim, val in top_affect)
             + gloss
         )
-
     rel_clause = _walking_in_relational_tension(
         relationship,
         protagonist_npc_relationships,
@@ -2034,7 +1831,6 @@ def _walking_in_life_weight(
     )
     if rel_clause:
         clauses.append(rel_clause)
-
     if logical_time is not None and isinstance(world_planning, list):
         zone = ZoneInfo("Asia/Shanghai")
         local_now = logical_time.astimezone(zone)
@@ -2088,16 +1884,12 @@ def _walking_in_life_weight(
                 if len(deduped) >= 4:
                     break
             clauses.append("今日近期课表/日程：" + "｜".join(deduped))
-
     return clauses
-
-
 def _walking_in_stage_posture(
     memory_understandings: object,
     *,
     companion_texts: Sequence[str] = (),
 ) -> str | None:
-    """Carry stage living habits, interpersonal posture, and inner realizations into the moment."""
     if not isinstance(memory_understandings, list):
         return None
     facet_priority = {
@@ -2175,10 +1967,7 @@ def _walking_in_stage_posture(
     if not deduped:
         return None
     return "近期活法与心气：" + "｜".join(deduped)
-
-
 def _walking_in_relational_habit(memory_understandings: object) -> str | None:
-    """Surface consolidated first-person relational habits and interaction dynamics."""
     if not isinstance(memory_understandings, list):
         return None
     habits: list[str] = []
@@ -2210,10 +1999,7 @@ def _walking_in_relational_habit(memory_understandings: object) -> str | None:
     if not habits:
         return None
     return "我们平时的相处默契：" + "｜".join(habits)
-
-
 def _walking_in_personal_taste(memory_understandings: object) -> str | None:
-    """Surface her own sharp aesthetic tastes, opinions, and everyday hot takes."""
     if not isinstance(memory_understandings, list):
         return None
     tastes: list[str] = []
@@ -2245,10 +2031,7 @@ def _walking_in_personal_taste(memory_understandings: object) -> str | None:
     if not tastes:
         return None
     return "平时自己的审美偏见与看法：" + "｜".join(tastes)
-
-
 def _walking_in_open_curiosity(memory_understandings: object) -> str | None:
-    """Surface consolidated lingering curiosities or unspoken questions about him."""
     if not isinstance(memory_understandings, list):
         return None
     curiosities: list[str] = []
@@ -2280,8 +2063,6 @@ def _walking_in_open_curiosity(memory_understandings: object) -> str | None:
     if not curiosities:
         return None
     return "心里悬着的好奇/未挑明念头：" + "｜".join(curiosities)
-
-
 def _walking_in_self_agenda(
     *,
     planned_activities: object = None,
@@ -2289,7 +2070,6 @@ def _walking_in_self_agenda(
     logical_time: datetime | None = None,
     companion_texts: Sequence[str] = (),
 ) -> list[str]:
-    """Surface her own self-planned upcoming activities and active personal aspirations."""
     clauses: list[str] = []
     if isinstance(planned_activities, list):
         planned_labels: list[str] = []
@@ -2346,7 +2126,6 @@ def _walking_in_self_agenda(
                 break
         if planned_labels:
             clauses.append("接下来自己的安排：" + "｜".join(planned_labels))
-
     aspiration_items = (
         aspirations.get("items")
         if isinstance(aspirations, Mapping)
@@ -2399,15 +2178,12 @@ def _walking_in_self_agenda(
         if aspiration_labels:
             clauses.append("心里记挂的个人心愿/打算：" + "｜".join(aspiration_labels))
     return clauses
-
-
 def _walking_in_continuous_trajectory(
     *,
     recently_ended_activities: object,
     recent_self_experiences: object,
     logical_time: datetime | None,
 ) -> str | None:
-    """Surface an objective, non-prescriptive trajectory of consecutive recent solo/life slots."""
     if logical_time is None:
         return None
     local_today = logical_time.astimezone(ZoneInfo("Asia/Shanghai")).date()
@@ -2473,17 +2249,12 @@ def _walking_in_continuous_trajectory(
         return None
     chain_str = " → ".join(ended_labels[:3])
     return f"近期连续状态轨迹：今天已接连经历 {len(ended_labels[:3])} 段日常（{chain_str}）"
-
-
 _STORY_STOP_CHARS: frozenset[str] = frozenset(
     "的了着过吗呢吧啊呀哦嗯哈唔诶是在有把被给让向往从到和与跟对就都也还又再更最很太真只才却并但而或若如虽因所"
     "这那哪谁啥怎几多每各某本原去来回出进上下里外前后左右中高低大小长短新旧好坏快慢早晚先可要会能得想说看听写"
     "做干弄搞走跑拿放带我你他她它咱们自己"
 )
-
-
 def _extract_concrete_story_anchors(text: str) -> set[str]:
-    """Extract non-generic 2-char and 3-char CJK domain anchors for causal story chaining."""
     anchors: set[str] = set()
     for run in re.findall(r"[\u4e00-\u9fff]{2,}", text):
         n = len(run)
@@ -2504,8 +2275,6 @@ def _extract_concrete_story_anchors(text: str) -> set[str]:
                 ):
                     anchors.add(tg)
     return anchors
-
-
 def _find_chat_to_life_origin(
     exp: Mapping[str, object],
     *,
@@ -2514,7 +2283,6 @@ def _find_chat_to_life_origin(
     occ_at: datetime | None,
     materials: Mapping[str, object] | None,
 ) -> str:
-    """Detect if a personal experience was triggered by an earlier chat or chat_life_intent."""
     explicit_origin = str(
         exp.get("chat_origin_excerpt")
         or exp.get("triggered_by_dialogue_excerpt")
@@ -2592,13 +2360,10 @@ def _find_chat_to_life_origin(
             spk = "他" if d_entry.get("speaker") == "counterpart" else "我"
             return f"[由头：此前聊天{spk}提过「{snippet}」]"
     return ""
-
-
 def _are_experiences_causally_linked(
     earlier: Mapping[str, object],
     later: Mapping[str, object],
 ) -> bool:
-    """Return whether two personal experiences belong to the same causal story chain."""
     e_ids: set[str] = set(earlier.get("self_ids") or set())  # type: ignore[arg-type]
     l_ids: set[str] = set(later.get("self_ids") or set())  # type: ignore[arg-type]
     e_links: set[str] = set(earlier.get("link_refs") or set())  # type: ignore[arg-type]
@@ -2616,8 +2381,6 @@ def _are_experiences_causally_linked(
         else:
             return True
     return False
-
-
 def _walking_in_recent_self_stories(
     *,
     recent_self_experiences: object = None,
@@ -2625,7 +2388,6 @@ def _walking_in_recent_self_stories(
     companion_texts: Sequence[str] = (),
     materials: Mapping[str, object] | None = None,
 ) -> str | None:
-    """Surface concrete causal story arcs and multi-event causal chains from recent committed personal experiences."""
     exp_items = (
         recent_self_experiences.get("items")
         if isinstance(recent_self_experiences, Mapping)
@@ -2671,7 +2433,6 @@ def _walking_in_recent_self_stories(
                 time_tag = f"[昨天{occ_local.strftime('%H:%M')}]"
             else:
                 time_tag = f"[{occ_local.strftime('%m-%d %H:%M')}]"
-
         content_map = exp.get("content") if isinstance(exp.get("content"), Mapping) else {}
         wc = (
             content_map.get("world_consequence")
@@ -2776,7 +2537,6 @@ def _walking_in_recent_self_stories(
             for anc in nav.get("anchors") or ():
                 if isinstance(anc, Mapping) and isinstance(anc.get("source_ref"), str):
                     link_refs.add(anc["source_ref"])
-
         short_scene = scene_clean[:53].rstrip("，、 ") + "…" if len(scene_clean) > 54 else scene_clean
         full_scene = scene_clean[:127].rstrip("，、 ") + "…" if len(scene_clean) > 128 else scene_clean
         reaction_clean = ""
@@ -2832,11 +2592,8 @@ def _walking_in_recent_self_stories(
                 "anchors": exp_anchors,
             }
         )
-
     if not parsed_exps:
         return None
-
-    # Sort chronologically (oldest -> newest) when building causal chains so Cause precedes Effect
     chrono_exps = sorted(
         parsed_exps,
         key=lambda item: (
@@ -2848,7 +2605,6 @@ def _walking_in_recent_self_stories(
     unshared_stories: list[str] = []
     shared_stories: list[str] = []
     unshared_event_count = 0
-
     for i, item_a in enumerate(chrono_exps):
         if i in used_indices:
             continue
@@ -2861,7 +2617,6 @@ def _walking_in_recent_self_stories(
             if any(_are_experiences_causally_linked(prev, item_b) for prev in chain):
                 chain.append(item_b)
                 used_indices.add(j)
-
         if len(chain) == 1:
             single = chain[0]
             if single["is_shared"]:
@@ -2870,8 +2625,6 @@ def _walking_in_recent_self_stories(
                 unshared_stories.append(str(single["unshared_str"]))
                 unshared_event_count += 1
             continue
-
-        # Multi-event causal chain (e.g. Cause A -> Follow-up B)
         has_unshared = any(not step["is_shared"] for step in chain)
         if has_unshared:
             chain_parts: list[str] = []
@@ -2893,7 +2646,6 @@ def _walking_in_recent_self_stories(
             shared_stories.append(
                 " ➔ ".join(chain_parts) + "（此前已在聊天提过，勿重复当新事展开）"
             )
-
     if unshared_stories:
         stories = unshared_stories[:3]
         if unshared_event_count < 2 and shared_stories:
@@ -2903,8 +2655,6 @@ def _walking_in_recent_self_stories(
     if not stories:
         return None
     return "近日亲历的具体经过：" + "｜".join(stories)
-
-
 def _walking_in_spontaneous_memory_flash(
     *,
     automatic_prefetch: object = None,
@@ -2913,7 +2663,6 @@ def _walking_in_spontaneous_memory_flash(
     materials: Mapping[str, object] | None = None,
     logical_time: datetime | None = None,
 ) -> str | None:
-    """Surface associatively recalled prehistory or non-today lived Experience memories in lived_moment."""
     candidates: list[Mapping[str, object]] = []
     if isinstance(automatic_prefetch, Mapping) and isinstance(automatic_prefetch.get("items"), list):
         for it in automatic_prefetch["items"]:
@@ -2927,7 +2676,6 @@ def _walking_in_spontaneous_memory_flash(
         for it in remembered_material:
             if isinstance(it, Mapping):
                 candidates.append(it)
-
     zone = ZoneInfo("Asia/Shanghai")
     today_local = logical_time.astimezone(zone).date() if logical_time is not None else None
     parsed_prehistory: list[dict[str, object]] = []
@@ -2979,7 +2727,6 @@ def _walking_in_spontaneous_memory_flash(
                 or item.get("settled_at")
             )
             if occ_dt is not None and (today_local - occ_dt.astimezone(zone).date()).days < 1:
-                # Same-day lived experiences already render in _walking_in_recent_self_stories.
                 continue
         raw_text = ""
         ref_candidates: list[object] = [src_ref]
@@ -3122,8 +2869,6 @@ def _walking_in_spontaneous_memory_flash(
         f"脑海顺带闪过的旧事：{body_text}"
         f"（{status_tag}，仅心头自然闪回，是否顺势提起完全由你决定）"
     )
-
-
 _DYNAMIC_COUNTERPART_FACT_PREDICATES: frozenset[str] = frozenset(
     {
         "situation.recent",
@@ -3143,8 +2888,6 @@ _BASELINE_COUNTERPART_FACT_PREDICATES: frozenset[str] = frozenset(
         "relationship.person",
     }
 )
-
-
 def _walking_in_counterpart_recent_life(
     *,
     relevant_facts: object = None,
@@ -3153,7 +2896,6 @@ def _walking_in_counterpart_recent_life(
     actor_ref: str | None = None,
     materials: Mapping[str, object] | None = None,
 ) -> str | None:
-    """Surface recent dynamic counterpart life facts and baseline counterpart portrait/preferences."""
     candidates: list[Mapping[str, object]] = []
     if isinstance(relevant_facts, list):
         for item in relevant_facts:
@@ -3166,7 +2908,6 @@ def _walking_in_counterpart_recent_life(
                 or item.get("authority") == "fact"
             ):
                 candidates.append(item)
-
     portrait_notes: list[str] = []
     prospective_notes: list[str] = []
     if isinstance(materials, Mapping):
@@ -3192,10 +2933,8 @@ def _walking_in_counterpart_recent_life(
             elif facet == "prospective_concern" or facet.startswith("prospective"):
                 if len(prospective_notes) < 2:
                     prospective_notes.append(mu_sum[:78] + ("…" if len(mu_sum) > 78 else ""))
-
     if not candidates and not portrait_notes and not prospective_notes:
         return None
-
     visible_cp_tail: list[str] = []
     if isinstance(materials, Mapping):
         rd = materials.get("recent_dialogue")
@@ -3213,14 +2952,12 @@ def _walking_in_counterpart_recent_life(
                 t = str(row.get("text") or "").strip().replace("\n", " ")
                 if t:
                     visible_cp_tail.append(t)
-
     zone = ZoneInfo("Asia/Shanghai")
     now_local_date = logical_time.astimezone(zone).date() if logical_time is not None else None
     primary_snippets: list[str] = []
     baseline_snippets: list[str] = []
     tail_dup_snippets: list[str] = []
     seen_texts: set[str] = set()
-
     for item in candidates:
         if item.get("privacy_class") == "withhold" or item.get("privacy_ceiling") == "withhold":
             continue
@@ -3235,13 +2972,11 @@ def _walking_in_counterpart_recent_life(
                 for r in subj_refs
             ):
                 continue
-
         pred = str(item.get("predicate_code") or "").strip()
         is_dynamic = not pred or pred in _DYNAMIC_COUNTERPART_FACT_PREDICATES
         is_baseline = bool(pred and pred in _BASELINE_COUNTERPART_FACT_PREDICATES)
         if not is_dynamic and not is_baseline:
             continue
-
         raw_ts = (
             item.get("occurred_at")
             or item.get("occurred_to")
@@ -3263,7 +2998,6 @@ def _walking_in_counterpart_recent_life(
                     age_prefix = f"[{day_diff}天前]"
             elif not pred:
                 continue
-
         val = item.get("value")
         raw_text = str(
             item.get("source_excerpt")
@@ -3295,7 +3029,6 @@ def _walking_in_counterpart_recent_life(
             tail_dup_snippets.append(formatted)
         else:
             primary_snippets.append(formatted)
-
     snippets = (prospective_notes[:1] + primary_snippets + tail_dup_snippets)[:2]
     clauses: list[str] = []
     if snippets:
@@ -3310,15 +3043,12 @@ def _walking_in_counterpart_recent_life(
     if not clauses:
         return None
     return "。".join(clauses)
-
-
 def _walking_in_recent_browsed_tidbit(
     *,
     perception: object = None,
     companion_texts: Sequence[str] = (),
     materials: Mapping[str, object] | None = None,
 ) -> str | None:
-    """Surface a recently browsed external perception item (e.g. Bilibili video) in lived_moment."""
     if not isinstance(perception, list):
         return None
     unshared_candidates: list[str] = []
@@ -3398,8 +3128,6 @@ def _walking_in_recent_browsed_tidbit(
     if shared_candidates:
         return shared_candidates[0]
     return None
-
-
 def _walking_in_shared_dialogue_callback(
     *,
     automatic_prefetch: object = None,
@@ -3407,7 +3135,6 @@ def _walking_in_shared_dialogue_callback(
     unresolved: object = None,
     materials: Mapping[str, object] | None = None,
 ) -> str | None:
-    """Surface recalled shared dialogue banter/callbacks or open threads in lived_moment."""
     candidates: list[Mapping[str, object]] = []
     if isinstance(automatic_prefetch, Mapping) and isinstance(automatic_prefetch.get("items"), list):
         for it in automatic_prefetch["items"]:
@@ -3421,7 +3148,6 @@ def _walking_in_shared_dialogue_callback(
         for it in remembered_material:
             if isinstance(it, Mapping):
                 candidates.append(it)
-
     two_way_Dialogues: list[str] = []
     one_way_Dialogues: list[str] = []
     for item in candidates:
@@ -3463,7 +3189,6 @@ def _walking_in_shared_dialogue_callback(
             two_way_Dialogues.append(snippet)
         else:
             one_way_Dialogues.append(snippet)
-
     chosen_dialogue = (
         two_way_Dialogues[0]
         if two_way_Dialogues
@@ -3540,7 +3265,6 @@ def _walking_in_shared_dialogue_callback(
             f"被勾起的你们旧话头/小梗：{chosen_dialogue}{chain_tail}"
             "（你们之前聊过的旧话头，仅心头闪回，是否拿来打趣、接梗或翻旧账由你决定）"
         )
-
     if isinstance(unresolved, list):
         for th in unresolved:
             if not isinstance(th, Mapping) or th.get("privacy_class") == "withhold":
@@ -3582,8 +3306,6 @@ def _walking_in_shared_dialogue_callback(
                     "（你们之间留下的老梗或随口约定，是否顺手提起由你决定）"
                 )
     return None
-
-
 def _lived_moment(
     *,
     week_diary: list[dict[str, object]],
@@ -3737,23 +3459,12 @@ def _lived_moment(
     if not parts:
         return None
     return "。".join(parts) + "。"
-
-
 def _rendered_lived_moment(
     materials: Mapping[str, object],
     logical_time: datetime | None,
     *,
     actor_ref: str | None = None,
 ) -> str | None:
-    """Render already-redacted experiences, residue, and impression.
-
-    Compile-time assembly minted a sourceless string, so redaction could not
-    drop a private impression or appraisal the viewer is not allowed to see.
-    Derived here, after redaction, it can carry no source she may not see and
-    mints no new authority. The routine sheet is not a current-life source;
-    matching the clock to a habitual slot cannot prove the activity occurred.
-    """
-
     if logical_time is not None and (
         logical_time.tzinfo is None or logical_time.utcoffset() is None
     ):
@@ -3788,11 +3499,7 @@ def _rendered_lived_moment(
         actor_ref=actor_ref,
         companion_texts=_extract_companion_chat_texts(materials),
     )
-
-
 _DAY_SKELETON = None
-
-
 class _RoutineWindow(FrozenModel):
     slot: str
     title: str
@@ -3800,8 +3507,6 @@ class _RoutineWindow(FrozenModel):
     ends_hour: int
     location: str = ""
     kind: str = ""
-
-
 class _RoutineTheme(FrozenModel):
     theme_id: str
     title: str
@@ -3809,8 +3514,6 @@ class _RoutineTheme(FrozenModel):
     starts_hour: int
     duration_hours: int
     location: str = ""
-
-
 class _RoutineBackground(FrozenModel):
     contract: Literal["routine-background.1"] = "routine-background.1"
     authority: Literal["habit_background_not_a_plan_or_experience"] = "habit_background_not_a_plan_or_experience"
@@ -3818,11 +3521,8 @@ class _RoutineBackground(FrozenModel):
     availability: Literal["available", "unavailable"]
     daily_habits: tuple[_RoutineWindow, ...] = ()
     weekly_habits: tuple[_RoutineTheme, ...] = ()
-
-
 def _configured_day_skeleton():
     from ..day_skeleton import load_world_day_skeleton
-
     global _DAY_SKELETON
     if _DAY_SKELETON is None:
         try:
@@ -3830,10 +3530,7 @@ def _configured_day_skeleton():
         except (OSError, TypeError, ValueError):
             return None
     return _DAY_SKELETON
-
-
 def capture_routine_background() -> _RoutineBackground:
-    """Pin configuration as advisory habits, without minting World facts."""
     skeleton = _configured_day_skeleton()
     if skeleton is None:
         return _RoutineBackground(availability="unavailable")
@@ -3842,23 +3539,11 @@ def capture_routine_background() -> _RoutineBackground:
         daily_habits=tuple(_RoutineWindow(**asdict(slot)) for slot in skeleton.slots),
         weekly_habits=tuple(_RoutineTheme(**asdict(theme)) for theme in skeleton.themes),
     )
-
-
 def _rendered_day_sheet(
     materials: Mapping[str, object], logical_time: datetime | None,
     *, include_seed_routines: bool = True, include_weekday: bool = True,
 ) -> str | None:
-    """Render calendar and already-redacted biography; retain the legacy option.
-
-    Compile-time assembly was a sourceless string, so redacting biographical
-    context could not drop age/phase/season copied into it. New snapshots keep
-    configured habits in their separate, identity-bound background and do not
-    read the seed here. Older snapshots retain their historical rendering.
-    Neither calendar nor habits establish weather or actual activity.
-    """
-
     from ..day_skeleton import WorldDaySkeleton, compile_day_sheet
-
     biography = materials.get("biographical_context")
     head = biography[0] if isinstance(biography, list) and biography else None
     instant = logical_time
@@ -3886,11 +3571,7 @@ def _rendered_day_sheet(
         season=season if isinstance(season, str) else None,
         include_weekday=include_weekday,
     )
-
-
 def _regroup_week_diary(value: object) -> list[dict[str, object]]:
-    """Group already-redacted diary lines without discarding their provenance."""
-
     if not isinstance(value, list):
         return []
     grouped: dict[str, dict[str, str]] = {}
@@ -3911,9 +3592,6 @@ def _regroup_week_diary(value: object) -> list[dict[str, object]]:
         {
             "date": day,
             "lines": list(lines),
-            # Keep the familiar reading plus an exact source for each line.
-            # Background budgets may drop the full experience while keeping
-            # this diary; its visible source must survive that later slicing.
             "line_sources": [
                 {"line_index": index, "source_ref": source_ref}
                 for index, source_ref in enumerate(lines.values())
@@ -3921,11 +3599,7 @@ def _regroup_week_diary(value: object) -> list[dict[str, object]]:
         }
         for day, lines in grouped.items()
     ]
-
-
 def _regroup_folded_dialogue(value: object) -> list[dict[str, object]]:
-    """Restore fold chunks from already-redacted sourced lines."""
-
     if not isinstance(value, list) or not value:
         return []
     if isinstance(value[0], dict) and isinstance(value[0].get("dialogue_ids"), list):
@@ -3963,8 +3637,6 @@ def _regroup_folded_dialogue(value: object) -> list[dict[str, object]]:
             chunk["to"] = occurred[-1]
         chunks.append(chunk)
     return chunks
-
-
 def _visible_dialogue_texts(materials: Mapping[str, object]) -> set[str]:
     texts: set[str] = set()
     for entry in _material_entries(materials, "recent_dialogue"):
@@ -3986,16 +3658,7 @@ def _visible_dialogue_texts(materials: Mapping[str, object]) -> set[str]:
         if isinstance(text, str) and text.strip():
             texts.add(text.strip())
     return texts
-
-
 def _refresh_stimulus_excerpts(materials: dict[str, object]) -> dict[str, object]:
-    """Keep appraisal excerpts only when the quoted dialogue survived redaction.
-
-    Compile-time copy writes the counterpart's text onto the appraisal, whose
-    own `source_ref` is the appraisal, not the message. Redacting the message
-    therefore used to leave the quote behind.
-    """
-
     appraisals = materials.get("appraisals")
     if not isinstance(appraisals, list):
         return materials
@@ -4026,13 +3689,9 @@ def _refresh_stimulus_excerpts(materials: dict[str, object]) -> dict[str, object
         refreshed.append(item)
         changed = True
     return {**materials, "appraisals": refreshed} if changed else materials
-
-
 def _rendered_since_he_last_spoke(
     materials: Mapping[str, object], logical_time: datetime | None
 ) -> dict[str, object] | None:
-    """Seconds since a counterpart line she is still allowed to see."""
-
     if logical_time is None or logical_time.tzinfo is None or logical_time.utcoffset() is None:
         return None
     latest: datetime | None = None
@@ -4094,18 +3753,12 @@ def _rendered_since_he_last_spoke(
             if wait_seconds > 0:
                 rendered["unanswered_companion_wait_seconds"] = wait_seconds
     return rendered
-
-
 INNER_RETENTION_MATERIAL_KEY = "我最近留下的"
-
 _RETENTION_LINE_LIMIT = 8
 _LIVE_STATUSES = frozenset({"active"})
-
-
 def _material_entries(materials: Mapping[str, object], key: str) -> list[Mapping[str, object]]:
     if key == "affect":
         from ..present_prompt import affect_material_entries
-
         return affect_material_entries(materials.get(key))
     value = materials.get(key)
     if isinstance(value, dict):
@@ -4126,16 +3779,10 @@ def _material_entries(materials: Mapping[str, object], key: str) -> list[Mapping
     if not isinstance(value, list):
         return []
     return [item for item in value if isinstance(item, dict)]
-
-
 def _is_live(entry: Mapping[str, object]) -> bool:
     status = entry.get("status")
     return status is None or status in _LIVE_STATUSES
-
-
 def _instant(value: object) -> datetime | None:
-    """Parse one offset-bearing timestamp; a naive one stays uncomparable."""
-
     if not isinstance(value, str) or not value:
         return None
     try:
@@ -4143,8 +3790,6 @@ def _instant(value: object) -> datetime | None:
     except ValueError:
         return None
     return parsed if parsed.tzinfo is not None and parsed.utcoffset() is not None else None
-
-
 def _elapsed_phrase(earlier: datetime, later: datetime) -> str | None:
     seconds = (later - earlier).total_seconds()
     if seconds < 0:
@@ -4156,8 +3801,6 @@ def _elapsed_phrase(earlier: datetime, later: datetime) -> str | None:
     if seconds < 86_400:
         return f"{int(seconds // 3_600)} 小时前"
     return f"{int(seconds // 86_400)} 天前"
-
-
 def _conversation_age(
     occurred: datetime | None, logical_time: datetime | None
 ) -> str | None:
@@ -4166,8 +3809,6 @@ def _conversation_age(
     if occurred > logical_time:
         return "刚刚"
     return _elapsed_phrase(occurred, logical_time)
-
-
 def _live_affect_lines(
     materials: Mapping[str, object], logical_time: datetime | None
 ) -> list[str]:
@@ -4200,11 +3841,7 @@ def _live_affect_lines(
             if len(lines) >= _RETENTION_LINE_LIMIT:
                 return lines
     return lines
-
-
 def _retention_instants(materials: Mapping[str, object]) -> list[datetime]:
-    """Every moment at which a durable inner state was opened or revised."""
-
     instants: list[datetime] = []
     for episode in _material_entries(materials, "affect"):
         for key in ("opened_at", "updated_at"):
@@ -4223,21 +3860,9 @@ def _retention_instants(materials: Mapping[str, object]) -> list[datetime]:
         if moment is not None:
             instants.append(moment)
     return instants
-
-
 def _companion_turn_windows(
     materials: Mapping[str, object],
 ) -> list[tuple[datetime, datetime]]:
-    """Bound each of her turns by the message she was answering.
-
-    One turn is an unbroken run of her own delivered messages, because a
-    multi-beat expression is one choice rather than several.  Everything that
-    turn could have written happened after the counterpart message that opened
-    it and before its own last beat was receipted, so ``(opened, last beat]``
-    is the exact interval to look in.  A run with no visible message before it
-    has no knowable interval and is left out rather than guessed.
-    """
-
     ordered: list[tuple[datetime, bool]] = []
     for entry in _material_entries(materials, "recent_dialogue"):
         occurred = _instant(entry.get("occurred_at"))
@@ -4258,19 +3883,9 @@ def _companion_turn_windows(
     if run_end is not None and opened is not None:
         windows.append((opened, run_end))
     return windows
-
-
 def _rendered_inner_retention(
     materials: Mapping[str, object], logical_time: datetime | None
 ) -> dict[str, object] | None:
-    """Count what of her own recent inner state is still standing.
-
-    This is projection arithmetic over the material she already holds, derived
-    after redaction so it can never total an episode, impression, or turn she
-    is not allowed to see.  It states what is there and what is not; whether
-    any of it is worth keeping remains entirely hers.
-    """
-
     if logical_time is not None and logical_time.utcoffset() is None:
         logical_time = None
     affect_lines = _live_affect_lines(materials, logical_time)
@@ -4300,18 +3915,14 @@ def _rendered_inner_retention(
             if not any(lower < mark <= upper for mark in marks)
         )
     return retention
-
-
 class _InteriorContextView(FrozenModel):
     availability: Literal["available", "unavailable"]
     payload_json: str
     source_refs: tuple[str, ...] = ()
     content_hash: str = Field(min_length=64, max_length=64)
-
     @property
     def content(self) -> Mapping[str, object]:
         return _decoded_object(self.payload_json)
-
     @model_validator(mode="after")
     def source_and_payload_are_consistent(self) -> "_InteriorContextView":
         decoded = json.loads(self.payload_json)
@@ -4326,7 +3937,6 @@ class _InteriorContextView(FrozenModel):
         if self.availability == "unavailable" and (decoded or self.source_refs):
             raise ValueError("unavailable character interior view cannot claim material")
         return self
-
     @classmethod
     def from_material(
         cls,
@@ -4342,28 +3952,15 @@ class _InteriorContextView(FrozenModel):
             source_refs=source_refs,
             content_hash=_digest(dict(content)),
         )
-
-
 class _InteriorFacet(_InteriorContextView):
     name: str
-
     @field_validator("name")
     @classmethod
     def name_is_one_of_the_contract_facets(cls, value: str) -> str:
         if value not in FACET_NAMES:
             raise ValueError("unknown character interior facet")
         return value
-
-
 class _InteriorSourceInventoryItem(FrozenModel):
-    """One semantic item plus its exact upstream authority envelope.
-
-    ``authority_bindings`` retain the cryptographic Capsule proof for snapshot
-    identity/replay.  ``model_view`` deliberately exposes only compact refs
-    and lifecycle coordinates so proof bookkeeping does not crowd semantic
-    character context.
-    """
-
     source_ref: str = Field(min_length=1)
     scope: str = Field(min_length=1)
     content_hash: str = Field(min_length=64, max_length=64)
@@ -4378,7 +3975,6 @@ class _InteriorSourceInventoryItem(FrozenModel):
     predecessor_refs: tuple[str, ...] = ()
     conflict_refs: tuple[str, ...] = ()
     revision_refs: tuple[str, ...] = ()
-
     @model_validator(mode="after")
     def temporal_bounds_are_explicit_and_ordered(self) -> "_InteriorSourceInventoryItem":
         binding_identities = tuple(
@@ -4425,10 +4021,7 @@ class _InteriorSourceInventoryItem(FrozenModel):
         ):
             raise ValueError("character interior source validity window is inverted")
         return self
-
     def model_view(self) -> dict[str, object]:
-        """Compact semantic provenance; immutable hashes stay snapshot-private."""
-
         value: dict[str, object] = {
             "source_ref": self.source_ref,
             "scope": self.scope,
@@ -4456,8 +4049,6 @@ class _InteriorSourceInventoryItem(FrozenModel):
             if refs:
                 value[key] = list(refs)
         return value
-
-
 class _InteriorSourceAuthorityBinding(FrozenModel):
     source_kind: Literal[
         "committed_event",
@@ -4469,20 +4060,14 @@ class _InteriorSourceAuthorityBinding(FrozenModel):
     ref: str = Field(min_length=1, max_length=1_024)
     source_world_revision: int = Field(ge=0)
     immutable_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
-
 class _InteriorBinding(FrozenModel):
-    """One identity-bound Capsule coordinate, including explicit absence."""
-
     availability: Literal["available", "unavailable"]
     payload_json: str = "null"
     content_hash: str | None = Field(default=None, min_length=64, max_length=64)
     reason: str | None = Field(default=None, min_length=1, max_length=128)
-
     @property
     def value(self) -> object:
         return json.loads(self.payload_json)
-
     @model_validator(mode="after")
     def availability_matches_payload(self) -> "_InteriorBinding":
         value = json.loads(self.payload_json)
@@ -4494,7 +4079,6 @@ class _InteriorBinding(FrozenModel):
         elif value is not None or self.content_hash is not None or self.reason is None:
             raise ValueError("unavailable character interior binding is incomplete")
         return self
-
     @classmethod
     def available(cls, value: object) -> "_InteriorBinding":
         return cls(
@@ -4502,11 +4086,9 @@ class _InteriorBinding(FrozenModel):
             payload_json=_canonical_json(value),
             content_hash=_digest(value),
         )
-
     @classmethod
     def unavailable(cls, reason: str) -> "_InteriorBinding":
         return cls(availability="unavailable", reason=reason)
-
     def model_view(self) -> dict[str, object]:
         if self.availability == "unavailable":
             return {"availability": "unavailable"}
@@ -4514,16 +4096,7 @@ class _InteriorBinding(FrozenModel):
             "availability": "available",
             "value": self.value,
         }
-
-
 class _InteriorCapabilityManifest(FrozenModel):
-    """One source-bound ability/opportunity offered to the character.
-
-    The manifest describes what can be inspected or chosen.  It does not
-    prescribe whether the character should use the ability or which candidate
-    she should select.
-    """
-
     contract: Literal["character-interior-capability-manifest.1"] = (
         "character-interior-capability-manifest.1"
     )
@@ -4532,11 +4105,9 @@ class _InteriorCapabilityManifest(FrozenModel):
     payload_json: str = Field(min_length=2, max_length=262_144)
     payload_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     source_refs: tuple[str, ...] = Field(min_length=1, max_length=256)
-
     @property
     def payload(self) -> Mapping[str, object]:
         return _decoded_object(self.payload_json)
-
     @model_validator(mode="after")
     def payload_and_sources_are_bound(self) -> "_InteriorCapabilityManifest":
         value = json.loads(self.payload_json)
@@ -4550,7 +4121,6 @@ class _InteriorCapabilityManifest(FrozenModel):
         if any(not item for item in self.source_refs):
             raise ValueError("capability manifest source refs cannot be empty")
         return self
-
     def binding_value(self) -> dict[str, object]:
         return {
             "contract": self.contract,
@@ -4559,8 +4129,6 @@ class _InteriorCapabilityManifest(FrozenModel):
             "payload_hash": self.payload_hash,
             "source_refs": list(self.source_refs),
         }
-
-
 class _InteriorSubject(FrozenModel):
     inner_turn_ref: str = Field(min_length=1, max_length=512)
     world_id: str = Field(min_length=1, max_length=256)
@@ -4579,7 +4147,6 @@ class _InteriorSubject(FrozenModel):
     )
     capability_manifest: _InteriorCapabilityManifest | None = None
     context_note: str | None = Field(default=None, min_length=1, max_length=1_024)
-
     @field_validator("source_refs")
     @classmethod
     def subject_sources_are_unique(cls, value: tuple[str, ...]) -> tuple[str, ...]:
@@ -4588,33 +4155,20 @@ class _InteriorSubject(FrozenModel):
         if any(not item for item in value):
             raise ValueError("character interior subject source refs cannot be empty")
         return value
-
     @field_validator("context_note")
     @classmethod
     def optional_note_has_content(cls, value: str | None) -> str | None:
         if value is not None and not value.strip():
             raise ValueError("character interior context note must contain text")
         return value
-
-
 class InteriorStimulus(_InteriorSubject):
-    """One committed change the character may privately experience."""
-
     contract: Literal["character-interior-stimulus.1"] = "character-interior-stimulus.1"
     stimulus_ref: str = Field(min_length=1, max_length=512)
-
-
 class InteriorOpportunity(_InteriorSubject):
-    """One authorized chance for the character to decide what she wants to do."""
-
     contract: Literal["character-interior-opportunity.1"] = "character-interior-opportunity.1"
     opportunity_ref: str = Field(min_length=1, max_length=512)
     occasion: OccasionIdentity | None = None
-
-
 class _InteriorAuthorLineage(FrozenModel):
-    """Auditable identity of the exact role-author response, without its text."""
-
     contract: Literal["character-interior-author-lineage.1"] = "character-interior-author-lineage.1"
     model_id: str = Field(min_length=1, max_length=256)
     model_version: str = Field(min_length=1, max_length=256)
@@ -4623,17 +4177,12 @@ class _InteriorAuthorLineage(FrozenModel):
     response_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     attempt_ordinal: int = Field(ge=0, le=1)
     parent_model_call_id: str | None = Field(default=None, min_length=1, max_length=512)
-
     @model_validator(mode="after")
     def correction_parent_matches_attempt(self) -> "_InteriorAuthorLineage":
         if (self.attempt_ordinal == 1) != (self.parent_model_call_id is not None):
             raise ValueError("character author correction lineage is incomplete")
         return self
-
-
 class InnerLifeSnapshot(FrozenModel):
-    """Immutable projection of one actor at one complete ledger cursor."""
-
     contract: Literal["inner-life-snapshot.1"] = "inner-life-snapshot.1"
     snapshot_id: str = Field(min_length=1, max_length=128)
     snapshot_hash: str = Field(min_length=64, max_length=64)
@@ -4647,22 +4196,11 @@ class InnerLifeSnapshot(FrozenModel):
     facet_views: tuple[_InteriorFacet, ...] = Field(min_length=8, max_length=8)
     materials_json: str
     materials_hash: str = Field(min_length=64, max_length=64)
-    # Absent only on historical snapshots. New compilers pin the complete
-    # habit configuration separately from calendar and episode materials.
     routine_background: _RoutineBackground | None = None
-    # Private durable source selection; never rendered in model_view. Older
-    # snapshots omit this field and retain their historical byte/hash identity.
     life_source_origin: LifeSourceOrigin | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
-    # Live-only trusted retrieval capability carried between the core and its
-    # private Faculty. It is identity-bound but deliberately excluded from the
-    # provider view; the Faculty expands its verified audit into typed Context
-    # slices before the same role is called again.
     recall_trace_json: str | None = Field(default=None, exclude=True)
-    # Automatic retrieval is a candidate environment, not the character's
-    # selected Recall.  Keep its trusted live trace separate so provider and
-    # durable audit code cannot confuse seeing a candidate with choosing it.
     prefetch_trace_json: str | None = Field(default=None, exclude=True)
     source_refs: tuple[str, ...] = ()
     source_inventory: tuple[_InteriorSourceInventoryItem, ...] = ()
@@ -4672,15 +4210,12 @@ class InnerLifeSnapshot(FrozenModel):
     context_compiler: _InteriorBinding
     snapshot_compiler: _InteriorBinding
     truncation: _InteriorBinding
-
     @property
     def facets(self) -> Mapping[str, _InteriorFacet]:
         return MappingProxyType({item.name: item for item in self.facet_views})
-
     @property
     def materials(self) -> Mapping[str, object]:
         return _decoded_object(self.materials_json)
-
     def _identity_material(self) -> dict[str, object]:
         identity = {
             "contract": self.contract,
@@ -4716,7 +4251,6 @@ class InnerLifeSnapshot(FrozenModel):
         if self.life_source_origin is not None:
             identity["life_source_origin_sha256"] = self.life_source_origin.capsule_sha256
         return identity
-
     @model_validator(mode="after")
     def identity_and_inventory_are_complete(self) -> "InnerLifeSnapshot":
         if self.life_source_origin is not None:
@@ -4793,7 +4327,6 @@ class InnerLifeSnapshot(FrozenModel):
         if self.snapshot_id != f"inner-life-snapshot:sha256:{expected_hash}":
             raise ValueError("character interior snapshot identity is invalid")
         return self
-
     @classmethod
     def create(
         cls,
@@ -4857,15 +4390,12 @@ class InnerLifeSnapshot(FrozenModel):
             snapshot_hash=snapshot_hash,
             **common,
         )
-
     def model_view(
         self,
         *,
         visible_source_refs: frozenset[str] | None = None,
         include_lifecycle_states: bool = False,
     ) -> dict[str, object]:
-        """Return a deterministic provider view without minting another identity."""
-
         visible = (
             set(self.source_refs)
             if visible_source_refs is None
@@ -4981,39 +4511,23 @@ class InnerLifeSnapshot(FrozenModel):
             "snapshot_compiler": self.snapshot_compiler.model_view(),
             "truncation": self.truncation.model_view(),
         }
-
-
 class _InstantPrivateSelf(FrozenModel):
-    """Short model-authored stance for one Inner Turn, never a durable fact."""
-
     contract: Literal["instant-private-self.1"] = "instant-private-self.1"
     summary: str = Field(min_length=1, max_length=1_024)
     attended_source_refs: tuple[str, ...] = Field(default=(), max_length=32)
-
     @field_validator("summary")
     @classmethod
     def summary_has_content(cls, value: str) -> str:
         if not value.strip():
             raise ValueError("instant private self summary cannot be blank")
         return value
-
     @field_validator("attended_source_refs")
     @classmethod
     def attention_is_unique(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         if len(value) != len(set(value)):
             raise ValueError("instant private self attention refs must be unique")
         return value
-
-
 class _PrivateSelfLineage(FrozenModel):
-    """The valid private-self states on one Inner Turn.
-
-    A one-pass turn has one authored state which is both initial and final.  A
-    selective-Recall turn preserves the valid pre-Recall state and explicitly
-    relates the post-Recall state to that author call.  This is proposal audit,
-    not hidden reasoning and not a durable World fact.
-    """
-
     contract: Literal["private-self-lineage.1"] = "private-self-lineage.1"
     relation: Literal["single_pass", "selective_recall"]
     initial_private_self: _InstantPrivateSelf
@@ -5030,7 +4544,6 @@ class _PrivateSelfLineage(FrozenModel):
         min_length=1,
         max_length=512,
     )
-
     @model_validator(mode="after")
     def states_and_parent_match_relation(self) -> "_PrivateSelfLineage":
         if self.relation == "single_pass":
@@ -5046,7 +4559,6 @@ class _PrivateSelfLineage(FrozenModel):
             ):
                 raise ValueError("single-pass private self has an invalid lineage")
             return self
-
         if self.recall_query is None:
             raise ValueError("selective-Recall private self requires its query")
         initial_author = self.initial_author_lineage
@@ -5062,11 +4574,7 @@ class _PrivateSelfLineage(FrozenModel):
             ):
                 raise ValueError("selective Recall changed or reused its character author")
         return self
-
-
 class InnerTransition(FrozenModel):
-    """Sparse private effects proposed after experiencing one stimulus."""
-
     contract: Literal["character-inner-transition.1"] = "character-inner-transition.1"
     inner_turn_id: str = Field(min_length=1, max_length=128)
     stimulus_ref: str = Field(min_length=1, max_length=512)
@@ -5085,7 +4593,6 @@ class InnerTransition(FrozenModel):
         default=(), max_length=4
     )
     failure_code: str | None = Field(default=None, min_length=1, max_length=128)
-
     @model_validator(mode="after")
     def terminal_shape_matches_status(self) -> "InnerTransition":
         if self.status == "technical_failure":
@@ -5126,11 +4633,7 @@ class InnerTransition(FrozenModel):
         if len(self.attended_source_refs) != len(set(self.attended_source_refs)):
             raise ValueError("inner transition attention refs must be unique")
         return self
-
-
 class InnerDecision(FrozenModel):
-    """The character's decision, explicit silence, or a technical failure."""
-
     contract: Literal["character-inner-decision.1"] = "character-inner-decision.1"
     inner_turn_id: str = Field(min_length=1, max_length=128)
     opportunity_ref: str = Field(min_length=1, max_length=512)
@@ -5150,7 +4653,6 @@ class InnerDecision(FrozenModel):
         default=(), max_length=4
     )
     failure_code: str | None = Field(default=None, min_length=1, max_length=128)
-
     @model_validator(mode="after")
     def terminal_shape_matches_status(self) -> "InnerDecision":
         if self.status == "technical_failure":
@@ -5198,8 +4700,6 @@ class InnerDecision(FrozenModel):
         if len(self.attended_source_refs) != len(set(self.attended_source_refs)):
             raise ValueError("inner decision attention refs must be unique")
         return self
-
-
 __all__ = [
     "COMPILE_TIME_SOURCELESS_ALLOWLIST",
     "INNER_RETENTION_MATERIAL_KEY",

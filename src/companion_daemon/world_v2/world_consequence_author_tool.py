@@ -1,17 +1,8 @@
-"""Versioned transport for newly authored World.2 candidates, not new authority.
-
-The original messages remain the durable request carrier. Bind the exact tool
-wire into those messages before hashing/storing them; recovery continues to use
-the original stored messages and the unchanged canonical draft parser.
-"""
-
 from __future__ import annotations
-
 from copy import deepcopy
 from functools import lru_cache
 import hashlib
 import json
-
 from .character_interior.inbound_tool_contract import (
     _inline_refs,
     deepseek_strict_tool_schema,
@@ -20,8 +11,6 @@ from .character_interior.single_tool_transport import resolve_single_tool_transp
 from .character_interior.local_schema_references import factor_local_schema_references
 from .life_development_draft import ORDINARY_LIFE_PHOTO_PRIVACY, LifeDevelopmentNoOpDraft, _NARRATIVE_TAG
 from .life_development_output_schema import life_possibility_output_schema
-
-
 CONTRACT = "world-consequence-author-tool.5"
 TOOL_NAME = "author_world_consequence_v5"
 EVENT_CONTRACT = "world-consequence-author-tool.6"
@@ -40,19 +29,10 @@ _CONTRACTS = {
     COURSE_EVENT_CONTRACT: "author_world_consequence_v8",
     RELEASABLE_COURSE_EVENT_CONTRACT: "author_world_consequence_v9",
 }
-
-
 def supports_world_author_tools(provider: object) -> bool:
-    """One declared result schema is separate from its physical carrier.
-
-    Native and explicit JSON carriers retain that exact schema and full local
-    validation. Unknown providers retain their original JSON transport.
-    """
     origin = getattr(provider, "authority_origin", provider)
     return (getattr(origin, "supports_strict_tool_choice", False) is True
             or getattr(origin, "supports_single_tool_result", False) is True)
-
-
 def world_consequence_author_tool_contract(
     *, provider: object, contract_id: str = CONTRACT,
     closing_offset_seconds: int | None = None,
@@ -72,8 +52,6 @@ def world_consequence_author_tool_contract(
     elif event_detail_privacy_class is not None:
         raise ValueError("only the ordinary course tool takes source privacy")
     tool_name = _CONTRACTS[contract_id]
-    # Only the static schema is reusable. Provider mode is resolved anew on
-    # every invocation; callers receive an owned copy they may safely bind.
     tools = deepcopy(_static_author_tools(contract_id, closing_offset_seconds, event_detail_privacy_class,
                                           exact_now_timing))
     transport = resolve_single_tool_transport(
@@ -83,8 +61,6 @@ def world_consequence_author_tool_contract(
         identity={"contract_id": contract_id, "tool_name": tool_name},
     )
     return {"tools": tools, "tool_choice": transport.tool_choice}
-
-
 @lru_cache(maxsize=32)
 def _static_author_tools(contract_id: str, closing_offset_seconds: int | None = None,
                          event_detail_privacy_class: str | None = None,
@@ -115,9 +91,6 @@ def _static_author_tools(contract_id: str, closing_offset_seconds: int | None = 
     if contract_id in {"world-consequence-author-tool.4", CONTRACT, EVENT_CONTRACT, REQUIRED_EVENT_CONTRACT}:
         for kind in ("ProvisionalNpcDraft", "ProvisionalPlaceDraft"):
             propose["$defs"][kind]["properties"]["narrative_tags"]["items"]["pattern"] = _NARRATIVE_TAG.pattern
-    # The two branches have disjoint source_kind literals. Keep that exact
-    # union using the provider's supported anyOf, before its subset projection
-    # removes oneOf. This changes only this new tool's schema carrier.
     binding = propose["$defs"]["AuthorizedAttemptResult"]["properties"]["execution_binding"]
     binding["anyOf"] = binding.pop("oneOf")
     binding.pop("discriminator")
@@ -141,8 +114,6 @@ def _static_author_tools(contract_id: str, closing_offset_seconds: int | None = 
     }
     parameters = deepseek_strict_tool_schema(schema)
     if contract_id != "world-consequence-author-tool.1":
-        # Keep complete union branches for the native strict parser; reuse only
-        # exact repeated children, using the existing lossless $def factoring.
         parameters = factor_local_schema_references(parameters)
     tools = [{
         "type": "function",
@@ -160,37 +131,16 @@ def _static_author_tools(contract_id: str, closing_offset_seconds: int | None = 
         },
     }]
     return tools
-
-
 def _bind_nonempty_visual_environment(propose: dict[str, object]) -> None:
-    """Expose the canonical environment invariant in the supported tool dialect.
-
-    An absent environment is already nullable. When an object is supplied,
-    at least one of its canonical fields must carry text. Complete anyOf
-    branches survive the strict adapter without forcing a particular fact.
-    The older tool contracts deliberately retain their exact schema bytes.
-    """
     environment = propose["$defs"]["LifeDevelopmentVisualEnvironmentDraft"]
     fields = environment["properties"]
     branches = []
     for name, field in fields.items():
         text = next(item for item in field["anyOf"] if item.get("type") == "string")
-        # DeepSeek supports pattern but not minLength; this admits all
-        # nonempty text, including newlines, without selecting its meaning.
         text["pattern"] = r"[\s\S]"
         branches.append({"properties": {name: deepcopy(text)}, "required": [name]})
     environment["anyOf"] = branches
-
-
 def _located_visual_branches(propose: dict[str, object]) -> list[dict[str, object]]:
-    """Expose existing parser invariants without choosing location or privacy.
-
-    Location remains the author's choice. A located ordinary outcome requires
-    visual facts; withhold forbids them, and an unlocated proposal cannot claim
-    visual location. Equality with a chosen location, claim closure and privacy
-    ranks still belong to the unchanged canonical validator.
-    """
-
     branches = []
     for located in (False, True):
         branch = deepcopy(propose)
@@ -200,9 +150,6 @@ def _located_visual_branches(propose: dict[str, object]) -> list[dict[str, objec
                 next(item for item in fields[field]["anyOf"] if item.get("type") != "null")
                 if located else {"type": "null"}
             )
-        # These optional canonical fields are explicit nulls in the strict wire.
-        # Mark them required before projection, so the located branch cannot be
-        # widened back to nullable while completing branch envelopes.
         branch["required"] = list(dict.fromkeys([
             *branch["required"], "location_ref", "location_capability_ref",
         ]))
@@ -233,14 +180,10 @@ def _located_visual_branches(propose: dict[str, object]) -> list[dict[str, objec
         fields["outcomes"]["items"] = {"anyOf": outcomes}
         branches.append(branch)
     return branches
-
-
 def bind_world_consequence_author_tool(
     *, messages: list[dict[str, str]], tool_contract: dict[str, object],
     response_carrier: str | None = None,
 ) -> list[dict[str, str]]:
-    """Make a new request identity without rewriting any historical compiler."""
-
     user = json.loads(messages[1]["content"])
     if "world_author_wire" in user:
         raise ValueError("World author wire is already bound")
@@ -248,9 +191,6 @@ def bind_world_consequence_author_tool(
     if user["world_author_wire"]["contract"] in {"world-consequence-author-tool.4", CONTRACT, EVENT_CONTRACT, REQUIRED_EVENT_CONTRACT}:
         output = user.get("output_contract")
         if isinstance(output, dict) and isinstance(output.get("propose"), dict):
-            # The declared result schema carries every shape, enum and description.
-            # Retain the constraints omitted by the provider's strict subset;
-            # canonical parsing and semantic source review still run afterward.
             user["output_contract"] = {
                 "no_op": {"decision": "no_op"},
                 "propose": {
@@ -265,14 +205,10 @@ def bind_world_consequence_author_tool(
         {"role": messages[1]["role"], "content": json.dumps(user, ensure_ascii=False)},
         *messages[2:],
     ]
-
-
 def _host_constraints(schema):
-    """Keep scalar/cardinality limits lost by the native strict projection."""
     limits = {"minItems", "maxItems", "minLength", "maxLength", "minimum", "maximum",
               "exclusiveMinimum", "exclusiveMaximum", "uniqueItems", "multipleOf"}
     result = {}
-
     def visit(node, path):
         if not isinstance(node, dict):
             return
@@ -287,21 +223,11 @@ def _host_constraints(schema):
         for name in ("anyOf", "oneOf", "allOf", "prefixItems"):
             for index, child in enumerate(node.get(name, [])):
                 visit(child, path + "/" + name + "/" + str(index))
-
     visit(schema, "#")
     return result
-
-
 def recover_world_consequence_author_tool(
     *, messages: list[dict[str, str]], provider: object,
 ) -> dict[str, object]:
-    """Carry the original transport into same-author source correction.
-
-    Old requests without the marker retain JSON transport even when the current
-    provider supports tools. A marked request must match this exact tool wire;
-    never silently upgrade its schema or selection mode while reusing its pin.
-    """
-
     user = json.loads(messages[1]["content"])
     if "world_author_wire" not in user:
         if user.get("world_author_json_transport") == "json_object":
@@ -334,8 +260,6 @@ def recover_world_consequence_author_tool(
     ):
         raise ValueError("original World author tool transport identity changed")
     return contract
-
-
 def _wire_identity(
     tool_contract: dict[str, object], *, response_carrier: str | None = None,
 ) -> dict[str, object]:
@@ -361,6 +285,5 @@ def _wire_identity(
         "tool_choice": tool_contract["tool_choice"],
         "tool_contract_sha256": hashlib.sha256(encoded.encode("utf-8")).hexdigest(),
         "arguments_contract": arguments_contract,
-        # Omission retains the original paid wire and correction grammar.
         **({"response_carrier": response_carrier} if response_carrier else {}),
     }

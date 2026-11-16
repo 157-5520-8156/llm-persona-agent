@@ -1,15 +1,8 @@
-"""Closed authority for one live external-perception V2 delivery."""
-
 from __future__ import annotations
-
 from typing import Literal
-
 from pydantic import Field, model_validator
-
 from .external_perception_events import external_perception_value_hash
 from .schema_core import FrozenModel
-
-
 EXTERNAL_PERCEPTION_ACCEPTANCE_MANIFEST_VERSION = "external-perception-acceptance.1"
 EXTERNAL_PERCEPTION_ACCEPTANCE_POLICY_VERSION = "external-perception-acceptance-policy.1"
 EXTERNAL_PERCEPTION_ACCEPTANCE_POLICY_DIGEST = external_perception_value_hash(
@@ -26,15 +19,11 @@ EXTERNAL_PERCEPTION_ACCEPTANCE_POLICY_DIGEST = external_perception_value_hash(
         "downstream_wake": False,
     }
 )
-
-
 def canonical_external_perception_manifest_hash(value: dict[str, object]) -> str:
     material = dict(value)
     material.pop("manifest_hash", None)
     material.setdefault("manifest_version", EXTERNAL_PERCEPTION_ACCEPTANCE_MANIFEST_VERSION)
     return external_perception_value_hash(material)
-
-
 class ExternalPerceptionAcceptedEffect(FrozenModel):
     ordinal: int = Field(ge=0, le=24)
     role: Literal["model_result", "signal_snapshot", "external_perception"]
@@ -45,7 +34,6 @@ class ExternalPerceptionAcceptedEffect(FrozenModel):
         "ExternalPerceptionRecorded",
     ]
     payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
     @model_validator(mode="after")
     def role_matches_event(self) -> ExternalPerceptionAcceptedEffect:
         expected = {
@@ -56,8 +44,6 @@ class ExternalPerceptionAcceptedEffect(FrozenModel):
         if self.event_type != expected:
             raise ValueError("external perception effect role changed event type")
         return self
-
-
 class ExternalPerceptionAcceptanceManifest(FrozenModel):
     manifest_version: Literal["external-perception-acceptance.1"] = (
         EXTERNAL_PERCEPTION_ACCEPTANCE_MANIFEST_VERSION
@@ -73,7 +59,6 @@ class ExternalPerceptionAcceptanceManifest(FrozenModel):
     policy_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     effects: tuple[ExternalPerceptionAcceptedEffect, ...] = Field(min_length=3, max_length=25)
     manifest_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
     @model_validator(mode="after")
     def effects_and_self_hash_are_closed(self) -> ExternalPerceptionAcceptanceManifest:
         if tuple(item.ordinal for item in self.effects) != tuple(range(len(self.effects))):
@@ -91,8 +76,6 @@ class ExternalPerceptionAcceptanceManifest(FrozenModel):
         ):
             raise ValueError("external perception acceptance manifest hash is invalid")
         return self
-
-
 def build_external_perception_acceptance_manifest(
     **values: object,
 ) -> ExternalPerceptionAcceptanceManifest:
@@ -103,8 +86,6 @@ def build_external_perception_acceptance_manifest(
     }
     material["manifest_hash"] = canonical_external_perception_manifest_hash(material)
     return ExternalPerceptionAcceptanceManifest.model_validate(material, strict=True)
-
-
 __all__ = [
     "EXTERNAL_PERCEPTION_ACCEPTANCE_MANIFEST_VERSION",
     "EXTERNAL_PERCEPTION_ACCEPTANCE_POLICY_DIGEST",

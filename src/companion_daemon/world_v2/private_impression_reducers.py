@@ -1,25 +1,13 @@
-"""Pure reducer for source-bound, non-public private impressions."""
-
 from __future__ import annotations
-
 from datetime import datetime
-
 from .private_impression_events import PrivateImpressionAcceptedPayload
 from .schemas import AppraisalMeaningRef, AppraisalProjection, PrivateImpressionProjection
-
-
 def validate_private_impression_appraisals(
     appraisals: tuple[AppraisalProjection, ...],
     refs: tuple[AppraisalMeaningRef, ...],
     *,
     subject_ref: str,
 ) -> None:
-    """Require each readable interpretation to resolve to a still-known appraisal.
-
-    ``expired`` is allowed because clock expiry only leaves the unsettled set.
-    The reading itself remains; release/retain of an already-bound impression
-    is not amnesia and must not require the deadline to be unexecuted.
-    """
     for ref in refs:
         appraisal = next((item for item in appraisals if item.appraisal_id == ref.appraisal_id), None)
         if (
@@ -32,8 +20,6 @@ def validate_private_impression_appraisals(
             or not any(item.hypothesis_id == ref.hypothesis_id for item in appraisal.hypotheses)
         ):
             raise ValueError("private impression appraisal reference does not resolve")
-
-
 def accept_private_impression(
     impressions: tuple[PrivateImpressionProjection, ...],
     payload: PrivateImpressionAcceptedPayload,

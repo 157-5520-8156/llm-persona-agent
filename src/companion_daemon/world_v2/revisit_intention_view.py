@@ -1,34 +1,17 @@
-"""Deterministic view of one declared leftover she asked to return to.
-
-This is not a hope that he will reply.  It is a source-bound unfinished
-thought she authored on an accepted expression, with a wait she chose.
-The host may open one consider after that wait; it does not decide whether
-she speaks.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime, timedelta
 import hashlib
 import json
-
 from pydantic import Field
-
 from .context_capsule import InnerAdvisoryCandidate, InnerAdvisoryProjection
 from .schema_core import FrozenModel
-
-
 REVISIT_INTENTION_ADVISORY_VERSION = "revisit-intention-view.1"
 REVISIT_INTENTION_GRACE = timedelta(hours=1)
 _ANSWERABLE_RECEIPT_STATES = frozenset({"provider_accepted", "delivered"})
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 class DueUnfinishedRevisit(FrozenModel):
     plan_id: str = Field(min_length=1)
     thought: str = Field(min_length=1, max_length=160)
@@ -36,34 +19,18 @@ class DueUnfinishedRevisit(FrozenModel):
     expires_at: datetime
     receipt_event_id: str = Field(min_length=1)
     receipt_world_revision: int = Field(ge=1)
-
-
 def due_revisit_consideration_id(plan_id: str) -> str:
     return "consideration:social-initiative:revisit:" + _digest(plan_id)
-
-
 def due_thread_consideration_id(
     thread_id: str, *, schedule_event_ref: str | None = None
 ) -> str:
-    """Bind new opportunities to an accepted schedule; preserve legacy identities."""
-
     material = (
         thread_id
         if schedule_event_ref is None
         else {"thread_id": thread_id, "schedule_event_ref": schedule_event_ref}
     )
     return "consideration:social-initiative:due-thread:" + _digest(material)
-
-
 def thread_due_schedule_sources(projection, *, thread) -> tuple[str, ...]:
-    """Accepted transitions belonging to this exact uninterrupted due window.
-
-    A character-accepted changed window creates a new opportunity identity.
-    Updating importance or other material without changing that window does
-    not mint another consideration. Sources also let old entity-only process
-    identities consume exactly the schedule they actually considered.
-    """
-
     window = object()
     sources: list[str] = []
     for transition in sorted(
@@ -81,12 +48,8 @@ def thread_due_schedule_sources(projection, *, thread) -> tuple[str, ...]:
             window = accepted_window
         sources.append(transition.accepted_event_ref)
     return tuple(sources) if window == thread.values.due_window else ()
-
-
 def due_commitment_consideration_id(commitment_id: str) -> str:
     return "consideration:social-initiative:due-commitment:" + _digest(commitment_id)
-
-
 def _unfinished_revisits(projection, *, due_only: bool) -> list[DueUnfinishedRevisit]:
     logical_time = projection.logical_time
     if logical_time is None:
@@ -200,11 +163,7 @@ def _unfinished_revisits(projection, *, due_only: bool) -> list[DueUnfinishedRev
             )
         )
     return candidates
-
-
 def unfinished_revisits(projection, *, due_only: bool = True) -> tuple[DueUnfinishedRevisit, ...]:
-    """Read every eligible declared leftover without selecting its fate."""
-
     try:
         return tuple(
             sorted(
@@ -214,24 +173,16 @@ def unfinished_revisits(projection, *, due_only: bool = True) -> tuple[DueUnfini
         )
     except (TypeError, ValueError, AttributeError):
         return ()
-
-
 def due_unfinished_revisit(
     projection, *, source_plan_id: str | None = None
 ) -> DueUnfinishedRevisit | None:
-    """One exact due leftover, or the latest for an unanchored feeling view."""
-
     candidates = unfinished_revisits(projection)
     if source_plan_id is not None:
         return next((item for item in candidates if item.plan_id == source_plan_id), None)
     return max(
         candidates, key=lambda item: (item.receipt_world_revision, item.plan_id), default=None
     )
-
-
 def open_unfinished_revisit(projection) -> DueUnfinishedRevisit | None:
-    """Delivered leftover she can still read, including before its wait opens."""
-
     try:
         candidates = _unfinished_revisits(projection, due_only=False)
         if not candidates:
@@ -239,8 +190,6 @@ def open_unfinished_revisit(projection) -> DueUnfinishedRevisit | None:
         return max(candidates, key=lambda item: (item.receipt_world_revision, item.plan_id))
     except (TypeError, ValueError, AttributeError):
         return None
-
-
 def revisit_source_plan_id(projection, consideration_id: str) -> str | None:
     leftover = due_unfinished_revisit(projection)
     if leftover is not None and due_revisit_consideration_id(leftover.plan_id) == consideration_id:
@@ -253,8 +202,6 @@ def revisit_source_plan_id(projection, consideration_id: str) -> str | None:
         ),
         None,
     )
-
-
 def _revisit_summary(view: DueUnfinishedRevisit, *, logical_time) -> str:
     due = "its wait has opened" if logical_time >= view.not_before else "its wait has not opened yet"
     return (
@@ -262,8 +209,6 @@ def _revisit_summary(view: DueUnfinishedRevisit, *, logical_time) -> str:
         "This leftover stays even if he has spoken. "
         "Evidence only; she still decides."
     )[:256]
-
-
 def revisit_intention_advisory(
     view: DueUnfinishedRevisit,
     *,
@@ -303,14 +248,10 @@ def revisit_intention_advisory(
         expiry=logical_time + timedelta(days=1),
         producer_version=REVISIT_INTENTION_ADVISORY_VERSION,
     )
-
-
 def attach_open_revisit_advisory(
     context: dict[str, object],
     projection,
 ) -> dict[str, object]:
-    """Fold the leftover she asked to return to into Capsule materials, if any."""
-
     try:
         view = open_unfinished_revisit(projection)
         all_open = unfinished_revisits(projection, due_only=False)

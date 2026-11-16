@@ -1,12 +1,10 @@
 """Background producer for Private Impressions (CONTEXT.md).
-
 A Private Impression is "the companion's fallible, source-bound
 interpretation of a user, relationship, or event".  The typed authority
 (``private_impression_transition`` proposal family, ``PrivateImpressionAccepted``
 event, pure reducer, capsule ``private_impressions`` slice) has existed since
 the impression reducers landed; this module adds the missing *producer*
 vertical, following the interaction-fact worker's discipline:
-
 * a deterministic opener leaves at most one recoverable trigger per accepted
   appraisal (the anchor is the committed ``AppraisalAccepted`` event);
 * the unified Character Interior may *reflect on* already-accepted appraisal
@@ -18,9 +16,7 @@ vertical, following the interaction-fact worker's discipline:
   impression then reaches later turns only through the capsule's private
   slice (privacy class ``withhold``); it is never shown to the user.
 """
-
 from __future__ import annotations
-
 import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -33,10 +29,8 @@ from threading import Lock
 from typing import Any, Callable, Literal
 from weakref import WeakKeyDictionary
 from zoneinfo import ZoneInfo
-
 from pydantic import Field
 from pydantic_core import to_jsonable_python
-
 from .batch_invariants import private_impression_trigger_identity
 from .occasion import newly_accepted_head_refs
 from .companion_identity import CompanionIdentityFrame
@@ -95,8 +89,6 @@ from .schemas import (
     TriggerProcess,
     WorldEvent,
 )
-
-
 EXPIRY_CONDITIONS = (
     "until_appraisal_contradicted",
     "until_counter_evidence",
@@ -105,21 +97,7 @@ EXPIRY_CONDITIONS = (
 )
 PRIVATE_IMPRESSION_PURPOSE = "private_impression_reflection"
 _NON_ATTEMPT_TECHNICAL_FAILURES = frozenset({"required_tool_choice_unsupported"})
-
-# Bound the number of times one private-reflection trigger may be reclaimed
-# after its model output failed authority validation.  Lease expiry alone
-# would otherwise retry the same failing provider call forever, burning
-# unbounded tokens on a reflection that never succeeds; after this many
-# attempts the process is terminal. A fresh epoch requires new accepted
-# appraisal evidence; the opener does not re-derive the same source trigger.
 _PRIVATE_IMPRESSION_MAX_ATTEMPTS = 1
-
-# Conservative production defaults for the independent reflection farm.
-# The daily cap counts ledger farm *asks* (TriggerProcessCompleted with a
-# model outcome), not accepted impressions and not HTTP reselections of the
-# same ask.  Three asks a day at ~¥0.03 each stay inside a single-digit
-# weekly increment; four hours between asks and 30 minutes after his last
-# message keep the farm off the inbound hitch path.
 DEFAULT_PRIVATE_IMPRESSION_DAILY_MODEL_CALL_LIMIT = 3
 DEFAULT_PRIVATE_IMPRESSION_MIN_INTERVAL_SECONDS = 14_400
 DEFAULT_PRIVATE_IMPRESSION_IDLE_AFTER_USER_SECONDS = 1_800
@@ -127,19 +105,12 @@ _PAID_INBOUND_MODEL_CALL_PREFIX = "paid-inbound-impression:"
 _PAID_TURN_MODEL_ID_PREFIX = "paid-turn:"
 _PAID_RECOVERY_REJECTED = "private_impression_paid_retention_recovery_rejected"
 _PAID_RECOVERY_PREFIX_CHANGED = "private_impression_paid_retention_recovery_prefix_changed"
-
-
 class _PaidRetentionPrefixChanged(ValueError):
     """A historical partial write cannot reuse its old evaluation authority."""
-
 _PAID_RECOVERY_STORAGE_FAILED = "private_impression_paid_retention_recovery_storage_failed"
 _PAID_RECOVERY_SCAN_LIMIT = 64
-
-
 def _paid_recovery_now() -> datetime:
     return datetime.now(UTC)
-
-
 def _paid_retention_attempt_id(source_ref: str, model_result_ref: str) -> str:
     return "attempt:paid-inbound-impression:" + _digest(
         {"source_event": source_ref, "model_result_ref": model_result_ref}
@@ -165,14 +136,10 @@ CREATE TABLE IF NOT EXISTS world_v2_private_impression_gates (
 _LOG = logging.getLogger(__name__)
 _GATE_LOCK = Lock()
 _MEMORY_GATES: WeakKeyDictionary[object, list[dict[str, object]]] = WeakKeyDictionary()
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 def _paid_inbound_impression_lineage(
     *,
     inbound_model_result_ref: str,
@@ -181,8 +148,6 @@ def _paid_inbound_impression_lineage(
     draft: PrivateImpressionDraft,
     attempt_id: str,
 ) -> tuple[_InteriorAuthorLineage, RecordedCharacterInteriorTurnLineage, str]:
-    """Derive a 0-call reflection lineage parented to the paid inbound turn."""
-
     digest = _reflection_draft_digest(draft)
     parent = getattr(inbound_audit, "model_call_id", None) if inbound_audit is not None else None
     model_id = "paid-turn:inbound"
@@ -240,13 +205,7 @@ def _paid_inbound_impression_lineage(
         }
     )
     return lineage, interior, derived_ref
-
-
-
-
 class PrivateImpressionDraft(FrozenModel):
-    """One role-authored, non-factual reflection over accepted hypotheses."""
-
     decision: Literal["retain", "consolidate", "supersede", "release"] = "retain"
     predecessor_refs: tuple[str, ...] = ()
     source_refs: tuple[str, ...]
@@ -258,8 +217,6 @@ class PrivateImpressionDraft(FrozenModel):
         "until_relationship_stage_changes",
         "one_month_without_support",
     ]
-
-
 def _reflection_draft_digest(draft: PrivateImpressionDraft) -> str:
     return private_impression_reflection_value_digest(
         decision=draft.decision,
@@ -269,8 +226,6 @@ def _reflection_draft_digest(draft: PrivateImpressionDraft) -> str:
         confidence_bp=draft.confidence_bp,
         expiry_condition=draft.expiry_condition,
     )
-
-
 def compile_paid_private_impression_draft(
     *,
     reflection_summary: str,
@@ -295,15 +250,7 @@ def compile_paid_private_impression_draft(
         confidence_bp=bounded_confidence,
         expiry_condition="until_counter_evidence",
     )
-
-
 class PrivateImpressionDrainPolicy(FrozenModel):
-    """When the host may spend a provider call asking her to reflect.
-
-    The character still owns retain / no_change.  These numbers only bound
-    *whether the host pays to ask*, never what she answers.
-    """
-
     daily_model_call_limit: int = Field(
         default=DEFAULT_PRIVATE_IMPRESSION_DAILY_MODEL_CALL_LIMIT, ge=0, le=24
     )
@@ -314,15 +261,10 @@ class PrivateImpressionDrainPolicy(FrozenModel):
         default=DEFAULT_PRIVATE_IMPRESSION_IDLE_AFTER_USER_SECONDS, ge=0, le=86_400
     )
     local_timezone: str = "Asia/Shanghai"
-
     @property
     def allows_model_calls(self) -> bool:
         return self.daily_model_call_limit > 0
-
-
 class PrivateImpressionGateDecision(FrozenModel):
-    """One drain-tick decision: ask her, stay idle, or skip without a call."""
-
     action: Literal["ask", "idle", "skip"]
     reason: str | None = None
     daily_calls: int = 0
@@ -331,16 +273,11 @@ class PrivateImpressionGateDecision(FrozenModel):
     last_user_observation_at: datetime | None = None
     last_background_call_at: datetime | None = None
     local_timezone: str = "Asia/Shanghai"
-
-
 def private_impression_drain_policy_from_settings(
     settings: object | None = None,
 ) -> PrivateImpressionDrainPolicy:
-    """Build the drain policy from Settings / explicit host overrides."""
-
     if settings is None:
         from companion_daemon.config import Settings
-
         settings = Settings()
     timezone_name = str(getattr(settings, "local_timezone", None) or "Asia/Shanghai")
     return PrivateImpressionDrainPolicy(
@@ -367,27 +304,19 @@ def private_impression_drain_policy_from_settings(
         ),
         local_timezone=timezone_name,
     )
-
-
 def _local_zone(name: str) -> ZoneInfo:
     try:
         return ZoneInfo(name)
     except Exception:
         return ZoneInfo("Asia/Shanghai")
-
-
 def _as_utc(moment: datetime) -> datetime:
     if moment.tzinfo is None:
         return moment.replace(tzinfo=UTC)
     return moment.astimezone(UTC)
-
-
 def _local_day(moment: datetime, timezone_name: str) -> str:
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=UTC)
     return moment.astimezone(_local_zone(timezone_name)).date().isoformat()
-
-
 def _ledger_sqlite_path(ledger: object) -> Path | None:
     path = getattr(ledger, "_database_path", None)
     if isinstance(path, Path):
@@ -395,17 +324,7 @@ def _ledger_sqlite_path(ledger: object) -> Path | None:
     if isinstance(path, str) and path:
         return Path(path)
     return None
-
-
 def _memory_gate_rows(ledger: object) -> list[dict[str, object]]:
-    """Per-ledger skip rows for in-memory ledgers.
-
-    Object identity is the key.  A process-global ``id(ledger)`` map used to
-    leak another test's daily_cap / min_interval rows after GC reused the
-    integer.  WeakKeyDictionary holds live ledgers; objects that cannot be
-    weakly referenced carry their own list.
-    """
-
     try:
         return _MEMORY_GATES.setdefault(ledger, [])
     except TypeError:
@@ -414,16 +333,7 @@ def _memory_gate_rows(ledger: object) -> list[dict[str, object]]:
             rows = []
             object.__setattr__(ledger, "_world_v2_private_impression_gate_rows", rows)
         return rows
-
-
 def _farm_process_asked_the_model(process) -> bool:
-    """True when this farm trigger spent a provider call and then completed.
-
-    Replay / ignored / expired complete without calling her.  Technical
-    failures that never complete are not counted until a later drain
-    terminals them.  The paid inbound hitch does not open a farm trigger.
-    """
-
     if getattr(process, "process_kind", None) != "private_impression_deliberation":
         return False
     if getattr(process, "state", None) != "terminal":
@@ -437,8 +347,6 @@ def _farm_process_asked_the_model(process) -> bool:
     if ":accepted:" in outcome:
         return True
     return outcome.endswith(":no-change")
-
-
 def _farm_completion_attempt_id(process) -> str:
     lease = getattr(process, "claim_lease", None)
     if lease is not None and getattr(lease, "attempt_id", None):
@@ -447,8 +355,6 @@ def _farm_completion_attempt_id(process) -> str:
     if attempt_ids:
         return str(attempt_ids[-1])
     return ""
-
-
 def _completion_moment(event) -> datetime | None:
     payload = event.payload() if hasattr(event, "payload") else {}
     if not isinstance(payload, dict):
@@ -463,21 +369,17 @@ def _completion_moment(event) -> datetime | None:
             pass
     moment = getattr(event, "logical_time", None)
     return moment if isinstance(moment, datetime) else None
-
-
 def _background_private_impression_calls(
     projection,
     ledger: object | None = None,
 ) -> tuple[tuple[datetime, str], ...]:
     """Ledger-auditable background asks, timed at drain completion.
-
     ``TriggerProcessCompleted`` is a deliberation event, so it never appears
     in ``committed_world_event_refs``.  ``ModelResultRecorded`` copies the
     source ``AppraisalAccepted`` logical time, which can be hours old on a
     quiet farm tick.  ``completed_at`` on the completion event is the drain
     clock, which is what interval and the local-day cap must use.
     """
-
     lookup = getattr(ledger, "find_trigger_completion", None) if ledger is not None else None
     found: list[tuple[datetime, str]] = []
     for process in getattr(projection, "trigger_processes", ()):
@@ -493,11 +395,8 @@ def _background_private_impression_calls(
         found.append((moment, trigger_id))
     found.sort(key=lambda item: (item[0], item[1]))
     return tuple(found)
-
-
 def last_user_observation_at(projection) -> datetime | None:
     """Authoritative time of his last inbound ObservationRecorded."""
-
     latest: datetime | None = None
     for ref in getattr(projection, "committed_world_event_refs", ()):
         if getattr(ref, "event_type", None) != "ObservationRecorded":
@@ -508,8 +407,6 @@ def last_user_observation_at(projection) -> datetime | None:
         if latest is None or moment > latest:
             latest = moment
     return latest
-
-
 def pending_private_impression_trigger_id(projection) -> str:
     pending = [
         item
@@ -520,24 +417,12 @@ def pending_private_impression_trigger_id(projection) -> str:
         return ""
     pending.sort(key=lambda item: item.trigger_id)
     return pending[0].trigger_id
-
-
 def evaluate_private_impression_drain_gate(
     projection,
     *,
     policy: PrivateImpressionDrainPolicy,
     ledger: object | None = None,
 ) -> PrivateImpressionGateDecision:
-    """Decide whether this drain tick may spend a provider call.
-
-    Skip reasons are host gates, not character decisions.  ``no_change`` after
-    a call is recorded on the ledger by the existing completion path.
-    Interval and daily cap count farm ``TriggerProcessCompleted`` events whose
-    outcome is ``:accepted:`` or ``:no-change``, using ``completed_at`` (the
-    drain clock) rather than the source appraisal's logical time.  One farm
-    ask is one slot, not one HTTP reselection.
-    """
-
     if not policy.allows_model_calls:
         return PrivateImpressionGateDecision(
             action="skip",
@@ -607,11 +492,7 @@ def evaluate_private_impression_drain_gate(
         last_background_call_at=last_call_at,
         local_timezone=policy.local_timezone,
     )
-
-
 def recorded_private_impression_gates(ledger: object) -> tuple[dict[str, object], ...]:
-    """Return skip rows from the sqlite side table or the in-memory fallback."""
-
     path = _ledger_sqlite_path(ledger)
     if path is not None:
         try:
@@ -626,20 +507,12 @@ def recorded_private_impression_gates(ledger: object) -> tuple[dict[str, object]
         except sqlite3.Error:
             pass
     return tuple(_memory_gate_rows(ledger))
-
-
 def record_private_impression_gate(
     ledger: object,
     decision: PrivateImpressionGateDecision,
     *,
     now: datetime | None = None,
 ) -> bool:
-    """Persist one skip.  Returns True when this exact skip is new today.
-
-    Repeated drain ticks with the same (day, trigger, reason) stay silent so
-    the scheduler cannot flood logs.  Never records ``ask`` or ``idle``.
-    """
-
     if decision.action != "skip" or decision.reason not in _GATE_REASONS:
         return False
     world_id = str(getattr(ledger, "world_id", "") or "")
@@ -707,11 +580,7 @@ def record_private_impression_gate(
             decision.daily_limit,
         )
     return inserted
-
-
 class PrivateImpressionReflectionSource(FrozenModel):
-    """One source-bound item in the pinned private reflection capsule."""
-
     source_ref: str = Field(min_length=1, max_length=512)
     source_kind: Literal[
         "appraisal",
@@ -723,11 +592,7 @@ class PrivateImpressionReflectionSource(FrozenModel):
     ]
     authority_event_ref: str = Field(min_length=1, max_length=512)
     value_json: str = Field(min_length=2, max_length=8_192)
-
-
 class PrivateImpressionReflectionCapsule(FrozenModel):
-    """Cursor-pinned, multi-layer context offered to the role model."""
-
     capsule_id: str = Field(pattern=r"^[0-9a-f]{64}$")
     world_id: str = Field(min_length=1)
     world_revision: int = Field(ge=0)
@@ -741,14 +606,6 @@ class PrivateImpressionReflectionCapsule(FrozenModel):
         min_length=1,
         max_length=48,
     )
-
-
-
-
-
-
-
-
 def _materialize_draft(
     raw: str,
     *,
@@ -779,11 +636,6 @@ def _materialize_draft(
         and 0.0 <= confidence <= 1.0
     ):
         confidence = round(confidence * 10_000)
-    # Map any short capability tokens ("s0", "s1", ...) back to the real
-    # source refs.  The capability offers short tokens so any provider can
-    # select a source without echoing a very long hash; the mapping here is
-    # deterministic from capsule source order and idempotent (real refs are
-    # not keys of the map).
     short_token_map = {
         f"s{index}": item.source_ref
         for index, item in enumerate(capsule.sources)
@@ -836,8 +688,6 @@ def _materialize_draft(
         or expiry not in EXPIRY_CONDITIONS
     ):
         raise ValueError("private impression fields are invalid or not appraisal-grounded")
-    # Preserve capsule source order so proposal identity is deterministic
-    # across retries and provider output ordering cannot alter replay.
     ordered = tuple(
         item.source_ref for item in capsule.sources if item.source_ref in set(source_refs)
     )
@@ -852,8 +702,6 @@ def _materialize_draft(
         confidence_bp=confidence,
         expiry_condition=expiry,  # type: ignore[arg-type]
     )
-
-
 def compile_private_impression_reflection_capsule(
     *,
     projection: Any,
@@ -864,14 +712,11 @@ def compile_private_impression_reflection_capsule(
     life_content_store: ImmutableLifeContentStore | None = None,
     companion_actor_ref: str | None = None,
 ) -> PrivateImpressionReflectionCapsule:
-    """Compile bounded layered context without granting it mutation authority."""
-
     cursor = _cursor(projection)
     logical_time = projection.logical_time
     if logical_time is None:
         raise ValueError("private impression reflection requires authoritative time")
     sources: list[PrivateImpressionReflectionSource] = []
-
     def add(
         *,
         source_ref: str,
@@ -889,7 +734,6 @@ def compile_private_impression_reflection_capsule(
                 value_json=canonical_json(to_jsonable_python(value)),
             )
         )
-
     related_appraisals = [
         item
         for item in projection.appraisals
@@ -923,7 +767,6 @@ def compile_private_impression_reflection_capsule(
                     "accepted_transition_id": item.origin.transition_id,
                 },
             )
-
     core = projection.character_core
     if core is not None and core.origin is not None:
         add(
@@ -935,7 +778,6 @@ def compile_private_impression_reflection_capsule(
                 "values": core.values.model_dump(mode="json"),
             },
         )
-
     for relationship in reversed(projection.relationship_states):
         if relationship.subject_ref != appraisal.subject_ref or relationship.origin is None:
             continue
@@ -954,7 +796,6 @@ def compile_private_impression_reflection_capsule(
             },
         )
         break
-
     appraisal_ids = {item.appraisal_id for item in related_appraisals}
     affect = [
         item
@@ -984,7 +825,6 @@ def compile_private_impression_reflection_capsule(
                 "updated_at": episode.updated_at,
             },
         )
-
     experiences = [
         item
         for item in projection.experiences
@@ -994,10 +834,6 @@ def compile_private_impression_reflection_capsule(
     for experience in reversed(experiences):
         if getattr(experience, "authority_contract_version", None) == "experience.2":
             from .life_content_reading import read_character_life_experience_content
-
-            # The legacy raw-text callback cannot prove a composite's World
-            # descriptor/body. New material needs the installed exact reader;
-            # missing ports or sources never fall back to flattened prose.
             if life_content_store is None or companion_actor_ref is None:
                 raise ValueError("private reflection requires the exact composite source reader")
             reading = read_character_life_experience_content(
@@ -1031,7 +867,6 @@ def compile_private_impression_reflection_capsule(
                 "participant_refs": experience.values.participant_refs,
             },
         )
-
     impressions = [
         item
         for item in projection.private_impressions
@@ -1053,7 +888,6 @@ def compile_private_impression_reflection_capsule(
                 "interpretation_refs": impression.interpretation_refs,
             },
         )
-
     offered = offered_private_impression_reflection_bindings(
         projection,
         appraisal=appraisal,
@@ -1062,7 +896,6 @@ def compile_private_impression_reflection_capsule(
     if any(item.source_ref not in by_ref for item in offered):
         raise ValueError("private impression source manifest is incomplete")
     sources = [by_ref[item.source_ref] for item in offered]
-
     material = {
         "world_id": world_id,
         "world_revision": cursor.world_revision,
@@ -1086,18 +919,14 @@ def compile_private_impression_reflection_capsule(
         identity_frame=identity_frame,
         sources=tuple(sources),
     )
-
-
 def private_impression_opportunity(projection) -> tuple[str, str] | None:
     """Open at most one impression trigger for one uninterpreted appraisal.
-
     G7 still wins when the head event is an eligible ``AppraisalAccepted``.
     Production inbound batches bury that event behind later receipts, so the
     farm also accepts the newest active uninterpreted appraisal that does not
     already have a trigger.  That is still one identity per appraisal and one
     open per ``open_once`` — not a historical sweep.
     """
-
     if projection.logical_time is None:
         return None
     if pending_private_impression_trigger_id(projection):
@@ -1109,14 +938,11 @@ def private_impression_opportunity(projection) -> tuple[str, str] | None:
     }
     existing_triggers = {item.trigger_id for item in projection.trigger_processes}
     paid_choices: dict[str, bool] = {}
-
     def already_authored_paid_retention(change_id: str | None) -> bool:
         if change_id is None:
             return False
         if change_id in paid_choices:
             return paid_choices[change_id]
-        # Resolve only the otherwise eligible candidate's accepted change.
-        # Quiet ticks and already interpreted sources never parse old prose.
         for audit in reversed(getattr(projection, "proposal_audits", ())):
             proposal = json.loads(audit.proposal_json)
             if any(change.get("kind") == "appraisal_transition"
@@ -1127,7 +953,6 @@ def private_impression_opportunity(projection) -> tuple[str, str] | None:
                 return paid_choices[change_id]
         paid_choices[change_id] = False
         return False
-
     def eligible(appraisal: object) -> str | None:
         origin = getattr(appraisal, "origin", None)
         source_ref = getattr(origin, "accepted_event_ref", None)
@@ -1140,20 +965,15 @@ def private_impression_opportunity(projection) -> tuple[str, str] | None:
         trigger_id = private_impression_trigger_identity(projection.world_id, source_ref)
         if trigger_id in existing_triggers:
             return None
-        # Match exact emitted identities only for the candidate under review;
-        # finding the newest opportunity does not require every old hypothesis.
         if interpretation_refs and any(
             f"appraisal:{appraisal.appraisal_id}:{hypothesis.hypothesis_id}"
             in interpretation_refs
             for hypothesis in appraisal.hypotheses
         ):
             return None
-        # Its paid choice may still be pending or technically rejected. That
-        # does not authorize a new semantic ask on this same accepted reading.
         if already_authored_paid_retention(getattr(origin, "change_id", None)):
             return None
         return source_ref
-
     head_refs = newly_accepted_head_refs(
         projection.committed_world_event_refs,
         event_type="AppraisalAccepted",
@@ -1218,11 +1038,7 @@ def private_impression_opportunity(projection) -> tuple[str, str] | None:
             source_ref,
         )
     return None
-
-
 class PrivateImpressionTriggerOpener:
-    """Commit at most one ``TriggerProcessOpened`` per accepted appraisal."""
-
     def __init__(
         self,
         *,
@@ -1235,7 +1051,6 @@ class PrivateImpressionTriggerOpener:
         self._ledger = ledger
         self._owner_id = owner_id
         self._source = source
-
     async def open_once(self) -> str | None:
         projection = await _project(self._ledger)
         opportunity = private_impression_opportunity(projection)
@@ -1283,8 +1098,6 @@ class PrivateImpressionTriggerOpener:
             commit_id="commit:private-impression:opened:" + _digest(trigger_id),
         )
         return trigger_id
-
-
 class PrivateImpressionRunResult(FrozenModel):
     trigger_id: str
     status: Literal["idle", "owned_elsewhere", "processed"]
@@ -1295,14 +1108,11 @@ class PrivateImpressionRunResult(FrozenModel):
     source_refs: tuple[str, ...] = ()
     epoch: str | None = None
     contract_version: str | None = None
-
-
 @dataclass(frozen=True, slots=True)
 class _PrivateImpressionLocatedSource:
     process: TriggerProcess
     source_event: WorldEvent
     policy: CausalOpportunityPolicy
-
     @property
     def route_source(self) -> CausalOpportunitySource:
         return CausalOpportunitySource(
@@ -1313,15 +1123,11 @@ class _PrivateImpressionLocatedSource:
             logical_time=self.source_event.logical_time,
             policy=self.policy,
         )
-
-
 @dataclass(frozen=True, slots=True)
 class _PrivateImpressionOpportunityBatch:
     processes: tuple[TriggerProcess, ...]
     source_events: tuple[WorldEvent, ...]
     identity: CausalOpportunityIdentity
-
-
 def _private_impression_opportunity_identity(
     *,
     world_id: str,
@@ -1349,8 +1155,6 @@ def _private_impression_opportunity_identity(
         epoch=epoch or canonical_refs[0],
         policy=selected_policy,
     )
-
-
 def _private_impression_capability(
     capsule: PrivateImpressionReflectionCapsule,
     *,
@@ -1381,13 +1185,6 @@ def _private_impression_capability(
         and json.loads(item.value_json).get("appraisal_id")
         == capsule.anchor_appraisal_id
     ]
-    # The model must select exact source hypotheses.  The real source refs are
-    # very long (compiled appraisal hashes), and asking a provider to echo one
-    # verbatim is a reliable way to fail validation on any model.  Instead we
-    # hand the model short, position-stable tokens ("s0", "s1", ...) and map
-    # them back to the real refs at the validation boundary.  The map is
-    # derived deterministically from capsule source order, so proposal
-    # identity is stable across retries and provider output ordering.
     short_tokens = [f"s{index}" for index in range(len(capsule.sources))]
     existing_impression_short_tokens = [
         token
@@ -1410,11 +1207,6 @@ def _private_impression_capability(
             for index, item in enumerate(capsule.sources)
         ],
         "short_tokens": short_tokens,
-        # Predecessors are a narrower role-owned choice than the offered
-        # evidence set: only existing private impressions may be retired or
-        # consolidated.  Keep that distinction in the provider contract so a
-        # structurally valid tool call cannot select an appraisal/affect token
-        # and wait for the host to reject it later.
         "existing_impression_short_tokens": existing_impression_short_tokens,
         "token_map": token_map,
         "anchor_source_refs": anchor_source_refs,
@@ -1470,11 +1262,7 @@ def _private_impression_capability(
             dict.fromkeys(item.authority_event_ref for item in capsule.sources)
         ),
     )
-
-
 class PrivateImpressionTriggerRuntime:
-    """Drain one claimed-or-open ``private_impression_deliberation`` trigger."""
-
     def __init__(
         self,
         *,
@@ -1521,8 +1309,6 @@ class PrivateImpressionTriggerRuntime:
             contract_version=CAUSAL_OPPORTUNITY_CONTRACT_VERSION,
         )
         self._source = source
-        # These are accelerators over immutable ledger records, never a second
-        # source of work. A fresh runtime rebuilds them without a provider call.
         self._paid_proposal_count = 0
         self._paid_unscanned_ranges: list[tuple[int, int]] = []
         self._paid_finished: set[str] = set()
@@ -1531,14 +1317,7 @@ class PrivateImpressionTriggerRuntime:
         self._paid_model_audit_count = 0
         self._paid_failure_index: dict[str, list[tuple[str, str]]] = {}
         self._paid_accepted_source_cache: dict[str, str] = {}
-
     async def recover_paid_once(self) -> PrivateImpressionRunResult:
-        """Finish one persisted paid choice before any independent model gate.
-
-        The paid DecisionProposal itself is the outbox. No separate enqueue
-        write can be lost after the visible turn commits or during shutdown.
-        Old and newly appended audits are scanned incrementally, newest first.
-        """
         projection = await _project(self._ledger)
         count = len(projection.proposal_audits)
         if count > self._paid_proposal_count:
@@ -1557,8 +1336,6 @@ class PrivateImpressionTriggerRuntime:
                 if state.get("keep_impression") is True and isinstance(summary, str) and summary.strip():
                     self._paid_pending[audit.model_result_ref] = (audit.trigger_ref, summary)
             remaining -= stop - batch_start
-        # Model results are append-only. Index each new paid technical result
-        # once instead of reparsing the entire history for every pending item.
         for audit in projection.model_result_audits[self._paid_model_audit_count:]:
             if not audit.attempt_id.startswith("attempt:paid-inbound-impression:"):
                 continue
@@ -1594,18 +1371,11 @@ class PrivateImpressionTriggerRuntime:
                     )
                     retry_after = max(retry_after or durable_due, durable_due)
             if retry_after is not None and now < retry_after:
-                # Round-robin infrastructure work; one delayed write must not
-                # starve another paid result behind it.
                 self._paid_pending[model_ref] = self._paid_pending.pop(model_ref)
                 continue
             source = await _lookup(self._ledger, source_ref)
             if source is None:
-                # Proposal audit authority already guarantees this immutable
-                # event. Missing physical storage must not become role silence.
                 raise ValueError("paid retention recovery source is unavailable")
-            # A paid audit can become visible before the same turn's typed
-            # appraisal transaction lands. It remains pending across that cut;
-            # absence at this instant is not a final authority rejection.
             if await self._paid_appraisal_authority(
                 projection=projection, model_result_ref=model_ref,
                 source_event=source[0], reflection_summary=summary,
@@ -1638,8 +1408,6 @@ class PrivateImpressionTriggerRuntime:
                     model_ref,
                     exc_info=True,
                 )
-                # Backoff uses host time because paid storage recovery must not
-                # require advancing the pinned World's clock to become due.
                 self._paid_retry_after[model_ref] = now + timedelta(
                     seconds=min(3600, 60 * 2 ** min(len(failures), 6))
                 )
@@ -1661,7 +1429,6 @@ class PrivateImpressionTriggerRuntime:
                     trigger_id=source_ref, status="processed", work_status="accepted",
                 )
         return PrivateImpressionRunResult(trigger_id="", status="idle")
-
     async def record_paid_inbound(
         self,
         *,
@@ -1670,13 +1437,6 @@ class PrivateImpressionTriggerRuntime:
         model_result_ref: str,
         source_event: WorldEvent,
     ) -> str | None:
-        """Keep a hitchhiked impression only when she explicitly asked to retain it.
-
-        This writes the existing reflection audit and typed acceptance. It does
-        not call a model: the paid inbound turn already produced the keep
-        decision, and the audit is a deterministic ledger attestation.
-        """
-
         if keep_impression is not True:
             return None
         projection = await _project(self._ledger)
@@ -1692,8 +1452,6 @@ class PrivateImpressionTriggerRuntime:
             )
             raise ValueError(failure_code)
         appraisal, accepted, inbound = bound
-        # A paid turn authored this appraisal. Other old readings in the
-        # reflection capsule are context, not sources selected by this turn.
         offered = tuple(
             f"appraisal:{appraisal.appraisal_id}:{item.hypothesis_id}"
             for item in appraisal.hypotheses
@@ -1747,9 +1505,6 @@ class PrivateImpressionTriggerRuntime:
             matched_ref for matched_ref in candidate_derived_refs if matched_ref in audit_refs
         )
         if matched_audit_refs:
-            # Accepted proposals leave the pending projection. Read immutable
-            # acceptance history only on recovery, including later-released
-            # impressions, rather than authoring the same decision again.
             accepted_ref = await self._accepted_paid_impression(projection, matched_audit_refs)
             if accepted_ref is not None:
                 self._paid_finished.add(model_result_ref)
@@ -1800,9 +1555,6 @@ class PrivateImpressionTriggerRuntime:
             if existing_audit is not None:
                 target_ref = existing_audit.model_result_ref
                 target_draft, target_lineage, target_interior_lineage = entries_by_ref[target_ref]
-                # The reflection audit and semantic proposal were one atomic
-                # deliberation-only commit. Rebuild its *original* capsule;
-                # extra technical audits must not silently replace that pin.
                 located = await _lookup(self._ledger, existing_audit.event_ref)
                 if located is None or len(located[1].event_ids) != 2:
                     raise ValueError("paid retention reflection audit commit is unavailable")
@@ -1838,9 +1590,6 @@ class PrivateImpressionTriggerRuntime:
             self._paid_finished.add(model_result_ref)
             return accepted_ref
         except Exception:
-            # The commit may have succeeded before its acknowledgement was
-            # lost, or a concurrent recovery may already be the CAS winner.
-            # Resolve that uncertainty from immutable effect authority first.
             current = await _project(self._ledger)
             accepted_ref = await self._accepted_paid_impression(current, candidate_derived_refs)
             if accepted_ref is not None:
@@ -1851,7 +1600,6 @@ class PrivateImpressionTriggerRuntime:
                 failure_code="private_impression_paid_retention_acceptance_failed",
             )
             raise
-
     async def _accepted_paid_impression(
         self,
         projection,
@@ -1878,16 +1626,9 @@ class PrivateImpressionTriggerRuntime:
             if source_mr in targets:
                 return ref.event_id
         return None
-
     async def _paid_appraisal_authority(
         self, *, projection, model_result_ref, source_event, reflection_summary,
     ):
-        """Prove the accepted reading came from this exact paid decision.
-
-        Paid retention has no capability for selecting older appraisals. That
-        remains the explicit, source-selecting private reflection contract.
-        """
-
         inbound = next((item for item in projection.model_result_audits
                         if item.model_result_ref == model_result_ref), None)
         audits = tuple(item for item in projection.proposal_audits
@@ -1934,7 +1675,6 @@ class PrivateImpressionTriggerRuntime:
                 continue
             candidates.append((appraisal, accepted, inbound))
         return candidates[0] if len(candidates) == 1 else None
-
     def _route_groups(
         self,
         located_sources: tuple[_PrivateImpressionLocatedSource, ...],
@@ -1949,18 +1689,11 @@ class PrivateImpressionTriggerRuntime:
                 tuple(item.route_source for item in located_sources)
             )
         )
-
     async def advance_due_once(self) -> PrivateImpressionRunResult:
-        """Route one due private-impression opportunity through this seam."""
-
         result = await self._drain_one_impl()
         return await self._attach_opportunity_lineage(result)
-
     async def drain_one(self) -> PrivateImpressionRunResult:
-        """Compatibility entry point for replay/tests; production uses ``advance_due_once``."""
-
         return await self.advance_due_once()
-
     async def _drain_one_impl(self) -> PrivateImpressionRunResult:
         projection = await _project(self._ledger)
         pending = tuple(
@@ -1988,7 +1721,6 @@ class PrivateImpressionTriggerRuntime:
             )
         }
         source_event = source_events_by_trigger[process.trigger_id]
-
         def result(
             *,
             work_status: str | None = None,
@@ -2003,7 +1735,6 @@ class PrivateImpressionTriggerRuntime:
                 epoch=opportunity_identity.epoch,
                 contract_version=opportunity_identity.contract_version,
             )
-
         active_processes: list[TriggerProcess] = []
         for candidate in batch.processes:
             current_projection = await _project(self._ledger)
@@ -2140,11 +1871,6 @@ class PrivateImpressionTriggerRuntime:
         )
         if transition.status == "technical_failure":
             failure_code = transition.failure_code or "interior_technical_failure"
-            # No provider/model result exists when the required tool is not
-            # supported. Keep the typed technical outcome and retry lease, but
-            # do not manufacture a ModelResultRecorded audit that pollutes an
-            # unrelated replay sequence. CharacterInterior topology health is
-            # the authority for this preflight qualification failure.
             if failure_code not in _NON_ATTEMPT_TECHNICAL_FAILURES:
                 await self._record_technical_failure(
                     process=active,
@@ -2172,8 +1898,6 @@ class PrivateImpressionTriggerRuntime:
             )
             return result(work_status="no_change")
         if len(transition.proposal_refs) != 1:
-            # A transitioned result without exactly one accepted typed
-            # proposal is an authority failure, never model no-change.
             await self._record_technical_failure(
                 process=active,
                 source_event=source_event,
@@ -2187,7 +1911,6 @@ class PrivateImpressionTriggerRuntime:
             outcome_ref=f"outcome:{process.trigger_id}:accepted:{accepted_ref}",
         )
         return result(work_status="accepted")
-
     async def _opportunity_batch(
         self,
         *,
@@ -2237,7 +1960,6 @@ class PrivateImpressionTriggerRuntime:
             source_events=tuple(item.source_event for item in selected),
             identity=identity,
         )
-
     async def _complete_opportunity_processes(
         self,
         *,
@@ -2246,8 +1968,6 @@ class PrivateImpressionTriggerRuntime:
         outcome_ref: str,
         model_result_audit: ModelResultRecordedPayload | None = None,
     ) -> None:
-        """Terminalize every claimed appraisal source exactly once."""
-
         for process in processes:
             current = await _project(self._ledger)
             current_process = next(
@@ -2262,7 +1982,6 @@ class PrivateImpressionTriggerRuntime:
                 outcome_ref=outcome_ref,
                 model_result_audit=model_result_audit if process is processes[0] else None,
             )
-
     def _durable_opportunity_identity(
         self,
         projection,
@@ -2316,7 +2035,6 @@ class PrivateImpressionTriggerRuntime:
         if len(identities) != 1:
             return None
         return next(iter(identities.values()))
-
     def _health_opportunity_identities(
         self,
         projection,
@@ -2365,7 +2083,6 @@ class PrivateImpressionTriggerRuntime:
                 for item in group:
                     identities[item.process.trigger_id] = identity
         return identities
-
     async def _attach_opportunity_lineage(
         self,
         result: PrivateImpressionRunResult,
@@ -2396,7 +2113,6 @@ class PrivateImpressionTriggerRuntime:
                 "contract_version": identity.contract_version,
             }
         )
-
     def health_snapshot(self, world_id: str) -> CausalOpportunityHealth:
         if world_id != self._ledger.world_id:
             raise ValueError("private impression health world does not match the ledger")
@@ -2441,7 +2157,6 @@ class PrivateImpressionTriggerRuntime:
                 for item in processes
             ),
         )
-
     def _health_process_sort_key(
         self,
         process,
@@ -2453,7 +2168,6 @@ class PrivateImpressionTriggerRuntime:
             event.event_id if event is not None else "",
             process.trigger_id,
         )
-
     def _policy_for_process(self, process) -> CausalOpportunityPolicy:
         lease = process.claim_lease
         if lease is None:
@@ -2463,7 +2177,6 @@ class PrivateImpressionTriggerRuntime:
         except ValueError as exc:
             raise ValueError("private impression claim has an invalid durable policy") from exc
         return persisted or self._policy
-
     @staticmethod
     def _process_has_technical_failure(projection, process) -> bool:  # type: ignore[no-untyped-def]
         attempt_ids = set(process.attempt_ids)
@@ -2477,7 +2190,6 @@ class PrivateImpressionTriggerRuntime:
             if audit.failure_code is not None:
                 return True
         return False
-
     async def _accept(
         self,
         *,
@@ -2493,8 +2205,6 @@ class PrivateImpressionTriggerRuntime:
         reflection_contract: str = "character-interior-private-impression-transition.1",
         preserve_reflection_audit_cursor: bool = False,
     ) -> str:
-        """Record the typed proposal, then drive the existing acceptance seam."""
-
         if author_lineage is None or character_interior_lineage is None:
             raise ValueError("private impression acceptance requires author lineage")
         audited = await self._record_character_interior_reflection_audit(
@@ -2515,9 +2225,6 @@ class PrivateImpressionTriggerRuntime:
         cursor = _cursor(before)
         identity_cursor = cursor
         if paid_audit_events:
-            # Preserve the historical identity formula while committing the
-            # complete new materialization atomically. Both audit events are
-            # deliberation-only and precede the typed mutation in the batch.
             identity_cursor = ProjectionCursor(
                 world_revision=cursor.world_revision,
                 deliberation_revision=cursor.deliberation_revision + len(paid_audit_events),
@@ -2546,11 +2253,6 @@ class PrivateImpressionTriggerRuntime:
         }
         predecessors = tuple(predecessor_by_ref[item] for item in draft.predecessor_refs)
         transition_kind = "open" if draft.decision == "retain" else draft.decision
-        # This is the identity of one exact role-model decision, not merely of
-        # its World facts.  A deliberation-only commit can strand the typed
-        # proposal before Acceptance.  A later model pass at the same World
-        # revision must therefore derive a fresh proposal instead of silently
-        # reusing the old decision authority.
         identity = _digest(
             {
                 "contract": reflection_contract,
@@ -2713,10 +2415,6 @@ class PrivateImpressionTriggerRuntime:
                 fallback_identity="private-impression-proposal:" + identity,
             )
             if paid_audit_events:
-                # This already-paid choice has no reason to expose a partial
-                # audit/proposal between writes. Keep all derived authority in
-                # one effect-once CAS transaction; the paid source audit remains
-                # the recoverable outbox if this transaction never commits.
                 await _commit_at_cursor(
                     self._ledger,
                     (*paid_audit_events, proposal_event,
@@ -2732,10 +2430,7 @@ class PrivateImpressionTriggerRuntime:
                 commit_id="commit:private-impression:proposed:" + identity,
             )
         return await self._accept_recorded_impression(payload=payload, source_event=source_event)
-
     async def _accept_recorded_impression(self, *, payload, source_event) -> str:
-        """Finish the exact persisted proposal, preserving its audit capsule."""
-
         accepted_event_id = payload["impression"]["origin"]["accepted_event_ref"]
         if await _lookup(self._ledger, accepted_event_id) is None:
             after_proposal = await _project(self._ledger)
@@ -2751,7 +2446,6 @@ class PrivateImpressionTriggerRuntime:
                 commit_id="commit:private-impression:accepted:" + identity,
             )
         return accepted_event_id
-
     def _impression_acceptance_events(self, *, payload, source_event) -> tuple[WorldEvent, ...]:
         logical_time = datetime.fromisoformat(payload["impression"]["last_supported"])
         identity = payload["proposal_id"].removeprefix("proposal:private-impression:")
@@ -2779,7 +2473,6 @@ class PrivateImpressionTriggerRuntime:
             fallback_identity="private-impression-accepted:" + identity,
         )
         return acceptance_event, accepted_event
-
     async def _record_character_interior_reflection_audit(
         self,
         *,
@@ -2792,8 +2485,6 @@ class PrivateImpressionTriggerRuntime:
         character_interior_lineage: RecordedCharacterInteriorTurnLineage,
         defer_commit: bool = False,
     ):
-        """Prepare or persist the role lineage required by immutable V2 authority."""
-
         reflection_digest = _reflection_draft_digest(draft)
         decision = DecisionProposal(
             proposal_id=(
@@ -2863,10 +2554,6 @@ class PrivateImpressionTriggerRuntime:
             capsule_id=capsule.capsule_id,
             trigger_ref=source_event.event_id,
             evaluated_world_revision=capsule.world_revision,
-            # CharacterInterior exposes one final semantic result.  Its
-            # same-author correction ordinal and parent are closed inside the
-            # nested lineage; this outer transaction therefore contains one
-            # persisted result, not an invented missing first attempt.
             attempt_index=0,
             attempt_count=1,
             audit_json=audit_json,
@@ -2914,8 +2601,6 @@ class PrivateImpressionTriggerRuntime:
             + _digest([model_result_ref, decision.proposal_id]),
         )
         return await _project(self._ledger)
-
-
     def _event(
         self,
         *,
@@ -2944,7 +2629,6 @@ class PrivateImpressionTriggerRuntime:
             or fallback_identity,
             payload=payload,
         )
-
     async def _source_event(self, process: TriggerProcess) -> WorldEvent:
         if process.source_evidence_ref is None:
             raise ValueError("private impression trigger has no appraisal source")
@@ -2954,27 +2638,14 @@ class PrivateImpressionTriggerRuntime:
         if process.trigger_ref != f"impression:{process.source_evidence_ref}":
             raise ValueError("private impression trigger does not bind its appraisal")
         return stored[0]
-
     async def _claim_or_reclaim(
         self, *, process: TriggerProcess, source_event: WorldEvent, projection
     ) -> TriggerProcess | None:
         at = projection.logical_time or source_event.logical_time
         if process.state == "claimed" and process.claim_lease is not None:
-            # A provider crossing happens only in the same drain that first
-            # commits this claim.  Any later drain observes an already-claimed
-            # process and must not resume that external call identity, even
-            # when the owner string matches after a daemon restart.  Lease
-            # expiry opens a new reclaim attempt instead.
             if at < process.claim_lease.expires_at:
                 return None
         if len(process.attempt_ids) >= _PRIVATE_IMPRESSION_MAX_ATTEMPTS:
-            # A reflection whose model output repeatedly fails authority
-            # validation must not burn unbounded provider calls.  Terminal the
-            # process after a bounded number of attempts. A new epoch can only
-            # come from a later accepted appraisal source, not from retrying
-            # this same source or advancing the clock.
-            # Completion requires a live claim lease, so first reclaim with a
-            # fresh lease at the current logical time, then complete it.
             exhausted_attempt_id = (
                 "attempt:private-impression:exhausted:"
                 + _digest(process.trigger_id)
@@ -3034,8 +2705,6 @@ class PrivateImpressionTriggerRuntime:
                 commit_id="commit:private-impression:exhausted-claim:"
                 + _digest([process.trigger_id, exhausted_attempt_id]),
             )
-            # The reclaim advanced the ledger; complete against the cursor
-            # that includes it so the completion CAS is not stale.
             after_exhausted = await _project(self._ledger)
             await self._complete(
                 process=exhausted,
@@ -3100,7 +2769,6 @@ class PrivateImpressionTriggerRuntime:
             + _digest([process.trigger_id, attempt_id]),
         )
         return claimed
-
     async def _record_technical_failure(
         self,
         *,
@@ -3115,7 +2783,6 @@ class PrivateImpressionTriggerRuntime:
             attempt_id=process.claim_lease.attempt_id,
             failure_code=failure_code,
         )
-
     async def _record_failure_audit(
         self, *, source_event: WorldEvent, attempt_id: str, failure_code: str,
         created_at: datetime | None = None,
@@ -3161,7 +2828,6 @@ class PrivateImpressionTriggerRuntime:
             cursor=_cursor(current),
             commit_id="commit:private-impression:technical:" + model_payload.model_result_ref,
         )
-
     async def _complete(
         self,
         *,
@@ -3220,16 +2886,10 @@ class PrivateImpressionTriggerRuntime:
             commit_id="commit:private-impression:completed:"
             + _digest([process.trigger_id, process.claim_lease.attempt_id, outcome_ref]),
         )
-
-
 class _PrivateImpressionInteriorAuthorityHandler:
-    """Validate and accept one Interior-authored private reflection proposal."""
-
     proposal_type = "private_impression_transition"
-
     def __init__(self, runtime: PrivateImpressionTriggerRuntime) -> None:
         self._runtime = runtime
-
     async def prepare(
         self,
         request: _AuthorityRequest,
@@ -3378,7 +3038,6 @@ class _PrivateImpressionInteriorAuthorityHandler:
             ),
             reflection_contract="character-interior-private-impression-transition.1",
         )
-
     async def submit(
         self,
         request: _AuthorityRequest,
@@ -3403,8 +3062,6 @@ class _PrivateImpressionInteriorAuthorityHandler:
             reflection_contract=item.reflection_contract,
         )
         return (accepted,)
-
-
 @dataclass(frozen=True, slots=True)
 class _PreparedPrivateImpressionAuthority:
     appraisal: AppraisalProjection
@@ -3417,26 +3074,18 @@ class _PreparedPrivateImpressionAuthority:
     author_lineage: _InteriorAuthorLineage
     character_interior_lineage: RecordedCharacterInteriorTurnLineage
     reflection_contract: str
-
-
 async def _project(ledger):
     if getattr(ledger, "blocks_event_loop", False):
         return await asyncio.to_thread(ledger.project)
     return ledger.project()
-
-
 async def _project_at(ledger, cursor: ProjectionCursor):
     if getattr(ledger, "blocks_event_loop", False):
         return await asyncio.to_thread(ledger.project_at, cursor)
     return ledger.project_at(cursor)
-
-
 async def _lookup(ledger, event_id: str):
     if getattr(ledger, "blocks_event_loop", False):
         return await asyncio.to_thread(ledger.lookup_event_commit, event_id)
     return ledger.lookup_event_commit(event_id)
-
-
 async def _commit(ledger, events, *, world_revision, deliberation_revision, commit_id):
     if getattr(ledger, "blocks_event_loop", False):
         return await asyncio.to_thread(
@@ -3452,24 +3101,18 @@ async def _commit(ledger, events, *, world_revision, deliberation_revision, comm
         expected_deliberation_revision=deliberation_revision,
         commit_id=commit_id,
     )
-
-
 async def _commit_at_cursor(ledger, events, *, cursor, commit_id):
     if getattr(ledger, "blocks_event_loop", False):
         return await asyncio.to_thread(
             ledger.commit_at_cursor, events, expected_cursor=cursor, commit_id=commit_id
         )
     return ledger.commit_at_cursor(events, expected_cursor=cursor, commit_id=commit_id)
-
-
 def _cursor(projection) -> ProjectionCursor:
     return ProjectionCursor(
         world_revision=projection.world_revision,
         deliberation_revision=projection.deliberation_revision,
         ledger_sequence=projection.ledger_sequence,
     )
-
-
 __all__ = [
     "DEFAULT_PRIVATE_IMPRESSION_DAILY_MODEL_CALL_LIMIT",
     "DEFAULT_PRIVATE_IMPRESSION_IDLE_AFTER_USER_SECONDS",

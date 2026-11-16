@@ -1,23 +1,11 @@
-"""Write-time preparation of a disposable unified Recall index.
-
-An accepted source cursor is the recovery queue: after restart or a failed
-batch, reconcile current sources and reuse durable vectors. This module never
-writes World history, classifies motives or makes retention choices.
-"""
-
 from __future__ import annotations
-
 from collections.abc import Callable
 import logging
 import threading
 import time
-
 from .ledger import LedgerPort
 from .recall_index import RecallEmbeddingUnavailable
-
 _LOG = logging.getLogger(__name__)
-
-
 class MemoryIndexMaintenance:
     def __init__(
         self,
@@ -34,19 +22,14 @@ class MemoryIndexMaintenance:
         self._cursor: dict[str, int] | None = None
         self._retry_at = 0.0
         self._report: dict[str, object] = {"status": "unprepared"}
-
     def close(self) -> None:
         self._closing.set()
         if self._cancel is not None:
             self._cancel()
-        # Let an already-started read/provider batch finish before its stores close.
         with self._lock:
             pass
-
     def health(self) -> dict[str, object]:
-        # Copy an immutable published report without waiting for provider I/O.
         return dict(self._report)
-
     def advance_once(self, *, force: bool = False) -> dict[str, object]:
         with self._lock:
             if self._closing.is_set():
@@ -72,9 +55,6 @@ class MemoryIndexMaintenance:
                     self._retry_at = time.monotonic() + 30.0
                 self._report = {**report, "seconds": time.perf_counter() - started}
             except Exception as exc:
-                # Preparation is not a prerequisite for speaking. Keep the
-                # failure observable; the current-query path retains its own
-                # authority gates and bounded semantic/local fallback.
                 self._retry_at = time.monotonic() + 30.0
                 self._report = {
                     "status": "degraded",

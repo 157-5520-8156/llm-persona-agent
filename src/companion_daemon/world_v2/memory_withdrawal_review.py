@@ -1,18 +1,7 @@
-"""Source-bound review of retrieval memories after an accepted Fact withdrawal.
-
-Fact authority and retrieval-memory authority deliberately remain separate.
-``FactWithdrawn`` therefore never edits a ``MemoryCandidate`` in its reducer.
-This worker detects the durable invalidation, opens one deterministic review
-process per affected active candidate, and lets a bounded semantic reviewer
-choose retain, forget, or (when other current sources survive) revise.
-"""
-
 from __future__ import annotations
-
 import hashlib
 import json
 from typing import Literal
-
 from .errors import ConcurrencyConflict, IdempotencyConflict
 from .memory_review_lease import MemoryReviewLease
 from .fact_events import FactChangedPayload
@@ -48,28 +37,16 @@ from .character_interior.life_memory import (
     _withdrawal_capability,
 )
 from .character_interior.purpose_context import InteriorPurposeContext
-
-
 def _canonical(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(_canonical(value).encode()).hexdigest()
-
-
 class MemoryWithdrawalReviewDecision(FrozenModel):
     disposition: Literal["retain", "forget", "revise"]
-
-
 class MemoryWithdrawalReviewTechnicalFailure(RuntimeError):
-    """The sole character author did not produce a valid review decision."""
-
     def __init__(self, failure_code: str) -> None:
         super().__init__(failure_code)
         self.failure_code = failure_code
-
-
 def materialize_memory_withdrawal_review_draft(
     raw: object,
 ) -> MemoryWithdrawalReviewDecision:
@@ -85,21 +62,12 @@ def materialize_memory_withdrawal_review_draft(
         return MemoryWithdrawalReviewDecision.model_validate(value, strict=True)
     except Exception as exc:
         raise ValueError("memory review disposition is invalid") from exc
-
-
 class MemoryWithdrawalReviewRunResult(FrozenModel):
     trigger_id: str
     status: Literal["idle", "owned_elsewhere", "processed", "joined"]
     work_status: Literal["retain", "forget", "revise", "technical_failure"] | None = None
-
-
 class MemoryWithdrawalReviewRuntime(MemoryReviewLease):
-    """Recovery-safe FactWithdrawn -> review -> explicit memory transition."""
-
     PROCESS_KIND = "memory_candidate_review"
-
-
-
     async def drain_one(self) -> MemoryWithdrawalReviewRunResult:
         projection = await self._project()
         process = next(
@@ -120,7 +88,6 @@ class MemoryWithdrawalReviewRuntime(MemoryReviewLease):
                 for item in projection.trigger_processes
                 if item.trigger_id == process.trigger_id
             )
-
         source_event, withdrawal = await self._withdrawal(process.source_evidence_ref or "")
         proposal_id = self._proposal_id(process.trigger_id)
         existing = next(
@@ -145,7 +112,6 @@ class MemoryWithdrawalReviewRuntime(MemoryReviewLease):
             return MemoryWithdrawalReviewRunResult(
                 trigger_id=process.trigger_id, status="owned_elsewhere"
             )
-
         if existing is not None:
             mutation = MemoryCandidateChangedPayload.model_validate_json(
                 existing.proposed_mutation.payload_json
@@ -175,7 +141,6 @@ class MemoryWithdrawalReviewRuntime(MemoryReviewLease):
             return MemoryWithdrawalReviewRunResult(
                 trigger_id=active.trigger_id, status="joined", work_status=mutation.operation
             )
-
         invalidated = self._invalidated_bindings(candidate, withdrawal)
         surviving = tuple(
             item for item in candidate.values.source_bindings if item not in invalidated
@@ -219,9 +184,6 @@ class MemoryWithdrawalReviewRuntime(MemoryReviewLease):
             )
             decision = MemoryWithdrawalReviewDecision(disposition=decision)
         except MemoryWithdrawalReviewTechnicalFailure:
-            # Invalid or unavailable model output is not a character choice.
-            # Keep the trigger non-terminal so the existing claim/reclaim
-            # lifecycle can retry; never manufacture retain/no-change.
             return MemoryWithdrawalReviewRunResult(
                 trigger_id=active.trigger_id,
                 status="processed",
@@ -265,7 +227,6 @@ class MemoryWithdrawalReviewRuntime(MemoryReviewLease):
             return MemoryWithdrawalReviewRunResult(
                 trigger_id=active.trigger_id, status="processed", work_status=work_status
             )
-
         mutation = self._mutation(
             process=active,
             candidate=candidate,
@@ -289,7 +250,6 @@ class MemoryWithdrawalReviewRuntime(MemoryReviewLease):
             status="processed",
             work_status=decision.disposition,
         )
-
     async def _open_next(self, projection) -> TriggerProcess | None:
         terminal = {
             item.trigger_id
@@ -347,7 +307,6 @@ class MemoryWithdrawalReviewRuntime(MemoryReviewLease):
                     )
                 return process
         return None
-
     def _candidate_for_process(
         self, *, process, source_event, withdrawal, projection, existing
     ) -> MemoryCandidateProjection:
@@ -381,7 +340,6 @@ class MemoryWithdrawalReviewRuntime(MemoryReviewLease):
         ):
             raise ValueError("memory review trigger source hash or candidate revision is forged")
         return candidate
-
     @staticmethod
     def _invalidated_bindings(candidate, withdrawal) -> tuple:
         before = withdrawal.fact_before
@@ -394,8 +352,6 @@ class MemoryWithdrawalReviewRuntime(MemoryReviewLease):
             and item.source_id == before.fact_id
             and item.source_entity_revision < withdrawal.fact_after.entity_revision
         )
-
-
     def _mutation(
         self,
         *,
@@ -502,7 +458,6 @@ class MemoryWithdrawalReviewRuntime(MemoryReviewLease):
         }
         raw["accepted_change_hash"] = memory_candidate_mutation_hash(raw)
         return MemoryCandidateChangedPayload.model_validate(raw)
-
     @staticmethod
     def _proposal(mutation: MemoryCandidateChangedPayload) -> MemoryCandidateProposalProjection:
         event_type = (
@@ -527,7 +482,6 @@ class MemoryWithdrawalReviewRuntime(MemoryReviewLease):
                 payload_json=_canonical(mutation.model_dump(mode="json")),
             ),
         )
-
     async def _record_proposal(self, *, proposal, source_event, process) -> None:
         projection = await self._project()
         event = self._event(
@@ -545,7 +499,6 @@ class MemoryWithdrawalReviewRuntime(MemoryReviewLease):
             cursor=self._cursor(projection),
             commit_id="commit:memory-review:proposal:" + _digest(process.trigger_id),
         )
-
     async def _accept_mutation_and_complete(
         self, *, process, source_event, proposal, mutation
     ) -> None:
@@ -607,9 +560,6 @@ class MemoryWithdrawalReviewRuntime(MemoryReviewLease):
             cursor=self._cursor(projection),
             commit_id="commit:memory-review:accepted:" + _digest(process.trigger_id),
         )
-
-
-
     async def _withdrawal(self, event_id: str) -> tuple[WorldEvent, FactChangedPayload]:
         located = await self._lookup(event_id)
         if located is None or located[0].event_type != "FactWithdrawn":
@@ -618,11 +568,9 @@ class MemoryWithdrawalReviewRuntime(MemoryReviewLease):
         if payload.operation != "withdraw":
             raise ValueError("memory review source event does not contain a withdrawal")
         return located[0], payload
-
     @staticmethod
     def _proposal_id(trigger_id: str) -> str:
         return "proposal:memory-review:" + _digest(trigger_id)
-
     @staticmethod
     def _trigger_id(*, source_event, candidate) -> str:
         return "trigger:memory-review:" + _digest(
@@ -635,7 +583,6 @@ class MemoryWithdrawalReviewRuntime(MemoryReviewLease):
                 "candidate_fingerprint": candidate.semantic_fingerprint,
             }
         )
-
     @classmethod
     def _trigger_ref(cls, *, source_event, candidate) -> str:
         return "memory-review:" + _digest(
@@ -644,13 +591,6 @@ class MemoryWithdrawalReviewRuntime(MemoryReviewLease):
                 source_event.payload_hash,
             ]
         )
-
-
-
-
-
-
-
 __all__ = [
     "MemoryWithdrawalReviewDecision",
     "MemoryWithdrawalReviewRunResult",

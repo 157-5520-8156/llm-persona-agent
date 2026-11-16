@@ -1,13 +1,10 @@
 from __future__ import annotations
-
 import asyncio
 import hashlib
 import json
 from datetime import UTC, datetime
 from threading import Barrier
-
 import pytest
-
 from companion_daemon.world_v2 import (
     ClockObservation,
     ExternalObservation,
@@ -24,11 +21,7 @@ from companion_daemon.world_v2.projection import (
     ProjectionGrant,
 )
 from companion_daemon.world_v2.sqlite_ledger import SQLiteWorldLedger
-
-
 NOW = datetime(2026, 7, 14, 12, 0, tzinfo=UTC)
-
-
 def operator_authority() -> ProjectionAuthority:
     return ProjectionAuthority(
         grants=(
@@ -41,12 +34,9 @@ def operator_authority() -> ProjectionAuthority:
             ),
         )
     )
-
-
 class StaticPrincipalVerifier:
     def __init__(self, principal_id: str) -> None:
         self._principal_id = principal_id
-
     def authenticate(self, credential: object) -> AuthenticatedProjectionPrincipal:
         if credential is not TEST_CREDENTIAL:
             raise PermissionError("invalid test credential")
@@ -55,34 +45,22 @@ class StaticPrincipalVerifier:
             world_id="world-v2-test",
             authentication_context="test-fixture",
         )
-
-
 TEST_CREDENTIAL = object()
-
-
 class AmbiguousClockCommitLedger(WorldLedger):
-    """Simulate a competing writer committing before this caller sees success."""
-
     def __init__(self, *, world_id: str) -> None:
         super().__init__(world_id=world_id)
         self._fail_clock_once = True
-
     def commit(self, events, **kwargs):
         result = super().commit(events, **kwargs)
         if self._fail_clock_once and events[0].event_type == "ClockAdvanced":
             self._fail_clock_once = False
             raise IdempotencyConflict("simulated ambiguous concurrent commit")
         return result
-
-
 class BarrierSQLiteWorldLedger(SQLiteWorldLedger):
-    """Make two independent Runtime instances commit from the same old head."""
-
     def __init__(self, *, barrier: Barrier, **kwargs: object) -> None:
         super().__init__(**kwargs)
         self._test_barrier = barrier
         self._blocked_observation_once = False
-
     def commit(self, events, **kwargs):  # type: ignore[no-untyped-def]
         events = tuple(events)
         if (
@@ -93,15 +71,11 @@ class BarrierSQLiteWorldLedger(SQLiteWorldLedger):
             self._blocked_observation_once = True
             self._test_barrier.wait(timeout=5)
         return super().commit(events, **kwargs)
-
-
 def bind_operator(access: ProjectionAuthority, request: ProjectionRequest) -> ProjectionRequest:
     return ProjectionCapabilityIssuer(
         authority=access,
         principal_verifier=StaticPrincipalVerifier("operator:test"),
     ).bind(request, credential=TEST_CREDENTIAL)
-
-
 def observation(*, logical_time: datetime = NOW) -> Observation:
     return Observation(
         schema_version="world-v2.1",
@@ -120,24 +94,19 @@ def observation(*, logical_time: datetime = NOW) -> Observation:
         payload_hash="sha256:test-payload-1",
         received_at=NOW,
     )
-
-
 @pytest.mark.asyncio
 async def test_duplicate_ingest_joins_one_trigger_and_advances_world_once() -> None:
     access = operator_authority()
     runtime = WorldRuntime.in_memory(world_id="world-v2-test", projection_authority=access)
     incoming = observation()
-
     first, duplicate = await asyncio.gather(
         runtime.ingest(incoming),
         runtime.ingest(incoming),
     )
-
     assert first == duplicate
     assert first.status == "observed_only"
     assert first.trigger_id == "trigger:observation:http:message-1"
     assert first.committed_world_revision == 1
-
     projection = runtime.project(
         bind_operator(
             access,
@@ -157,14 +126,10 @@ async def test_duplicate_ingest_joins_one_trigger_and_advances_world_once() -> N
     assert projection.world_revision == 1
     assert projection.view.debug_observation_refs == ("obs-http-message-1",)
     assert len(projection.projection_hash) == 64
-
-
 @pytest.mark.asyncio
 async def test_independent_runtimes_rebase_and_retry_concurrent_sqlite_ingress(
     tmp_path,
 ) -> None:
-    """A legal second message must not remain claimed after a shared-head race."""
-
     path = tmp_path / "concurrent-runtime-ingress.sqlite"
     barrier = Barrier(2)
     left_ledger = BarrierSQLiteWorldLedger(
@@ -198,15 +163,12 @@ async def test_independent_runtimes_rebase_and_retry_concurrent_sqlite_ingress(
     finally:
         left_ledger.close()
         right_ledger.close()
-
     assert [item.status for item in outcomes] == ["observed_only", "observed_only"]
     assert {item.source_event_id for item in projection.message_observations} == {
         "message-1",
         "message-2",
     }
     assert projection.world_revision == 2
-
-
 @pytest.mark.asyncio
 async def test_independent_runtimes_join_the_same_sqlite_ingress_identity(
     tmp_path,
@@ -235,19 +197,15 @@ async def test_independent_runtimes_join_the_same_sqlite_ingress_identity(
     finally:
         left_ledger.close()
         right_ledger.close()
-
     assert first == duplicate
     assert first.status == "observed_only"
     assert len(projection.message_observations) == 1
     assert projection.world_revision == 1
-
-
 @pytest.mark.asyncio
 async def test_same_source_event_with_different_payload_is_an_idempotency_conflict() -> None:
     runtime = WorldRuntime.in_memory(world_id="world-v2-test")
     incoming = observation()
     await runtime.ingest(incoming)
-
     conflicting = incoming.model_copy(
         update={
             "observation_id": "obs-http-message-conflict",
@@ -257,8 +215,6 @@ async def test_same_source_event_with_different_payload_is_an_idempotency_confli
     )
     with pytest.raises(IdempotencyConflict):
         await runtime.ingest(conflicting)
-
-
 @pytest.mark.asyncio
 async def test_duplicate_ingress_reuses_persisted_process_local_attention_advisory() -> None:
     runtime = WorldRuntime.in_memory(world_id="world-v2-test")
@@ -317,12 +273,8 @@ async def test_duplicate_ingress_reuses_persisted_process_local_attention_adviso
             "coalescing_metadata": recovered_metadata,
         }
     )
-
     duplicate = await runtime.ingest(recovered_without_process_local_signal)
-
     assert duplicate == first
-
-
 @pytest.mark.asyncio
 async def test_duplicate_ingress_cannot_rebind_reply_target_during_recovery() -> None:
     runtime = WorldRuntime.in_memory(world_id="world-v2-test")
@@ -330,15 +282,12 @@ async def test_duplicate_ingress_cannot_rebind_reply_target_during_recovery() ->
         update={"reply_context": {"target": "user:primary"}}
     )
     await runtime.ingest(original)
-
     with pytest.raises(IdempotencyConflict, match="reply authority"):
         await runtime.ingest(
             original.model_copy(
                 update={"reply_context": {"target": "user:other"}}
             )
         )
-
-
 @pytest.mark.asyncio
 async def test_clock_advance_is_effect_once_and_rejects_time_reversal() -> None:
     access = ProjectionAuthority(
@@ -366,7 +315,6 @@ async def test_clock_advance_is_effect_once_and_rejects_time_reversal() -> None:
         logical_time_to=NOW.replace(hour=13),
         reason="scheduled_tick",
     )
-
     first = await runtime.advance(clock)
     await runtime.ingest(observation(logical_time=NOW.replace(hour=13)))
     delayed_duplicate = await runtime.advance(clock)
@@ -390,11 +338,9 @@ async def test_clock_advance_is_effect_once_and_rejects_time_reversal() -> None:
             credential=TEST_CREDENTIAL,
         )
     ).logical_time == NOW.replace(hour=13)
-
     conflicting_tick = clock.model_copy(update={"reason": "manual_tick"})
     with pytest.raises(IdempotencyConflict, match="different content"):
         await runtime.advance(conflicting_tick)
-
     reversed_clock = clock.model_copy(
         update={
             "tick_id": "tick-reversed",
@@ -404,8 +350,6 @@ async def test_clock_advance_is_effect_once_and_rejects_time_reversal() -> None:
     )
     with pytest.raises(ValueError, match="move backwards"):
         await runtime.advance(reversed_clock)
-
-
 @pytest.mark.asyncio
 async def test_clock_advance_joins_a_commit_that_won_the_identity_race() -> None:
     ledger = AmbiguousClockCommitLedger(world_id="world-v2-test")
@@ -423,14 +367,10 @@ async def test_clock_advance_joins_a_commit_that_won_the_identity_race() -> None
         logical_time_to=NOW.replace(hour=13),
         reason="scheduled_tick",
     )
-
     outcome = await runtime.advance(clock)
-
     assert outcome.committed_world_revision == 1
     assert outcome.ledger_sequence == 1
     assert ledger.project().world_revision == 1
-
-
 @pytest.mark.asyncio
 async def test_settle_defers_unknown_action_result_for_reconciliation() -> None:
     runtime = WorldRuntime.in_memory(world_id="world-v2-test")
@@ -455,14 +395,10 @@ async def test_settle_defers_unknown_action_result_for_reconciliation() -> None:
         observed_at=NOW,
         raw_payload_hash="sha256:receipt-1",
     )
-
     outcome = await runtime.settle(result)
     assert outcome.status == "deferred"
-
-
 def test_runtime_rejects_a_ledger_bound_to_another_world() -> None:
     from companion_daemon.world_v2.ledger import WorldLedger
-
     with pytest.raises(ValueError, match="ledger.*another world"):
         WorldRuntime(
             world_id="world-v2-test",

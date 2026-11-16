@@ -1,24 +1,10 @@
-"""Build-time sealed, inert preparation registry for Fact commit v2.
-
-The registry exposes the fixed Fact descriptor and binds the sealed adapter
-behind a process-local preparation capability. It accepts no caller-supplied
-registration, callable, or digest.
-
-Prepared payloads are inert. The production plan issuer and Manifest-v3
-recorder independently verify proposal authority before materializing events.
-This module has no ledger, event-catalog, or runtime-planner dependency.
-"""
-
 from __future__ import annotations
-
 import hashlib
 from copy import deepcopy
 from dataclasses import dataclass
 from threading import RLock
 from weakref import WeakKeyDictionary
-
 from pydantic import Field, model_validator
-
 from .accepted_effect_contracts import (
     COMPILER_AUTHORITY_VERSION,
     DurableDomainCompilerKeyV1,
@@ -43,31 +29,13 @@ from .sealed_fact_commit_adapter_v2 import (
     SealedFactCommitAdapterV2,
     SealedFactCommitCompilationHandleV2,
 )
-
-
 SEALED_FACT_COMMIT_REGISTRY_VERSION_V2 = "acceptance-domain-compilers.2"
 SEALED_FACT_COMMIT_REGISTRY_REF_V2 = "compiler-registry:production.2"
-
-
 class SealedProductionFactRegistryErrorV2(ValueError):
     """Stable failure at the sealed Fact preparation seam."""
-
-
 def _digest(label: str) -> str:
-    """Derive a fixed build descriptor digest from its versioned material.
-
-    These constants are intentionally defined in this module, rather than
-    accepted from a registration object.  The exact adapter classes are also
-    checked on construction, so a caller cannot substitute a callable merely
-    by copying one of these public descriptor values.
-    """
-
     return hashlib.sha256(f"world-v2:sealed-fact-install.2:{label}".encode()).hexdigest()
-
-
 class SealedFactCommitInstallDescriptorV2(FrozenModel):
-    """Closed metadata for the first future production compiler vertical."""
-
     install_descriptor_ref: str = Field(min_length=1, max_length=512)
     install_descriptor_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     registry_version: str = Field(min_length=1, max_length=128)
@@ -101,7 +69,6 @@ class SealedFactCommitInstallDescriptorV2(FrozenModel):
     reducer_bundle_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     policy_refs: tuple[str, ...] = Field(min_length=1, max_length=64)
     typed_dependencies: tuple[TypedCompilerDependencyV1, ...] = Field(max_length=16)
-
     @model_validator(mode="after")
     def is_the_exact_first_fact_vertical(self) -> SealedFactCommitInstallDescriptorV2:
         if self.registry_version != SEALED_FACT_COMMIT_REGISTRY_VERSION_V2:
@@ -118,8 +85,6 @@ class SealedFactCommitInstallDescriptorV2(FrozenModel):
         if keys != tuple(sorted(keys)) or len(keys) != len(set(keys)):
             raise ValueError("Fact install descriptor dependencies are not canonical")
         return self
-
-
 _SEALED_FACT_KEY = DurableDomainCompilerKeyV1(
     proposal_schema_registry="world-v2-proposals.2",
     change_kind="fact_transition",
@@ -189,72 +154,30 @@ _SEALED_DESCRIPTOR_RAW: dict[str, object] = {
         },
     ),
 }
-
-
 def sealed_fact_commit_install_descriptor_v2() -> SealedFactCommitInstallDescriptorV2:
-    """Return a strict fresh image of the build-time Fact install descriptor."""
-
-    # Rehydrate rather than return a module-global Pydantic instance: hostile
-    # ``object.__setattr__`` on a descriptor obtained by one caller cannot
-    # affect another caller or registry-owned comparison.
     return SealedFactCommitInstallDescriptorV2.model_validate(
         deepcopy(_SEALED_DESCRIPTOR_RAW), strict=True
     )
-
-
 class PreparedFactCommitMaterializationV2:
-    """Opaque registry-issued preparation capability; it is not authority.
-
-    Its only purpose is to ensure that the same sealed registry that bound a
-    proposal/change/policy pair is the registry that asks the exact Fact
-    adapter to materialize or reverse verify it.  It has no DTO fields and
-    cannot be converted into an event, manifest, or planner handle.
-    """
-
     __slots__ = ("__weakref__",)
-
     def __reduce__(self) -> object:
         raise TypeError("prepared Fact capabilities cannot be serialized")
-
     def __copy__(self) -> object:
         raise TypeError("prepared Fact capabilities cannot be copied")
-
     def __deepcopy__(self, memo: object) -> object:
         del memo
         raise TypeError("prepared Fact capabilities cannot be copied")
-
-
 class FactPinnedCompilationCandidateV2(FrozenModel):
-    """Inert result of compiling one audit-bound Fact change.
-
-    It is intentionally a value, not a plan capability.  Only the registry can
-    produce it from a preparation that was itself bound to a reader-issued
-    proposal pin; a candidate-manifest builder must invoke that registry method
-    rather than accept this DTO from its caller.
-    """
-
     payload: FactCommitMaterializedPayloadV2
     durable_authority: DurableEffectCompilerAuthorityV1
     proposal_audit: FactCommitProposalAuditProjectionV2
-
-
 @dataclass(frozen=True, slots=True)
 class _PreparedFactMaterializationV2:
     adapter_handle: SealedFactCommitCompilationHandleV2
     proposal_audit: FactCommitProposalAuditProjectionV2 | None = None
     proposal_reader: FactCommitProposalAuthorityReaderV2 | None = None
-
-
 class SealedProductionFactPreparationRegistryV2:
-    """Deep sealed module for Fact-v2 preparation, deliberately before runtime.
-
-    The only configurable dependency is the exact proof-backed resolver.  A
-    resolver is a required read capability, not an install descriptor: this
-    module never accepts registrations, adapters, artifact refs, or digests.
-    """
-
     __slots__ = ("__adapter", "__prepared", "__lock")
-
     def __init__(self, *, resolver: ProofBackedFactEvidenceResolverV2) -> None:
         if type(resolver) is not ProofBackedFactEvidenceResolverV2:
             raise TypeError("sealed Fact preparation registry requires the exact proof-backed resolver")
@@ -263,28 +186,15 @@ class SealedProductionFactPreparationRegistryV2:
             PreparedFactCommitMaterializationV2, _PreparedFactMaterializationV2
         ] = WeakKeyDictionary()
         self.__lock = RLock()
-
     @property
     def descriptor(self) -> SealedFactCommitInstallDescriptorV2:
         return sealed_fact_commit_install_descriptor_v2()
-
     def durable_authority_candidate(
         self,
         *,
         proposal_reader: FactCommitProposalAuthorityReaderV2,
         proposal_handle: PinnedFactCommitProposalAuthorityHandleV2,
     ) -> DurableEffectCompilerAuthorityV1:
-        """Derive inert v3 compiler metadata from one reader-owned Fact audit.
-
-        The returned value is intentionally a candidate DTO, not a plan or a
-        capability.  FactCommitted-v2 does not yet have its own event/reducer
-        lane, so no recorder may consume this value.
-        Requiring the exact reader and its opaque pin prevents callers from
-        pairing this descriptor with a hand-written proposal summary.  Future
-        plan issuance must additionally bind this same audit to a prepared
-        compilation and an acceptance envelope.
-        """
-
         if type(proposal_reader) is not FactCommitProposalAuthorityReaderV2:
             raise SealedProductionFactRegistryErrorV2(
                 "Fact durable authority requires the exact Fact proposal reader"
@@ -298,7 +208,6 @@ class SealedProductionFactPreparationRegistryV2:
         return _durable_authority_from_audit(
             descriptor=sealed_fact_commit_install_descriptor_v2(), audit=audit
         )
-
     def prepare(
         self,
         *,
@@ -307,14 +216,6 @@ class SealedProductionFactPreparationRegistryV2:
         policy: FactCommitPolicyResolutionV2,
         world_id: str,
     ) -> PreparedFactCommitMaterializationV2:
-        """Bind an exact v2 Fact change to this fixed policy install.
-
-        This operation is intentionally not called ``compile_authority``:
-        recorded proposal authentication, accepted-manifest authority and
-        FactCommitted-v2 event/reducer materialization are still separate
-        future seams.
-        """
-
         return self.__prepare(
             proposal=proposal,
             change=change,
@@ -323,7 +224,6 @@ class SealedProductionFactPreparationRegistryV2:
             proposal_audit=None,
             proposal_reader=None,
         )
-
     def prepare_from_pinned_audit(
         self,
         *,
@@ -333,15 +233,6 @@ class SealedProductionFactPreparationRegistryV2:
         policy: FactCommitPolicyResolutionV2,
         world_id: str,
     ) -> PreparedFactCommitMaterializationV2:
-        """Prepare one change from the exact audit that owns its proposal.
-
-        This is the only preparation form eligible for a future candidate
-        manifest.  It keeps the reader identity and audited proposal location
-        in the registry's private capability table, preventing a caller from
-        combining an audit for proposal A with a prepared change from proposal
-        B that happens to have similar values.
-        """
-
         if type(proposal_reader) is not FactCommitProposalAuthorityReaderV2:
             raise SealedProductionFactRegistryErrorV2(
                 "Fact pinned preparation requires the exact Fact proposal reader"
@@ -373,7 +264,6 @@ class SealedProductionFactPreparationRegistryV2:
             proposal_audit=audit,
             proposal_reader=proposal_reader,
         )
-
     def __prepare(
         self,
         *,
@@ -402,7 +292,6 @@ class SealedProductionFactPreparationRegistryV2:
                 proposal_reader=proposal_reader,
             )
         return prepared
-
     def compile(
         self,
         *,
@@ -410,8 +299,6 @@ class SealedProductionFactPreparationRegistryV2:
         acceptance_id: str,
         sources: ResolvedFactCommitSourcesV2,
     ) -> FactCommitMaterializedPayloadV2:
-        """Materialize inert v2 Fact bytes from one registry-owned preparation."""
-
         material = self.__prepared_material(prepared)
         try:
             return self.__adapter.compile(
@@ -419,7 +306,6 @@ class SealedProductionFactPreparationRegistryV2:
             )
         except SealedFactCommitAdapterError as exc:
             raise SealedProductionFactRegistryErrorV2(str(exc)) from exc
-
     def compile_from_pinned_audit(
         self,
         *,
@@ -429,8 +315,6 @@ class SealedProductionFactPreparationRegistryV2:
         acceptance_id: str,
         sources: ResolvedFactCommitSourcesV2,
     ) -> FactPinnedCompilationCandidateV2:
-        """Compile only when preparation and current pin are the same audit."""
-
         material = self.__prepared_material(prepared)
         if material.proposal_audit is None or material.proposal_reader is None:
             raise SealedProductionFactRegistryErrorV2(
@@ -462,7 +346,6 @@ class SealedProductionFactPreparationRegistryV2:
             ),
             proposal_audit=current_audit,
         )
-
     def reverse_verify(
         self,
         *,
@@ -471,8 +354,6 @@ class SealedProductionFactPreparationRegistryV2:
         sources: ResolvedFactCommitSourcesV2,
         payload: FactCommitMaterializedPayloadV2,
     ) -> FactCommitMaterializedPayloadV2:
-        """Recompute the sealed inert payload; caller bytes cannot survive."""
-
         material = self.__prepared_material(prepared)
         try:
             return self.__adapter.reverse_verify(
@@ -483,13 +364,11 @@ class SealedProductionFactPreparationRegistryV2:
             )
         except SealedFactCommitAdapterError as exc:
             raise SealedProductionFactRegistryErrorV2(str(exc)) from exc
-
     def owns_preparation(self, value: object) -> bool:
         if type(value) is not PreparedFactCommitMaterializationV2:
             return False
         with self.__lock:
             return value in self.__prepared
-
     def __prepared_material(
         self, value: PreparedFactCommitMaterializationV2
     ) -> _PreparedFactMaterializationV2:
@@ -504,15 +383,11 @@ class SealedProductionFactPreparationRegistryV2:
                 "prepared Fact capability belongs to another registry"
             )
         return material
-
-
 def _durable_authority_from_audit(
     *,
     descriptor: SealedFactCommitInstallDescriptorV2,
     audit: FactCommitProposalAuditProjectionV2,
 ) -> DurableEffectCompilerAuthorityV1:
-    """Project all sealed artifacts plus one recorded audit into the v3 DTO."""
-
     return DurableEffectCompilerAuthorityV1(
         authority_version=COMPILER_AUTHORITY_VERSION,
         install_descriptor_ref=descriptor.install_descriptor_ref,
@@ -550,8 +425,6 @@ def _durable_authority_from_audit(
         proposal_event_payload_hash=audit.event_payload_hash,
         proposal_hash=audit.proposal_hash,
     )
-
-
 __all__ = [
     "FactPinnedCompilationCandidateV2",
     "PreparedFactCommitMaterializationV2",

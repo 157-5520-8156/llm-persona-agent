@@ -1,16 +1,9 @@
 from __future__ import annotations
-
 from pathlib import Path
-
 from fastapi.testclient import TestClient
-
 from companion_daemon.config import Settings
 from companion_daemon.world_v2.qq_c2c_onebot_app import create_qq_c2c_onebot_app
-
-
 TOKEN = "dashboard-read-secret"
-
-
 def _app(tmp_path: Path):
     return create_qq_c2c_onebot_app(
         adapter="napcat",
@@ -24,24 +17,19 @@ def _app(tmp_path: Path):
         use_fake_model=True,
         scheduler_interval_seconds=3_600,
     )
-
-
 def test_qq_owner_dashboard_endpoint_is_fixed_authenticated_and_cacheable(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
     app = _app(tmp_path)
     path = "/internal/world-v2/dashboard/operator-snapshot"
-
     async def health_must_not_be_used() -> dict[str, object]:
         raise AssertionError("Dashboard snapshot must not be assembled from /health")
-
     monkeypatch.setattr(
         app.state.qq_c2c_host,
         "world_health_diagnostics",
         health_must_not_be_used,
     )
-
     with TestClient(app) as client:
         assert client.get(path).status_code == 403
         assert (
@@ -58,7 +46,6 @@ def test_qq_owner_dashboard_endpoint_is_fixed_authenticated_and_cacheable(
             ).status_code
             == 400
         )
-
         first = client.get(
             path,
             headers={"X-World-V2-Internal-Token": TOKEN},
@@ -99,7 +86,6 @@ def test_qq_owner_dashboard_endpoint_is_fixed_authenticated_and_cacheable(
             "reliability_ledger",
         } & {item["key"] for item in runtime["data"]["signals"]}
         assert first.headers["etag"] == f'"{payload["snapshot_hash"]}"'
-
         for week in ("2026-10-12", "2026-10-19"):
             selected = client.get(path + "?week=" + week,
                                   headers={"X-World-V2-Internal-Token": TOKEN})
@@ -108,7 +94,6 @@ def test_qq_owner_dashboard_endpoint_is_fixed_authenticated_and_cacheable(
             assert selected.json()["cursor"]["ledger_sequence"] >= payload["cursor"]["ledger_sequence"]
         assert client.get(path + "?week=invalid",
                           headers={"X-World-V2-Internal-Token": TOKEN}).status_code == 400
-
         repeated = client.get(
             path,
             headers={"X-World-V2-Internal-Token": TOKEN},
@@ -118,7 +103,6 @@ def test_qq_owner_dashboard_endpoint_is_fixed_authenticated_and_cacheable(
         assert repeated_payload["schema_version"] == payload["schema_version"]
         assert set(repeated_payload["cursor"]) == set(payload["cursor"])
         assert repeated.headers["etag"] == f'"{repeated_payload["snapshot_hash"]}"'
-
         unchanged = client.get(
             path,
             headers={
@@ -126,10 +110,6 @@ def test_qq_owner_dashboard_endpoint_is_fixed_authenticated_and_cacheable(
                 "If-None-Match": repeated.headers["etag"],
             },
         )
-        # The host scheduler may advance the ledger between TestClient calls,
-        # producing a newer snapshot.  The cache contract itself is exercised
-        # by asserting the response must either be a 304 for the exact
-        # repeated ETag or a complete 200 whose hash matches its own ETag.
         assert unchanged.status_code in {200, 304}
         if unchanged.status_code == 304:
             assert unchanged.content == b""
@@ -138,8 +118,6 @@ def test_qq_owner_dashboard_endpoint_is_fixed_authenticated_and_cacheable(
             current = unchanged.json()
             assert current["schema_version"] == payload["schema_version"]
             assert unchanged.headers["etag"] == f'"{current["snapshot_hash"]}"'
-
-
 def test_qq_owner_dashboard_endpoint_is_disabled_without_its_read_token(
     tmp_path: Path,
     monkeypatch,
@@ -155,40 +133,30 @@ def test_qq_owner_dashboard_endpoint_is_disabled_without_its_read_token(
         use_fake_model=True,
         scheduler_interval_seconds=3_600,
     )
-
     with TestClient(app) as client:
         response = client.get("/internal/world-v2/dashboard/operator-snapshot")
-
     assert response.status_code == 503
-
-
 def _local_client(app):
     return TestClient(
         app,
         base_url="http://localhost",
         client=("127.0.0.1", 50000),
     )
-
-
 def test_qq_public_room_and_dashboard_dtos_are_read_only_and_do_not_touch_health(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
     app = _app(tmp_path)
-
     async def health_must_not_be_used() -> dict[str, object]:
         raise AssertionError("public projection routes must not read /health")
-
     async def inbound_must_not_run(*_args, **_kwargs):
         raise AssertionError("read-only projection routes must not ingest")
-
     monkeypatch.setattr(
         app.state.qq_c2c_host,
         "world_health_diagnostics",
         health_must_not_be_used,
     )
     monkeypatch.setattr(app.state.qq_c2c_host, "inbound_fragment", inbound_must_not_run)
-
     with TestClient(app) as client:
         room = client.get("/world-v2/room")
         denied = client.get("/world-v2/dashboard")
@@ -203,7 +171,6 @@ def test_qq_public_room_and_dashboard_dtos_are_read_only_and_do_not_touch_health
                 "If-None-Match": dashboard.headers.get("etag", ""),
             },
         )
-
     assert room.status_code == 200
     room_payload = room.json()
     assert set(room_payload) == {"schema_version", "cursor", "projection_hash", "route"}
@@ -214,7 +181,6 @@ def test_qq_public_room_and_dashboard_dtos_are_read_only_and_do_not_touch_health
     wire = str(room_payload)
     for forbidden in ("world_id", "semantic_hash", "affect", "participant", "debug", "operator"):
         assert forbidden not in wire
-
     assert denied.status_code == 403
     assert dashboard.status_code == 200
     assert dashboard.headers["cache-control"] == "no-store"
@@ -232,8 +198,6 @@ def test_qq_public_room_and_dashboard_dtos_are_read_only_and_do_not_touch_health
     }
     assert dashboard.headers["etag"] == f'"{payload["projection_hash"]}"'
     assert not_modified.status_code in {200, 304}
-
-
 def test_qq_public_dashboard_dto_is_disabled_without_its_read_token(
     tmp_path: Path,
     monkeypatch,
@@ -249,20 +213,15 @@ def test_qq_public_dashboard_dto_is_disabled_without_its_read_token(
         use_fake_model=True,
         scheduler_interval_seconds=3_600,
     )
-
     with TestClient(app) as client:
         room = client.get("/world-v2/room")
         dashboard = client.get("/world-v2/dashboard")
-
     assert room.status_code == 200
     assert dashboard.status_code == 503
-
-
 def test_qq_owner_dashboard_html_and_room_assets_are_served_from_this_process(
     tmp_path: Path,
 ) -> None:
     app = _app(tmp_path)
-
     with _local_client(app) as client:
         login_page = client.get("/dashboard")
         accepted = client.post(
@@ -276,7 +235,6 @@ def test_qq_owner_dashboard_html_and_room_assets_are_served_from_this_process(
         home = client.get("/world-v2/dashboard/home")
         pixel_home = client.get("/pixel-home/index.html")
         scene_registry = client.get("/assets/dashboard/rooms/scene-registry.json")
-
     assert login_page.status_code == 200
     assert "operator-token" in login_page.text
     assert accepted.status_code == 303

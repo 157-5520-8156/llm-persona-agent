@@ -1,13 +1,5 @@
-"""Read-time affect intensity: a pure function of the last authored anchor and time.
-
-Stored ``intensity_bp`` stays at the last authored or decay-event value so the
-reducer head hash does not move with the clock.  Readers see the live value.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime
-
 from .affect_math import (
     ALGORITHM_VERSION,
     FACTOR_TABLE_DIGEST,
@@ -20,8 +12,6 @@ from .schemas import (
     AffectComponentProjection,
     AffectEpisodeProjection,
 )
-
-
 def live_component_intensity_bp(
     component: AffectComponentProjection,
     *,
@@ -54,16 +44,12 @@ def live_component_intensity_bp(
         )
     except (TypeError, ValueError):
         return component.intensity_bp
-
-
 def materialize_affect_episodes(
     episodes: tuple[AffectEpisodeProjection, ...],
     *,
     logical_time: datetime | None,
     baselines: tuple[AffectBaselineProjection, ...] = (),
 ) -> tuple[AffectEpisodeProjection, ...]:
-    """Copy episodes with intensity_bp computed at logical_time. Anchors stay put."""
-
     if logical_time is None or not episodes:
         return episodes
     baseline_by_dimension = {item.dimension: item.baseline_bp for item in baselines}
@@ -89,29 +75,18 @@ def materialize_affect_episodes(
         else:
             materialized.append(episode)
     return tuple(materialized)
-
-
 def component_lower_bound_bp(
     component: AffectComponentProjection,
     *,
     baseline_bp: int,
 ) -> int:
-    """The installed floor the decay curve may not fall below."""
-
     return max(component.decay_profile.floor_bp, component.residue_bp, baseline_bp)
-
-
 def episode_at_residue_floor(
     episode: AffectEpisodeProjection,
     *,
     logical_time: datetime,
     baselines: tuple[AffectBaselineProjection, ...] = (),
 ) -> bool:
-    """True when an active episode's live intensity has reached residue/floor.
-
-    This is the natural close of the decay curve, not a character ``resolve``.
-    """
-
     if episode.status != "active":
         return False
     baseline_by_dimension = {item.dimension: item.baseline_bp for item in baselines}
@@ -125,8 +100,6 @@ def episode_at_residue_floor(
         if live > component_lower_bound_bp(component, baseline_bp=baseline_bp):
             return False
     return True
-
-
 __all__ = [
     "component_lower_bound_bp",
     "episode_at_residue_floor",

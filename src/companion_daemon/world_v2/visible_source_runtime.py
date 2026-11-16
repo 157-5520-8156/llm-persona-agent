@@ -1,47 +1,29 @@
-"""Explicit original-pin whole-candidate gate; no role or retrieval authoring."""
-
 from __future__ import annotations
-
 from companion_daemon.world_v2.visible_review_protocols import SUPPORTED_REVIEW_VERSIONS
 import hashlib
 import json
 from typing import Literal
 from .projection_lookup import lookup_all, lookup_first
 from .visible_review_evidence_storage import read_review_evidence, store_review_evidence
-
 REQUIRED_POLICY = "visible-source-review-required.1"
 PINNED_PROTOCOL_REQUIREMENT = "visible-source-review-required.2"
 EVIDENCE_CONTRACT = "visible-source-runtime-evidence.1"
 RECALL_EVIDENCE_CONTRACT = "visible-source-runtime-evidence.2"
 INDEPENDENT_EVIDENCE_CONTRACT = "visible-source-runtime-evidence.3"
-# The review evidence carries the original requirement, the complete author
-# request and the accepted receipt.  Successful records reached 423KB, so the
-# former 512KB carrier bound rejected otherwise-valid, already-billed reviews.
-# Align the evidence with the 1MB visible-review audit carrier instead.
 MAX_EVIDENCE_BYTES = 2_097_152
 REQUIRED_CAPABILITY_PREFIX = "inbound-reviewed-turn-capability:sha256:"
-
-
 def requires_visible_review_capability(capability_ref):
     from .visible_source_proactive import CAPABILITY_PREFIX
     return capability_ref.startswith((REQUIRED_CAPABILITY_PREFIX, CAPABILITY_PREFIX))
-
-
 def canonical(value):
     return json.dumps(
         value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
     )
-
-
 def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
-
-
 def result_recall_audits(result):
-    """Use the independently recorded author result, not the review carrier."""
     from .recall_runtime import TrustedRecallTrace, verify_trusted_recall_trace
     from .recall_audit import RecallAuditTrace
-
     traces = [getattr(result, "recall_trace", None), getattr(result, "prefetch_trace", None)]
     call = getattr(result, "winning_model_call_id", None) or getattr(result, "model_call_id", None)
     traces.extend(item.trace for item in getattr(result, "presented_prefetch_traces", ())
@@ -53,12 +35,9 @@ def result_recall_audits(result):
         if isinstance(trace, RecallAuditTrace) and trace not in audits:
             audits.append(trace)
     return tuple(audits)
-
-
 def compile_requirement(*, request, capsule, review_protocol=None, ordinary_text_review_mode="blocking"):
     from .visible_source_composer import compile_visible_source_table
     from .visible_review_protocols import PINNED_REVIEW_PROTOCOLS, GROUNDED_REVIEW_PROTOCOLS
-
     if review_protocol not in {None, *PINNED_REVIEW_PROTOCOLS.values()}:
         raise ValueError("unsupported pinned visible review protocol")
     from .ordinary_text_observation import REQUIREMENT as TEXT_REQUIREMENT
@@ -66,7 +45,6 @@ def compile_requirement(*, request, capsule, review_protocol=None, ordinary_text
         raise ValueError("unknown ordinary text review mode")
     if ordinary_text_review_mode == "sampled" and review_protocol != GROUNDED_REVIEW_PROTOCOLS["25"]:
         raise ValueError("sampled ordinary text requires the v25 fallback review protocol")
-
     from .visible_review_protocols import SUBJECTIVE_HISTORY_PROTOCOLS
     table = compile_visible_source_table(
         request=request, capsule=capsule,
@@ -85,17 +63,13 @@ def compile_requirement(*, request, capsule, review_protocol=None, ordinary_text
             **({"review_protocol": review_protocol} if review_protocol else {}),
         }
     )
-
-
 def requirement_table(raw):
     from .deliberation import ModelInput
     from .visible_source_composer import VisibleSourceTable
-
     if not isinstance(raw, str) or len(raw.encode()) > MAX_EVIDENCE_BYTES:
         raise ValueError("visible review requirement is unavailable or oversized")
     value = json.loads(raw)
     from .visible_review_protocols import PINNED_REVIEW_PROTOCOLS
-
     from .ordinary_text_observation import REQUIREMENT as TEXT_REQUIREMENT
     pinned = value.get("contract") in {PINNED_PROTOCOL_REQUIREMENT, TEXT_REQUIREMENT}
     keys = {"contract", "original_input_json", "original_input_hash", "source_table_json"}
@@ -129,17 +103,9 @@ def requirement_table(raw):
     if any(pin.get(k) != v for k, v in expected.items()):
         raise ValueError("visible review table differs from its original input")
     return table
-
-
 def _verify_original_capability(requirement, lineage, author_request_json=None):
-    """The immutable role lineage commits to the original host requirement.
-
-    A receipt may repeat the body, but cannot replace it without changing the
-    capability issued before the author ran. No current Context is consulted.
-    """
     from .deliberation import ModelInput
     from .character_interior.inbound_turn import _model_input_material
-
     if lineage is not None and lineage.purpose == "proactive_contact":
         from .visible_source_proactive import verify_original_capability
         return verify_original_capability(
@@ -160,15 +126,10 @@ def _verify_original_capability(requirement, lineage, author_request_json=None):
     ):
         raise ValueError("visible review actor/world differs from the original role lineage")
     return original
-
-
 async def review_candidate(
     *, request, output, author_request_json, reviewer, review_version="1",
     usage_purpose: Literal["source_review", "inbound_source_review"] = "source_review",
 ):
-    # Only the owning inbound application opts into its spend lane. Logical
-    # receipt purposes remain source_review and provider requests stay unchanged;
-    # proactive callers keep the background default. This is not authored JSON.
     if usage_purpose not in {"source_review", "inbound_source_review"}:
         raise ValueError("unsupported visible review usage purpose")
     from companion_daemon.llm import (
@@ -190,7 +151,6 @@ async def review_candidate(
     )
     from .visible_source_author_request import verify_visible_source_author_request
     from .visible_source_closure_protocol import VisibleSourceClosureWireFailure
-
     aliases = verify_visible_source_author_request(
         author_request_json, expected_request_hash=output.winning_request_hash
     )
@@ -228,7 +188,6 @@ async def review_candidate(
         )
     from .recall_runtime import verify_trusted_recall_trace
     from .visible_recall_sources import supplement_recalled_sources
-
     table, recall_audits = supplement_recalled_sources(
         table=table,
         audits=tuple(verify_trusted_recall_trace(trace) for trace in request.visible_source_recall_traces),
@@ -289,9 +248,6 @@ async def review_candidate(
                 request_hash=value["request_hash"], identity_extras=value["identity_extras"]
             ),
         ):
-            # Legacy whole-candidate reviews share the existing fixed review
-            # phase too. Without entering it, the outer author timer cancels
-            # a valid pending review before its own window can be used.
             raw, usage_value = await run_validation_review_once(
                 lambda: operation(**value["request"]), timeout_seconds=46.0,
             )
@@ -322,7 +278,6 @@ async def review_candidate(
             rejection = exc
             if review_version in {"2", "3", "4", "5", "6", "7", "8"}:
                 from .visible_source_rejection_feedback import rejection_feedback
-
                 failure_detail = rejection_feedback(prepared=prepared, rejection=exc, review=binding)
             else:
                 failure_detail = "完整表达的来源审核未闭合，请按原材料重选完整表达：" + canonical(exc.verdict.model_dump(mode="json"))
@@ -330,10 +285,7 @@ async def review_candidate(
         failure_code = (
             "source_review_timeout" if isinstance(exc, TimeoutError) else "source_review_exception"
         )
-        # A returned invalid verdict still has a real, billable provider result.
-        # Its audit remains a completed invocation; it is not a passing receipt.
         from .model_usage_budget import ModelUsageAdmissionError
-
         if subcall is None and not isinstance(exc, ModelUsageAdmissionError):
             subcall = ProviderSubcallAudit(
                 purpose="source_review",
@@ -395,8 +347,6 @@ async def review_candidate(
         }
     )
     if len(evidence.encode()) > MAX_EVIDENCE_BYTES:
-        # The carrier limit is checked after a completed, billable review.
-        # Retain its independent invocation even though no receipt can escape.
         raise ValidationTechnicalFailure(
             "source_review_exception",
             model_call_id=parent,
@@ -413,10 +363,7 @@ async def review_candidate(
             "provider_subcall_audits": (*output.provider_subcall_audits, subcall),
         }
     )
-
-
 def verify_output(*, request, output):
-    """The requirement comes from the original caller, never from this output."""
     raw = output.visible_source_review_json
     if request.visible_source_requirement_json is None:
         if raw is not None:
@@ -435,8 +382,6 @@ def verify_output(*, request, output):
         recall_audits=tuple(verify_trusted_recall_trace(trace)
                             for trace in request.visible_source_recall_traces),
     )
-
-
 def verify_evidence(*, raw, proposal, requirement, author_call, author_request_hash, subcalls,
                     recall_audits=()):
     from .proposal_envelope import validate_proposal_envelope, DecisionProposal
@@ -448,7 +393,6 @@ def verify_evidence(*, raw, proposal, requirement, author_call, author_request_h
         VisibleReviewInvocationBinding,
         review_version_for_contract,
     )
-
     if not isinstance(raw, str) or len(raw.encode()) > MAX_EVIDENCE_BYTES:
         raise ValueError("visible review evidence is missing or oversized")
     value = read_review_evidence(raw)
@@ -497,7 +441,6 @@ def verify_evidence(*, raw, proposal, requirement, author_call, author_request_h
     else:
         receipt = VisibleSourceReviewReceipt.model_validate_json(canonical(value["receipt"]))
     from .visible_source_author_request import verify_visible_source_author_request
-
     aliases = verify_visible_source_author_request(
         value["author_request_json"], expected_request_hash=author_request_hash
     )
@@ -507,7 +450,6 @@ def verify_evidence(*, raw, proposal, requirement, author_call, author_request_h
             supplement_recalled_sources,
             supplement_recalled_sources_for_verified_table,
         )
-
         recorded = value.get("recall_audits")
         if not isinstance(recorded, list) or not 1 <= len(recorded) <= 2:
             raise ValueError("visible review lacks its bounded recall audits")
@@ -592,8 +534,6 @@ def verify_evidence(*, raw, proposal, requirement, author_call, author_request_h
         return verify_independent_visible_review_receipt(
             receipt=receipt,
             expected_prepared=prepare_independent_visible_review(candidate=proposal, source_table=table, source_ref_aliases=aliases, review_protocol=pinned_protocol,
-                # Transport choice is recompiled into every stage request hash,
-                # then joined to the immutable provider subcalls below.
                 source_tool_selection_mode=json.loads(receipt.prepared_json).get("source_tool_selection_mode", "forced"),
                 scope_subjective_history=json.loads(receipt.prepared_json).get("scope_subjective_history", False),
                 source_response_mode=json.loads(receipt.prepared_json).get("source_response_mode", "tool"),
@@ -628,11 +568,8 @@ def verify_evidence(*, raw, proposal, requirement, author_call, author_request_h
             **{k: getattr(subcall, k) for k in VisibleReviewInvocationBinding.model_fields}
         ),
     )
-
-
 def recorded_candidate_requires_review(*, audit, model_result_audits):
     from .proposal_audit_schemas import decode_recorded_model_result_audit
-
     row = lookup_first(
         model_result_audits,
         "model_result_ref",
@@ -644,8 +581,6 @@ def recorded_candidate_requires_review(*, audit, model_result_audits):
     recorded = decode_recorded_model_result_audit(row)
     lineage = recorded.character_interior_lineage
     return lineage is not None and requires_visible_review_capability(lineage.capability_ref)
-
-
 def verify_recorded_candidate(*, audit, model_result_audits):
     from .proposal_audit_schemas import (
         ProposalAuditProjection,
@@ -654,7 +589,6 @@ def verify_recorded_candidate(*, audit, model_result_audits):
     )
     from .proposal_envelope import validate_proposal_envelope
     from .deliberation import ProviderSubcallAudit
-
     proposal = (
         decode_recorded_proposal(audit)
         if isinstance(audit, ProposalAuditProjection)
@@ -701,10 +635,6 @@ def verify_recorded_candidate(*, audit, model_result_audits):
         raise ValueError("review pin differs from its original proposal audit")
     subcalls = []
     for item in lookup_all(model_result_audits, "parent_model_call_id", parent.model_call_id):
-        # Projection construction already binds this coordinate to the exact
-        # immutable audit JSON. Unrelated historical model results cannot be
-        # this author's source-review subcall; do not parse the whole history
-        # for every acceptance/dispatch. Matching bytes still validate fully.
         recorded = decode_recorded_model_result_audit(item)
         if recorded.parent_model_call_id != item.parent_model_call_id:
             raise ValueError("source-review audit differs from its projected parent binding")

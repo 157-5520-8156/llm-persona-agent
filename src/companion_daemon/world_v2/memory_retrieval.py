@@ -1,22 +1,10 @@
-"""Read-only, source-bound text retrieval for active MemoryCandidates.
-
-``MemoryCandidate`` is intentionally only a retrieval-control authority.  This
-module is the separate read seam that turns an eligible Fact-backed candidate
-into a bounded excerpt of its exact persisted assertion message.  It never
-changes candidate strength, writes events, or treats a model summary/ref as a
-fact.
-"""
-
 from __future__ import annotations
-
 import hashlib
 import json
 from datetime import datetime
 from typing import Literal
-
 from pydantic import Field, model_validator
 from pydantic import PrivateAttr
-
 from .character_prehistory import PrehistoryRecord
 from .ledger import LedgerPort, ObservationEventLocator
 from .life_content import collect_user_channel_limited_content_refs
@@ -38,17 +26,11 @@ from .schemas import (
     Observation,
     ProjectionCursor,
 )
-
-
 from .prehistory_memory_source import (
     PrehistoryMemoryReading, prehistory_memory_binding, prehistory_memory_reading, resolve_prehistory_memory_source,
 )
 from .projection_lookup import lookup_first
-
-
 class MemorySourceExcerpt(FrozenModel):
-    """A bounded source-text view, pinned to a Memory source authority."""
-
     source_kind: Literal["fact", "experience", "prehistory"]
     source_id: str = Field(min_length=1)
     source_entity_revision: int = Field(ge=1)
@@ -60,8 +42,6 @@ class MemorySourceExcerpt(FrozenModel):
     excerpt_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     text: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
     truncated: bool
-    # Preserve attribution when a quoted assertion says "I". New consumers
-    # must not learn a counterpart's biography as the companion's own life.
     subject_ref: str | None = Field(default=None, exclude_if=lambda v: v is None)
     speaker_ref: str | None = Field(default=None, exclude_if=lambda v: v is None)
     prehistory: PrehistoryMemoryReading | None = Field(
@@ -73,23 +53,15 @@ class MemorySourceExcerpt(FrozenModel):
     character_response: CharacterResponseReading | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
-    # Exact source bytes available only to the local index compiler. This is
-    # deliberately absent from model-visible/durable readings; the ordinary
-    # excerpt remains bounded by ``max_excerpt_characters``.
     _recall_source_record: PrehistoryRecord | None = PrivateAttr(default=None)
-
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, MemorySourceExcerpt):
             return NotImplemented
-        # The local indexing cache is deliberately not serialized. Equality of
-        # durable readings depends on their typed fields and source hashes,
-        # otherwise a cold round trip differs merely because the cache is empty.
         return (
             type(self) is type(other)
             and self.__dict__ == other.__dict__
             and self.__pydantic_extra__ == other.__pydantic_extra__
         )
-
     @model_validator(mode="after")
     def one_source_carrier(self):
         if (self.source_kind == "prehistory") != (self.prehistory is not None):
@@ -108,11 +80,7 @@ class MemorySourceExcerpt(FrozenModel):
         if self.character_response is not None and self.world_consequence is None:
             raise ValueError("private reading requires its separate World source")
         return self
-
-
 class MemoryRetrievalItem(FrozenModel):
-    """Model-visible retrieval material without any new claim authority."""
-
     candidate_id: str = Field(min_length=1)
     cue_kind: str = Field(min_length=1)
     retention_rationales: tuple[str, ...] = Field(min_length=1)
@@ -120,16 +88,12 @@ class MemoryRetrievalItem(FrozenModel):
     retrieval_strength_bp: int = Field(ge=1, le=10_000)
     source_excerpts: tuple[MemorySourceExcerpt, ...] = Field(min_length=1)
     truncated: bool
-    # Optional keeps old serialized views byte-compatible. New reads carry
-    # the actual candidate times; otherwise capsule recency silently scores 0.
     updated_at: datetime | None = Field(default=None, exclude_if=lambda v: v is None)
     reviewed_at: datetime | None = Field(default=None, exclude_if=lambda v: v is None)
     assessment_scope: Literal["memory_salience_not_current_goal_or_obligation", "initialization_defaults_not_character_judgment"] | None = Field(
         default=None, exclude_if=lambda v: v is None,
     )
-
     def committed_source_claims(self) -> tuple[tuple[str, int, str], ...]:
-        """Include the reviewed archive proof without exposing its other records."""
         claims = {
             (source.authority_event_ref, source.authority_world_revision,
              source.authority_payload_hash)
@@ -147,11 +111,7 @@ class MemoryRetrievalItem(FrozenModel):
             for source in self.source_excerpts if source.prehistory is not None and source.prehistory.story is not None
             for edge in source.prehistory.story.relations if edge.authority is not None)
         return tuple(sorted(claims))
-
-
 class MemoryRetrievalSuppression(FrozenModel):
-    """Trace-only reason why an active-looking candidate supplied no text."""
-
     candidate_id: str = Field(min_length=1)
     reasons: tuple[
         Literal[
@@ -163,39 +123,23 @@ class MemoryRetrievalSuppression(FrozenModel):
         ],
         ...,
     ] = Field(min_length=1)
-
-
 class MemoryRetrievalResult(FrozenModel):
     items: tuple[MemoryRetrievalItem, ...]
     suppressions: tuple[MemoryRetrievalSuppression, ...]
-
-
 def _material_updated_at(candidate, transitions):
-    """A routine retention review must not make an old memory look newly lived."""
     history = [t for t in transitions if t.candidate_id == candidate.candidate_id]
     if not history or max(history, key=lambda t: t.entity_revision).operation != "review":
         return candidate.updated_at
     changed = [t for t in history if t.operation != "review"]
     return max(changed, key=lambda t: t.entity_revision).accepted_at if changed else candidate.opened_at
-
-
 def _source_summary_is_bound(values: MemoryCandidateValues) -> bool:
-    """The existing source-alias format used by correction/retirement writers.
-
-    These aliases carry no authored summary bytes: the hash is the exact
-    retained source event hash. An arbitrary replacement ref/hash cannot use
-    this exception, and an earlier compression still requires its own reader.
-    """
     return any(
         values.summary_ref == f"summary:source:{binding.authority_event_ref}"
         and values.summary_payload_hash == binding.authority_payload_hash
         for binding in values.source_bindings
     )
-
-
 @immutable_value_cache(maxsize=2048)
 def _prehistory_excerpt_value(row, archive, max_characters):
-    """Pure bounded reading; eligibility and visibility are checked by callers."""
     text = row.record.statement[:max_characters]
     excerpt = MemorySourceExcerpt(
         **prehistory_memory_binding(row).model_dump(), excerpt_ref=row.record.record_id,
@@ -205,16 +149,8 @@ def _prehistory_excerpt_value(row, archive, max_characters):
     )
     excerpt._recall_source_record = row.record
     return excerpt
-
-
 @immutable_value_cache(maxsize=2048)
 def _single_history_item_material(candidate, excerpt, assessment_scope):
-    """Pure unscoped construction; current eligibility is checked before use.
-
-    Scope-dependent story/episode relations and historical update time are
-    applied later. The compiler copies every prehistory excerpt before this
-    material can leave its Interface, keeping private pointers isolated.
-    """
     return MemoryRetrievalItem(
         candidate_id=candidate.candidate_id, cue_kind=candidate.values.cue_kind,
         retention_rationales=candidate.values.retention_rationales,
@@ -224,16 +160,7 @@ def _single_history_item_material(candidate, excerpt, assessment_scope):
         updated_at=candidate.updated_at, reviewed_at=candidate.values.reviewed_at,
         assessment_scope=assessment_scope,
     )
-
-
 class MemoryRetrievalCompiler:
-    """Deep read module for source-bound memory excerpts.
-
-    The caller needs only a complete cursor, a candidate set already scoped by
-    Context, a viewer privacy ceiling, and a fixed per-source text budget.
-    All source validation and observation reads remain private to this module.
-    """
-
     def __init__(
         self,
         *,
@@ -246,7 +173,6 @@ class MemoryRetrievalCompiler:
         self._ledger = ledger
         self._life_content_store = life_content_store
         self._max_excerpt_characters = max_excerpt_characters
-
     def compile(
         self,
         *,
@@ -266,14 +192,7 @@ class MemoryRetrievalCompiler:
         raw = self._collect_raw(cursor=cursor, candidates=candidates,
             viewer_privacy_ceiling=viewer_privacy_ceiling, projection=projection, actor_ref=actor_ref)
         return self._visible(raw.items, raw.suppressions, projection=projection, actor_ref=actor_ref)
-
     def compile_views(self, *, cursor, candidate_sets, viewer_privacy_ceiling, projection=None, actor_ref=None):
-        """Read the union once, then retain each view's own story visibility.
-
-        The union is an implementation detail, never an extra model-visible
-        memory set. Unknown stores and unusual duplicate inputs keep separate
-        reads. No source-qualified result is cached beyond this call.
-        """
         from .context_read_scope import has_context_read_scope
         projection = projection if projection is not None else self._ledger.project_at(cursor)
         if (projection.world_revision != cursor.world_revision
@@ -303,7 +222,6 @@ class MemoryRetrievalCompiler:
             tuple(suppressions[c.candidate_id] for c in candidates if c.candidate_id in suppressions),
             projection=projection, actor_ref=actor_ref,
         ) for candidates in candidate_sets)
-
     def _visible(self, items, suppressions, *, projection, actor_ref):
         from .prehistory_memory_source import restrict_story_reading
         visible_records = {excerpt.source_id for item in items for excerpt in item.source_excerpts
@@ -311,8 +229,6 @@ class MemoryRetrievalCompiler:
         from .story_episode import readable_episode_memberships
         memberships = readable_episode_memberships(archives=projection.prehistory_archives,
             actor_ref=actor_ref, world_id=self._ledger.world_id, visible_record_ids=visible_records)
-        # Only already source-checked, currently readable endpoints contribute
-        # cross-story edges. Their new archive remains the edge's authority.
         cross_story_relations = tuple(dict.fromkeys(edge
             for item in items for excerpt in item.source_excerpts
             if excerpt.prehistory is not None and excerpt.prehistory.story is not None
@@ -327,7 +243,6 @@ class MemoryRetrievalCompiler:
             for excerpt in item.source_excerpts
         )}) for item in items]
         return MemoryRetrievalResult(items=tuple(items), suppressions=tuple(suppressions))
-
     def _collect_raw(
         self, *, cursor, candidates, viewer_privacy_ceiling, projection, actor_ref,
     ):
@@ -338,7 +253,6 @@ class MemoryRetrievalCompiler:
         material_histories = {}
         for transition in projection.memory_candidate_transitions:
             material_histories.setdefault(transition.candidate_id, []).append(transition)
-        # A per-invocation handoff, never an authority cache across reads.
         resolved_prehistory = {}
         decisions = {
             item.candidate_id: item
@@ -372,26 +286,12 @@ class MemoryRetrievalCompiler:
                 )
             )
         }
-
         def read_boundary(candidate: MemoryCandidateProjection) -> Literal["source_proof_failed", "content_unavailable"] | None:
-            # Every memory lane must use its exact current projection image.
-            # An old active/public image is not authority after forgetting,
-            # privacy tightening, source correction or removal.
             if current_candidates.get(candidate.candidate_id) != candidate:
                 return "source_proof_failed"
             if candidate.candidate_id in unavailable_representations:
-                # Until an authorized representation reader is installed,
-                # never recover compressed detail from an original source.
                 return "content_unavailable"
             return None
-
-        # A context compile can expose several retained facts.  Reading each
-        # source through ``observation_events_at`` separately repeats the
-        # pinned-boundary proof and SQLite transaction for every candidate.
-        # Collect the exact locators first and open the immutable history in
-        # one batch.  This is only a read coalescing optimization: every
-        # locator remains source-bound and the ledger still performs all proof
-        # checks.
         source_locators: dict[str, ObservationEventLocator] = {}
         for candidate in candidates:
             decision = decisions[candidate.candidate_id]
@@ -421,10 +321,6 @@ class MemoryRetrievalCompiler:
             )
             for item in self._ledger.observation_events_at(locators, cursor=cursor):
                 historical_by_identity[item.event.idempotency_key] = item
-                # Test/durable LedgerPort implementations may expose the
-                # same exact observation under a different event idempotency
-                # key; the payload's observation id is still the projection's
-                # source identity and is safe to use as a local join key.
                 try:
                     observation = Observation.model_validate_json(item.event.payload_json)
                 except ValueError:
@@ -471,8 +367,6 @@ class MemoryRetrievalCompiler:
                             binding=binding, projection=projection, actor_ref=actor_ref,
                         )
                     else:
-                        # This local pair was just proved against the same
-                        # immutable projection by evaluate_memory_retrieval.
                         row, archive = resolved_source
                         excerpt = (
                             _prehistory_excerpt_value(row, archive, self._max_excerpt_characters)
@@ -522,7 +416,6 @@ class MemoryRetrievalCompiler:
                     assessment_scope=assessment_scope,
                 ))
         return MemoryRetrievalResult(items=tuple(items), suppressions=tuple(suppressions))
-
     def _prehistory_excerpt(self, *, binding, projection, actor_ref):
         row, archive = resolve_prehistory_memory_source(
             binding, records=projection.prehistory_records,
@@ -531,10 +424,7 @@ class MemoryRetrievalCompiler:
         )
         if actor_ref is None or row.actor_ref != actor_ref:
             return None
-        # Only internal material is shared. compile() always copies these
-        # excerpts while applying this invocation's visible story/episode set.
         return _prehistory_excerpt_value(row, archive, self._max_excerpt_characters)
-
     def _experience_excerpt(
         self,
         *,
@@ -543,15 +433,6 @@ class MemoryRetrievalCompiler:
         viewer_privacy_ceiling: PrivacyClass = "private",
         user_channel_limited_content_refs: frozenset[str] = frozenset(),
     ) -> MemorySourceExcerpt | None:
-        """Read one exact Experience summary through its descriptor and sidecar.
-
-        A memory candidate may retain an Experience after it leaves the small
-        ``recent_experiences`` context window.  The candidate does not grant
-        access to prose by itself: the Experience transition, committed
-        source event, LifeContent descriptor, and immutable sidecar bytes must
-        all still agree at this projection cursor.
-        """
-
         if self._life_content_store is None:
             return None
         experience = lookup_first(
@@ -653,11 +534,9 @@ class MemoryRetrievalCompiler:
             world_consequence=reading.world_consequence if reading is not None else None,
             character_response=reading.character_response if reading is not None else None,
         )
-
     @staticmethod
     def _canonical_hash(value) -> str:
         return _canonical_hash(value)
-
     def _fact_excerpt(
         self,
         *,
@@ -729,7 +608,6 @@ class MemoryRetrievalCompiler:
             subject_ref=transition.values_after.subject_ref,
             speaker_ref=observation.actor,
         )
-
     def _fact_locator(
         self,
         *,
@@ -761,7 +639,6 @@ class MemoryRetrievalCompiler:
             source=reference.source,
             source_event_id=reference.source_event_id,
         )
-
     @staticmethod
     def _message_reference_for_binding(*, binding: MemorySourceBinding, projection):
         transition = lookup_first(
@@ -791,17 +668,11 @@ class MemoryRetrievalCompiler:
         ):
             return None
         return reference
-
     @staticmethod
     def _fact_binding_matches(
         transition: FactTransitionProjection, binding: MemorySourceBinding
     ) -> bool:
-        # ``evaluate_memory_retrieval`` already proves full lifecycle/current
-        # eligibility. This repeats only the content-path identity check before
-        # a raw observation is opened.
         return _canonical_hash(transition.values_after) == binding.source_values_hash
-
-
 __all__ = [
     "MemoryRetrievalCompiler",
     "MemoryRetrievalItem",

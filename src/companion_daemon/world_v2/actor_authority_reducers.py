@@ -1,11 +1,7 @@
-"""Pure, root-verified ActorAuthority reducers."""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
-
 from .actor_authority_events import (
     ActorAuthorityMutationPayload,
     ROOT_KEYSET_DIGEST,
@@ -21,8 +17,6 @@ from .schemas import (
     ActorAuthorityValues,
     WorldEvent,
 )
-
-
 _LEGACY_ALLOWED_OPERATIONS = (
     "actor_authority_rotation",
     "capability_grant",
@@ -67,8 +61,6 @@ ACTOR_AUTHORITY_POLICY_REGISTRY = {
         frozenset(_V2_ALLOWED_OPERATIONS),
     ),
 }
-
-
 def reduce_actor_authority(
     authorities: tuple[ActorAuthorityProjection, ...],
     history: tuple[ActorAuthorityTransitionProjection, ...],
@@ -103,7 +95,6 @@ def reduce_actor_authority(
         raise ValueError("deployment root proof nonce is already consumed")
     if any(item.transition_id == payload.transition_id for item in history):
         raise ValueError("actor authority transition already exists")
-
     matches = [
         (index, item)
         for index, item in enumerate(authorities)
@@ -113,7 +104,6 @@ def reduce_actor_authority(
         raise ValueError("duplicate actor authority state")
     current = matches[0][1] if matches else None
     index = matches[0][0] if matches else None
-
     if payload.operation == "bootstrap":
         if current is not None:
             raise ValueError("actor authority is already bootstrapped")
@@ -184,7 +174,6 @@ def reduce_actor_authority(
             _require_active_window(payload.values_after, logical_time)
             if any(item.compensates_transition_id == target.transition_id for item in history):
                 raise ValueError("actor authority transition is already compensated")
-
     proof_hash = hashlib.sha256(bytes.fromhex(payload.root_proof.signature_hex)).hexdigest()
     nonce_hash = hashlib.sha256(payload.root_proof.nonce.encode("utf-8")).hexdigest()
     projection = ActorAuthorityProjection(
@@ -230,8 +219,6 @@ def reduce_actor_authority(
         else (*authorities[:index], projection, *authorities[index + 1 :])
     )
     return updated, (*history, transition), (*consumed_root_nonces, nonce_key)
-
-
 def _require_unused_credential(
     credential_ref: str,
     *,
@@ -239,8 +226,6 @@ def _require_unused_credential(
     authorities: tuple[ActorAuthorityProjection, ...],
     history: tuple[ActorAuthorityTransitionProjection, ...],
 ) -> None:
-    """Prevent a credential lineage from ever being rebound or resurrected."""
-
     if any(
         item.values.credential_ref == credential_ref
         and item.authority_id != authority_id
@@ -265,8 +250,6 @@ def _require_unused_credential(
         for item in history
     ):
         raise ValueError("actor authority credential lineage cannot be reused")
-
-
 def _require_active_window(
     values: ActorAuthorityValues, logical_time: datetime
 ) -> None:
@@ -276,8 +259,6 @@ def _require_active_window(
         raise ValueError("active actor authority is not valid yet")
     if expires_at is not None and logical_time >= expires_at:
         raise ValueError("active actor authority is expired")
-
-
 def _verify_root_proof(payload: ActorAuthorityMutationPayload, event: WorldEvent) -> None:
     mutation_hash = actor_authority_mutation_hash(payload)
     verify_deployment_root_attestation(

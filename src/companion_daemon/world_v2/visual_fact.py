@@ -1,25 +1,19 @@
 """A narrow, source-bound authority for photographable objects and food.
-
 ``FactCommittedV2`` intentionally stores an opaque value ref/hash: it is a
 good long-term fact contract, but it is not permission for a media planner to
 turn a value ref into a picture.  This module is the separate bridge for the
 small set of *already observed* object/food facts that have an exact visual
 description.  The description lives in an immutable sidecar and the ledger
 record binds both its bytes and the lived-world event that established it.
-
 It is not an LLM prompt lane.  Callers must provide a concrete visual object
 whose fields are checked again by ``MediaEvidenceSnapshotCompiler``; no
 consumer is permitted to reconstruct content from a fact value, activity name
 or user message.
 """
-
 from __future__ import annotations
-
 from datetime import datetime
 from typing import Literal
-
 from pydantic import Field, model_validator
-
 from .event_identity import domain_idempotency_key
 from .media_v2 import (
     ImmutableMediaPayloadStore,
@@ -30,40 +24,28 @@ from .media_v2 import (
 )
 from .schema_core import FrozenModel, PrivacyClass
 from .schemas import CommitResult, ProjectionCursor, WorldEvent
-
-
 VisualFactFacet = Literal[
     "activity.visible_object",
     "meal.visible_food",
     "meal.visible_drink",
 ]
-
 VISUAL_FACT_SOURCE_EVENT_TYPES = frozenset({
     "ActivityStarted", "ActivityResumed", "ActivityCompleted",
     "WorldOccurrenceSettled", "ExperienceCommitted", "FactCommitted",
     "FactCorrected", "FactCommitMaterializedV2",
 })
-
-
 class VisualObjectEvidenceV1(FrozenModel):
-    """One explicit planner-readable object, never a generated description."""
-
     id: str = Field(min_length=1, max_length=512)
     kind: str = Field(min_length=1, max_length=128)
     description: str = Field(min_length=1, max_length=480)
     ownership: str | None = Field(default=None, max_length=128)
     visibility: Literal["public", "shareable"]
-
-
 class VisualFactContentV1(FrozenModel):
-    """Exact sidecar body for a single source-bound visual facet."""
-
     schema_version: Literal["world-visual-fact-content-v1"] = "world-visual-fact-content-v1"
     facet: VisualFactFacet
     subject_ref: str = Field(min_length=1, max_length=512)
     visibility: Literal["public", "shareable"]
     objects: tuple[VisualObjectEvidenceV1, ...] = Field(min_length=1, max_length=8)
-
     @model_validator(mode="after")
     def object_visibility_does_not_exceed_content(self) -> "VisualFactContentV1":
         if self.visibility == "public" and any(item.visibility != "public" for item in self.objects):
@@ -71,13 +53,9 @@ class VisualFactContentV1(FrozenModel):
         if len({item.id for item in self.objects}) != len(self.objects):
             raise ValueError("visual fact object ids must be unique")
         return self
-
     def canonical_body(self) -> str:
         return canonical_media_json(self.model_dump(mode="json"))
-
     def as_image_evidence(self) -> dict[str, object]:
-        """Return the only image snapshot slice this authority can expose."""
-
         return {
             "visibility": self.visibility,
             "objects": [
@@ -92,11 +70,7 @@ class VisualFactContentV1(FrozenModel):
                 for item in self.objects
             ],
         }
-
-
 class VisualFactRecordedPayload(FrozenModel):
-    """Ledger descriptor binding one immutable object/food sidecar to reality."""
-
     visual_fact_id: str = Field(min_length=1, max_length=256)
     facet: VisualFactFacet
     subject_ref: str = Field(min_length=1, max_length=512)
@@ -109,7 +83,6 @@ class VisualFactRecordedPayload(FrozenModel):
     source_privacy_ceiling: PrivacyClass
     observed_at: datetime
     valid_until: datetime | None = None
-
     @model_validator(mode="after")
     def source_and_expiry_are_closed(self) -> "VisualFactRecordedPayload":
         if self.source_event_type not in VISUAL_FACT_SOURCE_EVENT_TYPES:
@@ -121,25 +94,16 @@ class VisualFactRecordedPayload(FrozenModel):
         if self.valid_until is not None and self.valid_until <= self.observed_at:
             raise ValueError("visual fact expiry must follow observation")
         return self
-
-
 class VisualFactRecordCommand(FrozenModel):
-    """Host-facing input with no caller-controlled source hash or privacy."""
-
     command_id: str = Field(min_length=1, max_length=256)
     source_event_ref: str = Field(min_length=1, max_length=512)
     content_ref: str = Field(min_length=1, max_length=512)
     content: VisualFactContentV1
     valid_until: datetime | None = None
-
-
 class VisualFactRuntime:
-    """Install sidecar bytes then append one replay-stable descriptor event."""
-
     def __init__(self, *, ledger, sidecar: ImmutableMediaPayloadStore) -> None:  # type: ignore[no-untyped-def]
         self._ledger = ledger
         self._sidecar = sidecar
-
     def record(
         self,
         command: VisualFactRecordCommand,
@@ -221,21 +185,13 @@ class VisualFactRuntime:
             (event,), expected_cursor=cursor,
             commit_id="commit:visual-fact:" + media_digest({"cursor": cursor.model_dump(mode="json"), "event_id": event.event_id}),
         )
-
     @staticmethod
     def _source_privacy(*, projection, source_event_ref: str) -> PrivacyClass:  # type: ignore[no-untyped-def]
-        # Keep exactly the same public lifecycle authority boundary as image
-        # declarations; a fact or activity name alone cannot weaken privacy.
         from .image_evidence_runtime import ImageEvidenceDeclarationRuntime
-
         return ImageEvidenceDeclarationRuntime._source_privacy(
             projection=projection, source_event_ref=source_event_ref,
         )
-
-
 VISUAL_FACT_PAYLOAD_MODELS = {"VisualFactRecorded": VisualFactRecordedPayload}
-
-
 __all__ = [
     "VISUAL_FACT_PAYLOAD_MODELS", "VISUAL_FACT_SOURCE_EVENT_TYPES", "VisualFactContentV1",
     "VisualFactFacet", "VisualFactRecordCommand", "VisualFactRecordedPayload",

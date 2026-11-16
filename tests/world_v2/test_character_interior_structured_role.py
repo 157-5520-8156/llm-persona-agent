@@ -1,15 +1,12 @@
 from __future__ import annotations
-
 from datetime import UTC, datetime, timedelta
 import hashlib
 import json
 import logging
 from time import perf_counter_ns
-
 import httpx
 from jsonschema import Draft202012Validator, ValidationError
 import pytest
-
 from companion_daemon.llm import DeepSeekChatModel, provider_invocation_request_hash
 from companion_daemon.world_v2.character_interior import CharacterInterior, InteriorOpportunity
 from companion_daemon.world_v2.character_interior.contracts import (
@@ -30,33 +27,24 @@ from companion_daemon.world_v2.character_interior.production import (
 )
 from companion_daemon.world_v2.expression_draft import QQ_NAPCAT_EXPRESSION_CAPABILITIES
 from companion_daemon.world_v2.schemas import ProjectionCursor
-
-
 _NOW = datetime(2026, 8, 4, 14, 0, tzinfo=UTC)
 _CURSOR = ProjectionCursor(
     world_revision=23,
     deliberation_revision=11,
     ledger_sequence=71,
 )
-
 _TEST_GENERIC_CONTRACT = PurposeDecisionContract(
     purpose="generic",
     payload_contract="test-character-interior-generic-decision.1",
     capability_kind=None,
 )
-
-
 class StructuredCharacterRoleFaculty(_ProductionStructuredCharacterRoleFaculty):
-    """Install the open generic purpose only inside this contract test module."""
-
     def __init__(self, *args, purpose_contracts=(), **kwargs):  # type: ignore[no-untyped-def]
         super().__init__(
             *args,
             purpose_contracts=(_TEST_GENERIC_CONTRACT, *purpose_contracts),
             **kwargs,
         )
-
-
 class _Projection:
     async def project(self, *, subject):
         del subject
@@ -84,33 +72,24 @@ class _Projection:
                 for name in FACET_NAMES
             },
         }
-
-
 class _ProjectionOnlyRole:
     name = "projection-only-test-role"
-
     async def experience(self, request):  # pragma: no cover - projection only
         raise AssertionError(request)
-
     async def consider(self, request):  # pragma: no cover - projection only
         raise AssertionError(request)
-
-
 class _QueueModel:
     model = "deepseek-chat"
-
     def __init__(self, *responses: object) -> None:
         self.responses = list(responses)
         self.calls: list[tuple[list[dict[str, str]], float]] = []
         self.fallback = _ForbiddenFallback()
-
     async def complete(self, messages, *, temperature=0.8):
         self.calls.append((messages, temperature))
         result = self.responses.pop(0)
         if isinstance(result, BaseException):
             raise result
         return result
-
     async def complete_json(
         self,
         messages,
@@ -121,15 +100,11 @@ class _QueueModel:
     ):
         del tools, tool_choice
         return await self.complete(messages, temperature=temperature)
-
-
 class _RequiredToolQueueModel(_QueueModel):
     supports_required_tool_choice = True
-
     def __init__(self, *responses: object) -> None:
         super().__init__(*responses)
         self.tool_calls: list[tuple[list[dict[str, object]], object]] = []
-
     async def complete_json(
         self,
         messages,
@@ -144,20 +119,14 @@ class _RequiredToolQueueModel(_QueueModel):
         if isinstance(result, BaseException):
             raise result
         return result
-
-
 class _StrictToolQueueModel(_RequiredToolQueueModel):
     supports_strict_tool_choice = True
-
-
 class _FailingRequiredToolModel:
     model = "required-tool-failure"
     supports_required_tool_choice = True
-
     def __init__(self) -> None:
         self.forced_calls = 0
         self.plain_calls = 0
-
     async def complete_json(
         self,
         messages,
@@ -169,23 +138,17 @@ class _FailingRequiredToolModel:
         del messages, temperature, tools, tool_choice
         self.forced_calls += 1
         raise TypeError("provider required-tool transport failed")
-
     async def complete(self, messages, *, temperature=0.8):
         del messages, temperature
         self.plain_calls += 1
         return _result(status="silent")
-
-
 class _ForbiddenFallback:
     def __init__(self) -> None:
         self.calls = 0
-
     async def complete(self, messages, *, temperature=0.8):  # pragma: no cover
         del messages, temperature
         self.calls += 1
         return '{"status":"silent"}'
-
-
 def _manifest(*tokens: str, kind: str = "media_selection") -> _InteriorCapabilityManifest:
     payload: dict[str, object] = {"offered_tokens": list(tokens)}
     if kind == "expression_reconsideration":
@@ -217,8 +180,6 @@ def _manifest(*tokens: str, kind: str = "media_selection") -> _InteriorCapabilit
         payload_hash="sha256:" + hashlib.sha256(payload_json.encode()).hexdigest(),
         source_refs=("source:private_self",),
     )
-
-
 def _proactive_manifest() -> _InteriorCapabilityManifest:
     payload_json = json.dumps(
         {
@@ -238,8 +199,6 @@ def _proactive_manifest() -> _InteriorCapabilityManifest:
         payload_hash="sha256:" + hashlib.sha256(payload_json.encode()).hexdigest(),
         source_refs=("source:private_self",),
     )
-
-
 def _world_stimulus_manifest() -> _InteriorCapabilityManifest:
     payload_json = json.dumps(
         {
@@ -266,8 +225,6 @@ def _world_stimulus_manifest() -> _InteriorCapabilityManifest:
         payload_hash="sha256:" + hashlib.sha256(payload_json.encode()).hexdigest(),
         source_refs=("source:private_self", "source:world-occurrence"),
     )
-
-
 def _private_impression_manifest(
     *,
     existing_impression_short_tokens: tuple[str, ...] = ("s2",),
@@ -297,8 +254,6 @@ def _private_impression_manifest(
         payload_hash="sha256:" + hashlib.sha256(payload_json.encode()).hexdigest(),
         source_refs=("source:private_self", "source:appraisal"),
     )
-
-
 def _tokenized_private_impression_manifest() -> _InteriorCapabilityManifest:
     semantic_source_ref = "appraisal:source:0"
     authority_source_ref = "source:private_self"
@@ -337,8 +292,6 @@ def _tokenized_private_impression_manifest() -> _InteriorCapabilityManifest:
         payload_hash="sha256:" + hashlib.sha256(payload_json.encode()).hexdigest(),
         source_refs=(authority_source_ref,),
     )
-
-
 def _memory_retention_manifest(
     *,
     kind: str = "fact_memory_retention",
@@ -373,8 +326,6 @@ def _memory_retention_manifest(
         payload_hash="sha256:" + hashlib.sha256(payload_json.encode()).hexdigest(),
         source_refs=("source:private_self",),
     )
-
-
 def _private_impression_result(*, status: str = "no_change") -> str:
     if status == "no_change":
         proposal = []
@@ -401,8 +352,6 @@ def _private_impression_result(*, status: str = "no_change") -> str:
         },
         ensure_ascii=False,
     )
-
-
 def _world_stimulus_no_change_result() -> str:
     return json.dumps(
         {
@@ -433,8 +382,6 @@ def _world_stimulus_no_change_result() -> str:
         },
         ensure_ascii=False,
     )
-
-
 def _proactive_provider_payload_schema() -> dict[str, object]:
     contract = StructuredRoleToolContracts().proactive_contact(
         capability_payload=_proactive_manifest().payload,
@@ -444,16 +391,12 @@ def _proactive_provider_payload_schema() -> dict[str, object]:
     parameters = function["parameters"]
     decision_branch = parameters["anyOf"][0]
     return decision_branch["properties"]["decision"]["properties"]["payload"]
-
-
 def _strict_proactive_contract():
     return StructuredRoleToolContracts().proactive_contact(
         capability_payload=_proactive_manifest().payload,
         recall_allowed=True,
         schema_dialect="deepseek-strict",
     )
-
-
 def _silent_proactive_role_object() -> dict[str, object]:
     return json.loads(
         _result(
@@ -473,8 +416,6 @@ def _silent_proactive_role_object() -> dict[str, object]:
             },
         )
     )
-
-
 def _valid_proactive_payload(**updates: object) -> dict[str, object]:
     value: dict[str, object] = {
         "timing_choice": "now",
@@ -488,8 +429,6 @@ def _valid_proactive_payload(**updates: object) -> dict[str, object]:
     }
     value.update(updates)
     return value
-
-
 def _source_bound_media_manifest() -> _InteriorCapabilityManifest:
     payload_json = json.dumps(
         {
@@ -505,7 +444,6 @@ def _source_bound_media_manifest() -> _InteriorCapabilityManifest:
         separators=(",", ":"),
     )
     import hashlib
-
     return _InteriorCapabilityManifest(
         capability_ref="capability:media-selection:source-bound",
         capability_kind="media_selection",
@@ -513,8 +451,6 @@ def _source_bound_media_manifest() -> _InteriorCapabilityManifest:
         payload_hash="sha256:" + hashlib.sha256(payload_json.encode()).hexdigest(),
         source_refs=("source:private_self", "event:image-evidence:1"),
     )
-
-
 def _life_development_manifest() -> _InteriorCapabilityManifest:
     opens_at = _NOW + timedelta(hours=2)
     closes_at = _NOW + timedelta(hours=4)
@@ -586,7 +522,6 @@ def _life_development_manifest() -> _InteriorCapabilityManifest:
         separators=(",", ":"),
     )
     import hashlib
-
     return _InteriorCapabilityManifest(
         capability_ref="capability:life-development-choice:71",
         capability_kind="life_development_choice",
@@ -594,8 +529,6 @@ def _life_development_manifest() -> _InteriorCapabilityManifest:
         payload_hash="sha256:" + hashlib.sha256(payload_json.encode()).hexdigest(),
         source_refs=("source:private_self",),
     )
-
-
 async def _request(
     *,
     phase: str = "consider",
@@ -634,8 +567,6 @@ async def _request(
         correction_failure_code=correction_failure_code,
         correction_failure_detail=correction_failure_detail,
     )
-
-
 def _result(
     *,
     status: str,
@@ -653,8 +584,6 @@ def _result(
         },
         ensure_ascii=False,
     )
-
-
 def _life_choice_result(completion: dict[str, object]) -> str:
     return _result(
         status="decision",
@@ -663,22 +592,16 @@ def _life_choice_result(completion: dict[str, object]) -> str:
             "payload": {"completion": completion},
         },
     )
-
-
 @pytest.mark.asyncio
 async def test_consider_preserves_model_silence_without_substitute_message() -> None:
     model = _QueueModel(_result(status="silent"))
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-chat")
-
     result = await role.consider(await _request())
-
     assert result["status"] == "silent"
     assert result["decision"] is None
     assert result["summary"] == "private silent"
     assert result["author_lineage"]["model_id"] == "deepseek-chat"
     assert len(model.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_decision_is_source_capability_and_author_lineage_bound() -> None:
     manifest = _manifest("media-token:1", "media-token:2")
@@ -695,11 +618,9 @@ async def test_decision_is_source_capability_and_author_lineage_bound() -> None:
         )
     )
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-chat-v4")
-
     result = await role.consider(
         await _request(purpose="media_selection", capability_manifest=manifest)
     )
-
     assert result["decision"] == {
         "contract": "character-interior-purpose-decision.1",
         "purpose": "media_selection",
@@ -720,11 +641,8 @@ async def test_decision_is_source_capability_and_author_lineage_bound() -> None:
     assert lineage["response_hash"].startswith("sha256:")
     assert lineage["attempt_ordinal"] == 0
     assert lineage["parent_model_call_id"] is None
-
-
 @pytest.mark.asyncio
 async def test_bare_decision_payload_closes_over_pinned_attended_source_refs() -> None:
-
     manifest = _manifest("media-token:1", "media-token:2")
     model = _RequiredToolQueueModel(
         _result(
@@ -736,9 +654,7 @@ async def test_bare_decision_payload_closes_over_pinned_attended_source_refs() -
         )
     )
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-chat-v4")
-
     result = await role.consider(await _request(purpose="media_selection", capability_manifest=manifest))
-
     assert result["decision"] == {
         "contract": "character-interior-purpose-decision.1",
         "purpose": "media_selection",
@@ -751,8 +667,6 @@ async def test_bare_decision_payload_closes_over_pinned_attended_source_refs() -
             "selected_token": "media-token:2",
         },
     }
-
-
 @pytest.mark.asyncio
 async def test_bare_decision_payload_without_attended_sources_stays_invalid() -> None:
     manifest = _manifest("media-token:1", "media-token:2")
@@ -769,11 +683,8 @@ async def test_bare_decision_payload_without_attended_sources_stays_invalid() ->
         )
     )
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-chat-v4")
-
     with pytest.raises(StructuredRoleResultError, match="role_result_schema_invalid"):
         await role.consider(await _request(purpose="media_selection", capability_manifest=manifest))
-
-
 @pytest.mark.asyncio
 async def test_typed_proposal_duplicate_decision_echo_is_not_a_second_choice() -> None:
     manifest = _manifest("appraisal:h1", kind="private_impression_reflection")
@@ -798,7 +709,6 @@ async def test_typed_proposal_duplicate_decision_echo_is_not_a_second_choice() -
     ]
     model.responses[0] = json.dumps(raw)
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-chat-v4")
-
     result = await role.experience(
         await _request(
             phase="experience",
@@ -806,11 +716,8 @@ async def test_typed_proposal_duplicate_decision_echo_is_not_a_second_choice() -
             capability_manifest=manifest,
         )
     )
-
     assert result["decision"] is None
     assert result["proposals"][0]["payload"]["decision"] == "retain"
-
-
 @pytest.mark.asyncio
 async def test_typed_proposal_in_generic_slot_keeps_its_authored_semantics() -> None:
     manifest = _manifest("appraisal:h1", kind="private_impression_reflection")
@@ -836,7 +743,6 @@ async def test_typed_proposal_in_generic_slot_keeps_its_authored_semantics() -> 
         )
     )
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-chat-v4")
-
     result = await role.experience(
         await _request(
             phase="experience",
@@ -844,12 +750,9 @@ async def test_typed_proposal_in_generic_slot_keeps_its_authored_semantics() -> 
             capability_manifest=manifest,
         )
     )
-
     assert result["status"] == "transition"
     assert result["decision"] is None
     assert result["proposals"][0]["payload"]["decision"] == "retain"
-
-
 @pytest.mark.asyncio
 async def test_life_choice_nested_payload_is_wrapped_without_changing_authored_choice() -> None:
     model = _RequiredToolQueueModel(
@@ -862,20 +765,16 @@ async def test_life_choice_nested_payload_is_wrapped_without_changing_authored_c
         )
     )
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-chat-v4")
-
     result = await role.consider(
         await _request(
             purpose="life_development_choice",
             capability_manifest=_life_development_manifest(),
         )
     )
-
     assert result["decision"]["payload"]["completion"]["decision"] == "no_op"
     assert result["decision"]["payload"]["contract"] == (
         "character-interior-life-development-choice.2"
     )
-
-
 @pytest.mark.asyncio
 async def test_life_choice_uses_one_versioned_forced_tool_and_preserves_accept_choice() -> None:
     manifest = _life_development_manifest()
@@ -890,14 +789,12 @@ async def test_life_choice_uses_one_versioned_forced_tool_and_preserves_accept_c
     }
     model = _RequiredToolQueueModel(_life_choice_result(completion))
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-v4-flash")
-
     result = await role.consider(
         await _request(
             purpose="life_development_choice",
             capability_manifest=manifest,
         )
     )
-
     assert result["decision"]["payload"]["completion"]["decision"] == "accept"
     assert result["decision"]["payload"]["contract"] == (
         "character-interior-life-development-choice.2"
@@ -909,8 +806,6 @@ async def test_life_choice_uses_one_versioned_forced_tool_and_preserves_accept_c
         "type": "function",
         "function": {"name": "character_role_life_development_choice_v2"},
     }
-
-
 def test_life_choice_tool_schema_binds_participants_and_aspiration_sources() -> None:
     manifest = _life_development_manifest()
     contract = StructuredRoleToolContracts().life_development_choice(
@@ -920,7 +815,6 @@ def test_life_choice_tool_schema_binds_participants_and_aspiration_sources() -> 
     )
     parameters = contract.provider_tools[0]["function"]["parameters"]
     Draft202012Validator.check_schema(parameters)
-
     decision_branch = parameters["anyOf"][0]
     payload = decision_branch["properties"]["decision"]["properties"]["payload"]
     completion = payload["properties"]["completion"]
@@ -936,7 +830,6 @@ def test_life_choice_tool_schema_binds_participants_and_aspiration_sources() -> 
     assert accept["properties"]["crystallized_aspiration_source_ref"]["anyOf"][0][
         "enum"
     ] == ["aspiration:travel"]
-
     validator = Draft202012Validator(parameters)
     valid = {
         "status": "decision",
@@ -980,7 +873,6 @@ def test_life_choice_tool_schema_binds_participants_and_aspiration_sources() -> 
             validator.validate(null_timing)
     no_op = json.loads(_life_choice_result({"decision": "no_op"}))
     assert list(validator.iter_errors(no_op)) == []
-
     empty_participants = dict(manifest.payload)
     empty_participants["external_opportunity"] = dict(
         manifest.payload["external_opportunity"]
@@ -1001,8 +893,6 @@ def test_life_choice_tool_schema_binds_participants_and_aspiration_sources() -> 
         if branch["properties"]["decision"].get("const") == "accept"
     )
     assert empty_accept["properties"]["participant_refs"]["maxItems"] == 0
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("choice", ["accept", "no_op", "accept_null", "accept_missing"])
 async def test_life_choice_required_window_contract_reaches_deepseek_http_boundary(
@@ -1026,7 +916,6 @@ async def test_life_choice_required_window_contract_reaches_deepseek_http_bounda
         del completion["opens_at"]
         del completion["closes_at"]
     raw_result = _life_choice_result(completion)
-
     def handler(request: httpx.Request) -> httpx.Response:
         captured.update(json.loads(request.content))
         return httpx.Response(
@@ -1049,7 +938,6 @@ async def test_life_choice_required_window_contract_reaches_deepseek_http_bounda
                 ]
             },
         )
-
     model = DeepSeekChatModel(
         "key",
         "https://api.deepseek.com",
@@ -1080,7 +968,6 @@ async def test_life_choice_required_window_contract_reaches_deepseek_http_bounda
             }
     finally:
         await model.aclose()
-
     assert "response_format" not in captured
     assert captured["tool_choice"] == {
         "type": "function",
@@ -1095,12 +982,9 @@ async def test_life_choice_required_window_contract_reaches_deepseek_http_bounda
             validator.validate(json.loads(raw_result))
     else:
         validator.validate(json.loads(raw_result))
-
-
 @pytest.mark.asyncio
 async def test_life_choice_without_required_tool_support_fails_closed() -> None:
     model = _QueueModel(_life_choice_result({"decision": "no_op"}))
-
     with pytest.raises(StructuredRoleResultError) as raised:
         await StructuredCharacterRoleFaculty(
             model=model,
@@ -1111,16 +995,12 @@ async def test_life_choice_without_required_tool_support_fails_closed() -> None:
                 capability_manifest=_life_development_manifest(),
             )
         )
-
     assert raised.value.code == "required_tool_choice_unsupported"
     assert model.calls == []
-
-
 @pytest.mark.asyncio
 async def test_correction_prompt_includes_exact_wire_failure_detail() -> None:
     model = _QueueModel(_result(status="silent"))
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-chat-v4")
-
     await role.consider(
         await _request(
             correction_ordinal=1,
@@ -1130,13 +1010,10 @@ async def test_correction_prompt_includes_exact_wire_failure_detail() -> None:
             ),
         )
     )
-
     correction = json.loads(model.calls[0][0][1]["content"])["correction"]
     assert correction["failure_detail"].startswith(
         "private impression predecessors must also be selected sources"
     )
-
-
 @pytest.mark.asyncio
 async def test_outcome_selection_is_one_capability_bound_interior_decision() -> None:
     manifest = _manifest(
@@ -1158,11 +1035,9 @@ async def test_outcome_selection_is_one_capability_bound_interior_decision() -> 
         )
     )
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-chat-v4")
-
     result = await role.consider(
         await _request(purpose="outcome_selection", capability_manifest=manifest)
     )
-
     assert result["decision"] == {
         "contract": "character-interior-purpose-decision.1",
         "purpose": "outcome_selection",
@@ -1176,8 +1051,6 @@ async def test_outcome_selection_is_one_capability_bound_interior_decision() -> 
             "character_life_direction": None,
         },
     }
-
-
 @pytest.mark.asyncio
 async def test_outcome_selection_rejects_a_candidate_outside_the_manifest() -> None:
     role = StructuredCharacterRoleFaculty(
@@ -1196,7 +1069,6 @@ async def test_outcome_selection_rejects_a_candidate_outside_the_manifest() -> N
         ),
         model_id="deepseek-chat-v4",
     )
-
     with pytest.raises(StructuredRoleResultError) as raised:
         await role.consider(
             await _request(
@@ -1207,10 +1079,7 @@ async def test_outcome_selection_rejects_a_candidate_outside_the_manifest() -> N
                 ),
             )
         )
-
     assert raised.value.code == "selected_token_not_offered"
-
-
 @pytest.mark.asyncio
 async def test_outcome_selection_rejects_adopt_without_proposed_objective_direction() -> None:
     role = StructuredCharacterRoleFaculty(
@@ -1229,7 +1098,6 @@ async def test_outcome_selection_rejects_adopt_without_proposed_objective_direct
         ),
         model_id="deepseek-chat-v4",
     )
-
     with pytest.raises(StructuredRoleResultError) as raised:
         await role.consider(
             await _request(
@@ -1240,11 +1108,8 @@ async def test_outcome_selection_rejects_adopt_without_proposed_objective_direct
                 ),
             )
         )
-
     assert raised.value.code == "role_result_schema_invalid"
     assert "proposed_objective_direction" in raised.value.detail
-
-
 @pytest.mark.asyncio
 async def test_outcome_selection_accepts_adopt_when_candidate_offers_objective_direction() -> None:
     payload = {
@@ -1291,14 +1156,10 @@ async def test_outcome_selection_accepts_adopt_when_candidate_offers_objective_d
         ),
         model_id="deepseek-chat-v4",
     )
-
     result = await role.consider(
         await _request(purpose="outcome_selection", capability_manifest=manifest)
     )
-
     assert result["decision"]["payload"]["adopt_proposed_life_direction"] is True
-
-
 @pytest.mark.asyncio
 async def test_outcome_selection_uses_one_versioned_forced_tool() -> None:
     manifest = _manifest(
@@ -1320,11 +1181,9 @@ async def test_outcome_selection_uses_one_versioned_forced_tool() -> None:
         )
     )
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-v4-flash")
-
     result = await role.consider(
         await _request(purpose="outcome_selection", capability_manifest=manifest)
     )
-
     assert result["decision"]["payload"]["selected_token"] == (
         "candidate:unexpected-invitation"
     )
@@ -1336,8 +1195,6 @@ async def test_outcome_selection_uses_one_versioned_forced_tool() -> None:
     }
     assert len(tools) == 1
     assert tools[0]["function"]["name"] == "character_role_outcome_selection_v1"
-
-
 def test_outcome_selection_tool_schema_closes_offered_tokens_and_direction() -> None:
     contract = StructuredRoleToolContracts().outcome_selection(
         capability_payload=_manifest(
@@ -1375,7 +1232,6 @@ def test_outcome_selection_tool_schema_closes_offered_tokens_and_direction() -> 
     assert set(parameters["anyOf"][1]["properties"]["status"]["enum"]) == {
         "recall_request"
     }
-
     direction_contract = StructuredRoleToolContracts().outcome_selection(
         capability_payload={
             **_manifest(
@@ -1417,8 +1273,6 @@ def test_outcome_selection_tool_schema_closes_offered_tokens_and_direction() -> 
             "proposals": [],
         }
     )
-
-
 @pytest.mark.asyncio
 async def test_outcome_selection_without_required_tool_support_fails_closed() -> None:
     model = _QueueModel(
@@ -1434,7 +1288,6 @@ async def test_outcome_selection_without_required_tool_support_fails_closed() ->
             },
         )
     )
-
     with pytest.raises(StructuredRoleResultError) as raised:
         await StructuredCharacterRoleFaculty(
             model=model,
@@ -1448,11 +1301,8 @@ async def test_outcome_selection_without_required_tool_support_fails_closed() ->
                 ),
             )
         )
-
     assert raised.value.code == "required_tool_choice_unsupported"
     assert model.calls == []
-
-
 @pytest.mark.asyncio
 async def test_outcome_selection_required_tool_reaches_deepseek_http_boundary() -> None:
     captured: dict[str, object] = {}
@@ -1467,7 +1317,6 @@ async def test_outcome_selection_required_tool_reaches_deepseek_http_boundary() 
             },
         },
     )
-
     def handler(request: httpx.Request) -> httpx.Response:
         captured.update(json.loads(request.content))
         return httpx.Response(
@@ -1490,7 +1339,6 @@ async def test_outcome_selection_required_tool_reaches_deepseek_http_boundary() 
                 ]
             },
         )
-
     model = DeepSeekChatModel(
         "key",
         "https://api.deepseek.com",
@@ -1514,7 +1362,6 @@ async def test_outcome_selection_required_tool_reaches_deepseek_http_boundary() 
         )
     finally:
         await model.aclose()
-
     assert result["decision"]["payload"]["selected_token"] == (
         "candidate:unexpected-invitation"
     )
@@ -1526,8 +1373,6 @@ async def test_outcome_selection_required_tool_reaches_deepseek_http_boundary() 
     tools = captured["tools"]
     assert isinstance(tools, list) and len(tools) == 1
     assert tools[0]["function"]["name"] == "character_role_outcome_selection_v1"
-
-
 def _activity_lifecycle_result(
     *,
     decision: str = "select",
@@ -1543,8 +1388,6 @@ def _activity_lifecycle_result(
             "payload": payload,
         },
     )
-
-
 @pytest.mark.asyncio
 async def test_activity_lifecycle_choice_is_role_owned_and_capability_bound() -> None:
     manifest = _manifest(
@@ -1556,14 +1399,12 @@ async def test_activity_lifecycle_choice_is_role_owned_and_capability_bound() ->
         _activity_lifecycle_result(selected_token="opening:second")
     )
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-v4-flash")
-
     result = await role.consider(
         await _request(
             purpose="activity_lifecycle_choice",
             capability_manifest=manifest,
         )
     )
-
     assert result["decision"] == {
         "contract": "character-interior-purpose-decision.1",
         "purpose": "activity_lifecycle_choice",
@@ -1580,27 +1421,21 @@ async def test_activity_lifecycle_choice_is_role_owned_and_capability_bound() ->
         "type": "function",
         "function": {"name": "character_role_activity_lifecycle_choice_v1"},
     }
-
-
 @pytest.mark.asyncio
 async def test_activity_lifecycle_choice_preserves_role_owned_no_op() -> None:
     manifest = _manifest("opening:first", kind="activity_lifecycle_choice")
     model = _RequiredToolQueueModel(_activity_lifecycle_result(decision="no_op"))
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-v4-flash")
-
     result = await role.consider(
         await _request(
             purpose="activity_lifecycle_choice",
             capability_manifest=manifest,
         )
     )
-
     assert result["decision"]["payload"] == {
         "contract": "character-interior-activity-lifecycle-choice.1",
         "decision": "no_op",
     }
-
-
 def test_activity_lifecycle_choice_tool_schema_closes_tokens_and_no_op_shape() -> None:
     contract = StructuredRoleToolContracts().activity_lifecycle_choice(
         capability_payload=_manifest(
@@ -1656,13 +1491,10 @@ def test_activity_lifecycle_choice_tool_schema_closes_tokens_and_no_op_shape() -
                 "proposals": [],
             }
         )
-
-
 @pytest.mark.asyncio
 async def test_activity_lifecycle_choice_required_tool_reaches_deepseek_http_boundary() -> None:
     captured: dict[str, object] = {}
     raw_result = _activity_lifecycle_result(selected_token="opening:second")
-
     def handler(request: httpx.Request) -> httpx.Response:
         captured.update(json.loads(request.content))
         return httpx.Response(
@@ -1685,7 +1517,6 @@ async def test_activity_lifecycle_choice_required_tool_reaches_deepseek_http_bou
                 ]
             },
         )
-
     model = DeepSeekChatModel(
         "key",
         "https://api.deepseek.com",
@@ -1709,7 +1540,6 @@ async def test_activity_lifecycle_choice_required_tool_reaches_deepseek_http_bou
         )
     finally:
         await model.aclose()
-
     assert result["decision"]["payload"]["selected_token"] == "opening:second"
     assert "response_format" not in captured
     assert captured["tool_choice"] == {
@@ -1719,13 +1549,10 @@ async def test_activity_lifecycle_choice_required_tool_reaches_deepseek_http_bou
     tools = captured["tools"]
     assert isinstance(tools, list) and len(tools) == 1
     assert tools[0]["function"]["name"] == "character_role_activity_lifecycle_choice_v1"
-
-
 @pytest.mark.asyncio
 async def test_activity_lifecycle_choice_without_required_tool_support_fails_closed() -> None:
     model = _QueueModel(_activity_lifecycle_result())
     role = StructuredCharacterRoleFaculty(model=model, model_id="plain-json-only")
-
     with pytest.raises(StructuredRoleResultError) as raised:
         await role.consider(
             await _request(
@@ -1736,11 +1563,8 @@ async def test_activity_lifecycle_choice_without_required_tool_support_fails_clo
                 ),
             )
         )
-
     assert raised.value.code == "required_tool_choice_unsupported"
     assert model.calls == []
-
-
 @pytest.mark.asyncio
 async def test_proactive_contact_is_one_capability_bound_interior_decision() -> None:
     manifest = _proactive_manifest()
@@ -1763,18 +1587,14 @@ async def test_proactive_contact_is_one_capability_bound_interior_decision() -> 
         )
     )
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-chat-v4")
-
     result = await role.consider(
         await _request(purpose="proactive_contact", capability_manifest=manifest)
     )
-
     assert result["decision"]["purpose"] == "proactive_contact"
     assert result["decision"]["payload"]["contract"] == (
         "character-interior-proactive-contact-decision.1"
     )
     assert result["decision"]["payload"]["timing_choice"] == "silent"
-
-
 @pytest.mark.asyncio
 async def test_proactive_contact_closes_a_flattened_decision_envelope() -> None:
     model = _RequiredToolQueueModel(
@@ -1801,7 +1621,6 @@ async def test_proactive_contact_closes_a_flattened_decision_envelope() -> None:
             },
         )
     )
-
     result = await StructuredCharacterRoleFaculty(
         model=model,
         model_id="deepseek-v4-flash",
@@ -1811,14 +1630,11 @@ async def test_proactive_contact_closes_a_flattened_decision_envelope() -> None:
             capability_manifest=_proactive_manifest(),
         )
     )
-
     assert result["decision"]["source_refs"] == ["source:private_self"]
     assert result["decision"]["payload"]["timing_choice"] == "now"
     assert result["decision"]["payload"]["beats"][0]["text"] == (
         "早上好呀～今天在旧书市集淘到一本诗集。"
     )
-
-
 @pytest.mark.asyncio
 async def test_proactive_contact_closes_a_flattened_silent_decision() -> None:
     model = _RequiredToolQueueModel(
@@ -1840,7 +1656,6 @@ async def test_proactive_contact_closes_a_flattened_silent_decision() -> None:
             },
         )
     )
-
     result = await StructuredCharacterRoleFaculty(
         model=model,
         model_id="deepseek-v4-flash",
@@ -1850,11 +1665,8 @@ async def test_proactive_contact_closes_a_flattened_silent_decision() -> None:
             capability_manifest=_proactive_manifest(),
         )
     )
-
     assert result["decision"]["payload"]["timing_choice"] == "silent"
     assert result["decision"]["payload"]["beats"] == []
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reviewed", [False, True])
 @pytest.mark.parametrize("reference_wire", [False, True])
@@ -1874,7 +1686,6 @@ async def test_world_stimulus_appraisal_uses_one_versioned_forced_tool(
         role = StructuredCharacterRoleFaculty(
             model=model, model_id="deepseek-v4-flash", reference_wire=reference_wire,
         )
-
     result = await role.experience(
         await _request(
             phase="experience",
@@ -1882,7 +1693,6 @@ async def test_world_stimulus_appraisal_uses_one_versioned_forced_tool(
             capability_manifest=_world_stimulus_manifest(),
         )
     )
-
     assert result["status"] == "no_change"
     assert result["proposals"][0]["proposal_type"] == "world_stimulus_appraisal_result"
     assert len(model.tool_calls) == 1
@@ -1893,13 +1703,10 @@ async def test_world_stimulus_appraisal_uses_one_versioned_forced_tool(
     }
     assert len(tools) == 1
     assert tools[0]["function"]["name"] == "character_role_world_stimulus_appraisal_v8"
-
-
 @pytest.mark.asyncio
 async def test_private_impression_reflection_uses_one_versioned_forced_tool() -> None:
     model = _RequiredToolQueueModel(_private_impression_result(status="transition"))
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-v4-flash")
-
     result = await role.experience(
         await _request(
             phase="experience",
@@ -1907,7 +1714,6 @@ async def test_private_impression_reflection_uses_one_versioned_forced_tool() ->
             capability_manifest=_private_impression_manifest(),
         )
     )
-
     assert result["status"] == "transition"
     assert result["proposals"][0]["payload"]["source_refs"] == ["s0"]
     provider_request = json.loads(model.calls[0][0][1]["content"])
@@ -1925,8 +1731,6 @@ async def test_private_impression_reflection_uses_one_versioned_forced_tool() ->
     }
     assert len(tools) == 1
     assert tools[0]["function"]["name"] == "character_role_private_impression_reflection_v1"
-
-
 @pytest.mark.asyncio
 async def test_private_impression_provider_view_uses_tokens_not_authority_refs() -> None:
     secret_source = "private-impression:secret-compiled-source"
@@ -1974,7 +1778,6 @@ async def test_private_impression_provider_view_uses_tokens_not_authority_refs()
     )
     model = _RequiredToolQueueModel(_private_impression_result(status="transition"))
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-v4-flash")
-
     await role.experience(
         await _request(
             phase="experience",
@@ -1982,7 +1785,6 @@ async def test_private_impression_provider_view_uses_tokens_not_authority_refs()
             capability_manifest=manifest,
         )
     )
-
     messages = model.calls[0][0]
     provider_user_content = messages[1]["content"]
     assert secret_source not in provider_user_content
@@ -1991,8 +1793,6 @@ async def test_private_impression_provider_view_uses_tokens_not_authority_refs()
     assert '"short_token":"s0"' in provider_user_content
     assert "A tentative meaning remains open." in provider_user_content
     assert '"token_map"' not in provider_user_content
-
-
 def test_private_impression_tool_schema_preserves_no_change_tokens_and_expiry() -> None:
     contract = StructuredRoleToolContracts().private_impression_reflection(
         capability_payload=_private_impression_manifest().payload,
@@ -2000,7 +1800,6 @@ def test_private_impression_tool_schema_preserves_no_change_tokens_and_expiry() 
     )
     parameters = contract.provider_tools[0]["function"]["parameters"]
     Draft202012Validator.check_schema(parameters)
-
     statuses = {
         status
         for branch in parameters["anyOf"]
@@ -2035,8 +1834,6 @@ def test_private_impression_tool_schema_preserves_no_change_tokens_and_expiry() 
         if branch["properties"]["status"]["enum"] == ["no_change"]
     )
     assert no_change["properties"]["proposals"]["maxItems"] == 0
-
-
 def test_private_impression_tool_schema_removes_unavailable_replacement_choices() -> None:
     contract = StructuredRoleToolContracts().private_impression_reflection(
         capability_payload=_private_impression_manifest(
@@ -2051,19 +1848,15 @@ def test_private_impression_tool_schema_removes_unavailable_replacement_choices(
         if branch["properties"]["status"]["enum"] == ["transition"]
     )
     proposal = transition["properties"]["proposals"]["items"]
-
     assert proposal["properties"]["decision"]["enum"] == ["retain"]
     description = contract.provider_tools[0]["function"]["description"]
     assert "consolidate" not in description
     assert "supersede" not in description
     assert "release" not in description
-
-
 @pytest.mark.asyncio
 async def test_private_impression_correction_names_only_installed_transition_choices() -> None:
     model = _RequiredToolQueueModel(_private_impression_result(status="transition"))
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-v4-flash")
-
     await role.experience(
         await _request(
             phase="experience",
@@ -2078,20 +1871,16 @@ async def test_private_impression_correction_names_only_installed_transition_cho
             ),
         )
     )
-
     provider_request = json.loads(model.calls[0][0][1]["content"])
     proposal_schema = provider_request["purpose_contract"]["proposal_schema"]
     assert proposal_schema["decision"] == "retain"
     assert proposal_schema["predecessor_refs"] == "must be []"
-
-
 @pytest.mark.asyncio
 async def test_private_impression_attention_token_maps_to_its_pinned_authority_source() -> None:
     raw_result = json.loads(_private_impression_result())
     raw_result["attended_source_refs"] = ["s0"]
     model = _RequiredToolQueueModel(json.dumps(raw_result, ensure_ascii=False))
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-v4-flash")
-
     result = await role.experience(
         await _request(
             phase="experience",
@@ -2099,17 +1888,13 @@ async def test_private_impression_attention_token_maps_to_its_pinned_authority_s
             capability_manifest=_tokenized_private_impression_manifest(),
         )
     )
-
     assert result["attended_source_refs"] == ("source:private_self",)
-
-
 @pytest.mark.asyncio
 async def test_private_impression_duplicate_attention_tokens_collapse_before_validation() -> None:
     raw_result = json.loads(_private_impression_result())
     raw_result["attended_source_refs"] = ["s0", "s0", "s0"]
     model = _RequiredToolQueueModel(json.dumps(raw_result, ensure_ascii=False))
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-v4-flash")
-
     result = await role.experience(
         await _request(
             phase="experience",
@@ -2117,17 +1902,13 @@ async def test_private_impression_duplicate_attention_tokens_collapse_before_val
             capability_manifest=_tokenized_private_impression_manifest(),
         )
     )
-
     assert result["attended_source_refs"] == ("source:private_self",)
-
-
 @pytest.mark.asyncio
 async def test_private_impression_unknown_attention_token_still_fails_closed() -> None:
     raw_result = json.loads(_private_impression_result())
     raw_result["attended_source_refs"] = ["s9"]
     model = _RequiredToolQueueModel(json.dumps(raw_result, ensure_ascii=False))
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-v4-flash", host_clerical_binding=False)
-
     with pytest.raises(StructuredRoleResultError) as raised:
         await role.experience(
             await _request(
@@ -2136,10 +1917,7 @@ async def test_private_impression_unknown_attention_token_still_fails_closed() -
                 capability_manifest=_tokenized_private_impression_manifest(),
             )
         )
-
     assert raised.value.code == "attended_source_unpinned"
-
-
 def test_private_impression_tool_schema_rejects_nonexistent_predecessor_token() -> None:
     contract = StructuredRoleToolContracts().private_impression_reflection(
         capability_payload=_private_impression_manifest().payload,
@@ -2156,8 +1934,6 @@ def test_private_impression_tool_schema_rejects_nonexistent_predecessor_token() 
     )
     errors = list(Draft202012Validator(parameters).iter_errors(invalid))
     assert errors
-
-
 @pytest.mark.parametrize("decision", ("consolidate", "supersede", "release"))
 def test_private_impression_tool_schema_requires_a_predecessor_for_replacement(
     decision: str,
@@ -2175,15 +1951,11 @@ def test_private_impression_tool_schema_requires_a_predecessor_for_replacement(
             "source_refs": ["s0"],
         }
     )
-
     assert list(Draft202012Validator(parameters).iter_errors(invalid))
-
-
 @pytest.mark.asyncio
 async def test_private_impression_required_tool_reaches_deepseek_http_boundary() -> None:
     captured: dict[str, object] = {}
     raw_result = _private_impression_result()
-
     def handler(request: httpx.Request) -> httpx.Response:
         captured.update(json.loads(request.content))
         return httpx.Response(
@@ -2206,7 +1978,6 @@ async def test_private_impression_required_tool_reaches_deepseek_http_boundary()
                 ]
             },
         )
-
     model = DeepSeekChatModel(
         "key",
         "https://api.deepseek.com",
@@ -2227,7 +1998,6 @@ async def test_private_impression_required_tool_reaches_deepseek_http_boundary()
         )
     finally:
         await model.aclose()
-
     assert result["status"] == "no_change"
     assert "response_format" not in captured
     assert captured["tool_choice"] == {
@@ -2237,13 +2007,10 @@ async def test_private_impression_required_tool_reaches_deepseek_http_boundary()
     tools = captured["tools"]
     assert isinstance(tools, list) and len(tools) == 1
     assert tools[0]["function"]["name"] == "character_role_private_impression_reflection_v1"
-
-
 @pytest.mark.asyncio
 async def test_world_stimulus_required_tool_reaches_deepseek_http_boundary() -> None:
     captured: dict[str, object] = {}
     raw_result = json.dumps({"result": json.loads(_world_stimulus_no_change_result())})
-
     def handler(request: httpx.Request) -> httpx.Response:
         captured.update(json.loads(request.content))
         return httpx.Response(
@@ -2266,7 +2033,6 @@ async def test_world_stimulus_required_tool_reaches_deepseek_http_boundary() -> 
                 ]
             },
         )
-
     model = DeepSeekChatModel(
         "key",
         "https://api.deepseek.com",
@@ -2287,7 +2053,6 @@ async def test_world_stimulus_required_tool_reaches_deepseek_http_boundary() -> 
         )
     finally:
         await model.aclose()
-
     assert result["status"] == "no_change"
     assert "response_format" not in captured
     assert captured["tool_choice"] == {
@@ -2298,8 +2063,6 @@ async def test_world_stimulus_required_tool_reaches_deepseek_http_boundary() -> 
     assert isinstance(tools, list) and len(tools) == 1
     assert tools[0]["type"] == "function"
     assert tools[0]["function"]["name"] == "character_role_world_stimulus_appraisal_v7"
-
-
 def test_world_stimulus_tool_schema_keeps_no_change_and_transition_open() -> None:
     compiler = StructuredRoleToolContracts()
     contract = compiler.world_stimulus_appraisal(
@@ -2309,7 +2072,6 @@ def test_world_stimulus_tool_schema_keeps_no_change_and_transition_open() -> Non
     function = contract.provider_tools[0]["function"]
     parameters = function["parameters"]
     Draft202012Validator.check_schema(parameters)
-
     assert parameters["type"] == "object"
     branches = parameters["anyOf"]
     statuses = {
@@ -2326,8 +2088,6 @@ def test_world_stimulus_tool_schema_keeps_no_change_and_transition_open() -> Non
     assert proposal_items["properties"]["proposal_type"]["const"] == (
         "world_stimulus_appraisal_result"
     )
-
-
 @pytest.mark.asyncio
 async def test_proactive_contact_uses_one_versioned_forced_tool_at_http_boundary() -> None:
     captured: dict[str, object] = {}
@@ -2377,7 +2137,6 @@ async def test_proactive_contact_uses_one_versioned_forced_tool_at_http_boundary
         {"result": json.loads(raw_result)},
         ensure_ascii=False,
     )
-
     def handler(request: httpx.Request) -> httpx.Response:
         captured.update(json.loads(request.content))
         captured_headers.update(request.headers)
@@ -2405,7 +2164,6 @@ async def test_proactive_contact_uses_one_versioned_forced_tool_at_http_boundary
                 ]
             },
         )
-
     model = DeepSeekChatModel(
         "key",
         "http://127.0.0.1:32124",
@@ -2426,10 +2184,7 @@ async def test_proactive_contact_uses_one_versioned_forced_tool_at_http_boundary
         )
     finally:
         await model.aclose()
-
     assert result["decision"]["payload"]["timing_choice"] == "silent"
-    # Empty fixture context must not acquire example dialogue or motives from
-    # protocol scaffolding. The role can still author any legal choice.
     request_text = json.dumps(captured["messages"], ensure_ascii=False)
     for scripted_content in (
         "突然想到你，在干嘛？", "你周末有空吗？", "自然想问候",
@@ -2484,11 +2239,7 @@ async def test_proactive_contact_uses_one_versioned_forced_tool_at_http_boundary
     assert "maxItems" not in json.dumps(parameters)
     assert "allOf" not in json.dumps(parameters)
     assert "prefixItems" not in json.dumps(parameters)
-
-
 def _deepseek_rejected_anyof_object_type_paths(schema: object, path: str = "$") -> list[str]:
-    """Locate the DeepSeek strict 400 shape: anyOf branch with a type array including object."""
-
     hits: list[str] = []
     if isinstance(schema, dict):
         schema_type = schema.get("type")
@@ -2505,19 +2256,14 @@ def _deepseek_rejected_anyof_object_type_paths(schema: object, path: str = "$") 
         for index, value in enumerate(schema):
             hits.extend(_deepseek_rejected_anyof_object_type_paths(value, f"{path}[{index}]"))
     return hits
-
-
 def _strict_proactive_payload_schema() -> dict[str, object]:
     parameters = _strict_proactive_contract().provider_tools[0]["function"]["parameters"]
     return parameters["properties"]["result"]["anyOf"][0]["properties"]["decision"]["properties"][
         "payload"
     ]
-
-
 def test_deepseek_strict_proactive_schema_has_no_object_type_arrays() -> None:
     parameters = _strict_proactive_contract().provider_tools[0]["function"]["parameters"]
     payload = _strict_proactive_payload_schema()["properties"]
-
     assert _deepseek_rejected_anyof_object_type_paths(parameters) == []
     assert "response_expectation" in payload
     assert "response_expectation_assessment" in payload
@@ -2535,16 +2281,10 @@ def test_deepseek_strict_proactive_schema_has_no_object_type_arrays() -> None:
         "dimension",
         "target_intensity_bp",
     ]
-
-
 @pytest.mark.parametrize("strict", [False, True])
 def test_proactive_transport_has_one_complete_expectation_representation(strict: bool) -> None:
-    """A source correction must not strand strength values after removing a hope."""
     from companion_daemon.world_v2.expression_draft import bind_proactive_expression_wire
-
     schema = _strict_proactive_payload_schema() if strict else _proactive_provider_payload_schema()
-    # Exercise the canonical object/null choice and each reserved legacy key
-    # against the actual emitted provider schema.
     properties = schema["properties"]
     for name, bad_value in (
         ("waiting_for", "reply when free"), ("wait", 7200),
@@ -2564,7 +2304,6 @@ def test_proactive_transport_has_one_complete_expectation_representation(strict:
     assert list(validator.iter_errors(incomplete))
     payload = _valid_proactive_payload(response_expectation=hope)
     assert bind_proactive_expression_wire(payload)["response_expectation"] == hope
-    # Historical aliases still decode identically; malformed ones still fail.
     legacy = _valid_proactive_payload(
         waiting_for=hope["hoped_response"], wait=7200, pressure_bp=1800, importance_bp=3600,
     )
@@ -2573,24 +2312,16 @@ def test_proactive_transport_has_one_complete_expectation_representation(strict:
         bind_proactive_expression_wire(_valid_proactive_payload(
             waiting_for=None, wait=None, pressure_bp=1800, importance_bp=3600,
         ))
-
-
 def test_deepseek_strict_proactive_schema_does_not_weaken_host_object_validation() -> None:
     from pydantic import ValidationError
-
     from companion_daemon.world_v2.character_interior.inbound_appraisal_wire import (
         canonicalize_appraisal_draft_wire,
     )
     from companion_daemon.world_v2.proactive_action import ProactiveDraft
-
     payload_properties = _strict_proactive_payload_schema()["properties"]
-    # Provider schema still exposes the optional object fields.  The host
-    # canonical parsers below remain fail-closed even if a future projection
-    # loosens those provider shapes further.
     assert "response_expectation" in payload_properties
     assert "revisit" in payload_properties
     assert "appraisal_draft" in payload_properties
-
     with pytest.raises(ValidationError, match="response_expectation"):
         ProactiveDraft.model_validate_json(
             json.dumps(
@@ -2621,8 +2352,6 @@ def test_deepseek_strict_proactive_schema_does_not_weaken_host_object_validation
                 )
             )
         )
-
-
 @pytest.mark.parametrize(
     "payload",
     [
@@ -2717,10 +2446,7 @@ def test_proactive_provider_schema_rejects_host_invalid_timing_shapes(
     payload: dict[str, object],
 ) -> None:
     validator = Draft202012Validator(_proactive_provider_payload_schema())
-
     assert list(validator.iter_errors(payload))
-
-
 @pytest.mark.parametrize(
     "payload",
     [
@@ -2755,29 +2481,19 @@ def test_proactive_provider_schema_preserves_all_legal_timing_coordinates(
     payload: dict[str, object],
 ) -> None:
     validator = Draft202012Validator(_proactive_provider_payload_schema())
-
     assert list(validator.iter_errors(payload)) == []
-
-
 def test_proactive_provider_schema_documents_relative_expiry_dialect_gap() -> None:
     from companion_daemon.world_v2.proactive_action import ProactiveDraft
-
     payload = _valid_proactive_payload(
         timing_choice="later",
         delay_seconds=90,
         expires_after_seconds=60,
     )
-
-    # Standard JSON Schema cannot compare two sibling numeric values.  The
-    # provider receives the rule in the function description, while the same
-    # canonical ProactiveDraft remains the fail-closed acceptance authority.
     assert (
         list(Draft202012Validator(_proactive_provider_payload_schema()).iter_errors(payload)) == []
     )
     with pytest.raises(ValueError, match="expiry must follow"):
         ProactiveDraft.model_validate_json(json.dumps(payload))
-
-
 def test_proactive_tool_contract_hot_compile_is_cached_below_one_millisecond() -> None:
     compiler = StructuredRoleToolContracts()
     manifest = _proactive_manifest()
@@ -2785,7 +2501,6 @@ def test_proactive_tool_contract_hot_compile_is_cached_below_one_millisecond() -
         capability_payload=manifest.payload,
         recall_allowed=True,
     )
-
     started = perf_counter_ns()
     observed = [
         compiler.proactive_contact(
@@ -2795,23 +2510,16 @@ def test_proactive_tool_contract_hot_compile_is_cached_below_one_millisecond() -
         for _ in range(100)
     ]
     elapsed_per_call_ns = (perf_counter_ns() - started) / len(observed)
-
     assert all(item is expected for item in observed)
     assert elapsed_per_call_ns < 1_000_000
-
-
 def test_proactive_tool_contract_first_capability_specialization_stays_outside_ttft_budget() -> (
     None
 ):
     import gc
-
     StructuredRoleToolContracts.precompile()
     manifest = _proactive_manifest()
     unique_profile = dict(manifest.payload["expression_capabilities"])
     unique_profile["profile_id"] = "expression:cold-specialization-test.1"
-
-    # Measure this cold specialization, not garbage left by earlier tests.
-    # GC stays enabled during the call; this is not an end-to-end latency SLA.
     gc.collect()
     started = perf_counter_ns()
     contract = StructuredRoleToolContracts().proactive_contact(
@@ -2819,11 +2527,8 @@ def test_proactive_tool_contract_first_capability_specialization_stays_outside_t
         recall_allowed=False,
     )
     elapsed_ns = perf_counter_ns() - started
-
     assert contract.identity.capabilities_sha256.startswith("sha256:")
     assert elapsed_ns < 30_000_000
-
-
 @pytest.mark.asyncio
 async def test_proactive_contact_without_required_tool_support_fails_closed() -> None:
     model = _QueueModel(
@@ -2844,7 +2549,6 @@ async def test_proactive_contact_without_required_tool_support_fails_closed() ->
             },
         )
     )
-
     with pytest.raises(StructuredRoleResultError) as raised:
         await StructuredCharacterRoleFaculty(
             model=model,
@@ -2855,15 +2559,11 @@ async def test_proactive_contact_without_required_tool_support_fails_closed() ->
                 capability_manifest=_proactive_manifest(),
             )
         )
-
     assert raised.value.code == "required_tool_choice_unsupported"
     assert model.calls == []
-
-
 @pytest.mark.asyncio
 async def test_world_stimulus_without_required_tool_support_fails_closed() -> None:
     model = _QueueModel(_world_stimulus_no_change_result())
-
     with pytest.raises(StructuredRoleResultError) as raised:
         await StructuredCharacterRoleFaculty(
             model=model,
@@ -2875,15 +2575,11 @@ async def test_world_stimulus_without_required_tool_support_fails_closed() -> No
                 capability_manifest=_world_stimulus_manifest(),
             )
         )
-
     assert raised.value.code == "required_tool_choice_unsupported"
     assert model.calls == []
-
-
 @pytest.mark.asyncio
 async def test_proactive_required_tool_failure_never_retries_as_plain_json() -> None:
     model = _FailingRequiredToolModel()
-
     with pytest.raises(TypeError, match="required-tool transport failed"):
         await StructuredCharacterRoleFaculty(
             model=model,
@@ -2894,11 +2590,8 @@ async def test_proactive_required_tool_failure_never_retries_as_plain_json() -> 
                 capability_manifest=_proactive_manifest(),
             )
         )
-
     assert model.forced_calls == 1
     assert model.plain_calls == 0
-
-
 @pytest.mark.asyncio
 async def test_proactive_forced_tool_preserves_selective_recall_choice() -> None:
     model = _RequiredToolQueueModel(
@@ -2913,7 +2606,6 @@ async def test_proactive_forced_tool_preserves_selective_recall_choice() -> None
             }
         )
     )
-
     result = await StructuredCharacterRoleFaculty(
         model=model,
         model_id="deepseek-v4-flash",
@@ -2923,12 +2615,9 @@ async def test_proactive_forced_tool_preserves_selective_recall_choice() -> None
             capability_manifest=_proactive_manifest(),
         )
     )
-
     assert result["status"] == "recall_request"
     assert result["recall_query"] == "the last unfinished conversation"
     assert result["decision"] is None
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "payload",
@@ -2988,7 +2677,6 @@ async def test_proactive_forced_tool_preserves_every_role_owned_choice(
             },
         )
     )
-
     result = await StructuredCharacterRoleFaculty(
         model=model,
         model_id="deepseek-v4-flash",
@@ -2998,7 +2686,6 @@ async def test_proactive_forced_tool_preserves_every_role_owned_choice(
             capability_manifest=_proactive_manifest(),
         )
     )
-
     assert result["summary"] == "private decision"
     assert result["attended_source_refs"] == ("source:private_self",)
     assert result["decision"]["source_refs"] == ["source:private_self"]
@@ -3006,8 +2693,6 @@ async def test_proactive_forced_tool_preserves_every_role_owned_choice(
         "contract": "character-interior-proactive-contact-decision.1",
         **payload,
     }
-
-
 @pytest.mark.asyncio
 async def test_proactive_correction_uses_the_same_forced_tool_and_parent_identity() -> None:
     payload = {
@@ -3032,7 +2717,6 @@ async def test_proactive_correction_uses_the_same_forced_tool_and_parent_identit
     )
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-v4-flash")
     manifest = _proactive_manifest()
-
     initial = await role.consider(
         await _request(purpose="proactive_contact", capability_manifest=manifest)
     )
@@ -3045,7 +2729,6 @@ async def test_proactive_correction_uses_the_same_forced_tool_and_parent_identit
             correction_failure_detail="timing_choice was missing",
         )
     )
-
     assert len(model.tool_calls) == 2
     assert model.tool_calls[0] == model.tool_calls[1]
     assert corrected["author_lineage"]["attempt_ordinal"] == 1
@@ -3056,8 +2739,6 @@ async def test_proactive_correction_uses_the_same_forced_tool_and_parent_identit
     assert (
         corrected["author_lineage"]["request_hash"] != (initial["author_lineage"]["request_hash"])
     )
-
-
 @pytest.mark.asyncio
 async def test_proactive_request_audit_binds_exact_tool_schema_and_identity() -> None:
     manifest = _proactive_manifest()
@@ -3099,7 +2780,6 @@ async def test_proactive_request_audit_binds_exact_tool_schema_and_identity() ->
             },
         )
     )
-
     assert result["author_lineage"]["request_hash"] == expected_hash
     identity = contract.identity.request_identity_material()
     assert identity["contract_id"] == "character-role-forced-tool"
@@ -3108,8 +2788,6 @@ async def test_proactive_request_audit_binds_exact_tool_schema_and_identity() ->
     assert identity["tool_name"] == "character_role_proactive_contact_v1"
     assert identity["schema_sha256"].startswith("sha256:")
     assert identity["contract_sha256"].startswith("sha256:")
-
-
 @pytest.mark.asyncio
 async def test_expression_reconsideration_requires_an_explicit_role_disposition() -> None:
     manifest = _manifest("continue", "cancel", kind="expression_reconsideration")
@@ -3123,14 +2801,12 @@ async def test_expression_reconsideration_requires_an_explicit_role_disposition(
         )
     )
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-chat-v4")
-
     result = await role.consider(
         await _request(
             purpose="expression_reconsideration",
             capability_manifest=manifest,
         )
     )
-
     assert result["decision"]["payload"] == {
         "contract": "character-interior-expression-reconsideration-decision.1",
         "disposition": "cancel",
@@ -3159,8 +2835,6 @@ async def test_expression_reconsideration_requires_an_explicit_role_disposition(
         )
     )
     assert parameters["anyOf"][1]["properties"]["status"]["enum"] == ["recall_request"]
-
-
 @pytest.mark.asyncio
 async def test_expression_reconsideration_has_no_plain_provider_fallback() -> None:
     manifest = _manifest("continue", "cancel", kind="expression_reconsideration")
@@ -3174,7 +2848,6 @@ async def test_expression_reconsideration_has_no_plain_provider_fallback() -> No
         )
     )
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-chat-v4")
-
     with pytest.raises(StructuredRoleResultError) as raised:
         await role.consider(
             await _request(
@@ -3182,11 +2855,8 @@ async def test_expression_reconsideration_has_no_plain_provider_fallback() -> No
                 capability_manifest=manifest,
             )
         )
-
     assert raised.value.code == "required_tool_choice_unsupported"
     assert model.calls == []
-
-
 @pytest.mark.asyncio
 async def test_expression_reconsideration_rejects_disposition_outside_capability() -> None:
     manifest = _manifest("continue", "cancel", kind="expression_reconsideration")
@@ -3200,7 +2870,6 @@ async def test_expression_reconsideration_rejects_disposition_outside_capability
         )
     )
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-chat-v4")
-
     with pytest.raises(StructuredRoleResultError) as raised:
         await role.consider(
             await _request(
@@ -3208,17 +2877,13 @@ async def test_expression_reconsideration_rejects_disposition_outside_capability
                 capability_manifest=manifest,
             )
         )
-
     assert raised.value.code == "role_result_schema_invalid"
     assert len(model.tool_calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_expression_reconsideration_rejects_malformed_capability_before_provider() -> None:
     manifest = _manifest("not-a-disposition", kind="expression_reconsideration")
     model = _RequiredToolQueueModel(_result(status="silent"))
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-chat-v4")
-
     with pytest.raises(StructuredRoleResultError) as raised:
         await role.consider(
             await _request(
@@ -3226,11 +2891,8 @@ async def test_expression_reconsideration_rejects_malformed_capability_before_pr
                 capability_manifest=manifest,
             )
         )
-
     assert raised.value.code == "role_result_schema_invalid"
     assert model.calls == []
-
-
 @pytest.mark.asyncio
 async def test_fact_memory_retention_uses_one_versioned_forced_tool() -> None:
     manifest = _memory_retention_manifest()
@@ -3258,14 +2920,12 @@ async def test_fact_memory_retention_uses_one_versioned_forced_tool() -> None:
         )
     )
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-chat")
-
     result = await role.consider(
         await _request(
             purpose="fact_memory_retention",
             capability_manifest=manifest,
         )
     )
-
     assert result["decision"]["payload"]["retain"] is True
     assert len(model.tool_calls) == 1
     tools, tool_choice = model.tool_calls[0]
@@ -3274,8 +2934,6 @@ async def test_fact_memory_retention_uses_one_versioned_forced_tool() -> None:
         "type": "function",
         "function": {"name": "character_role_fact_memory_retention_v1"},
     }
-
-
 @pytest.mark.asyncio
 async def test_memory_retention_without_required_tool_support_fails_closed() -> None:
     manifest = _memory_retention_manifest()
@@ -3289,7 +2947,6 @@ async def test_memory_retention_without_required_tool_support_fails_closed() -> 
         )
     )
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-chat")
-
     with pytest.raises(StructuredRoleResultError) as raised:
         await role.consider(
             await _request(
@@ -3297,11 +2954,8 @@ async def test_memory_retention_without_required_tool_support_fails_closed() -> 
                 capability_manifest=manifest,
             )
         )
-
     assert raised.value.code == "required_tool_choice_unsupported"
     assert model.calls == []
-
-
 @pytest.mark.asyncio
 async def test_experience_memory_retention_uses_its_own_versioned_tool() -> None:
     manifest = _memory_retention_manifest(kind="experience_memory_retention")
@@ -3315,14 +2969,12 @@ async def test_experience_memory_retention_uses_its_own_versioned_tool() -> None
         )
     )
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-chat")
-
     result = await role.consider(
         await _request(
             purpose="experience_memory_retention",
             capability_manifest=manifest,
         )
     )
-
     assert result["decision"]["payload"] == {
         "contract": "character-interior-experience-memory-retention.1",
         "retain": False,
@@ -3335,8 +2987,6 @@ async def test_experience_memory_retention_uses_its_own_versioned_tool() -> None
         "type": "function",
         "function": {"name": "character_role_experience_memory_retention_v1"},
     }
-
-
 def test_memory_retention_tool_schema_closes_no_change_and_retain_branches() -> None:
     manifest = _memory_retention_manifest()
     contract = StructuredRoleToolContracts().memory_retention(
@@ -3395,8 +3045,6 @@ def test_memory_retention_tool_schema_closes_no_change_and_retain_branches() -> 
                 },
             }
         )
-
-
 @pytest.mark.asyncio
 async def test_fact_memory_retention_required_tool_reaches_deepseek_http_boundary() -> None:
     captured: dict[str, object] = {}
@@ -3407,7 +3055,6 @@ async def test_fact_memory_retention_required_tool_reaches_deepseek_http_boundar
             "payload": {"retain": False},
         },
     )
-
     def handler(request: httpx.Request) -> httpx.Response:
         captured.update(json.loads(request.content))
         return httpx.Response(
@@ -3430,7 +3077,6 @@ async def test_fact_memory_retention_required_tool_reaches_deepseek_http_boundar
                 ]
             },
         )
-
     model = DeepSeekChatModel(
         "key",
         "https://api.deepseek.com",
@@ -3450,7 +3096,6 @@ async def test_fact_memory_retention_required_tool_reaches_deepseek_http_boundar
         )
     finally:
         await model.aclose()
-
     assert result["decision"]["payload"]["retain"] is False
     assert "response_format" not in captured
     assert captured["tool_choice"] == {
@@ -3460,8 +3105,6 @@ async def test_fact_memory_retention_required_tool_reaches_deepseek_http_boundar
     tools = captured["tools"]
     assert isinstance(tools, list) and len(tools) == 1
     assert tools[0]["function"]["name"] == "character_role_fact_memory_retention_v1"
-
-
 @pytest.mark.asyncio
 async def test_memory_withdrawal_review_uses_offered_disposition_tool() -> None:
     manifest = _manifest("retain", "forget", kind="memory_withdrawal_review")
@@ -3475,14 +3118,12 @@ async def test_memory_withdrawal_review_uses_offered_disposition_tool() -> None:
         )
     )
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-chat")
-
     result = await role.consider(
         await _request(
             purpose="memory_withdrawal_review",
             capability_manifest=manifest,
         )
     )
-
     assert result["decision"]["payload"] == {
         "contract": "character-interior-memory-withdrawal-review.1",
         "selected_token": "forget",
@@ -3502,8 +3143,6 @@ async def test_memory_withdrawal_review_uses_offered_disposition_tool() -> None:
         "type": "function",
         "function": {"name": "character_role_memory_withdrawal_review_v1"},
     }
-
-
 @pytest.mark.asyncio
 async def test_memory_withdrawal_review_without_required_tool_support_fails_closed() -> None:
     manifest = _manifest("retain", "forget", kind="memory_withdrawal_review")
@@ -3517,7 +3156,6 @@ async def test_memory_withdrawal_review_without_required_tool_support_fails_clos
         )
     )
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-chat")
-
     with pytest.raises(StructuredRoleResultError) as raised:
         await role.consider(
             await _request(
@@ -3525,11 +3163,8 @@ async def test_memory_withdrawal_review_without_required_tool_support_fails_clos
                 capability_manifest=manifest,
             )
         )
-
     assert raised.value.code == "required_tool_choice_unsupported"
     assert model.calls == []
-
-
 @pytest.mark.asyncio
 async def test_private_impression_experience_normalizes_one_exact_typed_proposal() -> None:
     manifest = _manifest("appraisal:h1", kind="private_impression_reflection")
@@ -3556,7 +3191,6 @@ async def test_private_impression_experience_normalizes_one_exact_typed_proposal
         )
     )
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-chat-v4")
-
     result = await role.experience(
         await _request(
             phase="experience",
@@ -3564,7 +3198,6 @@ async def test_private_impression_experience_normalizes_one_exact_typed_proposal
             capability_manifest=manifest,
         )
     )
-
     assert result["proposals"] == (
         {
             "contract": "character-interior-typed-proposal.1",
@@ -3584,17 +3217,13 @@ async def test_private_impression_experience_normalizes_one_exact_typed_proposal
             },
         },
     )
-
-
 def test_structured_role_declares_every_builtin_capability_purpose_to_registry() -> None:
     role = StructuredCharacterRoleFaculty(
         model=_QueueModel(_result(status="silent")),
         model_id="deepseek-chat-v4",
     )
     interior = CharacterInterior(projection=_Projection(), role=role)
-
     registered = set(interior.runtime_health()["purpose_faculties"])
-
     assert {
         "media_selection",
         "external_perception_attention",
@@ -3605,8 +3234,6 @@ def test_structured_role_declares_every_builtin_capability_purpose_to_registry()
         "outcome_selection",
         "life_development_choice",
     } <= registered
-
-
 @pytest.mark.asyncio
 async def test_media_no_op_is_an_explicit_character_decision_without_a_token() -> None:
     manifest = _manifest("media-token:1")
@@ -3620,17 +3247,13 @@ async def test_media_no_op_is_an_explicit_character_decision_without_a_token() -
         )
     )
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-chat")
-
     result = await role.consider(
         await _request(purpose="media_selection", capability_manifest=manifest)
     )
-
     assert result["decision"]["payload"] == {
         "contract": "character-interior-media-selection-decision.1",
         "decision": "no_op",
     }
-
-
 @pytest.mark.asyncio
 async def test_media_no_op_with_null_token_is_an_explicit_decline() -> None:
     manifest = _manifest("media-token:1")
@@ -3644,18 +3267,14 @@ async def test_media_no_op_with_null_token_is_an_explicit_decline() -> None:
         )
     )
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-chat")
-
     result = await role.consider(
         await _request(purpose="media_selection", capability_manifest=manifest)
     )
-
     assert result["decision"]["payload"] == {
         "contract": "character-interior-media-selection-decision.1",
         "decision": "no_op",
     }
     assert "selected_token" not in result["decision"]["payload"]
-
-
 @pytest.mark.asyncio
 async def test_media_selection_uses_required_tool_and_offered_candidate_enum() -> None:
     manifest = _manifest("media-token:1", "media-token:2")
@@ -3672,11 +3291,9 @@ async def test_media_selection_uses_required_tool_and_offered_candidate_enum() -
         )
     )
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-v4-flash")
-
     result = await role.consider(
         await _request(purpose="media_selection", capability_manifest=manifest)
     )
-
     assert result["decision"]["payload"]["selected_token"] == "media-token:2"
     tools, tool_choice = model.tool_calls[0]
     assert tools[0]["function"]["name"] == "character_role_media_selection_v1"
@@ -3696,8 +3313,6 @@ async def test_media_selection_uses_required_tool_and_offered_candidate_enum() -
         "type": "function",
         "function": {"name": "character_role_media_selection_v1"},
     }
-
-
 @pytest.mark.asyncio
 async def test_media_selection_without_required_tool_support_fails_closed() -> None:
     model = _QueueModel(
@@ -3710,7 +3325,6 @@ async def test_media_selection_without_required_tool_support_fails_closed() -> N
         )
     )
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-chat")
-
     with pytest.raises(StructuredRoleResultError) as raised:
         await role.consider(
             await _request(
@@ -3718,11 +3332,8 @@ async def test_media_selection_without_required_tool_support_fails_closed() -> N
                 capability_manifest=_manifest("media-token:1"),
             )
         )
-
     assert raised.value.code == "required_tool_choice_unsupported"
     assert model.calls == []
-
-
 def test_media_selection_rejects_conflicting_candidate_token_views() -> None:
     with pytest.raises(ValueError, match="token views disagree"):
         StructuredRoleToolContracts().media_selection(
@@ -3733,8 +3344,6 @@ def test_media_selection_rejects_conflicting_candidate_token_views() -> None:
             source_refs=("source:private_self",),
             recall_allowed=False,
         )
-
-
 @pytest.mark.asyncio
 async def test_media_selection_required_tool_reaches_deepseek_http_boundary() -> None:
     captured: dict[str, object] = {}
@@ -3745,7 +3354,6 @@ async def test_media_selection_required_tool_reaches_deepseek_http_boundary() ->
             "payload": {"decision": "no_op"},
         },
     )
-
     def handler(request: httpx.Request) -> httpx.Response:
         captured.update(json.loads(request.content))
         return httpx.Response(
@@ -3768,7 +3376,6 @@ async def test_media_selection_required_tool_reaches_deepseek_http_boundary() ->
                 ]
             },
         )
-
     model = DeepSeekChatModel(
         "key",
         "https://api.deepseek.com",
@@ -3788,7 +3395,6 @@ async def test_media_selection_required_tool_reaches_deepseek_http_boundary() ->
         )
     finally:
         await model.aclose()
-
     assert result["decision"]["payload"]["decision"] == "no_op"
     assert "response_format" not in captured
     assert captured["tool_choice"] == {
@@ -3798,15 +3404,12 @@ async def test_media_selection_required_tool_reaches_deepseek_http_boundary() ->
     tools = captured["tools"]
     assert isinstance(tools, list) and len(tools) == 1
     assert tools[0]["function"]["name"] == "character_role_media_selection_v1"
-
-
 @pytest.mark.asyncio
 async def test_media_generic_silence_is_rejected_in_favor_of_explicit_no_op() -> None:
     role = StructuredCharacterRoleFaculty(
         model=_RequiredToolQueueModel(_result(status="silent")),
         model_id="deepseek-chat",
     )
-
     with pytest.raises(StructuredRoleResultError) as raised:
         await role.consider(
             await _request(
@@ -3814,10 +3417,7 @@ async def test_media_generic_silence_is_rejected_in_favor_of_explicit_no_op() ->
                 capability_manifest=_manifest("media-token:1"),
             )
         )
-
     assert raised.value.code == "phase_status_invalid"
-
-
 @pytest.mark.asyncio
 async def test_media_select_requires_the_selected_candidate_source_closure() -> None:
     manifest = _source_bound_media_manifest()
@@ -3834,7 +3434,6 @@ async def test_media_select_requires_the_selected_candidate_source_closure() -> 
         )
     )
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-chat")
-
     with pytest.raises(StructuredRoleResultError) as raised:
         await role.consider(
             await _request(
@@ -3842,10 +3441,7 @@ async def test_media_select_requires_the_selected_candidate_source_closure() -> 
                 capability_manifest=manifest,
             )
         )
-
     assert raised.value.code == "media_selection_source_unclosed"
-
-
 @pytest.mark.asyncio
 async def test_role_can_request_one_selective_recall() -> None:
     model = _QueueModel(
@@ -3855,14 +3451,10 @@ async def test_role_can_request_one_selective_recall() -> None:
         )
     )
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-chat")
-
     result = await role.consider(await _request())
-
     assert result["status"] == "recall_request"
     assert result["recall_query"] == "the previous time this place mattered to me"
     assert result["author_lineage"]["model_id"] == "deepseek-chat"
-
-
 @pytest.mark.asyncio
 async def test_experience_allows_private_transition_without_expression_script() -> None:
     model = _QueueModel(
@@ -3872,13 +3464,9 @@ async def test_experience_allows_private_transition_without_expression_script() 
         )
     )
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-chat")
-
     result = await role.experience(await _request(phase="experience"))
-
     assert result["status"] == "transition"
     assert result["proposals"][0]["proposal_type"] == "affect"
-
-
 @pytest.mark.asyncio
 async def test_unoffered_token_is_a_precise_structural_failure() -> None:
     model = _RequiredToolQueueModel(
@@ -3894,7 +3482,6 @@ async def test_unoffered_token_is_a_precise_structural_failure() -> None:
         )
     )
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-chat")
-
     with pytest.raises(StructuredRoleResultError) as raised:
         await role.consider(
             await _request(
@@ -3902,10 +3489,7 @@ async def test_unoffered_token_is_a_precise_structural_failure() -> None:
                 capability_manifest=_manifest("media-token:1"),
             )
         )
-
     assert raised.value.code == "selected_token_not_offered"
-
-
 @pytest.mark.asyncio
 async def test_qq_perception_purpose_closes_selection_over_offered_tokens() -> None:
     model = _RequiredToolQueueModel(
@@ -3921,14 +3505,12 @@ async def test_qq_perception_purpose_closes_selection_over_offered_tokens() -> N
         )
     )
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-chat")
-
     result = await role.consider(
         await _request(
             purpose="qq_attachment_perception",
             capability_manifest=_manifest("opaque-token:1", kind="qq_attachment_perception"),
         )
     )
-
     assert result["decision"]["payload"]["contract"] == (
         "character-interior-qq-attachment-perception-decision.1"
     )
@@ -3949,13 +3531,10 @@ async def test_qq_perception_purpose_closes_selection_over_offered_tokens() -> N
         "type": "function",
         "function": {"name": "character_role_qq_attachment_perception_v1"},
     }
-
-
 @pytest.mark.asyncio
 async def test_qq_perception_without_required_tool_support_fails_closed() -> None:
     model = _QueueModel(_result(status="silent"))
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-chat")
-
     with pytest.raises(StructuredRoleResultError) as raised:
         await role.consider(
             await _request(
@@ -3965,11 +3544,8 @@ async def test_qq_perception_without_required_tool_support_fails_closed() -> Non
                 ),
             )
         )
-
     assert raised.value.code == "required_tool_choice_unsupported"
     assert model.calls == []
-
-
 @pytest.mark.asyncio
 async def test_qq_perception_required_tool_reaches_deepseek_http_boundary() -> None:
     captured: dict[str, object] = {}
@@ -3980,7 +3556,6 @@ async def test_qq_perception_required_tool_reaches_deepseek_http_boundary() -> N
             "payload": {"decision": "select", "selected_token": "opaque-token:1"},
         },
     )
-
     def handler(request: httpx.Request) -> httpx.Response:
         captured.update(json.loads(request.content))
         return httpx.Response(
@@ -4003,7 +3578,6 @@ async def test_qq_perception_required_tool_reaches_deepseek_http_boundary() -> N
                 ]
             },
         )
-
     model = DeepSeekChatModel(
         "key",
         "https://api.deepseek.com",
@@ -4025,7 +3599,6 @@ async def test_qq_perception_required_tool_reaches_deepseek_http_boundary() -> N
         )
     finally:
         await model.aclose()
-
     assert result["decision"]["payload"]["selected_token"] == "opaque-token:1"
     assert "response_format" not in captured
     assert captured["tool_choice"] == {
@@ -4035,8 +3608,6 @@ async def test_qq_perception_required_tool_reaches_deepseek_http_boundary() -> N
     tools = captured["tools"]
     assert isinstance(tools, list) and len(tools) == 1
     assert tools[0]["function"]["name"] == "character_role_qq_attachment_perception_v1"
-
-
 @pytest.mark.asyncio
 async def test_qq_perception_preserves_role_owned_no_op() -> None:
     model = _RequiredToolQueueModel(
@@ -4049,7 +3620,6 @@ async def test_qq_perception_preserves_role_owned_no_op() -> None:
         )
     )
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-v4-flash")
-
     result = await role.consider(
         await _request(
             purpose="qq_attachment_perception",
@@ -4058,13 +3628,10 @@ async def test_qq_perception_preserves_role_owned_no_op() -> None:
             ),
         )
     )
-
     assert result["decision"]["payload"] == {
         "contract": "character-interior-qq-attachment-perception-decision.1",
         "decision": "no_op",
     }
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("purpose", "manifest", "payload"),
@@ -4108,7 +3675,6 @@ async def test_pure_capability_purposes_reject_domain_proposals(
         ),
         model_id="deepseek-chat",
     )
-
     with pytest.raises(StructuredRoleResultError) as raised:
         await role.consider(
             await _request(
@@ -4116,10 +3682,7 @@ async def test_pure_capability_purposes_reject_domain_proposals(
                 capability_manifest=manifest,
             )
         )
-
     assert raised.value.code == "purpose_proposals_not_allowed"
-
-
 def _external_manifest(*, deployment_mode: str = "shadow") -> _InteriorCapabilityManifest:
     candidates = [
         {
@@ -4164,18 +3727,13 @@ def _external_manifest(*, deployment_mode: str = "shadow") -> _InteriorCapabilit
         separators=(",", ":"),
     )
     import hashlib
-
     return _InteriorCapabilityManifest(
         capability_ref="capability:external-perception:71",
         capability_kind="external_perception_attention",
         payload_json=payload_json,
         payload_hash="sha256:" + hashlib.sha256(payload_json.encode()).hexdigest(),
-        # Revision ids are sidecar capability tokens.  Only the committed
-        # channel authority is a source ref understood by the World ledger.
         source_refs=("capability:public-feed",),
     )
-
-
 @pytest.mark.asyncio
 async def test_external_attention_allows_character_to_select_zero_candidates() -> None:
     model = _QueueModel(
@@ -4188,20 +3746,16 @@ async def test_external_attention_allows_character_to_select_zero_candidates() -
         )
     )
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-chat")
-
     result = await role.consider(
         await _request(
             purpose="external_perception_attention",
             capability_manifest=_external_manifest(),
         )
     )
-
     assert result["decision"]["payload"] == {
         "contract": "external-perception-attention-decision.1",
         "selections": [],
     }
-
-
 @pytest.mark.asyncio
 async def test_capability_proposal_failure_gets_one_same_author_correction() -> None:
     decision = {
@@ -4230,16 +3784,12 @@ async def test_capability_proposal_failure_gets_one_same_author_correction() -> 
         source_refs=("source:private_self",),
         capability_manifest=manifest,
     )
-
     result = await interior.consider(opportunity)
-
     assert result.status == "decided"
     assert len(model.calls) == 2
     correction = json.loads(model.calls[1][0][-1]["content"])["correction"]
     assert correction["failure_code"] == "purpose_proposals_not_allowed"
     assert "proposals" in correction["failure_detail"]
-
-
 @pytest.mark.asyncio
 async def test_external_attention_allows_multiple_source_closed_selections() -> None:
     selections = [
@@ -4266,17 +3816,13 @@ async def test_external_attention_allows_multiple_source_closed_selections() -> 
         )
     )
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-chat")
-
     result = await role.consider(
         await _request(
             purpose="external_perception_attention",
             capability_manifest=_external_manifest(),
         )
     )
-
     assert result["decision"]["payload"]["selections"] == selections
-
-
 @pytest.mark.asyncio
 async def test_external_attention_rejects_unoffered_candidate_without_local_ignore() -> None:
     model = _QueueModel(
@@ -4300,7 +3846,6 @@ async def test_external_attention_rejects_unoffered_candidate_without_local_igno
         )
     )
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-chat")
-
     with pytest.raises(StructuredRoleResultError) as raised:
         await role.consider(
             await _request(
@@ -4308,10 +3853,7 @@ async def test_external_attention_rejects_unoffered_candidate_without_local_igno
                 capability_manifest=_external_manifest(),
             )
         )
-
     assert raised.value.code == "external_attention_candidate_not_offered"
-
-
 @pytest.mark.asyncio
 async def test_additional_purpose_contract_extends_structure_not_role_behavior() -> None:
     contract = PurposeDecisionContract(
@@ -4335,7 +3877,6 @@ async def test_additional_purpose_contract_extends_structure_not_role_behavior()
         model_id="deepseek-chat",
         purpose_contracts=(contract,),
     )
-
     result = await role.consider(
         await _request(
             purpose="future_private_capability",
@@ -4345,14 +3886,11 @@ async def test_additional_purpose_contract_extends_structure_not_role_behavior()
             ),
         )
     )
-
     assert result["decision"]["payload"] == {
         "contract": "character-interior-future-private-decision.1",
         "selected_token": "future-token:1",
         "free_reason": "mine",
     }
-
-
 @pytest.mark.asyncio
 async def test_core_requested_correction_uses_same_author_and_names_exact_failure() -> None:
     model = _RequiredToolQueueModel(
@@ -4382,7 +3920,6 @@ async def test_core_requested_correction_uses_same_author_and_names_exact_failur
     initial = await _request(purpose="media_selection", capability_manifest=manifest)
     with pytest.raises(StructuredRoleResultError):
         await role.consider(initial)
-
     corrected = await role.consider(
         await _request(
             purpose="media_selection",
@@ -4391,7 +3928,6 @@ async def test_core_requested_correction_uses_same_author_and_names_exact_failur
             correction_failure_code="selected_token_not_offered",
         )
     )
-
     assert len(model.calls) == 2
     correction_payload = json.loads(model.calls[1][0][-1]["content"])
     assert correction_payload["correction"]["failure_code"] == ("selected_token_not_offered")
@@ -4400,8 +3936,6 @@ async def test_core_requested_correction_uses_same_author_and_names_exact_failur
     assert corrected["author_lineage"]["parent_model_call_id"].startswith(
         "model-call:character-interior:sha256:"
     )
-
-
 @pytest.mark.asyncio
 async def test_character_interior_performs_same_author_structural_correction() -> None:
     model = _RequiredToolQueueModel(
@@ -4442,9 +3976,7 @@ async def test_character_interior_performs_same_author_structural_correction() -
         capability_manifest=manifest,
         context_note="One source-bound media choice became available.",
     )
-
     decision = await interior.consider(opportunity)
-
     assert decision.status == "decided"
     assert decision.failure_code is None
     assert decision.decision is not None
@@ -4457,8 +3989,6 @@ async def test_character_interior_performs_same_author_structural_correction() -
     assert len(model.calls) == 2
     correction_payload = json.loads(model.calls[1][0][-1]["content"])
     assert correction_payload["correction"]["failure_code"] == ("selected_token_not_offered")
-
-
 @pytest.mark.asyncio
 async def test_life_development_cross_field_failure_is_corrected_inside_one_inner_turn() -> None:
     manifest = _life_development_manifest()
@@ -4511,9 +4041,7 @@ async def test_life_development_cross_field_failure_is_corrected_inside_one_inne
         capability_manifest=manifest,
         context_note="One executable life opportunity is available.",
     )
-
     result = await interior.consider(opportunity)
-
     assert result.status == "decided", result
     assert result.author_lineage is not None
     assert result.author_lineage.attempt_ordinal == 1
@@ -4529,27 +4057,19 @@ async def test_life_development_cross_field_failure_is_corrected_inside_one_inne
     corrected_request = json.loads(model.calls[1][0][-1]["content"])
     assert corrected_request["capability_manifest"] == initial_request["capability_manifest"]
     assert corrected_request["correction"]["failure_code"] == ("unsupported_character_participant")
-
-
 @pytest.mark.asyncio
 async def test_provider_failure_is_not_replaced_by_discovered_fallback() -> None:
     model = _QueueModel(TimeoutError("author provider unavailable"))
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-chat")
-
     with pytest.raises(TimeoutError, match="author provider unavailable"):
         await role.consider(await _request())
-
     assert model.fallback.calls == 0
     assert len(model.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_prompt_exposes_all_facets_and_no_engagement_behavior_recipe() -> None:
     model = _QueueModel(_result(status="no_change"))
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-chat")
-
     await role.experience(await _request(phase="experience"))
-
     prompt = "\n".join(item["content"] for item in model.calls[0][0]).lower()
     assert all(name in prompt for name in FACET_NAMES)
     payload = json.loads(model.calls[0][0][-1]["content"])
@@ -4575,20 +4095,13 @@ async def test_prompt_exposes_all_facets_and_no_engagement_behavior_recipe() -> 
         "engagement objective",
     ):
         assert forbidden not in prompt
-
-
 def test_fixture_composition_installs_the_structured_author_as_primary() -> None:
     interior = compose_fixture_character_interior(model=_QueueModel(_result(status="silent")))
-
     health = interior.runtime_health()
-
     assert health["primary_author_faculty"] == "structured-character-role"
     assert health["projection_contract"] == "subject_bound"
-
-
 @pytest.mark.asyncio
 async def test_bare_world_stimulus_proposal_is_rejected_without_host_authored_envelope() -> None:
-
     model = _RequiredToolQueueModel(
         json.dumps(
             {
@@ -4608,7 +4121,6 @@ async def test_bare_world_stimulus_proposal_is_rejected_without_host_authored_en
     )
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-chat-v4")
     from companion_daemon.world_v2.schema_core import canonicalize_json_value
-
     stimulus_payload_json = json.dumps(
         canonicalize_json_value(
             {
@@ -4641,52 +4153,34 @@ async def test_bare_world_stimulus_proposal_is_rejected_without_host_authored_en
                 capability_manifest=manifest,
             )
         )
-
-
 def test_strict_proactive_unwrap_accepts_already_unwrapped_role_json() -> None:
     contract = _strict_proactive_contract()
     inner = _silent_proactive_role_object()
-
     unwrapped = contract.unwrap(json.dumps(inner, ensure_ascii=False))
-
     assert json.loads(unwrapped)["status"] == "decision"
     assert json.loads(unwrapped)["summary"] == inner["summary"]
-
-
 def test_strict_proactive_unwrap_closes_missing_result_wrapper_brace() -> None:
     contract = _strict_proactive_contract()
     inner = _silent_proactive_role_object()
     wrapped = json.dumps({"result": inner}, ensure_ascii=False)
     assert wrapped.endswith("}")
-
     unwrapped = contract.unwrap(wrapped[:-1])
-
     assert json.loads(unwrapped)["status"] == "decision"
     assert json.loads(unwrapped)["summary"] == inner["summary"]
-
-
 def test_strict_proactive_unwrap_accepts_fenced_json_object() -> None:
     contract = _strict_proactive_contract()
     inner = _silent_proactive_role_object()
     raw = "```json\n" + json.dumps({"result": inner}, ensure_ascii=False) + "\n```"
-
     unwrapped = contract.unwrap(raw)
-
     assert json.loads(unwrapped)["status"] == "decision"
     assert json.loads(unwrapped)["summary"] == inner["summary"]
-
-
 def test_strict_proactive_unwrap_decodes_string_encoded_result() -> None:
     contract = _strict_proactive_contract()
     inner = _silent_proactive_role_object()
     raw = json.dumps({"result": json.dumps(inner, ensure_ascii=False)}, ensure_ascii=False)
-
     unwrapped = contract.unwrap(raw)
-
     assert json.loads(unwrapped)["status"] == "decision"
     assert json.loads(unwrapped)["summary"] == inner["summary"]
-
-
 def test_strict_proactive_unwrap_takes_the_first_complete_object() -> None:
     contract = _strict_proactive_contract()
     inner = _silent_proactive_role_object()
@@ -4694,38 +4188,26 @@ def test_strict_proactive_unwrap_takes_the_first_complete_object() -> None:
         json.dumps({"result": inner}, ensure_ascii=False)
         + json.dumps({"note": "trailing sibling object"}, ensure_ascii=False)
     )
-
     unwrapped = contract.unwrap(raw)
-
     assert json.loads(unwrapped)["status"] == "decision"
     assert json.loads(unwrapped)["summary"] == inner["summary"]
-
-
 def test_strict_proactive_unwrap_still_rejects_truncated_string() -> None:
     contract = _strict_proactive_contract()
     inner = _silent_proactive_role_object()
     wrapped = json.dumps({"result": inner}, ensure_ascii=False)
-
     with pytest.raises(ValueError, match="must be one JSON object"):
         contract.unwrap(wrapped[:40])
-
-
 def test_strict_proactive_unwrap_ignores_sibling_keys_beside_result() -> None:
     contract = _strict_proactive_contract()
     inner = _silent_proactive_role_object()
-
     unwrapped = contract.unwrap(
         json.dumps({"result": inner, "reasoning": "hidden chain"}, ensure_ascii=False)
     )
-
     decoded = json.loads(unwrapped)
     assert decoded["status"] == "decision"
     assert "reasoning" not in decoded
-
-
 def test_strict_proactive_unwrap_failure_includes_actual_root_keys() -> None:
     contract = _strict_proactive_contract()
-
     with pytest.raises(ValueError, match=r"got keys=\['note', 'reasoning', 'status'\]") as caught:
         contract.unwrap(
             json.dumps(
@@ -4737,10 +4219,7 @@ def test_strict_proactive_unwrap_failure_includes_actual_root_keys() -> None:
                 ensure_ascii=False,
             )
         )
-
     assert "structured role tool result wrapper is invalid" in str(caught.value)
-
-
 @pytest.mark.asyncio
 async def test_strict_proactive_faculty_accepts_already_unwrapped_and_extra_siblings() -> None:
     inner = _silent_proactive_role_object()
@@ -4750,20 +4229,16 @@ async def test_strict_proactive_faculty_accepts_already_unwrapped_and_extra_sibl
     )
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-v4-flash")
     manifest = _proactive_manifest()
-
     already_unwrapped = await role.consider(
         await _request(purpose="proactive_contact", capability_manifest=manifest)
     )
     with_siblings = await role.consider(
         await _request(purpose="proactive_contact", capability_manifest=manifest)
     )
-
     assert already_unwrapped["status"] == "decision"
     assert with_siblings["status"] == "decision"
     assert already_unwrapped["decision"]["payload"]["timing_choice"] == "silent"
     assert with_siblings["decision"]["payload"]["timing_choice"] == "silent"
-
-
 @pytest.mark.asyncio
 async def test_strict_proactive_unwrap_still_rejects_invalid_inner_payload() -> None:
     inner = _silent_proactive_role_object()
@@ -4775,7 +4250,6 @@ async def test_strict_proactive_unwrap_still_rejects_invalid_inner_payload() -> 
         json.dumps({"result": inner, "reasoning": "hidden chain"}, ensure_ascii=False)
     )
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-v4-flash")
-
     with pytest.raises(StructuredRoleResultError) as caught:
         await role.consider(
             await _request(
@@ -4783,12 +4257,9 @@ async def test_strict_proactive_unwrap_still_rejects_invalid_inner_payload() -> 
                 capability_manifest=_proactive_manifest(),
             )
         )
-
     assert caught.value.code == "role_result_schema_invalid"
     assert "got keys=" not in caught.value.detail
     assert "private_turn_state" in caught.value.detail
-
-
 @pytest.mark.asyncio
 async def test_strict_proactive_unwrap_logs_one_warning_with_actual_keys(
     caplog: pytest.LogCaptureFixture,
@@ -4804,7 +4275,6 @@ async def test_strict_proactive_unwrap_logs_one_warning_with_actual_keys(
         )
     )
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-v4-flash")
-
     with caplog.at_level(
         logging.WARNING,
         logger="companion_daemon.world_v2.character_interior.structured_role",
@@ -4816,7 +4286,6 @@ async def test_strict_proactive_unwrap_logs_one_warning_with_actual_keys(
                     capability_manifest=_proactive_manifest(),
                 )
             )
-
     records = [
         record
         for record in caplog.records
@@ -4829,23 +4298,18 @@ async def test_strict_proactive_unwrap_logs_one_warning_with_actual_keys(
     assert "got keys=" in message
     assert "got keys=" in caught.value.detail
     assert "刚在傍晚散步呢" in caught.value.rejected_raw
-
-
 @pytest.mark.asyncio
 async def test_proactive_contract_copy_keeps_private_state_out_of_payload() -> None:
     inner = _silent_proactive_role_object()
     model = _RequiredToolQueueModel(json.dumps(inner, ensure_ascii=False))
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-v4-flash")
-
     await role.consider(
         await _request(purpose="proactive_contact", capability_manifest=_proactive_manifest())
     )
-
     system = model.calls[0][0][0]["content"]
     user = json.loads(model.calls[0][0][1]["content"])
     contract = user["purpose_contract"]["payload_schema"]
     instruction = user["purpose_instruction"]
-
     assert "payload 里禁止 private_turn_state" in system
     assert "inbound 相反" in system
     assert "world_claims 写 []" in system
@@ -4868,23 +4332,17 @@ async def test_proactive_contract_copy_keeps_private_state_out_of_payload() -> N
     assert "us_deltas" in contract
     assert "keep_impression" in contract
     assert "declared_display" in contract
-
-
 @pytest.mark.asyncio
 async def test_proactive_contact_catalog_preserves_sources_beyond_eight_attention_slots() -> None:
     extra_refs = tuple(f"dialogue:observation:extra:{index}" for index in range(20))
     model = _RequiredToolQueueModel(json.dumps(_silent_proactive_role_object(), ensure_ascii=False))
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-v4-flash")
-
     await role.consider(await _pinned_dialogue_request(extra_refs))
-
     user = json.loads(model.calls[0][0][1]["content"])
     items = user["citeable_sources"]["items"]
     assert set(extra_refs).issubset({item["ref"] for item in items})
     assert len(items) > 8
     assert "attended_source_refs 最多 8 条" in user["purpose_instruction"]
-
-
 @pytest.mark.asyncio
 async def test_proactive_contact_overflowing_attended_refs_bound_without_reselection() -> None:
     extra_refs = tuple(f"dialogue:observation:extra:{index}" for index in range(20))
@@ -4895,18 +4353,13 @@ async def test_proactive_contact_overflowing_attended_refs_bound_without_reselec
     ]
     model = _RequiredToolQueueModel(json.dumps(payload, ensure_ascii=False))
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-v4-flash")
-
     result = await role.consider(await _pinned_dialogue_request(extra_refs))
-
     assert len(result["attended_source_refs"]) == 8
     assert result["attended_source_refs"][0] == "source:private_self"
     assert len(model.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_background_reference_wire_decodes_only_the_pinned_dictionary() -> None:
     from companion_daemon.world_v2.reference_wire import expand_reference_view
-
     ref = "dialogue:observation:" + "a" * 64
     refs = (ref, *("dialogue:observation:" + hashlib.sha256(str(i).encode()).hexdigest() for i in range(20)))
     request = await _pinned_dialogue_request(
@@ -4914,13 +4367,10 @@ async def test_background_reference_wire_decodes_only_the_pinned_dictionary() ->
             update={"source_refs": ("source:private_self", *refs)},
         ),
     )
-
     class AliasModel:
         supports_required_tool_choice = True
-
         async def complete_json(self, messages, **kwargs):
             return await self.complete(messages, **kwargs)
-
         async def complete(self, messages, **kwargs):
             self.messages = messages
             body = json.loads(messages[1]["content"])
@@ -4931,13 +4381,10 @@ async def test_background_reference_wire_decodes_only_the_pinned_dictionary() ->
             value["attended_source_refs"] = [self.alias]
             self.raw = json.dumps(value, ensure_ascii=False)
             return self.raw
-
     model = AliasModel()
     role = StructuredCharacterRoleFaculty(model=model, model_id="fixture", reference_wire=True)
     result = await role.consider(request)
     plain = StructuredCharacterRoleFaculty(model=model, model_id="fixture")
-    # Changing transport must not invalidate a paid, already valid semantic
-    # turn for the same source pin or introduce another character author.
     assert role.author_identity == plain.author_identity
     expected = json.loads(plain._messages(request, contract=plain._resolve_contract(request))[1]["content"])
     messages, tool, bindings = role._prepare_request(request, contract=role._resolve_contract(request))
@@ -4949,23 +4396,17 @@ async def test_background_reference_wire_decodes_only_the_pinned_dictionary() ->
         messages=messages, tool_contract=tool, reference_bindings=bindings,
     )
     assert result["author_lineage"]["response_hash"] == "sha256:" + hashlib.sha256(model.raw.encode()).hexdigest()
-
-
 def test_background_attention_wire_preserves_canonical_capacity():
     from companion_daemon.world_v2.character_interior.structured_role import _ExpandedAttentionWireRoleResult
-
     value = {"status": "no_change", "summary": "我注意到这些。",
              "attended_source_refs": [f"source:{i}" for i in range(32)]}
     assert _ExpandedAttentionWireRoleResult.model_validate(value).attended_source_refs == value["attended_source_refs"]
     with pytest.raises(ValueError):
         _ExpandedAttentionWireRoleResult.model_validate({**value, "attended_source_refs": value["attended_source_refs"] + ["source:overflow"]})
-
-
 @pytest.mark.asyncio
 async def test_background_prefix_preserves_environment_before_changing_capability():
     import os
     from companion_daemon.world_v2.reference_wire import expand_reference_view
-
     model = _RequiredToolQueueModel(_world_stimulus_no_change_result())
     plain = StructuredCharacterRoleFaculty(model=model, model_id="fixture")
     compact = StructuredCharacterRoleFaculty(model=model, model_id="fixture", reference_wire=True)
@@ -4973,8 +4414,6 @@ async def test_background_prefix_preserves_environment_before_changing_capabilit
         phase="experience", purpose="world_stimulus_appraisal",
         capability_manifest=_world_stimulus_manifest(),
     )
-    # Different opportunity bindings must still invalidate their request hash,
-    # but must not renumber or precede the unchanged character environment.
     manifest = request.capability_manifest
     changed = request.model_copy(update={
         "inner_turn_id": "character-inner-turn:test:72",
@@ -4992,11 +4431,8 @@ async def test_background_prefix_preserves_environment_before_changing_capabilit
     assert '"inner_life_snapshot"' in prefix
     assert prefix.index('"inner_life_snapshot"') < prefix.index('"capability_manifest"')
     assert views[0] != views[1]
-
-
 def test_compact_proactive_tool_preserves_the_complete_old_strict_schema():
     from companion_daemon.world_v2.character_interior.local_schema_references import expand_local_schema_references
-
     compiler = StructuredRoleToolContracts()
     arguments = dict(capability_payload=_proactive_manifest().payload, recall_allowed=True)
     old = compiler.proactive_contact(**arguments, schema_dialect="deepseek-strict")
@@ -5007,12 +4443,9 @@ def test_compact_proactive_tool_preserves_the_complete_old_strict_schema():
     assert len(json.dumps(after)) < len(json.dumps(before)) * 0.7
     assert old.identity.version == "1" and compact.identity.version == "2"
     assert old.identity.tool_name != compact.identity.tool_name
-
-
 class _PinnedDialogueProjection(_Projection):
     def __init__(self, extra_refs: tuple[str, ...]) -> None:
         self._extra_refs = extra_refs
-
     async def project(self, *, subject):
         material = await super().project(subject=subject)
         situation = dict(material["situation"])
@@ -5021,8 +4454,6 @@ class _PinnedDialogueProjection(_Projection):
         )
         material["situation"] = situation
         return material
-
-
 async def _pinned_dialogue_request(
     extra_refs: tuple[str, ...],
     capability_manifest: _InteriorCapabilityManifest | None = None,
@@ -5057,8 +4488,6 @@ async def _pinned_dialogue_request(
         capability_manifest=manifest,
         snapshot=snapshot,
     )
-
-
 @pytest.mark.asyncio
 async def test_proactive_unique_shape_repair_does_not_call_the_model_again() -> None:
     plan_hash = "8c27ad02" + "ab" * 28
@@ -5072,14 +4501,10 @@ async def test_proactive_unique_shape_repair_does_not_call_the_model_again() -> 
     payload["decision"]["source_refs"] = [damaged]
     model = _RequiredToolQueueModel(json.dumps(payload, ensure_ascii=False))
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-v4-flash")
-
     result = await role.consider(await _pinned_dialogue_request((canonical,)))
-
     assert result["attended_source_refs"] == (canonical,)
     assert result["decision"]["source_refs"] == [canonical]
     assert len(model.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_proactive_extra_observation_segment_restores_without_reselection() -> None:
     obs_hash = "544acb33c0ffee" + "ab" * 28
@@ -5096,19 +4521,14 @@ async def test_proactive_extra_observation_segment_restores_without_reselection(
     payload["decision"]["source_refs"] = [damaged]
     model = _RequiredToolQueueModel(json.dumps(payload, ensure_ascii=False))
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-v4-flash")
-
     result = await role.consider(await _pinned_dialogue_request((canonical,)))
-
     assert result["attended_source_refs"] == (canonical,)
     assert result["decision"]["source_refs"] == [canonical]
     assert len(model.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_private_impression_prompt_does_not_mint_citeable_source_ids() -> None:
     model = _RequiredToolQueueModel(_private_impression_result())
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-v4-flash")
-
     await role.experience(
         await _request(
             phase="experience",
@@ -5116,11 +4536,8 @@ async def test_private_impression_prompt_does_not_mint_citeable_source_ids() -> 
             capability_manifest=_private_impression_manifest(),
         )
     )
-
     user = json.loads(model.calls[0][0][1]["content"])
     assert "citeable_sources" not in user
-
-
 @pytest.mark.asyncio
 async def test_proactive_short_catalog_id_restores_canonical_ref() -> None:
     request = await _pinned_dialogue_request(())
@@ -5139,13 +4556,9 @@ async def test_proactive_short_catalog_id_restores_canonical_ref() -> None:
     payload["decision"]["source_refs"] = [token]
     model = _RequiredToolQueueModel(json.dumps(payload, ensure_ascii=False))
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-v4-flash")
-
     result = await role.consider(request)
-
     assert result["attended_source_refs"] == (canonical,)
     assert result["decision"]["source_refs"] == [canonical]
-
-
 @pytest.mark.asyncio
 async def test_ambiguous_beat_index_fails_closed_with_precise_chinese_detail() -> None:
     plan_hash = "8c27ad02" + "ab" * 28
@@ -5163,18 +4576,14 @@ async def test_ambiguous_beat_index_fails_closed_with_precise_chinese_detail() -
     payload["decision"]["source_refs"] = ["source:private_self"]
     model = _RequiredToolQueueModel(json.dumps(payload, ensure_ascii=False))
     role = StructuredCharacterRoleFaculty(model=model, model_id="deepseek-v4-flash", host_clerical_binding=False)
-
     with pytest.raises(StructuredRoleResultError) as raised:
         await role.consider(await _pinned_dialogue_request((beat_one, beat_two)))
-
     assert raised.value.code == "attended_source_unpinned"
     assert "attended_source_refs" in raised.value.detail
     assert plan_hash[:8] in raised.value.detail
     assert "不能猜" in raised.value.detail or "无法唯一" in raised.value.detail
     assert "s0" in raised.value.detail
     assert "不要手写拼接" in raised.value.detail
-
-
 @pytest.mark.asyncio
 async def test_proactive_role_can_select_late_fact_alias_with_exact_scope_permission():
     extra_refs = tuple(f"dialogue:observation:extra:{index}" for index in range(20))
@@ -5192,7 +4601,6 @@ async def test_proactive_role_can_select_late_fact_alias_with_exact_scope_permis
     manifest = base.model_copy(update={
         "payload_json": raw, "payload_hash": "sha256:" + hashlib.sha256(raw.encode()).hexdigest(),
     })
-
     class LateSourceRole(_RequiredToolQueueModel):
         async def complete_json(self, messages, **kwargs):
             packet = json.loads(messages[1]["content"])
@@ -5212,7 +4620,6 @@ async def test_proactive_role_can_select_late_fact_alias_with_exact_scope_permis
             )
             self.responses.append(json.dumps(value, ensure_ascii=False))
             return await super().complete_json(messages, **kwargs)
-
     model = LateSourceRole()
     role = StructuredCharacterRoleFaculty(model=model, model_id="fixture")
     request = await _pinned_dialogue_request(extra_refs, capability_manifest=manifest)
@@ -5220,8 +4627,6 @@ async def test_proactive_role_can_select_late_fact_alias_with_exact_scope_permis
     assert len(model.calls) == 1
     assert tuple(result["attended_source_refs"]) == (selected_ref,)
     assert tuple(result["decision"]["payload"]["world_claims"][0]["source_refs"]) == (selected_ref,)
-
-
 @pytest.mark.asyncio
 async def test_root_field_error_explains_nesting_without_repairing_output():
     model = _QueueModel(_result(status="silent"))
@@ -5235,8 +4640,6 @@ async def test_root_field_error_explains_nesting_without_repairing_output():
     assert "source_refs" not in placement["root_fields"]
     assert "source_refs" in placement["decision_fields"]
     assert placement["unexpected_root_fields"] == ["source_refs"]
-
-
 @pytest.mark.asyncio
 async def test_typed_proposal_correction_does_not_direct_fields_into_decision():
     model = _RequiredToolQueueModel(_world_stimulus_no_change_result())
@@ -5251,8 +4654,6 @@ async def test_typed_proposal_correction_does_not_direct_fields_into_decision():
     correction = packet['correction']['field_placement']
     assert 'decision_fields' not in correction
     assert correction['placement_rules_ref'] == 'wire_contract.placement_rules'
-
-
 @pytest.mark.parametrize('notice,completion,valid', [
     ('quiet',None,False),(None,'none',False),('quiet','none',True),(None,None,True),
 ])
@@ -5270,8 +4671,6 @@ def test_activity_notice_schema_matches_existing_pair_validator(notice, completi
     else:
         with pytest.raises(ValueError):
             _ActivityLifecyclePayload.model_validate_json(json.dumps(value))
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("version", ["2", "3"])
 async def test_state_choice_first_prompt_matches_its_actual_capability_and_preserves_old_scope(
@@ -5281,7 +4680,6 @@ async def test_state_choice_first_prompt_matches_its_actual_capability_and_prese
         ACTIVITY_STATE_CHOICE_SCOPE,
         LIVING_CHOICE_SCOPE,
     )
-
     old = _manifest("opening:first", kind="activity_lifecycle_choice")
     payload = dict(old.payload)
     payload["contract"] = "character-interior-activity-lifecycle-capability." + version
@@ -5307,12 +4705,9 @@ async def test_state_choice_first_prompt_matches_its_actual_capability_and_prese
         assert len(ACTIVITY_STATE_CHOICE_SCOPE) < len(LIVING_CHOICE_SCOPE)
         assert "duration_seconds" not in material["living_choice_scope"]
         assert "noticed" in material["living_choice_scope"]
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize('reference_wire', [False, True])
 async def test_fresh_reference_contract_closes_attention_to_the_displayed_catalog(reference_wire):
-    """A Plan/capability identifier must not pass the advertised attention grammar."""
     role = StructuredCharacterRoleFaculty(
         model=_RequiredToolQueueModel(), model_id='reference-test', reference_wire=reference_wire,
     )
@@ -5351,14 +4746,10 @@ async def test_fresh_reference_contract_closes_attention_to_the_displayed_catalo
         assert validator.is_valid([])
         assert set(field['items']['enum']) == expected
         assert all(validator.is_valid([ref]) for ref in expected)
-    # Pinning transport values does not select an action or invent an attention.
     assert role._prepare_request(legacy, contract=role._resolve_contract(legacy)) == original_legacy
-
-
 @pytest.mark.asyncio
 async def test_source_contract_preserves_pinned_plan_refs_and_separate_decision_authority():
     from companion_daemon.world_v2.pinned_source_ref import PinnedSourceCatalog
-
     legacy = await _request(purpose='life_development_choice', capability_manifest=_life_development_manifest())
     role = StructuredCharacterRoleFaculty(model=_RequiredToolQueueModel(), model_id='ref-authority')
     tool = role._tool_contract(legacy)
@@ -5378,7 +4769,6 @@ async def test_source_contract_preserves_pinned_plan_refs_and_separate_decision_
         assert validator.is_valid(['plan:actually-pinned'])
         assert validator.is_valid(['source:attention-only'])
         assert not validator.is_valid(['plan:unoffered'])
-    # Attention eligibility does not become effect/decision source authority.
     for decision in fields(fresh.provider_tools[0]['function']['parameters'], 'decision'):
         for field in fields(decision, 'source_refs'):
             validator = Draft202012Validator(field)
@@ -5390,8 +4780,6 @@ async def test_source_contract_preserves_pinned_plan_refs_and_separate_decision_
         Draft202012Validator.check_schema(field)
         assert Draft202012Validator(field).is_valid([])
         assert not Draft202012Validator(field).is_valid(['s0'])
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize('contract', [None, 'pinned-role-sources.1'])
 async def test_recall_checkpoint_pins_source_contract_without_changing_legacy_bytes(contract):
@@ -5410,8 +4798,6 @@ async def test_recall_checkpoint_pins_source_contract_without_changing_legacy_by
     payload['source_reference_contract'] = 'unknown-policy'
     with pytest.raises(_InteriorTechnicalError, match='invalid_durable_turn_checkpoint'):
         _restore_recall_turn(json.dumps(payload))
-
-
 @pytest.mark.asyncio
 async def test_fresh_source_error_names_the_submitted_field_index_and_keeps_legacy_feedback():
     role = StructuredCharacterRoleFaculty(model=_RequiredToolQueueModel(), model_id='source-feedback', host_clerical_binding=False)
@@ -5432,14 +4818,10 @@ async def test_fresh_source_error_names_the_submitted_field_index_and_keeps_lega
         role._parse_and_validate(json.dumps(raw), request=legacy, contract=role._resolve_contract(legacy))
     assert old_rejected.value.code == 'attended_source_unpinned'
     assert old_rejected.value.detail.startswith('attended_source_refs 点名')
-
-
 def test_ineligible_decision_source_feedback_keeps_original_short_token_position():
     from companion_daemon.world_v2.pinned_source_ref import (
         PinnedSourceCatalog, resolve_pinned_source_ref_list, unpinned_source_failure_detail,
     )
-    # s1 was displayed for attention; it has no decision authority. The host
-    # already decoded it before discovering that narrower permission boundary.
     eligible = PinnedSourceCatalog.for_resolution(('source:allowed',), tokens={'s0': 'source:allowed'})
     _, failures = resolve_pinned_source_ref_list(['source:attention-only'], eligible)
     detail = json.loads(unpinned_source_failure_detail(code='decision_source_unpinned',
@@ -5448,8 +4830,6 @@ def test_ineligible_decision_source_feedback_keeps_original_short_token_position
     assert detail['invalid_indices'] == [1, 2]
     assert [item['path'] for item in detail['errors']] == ['/decision/source_refs/1', '/decision/source_refs/2']
     assert all(item['value'] == 's1' for item in detail['errors'])
-
-
 @pytest.mark.asyncio
 async def test_host_drops_unoffered_attention_instead_of_rejecting_the_turn():
     role = StructuredCharacterRoleFaculty(model=_RequiredToolQueueModel(), model_id='host-clerical')
@@ -5460,19 +4840,14 @@ async def test_host_drops_unoffered_attention_instead_of_rejecting_the_turn():
     result, _hash = role._parse_and_validate(
         json.dumps(raw), request=request, contract=role._resolve_contract(request),
     )
-    # Her status and summary are unchanged; only clerical noise is removed.
     assert result.status == json.loads(_world_stimulus_no_change_result())['status']
     assert result.summary == raw['summary']
     assert list(result.attended_source_refs) == ['source:private_self']
-
-
 def test_host_clerical_binding_caps_attention_and_binds_host_owned_fields():
     from types import SimpleNamespace
-
     from companion_daemon.world_v2.character_interior.structured_role import (
         _bind_host_owned_source_lists,
     )
-
     offered = frozenset(f"source:{index}" for index in range(12))
     decoded = {"attended_source_refs": [f"source:{index}" for index in range(12)] + ["x:unknown"]}
     _bind_host_owned_source_lists(
@@ -5482,7 +4857,6 @@ def test_host_clerical_binding_caps_attention_and_binds_host_owned_fields():
         max_attention=8,
     )
     assert decoded["attended_source_refs"] == [f"source:{index}" for index in range(8)]
-
     manifest = SimpleNamespace(source_refs=("event:a", "event:b"))
     memory = {"decision": {"source_refs": ["event:b"], "payload": {"keep": ["m1"]}}}
     _bind_host_owned_source_lists(
@@ -5492,7 +4866,6 @@ def test_host_clerical_binding_caps_attention_and_binds_host_owned_fields():
         max_attention=8,
     )
     assert memory["decision"] == {"source_refs": ["event:a", "event:b"], "payload": {"keep": ["m1"]}}
-
     noticed = {"decision": {"payload": {"decision": "select", "selected_token": "t1", "noticed": "雨停了"}}}
     _bind_host_owned_source_lists(
         noticed,
@@ -5503,7 +4876,6 @@ def test_host_clerical_binding_caps_attention_and_binds_host_owned_fields():
     assert noticed["decision"]["payload"]["user_channel_completion"] == "none"
     assert noticed["decision"]["payload"]["noticed"] == "雨停了"
     assert noticed["decision"]["source_refs"] == ["event:a", "event:b"]
-
     quiet = {"decision": {"payload": {"decision": "no_op", "user_channel_completion": "none"}}}
     _bind_host_owned_source_lists(
         quiet,
@@ -5513,7 +4885,6 @@ def test_host_clerical_binding_caps_attention_and_binds_host_owned_fields():
     )
     assert "user_channel_completion" not in quiet["decision"]["payload"]
     assert quiet["decision"]["payload"]["decision"] == "no_op"
-
     glm_echo = {
         "source_refs": ["event:a", "event:unoffered"],
         "decision": {
@@ -5536,8 +4907,6 @@ def test_host_clerical_binding_caps_attention_and_binds_host_owned_fields():
         "source_refs": ["event:a", "event:b"],
         "payload": {"decision": "no_op"},
     }
-
-
 @pytest.mark.asyncio
 async def test_host_repairs_an_unescaped_inner_quote_instead_of_rejecting_the_turn():
     role = StructuredCharacterRoleFaculty(model=_RequiredToolQueueModel(), model_id='host-json')
@@ -5556,8 +4925,6 @@ async def test_host_repairs_an_unescaped_inner_quote_instead_of_rejecting_the_tu
         text, request=request, contract=role._resolve_contract(request),
     )
     assert result.summary == '她说"算了"，就没再想'
-
-
 @pytest.mark.asyncio
 async def test_private_impression_selected_token_not_offered_includes_invalid_and_offered_detail() -> None:
     strict = StructuredCharacterRoleFaculty(
@@ -5582,8 +4949,6 @@ async def test_private_impression_selected_token_not_offered_includes_invalid_an
     assert rejected.value.code == "selected_token_not_offered"
     assert "s9" in rejected.value.detail
     assert "offered=" in rejected.value.detail
-
-
 @pytest.mark.asyncio
 async def test_external_attention_compiles_strict_tool_contract_for_required_tool_models() -> None:
     model = _RequiredToolQueueModel(
@@ -5616,9 +4981,7 @@ async def test_external_attention_compiles_strict_tool_contract_for_required_too
         purpose="external_perception_attention",
         capability_manifest=manifest,
     )
-
     result = await role.consider(request)
-
     assert result["decision"]["payload"]["selections"][0]["privacy_class"] == "public"
     assert len(model.tool_calls) == 1
     tools, tool_choice = model.tool_calls[0]
@@ -5645,13 +5008,10 @@ async def test_external_attention_compiles_strict_tool_contract_for_required_too
     contract_view = user_envelope["purpose_contract"]
     assert "selection_count" not in contract_view["payload_schema"]
     assert contract_view["payload_rules"]["selection_count"] == "zero_or_many"
-
-
 def test_world_stimulus_life_response_draft_coerces_null_tuples_and_lists() -> None:
     from companion_daemon.world_v2.character_interior.structured_role import (
         _WorldStimulusLifeResponseDraft,
     )
-
     with_nulls = _WorldStimulusLifeResponseDraft.model_validate(
         {
             "source_event_ref": "source:world-occurrence",
@@ -5663,7 +5023,6 @@ def test_world_stimulus_life_response_draft_coerces_null_tuples_and_lists() -> N
     assert with_nulls.response_text is None
     assert with_nulls.appearance_attributes == ()
     assert with_nulls.visible_physical_cues == ()
-
     with_cues = _WorldStimulusLifeResponseDraft.model_validate(
         {
             "source_event_ref": "source:world-occurrence",
@@ -5682,8 +5041,6 @@ def test_world_stimulus_life_response_draft_coerces_null_tuples_and_lists() -> N
     assert with_cues.appearance_attributes[0].aspect == "hair"
     assert len(with_cues.visible_physical_cues) == 1
     assert with_cues.visible_physical_cues[0].visible_regions == ("face", "neck")
-
-
 @pytest.mark.asyncio
 async def test_host_clerical_binding_repairs_nested_stringified_json_and_strips_prose_aliases() -> None:
     from companion_daemon.world_v2.character_interior.structured_role import (
@@ -5691,8 +5048,6 @@ async def test_host_clerical_binding_repairs_nested_stringified_json_and_strips_
         _strip_prose_alias_tokens,
     )
     from companion_daemon.world_v2.reference_wire import expand_reference_values, prepare_reference_view
-
-    # 1. Nested stringified dict with missing trailing '}' repairs only when allow_repair=True.
     truncated_proposal = (
         '{"proposal_type":"world_stimulus_appraisal_result",'
         '"decision":"no_change","brief_rationale":"安静看着。"'
@@ -5703,8 +5058,6 @@ async def test_host_clerical_binding_repairs_nested_stringified_json_and_strips_
     repaired = _coerce_nested_stringified_dicts(wire, allow_repair=True)
     assert isinstance(repaired["proposals"][0], dict)
     assert repaired["proposals"][0]["decision"] == "no_change"
-
-    # 2. Accidental @r: alias tokens are stripped in prose fields, while reference slots fail closed.
     source_refs = [f"source:item-{i}:{'a' * 64}" for i in range(20)]
     _, bindings = prepare_reference_view({"source_refs": source_refs})
     prefix = bindings["prefix"]
@@ -5718,8 +5071,6 @@ async def test_host_clerical_binding_repairs_nested_stringified_json_and_strips_
     )
     assert prefix not in cleaned["summary"]
     assert expand_reference_values(cleaned, bindings) == cleaned
-
-    # Reference slot containing an unresolved alias still fails closed after prose cleaning.
     still_bad_ref = _strip_prose_alias_tokens(
         {
             "summary": "正常叙述。",
@@ -5729,8 +5080,6 @@ async def test_host_clerical_binding_repairs_nested_stringified_json_and_strips_
     )
     with pytest.raises(ValueError, match="unresolved"):
         expand_reference_values(still_bad_ref, bindings)
-
-
 @pytest.mark.asyncio
 async def test_external_attention_normalizes_exact_signal_revisions_key() -> None:
     model = _RequiredToolQueueModel(
@@ -5764,13 +5113,10 @@ async def test_external_attention_normalizes_exact_signal_revisions_key() -> Non
         purpose="external_perception_attention",
         capability_manifest=manifest,
     )
-
     result = await role.consider(request)
     selection = result["decision"]["payload"]["selections"][0]
     assert "exact_signal_revisions" not in selection
     assert selection["exact_signal_revision_refs"] == ["signal-revision:1"]
-
-
 @pytest.mark.asyncio
 async def test_proactive_instruction_and_life_choice_include_recall_and_micro_dilemma_affordances() -> None:
     model = _RequiredToolQueueModel(_result(status="decision", decision={"source_refs": ["source:private_self"], "payload": {"timing_choice": "silent", "cadence": "conversational", "beats": [], "stance": "private", "brief_rationale": "r", "impulse_summary": "s", "confidence": 5000, "world_claims": []}}))
@@ -5790,7 +5136,6 @@ async def test_proactive_instruction_and_life_choice_include_recall_and_micro_di
     )
     payload_proactive = json.loads(proactive_messages[1]["content"])
     assert "[CQ:recall,id=" in str(payload_proactive.get("purpose_instruction", ""))
-
     life_req = await _request(
         purpose="life_development_choice",
         capability_manifest=_life_development_manifest(),

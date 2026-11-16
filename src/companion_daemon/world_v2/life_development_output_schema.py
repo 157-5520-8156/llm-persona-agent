@@ -1,8 +1,4 @@
-"""Explicit live output wires without silently widening historical requests."""
-
 from .life_development_draft import LifeDevelopmentPossibilityDraft
-
-
 _HISTORICAL_OUTCOME_DESCRIPTION = (
     "One objective candidate branch, not companion interior or a channel Action.\n\n"
     "``text`` may propose objective actions, photographs, NPC talk and world\n"
@@ -15,16 +11,12 @@ _HISTORICAL_OUTCOME_DESCRIPTION = (
     "structural acknowledgement; this author has no Action authority, so the\n"
     "only legal value is ``none``."
 )
-
-
 def _restore_frozen_pre_v5_visual_and_transition_schema(
     schema: dict[str, object],
     definitions: dict[str, object],
     *,
     pop_mirror_available: bool = True,
 ) -> None:
-    """Restore frozen v1-v4 / v5-v9 visual and transition schema shapes for historical hashes."""
-
     schema["properties"].pop("plan_response", None)
     for key in (
         "PlanResponseDraft",
@@ -54,8 +46,6 @@ def _restore_frozen_pre_v5_visual_and_transition_schema(
         "context_tags",
         "replaces_context_tag_prefixes",
     ]
-
-
 def life_possibility_output_schema(*, outcome_contract: str | None = None,
                                   authorized_attempt_claims: bool = False, event_details: bool = False,
                                   required_event_details: bool = False,
@@ -101,15 +91,12 @@ def life_possibility_output_schema(*, outcome_contract: str | None = None,
     if not event_details:
         schema["properties"].pop("event_details", None)
         definitions.pop("EventDetailStep", None)
-    # This author's existing capability does not publish objective planning.
     consequence = definitions["WorldConsequenceV2"]["properties"]
     consequence.pop("world_planning", None)
     consequence["contract"] = {"const": "world-consequence.2", "default": "world-consequence.2", "title": "Contract", "type": "string"}
     for key in ("WorldPlanningDraft", "PlanningSlot", "PlanningException", "PlanningPhase"):
         definitions.pop(key, None)
     if not authorized_attempt_claims:
-        # Frozen legacy/v1-v4 wire: adding a new live declaration must not
-        # change the schema or request hash of already-recorded author calls.
         allowed = definitions["LifeDevelopmentClaimDeclaration"]["properties"]["subject_scope"]["enum"]
         allowed.remove("authorized_attempt_result")
     elif outcome_contract != "world-consequence.2":
@@ -155,9 +142,6 @@ def life_possibility_output_schema(*, outcome_contract: str | None = None,
         for key in ("objective_biographical_transition", "dynamic_life_direction", "visual_evidence"):
             outcome_properties[key] = {"type": "null"}
         if unconditional_course_steps:
-            # The World outcome is not selected until the course ends. Future
-            # branches remain in the outcomes, while every timed step can
-            # actually be released during the class.
             definitions["EventDetailStep"]["properties"]["outcome_index"] = {"type": "null"}
     elif unconditional_course_steps:
         raise ValueError("unconditional course steps require the ordinary course schema")

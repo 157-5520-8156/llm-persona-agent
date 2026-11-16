@@ -1,22 +1,14 @@
-"""Ledger-backed Character Interior context for generic interaction acts."""
-
 from __future__ import annotations
-
 import asyncio
 from dataclasses import dataclass
 from typing import Mapping
-
 from .interaction_act_events import InteractionActAcceptedPayload
 from .interaction_act_runtime import interaction_act_context_items
 from .schemas import LedgerProjection, ProjectionCursor
-
-
 @dataclass(frozen=True, slots=True)
 class InteractionActContextJoin:
     items: tuple[dict[str, object], ...]
     source_envelopes: Mapping[str, Mapping[str, object]]
-
-
 async def _lookup(ledger: object, event_ref: str):
     operation = getattr(ledger, "lookup_event_commit", None)
     if not callable(operation):
@@ -24,16 +16,10 @@ async def _lookup(ledger: object, event_ref: str):
     if bool(getattr(ledger, "blocks_event_loop", False)):
         return await asyncio.to_thread(operation, event_ref)
     return operation(event_ref)
-
-
 class InteractionActContextBuilder:
-    """Join current typed heads to their latest committed mutation event."""
-
     __slots__ = ("_ledger",)
-
     def __init__(self, *, ledger: object) -> None:
         self._ledger = ledger
-
     async def build(
         self,
         *,
@@ -181,8 +167,6 @@ class InteractionActContextBuilder:
             items=tuple(items),
             source_envelopes=envelopes,
         )
-
-
 def install_interaction_act_context(
     context: Mapping[str, object],
     join: InteractionActContextJoin,
@@ -196,8 +180,6 @@ def install_interaction_act_context(
         }
     result["slices"] = slices
     return result
-
-
 __all__ = [
     "InteractionActContextBuilder",
     "InteractionActContextJoin",

@@ -1,17 +1,7 @@
-"""Native Anthropic Messages transport behind the existing role-model interface.
-
-No provider fallback, response repair, or monetary price is implied. A proxy's
-model names and token counts are its declarations, not upstream attestation.
-"""
-
 from copy import deepcopy
 import json
-
 import httpx
-
 from .llm import DeepSeekChatModel, ProviderCircuitBreaker, _expected_tool_name, exact_json_object_text
-
-
 def _usage(raw, *, final=True):
     raw = raw if isinstance(raw, dict) else {}
     result = {"_usage_final": final}
@@ -34,12 +24,9 @@ def _usage(raw, *, final=True):
         if "prompt_tokens" in result:
             result["total_tokens"] = result["prompt_tokens"] + output
     return result
-
-
 class AnthropicChatModel(DeepSeekChatModel):
     provider = "anthropic"
     supports_strict_tool_choice = False  # A compatible proxy is not a strict-schema guarantee.
-
     def __init__(self, api_key, base_url, model, *, thinking_enabled=False,
                  tool_result_carrier="native", **kwargs):
         if thinking_enabled:
@@ -49,14 +36,11 @@ class AnthropicChatModel(DeepSeekChatModel):
         self._tool_result_carrier = tool_result_carrier
         if tool_result_carrier != "native":
             self.model_version = model + ":json-object-carrier.1"
-        # Do not share circuit state with the retired DeepSeek route.
         kwargs.setdefault("circuit_breaker", ProviderCircuitBreaker())
         super().__init__(api_key, base_url, model, thinking_enabled=False, **kwargs)
-
     @property
     def single_tool_response_carrier(self):
         return self._tool_result_carrier
-
     def _response_tool_content(self, message, *, tools, tool_choice, expected_tool_name):
         native = super()._response_tool_content(
             message, tools=tools, tool_choice=tool_choice, expected_tool_name=expected_tool_name,
@@ -74,33 +58,24 @@ class AnthropicChatModel(DeepSeekChatModel):
         text = message.get("content")
         if not isinstance(text, str):
             raise ValueError("JSON text carrier requires text")
-
-        # Decode a declared carrier, not a successful native tool invocation.
-        # The caller's original schema/source validator still receives the exact
-        # bytes, including invalid fields so its same-role correction can run.
         return exact_json_object_text(text)
-
     def _completion_url(self, tools):
         base = self.base_url.rstrip("/")
         return base + ("/messages" if base.endswith("/v1") else "/v1/messages")
-
     def _completion_headers(self):
         return {
             "x-api-key": self.api_key,
             "anthropic-version": "2023-06-01",
             "Content-Type": "application/json",
         }
-
     def _stream_request(self, payload):
         return {**payload, "stream": True}
-
     def _expected_response_tool(self, tools, tool_choice):
         if tools and tool_choice == "none":
             raise ValueError("single-tool JSON completion does not support tool_choice=none")
         return _expected_tool_name(
             tools, "auto" if tools and tool_choice in (None, "required") else tool_choice
         )
-
     def request_payload(
         self, messages, *, temperature, json_object=False, tools=None, tool_choice=None
     ):
@@ -158,10 +133,8 @@ class AnthropicChatModel(DeepSeekChatModel):
         if system:
             payload["system"] = system
         return payload
-
     def _response_usage(self, payload):
         return _usage(payload.get("usage") if isinstance(payload, dict) else None)
-
     def _response_message(self, payload):
         if not isinstance(payload, dict) or payload.get("type") != "message":
             raise ValueError("Anthropic response must be a Message")
@@ -199,14 +172,9 @@ class AnthropicChatModel(DeepSeekChatModel):
                 raise ValueError("unsupported Anthropic response block")
         return {"content": "".join(text), "tool_calls": calls,
                 "native_stop_reason": payload.get("stop_reason")}
-
     def _stream_decoder(self):
         return _MessageStream(self.model)
-
-
 class _MessageStream:
-    """Per-invocation state; never mix concurrent streams or sum cumulative usage."""
-
     def __init__(self, model):
         self.model = model
         self.raw_usage = {}
@@ -217,7 +185,6 @@ class _MessageStream:
         self.blocks = {}
         self.tool_indexes = {}
         self.tool_has_arguments = set()
-
     def __call__(self, event):
         kind = event.get("type")
         delta = None
@@ -302,10 +269,8 @@ class _MessageStream:
             "usage": _usage(self.raw_usage, final=self.stopped and self.final_output_reported),
             "choices": [{"delta": delta}] if delta is not None else [],
         }
-
     def _tool_delta(self, index, **function):
         return {"tool_calls": [{"index": self.tool_indexes[index], "function": function}]}
-
     def finish(self):
         if not self.stopped or self.stop_reason not in {"end_turn", "tool_use", "stop_sequence"}:
             raise ValueError("Anthropic stream ended without a complete message")

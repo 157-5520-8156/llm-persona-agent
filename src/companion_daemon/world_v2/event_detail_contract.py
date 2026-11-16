@@ -1,49 +1,32 @@
-"""Prepared external detail is private until its exact source and time permit release."""
 from datetime import datetime
 from typing import Literal
-
 from pydantic import Field, model_validator
-
 from .schema_core import FrozenModel, PrivacyClass
-
-
 def detail_publication_privacy(*, source_privacy, draft_privacy, publication_privacy,
                                outcome_privacy=None):
-    """The existing source/program/selected-outcome floor, shared with review."""
     from .life_development_draft import LIFE_DEVELOPMENT_PRIVACY_ORDER
-
     levels = [draft_privacy, publication_privacy]
     if source_privacy is not None:
         levels.append(source_privacy)
     if outcome_privacy is not None:
         levels.append(outcome_privacy)
     return max(levels, key=LIFE_DEVELOPMENT_PRIVACY_ORDER.index)
-
-
 def execution_revocation_event_id(occurrence_id):
     return "event:interrupt:" + occurrence_id
-
-
 def execution_revocation_ref(event):
-    """Classify an already committed permission withdrawal, never a World fact."""
     if (event.event_type != "WorldOccurrenceCancelled" or event.actor != "worker:event-detail"
             or event.source != "event-detail-interruption.1"):
         return None
     from .life_events import WorldOccurrenceTerminalPayload
-
     payload = WorldOccurrenceTerminalPayload.model_validate_json(event.payload_json)
     if (payload.interrupted_execution_source_ref is None
             or payload.policy_refs != ("policy:event-detail-interruption.1",)
             or event.event_id != execution_revocation_event_id(payload.occurrence_id)):
         return None
     return payload.occurrence_id
-
-
 class EventDetailSourceToken(FrozenModel):
     source_ref: str = Field(min_length=1, max_length=512)
     token: str = Field(pattern=r"^[0-9a-f]{64}$")
-
-
 class EventDetailCapability(FrozenModel):
     contract: Literal["event-detail-capability.1", "event-detail-capability.2"] = "event-detail-capability.1"
     source_kind: Literal["activity_execution", "world_occurrence"]
@@ -59,11 +42,8 @@ class EventDetailCapability(FrozenModel):
     required_program: bool = Field(default=False, exclude_if=lambda value: not value)
     closing_offset_seconds: int | None = Field(default=None, ge=60, le=86340,
                                                 exclude_if=lambda value: value is None)
-    # Absent on paid and accepted historical programmes. A new ordinary course
-    # selects its World outcome only at closure, after every timed step is due.
     timed_release_contract: Literal["course-outcome-after-window.1"] | None = Field(
         default=None, exclude_if=lambda value: value is None)
-
     @model_validator(mode="after")
     def bounded_window(self):
         if any(t.tzinfo is None or t.utcoffset() is None for t in (self.starts_at, self.ends_at)):
@@ -82,23 +62,15 @@ class EventDetailCapability(FrozenModel):
         if self.timed_release_contract is not None and self.contract != "event-detail-capability.2":
             raise ValueError("course timed release belongs to an ordinary course")
         return self
-
-
 class EventDetailStep(FrozenModel):
     after_seconds: int = Field(ge=0, le=86400, strict=True)
     text: str = Field(min_length=1, max_length=2000)
     claim_refs: tuple[str, ...] = Field(min_length=1, max_length=16)
-    # Only this already drawn World outcome permits dependent detail. None
-    # means the external detail is independent of all proposed alternatives.
     outcome_index: int | None = Field(default=None, ge=0, le=3,
                                       exclude_if=lambda value: value is None)
-
-
 def execution_authority(occurrence, content_proof=None, *, candidate_ref=None):
-    """Use an indexed capability or exact committed candidate content, never prose inference."""
     from .world_consequence_contract import WorldConsequenceV2, ActivityExecutionBinding
     import hashlib
-
     if content_proof is not None:
         digest = hashlib.sha256(content_proof.encode()).hexdigest()
         if not any(c.content_payload_hash == digest and c.result_contract == "world-consequence.2"
@@ -114,13 +86,9 @@ def execution_authority(occurrence, content_proof=None, *, candidate_ref=None):
     if index is None or index.capability.source_kind != "activity_execution":
         raise ValueError("execution source guard requires its original authority")
     return index.capability
-
-
 def execution_authorities(occurrence, content_store, *, candidate_ref=None):
-    """Read existing execution bindings even when there are no timed detail steps."""
     from .world_consequence_contract import WorldConsequenceV2, ActivityExecutionBinding
     import hashlib
-
     index = occurrence.event_detail_program
     if index is not None and index.capability.source_kind == "activity_execution":
         return ((index.capability, None),)
@@ -140,12 +108,8 @@ def execution_authorities(occurrence, content_store, *, candidate_ref=None):
             result.append((execution_authority(occurrence, content.text,
                 candidate_ref=candidate.candidate_result_ref), content.text))
     return tuple(result)
-
-
 def activity_execution_plan(projection, occurrence, source_ref, content_proof=None, *, candidate_ref=None):
-    """Prove the original programme and the owned Plan's current accepted head."""
     from .schemas import validate_plan_authority_state
-
     authority = execution_authority(occurrence, content_proof, candidate_ref=candidate_ref)
     indexed = isinstance(authority, EventDetailCapability)
     plan_id = authority.entity_ref if indexed else authority.plan_id
@@ -167,16 +131,7 @@ def activity_execution_plan(projection, occurrence, source_ref, content_proof=No
     if plan.authority_origin.accepted_event_ref != source_ref and plan.entity_revision <= revision:
         raise ValueError("interruption must follow the original execution head")
     return plan
-
-
 def activity_execution_is_current(plan, capability, *, projection, occurrence, world_id):
-    """Preserve an active head or the exact post-completion result family.
-
-    Ending an attempt revokes an earlier programme. A separate result authored
-    from its accepted completion is retrospective, not a still-running attempt.
-    Both use the original execution binding; only the latter has this existing
-    source-derived proposal identity and a pin at/after the completion revision.
-    """
     revision = capability.entity_revision if isinstance(capability, EventDetailCapability) else capability.plan_entity_revision
     if (plan.status == "active" and plan.entity_revision == revision
             and plan.authority_origin.accepted_event_ref == capability.source_event_ref):
@@ -186,7 +141,6 @@ def activity_execution_is_current(plan, capability, *, projection, occurrence, w
         return False
     from .completed_activity_consequence import completed_activity_proposal_id
     from .world_outlook import digest
-
     origin = plan.authority_origin
     terminal = next((ref for ref in projection.committed_world_event_refs
                      if ref.event_id == origin.accepted_event_ref), None)
@@ -204,8 +158,6 @@ def activity_execution_is_current(plan, capability, *, projection, occurrence, w
                 and terminal.world_revision <= ref.evaluated_world_revision <= len(projection.committed_world_event_refs)
                 for ref in projection.proposal_revisions)
     )
-
-
 def validate_event_details(draft, capability, *, logical_time):
     steps = draft.event_details
     if capability is not None and (draft.causal_authority != "world_contingency"
@@ -263,15 +215,12 @@ def validate_event_details(draft, capability, *, logical_time):
             raise ValueError("detail condition refers to an unavailable outcome")
     if sum(len(s.text) for s in steps) > 8000:
         raise ValueError("prepared event detail exceeds its bounded text budget")
-
-
 class EventDetailProgramIndex(FrozenModel):
     capability: EventDetailCapability
     program_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     step_count: int = Field(ge=1, le=12)
     offsets: tuple[int, ...] = Field(min_length=1, max_length=12)
     outcome_indices: tuple[int | None, ...] = Field(min_length=1, max_length=12)
-
     @model_validator(mode="after")
     def index_matches_its_window(self):
         if (len(self.offsets) != self.step_count or len(self.outcome_indices) != self.step_count
@@ -280,8 +229,6 @@ class EventDetailProgramIndex(FrozenModel):
                 or any(i is not None and not 0 <= i <= 3 for i in self.outcome_indices)):
             raise ValueError("event detail index has inconsistent temporal bounds")
         return self
-
-
 def event_detail_index(draft, capability):
     if not draft.event_details:
         return None
@@ -292,8 +239,6 @@ def event_detail_index(draft, capability):
     return EventDetailProgramIndex(capability=capability, program_hash=hashlib.sha256(raw.encode()).hexdigest(),
                                    step_count=len(draft.event_details), offsets=tuple(s.after_seconds for s in draft.event_details),
                                    outcome_indices=tuple(s.outcome_index for s in draft.event_details))
-
-
 def event_detail_authority_hash(index):
     if index is None:
         return None

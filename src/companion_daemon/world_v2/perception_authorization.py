@@ -1,19 +1,11 @@
-"""Enforcement checks for user-media perception Actions."""
-
 from __future__ import annotations
-
 from datetime import datetime
-
 from .schemas import Action, LedgerProjection, PerceptionAuthorizationBinding
-
-
 _DATA_SCOPE = {
     "perception:vision": "data:image_content",
     "perception:transcription": "data:audio_content",
 }
 _VIEWERS = frozenset({"viewer:companion", "viewer:platform_adapter"})
-
-
 def require_perception_authorization(
     *, action: Action, projection: LedgerProjection, logical_time: datetime
 ) -> PerceptionAuthorizationBinding:
@@ -74,17 +66,11 @@ def require_perception_authorization(
     ):
         raise ValueError("perception privacy policy is not enforcement eligible and active")
     return binding
-
-
 def _active(start: datetime, end: datetime | None, at: datetime) -> bool:
     return start <= at and (end is None or at < end)
-
-
 def _one(items: tuple[object, ...], attribute: str, value: str, label: str):
     found = tuple(item for item in items if getattr(item, attribute) == value)
     if len(found) != 1:
         raise ValueError(f"{label} is missing or ambiguous")
     return found[0]
-
-
 __all__ = ["require_perception_authorization"]

@@ -1,20 +1,11 @@
-"""Bounded pure material reuse, after the caller's current source checks.
-
-Complete typed inputs identify a material, never an old authorization verdict.
-Unsupported or mutable values always use the ordinary constructing path.
-"""
-
 from collections import OrderedDict
 from datetime import datetime, timezone
 from threading import RLock
 import math
 from zoneinfo import ZoneInfo
-
 from weakref import ref
 from pydantic import BaseModel
 from pydantic_core import TzInfo
-
-
 def _immutable_material(value):
     if type(value) in (str, bytes, int, bool, type(None)):
         return True
@@ -27,25 +18,16 @@ def _immutable_material(value):
     if isinstance(value, BaseModel) and type(value).model_config.get("frozen") is True:
         return all(_immutable_material(getattr(value, name)) for name in type(value).__pydantic_fields__)
     return False
-
-
-# Cache one complete immutability result per model, without rebuilding the
-# generic argument/weak-reference wrapper on every field of every document.
-# JSON is filled only when a dependency key actually needs it.
 _MODEL_CACHE = OrderedDict()
 _MODEL_LOCK = RLock()
 _MODEL_BYTES = 0
 _MODEL_LIMIT = 16384
 _MODEL_BYTE_LIMIT = 64 * 1024 * 1024
-
-
 def _trim_models():
     global _MODEL_BYTES
     while len(_MODEL_CACHE) > _MODEL_LIMIT or _MODEL_BYTES > _MODEL_BYTE_LIMIT:
         _, entry = _MODEL_CACHE.popitem(last=False)
         _MODEL_BYTES -= entry[3]
-
-
 def _model_info(value):
     global _MODEL_BYTES
     if type(value).model_config.get("frozen") is not True:
@@ -65,15 +47,11 @@ def _model_info(value):
         _MODEL_CACHE[key] = entry
         _trim_models()
     return entry
-
-
 def immutable_material(value):
     if isinstance(value, BaseModel):
         info = _model_info(value)
         return info is not None and info[1]
     return _immutable_material(value)
-
-
 def _model_json(value):
     global _MODEL_BYTES
     info = _model_info(value)
@@ -91,8 +69,6 @@ def _model_json(value):
             _MODEL_BYTES += info[3]
             _trim_models()
     return rendered
-
-
 def material_key(value):
     if type(value) in (str, bytes):
         return value
@@ -107,28 +83,19 @@ def material_key(value):
         parts = tuple(material_key(item) for item in value)
         return parts if all(item is not None for item in parts) else None
     return None
-
-
 def _key_size(key):
-    # Conservative allowance for dependency containers and the model they
-    # retain. The bound is an estimate, not an assertion about process RSS.
     if isinstance(key, (str, bytes)):
         return 128 + 4 * (len(key.encode()) if isinstance(key, str) else len(key))
     if type(key) is tuple:
         return 64 + sum(_key_size(item) for item in key)
     return 64
-
-
 class RecallMaterialPool:
-    """Keep only a bounded latest material per logical source/window identity."""
-
     def __init__(self, *, capacity=4096):
         self._capacity = capacity
         self._entries = OrderedDict()
         self._bytes = 0
         self._byte_limit = 64 * 1024 * 1024
         self._lock = RLock()
-
     def materialize(self, identity, inputs, build):
         key = material_key(inputs)
         if key is None:

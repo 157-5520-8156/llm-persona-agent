@@ -1,19 +1,13 @@
-"""A Clock-bound character decision may propose only future private self activity."""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
 from typing import Literal
 from zoneinfo import ZoneInfo
-
 from pydantic import Field, model_validator
-
 from .chat_life_intent_contract import LifeIntentDraft, PlanResponseDraft
 from .schema_core import FrozenModel
 from .activity_continuation_source import ActivityCompletionSource
-
 DAY_OPEN_LIFE_INTENT_REGISTRY_VERSION = "world-v2-proposals.6"
 DAY_OPEN_LIFE_AGENDA_REGISTRY_VERSION = "world-v2-proposals.7"
 AGENDA_CHOICE_CONTRACT = "character-interior-activity-lifecycle-choice.4"
@@ -22,24 +16,17 @@ DAY_OPEN_CHOICE_CONTRACT = "character-interior-activity-lifecycle-choice.2"
 RECONSIDER_CHOICE_CONTRACT = "character-interior-activity-lifecycle-choice.3"
 CONTINUITY_CHOICE_CONTRACT = "character-interior-activity-lifecycle-choice.5"
 PLAN_CHOICE_CONTRACT = "character-interior-activity-lifecycle-choice.6"
-
-
 class DayOpenPlanChoice(FrozenModel):
     decision: Literal["manage_plan"]
     plan_response: PlanResponseDraft
-
-
 class DayOpenContinueChoice(FrozenModel):
     decision: Literal["continue_existing"]
     plan_ids: tuple[str, ...] = Field(min_length=1, max_length=8)
-
     @model_validator(mode="after")
     def exact_offered_plans(self):
         if len(set(self.plan_ids)) != len(self.plan_ids):
             raise ValueError("continue_existing requires distinct offered Plan IDs")
         return self
-
-
 class ExistingDayOpenPlan(FrozenModel):
     plan_id: str = Field(min_length=1, max_length=512)
     entity_revision: int = Field(ge=1)
@@ -47,42 +34,27 @@ class ExistingDayOpenPlan(FrozenModel):
     intention: str = Field(min_length=1, max_length=480)
     intention_truncated: bool
     scheduled_window: dict | None
-
     @model_validator(mode="after")
     def original_plan_window_shape(self):
         if self.scheduled_window is not None:
             from .schemas import DueWindow
             DueWindow.model_validate_json(json.dumps(self.scheduled_window))
         return self
-
-
 def validate_continuation_choice(payload, plans):
     choice = DayOpenContinueChoice.model_validate_json(canonical_json(payload))
     if not set(choice.plan_ids) <= {p["plan_id"] for p in plans}:
         raise ValueError("continue_existing must select exact offered own Plan IDs")
     return choice
-
-
 class DayOpenReconsiderChoice(FrozenModel):
     decision: Literal["reconsider"]
     reconsider_after_seconds: int = Field(ge=60, le=86_400, strict=True)
-
-
 class DayOpenAgendaChoice(FrozenModel):
-    """A rolling set of intentions; neither external facts nor future results."""
-
     decision: Literal["self_directed_agenda"]
     life_intents: tuple[LifeIntentDraft, ...] = Field(min_length=1, max_length=8)
-
-
 def canonical_json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
-
-
 def digest(value: object) -> str:
     return hashlib.sha256(canonical_json(value).encode()).hexdigest()
-
-
 def day_open_opportunity_ref(*, world_id: str, actor_ref: str, day_key: str,
                              first_clock_ref: str, completion_source=None, reconsideration_ref=None) -> str:
     if reconsideration_ref is not None:
@@ -90,8 +62,6 @@ def day_open_opportunity_ref(*, world_id: str, actor_ref: str, day_key: str,
     if completion_source is not None:
         return "activity-continuation:" + digest([world_id, actor_ref, completion_source.event_ref])
     return "day-open:" + digest([world_id, actor_ref, day_key, first_clock_ref])
-
-
 class DayOpenLifeIntentCapability(FrozenModel):
     contract: Literal["day-open-life-intent-capability.1", "day-open-life-intent-capability.2", "day-open-life-intent-capability.3", "day-open-life-intent-capability.4"]
     execution_scope: Literal["self_directed"]
@@ -109,7 +79,6 @@ class DayOpenLifeIntentCapability(FrozenModel):
     selected_clock_world_revision: int = Field(ge=1)
     selected_clock_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     attempt_ordinal: int = Field(ge=1, le=3)
-
     @model_validator(mode="after")
     def clock_sequence_is_possible(self):
         expected_prefix = ("life-reconsideration:" if self.reconsideration_ref else
@@ -136,8 +105,6 @@ class DayOpenLifeIntentCapability(FrozenModel):
         ):
             raise ValueError("day-open attempt clocks are inconsistent")
         return self
-
-
 class DayOpenActivityCapability(FrozenModel):
     contract: Literal["character-interior-activity-lifecycle-capability.3", "character-interior-activity-lifecycle-capability.4", "character-interior-activity-lifecycle-capability.5", "character-interior-activity-lifecycle-capability.6", "character-interior-activity-lifecycle-capability.7", "character-interior-activity-lifecycle-capability.8", "character-interior-activity-lifecycle-capability.9"]
     catalog_version: str = Field(min_length=1, max_length=128)
@@ -147,7 +114,6 @@ class DayOpenActivityCapability(FrozenModel):
     self_directed_intent: DayOpenLifeIntentCapability
     existing_plans: tuple[ExistingDayOpenPlan, ...] = Field(default=(), max_length=8, exclude_if=lambda v: not v)
     plan_management: dict | None = Field(default=None, exclude_if=lambda v: v is None)
-
     @model_validator(mode="after")
     def continuation_version_is_explicit(self):
         if self.contract.endswith(".9"):
@@ -181,29 +147,19 @@ class DayOpenActivityCapability(FrozenModel):
         if (self.contract.endswith(".4")) != (self.self_directed_intent.completion_source is not None):
             raise ValueError("activity capability version disagrees with continuation source")
         return self
-
-
 class DayOpenLifeIntentPayload(LifeIntentDraft):
     actor_ref: str = Field(min_length=1, max_length=256)
     role_decision_json: str = Field(min_length=2, max_length=50_000)
     capability_payload_json: str = Field(min_length=2, max_length=8_000)
-
-
 class DayOpenLifeAgendaPayload(FrozenModel):
     life_intents: tuple[LifeIntentDraft, ...] = Field(min_length=1, max_length=8)
     actor_ref: str = Field(min_length=1, max_length=256)
     role_decision_json: str = Field(min_length=2, max_length=50_000)
     capability_payload_json: str = Field(min_length=2, max_length=8_000)
-
-
 class DayOpenEvaluatedCursor(FrozenModel):
-    """Original audit coordinates, independent of the aggregate schema imports."""
-
     world_revision: int = Field(ge=0)
     deliberation_revision: int = Field(ge=0)
     ledger_sequence: int = Field(ge=0)
-
-
 class DayOpenLifeIntentOrigin(FrozenModel):
     contract: Literal["day-open-life-intent-origin.1", "day-open-life-intent-origin.2", "day-open-life-intent-origin.3", "day-open-life-intent-origin.4", "day-open-life-intent-origin.5"] = "day-open-life-intent-origin.1"
     agenda_index: int | None = Field(default=None, ge=0, le=7, exclude_if=lambda value: value is None)
@@ -240,7 +196,6 @@ class DayOpenLifeIntentOrigin(FrozenModel):
     role_opportunity_ref: str
     snapshot_id: str
     snapshot_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
     @model_validator(mode="after")
     def continuation_version_is_explicit(self):
         if self.contract.endswith((".4", ".5")):

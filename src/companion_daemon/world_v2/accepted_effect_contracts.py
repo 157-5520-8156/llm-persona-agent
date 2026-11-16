@@ -1,24 +1,12 @@
-"""Inert wire contracts for accepted-manifest v3 compiler authority.
-
-This module deliberately has no ledger, reducer, event-catalog, compiler, or
-``WorldEvent`` dependency.  Values defined here are evidence-bearing DTOs, not
-capabilities, and cannot authorize or materialize a commit.
-"""
-
 from __future__ import annotations
-
 from datetime import UTC, datetime
 import hashlib
 import json
 from typing import Literal
-
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-
-
 ACCEPTANCE_MANIFEST_V3_VERSION = "acceptance-manifest.3"
 EFFECT_AUTHORITY_VERSION = "effect-authority.1"
 COMPILER_AUTHORITY_VERSION = "effect-compiler-authority.1"
-
 MAX_TYPED_COMPILER_DEPENDENCIES = 16
 MAX_COMPILER_AUTHORITY_MATERIAL_BYTES = 20_000
 MAX_MANIFEST_V3_PROPOSALS = 32
@@ -30,10 +18,8 @@ MAX_MANIFEST_V3_MATERIAL_DEPTH = 20
 MAX_MANIFEST_V3_INTEGER_BITS = 128
 MAX_REF_LENGTH = 512
 MAX_ID_LENGTH = 256
-
 _DIGEST_PATTERN = r"^[0-9a-f]{64}$"
 _PREFIXED_DIGEST_PATTERN = r"^sha256:[0-9a-f]{64}$"
-
 DependencyKind = Literal[
     "proposal_schema",
     "payload_schema",
@@ -54,8 +40,6 @@ ActionLayer = Literal[
     "media_action",
     "read_only_tool",
 ]
-
-
 class _ContractModel(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -63,41 +47,17 @@ class _ContractModel(BaseModel):
         strict=True,
         revalidate_instances="always",
     )
-
-
-class AcceptedEffectContractError(ValueError):
-    """Stable public-boundary error for inert accepted-effect contracts."""
-
-    def __init__(self, code: str, detail: str) -> None:
-        self.code = f"accepted_effect_contract.{code}"
-        super().__init__(f"{self.code}: {detail}")
-
-
 class DurableDomainCompilerKeyV1(_ContractModel):
-    """Closed v1 wire key for the first Fact commit vertical.
-
-    This durable key binds the installed Fact-v2 proposal/payload contract.
-    It is independent of runtime compiler implementations.
-    """
-
     proposal_schema_registry: Literal["world-v2-proposals.2"]
     change_kind: Literal["fact_transition"]
     transition: Literal["commit"]
     payload_schema: Literal["fact_commit_intent.v2"]
     payload_version: Literal[2]
-
-
-# The longer name is the canonical public spelling; the shorter alias preserves
-# the name used by the initial design draft without introducing a second model.
 DomainCompilerKeyV1 = DurableDomainCompilerKeyV1
-
-
 class TypedCompilerDependencyV1(_ContractModel):
     dependency_kind: DependencyKind
     dependency_ref: str = Field(min_length=1, max_length=MAX_REF_LENGTH)
     dependency_digest: str = Field(pattern=_DIGEST_PATTERN)
-
-
 class DurableEffectCompilerAuthorityV1(_ContractModel):
     authority_version: Literal["effect-compiler-authority.1"]
     install_descriptor_ref: str = Field(min_length=1, max_length=MAX_REF_LENGTH)
@@ -138,7 +98,6 @@ class DurableEffectCompilerAuthorityV1(_ContractModel):
     proposal_event_ref: str = Field(min_length=1, max_length=MAX_REF_LENGTH)
     proposal_event_payload_hash: str = Field(pattern=_DIGEST_PATTERN)
     proposal_hash: str = Field(pattern=_PREFIXED_DIGEST_PATTERN)
-
     @model_validator(mode="after")
     def dependencies_and_material_are_canonical(
         self,
@@ -159,11 +118,7 @@ class DurableEffectCompilerAuthorityV1(_ContractModel):
         if len(_canonical_json(material).encode("utf-8")) > MAX_COMPILER_AUTHORITY_MATERIAL_BYTES:
             raise ValueError("compiler authority material exceeds byte limit")
         return self
-
-
 DurableEffectCompilerAuthority = DurableEffectCompilerAuthorityV1
-
-
 class AcceptanceChangeAuthorityV3(_ContractModel):
     change_id: str = Field(min_length=1, max_length=MAX_ID_LENGTH)
     kind: str = Field(min_length=1, max_length=64)
@@ -177,7 +132,6 @@ class AcceptanceChangeAuthorityV3(_ContractModel):
     payload_version: Literal[2]
     payload_hash: str = Field(pattern=_PREFIXED_DIGEST_PATTERN)
     full_change_authority_hash: str = Field(pattern=_DIGEST_PATTERN)
-
     @model_validator(mode="after")
     def refs_are_canonical(self) -> AcceptanceChangeAuthorityV3:
         for name in ("evidence_refs", "preconditions", "policy_refs"):
@@ -187,8 +141,6 @@ class AcceptanceChangeAuthorityV3(_ContractModel):
             if any(not ref or len(ref) > MAX_REF_LENGTH for ref in refs):
                 raise ValueError(f"{name} contains an invalid ref")
         return self
-
-
 class AcceptanceActionAuthorityV3(_ContractModel):
     intent_id: str = Field(min_length=1, max_length=MAX_ID_LENGTH)
     kind: str = Field(min_length=1, max_length=64)
@@ -201,7 +153,6 @@ class AcceptanceActionAuthorityV3(_ContractModel):
     payload_ref: str = Field(min_length=1, max_length=MAX_REF_LENGTH)
     payload_hash: str = Field(pattern=_PREFIXED_DIGEST_PATTERN)
     full_action_authority_hash: str = Field(pattern=_DIGEST_PATTERN)
-
     @model_validator(mode="after")
     def action_is_canonical(self) -> AcceptanceActionAuthorityV3:
         if self.dependencies != tuple(sorted(set(self.dependencies))):
@@ -215,8 +166,6 @@ class AcceptanceActionAuthorityV3(_ContractModel):
             if end <= start:
                 raise ValueError("action due window must move forward")
         return self
-
-
 class AcceptanceManifestProposalV3(_ContractModel):
     proposal_id: str = Field(min_length=1, max_length=MAX_ID_LENGTH)
     proposal_kind: ProposalKind
@@ -230,7 +179,6 @@ class AcceptanceManifestProposalV3(_ContractModel):
     evaluated_world_revision: int = Field(ge=0)
     changes: tuple[AcceptanceChangeAuthorityV3, ...] = Field(max_length=64)
     action_intents: tuple[AcceptanceActionAuthorityV3, ...] = Field(max_length=64)
-
     @model_validator(mode="after")
     def authorities_are_canonical(self) -> AcceptanceManifestProposalV3:
         change_ids = tuple(item.change_id for item in self.changes)
@@ -240,15 +188,11 @@ class AcceptanceManifestProposalV3(_ContractModel):
         if action_ids != tuple(sorted(set(action_ids))):
             raise ValueError("proposal action intents must be sorted and unique")
         return self
-
-
 class EffectAuthorityRefV3(_ContractModel):
     proposal_id: str = Field(min_length=1, max_length=MAX_ID_LENGTH)
     authority_kind: Literal["change", "action_intent"]
     authority_id: str = Field(min_length=1, max_length=MAX_ID_LENGTH)
     authority_hash: str = Field(pattern=_DIGEST_PATTERN)
-
-
 class AcceptanceAuthorizedEffectV3(_ContractModel):
     effect_authority_version: Literal["effect-authority.1"]
     ordinal: int = Field(ge=0, lt=MAX_MANIFEST_V3_EFFECTS)
@@ -260,7 +204,6 @@ class AcceptanceAuthorizedEffectV3(_ContractModel):
         min_length=1, max_length=MAX_EFFECT_AUTHORITY_REFS
     )
     domain_compiler_authority: DurableEffectCompilerAuthorityV1 | None
-
     @model_validator(mode="after")
     def role_contract_is_closed(self) -> AcceptanceAuthorizedEffectV3:
         keys = tuple(
@@ -291,8 +234,6 @@ class AcceptanceAuthorizedEffectV3(_ContractModel):
             ):
                 raise ValueError("action authorization requires one action intent")
         return self
-
-
 class AcceptanceManifestV3(_ContractModel):
     manifest_version: Literal["acceptance-manifest.3"]
     acceptance_id: str = Field(min_length=1, max_length=MAX_ID_LENGTH)
@@ -305,7 +246,6 @@ class AcceptanceManifestV3(_ContractModel):
         max_length=MAX_MANIFEST_V3_EFFECTS
     )
     manifest_hash: str = Field(pattern=_DIGEST_PATTERN)
-
     @model_validator(mode="after")
     def manifest_is_canonical_and_complete(self) -> AcceptanceManifestV3:
         proposal_ids = tuple(item.proposal_id for item in self.proposals)
@@ -324,7 +264,6 @@ class AcceptanceManifestV3(_ContractModel):
         event_ids = tuple(item.event_id for item in self.authorized_effects)
         if len(event_ids) != len(set(event_ids)):
             raise ValueError("effect event IDs must be unique")
-
         proposal_by_id = {proposal.proposal_id: proposal for proposal in self.proposals}
         authorities: dict[tuple[str, str, str], str] = {}
         for proposal in self.proposals:
@@ -338,7 +277,6 @@ class AcceptanceManifestV3(_ContractModel):
                 if key in authorities:
                     raise ValueError("proposal authority identity must be unique")
                 authorities[key] = action.full_action_authority_hash
-
         used: set[tuple[str, str, str]] = set()
         for effect in self.authorized_effects:
             for ref in effect.authority_refs:
@@ -376,7 +314,6 @@ class AcceptanceManifestV3(_ContractModel):
                     or compiler.compiler_key.payload_version != change.payload_version
                 ):
                     raise ValueError("compiler key does not match proposal change")
-
         if self.status in {"rejected", "stale"} and self.authorized_effects:
             raise ValueError("nonaccepted manifest cannot authorize effects")
         if self.status == "accepted" and not self.authorized_effects:
@@ -384,31 +321,15 @@ class AcceptanceManifestV3(_ContractModel):
         if self.manifest_hash != canonical_acceptance_manifest_v3_hash(self):
             raise ValueError("manifest hash is not canonical")
         return self
-
-
 class AcceptanceManifestRefV3(_ContractModel):
-    """Immutable projection-safe retention of a recorded v3 acceptance manifest.
-
-    This remains a value object: the event reference proves where the manifest
-    was observed, but does not grant event-materialization or ledger authority.
-    Keeping the complete manifest nested avoids a second, independently
-    serializable authority summary that could drift from the hash-bound v3
-    contract.
-    """
-
     acceptance_event_ref: str = Field(min_length=1, max_length=MAX_REF_LENGTH)
     acceptance_event_payload_hash: str = Field(pattern=_DIGEST_PATTERN)
     recorded_at_world_revision: int = Field(ge=1)
     manifest: AcceptanceManifestV3
-
     @model_validator(mode="after")
     def retained_manifest_is_still_valid(self) -> AcceptanceManifestRefV3:
-        # ``model_construct`` can forge a nested Pydantic instance.  Rehydrate
-        # from its stored material so a retained reference never turns that
-        # escape hatch into a projection authority.
         rehydrate_acceptance_manifest_v3(self.manifest)
         return self
-
     @classmethod
     def from_manifest(
         cls,
@@ -418,19 +339,14 @@ class AcceptanceManifestRefV3(_ContractModel):
         acceptance_event_payload_hash: str,
         recorded_at_world_revision: int,
     ) -> AcceptanceManifestRefV3:
-        """Retain an already validated manifest with its acceptance event proof."""
-
         return cls(
             acceptance_event_ref=acceptance_event_ref,
             acceptance_event_payload_hash=acceptance_event_payload_hash,
             recorded_at_world_revision=recorded_at_world_revision,
             manifest=rehydrate_acceptance_manifest_v3(manifest),
         )
-
-
 class _MaterialBudget:
     __slots__ = ("bytes", "max_bytes", "max_depth", "max_nodes", "nodes", "visiting")
-
     def __init__(self, *, max_bytes: int, max_nodes: int, max_depth: int) -> None:
         self.bytes = 0
         self.nodes = 0
@@ -438,14 +354,11 @@ class _MaterialBudget:
         self.max_nodes = max_nodes
         self.max_depth = max_depth
         self.visiting: set[int] = set()
-
     def consume(self, byte_count: int = 0) -> None:
         self.nodes += 1
         self.bytes += byte_count
         if self.nodes > self.max_nodes or self.bytes > self.max_bytes:
             raise ValueError("accepted effect contract material limit exceeded")
-
-
 def _stored_model_fields(value: BaseModel) -> dict[str, object]:
     stored = object.__getattribute__(value, "__dict__")
     if type(stored) is not dict:
@@ -457,8 +370,6 @@ def _stored_model_fields(value: BaseModel) -> dict[str, object]:
             raise ValueError("contract model extras must be a plain object")
         material.update(extra)
     return material
-
-
 def _walk_material(
     value: object,
     *,
@@ -529,8 +440,6 @@ def _walk_material(
         )
     finally:
         budget.visiting.remove(identity)
-
-
 def _safe_material(
     value: object,
     *,
@@ -548,8 +457,6 @@ def _safe_material(
         depth=0,
         field_path=(),
     )
-
-
 def _canonical_json(value: object) -> str:
     return json.dumps(
         value,
@@ -558,23 +465,6 @@ def _canonical_json(value: object) -> str:
         sort_keys=True,
         separators=(",", ":"),
     )
-
-
-def canonical_compiler_authority_hash(
-    value: DurableEffectCompilerAuthorityV1 | dict[str, object],
-) -> str:
-    material = _safe_material(
-        value,
-        max_bytes=MAX_COMPILER_AUTHORITY_MATERIAL_BYTES,
-        max_nodes=2_048,
-        max_depth=8,
-    )
-    encoded = _canonical_json(
-        {"contract": "effect-compiler-authority-hash.1", "authority": material}
-    ).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
-
-
 def canonical_acceptance_manifest_v3_hash(
     value: AcceptanceManifestV3 | BaseModel | dict[str, object],
 ) -> str:
@@ -590,8 +480,6 @@ def canonical_acceptance_manifest_v3_hash(
     if len(encoded) > MAX_MANIFEST_V3_MATERIAL_BYTES:
         raise ValueError("acceptance manifest v3 material exceeds byte limit")
     return hashlib.sha256(encoded).hexdigest()
-
-
 def _preflight_manifest_v3(payload: object) -> dict[str, object]:
     raw = _safe_material(payload)
     if type(raw) is not dict:
@@ -603,53 +491,11 @@ def _preflight_manifest_v3(payload: object) -> dict[str, object]:
     if type(effects) not in {list, tuple} or len(effects) > MAX_MANIFEST_V3_EFFECTS:
         raise ValueError("acceptance manifest v3 effect limit exceeded")
     return raw
-
-
 def rehydrate_acceptance_manifest_v3(
     payload: AcceptanceManifestV3 | BaseModel | dict[str, object],
 ) -> AcceptanceManifestV3:
-    """Strictly rehydrate an inert DTO without granting integration authority."""
-
     raw = _preflight_manifest_v3(payload)
     return AcceptanceManifestV3.model_validate_json(_canonical_json(raw), strict=True)
-
-
-def rehydrate_acceptance_manifest_v3_json(payload_json: str) -> AcceptanceManifestV3:
-    """Strict JSON entry for inert DTOs, including timezone-aware datetime decoding."""
-
-    if type(payload_json) is not str:
-        raise TypeError("acceptance manifest v3 JSON must be a string")
-    encoded = payload_json.encode("utf-8")
-    if len(encoded) > MAX_MANIFEST_V3_MATERIAL_BYTES:
-        raise ValueError("acceptance manifest v3 material exceeds byte limit")
-    try:
-        decoded = json.loads(payload_json)
-    except (json.JSONDecodeError, RecursionError) as exc:
-        raise ValueError("acceptance manifest v3 JSON is invalid") from exc
-    raw = _preflight_manifest_v3(decoded)
-    canonical_json = _canonical_json(raw)
-    return AcceptanceManifestV3.model_validate_json(canonical_json, strict=True)
-
-
-def parse_acceptance_manifest_v3(
-    payload: AcceptanceManifestV3 | BaseModel | dict[str, object],
-    *,
-    accepted_integration_enabled: bool = False,
-) -> AcceptanceManifestV3:
-    """Public parser whose accepted path remains fail-closed by default."""
-
-    if type(accepted_integration_enabled) is not bool:
-        raise AcceptedEffectContractError(
-            "invalid_gate", "accepted integration gate must be an exact boolean"
-        )
-    manifest = rehydrate_acceptance_manifest_v3(payload)
-    if manifest.status == "accepted" and accepted_integration_enabled is not True:
-        raise AcceptedEffectContractError(
-            "accepted_not_enabled", "accepted manifest v3 integration is not installed"
-        )
-    return manifest
-
-
 __all__ = [
     "ACCEPTANCE_MANIFEST_V3_VERSION",
     "COMPILER_AUTHORITY_VERSION",
@@ -660,7 +506,6 @@ __all__ = [
     "MAX_MANIFEST_V3_MATERIAL_BYTES",
     "MAX_MANIFEST_V3_PROPOSALS",
     "MAX_TYPED_COMPILER_DEPENDENCIES",
-    "AcceptedEffectContractError",
     "AcceptanceActionAuthorityV3",
     "AcceptanceAuthorizedEffectV3",
     "AcceptanceChangeAuthorityV3",
@@ -674,8 +519,5 @@ __all__ = [
     "EffectAuthorityRefV3",
     "TypedCompilerDependencyV1",
     "canonical_acceptance_manifest_v3_hash",
-    "canonical_compiler_authority_hash",
-    "parse_acceptance_manifest_v3",
     "rehydrate_acceptance_manifest_v3",
-    "rehydrate_acceptance_manifest_v3_json",
-]
+    ]

@@ -1,16 +1,12 @@
 from __future__ import annotations
-
 from datetime import UTC, datetime, timedelta
 import hashlib
 import json
 import sqlite3
-
 import pytest
-
 from legacy_migration_support import read_head_state_json, strip_v16_state_fields
 from nacl.signing import SigningKey
 from pydantic import ValidationError
-
 from companion_daemon.world_v2.actor_authority_events import (
     ROOT_KEYSET_DIGEST,
     actor_authority_mutation_hash,
@@ -69,13 +65,9 @@ from companion_daemon.world_v2.schemas import (
     experience_semantic_fingerprint,
 )
 from companion_daemon.world_v2.sqlite_ledger import SQLiteWorldLedger
-
-
 NOW = datetime(2026, 7, 15, 15, 0, tzinfo=UTC)
 WORLD = "world-character-core"
 ROOT_SIGNING_KEY = SigningKey(bytes.fromhex("11" * 32))
-
-
 def canonical_hash(value) -> str:
     return hashlib.sha256(
         json.dumps(
@@ -85,8 +77,6 @@ def canonical_hash(value) -> str:
             separators=(",", ":"),
         ).encode()
     ).hexdigest()
-
-
 def operator_authority(
     *, allowed: tuple[str, ...] = ("character_core_governance",)
 ) -> tuple[
@@ -139,8 +129,6 @@ def operator_authority(
         authorization_contract="deployment-actor-authority:character-core.1",
     )
     return authority, binding, committed
-
-
 def core_values(
     *, curiosity_bp: int = 5000, assertiveness_bp: int = 5000,
     privacy: str = "private",
@@ -173,8 +161,6 @@ def core_values(
         ),
         privacy_class=privacy,
     )
-
-
 def core(
     *, revision: int, values: CharacterCoreValues, event_ref: str, updated_at: datetime
 ) -> CharacterCoreProjection:
@@ -199,8 +185,6 @@ def core(
         created_at=NOW if revision == 1 else NOW,
         updated_at=updated_at,
     )
-
-
 def occurrence_experience(
     *, index: int, occurred_to: datetime, location_ref: str,
     participant_ref: str = "actor:companion",
@@ -307,8 +291,6 @@ def occurrence_experience(
         observed_to=values.occurred_to,
     )
     return experience, transition, occurrence, committed, source
-
-
 def evidence_window(*sources: CharacterCoreEvidenceBinding) -> CharacterCoreEvidenceWindow:
     material = {
         "policy_version": CHARACTER_CORE_POLICY_VERSION,
@@ -328,8 +310,6 @@ def evidence_window(*sources: CharacterCoreEvidenceBinding) -> CharacterCoreEvid
             json.dumps(material, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest(),
     )
-
-
 def mutation(
     after: CharacterCoreProjection,
     *,
@@ -366,8 +346,6 @@ def mutation(
     raw["evidence_refs"] = character_core_evidence_refs(raw)
     raw["accepted_change_hash"] = character_core_mutation_hash(raw)
     return CharacterCoreChangedPayload.model_validate(raw)
-
-
 def ledger_event(
     event_id: str,
     event_type: str,
@@ -399,8 +377,6 @@ def ledger_event(
         ),
         payload=payload,
     )
-
-
 def bootstrap_character_operator(
     monkeypatch: pytest.MonkeyPatch,
 ) -> tuple[WorldLedger, CharacterCoreOperatorAuthorityBinding]:
@@ -508,8 +484,6 @@ def bootstrap_character_operator(
         authority_policy_digest=authority.policy_digest,
         authorization_contract="deployment-actor-authority:character-core.1",
     )
-
-
 def core_proposal(
     payload: CharacterCoreChangedPayload, event_type: str
 ) -> CharacterCoreProposalProjection:
@@ -535,8 +509,6 @@ def core_proposal(
             ),
         ),
     )
-
-
 def core_acceptance(payload: CharacterCoreChangedPayload) -> dict[str, object]:
     return {
         "acceptance_id": payload.acceptance_id,
@@ -546,8 +518,6 @@ def core_acceptance(payload: CharacterCoreChangedPayload) -> dict[str, object]:
         "accepted_change_id": payload.change_id,
         "accepted_change_hash": payload.accepted_change_hash,
     }
-
-
 def record_core_proposal(
     ledger: WorldLedger,
     payload: CharacterCoreChangedPayload,
@@ -566,8 +536,6 @@ def record_core_proposal(
         expected_world_revision=projected.world_revision,
         expected_deliberation_revision=projected.deliberation_revision,
     )
-
-
 def accept_and_record_core(
     ledger: WorldLedger,
     payload: CharacterCoreChangedPayload,
@@ -591,8 +559,6 @@ def accept_and_record_core(
         expected_world_revision=projected.world_revision,
         expected_deliberation_revision=projected.deliberation_revision,
     )
-
-
 def initialized_character_ledger(
     monkeypatch: pytest.MonkeyPatch,
 ) -> tuple[
@@ -622,8 +588,6 @@ def initialized_character_ledger(
     )
     accept_and_record_core(ledger, payload, "CharacterCoreInitialized")
     return ledger, operator, initialized
-
-
 def operator_revision_payload(
     ledger: WorldLedger,
     operator: CharacterCoreOperatorAuthorityBinding,
@@ -663,8 +627,6 @@ def operator_revision_payload(
         operator=operator,
         evaluated_world_revision=ledger.project().world_revision,
     )
-
-
 def test_operator_initialize_is_exact_and_short_term_fields_are_not_schema() -> None:
     authority, operator, committed = operator_authority()
     initialized = core(
@@ -701,8 +663,6 @@ def test_operator_initialize_is_exact_and_short_term_fields_are_not_schema() -> 
         CharacterCoreValues.model_validate(
             {**core_values().model_dump(mode="json"), "mood": "sad"}
         )
-
-
 def test_ledger_character_core_initialize_is_typed_replayable_and_zero_cascade(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -727,9 +687,7 @@ def test_ledger_character_core_initialize_is_typed_replayable_and_zero_cascade(
         operator=operator,
         evaluated_world_revision=baseline.world_revision,
     )
-
     accept_and_record_core(ledger, payload, "CharacterCoreInitialized")
-
     projected = ledger.project()
     assert projected.character_core == initialized
     assert projected.character_core_transitions[-1].operation == "initialize"
@@ -750,8 +708,6 @@ def test_ledger_character_core_initialize_is_typed_replayable_and_zero_cascade(
         "commitments",
     ):
         assert getattr(projected, field) == getattr(baseline, field), field
-
-
 def test_ledger_character_core_rejects_missing_rejected_and_nonadjacent_acceptance(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -777,7 +733,6 @@ def test_ledger_character_core_rejects_missing_rejected_and_nonadjacent_acceptan
             expected_world_revision=projected.world_revision,
             expected_deliberation_revision=projected.deliberation_revision,
         )
-
     rejected_ledger, rejected_operator, rejected_initial = initialized_character_ledger(
         monkeypatch
     )
@@ -815,7 +770,6 @@ def test_ledger_character_core_rejects_missing_rejected_and_nonadjacent_acceptan
             expected_world_revision=projected.world_revision,
             expected_deliberation_revision=projected.deliberation_revision,
         )
-
     adjacent_ledger, adjacent_operator, adjacent_initial = initialized_character_ledger(
         monkeypatch
     )
@@ -850,8 +804,6 @@ def test_ledger_character_core_rejects_missing_rejected_and_nonadjacent_acceptan
             expected_world_revision=projected.world_revision,
             expected_deliberation_revision=projected.deliberation_revision,
         )
-
-
 def test_ledger_character_core_rejects_proposal_hash_mismatch_and_stale_cas(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -879,7 +831,6 @@ def test_ledger_character_core_rejects_proposal_hash_mismatch_and_stale_cas(
             expected_world_revision=projected.world_revision,
             expected_deliberation_revision=projected.deliberation_revision,
         )
-
     revised = core(
         revision=2,
         values=core_values(curiosity_bp=5300, privacy="withhold"),
@@ -972,8 +923,6 @@ def test_ledger_character_core_rejects_proposal_hash_mismatch_and_stale_cas(
             expected_world_revision=projected.world_revision,
             expected_deliberation_revision=projected.deliberation_revision,
         )
-
-
 def test_operator_lane_rejects_actor_authority_without_character_scope() -> None:
     authority, operator, committed = operator_authority(allowed=("privacy_policy",))
     initialized = core(
@@ -999,8 +948,6 @@ def test_operator_lane_rejects_actor_authority_without_character_scope() -> None
             experiences=(), experience_history=(), world_occurrences=(),
             committed_events=(committed,),
         )
-
-
 def test_longitudinal_revision_requires_exact_cross_scene_cross_time_experiences() -> None:
     authority, operator, operator_event = operator_authority()
     current = core(
@@ -1055,7 +1002,6 @@ def test_longitudinal_revision_requires_exact_cross_scene_cross_time_experiences
         for item in head.values.slow_evolving.trait_axes
         if item.axis_code == "curiosity"
     ) == 5500
-
     reused = core(
         revision=3,
         values=core_values(curiosity_bp=5700),
@@ -1086,7 +1032,6 @@ def test_longitudinal_revision_requires_exact_cross_scene_cross_time_experiences
             world_occurrences=(first[2], second[2]),
             committed_events=(operator_event, first[3], second[3]),
         )
-
     revised_bindings = tuple(
         item.model_copy(
             update={
@@ -1110,7 +1055,6 @@ def test_longitudinal_revision_requires_exact_cross_scene_cross_time_experiences
     )
     with pytest.raises(ValueError, match="stable source lineage is already consumed"):
         _reject_evidence_reuse(stable_lineage_payload, evolved_history)
-
     forged_source = second[-1].model_copy(update={"scene_ref": "scene:occurrence:fake:2099-01-01"})
     forged_window = evidence_window(first[-1], forged_source)
     forged_payload = mutation(
@@ -1126,8 +1070,6 @@ def test_longitudinal_revision_requires_exact_cross_scene_cross_time_experiences
             world_occurrences=(first[2], second[2]),
             committed_events=(operator_event, first[3], second[3]),
         )
-
-
 def test_long_duration_single_event_cannot_fake_longitudinal_separation() -> None:
     authority, _, operator_event = operator_authority()
     first = occurrence_experience(
@@ -1160,19 +1102,12 @@ def test_long_duration_single_event_cannot_fake_longitudinal_separation() -> Non
             world_occurrences=(first[2], second[2]),
             committed_events=(operator_event, first[3], second[3]),
         )
-
-
 def test_short_term_preference_injection_is_rejected_by_installed_catalog() -> None:
     raw = core_values().slow_evolving.model_dump(mode="json")
     raw["preference_refs"] = ["mood:sad"]
     with pytest.raises(ValidationError, match="preference_refs"):
         CharacterCoreSlowEvolving.model_validate(raw)
-
-
 def test_legacy_raw_character_core_shape_is_quarantined_not_promoted() -> None:
-    # Reducer bundles through .14 had no CharacterCore authority field.  This
-    # old snapshot-only shape may become an operator-reviewed import candidate,
-    # but it cannot enter the ledger except through CharacterCoreInitialized.
     legacy_raw = {
         "core_revision": 7,
         "identity_refs": ["identity:legacy"],
@@ -1183,8 +1118,6 @@ def test_legacy_raw_character_core_shape_is_quarantined_not_promoted() -> None:
     }
     with pytest.raises(ValidationError, match="Field required|extra_forbidden"):
         CharacterCoreProjection.model_validate(legacy_raw)
-
-
 def test_naive_character_evidence_time_is_rejected_locally() -> None:
     source = occurrence_experience(
         index=5, occurred_to=NOW - timedelta(days=20), location_ref="location:park"
@@ -1193,8 +1126,6 @@ def test_naive_character_evidence_time_is_rejected_locally() -> None:
     raw["observed_to"] = datetime(2026, 6, 20, 12, 0)
     with pytest.raises(ValidationError, match="timezone-aware"):
         CharacterCoreEvidenceBinding.model_validate(raw)
-
-
 def test_unrelated_npc_experiences_cannot_change_companion_core() -> None:
     first = occurrence_experience(
         index=6,
@@ -1229,8 +1160,6 @@ def test_unrelated_npc_experiences_cannot_change_companion_core() -> None:
             world_occurrences=(first[2], second[2]),
             committed_events=(first[3], second[3]),
         )
-
-
 def test_multi_axis_small_deltas_cannot_exceed_total_variation_budget() -> None:
     first = occurrence_experience(
         index=8, occurred_to=NOW - timedelta(days=30), location_ref="location:park"
@@ -1261,8 +1190,6 @@ def test_multi_axis_small_deltas_cannot_exceed_total_variation_budget() -> None:
             world_occurrences=(first[2], second[2]),
             committed_events=(first[3], second[3]),
         )
-
-
 def test_longitudinal_evolution_enforces_ninety_day_rolling_axis_drift() -> None:
     current = core(
         revision=1,
@@ -1271,7 +1198,6 @@ def test_longitudinal_evolution_enforces_ninety_day_rolling_axis_drift() -> None
         updated_at=NOW,
     )
     history = ()
-
     for revision, curiosity_bp, first_index, logical_time in (
         (2, 5800, 20, NOW),
         (3, 6600, 22, NOW + timedelta(days=1)),
@@ -1315,7 +1241,6 @@ def test_longitudinal_evolution_enforces_ninety_day_rolling_axis_drift() -> None
             world_occurrences=(first[2], second[2]),
             committed_events=(first[3], second[3]),
         )
-
     first = occurrence_experience(
         index=24,
         occurred_to=NOW - timedelta(days=30),
@@ -1356,8 +1281,6 @@ def test_longitudinal_evolution_enforces_ninety_day_rolling_axis_drift() -> None
             world_occurrences=(first[2], second[2]),
             committed_events=(first[3], second[3]),
         )
-
-
 def test_longitudinal_evolution_enforces_rolling_preference_and_style_churn() -> None:
     def values_with(
         base: CharacterCoreValues,
@@ -1392,7 +1315,6 @@ def test_longitudinal_evolution_enforces_rolling_preference_and_style_churn() ->
             }
         )
         return base.model_copy(update={"slow_evolving": slow})
-
     def transition(
         index: int,
         before: CharacterCoreValues,
@@ -1417,7 +1339,6 @@ def test_longitudinal_evolution_enforces_rolling_preference_and_style_churn() ->
             accepted_at=NOW - timedelta(days=3 - index),
             compensates_transition_id=None,
         )
-
     preference_0 = core_values()
     preference_1 = values_with(
         preference_0,
@@ -1441,7 +1362,6 @@ def test_longitudinal_evolution_enforces_rolling_preference_and_style_churn() ->
             ),
             NOW,
         )
-
     style_0 = core_values()
     style_1 = values_with(style_0, autonomy_style="collaborative")
     style_2 = values_with(style_1, attachment_tendency="guarded")
@@ -1456,7 +1376,6 @@ def test_longitudinal_evolution_enforces_rolling_preference_and_style_churn() ->
             ),
             NOW,
         )
-
 def test_compensation_restores_semantics_but_never_loosens_privacy_floor() -> None:
     authority, operator, operator_event = operator_authority()
     initial = core(
@@ -1566,12 +1485,10 @@ def test_compensation_restores_semantics_but_never_loosens_privacy_floor() -> No
         world_occurrences=(),
         committed_events=(operator_event, target_event),
     )
-
     assert head.values.slow_evolving == initial.values.slow_evolving
     assert head.values.privacy_class == "withhold"
     assert history[-1].changed_field_classes == ("slow_evolving",)
     assert history[-1].compensates_transition_id == revision_payload.transition_id
-
     compensation_event = CommittedWorldEventRef(
         event_id=compensated.origin.accepted_event_ref,
         event_type="CharacterCoreRevisionCompensated",
@@ -1643,8 +1560,6 @@ def test_compensation_restores_semantics_but_never_loosens_privacy_floor() -> No
     )
     assert redone_head == redone
     assert redone_history[-1].compensates_transition_id == history[-1].transition_id
-
-
 def test_sqlite_migrates_nonempty_v14_to_v15_replays_and_rejects_tamper(
     tmp_path,
 ) -> None:
@@ -1677,7 +1592,6 @@ def test_sqlite_migrates_nonempty_v14_to_v15_replays_and_rejects_tamper(
         expected_deliberation_revision=0,
     )
     ledger.close()
-
     def downgrade(*, tamper: bool) -> None:
         with sqlite3.connect(path) as connection:
             row = connection.execute(
@@ -1722,7 +1636,6 @@ def test_sqlite_migrates_nonempty_v14_to_v15_replays_and_rejects_tamper(
                     WORLD,
                 ),
             )
-
     downgrade(tamper=False)
     migrated = SQLiteWorldLedger(path=path, world_id=WORLD)
     projected = migrated.project()
@@ -1733,7 +1646,6 @@ def test_sqlite_migrates_nonempty_v14_to_v15_replays_and_rejects_tamper(
     assert projected.character_core_transitions == ()
     assert migrated.rebuild() == projected
     migrated.close()
-
     downgrade(tamper=True)
     with pytest.raises(LedgerIntegrityError, match="legacy head semantic hash"):
         SQLiteWorldLedger(path=path, world_id=WORLD)

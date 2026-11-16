@@ -1,24 +1,13 @@
-"""Versioned contracts for events accepted by the World v2 reducer bundle.
-
-The catalog is descriptive authority: it records who may produce an event, what
-revision axis it advances, and the evidence/lifecycle lineage expected around it.
-It deliberately does not decide behavior or reduce state.
-"""
-
 from __future__ import annotations
-
 from .chat_life_intent_contract import ChatLifeIntentFailure
 from .chat_life_plan_consideration_contract import ChatLifePlanConsideration
 from .character_life_response_contract import CharacterLifeResponseRecordedPayload
-
 from dataclasses import dataclass
 from datetime import datetime
 import json
 from types import MappingProxyType
 from typing import Any, Literal, Mapping
-
 from pydantic import BaseModel, ConfigDict, Field, create_model
-
 from .errors import UnknownEventType
 from .appraisal_events import APPRAISAL_PAYLOAD_MODELS
 from .affect_events import AFFECT_PAYLOAD_MODELS
@@ -166,11 +155,7 @@ from .schemas import (
     ResponseExpectationAssessedPayload,
     TriggerProcess,
 )
-
-
 RevisionClassName = Literal["world", "deliberation"]
-
-
 @dataclass(frozen=True, slots=True)
 class EventContract:
     event_type: str
@@ -185,20 +170,15 @@ class EventContract:
     compensations: tuple[str, ...] = ()
     reducer_bundle: str = "world-v2-reducers.56"
     upcaster: str = "world-v2-upcasters.1"
-
     @property
     def payload_contract(self) -> str:
         return self.payload_model.__name__
-
     @property
     def required_fields(self) -> tuple[str, ...]:
         return tuple(
             name for name, field in self.payload_model.model_fields.items() if field.is_required()
         )
-
     def json_schema(self) -> dict[str, object]:
-        """Return payload JSON Schema with lifecycle metadata for CI tooling."""
-
         schema = self.payload_model.model_json_schema()
         schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
         schema["x-world-event"] = {
@@ -214,7 +194,6 @@ class EventContract:
             "upcaster": self.upcaster,
         }
         return schema
-
     def validate_payload(self, payload: Mapping[str, object]) -> None:
         if self.event_type == "AcceptanceRecorded" and "manifest_version" in payload:
             manifest_version = payload.get("manifest_version")
@@ -257,10 +236,6 @@ class EventContract:
             self.event_type == "AcceptanceRecorded"
             and payload.get("manifest_version") == "acceptance-manifest.3"
         ):
-            # The catalog only validates closed wire bytes.  The ledger batch
-            # invariant remains the authorization boundary for accepted v3
-            # effects, so ordinary callers cannot obtain authority merely by
-            # passing a syntactically valid manifest here.
             rehydrate_acceptance_manifest_v3(dict(payload))
             return
         if (
@@ -355,13 +330,9 @@ class EventContract:
         model.model_validate_json(
             json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         )
-
-
 _FORBID = ConfigDict(extra="forbid", strict=True)
 _ALLOW_AUDIT = ConfigDict(extra="allow", strict=True)
 _Required = tuple[Any, Any]
-
-
 def _payload_model(
     name: str,
     fields: Mapping[str, _Required] | None = None,
@@ -373,8 +344,6 @@ def _payload_model(
         __config__=_ALLOW_AUDIT if allow_audit_extensions else _FORBID,
         **dict(fields or {}),
     )
-
-
 def _optional_model_projection(
     name: str, base: type[BaseModel], *, required: frozenset[str]
 ) -> type[BaseModel]:
@@ -384,8 +353,6 @@ def _optional_model_projection(
             (field.annotation, ...) if field_name in required else (field.annotation | None, None)
         )
     return _payload_model(name, fields)
-
-
 def _action_settlement_payload(name: str) -> type[BaseModel]:
     fields: dict[str, _Required] = {"action_id": _ID}
     for field_name, field in ExternalObservation.model_fields.items():
@@ -393,8 +360,6 @@ def _action_settlement_payload(name: str) -> type[BaseModel]:
             continue
         fields[field_name] = (field.annotation | None, None)
     return _payload_model(name, fields)
-
-
 _ID = (str, Field(min_length=1))
 _PAYLOAD_MODELS: Mapping[str, type[BaseModel]] = MappingProxyType(
     {
@@ -604,7 +569,6 @@ _PAYLOAD_MODELS: Mapping[str, type[BaseModel]] = MappingProxyType(
         **AUTHORIZATION_PAYLOAD_MODELS,
     }
 )
-
 _IDEMPOTENCY_IDENTITIES: Mapping[str, str] = MappingProxyType(
     {
         "WorldStarted": "world_id+seed_version",
@@ -817,7 +781,6 @@ _IDEMPOTENCY_IDENTITIES: Mapping[str, str] = MappingProxyType(
         },
     }
 )
-
 _RELATIONSHIP_EVIDENCE_TYPES = (
     "observed_message",
     "committed_world_event",
@@ -827,8 +790,6 @@ _RELATIONSHIP_EVIDENCE_TYPES = (
     "active_plan",
     "operator_observation",
 )
-
-
 def _contract(
     event_type: str,
     producer: str,
@@ -851,8 +812,6 @@ def _contract(
         successors=successors,
         compensations=compensations,
     )
-
-
 _CONTRACTS: Mapping[str, EventContract] = MappingProxyType(
     {
         contract.event_type: contract
@@ -1472,8 +1431,6 @@ _CONTRACTS: Mapping[str, EventContract] = MappingProxyType(
                 "media_acceptance",
                 "world",
                 "MediaOpportunityFrozenPayload",
-                # Legacy P0 froze directly from an opened candidate; P1's
-                # accepted batch correctly places this after Acceptance.
                 allowed_predecessors=("PhotoCandidateOpened", "AcceptanceRecorded"),
                 evidence_types=("frozen_media_snapshot",),
             ),
@@ -2634,18 +2591,8 @@ _CONTRACTS: Mapping[str, EventContract] = MappingProxyType(
         )
     }
 )
-
-
 def event_contract(event_type: str) -> EventContract:
-    """Return immutable metadata for one accepted event type."""
-
     try:
         return _CONTRACTS[event_type]
     except KeyError as exc:
         raise UnknownEventType(f"event type {event_type!r} is not catalogued") from exc
-
-
-def event_contracts() -> Mapping[str, EventContract]:
-    """Return the immutable event catalog keyed by event type."""
-
-    return _CONTRACTS

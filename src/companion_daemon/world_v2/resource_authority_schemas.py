@@ -1,15 +1,10 @@
-"""Immutable values for the pure `.16.0` ResourceAuthority seam."""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
 import unicodedata
 from typing import Annotated, Literal
-
 from pydantic import Field, field_validator, model_validator
-
 from .goal_situation_schemas import (
     ClockCauseAuthority,
     DeliberativeCauseAuthority,
@@ -19,8 +14,6 @@ from .goal_situation_schemas import (
 )
 from .resource_authority_contract import V2ResourceEventType, V2ResourceOperation
 from .schema_core import EvidenceRef, FrozenModel, PrivacyClass, canonicalize_json_value
-
-
 ResourceKind = Literal[
     "physical_energy",
     "cognitive_capacity",
@@ -30,23 +23,17 @@ ResourceBand = Literal["depleted", "low", "moderate", "high", "full"]
 ResourceAuthorityLane = Literal[
     "operator", "deliberative", "settlement", "clock_runtime", "compensation"
 ]
-
-
 class V2ResourceValues(FrozenModel):
     value_bp: int = Field(ge=0, le=10000, strict=True)
     derived_band: ResourceBand
     band_policy_version: str = Field(min_length=1)
     band_policy_digest: str = Field(min_length=64, max_length=64)
     privacy_class: PrivacyClass
-
-
 class V2ResourceOrigin(FrozenModel):
     change_id: str = Field(min_length=1)
     transition_id: str = Field(min_length=1)
     policy_refs: tuple[str, ...] = Field(min_length=1)
     accepted_event_ref: str = Field(min_length=1)
-
-
 def v2_resource_semantic_fingerprint(
     *,
     actor_ref: str,
@@ -65,8 +52,6 @@ def v2_resource_semantic_fingerprint(
             canonicalize_json_value(material), sort_keys=True, separators=(",", ":")
         ).encode()
     ).hexdigest()
-
-
 class V2ResourceProjection(FrozenModel):
     actor_ref: str = Field(min_length=1)
     resource_kind: ResourceKind
@@ -75,12 +60,9 @@ class V2ResourceProjection(FrozenModel):
     values: V2ResourceValues
     origin: V2ResourceOrigin
     updated_at: datetime
-
-
 class ResourceCorrectionRationale(FrozenModel):
     text: str = Field(min_length=1, max_length=512)
     privacy_class: PrivacyClass
-
     @field_validator("text")
     @classmethod
     def text_is_canonical(cls, value: str) -> str:
@@ -91,8 +73,6 @@ class ResourceCorrectionRationale(FrozenModel):
         ):
             raise ValueError("resource correction rationale must be trimmed NFC text")
         return value
-
-
 class ResourceOperatorCorrectionBasis(FrozenModel):
     basis_kind: Literal["resource_operator_correction"] = "resource_operator_correction"
     correction_class: Literal[
@@ -103,8 +83,6 @@ class ResourceOperatorCorrectionBasis(FrozenModel):
         "privacy_classification_error",
     ]
     privacy_class: PrivacyClass
-
-
 class ResourceSelfAssessmentCorrectionBasis(FrozenModel):
     basis_kind: Literal["resource_self_assessment_correction"] = (
         "resource_self_assessment_correction"
@@ -116,14 +94,10 @@ class ResourceSelfAssessmentCorrectionBasis(FrozenModel):
     ]
     new_intention: InternalIntentionBasis
     privacy_class: PrivacyClass
-
-
 ResourceCorrectionBasis = Annotated[
     ResourceOperatorCorrectionBasis | ResourceSelfAssessmentCorrectionBasis,
     Field(discriminator="basis_kind"),
 ]
-
-
 class ResourceCompensationCauseAuthority(FrozenModel):
     kind: Literal["resource_compensation"] = "resource_compensation"
     target_transition_id: str = Field(min_length=1)
@@ -135,8 +109,6 @@ class ResourceCompensationCauseAuthority(FrozenModel):
     correction_basis: ResourceCorrectionBasis
     correction_rationale: ResourceCorrectionRationale
     operator_authority: DomainOperatorAuthorityBinding | None = None
-
-
 ResourceCauseAuthority = Annotated[
     DomainOperatorAuthorityBinding
     | DeliberativeCauseAuthority
@@ -145,8 +117,6 @@ ResourceCauseAuthority = Annotated[
     | ResourceCompensationCauseAuthority,
     Field(discriminator="kind"),
 ]
-
-
 class V2ResourceTransitionProjection(FrozenModel):
     transition_id: str = Field(min_length=1)
     actor_ref: str = Field(min_length=1)
@@ -171,12 +141,9 @@ class V2ResourceTransitionProjection(FrozenModel):
     accepted_at: datetime
     cause_authority: ResourceCauseAuthority
     compensates_transition_id: str | None = None
-
-
 class V2ResourceProposedMutation(FrozenModel):
     event_type: V2ResourceEventType
     payload_json: str = Field(min_length=2)
-
     @model_validator(mode="after")
     def payload_is_canonical_json_object(self) -> V2ResourceProposedMutation:
         decoded = json.loads(self.payload_json)
@@ -188,8 +155,6 @@ class V2ResourceProposedMutation(FrozenModel):
         if self.payload_json != canonical:
             raise ValueError("Resource proposed mutation JSON must be canonical")
         return self
-
-
 class V2ResourceProposalProjection(FrozenModel):
     proposal_id: str = Field(min_length=1)
     proposal_kind: Literal["v2_resource_transition"] = "v2_resource_transition"
@@ -208,12 +173,10 @@ class V2ResourceProposalProjection(FrozenModel):
     evidence_refs: tuple[EvidenceRef, ...] = ()
     policy_refs: tuple[str, ...] = Field(min_length=1)
     proposed_mutation: V2ResourceProposedMutation
-
     @model_validator(mode="after")
     def transition_matches_payload(self) -> V2ResourceProposalProjection:
         from .resource_authority_contract import resource_event_for_operation
         from .resource_authority_events import V2_RESOURCE_CODEC
-
         if self.proposed_mutation.event_type != resource_event_for_operation(
             self.transition_kind
         ):
@@ -250,8 +213,6 @@ class V2ResourceProposalProjection(FrozenModel):
         ):
             raise ValueError("Resource proposal body does not match its exact index")
         return self
-
-
 def validate_v2_resource_authority_state(
     resources: tuple[V2ResourceProjection, ...],
     transitions: tuple[V2ResourceTransitionProjection, ...],
@@ -264,8 +225,6 @@ def validate_v2_resource_authority_state(
     logical_time: datetime | None = None,
     require_operator_bindings: bool = False,
 ) -> None:
-    """Validate rebuilt Resource authority state without trusting tuple order."""
-
     identities = tuple((item.actor_ref, item.resource_kind) for item in resources)
     if len(identities) != len(set(identities)) or tuple(sorted(identities)) != identities:
         raise ValueError("Resource heads must have unique canonical identities")
@@ -288,7 +247,6 @@ def validate_v2_resource_authority_state(
     duplicate_committed_ids: set[str] = set()
     if transitions and committed_events:
         from .projection_lookup import lookup_all
-
         if type(committed_events) is tuple:
             for transition in transitions:
                 matches = lookup_all(
@@ -334,7 +292,6 @@ def validate_v2_resource_authority_state(
                 raise ValueError("Resource transition cannot be later than state logical time")
             if committed_events:
                 from .resource_authority_contract import resource_event_for_operation
-
                 accepted_event = (
                     None
                     if transition.accepted_event_ref in duplicate_committed_ids
@@ -588,7 +545,6 @@ def validate_v2_resource_authority_state(
                     or getattr(authority, "policy_version", None)
                     != "actor-authority-policy.2"
                     or getattr(authority, "policy_digest", None)
-                    # ACTOR_AUTHORITY_V2_POLICY_DIGEST after the 2026-07-20 production-2 root rotation.
                     != "a4648e30df25bbb3b8a709ceb579ab5ea8cc2f292bfc1a5fbc02e3e34cbdf19f"
                     or getattr(authority, "policy_digest", None)
                     != operator.authority_policy_digest
@@ -672,7 +628,6 @@ def validate_v2_resource_authority_state(
                 V2_RESOURCE_POLICY_REFS,
                 V2_RESOURCE_POLICY_VERSION,
             )
-
             payload = V2_RESOURCE_CODEC.decode_payload(
                 proposal.proposed_mutation.event_type,
                 proposal.proposed_mutation.payload_json,
@@ -808,7 +763,6 @@ def validate_v2_resource_authority_state(
                     or getattr(authority, "policy_version", None)
                     != "actor-authority-policy.2"
                     or getattr(authority, "policy_digest", None)
-                    # ACTOR_AUTHORITY_V2_POLICY_DIGEST after the 2026-07-20 production-2 root rotation.
                     != "a4648e30df25bbb3b8a709ceb579ab5ea8cc2f292bfc1a5fbc02e3e34cbdf19f"
                     or getattr(authority, "policy_digest", None)
                     != operator.authority_policy_digest

@@ -1,13 +1,4 @@
-"""Structured-proposal adapter for the existing chat-model seam.
-
-The adapter is deliberately small at its public seam (``propose`` and
-``recover``) while it owns prompt framing, response extraction, route metadata
-and model identity.  It lets World v2 use the configured Flash/Thinking model
-without importing ``CompanionEngine`` or inheriting its legacy turn logic.
-"""
-
 from __future__ import annotations
-
 import asyncio
 from collections.abc import Awaitable
 from collections import OrderedDict
@@ -19,9 +10,7 @@ import json
 import logging
 from threading import Lock
 from typing import Any, Callable, Literal, NamedTuple, NoReturn, Protocol
-
 from pydantic import Field, ValidationError
-
 from companion_daemon.llm import (
     complete_with_timeout,
     model_call_scope,
@@ -34,7 +23,6 @@ from ..qq_face_render_catalog import (
     INBOUND_SURFACE_PROMPT_CLAUSE,
     INBOUND_SURFACE_PROMPT_CLAUSE_ZH,
 )
-
 from ..biographical_claim_authority import (
     biographical_coordinate_authorities,
 )
@@ -148,27 +136,10 @@ from ..recall_runtime import (
     recall_followup_evidence_json,
     verify_trusted_recall_trace,
 )
-
-
 SOURCE_REVIEW_CALL_TIMEOUT_SECONDS = 22.0
-
-
-class InventoryAvailabilityExhausted(Exception):
-    """Historical inventory-timeout marker. Inventory is no longer a model call."""
-
-
 logger = logging.getLogger(__name__)
 _REJECTED_ROLE_RAW_EXCERPT_CHARS = 800
-
-
 def rejected_role_payload_kwargs(raw: str, violation: object) -> dict[str, str]:
-    """Attach the refused payload onto a terminal technical failure.
-
-    Same-contract retry is disabled, so this evidence is the only way a
-    later reader can tell the host threw her words away rather than that she
-    chose silence.
-    """
-
     if not isinstance(raw, str) or not raw:
         return {}
     detail = str(violation).strip() or "role payload failed structural validation"
@@ -178,28 +149,13 @@ def rejected_role_payload_kwargs(raw: str, violation: object) -> dict[str, str]:
         "rejected_raw_hash": hashlib.sha256(raw.encode("utf-8")).hexdigest(),
         "rejected_raw_excerpt": raw[:_REJECTED_ROLE_RAW_EXCERPT_CHARS],
     }
-
 _SourceClosureReselectionFailureStage = Literal["candidate_inventory_incomplete",]
-
 _SEMANTIC_REVIEW_TIMEOUT_SECONDS = 3.5
-# The independent source-closure prompt is deliberately richer than the small
-# first-contact semantic checks above. Production samples include valid
-# report-relative verdicts at 10.30s, 10.65s, and 18.03s. A 22s cancellation
-# ceiling covers that measured tail without relaxing every secondary review;
-# the turn budget opens a distinct fixed validation phase before dispatch.
 _SOURCE_CLOSURE_REVIEW_TIMEOUT_SECONDS = SOURCE_REVIEW_CALL_TIMEOUT_SECONDS
 _MISSING_SOURCE_CLOSURE_REASON = "non_authoritative_diagnostic_omitted"
-# One corrective completion for a claim-bookkeeping near-miss: a repaired
-# genuine reply a few seconds late reads far more human than an instant
-# canned acknowledgement, but the wait stays bounded.
 _WORLD_CLAIM_REPAIR_TIMEOUT_SECONDS = 8.0
 _MAX_RECOVERY_CONTEXTS = 64
 _OPTIONAL_INVENTORY_CANCEL_GRACE_SECONDS = 0.1
-
-# Candidate-wide review may use exact values from these already-typed Context
-# projections.  This is a lane-level authority registry, not an utterance,
-# act-kind, object, or status classifier: the independent semantic reviewer
-# still decides what (if anything) each exact projection entails.
 _VISIBLE_PINNED_CONTEXT_AUTHORITIES: tuple[tuple[str, str], ...] = (
     (
         "relationship_slice",
@@ -210,8 +166,6 @@ _VISIBLE_PINNED_CONTEXT_AUTHORITIES: tuple[tuple[str, str], ...] = (
         "typed_interaction_act_projection_exact_value_only",
     ),
 )
-
-
 @dataclass(slots=True)
 class _CapturedAuthoredCandidate:
     purpose: str
@@ -226,7 +180,6 @@ class _CapturedAuthoredCandidate:
         "validation_rejected",
         "validation_unresolved",
     ] = "superseded"
-
     def audit(self) -> AuthoredCandidateInvocationAudit:
         return AuthoredCandidateInvocationAudit(
             purpose=self.purpose,
@@ -238,25 +191,18 @@ class _CapturedAuthoredCandidate:
             outcome=self.outcome,
             usage=self.usage,
         )
-
-
 @dataclass(slots=True)
 class _ProviderSubcallCapture:
     root_model_call_id: str
     attempts: list[ProviderSubcallAudit]
     authored_candidates: list[_CapturedAuthoredCandidate]
     ordinal: int = 0
-
     @property
     def current_author(self) -> _CapturedAuthoredCandidate:
         if not self.authored_candidates:
             raise RuntimeError("provider reviewer ran before an authored candidate was captured")
         return self.authored_candidates[-1]
-
-
 def _sanitized_provider_failure_code(error: BaseException) -> str:
-    """Keep only exception type and optional HTTP status, never provider text."""
-
     error_type = type(error).__name__[:32] or "ProviderError"
     response = getattr(error, "response", None)
     status_code = getattr(response, "status_code", None)
@@ -269,8 +215,6 @@ def _sanitized_provider_failure_code(error: BaseException) -> str:
     if isinstance(error, (TimeoutError, asyncio.TimeoutError, asyncio.CancelledError)):
         return "provider_timeout"
     return error_type
-
-
 def _capture_authored_candidate(
     *,
     identity: _ProviderInvocationIdentity,
@@ -280,8 +224,6 @@ def _capture_authored_candidate(
     purpose: str,
     usage: ModelUsageProvenance | None,
 ) -> None:
-    """Bind one returned author payload to the reviewer calls that follow it."""
-
     if not isinstance(raw, str):
         raise ValueError("authored provider result must be text")
     capture = _PROVIDER_SUBCALL_CAPTURE.get()
@@ -302,23 +244,15 @@ def _capture_authored_candidate(
     ):
         raise ValueError("authored provider invocation identity was reused")
     capture.authored_candidates.append(candidate)
-
-
 def _mark_current_author_validation_rejected() -> None:
     capture = _PROVIDER_SUBCALL_CAPTURE.get()
     if capture is not None:
         capture.current_author.outcome = "validation_rejected"
-
-
 def _mark_current_author_validation_unresolved() -> None:
     capture = _PROVIDER_SUBCALL_CAPTURE.get()
     if capture is not None and capture.current_author.outcome == "superseded":
         capture.current_author.outcome = "validation_unresolved"
-
-
 _NESTED_AUTHORED_SUBCALL_PURPOSES = frozenset({"validation_reselection", "recall_followup"})
-
-
 def _capture_failed_authored_subcall(
     *,
     identity: _ProviderInvocationIdentity | None,
@@ -328,8 +262,6 @@ def _capture_failed_authored_subcall(
     model_version: str,
     error: BaseException,
 ) -> None:
-    """Record a nested role request even when no response bytes returned."""
-
     capture = _PROVIDER_SUBCALL_CAPTURE.get()
     if capture is None or identity is None:
         return
@@ -365,8 +297,6 @@ def _capture_failed_authored_subcall(
             failure_code=_sanitized_provider_failure_code(error),
         )
     )
-
-
 def _latest_failed_authored_subcall(
     capture: _ProviderSubcallCapture,
 ) -> ProviderSubcallAudit | None:
@@ -379,8 +309,6 @@ def _latest_failed_authored_subcall(
         ),
         None,
     )
-
-
 def _finalize_provider_capture(
     capture: _ProviderSubcallCapture,
     *,
@@ -391,8 +319,6 @@ def _finalize_provider_capture(
     tuple[AuthoredCandidateInvocationAudit, ...],
     tuple[ProviderSubcallAudit, ...],
 ]:
-    """Close a batch only when every reviewer has a persisted author owner."""
-
     author_ids = tuple(candidate.model_call_id for candidate in capture.authored_candidates)
     if author_ids.count(owner_model_call_id) != 1:
         raise ValueError("final authored provider invocation was not captured exactly once")
@@ -418,25 +344,11 @@ def _finalize_provider_capture(
     if len(all_call_ids) != len(set(all_call_ids)):
         raise ValueError("captured provider invocation identities are not unique")
     return authored_candidates, attempts
-
-
 _PROVIDER_SUBCALL_CAPTURE: ContextVar[_ProviderSubcallCapture | None] = ContextVar(
     "world_v2_provider_subcall_capture",
     default=None,
 )
-
-
 class _ProviderSubcallAuditCapture(AbstractContextManager["_ProviderSubcallAuditCapture"]):
-    """Bind nested provider calls to one already-authored semantic result.
-
-    Most expression paths open their capture before calling the role author and
-    therefore learn the owner identity from ``_capture_authored_candidate``.
-    A streamed tail is different: its semantic result is derived from an
-    already-running physical request, then opens independent source reviewers.
-    This scope seeds that known semantic owner without pretending the reviewer
-    was part of the physical stream or fabricating another author invocation.
-    """
-
     def __init__(
         self,
         *,
@@ -463,7 +375,6 @@ class _ProviderSubcallAuditCapture(AbstractContextManager["_ProviderSubcallAudit
         self._owner_model_id = owner_model_id
         self._owner_model_version = owner_model_version
         self._purpose = purpose
-
     def __enter__(self) -> "_ProviderSubcallAuditCapture":
         if self._token is not None:
             raise RuntimeError("provider subcall audit capture cannot be entered twice")
@@ -475,8 +386,6 @@ class _ProviderSubcallAuditCapture(AbstractContextManager["_ProviderSubcallAudit
                 model_id=self._owner_model_id,
                 model_version=self._owner_model_version,
                 purpose=self._purpose,
-                # The owner's physical-stream usage belongs to its physical
-                # audit. Only nested reviewer usage is returned by this scope.
                 usage=None,
             )
         except BaseException:
@@ -484,31 +393,23 @@ class _ProviderSubcallAuditCapture(AbstractContextManager["_ProviderSubcallAudit
             self._token = None
             raise
         return self
-
     def finalize(
         self,
         *,
         additional_attempts: tuple[ProviderSubcallAudit, ...] = (),
     ) -> tuple[ProviderSubcallAudit, ...]:
-        """Return exact nested calls, excluding the already-owned author."""
-
         _authored, attempts = _finalize_provider_capture(
             self._capture,
             owner_model_call_id=self._owner_model_call_id,
             attempts=(*additional_attempts, *self._capture.attempts),
         )
         return attempts
-
     def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:
         del exc_type, exc, traceback
         if self._token is None:
             return
         _PROVIDER_SUBCALL_CAPTURE.reset(self._token)
         self._token = None
-
-
-
-
 def _trace_source_closure_rejection(
     *,
     stage: SourceClosureTraceStage,
@@ -516,8 +417,6 @@ def _trace_source_closure_rejection(
     review: Any,
     prior_correction: dict[str, str] | None = None,
 ) -> None:
-    """Expose only rejected visible output to an explicitly enabled audit."""
-
     prior_kind: Literal["private_turn_state", "recall_choice"] | None = None
     if prior_correction is not None:
         candidate_kind = prior_correction.get("kind")
@@ -543,13 +442,9 @@ def _trace_source_closure_rejection(
             prior_correction.get("field_path") if prior_correction is not None else None
         ),
     )
-
-
 def _sanitized_prior_correction(
     violation: object,
 ) -> dict[str, str] | None:
-    """Return only stable schema coordinates, never rejected private-state bytes."""
-
     if isinstance(violation, PrivateTurnStateValidationError):
         return {
             "kind": "private_turn_state",
@@ -563,8 +458,6 @@ def _sanitized_prior_correction(
             "field_path": violation.field_path[:256],
         }
     return None
-
-
 def _recovery_context_key(request: ModelInput) -> tuple[str, str, str, int, int, int]:
     trigger = request.trigger_message
     payload_hash = trigger.event_payload_hash if trigger is not None else request.capsule_id
@@ -576,44 +469,26 @@ def _recovery_context_key(request: ModelInput) -> tuple[str, str, str, int, int,
         request.evaluated_deliberation_revision,
         request.evaluated_ledger_sequence,
     )
-
-
 @dataclass(frozen=True, slots=True)
 class _SourceClosureRecoveryFailure:
-    """Attempt-local categorical diagnosis for the existing backup author.
-
-    The rejected prose is deliberately absent.  Feeding it to another author
-    anchored the replacement on the invented occurrence even when the payload
-    labelled that prose untrusted.
-    """
-
     stage: str
     rejected_candidate_sha256: str
     unsupported_claim_indexes: tuple[int, ...]
     visible_text_failures: tuple[str, ...]
     private_turn_state_failures: tuple[str, ...]
     pinned_context_hash: str
-
-
 @dataclass(frozen=True, slots=True)
 class _ExpressionRecoveryContext:
-    """Pinned attention material carried only to this attempt's recovery author."""
-
     model_content_json: str
     recall_trace: TrustedRecallTrace | None
     prefetch_trace: TrustedRecallTrace | None
     source_closure_failure: _SourceClosureRecoveryFailure | None = None
-
-
 class _ExpressionRecoveryContextStore:
-    """Bounded process-local bridge between primary and configured recovery roles."""
-
     def __init__(self) -> None:
         self._items: OrderedDict[
             tuple[str, str, str, int, int, int],
             _ExpressionRecoveryContext,
         ] = OrderedDict()
-
     def publish(
         self,
         request: ModelInput,
@@ -633,7 +508,6 @@ class _ExpressionRecoveryContextStore:
         )
         while len(self._items) > _MAX_RECOVERY_CONTEXTS:
             self._items.popitem(last=False)
-
     def publish_source_closure_failure(
         self,
         request: ModelInput,
@@ -644,8 +518,6 @@ class _ExpressionRecoveryContextStore:
         recall_trace: TrustedRecallTrace | None,
         prefetch_trace: TrustedRecallTrace | None,
     ) -> None:
-        """Carry only a candidate identity and categorical hard-boundary result."""
-
         key = _recovery_context_key(request)
         previous = self._items.get(key)
         effective_recall = (
@@ -681,26 +553,15 @@ class _ExpressionRecoveryContextStore:
         )
         while len(self._items) > _MAX_RECOVERY_CONTEXTS:
             self._items.popitem(last=False)
-
     def get(self, request: ModelInput) -> _ExpressionRecoveryContext | None:
         key = _recovery_context_key(request)
         value = self._items.get(key)
         if value is not None:
             self._items.move_to_end(key)
         return value
-
     def discard(self, request: ModelInput) -> None:
         self._items.pop(_recovery_context_key(request), None)
-
-
 def expression_draft_shape_contract(*, include_world_claims: bool = True) -> str:
-    """Describe executable JSON fields in the language she writes in.
-
-    Field names and enum values stay English because they are literal JSON.
-    Everything addressed to her is Chinese. English fragments that remain are
-    neutrality / source-closure anchors other tests grep for.
-    """
-
     contract = (
         "ExpressionDraft 的 JSON 字段契约：private_turn_state 必填，里面是 "
         "contract=private-turn-state.1、一条不超过 140 字的 inner_state_summary"
@@ -775,64 +636,12 @@ def expression_draft_shape_contract(*, include_world_claims: bool = True) -> str
         "那是回放遗留输入，不是你可以新写的 scope。"
         "每一条你写的 world_claim 都需要一个或多个匹配的钉住 source refs。"
     )
-
-
-def claim_repair_instruction(violation: str, *, shape_line: str | None = None) -> str:
-    """Corrective prompt for a world-claim bookkeeping near-miss.
-
-    The exact violation is quoted so the model fixes the offending clause
-    instead of guessing which part of the reply was classified as an
-    occurrence.  ``shape_line`` lets the paired cognition pass request its
-    two-key wrapper without duplicating the claim contract text.
-    """
-
-    shape = shape_line or "one corrected JSON object of the same shape"
-    return (
-        "Your draft failed world-claim validation with this exact violation: "
-        f"{violation[:640]}\n"
-        f"Return {shape} with the visible reply "
-        "preserved as closely as honesty allows, fixing only the problem: the claim "
-        "field is named source_refs; grounded scopes (current_world, past_world, "
-        "counterpart_history, shared_history, factual stable_identity) require source_refs "
-        "copied verbatim from a matching Context item. counterpart_history claims about the "
-        "other person cite recent_dialogue or relevant_facts item refs; deployment identity "
-        "history is not current counterpart authority. Direct semantic uptake of the exact "
-        "current counterpart report does not need a world_claim or an attribution phrase; its "
-        "turn evidence remains report-only, so do not add or change a subject, time, occurrence, "
-        "status, or detail. shared_history claims cite recent_dialogue or recent_experiences "
-        "item refs, or an identity source explicitly labeled shared_history; "
-        "current_world/past_world cite "
-        "current_situation, world_life, or recent_experiences item refs; "
-        "stable_identity cites character_core item refs or an identity source explicitly "
-        "labeled stable_identity. A reviewed biographical_context parent ref is attention-only; "
-        "its age, academic phase, season, residence and active-arc readings are pinned-time "
-        "current_world facts and must cite the matching field-level ref listed under "
-        "biographical_coordinate_authority. Such a coordinate proves only its listed value, "
-        "not an unlisted activity or occurrence. If no Context item backs an "
-        "asserted occurrence, rephrase that exact offending clause so it no longer "
-        "asserts the occurrence. Present subjective inner-life statements, genuinely unsettled "
-        "conjectures, and ordinary world-unbound background or phenomenological generalizations "
-        "use no world_claim item; the legacy subjective_or_hypothetical scope is not authorable. "
-        "Do not invent refs."
-    )
-
-
 def shape_repair_instruction(
     violation: str,
     *,
     shape_line: str | None = None,
     companion_life_authority_availability: dict[str, object] | None = None,
 ) -> str:
-    """Corrective prompt for a non-claim structural draft violation.
-
-    Covers the measured rejection classes that arrive attached to an
-    ExpressionDraft: field/beat shape, the bounded later contract,
-    timing_choice values, and malformed JSON wrappers.  The invalid draft is
-    not presumed semantically sound: asking the role model to preserve it made
-    unsupported premises survive the shape repair and consume the only later
-    source-closure correction.
-    """
-
     shape = shape_line or "one corrected JSON object of the same shape"
     task = (
         "Your draft failed structural validation with this exact violation: "
@@ -873,98 +682,24 @@ def shape_repair_instruction(
         ensure_ascii=False,
         separators=(",", ":"),
     )
-
-
-
-
 def is_private_turn_state_violation(violation: object) -> bool:
-    """Recognize only structural failures at the turn-local causal boundary."""
-
     if isinstance(violation, PrivateTurnStateValidationError):
         return True
     normalized = str(violation).lower()
     return "private turn state" in normalized or "private_turn_state" in normalized
-
-
 class RecallChoiceValidationError(ValueError):
-    """A stable, non-content-bearing failure at the Recall choice boundary."""
-
     def __init__(self, *, code: str, field_path: str) -> None:
         self.code = code
         self.field_path = field_path
         super().__init__(f"recall choice validation failed code={self.code} path={self.field_path}")
-
-
 def is_recall_choice_violation(violation: object) -> bool:
-    """Recognize only the sanitized Recall request contract error."""
-
     return isinstance(violation, RecallChoiceValidationError)
-
-
-def recall_choice_reselection_instruction(
-    violation: RecallChoiceValidationError,
-    *,
-    shape_line: str | None = None,
-) -> str:
-    """Ask for one final role choice without returning rejected Recall bytes."""
-
-    shape = shape_line or "one complete final ExpressionDraft JSON object"
-    return (
-        "Your recall choice failed its structural contract with this exact sanitized error: "
-        f"{violation}\n"
-        f"Return {shape} from the same pinned Context without requesting another recall. "
-        "The rejected Recall payload and any rejected visible draft are not supplied and must "
-        "not be reconstructed or preserved. This is only a capability/schema correction; it "
-        "does not choose whether you speak, your motive, tone, timing, questions, silence, "
-        "message count, cadence, stance, or wording. Choose the complete final expression "
-        "yourself within the installed capabilities and factual source boundary. "
-        + expression_draft_shape_contract()
-        + " Return raw JSON only, never Markdown fences or commentary."
-    )
-
-
-def private_turn_state_reselection_instruction(
-    violation: str,
-    *,
-    shape_line: str | None = None,
-) -> str:
-    """Ask the role model to choose the expression again from its own state.
-
-    A missing or invalid private state is not metadata that local code may
-    staple onto an already chosen reply. The corrective completion therefore
-    replaces the complete expression while staying inside the same pinned
-    Context and authority boundaries. JSON object member order is transport
-    serialization and is not treated as causal evidence.
-    """
-
-    shape = shape_line or "one complete replacement ExpressionDraft JSON object"
-    return (
-        "Your draft failed the private-turn-state causal contract with this exact violation: "
-        f"{violation[:640]}\n"
-        f"Reconsider the private state and the complete expression from the same pinned Context. "
-        f"Return {shape}. The expression_draft must include private_turn_state, containing one "
-        "concise inner_state_summary and only attended_source_refs that "
-        "actually appear in that pinned Context. Those refs record what you noticed, not "
-        "authority for a World fact; any external material in this turn-local audit state "
-        "still cannot authorize visible or durable output. Subjective feelings, desires, "
-        "associations, uncertainty, and imagination belong to you. This is a short decision "
-        "state, not hidden "
-        "chain-of-thought, a checklist, a motive category, or a reply-mode label. Choose timing, "
-        "silence, beats, questions, stance, and wording again from that state; do not treat the "
-        "previous visible reply as a constraint or append a post-hoc justification to it. "
-        + expression_draft_shape_contract()
-        + " Return raw JSON only, never Markdown fences or commentary."
-    )
-
-
 async def _bounded_review_call(
     reviewer: ChatCompletionModel,
     messages: list[dict[str, str]],
     *,
     temperature: float,
 ) -> str:
-    """Keep secondary semantic reviews from becoming a hidden second turn."""
-
     complete_json = getattr(reviewer, "complete_json", None)
     call = (
         complete_json(messages, temperature=temperature)
@@ -972,21 +707,11 @@ async def _bounded_review_call(
         else reviewer.complete(messages, temperature=temperature)
     )
     return await asyncio.wait_for(call, timeout=_SEMANTIC_REVIEW_TIMEOUT_SECONDS)
-
-
-
-
-
-
-
-
 def _normalize_source_review_attempt_failure_code(
     value: object,
     *,
     outcome: str,
 ) -> str | None:
-    """Collapse an untrusted leaf diagnostic to installed audit vocabulary."""
-
     if outcome == "winner":
         return None
     if outcome == "timeout":
@@ -1006,15 +731,7 @@ def _normalize_source_review_attempt_failure_code(
         if len(status) == 3 and status.isdigit() and 100 <= int(status) <= 599:
             return f"provider_http_{status}"
     return "provider_exception"
-
-
-
-
-
-
 class ValidationReselectionResult(NamedTuple):
-    """Corrected provider bytes plus usage from that exact corrective call."""
-
     raw: str
     usage: ModelUsageProvenance | None
     corrective_used: bool
@@ -1023,13 +740,9 @@ class ValidationReselectionResult(NamedTuple):
     winning_model_id: str | None = None
     source_closure_lane_used: bool = False
     episode_disposition: str | None = None
-
-
 class _ProviderInvocationIdentity(NamedTuple):
     model_call_id: str
     request_hash: str
-
-
 def _stream_unit_identity(
     provider_identity: _ProviderInvocationIdentity,
     part: Literal["head", "tail"],
@@ -1044,8 +757,6 @@ def _stream_unit_identity(
         ),
         request_hash=provider_identity.request_hash,
     )
-
-
 def _provider_invocation_identity(
     *,
     parent_call_id: str,
@@ -1057,8 +768,6 @@ def _provider_invocation_identity(
     tool_contract_identity: dict[str, str] | None = None,
     reference_bindings: dict | None = None,
 ) -> _ProviderInvocationIdentity:
-    """Bind one adapter sub-call to the exact payload supplied to its provider."""
-
     request_hash = provider_invocation_request_hash(
         messages=messages,
         temperature=temperature,
@@ -1083,16 +792,8 @@ def _provider_invocation_identity(
         ),
         request_hash=request_hash,
     )
-
-
-
-
-
-
 class SameContractRetryForbidden(RuntimeError):
     """Illegal output is a technical failure; the same contract is not asked again."""
-
-
 async def complete_bounded_validation_reselection(
     *,
     model: ChatCompletionModel,
@@ -1113,8 +814,6 @@ async def complete_bounded_validation_reselection(
     unwrap_tool_result: Callable[[str], str] | None = None,
     tool_contract_payload: dict[str, object] | None = None,
 ) -> ValidationReselectionResult:
-    """Same-contract correction is disabled; illegal output discards the opportunity."""
-
     del (
         model,
         messages,
@@ -1137,46 +836,24 @@ async def complete_bounded_validation_reselection(
     raise SameContractRetryForbidden(
         "same-contract validation reselection is disabled; discard the opportunity"
     )
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
-
-
 _UnclosedCandidateSemanticRole = Literal[
     "source_bearing_private_episode",
     "embedded_external_proposition",
     "standalone_external_proposition",
 ]
-
-
 class _UnclosedSemanticRoleCount(FrozenModel):
-    """Sanitized semantic shape of rejected prose, without replaying the prose."""
-
     semantic_role: _UnclosedCandidateSemanticRole
     count: int = Field(ge=1, le=32)
-
-
 _UNCLOSED_SEMANTIC_ROLE_ORDER: tuple[_UnclosedCandidateSemanticRole, ...] = (
     "source_bearing_private_episode",
     "embedded_external_proposition",
     "standalone_external_proposition",
 )
-
-
-
-
 class _ContextualClaimSupportReview(FrozenModel):
-    """Independent semantic closure verdict at effect-bearing seams.
-
-    Claim indexes and visible prose can authorize durable or user-visible
-    effects, so findings there are blocking. The same-turn private state is
-    not part of this hard-review input because it cannot authorize a
-    TypedChange, Action, Memory, or the next Context.
-    """
-
     decision: Literal["supported", "unsupported"]
     unsupported_claim_indexes: tuple[int, ...] = Field(default=(), max_length=8)
     visible_text_failures: tuple[_SourceClosureFailureCategory, ...] = Field(
@@ -1195,9 +872,6 @@ class _ContextualClaimSupportReview(FrozenModel):
         default=(),
         max_length=16,
     )
-    # Present only after the bounded report-relative stage retained one or
-    # more propositions. They identify an epistemic distortion for the same
-    # role's complete rechoice; they do not suggest replacement wording.
     semantic_failure_dimensions: tuple[_SourceClosureFailureDimension, ...] = Field(
         default=(),
         max_length=7,
@@ -1207,7 +881,6 @@ class _ContextualClaimSupportReview(FrozenModel):
         max_length=3,
     )
     brief_reason: str = Field(min_length=1, max_length=240)
-
     @property
     def unsupported_boundaries(
         self,
@@ -1216,11 +889,7 @@ class _ContextualClaimSupportReview(FrozenModel):
         if self.visible_text_failures:
             boundaries.append("visible_text")
         return tuple(boundaries)
-
-
 class _SourceClosureReviewWire(FrozenModel):
-    """Small provider wire; the decision is derived from negative categories."""
-
     ci: tuple[int, ...] = Field(max_length=8)
     v: tuple[_SourceClosureFailureCategory, ...] = Field(max_length=4)
     p: tuple[_SourceClosureFailureCategory, ...] = Field(max_length=4)
@@ -1233,94 +902,25 @@ class _SourceClosureReviewWire(FrozenModel):
         min_length=1,
         max_length=240,
     )
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 class _AuthoredExpressionDraftShapeError(ValueError):
-    """Stable field-only failure for provider wires that invoked local defaults."""
-
     code = "authored_draft_missing_explicit_fields"
-
     def __init__(self, fields: tuple[str, ...]) -> None:
         self.fields = fields
         super().__init__("authored ExpressionDraft is missing explicit fields: " + ",".join(fields))
-
-
 def is_authored_expression_draft_shape_violation(error: object) -> bool:
-    """Identify the provider-omission boundary without inspecting prose."""
-
     return isinstance(error, _AuthoredExpressionDraftShapeError)
-
-
-
-
 class SourceClosureReviewResult(NamedTuple):
-    """One semantic source verdict plus usage from its exact provider request."""
-
     review: _ContextualClaimSupportReview | None
     usage: ModelUsageProvenance | None
-    # Attempt-scoped: true once the optional narrow stage was dispatched,
-    # including a terminal technical failure that conservatively retained the
-    # primary verdict. Callers use it only to prevent recursive adjudication.
     report_relative_adjudication_used: bool = False
-    # True only after a current exhaustive visible-authority contract has
-    # closed every source-relevant visible proposition.
     visible_authority_exhaustive: bool = False
-    # A V5 completeness authority may reject the whole candidate without
-    # claiming that its inventory was exhaustive. This terminal negative
-    # authority prevents a redundant legacy full review from spending the
-    # character's one reselection window.
     visible_authority_terminal_rejection: bool = False
-
-
-
-
 class _SourceClosureReviewMaterial(NamedTuple):
-    """One parsed draft and the evidence packet shared by review and appeal."""
-
     draft: ExpressionDraft
     visible_text: str
     source_evidence: dict[str, object] | None
     typed_recent_dialogue_proof: tuple["_TypedRecentDialogueProof", ...]
-
-
 class _TypedRecentDialogueProof(FrozenModel):
-    """One bounded dialogue authority copied from the same pinned Context."""
-
     dialogue_ref: str = Field(min_length=1)
     speaker: Literal["counterpart", "companion"]
     speaker_ref: str = Field(min_length=1)
@@ -1332,11 +932,7 @@ class _TypedRecentDialogueProof(FrozenModel):
         "counterpart_report_record_only",
         "companion_delivered_expression_record_only",
     ]
-
-
 def _context_item_source_refs(item: dict[str, object]) -> frozenset[str]:
-    """Mirror the provider-visible source tokens accepted for one Context item."""
-
     refs = {
         value
         for field in ("item_ref", "source_ref", "source_hash", "value_hash")
@@ -1359,20 +955,11 @@ def _context_item_source_refs(item: dict[str, object]) -> frozenset[str]:
             if isinstance(binding, dict) and isinstance(binding.get("ref"), str) and binding["ref"]
         )
     return frozenset(refs)
-
-
 def _typed_recent_dialogue_proof(
     *,
     request: ModelInput,
     visible_context_json: str,
 ) -> tuple[_TypedRecentDialogueProof, ...]:
-    """Select only speaker- and delivery-verified dialogue records.
-
-    This is a deterministic authority projection, not a semantic classifier.
-    The bounded reviewer still decides whether an authored proposition is
-    entailed. The host only controls which immutable records may participate.
-    """
-
     trigger = request.trigger_message
     if trigger is None:
         return ()
@@ -1392,7 +979,6 @@ def _typed_recent_dialogue_proof(
     raw_items = recent_dialogue.get("items")
     if not isinstance(raw_items, list):
         return ()
-
     current_report_refs = current_counterpart_report_source_refs(
         context=context,
         request=request,
@@ -1443,10 +1029,6 @@ def _typed_recent_dialogue_proof(
             )
         )
         seen_dialogue_refs.add(dialogue.dialogue_id)
-
-    # The Context compiler already bounds recent dialogue. Keep this hard cap
-    # here as defense in depth and order the packet by its replay-safe ledger
-    # sequence so returned multi-record proofs have one mechanical chronology.
     return tuple(
         sorted(
             proofs,
@@ -1457,18 +1039,12 @@ def _typed_recent_dialogue_proof(
             ),
         )[-16:]
     )
-
-
 def _source_closure_lane_authority(lane: str) -> str | None:
-    """Make two non-World evidence lanes explicit to the semantic reviewer."""
-
     if lane == "pinned_time":
         return "private_attention_exact_time_only_not_world_claim"
     if lane == "advisories":
         return "non_authoritative_advisory_not_external_fact"
     return None
-
-
 def _source_closure_item_authority(
     lane: str,
     item: dict[str, object],
@@ -1511,22 +1087,16 @@ def _source_closure_item_authority(
                 return None
             return "companion_expression_record"
     return None
-
-
 def _identity_source_material(
     identity: CompanionIdentityFrame,
     *,
     scope: str,
 ) -> dict[str, object]:
-    """Return the exact semantic material hashed into one identity source."""
-
     if scope == "stable_identity":
         return companion_identity_source_material(identity, scope="stable_identity")
     if scope == "shared_history":
         return companion_identity_source_material(identity, scope="shared_history")
     raise ValueError(f"unsupported identity source scope: {scope}")
-
-
 def _source_closure_evidence(
     *,
     request: ModelInput,
@@ -1535,33 +1105,15 @@ def _source_closure_evidence(
     identity_frame: CompanionIdentityFrame | None,
     include_visible_authorities: bool = False,
 ) -> dict[str, object]:
-    """Select complete evidence for effect-bearing refs the draft used.
-
-    Unrelated Context is unnecessary for detecting an undeclared factual
-    clause: an externally checkable visible clause is invalid until the draft
-    declares it regardless of whether an unreferenced source might support it.
-    Declared claims need their exact cited material, so every referenced token
-    is resolved here or review fails closed before a provider call. The
-    turn-local private state has no effect authority and is intentionally
-    absent from this hard-review packet. Acceptance still uses the full
-    immutable Capsule. Candidate-wide Coverage may additionally receive the
-    exact stable-identity and registered typed-projection authorities already
-    pinned into the visible turn. That lets the semantic authority close
-    natural visible facts without turning absence of a ``world_claim`` into
-    absence of evidence; the claim-only reviewer keeps the narrower default.
-    """
-
     try:
         context = json.loads(visible_context_json)
     except (TypeError, json.JSONDecodeError) as exc:
         raise ValueError("source-closure evidence requires visible Context JSON") from exc
     if not isinstance(context, dict):
         raise ValueError("source-closure evidence requires a visible Context object")
-
     required_refs = {source_ref for claim in draft.world_claims for source_ref in claim.source_refs}
     unresolved = set(required_refs)
     entries: list[dict[str, object]] = []
-
     trigger = request.trigger_message
     raw_companion_actor_ref = context.get("actor_ref")
     companion_actor_ref = (
@@ -1635,7 +1187,6 @@ def _source_closure_evidence(
             }
         )
         unresolved.difference_update(trigger_refs)
-
     if identity_frame is not None:
         for scope, source_ref in companion_identity_source_refs(identity_frame).items():
             if source_ref not in unresolved:
@@ -1652,7 +1203,6 @@ def _source_closure_evidence(
                 }
             )
             unresolved.remove(source_ref)
-
     coordinate_authorities = {
         item.source_ref: item for item in biographical_coordinate_authorities(context)
     }
@@ -1669,7 +1219,6 @@ def _source_closure_evidence(
             }
         )
         unresolved.remove(source_ref)
-
     slices = context.get("slices")
     if isinstance(slices, dict):
         for lane, raw_slice in slices.items():
@@ -1732,11 +1281,6 @@ def _source_closure_evidence(
                     }
                 )
                 unresolved.difference_update(refs)
-
-    # Trigger evidence carries only immutable reference metadata in ModelInput.
-    # Prefer a selected Context item that binds the same event ref, because
-    # that item carries the semantic value the reviewer needs. Metadata is a
-    # last-resort resolution only when no provider-visible semantic item exists.
     for evidence in request.trigger_evidence:
         if evidence.ref_id not in unresolved:
             continue
@@ -1749,13 +1293,11 @@ def _source_closure_evidence(
             }
         )
         unresolved.remove(evidence.ref_id)
-
     if unresolved:
         raise ValueError(
             "source-closure evidence could not resolve referenced source refs: "
             + ",".join(sorted(unresolved))
         )
-
     if include_visible_authorities:
         represented_refs = {
             source_ref
@@ -1805,7 +1347,6 @@ def _source_closure_evidence(
                         }
                     )
                     represented_refs.update(refs)
-
     subjects: dict[str, object] = {}
     actor_ref = context.get("actor_ref")
     if isinstance(actor_ref, str):
@@ -1830,15 +1371,11 @@ def _source_closure_evidence(
     if isinstance(logical_time, str):
         result["logical_time"] = logical_time
     return result
-
-
 def _parse_contextual_claim_support_review(
     raw: str,
     *,
     require_visible_findings: bool = False,
 ) -> _ContextualClaimSupportReview:
-    """Parse the small negative-category wire and derive its decision."""
-
     value = _parse_json_object(raw)
     if any(field not in value for field in ("ci", "v", "p")):
         raise ValueError("source-closure review requires ci, v, and p")
@@ -1859,11 +1396,6 @@ def _parse_contextual_claim_support_review(
         raise ValueError("source-closure review returned duplicate visible-text failures")
     if len(wire.p) != len(set(wire.p)):
         raise ValueError("source-closure review returned duplicate private-state failures")
-    # ``p`` belonged to the old mixed private/visible reviewer. The hard
-    # reviewer no longer receives private state, so a provider that still
-    # emits this legacy coordinate can only be pointing at supplied visible
-    # material. Normalize it into ``v`` instead of either leaking the visible
-    # claim or reviving private-state false positives.
     visible_failures = tuple(dict.fromkeys((*wire.v, *wire.p)))
     if require_visible_findings:
         accused_categories = frozenset(visible_failures)
@@ -1889,24 +1421,6 @@ def _parse_contextual_claim_support_review(
         visible_findings=wire.visible_findings,
         brief_reason=wire.r,
     )
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 def _prepare_source_closure_review_material(
     *,
     request: ModelInput,
@@ -1917,17 +1431,11 @@ def _prepare_source_closure_review_material(
     include_visible_authorities: bool = False,
     effect_bearing_only: bool = False,
 ) -> _SourceClosureReviewMaterial:
-    """Build the identical, fail-closed truth packet for review and appeal."""
-
     value = _parse_json_object(raw)
     wrapped = value.get("expression_draft")
     if set(value) == {"expression_draft"} and isinstance(wrapped, dict):
         value = wrapped
     if effect_bearing_only:
-        # A malformed/misordered private state must not hide an independently
-        # parseable visible effect from the factual-authority gate.  This copy
-        # is review-only: it can neither be materialized nor accepted, and no
-        # effect-bearing field is removed or rewritten here.
         value = {key: item for key, item in value.items() if key != "private_turn_state"}
     identity_source_refs = (
         frozenset(companion_identity_source_refs(identity_frame).values())
@@ -1971,8 +1479,6 @@ def _prepare_source_closure_review_material(
             visible_context_json=visible_context_json,
         )
     except (TypeError, ValueError) as exc:
-        # Evidence resolution is a reviewer-boundary technical failure, never
-        # an authored decision or an invitation to regenerate role behavior.
         raise ValidationTechnicalFailure("source_review_exception") from exc
     return _SourceClosureReviewMaterial(
         draft=draft,
@@ -1980,8 +1486,6 @@ def _prepare_source_closure_review_material(
         source_evidence=source_evidence,
         typed_recent_dialogue_proof=typed_recent_dialogue_proof,
     )
-
-
 def _known_capsule_source_refs(source_evidence: dict[str, object]) -> frozenset[str]:
     rows = compact_source_reference_table(source_evidence)
     entries = source_evidence.get("entries", ())
@@ -2013,8 +1517,6 @@ def _known_capsule_source_refs(source_evidence: dict[str, object]) -> frozenset[
             if isinstance(ref, str) and ref and ref not in attention_only
         )
     return frozenset(known)
-
-
 async def _deterministic_declared_claim_review(
     *,
     request: ModelInput,
@@ -2024,8 +1526,6 @@ async def _deterministic_declared_claim_review(
     source_ref_aliases: SourceRefAliasTable | None = None,
     effect_bearing_only: bool = False,
 ) -> SourceClosureReviewResult:
-    """Fail-closed on declared claims that cite unknown capsule refs. No model."""
-
     material = _prepare_source_closure_review_material(
         request=request,
         raw=raw,
@@ -2052,8 +1552,6 @@ async def _deterministic_declared_claim_review(
         ),
         usage=None,
     )
-
-
 async def review_expression_source_closure(
     *,
     reviewer: ChatCompletionModel,
@@ -2068,8 +1566,6 @@ async def review_expression_source_closure(
     effect_bearing_only: bool = False,
     candidate_inventory_decomposition: (_CandidateExternalPropositionInventory | None) = None,
 ) -> SourceClosureReviewResult:
-    """Deterministic declared-claim check against known capsule refs. No model."""
-
     del (
         reviewer,
         report_relative_reviewer,
@@ -2085,67 +1581,6 @@ async def review_expression_source_closure(
         source_ref_aliases=source_ref_aliases,
         effect_bearing_only=effect_bearing_only,
     )
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 async def review_expression_with_candidate_external_coverage(
     *,
     reviewer: ChatCompletionModel,
@@ -2160,8 +1595,6 @@ async def review_expression_with_candidate_external_coverage(
     effect_bearing_only: bool = False,
     review_claim_free_candidates: bool = False,
 ) -> SourceClosureReviewResult:
-    """Deterministic declared-claim check. One-shot: no second model."""
-
     del (
         reviewer,
         inventory_model,
@@ -2177,12 +1610,6 @@ async def review_expression_with_candidate_external_coverage(
         source_ref_aliases=source_ref_aliases,
         effect_bearing_only=effect_bearing_only,
     )
-
-
-
-
-
-
 async def review_expression_source_closure_appeal(
     *,
     reviewer: ChatCompletionModel,
@@ -2193,8 +1620,6 @@ async def review_expression_source_closure_appeal(
     model_visible_context_json: str | None = None,
     source_ref_aliases: SourceRefAliasTable | None = None,
 ) -> SourceClosureReviewResult:
-    """Deterministic declared-claim check. Appeal is not a second model call."""
-
     del reviewer, disputed_review
     return await _deterministic_declared_claim_review(
         request=request,
@@ -2203,8 +1628,6 @@ async def review_expression_source_closure_appeal(
         model_visible_context_json=model_visible_context_json,
         source_ref_aliases=source_ref_aliases,
     )
-
-
 def source_closure_violation(review: _ContextualClaimSupportReview) -> str:
     return (
         "semantic source closure rejected: "
@@ -2215,209 +1638,20 @@ def source_closure_violation(review: _ContextualClaimSupportReview) -> str:
         "private_turn_state_is_non_authoritative_shadow; "
         f"reason_hash={hashlib.sha256(review.brief_reason.encode()).hexdigest()[:16]}"
     )
-
-
-def source_closure_reselection_instruction(
-    review: _ContextualClaimSupportReview,
-    *,
-    shape_line: str | None = None,
-) -> str:
-    """Give the same role model categorical truth feedback for one rechoice."""
-
-    shape = shape_line or "one complete replacement ExpressionDraft JSON object"
-    feedback = json.dumps(
-        {
-            "ci": list(review.unsupported_claim_indexes),
-            "v": list(review.visible_text_failures),
-            "p": [],
-        },
-        ensure_ascii=False,
-        separators=(",", ":"),
-    )
-    single_report_scope = json.dumps(
-        single_report_epistemic_scope_boundary(),
-        ensure_ascii=False,
-        separators=(",", ":"),
-    )
-    return (
-        "A candidate identified separately by SHA-256 failed the factual-authority "
-        f"boundary with these exact categorical coordinates:\n{feedback}\n"
-        "Reconsider the complete private state and expression from the same pinned Context; "
-        f"return {shape}. The feedback is a truth boundary only: it does not choose your motive, "
-        "timing, silence, stance, questions, message count, cadence, or wording. Choose all of "
-        "those again instead of preserving or locally patching the rejected wording. You are not "
-        "required to answer or satisfy the request: now, later, and silent remain equally valid "
-        "character choices under the ordinary ExpressionDraft contract. Before returning, perform "
-        "the envelope's final_source_self_check against only this same pinned Context; answer "
-        "pressure cannot substitute for source authority. Your "
-        "present feelings, thoughts, uncertainty, memory accessibility, self-evaluation, "
-        "associations, conversational intention, and immediate retrospective continuity of "
-        "those private states are yours and need no World proof; they do not establish an "
-        "external event. Any specific World-bound person, place, action, occurrence, "
-        "current activity, or settled history that remains in visible or durable output must "
-        "be directly closed by the same pinned Context and the appropriate world_claim. "
-        "Ordinary background or phenomenological generalizations whose truth is unbound to a "
-        "specific World entity, identifiable group, place, time, occurrence, current scene, or "
-        "history are outside ledger source closure and use no world_claim. A specific current or "
-        "future condition is likewise source-free only when the complete wording genuinely leaves "
-        "it unsettled rather than presenting it as actual or settled. "
-        "The re-selection envelope's companion_life_authority_availability, when present, repeats "
-        "only the original pinned capability manifest: an empty source-ref list means no authority "
-        "for inventing that class of life claim, not proof that no event happened. The sanitized "
-        "unclosed semantic-role counts identify only the kinds and number of unclosed propositions; "
-        "they contain no replacement event or motive. Do not substitute a different earlier or "
-        "current companion life event unless that new event has its own direct matching source in "
-        "the same pinned Context. An empty availability lane applies to every unpinned event in "
-        "that lane; changing the candidate or private_turn_state does not create authority. "
-        "Direct semantic uptake of the exact current counterpart report is the one discourse "
-        "exception: it needs neither a world_claim nor an attribution phrase, but cannot add or "
-        "change its subject, time, occurrence, status, detail, or motive. A counterpart "
-        "observation establishes their report, never your own experience or objective truth. "
-        "Machine-readable single-report epistemic scope:\n"
-        + single_report_scope
-        + "\nThis is only an evidence-scope boundary; it supplies no behavioral guidance. "
-        + expression_draft_shape_contract()
-        + " Return raw JSON only, never Markdown fences or commentary."
-    )
-
-
-def _source_closure_reselection_envelope(
-    *,
-    raw: str,
-    review: _ContextualClaimSupportReview,
-    shape_line: str | None = None,
-    failure_stage: _SourceClosureReselectionFailureStage | None = None,
-    companion_life_authority_availability: dict[str, object] | None = None,
-    prior_correction: dict[str, str] | None = None,
-    output_contract: dict[str, object] | None = None,
-) -> str:
-    """Identify a rejected candidate without reinjecting its unsupported prose."""
-
-    effective_shape_line = shape_line
-    if output_contract is not None:
-        effective_shape_line = (
-            "the exact output_contract transport object containing one complete "
-            "replacement expression_draft and an explicit nullable episode_disposition"
-        )
-    envelope: dict[str, object] = {
-        "contract": "source-closure-reselection.2",
-        "authority": "categorical_failure_only_not_context_or_evidence",
-        "rejected_candidate_sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest(),
-        "rejected_categories": {
-            "ci": list(review.unsupported_claim_indexes),
-            "v": list(review.visible_text_failures),
-            "p": [],
-        },
-        "task": source_closure_reselection_instruction(
-            review,
-            shape_line=effective_shape_line,
-        ),
-        "character_reselection_affordance": {
-            "answer_required": False,
-            "satisfy_request_required": False,
-            "valid_timing_choices": ["now", "later", "silent"],
-            "behavior_advice": False,
-        },
-        "final_source_self_check": {
-            "required_before_return": True,
-            "authority": "same_pinned_context_only",
-            "host_text_classifier": False,
-            "world_source_scope": world_source_scope_boundary(),
-            "each_external_proposition_requires": (
-                "direct_matching_source_or_explicit_source_free_capability"
-            ),
-            "each_earlier_or_current_companion_life_event_requires": (
-                "own_direct_matching_source_in_same_pinned_context"
-            ),
-            "empty_availability_authorizes_substitute_event": False,
-            "candidate_or_private_turn_state_creates_authority": False,
-            "answer_pressure_can_override_source_boundary": False,
-        },
-    }
-    if output_contract is not None:
-        envelope["output_contract"] = output_contract
-    if prior_correction is not None:
-        envelope["prior_correction"] = prior_correction
-        envelope["task"] = (
-            str(envelope["task"])
-            + "\nThe same rejected candidate also failed this sanitized structural "
-            "boundary coordinate: "
-            + json.dumps(
-                prior_correction,
-                ensure_ascii=False,
-                separators=(",", ":"),
-            )
-            + ". The one complete replacement must satisfy both this structural "
-            "boundary and the factual-authority coordinates above. This coordinate "
-            "contains no behavior advice and does not authorize reconstructing the "
-            "rejected private state or visible wording."
-            + (
-                " Return the final ExpressionDraft without requesting another recall."
-                if prior_correction["kind"] == "recall_choice"
-                else ""
-            )
-        )
-    if review.semantic_failure_dimensions:
-        envelope["semantic_failure_dimensions"] = list(review.semantic_failure_dimensions)
-    if review.unclosed_semantic_role_counts:
-        envelope["unclosed_semantic_role_counts"] = [
-            role_count.model_dump(mode="json")
-            for role_count in review.unclosed_semantic_role_counts
-        ]
-    if failure_stage is not None:
-        envelope["failure_stage"] = failure_stage
-    if companion_life_authority_availability is not None:
-        envelope["companion_life_authority_availability"] = companion_life_authority_availability
-        envelope["unpinned_companion_life_event_boundary"] = {
-            "authority": "same_pinned_context_only",
-            "behavior_advice": False,
-            "earlier_or_current_unpinned_life_events": "not_authorized",
-            "candidate_substitution_creates_authority": False,
-            "private_turn_state_creates_authority": False,
-            "empty_availability_scope": "all_unpinned_events_in_each_empty_lane",
-            "replacement_life_event_requires": (
-                "own_direct_matching_source_in_same_pinned_context"
-            ),
-            "character_choice_authority": {
-                "timing_choice": ["now", "later", "silent"],
-                "stance": "model_owned",
-                "message_count": "model_owned",
-                "cadence": "model_owned",
-                "wording": "model_owned",
-            },
-        }
-    return json.dumps(
-        envelope,
-        ensure_ascii=False,
-        separators=(",", ":"),
-    )
-
-
-
-
-
-
 @dataclass(slots=True)
 class _ExpressionUnitStreamSession:
     head: asyncio.Future[str]
     completed: asyncio.Task[tuple[str, str, object, str]]
     provider_identity: _ProviderInvocationIdentity
     waiters: int = 0
-
-
 @dataclass(frozen=True, slots=True)
 class _ExpressionStreamGeneration:
     attention_epoch: int
     cursor: tuple[int, int, int]
     observation_identity: tuple[str, str]
     ordinal: int
-
-
 class _ExpressionStreamGenerationCoordinator:
-    """Serialize stream ownership across Flash and Thinking provider leaves."""
-
     _MAX_OWNED_PROVIDER_TASKS = 2
-
     def __init__(self) -> None:
         self._lock = Lock()
         self._attention_epoch = 0
@@ -2425,7 +1659,6 @@ class _ExpressionStreamGenerationCoordinator:
         self._latest: _ExpressionStreamGeneration | None = None
         self._active: tuple[_ExpressionStreamGeneration, asyncio.Task[object]] | None = None
         self._owned_provider_tasks: set[asyncio.Task[object]] = set()
-
     def reserve(self, request: ModelInput) -> _ExpressionStreamGeneration:
         trigger = request.trigger_message
         identity = (
@@ -2459,7 +1692,6 @@ class _ExpressionStreamGenerationCoordinator:
         if cancel is not None and not cancel.done():
             cancel.cancel("expression_stream_superseded_by_newer_cursor")
         return token
-
     def activate(
         self,
         token: _ExpressionStreamGeneration,
@@ -2483,17 +1715,14 @@ class _ExpressionStreamGenerationCoordinator:
             self._owned_provider_tasks.add(task)
         if cancel is not None and not cancel.done():
             cancel.cancel("expression_stream_superseded_at_provider_start")
-
     def require_current(self, token: _ExpressionStreamGeneration) -> None:
         with self._lock:
             current = token == self._latest and token.attention_epoch == self._attention_epoch
         if not current:
             raise asyncio.CancelledError("expression_stream_generation_superseded")
-
     def is_current(self, token: _ExpressionStreamGeneration) -> bool:
         with self._lock:
             return token == self._latest and token.attention_epoch == self._attention_epoch
-
     def complete(
         self,
         token: _ExpressionStreamGeneration,
@@ -2503,7 +1732,6 @@ class _ExpressionStreamGenerationCoordinator:
             if self._active == (token, task):
                 self._active = None
             self._owned_provider_tasks.discard(task)
-
     def advance_attention(self) -> None:
         cancel: asyncio.Task[object] | None = None
         with self._lock:
@@ -2514,7 +1742,6 @@ class _ExpressionStreamGenerationCoordinator:
                 self._active = None
         if cancel is not None and not cancel.done():
             cancel.cancel("expression_stream_superseded_by_newer_attention")
-
     def cancel(self, token: _ExpressionStreamGeneration) -> None:
         cancel: asyncio.Task[object] | None = None
         with self._lock:
@@ -2525,8 +1752,6 @@ class _ExpressionStreamGenerationCoordinator:
                 self._active = None
         if cancel is not None and not cancel.done():
             cancel.cancel("expression_stream_reselection_started")
-
-
 _FORCED_STREAM_UNION_KEYS = frozenset(
     {
         "protocol",
@@ -2545,19 +1770,7 @@ _FORCED_STREAM_BRANCH_KEYS = {
     "full_turn": frozenset({"result_kind", "full_turn_json"}),
     "recall": frozenset({"result_kind", "private_turn_state", "recall_request"}),
 }
-
-
 def _normalize_forced_stream_envelope(value: dict[str, object]) -> dict[str, object]:
-    """Remove only transport-union null siblings from strict tool arguments.
-
-    DeepSeek strict functions require every root property to be present.  A
-    stream decision therefore arrives with the recall/atomic siblings as
-    explicit ``null`` values.  They are transport padding, not authored
-    semantics; removing those top-level nulls lets the existing event parser
-    validate the exact stream envelope.  Non-null siblings remain invalid and
-    are deliberately left for the normal validator to reject.
-    """
-
     branch_keys = _FORCED_STREAM_BRANCH_KEYS.get(str(value.get("result_kind")))
     if branch_keys is None:
         return value
@@ -2570,19 +1783,9 @@ def _normalize_forced_stream_envelope(value: dict[str, object]) -> dict[str, obj
             and _deepseek_strict_union_padding_is_empty(key, item)
         )
     }
-
-
 def _compact_gate_control_transfer(
     value: dict[str, object],
 ) -> dict[str, object] | None:
-    """Return one exact non-semantic gate control transfer.
-
-    A compact gate may ask the same role for its already-installed full
-    capability surface, or spend the one bounded Recall opportunity.  Neither
-    branch is an Appraisal or Expression candidate, so no event/effect bytes
-    may cross this parser seam.
-    """
-
     result_kind = value.get("result_kind")
     if result_kind != "recall":
         return None
@@ -2594,11 +1797,7 @@ def _compact_gate_control_transfer(
     if not isinstance(value.get("recall_request"), dict):
         raise ValueError("compact gate Recall control transfer requires recall_request")
     return {key: item for key, item in value.items() if key != "result_kind"}
-
-
 def _compact_gate_full_turn_json(value: dict[str, object]) -> str | None:
-    """Unwrap the same physical call's full CharacterInterior event stream."""
-
     if value.get("result_kind") != "full_turn":
         return None
     if set(value) != _FORCED_STREAM_BRANCH_KEYS["full_turn"]:
@@ -2613,8 +1812,6 @@ def _compact_gate_full_turn_json(value: dict[str, object]) -> str | None:
     ):
         raise ValueError("compact gate full turn must carry the exact event envelope")
     return raw
-
-
 def _stream_first_expression(raw: str) -> str:
     parsed = _normalize_forced_stream_envelope(
         _expand_compact_gate_payload(_parse_json_object(raw, repair_transport=True))
@@ -2677,9 +1874,6 @@ def _stream_first_expression(raw: str) -> str:
                 separators=(",", ":"),
             )
         if "recall_request" in parsed:
-            # Recall is an Interior control transfer, not an expression unit.
-            # The completed object must reach the paired faculty unchanged;
-            # no tail will be authorized for this InnerTurn.
             return json.dumps(parsed, ensure_ascii=False, separators=(",", ":"))
         parsed = _parse_canonical_stream_object(raw)
         first, _tail = _canonical_stream_partition(parsed)
@@ -2689,8 +1883,6 @@ def _stream_first_expression(raw: str) -> str:
             separators=(",", ":"),
         )
     raise ValueError("expression stream protocol is invalid")
-
-
 def _stream_tail_expression(raw: str) -> str:
     parsed = _normalize_forced_stream_envelope(
         _expand_compact_gate_payload(_parse_json_object(raw, repair_transport=True))
@@ -2793,22 +1985,14 @@ def _stream_tail_expression(raw: str) -> str:
         _first, tail = _canonical_stream_partition(parsed)
         return json.dumps(tail, ensure_ascii=False, separators=(",", ":"))
     raise ValueError("expression stream protocol is invalid")
-
-
 def _canonical_stream_partition(
     value: dict[str, object],
 ) -> tuple[dict[str, object], dict[str, object]]:
-    """Partition one ordinary draft without changing its authored beat sequence."""
-
     wrapped = value.get("expression_draft")
     if set(value) == {"expression_draft"} and isinstance(wrapped, dict):
         value = wrapped
     beats = value.get("beats")
     if not isinstance(beats, list):
-        # Compact reply shape (response_text, no beats): the whole draft is
-        # the head and there is no continuation tail. The compact reply
-        # materializes on the head through the response_text path; the empty
-        # tail closes the episode without an action.
         empty_tail: dict[str, object] = {
             "timing_choice": "silent",
             "beats": [],
@@ -2819,7 +2003,6 @@ def _canonical_stream_partition(
             "episode_disposition": "complete_without_more",
         }
         return dict(value), empty_tail
-
     draft = dict(value)
     ordered_fields = tuple(draft)
     beats_index = ordered_fields.index("beats")
@@ -2836,17 +2019,10 @@ def _canonical_stream_partition(
     prefix_was_incrementally_partitionable = (
         prefix.get("timing_choice") == "now"
         and prefix.get("turn_posture") != "supersede"
-        # The head can only freeze after world_claims has serialized before
-        # beats as an empty array: a claim-bearing head releases a prefix
-        # whose physical stream tail later fails the provider-terminal audit
-        # (2026-08-07 rollback). Claim-free replies keep early release.
         and prefix.get("world_claims") == []
         and first_visible_index is not None
     )
     if prefix_was_incrementally_partitionable and beats_index != len(ordered_fields) - 1:
-        # An already released append-only prefix cannot be reinterpreted by a
-        # later top-level field. The head remains the character's frozen
-        # choice; the malformed physical tail is a technical failure.
         raise ValueError("canonical fast stream beats must remain the final field")
     incrementally_partitionable = (
         prefix_was_incrementally_partitionable
@@ -2858,9 +2034,6 @@ def _canonical_stream_partition(
         assert first_visible_index is not None
         head = dict(draft)
         head["beats"] = beats[: first_visible_index + 1]
-        # The head is append-only even for a one-beat draft. The completed
-        # physical stream later closes it with a no-op terminal tail, so a
-        # partially observed array never guesses that the role has finished.
         head["episode_disposition"] = "append"
         tail = dict(draft)
         for field in (
@@ -2878,7 +2051,6 @@ def _canonical_stream_partition(
         tail["world_claims"] = []
         tail["episode_disposition"] = "append" if remaining else "complete_without_more"
         return head, tail
-
     draft["episode_disposition"] = (
         "supersede_pending" if draft.get("turn_posture") == "supersede" else "complete_without_more"
     )
@@ -2897,18 +2069,7 @@ def _canonical_stream_partition(
     tail["world_claims"] = []
     tail["episode_disposition"] = "complete_without_more"
     return draft, tail
-
-
 def _unique_stream_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    """Collapse identical transport repetition; reject semantic ambiguity.
-
-    Some OpenAI-compatible tool streams occasionally repeat a member with
-    the exact same JSON value across adjacent deltas.  Treating that byte-level
-    repetition as a new role choice needlessly opens the one corrective lane.
-    Conflicting duplicate values remain invalid: the host never applies
-    last-key-wins semantics to authored state.
-    """
-
     value: dict[str, object] = {}
     for key, item in pairs:
         if key in value:
@@ -2917,20 +2078,8 @@ def _unique_stream_json_object(pairs: list[tuple[str, object]]) -> dict[str, obj
             raise ValueError(f"canonical expression stream conflicting duplicated field: {key}")
         value[key] = item
     return value
-
-
 _STRICT_STREAM_JSON_DECODER = json.JSONDecoder(object_pairs_hook=_unique_stream_json_object)
-
-
 def _incremental_canonical_first_expression(buffer: str, *, object_start: int) -> str | None:
-    """Extract a source-free first beat from an ordinary draft JSON prefix.
-
-    Production asks the provider to serialize ``beats`` last. That is only a
-    wire-order constraint: every semantic field and the complete beat sequence
-    remain authored by the role model. If the provider does not honor the
-    order, the safe fallback is the completed streamed object.
-    """
-
     decoder = _STRICT_STREAM_JSON_DECODER
     cursor = object_start + 1
     fields: dict[str, object] = {}
@@ -2953,7 +2102,6 @@ def _incremental_canonical_first_expression(buffer: str, *, object_start: int) -
         cursor += 1
         while cursor < len(buffer) and buffer[cursor].isspace():
             cursor += 1
-
         if key == "beats":
             if (
                 fields.get("timing_choice") != "now"
@@ -2992,7 +2140,6 @@ def _incremental_canonical_first_expression(buffer: str, *, object_start: int) -
                 if cursor >= len(buffer) or buffer[cursor] != ",":
                     return None
                 cursor += 1
-
         try:
             field_value, value_end = decoder.raw_decode(buffer, cursor)
         except json.JSONDecodeError:
@@ -3004,18 +2151,13 @@ def _incremental_canonical_first_expression(buffer: str, *, object_start: int) -
         if cursor >= len(buffer) or buffer[cursor] != ",":
             return None
         cursor += 1
-
-
 def _parse_canonical_stream_object(raw: str) -> dict[str, object]:
-    """Parse a completed canonical stream without last-key-wins ambiguity."""
-
     candidate = raw.strip()
     if candidate.startswith("```"):
         lines = candidate.splitlines()
         if len(lines) < 3 or not lines[-1].strip().startswith("```"):
             raise ValueError("chat model returned an unclosed JSON fence")
         candidate = "\n".join(lines[1:-1]).strip()
-
     try:
         parsed = json.loads(candidate, object_pairs_hook=_unique_stream_json_object)
     except json.JSONDecodeError as exc:
@@ -3023,11 +2165,7 @@ def _parse_canonical_stream_object(raw: str) -> dict[str, object]:
     if not isinstance(parsed, dict):
         raise ValueError("canonical expression stream is not one JSON object")
     return parsed
-
-
 def _expression_event_envelope(value: dict[str, object]) -> dict[str, object]:
-    """Validate the completed append-only expression event transport."""
-
     if set(value) != {"protocol", "events"}:
         raise ValueError("expression event stream envelope fields are invalid")
     if value["protocol"] != "expression-events.1":
@@ -3039,10 +2177,6 @@ def _expression_event_envelope(value: dict[str, object]) -> dict[str, object]:
     end = events[-1]
     if not isinstance(head, dict) or head.get("type") != "head":
         raise ValueError("expression event stream must begin with a head frame")
-    # This is a live provider transport, not historical ExpressionDraft
-    # replay.  Missing timing cannot be interpreted as ``now`` here: doing so
-    # would let the host turn an incomplete role result into an immediate
-    # visible effect before the normal authored-field validator runs.
     if "timing_choice" not in head:
         raise ValueError("expression event head requires explicit timing_choice")
     if end != {"type": "end"}:
@@ -3063,20 +2197,9 @@ def _expression_event_envelope(value: dict[str, object]) -> dict[str, object]:
     if head.get("turn_posture") == "supersede" and continuation:
         raise ValueError("supersede posture cannot carry event continuation")
     return value
-
-
 def _character_interior_event_envelope(
     value: dict[str, object],
 ) -> dict[str, object]:
-    """Validate one streamed, simultaneous CharacterInterior decision.
-
-    The appraisal object is serialized before the expression event sequence,
-    so the first visible beat cannot leave the module before the same role
-    invocation has frozen its appraisal/affect choice.  Continuation events
-    carry no second semantic author; they are only later bytes from that exact
-    provider request.
-    """
-
     if set(value) != {"protocol", "appraisal_draft", "events"}:
         raise ValueError("character interior event stream envelope fields are invalid")
     if value["protocol"] != "character-interior-events.1":
@@ -3090,12 +2213,6 @@ def _character_interior_event_envelope(
         }
     )
     return value
-
-
-# reply_only still excludes external/social protocol effects, but a
-# relationship signal or explicit ordinary stage commitment is authored inner
-# relationship state on the same paid turn.  Dropping it here would freeze
-# relationship progression on the production compact path.
 _REPLY_ONLY_FORBIDDEN_APPRAISAL_EFFECT_FIELDS = ("interaction_act",)
 _REPLY_ONLY_HEAD_FIELDS = frozenset(
     {
@@ -3121,14 +2238,10 @@ _REPLY_ONLY_OPTIONAL_HEAD_FIELDS = frozenset(
 )
 _REPLY_ONLY_APPRAISAL_RATIONALE_MAX = 240
 _REPLY_ONLY_APPRAISAL_LABEL_MAX = 128
-
-
 def _clip_reply_only_appraisal_text(value: object, *, limit: int) -> str:
     if not isinstance(value, str):
         return ""
     return value.strip()[:limit]
-
-
 def _is_reply_only_text_beat(beat: object) -> bool:
     return (
         isinstance(beat, dict)
@@ -3137,8 +2250,6 @@ def _is_reply_only_text_beat(beat: object) -> bool:
         and isinstance(beat.get("text"), str)
         and bool(beat["text"])
     )
-
-
 def _is_reply_only_sticker_beat(beat: object) -> bool:
     return (
         isinstance(beat, dict)
@@ -3147,12 +2258,8 @@ def _is_reply_only_sticker_beat(beat: object) -> bool:
         and isinstance(beat.get("sticker_id"), str)
         and bool(beat["sticker_id"].strip())
     )
-
-
 def _is_reply_only_immediate_beat(beat: object) -> bool:
     return _is_reply_only_text_beat(beat) or _is_reply_only_sticker_beat(beat)
-
-
 def _reply_only_visible_text_beats(event: dict[str, object]) -> list[object]:
     beat = event.get("beat")
     beats = event.get("beats")
@@ -3176,21 +2283,11 @@ def _reply_only_visible_text_beats(event: dict[str, object]) -> list[object]:
     if beat is None:
         return []
     raise ValueError("reply-only stream head exceeds its text-only capability")
-
-
 def _reply_only_fallback_appraisal(
     head: dict[str, object],
     *,
     authored: object = None,
 ) -> dict[str, object]:
-    """Keep a legal head when the appraisal wire is malformed.
-
-    The host must not decide that she felt nothing, so a lifecycle it can still
-    read losslessly is carried through: an affect operation she named with
-    well-formed components survives even though the rest of the wire did not.
-    Anything it cannot read stays out rather than being guessed.
-    """
-
     rationale = _clip_reply_only_appraisal_text(
         head.get("brief_rationale"),
         limit=_REPLY_ONLY_APPRAISAL_RATIONALE_MAX,
@@ -3221,8 +2318,6 @@ def _reply_only_fallback_appraisal(
         "confidence": confidence,
     }
     if isinstance(authored, dict) and authored.get("life_intent") is not None:
-        # Preserve the explicit action proposal even if another appraisal field
-        # needs transport repair; it must still pass its own strict validator.
         fallback["life_intent"] = authored["life_intent"]
     if isinstance(authored,dict) and authored.get("plan_response") is not None:
         fallback["plan_response"]=authored["plan_response"]
@@ -3230,11 +2325,7 @@ def _reply_only_fallback_appraisal(
     if salvaged is not None:
         fallback.update(salvaged)
     return fallback
-
-
 def _salvaged_authored_affect(authored: object) -> dict[str, object] | None:
-    """Recover only an affect lifecycle the host can read without inventing."""
-
     if not isinstance(authored, dict):
         return None
     operation = authored.get("affect")
@@ -3270,11 +2361,7 @@ def _salvaged_authored_affect(authored: object) -> dict[str, object] | None:
         "attribution": "unknown",
         "severity": 5_000,
     }
-
-
 def _validate_reply_only_appraisal(value: object) -> dict[str, object]:
-    """Validate canonical appraisal/affect while excluding social effects."""
-
     if not isinstance(value, dict):
         raise ValueError("reply-only appraisal must be an object")
     if any(
@@ -3291,16 +2378,7 @@ def _validate_reply_only_appraisal(value: object) -> dict[str, object]:
     ):
         raise ValueError("reply-only appraisal cannot authorize a cross-turn social effect")
     return canonical
-
-
 def _validate_reply_only_head(event: object) -> None:
-    """Prove the compact reply-only head stays inside its installed capability.
-
-    Text timing/shape rules stay fail-closed. Media intent is allowed on the
-    immediate (now) head so choosing reply_only cannot silently drop a photo
-    decision she authored; later/silent still cannot carry media.
-    """
-
     if not isinstance(event, dict):
         raise ValueError("reply-only stream head fields are invalid")
     keys = set(event)
@@ -3363,13 +2441,9 @@ def _validate_reply_only_head(event: object) -> None:
             raise ValueError("reply-only stream head exceeds its text-only capability")
         return
     raise ValueError("reply-only stream head exceeds its text-only capability")
-
-
 def _reply_only_character_interior_event_envelope(
     value: dict[str, object],
 ) -> dict[str, object]:
-    """Validate the complete no-effect reply branch before tail settlement."""
-
     if set(value) != {"protocol", "appraisal_draft", "events"}:
         logger.warning(
             "reply-only stream envelope key mismatch keys=%s value_shapes=%s",
@@ -3415,13 +2489,9 @@ def _reply_only_character_interior_event_envelope(
         }
     )
     return {**value, "appraisal_draft": appraisal}
-
-
 def _compile_combined_cognition_envelope(
     value: dict[str, object],
 ) -> dict[str, object] | None:
-    """Compile compact-gate or event-envelope bytes into dual drafts."""
-
     parsed = dict(value)
     result_kind = parsed.get("result_kind")
     if "payload_json" in parsed:
@@ -3453,11 +2523,7 @@ def _compile_combined_cognition_envelope(
             _expression_event_head(events[0], continuation=bool(events[1:-1]))
         ),
     }
-
-
 def _expression_event_head(event: object, *, continuation: bool | None) -> str:
-    """Translate one role-authored singular head frame to ExpressionDraft wire."""
-
     if not isinstance(event, dict) or event.get("type") != "head":
         raise ValueError("expression event head frame is invalid")
     if "timing_choice" not in event:
@@ -3465,11 +2531,6 @@ def _expression_event_head(event: object, *, continuation: bool | None) -> str:
     beat = event.get("beat")
     leading_typing = event.get("leading_typing_beat")
     plural_beats = event.get("beats")
-    # DeepSeek strict requires every head property to be present and commonly
-    # represents the unused deferred transport as an empty array.  That array
-    # carries no authored beat and is equivalent to an omitted sibling when a
-    # visible singular beat (or typing prelude) is present.  Remove only this
-    # transport padding; a non-empty plural array remains an ambiguity.
     if (
         isinstance(plural_beats, list)
         and not plural_beats
@@ -3525,25 +2586,12 @@ def _expression_event_head(event: object, *, continuation: bool | None) -> str:
         else "complete_without_more"
     )
     return json.dumps(draft, ensure_ascii=False, separators=(",", ":"))
-
-
 def _incremental_combined_envelope_first_expression(
     buffer: str,
     *,
     object_start: int,
     decoder: json.JSONDecoder,
 ) -> str | None:
-    """Release the first visible beat inside a combined envelope early.
-
-    The stream transport asks the provider for the character-interior-events
-    protocol, but DeepSeek flash often answers with the plain combined
-    ``{"appraisal_draft": ..., "expression_draft": ...}`` envelope instead.
-    The flat top-level scanner cannot see inside the nested expression_draft,
-    so the head would wait for the whole physical stream. Once
-    ``appraisal_draft`` is whole, keep scanning inside ``expression_draft``
-    so the first visible beat can still release before the stream ends.
-    """
-
     cursor = object_start + 1
     while cursor < len(buffer) and buffer[cursor].isspace():
         cursor += 1
@@ -3605,18 +2653,7 @@ def _incremental_combined_envelope_first_expression(
         ensure_ascii=False,
         separators=(",", ":"),
     )
-
-
 def _without_forced_stream_result_kind(buffer: str) -> str | None:
-    """Expose a character-result tool's argument body to the stream parser.
-
-    DeepSeek streams function ``arguments`` as ordinary JSON deltas.  The
-    transport-only discriminator is serialized first, so removing only that
-    completed member preserves the exact appraisal/event byte order and does
-    not wait for the tail. A recall control transfer has no visible frame and
-    therefore remains unavailable until the complete object arrives.
-    """
-
     object_start = next(
         (index for index, character in enumerate(buffer) if not character.isspace()),
         -1,
@@ -3651,11 +2688,7 @@ def _without_forced_stream_result_kind(buffer: str) -> str | None:
     if cursor >= len(buffer) or buffer[cursor] != ",":
         return None
     return buffer[:object_start] + "{" + buffer[cursor + 1 :]
-
-
 def _incremental_json_string_prefix(buffer: str, *, value_start: int) -> str:
-    """Decode only complete code points from one possibly unfinished JSON string."""
-
     if value_start >= len(buffer) or buffer[value_start] != '"':
         raise ValueError("compact gate full_turn_json must be a JSON string")
     decoded: list[str] = []
@@ -3715,28 +2748,15 @@ def _incremental_json_string_prefix(buffer: str, *, value_start: int) -> str:
             raise ValueError("compact gate full_turn_json has an unpaired surrogate")
         decoded.append(chr(codepoint))
     return "".join(decoded)
-
-
 def _incremental_forced_stream_expression(
     buffer: str,
     *,
     compact_gate: bool = False,
 ) -> tuple[bool, str | None]:
-    """Close a forced character head without relying on JSON member order.
-
-    Function-call ``arguments`` are JSON objects and object member order is
-    semantically irrelevant.  We release only after the discriminator,
-    protocol, complete appraisal, and one complete head event have all arrived.
-    If ``events`` precedes the appraisal, this deliberately waits for the
-    later field rather than guessing from an incomplete object.
-    """
-
     if compact_gate:
         try:
             value = _parse_json_object(buffer)
         except ValueError:
-            # Compact union authority is the complete outer object. A partial
-            # string/object cannot prove that a later sibling will stay null.
             return True, None
         value = normalize_compact_gate_transport(value)
         value = _normalize_forced_stream_envelope(value)
@@ -3745,7 +2765,6 @@ def _incremental_forced_stream_expression(
         return True, _stream_first_expression(
             json.dumps(value, ensure_ascii=False, separators=(",", ":"))
         )
-
     object_start = next(
         (index for index, character in enumerate(buffer) if not character.isspace()),
         -1,
@@ -3794,11 +2813,6 @@ def _incremental_forced_stream_expression(
         if buffer[cursor] != ",":
             break
         cursor += 1
-
-    # The same character-interior event protocol is also legal without a
-    # forced-tool wrapper.  Only the transport discriminator proves this is a
-    # tool-argument object; if it is serialized last, conservatively wait for
-    # the complete object rather than misclassifying the unwrapped stream.
     forced = "result_kind" in members or pending_key == "result_kind"
     if not forced:
         return False, None
@@ -3850,13 +2864,6 @@ def _incremental_forced_stream_expression(
     if not isinstance(appraisal, dict):
         return True, None
     if result_kind == "reply_only":
-        # The compact branch authorizes an externally visible Action. DeepSeek's
-        # strict-schema projection drops array cardinality constraints, so a
-        # complete ``[head, end]`` envelope is the smallest authority unit that
-        # proves there is neither a duplicate head nor a hidden continuation.
-        # Waiting for the tiny end frame still releases before transport-null
-        # siblings and the ordinary decision tail while keeping authorization
-        # fail closed.
         complete_events = members.get("events")
         if not isinstance(complete_events, list):
             return True, None
@@ -3903,8 +2910,6 @@ def _incremental_forced_stream_expression(
         ensure_ascii=False,
         separators=(",", ":"),
     )
-
-
 def _incremental_first_expression(
     buffer: str,
     *,
@@ -4025,7 +3030,6 @@ def _incremental_first_expression(
         return _expression_event_head(event, continuation=None)
     if protocol == "character-interior-events.1":
         cursor = protocol_end
-
         def next_field(expected: str) -> tuple[object, int]:
             nonlocal cursor
             while cursor < len(buffer) and buffer[cursor].isspace():
@@ -4051,7 +3055,6 @@ def _incremental_first_expression(
             item, item_end = decoder.raw_decode(buffer, cursor)
             cursor = item_end
             return item, item_end
-
         try:
             appraisal, _ = next_field("appraisal_draft")
         except json.JSONDecodeError:
@@ -4099,23 +3102,8 @@ def _incremental_first_expression(
             separators=(",", ":"),
         )
     raise ValueError("expression stream protocol is invalid")
-
-
-
-
 class _ExpressionDraftWire:
-    """Materialize the expression portion of one Interior-authored result.
-
-    The model receives a bounded, already-authoritative context capsule and
-    returns JSON only.  This adapter neither validates the proposal semantics
-    nor writes it: ``Deliberation`` does both at its existing authority seam.
-    The wire is private to the inbound character author. It can run its normal
-    route and the same author's constrained technical recovery without
-    introducing another semantic author or world-state path.
-    """
-
     VERSION = "world-v2-chat-proposal-adapter.2"
-
     def __init__(
         self,
         *,
@@ -4169,17 +3157,10 @@ class _ExpressionDraftWire:
         self._unit_stream_sessions: OrderedDict[
             tuple[str, str, int, int, int], _ExpressionUnitStreamSession
         ] = OrderedDict()
-
     def accept_candidate(self, request: ModelInput) -> None:
-        """Release process-local recovery attention after authoritative acceptance."""
-
         self._recovery_contexts.discard(request)
-
     def discard_candidate(self, request: ModelInput) -> None:
-        """Release attempt-local recovery material when the candidate loses."""
-
         self._recovery_contexts.discard(request)
-
     def install_recall_coordinator(self, coordinator: RecallCoordinator) -> None:
         if (
             self._recall is not None
@@ -4188,12 +3169,8 @@ class _ExpressionDraftWire:
         ):
             raise ValueError("proposal adapter recall coordinator is already installed")
         self._recall = coordinator
-
     def source_closure_review_enabled(self) -> bool:
-        """Expose the reviewer phase so Deliberation budgets it independently."""
-
         return self._source_closure_reviewer is not None
-
     def _recall_available(self, request: ModelInput) -> bool:
         return (
             model_content_allows_recall(request.model_content_json)
@@ -4207,7 +3184,6 @@ class _ExpressionDraftWire:
                 trigger_ref=request.trigger_ref,
             )
         )
-
     async def propose(self, request: ModelInput) -> ModelOutput:
         return await self._complete_with_provider_audit(
             request=request,
@@ -4215,24 +3191,19 @@ class _ExpressionDraftWire:
             provisional=False,
             failure_code=None,
         )
-
     async def propose_provisional(self, request: ModelInput) -> ModelOutput:
-        """Author one independently useful text beat with no hidden retry."""
-
         return await self._complete_with_provider_audit(
             request=request,
             quick_recovery=False,
             provisional=True,
             failure_code=None,
         )
-
     def expression_unit_stream_available(self) -> bool:
         try:
             operation = getattr(self._model, "complete_json_stream_with_usage")
         except AttributeError:
             return False
         return callable(operation)
-
     async def propose_stream_head(self, request: ModelInput) -> ModelOutput:
         stream_generation = self._stream_generation(request)
         return await self._complete_with_provider_audit(
@@ -4243,7 +3214,6 @@ class _ExpressionDraftWire:
             stream_part="head",
             stream_generation=stream_generation,
         )
-
     async def propose_stream_tail(self, request: ModelInput) -> ModelOutput:
         stream_generation = self._stream_generation(request)
         return await self._complete_with_provider_audit(
@@ -4254,7 +3224,6 @@ class _ExpressionDraftWire:
             stream_part="tail",
             stream_generation=stream_generation,
         )
-
     def _unit_stream_key(self, request: ModelInput) -> tuple[str, str, int, int, int]:
         trigger = request.trigger_message
         source = trigger.event_payload_hash if trigger is not None else request.capsule_id
@@ -4265,10 +3234,7 @@ class _ExpressionDraftWire:
             request.evaluated_deliberation_revision,
             request.evaluated_ledger_sequence,
         )
-
     def cancel_expression_unit_streams(self) -> None:
-        """Cancel every unfinished stream owned by this leaf adapter."""
-
         for session in self._unit_stream_sessions.values():
             if not session.completed.done():
                 session.completed.cancel()
@@ -4276,33 +3242,19 @@ class _ExpressionDraftWire:
         for token in self._unit_stream_tokens.values():
             self._stream_generation_coordinator.cancel(token)
         self._unit_stream_tokens.clear()
-
     @staticmethod
     def _observe_expression_unit_stream_task(task: asyncio.Task[object]) -> None:
         if not task.cancelled():
             task.exception()
-
     @staticmethod
     def _observe_expression_unit_stream_future(
         future: asyncio.Future[object],
     ) -> None:
-        """Consume a speculative head failure after its waiter is cancelled.
-
-        A stream generation can be superseded after the head waiter has
-        already gone away.  The future still owns the provider exception (or
-        cancellation), so observe it explicitly to keep cancellation
-        bookkeeping truthful without changing the visible result.
-        """
-
         if not future.cancelled():
             future.exception()
-
     def advance_expression_attention(self, _attention_ref: str) -> None:
-        """Invalidate every older provider generation without awaiting teardown."""
-
         self._stream_generation_coordinator.advance_attention()
         self.cancel_expression_unit_streams()
-
     def _stream_generation(self, request: ModelInput) -> _ExpressionStreamGeneration:
         key = self._unit_stream_key(request)
         token = self._unit_stream_tokens.get(key)
@@ -4314,7 +3266,6 @@ class _ExpressionDraftWire:
         while len(self._unit_stream_tokens) > 32:
             self._unit_stream_tokens.popitem(last=False)
         return token
-
     def _cancel_unit_stream_for(self, request: ModelInput) -> None:
         key = self._unit_stream_key(request)
         token = self._unit_stream_tokens.pop(key, None)
@@ -4323,7 +3274,6 @@ class _ExpressionDraftWire:
             self._stream_generation_coordinator.cancel(token)
         if session is not None and not session.completed.done():
             session.completed.cancel("expression_stream_reselection_started")
-
     async def _consume_completed_unit_stream_control_transfer(
         self,
         *,
@@ -4331,15 +3281,6 @@ class _ExpressionDraftWire:
         provider_identity: _ProviderInvocationIdentity,
         stream_generation: _ExpressionStreamGeneration,
     ) -> tuple[object | None, str]:
-        """Settle and remove one completed non-semantic stream gate.
-
-        ``full_turn`` and ``recall`` have no authorized Expression tail.  Their
-        complete provider response must nevertheless be retained for exact
-        usage/hash audit before the same pinned key can reserve its next
-        stream.  This seam deliberately does not synthesize semantic head/tail
-        identities or mark a valid control transfer as a rejected candidate.
-        """
-
         key = self._unit_stream_key(request)
         session = self._unit_stream_sessions.get(key)
         if session is None or session.provider_identity != provider_identity:
@@ -4355,7 +3296,6 @@ class _ExpressionDraftWire:
         self._unit_stream_tokens.pop(key, None)
         self._stream_generation_coordinator.cancel(stream_generation)
         return usage, complete_raw
-
     async def _unit_stream_result(
         self,
         *,
@@ -4371,10 +3311,6 @@ class _ExpressionDraftWire:
         key = self._unit_stream_key(request)
         session = self._unit_stream_sessions.get(key)
         if session is None:
-            # Reaching this point means the new request is already bound to a
-            # newer durable cursor. Keep at most one visible author stream:
-            # older speculative tails cannot consume provider work after the
-            # ledger has made them stale.
             for old_key, old_session in tuple(self._unit_stream_sessions.items()):
                 if old_key != key and not old_session.completed.done():
                     old_session.completed.cancel()
@@ -4388,14 +3324,12 @@ class _ExpressionDraftWire:
                 and isinstance(tools[0].get("function"), dict)
                 and tools[0]["function"].get("name") == "character_inbound_compact_gate_v2"
             )
-
             async def run() -> tuple[str, str, object, str]:
                 operation = getattr(self._model, "complete_json_stream_with_usage")
                 current = asyncio.current_task()
                 assert current is not None
                 activated = False
                 incremental_parse_error: ValueError | None = None
-
                 def on_delta(delta: str) -> bool:
                     nonlocal incremental_parse_error
                     if not self._stream_generation_coordinator.is_current(stream_generation):
@@ -4412,11 +3346,6 @@ class _ExpressionDraftWire:
                             compact_gate=compact_gate_tool,
                         )
                     except ValueError as exc:
-                        # Do not release an invalid carrier as a head: its
-                        # rejection would retire this task before the HTTP
-                        # usage tail arrives. Drain the original response
-                        # under its existing deadline/cancellation, then hand
-                        # its complete bytes to the same-role correction path.
                         incremental_parse_error = exc
                         logger.warning(
                             "incremental character stream head rejected error_type=%s detail=%s raw=%s",
@@ -4426,13 +3355,9 @@ class _ExpressionDraftWire:
                         )
                         return False
                     if first is not None:
-                        # The final append/complete relationship cannot be
-                        # known until continuation arrives, but the first
-                        # ExpressionDraft itself is already structurally whole.
                         mark_interactive_turn_milestone("first_expression_frame")
                         head_future.set_result(first)
                     return head_future.done()
-
                 try:
                     self._stream_generation_coordinator.activate(stream_generation, current)
                     activated = True
@@ -4460,8 +3385,6 @@ class _ExpressionDraftWire:
                     complete_raw, usage_raw = result
                     if incremental_parse_error is not None:
                         first_raw = head_future.result() if head_future.done() else complete_raw
-                        # Preserve the completed physical response, but make
-                        # a malformed tail fail through normal validation.
                         tail_raw = complete_raw
                     else:
                         try:
@@ -4497,7 +3420,6 @@ class _ExpressionDraftWire:
                 finally:
                     if activated:
                         self._stream_generation_coordinator.complete(stream_generation, current)
-
             completed = asyncio.create_task(
                 run(), name=f"expression-unit-stream:{request.trigger_ref}"
             )
@@ -4527,9 +3449,6 @@ class _ExpressionDraftWire:
                     None,
                 )
             _head, tail, usage, complete_raw = await asyncio.shield(session.completed)
-            # A tail may finish after a newer user observation invalidated the
-            # visible generation. Re-check the bound attention epoch before
-            # handing it back to PinnedTurn; only the latest cursor may emit.
             self._stream_generation_coordinator.require_current(stream_generation)
             return tail, usage, session.provider_identity, complete_raw
         finally:
@@ -4541,7 +3460,6 @@ class _ExpressionDraftWire:
                 and asyncio.current_task().cancelling()
             ):
                 session.completed.cancel()
-
     async def recover(self, request: ModelInput, failure_code: str) -> ModelOutput:
         if not failure_code:
             raise ValueError("quick recovery requires a failure code")
@@ -4551,10 +3469,7 @@ class _ExpressionDraftWire:
             provisional=False,
             failure_code=failure_code[:64],
         )
-
     async def recover_stream_head(self, request: ModelInput, failure_code: str) -> ModelOutput:
-        """Retry a failed fast reply without crossing into complete-response I/O."""
-
         if not failure_code:
             raise ValueError("fast reply recovery requires a failure code")
         self._cancel_unit_stream_for(request)
@@ -4567,7 +3482,6 @@ class _ExpressionDraftWire:
             stream_part="head",
             stream_generation=stream_generation,
         )
-
     async def _complete_with_provider_audit(
         self,
         *,
@@ -4578,8 +3492,6 @@ class _ExpressionDraftWire:
         stream_part: Literal["head", "tail"] | None = None,
         stream_generation: _ExpressionStreamGeneration | None = None,
     ) -> ModelOutput:
-        """Capture every nested reviewer invocation under this authored call."""
-
         turn_scope = model_turn_scope(turn_id=request.trigger_ref)
         turn_scope.__enter__()
         capture = _ProviderSubcallCapture(
@@ -4641,11 +3553,6 @@ class _ExpressionDraftWire:
                     rejected_raw_excerpt=getattr(exc, "rejected_raw_excerpt", None),
                 ) from exc
             except asyncio.CancelledError as exc:
-                # The enclosing Deliberation deadline may cancel an already
-                # issued source-review RPC. Preserve its immutable identity on
-                # the cancellation object; `_with_deadline` promotes this
-                # exact evidence to a technical failure without turning
-                # unrelated task cancellation into a model outcome.
                 if capture.attempts and capture.authored_candidates:
                     current_author = capture.current_author
                     _mark_current_author_validation_unresolved()
@@ -4714,7 +3621,6 @@ class _ExpressionDraftWire:
         finally:
             _PROVIDER_SUBCALL_CAPTURE.reset(token)
             turn_scope.__exit__(None, None, None)
-
     async def _complete(
         self,
         *,
@@ -4799,7 +3705,6 @@ class _ExpressionDraftWire:
                 == hashlib.sha256(request.model_content_json.encode()).hexdigest()
             ):
                 inherited_source_failure = candidate_failure
-
         def remember_source_failure(
             *,
             rejected_raw: str,
@@ -4814,7 +3719,6 @@ class _ExpressionDraftWire:
                 recall_trace=recall_trace,
                 prefetch_trace=prefetch_trace,
             )
-
         messages = self._messages(
             request=request,
             quick_recovery=quick_recovery,
@@ -4851,9 +3755,6 @@ class _ExpressionDraftWire:
         winning_model_id = self._model_id
         exact_request_emission = bool(getattr(self._model, "reports_exact_request_emission", False))
         if not exact_request_emission:
-            # Test/dry-run models do not expose a transport seam. Retain the
-            # historical adapter-boundary sample only in those non-production
-            # paths; real providers mark immediately before ``client.post``.
             mark_first_role_provider_entry(winning_identity.model_call_id)
         with model_request_emission_scope(
             provider_call_id=winning_identity.model_call_id,
@@ -4921,15 +3822,9 @@ class _ExpressionDraftWire:
         if self._recall is not None and len(presented_prefetch_traces) > prior_presentation_count:
             self._recall.record_prefetch_presentation(presented_prefetch_traces[-1])
         recall_allowed = model_content_allows_recall(request.model_content_json)
-
-
-
-
         async def extractable_effect_source_rejection(
             structural_violation: object,
         ) -> _ContextualClaimSupportReview | None:
-            """Retain the existing evidence/usage check for an intact visible effect."""
-
             nonlocal usage
             if (
                 provisional
@@ -4951,8 +3846,6 @@ class _ExpressionDraftWire:
                     effect_bearing_only=True,
                 )
             except (TypeError, ValueError):
-                # The raw candidate has no independently parseable Expression
-                # effect. Keep the existing structure-only re-selection.
                 return None
             if review_result.usage is not None:
                 usage = _combine_usage(
@@ -4970,7 +3863,6 @@ class _ExpressionDraftWire:
                 prior_correction=_sanitized_prior_correction(structural_violation),
             )
             return review
-
         try:
             parsed_recall_request = parse_character_recall_request(
                 raw,
@@ -5189,16 +4081,6 @@ class _ExpressionDraftWire:
             raw,
             provisional=provisional,
         )
-        # A provisional slot is the turn's second and final provider call.
-        # It therefore uses only deterministic parsing/claim/epistemic gates;
-        # semantic review or corrective completion would be a forbidden third
-        # call. Full expression keeps its established reviewers.
-        #
-        # The former first-contact reviewer used punctuation/name heuristics to
-        # decide when a host-side reviewer could substitute ``replacement_text``
-        # into the visible draft.  That made a non-role model an unrecorded
-        # co-author.  It is deliberately not invoked by any production path.
-        # Complete source closure below remains the sole semantic effect gate.
         source_closure_completed = False
         if (
             not provisional
@@ -5303,8 +4185,6 @@ class _ExpressionDraftWire:
                 or expression_episode_provider_slots_active()
             ):
                 raise
-            # Preserve the existing deadline-sensitive failure envelope. Core
-            # owns correction; this leaf only retires and rejects the draft.
             repair_timeout = fit_secondary_call_timeout(_WORLD_CLAIM_REPAIR_TIMEOUT_SECONDS)
             if repair_timeout is None:
                 logger.warning(
@@ -5350,18 +4230,11 @@ class _ExpressionDraftWire:
             and stream_unit_identity is not None
             and winning_identity.model_call_id == stream_unit_identity.model_call_id
         ):
-            # Recheck after every semantic/source validator. New attention may
-            # arrive after the first complete unit was parsed but before it is
-            # eligible to leave this adapter.
             self._stream_generation_coordinator.require_current(stream_generation)
         output_episode_disposition = episode_disposition
         if output_episode_disposition is None and isinstance(raw_proposal, dict):
             proposal_disposition = raw_proposal.get("episode_disposition")
             if isinstance(proposal_disposition, str):
-                # ExpressionDraft materialization may derive the lifecycle
-                # choice from the role-owned turn_posture. Preserve that
-                # derived choice on ModelOutput for full-tail orchestration;
-                # an explicit wire disposition above still takes precedence.
                 output_episode_disposition = proposal_disposition
         return ModelOutput(
             model_id=winning_model_id,
@@ -5392,11 +4265,8 @@ class _ExpressionDraftWire:
             prefetch_trace=prefetch_trace,
             presented_prefetch_traces=presented_prefetch_traces,
         )
-
     @staticmethod
     def _validate_contextual_failure_draft(raw: str) -> None:
-        """Require one actual World-grounded reason before emergency delivery."""
-
         value = _parse_json_object(raw)
         wrapped = value.get("expression_draft")
         if set(value) == {"expression_draft"} and isinstance(wrapped, dict):
@@ -5408,7 +4278,6 @@ class _ExpressionDraftWire:
         )
         if not any(claim.scope in {"current_world", "past_world"} for claim in draft.world_claims):
             raise ValueError("contextual failure recovery requires a current/past World claim")
-
     async def _review_contextual_failure_grounding(
         self,
         *,
@@ -5417,8 +4286,6 @@ class _ExpressionDraftWire:
         model_visible_context_json: str,
         source_ref_aliases: SourceRefAliasTable,
     ) -> None:
-        """Reject plausible-but-unsupported excuses even when their refs exist."""
-
         reviewer = self._contextual_grounding_reviewer
         if reviewer is None:  # Constructor keeps this fail-closed.
             raise ValueError("contextual grounding reviewer is unavailable")
@@ -5497,7 +4364,6 @@ class _ExpressionDraftWire:
             raise ValueError(
                 "contextual failure recovery claim is not supported by pinned World context"
             )
-
     def _reject_invalid_expression(
         self, *, request: ModelInput, raw: str, violation: object,
         source_closure_review: _ContextualClaimSupportReview | None = None,
@@ -5510,7 +4376,6 @@ class _ExpressionDraftWire:
             attempted_model_version=self.VERSION,
             **rejected_role_payload_kwargs(raw, violation),
         )
-
     def _messages(
         self,
         *,
@@ -5539,7 +4404,6 @@ class _ExpressionDraftWire:
             preserve_legacy_shared_history=preserve_legacy_shared_history,
             source_authority_context_json=source_authority_context_json,
         )
-
     def _model_led_messages(
         self,
         *,
@@ -5555,8 +4419,6 @@ class _ExpressionDraftWire:
         preserve_legacy_shared_history: bool = False,
         source_authority_context_json: str | None = None,
     ) -> list[dict[str, str]]:
-        """Expose capability and truth boundaries without directing behavior."""
-
         schema = (
             "This is a provisional first beat: timing_choice must be now and beats must "
             "contain exactly one independently useful text beat."
@@ -5795,9 +4657,6 @@ class _ExpressionDraftWire:
             "feeling, question, or silence."
         )
         system += " " + schema
-        # Old protocol requests retain their exact authoring instruction. The
-        # opt-in contract shares one boundary with both independent readers
-        # and the complete source reviewer.
         if request.visible_source_requirement_json is not None:
             from ..visible_review_protocols import PRIVATE_COGNITION_PROTOCOLS
             if json.loads(request.visible_source_requirement_json).get("review_protocol") in PRIVATE_COGNITION_PROTOCOLS:
@@ -5811,10 +4670,6 @@ class _ExpressionDraftWire:
             if quick_recovery
             else compact_model_facing_context(request.model_content_json)
         )
-        # Hard-boundary refs must be drawn from exactly what this provider can
-        # see.  The full Capsule remains acceptance authority, but proof-only
-        # bindings intentionally removed by compaction must not be smuggled
-        # back into the prompt through the source manifest.
         provider_boundary_request = request.model_copy(
             update={"model_content_json": provider_context_json}
         )
@@ -5826,15 +4681,6 @@ class _ExpressionDraftWire:
         provider_context = _parse_context_object(provider_context_json)
         inner_life_snapshot = provider_context.pop("inner_life_snapshot", None)
         if inner_life_snapshot is not None:
-            # ``InnerLifeSnapshot`` is the one semantic view for an ordinary
-            # CharacterInterior turn.  Keeping the old Capsule slices beside
-            # it made the provider see two independently arranged versions of
-            # the same affect, relationship, dialogue, life and Recall
-            # material.  Preserve only identity/time/control coordinates in
-            # the nested request.  The complete Capsule remains the internal
-            # acceptance authority, while ``expression_hard_boundaries``
-            # exposes its exact copyable refs without duplicating semantic
-            # prose or creating a second current self.
             provider_context = {
                 key: provider_context[key]
                 for key in (
@@ -5910,7 +4756,6 @@ class _ExpressionDraftWire:
                             }
                         )
                     return details
-
                 current_details = _activity_details(current_activities)
                 planned_details = _activity_details(planned_activities)
                 rule = (
@@ -5976,7 +4821,6 @@ class _ExpressionDraftWire:
             separators=(",", ":"),
         )
         return [{"role": "system", "content": system}, {"role": "user", "content": user}]
-
     def _identity_instruction(self, *, preserve_legacy_authoring: bool = False) -> str:
         if self._identity_frame is None:
             return ""
@@ -5989,10 +4833,6 @@ class _ExpressionDraftWire:
             },
             exclude_none=True,
         )
-        # This only deduplicates presentation. Keep the source frame and its
-        # scoped hashes intact, and retain an entire field unless every exact
-        # nonempty string already appears in this turn's prose. In particular,
-        # do not normalize whitespace or infer semantic equivalence here.
         for field in (
             "personality_frame", "speech_frame", "speech_examples",
             "style_rules", "values", "boundaries",
@@ -6072,26 +4912,12 @@ class _ExpressionDraftWire:
             + "Chat prose does not silently become Fact, Relationship, or Media. "
             + "Keep companion and counterpart identities distinct; unknown counterpart facts remain unknown. "
         )
-
     @property
     def _stable_identity_source_refs(self) -> frozenset[str]:
         if self._identity_frame is None:
             return frozenset()
-        # The materializer's legacy parameter name predates typed private
-        # identity lanes. It now carries the union solely so each ref can be
-        # registered in its own scope and omitted from ledger evidence.
         return frozenset(companion_identity_source_refs(self._identity_frame).values())
-
-
 class _RoutedExpressionDraftWire:
-    """Select the configured transport for one Interior author request.
-
-    Route choice stays inside this private wire, while the audit produced by
-    ``Deliberation`` still records the selected tier and actual model identity.
-    Quick recovery is always sent to Flash so a failed expensive turn cannot
-    turn a latency fallback into another thinking request.
-    """
-
     def __init__(
         self,
         *,
@@ -6153,77 +4979,56 @@ class _RoutedExpressionDraftWire:
             if thinking_model is not None
             else None
         )
-
     async def propose(self, request: ModelInput) -> ModelOutput:
         if request.route.tier == "thinking":
             if self._thinking is None:
                 raise RuntimeError("thinking deliberation route is not configured")
             return await self._thinking.propose(request)
         return await self._flash.propose(request)
-
     def _route(self, request: ModelInput) -> _ExpressionDraftWire:
         if request.route.tier == "thinking":
             if self._thinking is None:
                 raise RuntimeError("thinking deliberation route is not configured")
             return self._thinking
         return self._flash
-
     def stream_provider_available(self, request: ModelInput) -> bool:
         return self._route(request).expression_unit_stream_available()
-
     async def propose_stream_head(self, request: ModelInput) -> ModelOutput:
         route = self._route(request)
         other = self._thinking if route is self._flash else self._flash
         if other is not None:
             other.cancel_expression_unit_streams()
         return await route.propose_stream_head(request)
-
     async def propose_stream_tail(self, request: ModelInput) -> ModelOutput:
         route = self._route(request)
         other = self._thinking if route is self._flash else self._flash
         if other is not None:
             other.cancel_expression_unit_streams()
         return await route.propose_stream_tail(request)
-
     def advance_expression_attention(self, _attention_ref: str) -> None:
         self._stream_generation_coordinator.advance_attention()
         self._flash.cancel_expression_unit_streams()
         if self._thinking is not None:
             self._thinking.cancel_expression_unit_streams()
-
     def source_closure_review_enabled(self) -> bool:
         return self._flash.source_closure_review_enabled()
-
     def accept_candidate(self, request: ModelInput) -> None:
         self._flash.accept_candidate(request)
-
     def discard_candidate(self, request: ModelInput) -> None:
         self._flash.discard_candidate(request)
-
     def install_recall_coordinator(self, coordinator: RecallCoordinator) -> None:
         self._flash.install_recall_coordinator(coordinator)
         if self._thinking is not None:
             self._thinking.install_recall_coordinator(coordinator)
-
     async def recover(self, request: ModelInput, failure_code: str) -> ModelOutput:
         return await self._flash.recover(request, failure_code)
-
     async def recover_stream_head(self, request: ModelInput, failure_code: str) -> ModelOutput:
         self._stream_generation_coordinator.advance_attention()
         self._flash.cancel_expression_unit_streams()
         if self._thinking is not None:
             self._thinking.cancel_expression_unit_streams()
         return await self._flash.recover_stream_head(request, failure_code)
-
-
 def _parse_json_object(raw: str, *, repair_transport: bool = False) -> dict[str, object]:
-    """Accept one object, including a provider's accidental fenced JSON wrapper.
-
-    ``repair_transport`` is only for a completed provider payload. Incremental
-    stream parsers must leave it off: closing a partial object would release
-    a first expression before the role finished writing it.
-    """
-
     if not isinstance(raw, str):
         raise ValueError("chat model did not return text")
     if repair_transport:
@@ -6253,22 +5058,12 @@ def _parse_json_object(raw: str, *, repair_transport: bool = False) -> dict[str,
     if not isinstance(value, dict):
         raise ValueError("chat model did not return one JSON object")
     return value
-
-
 def _split_expression_episode_disposition(
     raw: str,
     *,
     provisional: bool,
     allow_source_reselection_envelope: bool = False,
 ) -> tuple[str, str | None]:
-    """Separate host-consumed episode intent from a fresh authored draft.
-
-    Every full role-model reselection replaces the preceding candidate.  Its
-    episode intent therefore replaces (or clears) the preceding intent too.
-    Keeping this operation beside JSON parsing prevents a legal episode field
-    from leaking into the strict ``ExpressionDraft`` schema or source review.
-    """
-
     value = _parse_json_object(raw)
     wrapped_draft = value.get("expression_draft")
     if allow_source_reselection_envelope and set(value) == {
@@ -6311,41 +5106,18 @@ def _split_expression_episode_disposition(
         json.dumps(value, ensure_ascii=False, separators=(",", ":")),
         disposition,
     )
-
-
 def _expression_draft_object(raw: str) -> dict[str, object]:
-    """Extract only the accepted draft wrapper for boundary preflight."""
-
     value = _parse_json_object(raw)
     wrapped = value.get("expression_draft")
     if set(value) == {"expression_draft"} and isinstance(wrapped, dict):
         return wrapped
     return value
-
-
 def _require_explicit_authored_expression_fields(
     value: dict[str, object],
     *,
     capabilities: ExpressionDraftCapabilities,
     require_turn_posture: bool = False,
 ) -> None:
-    """Prevent provider omission from silently selecting character decisions.
-
-    ``ExpressionDraft`` keeps defaults for immutable historical replay and
-    internal construction. A newly authored provider wire is different:
-    timing, visible/silent shape, and confidence must be the role's explicit
-    output. Cadence is likewise explicit whenever recorded cadence is enabled.
-    ``world_claims=[]`` grants no declared fact-source authority. This legacy
-    default does not prove that the visible prose omitted no factual claims.
-    A live turn-attention advisory additionally requires the role to state its
-    own conversational posture explicitly; absent that advisory old wires stay
-    byte-compatible.
-    """
-
-    # Historical replay keeps model defaults, but a newly authored wire must
-    # not borrow them for effect-bearing choices.  In particular, omitting
-    # ``timing_choice`` cannot silently authorize an immediate visible effect.
-    # One bounded same-role correction owns recovery from an incomplete wire.
     required = required_authored_expression_fields(
         capabilities=capabilities,
         require_turn_posture=require_turn_posture,
@@ -6353,8 +5125,6 @@ def _require_explicit_authored_expression_fields(
     missing = tuple(sorted(required.difference(value)))
     if missing:
         raise _AuthoredExpressionDraftShapeError(missing)
-
-
 _RECALL_CHOICE_FIELDS = frozenset(
     {
         "query_text",
@@ -6378,11 +5148,7 @@ _RECALL_CHOICE_ERROR_CODES = {
     "string_too_long": "recall_choice.out_of_range",
     "string_too_short": "recall_choice.out_of_range",
 }
-
-
 def _recall_choice_validation_error(exc: ValidationError) -> RecallChoiceValidationError:
-    """Reduce a Pydantic failure to a stable code and a whitelisted path."""
-
     errors = exc.errors(
         include_url=False,
         include_context=False,
@@ -6407,13 +5173,9 @@ def _recall_choice_validation_error(exc: ValidationError) -> RecallChoiceValidat
         code=code,
         field_path="recall_request" + (f".{field}" if field is not None else ""),
     )
-
-
 def _validated_character_recall_request(
     value: dict[str, object],
 ) -> CharacterRecallRequest:
-    """Validate one request without surfacing provider-authored values."""
-
     for field in ("link_refs", "memory_kinds"):
         raw_filter = value.get(field)
         if (
@@ -6435,8 +5197,6 @@ def _validated_character_recall_request(
         )
     except ValidationError as exc:
         raise _recall_choice_validation_error(exc) from None
-
-
 def parse_character_recall_request(
     raw: str,
     *,
@@ -6520,23 +5280,11 @@ def parse_character_recall_request(
                 code="recall_choice.invalid_value", field_path=f"recall_request.{field}",
             ) from None
     return _validated_character_recall_request(recall_value)
-
-
 def _combine_usage(
     first: ModelUsageProvenance | None,
     second: ModelUsageProvenance | None,
     call_id: str,
 ) -> ModelUsageProvenance | None:
-    """Aggregate only complete, comparable provider metering.
-
-    A reply can have already passed its model-owned correction and every hard
-    source/Action boundary while one participating provider does not expose
-    token metering.  That is a telemetry gap, not an expression failure.  Do
-    not retain the partial side either: presenting it as the total would make
-    the audit misleading.  The caller therefore emits no aggregate usage and
-    leaves the independently valid model result intact.
-    """
-
     if first is None and second is None:
         return None
     if first is None or second is None:
@@ -6577,8 +5325,6 @@ def _combine_usage(
         **material,
         provider_usage_hash=_digest(material),
     )
-
-
 def _usage_for_route_class(
     usage: ModelUsageProvenance,
     *,
@@ -6590,30 +5336,18 @@ def _usage_for_route_class(
         "quick_recovery",
     ],
 ) -> ModelUsageProvenance:
-    """Bind provider metering to the actual orchestration lane.
-
-    The same provider client can serve an ordinary author call or the bounded
-    recovery lane.  Reclassifying that orchestration coordinate preserves all
-    provider-reported tokens and recomputes the immutable usage hash; it does
-    not reinterpret or discard hidden reasoning billed by the provider.
-    """
-
     material = usage.model_dump(mode="json", exclude={"provider_usage_hash"})
     material["route_class"] = route_class
     return ModelUsageProvenance(
         **material,
         provider_usage_hash=_digest(material),
     )
-
-
 def _parse_context_object(raw: str) -> dict[str, object]:
     try:
         value = json.loads(raw)
     except (TypeError, json.JSONDecodeError):
         return {}
     return value if isinstance(value, dict) else {}
-
-
 _MINIMAL_REPLY_ACCOUNTED_EXPRESSION_FIELDS = frozenset(
     {
         "private_turn_state",
@@ -6636,16 +5370,7 @@ _MINIMAL_REPLY_ACCOUNTED_EXPRESSION_FIELDS = frozenset(
         "media_source_refs",
     }
 )
-
-
 def _is_lossless_minimal_reply_draft(draft: ExpressionDraft) -> bool:
-    """Whether the legacy MinimalProposal can preserve every authored choice.
-
-    The field-set guard deliberately fails closed when ExpressionDraft gains a
-    new coordinate.  A future role-owned choice must be classified here before
-    recovery is allowed to compress it into the legacy envelope.
-    """
-
     if frozenset(ExpressionDraft.model_fields) != _MINIMAL_REPLY_ACCOUNTED_EXPRESSION_FIELDS:
         return False
     return (
@@ -6666,8 +5391,6 @@ def _is_lossless_minimal_reply_draft(draft: ExpressionDraft) -> bool:
         and not draft.media_source_refs
         and draft.stance in {"defer", "acknowledge_briefly", "answer_without_world_claims"}
     )
-
-
 def _proposal_from_model_text(
     *,
     raw: str,
@@ -6680,19 +5403,7 @@ def _proposal_from_model_text(
     require_explicit_authored_decision_fields: bool = False,
     prehistory_source_authority_context_json: str | None = None,
 ) -> dict[str, object]:
-    """Materialize one ordinary reply from an LLM-owned expression draft.
-
-    Computing hashes, target bindings and effect identifiers is authority work,
-    not linguistic work.  Accepting a small draft therefore keeps the model
-    free to decide *what* it says while making the actual Action replayable and
-    impossible to redirect by a malformed completion.  Full proposal envelopes
-    remain accepted for non-chat adapters that intentionally produce them.
-    """
-
     value = _parse_json_object(raw)
-    # Some OpenAI-compatible providers follow the semantic type name in the
-    # prompt and wrap an otherwise valid draft.  Accept only the exact,
-    # single-key wrapper so unrelated metadata cannot bypass draft validation.
     wrapped = value.get("expression_draft")
     was_wrapped = False
     if set(value) == {"expression_draft"} and isinstance(wrapped, dict):
@@ -6772,13 +5483,6 @@ def _proposal_from_model_text(
         )
         minimal_compatibility_shape = _is_lossless_minimal_reply_draft(draft)
         if not minimal_compatibility_shape:
-            # Recovery is another role-model Expression decision, not a
-            # deterministic fallback behavior. Silent, later, multi-beat,
-            # non-text, expectation-bearing and claim-bearing choices retain
-            # the full proposal envelope and pass the same hard boundaries as
-            # an ordinary expression. The legacy MinimalReply envelope remains
-            # only as a byte-compatible representation of the one shape it can
-            # express without loss.
             return materialize_expression_draft(
                 value=value,
                 request=request,
@@ -6790,9 +5494,6 @@ def _proposal_from_model_text(
             ).model_dump(mode="json")
         value = {
             "response_text": draft.beats[0].text,
-            # This path is used only when the legacy envelope can represent
-            # every model-owned field byte-for-byte. Open-vocabulary stances
-            # remain full Expression Proposals above.
             "stance": draft.stance,
             "brief_rationale": draft.brief_rationale,
             "confidence": draft.confidence,
@@ -6902,18 +5603,12 @@ def _proposal_from_model_text(
         response_expectation_assessment=value.get("response_expectation_assessment"),
     )
     return proposal.model_dump(mode="json")
-
-
 __all__ = [
     "RecallChoiceValidationError",
     "SameContractRetryForbidden",
-    "claim_repair_instruction",
     "complete_bounded_validation_reselection",
     "is_private_turn_state_violation",
     "is_recall_choice_violation",
-    "private_turn_state_reselection_instruction",
-    "recall_choice_reselection_instruction",
     "parse_character_recall_request",
     "shape_repair_instruction",
-    "source_closure_reselection_instruction",
-]
+    ]

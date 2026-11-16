@@ -1,14 +1,10 @@
-"""Explicit Life Ecology adapter for bounded activity deliberation."""
-
 from __future__ import annotations
-
 import hashlib
 import json
 import os
 from datetime import datetime, timedelta
 from typing import Literal
 from zoneinfo import ZoneInfo
-
 from .activity_lifecycle_draft import (
     ActivityLifecycleModelDraft,
 )
@@ -40,7 +36,6 @@ from .proposal_audit_schemas import ModelResultRecordedPayload
 from .schemas import ProjectionCursor
 from pydantic import Field
 from .chat_life_plan_consideration import pending_opportunities, record_consideration
-
 _TIMING_MODEL = "world-v2:activity-timing"
 _OCCASION_CONSUMED_FAILURES = frozenset(
     {
@@ -48,8 +43,6 @@ _OCCASION_CONSUMED_FAILURES = frozenset(
         "occasion_expired",
     }
 )
-
-
 def _timing_closure_draft(opening_token: str) -> ActivityLifecycleModelDraft:
     payload = {"decision": "select", "opening_token": opening_token}
     normalized = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -63,19 +56,8 @@ def _timing_closure_draft(opening_token: str) -> ActivityLifecycleModelDraft:
         normalized_json=normalized,
         normalized_output_hash=digest,
     )
-
-
 def _openings_are_closed_window_abandons(openings: tuple) -> bool:
-    """True when this wake offers only abandon, with no lived start/complete.
-
-    Letting go of a window that already closed is not beginning the day, so it
-    must not spend ``day_open``.  A mixed catalog that also offers start,
-    complete, pause, or resume remains a real first chance.
-    """
-
     return bool(openings) and all(item.operation == "abandon" for item in openings)
-
-
 class ActivityLifecycleFollowupResult(FrozenModel):
     status: Literal["transitioned", "no_op", "blocked", "technical_failure"]
     reason_code: str | None = None
@@ -84,23 +66,11 @@ class ActivityLifecycleFollowupResult(FrozenModel):
     character_decision_json: str | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-
-
 class _InitialChatPlanTechnicalFailure(ValueError):
     def __init__(self, code):
         self.code = code
         super().__init__(code)
-
-
 class ActivityLifecycleWorker:
-    """Turn one claimed ecology wake into at most one accepted transition.
-
-    The worker owns orchestration only.  The model receives a safe capsule,
-    the compiler derives authority, the recorder persists the proposal, and
-    the acceptance runtime materializes the effect.  No fallback selection is
-    made when the model declines or the catalog has no legal opening.
-    """
-
     def __init__(
         self,
         *,
@@ -143,7 +113,6 @@ class ActivityLifecycleWorker:
             timezone=self._local_timezone,
             plan_material_reader=plan_material_reader,
         ) if day_open_life_enabled else None
-
     async def advance_once(
         self,
         *,
@@ -158,7 +127,6 @@ class ActivityLifecycleWorker:
     ):
         if self._day_open_life is not None:
             from .day_open_opportunity import pending_activity_continuation_source
-
             projection = self._ledger.project()
             pending = self._day_open_life.pending()
             continuation = pending_activity_continuation_source(
@@ -191,8 +159,6 @@ class ActivityLifecycleWorker:
                     sort_keys=True,
                     separators=(",", ":"),
                 )
-                # A failure while recording a known terminal choice must not
-                # become a new role attempt. Recovery reuses these same bytes.
                 record_consideration(
                     ledger=self._ledger,
                     opportunity=selected,
@@ -264,7 +230,6 @@ class ActivityLifecycleWorker:
         return ActivityLifecycleFollowupResult(
             status="technical_failure", reason_code="chat_life_plan.initial_consideration_failed"
         )
-
     def _recover_initial_choice(self, opportunity):
         reader = getattr(self._character_interior, "completed_considerations_for_source", None)
         if not callable(reader):
@@ -305,7 +270,6 @@ class ActivityLifecycleWorker:
         if len(recovered) > 1:
             raise ValueError("activity_lifecycle.multiple_unsettled_choices")
         return recovered[0] if recovered else None
-
     async def _advance_once(
         self,
         *,
@@ -379,11 +343,6 @@ class ActivityLifecycleWorker:
             ledger_sequence=current.ledger_sequence,
         )
         if current_cursor != cursor:
-            # Appending an unrelated deliberation while the role is thinking
-            # does not revoke its choice. Rebind only the proposal envelope,
-            # retaining the exact paid draft and its original author lineage.
-            # World/clock changes, a changed lease or a changed choice catalogue
-            # still invalidate the pin; effects retain their ordinary CAS.
             previous_claim = next((item for item in projection.trigger_processes if item.trigger_id == trigger_id), None)
             current_claim = next((item for item in current.trigger_processes if item.trigger_id == trigger_id), None)
             if (current.world_revision != projection.world_revision
@@ -431,7 +390,6 @@ class ActivityLifecycleWorker:
             else None,
             character_decision_json=draft.character_decision_json,
         )
-
     async def _character_choice(
         self,
         *,
@@ -443,13 +401,6 @@ class ActivityLifecycleWorker:
         new_plan_opportunity=None,
         consideration_epoch=None,
     ) -> tuple[ActivityLifecycleModelDraft | None, str | None]:
-        """Ask the sole protagonist author to choose one already-legal token.
-
-        The activity catalog and acceptance runtime retain all plan authority.
-        This method contributes only a source-bound capability view to the same
-        ``CharacterInterior`` used by Chat, Proactive and open Life.
-        """
-
         openings = catalog.openings
         source_bound_consideration = catalog.catalog_version == "activity-opening.10"
         bound_openings = (
@@ -474,7 +425,6 @@ class ActivityLifecycleWorker:
             and projection.logical_time < schedule.next_consideration_at
         ):
             from .projection_lookup import lookup_first
-
             failed_wake = lookup_first(
                 projection.committed_world_event_refs, "event_id", schedule.last_wake_event_ref
             )
@@ -486,8 +436,6 @@ class ActivityLifecycleWorker:
             else ()
         )
         if retry_cutoff is not None and not cause_spends and new_plan_opportunity is None:
-            # Retain the original failed work and its retry due. A new exact
-            # source can still enter immediately; this is not a role cooldown.
             return ActivityLifecycleModelDraft(decision="no_op"), None
         if (
             source_bound_consideration
@@ -541,10 +489,6 @@ class ActivityLifecycleWorker:
             and self._discretionary_activity_cooldown_active(projection)
         ):
             return ActivityLifecycleModelDraft(decision="no_op"), None
-        # day_open is the one ordinary first-chance of a local day.  It must
-        # not also be the last chance: a plan committed later the same wake,
-        # or an activity that has become legally completable, is new catalog
-        # material.  She still picks or no_ops; this only asks again.
         if (
             not source_bound_consideration
             and first_chance_spent
@@ -555,11 +499,6 @@ class ActivityLifecycleWorker:
         ):
             self._daily_occasions.mark("day_open", day_key)
             return ActivityLifecycleModelDraft(decision="no_op"), None
-        # Cause-bound openings (an observed user interruption, a clock
-        # conflict, a shared-private invitation, or repair/resume authority)
-        # are new life material.  They get their own bounded Occasion so she
-        # can react on the same local day instead of being forced toward the
-        # single complete token.
         use_day_open = (
             not first_chance_spent
             and not closed_window_abandon_only
@@ -601,10 +540,6 @@ class ActivityLifecycleWorker:
             )
         )
         if not use_day_open and self._occasion_spends.spent(occasion.occasion_id):
-            # Same life_beat (missed-plan abandon, renewed-plan extra pass, or
-            # same-day complete set) already had its one consider.  Re-asking
-            # every clock wake would burn a model call; a later start/complete
-            # entering the catalog changes the merge key.
             if new_plan_opportunity is not None:
                 raise _InitialChatPlanTechnicalFailure(
                     "activity_lifecycle.initial_occasion_already_consumed"
@@ -647,9 +582,6 @@ class ActivityLifecycleWorker:
                         else:
                             summary = f"{item.safe_summary}; she planned: {clean_intention[:96]}"
                 except Exception:
-                    # Plan-material reading is optional foreground texture.
-                    # A missing sidecar must not hide an otherwise legal
-                    # activity opening from the character.
                     pass
             plan = next(
                 (
@@ -701,9 +633,6 @@ class ActivityLifecycleWorker:
                     ),
                 }
             )
-
-        # Present current material before missed historical windows. Keep
-        # every legal token; this ordering never selects or abandons a plan.
         def currentness(item):
             state = item.get("activity_state", {})
             window = state.get("scheduled_window")
@@ -712,7 +641,6 @@ class ActivityLifecycleWorker:
             elapsed = state["window_elapsed"]
             boundary = window["closes_at" if elapsed else "opens_at"]
             return (int(elapsed), -datetime.fromisoformat(boundary).timestamp())
-
         opening_summaries.sort(key=currentness)
         capability = {
             "contract": "character-interior-activity-lifecycle-capability.3"
@@ -892,7 +820,6 @@ class ActivityLifecycleWorker:
             ),
             None,
         )
-
     def _discretionary_activity_cooldown_active(self, projection) -> bool:
         raw = os.environ.get("WORLD_V2_ACTIVITY_MIN_INTERVAL_SECONDS", "").strip()
         if not raw:
@@ -921,13 +848,7 @@ class ActivityLifecycleWorker:
         if not candidates:
             return False
         return projection.logical_time < max(candidates) + timedelta(seconds=min_interval)
-
     def _fresh_activity_causes(self, projection, catalog, bound_openings, retry_cutoff=None):
-        """Exact source identity, not a new wake, Plan revision or elapsed delay.
-
-        This bounds asking, not the available actions. A different cause or an
-        original Life cadence epoch can ask immediately with every legal token.
-        """
         causes = set()
         plans = {p.plan_id: p for p in projection.plans}
         latest_observation = max(
@@ -980,7 +901,6 @@ class ActivityLifecycleWorker:
                         )
                 elif opening.operation == "complete" and not self._discretionary_activity_cooldown_active(projection):
                     from .activity_timing import activity_window_completion_allowed
-
                     if retry_cutoff is None or not activity_window_completion_allowed(
                         plan, logical_time=retry_cutoff[1]
                     ):
@@ -1004,7 +924,6 @@ class ActivityLifecycleWorker:
                 if not self._occasion_spends.spent(key):
                     causes.add(key)
         return tuple(sorted(causes))
-
     def _closed_window_abandon_merge_key(
         self,
         *,
@@ -1012,13 +931,6 @@ class ActivityLifecycleWorker:
         catalog,
         wake_event_ref: str,
     ) -> str:
-        """Stable Occasion key for one missed-plan abandon set.
-
-        Catalog hashes include the clock wake, so they cannot bound consider.
-        Plan identity plus operation stays the same across idle ticks and
-        changes when a startable window actually opens.
-        """
-
         parts: list[str] = []
         for item in catalog.openings:
             resolved = self._catalog.resolve_opening(

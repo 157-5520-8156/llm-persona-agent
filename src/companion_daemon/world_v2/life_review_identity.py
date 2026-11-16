@@ -1,17 +1,6 @@
-"""Canonical replay identities for independent Life semantic reviews.
-
-This module deliberately accepts only already-canonical primitive values.  It
-has no dependency on the Life runtime, reviewer compiler, ledger, or proposal
-reader, so every boundary can share one exact identity formula without an
-import cycle.
-"""
-
 from __future__ import annotations
-
 import hashlib
 import json
-
-
 SOURCE_REVIEW_SUBJECT_CONTRACT = "life-development-source-review-subject.2"
 GENERAL_EVIDENCE_PACKET_CONTRACT = (
     "life-development-general-source-review-evidence-packet.3"
@@ -36,18 +25,12 @@ CURRENT_EXECUTION_INTENTION_SOURCES_VERSION = "4"
 SOURCE_BOUND_NOVEL_EVIDENCE_PACKET_CONTRACT = (
     "life-development-novel-origin-review-evidence-packet.8"
 )
-# This absent-marker default must remain packet 4. Explicit packet 5 records
-# retain their own subject formula and do not gain outcome-interior coverage.
-
-
 def novel_origin_evidence_packet_contract(*, world_consequence: bool, manifest_version: str) -> str:
     if not world_consequence:
         return NOVEL_EVIDENCE_PACKET_CONTRACT
     if manifest_version == SOURCE_BOUND_LIFE_REVIEW_MANIFEST_VERSION:
         return SOURCE_BOUND_NOVEL_EVIDENCE_PACKET_CONTRACT
     return WORLD_CONSEQUENCE_NOVEL_EVIDENCE_PACKET_CONTRACT
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(
@@ -57,8 +40,6 @@ def _digest(value: object) -> str:
             separators=(",", ":"),
         ).encode("utf-8")
     ).hexdigest()
-
-
 def _current_review_subject_hash(
     *,
     subject_contract: str,
@@ -84,8 +65,6 @@ def _current_review_subject_hash(
             "wake_logical_time": wake_logical_time,
         }
     )
-
-
 def current_source_review_subject_hash(
     *,
     review_request_hashes: tuple[str, ...],
@@ -115,8 +94,6 @@ def current_source_review_subject_hash(
         wake_world_id=wake_world_id,
         wake_logical_time=wake_logical_time,
     )
-
-
 def current_novel_origin_review_subject_hash(
     *,
     review_request_hashes: tuple[str, ...],
@@ -128,8 +105,6 @@ def current_novel_origin_review_subject_hash(
     wake_logical_time: str,
     evidence_packet_contract: str = NOVEL_EVIDENCE_PACKET_CONTRACT,
 ) -> str:
-    # Historical records lacking an explicit packet marker keep the original
-    # formula; a previous verdict never acquires today's larger reviewed surface.
     contracts = {
         PREVIOUS_NOVEL_EVIDENCE_PACKET_CONTRACT: "life-development-novel-origin-review-subject.3",
         "life-development-novel-origin-review-evidence-packet.5": "life-development-novel-origin-review-subject.4",
@@ -152,8 +127,6 @@ def current_novel_origin_review_subject_hash(
         wake_world_id=wake_world_id,
         wake_logical_time=wake_logical_time,
     )
-
-
 def legacy_source_review_subject_hash(
     *,
     world_author_raw_output_hash: str,
@@ -165,8 +138,6 @@ def legacy_source_review_subject_hash(
             "world_author_raw_output_hash": world_author_raw_output_hash,
         }
     )
-
-
 def legacy_novel_origin_review_subject_hashes(
     *,
     world_author_raw_output_hash: str,
@@ -185,8 +156,6 @@ def legacy_novel_origin_review_subject_hashes(
             "life-development-novel-origin-review.2",
         )
     )
-
-
 __all__ = [
     "SOURCE_BOUND_LIFE_REVIEW_MANIFEST_VERSION",
     "SOURCE_BOUND_NOVEL_EVIDENCE_PACKET_CONTRACT",

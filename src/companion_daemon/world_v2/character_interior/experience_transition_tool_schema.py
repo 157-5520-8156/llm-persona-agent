@@ -1,15 +1,6 @@
-"""Project an existing Experience capability into its provider wire constraints.
-
-This specializes identities and operations only. It never chooses a transition,
-changes a source set, or supplies character-authored values.
-"""
-
 from copy import deepcopy
 import json
-
 from .experience_transitions import ExperienceTransitionCapability
-
-
 def specialize_experience_transition_schema(
     field: dict[str, object],
     *,
@@ -38,20 +29,15 @@ def specialize_experience_transition_schema(
         or any(token in authority_refs and token != ref for token, ref in source_tokens)
     ):
         raise ValueError("experience source token catalogue is ambiguous")
-
     schemas = {
         branch["properties"]["domain"]["const"]: branch
         for variant in field["anyOf"]
         for branch in variant.get("oneOf", [])
     }
     constraints: dict[str, list[dict[str, object]]] = {}
-
     def aliases(ref: str) -> list[str]:
         return [ref, *(token for token, target in source_tokens if target == ref and token != ref)]
-
     def source_set(*refs: str) -> dict[str, object]:
-        # At most the stimulus and one exact head authority. Each authority
-        # must appear once even when two distinct spellings identify it.
         sources = tuple(dict.fromkeys(refs))
         result = {
             "minItems": len(sources),
@@ -65,7 +51,6 @@ def specialize_experience_transition_schema(
             assert len(heads) == 1
             result["contains"] = {"enum": aliases(heads[0])}
         return result
-
     def branch(domain: str, refs: tuple[str, ...], **bindings: object) -> None:
         properties = {"source_refs": source_set(*refs)}
         for name, selected in bindings.items():
@@ -82,7 +67,6 @@ def specialize_experience_transition_schema(
         if required:
             value["required"] = required
         constraints.setdefault(domain, []).append(value)
-
     current = capability.current_source_ref
     if capability.thread_open_available:
         branch("thread", (current,), operation="open", target_id=None, expected_entity_revision=0)
@@ -130,23 +114,15 @@ def specialize_experience_transition_schema(
             operation="retain",
             source_token=source.source_token,
         )
-    # Carry each canonical domain shape once. A large source-bound head list
-    # adds only identity constraints, never repeated free-text/salience schemas.
     branches = []
     for domain, choices in constraints.items():
         value = deepcopy(schemas[domain])
-        # Every alternative includes the same current stimulus. Factor it
-        # once; the exact array length plus disjoint head aliases ensures no
-        # third reference or alias of an already chosen authority can enter.
         value["properties"]["source_refs"]["contains"] = {"enum": aliases(current)}
         value["properties"]["source_refs"]["uniqueItems"] = True
         if not native_branches:
             value["allOf"] = [{"anyOf": choices}]
             branches.append(value)
             continue
-        # DeepSeek removes allOf. Materialize complete alternative objects
-        # before strict projection, so operation/head constraints survive.
-        # This describes the existing canonical grammar, never a preferred act.
         for choice in choices:
             operation = choice["properties"].get("operation", {})
             operations = operation.get("enum", [operation.get("const")])

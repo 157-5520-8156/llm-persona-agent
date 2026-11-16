@@ -1,12 +1,4 @@
-"""Bounded model deliberation over a trusted Context Capsule.
-
-Deliberation produces an inert ProposalEnvelope and audit material.  It has no
-ledger, action, platform, or domain-mutation capability; ProposalAcceptance is
-the only later authority seam.
-"""
-
 from __future__ import annotations
-
 import asyncio
 from contextlib import nullcontext
 from contextvars import ContextVar
@@ -18,11 +10,8 @@ import logging
 import math
 import time
 from typing import Any, Awaitable, Callable, Iterable, Literal, Protocol, TypeVar
-
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
-
 from companion_daemon.llm import model_request_emission_scope
-
 from .affect_target_bounds import AffectTargetLowerBounds
 from .chat_life_intent_contract import PlanResponseInput
 from .visible_rejection_context import RejectedVisibleExpression
@@ -62,23 +51,12 @@ from .validation_failure_codes import (
     ValidationTechnicalFailureCode,
     sanitize_validation_technical_failure_code,
 )
-
-
 MAX_MODEL_OUTPUT_BYTES = 512_000
 MAX_MODEL_OUTPUT_NODES = 16_384
-# Completed inbound turns carry the accepted whole-candidate review
-# evidence in addition to the ordinary model output.  The review carrier
-# itself is bounded to 1MB elsewhere, so the completed record needs a
-# larger transport budget without widening raw role output validation.
 MAX_COMPLETED_INBOUND_OUTPUT_BYTES = 4_000_000
-# The visible-review evidence itself is independently bounded; this is the
-# carrier for it.  It must never truncate an accepted, already-billed review.
 MAX_VISIBLE_SOURCE_REVIEW_BYTES = 2_097_152
 MAX_ROUTE_REASON_CHARACTERS = 128
 MAX_REPORTED_TOKENS = 10_000_000
-# Process-wide ceilings cover unrelated lanes and detached cancellation audit.
-# The expression-unit adapter separately enforces one active visible stream;
-# these broader ceilings must not turn background work into a global mutex.
 MAX_INFLIGHT_PROVIDER_TASKS = 8
 MAX_INFLIGHT_QUICK_TASKS = 2
 MAX_INFLIGHT_SHADOW_OBSERVER_TASKS = 2
@@ -87,14 +65,6 @@ _BUDGET_DEADLINE_CANCEL = object()
 _PROVIDER_CLOSE_GRACE_SECONDS = 0.05
 _T = TypeVar("_T")
 _LOG = logging.getLogger(__name__)
-
-# Absolute monotonic deadline of the model attempt currently being awaited.
-# Deliberation owns the attempt budget; adapters that spend bounded secondary
-# calls (semantic reviews, corrective structural retries) read the remaining
-# time through :func:`remaining_attempt_seconds` so a repair that cannot fit
-# is skipped instead of blowing the whole attempt into a timeout after the
-# repair already succeeded.  The variable is advisory-only: the enforcing
-# authority remains ``Deliberation._with_deadline``.
 _ATTEMPT_DEADLINE: ContextVar[float | None] = ContextVar(
     "world_v2_model_attempt_deadline", default=None
 )
@@ -116,26 +86,17 @@ _PROVIDER_SLOT_COORDINATOR: ContextVar["_ProviderSlotCoordinator | None"] = Cont
 _VALIDATION_ATTEMPT: ContextVar["_ValidationAttemptState | None"] = ContextVar(
     "world_v2_validation_attempt", default=None
 )
-
-
 def mark_interactive_turn_milestone(event: str) -> None:
-    """Expose a presentation-neutral milestone through the current turn budget."""
-
     budget = _INTERACTIVE_TURN_BUDGET.get()
     if budget is not None:
         budget.mark(event)
-
-
 class _ProviderSlotCoordinator:
-    """Process-local bounded provider-call lease shared with cognition adapters."""
-
     def __init__(self) -> None:
         self.second_kind: Literal["backup", "corrective", "recall"] | None = None
         self.validation_corrective_claimed = False
         self.backup_validation_corrective_claimed = False
         self.backup_claimed = False
         self.episode_reserved = False
-
     def claim_second(self, kind: Literal["backup", "corrective", "recall"]) -> bool:
         if self.second_kind is not None:
             return False
@@ -145,46 +106,17 @@ class _ProviderSlotCoordinator:
         elif kind == "corrective":
             self.validation_corrective_claimed = True
         return True
-
     @property
     def independent_candidate_live(self) -> bool:
-        """One observation is being authored by a second independent candidate.
-
-        ``backup`` is the only slot that runs a *separate* candidate for the
-        same pinned ModelInput (a speculative hedge or a configured role
-        recovery).  A ``corrective`` candidate repairs the primary inside its
-        own candidate and therefore keeps replacing the primary's transient
-        paired state.
-        """
-
         return self.second_kind == "backup"
-
     def claim_failure_recovery(self) -> bool:
-        """Reserve one fallback only after the primary candidate has failed.
-
-        A main adapter may already have spent its one corrective call.  That
-        correction is part of the failed primary candidate, not the configured
-        fallback role model. Permit the latter once; the fallback candidate
-        may then claim its own single validation correction, but never another
-        fallback or a second correction.
-        """
-
         if self.episode_reserved or self.backup_claimed:
             return False
         self.backup_claimed = True
         if self.second_kind is None:
             self.second_kind = "backup"
         return True
-
     def claim_validation_corrective(self, *, allow_after_backup: bool) -> bool:
-        """Allow one repair for each independently authored candidate.
-
-        Production CharacterInterior composition never installs a backup
-        author.  The backup branch remains only for historical/non-production
-        Deliberation fixtures; when used there, it is a separate candidate
-        with one bounded source/shape re-selection.
-        """
-
         if self.episode_reserved:
             return False
         if allow_after_backup:
@@ -202,7 +134,6 @@ class _ProviderSlotCoordinator:
             self.validation_corrective_claimed = True
             return True
         return False
-
     @property
     def used_corrective(self) -> bool:
         return (
@@ -210,79 +141,26 @@ class _ProviderSlotCoordinator:
             or self.validation_corrective_claimed
             or self.backup_validation_corrective_claimed
         )
-
-
 def claim_secondary_provider_slot(
     kind: Literal["backup", "corrective", "recall"],
 ) -> bool:
-    """Claim the turn's only secondary provider call.
-
-    Direct adapter use has no coordinator and keeps its historical one-retry
-    behavior.  Interactive Deliberation installs the coordinator.
-    """
-
     coordinator = _PROVIDER_SLOT_COORDINATOR.get()
     return coordinator is None or coordinator.claim_second(kind)
-
-
-def claim_validation_corrective_provider_slot(
-    *,
-    allow_after_backup: bool = False,
-) -> bool:
-    """Claim the one structural correction allowed for a model-owned result.
-
-    Usually this is the second provider call. A bounded Recall result may also
-    receive one correction. Production CharacterInterior has no backup role
-    author. Generic historical/non-production Deliberation fixtures can still
-    exercise one separately configured backup candidate; it cannot open
-    another Recall, backup, hedge, provisional episode, or second correction.
-    """
-
-    coordinator = _PROVIDER_SLOT_COORDINATOR.get()
-    return coordinator is None or coordinator.claim_validation_corrective(
-        allow_after_backup=allow_after_backup
-    )
-
-
-def secondary_provider_slot_kind() -> Literal["backup", "corrective", "recall"] | None:
-    coordinator = _PROVIDER_SLOT_COORDINATOR.get()
-    return coordinator.second_kind if coordinator is not None else None
-
-
 def has_provider_slot_coordinator() -> bool:
     return _PROVIDER_SLOT_COORDINATOR.get() is not None
-
-
 def second_candidate_is_independent() -> bool:
-    """Report whether a second independent candidate shares this observation.
-
-    Adapters use this to keep candidate-scoped transient state alive: while a
-    hedge or role-recovery candidate is live, one candidate's promotion must
-    never discard the other candidate's state for the same Observation.
-    """
-
     coordinator = _PROVIDER_SLOT_COORDINATOR.get()
     return bool(coordinator is not None and coordinator.independent_candidate_live)
-
-
 def expression_episode_provider_slots_active() -> bool:
     coordinator = _PROVIDER_SLOT_COORDINATOR.get()
     return bool(coordinator is not None and coordinator.episode_reserved)
-
-
 def remaining_attempt_seconds() -> float | None:
-    """Seconds left in the current model attempt, or ``None`` outside one."""
-
     deadline = _ATTEMPT_DEADLINE.get()
     if deadline is None:
         return None
     validation_state = _VALIDATION_ATTEMPT.get()
     now = time.monotonic()
     if validation_state is not None:
-        # Validation deadlines are produced by the turn budget's injected
-        # monotonic clock. Keep timeout fitting in that same clock domain;
-        # mixing it with the process clock makes deterministic/manual-clock
-        # tests—and any alternate monotonic source—look instantly expired.
         now = validation_state.budget.clock()
     if (
         validation_state is not None
@@ -294,23 +172,12 @@ def remaining_attempt_seconds() -> float | None:
             validation_state.hard_deadline,
         )
     return deadline - now
-
-
 def fit_secondary_call_timeout(
     default_seconds: float,
     *,
     minimum_seconds: float = 2.0,
     margin_seconds: float = 0.6,
 ) -> float | None:
-    """Bound one secondary in-attempt call to the time that actually remains.
-
-    Returns ``default_seconds`` when no attempt deadline is installed (direct
-    adapter use in tests and offline tools), a smaller budget when the attempt
-    is close to its deadline, and ``None`` when no useful call fits any more —
-    callers must then skip the secondary call instead of paying for a result
-    the deadline will discard.
-    """
-
     remaining = remaining_attempt_seconds()
     if remaining is None:
         return default_seconds
@@ -318,20 +185,11 @@ def fit_secondary_call_timeout(
     if budget < minimum_seconds:
         return None
     return budget
-
-
 def fit_pre_provider_wait_timeout(
     default_seconds: float,
     *,
     provider_entry_reserve_seconds: float = FIRST_PROVIDER_ENTRY_RESERVE_SECONDS,
 ) -> float:
-    """Fit optional local preparation into one ingress-relative fast budget.
-
-    The hard author deadline remains unchanged. This softer bound prevents QQ
-    coalescing, Recall joining, and prompt preparation from each charging an
-    independent serial delay before the first role-provider request.
-    """
-
     for label, value in (
         ("default_seconds", default_seconds),
         ("provider_entry_reserve_seconds", provider_entry_reserve_seconds),
@@ -343,11 +201,7 @@ def fit_pre_provider_wait_timeout(
         return default_seconds
     available = turn_budget.first_provider_entry_remaining() - provider_entry_reserve_seconds
     return max(0.0, min(default_seconds, available))
-
-
 def mark_first_role_provider_entry(provider_call_id: str) -> None:
-    """Emit optional process timing evidence at the real provider boundary."""
-
     if not provider_call_id:
         raise ValueError("role-provider call id is required")
     marker = _FIRST_ROLE_PROVIDER_MARKER.get()
@@ -357,11 +211,7 @@ def mark_first_role_provider_entry(provider_call_id: str) -> None:
         marker(provider_call_id)
     except Exception:
         _LOG.warning("first role-provider latency marker failed", exc_info=True)
-
-
 def mark_first_role_provider_completion(provider_call_id: str) -> None:
-    """Emit the complete-response boundary for a non-streaming role call."""
-
     if not provider_call_id:
         raise ValueError("role-provider call id is required")
     marker = _FIRST_ROLE_PROVIDER_COMPLETION_MARKER.get()
@@ -371,35 +221,15 @@ def mark_first_role_provider_completion(provider_call_id: str) -> None:
         marker(provider_call_id)
     except Exception:
         _LOG.warning("role-provider completion latency marker failed", exc_info=True)
-
-
-def mark_first_role_provider_token(provider_call_id: str) -> None:
-    """Emit first streamed content evidence for the exact role request."""
-
-    if not provider_call_id:
-        raise ValueError("role-provider call id is required")
-    marker = _FIRST_ROLE_PROVIDER_TOKEN_MARKER.get()
-    if marker is None:
-        return
-    try:
-        marker(provider_call_id)
-    except Exception:
-        _LOG.warning("role-provider first-token latency marker failed", exc_info=True)
-
-
 _SOURCE_VALIDATION_INVALID_FAILURE_CODES = frozenset(
     {
         "inventory_invalid",
         "coverage_invalid",
     }
 )
-
-
 def _terminal_failure_audit_outcome(
     failure_code: str | None,
 ) -> Literal["invalid", "timeout", "exception"]:
-    """Collapse precise terminal failures into the durable audit taxonomy."""
-
     if failure_code == "invalid" or failure_code in _SOURCE_VALIDATION_INVALID_FAILURE_CODES:
         return "invalid"
     if failure_code in {
@@ -409,21 +239,7 @@ def _terminal_failure_audit_outcome(
     }:
         return "timeout"
     return "exception"
-
-
 class ValidationTechnicalFailure(RuntimeError):
-    """A bounded validation lane reached a terminal technical failure.
-
-    This exception is deliberately distinct from an initial author failure.
-    A truth reviewer may have exhausted its retry, or the role may have spent
-    its one schema-correction choice and returned another invalid candidate.
-    The failed candidate must not receive another candidate-local correction.
-    Production CharacterInterior records this as a technical failure and lets
-    the owning scheduler retry the same semantic author. Generic
-    historical/non-production Deliberation fixtures may install a separately
-    audited recovery candidate, which cannot erase this terminal audit.
-    """
-
     def __init__(
         self,
         failure_code: ValidationTechnicalFailureCode,
@@ -467,20 +283,10 @@ class ValidationTechnicalFailure(RuntimeError):
             raise TypeError("visible rejection must use the exact correction context")
         self.rejected_expression = rejected_expression
         self.rejected_raw_excerpt = rejected_raw_excerpt
-
-
 def _validation_failure_with_preserved_attempt(
     failure_code: ValidationTechnicalFailureCode,
     exc: BaseException,
 ) -> ValidationTechnicalFailure:
-    """Reclassify a terminal review failure without erasing its provider call.
-
-    A review operation may already have bound the exact sub-call identity and
-    usage before its wire/parser failed. The orchestration layer owns retry
-    classification, but it must not replace that evidence with the parent
-    character-author call.
-    """
-
     model_call_id = getattr(exc, "model_call_id", None)
     request_hash = getattr(exc, "request_hash", None)
     attempted_model_id = getattr(exc, "attempted_model_id", None)
@@ -519,25 +325,11 @@ def _validation_failure_with_preserved_attempt(
         rejected_raw_hash=rejected_raw_hash,
         rejected_raw_excerpt=rejected_raw_excerpt,
     )
-
-
 class RecoveryCandidateFailure(RuntimeError):
-    """Preserve a non-production recovery candidate's terminal failure class.
-
-    Production CharacterInterior does not install this candidate. Generic
-    adapters and historical fixtures may still need to clean up attempt-local
-    state; they must not collapse a bounded timeout or invalid result into a
-    generic exception while doing so.
-    """
-
     def __init__(self, failure_kind: Literal["timeout", "invalid", "exception"]):
         super().__init__(f"model-owned recovery failed ({failure_kind})")
         self.failure_kind = failure_kind
-
-
 class _ValidationAttemptState:
-    """Process-local truth-boundary budget attached to one authored candidate."""
-
     def __init__(
         self,
         *,
@@ -553,37 +345,26 @@ class _ValidationAttemptState:
         self.review_started = False
         self._review_inflight_count = 0
         self.truth_boundary_active = False
-
     @property
     def hard_deadline(self) -> float:
-        # The candidate may open one fixed two-attempt reviewer phase and one
-        # distinct correction/final-review sequence. Neither phase can renew
-        # itself, and their sum is the absolute candidate-local ceiling.
         return (
             self.author_deadline
             + self.budget.validation_recovery_seconds
             + self.budget.validation_reselection_seconds
         )
-
     @property
     def review_inflight(self) -> bool:
-        """True while any concurrent fact-boundary task owns this candidate."""
-
         return self._review_inflight_count > 0
-
     def review_started_now(self) -> None:
         self.review_started = True
         self._review_inflight_count += 1
-
     def review_finished_now(self) -> None:
         self._review_inflight_count = max(0, self._review_inflight_count - 1)
-
     def fit(self, requested_seconds: float) -> float | None:
         deadline = self.reselection_deadline or self.recovery_deadline or self.author_deadline
         available = max(0.0, deadline - self.budget.clock())
         fitted = min(max(0.0, requested_seconds), available)
         return fitted if fitted > 0 else None
-
     def begin_recovery(self) -> float | None:
         if self.recovery_deadline is not None:
             return None
@@ -591,7 +372,6 @@ class _ValidationAttemptState:
             candidate_key=self.candidate_key
         )
         return self.recovery_deadline
-
     def begin_reselection(self) -> float | None:
         if self.reselection_deadline is not None:
             return None
@@ -599,20 +379,7 @@ class _ValidationAttemptState:
             candidate_key=self.candidate_key
         )
         return self.reselection_deadline
-
-
 def begin_validation_reselection_recovery() -> bool:
-    """Open one bounded truth window for role re-selection plus re-review.
-
-    A semantic reviewer may reject an otherwise well-shaped role draft just
-    before the ordinary author deadline. The doctrine requires one correction
-    by that same role model and then another independent review; starting the
-    correction without enough time to review it only converts valid provider
-    work into deterministic silence. This candidate-local window authorizes
-    exactly that already-triggered source-boundary sequence. It does not open
-    Recall, a hedge, generic author recovery, or another correction.
-    """
-
     state = _VALIDATION_ATTEMPT.get()
     if state is None:
         return True
@@ -625,20 +392,11 @@ def begin_validation_reselection_recovery() -> bool:
         state.reselection_deadline is not None
         and min(state.reselection_deadline, state.hard_deadline) > state.budget.clock()
     )
-
-
 async def run_validation_review_once(
     operation: Callable[[], Awaitable[_T]],
     *,
     timeout_seconds: float,
 ) -> _T:
-    """Bound a composed review inside the existing candidate validation phase.
-
-    The composition owns its independent calls and structural reselections;
-    replaying the whole operation would duplicate successful calls and lose
-    their identity. This seam grants timing only and never retries, interprets
-    a verdict, or opens an author recovery. Reentry cannot renew the phase.
-    """
     if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
         raise ValueError("validation review timeout must be finite and positive")
     state = _VALIDATION_ATTEMPT.get()
@@ -656,25 +414,11 @@ async def run_validation_review_once(
     finally:
         if state is not None:
             state.review_finished_now()
-
-
 async def run_validation_review(
     operation: Callable[[], Awaitable[_T]],
     *,
     timeout_seconds: float,
 ) -> _T:
-    """Run one source-review operation, retrying only that reviewer once.
-
-    The role-authored draft lives in the caller's stack and is never regenerated
-    here. Under interactive Deliberation, the first review opens one fixed
-    candidate-local validation window before provider dispatch. That prevents a
-    near-deadline author result from launching a review with only the scraps of
-    the author window. Only a real first transport/wire failure dispatches the
-    second attempt; the fixed phase can contain two complete per-attempt
-    ceilings, but neither call can renew it. Direct/offline adapter calls retain
-    the same two bounded attempts without gaining author recovery.
-    """
-
     if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
         raise ValueError("validation review timeout must be finite and positive")
     state = _VALIDATION_ATTEMPT.get()
@@ -682,10 +426,8 @@ async def run_validation_review(
         state.review_started_now()
         if state.reselection_deadline is None and state.recovery_deadline is None:
             state.begin_recovery()
-
     async def attempt(timeout: float) -> _T:
         return await asyncio.wait_for(operation(), timeout=timeout)
-
     try:
         first_error: Exception
         try:
@@ -708,15 +450,9 @@ async def run_validation_review(
                     failure_code,
                     exc,
                 ) from exc
-
         try:
             if state is not None:
                 if state.reselection_deadline is not None or state.recovery_deadline is not None:
-                    # Initial and final reviews are distinct reviewer results.
-                    # Each may retry its own first
-                    # transport/wire failure once inside whichever
-                    # candidate-local phase is already open; no call renews
-                    # that phase deadline.
                     retry_timeout = state.fit(timeout_seconds)
                 else:
                     if state.begin_recovery() is None:
@@ -742,8 +478,6 @@ async def run_validation_review(
     finally:
         if state is not None:
             state.review_finished_now()
-
-
 _EVENT_EVIDENCE_KIND: dict[str, str] = {
     "ObservationRecorded": "observed_message",
     "FactCommitted": "committed_fact",
@@ -757,18 +491,12 @@ _EVENT_EVIDENCE_KIND: dict[str, str] = {
     "ActivityResumed": "committed_world_event",
     "ActivityCompleted": "committed_world_event",
 }
-
-
 class _FrozenModel(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
-
-
 def _json_default(value: object) -> str:
     if isinstance(value, datetime):
         return value.isoformat()
     raise TypeError(f"unsupported canonical JSON value: {type(value).__name__}")
-
-
 def _canonical_json(value: object) -> str:
     return json.dumps(
         value,
@@ -778,18 +506,12 @@ def _canonical_json(value: object) -> str:
         allow_nan=False,
         default=_json_default,
     )
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(_canonical_json(value).encode()).hexdigest()
-
-
 def _model_result_ref(model_call_id: str, response_hash: str | None) -> str:
     return (
         f"model-result:{_digest({'model_call_id': model_call_id, 'response_hash': response_hash})}"
     )
-
-
 def _output_response_hash(output: ModelOutput) -> str:
     if (
         output.recall_trace is None
@@ -815,8 +537,6 @@ def _output_response_hash(output: ModelOutput) -> str:
             ),
         }
     )
-
-
 def _bounded_raw(value: object, *, label: str, limit_bytes: int = MAX_MODEL_OUTPUT_BYTES) -> None:
     pending = [value]
     seen = 0
@@ -845,11 +565,7 @@ def _bounded_raw(value: object, *, label: str, limit_bytes: int = MAX_MODEL_OUTP
                 raise ValueError(f"{label} contains a non-finite number")
         else:
             raise ValueError(f"{label} contains unsupported data")
-
-
 def _checked_output(value: object) -> ModelOutput:
-    """Validate an adapter result without serializing attacker-sized model_construct data."""
-
     if isinstance(value, ModelOutput):
         raw = getattr(value, "raw_proposal", None)
         usage = getattr(value, "usage", None)
@@ -913,10 +629,6 @@ def _checked_output(value: object) -> ModelOutput:
                 item.model_dump(mode="python") if isinstance(item, PresentedPrefetchTrace) else item
                 for item in getattr(value, "presented_prefetch_traces", ())
             ),
-            # A validated provenance model is still untrusted adapter output at
-            # this boundary.  Convert it to bounded primitives before the
-            # hostile-shape walk; otherwise every metered production response
-            # is rejected merely because it contains a Pydantic object.
             "usage": usage.model_dump(mode="python")
             if isinstance(usage, ModelUsageProvenance)
             else usage,
@@ -928,16 +640,12 @@ def _checked_output(value: object) -> ModelOutput:
     if isinstance(material, dict) and isinstance(
         (review := material.get("visible_source_review_json")), str
     ):
-        # Review evidence is a separately bounded carrier, not role-authored
-        # proposal text. Preserve every byte for the downstream receipt check.
         _bounded_raw(
             review, label="visible source review", limit_bytes=MAX_VISIBLE_SOURCE_REVIEW_BYTES
         )
         bounded_material = {**material, "visible_source_review_json": None}
     _bounded_raw(bounded_material, label="model output")
     return ModelOutput.model_validate(material)
-
-
 def _checked_route(value: object) -> ModelRoute:
     if isinstance(value, ModelRoute):
         material: object = {
@@ -949,20 +657,15 @@ def _checked_route(value: object) -> ModelRoute:
         material = value
     _bounded_raw(material, label="model route")
     return ModelRoute.model_validate(material)
-
-
 class ModelRoute(_FrozenModel):
     tier: Literal["flash", "thinking"] = "flash"
     reason_code: str = Field(min_length=1, max_length=MAX_ROUTE_REASON_CHARACTERS)
     router_version: str = Field(min_length=1, max_length=128)
-
-
 class RouteRequest(_FrozenModel):
     capsule_id: str = Field(pattern=r"^[0-9a-f]{64}$")
     trigger_ref: str = Field(min_length=1, max_length=256)
     model_content_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     route_hints: RouteHints = Field(default_factory=RouteHints)
-
     @model_validator(mode="after")
     def hints_belong_to_capsule(self) -> RouteRequest:
         if (
@@ -971,16 +674,7 @@ class RouteRequest(_FrozenModel):
         ):
             raise ValueError("route hints do not belong to the requested capsule")
         return self
-
-
 class TurnAttentionAdvisory(_FrozenModel):
-    """Provider-local endpoint evidence shown to the role as non-authority.
-
-    The endpoint model is deliberately reused only as an attention signal. It
-    cannot select a reply, an interruption, or a silence; those remain fields
-    authored by the character model below.
-    """
-
     continuation_probability_bp: int = Field(ge=0, le=10_000)
     confidence_bp: int = Field(ge=0, le=10_000)
     compact_reply_hint_bp: int | None = Field(
@@ -995,38 +689,18 @@ class TurnAttentionAdvisory(_FrozenModel):
     evidence_summary: str = Field(min_length=1, max_length=512)
     reason_codes: tuple[str, ...] = Field(default=(), max_length=8)
     authority: Literal["advisory_only"] = "advisory_only"
-
     @model_validator(mode="before")
     @classmethod
     def coerce_reason_codes_tuple(cls, data: object) -> object:
         if isinstance(data, dict) and isinstance(data.get("reason_codes"), list):
             return {**data, "reason_codes": tuple(data["reason_codes"])}
         return data
-
     @model_validator(mode="after")
     def reason_codes_are_bounded(self) -> "TurnAttentionAdvisory":
         if any(not item or len(item) > 64 for item in self.reason_codes):
             raise ValueError("turn attention advisory reason codes are invalid")
         return self
-
-
 class TriggerMessage(_FrozenModel):
-    """Current inbound observation with the exact event evidence that authorizes it.
-
-    A world snapshot alone is insufficient for a conversational decision: the
-    model must see the observation it is answering.  This is intentionally not a
-    free-form prompt extension.  ``Deliberation`` accepts it only when its
-    event reference and immutable hash match the pinned observed-message
-    evidence for the capsule's trigger.
-
-    Text is optional.  A reaction, sticker, quote, or attachment is still him
-    addressing her.  Opaque provider identifiers stay on the Observation;
-    ``inbound_surfaces`` may add the platform's catalog label (what QQ renders)
-    from a reviewed table or the provider's own sticker summary.  That label is
-    not a host translation of mood or intent.  Empty non-text fields are
-    excluded so a text-only dump stays byte-stable.
-    """
-
     event_ref: str = Field(min_length=1, max_length=256)
     event_payload_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     observation_ref: str = Field(min_length=1, max_length=256)
@@ -1034,9 +708,6 @@ class TriggerMessage(_FrozenModel):
     actor: str = Field(min_length=1, max_length=256)
     channel: str = Field(min_length=1, max_length=256)
     reply_target: str = Field(min_length=1, max_length=256)
-    # Provider identity is derived from the committed Observation and is used
-    # only to bind operations such as reacting to that exact inbound message.
-    # A model can choose a reaction token but cannot choose or redirect this ID.
     platform_message_id: str | None = Field(default=None, min_length=1, max_length=256)
     text: str | None = Field(default=None, min_length=1, max_length=12_000)
     attachment_refs: tuple[str, ...] = Field(default=(), max_length=16)
@@ -1065,13 +736,9 @@ class TriggerMessage(_FrozenModel):
     reaction_target_message_id: str | None = Field(
         default=None, min_length=1, max_length=256, exclude_if=lambda value: value is None
     )
-    # The endpoint estimate is current transport evidence, not a response
-    # instruction. Keeping it on the verified trigger prevents it from being
-    # mistaken for a durable World fact or a host-selected social rule.
     turn_attention_advisory: TurnAttentionAdvisory | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-
     @model_validator(mode="after")
     def bounded_content_shape(self) -> TriggerMessage:
         if (
@@ -1091,11 +758,7 @@ class TriggerMessage(_FrozenModel):
         if any(item.provider_ref not in allowed_surface_refs for item in self.inbound_surfaces):
             raise ValueError("inbound surface is not bound to a provider ref")
         return self
-
-
 class VisibleReviewParticipantBinding(_FrozenModel):
-    """Configured dialogue participants bound before authoring to one pin."""
-
     contract: Literal["visible-review-participant-binding.1"]
     world_id: str = Field(min_length=1, max_length=256)
     actor_ref: str = Field(min_length=1, max_length=256)
@@ -1105,18 +768,12 @@ class VisibleReviewParticipantBinding(_FrozenModel):
     world_revision: int = Field(ge=0)
     deliberation_revision: int = Field(ge=0)
     ledger_sequence: int = Field(ge=0)
-
     @model_validator(mode="after")
     def participants_are_distinct(self) -> "VisibleReviewParticipantBinding":
         if self.actor_ref == self.counterpart_actor_ref:
             raise ValueError("visible review participants must be distinct actors")
         return self
-
-
 class ModelInput(_FrozenModel):
-    # Issued by the Core's recall port, never serialized into a capability or
-    # accepted from author JSON. Audits and actual presentation are bound in
-    # the visible-review carrier and independently checked on replay.
     visible_source_recall_traces: tuple[TrustedRecallTrace, ...] = Field(
         default=(), max_length=2, exclude=True,
     )
@@ -1140,7 +797,6 @@ class ModelInput(_FrozenModel):
         exclude_if=lambda value: value is None,
     )
     plan_response_input: PlanResponseInput | None = Field(default=None, exclude_if=lambda v: v is None)
-
     @model_validator(mode="after")
     def plan_targets_bind_cursor(self):
         bounds=self.plan_response_input
@@ -1150,10 +806,7 @@ class ModelInput(_FrozenModel):
         return self
     catalog_versions: tuple[str, ...] = ()
     recorded_draw_refs: tuple[str, ...] = ()
-    # Values are reconstructable from RandomDrawRecorded; refs remain in the
-    # hashed/audited request while this process-local convenience is excluded.
     recorded_cadence_draws: tuple[CadenceDraw, ...] = Field(default=(), exclude=True)
-
     @model_validator(mode="after")
     def visible_review_participants_bind_the_exact_pin(self) -> "ModelInput":
         binding = self.visible_review_participants
@@ -1166,7 +819,6 @@ class ModelInput(_FrozenModel):
         ):
             raise ValueError("visible review participants do not bind the ModelInput pin")
         return self
-
     @model_validator(mode="after")
     def affect_target_bounds_bind_the_exact_cursor(self) -> "ModelInput":
         bounds = self.affect_target_bounds
@@ -1179,11 +831,7 @@ class ModelInput(_FrozenModel):
         ):
             raise ValueError("affect target lower bounds do not bind the ModelInput cursor")
         return self
-
-
 class ModelUsageProvenance(_FrozenModel):
-    """Bounded provider usage material returned by one model adapter call."""
-
     usage_contract: Literal["model-usage.1"] = "model-usage.1"
     route_class: Literal[
         "chat", "expressive", "world_action", "deep_deliberation", "quick_recovery"
@@ -1196,27 +844,13 @@ class ModelUsageProvenance(_FrozenModel):
     provider: str = Field(min_length=1, max_length=128)
     provider_usage_ref: str = Field(min_length=1, max_length=256)
     provider_usage_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
     @model_validator(mode="after")
     def provider_usage_hash_binds_metering_fields(self) -> "ModelUsageProvenance":
         material = self.model_dump(mode="json", exclude={"provider_usage_hash"})
         if self.provider_usage_hash != _digest(material):
             raise ValueError("provider usage hash is not bound to metering fields")
         return self
-
-
 class AuthoredCandidateInvocationAudit(_FrozenModel):
-    """One returned non-final role-author invocation outside the terminal audit.
-
-    On success the final author remains the owning :class:`ModelResultAudit`.
-    When later validation ends technically, even that returned candidate is
-    recorded here while the owning audit describes the orchestration failure.
-    A bounded Recall choice is likewise a valid authored control transfer,
-    not a validation provider subcall and not the final Expression result.
-    This keeps response identity and provider usage truthful without claiming
-    that an unresolved candidate was accepted.
-    """
-
     purpose: str = Field(min_length=1, max_length=64)
     model_call_id: str = Field(min_length=1, max_length=256)
     request_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -1233,16 +867,12 @@ class AuthoredCandidateInvocationAudit(_FrozenModel):
         default=None,
         exclude_if=lambda value: value is None,
     )
-
-
 class ProviderSubcallAudit(_FrozenModel):
     """Exact identity of one provider invocation nested inside an author call.
-
     These values are process-local until :class:`ProposalAuditRecorder`
     expands them into their own immutable ``ModelResultRecorded`` events.
     Prompt and response bytes are never retained here.
     """
-
     purpose: str = Field(min_length=1, max_length=64)
     parent_model_call_id: str = Field(min_length=1, max_length=256)
     model_call_id: str = Field(min_length=1, max_length=256)
@@ -1266,7 +896,6 @@ class ProviderSubcallAudit(_FrozenModel):
         default=None,
         exclude_if=lambda value: value is None,
     )
-
     @model_validator(mode="after")
     def response_matches_outcome(self) -> "ProviderSubcallAudit":
         if (self.outcome == "winner") != (self.response_hash is not None):
@@ -1274,15 +903,7 @@ class ProviderSubcallAudit(_FrozenModel):
         if self.outcome == "winner" and self.failure_code is not None:
             raise ValueError("provider subcall winner cannot carry a failure code")
         return self
-
-
 class PhysicalProviderInvocationAudit(_FrozenModel):
-    """Terminal evidence for one physical streamed provider request.
-
-    Head and tail are separate semantic results derived from this request.
-    Missing provider usage remains explicit; zero tokens are never invented.
-    """
-
     purpose: Literal["expression_unit_stream"] = "expression_unit_stream"
     model_call_id: str = Field(min_length=1, max_length=256)
     request_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -1306,7 +927,6 @@ class PhysicalProviderInvocationAudit(_FrozenModel):
         exclude_if=lambda value: value is None,
     )
     semantic_model_call_ids: tuple[str, ...] = Field(min_length=1, max_length=2)
-
     @model_validator(mode="after")
     def terminal_evidence_is_truthful(self) -> "PhysicalProviderInvocationAudit":
         if len(set(self.semantic_model_call_ids)) != len(self.semantic_model_call_ids):
@@ -1333,8 +953,6 @@ class PhysicalProviderInvocationAudit(_FrozenModel):
         }:
             raise ValueError("unresolved physical call has an invalid usage state")
         return self
-
-
 class ModelOutput(_FrozenModel):
     visible_source_review_json: str | None = Field(default=None, max_length=MAX_VISIBLE_SOURCE_REVIEW_BYTES, exclude_if=lambda v: v is None)
     model_id: str = Field(min_length=1, max_length=256)
@@ -1403,7 +1021,6 @@ class ModelOutput(_FrozenModel):
         ]
         | None
     ) = None
-
     @model_validator(mode="after")
     def usage_matches_legacy_token_fields(self) -> "ModelOutput":
         if self.usage is not None and (self.input_tokens, self.output_tokens) != (
@@ -1472,28 +1089,15 @@ class ModelOutput(_FrozenModel):
         ):
             raise ValueError("provider subcall parent is not a captured authored candidate")
         return self
-
-
 class ModelRouterAdapter(Protocol):
     async def route(self, request: RouteRequest) -> ModelRoute: ...
-
-
 class DeliberationModelAdapter(Protocol):
     async def propose(self, request: ModelInput) -> ModelOutput: ...
-
-
 class QuickRecoveryAdapter(Protocol):
     async def recover(self, request: ModelInput, failure_code: str) -> ModelOutput: ...
-
     async def recover_stream_head(self, request: ModelInput, failure_code: str) -> ModelOutput: ...
-
-
 class ProposalGrammar(Protocol):
-    """Composition-owned allow-list for otherwise inert proposal envelopes."""
-
     def validate(self, proposal: ProposalInput) -> None: ...
-
-
 AuditStatus = Literal[
     "proposal_validated",
     "candidate_returned",
@@ -1508,16 +1112,12 @@ AuditStatus = Literal[
     "provider_cancelled",
     "provider_unresolved",
 ]
-
-
 @dataclass(frozen=True, slots=True)
 class _TerminalValidationAudit:
     status: AuditStatus
     failure_code: ValidationTechnicalFailureCode
     outcome: Literal["invalid", "timeout", "exception"]
     slot: Literal["primary", "corrective"]
-
-
 def _role_rejection_from_technical_failure(
     technical_failure: ValidationTechnicalFailure | None,
 ) -> RecordedRoleRejectionEvidence | None:
@@ -1547,8 +1147,6 @@ def _role_rejection_from_technical_failure(
         )
     except (TypeError, ValueError, ValidationError):
         return None
-
-
 def _map_terminal_validation_failure(
     failure_code: ValidationTechnicalFailureCode,
     *,
@@ -1564,8 +1162,6 @@ def _map_terminal_validation_failure(
         outcome=_terminal_failure_audit_outcome(failure_code),
         slot="corrective" if corrective_claimed else "primary",
     )
-
-
 class ModelResultAudit(_FrozenModel):
     visible_source_review_json: str | None = Field(default=None, max_length=MAX_VISIBLE_SOURCE_REVIEW_BYTES, exclude_if=lambda v: v is None)
     model_call_id: str = Field(min_length=1)
@@ -1669,15 +1265,10 @@ class ModelResultAudit(_FrozenModel):
         default=None,
         exclude_if=lambda value: value is None,
     )
-
     @model_validator(mode="after")
     def result_ref_is_orchestrator_derived(self) -> ModelResultAudit:
         if self.parent_model_call_id == self.model_call_id:
             raise ValueError("model result cannot be its own provider parent")
-        # Nested reviewer/reselection audits already use parent_model_call_id
-        # to bind a provider subcall to its authored candidate.  Only a
-        # semantic stream part *requires* a physical parent; a parent by
-        # itself does not make an ordinary nested audit a stream unit.
         if self.semantic_stream_part is not None and self.parent_model_call_id is None:
             raise ValueError("stream semantic audit requires its physical provider parent")
         physical_status = self.status.startswith("provider_")
@@ -1731,12 +1322,6 @@ class ModelResultAudit(_FrozenModel):
                 self.usage.output_tokens,
             ):
                 raise ValueError("model usage tokens do not match audit tokens")
-            # ``route.tier`` records the role-author route requested by the
-            # orchestrator. Provider-reported usage records what actually ran,
-            # including hidden reasoning in a recovery or truth-review
-            # subcall. Preserve that evidence even when it exceeds the route's
-            # expectation; telemetry may warn, but must not erase a valid
-            # character result.
         if physical_status:
             if self.status == "provider_completed":
                 if not has_output or self.failure_code is not None:
@@ -1840,11 +1425,7 @@ class ModelResultAudit(_FrozenModel):
         if (self.slot is None) != (self.outcome is None):
             raise ValueError("slot and outcome audit metadata must appear together")
         return self
-
-
 def _model_result_identity_material(audit: ModelResultAudit) -> dict[str, object]:
-    """Bind independent physical failure evidence into DeliberationResult identity."""
-
     material = audit.model_dump(mode="json")
     if (
         audit.physical_provider_audits
@@ -1857,8 +1438,6 @@ def _model_result_identity_material(audit: ModelResultAudit) -> dict[str, object
             item.model_dump(mode="json") for item in audit.physical_provider_audits
         ]
     return material
-
-
 class ProviderHealth(_FrozenModel):
     main_inflight: int = Field(ge=0)
     main_ceiling: int = Field(ge=1)
@@ -1866,15 +1445,12 @@ class ProviderHealth(_FrozenModel):
     quick_ceiling: int = Field(ge=1)
     main_circuit_open: bool
     quick_circuit_open: bool
-
-
 class DeliberationResult(_FrozenModel):
     result_id: str = Field(min_length=1)
     capsule_id: str = Field(pattern=r"^[0-9a-f]{64}$")
     proposal: ProposalInput | None
     audit: ModelResultAudit
     attempt_audits: tuple[ModelResultAudit, ...] = Field(min_length=1, max_length=2)
-
     @model_validator(mode="after")
     def failure_has_no_proposal(self) -> DeliberationResult:
         if self.audit not in self.attempt_audits:
@@ -1950,9 +1526,6 @@ class DeliberationResult(_FrozenModel):
                 and (
                     completed_backup_lost
                     or (
-                        # Historical cancelled/lost audit pairs retain their
-                        # recorded identity; new completed losers keep their
-                        # precise terminal evidence above.
                         main.status == "recovery_failed"
                         and main.failure_code in {"backup_cancelled", "backup_lost"}
                     )
@@ -2012,8 +1585,6 @@ class DeliberationResult(_FrozenModel):
         if self.result_id != f"deliberation:{_digest(identity)}":
             raise ValueError("deliberation result identity is invalid")
         return self
-
-
 class EpisodeTailResult(_FrozenModel):
     disposition: Literal[
         "complete_without_more",
@@ -2023,22 +1594,13 @@ class EpisodeTailResult(_FrozenModel):
     ]
     deliberation: DeliberationResult | None = None
     failure_code: str | None = None
-
-
 class Deliberation:
-    """Orchestrate routing and model calls without granting write authority."""
-
     def __init__(
         self,
         *,
         router: ModelRouterAdapter,
         main_model: DeliberationModelAdapter,
         quick_recovery: QuickRecoveryAdapter | None = None,
-        # Interactive expression is deliberately latency-bounded.  A slow
-        # provider must not hold a human conversation open while the host
-        # still retains the full audit/recovery path.  Six seconds leaves
-        # room for normal JSON generation; recovery gets a separate compact
-        # two-and-a-half-second budget.
         main_timeout_seconds: float = 6.0,
         quick_timeout_seconds: float = 2.5,
         technical_recovery_enabled: bool = True,
@@ -2081,19 +1643,13 @@ class Deliberation:
         self._episode_tail_superseded: dict[str, asyncio.Event] = {}
         self._episode_tail_fallbacks: dict[str, Callable[[bool, str], EpisodeTailResult]] = {}
         self._detached_episode_tail_tasks: set[asyncio.Task[object]] = set()
-        # An inbound attention change can happen while an older author head is
-        # still validating, before its continuation has entered the registry.
-        # Every stream attempt captures this epoch before its first await; only
-        # an attempt still bound to the current epoch may publish a tail.
         self._stream_attention_epoch = 0
         self._closed = False
         self._close_task: asyncio.Task[None] | None = None
-
     def expression_episode_diagnostics(self) -> dict[str, object]:
         if self._episode_diagnostics is None:
             return ExpressionEpisodeDiagnostics(mode="off").snapshot()
         return self._episode_diagnostics.snapshot()
-
     async def await_expression_episode_tail(self, trigger_ref: str) -> EpisodeTailResult | None:
         task = self._episode_tail_tasks.get(trigger_ref)
         if task is None:
@@ -2123,16 +1679,9 @@ class Deliberation:
                 )
         finally:
             superseded_waiter.cancel()
-            # Keep a completed result available until durable lifecycle
-            # settlement succeeds. Proposal-audit CAS can lose after this
-            # process-local task finishes; consuming it here would turn that
-            # ordinary retry into a permanently missing tail.
-
     async def cancel_superseded_expression_streams(
         self, current_trigger_ref: str
     ) -> tuple[tuple[str, EpisodeTailResult], ...]:
-        """Drop process-local continuation work made stale by newer input."""
-
         if self._expression_episode_mode != "stream":
             return ()
         advance_attention = getattr(self._main, "advance_expression_attention", None)
@@ -2179,15 +1728,12 @@ class Deliberation:
                     )
                 )
         return tuple(results)
-
     async def _cancel_and_observe_expression_tail_tasks(
         self,
         tasks: Iterable[asyncio.Task[object]],
         *,
         reason: str,
     ) -> tuple[tuple[asyncio.Task[object], object], ...]:
-        """Give cancelled tails a tiny drain, then observe them in background."""
-
         pending_candidates = tuple(dict.fromkeys(task for task in tasks if not task.done()))
         for task in pending_candidates:
             task.cancel()
@@ -2215,16 +1761,11 @@ class Deliberation:
                 reason,
             )
         return tuple(results)
-
     def has_expression_episode_tail(self, trigger_ref: str) -> bool:
-        """Whether this process owns a tail for the exact ledger trigger."""
-
         return trigger_ref in self._episode_tail_tasks
-
     @property
     def expression_episode_mode(self) -> Literal["off", "shadow", "stream"]:
         return self._expression_episode_mode
-
     async def deliberate(
         self,
         capsule_handle: TrustedContextCapsuleHandle,
@@ -2450,7 +1991,6 @@ class Deliberation:
                 type(exc).__name__,
                 str(exc)[:500],
             )
-
         if recovered_status is not None:
             main_status: AuditStatus = {
                 "main_timeout": "main_timeout",
@@ -2575,7 +2115,6 @@ class Deliberation:
                 audit=final_audit,
                 attempt_audits=(main_audit, final_audit),
             )
-
         final_audit = self._audit(
             model_call_id=call_id,
             attempt_id=attempt_id,
@@ -2591,7 +2130,6 @@ class Deliberation:
             audit=final_audit,
             attempt_audits=(final_audit,),
         )
-
     async def _deliberate_first_valid(
         self,
         *,
@@ -2608,11 +2146,8 @@ class Deliberation:
         first_role_provider_token_marker: Callable[[str], None] | None,
         stream_attention_epoch: int,
     ) -> DeliberationResult:
-        """Race at most two fully validated candidates under one absolute deadline."""
-
         terminal_validation_failures: dict[str, ValidationTechnicalFailure] = {}
         candidate_failure_details: dict[str, str] = {}
-
         async def candidate(
             operation: Callable[[], Awaitable[ModelOutput]],
             *,
@@ -2703,13 +2238,7 @@ class Deliberation:
             except asyncio.CancelledError:
                 current = asyncio.current_task()
                 if current is not None and current.cancelling():
-                    # The caller/deadline owns this cancellation and must be
-                    # allowed to unwind the candidate task.
                     raise
-                # A provider/session can invalidate one of its own awaited
-                # Futures (for example when an expression stream generation
-                # is superseded).  That is a technical candidate failure, not
-                # cancellation of the inbound request itself.
                 return None, output, "cancelled"
             except Exception as exc:
                 cause = exc
@@ -2734,7 +2263,6 @@ class Deliberation:
                 _FIRST_ROLE_PROVIDER_MARKER.reset(marker_token)
                 _INTERACTIVE_TURN_BUDGET.reset(turn_budget_token)
                 _ATTEMPT_DEADLINE.reset(token)
-
         primary_call_id = model_input.call_id
         slot_coordinator = _ProviderSlotCoordinator()
         isolated_shadow_episode = self._expression_episode_mode == "shadow"
@@ -2758,11 +2286,6 @@ class Deliberation:
         source_closure_review_active = bool(
             callable(source_closure_enabled) and source_closure_enabled()
         )
-        # A shadow candidate is observational in every composition, including
-        # the paired appraisal/expression path where the full adapter does not
-        # advertise source review yet may still need its one Recall or
-        # structural-correction slot.  It must therefore never reserve or
-        # suppress any provider capability of the authoritative candidate.
         primary_author_deadline = budget.begin_author_candidate()
         primary_validation = (
             _ValidationAttemptState(
@@ -2787,16 +2310,11 @@ class Deliberation:
                     or provisional_provider_available(model_input)
                 )
             )
-            # An authoritative provisional cannot bypass source closure.  A
-            # shadow candidate is observational only, however, so always run
-            # it with an isolated slot coordinator that cannot consume or
-            # suppress Recall, factual review, or correction on the full lane.
             and (not source_closure_review_active or isolated_shadow_episode or unit_stream_episode)
             and not (callable(already_evaluated) and already_evaluated(model_input))
         )
         episode_started_at = budget.clock()
         episode_recorded = False
-
         def record_episode(
             result: tuple[ProposalInput | None, ModelOutput | None, str | None],
             *,
@@ -2837,7 +2355,6 @@ class Deliberation:
                 rejection_kind=rejection_kind,
             )
             episode_recorded = True
-
         budget.mark("primary")
         slot_token = _PROVIDER_SLOT_COORDINATOR.set(slot_coordinator)
         try:
@@ -2882,10 +2399,7 @@ class Deliberation:
         backup_validation: _ValidationAttemptState | None = None
         primary_failure_for_recovery = "main_timeout"
         corrective_claimed_before_backup = False
-
         async def retire_backup_candidate() -> ModelResultAudit:
-            """Audit a terminal loser; cancel only work that is still pending."""
-
             assert backup_task is not None
             assert backup_call_id is not None and backup_request_hash is not None
             if not backup_task.done():
@@ -2925,20 +2439,10 @@ class Deliberation:
                 slot="backup",
                 outcome="returned" if valid else _terminal_failure_audit_outcome(loser_failure),
             )
-
         isolated_shadow_task: (
             asyncio.Task[tuple[ProposalInput | None, ModelOutput | None, str | None]] | None
         ) = None
-
         def start_isolated_shadow() -> None:
-            """Observe one candidate after the factual full path has settled.
-
-            The observer is an explicit provider dependency with its own
-            transport and circuit state. It still starts only after the
-            authoritative result so diagnostic work cannot extend visible
-            latency, and it never participates in recovery or Action selection.
-            """
-
             nonlocal isolated_shadow_task
             if (
                 isolated_shadow_task is not None
@@ -2970,9 +2474,6 @@ class Deliberation:
                         call_id=shadow_call_id,
                         minimal_only=False,
                         lane="observer",
-                        # Diagnostic work is not allowed to extend visible
-                        # latency, but still needs a real bounded window after
-                        # the reviewed full result consumed the turn budget.
                         candidate_deadline=(budget.clock() + min(self._quick_timeout, 8.0)),
                         proposal_grammar_override=self._expression_episode_grammar,
                     )
@@ -2980,7 +2481,6 @@ class Deliberation:
             finally:
                 _PROVIDER_SLOT_COORDINATOR.reset(shadow_token)
             self._shadow_observer_tasks.add(isolated_shadow_task)
-
             def finish_isolated_shadow(
                 task: asyncio.Task[tuple[ProposalInput | None, ModelOutput | None, str | None]],
             ) -> None:
@@ -2996,9 +2496,7 @@ class Deliberation:
                     winner="full",
                     candidate_started_at=shadow_started_at,
                 )
-
             isolated_shadow_task.add_done_callback(finish_isolated_shadow)
-
         def start_backup(
             failure_code: str,
             *,
@@ -3012,12 +2510,6 @@ class Deliberation:
                 return False
             if backup_task is not None:
                 return False
-            # A speculative hedge is one more physical invocation of the *same*
-            # role author and the *same* pinned ModelInput, so it is not the
-            # recovery port: `recover` is the separately configured fallback
-            # role model and must appear only after a real technical failure.
-            # A port that can author a second same-author candidate advertises
-            # `propose_hedge`, which takes the immutable input alone.
             hedge_operation = (
                 None if after_actual_failure else getattr(self._quick, "propose_hedge", None)
             )
@@ -3040,9 +2532,6 @@ class Deliberation:
             if not after_actual_failure and callable(hedge_operation) and not callable(
                 hedge_available
             ):
-                # A same-author hedge declares its own availability; without
-                # that declaration the port keeps the historical recovery
-                # semantics and must not be started speculatively.
                 return False
             if after_actual_failure:
                 if not slot_coordinator.claim_failure_recovery():
@@ -3050,12 +2539,6 @@ class Deliberation:
                 corrective_claimed_before_backup = slot_coordinator.used_corrective
                 recovery_deadline = budget.begin_technical_recovery()
                 if recovery_deadline is None:
-                    # A single inbound turn can run a paired appraisal before
-                    # its visible expression.  If that earlier phase already
-                    # opened the one-shot technical window, reuse its still
-                    # live deadline here; do not mistake "already open" for
-                    # "no recovery capability", and do not extend the turn a
-                    # second time.
                     recovery_deadline = budget.author_candidate_deadline
                     if recovery_deadline <= budget.clock():
                         return False
@@ -3096,10 +2579,6 @@ class Deliberation:
                         candidate(
                             lambda: speculative_operation(backup_input),
                             call_id=backup_call_id,
-                            # A same-author hedge owes the same contract as the
-                            # primary it may replace.  `minimal_only` belongs to
-                            # the cheap configured fallback role, which is the
-                            # other user of this slot.
                             minimal_only=False,
                             lane="quick",
                             candidate_deadline=recovery_deadline,
@@ -3126,17 +2605,7 @@ class Deliberation:
             finally:
                 _PROVIDER_SLOT_COORDINATOR.reset(token)
             return True
-
         async def retire_initial_stream_tail() -> None:
-            """Cancel the original continuation before opening head recovery.
-
-            The unit-stream continuation shares ``backup_task`` storage with a
-            technical recovery candidate, but it is not a recovery candidate:
-            without an accepted head it can never win or append.  Clear its
-            result and invocation identity only after cancellation has been
-            observed so the recovery task cannot inherit or splice that tail.
-            """
-
             nonlocal backup_task, backup_result, backup_call_id, backup_input
             nonlocal backup_request_hash, backup_validation, backup_role
             if backup_role != "stream_tail":
@@ -3161,18 +2630,7 @@ class Deliberation:
             backup_request_hash = None
             backup_validation = None
             backup_role = None
-
         def start_initial_stream_tail() -> None:
-            """Reserve the accepted head's continuation in the second slot.
-
-            The unit-stream continuation is normally opened before the loop so
-            it can read the provider's later units while the head is still
-            being validated.  When a speculative hedge owns that one slot, the
-            continuation opens as soon as the head has actually won, so a
-            second independent candidate can never share it with a
-            non-candidate tail.  Its absolute deadline is unchanged.
-            """
-
             nonlocal backup_task, backup_call_id, backup_input
             nonlocal backup_request_hash, backup_role
             if not (episode_enabled and unit_stream_episode):
@@ -3197,11 +2655,6 @@ class Deliberation:
                 backup_role = "stream_tail"
             finally:
                 _PROVIDER_SLOT_COORDINATOR.reset(token)
-
-        # A port that advertises a same-author speculative hedge needs the
-        # single second-provider slot for a real candidate.  Without that
-        # advertisement the composition is byte-identical to today: the slot
-        # belongs to the eager continuation and no hedge can start.
         speculative_hedge_reserved = bool(
             callable(getattr(self._quick, "propose_hedge", None))
             and callable(getattr(self._quick, "has_hedge_provider", None))
@@ -3209,7 +2662,6 @@ class Deliberation:
         )
         if not speculative_hedge_reserved:
             start_initial_stream_tail()
-
         try:
             while True:
                 active: set[asyncio.Task[object]] = {
@@ -3220,12 +2672,6 @@ class Deliberation:
                 if not active:
                     break
                 done, _ = await asyncio.wait(active, return_when=asyncio.FIRST_COMPLETED)
-                # A source-closure pass starts after the author returns and
-                # needs the same remaining provider budget.  A time-based
-                # speculative hedge cannot see that draft, so starting it
-                # first only consumes the correction lane and turns a
-                # repairable factual mismatch into silence.  Fast failure of
-                # the author still starts normal recovery below.
                 if (
                     hedge_timer in done
                     and primary_result is None
@@ -3245,11 +2691,6 @@ class Deliberation:
                             unit_stream_episode
                             and stream_attention_epoch != self._stream_attention_epoch
                         ):
-                            # The provider may have exposed a complete first
-                            # unit before source/shape validation finished.
-                            # New physical ingress invalidates that old
-                            # attention generation, not only its continuation;
-                            # never promote the stale head into a Proposal.
                             if backup_task is not None:
                                 await self._cancel_and_observe_expression_tail_tasks(
                                     (backup_task,),
@@ -3283,15 +2724,6 @@ class Deliberation:
                         start_isolated_shadow()
                         loser_audit: ModelResultAudit | None = None
                         if speculative_hedge_reserved and backup_role != "stream_tail":
-                            # This composition let a speculative second
-                            # candidate own the one second-provider slot, so no
-                            # continuation was open while the head was racing.
-                            # The head won: retire any losing hedge as audit
-                            # evidence only -- never a result, never an Action
-                            # -- and then open the accepted head's continuation
-                            # exactly as the eager path would have. Cancellation
-                            # limits unfinished work; an already returned loser
-                            # retains its response and metering evidence.
                             if backup_role == "hedge":
                                 loser_audit = await retire_backup_candidate()
                             backup_task = None
@@ -3316,7 +2748,6 @@ class Deliberation:
                                     "unit": "tail",
                                 }
                             )
-
                             def incomplete_stream_result(
                                 cancelled: bool,
                                 failure_code: str,
@@ -3366,18 +2797,10 @@ class Deliberation:
                                     ),
                                     failure_code=failure_code,
                                 )
-
                             def completed_invalid_stream_result(
                                 tail_output: ModelOutput,
                                 failure_code: str,
                             ) -> EpisodeTailResult:
-                                """Preserve a completed physical call when its tail is invalid.
-
-                                The provider can finish the one physical SSE successfully while
-                                the semantic tail fails proposal validation.  That is an invalid
-                                character result, not an unresolved network call.
-                                """
-
                                 normalized_failure = (
                                     "main_invalid_output"
                                     if failure_code == "invalid"
@@ -3447,14 +2870,12 @@ class Deliberation:
                                     ),
                                     failure_code=failure_code,
                                 )
-
                             async def finish_stream_tail() -> EpisodeTailResult | None:
                                 if parent_call_id is None or parent_request_hash is None:
                                     return EpisodeTailResult(
                                         disposition="complete_without_more",
                                         failure_code="stream_parent_identity_missing",
                                     )
-
                                 try:
                                     tail_proposal, tail_output, tail_failure = await continuing_tail
                                 except asyncio.CancelledError:
@@ -3531,10 +2952,6 @@ class Deliberation:
                                                 ),
                                             ),
                                         )
-                                    # A correction/reselection replaced either
-                                    # semantic unit. Never splice continuation
-                                    # from the rejected original stream into
-                                    # that independently authored replacement.
                                     _LOG.warning(
                                         "expression stream tail discarded after author identity "
                                         "change trigger=%s head_parent=%s tail_parent=%s",
@@ -3581,7 +2998,6 @@ class Deliberation:
                                         attempt_audits=(tail_audit,),
                                     ),
                                 )
-
                             if stream_attention_epoch != self._stream_attention_epoch:
                                 await self._cancel_and_observe_expression_tail_tasks(
                                     (continuing_tail,),
@@ -3604,7 +3020,6 @@ class Deliberation:
                                 record_episode(backup_task.result(), winner="provisional")
                             else:
                                 self._quick_provider_tasks.add(backup_task)
-
                                 def finish_shadow(
                                     task: asyncio.Task[
                                         tuple[
@@ -3622,7 +3037,6 @@ class Deliberation:
                                     except Exception:
                                         return
                                     record_episode(value, winner="full")
-
                                 backup_task.add_done_callback(finish_shadow)
                             backup_task = None
                         elif backup_task is not None:
@@ -3685,11 +3099,6 @@ class Deliberation:
                         ),
                     )
                     if not recovery_started and backup_task is None:
-                        # Production CharacterInterior installs no recovery
-                        # author. Once its sole candidate has a terminal
-                        # technical failure, return that audit immediately;
-                        # waiting for the overall turn deadline would only
-                        # turn a fast, retryable failure into a long hang.
                         break
                     if (
                         self._expression_episode_mode == "shadow"
@@ -3697,17 +3106,11 @@ class Deliberation:
                         and backup_result[0] is not None
                         and backup_result[2] is None
                     ):
-                        # In shadow the provisional slot replaces the old
-                        # hedge. If full fails, it may serve as that one normal
-                        # recovery response; it never creates an extra Action.
                         backup_result = None
                 if backup_task is not None and backup_task in done and backup_result is None:
                     backup_result = backup_task.result()
                     proposal, output, failure = backup_result
                     if backup_role == "stream_tail":
-                        # Tail units are never an independent winner.  They can
-                        # only append after the validated head from the same
-                        # provider stream has become authoritative.
                         if primary_result is None:
                             continue
                         break
@@ -3829,11 +3232,6 @@ class Deliberation:
                         if callable(discard_candidate) and backup_input is not None:
                             discard_candidate(backup_input)
                         break
-                # A candidate and the deadline can become ready in the same
-                # scheduler turn.  Validation wins that tie: discarding an
-                # already-validated corrected draft is the production race
-                # that previously produced a canned failsafe after provider
-                # success.
                 if deadline_timer in done:
                     active_validation = (
                         primary_validation
@@ -3850,12 +3248,6 @@ class Deliberation:
                         )
                         and active_validation.hard_deadline > budget.clock()
                     ):
-                        # The role-author deadline expired while its already
-                        # authored draft was inside the separately bounded
-                        # truth review. Follow the candidate-local hard
-                        # reviewer deadline even when its recovery window is
-                        # opened on this same scheduler turn; never reinterpret
-                        # that race as an author timeout.
                         deadline_timer = asyncio.create_task(
                             budget.sleep(
                                 max(
@@ -3882,7 +3274,6 @@ class Deliberation:
                         ):
                             continue
                     break
-
             if primary_result is None:
                 primary_result = (None, None, "timeout")
             main_failure = primary_result[2]
@@ -3978,7 +3369,6 @@ class Deliberation:
             for task in (primary_task, hedge_timer, deadline_timer, backup_task):
                 if task is not None and not task.done():
                     task.cancel()
-
     async def _route(self, request: RouteRequest) -> ModelRoute:
         try:
             route = await self._with_deadline(
@@ -3995,11 +3385,8 @@ class Deliberation:
         except Exception:
             reason = "router_exception_default"
         return ModelRoute(tier="flash", reason_code=reason, router_version="fallback.1")
-
     @property
     def provider_health(self) -> ProviderHealth:
-        """Expose lane-specific saturation so the composition root can replace the instance."""
-
         main = len(self._provider_tasks)
         quick = len(self._quick_provider_tasks)
         return ProviderHealth(
@@ -4010,15 +3397,7 @@ class Deliberation:
             main_circuit_open=main >= MAX_INFLIGHT_PROVIDER_TASKS,
             quick_circuit_open=quick >= MAX_INFLIGHT_QUICK_TASKS,
         )
-
     async def aclose(self) -> None:
-        """Cancel and join every process-owned provider or episode tail.
-
-        Shadow observers intentionally outlive the authoritative visible
-        result.  Their lifetime must not, however, outlive the provider
-        clients and cursor-pinned stores owned by the host composition.
-        """
-
         close_task = self._close_task
         if close_task is None:
             self._closed = True
@@ -4028,7 +3407,6 @@ class Deliberation:
             )
             self._close_task = close_task
         await asyncio.shield(close_task)
-
     async def _aclose_owned(self) -> None:
         tasks = tuple(
             dict.fromkeys(
@@ -4059,10 +3437,7 @@ class Deliberation:
                     "deliberation close detached %d cancellation-suppressing task(s)",
                     len(pending),
                 )
-
     def _finish_owned_shutdown_task(self, task: asyncio.Task[object]) -> None:
-        """Observe and retire one task that crossed the bounded close grace."""
-
         self._shadow_observer_tasks.discard(task)
         self._shadow_observer_provider_tasks.discard(task)
         self._detached_episode_tail_tasks.discard(task)
@@ -4074,10 +3449,7 @@ class Deliberation:
                 self._episode_tail_superseded.pop(trigger_ref, None)
                 self._episode_tail_fallbacks.pop(trigger_ref, None)
         if not task.cancelled():
-            # Retrieve a late exception even when no lifecycle caller remains
-            # to await the cancellation-suppressing provider or episode tail.
             task.exception()
-
     def _pending_shutdown_tasks(self) -> tuple[asyncio.Task[object], ...]:
         return tuple(
             task
@@ -4093,23 +3465,16 @@ class Deliberation:
             )
             if not task.done()
         )
-
     @property
     def shutdown_pending_task_count(self) -> int:
-        """Number of cancelled tasks still retaining their provider dependencies."""
-
         return len(self._pending_shutdown_tasks())
-
     async def wait_for_shutdown_quiescence(self) -> None:
-        """Wait for detached shutdown work without propagating caller cancellation."""
-
         while tasks := self._pending_shutdown_tasks():
             await asyncio.gather(
                 *(asyncio.shield(task) for task in tasks),
                 return_exceptions=True,
             )
             await asyncio.sleep(0)
-
     async def _with_deadline(
         self,
         awaitable: Awaitable[_T],
@@ -4118,13 +3483,6 @@ class Deliberation:
         label: str,
         lane: Literal["main", "quick", "observer"],
     ) -> _T:
-        """Enforce a caller deadline even if a provider suppresses cancellation.
-
-        A provider task that ignores cancellation is detached, observed, and
-        counted against a small in-flight ceiling.  Production adapters still
-        must terminate their own transport work on cancellation.
-        """
-
         if lane == "observer":
             tasks = self._shadow_observer_provider_tasks
             ceiling = MAX_INFLIGHT_SHADOW_OBSERVER_TASKS
@@ -4141,7 +3499,6 @@ class Deliberation:
         task: asyncio.Task[_T] = asyncio.create_task(awaitable)
         tasks.add(task)  # type: ignore[arg-type]
         detached = False
-
         def observe(completed: asyncio.Task[object]) -> None:
             tasks.discard(completed)
             if not completed.cancelled():
@@ -4151,7 +3508,6 @@ class Deliberation:
                         "detached provider task failed",
                         extra={"provider_call_ref": label, "error_type": type(exception).__name__},
                     )
-
         task.add_done_callback(observe)  # type: ignore[arg-type]
         try:
             done, _ = await asyncio.wait((task,), timeout=timeout)
@@ -4160,26 +3516,15 @@ class Deliberation:
                 task.cancel()
                 await asyncio.sleep(0)
                 raise
-            # The caller's own budget expired before this nested hard
-            # deadline. Use the same bounded audit drain as local expiry;
-            # unrelated cancellation must retain its propagation semantics.
             done = set()
         except BaseException:
             task.cancel()
-            # Deliver cancellation to the provider before reporting the slot
-            # as lost.  This is one scheduler turn, not a grace-period wait;
-            # cancellation-suppressing transports remain detached below.
             await asyncio.sleep(0)
             raise
         if task in done:
             return task.result()
         detached = True
         task.cancel()
-        # A nested reviewer can attach immutable invocation evidence while
-        # unwinding cancellation. Nested ``wait_for``/transport layers may
-        # need more than one scheduler turn, so give them a tiny bounded
-        # drain. Cancellation-suppressing providers remain detached after the
-        # grace and still count against the in-flight ceiling.
         loop = asyncio.get_running_loop()
         drain_deadline = loop.time() + _PROVIDER_CANCELLATION_AUDIT_GRACE_SECONDS
         while not task.done():
@@ -4191,10 +3536,6 @@ class Deliberation:
             except asyncio.CancelledError as exc:
                 if not exc.args or exc.args[0] is not _BUDGET_DEADLINE_CANCEL:
                     raise
-                # Local and outer hard deadlines can expire together. The
-                # second internal cancellation must not discard evidence the
-                # already-cancelled provider is returning. Keep the original
-                # drain deadline; external cancellation still propagates.
         if task.done() and task.cancelled():
             try:
                 task.result()
@@ -4207,7 +3548,6 @@ class Deliberation:
                 if isinstance(technical_failure, ValidationTechnicalFailure):
                     raise technical_failure from exc
         raise TimeoutError
-
     @staticmethod
     def _bind_minimal_model_result(
         proposal: ProposalInput, model_call_id: str, output: ModelOutput
@@ -4222,7 +3562,6 @@ class Deliberation:
                 update={"source_model_result": _model_result_ref(model_call_id, response_hash)}
             ).model_dump(mode="python")
         )
-
     def _validated_proposal(
         self,
         output: ModelOutput,
@@ -4253,10 +3592,6 @@ class Deliberation:
             raise ValueError("quick recovery may only return MinimalProposal")
         bindings_by_ref: dict[str, set[tuple[str, str, int, str]]] = {}
         if trigger_message is not None and trigger_message.event_ref:
-            # The ingress observation event is a committed ledger event with
-            # the same authority as the observation ref passed separately in
-            # trigger_evidence. Decision proposals authored from the trigger
-            # cite the event-level ref; bind it so those references validate.
             bindings_by_ref.setdefault(trigger_message.event_ref, set()).add(
                 (
                     "committed_event",
@@ -4298,10 +3633,6 @@ class Deliberation:
             )
         presented_prefetches = tuple(item.trace for item in checked.presented_prefetch_traces)
         if not presented_prefetches and checked.prefetch_trace is not None:
-            # Legacy adapter outputs and historical model-result audits carry
-            # one unphased trace. Keep that source authority readable without
-            # pretending it had a phase or provider identity that was never
-            # recorded.
             presented_prefetches = (checked.prefetch_trace,)
         for presented_prefetch in presented_prefetches:
             prefetch = verify_trusted_recall_trace(presented_prefetch)
@@ -4420,10 +3751,6 @@ class Deliberation:
             if not exact or evidence.evidence_kind not in allowed_kinds:
                 unbound_refs.add(evidence.ref_id)
         if unbound_refs:
-            # Evidence is part of the author's candidate. Removing it while
-            # retaining the assertion would fabricate a claim-free success.
-            # The existing role recovery boundary receives the exact failed
-            # coordinates; this validator neither rewrites nor retries it.
             raise ValueError(
                 "proposal evidence authority is absent from the frozen Capsule: "
                 + ", ".join(sorted(unbound_refs))
@@ -4432,7 +3759,6 @@ class Deliberation:
         if grammar is not None:
             grammar.validate(proposal)
         return proposal
-
     @staticmethod
     def _audit(
         *,
@@ -4570,7 +3896,6 @@ class Deliberation:
             physical_provider_audits=physical_provider_audits,
             role_rejection=role_rejection,
         )
-
     @staticmethod
     def _result(
         capsule: ContextCapsule,
@@ -4593,8 +3918,6 @@ class Deliberation:
             audit=audit,
             attempt_audits=attempt_audits,
         )
-
-
 __all__ = [
     "Deliberation",
     "DeliberationModelAdapter",
@@ -4618,8 +3941,6 @@ __all__ = [
     "mark_first_role_provider_completion",
     "mark_first_role_provider_entry",
     "claim_secondary_provider_slot",
-    "claim_validation_corrective_provider_slot",
     "has_provider_slot_coordinator",
     "remaining_attempt_seconds",
-    "secondary_provider_slot_kind",
-]
+    ]

@@ -1,30 +1,9 @@
-"""Production factory for the QQ World v2 perception (vision) deployment.
-
-This is the one place that turns deployment ``Settings`` into the objective,
-explicit perception capability set for ``build_qq_c2c_host``:
-
-- the already-composed ``CharacterInterior`` owns the character's later
-  look/silence choice; this factory creates no role model or provider client;
-- the durable input source is the URL-free :class:`QQAttachmentArchive`
-  under ``ATTACHMENT_CACHE_PATH``, fed at the adapter boundary by
-  :class:`QQOneBotAttachmentArchiver`;
-- the transport is :class:`SQLiteDurableVisionPerceptionTransport` against
-  the world database file, so restart recovery replays exact stored text.
-
-Missing prerequisites (budget limit 0, absent QWEN_API_KEY, or
-an unprovisioned perception enforcement chain) disable the whole lane with
-exactly one log line; ingress and replies are never affected.
-"""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 import logging
 from pathlib import Path
 import sqlite3
-
 from companion_daemon.config import Settings
-
 from .model_usage_budget import usage_store_for_settings
 from .perception_authority_provisioning import (
     PERCEPTION_CONSENT_ID,
@@ -33,41 +12,22 @@ from .perception_authority_provisioning import (
 )
 from .perception_vision_transport import SQLiteDurableVisionPerceptionTransport
 from .qq_attachment_archive import QQAttachmentArchive, QQOneBotAttachmentArchiver
-
-
 _LOG = logging.getLogger(__name__)
-
-# Must match ``WorldV2TurnApplicationConfig.perception_account_id`` — the
-# compiler rejects any proposal whose payload names a different account.
 PERCEPTION_ACCOUNT_ID = "account:world-v2:perception"
-
 _REQUIRED_AUTHORITY = (
     ("CapabilityGranted", PERCEPTION_VISION_CAPABILITY_ID),
     ("ConsentGranted", PERCEPTION_CONSENT_ID),
     ("PrivacyPolicyRevised", PERCEPTION_PRIVACY_POLICY_ID),
 )
-
-
 @dataclass(frozen=True, slots=True)
 class QQPerceptionDeploymentBundle:
-    """Everything ``create_qq_c2c_onebot_app`` needs to install perception."""
-
     input_source: QQAttachmentArchive
     transport: SQLiteDurableVisionPerceptionTransport
     budget_limit: int
     archiver: QQOneBotAttachmentArchiver
-
     def close(self) -> None:
         self.transport.close()
-
-
 def _provisioned_authority_present(*, database_path: Path, world_id: str) -> bool:
-    """Cheap preflight: is the perception enforcement chain recorded?
-
-    This only gates lane composition; the authorization resolver, reducers
-    and ActionPump remain the enforcement authority for every dispatch.
-    """
-
     if not database_path.exists():
         return False
     try:
@@ -89,8 +49,6 @@ def _provisioned_authority_present(*, database_path: Path, world_id: str) -> boo
         return False
     finally:
         connection.close()
-
-
 def build_qq_perception_deployment(
     *,
     settings: Settings,
@@ -98,8 +56,6 @@ def build_qq_perception_deployment(
     api_url: str,
     access_token: str | None = None,
 ) -> QQPerceptionDeploymentBundle | None:
-    """Assemble the perception lane, or disable it with one log line."""
-
     missing: list[str] = []
     if settings.world_v2_perception_budget_limit <= 0:
         missing.append("PERCEPTION_BUDGET_LIMIT (0 disables the lane)")
@@ -120,7 +76,6 @@ def build_qq_perception_deployment(
             ", ".join(missing),
         )
         return None
-
     archive = QQAttachmentArchive(Path(settings.attachment_cache_path) / "qq-c2c-v2")
     transport = SQLiteDurableVisionPerceptionTransport(
         database_path,
@@ -146,8 +101,6 @@ def build_qq_perception_deployment(
         budget_limit=settings.world_v2_perception_budget_limit,
         archiver=archiver,
     )
-
-
 __all__ = [
     "PERCEPTION_ACCOUNT_ID",
     "QQPerceptionDeploymentBundle",

@@ -1,12 +1,9 @@
 from __future__ import annotations
-
 from datetime import UTC, datetime, timedelta
 import hashlib
 import json
 from types import SimpleNamespace
-
 import pytest
-
 from companion_daemon.world_v2.event_ecology_media import (
     EcologyPolicy,
     EventEcologyMediaCandidateRuntime,
@@ -18,28 +15,19 @@ from companion_daemon.world_v2.image_evidence_contract import (
     ImageEvidenceV1,
 )
 from companion_daemon.world_v2.schemas import CommittedWorldEventRef, ProjectionCursor, WorldEvent
-
-
 NOW = datetime(2026, 7, 16, 12, 0, tzinfo=UTC)
-
-
 def _ref(name: str, event_type: str, *, at: datetime = NOW) -> CommittedWorldEventRef:
     return CommittedWorldEventRef(
         event_id=f"event:{name}", event_type=event_type, world_revision=1,
         payload_hash=hashlib.sha256(name.encode()).hexdigest(), logical_time=at,
     )
-
-
 class _Ledger:
     world_id = "world:event-ecology"
-
     def __init__(self, projection: SimpleNamespace) -> None:
         self._projection = projection
         self.commits = []
-
     def project(self):
         return self._projection
-
     def commit_at_cursor(self, events, *, expected_cursor, commit_id):  # type: ignore[no-untyped-def]
         assert expected_cursor == ProjectionCursor(
             world_revision=self._projection.world_revision,
@@ -54,10 +42,7 @@ class _Ledger:
                 candidates.append(event.payload()["candidate"])
             elif event.event_type == "MediaOpportunityFrozen":
                 opportunities.append(event.payload()["opportunity"])
-        # Runtime normally sees reducer-hydrated types.  Hydrate only the two
-        # output shapes here, retaining the fake as a narrow ledger adapter.
         from companion_daemon.world_v2.media_v2 import MediaOpportunity, PhotoCandidate
-
         self._projection.photo_candidates = tuple(
             item if isinstance(item, PhotoCandidate) else PhotoCandidate.model_validate_json(json.dumps(item))
             for item in candidates
@@ -68,18 +53,13 @@ class _Ledger:
         )
         self._projection.ledger_sequence += len(events)
         self._projection.world_revision += len(events)
-
-
 class _LedgerWithDeclarationLookup(_Ledger):
     def __init__(self, projection: SimpleNamespace, *events: WorldEvent) -> None:
         super().__init__(projection)
         self._events = {event.event_id: event for event in events}
-
     def lookup_event_commit(self, event_id: str):  # type: ignore[no-untyped-def]
         event = self._events.get(event_id)
         return None if event is None else (event, object())
-
-
 def _projection(
     *, refs, plans=(), occurrences=(), experiences=(), facts=(), npcs=(),
     message_observations=(),
@@ -91,12 +71,8 @@ def _projection(
         world_occurrences=tuple(occurrences), experiences=tuple(experiences), facts=tuple(facts),
         npcs=tuple(npcs), photo_candidates=(), media_opportunities=(),
     )
-
-
 def _origin(ref: str, *, at: datetime = NOW):
     return SimpleNamespace(accepted_event_ref=ref, accepted_at=at)
-
-
 def _world_event(event_id: str, event_type: str, payload: dict[str, object]) -> WorldEvent:
     return WorldEvent.from_payload(
         schema_version="world-v2.1", event_id=event_id, event_type=event_type,
@@ -105,21 +81,14 @@ def _world_event(event_id: str, event_type: str, payload: dict[str, object]) -> 
         causation_id="cause:ecology", correlation_id="correlation:ecology",
         idempotency_key="identity:" + event_id, payload=payload,
     )
-
-
 def _event_ref(event: WorldEvent, *, revision: int) -> CommittedWorldEventRef:
     return CommittedWorldEventRef(
         event_id=event.event_id, event_type=event.event_type, world_revision=revision,
         payload_hash=event.payload_hash, logical_time=event.logical_time,
     )
-
-
 class _Compiler:
-    """Narrow ecology fake; the compiler's pin/provenance contract is tested separately."""
-
     def __init__(self) -> None:
         self.requests = []
-
     def compile(self, request):  # type: ignore[no-untyped-def]
         self.requests.append(request)
         body = json.dumps(
@@ -137,8 +106,6 @@ class _Compiler:
             snapshot_ref="sidecar:test-compiled:" + request.candidate.candidate_id,
             snapshot_hash=media_payload_hash(body),
     )
-
-
 def test_production_capable_ecology_requires_one_exact_visual_declaration() -> None:
     source = _world_event("event:declared-activity", "ActivityCompleted", {})
     source_ref = _event_ref(source, revision=1)
@@ -155,12 +122,10 @@ def test_production_capable_ecology_requires_one_exact_visual_declaration() -> N
     assert runtime.discover_source_taxonomy()[0].media_readiness == (
         "visual_declaration_required"
     )
-
     assert runtime.drain_once(
         wake_event_ref=source.event_id, logical_time=NOW, actor="worker:event-ecology",
         trace_id="trace:ecology", correlation_id="correlation:ecology",
     ).status == "idle"
-
     declaration = _world_event(
         "event:declared-activity:evidence",
         "ImageEvidenceDeclared",
@@ -185,12 +150,10 @@ def test_production_capable_ecology_requires_one_exact_visual_declaration() -> N
         ledger=with_declaration, sidecar=InMemoryImmutableMediaPayloadStore(), policy=EcologyPolicy(),
     )
     assert runtime.discover_source_taxonomy()[0].media_readiness == "declared"
-
     result = runtime.drain_once(
         wake_event_ref=source.event_id, logical_time=NOW, actor="worker:event-ecology",
         trace_id="trace:ecology", correlation_id="correlation:ecology",
     )
-
     assert result.status == "created"
     candidate_event = with_declaration.commits[0][0][0]
     assert candidate_event.payload()["candidate"]["source_event_refs"] == sorted(
@@ -204,7 +167,6 @@ def test_production_capable_ecology_requires_one_exact_visual_declaration() -> N
         _event_ref(declaration, revision=2),
         clock,
     )
-
     repeated = runtime.drain_once(
         wake_event_ref=clock.event_id,
         logical_time=later,
@@ -212,11 +174,8 @@ def test_production_capable_ecology_requires_one_exact_visual_declaration() -> N
         trace_id="trace:ecology:later",
         correlation_id="correlation:ecology:later",
     )
-
     assert repeated.status == "idle"
     assert len(with_declaration.commits) == 1
-
-
 def test_taxonomy_preserves_life_matrix_and_real_evidence_gates() -> None:
     user_event = _world_event(
         "event:user-shaped-plan",
@@ -374,12 +333,10 @@ def test_taxonomy_preserves_life_matrix_and_real_evidence_gates() -> None:
         ),
         sidecar=InMemoryImmutableMediaPayloadStore(),
     )
-
     by_source = {
         item.source_event_refs[0]: item
         for item in runtime.discover_source_taxonomy()
     }
-
     assert by_source[user_event.event_id].category == "user_influenced_activity"
     assert by_source[user_event.event_id].event_source == "user_influence"
     assert by_source[user_event.event_id].domain == "creative_photo_writing"
@@ -395,8 +352,6 @@ def test_taxonomy_preserves_life_matrix_and_real_evidence_gates() -> None:
     assert by_source[settlement_event.event_id].category == "shared_private_outcome"
     assert by_source[settlement_event.event_id].media_readiness == "visual_declaration_required"
     assert by_source[forged_user_event.event_id].category == "activity_result"
-
-
 def test_ecology_derives_diverse_candidates_only_from_existing_shareable_authority() -> None:
     active = _ref("activity", "ActivityStarted", at=NOW - timedelta(minutes=10))
     result = _ref("result", "WorldOccurrenceSettled", at=NOW - timedelta(minutes=8))
@@ -447,8 +402,6 @@ def test_ecology_derives_diverse_candidates_only_from_existing_shareable_authori
                 ),
             ),
         ),
-        # Production NPC ids are stored without the participant ``npc:`` ref
-        # prefix.  The ecology must normalize that boundary explicitly.
         npcs=(SimpleNamespace(npc_id="friend", privacy_class="public"),),
     )
     ledger = _Ledger(projection)
@@ -462,12 +415,10 @@ def test_ecology_derives_diverse_candidates_only_from_existing_shareable_authori
         ),
         compiler=compiler,
     )
-
     result_value = runtime.drain_once(
         wake_event_ref=food.event_id, logical_time=NOW, actor="worker:event-ecology",
         trace_id="trace:ecology", correlation_id="correlation:ecology",
     )
-
     assert result_value.status == "created"
     assert len(result_value.candidate_ids) == 5
     assert all("private" not in value for value in result_value.candidate_ids)
@@ -483,11 +434,7 @@ def test_ecology_derives_diverse_candidates_only_from_existing_shareable_authori
     assert categories == {
         "activity_process", "npc_shared_outcome", "shared_experience", "place_environment", "object_or_food",
     }
-    # Snapshot contains only declared coordinates.  In particular it did not
-    # manufacture weather prose, food description, an NPC name, or a pose.
     assert {request.category for request in compiler.requests} == categories
-
-
 def test_ecology_is_replay_safe_and_category_cooldown_uses_persisted_opportunities() -> None:
     first = _ref("first", "ActivityStarted", at=NOW - timedelta(minutes=2))
     second = _ref("second", "ActivityStarted", at=NOW - timedelta(minutes=1))
@@ -504,18 +451,15 @@ def test_ecology_is_replay_safe_and_category_cooldown_uses_persisted_opportuniti
         policy=EcologyPolicy(direct_preview_compatibility=True),
         compiler=_Compiler(),
     )
-
     created = runtime.drain_once(
         wake_event_ref=first.event_id, logical_time=NOW, actor="worker:event-ecology",
         trace_id="trace:1", correlation_id="correlation:1",
     )
     assert created.status == "created"
-    # Exact replay joins the source-bound candidate rather than re-emitting it.
     assert runtime.drain_once(
         wake_event_ref=first.event_id, logical_time=NOW, actor="worker:event-ecology",
         trace_id="trace:1", correlation_id="correlation:1",
     ).status == "idle"
-
     projection.committed_world_event_refs = (first, second)
     projection.plans = (
         plan_one,
@@ -525,13 +469,10 @@ def test_ecology_is_replay_safe_and_category_cooldown_uses_persisted_opportuniti
             activity_kind="market", location_ref="location:market", participant_refs=("companion:celia",),
         ),
     )
-    # Different source, same category, still within the persisted 6h bucket.
     assert runtime.drain_once(
         wake_event_ref=second.event_id, logical_time=NOW, actor="worker:event-ecology",
         trace_id="trace:2", correlation_id="correlation:2",
     ).status == "idle"
-
-
 def test_ecology_recovers_an_older_committed_wake_at_the_current_logical_time() -> None:
     wake = _ref("clock", "ClockAdvanced", at=NOW)
     activity = _ref("activity", "ActivityStarted", at=NOW)
@@ -552,16 +493,12 @@ def test_ecology_recovers_an_older_committed_wake_at_the_current_logical_time() 
         policy=EcologyPolicy(direct_preview_compatibility=True),
         compiler=_Compiler(),
     )
-
     result = runtime.drain_once(
         wake_event_ref=wake.event_id, logical_time=later, actor="worker:event-ecology",
         trace_id="trace:recovery", correlation_id="correlation:recovery",
     )
-
     assert result.status == "created"
     assert len(result.candidate_ids) == 1
-
-
 def test_ecology_can_consume_a_real_paused_plan_as_plan_change() -> None:
     paused = _ref("paused", "ActivityPaused", at=NOW)
     projection = _projection(
@@ -583,23 +520,18 @@ def test_ecology_can_consume_a_real_paused_plan_as_plan_change() -> None:
         ledger=ledger, sidecar=InMemoryImmutableMediaPayloadStore(),
         policy=EcologyPolicy(direct_preview_compatibility=True), compiler=compiler,
     )
-
     result = runtime.drain_once(
         wake_event_ref=paused.event_id, logical_time=NOW, actor="worker:event-ecology",
         trace_id="trace:paused", correlation_id="correlation:paused",
     )
-
     assert result.status == "created"
     assert [item.category for item in compiler.requests] == ["plan_change"]
-
-
 def test_ecology_refuses_an_uncommitted_or_non_life_wake() -> None:
     start = _ref("start", "WorldStarted")
     projection = _projection(refs=(start,))
     runtime = EventEcologyMediaCandidateRuntime(
         ledger=_Ledger(projection), sidecar=InMemoryImmutableMediaPayloadStore()
     )
-
     with pytest.raises(ValueError, match="committed life/clock/worker wake"):
         runtime.drain_once(
             wake_event_ref=start.event_id, logical_time=NOW, actor="worker:event-ecology",
@@ -610,8 +542,6 @@ def test_ecology_refuses_an_uncommitted_or_non_life_wake() -> None:
             wake_event_ref="event:not-committed", logical_time=NOW, actor="worker:event-ecology",
             trace_id="trace:reject", correlation_id="correlation:reject",
         )
-
-
 def test_ecology_fails_closed_before_any_ledger_write_when_snapshot_sidecar_is_unavailable() -> None:
     source = _ref("activity-sidecar", "ActivityStarted")
     projection = _projection(
@@ -623,15 +553,12 @@ def test_ecology_fails_closed_before_any_ledger_write_when_snapshot_sidecar_is_u
         ),),
     )
     ledger = _Ledger(projection)
-
     class _UnavailableSidecar:
         def put_if_absent(self, _record) -> None:  # type: ignore[no-untyped-def]
             raise OSError("sidecar offline")
-
         def read_exact(self, *, payload_ref: str):  # type: ignore[no-untyped-def]
             del payload_ref
             return None
-
     runtime = EventEcologyMediaCandidateRuntime(
         ledger=ledger,
         sidecar=_UnavailableSidecar(),
@@ -643,8 +570,6 @@ def test_ecology_fails_closed_before_any_ledger_write_when_snapshot_sidecar_is_u
             wake_event_ref=source.event_id, logical_time=NOW, actor="worker:event-ecology",
             trace_id="trace:sidecar", correlation_id="correlation:sidecar",
         )
-
-
 def test_ecology_does_not_keep_the_direct_freeze_path_enabled_by_default() -> None:
     source = _ref("default-disabled", "ActivityStarted")
     projection = _projection(
@@ -657,22 +582,18 @@ def test_ecology_does_not_keep_the_direct_freeze_path_enabled_by_default() -> No
     )
     ledger = _Ledger(projection)
     compiler = _Compiler()
-
     result = EventEcologyMediaCandidateRuntime(
         ledger=ledger, sidecar=InMemoryImmutableMediaPayloadStore(), compiler=compiler,
     ).drain_once(
         wake_event_ref=source.event_id, logical_time=NOW, actor="worker:event-ecology",
         trace_id="trace:default", correlation_id="correlation:default",
     )
-
     assert result.status == "created"
     assert len(result.candidate_ids) == 1
     assert result.opportunity_ids == ()
     assert compiler.requests == []
     assert len(ledger.commits) == 1
     assert [event.event_type for event in ledger.commits[0][0]] == ["PhotoCandidateOpened"]
-
-
 def test_ecology_discovers_life_share_candidate_alongside_character_media_candidate() -> None:
     from companion_daemon.world_v2.media_v2 import (
         CharacterMediaCandidateContract,
@@ -680,7 +601,6 @@ def test_ecology_discovers_life_share_candidate_alongside_character_media_candid
         PhotoCandidate,
         character_media_contract_digest,
     )
-
     source = _ref("coexist-life", "ActivityStarted")
     ev_source = MediaEvidenceSource(event_ref=source.event_id, payload_hash=source.payload_hash)
     contract = CharacterMediaCandidateContract(

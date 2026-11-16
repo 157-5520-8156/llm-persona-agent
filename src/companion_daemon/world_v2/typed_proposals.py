@@ -1,39 +1,19 @@
-"""Deterministic registry contracts for explicitly typed proposals.
-
-The registry is intentionally independent from reducers and domain schemas.  A
-domain installs a codec and a store adapter, while the registry owns only
-unambiguous routing and a stable manifest of that installed authority surface.
-"""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 import hashlib
 import json
 from typing import Protocol, TypeVar
-
-
 StateT = TypeVar("StateT")
 ProposalT = TypeVar("ProposalT")
 TYPED_PROPOSAL_ENCODING = "typed-authority-v1"
-
-
 class TypedProposalRegistryError(ValueError):
     """Base error for invalid or ambiguous typed-proposal routing."""
-
-
 class UnknownTypedProposalContract(TypedProposalRegistryError):
     """An explicitly typed record names a contract that is not installed."""
-
-
 class DuplicateTypedProposalRegistration(TypedProposalRegistryError):
     """Two registrations claim the same deterministic routing key."""
-
-
 class AmbiguousTypedProposalAuthority(TypedProposalRegistryError):
     """More than one installed store claims the same proposal identity."""
-
-
 @dataclass(frozen=True, slots=True)
 class ProposalAuthorityBinding:
     proposal_id: str
@@ -44,8 +24,6 @@ class ProposalAuthorityBinding:
     evaluated_world_revision: int
     expected_entity_revision: int
     mutation_event_type: str
-
-
 @dataclass(frozen=True, slots=True)
 class AcceptedMutationBinding:
     proposal_id: str
@@ -53,30 +31,18 @@ class AcceptedMutationBinding:
     evaluated_world_revision: int
     change_id: str
     accepted_change_hash: str
-
-
 class ProposalCodec(Protocol[ProposalT]):
     def decode_record(self, *, event_type: str, payload: dict[str, object]) -> ProposalT: ...
-
     def bind(self, proposal: ProposalT) -> ProposalAuthorityBinding: ...
-
     def decode_mutation(self, *, event_type: str, payload: dict[str, object]) -> object: ...
-
-
 class ProposalStore(Protocol[StateT, ProposalT]):
     def validate_and_store(self, state: StateT, event: object, proposal: ProposalT) -> StateT: ...
-
     def find(self, state: StateT, proposal_id: str) -> ProposalT | None: ...
-
     def discard(self, state: StateT, proposal_id: str) -> StateT: ...
-
-
 @dataclass(frozen=True, slots=True, order=True)
 class RecordSelector:
     event_type: str
     proposal_kind: str
-
-
 @dataclass(frozen=True, slots=True)
 class TypedProposalRegistration:
     contract_ref: str
@@ -84,15 +50,11 @@ class TypedProposalRegistration:
     mutation_event_types: tuple[str, ...]
     codec: ProposalCodec[object]
     store: ProposalStore[object, object]
-
-
 @dataclass(frozen=True, slots=True)
 class RegistrationManifestEntry:
     contract_ref: str
     selector: RecordSelector
     mutation_event_types: tuple[str, ...]
-
-
 class TypedProposalRegistry:
     def __init__(self, registrations: tuple[TypedProposalRegistration, ...]) -> None:
         ordered = sorted(registrations, key=lambda item: item.contract_ref)
@@ -154,22 +116,17 @@ class TypedProposalRegistry:
             separators=(",", ":"),
         )
         self._manifest_digest = hashlib.sha256(manifest_json.encode("utf-8")).hexdigest()
-
     @property
     def manifest(self) -> tuple[RegistrationManifestEntry, ...]:
         return self._manifest
-
     @property
     def manifest_digest(self) -> str:
         return self._manifest_digest
-
     def registration_for_record(
         self,
         event_type: str,
         payload: dict[str, object],
     ) -> TypedProposalRegistration | None:
-        """Resolve an explicitly typed record; leave unmarked records generic."""
-
         encoding = payload.get("proposal_encoding")
         if encoding is None:
             return None
@@ -192,13 +149,11 @@ class TypedProposalRegistry:
                 f"typed proposal contract {contract_ref!r} does not own selector {selector!r}"
             )
         return registration
-
     def registration_for_mutation(
         self,
         event_type: str,
     ) -> TypedProposalRegistration | None:
         return self._by_mutation_event.get(event_type)
-
     def authority_for(
         self,
         state: object,
@@ -211,14 +166,12 @@ class TypedProposalRegistry:
         binding = registration.codec.bind(proposal)
         self._validate_binding(registration, binding, requested_proposal_id=proposal_id)
         return registration, binding
-
     def discard_decided(self, state: object, proposal_id: str) -> object:
         matches = self._store_claims(state, proposal_id)
         if not matches:
             return state
         registration, _ = matches[0]
         return registration.store.discard(state, proposal_id)
-
     def _store_claims(
         self,
         state: object,
@@ -235,7 +188,6 @@ class TypedProposalRegistry:
                 f"proposal {proposal_id!r} is claimed by multiple typed stores: {owners!r}"
             )
         return matches
-
     def _validate_binding(
         self,
         registration: TypedProposalRegistration,

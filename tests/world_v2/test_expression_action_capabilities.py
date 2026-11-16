@@ -1,9 +1,6 @@
 from __future__ import annotations
-
 import hashlib
-
 import pytest
-
 from companion_daemon.world_v2.expression_action_capabilities import (
     expression_action_capability,
     production_expression_action_kinds,
@@ -20,12 +17,8 @@ from companion_daemon.world_v2.proposal_envelope import (
     ProposalActionIntent,
     TypedChange,
 )
-
-
 def _hash(value: str) -> str:
     return "sha256:" + hashlib.sha256(value.encode("utf-8")).hexdigest()
-
-
 def _expression_with_adapter_only_reaction() -> DecisionProposal:
     payload = '{"reaction":"eyes"}'
     change = TypedChange(
@@ -82,8 +75,6 @@ def _expression_with_adapter_only_reaction() -> DecisionProposal:
         stance="neutral",
         display_strategy="private",
     )
-
-
 def test_expression_capability_status_requires_the_complete_vertical_not_matrix_vocabulary() -> None:
     assert production_expression_action_kinds() == {
         "reply", "followup", "proactive_message", "reaction", "typing", "sticker"
@@ -94,26 +85,18 @@ def test_expression_capability_status_requires_the_complete_vertical_not_matrix_
         assert set(capability.required_closure) == {
             "immutable_payload", "acceptance", "transport", "receipt_recovery"
         }
-
-
 def test_text_only_deployment_grammar_rejects_reaction_even_when_global_vertical_is_installed() -> (
     None
 ):
-    # The envelope deliberately validates: typed payloads remain usable by a
-    # future platform adapter.  Production reachability is a separate fact.
     proposal = _expression_with_adapter_only_reaction()
-
     with pytest.raises(ProductionProposalGrammarError, match="action_not_reachable"):
         production_proposal_grammar(
             "chat_reply",
             expression_action_kinds=frozenset({"reply", "followup", "proactive_message"}),
         ).validate(proposal)
-
     production_proposal_grammar(
         "chat_reply", expression_action_kinds=production_expression_action_kinds()
     ).validate(proposal)
-
-
 @pytest.mark.asyncio
 async def test_http_capture_transport_records_nontext_expression_capability_failure() -> None:
     body = '{"state":"composing","version":"expression-typing.1"}'
@@ -127,12 +110,9 @@ async def test_http_capture_transport_records_nontext_expression_capability_fail
         body=body,
         idempotency_key="idempotency:http:typing:1",
     )
-
     receipt = await HttpCaptureTransport().send(request)
     assert receipt.status == "failed"
     assert receipt.error_class == "http_capture_capability_unavailable"
-
-
 @pytest.mark.asyncio
 async def test_http_capture_transport_delivers_scheduler_text_messages() -> None:
     body = "我刚才又想了一下。"
@@ -146,6 +126,5 @@ async def test_http_capture_transport_delivers_scheduler_text_messages() -> None
         body=body,
         idempotency_key="idempotency:http:proactive:1",
     )
-
     receipt = await HttpCaptureTransport().send(request)
     assert receipt.status == "delivered"

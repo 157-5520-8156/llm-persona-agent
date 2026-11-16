@@ -1,20 +1,4 @@
-"""Durably fan out one verified life/clock wake into the media ecology.
-
-This is the narrow Life Ecology scheduler seam.  It does not itself invent or
-authorize a life fact.  Its job is to make the boundary between a committed
-wake and the installed source-bound ecology reliable:
-the wake is verified at a pinned projection, an injected durable trigger store
-atomically owns or joins the run, and only the owner asks the media ecology to
-scan the resulting committed world.
-
-The trigger store is an explicit port despite the installed ``life_ecology``
-``TriggerProcess`` kind.  Composition may not replace it with an in-memory
-lock: implementations must persist the key
-``(world_id, wake_event_ref, catalog_version)`` and make claim/join atomic.
-"""
-
 from __future__ import annotations
-
 import asyncio
 from datetime import UTC, datetime, timedelta
 import inspect
@@ -23,7 +7,6 @@ import json
 import logging
 import re
 from typing import Callable, Literal, Protocol
-
 from .life_ecology_contract import (
     LIFE_ECOLOGY_WAKE_EVENT_TYPES,
     LifeEcologyClaimState as LifeEcologyClaimState,  # noqa: F401
@@ -37,13 +20,7 @@ from .event_identity import domain_idempotency_key
 from .life_events import WorldOccurrenceActivatedPayload
 from .schema_core import FrozenModel
 from .schemas import EvidenceRef, ProjectionCursor, WorldEvent
-
 _LOG = logging.getLogger(__name__)
-# Activity/NPC interior skips that must not abort the rest of the wake.
-# Occasion spent is already-asked. Faculty/projection skips mean this lane
-# could not call the model this tick; they are not an occurrence-family claim
-# and retrying them with 10/30/120 backoff starves NPC, visual, and media.
-# The spend cap itself is unchanged: the skipped lane still did not spend.
 _QUIET_LANE_SKIP_TAILS = frozenset(
     {
         "occasion_already_considered",
@@ -62,15 +39,10 @@ _ACTIVITY_QUIET_TECHNICAL_CODES = frozenset(
         "activity_lifecycle.projection_unavailable",
     }
 )
-
-
 def _is_quiet_lane_skip(failure_code: str) -> bool:
     if failure_code in _ACTIVITY_QUIET_TECHNICAL_CODES:
         return True
     return failure_code.rsplit(".", 1)[-1] in _QUIET_LANE_SKIP_TAILS
-
-
-# Durable progress statuses shared by scheduling, receipts and reporting.
 _AFTERMATH_PROGRESS = frozenset({
     "occurrence_opened", "settled", "recovered_experience", "recovered_memory",
 })
@@ -81,7 +53,6 @@ _DEVELOPMENT_PROGRESS = frozenset({
     "npc_activity_started", "npc_effect_committed", "plan_committed",
     "plan_completed", "occurrence_committed", "recovered",
 })
-
 LifeEcologyAvailabilityState = Literal[
     "installed_and_active",
     "installed_but_scheduler_disabled",
@@ -99,18 +70,9 @@ LifeEcologyRunStatus = Literal[
     "rejected",
     "failed_safe",
 ]
-
-
-# A wake remains intentionally narrow.  It is copied from the committed-life
-# vocabulary consumed by EventEcologyMediaCandidateRuntime, not from inbound
-# message or media paths.
 class LifeEcologyAvailability(FrozenModel):
-    """Installed state, distinct from a quiet/no-opening world outcome."""
-
     state: LifeEcologyAvailabilityState
     catalog_version: str = "life-ecology.1"
-
-
 class LifeEcologyRunResult(FrozenModel):
     status: LifeEcologyRunStatus
     trigger_id: str | None = None
@@ -125,17 +87,7 @@ class LifeEcologyRunResult(FrozenModel):
     life_development_followup_status: str | None = None
     prepaid_outlook_followup_status: str | None = None
     technical_failure_code: str | None = None
-
-
 class LifeEcologyTriggerStore(Protocol):
-    """Durable, atomic claim/join storage owned by the composition root.
-
-    ``claim_or_join`` must return ``owned`` to exactly one caller for a key.
-    A retry/restart must return ``joined`` while the owner is live or
-    ``completed`` after it records a terminal result.  This port grants no
-    authority to write life facts.
-    """
-
     async def claim_or_join(
         self,
         *,
@@ -143,7 +95,6 @@ class LifeEcologyTriggerStore(Protocol):
         trace_id: str,
         correlation_id: str,
     ) -> LifeEcologyRunClaim: ...
-
     async def complete(
         self,
         *,
@@ -152,11 +103,7 @@ class LifeEcologyTriggerStore(Protocol):
         outcome: str,
         character_interior_model_result: object | None = None,
     ) -> None: ...
-
-
 class MediaEcologyFollowup(Protocol):
-    """The existing source-bound candidate runtime's narrow public operation."""
-
     def drain_once(
         self,
         *,
@@ -166,11 +113,7 @@ class MediaEcologyFollowup(Protocol):
         trace_id: str,
         correlation_id: str,
     ) -> object: ...
-
-
 class ActivityLifecycleFollowup(Protocol):
-    """Optional model/acceptance lane installed by composition, never implicit."""
-
     async def advance_once(
         self,
         *,
@@ -181,55 +124,31 @@ class ActivityLifecycleFollowup(Protocol):
         trace_id: str,
         correlation_id: str,
     ) -> object: ...
-
-
 class LifeAftermathFollowup(Protocol):
     def advance_once(
         self, *, wake_event_ref: str, trace_id: str, correlation_id: str
     ) -> object: ...
-
-
 class BiographicalLifecycleFollowup(Protocol):
     def advance_once(
         self, *, wake_event_ref: str, trace_id: str, correlation_id: str
     ) -> object: ...
-
-
 class LifeDevelopmentFollowup(Protocol):
-    """One open, model-authored life-development decision for an owned wake."""
-
     async def advance_once(
         self, *, wake_event_ref: str, trace_id: str, correlation_id: str
     ) -> object: ...
-
-
 class OpenWorldEventFollowup(Protocol):
-    """Bounded model-authored event lane installed by composition."""
-
     def advance_once(
         self, *, wake_event_ref: str, trace_id: str, correlation_id: str
     ) -> object: ...
-
-
 class NpcInitiativeFollowup(Protocol):
-    """Reviewed NPC-initiated event lane, installed only by composition."""
-
     async def advance_once(
         self, *, wake_event_ref: str, trace_id: str, correlation_id: str
     ) -> object: ...
-
-
 class VisualEvidenceFollowup(Protocol):
-    """Reviewed visual-declaration lane bridging settled life to media candidates."""
-
     def advance_once(
         self, *, wake_event_ref: str, trace_id: str, correlation_id: str
     ) -> object: ...
-
-
 class LifeEcologyRuntime:
-    """Advance a single durable wake without becoming a second life writer."""
-
     def __init__(
         self,
         *,
@@ -263,20 +182,13 @@ class LifeEcologyRuntime:
         self._visual_evidence_followup = visual_evidence_followup
         self._availability = availability
         self._actor = actor
-        # Read-only capacity probe owned by the usage store.  A background day
-        # that already spent its own ceiling must not walk the lane list only
-        # to have every provider call denied one by one.
         self._background_budget_paused = background_budget_paused
-
     def outlook_health(self):
         if self._world_outlook is None:
             return {"status": "disabled"}
         return self._world_outlook.health()
-
     def dashboard_outlook_head(self, *, as_of):
-        """Read the installed candidate outlook at the owner's captured prefix."""
         return self._world_outlook.store.head(as_of=as_of) if self._world_outlook is not None else None
-
     def next_outlook_due(self):
         if self._world_outlook is None:
             return None
@@ -290,7 +202,6 @@ class LifeEcologyRuntime:
             if callable(batch):
                 sources = batch(required_planning_only=True, limit=8, projection=state)
             else:
-                # Older injected follow-ups retain their existing single-ref seam.
                 excluded = set()
                 sources = []
                 for _ in range(8):
@@ -308,11 +219,9 @@ class LifeEcologyRuntime:
                     if detail_due <= occurrence.time_window.closes_at - timedelta(minutes=2):
                         due = min(due, detail_due) if due is not None else detail_due
         return due
-
     def _required_detail_retry_operation(self, source_ref):
         from .world_outlook import digest
         return "required-detail-retry:" + digest([self._ledger.world_id, source_ref])
-
     def _required_detail_retry_due(self, *, source_ref, logical_time):
         row = self._world_outlook.store.operation(self._required_detail_retry_operation(source_ref))
         if row is None:
@@ -322,7 +231,6 @@ class LifeEcologyRuntime:
         if row["state"] != "running":
             raise ValueError("accepted detail retry still has an unprepared source")
         return datetime.fromisoformat(row["payload"]["next_due_at"])
-
     def _record_required_detail_failure(self, *, source_ref, failure_code, logical_time):
         store = self._world_outlook.store
         operation = self._required_detail_retry_operation(source_ref)
@@ -351,7 +259,6 @@ class LifeEcologyRuntime:
             "failure_code": failure_code, "observed_at": logical_time.isoformat(),
             "source_ref": source_ref,
         })
-
     def _complete_required_detail_retry(self, *, source_ref, proposal_ref):
         operation = self._required_detail_retry_operation(source_ref)
         row = self._world_outlook.store.operation(operation)
@@ -359,35 +266,26 @@ class LifeEcologyRuntime:
             self._world_outlook.store.finish(operation, state="considered", payload={
                 **row["payload"], "accepted_proposal_ref": proposal_ref,
             })
-
     def close_outlook(self):
         if self._world_outlook is not None:
             self._world_outlook.close()
-
     def background_budget_paused(self) -> bool:
-        """Capacity for background opportunities, independent of character choice."""
         return bool(self._background_budget_paused and self._background_budget_paused())
-
     def availability(self) -> LifeEcologyAvailability:
         return self._availability
-
     def set_background_visible_gate(self, gate) -> None:
         install = getattr(self._aftermath_followup, "set_background_visible_gate", None)
         if callable(install):
             install(gate)
-
     async def advance_once(
         self, *, wake_event_ref: str, trace_id: str, correlation_id: str
     ) -> LifeEcologyRunResult:
-        """Claim one verified wake and execute each installed follow-up once."""
-
         availability = self._availability
         if availability.state != "installed_and_active":
             return LifeEcologyRunResult(
                 status="unavailable",
                 reason_code=f"life_ecology.{availability.state}",
             )
-
         validated = self._validated_wake(wake_event_ref=wake_event_ref)
         if validated is None:
             return LifeEcologyRunResult(
@@ -469,11 +367,6 @@ class LifeEcologyRuntime:
                         reason_code="life_ecology.outlook_source_history_unavailable",
                         technical_failure_code="outlook.source_history_unavailable" if persisted else None,
                     )
-            # Historical task retries keep their original wake; they cannot
-            # release prepaid details at a newer time. The current clock owns
-            # that independent progression, including when budget is paused.
-            # Completion of an already authored NPC activity has no model
-            # expense. A spent planning budget must not freeze it mid-action.
             try:
                 self._world_outlook.advance_prepaid_npcs(wake_event_ref=wake_event_ref)
                 publish = getattr(self._aftermath_followup, "advance_planning_once", None)
@@ -524,20 +417,12 @@ class LifeEcologyRuntime:
                                     else "life_ecology.technical_failure_persistence_failed",
                         technical_failure_code=failure_code if persisted else None,
                     )
-            # This is a capacity fact, not a character decision and not a
-            # technical failure: today's background envelope is spent, so the
-            # wake closes quietly and the next wake may still live.  Visible
-            # turns keep their own caps and are untouched by this state.
             await self._complete_paused_by_budget(key=key, trigger_id=claim.trigger_id)
             return LifeEcologyRunResult(
                 status="idle",
                 trigger_id=claim.trigger_id,
                 reason_code="life_ecology.paused_by_budget",
             )
-
-        # A newly activated external course has a mandatory reviewed program.
-        # Prepare it before unrelated aftermath/cooldown work can return early;
-        # publication of its opening phase still uses EventDetailRuntime.
         pending_detail = getattr(self._life_development_followup, "pending_world_event_detail_ref", None)
         required_detail_prepared = False
         if (current_clock and self._world_outlook is not None
@@ -547,8 +432,6 @@ class LifeEcologyRuntime:
             failure_recorded = False
             prepared_accepted = False
             try:
-                # The prepaid executor itself starts at most eight due events
-                # per clock. Prepare each of those on the same logical wake.
                 excluded = set()
                 for _ in range(8):
                     source_ref = pending_detail(required_planning_only=True, excluded_refs=excluded)
@@ -605,9 +488,6 @@ class LifeEcologyRuntime:
                                 else "life_ecology.technical_failure_persistence_failed",
                     technical_failure_code=failure_code if persisted else None,
                 )
-
-        # Missing/expiring external arrangements are technical preparation,
-        # independent of the role-life cadence and unrelated failed outcomes.
         if current_clock and callable(getattr(self._world_outlook, "next_preparation_due", None)):
             try:
                 preparation_due = self._world_outlook.next_preparation_due(projection=projection)
@@ -625,7 +505,6 @@ class LifeEcologyRuntime:
                     self._world_outlook.record_failure(exc)
                     _LOG.warning("planning preparation failure receipt unavailable: %s", type(exc).__name__)
                 preparation_failure = "outlook." + preparation_failure[:88]
-
         try:
             await self._activate_due_occurrences(
                 wake_event_ref=wake_event_ref,
@@ -644,7 +523,6 @@ class LifeEcologyRuntime:
                 trigger_id=claim.trigger_id,
                 reason_code="life_ecology.occurrence_activation_failed",
             )
-
         biographical_status: str | None = None
         if self._biographical_followup is not None:
             try:
@@ -669,7 +547,6 @@ class LifeEcologyRuntime:
                     trigger_id=claim.trigger_id,
                     reason_code="life_ecology.biographical_followup_failed",
                 )
-
         activity_status: str | None = None
         activity_quiet_model_result = None
         if self._activity_followup is not None:
@@ -685,7 +562,6 @@ class LifeEcologyRuntime:
             if isinstance(activity_pass, LifeEcologyRunResult):
                 return activity_pass
             activity_status, activity_quiet_model_result = activity_pass
-
         aftermath_status: str | None = None
         memory_postprocess_failure_code: str | None = None
         if self._aftermath_followup is not None:
@@ -727,11 +603,6 @@ class LifeEcologyRuntime:
                     if followup_status == "transitioned":
                         biographical_status = followup_status
             except FactMemoryDraftTechnicalFailure as exc:
-                # Experience-memory classification is post-processing of an
-                # already durable lived event.  A provider/parse failure must
-                # remain visible and retryable on a later wake, but it must not
-                # discard this ecology opportunity or prevent unrelated life
-                # and media lanes from advancing.
                 normalized = re.sub(
                     r"[^a-z0-9._-]+",
                     "_",
@@ -745,9 +616,6 @@ class LifeEcologyRuntime:
                     memory_postprocess_failure_code,
                 )
             except LifeAftermathForegroundConflict:
-                # A source or occurrence changed while the bounded foreground
-                # courtesy was in effect. Preserve a typed technical retry;
-                # this is neither a character decision nor a successful wake.
                 failure_code = "aftermath.cursor_conflict"
                 persisted = await self._complete_technical_failure(
                     key=key, trigger_id=claim.trigger_id, failure_code=failure_code,
@@ -796,12 +664,6 @@ class LifeEcologyRuntime:
                     reason_code="life_ecology.aftermath_followup_failed",
                     activity_followup_status=activity_status,
                 )
-
-        # Already-authored NPC effects and fresh observable stimuli have
-        # their own causal authority. Let that
-        # work use this wake before another discretionary World possibility;
-        # otherwise an always-proposing atmosphere lane can starve it forever.
-        # Exact protagonist attempt results still retain their existing order.
         npc_has_due_work = False
         npc_has_stimulus = False
         if self._npc_initiative_followup is not None:
@@ -811,17 +673,11 @@ class LifeEcologyRuntime:
             stimulus_reader = getattr(self._npc_initiative_followup, "has_stimulus", None)
             if callable(stimulus_reader):
                 npc_has_stimulus = bool(stimulus_reader(projection=projection))
-
         life_development_status: str | None = None
         life_development_failure_code: str | None = None
         outlook_preparation_failure = preparation_failure
         prepaid_outlook_status: str | None = None
         completion_ref = None
-        # Failed old causal work must not own every later due slot. Yield both
-        # consequence and detail work together so they cannot starve independent
-        # work by alternating failures, then allow their retry again.
-        # Fresh causal results still take priority. Failure stays a failure;
-        # neither the attempt nor its missing result is silently completed.
         yield_old_causal_work = schedule is not None and schedule.last_outcome_ref.startswith(
             ("life-ecology:technical_failure.consequence.", "life-ecology:technical_failure.event_details.")
         )
@@ -834,8 +690,6 @@ class LifeEcologyRuntime:
             for ref in projection.committed_world_event_refs
         )
         if callable(pending_completion) and is_clock_wake:
-            # A new completion gets one immediate opportunity. Older work
-            # follows the existing due/backoff schedule, including restart.
             try:
                 completion_ref = pending_completion(
                     after_world_revision=None if retry_old_consequence else projection.world_revision,
@@ -882,7 +736,6 @@ class LifeEcologyRuntime:
             try:
                 if is_clock_wake:
                     self._world_outlook.reconcile_accepted_offers(wake_event_ref=wake_event_ref)
-                # Existing execution/settlement and causal NPC work keep priority.
                 if (
                     is_clock_wake and development_due and not preparation_attempted and completion_ref is None and active_attempt_ref is None and event_detail_ref is None
                     and not npc_has_due_work and not npc_has_stimulus
@@ -906,9 +759,6 @@ class LifeEcologyRuntime:
                         and not (npc_has_due_work or npc_has_stimulus)
                         and activity_status != "transitioned"
                         and aftermath_status not in _AFTERMATH_PROGRESS):
-                    # Executing an already paid script is not a fresh author
-                    # consideration. Keep the original due flag/deadline; a
-                    # due author sees the newly committed scene in its Context.
                     prepaid_outlook_status = "technical_failure"
                     prepaid = self._world_outlook.execute_offer(outlook_node, wake_event_ref=wake_event_ref)
                     prepaid_outlook_status = getattr(prepaid, "status", None)
@@ -918,7 +768,6 @@ class LifeEcologyRuntime:
                         code = str(getattr(prepaid, "reason_code", None) or "execution_failed")
                         life_development_failure_code = "outlook.execution." + re.sub(r"[^a-z0-9._-]+", "_", code.lower())[:88]
                         life_development_status = "technical_failure"
-
             except Exception as exc:
                 self._world_outlook.record_failure(exc)
                 _LOG.warning("world outlook unavailable: %s", type(exc).__name__)
@@ -928,7 +777,6 @@ class LifeEcologyRuntime:
                     life_development_status = "technical_failure"
                 else:
                     outlook_preparation_failure = "outlook.preparation_exception"
-
         async def advance_due_development():
             nonlocal life_development_status, life_development_failure_code
             try:
@@ -957,10 +805,6 @@ class LifeEcologyRuntime:
                 ):
                     return None
                 else:
-                    # A waiting private outlook is advisory, not an exhaustive
-                    # list of what may happen. Keep the original life cadence
-                    # and author (which receives that outlook), including its
-                    # no-op and ordinary/disturbance opportunity decisions.
                     development_result = await self._life_development_followup.advance_once(
                         wake_event_ref=wake_event_ref,
                         trace_id=trace_id,
@@ -1008,9 +852,7 @@ class LifeEcologyRuntime:
                         or _technical_failure_code("life_development", exc)
                     ),
                 )
-
             return None
-
         if (
             self._life_development_followup is not None
             and (completion_ref is not None or active_attempt_ref is not None or event_detail_ref is not None or (
@@ -1023,17 +865,6 @@ class LifeEcologyRuntime:
             early = await advance_due_development()
             if early is not None:
                 return early
-
-        # Additive same-wake start chance.  Life Development commits new
-        # plans after the first activity pass, so a window that opens on
-        # this wake would otherwise miss every start opportunity (the next
-        # activity wake can be after close).  This is not a reorder:
-        # aftermath still observes the pre-plan activity state.  The extra
-        # pass only re-reads the catalog; start / no_op / abandon stay hers.
-        # If the first pass already spent day_open, the worker still gets
-        # one life_beat consider for the newly committed start set.  If the
-        # first pass had no openings, day_open is still free and this pass
-        # is the one consider for the new plan.
         async def start_newly_committed_plan():
             nonlocal activity_status, activity_quiet_model_result
             if self._activity_followup is not None and life_development_status == "plan_committed":
@@ -1061,21 +892,11 @@ class LifeEcologyRuntime:
                     activity_quiet_model_result = None
                 elif extra_quiet is not None:
                     activity_quiet_model_result = extra_quiet
-
             return None
-
         early = await start_newly_committed_plan()
         if early is not None:
             return early
-
         npc_initiative_status: str | None = None
-        # NPC Ecology is a quiet-wake lane: it runs when no occurrence-bearing
-        # life family claimed this wake.  A newly written *future* plan is not
-        # that family — Life Development and NPC share the occurrence/aftermath
-        # machine, so an occurrence_committed wake still excludes NPC, but a
-        # plan_committed wake must not.  After H23 the World Author usually
-        # writes a plan whenever it is due; treating that as "the wake is
-        # taken" starved NPC of every ambient consideration.
         if (
             self._npc_initiative_followup is not None
             and self._world_outlook is None
@@ -1106,10 +927,6 @@ class LifeEcologyRuntime:
                         else ""
                     )
                     if _is_quiet_lane_skip(normalized):
-                        # Faculty/projection skip: this NPC tick did not spend.
-                        # Visual declaration and media scan are unrelated and
-                        # must still run.  Real actor/world-author failures
-                        # keep the shared retry lane below.
                         npc_initiative_status = "no_op"
                     else:
                         failure_code = "npc_ecology." + (normalized[:80] or "unknown")
@@ -1142,14 +959,7 @@ class LifeEcologyRuntime:
                     activity_followup_status=activity_status,
                     aftermath_followup_status=aftermath_status,
                 )
-
         open_world_status: str | None = None
-        # A reviewed aftermath occurrence, a freshly written future plan, or a
-        # committed NPC-initiated occurrence is the main life family for this
-        # wake.  Do not open a second occurrence for the same active plan;
-        # the model-authored lane gets a later wake once that family is done.
-        # NPC readiness reserves ordering, not the whole opportunity. When
-        # it makes no effect, independent due World work may still be offered.
         if (
             self._life_development_followup is not None
             and life_development_status is None
@@ -1165,7 +975,6 @@ class LifeEcologyRuntime:
             early = await start_newly_committed_plan()
             if early is not None:
                 return early
-
         if (
             self._life_development_followup is None
             and self._open_world_followup is not None
@@ -1195,9 +1004,6 @@ class LifeEcologyRuntime:
                     npc_initiative_followup_status=npc_initiative_status,
                 )
             if open_world_status == "deferred":
-                # Keep the durable claim live so a later scheduler wake can
-                # reclaim it after the lease expires.  Completing a model
-                # outage as ``idle`` would permanently erase this wake.
                 return LifeEcologyRunResult(
                     status="deferred",
                     trigger_id=claim.trigger_id,
@@ -1207,12 +1013,7 @@ class LifeEcologyRuntime:
                     npc_initiative_followup_status=npc_initiative_status,
                     open_world_followup_status=open_world_status,
                 )
-
         visual_evidence_status: str | None = None
-        # The visual-declaration lane runs on every owned wake, immediately
-        # before the media ecology scan: a same-wake aftermath settlement is
-        # therefore declarable in the same pass.  Like the aspiration lane it
-        # is texture — it never claims the wake as a main life family.
         if self._visual_evidence_followup is not None:
             try:
                 visual_result = await self._advance_followup_once(
@@ -1239,7 +1040,6 @@ class LifeEcologyRuntime:
                     npc_initiative_followup_status=npc_initiative_status,
                     open_world_followup_status=open_world_status,
                 )
-
         try:
             current_logical_time = self._ledger.project().logical_time or logical_time
             media_result = await self._drain_media_once(
@@ -1280,7 +1080,6 @@ class LifeEcologyRuntime:
                 visual_evidence_followup_status=visual_evidence_status,
                 technical_failure_code=failure_code,
             )
-
         try:
             completion_kwargs = {
                 "key": key,
@@ -1335,7 +1134,6 @@ class LifeEcologyRuntime:
                 if life_development_failure_code is not None or outlook_preparation_failure is not None
                 else "advanced"
                 if activity_status == "transitioned"
-                # Reporting retirement does not spend the Life/NPC cadence.
                 or aftermath_status == "cancelled"
                 or biographical_status == "transitioned"
                 or prepaid_outlook_status in _DEVELOPMENT_PROGRESS
@@ -1369,7 +1167,6 @@ class LifeEcologyRuntime:
                 life_development_failure_code or outlook_preparation_failure or memory_postprocess_failure_code
             ),
         )
-
     async def _activate_due_occurrences(
         self,
         *,
@@ -1378,15 +1175,6 @@ class LifeEcologyRuntime:
         trace_id: str,
         correlation_id: str,
     ) -> int:
-        """Activate planned occurrences whose window has opened.
-
-        Life Development may commit a later-mode occurrence (a future plan)
-        that has no other activator.  Without this step such plans would stay
-        ``committed`` forever and never reach aftermath settlement.  Activation
-        is effect-once per occurrence: the event id derives from the
-        occurrence identity, and a CAS conflict joins the concurrent winner.
-        """
-
         projection = self._ledger.project()
         committed_refs = {
             item.event_id: item for item in projection.committed_world_event_refs
@@ -1403,10 +1191,6 @@ class LifeEcologyRuntime:
         )
         activated = 0
         for occurrence in getattr(projection, "world_occurrences", ()):
-            # A central script may be between its commit and activation after
-            # a crash. Only its own executor can recheck the authored window
-            # and conditions; the generic activator has no such authority.
-            # Keep this exclusion even when the outlook feature is disabled.
             if occurrence.occurrence_id.startswith("occurrence:world-outlook:"):
                 continue
             if occurrence.status != "committed" or occurrence.time_window is None:
@@ -1466,10 +1250,7 @@ class LifeEcologyRuntime:
             activated += 1
             projection = self._ledger.project()
         return activated
-
     def _validated_wake(self, *, wake_event_ref: str) -> datetime | None:
-        """Prove the exact immutable wake at the current projection head."""
-
         projection = self._ledger.project()
         logical_time = getattr(projection, "logical_time", None)
         if not isinstance(logical_time, datetime):
@@ -1485,9 +1266,6 @@ class LifeEcologyRuntime:
         if (
             committed is None
             or committed.event_type not in LIFE_ECOLOGY_WAKE_EVENT_TYPES
-            # A worker may recover a durable wake after a later ClockAdvanced.
-            # The wake's immutable bytes remain its proof; candidate frequency
-            # and expiry are evaluated at the current authoritative time.
             or committed.logical_time > logical_time
         ):
             return None
@@ -1501,18 +1279,12 @@ class LifeEcologyRuntime:
             or event.event_type != committed.event_type
             or event.payload_hash != committed.payload_hash
             or event.logical_time != committed.logical_time
-            # CommitResult exposes the revision after the *whole atomic
-            # batch*.  ClockAdvanced may share that batch with affect decay,
-            # so its event-level committed ref can legitimately be lower.
-            # Bind the exact event to the returned batch and require only
-            # monotonic containment instead of revision equality.
             or event.event_id not in getattr(commit, "event_ids", ())
             or getattr(commit, "world_revision", -1) < committed.world_revision
             or committed.world_revision > getattr(projection, "world_revision", -1)
         ):
             return None
         return logical_time
-
     async def _drain_media_once(
         self,
         *,
@@ -1531,7 +1303,6 @@ class LifeEcologyRuntime:
         if getattr(self._ledger, "blocks_event_loop", False):
             return await asyncio.to_thread(self._media_followup.drain_once, **kwargs)
         return self._media_followup.drain_once(**kwargs)
-
     async def _run_activity_lifecycle_pass(
         self,
         *,
@@ -1544,8 +1315,6 @@ class LifeEcologyRuntime:
         renewed_plan_catalog: bool = False,
         consideration_epoch: str | None = None,
     ) -> LifeEcologyRunResult | tuple[str, object | None]:
-        """Run activity lifecycle once; return an early-exit result or (status, quiet)."""
-
         try:
             activity_result = await self._advance_activity_once(
                 wake_event_ref=wake_event_ref,
@@ -1604,7 +1373,6 @@ class LifeEcologyRuntime:
                 trigger_id=trigger_id,
                 reason_code="life_ecology.activity_followup_failed",
             )
-
     async def _advance_activity_once(
         self,
         *,
@@ -1638,12 +1406,10 @@ class LifeEcologyRuntime:
         ):
             kwargs["consideration_epoch"] = consideration_epoch
         return await self._activity_followup.advance_once(**kwargs)
-
     async def _advance_followup_once(
         self, followup: VisualEvidenceFollowup | OpenWorldEventFollowup,
         *, wake_event_ref: str, trace_id: str, correlation_id: str,
     ) -> object:
-        """Run either installed follow-up on its original sync/async seam."""
         kwargs = {
             "wake_event_ref": wake_event_ref,
             "trace_id": trace_id,
@@ -1659,15 +1425,12 @@ class LifeEcologyRuntime:
         if inspect.isawaitable(result):
             return await result
         return result
-
     async def _complete_failed_safe(self, *, key: LifeEcologyRunKey, trigger_id: str) -> bool:
         return await self._complete_outcome(key=key, trigger_id=trigger_id, outcome="failed_safe")
-
     async def _complete_paused_by_budget(self, *, key: LifeEcologyRunKey, trigger_id: str) -> bool:
         return await self._complete_outcome(
             key=key, trigger_id=trigger_id, outcome="paused_by_budget"
         )
-
     async def _complete_technical_failure(
         self,
         *,
@@ -1680,7 +1443,6 @@ class LifeEcologyRuntime:
             trigger_id=trigger_id,
             outcome=f"technical_failure.{failure_code}",
         )
-
     async def _complete_outcome(
         self,
         *,
@@ -1691,13 +1453,8 @@ class LifeEcologyRuntime:
         try:
             await self._trigger_store.complete(key=key, trigger_id=trigger_id, outcome=outcome)
         except Exception:
-            # The result remains fail-safe.  A durable store that could not
-            # record this state must surface recovery rather than manufacture
-            # a life fact in this runtime.
             return False
         return True
-
-
 def _technical_failure_code(phase: str, exc: Exception) -> str:
     supplied = getattr(exc, "code", None)
     if isinstance(supplied, str):
@@ -1706,8 +1463,6 @@ def _technical_failure_code(phase: str, exc: Exception) -> str:
             return f"{phase}.{normalized}"[:96]
     type_name = re.sub(r"(?<!^)(?=[A-Z])", "_", type(exc).__name__).lower()
     return f"{phase}.{type_name}"[:96]
-
-
 __all__ = [
     "ActivityLifecycleFollowup",
     "LifeAftermathFollowup",

@@ -1,5 +1,4 @@
 """Production authoring seam for sidecar-backed outcome candidates.
-
 An occurrence's candidate matrix is world authority, while its readable prose
 lives in the immutable sidecar.  This coordinator is the only production
 writer that joins them: it persists complete bytes first and then appends one
@@ -7,24 +6,18 @@ writer that joins them: it persists complete bytes first and then appends one
 the exact refs and hashes.  A failed ledger CAS can therefore leave only an
 unreferenced sidecar orphan; it can never leave ledger-visible candidate prose
 without immutable bytes.
-
 The ledger event is intentionally a single event, rather than a second
 descriptor event.  ``candidate_outcomes`` is already the frozen, revision-one
 descriptor projection of a WorldOccurrence, so keeping it in the occurrence
 commit makes the candidate matrix atomic and replay-stable.
 """
-
 from __future__ import annotations
-
 from .world_consequence_contract import WORLD_CONSEQUENCE_CONTRACTS
-
 from datetime import datetime
 import hashlib
 import json
 from typing import Literal
-
 from pydantic import Field, model_validator
-
 from .event_identity import domain_idempotency_key
 from .ledger import LedgerPort
 from .life_content_store import (
@@ -45,14 +38,8 @@ from .schemas import (
     WorldEvent,
     WorldOccurrenceProjection,
 )
-
-
 _PRIVACY_RANK = {"public": 0, "shareable": 1, "personal": 2, "private": 3, "withhold": 4}
-
-
 class OutcomeCandidateContent(FrozenModel):
-    """Complete, immutable authoring input for one frozen outcome candidate."""
-
     candidate_result_ref: str = Field(min_length=1)
     result_id: str = Field(min_length=1)
     result_payload_ref: str = Field(min_length=1)
@@ -74,7 +61,6 @@ class OutcomeCandidateContent(FrozenModel):
         ProvisionalNpcIntroductionDescriptor, ...
     ] = ()
     dynamic_life_arc_context: DynamicLifeArcContextDescriptor | None = None
-
     @model_validator(mode="after")
     def current_result_is_exact_structured_content(self):
         if self.result_contract is not None:
@@ -86,16 +72,11 @@ class OutcomeCandidateContent(FrozenModel):
             if self.result_contract != consequence.contract or self.text != exact or self.result_payload_hash != self.content_payload_hash:
                 raise ValueError("world consequence result must bind exact canonical content")
             if consequence.authorized_attempt_result is not None:
-                # This public environmental writer has no role execution or
-                # original-author-request verifier. Do not let a marker bypass
-                # the Life Development author acceptance seam.
                 raise ValueError("world consequence attempt requires original author authority")
         return self
-
     @property
     def content_payload_hash(self) -> str:
         return life_content_payload_hash(self.text)
-
     def descriptor(self) -> OutcomeCandidateDescriptor:
         from .world_planning import planning_index
         index = planning_index(WorldConsequenceV2.model_validate_json(self.text).world_planning) if self.result_contract == "world-consequence.3" else None
@@ -115,7 +96,6 @@ class OutcomeCandidateContent(FrozenModel):
             provisional_npc_introductions=self.provisional_npc_introductions,
             dynamic_life_arc_context=self.dynamic_life_arc_context,
         )
-
     def sidecar_record(self) -> StoredLifeContent:
         return StoredLifeContent(
             content_ref=self.content_ref,
@@ -123,17 +103,7 @@ class OutcomeCandidateContent(FrozenModel):
             content_payload_hash=self.content_payload_hash,
             text=self.text,
         )
-
-
 class OccurrenceContentCommitRequest(FrozenModel):
-    """The full authority image for one production occurrence commit.
-
-    The supplied occurrence must be the pre-materialization image: callers
-    declare only candidate refs, never hand-author ``candidate_outcomes`` or a
-    sidecar hash.  That prevents a production writer from silently committing
-    semantic candidates whose text was never installed in the sidecar.
-    """
-
     world_id: str = Field(min_length=1)
     occurrence: WorldOccurrenceProjection
     candidate_contents: tuple[OutcomeCandidateContent, ...] = Field(min_length=1)
@@ -149,7 +119,6 @@ class OccurrenceContentCommitRequest(FrozenModel):
     causation_id: str = Field(min_length=1)
     correlation_id: str = Field(min_length=1)
     schema_version: str = Field(default="world-v2.1", min_length=1)
-
     @model_validator(mode="after")
     def is_a_complete_unmaterialized_occurrence(self) -> OccurrenceContentCommitRequest:
         if self.occurrence.status != "committed" or self.occurrence.entity_revision != 1:
@@ -177,10 +146,6 @@ class OccurrenceContentCommitRequest(FrozenModel):
             raise ValueError("occurrence content logical time must be timezone-aware")
         if self.created_at.tzinfo is None or self.created_at.utcoffset() is None:
             raise ValueError("occurrence content created time must be timezone-aware")
-        # ``model_copy(update=...)`` intentionally does not re-run Pydantic
-        # validators.  Validate the exact projection that will enter the
-        # ledger before any sidecar write, so malformed authoring input cannot
-        # manufacture unbounded orphan records.
         WorldOccurrenceProjection.model_validate(
             self.occurrence.model_copy(
                 update={
@@ -191,30 +156,16 @@ class OccurrenceContentCommitRequest(FrozenModel):
             ).model_dump()
         )
         return self
-
-
 class OccurrenceContentCoordinator:
-    """CAS-safe writer for sidecar-backed WorldOccurrence candidates."""
-
     def __init__(self, *, ledger: LedgerPort, store: ImmutableLifeContentStore) -> None:
         if store is None:
             raise ValueError("occurrence content coordinator requires an immutable sidecar store")
         self._ledger = ledger
         self._store = store
-
     @property
     def ledger(self) -> LedgerPort:
         return self._ledger
-
     def commit(self, request: OccurrenceContentCommitRequest) -> CommitResult:
-        """Install bytes then atomically append the matching occurrence authority.
-
-        ``put_if_absent`` is deliberately before the ledger write.  It is
-        idempotent for byte-identical retries and makes a failed CAS harmless:
-        the only possible residue is an orphan record, which no reader can
-        discover without the failed occurrence descriptor.
-        """
-
         request = OccurrenceContentCommitRequest.model_validate_json(request.model_dump_json())
         if request.world_id != self._ledger.world_id:
             raise ValueError("occurrence content request belongs to another world")
@@ -237,7 +188,6 @@ class OccurrenceContentCoordinator:
                                         privacy_class=request.occurrence.visibility)
         for candidate in request.candidate_contents:
             self._store.put_if_absent(candidate.sidecar_record())
-
         occurrence = request.occurrence.model_copy(
             update={
                 "candidate_outcomes": tuple(
@@ -287,12 +237,8 @@ class OccurrenceContentCoordinator:
             expected_cursor=cursor,
             commit_id=f"occurrence-content:{_stable_digest(request.world_id, payload)}",
         )
-
-
 def _occurrence_commit_event_id(*, world_id: str, payload: dict[str, object]) -> str:
     return f"event:occurrence-content:{_stable_digest(world_id, payload)}"
-
-
 def _stable_digest(world_id: str, payload: dict[str, object]) -> str:
     encoded = json.dumps(
         {"world_id": world_id, "payload": payload},
@@ -301,8 +247,6 @@ def _stable_digest(world_id: str, payload: dict[str, object]) -> str:
         separators=(",", ":"),
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
-
-
 __all__ = [
     "OccurrenceContentCommitRequest",
     "OccurrenceContentCoordinator",

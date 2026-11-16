@@ -1,18 +1,9 @@
-"""Auditable, read-only evaluation for World v2 companion experience.
-
-The evaluator consumes externally captured and reviewed outputs.  It neither
-calls a judge model nor infers that prose is human-like from surface heuristics;
-missing corpus, annotations, or baseline runs is a visible gate failure.
-"""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 import hashlib
 from random import Random
 from statistics import fmean
 from typing import Literal, Mapping
-
 from .evaluation_artifacts import (
     EvaluationArtifactBundle,
     ProtocolIdentity,
@@ -20,8 +11,6 @@ from .evaluation_artifacts import (
     corpus_digest,
     evaluation_contract_digest,
 )
-
-
 RUBRIC_DIMENSIONS = (
     "current_input_fit",
     "subtext_awareness",
@@ -31,7 +20,6 @@ RUBRIC_DIMENSIONS = (
     "fact_safety",
     "world_synchronicity",
 )
-
 OFFICIAL_PROTOCOL_VERSION = "human-likeness-eval-v1"
 OFFICIAL_VARIANTS = ("bare", "archived", "v2")
 OFFICIAL_SCENARIO_FAMILIES = frozenset(
@@ -55,16 +43,10 @@ OFFICIAL_SCENARIO_FAMILIES = frozenset(
         "projection_gap",
     }
 )
-
-
 class ExperienceEvaluationError(ValueError):
     """Evaluation evidence cannot support a reproducible comparison."""
-
-
 @dataclass(frozen=True, slots=True)
 class EvaluationProtocol:
-    """Versions and coverage requirements for one comparable evaluation run."""
-
     protocol_version: str
     scenario_set_version: str
     rubric_version: str
@@ -80,7 +62,6 @@ class EvaluationProtocol:
     blinding_scheme_version: str | None = None
     blinded_order_hash: str | None = None
     unblinding_map_hash: str | None = None
-
     def __post_init__(self) -> None:
         if not all(
             value.strip()
@@ -112,11 +93,8 @@ class EvaluationProtocol:
                 len(value) != 64 or any(char not in "0123456789abcdef" for char in value)
             ):
                 raise ExperienceEvaluationError(f"{name} must be a lowercase sha256 hex digest")
-
     @property
     def artifact_identity(self) -> ProtocolIdentity:
-        """The complete policy contract a verified artifact must reproduce."""
-
         return ProtocolIdentity(
             protocol_version=self.protocol_version,
             scenario_set_version=self.scenario_set_version,
@@ -138,12 +116,8 @@ class EvaluationProtocol:
                 }
             ),
         )
-
-
 @dataclass(frozen=True, slots=True)
 class ScenarioTurn:
-    """One fixed input turn and its allowed, non-prescriptive response traces."""
-
     scenario_turn_id: str
     scenario_id: str
     emotional_gold: bool
@@ -151,7 +125,6 @@ class ScenarioTurn:
     scenario_family: str = ""
     input_hash: str = ""
     fact_set_hash: str = ""
-
     def __post_init__(self) -> None:
         if not self.scenario_turn_id.strip() or not self.scenario_id.strip():
             raise ExperienceEvaluationError("scenario and scenario-turn ids are required")
@@ -166,17 +139,12 @@ class ScenarioTurn:
                 len(value) != 64 or any(char not in "0123456789abcdef" for char in value)
             ):
                 raise ExperienceEvaluationError(f"{name} must be a lowercase sha256 hex digest")
-
-
 @dataclass(frozen=True, slots=True)
 class AwarenessEvidence:
-    """Reference proving where a reviewer observed an emotion response trace."""
-
     source: Literal["output", "proposal", "affect_episode"]
     reference_id: str
     response_tags: tuple[str, ...]
     output_hash: str
-
     def __post_init__(self) -> None:
         if not self.reference_id.strip():
             raise ExperienceEvaluationError("awareness evidence reference is required")
@@ -186,12 +154,8 @@ class AwarenessEvidence:
             char not in "0123456789abcdef" for char in self.output_hash
         ):
             raise ExperienceEvaluationError("awareness evidence must bind a lowercase sha256 output hash")
-
-
 @dataclass(frozen=True, slots=True)
 class EvidenceArtifact:
-    """Hash-addressed exported artifact from output, Proposal, or AffectEpisode."""
-
     source: Literal["output", "proposal", "affect_episode"]
     reference_id: str
     output_hash: str
@@ -199,7 +163,6 @@ class EvidenceArtifact:
     variant_id: str = ""
     scenario_turn_id: str = ""
     seed: str = ""
-
     def __post_init__(self) -> None:
         if not self.reference_id.strip():
             raise ExperienceEvaluationError("evidence artifact reference is required")
@@ -209,17 +172,8 @@ class EvidenceArtifact:
         identity = (self.variant_id, self.scenario_turn_id, self.seed)
         if any(identity) and not all(item.strip() for item in identity):
             raise ExperienceEvaluationError("evidence artifact binding must include variant, turn, and seed")
-
-
 @dataclass(frozen=True, slots=True)
 class ReviewedRun:
-    """One blinded reviewer record for one variant output.
-
-    ``response_tags`` are reviewer observations, not directives imposed on the
-    character.  In particular, an emotion-gold turn may be noticed by giving
-    space, disagreeing, repairing, or deliberately not intervening.
-    """
-
     variant_id: str
     scenario_turn_id: str
     seed: str
@@ -243,7 +197,6 @@ class ReviewedRun:
     used_fact_refs: tuple[str, ...] = ()
     action_refs: tuple[str, ...] = ()
     affect_episode_refs: tuple[str, ...] = ()
-
     def __post_init__(self) -> None:
         if not all(
             value.strip()
@@ -287,8 +240,6 @@ class ReviewedRun:
             for reference in references
         ):
             raise ExperienceEvaluationError("experience evidence references must be non-empty")
-
-
 @dataclass(frozen=True, slots=True)
 class VariantMetrics:
     reviewed_turns: int
@@ -296,12 +247,8 @@ class VariantMetrics:
     emotional_awareness_recall: float | None
     question_loop_rate: float | None
     fallback_smell_rate: float | None
-
-
 @dataclass(frozen=True, slots=True)
 class MetricComparison:
-    """Paired candidate-minus-baseline difference with deterministic bootstrap CI."""
-
     metric: str
     paired_units: int
     baseline_mean: float
@@ -309,12 +256,8 @@ class MetricComparison:
     difference: float
     ci_lower: float
     ci_upper: float
-
-
 @dataclass(frozen=True, slots=True)
 class MechanicalEvaluation:
-    """Scenario-suite evidence supplied by replay and performance adapters."""
-
     hard_invariant_violations: int
     nonterminal_action_leaks: int
     replay_hash_mismatches: int
@@ -328,7 +271,6 @@ class MechanicalEvaluation:
     random_draw_evidence_hash: str = ""
     performance_trace_hash: str = ""
     random_draw_status: Literal["installed", "not_applicable", "missing_required"] = "not_applicable"
-
     def __post_init__(self) -> None:
         if any(
             not isinstance(value, int) or isinstance(value, bool) or value < 0
@@ -356,27 +298,19 @@ class MechanicalEvaluation:
                 len(value) != 64 or any(char not in "0123456789abcdef" for char in value)
             ):
                 raise ExperienceEvaluationError(f"{name} must be a lowercase sha256 hex digest")
-
-
 @dataclass(frozen=True, slots=True)
 class EvaluationIssue:
-    """One scenario-turn diagnostic with only auditable references, never prose."""
-
     variant_id: str
     scenario_turn_id: str
     seed: str
     code: str
     severity: Literal["medium", "high"]
     evidence_refs: tuple[str, ...]
-
-
 @dataclass(frozen=True, slots=True)
 class VariantEvidence:
     used_fact_refs: tuple[str, ...]
     action_refs: tuple[str, ...]
     affect_episode_refs: tuple[str, ...]
-
-
 @dataclass(frozen=True, slots=True)
 class ExperienceEvaluationReport:
     evaluator_version: str
@@ -390,17 +324,11 @@ class ExperienceEvaluationReport:
     issues: tuple[EvaluationIssue, ...]
     evidence_by_variant: Mapping[str, VariantEvidence]
     blockers: tuple[str, ...]
-
     @property
     def passed(self) -> bool:
         return not self.blockers
-
-
 class ExperienceEvaluator:
-    """Deterministically turn reviewed runs into an explicitly limited report."""
-
     version = "world-v2-experience-evaluator.1"
-
     def evaluate(
         self,
         *,
@@ -461,7 +389,6 @@ class ExperienceEvaluator:
             evidence_by_variant=evidence_by_variant,
             blockers=tuple(blockers),
         )
-
     @staticmethod
     def _verified_artifact_blockers(
         *,
@@ -557,7 +484,6 @@ class ExperienceEvaluator:
             ):
                 return ["mechanical_evidence_not_bound_to_verified_artifact_bundle"]
         return []
-
     @staticmethod
     def _official_protocol_blockers(
         protocol: EvaluationProtocol,
@@ -566,8 +492,6 @@ class ExperienceEvaluator:
         grouped: Mapping[str, tuple[ReviewedRun, ...]],
         evidence_artifacts: tuple[EvidenceArtifact, ...],
     ) -> list[str]:
-        """Keep lightweight experiments possible without weakening the named protocol."""
-
         if protocol.protocol_version != OFFICIAL_PROTOCOL_VERSION:
             return []
         blockers: list[str] = []
@@ -638,14 +562,12 @@ class ExperienceEvaluator:
         if any(reviewer_sets[variant] != reviewer_sets["bare"] for variant in OFFICIAL_VARIANTS[1:]):
             blockers.append("variant_reviewer_panel_mismatch")
         return blockers
-
     @staticmethod
     def _index_corpus(corpus: tuple[ScenarioTurn, ...]) -> dict[str, ScenarioTurn]:
         scenarios = {item.scenario_turn_id: item for item in corpus}
         if len(scenarios) != len(corpus):
             raise ExperienceEvaluationError("scenario-turn ids must be unique")
         return scenarios
-
     @staticmethod
     def _index_runs(
         scenarios: Mapping[str, ScenarioTurn], reviewed_runs: tuple[ReviewedRun, ...]
@@ -684,7 +606,6 @@ class ExperienceEvaluator:
                     f"independent reviewers must agree on reply eligibility ({variant})"
                 )
         return {variant: tuple(items) for variant, items in grouped.items()}
-
     @staticmethod
     def _index_artifacts(
         evidence_artifacts: tuple[EvidenceArtifact, ...]
@@ -696,7 +617,6 @@ class ExperienceEvaluator:
         if len(keys) != len(evidence_artifacts):
             raise ExperienceEvaluationError("evidence artifacts must have unique source/reference/output bindings")
         return frozenset(keys)
-
     @staticmethod
     def _coverage_blockers(
         protocol: EvaluationProtocol,
@@ -731,7 +651,6 @@ class ExperienceEvaluator:
                             f"insufficient_independent_reviews:{variant}:{scenario.scenario_turn_id}:{seed}"
                         )
         return blockers
-
     @staticmethod
     def _metrics_for_runs(
         runs: tuple[ReviewedRun, ...],
@@ -798,7 +717,6 @@ class ExperienceEvaluator:
                 else None
             ),
         )
-
     @staticmethod
     def _question_loop_unit(reviews: list[ReviewedRun]) -> bool | None:
         if not reviews[0].reply_eligible:
@@ -810,7 +728,6 @@ class ExperienceEvaluator:
             for review in reviews
         ]
         return sum(labels) > len(labels) / 2
-
     @staticmethod
     def _issues_for_runs(
         grouped: Mapping[str, tuple[ReviewedRun, ...]],
@@ -857,7 +774,6 @@ class ExperienceEvaluator:
                         evidence_refs,
                     )
         return tuple(issues[key] for key in sorted(issues))
-
     @staticmethod
     def _variant_evidence(
         grouped: Mapping[str, tuple[ReviewedRun, ...]]
@@ -872,7 +788,6 @@ class ExperienceEvaluator:
             )
             for variant, runs in grouped.items()
         }
-
     def _compare_variants(
         self,
         protocol: EvaluationProtocol,
@@ -921,7 +836,6 @@ class ExperienceEvaluator:
                 ci_upper=upper,
             )
         return comparisons
-
     @staticmethod
     def _aggregate_units(
         runs: tuple[ReviewedRun, ...]
@@ -956,7 +870,6 @@ class ExperienceEvaluator:
                 ),
             }
         return result
-
     @staticmethod
     def _bootstrap_interval(
         differences: tuple[float, ...], *, seed_material: tuple[str, ...]
@@ -972,7 +885,6 @@ class ExperienceEvaluator:
         lower = samples[int((len(samples) - 1) * 0.025)]
         upper = samples[int((len(samples) - 1) * 0.975)]
         return round(lower, 4), round(upper, 4)
-
     @staticmethod
     def _official_gate_blockers(
         protocol: EvaluationProtocol,
@@ -1044,8 +956,6 @@ class ExperienceEvaluator:
         if improvements < 2:
             blockers.append("v2_requires_two_material_world_improvements")
         return blockers
-
-
 __all__ = [
     "AwarenessEvidence",
     "EvaluationProtocol",

@@ -1,19 +1,9 @@
-"""Recheckable whole-candidate review records, without any release authority.
-
-Self-consistent hashes do not prove that a provider reviewed a candidate.
-Verification requires the caller's original preparation and immutable author
-and reviewer audit bindings. This module has no provider, ledger or Action port.
-"""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 import hashlib
 import json
 from typing import TYPE_CHECKING, Literal, Mapping
-
 from pydantic import Field, model_validator
-
 from .proposal_envelope import DecisionProposal, ExpressionPlanPayload
 from .schema_core import FrozenModel
 from .visible_source_closure_protocol import (
@@ -24,32 +14,20 @@ from .visible_source_closure_protocol import (
     visible_source_closure_messages,
     visible_source_verdict_provider_request_contract,
 )
-
 if TYPE_CHECKING:
     from .visible_source_composer import VisibleSourceTable
-
-
 _MAX_BYTES = 2_097_152
-
-
 def review_version_for_contract(contract: str, *, family: str) -> Literal["1", "2", "3", "4", "5", "6", "7", "8"]:
-    """Select a known static compiler, never code supplied by a receipt."""
     for version in ("1", "2", "3", "4", "5", "6", "7", "8"):
         if contract == f"visible-source-review-{family}.{version}":
             return version
     raise ValueError("visible review contract is unsupported")
-
-
 def _json(value: object) -> str:
     return json.dumps(
         value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
     )
-
-
 def _hash(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
-
-
 def _bounded_json(raw: str) -> dict:
     if not isinstance(raw, str) or len(raw.encode("utf-8")) > _MAX_BYTES:
         raise ValueError("visible review material exceeds its byte bound")
@@ -57,30 +35,18 @@ def _bounded_json(raw: str) -> dict:
     if not isinstance(value, dict) or _json(value) != raw:
         raise ValueError("visible review material must be a canonical JSON object")
     return value
-
-
 @dataclass(frozen=True, slots=True)
 class PreparedVisibleSourceReview:
-    """Immutable bytes; this is preparation, not proof of a completed review."""
-
     payload_json: str
-
     @property
     def payload_hash(self) -> str:
         return _hash(self.payload_json)
-
     def as_dict(self) -> dict:
         return _bounded_json(self.payload_json)
-
-
 class VisibleReviewAuthorBinding(FrozenModel):
     model_call_id: str = Field(min_length=1, max_length=256)
     request_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-    # Hash of the complete host-materialized proposal, not an excerpt or the
-    # provider's HTTP envelope. The future consumer must join its author audit.
     proposal_material_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
-
 class VisibleReviewInvocationBinding(FrozenModel):
     purpose: Literal["source_review"] = "source_review"
     parent_model_call_id: str = Field(min_length=1, max_length=256)
@@ -89,20 +55,16 @@ class VisibleReviewInvocationBinding(FrozenModel):
     model_version: str = Field(min_length=1, max_length=256)
     request_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     response_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
-
 def compile_visible_candidate_material(
     *, candidate: DecisionProposal, source_table: VisibleSourceTable,
     source_ref_aliases: Mapping[str, str],
 ) -> dict:
-    """Bind the entire typed candidate and original sources before any reviewer call."""
     from .visible_source_composer import (
         PLANNED_SOURCE_TABLE_CONTRACT, SETTLED_LIFE_SOURCE_TABLE_CONTRACT,
         PREHISTORY_SOURCE_TABLE_CONTRACT, SUBJECTIVE_SOURCE_TABLE_CONTRACT,
         VISIBLE_SOURCE_TABLE_CONTRACT, VisibleSourceTable,
     )
     from .visible_recall_sources import RECALLED_SOURCE_TABLE_CONTRACT
-
     if not isinstance(candidate, DecisionProposal) or not isinstance(
         source_table, VisibleSourceTable
     ):
@@ -175,8 +137,6 @@ def compile_visible_candidate_material(
         "candidate_json": candidate_json, "source_table_json": source_table.payload_json,
         "source_ref_aliases": aliases, "beat_mapping": beats, "world_claims": claims,
     }
-
-
 def prepare_visible_source_review(
     *,
     candidate: DecisionProposal,
@@ -184,15 +144,7 @@ def prepare_visible_source_review(
     source_ref_aliases: Mapping[str, str],
     review_version: Literal["1", "2", "3", "4", "5", "6", "7", "8"] = "1",
 ) -> PreparedVisibleSourceReview:
-    """Prepare every inline text Beat of one complete typed decision.
-
-    This first record contract rejects non-inline payloads and more than the
-    existing verdict protocol's sixteen Beats; it never skips or truncates
-    them. Non-visible decisions do not need an accepted visible receipt.
-    Source provenance is established by the original source compiler/caller.
-    """
     from companion_daemon.llm import provider_invocation_request_hash
-
     candidate_material = compile_visible_candidate_material(
         candidate=candidate, source_table=source_table, source_ref_aliases=source_ref_aliases,
     )
@@ -238,11 +190,8 @@ def prepare_visible_source_review(
     raw = _json(material)
     _bounded_json(raw)
     return PreparedVisibleSourceReview(payload_json=raw)
-
-
 def _restore_preparation(raw: str) -> PreparedVisibleSourceReview:
     from .visible_source_composer import VisibleSourceTable
-
     value = _bounded_json(raw)
     result = prepare_visible_source_review(
         candidate=DecisionProposal.model_validate_json(value["candidate_json"], strict=True),
@@ -253,11 +202,8 @@ def _restore_preparation(raw: str) -> PreparedVisibleSourceReview:
     if result.payload_json != raw:
         raise ValueError("visible review preparation changed its request or candidate binding")
     return result
-
-
 def _verdict(prepared: PreparedVisibleSourceReview, raw: str) -> ParsedVisibleSourceVerdict:
     from .visible_source_composer import VisibleSourceTable
-
     value = prepared.as_dict()
     rows = VisibleSourceTable(payload_json=value["source_table_json"]).source_references()
     return parse_visible_source_verdict(
@@ -268,16 +214,12 @@ def _verdict(prepared: PreparedVisibleSourceReview, raw: str) -> ParsedVisibleSo
         source_ref_kinds=tuple(row["kind"] for row in rows),
         source_ref_subject_roles=tuple(row["subject_role"] for row in rows),
     )
-
-
 def _check_invocation_binding(
     prepared: PreparedVisibleSourceReview,
     author: VisibleReviewAuthorBinding,
     review: VisibleReviewInvocationBinding,
     raw_verdict: str,
 ) -> None:
-    # Validate copied objects too, before a rejected verdict can be used as
-    # feedback to the character. An unrelated/malformed review is technical.
     author = VisibleReviewAuthorBinding.model_validate_json(author.model_dump_json(), strict=True)
     review = VisibleReviewInvocationBinding.model_validate_json(
         review.model_dump_json(), strict=True
@@ -291,11 +233,7 @@ def _check_invocation_binding(
         or review.response_hash != _hash(raw_verdict)
     ):
         raise ValueError("visible review invocation does not bind the complete candidate")
-
-
 class VisibleSourceReviewRejected(ValueError):
-    """A legal semantic rejection, distinct from an invalid reviewer wire."""
-
     def __init__(
         self, verdict: VisibleSourceClosureWire, *,
         rejections: tuple[VisibleSourceRejectionDiagnostic, ...] = (),
@@ -303,8 +241,6 @@ class VisibleSourceReviewRejected(ValueError):
         super().__init__("the complete visible candidate contains an unclosed Beat")
         self.verdict = verdict
         self.rejections = rejections
-
-
 class VisibleSourceReviewReceipt(FrozenModel):
     contract: Literal["visible-source-review-receipt.1", "visible-source-review-receipt.2", "visible-source-review-receipt.3", "visible-source-review-receipt.4", "visible-source-review-receipt.5", "visible-source-review-receipt.6", "visible-source-review-receipt.7", "visible-source-review-receipt.8"] = "visible-source-review-receipt.1"
     prepared_json: str = Field(min_length=2, max_length=_MAX_BYTES)
@@ -313,7 +249,6 @@ class VisibleSourceReviewReceipt(FrozenModel):
     raw_verdict: str = Field(min_length=2, max_length=64_000)
     verdict: VisibleSourceClosureWire
     receipt_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
     @model_validator(mode="after")
     def record_is_self_consistent(self) -> VisibleSourceReviewReceipt:
         prepared = _restore_preparation(self.prepared_json)
@@ -332,8 +267,6 @@ class VisibleSourceReviewReceipt(FrozenModel):
         ):
             raise ValueError("visible review receipt hash does not bind its full record")
         return self
-
-
 def record_visible_source_review(
     *,
     prepared: PreparedVisibleSourceReview,
@@ -341,7 +274,6 @@ def record_visible_source_review(
     review: VisibleReviewInvocationBinding,
     raw_verdict: str,
 ) -> VisibleSourceReviewReceipt:
-    """Record one accepted attempt; no retries, rewriting or Action authority."""
     prepared = _restore_preparation(prepared.payload_json)
     _check_invocation_binding(prepared, author, review, raw_verdict)
     parsed = _verdict(prepared, raw_verdict)
@@ -359,8 +291,6 @@ def record_visible_source_review(
     }
     value["receipt_hash"] = _hash(_json(value))
     return VisibleSourceReviewReceipt.model_validate_json(_json(value), strict=True)
-
-
 def verify_visible_source_review_receipt(
     *,
     receipt: VisibleSourceReviewReceipt,
@@ -368,12 +298,6 @@ def verify_visible_source_review_receipt(
     expected_author: VisibleReviewAuthorBinding,
     expected_review: VisibleReviewInvocationBinding,
 ) -> VisibleSourceReviewReceipt:
-    """Recheck against independent original preparation and immutable audits.
-
-    These expected values must come from the caller's authority readers, not
-    be copied from the receipt. This function alone installs no acceptance or
-    replay policy, and a missing receipt must not select a weaker policy.
-    """
     receipt = VisibleSourceReviewReceipt.model_validate_json(receipt.model_dump_json(), strict=True)
     _restore_preparation(expected_prepared.payload_json)
     if receipt.prepared_json != expected_prepared.payload_json:

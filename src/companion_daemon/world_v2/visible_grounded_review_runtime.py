@@ -1,12 +1,8 @@
-"""One metered, context-aware review; character correction stays with Core."""
-
 import asyncio
-
 from companion_daemon.llm import (
     complete_with_timeout, model_call_scope, model_provider_request_identity_scope,
     model_request_emission_scope,
 )
-
 from .deliberation import ModelUsageProvenance, ProviderSubcallAudit, ValidationTechnicalFailure, run_validation_review_once
 from .model_usage_budget import ModelUsageAdmissionError
 from .visible_grounded_review import (
@@ -18,8 +14,6 @@ from .visible_rejection_context import rejected_expression_from_review
 from .visible_review_evidence_storage import store_review_evidence
 from .visible_source_review_receipt import VisibleReviewAuthorBinding, VisibleReviewInvocationBinding
 from .visible_source_runtime import canonical, digest, INDEPENDENT_EVIDENCE_CONTRACT, MAX_EVIDENCE_BYTES
-
-
 async def review_grounded_candidate(
     *, request, output, proposal, source_table, aliases, author_request_json,
     reviewer, recall_audits=(), usage_purpose="source_review", review_version="24",
@@ -28,7 +22,6 @@ async def review_grounded_candidate(
         raise ValidationTechnicalFailure("source_review_exception", failure_detail="grounded reviewer is not configured")
     from .visible_review_protocols import GROUNDED_REVIEW_PROTOCOLS
     from .grounded_review_wire import REASONED_CONTRACT
-
     protocol = GROUNDED_REVIEW_PROTOCOLS.get(review_version)
     if protocol is None:
         raise ValidationTechnicalFailure("source_review_exception", failure_detail="grounded review version is unsupported")
@@ -47,9 +40,6 @@ async def review_grounded_candidate(
     call_id = "model-call:" + digest(canonical({
         "parent": author.model_call_id, "stage": "grounded_review", "request_hash": prepared.request_hash,
     }))
-    # A distinct emission identity for the bounded re-ask. The request bytes are
-    # identical, so the provider request hash is unchanged; only the emission
-    # identity and the sub-call audit must not collide with the first attempt.
     retry_call_id = "model-call:" + digest(canonical({
         "parent": author.model_call_id, "stage": "grounded_review_answer_retry",
         "request_hash": prepared.request_hash,
@@ -59,7 +49,6 @@ async def review_grounded_candidate(
     prior_audits = []
     current_call_id = call_id
     stage = "provider"
-
     def failure(code, detail, rejected=None):
         return ValidationTechnicalFailure(
             code, model_call_id=author.model_call_id, request_hash=author.request_hash,
@@ -68,7 +57,6 @@ async def review_grounded_candidate(
             provider_subcall_audits=(*output.provider_subcall_audits, *prior_audits, *((audit,) if audit else ())),
             failure_detail=detail, rejected_expression=rejected,
         )
-
     async def review_once(emission_id):
         nonlocal raw, audit, stage, current_call_id
         stage = "provider"
@@ -102,22 +90,12 @@ async def review_grounded_candidate(
         if len(evidence.encode()) > MAX_EVIDENCE_BYTES:
             raise ValueError("grounded review evidence exceeds carrier bound")
         return evidence
-
     try:
-        # Enter the existing candidate validation phase rather than consuming
-        # the author's remaining deadline. This grants time and, only when the
-        # reviewer returned no usable answer at all, one more reviewer call
-        # inside the same already-open phase. A definite verdict and a provider
-        # timeout are never re-asked, and reentry cannot renew the phase.
         try:
             evidence = await run_validation_review_once(lambda: review_once(call_id), timeout_seconds=24.0)
         except GroundedReviewWireFailure as wire_failure:
             if audit is not None:
-                # This invocation returned bytes successfully; "winner" here
-                # is transport completion, not a passing semantic verdict.
                 prior_audits.append(audit)
-            # Bind the failed response and its precise format error into the
-            # retry request/receipt. Do not re-send identical failing input.
             prepared = prepared.with_wire_feedback(raw=raw, reason=str(wire_failure))
             audit = None
             raw = None
@@ -150,8 +128,6 @@ async def review_grounded_candidate(
         if isinstance(exc, ModelUsageAdmissionError):
             reason = "admission." + str(exc.reason)
         else:
-            # Keep the reviewer's own reason readable. A bare class name made
-            # the first real occurrence of this failure unlocalizable.
             reason = type(exc).__name__
             message = " ".join(str(exc).split())
             if message:

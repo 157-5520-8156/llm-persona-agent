@@ -1,12 +1,7 @@
-"""Recipient-facing expression contracts for event media v5."""
-
 from __future__ import annotations
-
 from dataclasses import asdict, dataclass
 from hashlib import sha256
 import json
-
-
 ADDRESS_MODES = {
     "observational",
     "shared_attention",
@@ -76,7 +71,6 @@ ATTRACTION_MECHANISMS = {
     "close_proximity",
     "atmospheric_suggestion",
 }
-
 _BID_TACTICS = {
     "inform_status": {"presence", "demonstration"},
     "coordinate_next_step": {"coordination", "question", "demonstration"},
@@ -93,10 +87,7 @@ _BID_TACTICS = {
     "invite_desire": {"attraction"},
     "revisit_memory": {"nostalgia", "presence"},
 }
-
 MEDIA_ADDRESS_VERSION = "media-address-strategy-v1"
-
-
 @dataclass(frozen=True)
 class MediaAddressStrategy:
     address_mode: str
@@ -109,7 +100,6 @@ class MediaAddressStrategy:
     attraction_mechanism: str | None
     contract_signature: str
     version: str = MEDIA_ADDRESS_VERSION
-
     @classmethod
     def create(cls, **values: str | None) -> "MediaAddressStrategy":
         payload = {
@@ -127,10 +117,8 @@ class MediaAddressStrategy:
             **payload,  # type: ignore[arg-type]
             contract_signature=_signature(payload),
         )
-
     def to_payload(self) -> dict[str, object]:
         return asdict(self)
-
     @classmethod
     def from_payload(cls, value: object) -> "MediaAddressStrategy":
         if not isinstance(value, dict):
@@ -158,7 +146,6 @@ class MediaAddressStrategy:
             **payload,  # type: ignore[arg-type]
             contract_signature=str(value["contract_signature"]),
         )
-
     def bid_compatibility_error(self, bid_id: str) -> str | None:
         tactics = _BID_TACTICS.get(bid_id)
         if tactics is None:
@@ -166,8 +153,6 @@ class MediaAddressStrategy:
         if self.engagement_tactic not in tactics:
             return "interaction_bid_address_conflict"
         return None
-
-
 def _validate(value: dict[str, str | None]) -> None:
     fields = {
         "address_mode": ADDRESS_MODES,
@@ -196,8 +181,6 @@ def _validate(value: dict[str, str | None]) -> None:
         "attraction",
     }:
         raise ValueError("expression charge requires intimate tactic")
-
-
 def _signature(value: dict[str, str | None]) -> str:
     return sha256(
         json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()

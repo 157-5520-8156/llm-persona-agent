@@ -1,28 +1,15 @@
-"""Provider-free acceptance failure journal for one audited life facet.
-
-This records infrastructure failure, never a character decision. CAS races get
-at most two delayed retries; invalid authority terminalizes this facet alone.
-"""
-
 from __future__ import annotations
-
 from datetime import timedelta
 import json
-
 from .chat_life_intent_contract import ChatLifeIntentFailure, LifeIntentPayload
 from .chat_life_intent_runtime import SOURCE, _digest, chat_life_plan_id
 from .event_identity import domain_idempotency_key
 from .proposal_envelope import DecisionProposal, validate_proposal_envelope
 from .schemas import ProjectionCursor, WorldEvent
 from .unified_inbound_decision import inspect_unified_inbound_decision
-
 RETRY_DELAYS_SECONDS = (30, 120)
-
-
 def failure_for(state, proposal_id: str):
     return next((x for x in state.chat_life_intent_failures if x.proposal_id == proposal_id), None)
-
-
 def acceptance_is_due(state, proposal_id: str) -> bool:
     failure = failure_for(state, proposal_id)
     return failure is None or (
@@ -30,8 +17,6 @@ def acceptance_is_due(state, proposal_id: str) -> bool:
         and state.logical_time is not None
         and state.logical_time >= failure.next_retry_at
     )
-
-
 def _authority(state, proposal_id: str):
     audit = next((x for x in state.proposal_audits if x.proposal_id == proposal_id), None)
     if audit is None:
@@ -43,8 +28,6 @@ def _authority(state, proposal_id: str):
     if change is None:
         raise ValueError("chat_life_intent.failure_facet_missing")
     return audit, proposal, change
-
-
 def reduce_acceptance_failure(state, event: WorldEvent):
     payload = ChatLifeIntentFailure.model_validate_json(event.payload_json)
     audit, proposal, change = _authority(state, payload.proposal_id)
@@ -91,14 +74,7 @@ def reduce_acceptance_failure(state, event: WorldEvent):
         x for x in state.chat_life_intent_failures if x.proposal_id != payload.proposal_id
     )
     return state.model_copy(update={"chat_life_intent_failures": (*retained, payload)})
-
-
 def record_acceptance_failure(*, ledger, proposal_id: str, actor_ref: str, failure_code: str):
-    """Append exactly one failed attempt at the current cursor.
-
-    If this audit write itself loses CAS, the caller receives that technical
-    error; no successful acceptance or durable failure is claimed.
-    """
     projection = ledger.project()
     if not acceptance_is_due(projection, proposal_id):
         return failure_for(projection, proposal_id)

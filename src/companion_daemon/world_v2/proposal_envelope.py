@@ -1,28 +1,17 @@
-"""Strict, inert proposal value objects for the World v2 acceptance boundary.
-
-These models deliberately have no ledger, reducer, model, or execution dependency.  They
-describe what a producer proposed; they do not authorize an action or make a world fact true.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
 import re
 import unicodedata
 from typing import Annotated, Any, ClassVar, Literal, Self
-
 from pydantic import BaseModel, Field, TypeAdapter, field_validator, model_validator
-
 from .private_turn_state import PrivateTurnState
 from .chat_life_intent_contract import LifeIntentPayload
 from .world_life_intent_contract import WorldLifeIntentPayload, WorldPlanResponsePayload
 from .day_open_life_intent_contract import DayOpenLifeIntentPayload
 from .character_life_response_contract import CharacterLifeResponsePayload
 from .schema_core import FrozenModel, PrivacyClass
-
-
 ProposalKind = Literal["decision", "continuation", "minimal"]
 ActionLayer = Literal[
     "internal_state_transition",
@@ -43,10 +32,6 @@ _MAX_ID_LENGTH = 256
 _MAX_REF_LENGTH = 512
 BoundedLabel = Annotated[str, Field(min_length=1, max_length=128)]
 BoundedRef = Annotated[str, Field(min_length=1, max_length=_MAX_REF_LENGTH)]
-
-# This is the executable form of plan section 4.1.  A new payload or transition requires a
-# registry version bump; accepting an arbitrary mapping here would silently create a second
-# mutation seam.
 CHANGE_TRANSITION_REGISTRY: dict[str, frozenset[str]] = {
     "fact_transition": frozenset({"commit", "correct", "withdraw", "compensate"}),
     "experience_transition": frozenset({"commit"}),
@@ -65,9 +50,6 @@ CHANGE_TRANSITION_REGISTRY: dict[str, frozenset[str]] = {
             "compensate",
         }
     ),
-    # Live GoalAuthority writes use the V2 identity end to end.  The
-    # historical ``goal_transition`` entry remains replay-only for immutable
-    # proposal envelopes that predate the typed V2 authority family.
     "v2_goal_transition": frozenset(
         {
             "open",
@@ -101,14 +83,7 @@ CHANGE_TRANSITION_REGISTRY: dict[str, frozenset[str]] = {
         {"open", "support", "contradict", "expire", "revise"}
     ),
     "aspiration_transition": frozenset({"plant", "reinforce", "revise", "abandon"}),
-    # A relationship-signal suggestion is deliberately not a relationship
-    # mutation.  The later relationship compiler alone may bind it to an
-    # accepted appraisal, derive identities, and decide whether it becomes a
-    # typed relationship proposal.
     "relationship_signal": frozenset({"suggest"}),
-    # These are explicit CharacterInterior semantic choices, not text
-    # classifiers.  Specialized authorities still own compilation, CAS and
-    # accepted state below this inert proposal envelope.
     "relationship_commitment": frozenset({"commit"}),
     "interaction_act": frozenset({"declare", "revise"}),
     "relationship_adjustment": frozenset({"adjust", "compensate"}),
@@ -134,17 +109,11 @@ CHANGE_TRANSITION_REGISTRY: dict[str, frozenset[str]] = {
     "photo_candidate_transition": frozenset({"open", "select", "skip", "expire"}),
     "media_continuation": frozenset({"plan_to_render", "render_to_inspect", "inspect_to_delivery"}),
     "media_repair_transition": frozenset({"authorize", "abandon"}),
-    # This is deliberately a request proposal, not a generic external
-    # Action.  The specialized compiler below the envelope resolves the
-    # current enforcement grant and creates the only executable Action.
     "read_only_tool_request": frozenset({"request"}),
     "perception_request": frozenset({"request"}),
     "grant_request": frozenset({"request", "grant", "revoke"}),
 }
-
 JsonType = type | tuple[type, ...]
-
-
 class _PayloadContract:
     def __init__(
         self,
@@ -153,11 +122,6 @@ class _PayloadContract:
     ) -> None:
         self.required = required
         self.optional = optional or {}
-
-
-# Field-level contracts are intentionally local to the envelope schema registry.  Deeper domain
-# invariants (predecessor state, hashes against ledger bytes, privacy policy) remain Acceptance's
-# job, but an arbitrary ``{}`` can no longer masquerade as a typed mutation.
 PAYLOAD_CONTRACTS: dict[str, _PayloadContract] = {
     "fact_transition": _PayloadContract(
         {
@@ -503,12 +467,8 @@ PAYLOAD_CONTRACTS: dict[str, _PayloadContract] = {
         }
     ),
 }
-
-
 def _sha256(value: str) -> str:
     return "sha256:" + hashlib.sha256(value.encode("utf-8")).hexdigest()
-
-
 def _canonical_json(value: Any) -> str:
     if not isinstance(value, dict):
         raise ValueError("typed payload must be a JSON object")
@@ -522,11 +482,7 @@ def _canonical_json(value: Any) -> str:
         )
     except (TypeError, ValueError) as exc:
         raise ValueError("typed payload must contain canonical JSON values") from exc
-
-
 def _reject_excessive_json_nesting(value: str) -> None:
-    """Bound nesting before ``json.loads`` so hostile input cannot exhaust parser recursion."""
-
     depth = 0
     in_string = False
     escaped = False
@@ -547,8 +503,6 @@ def _reject_excessive_json_nesting(value: str) -> None:
                 raise ValueError("canonical_json exceeds maximum nesting depth")
         elif character in "]}":
             depth -= 1
-
-
 def _json_node_count(value: Any) -> int:
     count = 0
     pending = [value]
@@ -562,31 +516,7 @@ def _json_node_count(value: Any) -> int:
         elif isinstance(item, list):
             pending.extend(item)
     return count
-
-
-def _matches_json_type(value: Any, expected: JsonType) -> bool:
-    expected_types = expected if isinstance(expected, tuple) else (expected,)
-    if int in expected_types and isinstance(value, bool):
-        return False
-    return isinstance(value, expected_types)
-
-
-def _validate_payload_contract(kind: str, value: dict[str, Any]) -> None:
-    contract = PAYLOAD_CONTRACTS[kind]
-    missing = set(contract.required) - set(value)
-    if missing:
-        raise ValueError(f"{kind} payload missing required fields: {sorted(missing)}")
-    unknown = set(value) - set(contract.required) - set(contract.optional)
-    if unknown:
-        raise ValueError(f"{kind} payload contains unknown fields: {sorted(unknown)}")
-    for field_name, expected in {**contract.required, **contract.optional}.items():
-        if field_name in value and not _matches_json_type(value[field_name], expected):
-            raise ValueError(f"{kind} payload field {field_name!r} has invalid type")
-
-
 def _preflight_untrusted_envelope(value: Any) -> None:
-    """Bound an untrusted graph before serialization or Pydantic recursive validation."""
-
     pending = [value]
     seen: set[int] = set()
     nodes = 0
@@ -619,8 +549,6 @@ def _preflight_untrusted_envelope(value: Any) -> None:
             pending.extend(item)
         else:
             raise ValueError(f"proposal envelope contains unsupported value type: {type(item)!r}")
-
-
 def _validate_serialized_envelope_size(value: Any) -> None:
     try:
         serialized = json.dumps(
@@ -635,11 +563,7 @@ def _validate_serialized_envelope_size(value: Any) -> None:
         raise ValueError("proposal envelope must be an acyclic JSON-compatible value") from exc
     if len(serialized) > _MAX_ENVELOPE_UTF8_BYTES:
         raise ValueError("proposal envelope exceeds maximum serialized size")
-
-
 class ProposalEvidenceRef(FrozenModel):
-    """Revision-pinned evidence available to acceptance; not a natural-language citation."""
-
     ref_id: str = Field(min_length=1, max_length=_MAX_REF_LENGTH)
     evidence_kind: Literal[
         "committed_fact",
@@ -652,56 +576,37 @@ class ProposalEvidenceRef(FrozenModel):
     ]
     source_world_revision: int = Field(ge=1)
     immutable_hash: str = Field(pattern=_HASH_PATTERN)
-
-
 class TypedObjectBinding(FrozenModel):
     object_ref: BoundedRef
     schema_version: BoundedLabel
     payload_hash: str = Field(pattern=_HASH_PATTERN)
-
-
 class SourceBinding(FrozenModel):
     ref_id: BoundedRef
     source_world_revision: int = Field(ge=1)
     immutable_hash: str = Field(pattern=_HASH_PATTERN)
-
-
 class NamedFixedPoint(FrozenModel):
     name: BoundedLabel
     value: int = Field(ge=-1_000_000_000, le=1_000_000_000)
-
-
 class AffectComponentTarget(FrozenModel):
-    # Present only when the character is revising one exact component of an
-    # existing episode.  Opening and superseding transitions author a new
-    # component identity at the typed compiler seam instead.
     component_id: BoundedRef | None = None
     dimension: BoundedLabel
     target_intensity_bp: int = Field(ge=1, le=10_000)
-
-
 class TimeRange(FrozenModel):
     starts_at: datetime
     ends_at: datetime
-
     @model_validator(mode="after")
     def ordered(self) -> Self:
         if self.ends_at < self.starts_at:
             raise ValueError("time range must be ordered")
         return self
-
-
 class DueWindow(FrozenModel):
     not_before: datetime
     expires_at: datetime
-
     @model_validator(mode="after")
     def ordered(self) -> Self:
         if self.expires_at <= self.not_before:
             raise ValueError("due window must end after it starts")
         return self
-
-
 class FactPayload(FrozenModel):
     before_image: TypedObjectBinding | None
     after_image: TypedObjectBinding | None
@@ -714,8 +619,6 @@ class FactPayload(FrozenModel):
     anchor_evidence: list[SourceBinding] = Field(min_length=1, max_length=32)
     source_evidence: list[SourceBinding] = Field(min_length=1, max_length=64)
     privacy: PrivacyClass
-
-
 class ExperiencePayload(FrozenModel):
     immutable_experience: TypedObjectBinding
     source_bindings: list[SourceBinding] = Field(min_length=1, max_length=64)
@@ -723,16 +626,12 @@ class ExperiencePayload(FrozenModel):
     time_range: TimeRange
     summary_payload_hash: str = Field(pattern=_HASH_PATTERN)
     privacy: PrivacyClass
-
-
 class CharacterCorePayload(FrozenModel):
     before_image: TypedObjectBinding | None
     after_image: TypedObjectBinding | None
     field_classes: list[BoundedLabel] = Field(min_length=1, max_length=32)
     evidence_window: TimeRange
     policy_digest: str = Field(pattern=_HASH_PATTERN)
-
-
 class GoalPayload(FrozenModel):
     before_image: TypedObjectBinding | None
     after_image: TypedObjectBinding | None
@@ -743,17 +642,12 @@ class GoalPayload(FrozenModel):
     due: datetime | None
     blockers: list[BoundedRef] = Field(max_length=32)
     completion_contract: TypedObjectBinding
-
-
 class V2GoalIntentPayload(GoalPayload):
-    """Character-authored lifecycle intent for the installed V2 GoalAuthority."""
-
     before_image: TypedObjectBinding
     after_image: TypedObjectBinding
     outcome_ref: BoundedRef
     reason_kind: BoundedLabel
     reason_summary: str = Field(min_length=1, max_length=480)
-
     @field_validator("reason_summary")
     @classmethod
     def reason_is_canonical_private_text(cls, value: str) -> str:
@@ -764,8 +658,6 @@ class V2GoalIntentPayload(GoalPayload):
         ):
             raise ValueError("V2 Goal reason must be trimmed NFC text")
         return value
-
-
 class ResourcePayload(FrozenModel):
     resource_kind: BoundedLabel
     before: int
@@ -773,8 +665,6 @@ class ResourcePayload(FrozenModel):
     after: int
     cause: BoundedRef
     clock_binding: SourceBinding | None = None
-
-
 class AttentionPayload(FrozenModel):
     before: TypedObjectBinding | None
     after: TypedObjectBinding | None
@@ -782,39 +672,29 @@ class AttentionPayload(FrozenModel):
     cause: BoundedRef
     expiry: datetime | None = None
     clock_binding: SourceBinding | None = None
-
-
 class ActivityPayload(FrozenModel):
     activity_id: BoundedRef
     plan_ref: BoundedRef
     phase: BoundedLabel
     participants: list[BoundedRef] = Field(max_length=32)
     location: BoundedRef
-
-
 class LocationPayload(FrozenModel):
     from_location: BoundedRef | None
     to_location: BoundedRef | None
     visibility: PrivacyClass
     transition_class: BoundedLabel
     cause: BoundedRef
-
-
 class WorldOccurrencePayload(FrozenModel):
     occurrence_id: BoundedRef
     participants: list[BoundedRef] = Field(max_length=32)
     location: BoundedRef
     window: DueWindow
     preconditions: list[BoundedRef] = Field(max_length=32)
-
-
 class SocialEncounterPayload(FrozenModel):
     encounter_id: BoundedRef
     participants: list[BoundedRef] = Field(min_length=1, max_length=32)
     location: BoundedRef
     visibility: PrivacyClass
-
-
 class OutcomeSettlementPayload(FrozenModel):
     outcome_proposal_id: BoundedRef
     candidate_result_ref: BoundedRef
@@ -823,20 +703,14 @@ class OutcomeSettlementPayload(FrozenModel):
     entity_revision: int = Field(ge=0)
     observations: list[SourceBinding] = Field(min_length=1, max_length=64)
     result_payload: TypedObjectBinding
-
-
 class RelationshipDeltaPayload(FrozenModel):
     npc_id: BoundedRef
     variable_deltas: list[NamedFixedPoint] = Field(min_length=1, max_length=32)
     policy_version: BoundedLabel
     cause: BoundedRef
-
-
 class MeaningCandidate(FrozenModel):
     meaning: BoundedLabel
     confidence: int = Field(ge=0, le=10_000)
-
-
 class AppraisalPayload(FrozenModel):
     appraisal_id: BoundedRef
     meaning_candidates: list[MeaningCandidate] = Field(min_length=1, max_length=16)
@@ -844,14 +718,9 @@ class AppraisalPayload(FrozenModel):
     severity: int = Field(ge=0, le=10_000)
     confidence: int = Field(ge=0, le=10_000)
     expiry: datetime | None
-
-
 class AffectPayload(FrozenModel):
     episode_id: BoundedRef
     appraisal_change_refs: list[BoundedRef] = Field(min_length=1, max_length=32)
-    # ``component_deltas`` is retained only for immutable v1 proposals that
-    # already expressed a signed change. New model adapters emit the explicit
-    # target form so an absolute intensity can never be mistaken for a delta.
     component_deltas: list[NamedFixedPoint] | None = Field(
         default=None, min_length=1, max_length=32
     )
@@ -861,7 +730,6 @@ class AffectPayload(FrozenModel):
     decay_config: TypedObjectBinding | None = None
     residue_config: TypedObjectBinding | None = None
     resolution_summary: str | None = Field(default=None, min_length=1, max_length=1_200)
-
     @model_validator(mode="after")
     def has_one_unambiguous_component_contract(self) -> Self:
         if self.component_deltas is not None and self.component_targets is not None:
@@ -869,24 +737,16 @@ class AffectPayload(FrozenModel):
         if (self.decay_config is None) != (self.residue_config is None):
             raise ValueError("affect payload decay and residue selectors must be paired")
         return self
-
-
 class InterpretationCandidate(FrozenModel):
     interpretation: str = Field(min_length=1, max_length=240)
     confidence: int = Field(ge=0, le=10_000)
-
-
 class PrivateImpressionPayload(FrozenModel):
     impression_id: BoundedRef
     interpretations: list[InterpretationCandidate] = Field(min_length=1, max_length=16)
     confidence: int = Field(ge=0, le=10_000)
     expiry: datetime | None
     contradiction: SourceBinding | None
-
-
 class AspirationTransitionPayload(FrozenModel):
-    """Open-text direction change; shape only, never a motive taxonomy."""
-
     operation: Literal["plant", "reinforce", "revise", "abandon"]
     aspiration_id: BoundedRef | None = None
     text: str | None = Field(default=None, min_length=1, max_length=240)
@@ -895,7 +755,6 @@ class AspirationTransitionPayload(FrozenModel):
     tension_source_refs: list[BoundedRef] = Field(default_factory=list, max_length=16)
     source_refs: list[BoundedRef] = Field(min_length=1, max_length=16)
     reason_summary: str = Field(min_length=1, max_length=480)
-
     @model_validator(mode="after")
     def operation_shape_is_closed(self) -> "AspirationTransitionPayload":
         if len(self.source_refs) != len(set(self.source_refs)):
@@ -921,44 +780,30 @@ class AspirationTransitionPayload(FrozenModel):
         ):
             raise ValueError("reinforce/abandon may not rewrite aspiration material")
         return self
-
-
 class RelationshipSuggestedDeltasPayload(FrozenModel):
-    """A bounded, non-authoritative six-axis relationship suggestion."""
-
     trust_bp: int = Field(ge=-10_000, le=10_000)
     closeness_bp: int = Field(ge=-10_000, le=10_000)
     respect_bp: int = Field(ge=-10_000, le=10_000)
     reliability_bp: int = Field(ge=-10_000, le=10_000)
     mutuality_bp: int = Field(ge=-10_000, le=10_000)
     repair_confidence_bp: int = Field(ge=-10_000, le=10_000)
-
-
 class RelationshipSignalPayload(FrozenModel):
-    """Generic model suggestion consumed only by the relationship compiler."""
-
     subject_ref: BoundedRef
     signal_code: BoundedLabel
     confidence_bp: int = Field(ge=1, le=10_000)
     persistence: Literal["session", "durable"]
     rationale_code: BoundedLabel
     suggested_deltas: RelationshipSuggestedDeltasPayload
-
-
 class RelationshipAdjustmentPayload(FrozenModel):
     relationship_id: BoundedRef
     variable_deltas: list[NamedFixedPoint] = Field(min_length=1, max_length=32)
     policy_version: BoundedLabel
     contradiction_group: BoundedRef
-
-
 class BoundaryPayload(FrozenModel):
     boundary_id: BoundedRef
     scope: BoundedLabel
     strength: int = Field(ge=0, le=10_000)
     expiry: datetime | None = None
-
-
 class ThreadPayload(FrozenModel):
     thread_id: BoundedRef
     thread_kind: BoundedLabel
@@ -971,8 +816,6 @@ class ThreadPayload(FrozenModel):
         Literal["user_withdrew", "obsolete", "invalid", "duplicate"] | None
     ) = None
     reason_summary: str | None = Field(default=None, min_length=1, max_length=480)
-
-
 class InteractionBidPayload(FrozenModel):
     bid_id: BoundedRef
     goal: BoundedLabel
@@ -980,8 +823,6 @@ class InteractionBidPayload(FrozenModel):
     pressure: int = Field(ge=0, le=10_000)
     audience: BoundedRef
     due: datetime | None
-
-
 class MediaDeliveryThreadPayload(FrozenModel):
     thread_id: BoundedRef
     thread_kind: BoundedLabel
@@ -991,8 +832,6 @@ class MediaDeliveryThreadPayload(FrozenModel):
     resolution_contract_ref: BoundedRef
     expires_at: datetime | None
     privacy_class: PrivacyClass = "private"
-
-
 class CommitmentPayload(FrozenModel):
     commitment_id: BoundedRef
     content_ref: BoundedRef
@@ -1010,8 +849,6 @@ class CommitmentPayload(FrozenModel):
         | None
     ) = None
     reason_summary: str | None = Field(default=None, min_length=1, max_length=480)
-
-
 class MemorySourceDescriptorPayload(FrozenModel):
     source_kind: Literal["fact", "experience", "terminal_thread"]
     source_id: BoundedRef
@@ -1020,8 +857,6 @@ class MemorySourceDescriptorPayload(FrozenModel):
     authority_world_revision: int = Field(ge=1)
     authority_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     source_values_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
-
 class MemorySaliencePayload(FrozenModel):
     autobiographical_relevance_bp: int = Field(ge=0, le=10_000)
     relationship_relevance_bp: int = Field(ge=0, le=10_000)
@@ -1031,8 +866,6 @@ class MemorySaliencePayload(FrozenModel):
     novelty_bp: int = Field(ge=0, le=10_000)
     future_utility_bp: int = Field(ge=0, le=10_000)
     world_continuity_bp: int = Field(ge=0, le=10_000)
-
-
 class MemoryCandidatePayload(FrozenModel):
     before_image: TypedObjectBinding | None
     after_image: TypedObjectBinding | None
@@ -1041,9 +874,6 @@ class MemoryCandidatePayload(FrozenModel):
     retention_rationale: str = Field(min_length=1, max_length=240)
     privacy_ceiling: PrivacyClass
     retrieval_strength: int = Field(ge=0, le=10_000)
-    # Optional only for immutable legacy envelope replay.  New
-    # CharacterInterior proposals populate the complete source-closed body and
-    # settlement refuses to infer missing semantic choices.
     source_descriptors: list[MemorySourceDescriptorPayload] = Field(
         default_factory=list, max_length=64
     )
@@ -1063,14 +893,10 @@ class MemoryCandidatePayload(FrozenModel):
     retention_rationales: list[BoundedLabel] = Field(default_factory=list, max_length=8)
     salience: MemorySaliencePayload | None = None
     reason_summary: str | None = Field(default=None, min_length=1, max_length=480)
-
-
 class EncryptedInlinePayload(FrozenModel):
     ciphertext_ref: BoundedRef
     key_ref: BoundedRef
     plaintext_hash: str = Field(pattern=_HASH_PATTERN)
-
-
 class ExpressionBeatDraft(FrozenModel):
     beat_id: BoundedRef
     payload_ref: BoundedRef | None = None
@@ -1088,21 +914,13 @@ class ExpressionBeatDraft(FrozenModel):
     cancel_policy: BoundedLabel
     reconsider_policy: BoundedLabel
     merge_policy: BoundedLabel
-
-
 class EventShareClaimBinding(FrozenModel):
-    """Bind the complete visible event-share claim to one source and recipient."""
-
     claim_text: str = Field(min_length=1, max_length=4_096)
     recipient_ref: BoundedRef
     source_event_ref: BoundedRef
     source_payload_hash: str = Field(pattern=_HASH_PATTERN)
     source_world_revision: int = Field(ge=1)
-
-
 class ProactiveExpressionSourceBinding(FrozenModel):
-    """Bind a complete visible proactive expression to its causal opportunity."""
-
     source_kind: Literal[
         "settled_world_event",
         "thread",
@@ -1123,16 +941,7 @@ class ProactiveExpressionSourceBinding(FrozenModel):
     source_world_revision: int = Field(ge=1)
     response_payload_hash: str = Field(pattern=_HASH_PATTERN)
     target_ref: BoundedRef
-
-
 class ProactiveExpressionPlanSourceBindingV2(FrozenModel):
-    """Bind every beat of a proactive plan to one causal opportunity.
-
-    ``ProactiveExpressionSourceBinding`` remains readable for historical,
-    single-beat ledger entries.  New plans bind their complete ordered effect
-    set rather than silently pretending only their first bubble exists.
-    """
-
     source_kind: Literal[
         "settled_world_event",
         "thread",
@@ -1154,33 +963,22 @@ class ProactiveExpressionPlanSourceBindingV2(FrozenModel):
     plan_id: BoundedRef
     beat_payload_hashes: list[str] = Field(min_length=1, max_length=32)
     target_ref: BoundedRef
-
     @model_validator(mode="after")
     def beat_hashes_are_closed(self) -> "ProactiveExpressionPlanSourceBindingV2":
         if any(not re.fullmatch(_HASH_PATTERN, value) for value in self.beat_payload_hashes):
             raise ValueError("proactive plan binding requires sha256 beat payload hashes")
         return self
-
-
 class EventShareBeatClaimBinding(FrozenModel):
     beat_id: BoundedRef
     claim_text: str = Field(min_length=1, max_length=4_096)
     payload_hash: str = Field(pattern=_HASH_PATTERN)
-
-
 class EventSharePlanClaimBindingV2(FrozenModel):
-    """Source closure for each text beat in a settled-event share."""
-
     recipient_ref: BoundedRef
     source_event_ref: BoundedRef
     source_payload_hash: str = Field(pattern=_HASH_PATTERN)
     source_world_revision: int = Field(ge=1)
     beats: list[EventShareBeatClaimBinding] = Field(min_length=1, max_length=32)
-
-
 class ProactiveOpportunityDecision(FrozenModel):
-    """Durable proof that a proactive opportunity was evaluated, including silence."""
-
     source_kind: Literal[
         "settled_world_event",
         "thread",
@@ -1206,48 +1004,30 @@ class ProactiveOpportunityDecision(FrozenModel):
         "grounding_rejected",
     ]
     decision_origin: Literal["model", "local_failsafe", "grounding_gate"]
-
-
 class ResponseExpectationAssessmentDraft(FrozenModel):
-    """Model judgement whose event identities are supplied by the host."""
-
     status: Literal["fulfilled", "superseded", "still_pending", "uncertain"]
     reason: str = Field(min_length=1, max_length=240)
-
-
 class ResponseExpectationDraftPayload(FrozenModel):
-    """Model-proposed social expectation; acceptance supplies all authority coordinates."""
-
     hoped_response: str = Field(min_length=1, max_length=128)
     pressure_bp: int = Field(ge=0, le=10_000)
     importance_bp: int = Field(ge=0, le=10_000)
     wait_seconds: int = Field(ge=5, le=86_400)
     expires_after_seconds: int = Field(ge=15, le=172_800)
-
     @model_validator(mode="after")
     def expiry_follows_wait(self) -> "ResponseExpectationDraftPayload":
         if self.expires_after_seconds <= self.wait_seconds:
             raise ValueError("response expectation expiry must follow its wait")
         return self
-
-
 class RevisitDraftPayload(FrozenModel):
-    """Model-proposed leftover; acceptance supplies the wake window."""
-
     thought: str = Field(min_length=1, max_length=160)
     wait_seconds: int = Field(ge=5, le=604_800)
     expires_after_seconds: int = Field(ge=15, le=691_200)
-
     @model_validator(mode="after")
     def expiry_follows_wait(self) -> "RevisitDraftPayload":
         if self.expires_after_seconds <= self.wait_seconds:
             raise ValueError("revisit expiry must follow its wait")
         return self
-
-
 class ExpressionPlanWorldClaim(FrozenModel):
-    """Audited source declaration retained with the expression proposal."""
-
     claim_text: str = Field(min_length=1, max_length=512)
     scope: Literal[
         "current_world",
@@ -1258,8 +1038,6 @@ class ExpressionPlanWorldClaim(FrozenModel):
         "subjective_or_hypothetical",
     ]
     source_refs: list[BoundedRef] = Field(default_factory=list, max_length=8)
-
-
 class ExpressionPlanPayload(FrozenModel):
     visible_source_review_policy: Literal["visible-source-review-required.1"] | None = Field(default=None, exclude_if=lambda value: value is None)
     plan_id: BoundedRef
@@ -1280,8 +1058,6 @@ class ExpressionPlanPayload(FrozenModel):
     event_share_plan_claim_v2: EventSharePlanClaimBindingV2 | None = None
     proactive_source_plan_binding_v2: ProactiveExpressionPlanSourceBindingV2 | None = None
     world_claims: list[ExpressionPlanWorldClaim] = Field(default_factory=list, max_length=8)
-    # Omit the default from canonical proposal bytes so historical proposals
-    # retain their original proposal hash during cold replay.
     media_request: Literal["none", "consider_available_candidate"] = Field(
         default="none", exclude_if=lambda value: value == "none"
     )
@@ -1290,7 +1066,6 @@ class ExpressionPlanPayload(FrozenModel):
         max_length=8,
         exclude_if=lambda value: not value,
     )
-
     @model_validator(mode="after")
     def media_sources_belong_to_the_explicit_request(self) -> "ExpressionPlanPayload":
         if len(self.media_source_refs) != len(set(self.media_source_refs)):
@@ -1298,15 +1073,11 @@ class ExpressionPlanPayload(FrozenModel):
         if self.media_request == "none" and self.media_source_refs:
             raise ValueError("media source refs require a media request")
         return self
-
-
 class PhotoCandidatePayload(FrozenModel):
     candidate_id: BoundedRef
     event_refs: list[SourceBinding] = Field(min_length=1, max_length=64)
     family: BoundedLabel
     privacy_ceiling: PrivacyClass
-
-
 class MediaContinuationPayload(FrozenModel):
     workflow_step_id: BoundedRef
     opportunity_ref: BoundedRef
@@ -1314,52 +1085,31 @@ class MediaContinuationPayload(FrozenModel):
     artifact_ref: BoundedRef | None
     inspection_ref: BoundedRef | None
     next_action_payload_hash: str = Field(pattern=_HASH_PATTERN)
-
-
 class MediaRepairPayload(FrozenModel):
     repair_attempt_id: BoundedRef
     plan_ref: BoundedRef
     artifact_ref: BoundedRef
     inspection_ref: BoundedRef
     defect_scope: list[BoundedLabel] = Field(min_length=1, max_length=32)
-
-
 class ReadOnlyToolRequestPayload(FrozenModel):
-    """Bounded model suggestion consumed only by the tool request compiler.
-
-    ``query`` is frozen in the audited proposal.  The model cannot name a
-    grant, consent, privacy policy, Action id or provider: those values are
-    resolved by the enforcement-aware compiler at the current ledger cursor.
-    """
-
     tool_name: BoundedLabel
     target: Literal["tool:weather", "tool:web_search", "tool:calendar_read"]
     query: str = Field(min_length=2, max_length=8_192)
     budget_account_id: BoundedRef
     budget_limit: int = Field(ge=0, le=10_000_000)
-
-
 class PerceptionRequestPayload(FrozenModel):
-    """Model-selected attachment token; never attachment bytes or a grant."""
-
     analysis_kind: Literal["vision", "transcription"]
     attachment_ref: BoundedRef
     content_privacy_class: Literal["public", "shareable", "personal", "private", "withhold"]
     budget_account_id: BoundedRef
     budget_limit: int = Field(ge=0, le=10_000_000)
-
-
 class GrantRequestPayload(FrozenModel):
     grant_kind: BoundedLabel
     actor: BoundedRef
     scope: BoundedLabel
     constraints: TypedObjectBinding
     expiry: datetime | None
-
-
 class RelationshipCommitmentPayload(FrozenModel):
-    """One explicit role-authored relationship stage commitment candidate."""
-
     subject_ref: BoundedRef
     target_stage: Literal[
         "acquaintance", "friend", "close_friend", "ambiguous", "lover"
@@ -1367,11 +1117,7 @@ class RelationshipCommitmentPayload(FrozenModel):
     commitment_code: BoundedLabel
     persistence: Literal["durable"]
     visible_text_span: str = Field(min_length=1, max_length=512)
-
-
 class InteractionActPayload(FrozenModel):
-    """Generic cross-turn act semantics; execution outcome is not represented here."""
-
     interaction_act_ref: BoundedRef | None = None
     act_kind: BoundedLabel
     subject_ref: BoundedRef
@@ -1380,24 +1126,14 @@ class InteractionActPayload(FrozenModel):
     object_label: str | None = Field(default=None, min_length=1, max_length=512)
     source_scope: Literal["current_message", "delivered_expression"]
     source_text_span: str = Field(min_length=1, max_length=1_024)
-    # Role-authored and deliberately opaque to the host.  The act projection
-    # attributes this status to its source actor instead of treating it as a
-    # global offer/accept lifecycle.
     status_code: BoundedLabel
-
     @model_validator(mode="after")
     def participants_and_object_are_closed(self) -> "InteractionActPayload":
         if self.subject_ref in self.counterparty_refs:
             raise ValueError("interaction act subject cannot also be a counterparty")
         if len(self.counterparty_refs) != len(set(self.counterparty_refs)):
             raise ValueError("interaction act counterparties must be unique")
-        # Transition-specific closure is checked together with TypedChange in
-        # inspect_unified_inbound_decision.  Here both one-sided shapes are
-        # intentional: an opening authors a label before the host derives its
-        # ref; later turns select that ref without reauthoring the label.
         return self
-
-
 PAYLOAD_MODEL_REGISTRY: dict[str, type[FrozenModel]] = {
     "fact_transition": FactPayload,
     "experience_transition": ExperiencePayload,
@@ -1439,26 +1175,15 @@ PAYLOAD_MODEL_REGISTRY: dict[str, type[FrozenModel]] = {
     "perception_request": PerceptionRequestPayload,
     "grant_request": GrantRequestPayload,
 }
-
-
 class CanonicalTypedPayload(FrozenModel):
-    """Opaque-but-canonical payload bytes selected by a closed payload schema registry.
-
-    Domain-specific acceptance code may decode these bytes into the corresponding typed domain
-    proposal.  Keeping only canonical bytes here prevents a mutable/free ``dict`` from becoming
-    an accidental authority surface while retaining a cycle-free envelope layer.
-    """
-
     payload_schema: str = Field(min_length=1, max_length=128)
     payload_version: Literal[1] = 1
     canonical_json: str = Field(min_length=2, max_length=_MAX_PAYLOAD_JSON_BYTES)
-
     @classmethod
     def from_value(cls, *, payload_schema: str, value: dict[str, Any]) -> Self:
         return cls(
             payload_schema=payload_schema, payload_version=1, canonical_json=_canonical_json(value)
         )
-
     @model_validator(mode="after")
     def bytes_are_canonical_json_object(self) -> Self:
         if len(self.canonical_json.encode("utf-8")) > _MAX_PAYLOAD_JSON_BYTES:
@@ -1473,17 +1198,13 @@ class CanonicalTypedPayload(FrozenModel):
         if _canonical_json(parsed) != self.canonical_json:
             raise ValueError("canonical_json must use sorted compact canonical encoding")
         return self
-
     @property
     def payload_hash(self) -> str:
         return _sha256(self.canonical_json)
-
     def value(self) -> dict[str, Any]:
         parsed = json.loads(self.canonical_json)
         assert isinstance(parsed, dict)
         return parsed
-
-
 class TypedChange(FrozenModel):
     change_id: str = Field(min_length=1, max_length=_MAX_ID_LENGTH)
     kind: str = Field(min_length=1, max_length=64)
@@ -1494,7 +1215,6 @@ class TypedChange(FrozenModel):
     preconditions: tuple[str, ...] = Field(default=(), max_length=64)
     policy_refs: tuple[str, ...] = Field(default=(), max_length=64)
     payload: CanonicalTypedPayload
-
     @model_validator(mode="after")
     def kind_transition_and_payload_are_registered(self) -> Self:
         transitions = CHANGE_TRANSITION_REGISTRY.get(self.kind)
@@ -1511,7 +1231,6 @@ class TypedChange(FrozenModel):
             payload_model = PAYLOAD_MODEL_REGISTRY[self.kind]
             if expected_schema == "day_open_life_intent.v2":
                 from .day_open_life_intent_contract import DayOpenLifeAgendaPayload
-
                 payload_model = DayOpenLifeAgendaPayload
             TypeAdapter(payload_model).validate_json(
                 self.payload.canonical_json, strict=True
@@ -1530,11 +1249,7 @@ class TypedChange(FrozenModel):
             if any(len(ref) > _MAX_REF_LENGTH for ref in refs):
                 raise ValueError(f"{label} contains an oversized ref")
         return self
-
-
 class ProposalActionIntent(FrozenModel):
-    """A proposed value object.  It intentionally has no action ID, state, lease, or grant."""
-
     intent_id: str = Field(min_length=1, max_length=_MAX_ID_LENGTH)
     kind: str = Field(min_length=1, max_length=64)
     layer: ActionLayer
@@ -1545,7 +1260,6 @@ class ProposalActionIntent(FrozenModel):
     beat_ref: str | None = None
     dependencies: tuple[str, ...] = Field(default=(), max_length=64)
     due_window: tuple[datetime, datetime] | None = None
-
     @model_validator(mode="after")
     def dependency_and_due_contracts_are_coherent(self) -> Self:
         if len(set(self.dependencies)) != len(self.dependencies):
@@ -1559,32 +1273,22 @@ class ProposalActionIntent(FrozenModel):
         if self.due_window is not None and self.due_window[1] <= self.due_window[0]:
             raise ValueError("due_window must end after it starts")
         return self
-
-
 class ReferencedSummary(FrozenModel):
     change_ref: str = Field(min_length=1, max_length=_MAX_REF_LENGTH)
     summary: str = Field(min_length=1, max_length=240)
-
-
 class AppraisalSummary(ReferencedSummary):
     pass
-
-
 class VariationProfile(FrozenModel):
     deviation_kind: BoundedLabel
     deviation_intensity: int = Field(ge=0, le=10_000)
     change_phase: BoundedLabel
     sampling_mode: BoundedLabel
     recovery_posture: BoundedLabel
-
-
 class ProposalEnvelope(FrozenModel):
     proposal_id: str = Field(min_length=1, max_length=_MAX_ID_LENGTH)
     proposal_kind: ProposalKind
     trigger_ref: str = Field(min_length=1, max_length=_MAX_REF_LENGTH)
     evaluated_world_revision: int = Field(ge=0)
-    # Legacy generic writes keep .1 bytes; explicit chat life intents opt into .3.
-    # .2 belongs to the separate FactCommitProposalEnvelopeV2 grammar.
     schema_registry_version: Literal[
         "world-v2-proposals.1", "world-v2-proposals.3", "world-v2-proposals.4",
         "world-v2-proposals.5", "world-v2-proposals.6", "world-v2-proposals.7", "world-v2-proposals.8", "world-v2-proposals.9",
@@ -1594,11 +1298,9 @@ class ProposalEnvelope(FrozenModel):
     action_intents: tuple[ProposalActionIntent, ...] = Field(default=(), max_length=64)
     confidence: int = Field(ge=0, le=10_000)
     brief_rationale: str = Field(min_length=1, max_length=240)
-
     EXPRESSION_ACTION_KINDS: ClassVar[frozenset[str]] = frozenset(
         {"reply", "followup", "proactive_message", "reaction", "typing", "sticker"}
     )
-
     @model_validator(mode="after")
     def identifiers_evidence_and_expression_beats_are_bound(self) -> Self:
         if any(change.kind == 'world_plan_response' for change in self.proposed_changes) and self.schema_registry_version not in {'world-v2-proposals.8', 'world-v2-proposals.9'}:
@@ -1663,7 +1365,6 @@ class ProposalEnvelope(FrozenModel):
             resolved_intents.update(ready)
             for intent_id in ready:
                 del remaining_intents[intent_id]
-
         evidence_set = set(evidence_ids)
         change_set = set(change_ids)
         for change in self.proposed_changes:
@@ -1675,7 +1376,6 @@ class ProposalEnvelope(FrozenModel):
         for intent in self.action_intents:
             if intent.causal_change_id is not None and intent.causal_change_id not in change_set:
                 raise ValueError("intent causal_change_id must reference a proposed change")
-
         beats: dict[tuple[str, str], tuple[str, str]] = {}
         for change in self.proposed_changes:
             if change.kind != "expression_plan_transition":
@@ -1772,7 +1472,6 @@ class ProposalEnvelope(FrozenModel):
                 resolved.update(ready)
                 for beat_id in ready:
                     del remaining[beat_id]
-
         for intent in self.action_intents:
             is_expression_action = intent.kind in self.EXPRESSION_ACTION_KINDS
             if is_expression_action and (
@@ -1794,7 +1493,6 @@ class ProposalEnvelope(FrozenModel):
                     "action payload_ref must match its expression beat payload binding"
                 )
         return self
-
     @property
     def proposal_hash(self) -> str:
         canonical = json.dumps(
@@ -1805,28 +1503,13 @@ class ProposalEnvelope(FrozenModel):
             sort_keys=True,
         )
         return _sha256(canonical)
-
     @property
     def effect_hash(self) -> str:
-        """Canonical effect identity with turn-local audit state removed.
-
-        ``private_turn_state`` records the character model's same-turn
-        decision state for audit.  It is deliberately not authority for a
-        TypedChange or Action, so changing only that field must not mint new
-        effect identities.  Proposals without the field retain their exact
-        historical hash bytes.
-        """
-
         value = self.model_dump(mode="json")
         value.pop("private_turn_state", None)
         return _sha256(_canonical_json(value))
-
-
 class DecisionProposal(ProposalEnvelope):
     proposal_kind: Literal["decision"] = "decision"
-    # Turn-local model audit only.  It is intentionally outside every
-    # TypedChange and therefore cannot authorize a World or Action effect.
-    # ``exclude_if`` preserves historical proposal bytes exactly.
     private_turn_state: PrivateTurnState | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -1852,9 +1535,6 @@ class DecisionProposal(ProposalEnvelope):
     )
     stance: BoundedLabel
     display_strategy: BoundedLabel
-    # Timing and modality are orthogonal model decisions.  The ordinary reply
-    # Acceptance consumes ``now``; deferred social Acceptance consumes
-    # ``later``; ``silent`` has no visible effect to authorize.
     timing_choice: Literal["now", "later", "silent"] = "now"
     turn_posture: Literal["yield", "continue", "interject", "supersede"] | None = Field(
         default=None, exclude_if=lambda value: value is None
@@ -1869,7 +1549,6 @@ class DecisionProposal(ProposalEnvelope):
         | None
     ) = Field(default=None, exclude_if=lambda value: value is None)
     conversation_thread_changes: tuple[ReferencedSummary, ...] = Field(default=(), max_length=32)
-
     @model_validator(mode="after")
     def summary_views_reference_their_typed_changes(self) -> Self:
         if self.schema_registry_version not in {"world-v2-proposals.4", "world-v2-proposals.5", "world-v2-proposals.8"} and any(
@@ -1909,14 +1588,11 @@ class DecisionProposal(ProposalEnvelope):
         if self.affect_decision == "propose" and len(affect_changes) != 1:
             raise ValueError("propose affect decision requires exactly one affect transition")
         return self
-
-
 class ContinuationProposal(ProposalEnvelope):
     proposal_kind: Literal["continuation"] = "continuation"
     workflow_kind: Literal["media_continuation"]
     upstream_result_refs: tuple[BoundedRef, ...] = Field(min_length=1, max_length=16)
     continuation_step: Literal["plan_to_render", "render_to_inspect", "inspect_to_delivery"]
-
     @model_validator(mode="after")
     def continuation_has_only_registered_mechanical_authority(self) -> Self:
         if any(change.kind != "media_continuation" for change in self.proposed_changes):
@@ -1960,15 +1636,11 @@ class ContinuationProposal(ProposalEnvelope):
         if action.payload_hash != payload["next_action_payload_hash"]:
             raise ValueError("continuation action hash must match frozen next action payload hash")
         return self
-
-
 class InteriorDecisionProposal(DecisionProposal):
-    """Explicit private explanation absence; historical Decision wire stays frozen."""
     interior_reflection_depth: Literal["brief", "elaborated"]
     behavior_tendency: BoundedLabel | None
     stance: BoundedLabel | None
     display_strategy: BoundedLabel | None
-
     @model_validator(mode="after")
     def absent_interior_explanation_is_not_a_visible_behavior_choice(self) -> Self:
         if any(value is None for value in (self.behavior_tendency, self.stance, self.display_strategy)):
@@ -1976,8 +1648,6 @@ class InteriorDecisionProposal(DecisionProposal):
                     or self.timing_choice != "silent"):
                 raise ValueError("omitted explanations require a brief internal-only decision")
         return self
-
-
 class MinimalProposal(ProposalEnvelope):
     proposal_kind: Literal["minimal"] = "minimal"
     private_turn_state: PrivateTurnState | None = Field(
@@ -1990,7 +1660,6 @@ class MinimalProposal(ProposalEnvelope):
     response_expectation_assessment: ResponseExpectationAssessmentDraft | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-
     @model_validator(mode="after")
     def minimal_authority_cannot_smuggle_persistent_or_external_work(self) -> Self:
         if self.fact_claims:
@@ -2020,34 +1689,15 @@ class MinimalProposal(ProposalEnvelope):
         elif self.action_intents:
             raise ValueError("minimal reply action requires its single-beat expression plan")
         return self
-
-
 ProposalInput = Annotated[
     DecisionProposal | ContinuationProposal | MinimalProposal,
     Field(discriminator="proposal_kind"),
 ]
 _PROPOSAL_INPUT_ADAPTER = TypeAdapter(ProposalInput)
-
-
 def validate_proposal_envelope(value: Any) -> ProposalInput:
-    """Revalidate an untrusted proposal at the acceptance seam.
-
-    Callers must use this function even when they have received an apparent proposal instance:
-    Pydantic's low-level ``model_construct`` intentionally skips validators.  Serializing an
-    instance back to primitive values before union validation closes that bypass and also selects
-    the subtype from the frozen discriminator.
-    """
-
     _preflight_untrusted_envelope(value)
     if isinstance(value, ProposalEnvelope):
         value = value.model_dump(mode="python", round_trip=True, warnings=False)
-    # Model adapters carry decoded JSON.  JSON arrays are necessarily Python
-    # lists, whereas our immutable contracts intentionally expose tuples.  A
-    # strict ``validate_python`` would therefore reject every ordinary wire
-    # proposal before the envelope validators get a chance to evaluate it.
-    # Re-enter through Pydantic's strict JSON path after bounded serialization:
-    # JSON keeps tuple/list wire equivalence while still rejecting Python-side
-    # coercions at the authority seam.
     _validate_serialized_envelope_size(value)
     try:
         wire_json = json.dumps(
@@ -2063,8 +1713,6 @@ def validate_proposal_envelope(value: Any) -> ProposalInput:
     if isinstance(value, dict) and value.get("proposal_kind") == "decision" and "interior_reflection_depth" in value:
         return InteriorDecisionProposal.model_validate_json(wire_json, strict=True)
     return _PROPOSAL_INPUT_ADAPTER.validate_json(wire_json, strict=True)
-
-
 __all__ = [
     "AppraisalSummary",
     "CanonicalTypedPayload",

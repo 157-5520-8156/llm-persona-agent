@@ -1,26 +1,18 @@
-"""Resolve new consequence review evidence from the original committed author audit."""
-
 from __future__ import annotations
-
 import json
-
 from .life_content_store import life_content_payload_hash
 from .life_development_draft import parse_world_author_draft
 from .proposal_audit_schemas import RecordedModelResultAudit, canonical_json
 from .world_author_request_audit import WorldAuthorRequestBinding, read_world_author_request
 from .world_consequence_contract import validate_world_consequence_authority
-
-
 def read_world_consequence_author_evidence(
     *, ledger, content_store, manifest, actor_ref: str, draft, raw: str,
     author_deliberation: dict[str, object],
 ) -> dict[str, object]:
-    """Verify durable model/Proposal lineage before using request bytes as evidence."""
     from .reducers import _validate_one_life_development_deliberation
     from .world_consequence_authoring_context import (
         WorldConsequenceAuthoringContext, validate_world_consequence_authoring_context,
     )
-
     if manifest.outcome_contract != "world-consequence.2":
         raise ValueError("world consequence evidence requires an explicit current manifest")
     state = ledger.project()
@@ -95,7 +87,6 @@ def read_world_consequence_author_evidence(
         from .completed_activity_consequence import (
             CompletedActivityConsequence, validate_completed_activity_consequence,
         )
-
         original_completion = CompletedActivityConsequence.model_validate_json(
             canonical_json(original_completion_descriptors[0])
         )
@@ -108,7 +99,6 @@ def read_world_consequence_author_evidence(
     active = manifest.active_attempt_consequence
     if active is not None:
         from .active_attempt_consequence import ActiveAttemptConsequence, validate_active_attempt_consequence
-
         original_active = ActiveAttemptConsequence.model_validate_json(
             canonical_json(original_active_descriptors[0])
         )

@@ -1,9 +1,5 @@
-"""Pinned process counts, explicitly not installation or success claims."""
 from pydantic import Field
-
 from .schema_core import FrozenModel
-
-
 _LABELS = {
     'life_ecology': '生活生态调度',
     'npc_world_appraisal': '生活事件认知',
@@ -21,8 +17,6 @@ _LABELS = {
     'media_continuation': '媒体后续处理',
     'relationship_adjustment': '关系调整',
 }
-
-
 class DashboardMechanismActivity(FrozenModel):
     key: str
     label: str
@@ -32,8 +26,6 @@ class DashboardMechanismActivity(FrozenModel):
     terminal_count: int = Field(ge=0)
     attempt_count: int = Field(ge=0)
     scope_note: str
-
-
 def mechanism_activity(projection):
     rows = []
     for kind, label in _LABELS.items():
@@ -48,8 +40,6 @@ def mechanism_activity(projection):
                         if kind == 'life_ecology' else '仅统计本类别的持久流程；未记录不等于未安装。'),
         ))
     return tuple(rows)
-
-
 ZERO_NOTES = {
     'locations': '没有独立位置状态记录；已有场景或计划地点不计入此项。',
     'resources': '没有独立资源状态记录，不能据此推断身体或精力正常。',

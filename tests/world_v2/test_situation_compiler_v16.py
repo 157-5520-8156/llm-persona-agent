@@ -1,13 +1,10 @@
 from __future__ import annotations
-
 from datetime import UTC, datetime
 import hashlib
 import inspect
 import json
-
 import pytest
 from pydantic import ValidationError
-
 from companion_daemon.world_v2.attention_authority_schemas import (
     V2AttentionOrigin,
     V2AttentionProjection,
@@ -76,21 +73,13 @@ from companion_daemon.world_v2.model_facing_context import (
     compact_chat_model_facing_context,
     compact_recovery_model_facing_context,
 )
-
-
 NOW = datetime(2026, 7, 14, 11, 30, tzinfo=UTC)
-
-
 def _hash(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
-
-
 def _json_hash(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 def _source(name: str, revision: int) -> SourceBinding:
     return SourceBinding(
         world_id="world:1",
@@ -98,8 +87,6 @@ def _source(name: str, revision: int) -> SourceBinding:
         event_ref=f"event:{name}",
         payload_hash=_hash(f"payload:{name}"),
     )
-
-
 def _goal(goal_id: str, importance: int, *, privacy: str = "private") -> BoundGoalHead:
     values = V2GoalValues(
         outcome_ref=f"outcome:{goal_id}",
@@ -130,8 +117,6 @@ def _goal(goal_id: str, importance: int, *, privacy: str = "private") -> BoundGo
         updated_at=NOW,
     )
     return BoundGoalHead(source=_source(goal_id, 4), head=head)
-
-
 def _location() -> BoundLocationHead:
     values = V2LocationValues(
         location_ref="location:studio",
@@ -157,8 +142,6 @@ def _location() -> BoundLocationHead:
         updated_at=NOW,
     )
     return BoundLocationHead(source=_source("location", 5), head=head)
-
-
 def _resource(kind: str, value: int, band: str) -> BoundResourceHead:
     values = V2ResourceValues(
         value_bp=value,
@@ -188,8 +171,6 @@ def _resource(kind: str, value: int, band: str) -> BoundResourceHead:
         updated_at=NOW,
     )
     return BoundResourceHead(source=_source(kind, 6), head=head)
-
-
 def _attention() -> BoundAttentionHead:
     values = V2AttentionValues(
         mode="available",
@@ -216,8 +197,6 @@ def _attention() -> BoundAttentionHead:
         updated_at=NOW,
     )
     return BoundAttentionHead(source=_source("attention", 7), head=head)
-
-
 def _plan(plan_id: str, importance: int, participant: str) -> BoundPlanHead:
     head = PlanStateProjection(
         plan_id=plan_id,
@@ -246,8 +225,6 @@ def _plan(plan_id: str, importance: int, participant: str) -> BoundPlanHead:
         projection_hash=projection_hash,
         head=head,
     )
-
-
 def _commitment() -> BoundCommitmentHead:
     evidence = EvidenceRef(
         ref_id="event:commitment-anchor",
@@ -312,8 +289,6 @@ def _commitment() -> BoundCommitmentHead:
         actor_ref="actor:companion",
         head=head,
     )
-
-
 def _request(
     *, goals: tuple[BoundGoalHead, ...] = (), plans: tuple[BoundPlanHead, ...] = ()
 ) -> SituationCompileRequest:
@@ -374,13 +349,10 @@ def _request(
         policy=default_situation_policy(),
         viewer_scope=default_internal_viewer_scope(),
     )
-
-
 def test_compile_is_order_invariant_source_bound_and_explicit_about_missing_heads() -> None:
     compiler = SituationCompiler()
     first = compiler.compile(_request(goals=(_goal("goal:b", 8000), _goal("goal:a", 8000))))
     second = compiler.compile(_request(goals=(_goal("goal:a", 8000), _goal("goal:b", 8000))))
-
     assert first == second
     assert first.internal is not None
     assert [item.goal_id for item in first.internal.goal_slices] == ["goal:a", "goal:b"]
@@ -394,18 +366,13 @@ def test_compile_is_order_invariant_source_bound_and_explicit_about_missing_head
     assert tuple(item.identity for item in first.internal.source_revisions) == tuple(
         sorted(item.identity for item in first.internal.source_revisions)
     )
-
-
 def test_compile_expresses_current_time_and_daypart_in_local_chronology() -> None:
     result = SituationCompiler(
         local_chronology=LocalChronology("Asia/Shanghai")
     ).compile(_request())
-
     assert result.internal is not None
     assert result.internal.logical_time.isoformat() == "2026-07-14T19:30:00+08:00"
     assert result.internal.time_segment == "evening"
-
-
 @pytest.mark.parametrize("location_state", ["available", "redacted", "unavailable"])
 @pytest.mark.parametrize(
     "compactor", [compact_chat_model_facing_context, compact_recovery_model_facing_context]
@@ -447,8 +414,6 @@ def test_compiled_location_reaches_character_without_inventing_an_activity(
         assert situation["location_slice"]["location_ref"] == "location:studio"
     else:
         assert "location:studio" not in json.dumps(snapshot["materials"])
-
-
 def test_snapshot_rejects_cross_world_future_and_wrong_actor_heads() -> None:
     base = _request().authority_snapshot
     location = _location()
@@ -471,8 +436,6 @@ def test_snapshot_rejects_cross_world_future_and_wrong_actor_heads() -> None:
         SituationAuthoritySnapshot.model_validate(
             base.model_dump(mode="python") | {"actor_ref": "actor:other"}
         )
-
-
 def test_attention_due_authority_remains_uninstalled_in_v16() -> None:
     request = _request()
     attention = request.authority_snapshot.attention
@@ -497,8 +460,6 @@ def test_attention_due_authority_remains_uninstalled_in_v16() -> None:
         SituationCompiler().compile(
             request.model_copy(update={"authority_snapshot": snapshot})
         )
-
-
 def test_viewer_projection_redacts_private_domains_without_changing_internal_identity() -> None:
     internal = SituationCompiler().compile(_request(goals=(_goal("goal:private", 9000),)))
     public_request = _request(goals=(_goal("goal:private", 9000),)).model_copy(
@@ -511,7 +472,6 @@ def test_viewer_projection_redacts_private_domains_without_changing_internal_ide
         }
     )
     public = SituationCompiler().compile(public_request)
-
     assert internal.internal is not None
     assert public.internal is None
     assert public.viewer_projection.source_internal_semantic_hash == (
@@ -527,8 +487,6 @@ def test_viewer_projection_redacts_private_domains_without_changing_internal_ide
     assert public.viewer_projection.viewer_projection_hash != (
         internal.viewer_projection.viewer_projection_hash
     )
-
-
 def test_tampered_policy_and_request_snapshot_mismatch_fail_closed() -> None:
     request = _request()
     with pytest.raises(ValidationError, match="installed Situation policy"):
@@ -541,8 +499,6 @@ def test_tampered_policy_and_request_snapshot_mismatch_fail_closed() -> None:
             **request.model_dump(exclude={"pinned_world_revision"}),
             pinned_world_revision=8,
         )
-
-
 def test_output_is_canonical_json_byte_stable() -> None:
     result = SituationCompiler().compile(_request(goals=(_goal("goal:a", 7000),)))
     one = json.dumps(result.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
@@ -554,8 +510,6 @@ def test_output_is_canonical_json_byte_stable() -> None:
         separators=(",", ":"),
     )
     assert one == two
-
-
 def test_legacy_plans_fail_closed_until_owner_authority_is_installed() -> None:
     plans = (
         _plan("plan:b", 7000, "npc:b"),
@@ -563,8 +517,6 @@ def test_legacy_plans_fail_closed_until_owner_authority_is_installed() -> None:
     )
     with pytest.raises(ValidationError, match="Plan lacks current owner authority"):
         _request(plans=plans)
-
-
 def test_expired_planned_activity_is_not_current_expression_evidence() -> None:
     expired = _plan("plan:expired", 7000, "npc:a")
     expired_head = expired.head.model_copy(
@@ -604,24 +556,19 @@ def test_expired_planned_activity_is_not_current_expression_evidence() -> None:
         plans=(expired, future),
     )
     sources = []
-
     activities, _social, relation = SituationCompiler()._activity_slices(
         snapshot, sources
     )
-
     assert [item.plan_id for item in activities] == ["plan:future"]
     assert activities[0].window_opens_at == datetime(2026, 7, 15, 10, tzinfo=UTC)
     assert relation.relation == "planned_future"
     assert [item.entity_ref for item in sources] == ["plan:future"]
-
-
 def test_tampered_cache_is_discarded_and_viewer_is_always_reprojected() -> None:
     cache = SituationCompileCache(signing_key=b"situation-test-cache-key-32-bytes!!")
     compiler = SituationCompiler(cache)
     request = _request(goals=(_goal("goal:cache", 6000),))
     expected = compiler.compile(request)
     assert expected.internal is not None
-
     internal_key = next(iter(cache._internal_values))
     corrupted = json.loads(cache._internal_values[internal_key])
     corrupted["value"]["actor_ref"] = "actor:tampered"
@@ -629,7 +576,6 @@ def test_tampered_cache_is_discarded_and_viewer_is_always_reprojected() -> None:
     repaired = compiler.compile(request)
     assert repaired == expected
     assert json.loads(cache._internal_values[internal_key])["value"]["actor_ref"] == "actor:1"
-
     public_request = request.model_copy(
         update={
             "viewer_scope": viewer_scope(
@@ -642,9 +588,6 @@ def test_tampered_cache_is_discarded_and_viewer_is_always_reprojected() -> None:
     public = compiler.compile(public_request)
     assert public.internal is None
     assert public.viewer_projection.goal_slices[0].availability == "redacted"
-
-    # A checksum is not authority: even a self-consistent, re-hashed cache
-    # value must lose against a pure recompilation of the pinned request.
     envelope = json.loads(cache._internal_values[internal_key])
     envelope["value"]["location_slice"]["location_ref"] = "location:poisoned"
     material = dict(envelope["value"])
@@ -655,8 +598,6 @@ def test_tampered_cache_is_discarded_and_viewer_is_always_reprojected() -> None:
     repaired_public = compiler.compile(public_request)
     assert repaired_public.viewer_projection.location_slice.availability == "redacted"
     assert repaired_public.viewer_projection.location_slice.location_ref is None
-
-
 def test_external_viewer_cannot_self_authorize_private_slices() -> None:
     with pytest.raises(ValidationError, match="private external"):
         viewer_scope(
@@ -664,29 +605,22 @@ def test_external_viewer_cannot_self_authorize_private_slices() -> None:
             allowed_privacy_classes=("public", "private"),
             max_items_per_collection=8,
         )
-
-
 def test_authenticated_internal_cache_hit_skips_aggregation_but_not_privacy_projection() -> None:
     class CountingCompiler(SituationCompiler):
         internal_calls = 0
         viewer_calls = 0
-
         def _compile_internal(self, request: SituationCompileRequest):
             self.internal_calls += 1
             return super()._compile_internal(request)
-
         def _project_viewer(self, internal, scope, policy):
             self.viewer_calls += 1
             return super()._project_viewer(internal, scope, policy)
-
     cache = SituationCompileCache(signing_key=b"situation-cache-hit-key-32-bytes!!!")
     compiler = CountingCompiler(cache)
     request = _request(goals=(_goal("goal:hit", 5000),))
     assert compiler.compile(request) == compiler.compile(request)
     assert compiler.internal_calls == 1
     assert compiler.viewer_calls == 2
-
-
 def test_internal_cache_is_bounded_lru() -> None:
     cache = SituationCompileCache(
         signing_key=b"situation-bounded-cache-key-32bytes", max_entries=2
@@ -695,8 +629,6 @@ def test_internal_cache_is_bounded_lru() -> None:
     for suffix in ("a", "b", "c"):
         compiler.compile(_request(goals=(_goal(f"goal:{suffix}", 5000),)))
     assert len(cache._internal_values) == 2
-
-
 def test_empty_ledger_projection_compiles_to_explicit_unavailable_constituents() -> None:
     projection = LedgerProjection(
         world_id="world:empty",
@@ -717,8 +649,6 @@ def test_empty_ledger_projection_compiles_to_explicit_unavailable_constituents()
     assert result.internal.location_slice.reason == "no_authority"
     assert result.internal.attention_slice.reason == "no_authority"
     assert all(item.reason == "no_authority" for item in result.internal.resource_slices)
-
-
 def test_projection_adapter_carries_only_consumed_event_authority_not_full_history() -> None:
     events = tuple(
         CommittedWorldEventRef(
@@ -742,13 +672,10 @@ def test_projection_adapter_carries_only_consumed_event_authority_not_full_histo
     class IndexedResolver:
         def __init__(self) -> None:
             self.index = {item.event_id: item for item in events}
-
         def resolve_committed_event_refs(self, event_ids, *, at_world_revision):
             return {item: self.index[item] for item in event_ids}
-
         def resolve_initial_world_event_ref(self, *, at_world_revision):
             return self.index["event:1"]
-
     request = request_from_ledger_projection(
         projection,
         actor_ref="actor:companion",
@@ -757,8 +684,6 @@ def test_projection_adapter_carries_only_consumed_event_authority_not_full_histo
     assert tuple(item.event_id for item in request.authority_snapshot.committed_events) == (
         "event:1",
     )
-
-
 def test_commitment_slice_is_source_bound_sorted_and_redacted_for_external_viewer() -> None:
     commitment = _commitment()
     logical = SourceBinding(
@@ -817,8 +742,6 @@ def test_commitment_slice_is_source_bound_sorted_and_redacted_for_external_viewe
         )
     )
     assert external.viewer_projection.commitment_slices[0].availability == "redacted"
-
-
 def test_viewer_budget_truncates_stable_prefix_without_changing_internal_hash() -> None:
     goals = (
         _goal("goal:a", 9000, privacy="public"),
@@ -845,8 +768,6 @@ def test_viewer_budget_truncates_stable_prefix_without_changing_internal_hash() 
         "goal_slices:budget_truncated",
         "resource_slices:budget_truncated",
     )
-
-
 def test_compiler_module_has_no_wall_clock_random_model_or_network_dependency() -> None:
     source = inspect.getsource(situation_module)
     assert "datetime.now(" not in source

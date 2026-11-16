@@ -1,12 +1,6 @@
-"""Enforcement-grade authorization for immutable read-only tool Actions."""
-
 from __future__ import annotations
-
 from datetime import datetime
-
 from .schemas import Action, LedgerProjection, ReadOnlyToolAuthorizationBinding
-
-
 TOOL_DATA_SCOPE = {
     "tool:weather": "data:location",
     "tool:web_search": "data:message_content",
@@ -18,17 +12,9 @@ TOOL_NAME_BY_TARGET = {
     "tool:calendar_read": "calendar_read",
 }
 _REQUIRED_VIEWERS = frozenset({"viewer:companion", "viewer:platform_adapter"})
-
-
 def require_read_only_tool_authorization(
     *, action: Action, projection: LedgerProjection, logical_time: datetime
 ) -> ReadOnlyToolAuthorizationBinding:
-    """Verify the exact authorization revisions before an external lookup.
-
-    This deliberately does not use the shadow evaluator: a shadow decision is
-    diagnostic only and can never release user-derived query material.
-    """
-
     if action.kind != "read_only_tool" or action.layer != "read_only_tool":
         raise ValueError("tool authorization verifier received a non-tool Action")
     binding = action.read_only_tool_authorization
@@ -37,7 +23,6 @@ def require_read_only_tool_authorization(
     required_data = TOOL_DATA_SCOPE.get(action.target)
     if required_data is None:
         raise ValueError("read-only tool Action has an unsupported target")
-
     capability = _exact(projection.capability_grants, "grant_id", binding.capability_grant_id, "tool capability")
     if capability.entity_revision != binding.capability_grant_revision:
         raise ValueError("tool capability revision is stale")
@@ -52,7 +37,6 @@ def require_read_only_tool_authorization(
         or not _active(capability.values.valid_from, capability.values.expires_at, logical_time)
     ):
         raise ValueError("tool capability is not enforcement eligible and active")
-
     consent = _exact(projection.consent_grants, "consent_id", binding.consent_id, "tool consent")
     if consent.entity_revision != binding.consent_revision:
         raise ValueError("tool consent revision is stale")
@@ -68,7 +52,6 @@ def require_read_only_tool_authorization(
         or not _active(consent.values.valid_from, consent.values.expires_at, logical_time)
     ):
         raise ValueError("tool consent is not enforcement eligible and active")
-
     privacy = _exact(projection.privacy_policies, "policy_id", binding.privacy_policy_id, "tool privacy policy")
     if privacy.entity_revision != binding.privacy_policy_revision:
         raise ValueError("tool privacy policy revision is stale")
@@ -83,17 +66,11 @@ def require_read_only_tool_authorization(
     ):
         raise ValueError("tool privacy policy is not enforcement eligible and active")
     return binding
-
-
 def _active(start: datetime, end: datetime | None, logical_time: datetime) -> bool:
     return start <= logical_time and (end is None or logical_time < end)
-
-
 def _exact(items: tuple[object, ...], attribute: str, value: str, label: str):
     matches = tuple(item for item in items if getattr(item, attribute) == value)
     if len(matches) != 1:
         raise ValueError(f"{label} is missing or ambiguous")
     return matches[0]
-
-
 __all__ = ["TOOL_DATA_SCOPE", "TOOL_NAME_BY_TARGET", "require_read_only_tool_authorization"]

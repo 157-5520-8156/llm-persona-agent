@@ -1,23 +1,11 @@
-"""Model-owned NPC ecology joined to the ordinary lived-world ledger.
-
-The host chooses only *when* a bounded consideration may run and validates
-source/permission closure.  One NPC actor model freely decides its private
-state and whether to propose an occurrence.  A separate World Author then
-adjudicates material reality.  Accepted occurrences use the normal
-WorldOccurrence -> aftermath -> Appraisal -> Affect -> Experience/Memory path.
-"""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 import hashlib
 import json
 from typing import Literal, Protocol, get_args
-
 import httpx
 from pydantic import Field, model_validator
-
 from .event_identity import domain_idempotency_key
 from .life_content_store import (
     ImmutableLifeContentStore,
@@ -74,20 +62,14 @@ from .schemas import (
     WorldEvent,
     WorldOccurrenceProjection,
 )
-
-
 _POLICY = "policy:npc-ecology.2"
 _PRIVACY_LEVELS = get_args(PrivacyClass)
-
-
 def _npc_visibility_choices(projection, npc_ref, *, outcome_floor=None):
     npc = next(item for item in projection.npcs if f"npc:{item.npc_id}" == npc_ref)
     rank = _PRIVACY_LEVELS.index(npc.privacy_class)
     if outcome_floor is not None:
         rank = max(rank, _PRIVACY_LEVELS.index(outcome_floor))
     return _PRIVACY_LEVELS[rank:]
-
-
 @dataclass(frozen=True, slots=True)
 class _ModelAttempt:
     request_json: str
@@ -101,50 +83,32 @@ class _ModelAttempt:
         "main_exception",
     ]
     failure_code: str | None = None
-
-
 class _NpcModelRunFailed(RuntimeError):
     def __init__(self, attempts: tuple[_ModelAttempt, ...], reason: str) -> None:
         super().__init__(reason)
         self.attempts = attempts
         self.reason = reason
-
-
 def _canonical(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(_canonical(value).encode()).hexdigest()
-
-
 def _provider_failure_reason(*, invalid_reason: str, failure_code: str) -> str:
-    """Keep provider availability failures distinct from invalid model output."""
-
     stem = invalid_reason.removesuffix("_invalid_after_repair")
     return f"{stem}_{failure_code}"
-
-
 def _cursor(projection: object) -> ProjectionCursor:
     return ProjectionCursor(
         world_revision=getattr(projection, "world_revision"),
         deliberation_revision=getattr(projection, "deliberation_revision"),
         ledger_sequence=getattr(projection, "ledger_sequence"),
     )
-
-
 class NpcEcologyModel(Protocol):
     model: str
-
     async def complete(
         self, messages: list[dict[str, str]], *, temperature: float = 0.2
     ) -> str: ...
-
     async def complete_json(
         self, messages: list[dict[str, str]], *, temperature: float = 0.2
     ) -> str: ...
-
-
 class NpcEcologyStimulus(FrozenModel):
     cursor: ProjectionCursor
     wake_event_ref: str = Field(min_length=1)
@@ -152,7 +116,6 @@ class NpcEcologyStimulus(FrozenModel):
     epoch_ref: str = Field(min_length=1, max_length=256)
     focus_npc_ref: str | None = Field(default=None, pattern=r"^npc:")
     focus_plan_ref: str | None = Field(default=None, min_length=1)
-
     @model_validator(mode="after")
     def refs_are_canonical(self) -> "NpcEcologyStimulus":
         if self.source_event_refs != tuple(sorted(set(self.source_event_refs))):
@@ -162,8 +125,6 @@ class NpcEcologyStimulus(FrozenModel):
         if (self.focus_npc_ref is None) != (self.focus_plan_ref is None):
             raise ValueError("NPC ecology plan focus must be complete")
         return self
-
-
 class NpcSocialWorldSnapshot(FrozenModel):
     cursor: ProjectionCursor
     logical_time: object
@@ -172,8 +133,6 @@ class NpcSocialWorldSnapshot(FrozenModel):
     available_location_refs: tuple[str, ...]
     recent_occurrence_refs: tuple[str, ...]
     civil_time: NpcCivilTime = Field(default_factory=NpcCivilTime)
-
-
 class NpcActorDecision(FrozenModel):
     decision: Literal["no_op", "propose"]
     npc_ref: str = Field(pattern=r"^npc:")
@@ -183,7 +142,6 @@ class NpcActorDecision(FrozenModel):
     relationship_to_protagonist: NpcSocialVariables
     current_goal_summaries: tuple[str, ...] = Field(default=(), max_length=4)
     proposal: NpcActorProposal | None = None
-
     @model_validator(mode="after")
     def refs_and_goals_are_canonical(self) -> "NpcActorDecision":
         if self.source_refs != tuple(sorted(set(self.source_refs))):
@@ -193,17 +151,11 @@ class NpcActorDecision(FrozenModel):
         if (self.decision == "propose") != (self.proposal is not None):
             raise ValueError("NPC proposal binding must match the actor decision")
         return self
-
-
 class NpcWorldOutcomeDraft(FrozenModel):
     text: str = Field(min_length=1, max_length=4_000)
     privacy: PrivacyClass
     user_channel_completion: Literal["none"] = "none"
-
-
 class NpcActorProposal(FrozenModel):
-    """The NPC-owned concrete intent; the World Author cannot rewrite it."""
-
     timing: Literal["now", "later"]
     premise: str = Field(min_length=1, max_length=4_000)
     participant_refs: tuple[str, ...] = Field(min_length=1, max_length=4)
@@ -213,7 +165,6 @@ class NpcActorProposal(FrozenModel):
     activity_kind: str | None = Field(default=None, min_length=1, max_length=128)
     scheduled_start_after_minutes: int | None = Field(default=None, ge=5, le=7 * 24 * 60)
     importance_bp: int | None = Field(default=None, ge=0, le=10_000)
-
     @model_validator(mode="after")
     def timing_shape_is_complete(self) -> "NpcActorProposal":
         if self.participant_refs != tuple(sorted(set(self.participant_refs))):
@@ -228,19 +179,14 @@ class NpcActorProposal(FrozenModel):
         if self.timing == "later" and any(value is None for value in future):
             raise ValueError("future NPC intent is incomplete")
         return self
-
-
 class NpcWorldDecision(FrozenModel):
     decision: Literal["no_op", "accept"]
     outcomes: tuple[NpcWorldOutcomeDraft, ...] = Field(default=(), max_length=4)
-
     @model_validator(mode="after")
     def adjudication_has_no_actor_choices(self) -> "NpcWorldDecision":
         if self.decision == "no_op" and self.outcomes:
             raise ValueError("NPC world no_op cannot smuggle outcomes")
         return self
-
-
 class NpcEcologyResult(FrozenModel):
     status: Literal[
         "no_op",
@@ -260,11 +206,7 @@ class NpcEcologyResult(FrozenModel):
     npc_ref: str | None = None
     decision_event_ref: str | None = None
     occurrence_id: str | None = None
-
-
 class NpcEcology:
-    """One source-bound public interface for NPC private and material life."""
-
     def __init__(
         self,
         *,
@@ -295,7 +237,6 @@ class NpcEcology:
         self._catalog = catalog
         self._decision_opportunity_mass_bp = int(decision_opportunity_mass_bp)
         self._weekly_actor_decision_cap = int(weekly_actor_decision_cap)
-
     def snapshot(
         self,
         cursor: ProjectionCursor,
@@ -444,16 +385,7 @@ class NpcEcology:
                 catalog_timezone_name=getattr(self._catalog, "timezone_name", None),
             ),
         )
-
     def has_due_work(self, *, projection: object) -> bool:
-        """Read whether an already-authored NPC effect is exactly due.
-
-        Ordinary ambient consideration obeys Life Ecology's recorded cadence.
-        This read-only exception covers only effect completion already present
-        in authority: a pending actor decision awaiting World adjudication or
-        an NPC-owned Plan whose committed opening time has arrived.
-        """
-
         available = self._available_actor_refs(projection)
         if not available:
             return False
@@ -487,10 +419,7 @@ class NpcEcology:
             and item.scheduled_window.opens_at <= logical_time
             for item in getattr(projection, "plans", ())
         )
-
     def has_stimulus(self, *, projection: object) -> bool:
-        """Return whether a fresh NPC-visible settlement landed since last consider."""
-
         available = self._available_actor_refs(projection)
         if not available:
             return False
@@ -508,20 +437,12 @@ class NpcEcology:
                 after=last_considered_at,
             )
         )
-
     def _available_actor_refs(self, projection: object) -> frozenset[str]:
-        """Use the same source-closed identities as actual NPC deliberation.
-
-        An inherited registry row is not a usable actor capability. Missing
-        descriptors/promotion evidence must not reserve a Life wake that NPC
-        execution would reject before considering anything.
-        """
         return frozenset(
             item.npc_ref
             for item in npc_identity_views(projection, content_store=self._store)
             if item.lifecycle_state == "active"
         )
-
     async def advance(self, stimulus: NpcEcologyStimulus) -> NpcEcologyResult:
         projection = self._ledger.project()
         if _cursor(projection) != stimulus.cursor:
@@ -628,7 +549,6 @@ class NpcEcology:
             actor_decision=actor_decision,
             identity=identity,
         )
-
     def _pending_actor_event_ref(self, projection) -> str | None:
         available = self._available_actor_refs(projection)
         candidates = sorted(
@@ -647,15 +567,11 @@ class NpcEcology:
             identity = actor_ref.removeprefix("event:npc-ecology:actor:")
             if identity == actor_ref:
                 continue
-            # Epoch snapshots can retain an old intention's pointer without
-            # its actor decision. It supplies no current execution authority;
-            # preserve the row, but never select it for recovery.
             if self._ledger.lookup_event_commit(actor_ref) is None:
                 continue
             if self._ledger.lookup_event_commit(f"event:npc-ecology:world:{identity}") is None:
                 return actor_ref
         return None
-
     @staticmethod
     def _pending_actor_npc_ref(
         *,
@@ -672,12 +588,9 @@ class NpcEcology:
             ):
                 return f"npc:{item.npc_id}"
         return None
-
     async def advance_once(
         self, *, wake_event_ref: str, trace_id: str, correlation_id: str
     ) -> NpcEcologyResult:
-        """LifeEcology adapter: merge recent events, otherwise consider ambiently."""
-
         del trace_id, correlation_id
         projection = self._ledger.project()
         wake = next(
@@ -823,11 +736,8 @@ class NpcEcology:
                 focus_plan_ref=None,
             )
         )
-
     @staticmethod
     def _unresolved_active_plan(projection) -> PlanStateProjection | None:
-        """Find a previously accepted NPC intent still missing its consequence."""
-
         occurrences = {item.trigger_ref: item for item in projection.world_occurrences}
         return next(
             (
@@ -843,7 +753,6 @@ class NpcEcology:
             ),
             None,
         )
-
     def _plan_work_consumed_wake(self, *, projection, wake_event_ref: str) -> bool:
         for plan in projection.plans:
             if not plan.plan_id.startswith("plan:npc-ecology:"):
@@ -866,10 +775,7 @@ class NpcEcology:
                 ):
                     return True
         return False
-
     async def _resolve_active_plan(self, *, projection, wake, plan) -> NpcEcologyResult:
-        # The NPC already chose this intent. Its opening was a deterministic
-        # time transition; only the World Author now owns the uncertain result.
         original_identity = plan.plan_id.removeprefix("plan:npc-ecology:")
         located = self._ledger.lookup_event_commit(
             "event:npc-ecology:plan:" + original_identity
@@ -916,17 +822,8 @@ class NpcEcology:
             stimulus=stimulus, snapshot=snapshot, wake=wake,
             actor_event_id=actor_event_ref, actor_decision=decision, identity=identity,
         )
-
     @staticmethod
     def _npc_observable_recent_event_refs(*, projection, after) -> tuple[str, ...]:
-        """Return only settled material evidence involving a registered NPC.
-
-        Protagonist Appraisal/Affect, direct observations, perceptions and
-        private life transitions are deliberately absent.  They may affect
-        the protagonist only through CharacterInterior; they are not NPC
-        knowledge or NPC scheduling stimuli.
-        """
-
         authority = {
             item.event_id: item
             for item in projection.committed_world_event_refs
@@ -953,14 +850,9 @@ class NpcEcology:
                 key=lambda ref: (authority[ref].logical_time, ref),
             )[-31:]
         )
-
     async def _actor_decide(
         self, *, stimulus: NpcEcologyStimulus, snapshot: NpcSocialWorldSnapshot
     ) -> tuple[NpcActorDecision, str, tuple[_ModelAttempt, ...]]:
-        # An NPC with a weighted table instead of a model is a prop, not an
-        # actor with its own reading of her (ADR 0010).  The Occasion cadence
-        # still owns how often an NPC gets a turn at all, and the run below is
-        # one shot plus one constrained reselect.
         prompt, payload = self._actor_request(stimulus=stimulus, snapshot=snapshot)
         return await self._run_model_with_one_reselect(
             model=self._actor_model,
@@ -974,7 +866,6 @@ class NpcEcology:
             purpose="npc_actor_decision",
             actor_ref=self._selected_npc_ref(stimulus=stimulus, snapshot=snapshot),
         )
-
     def _actor_request(self, *, stimulus, snapshot):
         selected_npc_ref = self._selected_npc_ref(stimulus=stimulus, snapshot=snapshot)
         selected_identity = next(
@@ -998,8 +889,6 @@ class NpcEcology:
             pending_impulse_summary=pending_impulse_summary,
             civil_time=snapshot.civil_time,
         )
-        # The identity view includes plans involving this NPC, not only
-        # plans authored by it. Bare IDs hid that distinction from the actor.
         npc_actor_profile["plan_context"] = [
             {"plan_ref": plan.plan_id, "owner_actor_ref": plan.owner_actor_ref,
              "status": plan.status, "participant_refs": list(plan.participant_refs),
@@ -1082,7 +971,6 @@ class NpcEcology:
             + _canonical(output_contract)
         )
         return prompt, payload
-
     async def _world_decide(
         self,
         *,
@@ -1120,10 +1008,7 @@ class NpcEcology:
             if named:
                 decision = NpcWorldDecision(decision="no_op")
         return decision, raw, attempts
-
     async def _review_completed_user_channel_act(self, decision: NpcWorldDecision) -> bool:
-        """Ask the focused critic whether any NPC outcome narrates a completed send."""
-
         from .life_development_source_closure import (
             LifeDevelopmentSourceClosureError,
             life_development_novel_origin_correction_message,
@@ -1131,7 +1016,6 @@ class NpcEcology:
             parse_life_development_novel_origin_review,
             possibility_draft_from_outcome_texts,
         )
-
         texts = tuple(item.text for item in decision.outcomes)
         draft, manifest = possibility_draft_from_outcome_texts(
             texts=texts,
@@ -1166,7 +1050,6 @@ class NpcEcology:
             "completed_user_channel_act" in item.violation_kinds
             for item in review.unsupported_outcome_prerequisites
         )
-
     def _world_request(self, *, stimulus, snapshot, actor_decision):
         proposal = actor_decision.proposal
         participant_refs = (
@@ -1215,7 +1098,6 @@ class NpcEcology:
             "only the JSON wire, not the adjudication: " + _canonical(output_contract)
         )
         return prompt, payload
-
     async def _run_model_with_one_reselect(
         self,
         *,
@@ -1344,7 +1226,6 @@ class NpcEcology:
             failure_code="corrective_invalid",
         )
         raise _NpcModelRunFailed(tuple(attempts), failure_reason)
-
     def _validate_actor_decision(self, decision, *, stimulus, snapshot) -> str | None:
         if decision.npc_ref != self._selected_npc_ref(stimulus=stimulus, snapshot=snapshot):
             return "npc_ecology.npc_actor_scope_changed"
@@ -1379,10 +1260,7 @@ class NpcEcology:
         if stimulus.focus_plan_ref is not None and proposal.timing != "now":
             return "npc_ecology.due_plan_cannot_schedule_another_plan"
         return None
-
     def _selected_npc_ref(self, *, stimulus, snapshot) -> str:
-        """Choose whose opportunity this is without choosing what they do."""
-
         available = tuple(
             item.npc_ref
             for item in snapshot.identities
@@ -1406,7 +1284,6 @@ class NpcEcology:
             16,
         ) % len(available)
         return available[offset]
-
     def _selected_npc_ref_from_projection(
         self,
         *,
@@ -1414,8 +1291,6 @@ class NpcEcology:
         projection: object,
         preferred_npc_ref: str | None = None,
     ) -> str:
-        """Select one active actor before compiling its source-closed capsule."""
-
         available = tuple(
             sorted(
                 f"npc:{item.npc_id}"
@@ -1442,7 +1317,6 @@ class NpcEcology:
             16,
         ) % len(available)
         return available[offset]
-
     def _actor_context_event_refs(self, *, stimulus, snapshot, npc_ref: str) -> tuple[str, ...]:
         selected = next(item for item in snapshot.identities if item.npc_ref == npc_ref)
         committed = {
@@ -1460,12 +1334,9 @@ class NpcEcology:
                 & committed
             )
         )
-        # Both displayed time fields must retain their provenance within the
-        # existing input/effect source budget; do not raise that budget.
         time_refs = set(snapshot.civil_time.source_refs) & committed
         other_refs = tuple(ref for ref in refs if ref not in time_refs)
         return tuple(sorted((*time_refs, *other_refs[-(32 - len(time_refs)) :])))
-
     def _model_audit_events(
         self, *, role: Literal["actor", "world"], attempts, stimulus, wake, npc_ref
     ) -> tuple[WorldEvent, ...]:
@@ -1629,7 +1500,6 @@ class NpcEcology:
                 )
             )
         return tuple(result)
-
     def _commit_model_audits(self, *, role, attempts, stimulus, wake, npc_ref) -> None:
         projection = self._ledger.project()
         events = self._model_audit_events(
@@ -1647,7 +1517,6 @@ class NpcEcology:
             commit_id="commit:npc-ecology:model-failure:"
             + _digest([item.event_id for item in events]),
         )
-
     def _record_actor_state(
         self, *, projection, wake, stimulus, decision, raw: str, event_id: str
     ) -> bool:
@@ -1817,7 +1686,6 @@ class NpcEcology:
                 return False
             raise
         return True
-
     async def _materialize(
         self, *, stimulus, snapshot, wake, actor_event_id, actor_decision, identity
     ) -> NpcEcologyResult:
@@ -1873,8 +1741,6 @@ class NpcEcology:
                 npc_ref=actor_decision.npc_ref,
             )
             if stimulus.focus_plan_ref is not None and world_decision.decision != "accept":
-                # A rejected candidate is not the permanent outcome of an
-                # accepted activity. Keep the plan open for technical retry.
                 return NpcEcologyResult(
                     status="technical_failure",
                     reason_code="npc_ecology.active_plan_outcomes_rejected",
@@ -2001,7 +1867,6 @@ class NpcEcology:
             decision_event_ref=actor_event_id,
             occurrence_id=occurrence_id,
         )
-
     def _validate_world_decision(self, decision, *, stimulus, snapshot, actor_decision):
         proposal = actor_decision.proposal
         allowed = _npc_visibility_choices(
@@ -2023,7 +1888,6 @@ class NpcEcology:
         if proposal.timing == "later" and decision.outcomes:
             return "npc_ecology.world_plan_cannot_prejudge_outcomes"
         return None
-
     def _complete_settled_npc_plan(self, *, projection, wake):
         for plan in projection.plans:
             if (
@@ -2059,7 +1923,6 @@ class NpcEcology:
             )
             return plan
         return None
-
     def _transition_npc_plan(
         self, *, wake, plan_id, target: Literal["start", "complete"], reason_event_ref, identity
     ) -> None:
@@ -2098,7 +1961,6 @@ class NpcEcology:
             expected_cursor=_cursor(projection),
             commit_id=f"commit:npc-ecology:plan:{target}:" + identity,
         )
-
     def _commit_plan(
         self,
         *,
@@ -2157,7 +2019,6 @@ class NpcEcology:
             expected_cursor=_cursor(projection),
             commit_id="commit:npc-ecology:plan:" + identity,
         )
-
     def _commit_occurrence(
         self,
         *,
@@ -2179,8 +2040,6 @@ class NpcEcology:
                 or plan.authority_origin is None
             ):
                 raise ValueError("NPC consequence requires an accepted activity start")
-            # A delayed worker observes an already-started activity. Recovery
-            # must not move the NPC's life forward by the worker's downtime.
             opens_at = plan.last_transitioned_at
             evidence_refs += (self._evidence(projection, plan.authority_origin.accepted_event_ref),)
         candidates = tuple(
@@ -2192,9 +2051,6 @@ class NpcEcology:
                 privacy_class=item.privacy,
                 content_ref=f"content:npc-ecology:candidate:{identity}:{index}",
                 text=item.text,
-                # These branches describe what the World Author says may
-                # objectively happen to the NPC.  They are not choices owned
-                # by the protagonist (who may not even be present).
                 causal_authority="world_contingency",
             )
             for index, item in enumerate(world_decision.outcomes, start=1)
@@ -2232,7 +2088,6 @@ class NpcEcology:
                 correlation_id="correlation:npc-ecology:" + identity,
             )
         )
-
     def _activate(
         self, *, wake, occurrence_id: str, identity: str,
         activated_at: datetime | None = None,
@@ -2275,7 +2130,6 @@ class NpcEcology:
             expected_cursor=_cursor(projection),
             commit_id="commit:npc-ecology:activate:" + identity,
         )
-
     @staticmethod
     def _evidence(projection, ref: str) -> EvidenceRef:
         authority = next(
@@ -2293,7 +2147,6 @@ class NpcEcology:
             source_world_revision=authority.world_revision,
             immutable_hash=authority.payload_hash,
         )
-
     def _event(self, *, event_id, event_type, payload, logical_time, actor, causation_id):
         return WorldEvent.from_payload(
             schema_version="world-v2.1",
@@ -2315,12 +2168,9 @@ class NpcEcology:
             or "npc-ecology:" + _digest(event_id),
             payload=payload,
         )
-
     @staticmethod
     def _model_id(model: object) -> str:
         return str(getattr(model, "model", "")).strip() or type(model).__name__
-
-
 __all__ = [
     "NpcActorDecision",
     "NpcEcology",

@@ -1,11 +1,8 @@
 from __future__ import annotations
-
 from datetime import UTC, datetime, timedelta, timezone
 import json
 from types import SimpleNamespace
-
 import pytest
-
 from companion_daemon.world_v2.accepted_ledger_batch import AcceptedLedgerBatchIssuer
 from companion_daemon.world_v2.affect_acceptance_runtime import AffectAcceptanceRuntime
 from companion_daemon.world_v2.affect_proposal_compiler import AffectProposalCompiler
@@ -97,12 +94,8 @@ from test_life_projection import (
     seed_through_proposal,
     settlement_batch,
 )
-
-
 NOW = datetime(2026, 8, 4, 18, 0, tzinfo=UTC)
 SOURCE_REF = "occurrence-settled"
-
-
 def test_causal_opportunity_identity_is_canonical_and_actor_bound() -> None:
     first = CausalOpportunityIdentity(
         world_id=WORLD_ID,
@@ -113,7 +106,6 @@ def test_causal_opportunity_identity_is_canonical_and_actor_bound() -> None:
     )
     replay = first.model_copy()
     other_actor = first.model_copy(update={"actor_ref": "actor:other"})
-
     assert first.opportunity_ref == replay.opportunity_ref
     assert first.opportunity_ref != other_actor.opportunity_ref
     with pytest.raises(ValueError, match="canonicalized"):
@@ -124,8 +116,6 @@ def test_causal_opportunity_identity_is_canonical_and_actor_bound() -> None:
             source_refs=("source:b", "source:a"),
             epoch="epoch:1",
         )
-
-
 def test_causal_opportunity_merge_preserves_the_complete_source_set() -> None:
     first = CausalOpportunityIdentity(
         world_id=WORLD_ID,
@@ -135,9 +125,7 @@ def test_causal_opportunity_merge_preserves_the_complete_source_set() -> None:
         epoch="epoch:1",
     )
     second = first.model_copy(update={"source_refs": ("source:b",)})
-
     merged = first.merge(second)
-
     assert merged.source_refs == ("source:a", "source:b")
     assert merged.epoch == "epoch:1"
     assert merged.opportunity_ref not in {first.opportunity_ref, second.opportunity_ref}
@@ -145,8 +133,6 @@ def test_causal_opportunity_merge_preserves_the_complete_source_set() -> None:
         first.merge(first.model_copy(update={"actor_ref": "actor:other"}))
     with pytest.raises(ValueError, match="same epoch"):
         first.merge(first.model_copy(update={"epoch": "epoch:2"}))
-
-
 def test_shared_causal_opportunity_runtime_routes_sources_deterministically() -> None:
     policy = CausalOpportunityPolicy(merge_window_seconds=300, expiry_seconds=900)
     runtime = CausalOpportunityRuntime(
@@ -180,9 +166,7 @@ def test_shared_causal_opportunity_runtime_routes_sources_deterministically() ->
             policy=policy,
         ),
     )
-
     groups = runtime.group_sources(sources)
-
     assert tuple(item.source_ref for item in groups[0]) == ("source:a", "source:b")
     assert tuple(item.source_ref for item in groups[1]) == ("source:c",)
     assert groups == runtime.group_sources(tuple(reversed(sources)))
@@ -192,8 +176,6 @@ def test_shared_causal_opportunity_runtime_routes_sources_deterministically() ->
     assert identity.purpose == "world_stimulus_appraisal"
     assert not runtime.is_expired(groups[0], at=NOW + timedelta(seconds=899))
     assert runtime.is_expired(groups[0], at=NOW + timedelta(seconds=900))
-
-
 def test_causal_opportunity_does_not_merge_independent_correlations_in_one_window() -> None:
     policy = CausalOpportunityPolicy(merge_window_seconds=300, expiry_seconds=900)
     runtime = CausalOpportunityRuntime(
@@ -212,21 +194,16 @@ def test_causal_opportunity_does_not_merge_independent_correlations_in_one_windo
         )
         for index in range(2)
     )
-
     groups = runtime.group_sources(sources)
-
     assert tuple(tuple(item.source_ref for item in group) for group in groups) == (
         ("source:0",),
         ("source:1",),
     )
-
-
 def test_causal_opportunity_window_expiry_is_explicit_and_clock_only_is_not_an_epoch() -> None:
     window = CausalOpportunityWindow(
         due_at=datetime(2026, 8, 4, 18, 0, tzinfo=UTC),
         expires_at=datetime(2026, 8, 4, 19, 0, tzinfo=UTC),
     )
-
     assert not window.is_expired(datetime(2026, 8, 4, 18, 59, tzinfo=UTC))
     assert window.is_expired(datetime(2026, 8, 4, 19, 0, tzinfo=UTC))
     identity = CausalOpportunityIdentity(
@@ -237,8 +214,6 @@ def test_causal_opportunity_window_expiry_is_explicit_and_clock_only_is_not_an_e
         epoch=SOURCE_REF,
     )
     assert identity.model_copy().epoch == SOURCE_REF
-
-
 def test_causal_opportunity_policy_is_restart_readable_and_identity_bound() -> None:
     policy = CausalOpportunityPolicy(merge_window_seconds=240, expiry_seconds=900)
     identity = CausalOpportunityIdentity.from_source_refs(
@@ -249,7 +224,6 @@ def test_causal_opportunity_policy_is_restart_readable_and_identity_bound() -> N
         epoch=SOURCE_REF,
         policy=policy,
     )
-
     restarted_policy = causal_opportunity_policy_from_attempt_id(
         "attempt:test:policy=" + policy.policy_ref
     )
@@ -261,15 +235,12 @@ def test_causal_opportunity_policy_is_restart_readable_and_identity_bound() -> N
         epoch=SOURCE_REF,
         policy=CausalOpportunityPolicy(merge_window_seconds=240, expiry_seconds=901),
     )
-
     assert restarted_policy == policy
     assert identity.policy_version == policy.policy_version
     assert identity.policy_ref == policy.policy_ref
     assert identity.opportunity_ref == changed_policy_identity.opportunity_ref
     with pytest.raises(ValueError, match="same policy"):
         identity.merge(changed_policy_identity)
-
-
 @pytest.mark.asyncio
 async def test_claimed_policy_survives_restart_and_new_policy_fails_closed() -> None:
     old_policy = CausalOpportunityPolicy(merge_window_seconds=240, expiry_seconds=900)
@@ -286,8 +257,6 @@ async def test_claimed_policy_survives_restart_and_new_policy_fails_closed() -> 
         merge_window_seconds=old_policy.merge_window_seconds,
         expiry_seconds=old_policy.expiry_seconds,
     )
-
-    # Claim one durable process under the old policy.
     process = next(
         item
         for item in ledger.project().trigger_processes
@@ -308,7 +277,6 @@ async def test_claimed_policy_survives_restart_and_new_policy_fails_closed() -> 
     )
     assert claimed is not None
     assert causal_opportunity_policy_from_attempt_id(claimed.claim_lease.attempt_id) == old_policy
-
     restarted, _ledger, _projection = _runtime_for_ledger(
         ledger=ledger,
         issuer=issuer,
@@ -328,7 +296,6 @@ async def test_claimed_policy_survives_restart_and_new_policy_fails_closed() -> 
         epoch=SOURCE_REF,
         policy=CausalOpportunityPolicy(merge_window_seconds=240, expiry_seconds=901),
     )
-
     assert batch.identity.opportunity_policy == old_policy
     assert batch.identity.opportunity_ref == new_policy_identity.opportunity_ref
     assert restarted._opportunity_is_expired(  # noqa: SLF001 - policy seam
@@ -336,8 +303,6 @@ async def test_claimed_policy_survives_restart_and_new_policy_fails_closed() -> 
         at=source_event.logical_time + timedelta(seconds=900),
         policy=batch.identity.opportunity_policy,
     )
-
-
 class _Projection:
     def __init__(
         self,
@@ -348,11 +313,9 @@ class _Projection:
         self.source_ref = source_ref
         self._source_refs = source_refs
         self.subjects = []
-
     @property
     def source_refs(self) -> tuple[str, ...]:
         return self._source_refs or (self.source_ref,)
-
     async def project(self, *, subject):  # type: ignore[no-untyped-def]
         self.subjects.append(subject)
         return {
@@ -379,12 +342,9 @@ class _Projection:
                 for name in FACET_NAMES
             },
         }
-
-
 class _RoleModel:
     model = "fixture-character-author"
     supports_required_tool_choice = True
-
     def __init__(
         self,
         *,
@@ -407,7 +367,6 @@ class _RoleModel:
         self.experience_transition = experience_transition
         self.calls = 0
         self.messages: list[list[dict[str, str]]] = []
-
     async def complete(self, messages, *, temperature=0.8):  # type: ignore[no-untyped-def]
         del temperature
         self.calls += 1
@@ -493,7 +452,6 @@ class _RoleModel:
             },
             ensure_ascii=False,
         )
-
     async def complete_json(
         self,
         messages,
@@ -508,8 +466,6 @@ class _RoleModel:
             "function": {"name": "character_role_world_stimulus_appraisal_v8"},
         }
         return await self.complete(messages, temperature=temperature)
-
-
 def _runtime_for_ledger(
     *,
     ledger,
@@ -578,8 +534,6 @@ def _runtime_for_ledger(
         ),
     )
     return runtime, ledger, projection
-
-
 def _runtime(*, model: _RoleModel, worker_wrapper=None):  # type: ignore[no-untyped-def]
     issuer = AcceptedLedgerBatchIssuer()
     ledger = WorldLedger.in_memory(world_id=WORLD_ID, accepted_batch_issuer=issuer)
@@ -593,8 +547,6 @@ def _runtime(*, model: _RoleModel, worker_wrapper=None):  # type: ignore[no-unty
         companion_actor_ref="actor:companion",
         worker_wrapper=worker_wrapper,
     )
-
-
 def _seed_active_aspiration(ledger) -> AspirationProjection:  # type: ignore[no-untyped-def]
     projection = ledger.project()
     logical_time = projection.logical_time
@@ -662,21 +614,16 @@ def _seed_active_aspiration(ledger) -> AspirationProjection:  # type: ignore[no-
         ],
     )
     return aspiration
-
-
 class _CrashOnceWorker:
     def __init__(self, delegate: ImmediateEmotionProposalWorker) -> None:
         self._delegate = delegate
         self.ledger = delegate.ledger
         self.calls = 0
-
     def process(self, **kwargs):  # type: ignore[no-untyped-def]
         self.calls += 1
         if self.calls == 1:
             raise RuntimeError("simulated crash after durable author audit")
         return self._delegate.process(**kwargs)
-
-
 class _CrashAfterAppraisalWorker:
     def __init__(
         self,
@@ -688,7 +635,6 @@ class _CrashAfterAppraisalWorker:
         self.ledger = delegate.ledger
         self._crash_calls = crash_calls
         self.calls = 0
-
     def process(self, **kwargs):  # type: ignore[no-untyped-def]
         self.calls += 1
         if self.calls in self._crash_calls:
@@ -710,20 +656,15 @@ class _CrashAfterAppraisalWorker:
                 )
             raise RuntimeError("simulated crash after Appraisal acceptance")
         return self._delegate.process(**kwargs)
-
-
 class _CrashOnceRelationshipAcceptance(RelationshipAcceptanceRuntime):
     def __init__(self, **kwargs):  # type: ignore[no-untyped-def]
         super().__init__(**kwargs)
         self.calls = 0
-
     def accept_runtime_owned(self, **kwargs):  # type: ignore[no-untyped-def]
         self.calls += 1
         if self.calls == 1:
             raise RuntimeError("simulated crash before relationship acceptance")
         return super().accept_runtime_owned(**kwargs)
-
-
 def _cursor_for(ledger) -> ProjectionCursor:  # type: ignore[no-untyped-def]
     projection = ledger.project()
     return ProjectionCursor(
@@ -731,8 +672,6 @@ def _cursor_for(ledger) -> ProjectionCursor:  # type: ignore[no-untyped-def]
         deliberation_revision=projection.deliberation_revision,
         ledger_sequence=projection.ledger_sequence,
     )
-
-
 def _relationship_event(
     ledger,
     *,
@@ -764,8 +703,6 @@ def _relationship_event(
         idempotency_key=identity,
         payload=payload,
     )
-
-
 async def _seed_relationship_state(
     *,
     ledger,
@@ -915,15 +852,11 @@ async def _seed_relationship_state(
     ).drain_one()
     assert adjustment.work_status == "accepted"
     assert ledger.project().relationship_states[0].subject_ref == subject_ref
-
-
 @pytest.mark.asyncio
 async def test_settled_world_change_crosses_one_eight_facet_character_interior_turn() -> None:
     model = _RoleModel(decision="activate", include_affect=True)
     runtime, ledger, projection = _runtime(model=model)
-
     result = await runtime.drain_one()
-
     assert result.work_status == "accepted"
     assert model.calls == 1
     assert projection.subjects[0].purpose == "world_stimulus_appraisal"
@@ -944,24 +877,19 @@ async def test_settled_world_change_crosses_one_eight_facet_character_interior_t
         and item.state != "terminal"
         for item in ledger.project().trigger_processes
     )
-
-
 @pytest.mark.asyncio
 async def test_source_bound_opportunity_advance_and_health_are_one_causal_view() -> None:
     model = _RoleModel(decision="no_change")
     runtime, ledger, _projection = _runtime(model=model)
-
     unrelated = await runtime.advance_once("event:unrelated-accepted-change")
     assert unrelated.status == "idle"
     assert model.calls == 0
-
     result = await runtime.advance_once(SOURCE_REF)
     assert result.work_status == "no_change"
     assert result.opportunity_ref is not None
     assert result.source_refs == (SOURCE_REF,)
     assert result.epoch == SOURCE_REF
     assert result.contract_version == "causal-opportunity.1"
-
     health = runtime.health_snapshot(WORLD_ID)
     assert health.world_id == WORLD_ID
     assert health.actor_ref == "actor:companion"
@@ -972,7 +900,6 @@ async def test_source_bound_opportunity_advance_and_health_are_one_causal_view()
     assert health.open_count == 0
     assert health.claimed_count == 0
     assert ledger.project().trigger_processes
-
     model_audit = next(
         item
         for item in ledger.project().model_result_audits
@@ -997,21 +924,15 @@ async def test_source_bound_opportunity_advance_and_health_are_one_causal_view()
     assert audit_json["character_interior_lineage"]["causal_policy_ref"] == (
         "causal-opportunity-policy.1:merge=300:expiry=604800"
     )
-
     replay = await runtime.advance_once(SOURCE_REF)
     assert replay.status == "idle"
     assert model.calls == 1
     assert runtime.health_snapshot(WORLD_ID).opportunity_count == 1
-
-
 @pytest.mark.asyncio
 async def test_source_bound_opportunity_rejects_a_different_actor() -> None:
     runtime, _ledger, _projection = _runtime(model=_RoleModel(decision="no_change"))
-
     with pytest.raises(ValueError, match="actor"):
         await runtime.advance_once(SOURCE_REF, actor_ref="actor:other")
-
-
 @pytest.mark.asyncio
 async def test_expired_opportunity_is_terminal_and_distinct_from_character_no_change() -> None:
     model = _RoleModel(decision="no_change")
@@ -1037,9 +958,7 @@ async def test_expired_opportunity_is_terminal_and_distinct_from_character_no_ch
             )
         ],
     )
-
     result = await runtime.advance_once(SOURCE_REF)
-
     assert result.work_status == "expired"
     assert model.calls == 0
     health = runtime.health_snapshot(WORLD_ID)
@@ -1049,8 +968,6 @@ async def test_expired_opportunity_is_terminal_and_distinct_from_character_no_ch
     assert health.claimed_count == 0
     assert ledger.rebuild() == ledger.project()
     assert (await runtime.advance_once(SOURCE_REF)).status == "idle"
-
-
 @pytest.mark.asyncio
 async def test_open_world_stimulus_processes_merge_before_the_character_turn_and_health() -> None:
     runtime, ledger, _projection = _runtime(model=_RoleModel(decision="no_change"))
@@ -1083,14 +1000,11 @@ async def test_open_world_stimulus_processes_merge_before_the_character_turn_and
         ledger_sequence=real_projection.ledger_sequence,
     )
     source_events = {SOURCE_REF: first_event[0], "occurrence-settled-2": second_event}
-
     async def source_event(process, *, cursor):  # type: ignore[no-untyped-def]
         del cursor
         return source_events[process.source_evidence_ref]
-
     runtime._source_event = source_event  # type: ignore[method-assign]  # noqa: SLF001
     runtime._health_source_event = lambda ref: source_events.get(ref)  # type: ignore[method-assign]  # noqa: SLF001
-
     batch = await runtime._opportunity_batch(  # noqa: SLF001 - seam test
         process=first,
         projection=fake_projection,
@@ -1099,7 +1013,6 @@ async def test_open_world_stimulus_processes_merge_before_the_character_turn_and
         projection=fake_projection,
         processes=(first, second),
     )
-
     assert tuple(item.trigger_id for item in batch.processes) == (
         first.trigger_id,
         second.trigger_id,
@@ -1107,7 +1020,6 @@ async def test_open_world_stimulus_processes_merge_before_the_character_turn_and
     assert batch.identity.source_refs == (SOURCE_REF, "occurrence-settled-2")
     assert len({item.opportunity_ref for item in identities.values()}) == 1
     assert next(iter(identities.values())).source_refs == batch.identity.source_refs
-
     third_ref = "occurrence-settled-3"
     third = first.model_copy(
         update={
@@ -1139,15 +1051,12 @@ async def test_open_world_stimulus_processes_merge_before_the_character_turn_and
         projection=separated_projection,
         processes=(first, second, third),
     )
-
     assert tuple(item.trigger_id for item in separated_batch.processes) == (third.trigger_id,)
     assert separated_batch.identity.source_refs == (third_ref,)
     assert separated_batch.identity.epoch == third_ref
     assert separated_batch.identity.opportunity_ref != batch.identity.opportunity_ref
     assert len({item.opportunity_ref for item in separated_identities.values()}) == 2
     assert separated_identities[third.trigger_id].source_refs == (third_ref,)
-
-
 def test_health_keeps_one_identity_for_merged_terminal_outcome() -> None:
     runtime, ledger, _projection = _runtime(model=_RoleModel(decision="no_change"))
     first = next(
@@ -1191,16 +1100,12 @@ def test_health_keeps_one_identity_for_merged_terminal_outcome() -> None:
         deliberation_revision=ledger.project().deliberation_revision,
         ledger_sequence=ledger.project().ledger_sequence,
     )
-
     identities = runtime._health_opportunity_identities(  # noqa: SLF001 - seam test
         projection=projection,
         processes=(first, second),
     )
-
     assert len({item.opportunity_ref for item in identities.values()}) == 1
     assert next(iter(identities.values())).source_refs == (SOURCE_REF, second_ref)
-
-
 @pytest.mark.asyncio
 async def test_drain_and_health_share_deterministic_chain_grouping() -> None:
     runtime, ledger, _projection = _runtime(model=_RoleModel(decision="no_change"))
@@ -1235,14 +1140,11 @@ async def test_drain_and_health_share_deterministic_chain_grouping() -> None:
             }
         )
     real_projection = ledger.project()
-
     async def source_event(process, *, cursor):  # type: ignore[no-untyped-def]
         del cursor
         return source_events[process.source_evidence_ref]
-
     runtime._source_event = source_event  # type: ignore[method-assign]  # noqa: SLF001
     runtime._health_source_event = lambda ref: source_events.get(ref)  # type: ignore[method-assign]  # noqa: SLF001
-
     def projection_in(order):  # type: ignore[no-untyped-def]
         return SimpleNamespace(
             trigger_processes=tuple(processes[index] for index in order),
@@ -1251,7 +1153,6 @@ async def test_drain_and_health_share_deterministic_chain_grouping() -> None:
             deliberation_revision=real_projection.deliberation_revision,
             ledger_sequence=real_projection.ledger_sequence,
         )
-
     expected_groups = ((SOURCE_REF, "occurrence-settled-2"), ("occurrence-settled-3",))
     for order in ((0, 1, 2), (2, 1, 0)):
         projected = projection_in(order)
@@ -1263,13 +1164,10 @@ async def test_drain_and_health_share_deterministic_chain_grouping() -> None:
             projection=projected,
             processes=projected.trigger_processes,
         )
-
         assert batch.identity.source_refs == expected_groups[0]
         assert identities[processes[0].trigger_id].source_refs == expected_groups[0]
         assert identities[processes[1].trigger_id].source_refs == expected_groups[0]
         assert identities[processes[2].trigger_id].source_refs == expected_groups[1]
-
-
 @pytest.mark.asyncio
 async def test_merged_opportunity_replay_finds_a_durable_audit_from_any_source_ref() -> None:
     runtime, ledger, _projection = _runtime(model=_RoleModel(decision="no_change"))
@@ -1315,11 +1213,8 @@ async def test_merged_opportunity_replay_finds_a_durable_audit_from_any_source_r
         identity=merged_identity,
         source_ref="occurrence-settled-2",
     )
-
     assert audit is not None
     assert audit.proposal_id.startswith("proposal:character-interior-world-stimulus:")
-
-
 def _replay_projection_with_causal_lineage(ledger, identity):  # type: ignore[no-untyped-def]
     projection = ledger.project()
     model_audit = next(
@@ -1351,8 +1246,6 @@ def _replay_projection_with_causal_lineage(ledger, identity):  # type: ignore[no
         ),
         proposal_audits=projection.proposal_audits,
     )
-
-
 @pytest.mark.asyncio
 async def test_terminal_recovery_audit_work_grows_linearly_with_history(monkeypatch) -> None:
     runtime, ledger, _projection = _runtime(model=_RoleModel(decision="no_change"))
@@ -1361,17 +1254,13 @@ async def test_terminal_recovery_audit_work_grows_linearly_with_history(monkeypa
     terminal = next(p for p in projection.trigger_processes if p.state == "terminal")
     real_reader = runtime._audited_opportunity_identity  # noqa: SLF001
     reads = 0
-
     def counted(audit):
         nonlocal reads
         reads += 1
         return real_reader(audit)
-
     monkeypatch.setattr(runtime, "_audited_opportunity_identity", counted)
     counts = []
     for size in (16, 64):
-        # Old identity-less failures remain unresolvable. Their existence must
-        # not make every settled source re-scan the entire audit history.
         history = SimpleNamespace(
             trigger_processes=tuple(terminal.model_copy(update={
                 "trigger_id": f"historical:{n}", "source_evidence_ref": f"source:{n}",
@@ -1387,8 +1276,6 @@ async def test_terminal_recovery_audit_work_grows_linearly_with_history(monkeypa
         assert runtime._next_process(history) is None  # noqa: SLF001 - production recovery seam
         counts.append(reads)
     assert counts[1] <= counts[0] * 5, counts
-
-
 @pytest.mark.asyncio
 async def test_existing_audit_reuses_only_exact_or_provable_merged_identity() -> None:
     runtime, ledger, _projection = _runtime(model=_RoleModel(decision="no_change"))
@@ -1401,7 +1288,6 @@ async def test_existing_audit_reuses_only_exact_or_provable_merged_identity() ->
         epoch=SOURCE_REF,
     )
     replay_projection = _replay_projection_with_causal_lineage(ledger, merged)
-
     exact = runtime._existing_audit_for_opportunity(  # noqa: SLF001 - replay seam
         replay_projection,
         identity=merged,
@@ -1437,7 +1323,6 @@ async def test_existing_audit_reuses_only_exact_or_provable_merged_identity() ->
         identity=merged.model_copy(update={"source_refs": (SOURCE_REF, "source:c")}),
         source_ref=SOURCE_REF,
     )
-
     assert exact is not None
     assert subset is not None
     assert different_epoch is None
@@ -1445,15 +1330,11 @@ async def test_existing_audit_reuses_only_exact_or_provable_merged_identity() ->
     assert different_purpose is None
     assert different_contract is None
     assert unrelated_overlap is None
-
-
 @pytest.mark.asyncio
 async def test_model_no_change_is_durable_and_completes_the_exact_trigger() -> None:
     model = _RoleModel(decision="no_change")
     runtime, ledger, _projection = _runtime(model=model)
-
     result = await runtime.drain_one()
-
     assert result.work_status == "no_change"
     assert model.calls == 1
     assert not ledger.project().appraisals
@@ -1467,26 +1348,18 @@ async def test_model_no_change_is_durable_and_completes_the_exact_trigger() -> N
         item.trigger_ref == SOURCE_REF
         for item in ledger.project().proposal_audits
     )
-
-
 @pytest.mark.asyncio
 async def test_model_no_change_without_a_proposal_is_still_character_no_change(
     monkeypatch,
 ) -> None:  # type: ignore[no-untyped-def]
     runtime, ledger, _projection = _runtime(model=_RoleModel(decision="no_change"))
-
     async def no_change_without_proposal(_stimulus):  # type: ignore[no-untyped-def]
         return SimpleNamespace(status="model_no_change", proposal_refs=())
-
     monkeypatch.setattr(runtime._interior, "experience", no_change_without_proposal)  # noqa: SLF001
-
     result = await runtime.drain_one()
-
     assert result.work_status == "no_change"
     assert runtime.health_snapshot(WORLD_ID).no_change_count == 1
     assert ledger.project().trigger_processes[-1].state == "terminal"
-
-
 @pytest.mark.asyncio
 async def test_same_world_stimulus_inner_turn_can_plant_a_free_source_bound_aspiration() -> None:
     model = _RoleModel(
@@ -1503,9 +1376,7 @@ async def test_same_world_stimulus_inner_turn_can_plant_a_free_source_bound_aspi
         },
     )
     runtime, ledger, _projection = _runtime(model=model)
-
     result = await runtime.drain_one()
-
     assert result.work_status == "accepted"
     assert model.calls == 1
     assert ledger.project().appraisals == ()
@@ -1518,8 +1389,6 @@ async def test_same_world_stimulus_inner_turn_can_plant_a_free_source_bound_aspi
     assert aspiration.source_event_ref == SOURCE_REF
     assert (await runtime.drain_one()).status == "idle"
     assert ledger.rebuild() == ledger.project()
-
-
 @pytest.mark.asyncio
 async def test_aspiration_transition_cannot_cite_material_outside_the_pinned_capability() -> None:
     model = _RoleModel(
@@ -1536,14 +1405,10 @@ async def test_aspiration_transition_cannot_cite_material_outside_the_pinned_cap
         },
     )
     runtime, ledger, _projection = _runtime(model=model)
-
     result = await runtime.drain_one()
-
     assert result.work_status == "technical_failure"
     assert model.calls == 2
     assert ledger.project().aspirations == ()
-
-
 @pytest.mark.asyncio
 async def test_same_world_stimulus_inner_turn_can_revise_direction_and_inner_conflict() -> None:
     issuer = AcceptedLedgerBatchIssuer()
@@ -1571,9 +1436,7 @@ async def test_same_world_stimulus_inner_turn_can_revise_direction_and_inner_con
         source_ref=SOURCE_REF,
         companion_actor_ref="actor:companion",
     )
-
     result = await runtime.drain_one()
-
     assert result.work_status == "accepted"
     revised = ledger.project().aspirations[0]
     assert revised.entity_revision == 2
@@ -1581,8 +1444,6 @@ async def test_same_world_stimulus_inner_turn_can_revise_direction_and_inner_con
     assert revised.tension_summary == "兴趣没有消失，只是不想把兴趣变成新的负担。"
     assert revised.revision_event_ref is not None
     assert ledger.rebuild() == ledger.project()
-
-
 @pytest.mark.asyncio
 async def test_same_world_stimulus_inner_turn_can_reinforce_an_existing_direction() -> None:
     issuer = AcceptedLedgerBatchIssuer()
@@ -1610,17 +1471,13 @@ async def test_same_world_stimulus_inner_turn_can_reinforce_an_existing_directio
         source_ref=SOURCE_REF,
         companion_actor_ref="actor:companion",
     )
-
     result = await runtime.drain_one()
-
     assert result.work_status == "accepted"
     reinforced = ledger.project().aspirations[0]
     assert reinforced.entity_revision == 2
     assert reinforced.reinforcement_count == 1
     assert reinforced.last_reinforced_at == ledger.project().logical_time
     assert ledger.rebuild() == ledger.project()
-
-
 @pytest.mark.asyncio
 async def test_same_world_stimulus_inner_turn_can_explicitly_abandon_its_direction() -> None:
     issuer = AcceptedLedgerBatchIssuer()
@@ -1648,9 +1505,7 @@ async def test_same_world_stimulus_inner_turn_can_explicitly_abandon_its_directi
         source_ref=SOURCE_REF,
         companion_actor_ref="actor:companion",
     )
-
     result = await runtime.drain_one()
-
     assert result.work_status == "accepted"
     abandoned = ledger.project().aspirations[0]
     assert abandoned.entity_revision == 2
@@ -1658,15 +1513,11 @@ async def test_same_world_stimulus_inner_turn_can_explicitly_abandon_its_directi
     assert abandoned.abandonment_summary == "她发现这件事已经不再是自己想走的方向。"
     assert abandoned.abandonment_event_ref is not None
     assert ledger.rebuild() == ledger.project()
-
-
 @pytest.mark.asyncio
 async def test_appraisal_without_affect_settles_without_orphan_downstream_work() -> None:
     model = _RoleModel(decision="activate", include_affect=False)
     runtime, ledger, _projection = _runtime(model=model)
-
     result = await runtime.drain_one()
-
     assert result.work_status == "accepted"
     projection = ledger.project()
     process = next(
@@ -1681,8 +1532,6 @@ async def test_appraisal_without_affect_settles_without_orphan_downstream_work()
         for item in projection.trigger_processes
     )
     assert (await runtime.drain_one()).status == "idle"
-
-
 @pytest.mark.asyncio
 async def test_out_of_bounds_affect_gets_one_role_owned_reselection() -> None:
     model = _RoleModel(
@@ -1691,21 +1540,15 @@ async def test_out_of_bounds_affect_gets_one_role_owned_reselection() -> None:
         invalid_affect_once=True,
     )
     runtime, ledger, _projection = _runtime(model=model)
-
     result = await runtime.drain_one()
-
     assert result.work_status == "accepted"
     assert model.calls == 2
     assert ledger.project().affect_episodes[0].components[0].intensity_bp == 4_200
-
-
 @pytest.mark.asyncio
 async def test_provider_failure_stays_technical_and_leaves_trigger_retryable() -> None:
     model = _RoleModel(failure=ConnectionError("provider unavailable"))
     runtime, ledger, _projection = _runtime(model=model)
-
     result = await runtime.drain_one()
-
     assert result.work_status == "technical_failure"
     assert model.calls == 1
     process = next(
@@ -1716,16 +1559,12 @@ async def test_provider_failure_stays_technical_and_leaves_trigger_retryable() -
     assert process.state == "claimed"
     assert not ledger.project().proposal_audits
     assert runtime.health_snapshot(WORLD_ID).technical_failure_count == 1
-
-
 @pytest.mark.asyncio
 async def test_provider_failure_defers_same_trigger_so_background_budget_can_move_on() -> None:
     model = _RoleModel(failure=ConnectionError("provider unavailable"))
     runtime, ledger, _projection = _runtime(model=model)
-
     first = await runtime.drain_one()
     second = await runtime.drain_one()
-
     assert first.work_status == "technical_failure"
     assert second.status == "idle"
     assert model.calls == 1
@@ -1735,14 +1574,11 @@ async def test_provider_failure_defers_same_trigger_so_background_budget_can_mov
         if item.process_kind == "npc_world_appraisal"
     )
     assert process.state == "claimed"
-
-
 @pytest.mark.asyncio
 async def test_qq_scheduler_wakes_world_stimulus_retry_without_unrelated_clock_work(tmp_path) -> None:
     from companion_daemon.world_v2.contextual_life_retry import CONTEXTUAL_LIFE_RETRY_DELAYS_SECONDS
     from companion_daemon.world_v2.qq_c2c_host import QQC2CHost
     from companion_daemon.world_v2.qq_ingress_policy import SQLiteQQIngressStore
-
     failed_model = _RoleModel(failure=ConnectionError("provider unavailable"))
     runtime, ledger, _projection = _runtime(model=failed_model)
     assert (await runtime.drain_one()).work_status == "technical_failure"
@@ -1753,28 +1589,22 @@ async def test_qq_scheduler_wakes_world_stimulus_retry_without_unrelated_clock_w
         ledger=ledger, issuer=ledger._accepted_batch_issuer, model=recovered_model,  # noqa: SLF001
         source_ref=SOURCE_REF, companion_actor_ref="actor:companion",
     )
-
     class RetryOnlyPlatform:
         async def current_logical_time(self):
             return ledger.project().logical_time
-
         async def action_due_projection(self):
             return ledger.project()
-
         async def world_stimulus_retry_next_due(self):
             return await runtime.retry_next_due()
-
         async def tick(self, tick):
             commit(ledger, [event(tick.tick_id, "ClockAdvanced", {
                 "logical_time_from": tick.logical_time_from.isoformat(),
                 "logical_time_to": tick.logical_time_to.isoformat(),
             }, at=tick.logical_time_to)])
             return SimpleNamespace(status="observed_only")
-
         async def drain_background_once(self):
             result = await runtime.advance_due_once()
             return None if result.status in {"idle", "owned_elsewhere"} else result
-
         async def drain_scheduled_work(self, *, max_background_units, **_kwargs):
             statuses = []
             for _ in range(max_background_units):
@@ -1783,10 +1613,8 @@ async def test_qq_scheduler_wakes_world_stimulus_retry_without_unrelated_clock_w
                     break
                 statuses.append(str(result.work_status))
             return SimpleNamespace(action_statuses=(), background_statuses=tuple(statuses))
-
         def close(self):
             pass
-
     host = QQC2CHost(host=RetryOnlyPlatform(), recipient_id="10001", canonical_user_id="geoff",
         ingress_store=SQLiteQQIngressStore(tmp_path / "world-retry.sqlite"), ingress_now=lambda: failed_at)
     try:
@@ -1799,23 +1627,18 @@ async def test_qq_scheduler_wakes_world_stimulus_retry_without_unrelated_clock_w
         assert await runtime.retry_next_due() is None
     finally:
         await host.aclose()
-
-
 @pytest.mark.asyncio
 async def test_world_retry_due_keeps_unresolvable_failure_quarantined(monkeypatch) -> None:
     model = _RoleModel(failure=ConnectionError("provider unavailable"))
     runtime, ledger, _projection = _runtime(model=model)
     assert (await runtime.drain_one()).work_status == "technical_failure"
     before = ledger.project()
-    # Simulate a historical audit whose exact causal identity is unavailable.
     monkeypatch.setattr(runtime._technical_retry_schedule, "_identity_for_audit", lambda _audit: None)  # noqa: SLF001
     assert await runtime.retry_next_due() is None
     pending = {p.trigger_id for p in before.trigger_processes if p.state != "terminal"}
     assert pending <= runtime._durable_deferred_triggers(before)  # noqa: SLF001
     assert ledger.project() == before
     assert model.calls == 1
-
-
 @pytest.mark.asyncio
 async def test_restart_reuses_durable_character_result_without_calling_provider_twice() -> None:
     model = _RoleModel(decision="activate")
@@ -1823,7 +1646,6 @@ async def test_restart_reuses_durable_character_result_without_calling_provider_
         model=model,
         worker_wrapper=_CrashOnceWorker,
     )
-
     with pytest.raises(RuntimeError, match="simulated crash"):
         await runtime.drain_one()
     issuer = ledger._accepted_batch_issuer  # noqa: SLF001 - fixture authority
@@ -1839,38 +1661,28 @@ async def test_restart_reuses_durable_character_result_without_calling_provider_
         companion_actor_ref="actor:companion",
     )
     recovered = await restarted.drain_one()
-
     assert recovered.work_status == "accepted"
     assert model.calls == 1
     assert recovery_model.calls == 0
     assert len(ledger.project().appraisals) == 1
-
-
 @pytest.mark.asyncio
 async def test_crash_before_typed_failure_also_defers_nonterminal_trigger(monkeypatch) -> None:  # type: ignore[no-untyped-def]
     model = _RoleModel(decision="activate")
     runtime, ledger, _projection = _runtime(
         model=model,
     )
-
     async def crash_before_source_event(*_args, **_kwargs):  # type: ignore[no-untyped-def]
         raise RuntimeError("simulated source crash")
-
     monkeypatch.setattr(runtime, "_source_event", crash_before_source_event)
-
     with pytest.raises(RuntimeError, match="simulated source crash"):
         await runtime.drain_one()
-
     assert (await runtime.drain_one()).status == "idle"
     monkeypatch.undo()
     runtime._technical_failure_deferred_until.clear()  # noqa: SLF001 - clock seam fixture
     recovered = await runtime.drain_one()
-
     assert recovered.work_status == "accepted"
     assert model.calls == 1
     assert any(item.state == "terminal" for item in ledger.project().trigger_processes)
-
-
 @pytest.mark.asyncio
 async def test_restart_does_not_duplicate_an_aspiration_settled_before_later_state_work() -> None:
     model = _RoleModel(
@@ -1890,12 +1702,10 @@ async def test_restart_does_not_duplicate_an_aspiration_settled_before_later_sta
         model=model,
         worker_wrapper=_CrashOnceWorker,
     )
-
     with pytest.raises(RuntimeError, match="simulated crash"):
         await runtime.drain_one()
     interrupted = ledger.project()
     assert len(interrupted.aspirations) == 1
-
     issuer = ledger._accepted_batch_issuer  # noqa: SLF001 - fixture authority
     assert issuer is not None
     recovery_model = _RoleModel(
@@ -1909,14 +1719,11 @@ async def test_restart_does_not_duplicate_an_aspiration_settled_before_later_sta
         companion_actor_ref="actor:companion",
     )
     recovered = await restarted.drain_one()
-
     assert recovered.work_status == "accepted"
     assert model.calls == 1
     assert recovery_model.calls == 0
     assert len(ledger.project().aspirations) == 1
     assert ledger.rebuild() == ledger.project()
-
-
 @pytest.mark.asyncio
 async def test_sqlite_cold_replay_resumes_one_character_authored_aspiration(
     tmp_path,
@@ -1955,7 +1762,6 @@ async def test_sqlite_cold_replay_resumes_one_character_authored_aspiration(
         await runtime.drain_one()
     assert len(ledger.project().aspirations) == 1
     ledger.close()
-
     reopened_issuer = AcceptedLedgerBatchIssuer()
     reopened = SQLiteWorldLedger(
         path=path,
@@ -1972,17 +1778,13 @@ async def test_sqlite_cold_replay_resumes_one_character_authored_aspiration(
         source_ref=SOURCE_REF,
         companion_actor_ref="actor:companion",
     )
-
     recovered = await recovered_runtime.drain_one()
-
     assert recovered.work_status == "accepted"
     assert model.calls == 1
     assert recovery_model.calls == 0
     assert len(reopened.project().aspirations) == 1
     assert reopened.rebuild() == reopened.project()
     reopened.close()
-
-
 @pytest.mark.asyncio
 async def test_restart_finishes_authored_affect_after_appraisal_terminalized_source() -> None:
     model = _RoleModel(decision="activate", include_affect=True)
@@ -1990,7 +1792,6 @@ async def test_restart_finishes_authored_affect_after_appraisal_terminalized_sou
         model=model,
         worker_wrapper=_CrashAfterAppraisalWorker,
     )
-
     with pytest.raises(RuntimeError, match="after Appraisal acceptance"):
         await runtime.drain_one()
     source_process = next(
@@ -2000,7 +1801,6 @@ async def test_restart_finishes_authored_affect_after_appraisal_terminalized_sou
     )
     assert source_process.state == "terminal"
     assert ledger.project().affect_episodes == ()
-
     issuer = ledger._accepted_batch_issuer  # noqa: SLF001 - fixture authority
     assert issuer is not None
     recovery_model = _RoleModel(
@@ -2014,14 +1814,11 @@ async def test_restart_finishes_authored_affect_after_appraisal_terminalized_sou
         companion_actor_ref="actor:companion",
     )
     recovered = await restarted.drain_one()
-
     assert recovered.work_status == "accepted"
     assert model.calls == 1
     assert recovery_model.calls == 0
     assert len(ledger.project().affect_episodes) == 1
     assert (await runtime.drain_one()).status == "idle"
-
-
 @pytest.mark.asyncio
 async def test_cold_restart_finishes_authored_affect_without_reauthoring(tmp_path) -> None:
     path = tmp_path / "world-stimulus-affect-recovery.sqlite3"
@@ -2042,13 +1839,11 @@ async def test_cold_restart_finishes_authored_affect_without_reauthoring(tmp_pat
         companion_actor_ref="actor:companion",
         worker_wrapper=_CrashAfterAppraisalWorker,
     )
-
     with pytest.raises(RuntimeError, match="after Appraisal acceptance"):
         await runtime.drain_one()
     assert model.calls == 1
     assert ledger.project().affect_episodes == ()
     ledger.close()
-
     reopened_issuer = AcceptedLedgerBatchIssuer()
     reopened = SQLiteWorldLedger(
         path=path,
@@ -2065,27 +1860,14 @@ async def test_cold_restart_finishes_authored_affect_without_reauthoring(tmp_pat
         source_ref=SOURCE_REF,
         companion_actor_ref="actor:companion",
     )
-
     recovered = await recovered_runtime.drain_one()
-
     assert recovered.work_status == "accepted"
     assert recovery_model.calls == 0
     assert len(reopened.project().affect_episodes) == 1
     assert reopened.rebuild() == reopened.project()
     reopened.close()
-
-
 @pytest.mark.asyncio
 async def test_terminal_recovery_failure_defers_only_this_runtime_and_allows_another_recovery() -> None:
-    """One failed terminal aftermath cannot monopolize later recovery work.
-
-    The two triggers are both already terminal because their immutable
-    CharacterInterior audits crossed Appraisal acceptance before their Affect
-    aftermath crashed.  A fresh runtime then crashes while resuming the first
-    one: its next public ``drain_one`` must advance the independent terminal
-    recovery, while another fresh runtime can still resume the deferred first
-    trigger without re-authoring either decision.
-    """
     model = _RoleModel(decision="activate", include_affect=True)
     setup_runtime, ledger, setup_projection = _runtime(
         model=model,
@@ -2094,7 +1876,6 @@ async def test_terminal_recovery_failure_defers_only_this_runtime_and_allows_ano
             crash_calls=(1, 2),
         ),
     )
-
     with pytest.raises(RuntimeError, match="after Appraisal acceptance"):
         await setup_runtime.drain_one()
     first_trigger_id = next(
@@ -2103,9 +1884,7 @@ async def test_terminal_recovery_failure_defers_only_this_runtime_and_allows_ano
         if item.process_kind == "npc_world_appraisal"
     )
     accepted_ref = ledger.project().appraisals[0].origin.accepted_event_ref
-
     from companion_daemon.world_v2.reflection_scheduler import ReflectionScheduler
-
     assert ReflectionScheduler(ledger=ledger, actor="worker:reflection").open_once(
         trace_id="trace:terminal-recovery-isolation",
         correlation_id="correlation:terminal-recovery-isolation",
@@ -2124,7 +1903,6 @@ async def test_terminal_recovery_failure_defers_only_this_runtime_and_allows_ano
         for item in ledger.project().trigger_processes
         if item.trigger_id in {first_trigger_id, reflection_trigger_id}
     )
-
     issuer = ledger._accepted_batch_issuer  # noqa: SLF001 - fixture authority
     assert issuer is not None
     recovery_model = _RoleModel(
@@ -2138,15 +1916,12 @@ async def test_terminal_recovery_failure_defers_only_this_runtime_and_allows_ano
         companion_actor_ref="actor:companion",
         worker_wrapper=_CrashOnceWorker,
     )
-
     with pytest.raises(RuntimeError, match="simulated crash after durable author audit"):
         await failing_runtime.drain_one()
     advanced = await failing_runtime.drain_one()
-
     assert advanced.trigger_id == reflection_trigger_id
     assert advanced.work_status == "accepted"
     assert recovery_model.calls == 0
-
     restarted_runtime, _ledger, _projection = _runtime_for_ledger(
         ledger=ledger,
         issuer=issuer,
@@ -2155,13 +1930,10 @@ async def test_terminal_recovery_failure_defers_only_this_runtime_and_allows_ano
         companion_actor_ref="actor:companion",
     )
     resumed = await restarted_runtime.drain_one()
-
     assert resumed.trigger_id == first_trigger_id
     assert resumed.work_status == "accepted"
     assert recovery_model.calls == 0
     assert (await restarted_runtime.drain_one()).status == "idle"
-
-
 @pytest.mark.asyncio
 async def test_settled_world_occurrence_relationship_signal_is_settled_once_and_adjustable() -> None:
     issuer = AcceptedLedgerBatchIssuer()
@@ -2189,9 +1961,7 @@ async def test_settled_world_occurrence_relationship_signal_is_settled_once_and_
         companion_actor_ref="actor:companion",
         settle_relationship=True,
     )
-
     result = await runtime.drain_one()
-
     assert result.work_status == "accepted"
     assert model.calls == 1
     signals = ledger.project().relationship_signals
@@ -2207,11 +1977,9 @@ async def test_settled_world_occurrence_relationship_signal_is_settled_once_and_
         item.process_kind == "relationship_deliberation"
         for item in ledger.project().trigger_processes
     )
-
     before_replay = ledger.project()
     assert (await runtime.drain_one()).status == "idle"
     assert ledger.project() == before_replay
-
     adjustment = await RelationshipAdjustmentTriggerRuntime(
         ledger=ledger,
         worker=RelationshipAdjustmentWorker(
@@ -2227,8 +1995,6 @@ async def test_settled_world_occurrence_relationship_signal_is_settled_once_and_
     ).drain_one()
     assert adjustment.work_status == "accepted"
     assert authored.signal_id in ledger.project().relationship_adjustments[-1].signal_refs
-
-
 @pytest.mark.asyncio
 async def test_merged_abandonment_relationship_signal_keeps_exact_opportunity_sources() -> None:
     issuer = AcceptedLedgerBatchIssuer()
@@ -2238,9 +2004,6 @@ async def test_merged_abandonment_relationship_signal_keeps_exact_opportunity_so
     )
     seed_through_proposal(ledger)
     commit(ledger, settlement_batch())
-
-    # Finish the fixture's original occurrence so the next turn covers only
-    # the two subsequently opened abandonment opportunities.
     initial_runtime, _ledger, _projection = _runtime_for_ledger(
         ledger=ledger,
         issuer=issuer,
@@ -2249,7 +2012,6 @@ async def test_merged_abandonment_relationship_signal_keeps_exact_opportunity_so
         companion_actor_ref="actor:companion",
     )
     assert (await initial_runtime.drain_one()).work_status == "no_change"
-
     logical_time = ledger.project().logical_time
     assert logical_time is not None
     activity_plans = ActivityPlanRuntime(
@@ -2301,9 +2063,6 @@ async def test_merged_abandonment_relationship_signal_keeps_exact_opportunity_so
                 if item.plan_id == plan_id and item.authority_origin is not None
             )
         )
-        # Open each opportunity before creating the next latest-abandonment
-        # anchor. The production opener intentionally exposes only the
-        # newest unappraised disruption at a time.
         assert await opener.open_once() is not None
     await _seed_relationship_state(
         ledger=ledger,
@@ -2325,9 +2084,7 @@ async def test_merged_abandonment_relationship_signal_keeps_exact_opportunity_so
         settle_relationship=True,
         subject_source_refs=tuple(sorted(abandoned_refs)),
     )
-
     result = await runtime.drain_one()
-
     assert result.work_status == "accepted"
     authored = next(
         item
@@ -2338,8 +2095,6 @@ async def test_merged_abandonment_relationship_signal_keeps_exact_opportunity_so
         sorted(abandoned_refs)
     )
     assert ledger.rebuild() == ledger.project()
-
-
 @pytest.mark.asyncio
 async def test_relationship_compiler_failure_is_durable_and_recovers_without_reauthoring(
     monkeypatch,
@@ -2371,13 +2126,10 @@ async def test_relationship_compiler_failure_is_durable_and_recovers_without_rea
     )
     settlement = runtime._relationship_settlement  # noqa: SLF001 - failure seam
     assert settlement is not None
-
     async def fail_compilation(**_kwargs):  # type: ignore[no-untyped-def]
         raise RelationshipProposalCompilerError("injected_failure")
-
     monkeypatch.setattr(settlement, "process", fail_compilation)
     failed = await runtime.drain_one()
-
     assert failed.work_status == "technical_failure"
     interrupted = ledger.project()
     failure_audits = [
@@ -2395,7 +2147,6 @@ async def test_relationship_compiler_failure_is_durable_and_recovers_without_rea
     )
     assert process.state == "claimed"
     assert ledger.rebuild() == interrupted
-
     recovery_model = _RoleModel(
         failure=AssertionError("durable relationship recovery must not re-author")
     )
@@ -2408,14 +2159,11 @@ async def test_relationship_compiler_failure_is_durable_and_recovers_without_rea
         settle_relationship=True,
     )
     recovered = await recovered_runtime.drain_one()
-
     assert recovered.work_status == "accepted"
     assert recovery_model.calls == 0
     assert len(ledger.project().relationship_signals) == 2
     assert (await recovered_runtime.drain_one()).status == "idle"
     assert ledger.rebuild() == ledger.project()
-
-
 @pytest.mark.asyncio
 async def test_world_stimulus_relationship_signal_rebases_after_later_world_event(
     monkeypatch,
@@ -2447,10 +2195,8 @@ async def test_world_stimulus_relationship_signal_rebases_after_later_world_even
     )
     settlement = runtime._relationship_settlement  # noqa: SLF001 - failure seam
     assert settlement is not None
-
     async def fail_compilation(**_kwargs):  # type: ignore[no-untyped-def]
         raise RelationshipProposalCompilerError("injected_failure")
-
     monkeypatch.setattr(settlement, "process", fail_compilation)
     failed = await runtime.drain_one()
     assert failed.work_status == "technical_failure"
@@ -2458,7 +2204,6 @@ async def test_world_stimulus_relationship_signal_rebases_after_later_world_even
     _seed_active_aspiration(ledger)
     bumped = ledger.project()
     assert bumped.world_revision > authored_revision
-
     recovery_model = _RoleModel(
         failure=AssertionError("durable relationship recovery must not re-author")
     )
@@ -2471,14 +2216,11 @@ async def test_world_stimulus_relationship_signal_rebases_after_later_world_even
         settle_relationship=True,
     )
     recovered = await recovered_runtime.drain_one()
-
     assert recovered.work_status == "accepted"
     assert recovery_model.calls == 0
     assert len(ledger.project().relationship_signals) == 2
     assert (await recovered_runtime.drain_one()).status == "idle"
     assert ledger.rebuild() == ledger.project()
-
-
 @pytest.mark.asyncio
 async def test_relationship_settlement_cas_is_not_recorded_as_model_failure(
     monkeypatch,
@@ -2509,20 +2251,15 @@ async def test_relationship_settlement_cas_is_not_recorded_as_model_failure(
     )
     settlement = runtime._relationship_settlement  # noqa: SLF001 - CAS seam
     assert settlement is not None
-
     async def collide(**_kwargs):  # type: ignore[no-untyped-def]
         raise ConcurrencyConflict("injected cursor race")
-
     monkeypatch.setattr(settlement, "process", collide)
     with pytest.raises(ConcurrencyConflict):
         await runtime.drain_one()
-
     assert not any(
         json.loads(item.audit_json).get("failure_code") is not None
         for item in ledger.project().model_result_audits
     )
-
-
 @pytest.mark.asyncio
 async def test_world_stimulus_cannot_target_a_subject_outside_the_pinned_relationship_manifest() -> None:
     issuer = AcceptedLedgerBatchIssuer()
@@ -2550,9 +2287,7 @@ async def test_world_stimulus_cannot_target_a_subject_outside_the_pinned_relatio
         companion_actor_ref="actor:companion",
         settle_relationship=True,
     )
-
     result = await runtime.drain_one()
-
     assert result.work_status == "technical_failure"
     assert model.calls == 2
     assert len(ledger.project().relationship_signals) == 1
@@ -2562,8 +2297,6 @@ async def test_world_stimulus_cannot_target_a_subject_outside_the_pinned_relatio
         )
         for item in ledger.project().proposal_audits
     )
-
-
 @pytest.mark.asyncio
 async def test_claimed_source_recovers_pending_world_relationship_acceptance_after_restart(
     tmp_path,
@@ -2600,7 +2333,6 @@ async def test_claimed_source_recovers_pending_world_relationship_acceptance_aft
         settle_relationship=True,
         relationship_acceptance=acceptance,
     )
-
     with pytest.raises(RuntimeError, match="before relationship acceptance"):
         await runtime.drain_one()
     interrupted = ledger.project()
@@ -2612,7 +2344,6 @@ async def test_claimed_source_recovers_pending_world_relationship_acceptance_aft
     assert len(interrupted.relationship_proposals) == 1
     assert model.calls == 1
     ledger.close()
-
     reopened_issuer = AcceptedLedgerBatchIssuer()
     reopened = SQLiteWorldLedger(
         path=path,
@@ -2630,9 +2361,7 @@ async def test_claimed_source_recovers_pending_world_relationship_acceptance_aft
         companion_actor_ref="actor:companion",
         settle_relationship=True,
     )
-
     recovered = await recovered_runtime.drain_one()
-
     assert recovered.work_status == "accepted"
     assert model.calls == 1
     assert recovery_model.calls == 0
@@ -2641,8 +2370,6 @@ async def test_claimed_source_recovers_pending_world_relationship_acceptance_aft
     assert (await recovered_runtime.drain_one()).status == "idle"
     assert reopened.rebuild() == reopened.project()
     reopened.close()
-
-
 @pytest.mark.asyncio
 async def test_unanswered_expression_uses_the_same_character_interior_stimulus_lane() -> None:
     from companion_daemon.world_v2.silence_appraisal_trigger import (
@@ -2655,7 +2382,6 @@ async def test_unanswered_expression_uses_the_same_character_interior_stimulus_l
         _delivered_reply_world,
         _receipt_event_id,
     )
-
     visible_runtime, ledger, _worker, _turn = _delivered_reply_world()
     await _deliver_reply(visible_runtime)
     await _advance(
@@ -2692,9 +2418,7 @@ async def test_unanswered_expression_uses_the_same_character_interior_stimulus_l
         companion_actor_ref="agent:companion",
         settle_relationship=True,
     )
-
     result = await runtime.drain_one()
-
     assert result.work_status == "accepted"
     assert model.calls == 1
     assert projection.subjects[0].source_refs == (source_ref,)
@@ -2704,8 +2428,6 @@ async def test_unanswered_expression_uses_the_same_character_interior_stimulus_l
         and item.evidence_refs[0].ref_id == source_ref
         for item in ledger.project().relationship_signals
     )
-
-
 @pytest.mark.asyncio
 async def test_abandoned_plan_uses_the_same_character_interior_stimulus_lane() -> None:
     from companion_daemon.world_v2.plan_disruption_appraisal_trigger import (
@@ -2715,7 +2437,6 @@ async def test_abandoned_plan_uses_the_same_character_interior_stimulus_lane() -
         _abandoned_plan_world,
         _plan_and_abandon,
     )
-
     _base_runtime, ledger, _worker, _turn = await _abandoned_plan_world()
     source_ref = _plan_and_abandon(ledger, future_window=True)
     opener = PlanDisruptionAppraisalTriggerOpener(
@@ -2744,9 +2465,7 @@ async def test_abandoned_plan_uses_the_same_character_interior_stimulus_lane() -
         companion_actor_ref="agent:companion",
         settle_relationship=True,
     )
-
     result = await runtime.drain_one()
-
     assert result.work_status == "accepted"
     assert model.calls == 1
     supplied = json.loads(model.messages[0][1]["content"])
@@ -2759,8 +2478,6 @@ async def test_abandoned_plan_uses_the_same_character_interior_stimulus_lane() -
         and item.evidence_refs[0].ref_id == source_ref
         for item in ledger.project().relationship_signals
     )
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("offset_clock", [False, True])
 async def test_character_can_open_one_source_bound_thread_in_the_same_experience_turn(
@@ -2793,9 +2510,7 @@ async def test_character_can_open_one_source_bound_thread_in_the_same_experience
             {"logical_time_from": previous.isoformat(), "logical_time_to": local_time.isoformat()},
             at=local_time,
         )])
-
     result = await runtime.drain_one()
-
     assert result.work_status == "accepted"
     assert model.calls == 1
     role_contract = json.dumps(model.messages[0], ensure_ascii=False)
@@ -2825,8 +2540,6 @@ async def test_character_can_open_one_source_bound_thread_in_the_same_experience
         settled.threads[0].values.due_window.closes_at
     )
     assert settled.thread_transitions[-1].change_id == change.change_id
-
-    # Restart/replay sees the terminal source and never re-authors the choice.
     replay_model = _RoleModel(decision="no_change")
     issuer = ledger._accepted_batch_issuer  # noqa: SLF001 - fixture authority
     assert issuer is not None
@@ -2841,8 +2554,6 @@ async def test_character_can_open_one_source_bound_thread_in_the_same_experience
     assert replayed.status == "idle"
     assert replay_model.calls == 0
     assert len(ledger.project().proposal_audits) == 1
-
-
 @pytest.mark.asyncio
 async def test_expired_authored_thread_intent_completes_without_retrying_or_reopening() -> None:
     model = _RoleModel(
@@ -2855,8 +2566,6 @@ async def test_expired_authored_thread_intent_completes_without_retrying_or_reop
             "thread_kind": "reply_reconsideration",
             "importance_bp": 6100,
             "due_at": "2026-07-13T18:00:00Z",
-            # The intent was still generally valid when authored, but its
-            # declared due window had already elapsed by settlement time.
             "expires_at": "2026-07-16T18:00:00Z",
             "resolution_kind": None,
             "cancellation_reason_code": None,
@@ -2865,9 +2574,7 @@ async def test_expired_authored_thread_intent_completes_without_retrying_or_reop
         },
     )
     runtime, ledger, _projection = _runtime(model=model)
-
     result = await runtime.drain_one()
-
     assert result.work_status == "no_change"
     assert model.calls == 1
     projection = ledger.project()
@@ -2901,7 +2608,6 @@ async def test_expired_authored_thread_intent_completes_without_retrying_or_reop
     ]
     assert "experience_settlement_failure" not in failure_codes
     assert ledger.rebuild() == projection
-
     replay_model = _RoleModel(
         failure=AssertionError("expired intent recovery must not call the role again")
     )
@@ -2916,8 +2622,6 @@ async def test_expired_authored_thread_intent_completes_without_retrying_or_reop
     )
     assert (await replay.drain_one()).status == "idle"
     assert replay_model.calls == 0
-
-
 @pytest.mark.asyncio
 async def test_unavailable_goal_creation_is_rejected_before_proposal_write() -> None:
     model = _RoleModel(
@@ -2933,9 +2637,7 @@ async def test_unavailable_goal_creation_is_rejected_before_proposal_write() -> 
         },
     )
     runtime, ledger, _projection = _runtime(model=model)
-
     result = await runtime.drain_one()
-
     assert result.work_status == "technical_failure"
     assert model.calls == 2  # the one allowed same-role constrained correction
     assert ledger.project().proposal_audits == ()
@@ -2943,11 +2645,6 @@ async def test_unavailable_goal_creation_is_rejected_before_proposal_write() -> 
         item.event_type in {"ModelResultRecorded", "ProposalRecordedV2"}
         for item in ledger.project().committed_world_event_refs
     )
-
-
-# --- Reflection scheduler unit tests ---
-
-
 class _StubAppraisal:
     def __init__(self, appraisal_id: str, confidence_bp: int, event_ref: str) -> None:
         self.appraisal_id = appraisal_id
@@ -2955,14 +2652,10 @@ class _StubAppraisal:
         self.status = "active"
         self.expires_at = datetime(2099, 1, 1, tzinfo=UTC)
         self.origin = type("O", (), {"accepted_event_ref": event_ref})()
-
-
 class _StubProcess:
     def __init__(self, kind: str, source_evidence_ref: str) -> None:
         self.process_kind = kind
         self.source_evidence_ref = source_evidence_ref
-
-
 class _StubProjection:
     def __init__(self, appraisals, processes) -> None:
         self.appraisals = appraisals
@@ -2972,28 +2665,19 @@ class _StubProjection:
         self.deliberation_revision = 3
         self.ledger_sequence = 11
         self.committed_world_event_refs = ()
-
-
 class _StubLedger:
     world_id = "world:life-ecology"
-
     def __init__(self, appraisals, processes) -> None:
         self._projection = _StubProjection(appraisals, processes)
         self.commits = []
-
     def project(self):
         return self._projection
-
     def commit_at_cursor(self, events, *, expected_cursor, commit_id):
         self.commits.append((events, commit_id))
-
     def lookup_event_commit(self, event_id):
         return None
-
-
 def test_reflection_scheduler_opens_trigger_for_strong_appraisal() -> None:
     from companion_daemon.world_v2.reflection_scheduler import ReflectionScheduler
-
     appraisal = _StubAppraisal(
         "appraisal:strong", 7_500, "event:appraisal-accepted:strong"
     )
@@ -3005,26 +2689,19 @@ def test_reflection_scheduler_opens_trigger_for_strong_appraisal() -> None:
     event = ledger.commits[0][0][0]
     assert event.event_type == "TriggerProcessOpened"
     import json
-
     process = json.loads(event.payload_json)["process"]
     assert process["process_kind"] == "life_reflection"
     assert process["source_evidence_ref"] == "event:appraisal-accepted:strong"
-
-
 def test_reflection_scheduler_skips_weak_appraisal() -> None:
     from companion_daemon.world_v2.reflection_scheduler import ReflectionScheduler
-
     appraisal = _StubAppraisal("appraisal:weak", 3_000, "event:appraisal-accepted:weak")
     ledger = _StubLedger([appraisal], [])
     scheduler = ReflectionScheduler(ledger=ledger, actor="worker:reflection")
     result = scheduler.open_once(trace_id="t", correlation_id="c")
     assert result.opened == 0
     assert ledger.commits == []
-
-
 def test_reflection_scheduler_skips_already_reflected_appraisal() -> None:
     from companion_daemon.world_v2.reflection_scheduler import ReflectionScheduler
-
     appraisal = _StubAppraisal(
         "appraisal:done", 8_000, "event:appraisal-accepted:done"
     )
@@ -3034,14 +2711,8 @@ def test_reflection_scheduler_skips_already_reflected_appraisal() -> None:
     result = scheduler.open_once(trace_id="t", correlation_id="c")
     assert result.opened == 0
     assert ledger.commits == []
-
-
 @pytest.mark.asyncio
 async def test_life_reflection_reuses_accepted_appraisal_as_source_bound_stimulus() -> None:
-    # The original world occurrence has already crossed the appraisal lane.
-    # A later reflection must be allowed to form a fresh interpretation from
-    # that immutable AppraisalAccepted event instead of being sent through a
-    # compiler that only understands raw observations/world occurrences.
     first_model = _RoleModel(decision="activate")
     runtime, ledger, _projection = _runtime(model=first_model)
     first = await runtime.drain_one()
@@ -3055,15 +2726,12 @@ async def test_life_reflection_reuses_accepted_appraisal_as_source_bound_stimulu
         source_ref=SOURCE_REF,
         subject_ref="user:geoff",
     )
-
     from companion_daemon.world_v2.reflection_scheduler import ReflectionScheduler
-
     opened = ReflectionScheduler(ledger=ledger, actor="worker:reflection").open_once(
         trace_id="trace:reflection-test",
         correlation_id="correlation:reflection-test",
     )
     assert opened.opened == 1
-
     reflection_model = _RoleModel(
         decision="activate",
         include_affect=True,
@@ -3079,7 +2747,6 @@ async def test_life_reflection_reuses_accepted_appraisal_as_source_bound_stimulu
         settle_relationship=True,
     )
     reflected = await reflection_runtime.drain_one()
-
     assert reflected.work_status == "accepted"
     assert reflection_model.calls == 1
     process = next(
@@ -3107,27 +2774,15 @@ async def test_life_reflection_reuses_accepted_appraisal_as_source_bound_stimulu
     before_repeat = ledger.project()
     assert (await reflection_runtime.drain_one()).status == "idle"
     assert ledger.project() == before_repeat
-
-
 def test_repeated_settlement_pending_questions_are_answered_once():
-    """A crash-recovery scan asks the same audit questions on every pass.
-
-    Answering one re-projects the ledger at the proposal's own cursor, which is
-    a full replay. The memo must answer an identical question from its own
-    inputs and must not answer a different question from them.
-    """
-
     from companion_daemon.world_v2.character_interior.world_stimulus import (
         CharacterInteriorWorldStimulusRuntime,
     )
-
     runtime = SimpleNamespace(_settlement_pending_memo={})
     asked = []
-
     def question():
         asked.append(1)
         return True
-
     assert CharacterInteriorWorldStimulusRuntime._memo_settlement_pending(
         runtime, ("relationship", "world", 1, 2, 3, 4, 5, 6, "proposal", "event"), question
     ) is True
@@ -3135,14 +2790,10 @@ def test_repeated_settlement_pending_questions_are_answered_once():
         runtime, ("relationship", "world", 1, 2, 3, 4, 5, 6, "proposal", "event"), question
     ) is True
     assert len(asked) == 1
-
-    # A moved cursor is a different question and must be asked again.
     assert CharacterInteriorWorldStimulusRuntime._memo_settlement_pending(
         runtime, ("relationship", "world", 1, 2, 3, 4, 5, 7, "proposal", "event"), question
     ) is True
     assert len(asked) == 2
-
-
 def test_private_impression_interval_env_only_expires_silence_sources(
     monkeypatch,
 ) -> None:  # type: ignore[no-untyped-def]
@@ -3153,7 +2804,6 @@ def test_private_impression_interval_env_only_expires_silence_sources(
     from companion_daemon.world_v2.character_interior.world_stimulus import (
         CharacterInteriorWorldStimulusRuntime,
     )
-
     monkeypatch.setenv("WORLD_V2_PRIVATE_IMPRESSION_MIN_INTERVAL_SECONDS", "1800")
     runtime = object.__new__(CharacterInteriorWorldStimulusRuntime)
     runtime._opportunity_runtime = CausalOpportunityRuntime(
@@ -3167,7 +2817,6 @@ def test_private_impression_interval_env_only_expires_silence_sources(
     )
     source_at = datetime(2026, 11, 6, 8, 0, tzinfo=UTC)
     two_hours_later = source_at + timedelta(hours=2)
-
     occurrence_event = SimpleNamespace(
         event_id="event:world-occurrence-settled:test",
         event_type="WorldOccurrenceSettled",
@@ -3180,7 +2829,6 @@ def test_private_impression_interval_env_only_expires_silence_sources(
         correlation_id="corr:silence",
         logical_time=source_at,
     )
-
     assert (
         runtime._opportunity_is_expired(
             source_events=(occurrence_event,),  # type: ignore[arg-type]

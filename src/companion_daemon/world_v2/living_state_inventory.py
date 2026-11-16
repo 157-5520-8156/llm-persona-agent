@@ -1,32 +1,16 @@
-"""Living appraisals, open threads, and private impressions from the ledger.
-
-The capsule may keep one fat item or drop a whole lane.  This installer pins
-the actual living set into Context so the snapshot states what is true, not
-what survived a character budget.  It does not decide what she should do
-with any of those facts.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime
 from typing import Literal, Mapping
-
 LivingHoldReason = Literal["user_channel_limited"]
 _PRIVACY = frozenset({"public", "shareable", "personal", "private", "withhold"})
-
-
 def _iso(value: object) -> str | None:
     if isinstance(value, datetime):
         return value.isoformat()
     if isinstance(value, str) and value:
         return value
     return None
-
-
 def _privacy(value: object) -> str:
     return value if isinstance(value, str) and value in _PRIVACY else "private"
-
-
 def _evidence_refs(value: object) -> list[dict[str, object]]:
     dumped: list[dict[str, object]] = []
     for item in value or ():
@@ -38,8 +22,6 @@ def _evidence_refs(value: object) -> list[dict[str, object]]:
         if isinstance(evidence_type, str) and isinstance(ref_id, str) and ref_id:
             dumped.append({"evidence_type": evidence_type, "ref_id": ref_id})
     return dumped
-
-
 def _hypotheses(value: object) -> list[dict[str, object]]:
     dumped: list[dict[str, object]] = []
     for item in value or ():
@@ -59,8 +41,6 @@ def _hypotheses(value: object) -> list[dict[str, object]]:
                 row[key] = raw[key]
         dumped.append(row)
     return dumped
-
-
 def living_appraisal_slice_items(
     projection: object, *, logical_time: datetime | None, appraisal_values=None
 ) -> list[dict[str, object]]:
@@ -108,11 +88,7 @@ def living_appraisal_slice_items(
         )
     items.sort(key=lambda item: str(item["source_ref"]))
     return items
-
-
 def living_thread_slice_items(projection: object) -> list[dict[str, object]]:
-    """Every still-open thread.  Subject may be a person or an event."""
-
     items: list[dict[str, object]] = []
     for thread in getattr(projection, "threads", ()) or ():
         values = getattr(thread, "values", None)
@@ -157,8 +133,6 @@ def living_thread_slice_items(projection: object) -> list[dict[str, object]]:
         )
     items.sort(key=lambda item: str(item["source_ref"]))
     return items
-
-
 def living_affect_slice_items(projection: object) -> list[dict[str, object]]:
     items: list[dict[str, object]] = []
     for episode in getattr(projection, "affect_episodes", ()) or ():
@@ -184,8 +158,6 @@ def living_affect_slice_items(projection: object) -> list[dict[str, object]]:
         )
     items.sort(key=lambda item: str(item["source_ref"]))
     return items
-
-
 def living_impression_slice_items(
     projection: object,
     *,
@@ -233,7 +205,6 @@ def living_impression_slice_items(
                 "value": {key: item for key, item in value.items() if item is not None},
             }
         )
-
     def _impression_sort_key(item: dict[str, object]) -> tuple[float, str]:
         val = item.get("value")
         stamp = (
@@ -248,19 +219,14 @@ def living_impression_slice_items(
             except ValueError:
                 epoch = 0.0
         return (-epoch, str(item["source_ref"]))
-
     items.sort(key=_impression_sort_key)
     return items
-
-
 def _available_slice(items: list[dict[str, object]]) -> dict[str, object]:
     return {
         "availability": "available",
         "source_refs": [item["source_ref"] for item in items],
         "items": items,
     }
-
-
 def install_living_state_context(
     context: Mapping[str, object],
     projection: object,
@@ -268,8 +234,6 @@ def install_living_state_context(
     user_channel_limited_impression_ids: frozenset[str] = frozenset(),
     pinned_appraisals=None,
 ) -> dict[str, object]:
-    """Pin living interior state the capsule may have omitted or truncated."""
-
     result = dict(context)
     slices = dict(context.get("slices") or {})
     logical_time = getattr(projection, "logical_time", None)
@@ -288,8 +252,6 @@ def install_living_state_context(
     slices["living_affect"] = _available_slice(living_affect_slice_items(projection))
     result["slices"] = slices
     return result
-
-
 __all__ = [
     "LivingHoldReason",
     "install_living_state_context",

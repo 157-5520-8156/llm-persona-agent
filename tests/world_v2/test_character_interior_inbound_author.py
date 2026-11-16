@@ -1,5 +1,4 @@
 from __future__ import annotations
-
 import asyncio
 import json
 import threading
@@ -7,7 +6,6 @@ from dataclasses import replace
 from functools import wraps
 from hashlib import sha256
 from typing import Any
-
 import httpx
 import pytest
 from test_production_turn_application import (
@@ -21,7 +19,6 @@ from world_v2_application import (
     build_sqlite_world_v2_test_application,
     compose_fixture_character_interior,
 )
-
 from companion_daemon.llm import (
     ModelCapacityBusyError,
     ProviderCircuitBreaker,
@@ -74,17 +71,12 @@ from companion_daemon.world_v2.character_interior.inbound_tool_contract import (
 from companion_daemon.world_v2.recall_runtime import mark_recall_budget_consumed
 from companion_daemon.world_v2.deliberation import PhysicalProviderInvocationAudit
 from companion_daemon.world_v2.world_turn_runtime import InboundTurn
-
 _PRIVATE_RECALL_SOURCE_REF = "event:impression:private-recall:sha256:" + "d" * 64
 _PAIRED_BACKUP_RECALL_SOURCE_REF = "event:impression:paired-backup:sha256:" + "e" * 64
-
-
 def _strict_source_reselection_fixture(
     messages: list[dict[str, str]],
     raw: str,
 ) -> str:
-    """Migrate standalone correction fixtures onto the negotiated strict wire."""
-
     strict_contract = False
     for message in reversed(messages):
         if message.get("role") != "user":
@@ -166,20 +158,14 @@ def _strict_source_reselection_fixture(
         },
         ensure_ascii=False,
     )
-
-
 class _CombinedProvider:
     model = "combined-flash"
     strict_reselection_wire = True
-
     def __init_subclass__(cls, **kwargs: object) -> None:
-        """Keep paired fixtures honest when the expression pass is standalone."""
-
         super().__init_subclass__(**kwargs)
         complete = cls.__dict__.get("complete")
         if complete is None:
             return
-
         @wraps(complete)
         async def prompt_aware_complete(
             self: _CombinedProvider,
@@ -189,12 +175,9 @@ class _CombinedProvider:
         ) -> str:
             raw = await complete(self, messages, temperature=temperature)
             return self._response_for_prompt(messages, raw)
-
         cls.complete = prompt_aware_complete  # type: ignore[method-assign]
-
     def __init__(self) -> None:
         self.calls: list[list[dict[str, str]]] = []
-
     def _response_for_prompt(self, messages: list[dict[str, str]], raw: str) -> str:
         if "COMBINED OUTPUT ENVELOPE" in messages[0]["content"]:
             return raw
@@ -215,7 +198,6 @@ class _CombinedProvider:
             if self.strict_reselection_wire
             else expression_raw
         )
-
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         del temperature
         self.calls.append(messages)
@@ -256,30 +238,21 @@ class _CombinedProvider:
             ensure_ascii=False,
         )
         return self._response_for_prompt(messages, raw)
-
-
 class _RecordingModelAdapter:
-    """Expose the exact ModelInputs for persisted request-lineage assertions."""
-
     def __init__(self, target: object) -> None:
         self._target = target
         self.requests: list[ModelInput] = []
-
     def __getattr__(self, name: str) -> object:
         return getattr(self._target, name)
-
     async def propose(self, request: ModelInput) -> Any:
         self.requests.append(request)
         return await self._target.propose(request)  # type: ignore[attr-defined,no-any-return]
-
     async def recover(self, request: ModelInput, failure_code: str) -> Any:
         self.requests.append(request)
         return await self._target.recover(  # type: ignore[attr-defined,no-any-return]
             request,
             failure_code,
         )
-
-
 def _deliberation_request_hash(request: ModelInput) -> str:
     canonical = json.dumps(
         request.model_dump(mode="json"),
@@ -289,8 +262,6 @@ def _deliberation_request_hash(request: ModelInput) -> str:
         allow_nan=False,
     )
     return sha256(canonical.encode()).hexdigest()
-
-
 def _provider_request_hash(
     messages: list[dict[str, str]],
     *,
@@ -306,8 +277,6 @@ def _provider_request_hash(
         separators=(",", ":"),
     )
     return sha256(canonical.encode()).hexdigest()
-
-
 class _PrivateTurnStateCombinedProvider(_CombinedProvider):
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         del temperature
@@ -349,17 +318,11 @@ class _PrivateTurnStateCombinedProvider(_CombinedProvider):
             },
             ensure_ascii=False,
         )
-
-
 class _OverlappingDeliveredSpanThenExactProvider(_CombinedProvider):
-    """Repair one cross-draft overlap through the same character provider."""
-
     model = "overlapping-delivered-span-then-exact"
-
     def __init__(self, *, drop_interaction_on_correction: bool = False) -> None:
         super().__init__()
         self._drop_interaction_on_correction = drop_interaction_on_correction
-
     async def complete(
         self,
         messages: list[dict[str, str]],
@@ -417,11 +380,7 @@ class _OverlappingDeliveredSpanThenExactProvider(_CombinedProvider):
             },
             ensure_ascii=False,
         )
-
-
 class _ContextShiftPrivateTurnStateProvider(_PrivateTurnStateCombinedProvider):
-    """Return a fresh standalone expression for a later expression request."""
-
     async def complete(
         self,
         messages: list[dict[str, str]],
@@ -453,8 +412,6 @@ class _ContextShiftPrivateTurnStateProvider(_PrivateTurnStateCombinedProvider):
             },
             ensure_ascii=False,
         )
-
-
 class _PrivateTurnStateRepairProvider(_CombinedProvider):
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         del temperature
@@ -501,8 +458,6 @@ class _PrivateTurnStateRepairProvider(_CombinedProvider):
             },
             ensure_ascii=False,
         )
-
-
 class _MeteredPrivateTurnStateRepairProvider(_PrivateTurnStateRepairProvider):
     async def complete_with_usage(
         self, messages: list[dict[str, str]], *, temperature: float = 0.8
@@ -532,11 +487,7 @@ class _MeteredPrivateTurnStateRepairProvider(_PrivateTurnStateRepairProvider):
             **material,
             provider_usage_hash=digest,
         )
-
-
 class _ExplicitAuthoredFieldsCombinedProvider(_CombinedProvider):
-    """Omit authored decisions once, or keep omitting them after reselection."""
-
     def __init__(
         self,
         *,
@@ -546,7 +497,6 @@ class _ExplicitAuthoredFieldsCombinedProvider(_CombinedProvider):
         super().__init__()
         self._remains_invalid = remains_invalid
         self._correction_episode_disposition = correction_episode_disposition
-
     async def complete(
         self,
         messages: list[dict[str, str]],
@@ -590,13 +540,10 @@ class _ExplicitAuthoredFieldsCombinedProvider(_CombinedProvider):
             },
             ensure_ascii=False,
         )
-
-
 class _InvalidPrivateStateShapeProvider(_CombinedProvider):
     def __init__(self, invalid_state: object) -> None:
         super().__init__()
         self._invalid_state = invalid_state
-
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         del temperature
         self.calls.append(messages)
@@ -641,8 +588,6 @@ class _InvalidPrivateStateShapeProvider(_CombinedProvider):
             },
             ensure_ascii=False,
         )
-
-
 class _InvalidPrivateStateRecallChoiceProvider(_CombinedProvider):
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         del temperature
@@ -705,13 +650,10 @@ class _InvalidPrivateStateRecallChoiceProvider(_CombinedProvider):
             },
             ensure_ascii=False,
         )
-
-
 class _InvalidRecallPayloadCombinedProvider(_CombinedProvider):
     def __init__(self, invalid_recalls: tuple[dict[str, object], ...]) -> None:
         super().__init__()
         self._invalid_recalls = invalid_recalls
-
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         del temperature
         self.calls.append(messages)
@@ -753,11 +695,7 @@ class _InvalidRecallPayloadCombinedProvider(_CombinedProvider):
             },
             ensure_ascii=False,
         )
-
-
 class _InvalidRecallThenInvalidFinalCombinedProvider(_CombinedProvider):
-    """Let the configured recovery author follow an exhausted primary correction."""
-
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         del temperature
         self.calls.append(messages)
@@ -812,23 +750,17 @@ class _InvalidRecallThenInvalidFinalCombinedProvider(_CombinedProvider):
             },
             ensure_ascii=False,
         )
-
-
 class _ReadyPairedPrefetchEmbedding:
     version = "ready-paired-prefetch-fixture.1"
     dimensions = FeatureHashRecallEmbedding.dimensions
-
     def __init__(self) -> None:
         self.finished = threading.Event()
         self._delegate = FeatureHashRecallEmbedding()
-
     def embed(self, texts: tuple[str, ...]) -> tuple[tuple[float, ...], ...]:
         result = self._delegate.embed(texts)
         if texts == ("机器人",):
             self.finished.set()
         return result
-
-
 class _EpisodeCombinedProvider(_CombinedProvider):
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         if any("provisional first beat" in message["content"] for message in messages):
@@ -850,11 +782,7 @@ class _EpisodeCombinedProvider(_CombinedProvider):
                 ensure_ascii=False,
             )
         return await super().complete(messages, temperature=temperature)
-
-
 class _ShadowRecallCombinedProvider(_CombinedProvider):
-    """Choose Recall on the full lane while a diagnostic shadow runs."""
-
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         del temperature
         self.calls.append(messages)
@@ -900,11 +828,7 @@ class _ShadowRecallCombinedProvider(_CombinedProvider):
             },
             ensure_ascii=False,
         )
-
-
 class _ShadowPrivateEpisodeProvider(_CombinedProvider):
-    """A valid observation-only candidate with no Action authority."""
-
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         del temperature
         self.calls.append(messages)
@@ -924,11 +848,7 @@ class _ShadowPrivateEpisodeProvider(_CombinedProvider):
             },
             ensure_ascii=False,
         )
-
-
 class _ShadowPrivateStateRepairProvider(_CombinedProvider):
-    """Miss the required state once, then make one complete role reselection."""
-
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         del temperature
         self.calls.append(messages)
@@ -968,15 +888,11 @@ class _ShadowPrivateStateRepairProvider(_CombinedProvider):
             },
             ensure_ascii=False,
         )
-
-
 class _AppendEpisodeProvider:
     model = "append-episode-fixture"
-
     def __init__(self, disposition: str = "append") -> None:
         self.calls: list[list[dict[str, str]]] = []
         self.disposition = disposition
-
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         del temperature
         self.calls.append(messages)
@@ -1019,8 +935,6 @@ class _AppendEpisodeProvider:
             },
             ensure_ascii=False,
         )
-
-
 class _InvalidAppraisalValidExpressionProvider(_CombinedProvider):
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         del temperature
@@ -1028,7 +942,6 @@ class _InvalidAppraisalValidExpressionProvider(_CombinedProvider):
         appraisal = (
             {
                 "appraise": True,
-                # First result deliberately omits meanings/attribution/severity.
                 "brief_rationale": "Maybe emotionally meaningful.",
                 "behavior_tendency": "attend",
                 "stance": "open",
@@ -1067,8 +980,6 @@ class _InvalidAppraisalValidExpressionProvider(_CombinedProvider):
             },
             ensure_ascii=False,
         )
-
-
 class _BelowBoundThenValidCombinedProvider(_CombinedProvider):
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         del temperature
@@ -1110,8 +1021,6 @@ class _BelowBoundThenValidCombinedProvider(_CombinedProvider):
             },
             ensure_ascii=False,
         )
-
-
 class _BelowBoundTwiceCombinedProvider(_BelowBoundThenValidCombinedProvider):
     async def complete(
         self,
@@ -1123,8 +1032,6 @@ class _BelowBoundTwiceCombinedProvider(_BelowBoundThenValidCombinedProvider):
         value = json.loads(raw)
         value["appraisal_draft"]["components"][0]["target_intensity_bp"] = 100
         return json.dumps(value, ensure_ascii=False)
-
-
 class _OrdinaryCombinedProvider(_CombinedProvider):
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         del temperature
@@ -1155,8 +1062,6 @@ class _OrdinaryCombinedProvider(_CombinedProvider):
             },
             ensure_ascii=False,
         )
-
-
 class _SubjectMixupCombinedProvider(_CombinedProvider):
     def __init__(self) -> None:
         super().__init__()
@@ -1164,7 +1069,6 @@ class _SubjectMixupCombinedProvider(_CombinedProvider):
             "家里那边怎么了？嘉兴最近天气不太好吗？",
             "家里那边怎么了？",
         )
-
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         del temperature
         self.calls.append(messages)
@@ -1197,14 +1101,10 @@ class _SubjectMixupCombinedProvider(_CombinedProvider):
             },
             ensure_ascii=False,
         )
-
-
 class _SourceClosureReviewer:
     model = "local-source-closure"
-
     def __init__(self) -> None:
         self.calls: list[list[dict[str, str]]] = []
-
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         del temperature
         reviewed = json.loads(messages[1]["content"])
@@ -1247,11 +1147,7 @@ class _SourceClosureReviewer:
             },
             ensure_ascii=False,
         )
-
-
 def _requested_output_contract(messages: list[dict[str, str]]) -> str | None:
-    """Read the original strict contract through a wire-only retry envelope."""
-
     for message in reversed(messages):
         if message.get("role") != "user":
             continue
@@ -1268,17 +1164,11 @@ def _requested_output_contract(messages: list[dict[str, str]]) -> str | None:
         if isinstance(contract, str):
             return contract
     return None
-
-
 class _TerminalCandidateValidationInventory:
-    """Return schema-valid bytes that fail one deterministic inventory boundary."""
-
     model = "terminal-candidate-inventory"
-
     def __init__(self, failure_code: str) -> None:
         self.failure_code = failure_code
         self.calls: list[list[dict[str, str]]] = []
-
     async def complete(
         self,
         messages: list[dict[str, str]],
@@ -1312,17 +1202,11 @@ class _TerminalCandidateValidationInventory:
             },
             ensure_ascii=False,
         )
-
-
 class _TerminalCandidateValidationReviewer:
-    """Accept full review but return a schema-valid invalid coverage relation."""
-
     model = "terminal-candidate-reviewer"
-
     def __init__(self) -> None:
         self.calls: list[list[dict[str, str]]] = []
         self.contracts: list[str | None] = []
-
     async def complete(
         self,
         messages: list[dict[str, str]],
@@ -1353,8 +1237,6 @@ class _TerminalCandidateValidationReviewer:
                         {
                             "locator": locator,
                             "decision": "closed",
-                            # Individually valid enum values, but this pair is
-                            # deliberately forbidden by the parser.
                             "source_relation": "unclosed",
                             "source_refs": [],
                         }
@@ -1364,15 +1246,11 @@ class _TerminalCandidateValidationReviewer:
                 ensure_ascii=False,
             )
         raise AssertionError(f"unexpected source-review contract: {contract}")
-
-
 class _UnsupportedLifeSourceClosureReviewer:
     model = "independent-source-closure"
-
     def __init__(self) -> None:
         self.calls: list[list[dict[str, str]]] = []
         self.ordinary_calls = 0
-
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         del temperature
         self.calls.append(messages)
@@ -1417,12 +1295,9 @@ class _UnsupportedLifeSourceClosureReviewer:
             },
             ensure_ascii=False,
         )
-
-
 class _UnsupportedLifeCombinedProvider(_CombinedProvider):
     def __init__(self) -> None:
         super().__init__()
-
     @staticmethod
     def _appraisal() -> dict[str, object]:
         return {
@@ -1433,7 +1308,6 @@ class _UnsupportedLifeCombinedProvider(_CombinedProvider):
             "display_strategy": "model_owned",
             "confidence": 6000,
         }
-
     @staticmethod
     def _invalid_expression() -> dict[str, object]:
         return {
@@ -1448,7 +1322,6 @@ class _UnsupportedLifeCombinedProvider(_CombinedProvider):
             "confidence": 7100,
             "world_claims": [],
         }
-
     @staticmethod
     def _corrected_expression() -> dict[str, object]:
         return {
@@ -1463,7 +1336,6 @@ class _UnsupportedLifeCombinedProvider(_CombinedProvider):
             "confidence": 8200,
             "world_claims": [],
         }
-
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         del temperature
         self.calls.append(messages)
@@ -1479,11 +1351,7 @@ class _UnsupportedLifeCombinedProvider(_CombinedProvider):
                 ensure_ascii=False,
             )
         return json.dumps(expression, ensure_ascii=False)
-
-
 class _DelegatedUnsupportedLifeCombinedProvider(_CombinedProvider):
-    """Keep the unsupported draft through the post-appraisal request shift."""
-
     async def complete(
         self,
         messages: list[dict[str, str]],
@@ -1512,8 +1380,6 @@ class _DelegatedUnsupportedLifeCombinedProvider(_CombinedProvider):
             },
             ensure_ascii=False,
         )
-
-
 def _metered_usage(
     *,
     ref: str,
@@ -1540,8 +1406,6 @@ def _metered_usage(
         ).encode()
     ).hexdigest()
     return ModelUsageProvenance(**material, provider_usage_hash=digest)
-
-
 class _MeteredOrdinaryCombinedProvider(_OrdinaryCombinedProvider):
     async def complete_with_usage(
         self, messages: list[dict[str, str]], *, temperature: float = 0.8
@@ -1552,14 +1416,11 @@ class _MeteredOrdinaryCombinedProvider(_OrdinaryCombinedProvider):
             input_tokens=20,
             output_tokens=5,
         )
-
-
 class _JsonMeteredOrdinaryCombinedProvider(_MeteredOrdinaryCombinedProvider):
     async def complete_with_usage(
         self, messages: list[dict[str, str]], *, temperature: float = 0.8
     ) -> tuple[str, ModelUsageProvenance]:
         raise AssertionError("paired structured cognition must preserve JSON mode")
-
     async def complete_json_with_usage(
         self, messages: list[dict[str, str]], *, temperature: float = 0.8
     ) -> tuple[str, ModelUsageProvenance]:
@@ -1568,16 +1429,12 @@ class _JsonMeteredOrdinaryCombinedProvider(_MeteredOrdinaryCombinedProvider):
             messages,
             temperature=temperature,
         )
-
-
 class _InternalTypeErrorToolProvider(_CombinedProvider):
     supports_required_tool_choice = True
-
     def __init__(self) -> None:
         super().__init__()
         self.metered_calls = 0
         self.plain_calls = 0
-
     async def complete_json_with_usage(
         self,
         messages: list[dict[str, str]],
@@ -1589,7 +1446,6 @@ class _InternalTypeErrorToolProvider(_CombinedProvider):
         del messages, temperature, tools, tool_choice
         self.metered_calls += 1
         raise TypeError("provider transport failed after request emission")
-
     async def complete(
         self,
         messages: list[dict[str, str]],
@@ -1599,30 +1455,20 @@ class _InternalTypeErrorToolProvider(_CombinedProvider):
         del messages, temperature
         self.plain_calls += 1
         raise AssertionError("an internal TypeError must not trigger a second provider call")
-
-
 @pytest.mark.asyncio
 async def test_forced_tool_internal_type_error_never_retries_plain_request() -> None:
     provider = _InternalTypeErrorToolProvider()
     cognition = InboundCharacterAuthor(flash_model=provider)
-
     with pytest.raises(TypeError, match="after request emission"):
         await cognition.propose(_request(revision=3, call="call:tool-internal-type-error"))
-
     assert provider.metered_calls == 1
     assert provider.plain_calls == 0
-
-
 class _ToolIdentityCombinedProvider(_CombinedProvider):
-    """Explicit provider-capable fixture for the public inbound author seam."""
-
     supports_required_tool_choice = True
-
     def __init__(self) -> None:
         super().__init__()
         self.tool_calls: list[tuple[list[dict[str, object]] | None, object | None]] = []
         self.tool_messages: list[list[dict[str, str]]] = []
-
     async def complete_json_with_usage(
         self,
         messages: list[dict[str, str]],
@@ -1643,17 +1489,11 @@ class _ToolIdentityCombinedProvider(_CombinedProvider):
             json.dumps({"result_kind": "decision", **parsed}, ensure_ascii=False),
             _metered_usage(ref="usage:tool-identity", input_tokens=20, output_tokens=5),
         )
-
-
 @pytest.mark.asyncio
 async def test_inbound_forced_tool_request_identity_binds_versioned_schema() -> None:
-    """The visible author call carries one versioned schema in both seams."""
-
     provider = _ToolIdentityCombinedProvider()
     author = InboundCharacterAuthor(flash_model=provider)
-
     await author.propose(_request(revision=3, call="call:tool-contract-identity"))
-
     assert len(provider.tool_calls) == 1
     tools, tool_choice = provider.tool_calls[0]
     assert tools is not None
@@ -1666,17 +1506,13 @@ async def test_inbound_forced_tool_request_identity_binds_versioned_schema() -> 
     }
     assert "FORCED TOOL TRANSPORT" in provider.tool_messages[0][0]["content"]
     assert "result_kind=decision" in provider.tool_messages[0][0]["content"]
-
-
 class _ForcedStreamingCombinedProvider:
     model = "forced-streaming-combined"
     supports_required_tool_choice = True
-
     def __init__(self) -> None:
         self.calls: list[tuple[list[dict[str, object]] | None, object | None]] = []
         self.release_tail = asyncio.Event()
         self.tail_started = asyncio.Event()
-
     @staticmethod
     def payload() -> dict[str, object]:
         return {
@@ -1715,7 +1551,6 @@ class _ForcedStreamingCombinedProvider:
                 {"type": "end"},
             ],
         }
-
     async def complete_json_stream_with_usage(
         self,
         messages: list[dict[str, str]],
@@ -1745,18 +1580,14 @@ class _ForcedStreamingCombinedProvider:
             input_tokens=20,
             output_tokens=10,
         )
-
-
 class _ReplyOnlyStreamingProvider(_ForcedStreamingCombinedProvider):
     supports_strict_tool_choice = True
-
     def __init__(self, *, block_tail: bool = True) -> None:
         super().__init__()
         self.messages: list[list[dict[str, str]]] = []
         self.prompt_specimens: list[dict[str, object]] = []
         if not block_tail:
             self.release_tail.set()
-
     @staticmethod
     def _prompt_specimen(messages: list[dict[str, str]]) -> dict[str, object]:
         system = messages[0]["content"]
@@ -1766,7 +1597,6 @@ class _ReplyOnlyStreamingProvider(_ForcedStreamingCombinedProvider):
         assert isinstance(specimen, dict)
         assert system[end:].startswith("\nEND REPLY_ONLY PAYLOAD_JSON CANONICAL SPECIMEN JSON.")
         return specimen
-
     @staticmethod
     def _prompt_instruction_metadata(
         messages: list[dict[str, str]],
@@ -1778,7 +1608,6 @@ class _ReplyOnlyStreamingProvider(_ForcedStreamingCombinedProvider):
         assert isinstance(metadata, dict)
         assert system[end:].startswith("\nEND REPLY_ONLY PAYLOAD_JSON INSTRUCTION METADATA JSON.")
         return metadata
-
     @classmethod
     def _follow_prompt_specimen(
         cls,
@@ -1811,7 +1640,6 @@ class _ReplyOnlyStreamingProvider(_ForcedStreamingCombinedProvider):
             assert isinstance(choices, list) and choices
             return choices[0]
         return value
-
     def decoded_payload(self, messages: list[dict[str, str]]) -> dict[str, object]:
         specimen = self._prompt_specimen(messages)
         self.prompt_specimens.append(specimen)
@@ -1821,7 +1649,6 @@ class _ReplyOnlyStreamingProvider(_ForcedStreamingCombinedProvider):
         payload = self._follow_prompt_specimen(specimen, domains=domains)
         assert isinstance(payload, dict)
         return payload
-
     def payload(self, messages: list[dict[str, str]]) -> dict[str, object]:
         return {
             "result_kind": "reply_only",
@@ -1831,7 +1658,6 @@ class _ReplyOnlyStreamingProvider(_ForcedStreamingCombinedProvider):
                 separators=(",", ":"),
             ),
         }
-
     async def complete_json_stream_with_usage(
         self,
         messages: list[dict[str, str]],
@@ -1861,8 +1687,6 @@ class _ReplyOnlyStreamingProvider(_ForcedStreamingCombinedProvider):
             input_tokens=20,
             output_tokens=6,
         )
-
-
 class _ReplyOnlyAppraisalStreamingProvider(_ReplyOnlyStreamingProvider):
     def decoded_payload(self, messages: list[dict[str, str]]) -> dict[str, object]:
         payload = super().decoded_payload(messages)
@@ -1892,17 +1716,13 @@ class _ReplyOnlyAppraisalStreamingProvider(_ReplyOnlyStreamingProvider):
             "resolution_summary": None,
         }
         return payload
-
-
 class _FullTurnGateStreamingProvider(_ForcedStreamingCombinedProvider):
     supports_strict_tool_choice = True
-
     def __init__(self) -> None:
         super().__init__()
         self.messages: list[list[dict[str, str]]] = []
         self.tool_names: list[str] = []
         self.prompt_grammars: list[dict[str, object]] = []
-
     @staticmethod
     def _prompt_grammar(messages: list[dict[str, str]]) -> dict[str, object]:
         system = messages[0]["content"]
@@ -1912,7 +1732,6 @@ class _FullTurnGateStreamingProvider(_ForcedStreamingCombinedProvider):
         assert isinstance(grammar, dict)
         assert system[end:].startswith("\nEND FULL_TURN PAYLOAD_JSON CANONICAL SPECIMEN JSON.")
         return grammar
-
     @staticmethod
     def _prompt_instruction_metadata(
         messages: list[dict[str, str]],
@@ -1924,7 +1743,6 @@ class _FullTurnGateStreamingProvider(_ForcedStreamingCombinedProvider):
         assert isinstance(metadata, dict)
         assert system[end:].startswith("\nEND FULL_TURN PAYLOAD_JSON INSTRUCTION METADATA JSON.")
         return metadata
-
     @classmethod
     def _follow_prompt_grammar(
         cls,
@@ -1963,7 +1781,6 @@ class _FullTurnGateStreamingProvider(_ForcedStreamingCombinedProvider):
             assert isinstance(choices, list) and choices
             return choices[0]
         return value
-
     async def complete_json_stream_with_usage(
         self,
         messages: list[dict[str, str]],
@@ -2003,8 +1820,6 @@ class _FullTurnGateStreamingProvider(_ForcedStreamingCombinedProvider):
             input_tokens=20,
             output_tokens=8,
         )
-
-
 class _RecallGateStreamingProvider(_FullTurnGateStreamingProvider):
     async def complete_json_stream_with_usage(
         self,
@@ -2073,14 +1888,10 @@ class _RecallGateStreamingProvider(_FullTurnGateStreamingProvider):
             input_tokens=12,
             output_tokens=5,
         )
-
-
 class _EmptyReplyOnlyInventory:
     model = "empty-reply-only-inventory"
-
     def __init__(self) -> None:
         self.calls: list[list[dict[str, str]]] = []
-
     async def complete(
         self,
         messages: list[dict[str, str]],
@@ -2095,13 +1906,10 @@ class _EmptyReplyOnlyInventory:
                 "propositions": [],
             }
         )
-
-
 class _ReplyOnlySourceClosureReviewer(_SourceClosureReviewer):
     @staticmethod
     def supports_strict_output_contract(contract: str) -> bool:
         return contract == "candidate-external-proposition-coverage.5"
-
     async def complete(
         self,
         messages: list[dict[str, str]],
@@ -2119,8 +1927,6 @@ class _ReplyOnlySourceClosureReviewer(_SourceClosureReviewer):
                 }
             )
         return await super().complete(messages, temperature=temperature)
-
-
 @pytest.mark.asyncio
 async def test_reply_only_releases_reviewable_head_from_one_physical_character_call() -> None:
     provider = _ReplyOnlyStreamingProvider()
@@ -2135,14 +1941,12 @@ async def test_reply_only_releases_reviewable_head_from_one_physical_character_c
         require_explicit_authored_decision_fields=True,
     )
     request = _request(revision=3, call="call:reply-only-stream")
-
     head_task = asyncio.create_task(author.propose_stream_head(request))
     await asyncio.wait_for(provider.tail_started.wait(), timeout=0.5)
     await asyncio.sleep(0)
     assert not head_task.done()
     provider.release_tail.set()
     head = await asyncio.wait_for(head_task, timeout=0.5)
-
     assert len(provider.calls) == 1
     assert len(reviewer.calls) == 0
     assert len(inventory.calls) == 0
@@ -2215,8 +2019,6 @@ async def test_reply_only_releases_reviewable_head_from_one_physical_character_c
     assert "not as a helpdesk ticket" in compact_system
     assert "CAPABILITY GATE" not in compact_system
     assert "Take the branch your own external effect needs" in compact_system
-    # The transport contract closes in her own language, nearest to what she
-    # writes, so a wall of English wire rules does not read as the voice.
     assert compact_system.rstrip().endswith("但那不是让你少写字段。")
     assert "就是你要发出去的原话。" in compact_system
     assert "不要在字符串里直接打英文双引号" in compact_system
@@ -2269,7 +2071,6 @@ async def test_reply_only_releases_reviewable_head_from_one_physical_character_c
     assert "appraisal" not in head.raw_proposal
     assert "relationship" not in json.dumps(head.raw_proposal, ensure_ascii=False)
     assert "interaction_act" not in json.dumps(head.raw_proposal, ensure_ascii=False)
-
     tail = await asyncio.wait_for(
         author.propose_stream_tail(
             request.model_copy(update={"call_id": "call:reply-only-stream-tail"})
@@ -2282,8 +2083,6 @@ async def test_reply_only_releases_reviewable_head_from_one_physical_character_c
     assert len(tail.physical_provider_audits) == 1
     assert tail.physical_provider_audits[0].outcome == "completed"
     assert tail.physical_provider_audits[0].model_call_id == head.provider_parent_model_call_id
-
-
 @pytest.mark.asyncio
 async def test_compact_full_turn_keeps_full_stream_in_one_physical_character_call() -> None:
     provider = _FullTurnGateStreamingProvider()
@@ -2293,12 +2092,10 @@ async def test_compact_full_turn_keeps_full_stream_in_one_physical_character_cal
         require_explicit_authored_decision_fields=True,
     )
     request = _request(revision=3, call="call:compact-full-turn")
-
     head = await author.propose_stream_head(request)
     tail = await author.propose_stream_tail(
         request.model_copy(update={"call_id": "call:compact-full-turn-tail"})
     )
-
     assert provider.tool_names == ["character_inbound_compact_gate_v2"]
     assert len(provider.calls) == 1
     specimen = provider.prompt_grammars[0]
@@ -2321,7 +2118,6 @@ async def test_compact_full_turn_keeps_full_stream_in_one_physical_character_cal
     assert isinstance(private_state, dict)
     assert private_state["declared_display"] is None
     from companion_daemon.world_v2.private_turn_state import PrivateTurnState
-
     assert set(private_state) == set(PrivateTurnState.model_fields)
     for key in (
         "keep_impression",
@@ -2343,7 +2139,6 @@ async def test_compact_full_turn_keeps_full_stream_in_one_physical_character_cal
     assert len(tail.physical_provider_audits) == 1
     assert tail.physical_provider_audits[0].model_call_id == head.provider_parent_model_call_id
     assert author._compact_gate_audits == {}  # noqa: SLF001 - no separate gate call exists
-
     tools, tool_choice = provider.calls[0]
     compact_request_bytes = len(
         json.dumps(
@@ -2374,12 +2169,8 @@ async def test_compact_full_turn_keeps_full_stream_in_one_physical_character_cal
             separators=(",", ":"),
         ).encode()
     )
-    # ec09eab1 added affect/silent usage specimens (~+461 B); 2026-08-21 lifted
-    # six more usage blocks ahead of the null canonical wall (~+4k B stable prefix).
     assert compact_request_bytes <= 46_000
     assert compact_request_bytes < legacy_request_bytes * 0.45
-
-
 def test_full_turn_shape_specimen_exposes_every_private_turn_state_key() -> None:
     from companion_daemon.world_v2.character_interior.inbound_author import (
         PRIVATE_TURN_STATE_OPTIONAL_SPECIMEN_KEYS,
@@ -2389,7 +2180,6 @@ def test_full_turn_shape_specimen_exposes_every_private_turn_state_key() -> None
     )
     from companion_daemon.world_v2.expression_draft import qq_expression_capabilities
     from companion_daemon.world_v2.private_turn_state import PrivateTurnState
-
     before_keys = {"contract", "inner_state_summary", "attended_source_refs"}
     specimen = _private_turn_state_shape_specimen()
     assert set(specimen) == set(PrivateTurnState.model_fields)
@@ -2413,8 +2203,6 @@ def test_full_turn_shape_specimen_exposes_every_private_turn_state_key() -> None
     assert "sexual_suggestive" not in blob
     assert "explicit_adult" not in blob
     assert "withdraw" not in blob
-
-
 @pytest.mark.asyncio
 async def test_compact_gate_stays_enabled_when_recall_is_unavailable() -> None:
     provider = _FullTurnGateStreamingProvider()
@@ -2427,9 +2215,7 @@ async def test_compact_gate_stays_enabled_when_recall_is_unavailable() -> None:
     request = request.model_copy(
         update={"model_content_json": mark_recall_budget_consumed(request.model_content_json)}
     )
-
     await author.propose_stream_head(request)
-
     assert provider.tool_names == ["character_inbound_compact_gate_v2"]
     tools, tool_choice = provider.calls[0]
     assert tools is not None
@@ -2445,18 +2231,14 @@ async def test_compact_gate_stays_enabled_when_recall_is_unavailable() -> None:
         "type": "function",
         "function": {"name": "character_inbound_compact_gate_v2"},
     }
-
-
 @pytest.mark.asyncio
 async def test_compact_recall_reuses_gate_without_reopening_recall_after_transfer() -> None:
     provider = _RecallGateStreamingProvider()
     author = InboundCharacterAuthor(flash_model=provider)
     author.delegate_recall_to_character_interior()
     request = _request(revision=3, call="call:compact-recall")
-
     with pytest.raises(_InboundRecallRequested) as caught:
         await author.propose_stream_head(request)
-
     assert caught.value.query == "此前的相关记忆"
     assert caught.value.recall_parameters.memory_kinds == ("episodic",)
     assert caught.value.recall_parameters.limit == 4
@@ -2465,7 +2247,6 @@ async def test_compact_recall_reuses_gate_without_reopening_recall_after_transfe
     assert len(author._compact_gate_audits) == 1  # noqa: SLF001
     gate_audit = next(iter(author._compact_gate_audits.values()))  # noqa: SLF001
     assert gate_audit.result_kind == "recall"
-
     after_recall = request.model_copy(
         update={
             "call_id": "call:compact-recall-followup",
@@ -2476,7 +2257,6 @@ async def test_compact_recall_reuses_gate_without_reopening_recall_after_transfe
     tail = await author.propose_stream_tail(
         after_recall.model_copy(update={"call_id": "call:compact-recall-tail"})
     )
-
     assert provider.tool_names == [
         "character_inbound_compact_gate_v2",
         "character_inbound_compact_gate_v2",
@@ -2496,8 +2276,6 @@ async def test_compact_recall_reuses_gate_without_reopening_recall_after_transfe
         ensure_ascii=False,
     )
     assert len(tail.physical_provider_audits) == 1
-
-
 @pytest.mark.asyncio
 async def test_reply_only_atomically_installs_appraisal_affect_and_one_public_action(
     tmp_path,
@@ -2539,7 +2317,6 @@ async def test_reply_only_atomically_installs_appraisal_affect_and_one_public_ac
         evidence = app.export_replay_evidence()
     finally:
         app.close()
-
     assert outcome.status == "action_authorized"
     assert delivery is not None and delivery.status == "settled"
     assert duplicate_drain is not None and duplicate_drain.status == "idle"
@@ -2570,7 +2347,6 @@ async def test_reply_only_atomically_installs_appraisal_affect_and_one_public_ac
     assert event_types.count("AffectEpisodeOpened") == 1
     assert event_types.index("ExpressionPlanAccepted") < event_types.index("AppraisalAccepted")
     assert event_types.index("ActionAuthorized") < event_types.index("AffectEpisodeOpened")
-
     reopened_author = InboundCharacterAuthor(
         flash_model=provider,
         expression_capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES,
@@ -2602,7 +2378,6 @@ async def test_reply_only_atomically_installs_appraisal_affect_and_one_public_ac
         replay_evidence = reopened.export_replay_evidence()
     finally:
         reopened.close()
-
     assert len(provider.calls) == 1
     assert transport.bodies == ["嗯，我在听。"]
     assert len(cold_projection.actions) == 1
@@ -2615,18 +2390,14 @@ async def test_reply_only_atomically_installs_appraisal_affect_and_one_public_ac
     replay_event_types = [item.event.event_type for item in replay_evidence.events]
     assert replay_event_types.count("ActionAuthorized") == 1
     assert replay_event_types.count("ExecutionReceiptRecorded") == 1
-
-
 @pytest.mark.asyncio
 async def test_forced_stream_releases_head_before_later_tool_argument_frames() -> None:
     provider = _ForcedStreamingCombinedProvider()
     author = InboundCharacterAuthor(flash_model=provider)
     request = _request(revision=3, call="call:forced-stream-head")
-
     head_task = asyncio.create_task(author.propose_stream_head(request))
     await asyncio.wait_for(provider.tail_started.wait(), timeout=0.5)
     head = await asyncio.wait_for(head_task, timeout=0.5)
-
     assert len(provider.calls) == 1
     tools, tool_choice = provider.calls[0]
     assert tools is not None
@@ -2636,15 +2407,12 @@ async def test_forced_stream_releases_head_before_later_tool_argument_frames() -
         "function": {"name": "character_inbound_initial_stream_v1"},
     }
     assert head.semantic_stream_part == "head"
-
     provider.release_tail.set()
     tail = await asyncio.wait_for(
         author.propose_stream_tail(request.model_copy(update={"call_id": "call:forced-tail"})),
         timeout=0.5,
     )
     assert tail.semantic_stream_part == "tail"
-
-
 class _RepeatedIdenticalFieldStreamingProvider(_ForcedStreamingCombinedProvider):
     async def complete_json_stream_with_usage(
         self,
@@ -2669,14 +2437,11 @@ class _RepeatedIdenticalFieldStreamingProvider(_ForcedStreamingCombinedProvider)
             input_tokens=20,
             output_tokens=10,
         )
-
-
 @pytest.mark.asyncio
 async def test_forced_stream_identical_repeated_field_does_not_open_correction() -> None:
     provider = _RepeatedIdenticalFieldStreamingProvider()
     author = InboundCharacterAuthor(flash_model=provider)
     request = _request(revision=3, call="call:repeated-field-stream")
-
     head = await asyncio.wait_for(author.propose_stream_head(request), timeout=0.5)
     tail = await asyncio.wait_for(
         author.propose_stream_tail(
@@ -2684,17 +2449,13 @@ async def test_forced_stream_identical_repeated_field_does_not_open_correction()
         ),
         timeout=0.5,
     )
-
     assert head.semantic_stream_part == "head"
     assert tail.semantic_stream_part == "tail"
     assert len(provider.calls) == 1
-
-
 class _PermutedForcedStreamingProvider(_ForcedStreamingCombinedProvider):
     def __init__(self, order: tuple[str, ...]) -> None:
         super().__init__()
         self.order = order
-
     async def complete_json_stream_with_usage(
         self,
         messages: list[dict[str, str]],
@@ -2719,8 +2480,6 @@ class _PermutedForcedStreamingProvider(_ForcedStreamingCombinedProvider):
             input_tokens=20,
             output_tokens=10,
         )
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "order",
@@ -2736,7 +2495,6 @@ async def test_forced_stream_accepts_legal_tool_argument_field_permutations(
     provider = _PermutedForcedStreamingProvider(order)
     author = InboundCharacterAuthor(flash_model=provider)
     request = _request(revision=3, call="call:permuted-forced-stream")
-
     head = await asyncio.wait_for(author.propose_stream_head(request), timeout=0.5)
     tail = await asyncio.wait_for(
         author.propose_stream_tail(
@@ -2744,11 +2502,8 @@ async def test_forced_stream_accepts_legal_tool_argument_field_permutations(
         ),
         timeout=0.5,
     )
-
     assert head.semantic_stream_part == "head"
     assert tail.semantic_stream_part == "tail"
-
-
 class _ResultKindLastStreamingProvider(_ForcedStreamingCombinedProvider):
     async def complete_json_stream_with_usage(
         self,
@@ -2784,30 +2539,23 @@ class _ResultKindLastStreamingProvider(_ForcedStreamingCombinedProvider):
             input_tokens=20,
             output_tokens=10,
         )
-
-
 @pytest.mark.asyncio
 async def test_forced_stream_waits_for_late_transport_discriminator() -> None:
     provider = _ResultKindLastStreamingProvider()
     author = InboundCharacterAuthor(flash_model=provider)
     request = _request(revision=3, call="call:result-kind-last-stream")
-
     head_task = asyncio.create_task(author.propose_stream_head(request))
     await asyncio.wait_for(provider.tail_started.wait(), timeout=0.5)
     await asyncio.sleep(0)
     assert not head_task.done()
-
     provider.release_tail.set()
     head = await asyncio.wait_for(head_task, timeout=0.5)
     assert head.semantic_stream_part == "head"
-
-
 class _ExtraToolProtocolFailureProvider(_ForcedStreamingCombinedProvider):
     def __init__(self, *, after_head: bool) -> None:
         super().__init__()
         self.after_head = after_head
         self.release_failure = asyncio.Event()
-
     async def complete_json_stream_with_usage(
         self,
         messages: list[dict[str, str]],
@@ -2835,29 +2583,22 @@ class _ExtraToolProtocolFailureProvider(_ForcedStreamingCombinedProvider):
         assert released is True
         await self.release_failure.wait()
         raise ValueError("model response must contain exactly one tool call")
-
-
 @pytest.mark.asyncio
 async def test_extra_tool_before_closed_head_never_authorizes_a_stream_unit() -> None:
     provider = _ExtraToolProtocolFailureProvider(after_head=False)
     author = InboundCharacterAuthor(flash_model=provider)
-
     with pytest.raises(ValueError, match="exactly one tool call"):
         await asyncio.wait_for(
             author.propose_stream_head(_request(revision=3, call="call:extra-tool-before-head")),
             timeout=0.5,
         )
-
-
 @pytest.mark.asyncio
 async def test_extra_tool_after_closed_head_fails_only_the_unsettled_tail() -> None:
     provider = _ExtraToolProtocolFailureProvider(after_head=True)
     author = InboundCharacterAuthor(flash_model=provider)
     request = _request(revision=3, call="call:extra-tool-after-head")
-
     head = await asyncio.wait_for(author.propose_stream_head(request), timeout=0.5)
     assert head.semantic_stream_part == "head"
-
     provider.release_failure.set()
     with pytest.raises(ValueError, match="exactly one tool call"):
         await asyncio.wait_for(
@@ -2866,8 +2607,6 @@ async def test_extra_tool_after_closed_head_fails_only_the_unsettled_tail() -> N
             ),
             timeout=0.5,
         )
-
-
 class _LaterMultiBeatStreamingProvider(_PermutedForcedStreamingProvider):
     @staticmethod
     def payload() -> dict[str, object]:
@@ -2890,8 +2629,6 @@ class _LaterMultiBeatStreamingProvider(_PermutedForcedStreamingProvider):
             {"type": "end"},
         ]
         return payload
-
-
 @pytest.mark.asyncio
 async def test_forced_stream_later_keeps_multiple_role_authored_beats() -> None:
     provider = _LaterMultiBeatStreamingProvider(
@@ -2903,7 +2640,6 @@ async def test_forced_stream_later_keeps_multiple_role_authored_beats() -> None:
             update={"max_later_beats": 2}
         ),
     )
-
     request = _request(revision=3, call="call:later-multi-beat-stream")
     context = json.loads(request.model_content_json)
     context["logical_time"] = NOW.isoformat()
@@ -2922,21 +2658,16 @@ async def test_forced_stream_later_keeps_multiple_role_authored_beats() -> None:
         timeout=0.5,
     )
     proposal = json.dumps(head.raw_proposal, ensure_ascii=False)
-
     assert "等我忙完先跟你说第一句。" in proposal
     assert "还有第二句也想一起发。" in proposal
-
-
 class _CorrectingForcedStreamingProvider(_ForcedStreamingCombinedProvider):
     def __init__(self) -> None:
         super().__init__()
         self.stream_task: asyncio.Task[object] | None = None
         self.correction_saw_stream_cancelling = False
-
     async def complete_json_stream_with_usage(self, *args, **kwargs):  # type: ignore[no-untyped-def]
         self.stream_task = asyncio.current_task()
         return await super().complete_json_stream_with_usage(*args, **kwargs)
-
     async def complete_json(
         self,
         messages: list[dict[str, str]],
@@ -2973,7 +2704,6 @@ class _CorrectingForcedStreamingProvider(_ForcedStreamingCombinedProvider):
             },
             ensure_ascii=False,
         )
-
     async def complete_json_with_usage(
         self,
         messages: list[dict[str, str]],
@@ -2993,8 +2723,6 @@ class _CorrectingForcedStreamingProvider(_ForcedStreamingCombinedProvider):
             input_tokens=20,
             output_tokens=10,
         )
-
-
 class _FailingCorrectionStreamingProvider(_CorrectingForcedStreamingProvider):
     @staticmethod
     def payload() -> dict[str, object]:
@@ -3003,7 +2731,6 @@ class _FailingCorrectionStreamingProvider(_CorrectingForcedStreamingProvider):
         appraisal.pop("brief_rationale")
         payload["appraisal_draft"] = appraisal
         return payload
-
     async def complete_json_with_usage(
         self,
         messages: list[dict[str, str]],
@@ -3017,32 +2744,22 @@ class _FailingCorrectionStreamingProvider(_CorrectingForcedStreamingProvider):
             self.stream_task is not None and self.stream_task.cancelling()
         )
         raise ConnectionError("correction provider unavailable")
-
-
 @pytest.mark.asyncio
 async def test_failed_stream_correction_preserves_physical_retirement_audit() -> None:
     provider = _FailingCorrectionStreamingProvider()
     author = InboundCharacterAuthor(flash_model=provider)
-
     with pytest.raises(ValidationTechnicalFailure, match="appraisal_reselection_invalid"):
         await asyncio.wait_for(
             author.propose_stream_head(_request(revision=3, call="call:failed-stream-correction")),
             timeout=0.5,
         )
-
     assert provider.correction_saw_stream_cancelling is False
-
-
 @pytest.mark.asyncio
 async def test_streamed_correction_retires_old_physical_session_before_reselection() -> None:
     provider = _CorrectingForcedStreamingProvider()
     author = InboundCharacterAuthor(flash_model=provider)
     request = _request(revision=3, call="call:stream-correction-retirement")
-
-    # Make the streamed appraisal structurally invalid while keeping a whole
-    # first frame available. The same role's final correction must replace it.
     original_stream = provider.complete_json_stream_with_usage
-
     async def invalid_stream(*args, **kwargs):  # type: ignore[no-untyped-def]
         on_delta = kwargs.get("on_text_delta")
         raw = json.dumps(
@@ -3082,7 +2799,6 @@ async def test_streamed_correction_retires_old_physical_session_before_reselecti
             input_tokens=20,
             output_tokens=10,
         )
-
     provider.complete_json_stream_with_usage = invalid_stream  # type: ignore[method-assign]
     try:
         with pytest.raises(ValidationTechnicalFailure, match="appraisal_reselection_invalid"):
@@ -3090,10 +2806,7 @@ async def test_streamed_correction_retires_old_physical_session_before_reselecti
     finally:
         provider.release_tail.set()
         provider.complete_json_stream_with_usage = original_stream  # type: ignore[method-assign]
-
     assert provider.correction_saw_stream_cancelling is False
-
-
 def test_completed_retired_stream_is_recorded_as_rejected_candidate() -> None:
     retirement = PhysicalProviderInvocationAudit(
         model_call_id="model-call:retired-stream",
@@ -3113,15 +2826,11 @@ def test_completed_retired_stream_is_recorded_as_rejected_candidate() -> None:
             "model-call:retired-stream:tail",
         ),
     )
-
     candidates = _retired_stream_candidate_audits(retirement)
-
     assert len(candidates) == 1
     assert candidates[0].model_call_id == retirement.model_call_id
     assert candidates[0].response_hash == retirement.response_hash
     assert candidates[0].outcome == "validation_rejected"
-
-
 class _ForcedMissingAffectProvider(_ToolIdentityCombinedProvider):
     async def complete_json_with_usage(
         self,
@@ -3142,20 +2851,14 @@ class _ForcedMissingAffectProvider(_ToolIdentityCombinedProvider):
             parsed["appraisal_draft"].pop("affect")
             return json.dumps(parsed, ensure_ascii=False), usage
         return json.dumps(parsed, ensure_ascii=False), usage
-
-
 @pytest.mark.asyncio
 async def test_forced_missing_affect_uses_the_existing_same_role_correction() -> None:
     provider = _ForcedMissingAffectProvider()
     author = InboundCharacterAuthor(flash_model=provider)
-
     with pytest.raises(ValidationTechnicalFailure, match="appraisal_reselection_invalid"):
         await author.propose(_request(revision=3, call="call:forced-missing-affect"))
-
     assert len(provider.tool_calls) == 1
     assert provider.tool_calls[0][0] is not None
-
-
 class _ForcedRepeatedMissingAffectProvider(_ForcedMissingAffectProvider):
     async def complete_json_with_usage(
         self,
@@ -3175,19 +2878,13 @@ class _ForcedRepeatedMissingAffectProvider(_ForcedMissingAffectProvider):
         if isinstance(parsed.get("appraisal_draft"), dict):
             parsed["appraisal_draft"].pop("affect", None)
         return json.dumps(parsed, ensure_ascii=False), usage
-
-
 @pytest.mark.asyncio
 async def test_forced_repeated_missing_affect_is_a_typed_terminal_failure() -> None:
     provider = _ForcedRepeatedMissingAffectProvider()
     author = InboundCharacterAuthor(flash_model=provider)
-
     with pytest.raises(ValidationTechnicalFailure, match="appraisal_reselection_invalid"):
         await author.propose(_request(revision=3, call="call:forced-repeated-missing-affect"))
-
     assert len(provider.tool_calls) == 1
-
-
 class _MalformedForcedEnvelopeProvider(_ToolIdentityCombinedProvider):
     async def complete_json_with_usage(
         self,
@@ -3208,19 +2905,13 @@ class _MalformedForcedEnvelopeProvider(_ToolIdentityCombinedProvider):
             parsed.pop("result_kind")
             return json.dumps(parsed, ensure_ascii=False), usage
         return json.dumps(parsed, ensure_ascii=False), usage
-
-
 @pytest.mark.asyncio
 async def test_forced_envelope_mismatch_uses_existing_same_role_correction() -> None:
     provider = _MalformedForcedEnvelopeProvider()
     author = InboundCharacterAuthor(flash_model=provider)
-
     with pytest.raises(ValidationTechnicalFailure, match="authored_expression_reselection_invalid"):
         await author.propose(_request(revision=3, call="call:forced-envelope-mismatch"))
-
     assert len(provider.tool_calls) == 1
-
-
 class _MalformedEnvelopeThenInvalidAppraisalProvider(_MalformedForcedEnvelopeProvider):
     async def complete_json_with_usage(
         self,
@@ -3240,19 +2931,13 @@ class _MalformedEnvelopeThenInvalidAppraisalProvider(_MalformedForcedEnvelopePro
         if len(self.tool_calls) == 2:
             parsed["appraisal_draft"].pop("brief_rationale", None)
         return json.dumps(parsed, ensure_ascii=False), usage
-
-
 @pytest.mark.asyncio
 async def test_envelope_correction_consumes_the_turn_corrective_budget() -> None:
     provider = _MalformedEnvelopeThenInvalidAppraisalProvider()
     author = InboundCharacterAuthor(flash_model=provider)
-
     with pytest.raises(ValidationTechnicalFailure, match="authored_expression_reselection_invalid"):
         await author.propose(_request(revision=3, call="call:envelope-budget-consumed"))
-
     assert len(provider.tool_calls) == 1
-
-
 class _MalformedEnvelopeThenBelowAffectFloorProvider(_MalformedForcedEnvelopeProvider):
     async def complete_json_with_usage(
         self,
@@ -3289,13 +2974,10 @@ class _MalformedEnvelopeThenBelowAffectFloorProvider(_MalformedForcedEnvelopePro
                 ],
             }
         return json.dumps(parsed, ensure_ascii=False), usage
-
-
 @pytest.mark.asyncio
 async def test_envelope_correction_cannot_open_a_second_affect_floor_correction() -> None:
     provider = _MalformedEnvelopeThenBelowAffectFloorProvider()
     author = InboundCharacterAuthor(flash_model=provider)
-
     with pytest.raises(ValidationTechnicalFailure, match="authored_expression_reselection_invalid"):
         await author.propose(
             _request(
@@ -3304,10 +2986,7 @@ async def test_envelope_correction_cannot_open_a_second_affect_floor_correction(
                 hurt_minimum_bp=4200,
             )
         )
-
     assert len(provider.tool_calls) == 1
-
-
 class _MeteredSourceClosureReviewer(_SourceClosureReviewer):
     async def complete_with_usage(
         self, messages: list[dict[str, str]], *, temperature: float = 0.8
@@ -3328,8 +3007,6 @@ class _MeteredSourceClosureReviewer(_SourceClosureReviewer):
             input_tokens=4,
             output_tokens=2,
         )
-
-
 class _RecallThenCombinedProvider(_CombinedProvider):
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         del temperature
@@ -3386,15 +3063,11 @@ class _RecallThenCombinedProvider(_CombinedProvider):
             },
             ensure_ascii=False,
         )
-
-
 class _ToolRecallThenCombinedProvider(_RecallThenCombinedProvider):
     supports_required_tool_choice = True
-
     def __init__(self) -> None:
         super().__init__()
         self.tool_names: list[str] = []
-
     async def complete_json_with_usage(
         self,
         messages: list[dict[str, str]],
@@ -3417,15 +3090,11 @@ class _ToolRecallThenCombinedProvider(_RecallThenCombinedProvider):
             input_tokens=20,
             output_tokens=10,
         )
-
-
 class _StrictNonMeteredToolRecallProvider(_RecallThenCombinedProvider):
     supports_required_tool_choice = True
-
     def __init__(self) -> None:
         super().__init__()
         self.tool_names: list[str] = []
-
     async def complete_json(
         self,
         messages: list[dict[str, str]],
@@ -3443,8 +3112,6 @@ class _StrictNonMeteredToolRecallProvider(_RecallThenCombinedProvider):
             {"result_kind": "decision", **json.loads(raw)},
             ensure_ascii=False,
         )
-
-
 class _PrivateStateRecallThenCombinedProvider(_CombinedProvider):
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         del temperature
@@ -3528,26 +3195,18 @@ class _PrivateStateRecallThenCombinedProvider(_CombinedProvider):
             },
             ensure_ascii=False,
         )
-
-
 class _AdvancingClock:
     def __init__(self) -> None:
         self.value = 0
-
     def __call__(self) -> int:
         return self.value
-
     def advance_ms(self, value: int) -> None:
         self.value += value * 1_000_000
-
-
 class _TimedCombinedProvider(_OrdinaryCombinedProvider):
     reports_exact_request_emission = True
-
     def __init__(self, clock: _AdvancingClock) -> None:
         super().__init__()
         self.clock = clock
-
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         self.clock.advance_ms(250)
         request_span = mark_model_request_emitted()
@@ -3556,8 +3215,6 @@ class _TimedCombinedProvider(_OrdinaryCombinedProvider):
             return await super().complete(messages, temperature=temperature)
         finally:
             mark_model_request_completed(request_span)
-
-
 class _LooseTextCombinedProvider(_CombinedProvider):
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         del temperature
@@ -3600,7 +3257,6 @@ class _LooseTextCombinedProvider(_CombinedProvider):
                     "display_strategy": "natural",
                     "confidence": 7000,
                 },
-                # Semantically clear, structurally loose provider output.
                 "expression_draft": {
                     "reply": "你好呀，我是沈知栀。",
                     "tone": "warm",
@@ -3608,8 +3264,6 @@ class _LooseTextCombinedProvider(_CombinedProvider):
             },
             ensure_ascii=False,
         )
-
-
 class _LooseMultiMessageCombinedProvider(_CombinedProvider):
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         del temperature
@@ -3655,8 +3309,6 @@ class _LooseMultiMessageCombinedProvider(_CombinedProvider):
                     "display_strategy": "natural",
                     "confidence": 7000,
                 },
-                # Common JSON-mode variation: the intended visible beats are
-                # an explicit list, but the provider named it ``messages``.
                 "expression_draft": {
                     "messages": ["先说第一件事。", "还有第二件事。"],
                     "stance": "continue_in_two_beats",
@@ -3665,14 +3317,11 @@ class _LooseMultiMessageCombinedProvider(_CombinedProvider):
             },
             ensure_ascii=False,
         )
-
-
 class _LooseExpressionShapeProvider(_CombinedProvider):
     def __init__(self, expression: dict[str, object], *, repair: bool = True) -> None:
         super().__init__()
         self._expression = expression
         self._repair = repair
-
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         del temperature
         self.calls.append(messages)
@@ -3729,8 +3378,6 @@ class _LooseExpressionShapeProvider(_CombinedProvider):
             },
             ensure_ascii=False,
         )
-
-
 class _UnsupportedAutobiographyProvider(_LooseTextCombinedProvider):
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         del temperature
@@ -3749,8 +3396,6 @@ class _UnsupportedAutobiographyProvider(_LooseTextCombinedProvider):
             },
             ensure_ascii=False,
         )
-
-
 class _TimeoutAfterCombinedProvider(_UnsupportedAutobiographyProvider):
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         if not self.calls:
@@ -3758,11 +3403,7 @@ class _TimeoutAfterCombinedProvider(_UnsupportedAutobiographyProvider):
         del temperature
         self.calls.append(messages)
         raise TimeoutError("provider main expression timed out")
-
-
 class _UnsupportedGreetingClaimProvider(_CombinedProvider):
-    """Reproduce the production greeting whose invented prefix poisoned the reply."""
-
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         del temperature
         self.calls.append(messages)
@@ -3842,38 +3483,24 @@ class _UnsupportedGreetingClaimProvider(_CombinedProvider):
             },
             ensure_ascii=False,
         )
-
-
 class _AlwaysFailProvider:
     model = "always-fails"
-
     def __init__(self) -> None:
         self.calls: list[list[dict[str, str]]] = []
-
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         del temperature
         self.calls.append(messages)
         raise RuntimeError("provider unavailable")
-
-
 class _FailingProviderWithFallback(_AlwaysFailProvider):
     def __init__(self, fallback: object) -> None:
         super().__init__()
         self.fallback = fallback
-
-
 class _FailoverAlreadyUsedProvider(_FailingProviderWithFallback):
-    """Models a FailoverChatModel whose availability fallback already failed."""
-
     last_attempt_used_fallback = True
-
-
 class _QuickExpressionProvider:
     model = "backup-flash"
-
     def __init__(self) -> None:
         self.calls: list[list[dict[str, str]]] = []
-
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         del temperature
         self.calls.append(messages)
@@ -3906,29 +3533,22 @@ class _QuickExpressionProvider:
                 ensure_ascii=False,
             )
         return json.dumps(expression, ensure_ascii=False)
-
-
 class _SlowQuickExpressionProvider(_QuickExpressionProvider):
     def __init__(self, *, delay_seconds: float) -> None:
         super().__init__()
         self.delay_seconds = delay_seconds
         self.started = 0
         self.completed = 0
-
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         self.started += 1
         await asyncio.sleep(self.delay_seconds)
         raw = await super().complete(messages, temperature=temperature)
         self.completed += 1
         return raw
-
-
 class _SeparateAppraisalProvider:
     model = "qwen-local"
-
     def __init__(self) -> None:
         self.calls: list[list[dict[str, str]]] = []
-
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         del temperature
         self.calls.append(messages)
@@ -3949,26 +3569,18 @@ class _SeparateAppraisalProvider:
             },
             ensure_ascii=False,
         )
-
-
 class _BusySeparateAppraisalProvider:
     model = "qwen-local"
-
     def __init__(self) -> None:
         self.calls = 0
-
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         del messages, temperature
         self.calls += 1
         raise ModelCapacityBusyError("model provider capacity is in cooldown")
-
-
 class _SeparateSourceMixupExpressionProvider:
     model = "separate-source-mixup"
-
     def __init__(self) -> None:
         self.calls: list[list[dict[str, str]]] = []
-
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         del temperature
         self.calls.append(messages)
@@ -3987,14 +3599,10 @@ class _SeparateSourceMixupExpressionProvider:
             ensure_ascii=False,
         )
         return _strict_source_reselection_fixture(messages, raw)
-
-
 class _ProvisionalBackupProvider:
     model = "independent-provisional"
-
     def __init__(self) -> None:
         self.calls: list[list[dict[str, str]]] = []
-
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         del temperature
         self.calls.append(messages)
@@ -4009,18 +3617,12 @@ class _ProvisionalBackupProvider:
             },
             ensure_ascii=False,
         )
-
-
 class _BlockingShadowObserverProvider(_ProvisionalBackupProvider):
-    """One role-identical observer whose transport can remain blocked."""
-
     model = "same-recovery-checkpoint"
-
     def __init__(self) -> None:
         super().__init__()
         self.started = asyncio.Event()
         self.release = asyncio.Event()
-
     async def complete(
         self,
         messages: list[dict[str, str]],
@@ -4030,18 +3632,14 @@ class _BlockingShadowObserverProvider(_ProvisionalBackupProvider):
         self.started.set()
         await self.release.wait()
         return await super().complete(messages, temperature=temperature)
-
-
 class _CircuitShadowObserverProvider(_ProvisionalBackupProvider):
     model = "same-recovery-checkpoint"
-
     def __init__(self) -> None:
         super().__init__()
         self.circuit_breaker = ProviderCircuitBreaker(
             failure_threshold=1,
             cooldown_seconds=30,
         )
-
     async def complete(
         self,
         messages: list[dict[str, str]],
@@ -4052,8 +3650,6 @@ class _CircuitShadowObserverProvider(_ProvisionalBackupProvider):
         result = await super().complete(messages, temperature=temperature)
         self.circuit_breaker.record_success()
         return result
-
-
 class _GroundedQuickRecoveryProvider(_CombinedProvider):
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         del temperature
@@ -4092,8 +3688,6 @@ class _GroundedQuickRecoveryProvider(_CombinedProvider):
             },
             ensure_ascii=False,
         )
-
-
 def _request(
     *,
     revision: int,
@@ -4152,8 +3746,6 @@ def _request(
         ),
         affect_target_bounds=bounds,
     )
-
-
 @pytest.mark.asyncio
 async def test_private_unified_engine_returns_one_merged_cognition_in_one_call() -> None:
     provider = _PrivateTurnStateCombinedProvider()
@@ -4165,9 +3757,7 @@ async def test_private_unified_engine_returns_one_merged_cognition_in_one_call()
             private_turn_state_mode="required",
         ),
     )
-
     output = await cognition.propose(_request(revision=3, call="call:unified-cognition"))
-
     proposal = DecisionProposal.model_validate_json(
         json.dumps(output.raw_proposal, ensure_ascii=False)
     )
@@ -4178,8 +3768,6 @@ async def test_private_unified_engine_returns_one_merged_cognition_in_one_call()
         "affect_transition",
         "expression_plan_transition",
     }
-
-
 @pytest.mark.asyncio
 async def test_paired_cache_reselects_missing_authored_confidence_and_cadence_once() -> None:
     provider = _ExplicitAuthoredFieldsCombinedProvider()
@@ -4194,13 +3782,9 @@ async def test_paired_cache_reselects_missing_authored_confidence_and_cadence_on
         require_explicit_authored_decision_fields=True,
     )
     request = _request(revision=3, call="call:explicit-paired-cache")
-
     with pytest.raises(ValidationTechnicalFailure, match="authored_expression_reselection_invalid"):
         await cognition._appraisal_materializer.propose(request)
-
     assert len(provider.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_paired_structural_reselection_propagates_its_episode_disposition() -> None:
     provider = _ExplicitAuthoredFieldsCombinedProvider(correction_episode_disposition="append")
@@ -4215,13 +3799,9 @@ async def test_paired_structural_reselection_propagates_its_episode_disposition(
         require_explicit_authored_decision_fields=True,
     )
     request = _request(revision=3, call="call:explicit-paired-episode")
-
     with pytest.raises(ValidationTechnicalFailure, match="authored_expression_reselection_invalid"):
         await cognition._appraisal_materializer.propose(request)
-
     assert len(provider.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_paired_cache_repeated_authored_field_omission_is_typed_technical_failure() -> None:
     provider = _ExplicitAuthoredFieldsCombinedProvider(remains_invalid=True)
@@ -4236,14 +3816,10 @@ async def test_paired_cache_repeated_authored_field_omission_is_typed_technical_
         require_explicit_authored_decision_fields=True,
     )
     request = _request(revision=3, call="call:explicit-paired-cache-terminal")
-
     with pytest.raises(ValidationTechnicalFailure) as caught:
         await cognition._appraisal_materializer.propose(request)
-
     assert caught.value.failure_code == "authored_expression_reselection_invalid"
     assert len(provider.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_paired_invalid_correction_episode_disposition_is_typed_terminal() -> None:
     provider = _ExplicitAuthoredFieldsCombinedProvider(
@@ -4260,17 +3836,13 @@ async def test_paired_invalid_correction_episode_disposition_is_typed_terminal()
         require_explicit_authored_decision_fields=True,
     )
     request = _request(revision=3, call="call:explicit-paired-invalid-episode")
-
     with pytest.raises(ValidationTechnicalFailure) as caught:
         await cognition._appraisal_materializer.propose(request)
     assert caught.value.failure_code == "authored_expression_reselection_invalid"
     assert len(provider.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_paired_cached_expression_keeps_its_frozen_source_alias_map() -> None:
     canonical_ref = "dialogue:observation:qq:cached-paired-turn:sha256:" + "a" * 64
-
     class _AliasedCombinedProvider(_CombinedProvider):
         async def complete(
             self,
@@ -4310,7 +3882,6 @@ async def test_paired_cached_expression_keeps_its_frozen_source_alias_map() -> N
                 },
                 ensure_ascii=False,
             )
-
     provider = _AliasedCombinedProvider()
     cognition = InboundCharacterAuthor(
         flash_model=provider,
@@ -4346,10 +3917,8 @@ async def test_paired_cached_expression_keeps_its_frozen_source_alias_map() -> N
             )
         }
     )
-
     await cognition._appraisal_materializer.propose(request)
     expression = await cognition._expression_materializer.propose(request)
-
     proposal = DecisionProposal.model_validate_json(
         json.dumps(expression.raw_proposal, ensure_ascii=False)
     )
@@ -4359,8 +3928,6 @@ async def test_paired_cached_expression_keeps_its_frozen_source_alias_map() -> N
     assert proposal.private_turn_state.attended_source_refs == (canonical_ref,)
     plan = proposal.proposed_changes[0].payload.value()
     assert plan["world_claims"][0]["source_refs"] == [canonical_ref]
-
-
 @pytest.mark.asyncio
 async def test_combined_cognition_preserves_scoped_private_shared_history_authority() -> None:
     identity = CompanionIdentityFrame(
@@ -4369,7 +3936,6 @@ async def test_combined_cognition_preserves_scoped_private_shared_history_author
         shared_history_facts=("沈知栀和 Geoff 在 QQ 的读书兴趣群认识。",),
     )
     source_ref = companion_identity_source_ref(identity, scope="shared_history")
-
     class _ScopedHistoryProvider(_CombinedProvider):
         async def complete(
             self,
@@ -4414,7 +3980,6 @@ async def test_combined_cognition_preserves_scoped_private_shared_history_author
                 },
                 ensure_ascii=False,
             )
-
     provider = _ScopedHistoryProvider()
     cognition = InboundCharacterAuthor(
         flash_model=provider,
@@ -4426,9 +3991,7 @@ async def test_combined_cognition_preserves_scoped_private_shared_history_author
         ),
     )
     request = _request(revision=3, call="call:private-shared-history")
-
     expression = await cognition.propose(request)
-
     proposal = DecisionProposal.model_validate_json(
         json.dumps(expression.raw_proposal, ensure_ascii=False)
     )
@@ -4439,8 +4002,6 @@ async def test_combined_cognition_preserves_scoped_private_shared_history_author
     assert payload["world_claims"][0]["source_refs"] == [source_ref]
     assert '"scope":"shared_history"' in provider.calls[0][0]["content"]
     assert len(provider.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_combined_private_state_failure_reselects_the_complete_expression() -> None:
     provider = _PrivateTurnStateRepairProvider()
@@ -4453,13 +4014,9 @@ async def test_combined_private_state_failure_reselects_the_complete_expression(
         ),
     )
     request = _request(revision=3, call="call:private-turn-state-repair")
-
     with pytest.raises(ValidationTechnicalFailure, match="paired_expression_reselection_invalid"):
         await cognition.propose(request)
-
     assert len(provider.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_unified_correction_usage_includes_both_author_calls() -> None:
     provider = _MeteredPrivateTurnStateRepairProvider()
@@ -4472,13 +4029,9 @@ async def test_unified_correction_usage_includes_both_author_calls() -> None:
         ),
     )
     request = _request(revision=3, call="call:metered-private-state-repair")
-
     with pytest.raises(ValidationTechnicalFailure, match="paired_expression_reselection_invalid"):
         await cognition.propose(request)
-
     assert len(provider.calls) == 1
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "invalid_state",
@@ -4515,13 +4068,9 @@ async def test_paired_private_state_shape_failures_reselect_the_full_expression(
         ),
     )
     request = _request(revision=3, call="call:private-state-shape-repair")
-
     with pytest.raises(ValidationTechnicalFailure, match="paired_expression_reselection_invalid"):
         await cognition.propose(request)
-
     assert len(provider.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_combined_invalid_private_state_recall_choice_reselects_once() -> None:
     provider = _InvalidPrivateStateRecallChoiceProvider()
@@ -4534,13 +4083,9 @@ async def test_combined_invalid_private_state_recall_choice_reselects_once() -> 
         ),
     )
     request = _request(revision=3, call="call:invalid-private-recall")
-
     with pytest.raises(RecallChoiceValidationError, match="recall_choice.unexpected_field"):
         await cognition.propose(request)
-
     assert len(provider.calls) == 1
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("invalid_recall", "expected_code", "expected_path"),
@@ -4583,15 +4128,11 @@ async def test_combined_invalid_recall_payload_gets_one_sanitized_final_reselect
             private_turn_state_mode="required",
         ),
     )
-
     with pytest.raises(RecallChoiceValidationError, match=expected_code):
         await cognition._appraisal_materializer.propose(
             _request(revision=3, call="call:combined-invalid-recall")
         )
-
     assert len(provider.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_combined_invalid_recall_reselection_cannot_open_a_third_role_call() -> None:
     first_invalid_marker = "合并第一次非法 Recall 原文不能回灌"
@@ -4612,17 +4153,13 @@ async def test_combined_invalid_recall_reselection_cannot_open_a_third_role_call
             private_turn_state_mode="required",
         ),
     )
-
     with pytest.raises(RecallChoiceValidationError) as caught:
         await cognition._appraisal_materializer.propose(
             _request(revision=3, call="call:combined-invalid-recall-terminal")
         )
-
     assert "recall_choice" in str(caught.value)
     assert len(provider.calls) == 1
     assert first_invalid_marker not in json.dumps(provider.calls[0], ensure_ascii=False)
-
-
 @pytest.mark.asyncio
 async def test_combined_invalid_recall_final_cannot_trigger_another_shape_repair() -> None:
     provider = _InvalidRecallThenInvalidFinalCombinedProvider()
@@ -4634,16 +4171,12 @@ async def test_combined_invalid_recall_final_cannot_trigger_another_shape_repair
             private_turn_state_mode="required",
         ),
     )
-
     with pytest.raises(RecallChoiceValidationError) as caught:
         await cognition._appraisal_materializer.propose(
             _request(revision=3, call="call:combined-invalid-recall-final")
         )
-
     assert "recall_choice" in str(caught.value)
     assert len(provider.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_public_invalid_recall_final_does_not_open_a_second_author_lane(
     tmp_path,
@@ -4683,7 +4216,6 @@ async def test_public_invalid_recall_final_does_not_open_a_second_author_lane(
         evidence = app.export_replay_evidence()
     finally:
         app.close()
-
     assert outcome.status == "deferred"
     assert len(provider.calls) == 1
     assert evidence.projection.actions == ()
@@ -4700,8 +4232,6 @@ async def test_public_invalid_recall_final_does_not_open_a_second_author_lane(
     ]
     assert top_level_audits[-1]["status"] == "main_exception"
     assert top_level_audits[-1]["failure_code"]
-
-
 @pytest.mark.asyncio
 async def test_combined_inbound_role_receives_exact_active_affect_head_capability() -> None:
     provider = _CombinedProvider()
@@ -4744,9 +4274,7 @@ async def test_combined_inbound_role_receives_exact_active_affect_head_capabilit
             )
         }
     )
-
     await cognition._appraisal_materializer.propose(request)
-
     supplied = json.loads(provider.calls[0][1]["content"])
     head = supplied["appraisal_affect_hard_boundaries"]["active_affect_heads"][0]
     assert head["episode_id"] == "affect:existing:1"
@@ -4754,8 +4282,6 @@ async def test_combined_inbound_role_receives_exact_active_affect_head_capabilit
     assert head["origin_event_ref"] == "event:affect:existing:1"
     assert head["entity_revision"] == 4
     assert head["components"][0]["component_id"] == "component:hurt:1"
-
-
 @pytest.mark.asyncio
 async def test_invalid_world_claim_is_rejected_without_erasing_its_sources() -> None:
     provider = _UnsupportedGreetingClaimProvider()
@@ -4791,16 +4317,10 @@ async def test_invalid_world_claim_is_rejected_without_erasing_its_sources() -> 
             ),
         }
     )
-
     with pytest.raises(ValidationTechnicalFailure) as failure:
         await cognition.propose(request)
-
-    # Invalid evidence cannot be erased while its visible assertion survives.
-    # This legacy one-shot author leaves correction to CharacterInterior.
     assert "outside its semantic source lane" in failure.value.failure_detail
     assert len(provider.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_provider_failure_never_discovers_or_invokes_a_fallback_character_author() -> None:
     backup = _OrdinaryCombinedProvider()
@@ -4845,91 +4365,65 @@ async def test_provider_failure_never_discovers_or_invokes_a_fallback_character_
             )
         }
     )
-
     with pytest.raises(RuntimeError, match="provider unavailable"):
         await cognition.propose(request)
-
     assert len(primary.calls) == 1
     assert backup.calls == []
-
-
 @pytest.mark.asyncio
 async def test_technical_recovery_is_typed_without_a_backup_role_attempt() -> None:
     backup = _AlwaysFailProvider()
     primary = _FailingProviderWithFallback(backup)
     cognition = InboundCharacterAuthor(flash_model=primary)
     request = _request(revision=3, call="call:backup-also-fails")
-
     with pytest.raises(RuntimeError, match="provider unavailable"):
         await cognition.propose(request)
-
     with pytest.raises(ValidationTechnicalFailure) as caught:
         await cognition.recover(request, "main_exception")
-
     assert caught.value.failure_code == "inbound_character_author_unavailable"
     assert len(primary.calls) == 1
     assert backup.calls == []
-
-
 def test_inbound_author_has_no_backup_author_state() -> None:
     backup = _AlwaysFailProvider()
     primary = _FailingProviderWithFallback(backup)
-
     cognition = InboundCharacterAuthor(flash_model=primary)
-
     assert not hasattr(cognition, "_recovery_model")
     assert not hasattr(cognition, "_recovery_expression")
-
-
 def test_provisional_episode_cannot_open_a_backup_character_author() -> None:
     backup = _ProvisionalBackupProvider()
     primary = _FailingProviderWithFallback(backup)
     cognition = InboundCharacterAuthor(flash_model=primary)
-
     assert not hasattr(cognition._expression_materializer, "propose_provisional")
     assert not hasattr(cognition._appraisal_materializer, "propose_provisional")
     assert primary.calls == []
     assert backup.calls == []
-
-
 @pytest.mark.asyncio
 async def test_shadow_observer_is_never_inferred_from_formal_recovery_provider() -> None:
     formal_recovery = _ProvisionalBackupProvider()
     primary = _FailingProviderWithFallback(formal_recovery)
     cognition = InboundCharacterAuthor(flash_model=primary)
     request = _request(revision=3, call="call:shadow-observer-not-configured")
-
     assert cognition._expression_materializer.shadow_observer_provider_available(request) is False
     with pytest.raises(RuntimeError, match="shadow observer is not configured"):
         await cognition._expression_materializer.propose_shadow_observer(request)
-
     assert formal_recovery.calls == []
-
-
 def test_shadow_observer_rejects_the_selected_author_client_alias() -> None:
     shared = _ProvisionalBackupProvider()
-
     with pytest.raises(ValueError, match="independent provider client"):
         InboundCharacterAuthor(
             flash_model=shared,
             expression_episode_observer_model=shared,
         )
-
-
 def test_shadow_observer_rejects_shared_runtime_resources() -> None:
     shared_client = object()
     selected_author = _ProvisionalBackupProvider()
     observer = _ProvisionalBackupProvider()
     selected_author.client = shared_client
     observer.client = shared_client
-
     with pytest.raises(ValueError, match="must not share client"):
         InboundCharacterAuthor(
             flash_model=selected_author,
             expression_episode_observer_model=observer,
         )
-
-
 def test_shadow_observer_holds_no_authoritative_recall_or_review_capability() -> None:
     observer = _ProvisionalBackupProvider()
     reviewer = _SourceClosureReviewer()
@@ -4939,34 +4433,25 @@ def test_shadow_observer_holds_no_authoritative_recall_or_review_capability() ->
         source_closure_model=reviewer,
         candidate_external_proposition_inventory_model=reviewer,
     )
-
     cognition._expression_materializer.install_recall_coordinator(object())  # type: ignore[arg-type]
     observer_adapter = cognition._expression_episode_observer
-
     assert observer_adapter is not None
     assert observer_adapter._recall is None
     assert observer_adapter._source_closure_reviewer is None
     assert observer_adapter._report_relative_reviewer is None
-
-
 @pytest.mark.asyncio
 async def test_existing_failover_exhaustion_is_technical_and_not_retried() -> None:
     backup = _AlwaysFailProvider()
     primary = _FailoverAlreadyUsedProvider(backup)
     cognition = InboundCharacterAuthor(flash_model=primary)
     request = _request(revision=3, call="call:failover-already-used")
-
     with pytest.raises(RuntimeError, match="provider unavailable"):
         await cognition.propose(request)
-
     with pytest.raises(ValidationTechnicalFailure) as caught:
         await cognition.recover(request, "main_exception")
-
     assert caught.value.failure_code == "inbound_character_author_unavailable"
     assert len(primary.calls) == 1
     assert not backup.calls
-
-
 @pytest.mark.asyncio
 async def test_contextual_failsafe_is_default_off_after_timeout() -> None:
     primary = _AlwaysFailProvider()
@@ -5004,14 +4489,10 @@ async def test_contextual_failsafe_is_default_off_after_timeout() -> None:
             )
         }
     )
-
     with pytest.raises(ValidationTechnicalFailure) as caught:
         await cognition.recover(request, "main_timeout")
-
     assert caught.value.failure_code == "inbound_character_author_unavailable"
     assert backup.calls == []
-
-
 @pytest.mark.asyncio
 async def test_public_turn_does_not_use_detached_technical_recovery_provider(
     tmp_path,
@@ -5045,20 +4526,15 @@ async def test_public_turn_does_not_use_detached_technical_recovery_provider(
         delivery = await app.drain_actions_once()
     finally:
         app.close()
-
     assert outcome.status == "deferred"
     assert delivery.status == "idle"
     assert len(primary.calls) == 1
     assert backup.started == backup.completed == 0
     assert transport.bodies == []
-
-
 @pytest.mark.asyncio
 async def test_public_turn_never_enters_detached_backup_correction(
     tmp_path,
 ) -> None:
-    """The unified author may self-correct once; no backup author is entered."""
-
     primary = _LooseExpressionShapeProvider({}, repair=False)
     backup = _LooseExpressionShapeProvider({}, repair=False)
     cognition = InboundCharacterAuthor(
@@ -5094,7 +4570,6 @@ async def test_public_turn_never_enters_detached_backup_correction(
         evidence = app.export_replay_evidence()
     finally:
         app.close()
-
     audits = [
         json.loads(item.event.payload()["audit_json"])
         for item in evidence.events
@@ -5114,8 +4589,6 @@ async def test_public_turn_never_enters_detached_backup_correction(
     second_system = primary.calls[1][0]["content"]
     assert "上一轮结果未通过校验" in second_system
     assert "具体原因" in second_system
-
-
 @pytest.mark.asyncio
 async def test_one_inbound_author_call_binds_appraisal_and_expression_together() -> None:
     provider = _CombinedProvider()
@@ -5126,9 +4599,7 @@ async def test_one_inbound_author_call_binds_appraisal_and_expression_together()
             counterpart_name="Geoff",
         ),
     )
-
     output = await cognition.propose(_request(revision=3, call="call:unified-inbound"))
-
     proposal = DecisionProposal.model_validate_json(json.dumps(output.raw_proposal))
     assert len(provider.calls) == 1
     assert proposal.evidence_refs[0].ref_id == "observation:1"
@@ -5139,19 +4610,13 @@ async def test_one_inbound_author_call_binds_appraisal_and_expression_together()
     assert proposal.action_intents[0].kind == "reply"
     assert "appraisal_draft" in provider.calls[0][0]["content"]
     assert "expression_draft" in provider.calls[0][0]["content"]
-
-
 @pytest.mark.asyncio
 async def test_invalid_appraisal_requires_one_complete_same_role_reselection() -> None:
     provider = _InvalidAppraisalValidExpressionProvider()
     cognition = InboundCharacterAuthor(flash_model=provider)
-
     with pytest.raises(ValidationTechnicalFailure, match="appraisal_reselection_invalid"):
         await cognition.propose(_request(revision=3, call="call:invalid-appraisal"))
-
     assert len(provider.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_overlapping_delivered_span_is_reselected_before_a_worker_can_observe_it() -> None:
     provider = _OverlappingDeliveredSpanThenExactProvider()
@@ -5168,13 +4633,9 @@ async def test_overlapping_delivered_span_is_reselected_before_a_worker_can_obse
             )
         }
     )
-
     with pytest.raises(ValidationTechnicalFailure, match="paired_expression_reselection_invalid"):
         await cognition.propose(request)
-
     assert len(provider.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_delivered_span_correction_replaces_the_paired_interaction_choice() -> None:
     provider = _OverlappingDeliveredSpanThenExactProvider(drop_interaction_on_correction=True)
@@ -5191,13 +4652,9 @@ async def test_delivered_span_correction_replaces_the_paired_interaction_choice(
             )
         }
     )
-
     with pytest.raises(ValidationTechnicalFailure, match="paired_expression_reselection_invalid"):
         await cognition.propose(request)
-
     assert len(provider.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_deferred_paired_correction_fails_closed_if_the_appraisal_changes(
     monkeypatch,
@@ -5221,19 +4678,14 @@ async def test_deferred_paired_correction_fails_closed_if_the_appraisal_changes(
         "expression_episode_provider_slots_active",
         lambda: True,
     )
-
     with pytest.raises(ValidationTechnicalFailure) as caught:
         await cognition.propose(request)
-
     assert len(provider.calls) == 1
     assert caught.value.failure_code == "paired_expression_reselection_invalid"
-
-
 @pytest.mark.asyncio
 async def test_paired_appraisal_reselects_a_target_below_its_pinned_lower_bound() -> None:
     provider = _BelowBoundThenValidCombinedProvider()
     cognition = InboundCharacterAuthor(flash_model=provider)
-
     with pytest.raises(ValidationTechnicalFailure, match="affect_target_reselection_invalid"):
         await cognition._appraisal_materializer.propose(
             _request(
@@ -5242,15 +4694,11 @@ async def test_paired_appraisal_reselects_a_target_below_its_pinned_lower_bound(
                 hurt_minimum_bp=4200,
             )
         )
-
     assert len(provider.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_paired_appraisal_records_technical_failure_when_reselection_stays_illegal() -> None:
     provider = _BelowBoundTwiceCombinedProvider()
     cognition = InboundCharacterAuthor(flash_model=provider)
-
     with pytest.raises(ValidationTechnicalFailure) as caught:
         await cognition._appraisal_materializer.propose(
             _request(
@@ -5259,21 +4707,15 @@ async def test_paired_appraisal_records_technical_failure_when_reselection_stays
                 hurt_minimum_bp=4200,
             )
         )
-
     assert len(provider.calls) == 1
     assert caught.value.failure_code == "affect_target_reselection_invalid"
-
-
 @pytest.mark.asyncio
 async def test_technical_failure_does_not_infer_affect_from_keywords() -> None:
     cognition = InboundCharacterAuthor(flash_model=_OrdinaryCombinedProvider())
     request = _request(revision=3, call="call:local-appraisal-recovery")
     with pytest.raises(ValidationTechnicalFailure) as caught:
         await cognition.recover(request, "main_timeout")
-
     assert caught.value.failure_code == "inbound_character_author_unavailable"
-
-
 @pytest.mark.asyncio
 async def test_unified_inbound_state_is_accepted_before_respond_returns_with_one_lineage(
     tmp_path,
@@ -5315,7 +4757,6 @@ async def test_unified_inbound_state_is_accepted_before_respond_returns_with_one
         evidence = app.export_replay_evidence()
     finally:
         app.close()
-
     assert outcome.status == "action_authorized"
     assert len(provider.calls) == 1
     assert len(evidence.projection.appraisals) == 1
@@ -5346,8 +4787,6 @@ async def test_unified_inbound_state_is_accepted_before_respond_returns_with_one
         }
     assert len({payload["model_call_id"] for payload in recorded}) == 1
     assert len({json.loads(payload["audit_json"])["request_hash"] for payload in recorded}) == 1
-
-
 @pytest.mark.asyncio
 async def test_private_turn_state_is_audited_but_never_becomes_expression_authority(
     tmp_path,
@@ -5396,7 +4835,6 @@ async def test_private_turn_state_is_audited_but_never_becomes_expression_author
         )
     finally:
         app.close()
-
     assert outcome.status == "action_authorized"
     assert second_outcome.status == "action_authorized"
     assert len(provider.calls) == 2
@@ -5415,8 +4853,6 @@ async def test_private_turn_state_is_audited_but_never_becomes_expression_author
     assert len(expression_events) == 1
     assert "private_turn_state" not in expression_events[0].payload_json
     assert sum(item.event.event_type == "ActionAuthorized" for item in evidence.events) == 2
-
-
 @pytest.mark.asyncio
 async def test_paired_cognition_honors_character_recall_and_replays_trace(
     tmp_path,
@@ -5448,7 +4884,6 @@ async def test_paired_cognition_honors_character_recall_and_replays_trace(
         evidence = app.export_replay_evidence()
     finally:
         app.close()
-
     assert outcome.status == "action_authorized"
     assert len(provider.calls) == 2
     assert provider.tool_names == [
@@ -5497,8 +4932,6 @@ async def test_paired_cognition_honors_character_recall_and_replays_trace(
     assert recall_control_results[0]["outcome"] == "returned"
     assert recall_control_results[0].get("parent_model_call_id") is None
     assert recall_control_results[0]["usage"]["provider_usage_ref"] == ("usage:tool-recall:1")
-
-
 @pytest.mark.asyncio
 async def test_nonmetered_recall_followup_keeps_local_contract_identity_off_provider_wire(
     tmp_path,
@@ -5533,26 +4966,18 @@ async def test_nonmetered_recall_followup_keeps_local_contract_identity_off_prov
         )
     finally:
         app.close()
-
     assert outcome.status == "action_authorized"
     assert len(provider.calls) == 2
     assert provider.tool_names == []
-
-
 @pytest.mark.asyncio
 async def test_scheduled_prefetch_enters_canonical_selective_memory_and_final_audit(
     tmp_path,
 ) -> None:
     class MatchEmbedding:
-        # This test qualifies transport/audit of an eligible hit, not whether
-        # the offline n-gram embedding understands the fixture's English
-        # appraisal label from a Chinese apology.
         version = "fixture-prefetch-transport.1"
         dimensions = 2
-
         def embed(self, texts):
             return tuple((1.0, 0.0) for _ in texts)
-
     provider = _PrivateTurnStateCombinedProvider()
     cognition = InboundCharacterAuthor(flash_model=provider)
     interior = compose_fixture_character_interior(inbound_author=cognition)
@@ -5591,7 +5016,6 @@ async def test_scheduled_prefetch_enters_canonical_selective_memory_and_final_au
         interior_health = interior.runtime_health()
     finally:
         app.close()
-
     assert first.status == "action_authorized"
     assert second.status == "action_authorized"
     assert cognition._recall is None
@@ -5615,8 +5039,6 @@ async def test_scheduled_prefetch_enters_canonical_selective_memory_and_final_au
     assert audits[-1]["status"] == "proposal_validated"
     assert audits[-1]["presented_prefetch_traces"][0]["phase"] == "initial"
     assert audits[-1]["presented_prefetch_traces"][0]["trace"]["mode"] == "prefetch"
-
-
 @pytest.mark.asyncio
 async def test_shadow_episode_config_cannot_reopen_a_parallel_author_lane(tmp_path) -> None:
     provider = _EpisodeCombinedProvider()
@@ -5652,12 +5074,9 @@ async def test_shadow_episode_config_cannot_reopen_a_parallel_author_lane(tmp_pa
         diagnostics = await app.world_health_diagnostics()
     finally:
         app.close()
-
     assert outcome.status == "action_authorized"
     assert len(provider.calls) == 1
     assert observer.calls == []
-    # The unified role result intentionally contains two beats; no detached
-    # observer is allowed to add or pre-author another one.
     assert len(evidence.projection.actions) == 2
     episode = diagnostics["expression_episode"]
     assert episode["mode"] == "shadow"
@@ -5667,8 +5086,6 @@ async def test_shadow_episode_config_cannot_reopen_a_parallel_author_lane(tmp_pa
     assert interior_health["legacy_interface_invocations"] == 0
     assert interior_health["parallel_character_author_conflicts"] == 0
     assert interior_health["dual_write_conflicts"] == 0
-
-
 @pytest.mark.asyncio
 async def test_shadow_mode_without_observer_never_opens_another_author(
     tmp_path,
@@ -5701,12 +5118,9 @@ async def test_shadow_mode_without_observer_never_opens_another_author(
         diagnostics = await app.world_health_diagnostics()
     finally:
         app.close()
-
     assert outcome.status == "action_authorized"
     assert len(provider.calls) == 1
     assert diagnostics["expression_episode"]["turns"] == 0
-
-
 @pytest.mark.asyncio
 async def test_shadow_config_cannot_consume_recall_or_add_an_action(
     tmp_path,
@@ -5753,7 +5167,6 @@ async def test_shadow_config_cannot_consume_recall_or_add_an_action(
         diagnostics = await app.world_health_diagnostics()
     finally:
         app.close()
-
     assert outcome.status == "action_authorized"
     assert len(provider.calls) == 2
     second_call = json.loads(provider.calls[1][-1]["content"])
@@ -5767,8 +5180,6 @@ async def test_shadow_config_cannot_consume_recall_or_add_an_action(
     assert payloads == ("这句挺刺的，我不想装作没感觉。",)
     assert diagnostics["expression_episode"]["turns"] == 0
     assert not hasattr(cognition._appraisal_materializer, "propose_provisional")
-
-
 @pytest.mark.asyncio
 async def test_private_state_reselection_stays_on_the_unified_lane_when_shadow_configured(
     tmp_path,
@@ -5813,12 +5224,9 @@ async def test_private_state_reselection_stays_on_the_unified_lane_when_shadow_c
         )
     finally:
         app.close()
-
     assert outcome.status == "action_authorized"
     assert len(provider.calls) == 2
     assert shadow.calls == []
-
-
 @pytest.mark.asyncio
 async def test_episode_restart_after_audit_authorizes_without_model_recall(
     tmp_path, monkeypatch
@@ -5852,14 +5260,12 @@ async def test_episode_restart_after_audit_authorizes_without_model_recall(
     runtime = app._turns._runtime  # noqa: SLF001 - crash-boundary integration proof
     real_accept = runtime._commit_visible_acceptance  # noqa: SLF001
     crashed = False
-
     async def crash_once(**kwargs):
         nonlocal crashed
         if not crashed:
             crashed = True
             raise RuntimeError("crash-after-proposal-audit")
         return await real_accept(**kwargs)
-
     monkeypatch.setattr(runtime, "_commit_visible_acceptance", crash_once)
     try:
         with pytest.raises(RuntimeError, match="crash-after-proposal-audit"):
@@ -5888,7 +5294,6 @@ async def test_episode_restart_after_audit_authorizes_without_model_recall(
         )
     finally:
         app.close()
-
     restarted_provider = _EpisodeCombinedProvider()
     restarted_observer = _EpisodeCombinedProvider()
     restarted_cognition = InboundCharacterAuthor(
@@ -5916,7 +5321,6 @@ async def test_episode_restart_after_audit_authorizes_without_model_recall(
         projection = restarted.export_replay_evidence().projection
     finally:
         restarted.close()
-
     assert outcome.status == "action_authorized"
     assert duplicate.status == "action_authorized"
     assert restarted_provider.calls == []
@@ -5950,8 +5354,6 @@ async def test_episode_restart_after_audit_authorizes_without_model_recall(
         item for item in projection.trigger_processes if item.process_kind == "expression_episode"
     )
     assert episode.state == "terminal"
-
-
 @pytest.mark.asyncio
 async def test_episode_restart_before_author_resumes_claimed_trigger(tmp_path, monkeypatch) -> None:
     provider = _EpisodeCombinedProvider()
@@ -5979,14 +5381,12 @@ async def test_episode_restart_before_author_resumes_claimed_trigger(tmp_path, m
     assert pinned is not None
     real_audit = pinned.audit_observation
     crashed = False
-
     async def crash_once(**kwargs):
         nonlocal crashed
         if not crashed:
             crashed = True
             raise RuntimeError("crash-before-author")
         return await real_audit(**kwargs)
-
     monkeypatch.setattr(pinned, "audit_observation", crash_once)
     try:
         with pytest.raises(RuntimeError, match="crash-before-author"):
@@ -5997,23 +5397,17 @@ async def test_episode_restart_before_author_resumes_claimed_trigger(tmp_path, m
             item for item in claimed.trigger_processes if item.process_kind == "expression_episode"
         )
         assert episode.state == "claimed"
-
         outcome = await app.respond(turn)
         projection = app.export_replay_evidence().projection
     finally:
         app.close()
-
     assert outcome.status == "action_authorized"
     assert len(provider.calls) <= 3
     episode = next(
         item for item in projection.trigger_processes if item.process_kind == "expression_episode"
     )
-    # The crash resumes under the original claim and the source-bound
-    # expression request now produces a valid independently audited result.
     assert episode.state == "terminal"
     assert len(episode.attempt_ids) == 1
-
-
 @pytest.mark.asyncio
 async def test_invalid_combined_appraisal_is_reselected_before_expression_vertical(
     tmp_path,
@@ -6045,7 +5439,6 @@ async def test_invalid_combined_appraisal_is_reselected_before_expression_vertic
         evidence = app.export_replay_evidence()
     finally:
         app.close()
-
     assert outcome.status == "action_authorized"
     assert len(provider.calls) == 2
     assert evidence.projection.appraisals == evidence.projection.affect_episodes == ()
@@ -6056,18 +5449,14 @@ async def test_invalid_combined_appraisal_is_reselected_before_expression_vertic
     ]
     assert "proposal_validated" in model_statuses
     assert model_statuses[-1] != "main_exception"
-
-
 @pytest.mark.asyncio
 async def test_affect_acceptance_validation_failure_is_audited_without_losing_expression(
     tmp_path, monkeypatch
 ) -> None:
     provider = _CombinedProvider()
     cognition = InboundCharacterAuthor(flash_model=provider)
-
     def reject_invalid_episode_extension(*_args, **_kwargs):
         raise ValueError("new affect component is not a valid episode extension")
-
     monkeypatch.setattr(
         "companion_daemon.world_v2.affect_acceptance_runtime."
         "AffectAcceptanceRuntime.accept_runtime_owned",
@@ -6099,7 +5488,6 @@ async def test_affect_acceptance_validation_failure_is_audited_without_losing_ex
         evidence = app.export_replay_evidence()
     finally:
         app.close()
-
     assert outcome.status == "action_authorized"
     event_types = [item.event.event_type for item in evidence.events]
     assert "AppraisalAccepted" in event_types
@@ -6115,8 +5503,6 @@ async def test_affect_acceptance_validation_failure_is_audited_without_losing_ex
     assert rejection_audits[0]["advisory_kind"] == "appraisal_affect"
     assert rejection_audits[0]["stage"] == "immediate_emotion_acceptance"
     assert rejection_audits[0]["reason_code"] == "advisory_validation_rejected"
-
-
 @pytest.mark.asyncio
 async def test_inbound_expression_uses_one_generation_call_per_turn(
     tmp_path, monkeypatch: pytest.MonkeyPatch
@@ -6125,13 +5511,11 @@ async def test_inbound_expression_uses_one_generation_call_per_turn(
     cognition = InboundCharacterAuthor(flash_model=provider)
     consider_calls = 0
     original_consider = CharacterInterior.consider
-
     async def counted_consider(self, opportunity):
         nonlocal consider_calls
         if opportunity.purpose == "inbound_turn":
             consider_calls += 1
         return await original_consider(self, opportunity)
-
     monkeypatch.setattr(CharacterInterior, "consider", counted_consider)
     app = build_sqlite_world_v2_test_application(
         path=tmp_path / "single-call-growing-context.sqlite",
@@ -6163,7 +5547,6 @@ async def test_inbound_expression_uses_one_generation_call_per_turn(
         evidence = app.export_replay_evidence()
     finally:
         app.close()
-
     assert len(provider.calls) == turns
     assert consider_calls == turns
     model_audits = [
@@ -6171,8 +5554,6 @@ async def test_inbound_expression_uses_one_generation_call_per_turn(
         for item in evidence.events
         if item.event.event_type == "ModelResultRecorded"
     ]
-    # Each visible expression has one immutable provider result. Durable
-    # appraisal acceptance may continue in the background.
     assert len(model_audits) == turns
     assert all(audit["status"] == "proposal_validated" for _payload, audit in model_audits)
     for payload, audit in model_audits:
@@ -6184,8 +5565,6 @@ async def test_inbound_expression_uses_one_generation_call_per_turn(
             epoch=payload["trigger_ref"],
         ).opportunity_ref
         assert audit["character_interior_lineage"]["opportunity_ref"] == expected_opportunity_ref
-
-
 @pytest.mark.asyncio
 async def test_latency_segment_covers_both_real_provider_requests(tmp_path) -> None:
     clock = _AdvancingClock()
@@ -6216,7 +5595,6 @@ async def test_latency_segment_covers_both_real_provider_requests(tmp_path) -> N
         samples = app.latency_samples()
     finally:
         app.close()
-
     assert outcome.status == "action_authorized"
     assert len(provider.calls) == 1
     model_samples = [item for item in samples if item.segment == "model_completion"]
@@ -6233,14 +5611,11 @@ async def test_latency_segment_covers_both_real_provider_requests(tmp_path) -> N
     ledger_samples = [item for item in samples if item.segment == "ledger_commit"]
     assert len(ledger_samples) == 1
     assert ledger_samples[0].duration_ms == 0
-
-
 @pytest.mark.asyncio
 async def test_foreground_semantic_embedding_is_in_the_same_turn_provider_timeline(
     tmp_path,
 ) -> None:
     clock = _AdvancingClock()
-
     def embedding_handler(request: httpx.Request) -> httpx.Response:
         payload = json.loads(request.content)
         inputs = payload["input"]
@@ -6253,7 +5628,6 @@ async def test_foreground_semantic_embedding_is_in_the_same_turn_provider_timeli
                 ]
             },
         )
-
     embedding = OpenAICompatibleRecallEmbedding(
         api_key="secret",
         base_url="https://embedding.test/v1",
@@ -6292,7 +5666,6 @@ async def test_foreground_semantic_embedding_is_in_the_same_turn_provider_timeli
         calls = trace.role_provider_timing_evidence()["calls"]
     finally:
         app.close()
-
     assert outcome.status == "action_authorized"
     assert len(calls) == 2
     assert all(call["status"] == "completed" for call in calls)
@@ -6305,8 +5678,6 @@ async def test_foreground_semantic_embedding_is_in_the_same_turn_provider_timeli
     assert samples["role_provider_total"] == 5_000
     assert samples["foreground_provider_total"] == 5_300
     assert samples["ingress_to_first_role_provider"] == 550
-
-
 @pytest.mark.asyncio
 async def test_loose_combined_reply_text_is_reselected_by_the_character_model(
     tmp_path,
@@ -6338,14 +5709,11 @@ async def test_loose_combined_reply_text_is_reselected_by_the_character_model(
         await app.drain_actions_once()
     finally:
         app.close()
-
     assert outcome.status == "action_authorized"
     assert len(provider.calls) == 2
     provider = _LooseMultiMessageCombinedProvider()
     cognition = InboundCharacterAuthor(flash_model=provider)
-
     output = await cognition.propose(_request(revision=3, call="call:loose-messages"))
-
     assert provider.model == "combined-flash"
     assert len(provider.calls) == 1
     proposal = DecisionProposal.model_validate_json(
@@ -6358,8 +5726,6 @@ async def test_loose_combined_reply_text_is_reselected_by_the_character_model(
         for beat in change.payload.value()["beat_drafts"]
     ]
     assert visible == ["先说第一件事。", "还有第二件事。"]
-
-
 @pytest.mark.parametrize(
     "visible_shape",
     (
@@ -6384,12 +5750,9 @@ async def test_common_explicit_text_arrays_preserve_all_visible_beats(
         }
     )
     cognition = InboundCharacterAuthor(flash_model=provider)
-
     with pytest.raises(ValidationTechnicalFailure, match="paired_expression_reselection_invalid"):
         await cognition.propose(_request(revision=3, call="call:text-array"))
     assert len(provider.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_string_beats_on_expression_draft_are_accepted() -> None:
     provider = _LooseExpressionShapeProvider(
@@ -6412,8 +5775,6 @@ async def test_string_beats_on_expression_draft_are_accepted() -> None:
         for beat in change.payload.value()["beat_drafts"]
     ]
     assert visible == ["先说第一件事。", "还有第二件事。"]
-
-
 @pytest.mark.parametrize(
     "unsafe_shape",
     (
@@ -6430,19 +5791,12 @@ async def test_structural_reselection_rejects_roles_tools_and_nested_text(
     provider = _LooseExpressionShapeProvider(unsafe_shape, repair=False)
     cognition = InboundCharacterAuthor(flash_model=provider)
     request = _request(revision=3, call="call:unsafe-expression")
-
     with pytest.raises(ValidationTechnicalFailure):
         await cognition.propose(request)
-
-    # A structurally rejected unified inner-turn result cannot survive as a
-    # publishable expression candidate. There is no second advisory cache or
-    # legacy expression prepass to inspect or reuse.
     assert not cognition._pending
     assert not cognition._candidate_pending
     assert "failed its exact contract" in caplog.text
     assert "不应被" not in caplog.text
-
-
 @pytest.mark.asyncio
 async def test_loose_unsupported_autobiography_never_reaches_an_action(tmp_path) -> None:
     provider = _UnsupportedAutobiographyProvider()
@@ -6473,7 +5827,6 @@ async def test_loose_unsupported_autobiography_never_reaches_an_action(tmp_path)
         evidence = app.export_replay_evidence()
     finally:
         app.close()
-
     assert outcome.status == "deferred"
     assert not transport.bodies
     audits = [
@@ -6488,8 +5841,6 @@ async def test_loose_unsupported_autobiography_never_reaches_an_action(tmp_path)
         not in {"provider-subcall-audit.1", "authored-candidate-audit.1"}
     ]
     assert top_level_audits[-1]["status"] == "main_exception"
-
-
 @pytest.mark.asyncio
 async def test_model_expression_is_not_replaced_by_a_local_role_template(
     tmp_path,
@@ -6530,7 +5881,6 @@ async def test_model_expression_is_not_replaced_by_a_local_role_template(
         evidence = app.export_replay_evidence()
     finally:
         app.close()
-
     assert outcome.status == "deferred"
     assert delivery.status == "idle"
     assert not transport.bodies
@@ -6546,8 +5896,6 @@ async def test_model_expression_is_not_replaced_by_a_local_role_template(
         not in {"provider-subcall-audit.1", "authored-candidate-audit.1"}
     ]
     assert top_level_audits[-1]["status"] == "main_exception"
-
-
 @pytest.mark.asyncio
 async def test_model_owned_world_answer_is_not_rewritten_by_a_keyword_gate(
     tmp_path,
@@ -6581,7 +5929,6 @@ async def test_model_owned_world_answer_is_not_rewritten_by_a_keyword_gate(
         evidence = app.export_replay_evidence()
     finally:
         app.close()
-
     assert outcome.status == "deferred"
     assert delivery.status == "idle"
     assert len(provider.calls) == 2
@@ -6598,8 +5945,6 @@ async def test_model_owned_world_answer_is_not_rewritten_by_a_keyword_gate(
         not in {"provider-subcall-audit.1", "authored-candidate-audit.1"}
     ]
     assert top_level_audits[-1]["status"] == "main_exception"
-
-
 @pytest.mark.asyncio
 async def test_ordinary_fact_context_does_not_trigger_local_character_prose() -> None:
     provider = _GroundedQuickRecoveryProvider()
@@ -6622,13 +5967,10 @@ async def test_ordinary_fact_context_does_not_trigger_local_character_prose() ->
             ),
         }
     )
-
     with pytest.raises(ValidationTechnicalFailure) as caught:
         await cognition.recover(request, "main_timeout")
     assert caught.value.failure_code == "inbound_character_author_unavailable"
     assert provider.calls == []
-
-
 @pytest.mark.parametrize(
     "text",
     (
@@ -6649,12 +5991,9 @@ async def test_generic_local_expression_failure_does_not_author_character_prose(
         }
     )
     request = base.model_copy(update={"trigger_message": trigger})
-
     with pytest.raises(ValidationTechnicalFailure) as caught:
         await cognition.recover(request, "main_timeout")
     assert caught.value.failure_code == "inbound_character_author_unavailable"
-
-
 @pytest.mark.asyncio
 async def test_first_greeting_provider_failure_does_not_invent_a_local_greeting() -> None:
     provider = _GroundedQuickRecoveryProvider()
@@ -6671,12 +6010,9 @@ async def test_first_greeting_provider_failure_does_not_invent_a_local_greeting(
             "trigger_message": base.trigger_message.model_copy(update={"text": "你好，第一次见。"})
         }
     )
-
     with pytest.raises(ValidationTechnicalFailure) as caught:
         await cognition.recover(request, "main_invalid_output")
     assert caught.value.failure_code == "inbound_character_author_unavailable"
-
-
 @pytest.mark.asyncio
 async def test_user_fact_provider_failure_does_not_invent_a_local_acknowledgement() -> None:
     provider = _GroundedQuickRecoveryProvider()
@@ -6689,12 +6025,9 @@ async def test_user_fact_provider_failure_does_not_invent_a_local_acknowledgemen
             )
         }
     )
-
     with pytest.raises(ValidationTechnicalFailure) as caught:
         await cognition.recover(request, "main_invalid_output")
     assert caught.value.failure_code == "inbound_character_author_unavailable"
-
-
 @pytest.mark.asyncio
 async def test_first_greeting_provider_failure_records_technical_silence(tmp_path) -> None:
     provider = _AlwaysFailProvider()
@@ -6731,11 +6064,8 @@ async def test_first_greeting_provider_failure_records_technical_silence(tmp_pat
         await app.drain_actions_once()
     finally:
         app.close()
-
     assert outcome.status == "deferred"
     assert transport.bodies == []
-
-
 @pytest.mark.asyncio
 async def test_emotional_provider_failure_does_not_force_a_repair_script() -> None:
     provider = _GroundedQuickRecoveryProvider()
@@ -6748,12 +6078,9 @@ async def test_emotional_provider_failure_does_not_force_a_repair_script() -> No
             )
         }
     )
-
     with pytest.raises(ValidationTechnicalFailure) as caught:
         await cognition.recover(request, "main_invalid_output")
     assert caught.value.failure_code == "inbound_character_author_unavailable"
-
-
 @pytest.mark.asyncio
 async def test_colloquial_current_activity_probe_does_not_get_local_prose() -> None:
     provider = _GroundedQuickRecoveryProvider()
@@ -6766,12 +6093,9 @@ async def test_colloquial_current_activity_probe_does_not_get_local_prose() -> N
             )
         }
     )
-
     with pytest.raises(ValidationTechnicalFailure) as caught:
         await cognition.recover(request, "main_invalid_output")
     assert caught.value.failure_code == "inbound_character_author_unavailable"
-
-
 @pytest.mark.asyncio
 async def test_colloquial_world_probe_provider_failure_records_no_fake_reply(tmp_path) -> None:
     provider = _AlwaysFailProvider()
@@ -6802,11 +6126,8 @@ async def test_colloquial_world_probe_provider_failure_records_no_fake_reply(tmp
         await app.drain_actions_once()
     finally:
         app.close()
-
     assert outcome.status == "deferred"
     assert transport.bodies == []
-
-
 @pytest.mark.asyncio
 async def test_provider_failure_does_not_enter_detached_fallback_or_fake_ack(
     tmp_path,
@@ -6841,7 +6162,6 @@ async def test_provider_failure_does_not_enter_detached_fallback_or_fake_ack(
         evidence = app.export_replay_evidence()
     finally:
         app.close()
-
     assert outcome.status == "deferred"
     assert transport.bodies == []
     audits = [
@@ -6855,21 +6175,13 @@ async def test_provider_failure_does_not_enter_detached_fallback_or_fake_ack(
         if audit["route"]["router_version"]
         not in {"provider-subcall-audit.1", "authored-candidate-audit.1"}
     ]
-    # Production deliberately keeps technical recovery closed.  The provider's
-    # own availability fallback may be attempted, but CharacterInterior must
-    # record the unified cognition failure instead of entering a second author
-    # path or fabricating a visible acknowledgement.
     assert top_level_audits[-1]["status"] == "main_exception"
     assert top_level_audits[-1]["failure_code"]
     assert top_level_audits[-1]["model_version"] != "local-expression-failsafe.1"
     assert len(primary.calls) == 1
     assert backup.calls == []
-
-
 @pytest.mark.asyncio
 async def test_inbound_author_rejects_settled_world_without_an_observation() -> None:
-    """Settled World stimuli belong to the typed Interior role, not inbound chat."""
-
     cognition = InboundCharacterAuthor(flash_model=_OrdinaryCombinedProvider())
     settlement_request = _request(revision=3, call="call:settled-world-appraisal").model_copy(
         update={
@@ -6877,7 +6189,6 @@ async def test_inbound_author_rejects_settled_world_without_an_observation() -> 
             "trigger_message": None,
         }
     )
-
     with pytest.raises(
         ValueError,
         match="single-call inbound cognition requires a verified current message",
@@ -6886,14 +6197,10 @@ async def test_inbound_author_rejects_settled_world_without_an_observation() -> 
             settlement_request,
             "main_invalid_output",
         )
-
-
 @pytest.mark.asyncio
 async def test_deferred_paired_shape_repair_cannot_cross_a_new_pinned_cursor(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A stale provider conversation cannot be rebound after Appraisal commits."""
-
     class _DeferredShapeOriginProvider(_CombinedProvider):
         async def complete(
             self,
@@ -6959,11 +6266,9 @@ async def test_deferred_paired_shape_repair_cannot_cross_a_new_pinned_cursor(
                 },
                 ensure_ascii=False,
             )
-
     provider = _DeferredShapeOriginProvider()
     cognition = InboundCharacterAuthor(flash_model=provider)
     origin = _request(revision=3, call="call:deferred-shape-origin")
-
     with monkeypatch.context() as patch:
         patch.setattr(
             "companion_daemon.world_v2.character_interior.inbound_author.fit_secondary_call_timeout",
@@ -6972,7 +6277,6 @@ async def test_deferred_paired_shape_repair_cannot_cross_a_new_pinned_cursor(
         with pytest.raises(ValidationTechnicalFailure) as caught:
             await cognition.propose(origin)
     assert caught.value.failure_code == "paired_expression_reselection_invalid"
-
     current = origin.model_copy(
         update={
             "call_id": "call:deferred-shape-after-appraisal",
@@ -6986,21 +6290,15 @@ async def test_deferred_paired_shape_repair_cannot_cross_a_new_pinned_cursor(
         }
     )
     expression = await cognition.propose(current)
-
     rendered = json.dumps(expression.raw_proposal, ensure_ascii=False)
     assert "我按现在这轮重新想过了" in rendered
     assert "旧游标上的延迟修正" not in rendered
     assert len(provider.calls) == 2
     assert not any(message["role"] == "assistant" for message in provider.calls[1])
     assert "fresh_context" in provider.calls[1][1]["content"]
-
-
 @pytest.mark.asyncio
 async def test_same_cursor_deferred_shape_repair_gets_candidate_wide_final_review() -> None:
-    """A structurally repaired candidate cannot smuggle in an unsupported life event."""
-
     unsupported_text = "刚才我在宿舍看书。"
-
     class _DeferredUnsupportedLifeProvider(_CombinedProvider):
         async def complete(
             self,
@@ -7035,13 +6333,10 @@ async def test_same_cursor_deferred_shape_repair_gets_candidate_wide_final_revie
                 },
                 ensure_ascii=False,
             )
-
     class _UnsupportedLifeInventory:
         model = "candidate-inventory"
-
         def __init__(self) -> None:
             self.calls: list[list[dict[str, str]]] = []
-
         async def complete(
             self,
             messages: list[dict[str, str]],
@@ -7064,13 +6359,10 @@ async def test_same_cursor_deferred_shape_repair_gets_candidate_wide_final_revie
                 },
                 ensure_ascii=False,
             )
-
     class _CandidateWideAuthority:
         model = "candidate-source-authority"
-
         def __init__(self) -> None:
             self.calls: list[list[dict[str, str]]] = []
-
         async def complete(
             self,
             messages: list[dict[str, str]],
@@ -7098,7 +6390,6 @@ async def test_same_cursor_deferred_shape_repair_gets_candidate_wide_final_revie
                     ],
                 }
             )
-
     provider = _DeferredUnsupportedLifeProvider()
     inventory = _UnsupportedLifeInventory()
     authority = _CandidateWideAuthority()
@@ -7108,20 +6399,15 @@ async def test_same_cursor_deferred_shape_repair_gets_candidate_wide_final_revie
         candidate_external_proposition_inventory_model=inventory,
     )
     request = _request(revision=3, call="call:deferred-shape-final-review")
-
     with pytest.raises(ValidationTechnicalFailure) as caught:
         await cognition.propose(request)
     assert caught.value.failure_code == "paired_expression_reselection_invalid"
-
     assert len(provider.calls) == 1
     assert len(inventory.calls) == 0
     assert len(authority.calls) == 0
-
-
 class _RoleIdenticalSourceCorrectionProvider:
     model = "strong-role-source-correction"
     semantic_authority_id = "semantic-authority:test:strong-role-source-correction"
-
     def __init__(
         self,
         *,
@@ -7133,7 +6419,6 @@ class _RoleIdenticalSourceCorrectionProvider:
         self.episode_disposition = episode_disposition
         self.strict_wire = strict_wire
         self.calls: list[tuple[list[dict[str, str]], float]] = []
-
     async def complete(
         self,
         messages: list[dict[str, str]],
@@ -7184,15 +6469,12 @@ class _RoleIdenticalSourceCorrectionProvider:
             },
             ensure_ascii=False,
         )
-
-
 class _FixedSourceClosureReviewer:
     def __init__(self, *, model: str, unsupported: bool) -> None:
         self.model = model
         self.semantic_authority_id = f"semantic-authority:test:{model.casefold()}"
         self.unsupported = unsupported
         self.calls: list[list[dict[str, str]]] = []
-
     async def complete(
         self,
         messages: list[dict[str, str]],

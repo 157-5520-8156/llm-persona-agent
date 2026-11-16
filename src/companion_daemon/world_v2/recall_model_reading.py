@@ -1,14 +1,8 @@
-"""The bounded recall reading presented by CharacterInterior to its author."""
 from __future__ import annotations
-
 from typing import TYPE_CHECKING
-
 from .fact_observation_value_lookup import resolve_observation_fact_value
-
 if TYPE_CHECKING:
     from .recall_index import RecallDocument
-
-
 RECALL_INDEX_POLICY_VERSION = "world-v2-recall-index.hybrid.13"
 _ATTRIBUTED_READING_POLICIES = frozenset({
     "world-v2-recall-index.hybrid.8", "world-v2-recall-index.hybrid.9",
@@ -22,29 +16,17 @@ _FACT_READING_POLICIES = frozenset({
     "world-v2-recall-index.hybrid.13",
     "world-v2-recall-index.hybrid.14", "world-v2-recall-index.hybrid.15", "world-v2-recall-index.hybrid.16", "world-v2-recall-index.hybrid.17", "world-v2-recall-index.hybrid.18", "world-v2-recall-index.hybrid.19", "world-v2-recall-index.hybrid.20",
 })
-
-
 def supports_life_reading(index_version: str) -> bool:
     return index_version.partition("+embedding:")[0] in {
         "world-v2-recall-index.hybrid.10", "world-v2-recall-index.hybrid.11",
         "world-v2-recall-index.hybrid.12", "world-v2-recall-index.hybrid.13",
         "world-v2-recall-index.hybrid.14", "world-v2-recall-index.hybrid.15", "world-v2-recall-index.hybrid.16", "world-v2-recall-index.hybrid.17", "world-v2-recall-index.hybrid.18", "world-v2-recall-index.hybrid.19", "world-v2-recall-index.hybrid.20",
     }
-
-
 def supports_fact_reading(index_version: str) -> bool:
-    """Only newly pinned readings expose typed accepted values as Fact evidence."""
     return index_version.partition("+embedding:")[0] in _FACT_READING_POLICIES
-
-
 def _includes_attribution(index_version: str) -> bool:
-    """Select the exact reading recorded by the index, including old audits."""
     policy = index_version.partition("+embedding:")[0]
-    # Earlier and custom recorded index versions predate this reading. Do not
-    # rewrite them during replay, or retry a new reading as the legacy shape.
     return policy in _ATTRIBUTED_READING_POLICIES
-
-
 def interior_recall_item(
     document: RecallDocument, *, index_version: str = RECALL_INDEX_POLICY_VERSION,
 ) -> dict[str, object]:
@@ -131,13 +113,10 @@ def interior_recall_item(
         }}
            if life is not None else {}),
     }
-
     if document.prehistory is not None:
         result["prehistory"].pop("episodes", None)
     if (index_version.partition("+embedding:")[0] in {"world-v2-recall-index.hybrid.15", "world-v2-recall-index.hybrid.16", "world-v2-recall-index.hybrid.17", "world-v2-recall-index.hybrid.18", "world-v2-recall-index.hybrid.19", "world-v2-recall-index.hybrid.20"}
             and document.prehistory is not None and document.prehistory.story is not None):
-        # Only transport proof and duplicate coordinates leave the model view.
-        # Full typed source proof stays in the immutable RecallAuditTrace.
         history = result["prehistory"]
         for key in ("archive_event_ref", "archive_world_revision", "archive_payload_hash",
                     "world_started_at", "occurred_from", "occurred_until", "time_precision",

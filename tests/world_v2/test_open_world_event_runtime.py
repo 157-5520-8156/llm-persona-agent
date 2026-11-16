@@ -1,11 +1,8 @@
 from __future__ import annotations
-
 from datetime import UTC, datetime, timedelta
 import json
 from pathlib import Path
-
 import pytest
-
 from companion_daemon.world_v2.open_world_event_draft import (
     OpenWorldEventSituation,
     parse_open_world_event_draft,
@@ -17,11 +14,7 @@ from companion_daemon.world_v2.open_world_event_runtime import (
 from companion_daemon.world_v2.ledger import WorldLedger
 from companion_daemon.world_v2.schemas import DueWindow, EvidenceRef, NpcProjection, PlanStateProjection
 from test_life_projection import WORLD_ID, commit, event, mutation
-
-
 NOW = datetime(2026, 7, 19, 12, 0, tzinfo=UTC)
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stop_after_proposal", [False, True])
 async def test_legacy_paid_attention_occurrence_remains_replayable(stop_after_proposal) -> None:
@@ -30,7 +23,6 @@ async def test_legacy_paid_attention_occurrence_remains_replayable(stop_after_pr
         StoredLifeContent,
     )
     from companion_daemon.world_v2.schemas import WorldEvent
-
     fixture = json.loads(
         (Path(__file__).parent / "fixtures/legacy_paid_attention_occurrence.json").read_text()
     )
@@ -61,14 +53,10 @@ async def test_legacy_paid_attention_occurrence_remains_replayable(stop_after_pr
     assert occurrence.status == "active"
     assert occurrence.location_ref == "location:cafe"
     assert len(ledger.project().world_occurrences) == 1
-    # History keeps its exact payloads; recovering a pre-existing decision
-    # cannot be used as permission to author another moment today.
     for item in ledger.export_replay_evidence().events:
         assert item.event.payload_hash == frozen[item.event.event_id].payload_hash
     exported = ledger.export_replay_evidence()
     assert exported.replay == exported.projection
-
-
 def _situations() -> tuple[OpenWorldEventSituation, ...]:
     return (
         OpenWorldEventSituation(
@@ -90,8 +78,6 @@ def _situations() -> tuple[OpenWorldEventSituation, ...]:
             duration_minutes=12,
         ),
     )
-
-
 def test_open_world_draft_can_choose_an_offered_situation_and_short_moment() -> None:
     draft = parse_open_world_event_draft(
         raw=json.dumps(
@@ -107,12 +93,9 @@ def test_open_world_draft_can_choose_an_offered_situation_and_short_moment() -> 
         offered=_situations(),
         model="test-open-world",
     )
-
     assert draft.situation_token == "situation-token-cafe-cat"
     assert "猫" in draft.moment
     assert draft.moment_scope == "subjective"
-
-
 def test_open_world_select_requires_user_channel_completion_none() -> None:
     with pytest.raises(ValueError, match="user_channel_completion"):
         parse_open_world_event_draft(
@@ -129,7 +112,6 @@ def test_open_world_select_requires_user_channel_completion_none() -> None:
             offered=_situations(),
             model="test-open-world",
         )
-
     draft = parse_open_world_event_draft(
         raw=json.dumps(
             {
@@ -146,8 +128,6 @@ def test_open_world_select_requires_user_channel_completion_none() -> None:
     )
     assert "书店" in (draft.moment or "")
     assert draft.user_channel_completion == "none"
-
-
 def test_open_world_draft_cannot_invent_identity_location_or_extra_authority_fields() -> None:
     with pytest.raises(ValueError, match="unknown situation"):
         parse_open_world_event_draft(
@@ -163,7 +143,6 @@ def test_open_world_draft_cannot_invent_identity_location_or_extra_authority_fie
             offered=_situations(),
             model="test-open-world",
         )
-
     with pytest.raises(ValueError, match="exactly"):
         parse_open_world_event_draft(
             raw=json.dumps(
@@ -178,16 +157,12 @@ def test_open_world_draft_cannot_invent_identity_location_or_extra_authority_fie
             offered=_situations(),
             model="test-open-world",
         )
-
-
 def test_open_world_no_op_is_a_first_class_model_decision() -> None:
     draft = parse_open_world_event_draft(
         raw='{"decision":"no_op"}', offered=_situations(), model="test-open-world"
     )
     assert draft.decision == "no_op"
     assert draft.situation_token is None
-
-
 def test_open_world_selected_moment_must_be_explicitly_subjective() -> None:
     with pytest.raises(ValueError, match="moment_scope"):
         parse_open_world_event_draft(
@@ -204,14 +179,10 @@ def test_open_world_selected_moment_must_be_explicitly_subjective() -> None:
             offered=_situations(),
             model="test-open-world",
         )
-
-
 class _ChoosingEventModel:
     model = "test-open-world-model"
-
     def __init__(self) -> None:
         self.calls = 0
-
     async def complete(self, messages, *, temperature: float = 0.4):  # type: ignore[no-untyped-def]
         del temperature
         self.calls += 1
@@ -228,20 +199,14 @@ class _ChoosingEventModel:
             },
             ensure_ascii=False,
         )
-
-
 class _DecliningEventModel:
     model = "test-open-world-declining-model"
-
     def __init__(self) -> None:
         self.calls = 0
-
     async def complete(self, _messages, *, temperature: float = 0.4):  # type: ignore[no-untyped-def]
         del temperature
         self.calls += 1
         return '{"decision":"no_op"}'
-
-
 def _active_plan_ledger() -> WorldLedger:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     at = NOW - timedelta(minutes=1)
@@ -328,13 +293,10 @@ def _active_plan_ledger() -> WorldLedger:
         ],
     )
     return ledger
-
-
 @pytest.mark.asyncio
 async def test_open_world_scheduler_does_not_consult_the_model() -> None:
     ledger = _active_plan_ledger()
     from companion_daemon.world_v2.life_content_store import InMemoryImmutableLifeContentStore
-
     model = _ChoosingEventModel()
     runtime = OpenWorldEventRuntime(
         ledger=ledger,
@@ -343,22 +305,17 @@ async def test_open_world_scheduler_does_not_consult_the_model() -> None:
         situation_source=ActivePlanSituationSource(owner_actor_ref="actor:companion"),
         owner_actor_ref="actor:companion",
     )
-
     first = await runtime.advance_once(
         wake_event_ref="open-world-start", trace_id="trace:open-world", correlation_id="corr:open-world"
     )
-
     assert first.status == "no_op"
     assert first.reason_code == "open_world_event.paid_moment_only"
     assert model.calls == 0
     assert len(ledger.project().world_occurrences) == 0
-
-
 @pytest.mark.asyncio
 async def test_paid_subjective_attention_cannot_create_world_occurrences() -> None:
     ledger = _active_plan_ledger()
     from companion_daemon.world_v2.life_content_store import InMemoryImmutableLifeContentStore
-
     model = _ChoosingEventModel()
     runtime = OpenWorldEventRuntime(
         ledger=ledger,
@@ -367,7 +324,6 @@ async def test_paid_subjective_attention_cannot_create_world_occurrences() -> No
         situation_source=ActivePlanSituationSource(owner_actor_ref="actor:companion"),
         owner_actor_ref="actor:companion",
     )
-
     before = ledger.project()
     first = runtime.commit_from_paid_moment(
         moment="她在门口看见一只猫停了一会儿，顺手记下了这个小插曲。",
@@ -381,20 +337,16 @@ async def test_paid_subjective_attention_cannot_create_world_occurrences() -> No
     assert first.reason_code == "open_world_event.subjective_attention_not_world_authority"
     assert model.calls == 0
     assert ledger.project() == before
-
     second = await runtime.advance_once(
         wake_event_ref="open-world-start", trace_id="trace:open-world", correlation_id="corr:open-world"
     )
     assert second.status == "no_op"
     assert model.calls == 0
     assert len(ledger.project().world_occurrences) == 0
-
-
 @pytest.mark.asyncio
 async def test_open_world_paid_moment_without_a_verified_situation_does_not_invent_one() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     from companion_daemon.world_v2.life_content_store import InMemoryImmutableLifeContentStore
-
     at = NOW - timedelta(minutes=1)
     commit(
         ledger,
@@ -416,7 +368,6 @@ async def test_open_world_paid_moment_without_a_verified_situation_does_not_inve
         situation_source=ActivePlanSituationSource(owner_actor_ref="actor:companion"),
         owner_actor_ref="actor:companion",
     )
-
     result = runtime.commit_from_paid_moment(
         moment="她看见了一只并不存在的猫。",
         wake_event_ref="open-world-clock",
@@ -425,17 +376,13 @@ async def test_open_world_paid_moment_without_a_verified_situation_does_not_inve
         trace_id="trace:open-world",
         correlation_id="corr:open-world",
     )
-
     assert result.status == "rejected"
     assert result.reason_code == "open_world_event.subjective_attention_not_world_authority"
     assert len(ledger.project().world_occurrences) == 0
-
-
 @pytest.mark.asyncio
 async def test_open_world_scheduler_no_op_does_not_record_a_declined_proposal() -> None:
     ledger = _active_plan_ledger()
     from companion_daemon.world_v2.life_content_store import InMemoryImmutableLifeContentStore
-
     model = _DecliningEventModel()
     runtime = OpenWorldEventRuntime(
         ledger=ledger,
@@ -444,14 +391,12 @@ async def test_open_world_scheduler_no_op_does_not_record_a_declined_proposal() 
         situation_source=ActivePlanSituationSource(owner_actor_ref="actor:companion"),
         owner_actor_ref="actor:companion",
     )
-
     first = await runtime.advance_once(
         wake_event_ref="open-world-start", trace_id="trace:open-world", correlation_id="corr:open-world"
     )
     second = await runtime.advance_once(
         wake_event_ref="open-world-start", trace_id="trace:open-world", correlation_id="corr:open-world"
     )
-
     assert first.status == "no_op"
     assert first.reason_code == "open_world_event.paid_moment_only"
     assert second.reason_code == "open_world_event.paid_moment_only"

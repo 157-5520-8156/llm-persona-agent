@@ -1,19 +1,4 @@
-"""Immutable text sidecar for lived-world content and bounded model audit bytes.
-
-The ledger decides *whether* a content record is visible.  This module only
-stores and retrieves exact UTF-8 bytes by an immutable reference; it knows no
-occurrence, Experience, Context, or proposal semantics.  Keeping that policy
-out of the store is what lets :mod:`life_content` remain the one read module
-that validates a descriptor against a pinned ledger cursor.  The
-``raw_model_result`` and ``raw_model_request`` kinds are internal audit material and have no
-``LifeContentRecorded`` visibility descriptor. The ``memory_representation_draft``
-kind likewise stores unaccepted bytes only; it has no visibility descriptor.
-``capability_manifest_audit`` retains bounded recovery authority only, never
-lived-world content or a visibility descriptor.
-"""
-
 from __future__ import annotations
-
 from contextlib import contextmanager
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -23,11 +8,8 @@ import hashlib
 import sqlite3
 from threading import RLock, get_ident
 from typing import Literal, Protocol
-
 from .context_read_scope import current_content_snapshot
 from .sqlite_coordination import configure_shared_sqlite_connection, sqlite_write_lock
-
-
 LifeContentKind = Literal[
     "outcome_candidate",
     "occurrence_result",
@@ -46,29 +28,14 @@ MAX_LIFE_CONTENT_CHARACTERS = 12_000
 MAX_RAW_MODEL_RESULT_UTF8_BYTES = 64_000
 MAX_RAW_MODEL_REQUEST_UTF8_BYTES = 256_000
 MAX_CAPABILITY_MANIFEST_AUDIT_UTF8_BYTES = 256_000
-
-
 def life_content_payload_hash(text: str) -> str:
-    """Return the exact unprefixed SHA-256 hash for UTF-8 content."""
-
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
 @dataclass(frozen=True, slots=True)
 class StoredLifeContent:
-    """One immutable complete content value.
-
-    The descriptor authority, privacy gate and historical visibility live in
-    the ledger-side compiler.  This record intentionally carries just enough
-    data to prevent a ref from being rebound to different bytes or a different
-    semantic content lane.
-    """
-
     content_ref: str
     content_kind: LifeContentKind
     content_payload_hash: str
     text: str
-
     def __post_init__(self) -> None:
         if not self.content_ref or len(self.content_ref) > 512:
             raise ValueError("life content ref must contain between 1 and 512 chars")
@@ -109,30 +76,18 @@ class StoredLifeContent:
             raise ValueError("life content exceeds the maximum size")
         if self.content_payload_hash != life_content_payload_hash(self.text):
             raise ValueError("life content hash does not match exact UTF-8 text")
-
-
 def _accept_existing_or_raise(existing: StoredLifeContent, record: StoredLifeContent) -> None:
     if (
         existing.content_payload_hash == record.content_payload_hash
         and existing.text == record.text
     ):
-        # Open-world and aftermath settlement share one ref across candidate and
-        # result lanes; retries must not fail when bytes already match.
         return
     if existing != record:
         raise ValueError("life content ref is already bound to different immutable bytes")
-
-
 class ImmutableLifeContentStore(Protocol):
-    """Append-only content seam; a duplicate must be byte-for-byte identical."""
-
     def put_if_absent(self, record: StoredLifeContent) -> None: ...
-
     def read_exact(self, *, content_ref: str) -> StoredLifeContent | None: ...
-
-
 class _LifeContentSnapshot:
-    """Read-only lease; the provider reads from an actual fixed snapshot."""
     def __init__(self, read, *, generations: tuple[int, int] | None = None):
         self._read = read
         self.generations = generations
@@ -140,7 +95,6 @@ class _LifeContentSnapshot:
         self._closed = False
         self._values = OrderedDict()
         self._bytes = 0
-
     def read_exact(self, *, content_ref):
         if self._closed or get_ident() != self._owner:
             raise RuntimeError("life content snapshot is closed or belongs to another thread")
@@ -159,21 +113,15 @@ class _LifeContentSnapshot:
                 _, (_, old_weight) = self._values.popitem(last=False)
                 self._bytes -= old_weight
         return value
-
     def close(self):
         self._closed = True
         self._values.clear()
         self._bytes = 0
         self._read = None
-
-
 class InMemoryImmutableLifeContentStore:
-    """Thread-safe adapter used by interface-level compiler tests."""
-
     def __init__(self) -> None:
         self._records: dict[str, StoredLifeContent] = {}
         self._lock = RLock()
-
     def put_if_absent(self, record: StoredLifeContent) -> None:
         with self._lock:
             existing = self._records.get(record.content_ref)
@@ -181,7 +129,6 @@ class InMemoryImmutableLifeContentStore:
                 self._records[record.content_ref] = record
             else:
                 _accept_existing_or_raise(existing, record)
-
     @contextmanager
     def read_snapshot(self):
         with self._lock:
@@ -191,18 +138,13 @@ class InMemoryImmutableLifeContentStore:
             yield snapshot
         finally:
             snapshot.close()
-
     def read_exact(self, *, content_ref: str) -> StoredLifeContent | None:
         snapshot = current_content_snapshot(self)
         if snapshot is not None:
             return snapshot.read_exact(content_ref=content_ref)
         with self._lock:
             return self._records.get(content_ref)
-
-
 class SQLiteImmutableLifeContentStore:
-    """Durable adapter deliberately independent from ``SQLiteWorldLedger`` internals."""
-
     def __init__(self, *, path: str, world_id: str) -> None:
         if not path or not world_id:
             raise ValueError("life content SQLite store needs path and world id")
@@ -210,10 +152,6 @@ class SQLiteImmutableLifeContentStore:
         self._closed = False
         self._lock = RLock()
         self._database_write_lock = sqlite_write_lock(path)
-        # Autocommit: an implicit DML transaction on a shared-file sidecar
-        # holds a WAL read snapshot until commit; any path that skips the
-        # commit pins the WAL's checkpoint/reset point for the process
-        # lifetime.  Single-statement writes need no transaction here.
         self._connection = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
         self._path = next(row[2] for row in self._connection.execute("PRAGMA database_list")
                           if row[1] == "main") or ":memory:"
@@ -232,9 +170,6 @@ class SQLiteImmutableLifeContentStore:
                 )
                 """
             )
-            # Appending a new immutable record cannot change an already
-            # verified batch. Updates, deletions and replacement inserts can.
-            # SQLite triggers cover other connections as well as this writer.
             self._connection.executescript("""
                 CREATE TABLE IF NOT EXISTS world_v2_life_content_epochs (
                     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
@@ -256,9 +191,7 @@ class SQLiteImmutableLifeContentStore:
                 END;
             """)
             self._connection.commit()
-
     def read_generations(self) -> tuple[int, int]:
-        """Append/rewrite generations for disposable indexes, never source authority."""
         with self._lock:
             row = self._connection.execute(
                 "SELECT appended,rewritten FROM world_v2_life_content_epochs WHERE singleton=1"
@@ -266,12 +199,10 @@ class SQLiteImmutableLifeContentStore:
             if row is None or any(type(value) is not int for value in row):
                 raise ValueError("life content change generation unavailable")
             return tuple(row)
-
     def close(self) -> None:
         with self._lock:
             self._closed = True
             self._connection.close()
-
     def put_if_absent(self, record: StoredLifeContent) -> None:
         with self._database_write_lock, self._lock:
             row = self._connection.execute(
@@ -306,11 +237,8 @@ class SQLiteImmutableLifeContentStore:
                 ),
             )
             self._connection.commit()
-
     @contextmanager
     def read_snapshot(self):
-        # A separate connection keeps this lease read-only and does not pin
-        # the shared writer's transaction or route a write through old state.
         with self._lock:
             if self._closed:
                 raise sqlite3.ProgrammingError("Cannot operate on a closed database.")
@@ -327,7 +255,6 @@ class SQLiteImmutableLifeContentStore:
         try:
             connection.execute("PRAGMA query_only = ON")
             connection.execute("BEGIN")
-            # BEGIN alone is deferred; this SELECT fixes the database image.
             connection.execute("SELECT 1 FROM world_v2_life_content WHERE world_id=? LIMIT 1",
                                (self._world_id,)).fetchone()
             gen_row = connection.execute(
@@ -355,7 +282,6 @@ class SQLiteImmutableLifeContentStore:
                 connection.rollback()
             finally:
                 connection.close()
-
     def read_exact(self, *, content_ref: str) -> StoredLifeContent | None:
         snapshot = current_content_snapshot(self)
         if snapshot is not None:
@@ -377,12 +303,9 @@ class SQLiteImmutableLifeContentStore:
             content_payload_hash=row[1],
             text=row[2],
         )
-
     def read_exact_many(
         self, *, content_refs: tuple[str, ...] | list[str] | set[str] | frozenset[str]
     ) -> dict[str, StoredLifeContent]:
-        """Batch-fetch immutable content records using the active read snapshot when open."""
-
         unique_refs = tuple(dict.fromkeys(content_refs))
         if not unique_refs:
             return {}
@@ -415,8 +338,6 @@ class SQLiteImmutableLifeContentStore:
                         text=row[3],
                     )
         return result
-
-
 __all__ = [
     "ImmutableLifeContentStore",
     "InMemoryImmutableLifeContentStore",

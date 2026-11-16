@@ -1,14 +1,4 @@
-"""Process-local source-closure diagnostics for explicit isolated audits.
-
-This module is deliberately not a World authority, logger, metric, or recovery
-input.  With no active :class:`ContextVar` sink, emission is a single no-op
-lookup.  An explicitly scoped audit may retain only the bounded text that the
-character proposed to make visible plus cryptographic hashes and the
-reviewer's hard-boundary coordinates.
-"""
-
 from __future__ import annotations
-
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -16,12 +6,9 @@ from hashlib import sha256
 import json
 from threading import Lock
 from typing import Iterator, Literal, Protocol
-
-
 SourceClosureTraceStage = Literal[
     "initial_rejection",
     "corrected_rejection",
-    # Historical diagnostics emitted before rejection became monotonic.
     "appeal_cleared_initial_rejection",
     "post_appeal_initial_rejection",
     "reselection_not_attempted",
@@ -30,7 +17,6 @@ SourceClosureTraceStage = Literal[
     "appeal_cleared_corrected_rejection",
     "post_appeal_corrected_rejection",
 ]
-
 _MAX_VISIBLE_BEATS = 8
 _MAX_VISIBLE_TEXT_BYTES = 8_192
 _MAX_COORDINATES = 32
@@ -39,7 +25,6 @@ _MAX_FINDING_TEXT_BYTES = 8_192
 _MAX_PROVIDER_WIRE_ATTEMPTS = 8
 _MAX_PROVIDER_WIRE_TEXT_BYTES = 8_192
 _MAX_MATERIALIZATION_FIELD_PATHS = 16
-
 CandidateMaterializationFailureCategory = Literal[
     "authored_expression_shape",
     "private_turn_state",
@@ -60,48 +45,14 @@ _MATERIALIZATION_FAILURE_CATEGORIES = frozenset(
         "episode_disposition",
     }
 )
-
-
 class SourceClosureVisibleFindingLike(Protocol):
-    """Structural subset needed by the optional isolated audit."""
-
     category: str
     visible_span: str
     claim_index: int | None
     source_relation: str
     source_refs: tuple[str, ...]
-
-
-class SourceClosureLocatorLike(Protocol):
-    """Exact authored coordinate whose text is hashed before retention."""
-
-    beat_index: int
-    char_start: int
-    char_end: int
-    text: str
-
-
-class SourceClosurePropositionLike(Protocol):
-    """Structural subset of one model-owned epistemic decomposition item."""
-
-    locator: SourceClosureLocatorLike
-    semantic_role: str
-    parent_index: int | None
-
-
-class SourceClosureCoverageFindingLike(Protocol):
-    """Structural subset of one source-authority coverage verdict."""
-
-    locator: SourceClosureLocatorLike
-    decision: str
-    source_relation: str
-    source_refs: tuple[str, ...]
-
-
 @dataclass(frozen=True, slots=True)
 class SourceClosureTraceFinding:
-    """One bounded proposition coordinate with authority identities hashed."""
-
     category: str
     visible_span: str
     visible_span_sha256: str
@@ -109,7 +60,6 @@ class SourceClosureTraceFinding:
     claim_index: int | None
     source_relation: str
     authority_sha256: tuple[str, ...]
-
     def as_dict(self) -> dict[str, object]:
         return {
             "category": self.category,
@@ -120,12 +70,8 @@ class SourceClosureTraceFinding:
             "source_relation": self.source_relation,
             "authority_sha256": list(self.authority_sha256),
         }
-
-
 @dataclass(frozen=True, slots=True)
 class SourceClosureTraceEvent:
-    """One non-authoritative, deliberately surface-only rejection observation."""
-
     stage: SourceClosureTraceStage
     candidate_sha256: str
     visible_beat_texts: tuple[str, ...]
@@ -140,7 +86,6 @@ class SourceClosureTraceEvent:
     prior_correction_kind: Literal["private_turn_state", "recall_choice"] | None = None
     sanitized_failure_code: str | None = None
     sanitized_failure_field_path: str | None = None
-
     def as_dict(self) -> dict[str, object]:
         result: dict[str, object] = {
             "stage": self.stage,
@@ -164,19 +109,14 @@ class SourceClosureTraceEvent:
         if self.sanitized_failure_field_path is not None:
             result["sanitized_failure_field_path"] = self.sanitized_failure_field_path
         return result
-
-
 @dataclass(frozen=True, slots=True)
 class SourceClosureVerdictTraceLocator:
-    """One text-free proposition coordinate from a successful review path."""
-
     beat_index: int
     char_start: int
     char_end: int
     text_sha256: str
     semantic_role: str
     parent_index: int | None
-
     def identity(self) -> tuple[int, int, int, str]:
         return (
             self.beat_index,
@@ -184,7 +124,6 @@ class SourceClosureVerdictTraceLocator:
             self.char_end,
             self.text_sha256,
         )
-
     def as_dict(self) -> dict[str, object]:
         return {
             "beat_index": self.beat_index,
@@ -194,17 +133,12 @@ class SourceClosureVerdictTraceLocator:
             "semantic_role": self.semantic_role,
             "parent_index": self.parent_index,
         }
-
-
 @dataclass(frozen=True, slots=True)
 class SourceClosureVerdictTraceCoverage:
-    """One verdict bound to a hashed inventory coordinate."""
-
     locator_index: int
     decision: str
     source_relation: str
     authority_sha256: tuple[str, ...]
-
     def as_dict(self) -> dict[str, object]:
         return {
             "locator_index": self.locator_index,
@@ -212,12 +146,8 @@ class SourceClosureVerdictTraceCoverage:
             "source_relation": self.source_relation,
             "authority_sha256": list(self.authority_sha256),
         }
-
-
 @dataclass(frozen=True, slots=True)
 class SourceClosureVerdictTraceEvent:
-    """Minimal accepted-path evidence with no raw visible or private prose."""
-
     candidate_sha256: str
     inventory_outcome: Literal[
         "no_external_propositions",
@@ -227,7 +157,6 @@ class SourceClosureVerdictTraceEvent:
     proposition_role_counts: tuple[tuple[str, int], ...]
     locators: tuple[SourceClosureVerdictTraceLocator, ...]
     coverage: tuple[SourceClosureVerdictTraceCoverage, ...]
-
     def as_dict(self) -> dict[str, object]:
         return {
             "record_kind": "candidate_verdict",
@@ -238,18 +167,13 @@ class SourceClosureVerdictTraceEvent:
             "locators": [locator.as_dict() for locator in self.locators],
             "coverage": [finding.as_dict() for finding in self.coverage],
         }
-
-
 @dataclass(frozen=True, slots=True)
 class SourceClosureWireFailureTraceEvent:
-    """Text-free final structural coordinate for one exhausted wire."""
-
     candidate_sha256: str
     stage: Literal["inventory", "coverage"]
     code: str
     field: str
     provider_attempts: tuple["SourceClosureWireAttemptTrace", ...] = ()
-
     def as_dict(self) -> dict[str, object]:
         result: dict[str, object] = {
             "record_kind": "wire_failure",
@@ -261,18 +185,13 @@ class SourceClosureWireFailureTraceEvent:
         if self.provider_attempts:
             result["provider_attempts"] = [attempt.as_dict() for attempt in self.provider_attempts]
         return result
-
-
 @dataclass(frozen=True, slots=True)
 class SourceClosureCandidateMaterializationFailureTraceEvent:
-    """Text-free coordinate for a candidate that failed after source acceptance."""
-
     candidate_sha256: str
     stage: CandidateMaterializationFailureStage
     category: CandidateMaterializationFailureCategory
     code: str
     field_paths: tuple[str, ...]
-
     def as_dict(self) -> dict[str, object]:
         return {
             "record_kind": "candidate_materialization_failure",
@@ -282,18 +201,13 @@ class SourceClosureCandidateMaterializationFailureTraceEvent:
             "code": self.code,
             "field_paths": list(self.field_paths),
         }
-
-
 @dataclass(frozen=True, slots=True)
 class SourceClosureWireNormalizationTraceEvent:
-    """One semantics-preserving transport discriminator repair."""
-
     candidate_sha256: str
     stage: Literal["coverage"]
     code: Literal["missing_negotiated_contract"]
     raw_wire_sha256: str
     normalized_contract: str
-
     def as_dict(self) -> dict[str, object]:
         return {
             "record_kind": "wire_normalization",
@@ -303,18 +217,13 @@ class SourceClosureWireNormalizationTraceEvent:
             "raw_wire_sha256": self.raw_wire_sha256,
             "normalized_contract": self.normalized_contract,
         }
-
-
 @dataclass(frozen=True, slots=True)
 class SourceClosureWireAttemptTrace:
-    """Allowlisted provider wire retained only by an explicit isolated audit."""
-
     stage: Literal["inventory", "coverage"]
     attempt_ordinal: int
     wire_sha256: str
     extraction: Literal["available", "unavailable"]
     wire_json: str | None
-
     def as_dict(self) -> dict[str, object]:
         result: dict[str, object] = {
             "stage": self.stage,
@@ -325,8 +234,6 @@ class SourceClosureWireAttemptTrace:
         if self.wire_json is not None:
             result["wire"] = json.loads(self.wire_json)
         return result
-
-
 SourceClosureTraceRecord = (
     SourceClosureTraceEvent
     | SourceClosureVerdictTraceEvent
@@ -334,81 +241,24 @@ SourceClosureTraceRecord = (
     | SourceClosureCandidateMaterializationFailureTraceEvent
     | SourceClosureWireNormalizationTraceEvent
 )
-
-
 class SourceClosureTraceSink(Protocol):
-    """Small observation seam intentionally kept out of production builders."""
-
     def record(self, event: SourceClosureTraceRecord) -> None: ...
-
-
-class BoundedSourceClosureTraceCollector:
-    """Concurrency-safe process collector with a hard event-count ceiling."""
-
-    def __init__(self, *, max_events: int = 512) -> None:
-        if max_events < 1 or max_events > 4_096:
-            raise ValueError("source-closure trace max_events must be between 1 and 4096")
-        self._max_events = max_events
-        self._events: list[SourceClosureTraceRecord] = []
-        self._dropped_count = 0
-        self._lock = Lock()
-
-    @property
-    def dropped_count(self) -> int:
-        with self._lock:
-            return self._dropped_count
-
-    def record(self, event: SourceClosureTraceRecord) -> None:
-        with self._lock:
-            if len(self._events) >= self._max_events:
-                self._dropped_count += 1
-                return
-            self._events.append(event)
-
-    def snapshot(self) -> tuple[SourceClosureTraceRecord, ...]:
-        with self._lock:
-            return tuple(self._events)
-
-
 _ACTIVE_SOURCE_CLOSURE_TRACE: ContextVar[SourceClosureTraceSink | None] = ContextVar(
     "world_v2_isolated_source_closure_trace",
     default=None,
 )
-
-
-@contextmanager
-def capture_isolated_source_closure_trace(
-    sink: SourceClosureTraceSink,
-) -> Iterator[None]:
-    """Install one task-local sink for the lexical lifetime of an isolated audit."""
-
-    token = _ACTIVE_SOURCE_CLOSURE_TRACE.set(sink)
-    try:
-        yield
-    finally:
-        _ACTIVE_SOURCE_CLOSURE_TRACE.reset(token)
-
-
 def _unique_bounded(values: tuple[object, ...]) -> tuple[object, ...]:
     return tuple(dict.fromkeys(values))[:_MAX_COORDINATES]
-
-
 def _truncate_utf8(value: str, *, remaining_bytes: int) -> tuple[str, bool]:
     encoded = value.encode("utf-8")
     if len(encoded) <= remaining_bytes:
         return value, False
     return encoded[:remaining_bytes].decode("utf-8", errors="ignore"), True
-
-
 def _bounded_wire_string(value: object, *, maximum_bytes: int = 128) -> str | None:
     if not isinstance(value, str):
         return None
     return _truncate_utf8(value, remaining_bytes=maximum_bytes)[0]
-
-
 def _stable_failure_coordinate(value: object, *, maximum_bytes: int) -> str | None:
-    """Admit only schema-like ASCII coordinates, never model-authored prose."""
-
     if not isinstance(value, str) or not value:
         return None
     if any(
@@ -417,15 +267,11 @@ def _stable_failure_coordinate(value: object, *, maximum_bytes: int) -> str | No
     ):
         return None
     return _truncate_utf8(value, remaining_bytes=maximum_bytes)[0]
-
-
 def _bounded_inventory_wire(
     value: dict[str, object],
     *,
     remaining_text_bytes: int,
 ) -> tuple[dict[str, object], int]:
-    """Retain only contract coordinates and visible locator text."""
-
     result: dict[str, object] = {}
     contract = _bounded_wire_string(value.get("contract"))
     if contract is not None:
@@ -462,15 +308,11 @@ def _bounded_inventory_wire(
             propositions.append(proposition)
     result["propositions"] = propositions
     return result, remaining_text_bytes
-
-
 def _bounded_coverage_wire(
     value: dict[str, object],
     *,
     remaining_text_bytes: int,
 ) -> tuple[dict[str, object], int]:
-    """Retain only verdict coordinates and bounded authored missing spans."""
-
     result: dict[str, object] = {}
     contract = _bounded_wire_string(value.get("contract"))
     if contract is not None:
@@ -502,7 +344,6 @@ def _bounded_coverage_wire(
             if finding:
                 findings.append(finding)
         result["findings"] = findings
-
     raw_missing_findings = value.get("missing_findings")
     if isinstance(raw_missing_findings, list):
         bounded_missing, remaining_text_bytes = _bounded_inventory_wire(
@@ -511,8 +352,6 @@ def _bounded_coverage_wire(
         )
         result["missing_findings"] = bounded_missing.get("propositions", [])
     return result, remaining_text_bytes
-
-
 def _bounded_wire_attempts(
     provider_attempts: tuple[tuple[Literal["inventory", "coverage"], str], ...],
 ) -> tuple[SourceClosureWireAttemptTrace, ...]:
@@ -556,8 +395,6 @@ def _bounded_wire_attempts(
             )
         )
     return tuple(retained)
-
-
 def _visible_surface(
     raw_candidate: str,
 ) -> tuple[tuple[str, ...], tuple[str, ...], bool, Literal["available", "unavailable"]]:
@@ -590,8 +427,6 @@ def _visible_surface(
             truncated = truncated or len(retained) < len(all_texts)
             break
     return tuple(retained), tuple(hashes), truncated, "available"
-
-
 def _bounded_findings(
     findings: tuple[SourceClosureVisibleFindingLike, ...],
 ) -> tuple[SourceClosureTraceFinding, ...]:
@@ -632,8 +467,6 @@ def _bounded_findings(
             )
         )
     return tuple(retained)
-
-
 def emit_source_closure_trace(
     *,
     stage: SourceClosureTraceStage,
@@ -647,8 +480,6 @@ def emit_source_closure_trace(
     sanitized_failure_code: str | None = None,
     sanitized_failure_field_path: str | None = None,
 ) -> None:
-    """Best-effort emission that can never change model or World behavior."""
-
     sink = _ACTIVE_SOURCE_CLOSURE_TRACE.get()
     if sink is None:
         return
@@ -694,200 +525,7 @@ def emit_source_closure_trace(
         )
         sink.record(event)
     except Exception:
-        # Diagnostics are never allowed to become a new liveness dependency.
         return
-
-
-def emit_source_closure_verdict_trace(
-    *,
-    raw_candidate: str,
-    propositions: tuple[SourceClosurePropositionLike, ...],
-    coverage_findings: tuple[SourceClosureCoverageFindingLike, ...],
-    coverage_outcome: Literal["not_run", "completed", "incomplete"] | None = None,
-) -> None:
-    """Retain only hashed coordinates that explain one candidate coverage verdict."""
-
-    sink = _ACTIVE_SOURCE_CLOSURE_TRACE.get()
-    if sink is None:
-        return
-    try:
-        retained_locators: list[SourceClosureVerdictTraceLocator] = []
-        role_counts: dict[str, int] = {}
-        for proposition in propositions[:32]:
-            locator = proposition.locator
-            text = locator.text
-            if (
-                isinstance(locator.beat_index, bool)
-                or not isinstance(locator.beat_index, int)
-                or isinstance(locator.char_start, bool)
-                or not isinstance(locator.char_start, int)
-                or isinstance(locator.char_end, bool)
-                or not isinstance(locator.char_end, int)
-                or not isinstance(text, str)
-                or not text
-            ):
-                continue
-            role = str(proposition.semantic_role)
-            parent_index = proposition.parent_index
-            if isinstance(parent_index, bool) or (
-                parent_index is not None and not isinstance(parent_index, int)
-            ):
-                parent_index = None
-            retained_locators.append(
-                SourceClosureVerdictTraceLocator(
-                    beat_index=locator.beat_index,
-                    char_start=locator.char_start,
-                    char_end=locator.char_end,
-                    text_sha256=sha256(text.encode("utf-8")).hexdigest(),
-                    semantic_role=role,
-                    parent_index=parent_index,
-                )
-            )
-            role_counts[role] = role_counts.get(role, 0) + 1
-
-        locator_indexes: dict[tuple[int, int, int, str], int] = {}
-        for index, locator in enumerate(retained_locators):
-            if locator.semantic_role not in {
-                "outer_private_state",
-                "immediate_private_state",
-                "source_bearing_private_episode",
-                "embedded_external_proposition",
-                "standalone_external_proposition",
-            }:
-                continue
-            # A private parent and its embedded external proposition may
-            # intentionally share the same visible span. Coverage follows the
-            # first inventory proposition at that coordinate, so diagnostics
-            # must not silently retarget the finding to a later parent record.
-            locator_indexes.setdefault(locator.identity(), index)
-        reviewable_indexes = [
-            index
-            for index, locator in enumerate(retained_locators)
-            if locator.semantic_role
-            not in {
-                "nonassertive_content",
-                "world_unbound_generalization",
-            }
-        ]
-        external_indexes = [
-            index
-            for index, locator in enumerate(retained_locators)
-            if locator.semantic_role
-            in {
-                "embedded_external_proposition",
-                "standalone_external_proposition",
-            }
-        ]
-
-        def finding_identity(
-            finding: SourceClosureCoverageFindingLike,
-        ) -> tuple[int, int, int, str]:
-            return (
-                finding.locator.beat_index,
-                finding.locator.char_start,
-                finding.locator.char_end,
-                sha256(finding.locator.text.encode("utf-8")).hexdigest(),
-            )
-
-        # Current exhaustive inventories review every source-bound semantic
-        # coordinate, excluding nonassertive and World-unbound discourse.
-        # Historical inventories reviewed external coordinates only. Select the exact ordinal lane
-        # when its length and frozen identities match; identity-only lookup is
-        # merely a bounded fallback for old/malformed diagnostics.
-        ordinal_indexes = reviewable_indexes
-        bounded_findings = coverage_findings[:16]
-        if len(bounded_findings) == len(external_indexes) and all(
-            finding_identity(finding) == retained_locators[index].identity()
-            for finding, index in zip(bounded_findings, external_indexes, strict=True)
-        ):
-            ordinal_indexes = external_indexes
-        retained_coverage: list[SourceClosureVerdictTraceCoverage] = []
-        for ordinal, finding in enumerate(bounded_findings):
-            locator = finding.locator
-            text = locator.text
-            if not isinstance(text, str) or not text:
-                continue
-            identity = finding_identity(finding)
-            locator_index = None
-            if ordinal < len(ordinal_indexes):
-                ordinal_index = ordinal_indexes[ordinal]
-                if retained_locators[ordinal_index].identity() == identity:
-                    locator_index = ordinal_index
-            if locator_index is None:
-                locator_index = locator_indexes.get(identity)
-            if locator_index is None:
-                continue
-            source_refs = tuple(
-                value
-                for value in _unique_bounded(tuple(finding.source_refs))
-                if isinstance(value, str) and value
-            )
-            retained_coverage.append(
-                SourceClosureVerdictTraceCoverage(
-                    locator_index=locator_index,
-                    decision=str(finding.decision),
-                    source_relation=str(finding.source_relation),
-                    authority_sha256=tuple(
-                        sha256(value.encode("utf-8")).hexdigest() for value in source_refs
-                    ),
-                )
-            )
-
-        external_count = sum(
-            role_counts.get(role, 0)
-            for role in (
-                "embedded_external_proposition",
-                "standalone_external_proposition",
-            )
-        )
-        sink.record(
-            SourceClosureVerdictTraceEvent(
-                candidate_sha256=sha256(raw_candidate.encode("utf-8")).hexdigest(),
-                inventory_outcome=(
-                    "external_propositions" if external_count else "no_external_propositions"
-                ),
-                coverage_outcome=(
-                    coverage_outcome
-                    if coverage_outcome is not None
-                    else "completed"
-                    if retained_coverage
-                    else "not_run"
-                ),
-                proposition_role_counts=tuple(sorted(role_counts.items())),
-                locators=tuple(retained_locators),
-                coverage=tuple(retained_coverage),
-            )
-        )
-    except Exception:
-        # Accepted-path observability cannot become a new delivery dependency.
-        return
-
-
-def emit_source_closure_wire_normalization_trace(
-    *,
-    raw_candidate: str,
-    raw_wire: str,
-    normalized_contract: str,
-) -> None:
-    """Audit a fixed transport-label repair without retaining provider prose."""
-
-    sink = _ACTIVE_SOURCE_CLOSURE_TRACE.get()
-    if sink is None:
-        return
-    try:
-        sink.record(
-            SourceClosureWireNormalizationTraceEvent(
-                candidate_sha256=sha256(raw_candidate.encode("utf-8")).hexdigest(),
-                stage="coverage",
-                code="missing_negotiated_contract",
-                raw_wire_sha256=sha256(raw_wire.encode("utf-8")).hexdigest(),
-                normalized_contract=normalized_contract[:128],
-            )
-        )
-    except Exception:
-        return
-
-
 def emit_source_closure_candidate_materialization_failure_trace(
     *,
     raw_candidate: str,
@@ -896,14 +534,6 @@ def emit_source_closure_candidate_materialization_failure_trace(
     field_paths: tuple[str, ...] = (),
     stage: CandidateMaterializationFailureStage = "post_source_acceptance",
 ) -> None:
-    """Emit only stable structural coordinates after source acceptance.
-
-    The stage is restricted to the two mechanical sides of the final source
-    review and the API accepts neither exception objects nor explanatory text.
-    Invalid coordinates suppress the diagnostic instead of retaining arbitrary
-    provider, reviewer, visible, or private prose.
-    """
-
     sink = _ACTIVE_SOURCE_CLOSURE_TRACE.get()
     if sink is None:
         return
@@ -940,10 +570,7 @@ def emit_source_closure_candidate_materialization_failure_trace(
             )
         )
     except Exception:
-        # Isolated observability must never become a delivery dependency.
         return
-
-
 def emit_source_closure_wire_failure_trace(
     *,
     raw_candidate: str,
@@ -952,8 +579,6 @@ def emit_source_closure_wire_failure_trace(
     field: str,
     provider_attempts: tuple[tuple[Literal["inventory", "coverage"], str], ...] = (),
 ) -> None:
-    """Emit a stable coordinate plus allowlisted wires in an explicit audit."""
-
     sink = _ACTIVE_SOURCE_CLOSURE_TRACE.get()
     if sink is None:
         return
@@ -968,12 +593,8 @@ def emit_source_closure_wire_failure_trace(
             )
         )
     except Exception:
-        # Failure observability cannot become a new delivery dependency.
         return
-
-
 __all__ = [
-    "BoundedSourceClosureTraceCollector",
     "CandidateMaterializationFailureCategory",
     "CandidateMaterializationFailureStage",
     "SourceClosureCandidateMaterializationFailureTraceEvent",
@@ -987,9 +608,7 @@ __all__ = [
     "SourceClosureVerdictTraceLocator",
     "SourceClosureWireAttemptTrace",
     "SourceClosureWireFailureTraceEvent",
-    "capture_isolated_source_closure_trace",
     "emit_source_closure_candidate_materialization_failure_trace",
     "emit_source_closure_trace",
-    "emit_source_closure_verdict_trace",
     "emit_source_closure_wire_failure_trace",
 ]

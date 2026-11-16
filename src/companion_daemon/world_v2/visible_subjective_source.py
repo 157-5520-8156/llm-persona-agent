@@ -1,32 +1,18 @@
-"""Selected accepted inner state proves subjective history, never its beliefs.
-
-The trusted Capsule producer supplies ownership in the World companion's
-private context. Appraisal.subject_ref denotes what she interpreted, not whose
-mind the record describes. This reader does not classify candidate language.
-"""
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
-
 from .context_capsule import ResolvedSourceBinding, source_bindings_hash
 from .schemas import AffectEpisodeProjection, AppraisalProjection
-
 CONTRACT = 'visible-subjective-history-source.1'
 AUTHORITY = 'accepted_subjective_history_not_external_fact'
 _TYPES = {
     'appraisals': (AppraisalProjection, 'appraisal_id', {'AppraisalAccepted', 'AppraisalSuperseded'}),
     'affect_episodes': (AffectEpisodeProjection, 'episode_id', {'AffectEpisodeOpened', 'AffectEpisodeSuperseded'}),
 }
-
-
 def _hash(value):
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
-
-
 def subjective_source_support(material: dict, source_ref: str) -> tuple[str, dict] | None:
-    """Check complete selected values and acceptance bindings before any use."""
     lane = material.get('lane')
     if (lane not in _TYPES or material.get('kind') != 'pinned_context_item'
             or material.get('authority') != AUTHORITY or material.get('availability') != 'available'
@@ -72,10 +58,7 @@ def subjective_source_support(material: dict, source_ref: str) -> tuple[str, dic
         'source_event_type': binding.authority_type, 'logical_at': logical_at.isoformat(),
         'recorded_at': observed_at.isoformat(),
     }
-
-
 def subjective_direct_paths(row: dict, paths: list[str]) -> list[str]:
-    """Only interpreted meanings/dimensions are selectors; full context stays."""
     if row['review_material']['lane'] == 'appraisals':
         return [p for p in paths if p.startswith('/item/value/hypotheses/') and p.endswith('/meaning')]
     return [p for p in paths if p.startswith('/item/value/components/') and p.endswith('/dimension')]

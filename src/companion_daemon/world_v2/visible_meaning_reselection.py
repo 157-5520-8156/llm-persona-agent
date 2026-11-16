@@ -1,21 +1,11 @@
-"""One same-reader structural correction over the original evidence-blind input.
-
-A valid reading, including an inconclusive one, cannot be retried through this
-port. Neither another reader's output nor source support is input to correction.
-"""
 from dataclasses import dataclass
 import hashlib
 import json
-
 from pydantic import ValidationError
-
 from .visible_candidate_meaning import PreparedCandidateMeaning, verify_candidate_meaning_preparation
 from .visible_source_witness_experiment import _json, _unique
-
 CONTRACT = "visible-meaning-structural-reselection.1"
 MAX_BYTES = 262144
-
-
 def _failure(meaning, raw):
     if not isinstance(raw, str) or len(raw.encode()) > 131072:
         raise ValueError("invalid meaning response is unavailable or exceeds correction bound")
@@ -28,19 +18,14 @@ def _failure(meaning, raw):
     except ValueError as exc:
         return {"kind": "meaning_structure", "message": str(exc)}
     raise ValueError("a structurally valid reading cannot request structural reselection")
-
-
 @dataclass(frozen=True)
 class PreparedMeaningReselection:
     payload_json: str
-
     @property
     def sha256(self):
         return hashlib.sha256(self.payload_json.encode()).hexdigest()
-
     def request(self):
         return json.loads(self.payload_json)["request"]
-
     def inspect_response(self, raw):
         pin = json.loads(self.payload_json, object_pairs_hook=_unique)
         meaning = PreparedCandidateMeaning(pin["meaning_preparation_json"])
@@ -48,8 +33,6 @@ class PreparedMeaningReselection:
         if self.payload_json != expected.payload_json:
             raise ValueError("meaning reselection differs from original input and exact structural failure")
         return meaning.inspect_response(raw)
-
-
 def prepare_meaning_reselection(*, meaning: PreparedCandidateMeaning, rejected_raw: str) -> PreparedMeaningReselection:
     verify_candidate_meaning_preparation(meaning)
     failure = _failure(meaning, rejected_raw)

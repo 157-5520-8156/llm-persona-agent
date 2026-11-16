@@ -1,11 +1,7 @@
-"""Pure reducers and fail-closed retrieval checks for MemoryCandidate F2."""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
-
 from .character_prehistory import PrehistoryArchiveProjection, PrehistoryRecordProjection
 from .immutable_value_cache import immutable_value_cache
 from .prehistory_memory_source import resolve_prehistory_memory_source
@@ -36,8 +32,6 @@ from .schemas import (
     memory_source_authority_id,
 )
 from .thread_reducers import TERMINAL_THREAD_STATUSES
-
-
 MEMORY_POLICY_REFS = ("policy:memory-candidate-v1",)
 MEMORY_POLICY_VERSION = "memory-candidate-policy.1"
 _REINFORCEMENT_REASON_FIELDS = {
@@ -108,8 +102,6 @@ _EVENT_OPERATION = {
     "MemoryCandidateReinforced": "reinforce",
     "MemoryCandidateForgotten": "forget",
 }
-
-
 def reduce_memory_candidate(
     candidates: tuple[MemoryCandidateProjection, ...],
     history: tuple[MemoryCandidateTransitionProjection, ...],
@@ -161,7 +153,6 @@ def reduce_memory_candidate(
     required_privacy = max(_PRIVACY_RANK[item] for item in source_privacies)
     if _PRIVACY_RANK[after.values.privacy_ceiling] < required_privacy:
         raise ValueError("memory privacy ceiling weakens source authority")
-
     if payload.operation == "open":
         if current is not None or before is not None:
             raise ValueError("memory candidate identity already exists")
@@ -225,13 +216,11 @@ def reduce_memory_candidate(
             after if item.candidate_id == after.candidate_id else item
             for item in candidates
         )
-
     for other in updated:
         if other.candidate_id == after.candidate_id:
             continue
         if set(other.source_cluster_lineage) & set(after.source_cluster_lineage):
             raise ValueError("memory source cluster is already indexed elsewhere")
-
     transition = MemoryCandidateTransitionProjection(
         transition_id=payload.transition_id,
         candidate_id=after.candidate_id,
@@ -261,8 +250,6 @@ def reduce_memory_candidate(
     ):
         raise ValueError("memory candidate transition identity already exists")
     return updated, append_indexed(history, transition, "transition_id")
-
-
 def _validate_transition(
     history: tuple[MemoryCandidateTransitionProjection, ...],
     current: MemoryCandidateProjection,
@@ -394,15 +381,11 @@ def _validate_transition(
         _validate_settlement_policy(payload)
     else:
         raise ValueError("unsupported memory candidate operation")
-
-
 def _validate_correction_sources(
     before_bindings: tuple[MemorySourceBinding, ...],
     after_bindings: tuple[MemorySourceBinding, ...],
     **resolver_authority,
 ) -> None:
-    """Allow exact-source correction only where prior authority is stale."""
-
     current_before: dict[tuple[str, str], MemorySourceBinding] = {}
     stale_before: dict[tuple[str, str], MemorySourceBinding] = {}
     for binding in before_bindings:
@@ -424,8 +407,6 @@ def _validate_correction_sources(
     for key in added_keys:
         if after_by_key[key].source_entity_revision <= stale_before[key].source_entity_revision:
             raise ValueError("memory correction source must be a later exact revision")
-
-
 def _require_same_cue(
     before,
     after,
@@ -438,16 +419,12 @@ def _require_same_cue(
         ignored.add("retrieval_strength_bp")
     if before.model_dump(exclude=ignored) != after.model_dump(exclude=ignored):
         raise ValueError("memory lifecycle transition cannot rewrite the retrieval cue")
-
-
 def _validate_settlement_policy(payload: MemoryCandidateChangedPayload) -> None:
     if (
         payload.policy_version != MEMORY_POLICY_VERSION
         or payload.policy_digest != MEMORY_POLICY_DIGEST
     ):
         raise ValueError("memory settlement policy artifact is not installed")
-
-
 def _reinforced_salience(
     before: MemorySalienceVector,
     *,
@@ -467,8 +444,6 @@ def _reinforced_salience(
         current_reason_value + _RATIONALE_DELTA_PER_SOURCE_BP * new_source_count,
     )
     return before.model_copy(update=updates)
-
-
 def _validate_forget_authority(
     payload: MemoryCandidateChangedPayload,
     *,
@@ -515,8 +490,6 @@ def _validate_forget_authority(
             raise ValueError("memory scheduled forget is before frozen review due time")
         return
     if isinstance(authority, MemoryEvidenceForgetAuthority):
-        # The shared evidence resolver validates this separate decision evidence
-        # in the authority handler.  It is intentionally not a retrieval source.
         return
     if isinstance(authority, MemorySourceInvalidationForgetAuthority):
         bindings = {
@@ -585,8 +558,6 @@ def _validate_forget_authority(
         return
     if not isinstance(authority, MemoryDeliberativeForgetAuthority):
         raise TypeError("unsupported memory forget authority")
-
-
 def _validate_sources(
     bindings: tuple[MemorySourceBinding, ...],
     *,
@@ -617,8 +588,6 @@ def _validate_sources(
         )
         for binding in bindings
     )
-
-
 def _resolve_source(
     binding: MemorySourceBinding,
     *,
@@ -647,7 +616,6 @@ def _resolve_source(
             committed_events=committed_events,
         )
         if _resolved_prehistory is not None:
-            # Output only: never consume a caller-provided entry as proof.
             _resolved_prehistory[binding] = (row, archive)
         return row.record.privacy_class
     if binding.source_kind == "fact":
@@ -726,8 +694,6 @@ def _resolve_source(
     ):
         raise ValueError("memory source does not resolve exact terminal Thread authority")
     return transition.values_after.privacy_class
-
-
 def evaluate_memory_retrieval(
     candidates: tuple[MemoryCandidateProjection, ...],
     *,
@@ -764,8 +730,6 @@ def evaluate_memory_retrieval(
         parameters=(viewer_privacy_ceiling,),
         compute=lambda candidate=candidate: _evaluate_memory_retrieval((candidate,), **authority)[0],
     ) for candidate in candidates)
-
-
 def _evaluate_memory_retrieval(
     candidates: tuple[MemoryCandidateProjection, ...],
     *,
@@ -807,8 +771,6 @@ def _evaluate_memory_retrieval(
                 stale_ids.append(binding.source_id)
         if stale_ids:
             reasons.append("stale_source")
-        # Ordinary retrieval never returns withheld memory. A future audit API
-        # must resolve a real ledger capability instead of trusting a boolean.
         if candidate.values.privacy_ceiling == "withhold" or _PRIVACY_RANK[
             candidate.values.privacy_ceiling
         ] > _PRIVACY_RANK[
@@ -831,8 +793,6 @@ def _evaluate_memory_retrieval(
             )
         )
     return tuple(decisions)
-
-
 @immutable_value_cache(maxsize=4096)
 def _canonical_hash(value) -> str:
     encoded = json.dumps(

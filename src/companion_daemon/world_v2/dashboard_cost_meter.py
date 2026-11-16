@@ -1,19 +1,12 @@
-"""Read-only cost & token meter for the authenticated World v2 Dashboard."""
-
 from __future__ import annotations
-
 from datetime import datetime, timedelta
 from pathlib import Path
 import sqlite3
 from zoneinfo import ZoneInfo
-
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
-# Metered pay-per-token rates for GLM-5.3-Flash (CNY / 1M tokens):
-# Input (cache miss): ¥0.80/M, Input (cache hit): ¥0.23/M, Output: ¥2.80/M.
 _GLM_INPUT_MISS_CNY_PER_MILLION_TOKENS = 0.80
 _GLM_CACHE_HIT_CNY_PER_MILLION_TOKENS = 0.23
 _GLM_OUTPUT_CNY_PER_MILLION_TOKENS = 2.80
-
 PURPOSE_LABELS: dict[str, tuple[str, str]] = {
     "life_development_draft": ("世界推演与远景规划", "后台生活与演化"),
     "life_development_novel_origin_review": ("剧本新事实来源审查", "后台生活与演化"),
@@ -53,8 +46,6 @@ PURPOSE_LABELS: dict[str, tuple[str, str]] = {
     "expression_episode_observer": ("对话节拍与模式观察", "前台聊天与表达"),
     "recall_embedding": ("记忆语义向量检索 Embedding", "后台生活与演化"),
 }
-
-
 def _purpose_meta(purpose: str) -> tuple[str, str]:
     if purpose in PURPOSE_LABELS:
         return PURPOSE_LABELS[purpose]
@@ -69,8 +60,6 @@ def _purpose_meta(purpose: str) -> tuple[str, str]:
     ):
         return (purpose, "前台聊天与表达")
     return (purpose, "后台生活与演化")
-
-
 def _to_shanghai_date_and_clock(raw: object) -> tuple[str, str, float]:
     if isinstance(raw, (int, float)):
         ts = float(raw)
@@ -88,29 +77,21 @@ def _to_shanghai_date_and_clock(raw: object) -> tuple[str, str, float]:
         except ValueError:
             return text[:10], text[:19], 0.0
     return "", "", 0.0
-
-
 def _table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
     row = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
         (table_name,),
     ).fetchone()
     return row is not None
-
-
 def _subscription_db_candidates(db_path: Path) -> tuple[Path, ...]:
     first = Path(str(db_path) + ".subscription.sqlite")
     second = db_path.with_suffix(".subscription.sqlite")
     return (first,) if first == second else (first, second)
-
-
 def build_dashboard_cost_snapshot(
     database_path: str | Path,
     *,
     now: datetime | None = None,
 ) -> dict[str, object]:
-    """Read SQLite usage + subscription tables and return a structured cost & token breakdown."""
-
     current = (now or datetime.now(tz=_SHANGHAI)).astimezone(_SHANGHAI)
     today_str = current.strftime("%Y-%m-%d")
     yesterday_str = (current - timedelta(days=1)).strftime("%Y-%m-%d")
@@ -137,11 +118,9 @@ def build_dashboard_cost_snapshot(
         }
         for d in day_14_dates
     }
-
     purpose_map: dict[str, dict[str, object]] = {}
     model_map: dict[str, dict[str, object]] = {}
     raw_recent: list[tuple[float, dict[str, object]]] = []
-
     def ensure_purpose(key: str) -> dict[str, object]:
         if key not in purpose_map:
             label, category = _purpose_meta(key)
@@ -165,7 +144,6 @@ def build_dashboard_cost_snapshot(
                 "all_time_cny": 0.0,
             }
         return purpose_map[key]
-
     def ensure_model(model_name: str, provider: str, billing_mode: str = "api") -> dict[str, object]:
         key = model_name or "unknown"
         if key not in model_map:
@@ -187,7 +165,6 @@ def build_dashboard_cost_snapshot(
                 "latency_count": 0,
             }
         return model_map[key]
-
     today_api_cny = 0.0
     today_sub_equiv_cny = 0.0
     today_model_cny = 0.0
@@ -198,11 +175,9 @@ def build_dashboard_cost_snapshot(
     today_prompt_tokens = 0
     today_completion_tokens = 0
     today_cache_hit_tokens = 0
-
     yesterday_total_cny = 0.0
     yesterday_calls = 0
     yesterday_total_tokens = 0
-
     days_7_api_cny = 0.0
     days_7_sub_equiv_cny = 0.0
     days_7_model_cny = 0.0
@@ -210,7 +185,6 @@ def build_dashboard_cost_snapshot(
     days_7_embedding_cny = 0.0
     days_7_calls = 0
     days_7_total_tokens = 0
-
     all_time_api_cny = 0.0
     all_time_sub_equiv_cny = 0.0
     all_time_model_cny = 0.0
@@ -218,7 +192,6 @@ def build_dashboard_cost_snapshot(
     all_time_embedding_cny = 0.0
     all_time_calls = 0
     all_time_total_tokens = 0
-
     db_path = Path(database_path)
     if db_path.exists():
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
@@ -258,18 +231,15 @@ def build_dashboard_cost_snapshot(
                     model_key = str(model_name or "unknown")
                     p_entry = ensure_purpose(purpose_key)
                     m_entry = ensure_model(model_key, str(provider or ""), "api")
-
                     all_time_api_cny += cny
                     all_time_model_cny += cny
                     all_time_calls += 1
                     all_time_total_tokens += t_tok
-
                     p_entry["all_time_calls"] = int(p_entry["all_time_calls"]) + 1
                     p_entry["all_time_tokens"] = int(p_entry["all_time_tokens"]) + t_tok
                     p_entry["all_time_prompt_tokens"] = int(p_entry["all_time_prompt_tokens"]) + p_tok
                     p_entry["all_time_cache_hit_tokens"] = int(p_entry["all_time_cache_hit_tokens"]) + h_tok
                     p_entry["all_time_cny"] = float(p_entry["all_time_cny"]) + cny
-
                     m_entry["all_time_calls"] = int(m_entry["all_time_calls"]) + 1
                     m_entry["all_time_tokens"] = int(m_entry["all_time_tokens"]) + t_tok
                     m_entry["all_time_prompt_tokens"] = int(m_entry["all_time_prompt_tokens"]) + p_tok
@@ -278,7 +248,6 @@ def build_dashboard_cost_snapshot(
                     if latency_ms is not None and float(latency_ms) > 0:
                         m_entry["latency_sum_ms"] = float(m_entry["latency_sum_ms"]) + float(latency_ms)
                         m_entry["latency_count"] = int(m_entry["latency_count"]) + 1
-
                     if day_str >= day_7_cutoff:
                         days_7_api_cny += cny
                         days_7_model_cny += cny
@@ -288,7 +257,6 @@ def build_dashboard_cost_snapshot(
                         p_entry["days_7_tokens"] = int(p_entry["days_7_tokens"]) + t_tok
                         p_entry["days_7_cny"] = float(p_entry["days_7_cny"]) + cny
                         m_entry["days_7_cny"] = float(m_entry["days_7_cny"]) + cny
-
                     if day_str == yesterday_str:
                         yesterday_total_cny += cny
                         yesterday_calls += 1
@@ -297,7 +265,6 @@ def build_dashboard_cost_snapshot(
                         p_entry["yesterday_tokens"] = int(p_entry["yesterday_tokens"]) + t_tok
                         p_entry["yesterday_cny"] = float(p_entry["yesterday_cny"]) + cny
                         m_entry["yesterday_cny"] = float(m_entry["yesterday_cny"]) + cny
-
                     if day_str == today_str:
                         today_api_cny += cny
                         today_model_cny += cny
@@ -312,7 +279,6 @@ def build_dashboard_cost_snapshot(
                         m_entry["today_calls"] = int(m_entry["today_calls"]) + 1
                         m_entry["today_tokens"] = int(m_entry["today_tokens"]) + t_tok
                         m_entry["today_cny"] = float(m_entry["today_cny"]) + cny
-
                     if day_str in daily_map:
                         d_entry = daily_map[day_str]
                         d_entry["api_cny"] = float(d_entry["api_cny"]) + cny
@@ -325,7 +291,6 @@ def build_dashboard_cost_snapshot(
                             d_entry["interactive_cny"] = float(d_entry["interactive_cny"]) + cny
                         else:
                             d_entry["background_cny"] = float(d_entry["background_cny"]) + cny
-
                     if len(raw_recent) < 40:
                         raw_recent.append(
                             (
@@ -345,7 +310,6 @@ def build_dashboard_cost_snapshot(
                                 },
                             )
                         )
-
             if _table_exists(conn, "usage_events"):
                 for created_at, kind, estimated_cny, note in conn.execute(
                     "SELECT created_at, kind, estimated_cny, note FROM usage_events ORDER BY id DESC"
@@ -360,27 +324,23 @@ def build_dashboard_cost_snapshot(
                         else str(note or "gpt-image")
                     )
                     m_entry = ensure_model(model_label, "media", "api")
-
                     all_time_api_cny += cny
                     all_time_media_cny += cny
                     p_entry["all_time_calls"] = int(p_entry["all_time_calls"]) + 1
                     p_entry["all_time_cny"] = float(p_entry["all_time_cny"]) + cny
                     m_entry["all_time_calls"] = int(m_entry["all_time_calls"]) + 1
                     m_entry["all_time_cny"] = float(m_entry["all_time_cny"]) + cny
-
                     if day_str >= day_7_cutoff:
                         days_7_api_cny += cny
                         days_7_media_cny += cny
                         p_entry["days_7_calls"] = int(p_entry["days_7_calls"]) + 1
                         p_entry["days_7_cny"] = float(p_entry["days_7_cny"]) + cny
                         m_entry["days_7_cny"] = float(m_entry["days_7_cny"]) + cny
-
                     if day_str == yesterday_str:
                         yesterday_total_cny += cny
                         p_entry["yesterday_calls"] = int(p_entry["yesterday_calls"]) + 1
                         p_entry["yesterday_cny"] = float(p_entry["yesterday_cny"]) + cny
                         m_entry["yesterday_cny"] = float(m_entry["yesterday_cny"]) + cny
-
                     if day_str == today_str:
                         today_api_cny += cny
                         today_media_cny += cny
@@ -388,14 +348,12 @@ def build_dashboard_cost_snapshot(
                         p_entry["today_cny"] = float(p_entry["today_cny"]) + cny
                         m_entry["today_calls"] = int(m_entry["today_calls"]) + 1
                         m_entry["today_cny"] = float(m_entry["today_cny"]) + cny
-
                     if day_str in daily_map:
                         d_entry = daily_map[day_str]
                         d_entry["api_cny"] = float(d_entry["api_cny"]) + cny
                         d_entry["media_cny"] = float(d_entry["media_cny"]) + cny
                         d_entry["total_cny"] = float(d_entry["total_cny"]) + cny
                         d_entry["background_cny"] = float(d_entry["background_cny"]) + cny
-
                     if len(raw_recent) < 60:
                         raw_recent.append(
                             (
@@ -415,7 +373,6 @@ def build_dashboard_cost_snapshot(
                                 },
                             )
                         )
-
             if _table_exists(conn, "world_recall_embedding_usage_daily"):
                 for usage_day, consumed_tokens, estimated_cost_cny, request_count in conn.execute(
                     "SELECT usage_day, consumed_tokens, estimated_cost_cny, request_count "
@@ -426,33 +383,28 @@ def build_dashboard_cost_snapshot(
                     cny = float(estimated_cost_cny or 0.0)
                     reqs = int(request_count or 0)
                     p_entry = ensure_purpose("recall_embedding")
-
                     all_time_api_cny += cny
                     all_time_embedding_cny += cny
                     p_entry["all_time_calls"] = int(p_entry["all_time_calls"]) + reqs
                     p_entry["all_time_tokens"] = int(p_entry["all_time_tokens"]) + tok
                     p_entry["all_time_cny"] = float(p_entry["all_time_cny"]) + cny
-
                     if day_str >= day_7_cutoff:
                         days_7_api_cny += cny
                         days_7_embedding_cny += cny
                         p_entry["days_7_calls"] = int(p_entry["days_7_calls"]) + reqs
                         p_entry["days_7_tokens"] = int(p_entry["days_7_tokens"]) + tok
                         p_entry["days_7_cny"] = float(p_entry["days_7_cny"]) + cny
-
                     if day_str == yesterday_str:
                         yesterday_total_cny += cny
                         p_entry["yesterday_calls"] = int(p_entry["yesterday_calls"]) + reqs
                         p_entry["yesterday_tokens"] = int(p_entry["yesterday_tokens"]) + tok
                         p_entry["yesterday_cny"] = float(p_entry["yesterday_cny"]) + cny
-
                     if day_str == today_str:
                         today_api_cny += cny
                         today_embedding_cny += cny
                         p_entry["today_calls"] = int(p_entry["today_calls"]) + reqs
                         p_entry["today_tokens"] = int(p_entry["today_tokens"]) + tok
                         p_entry["today_cny"] = float(p_entry["today_cny"]) + cny
-
                     if day_str in daily_map:
                         d_entry = daily_map[day_str]
                         d_entry["api_cny"] = float(d_entry["api_cny"]) + cny
@@ -461,7 +413,6 @@ def build_dashboard_cost_snapshot(
                         d_entry["background_cny"] = float(d_entry["background_cny"]) + cny
         finally:
             conn.close()
-
     for sub_path in _subscription_db_candidates(db_path):
         if not sub_path.exists():
             continue
@@ -506,7 +457,6 @@ def build_dashboard_cost_snapshot(
                     sub_cost_cny,
                 ) in sub_conn.execute(sub_query):
                     day_str, clock_str, ts = _to_shanghai_date_and_clock(created_at)
-                    # Never charge reserved_tokens when a call failed or had no reported usage.
                     t_tok = (
                         int(reported_tokens)
                         if reported_tokens is not None and int(reported_tokens) > 0
@@ -535,18 +485,15 @@ def build_dashboard_cost_snapshot(
                     model_key = str(model_name or "GLM-5.3-Flash")
                     p_entry = ensure_purpose(purpose_key)
                     m_entry = ensure_model(model_key, "glm", "subscription")
-
                     all_time_sub_equiv_cny += cny
                     all_time_model_cny += cny
                     all_time_calls += 1
                     all_time_total_tokens += t_tok
-
                     p_entry["all_time_calls"] = int(p_entry["all_time_calls"]) + 1
                     p_entry["all_time_tokens"] = int(p_entry["all_time_tokens"]) + t_tok
                     p_entry["all_time_prompt_tokens"] = int(p_entry["all_time_prompt_tokens"]) + p_tok
                     p_entry["all_time_cache_hit_tokens"] = int(p_entry["all_time_cache_hit_tokens"]) + h_tok
                     p_entry["all_time_cny"] = float(p_entry["all_time_cny"]) + cny
-
                     m_entry["all_time_calls"] = int(m_entry["all_time_calls"]) + 1
                     m_entry["all_time_tokens"] = int(m_entry["all_time_tokens"]) + t_tok
                     m_entry["all_time_prompt_tokens"] = int(m_entry["all_time_prompt_tokens"]) + p_tok
@@ -555,7 +502,6 @@ def build_dashboard_cost_snapshot(
                     if latency_ms is not None and float(latency_ms) > 0:
                         m_entry["latency_sum_ms"] = float(m_entry["latency_sum_ms"]) + float(latency_ms)
                         m_entry["latency_count"] = int(m_entry["latency_count"]) + 1
-
                     if day_str >= day_7_cutoff:
                         days_7_sub_equiv_cny += cny
                         days_7_model_cny += cny
@@ -565,7 +511,6 @@ def build_dashboard_cost_snapshot(
                         p_entry["days_7_tokens"] = int(p_entry["days_7_tokens"]) + t_tok
                         p_entry["days_7_cny"] = float(p_entry["days_7_cny"]) + cny
                         m_entry["days_7_cny"] = float(m_entry["days_7_cny"]) + cny
-
                     if day_str == yesterday_str:
                         yesterday_total_cny += cny
                         yesterday_calls += 1
@@ -574,7 +519,6 @@ def build_dashboard_cost_snapshot(
                         p_entry["yesterday_tokens"] = int(p_entry["yesterday_tokens"]) + t_tok
                         p_entry["yesterday_cny"] = float(p_entry["yesterday_cny"]) + cny
                         m_entry["yesterday_cny"] = float(m_entry["yesterday_cny"]) + cny
-
                     if day_str == today_str:
                         today_sub_equiv_cny += cny
                         today_model_cny += cny
@@ -589,7 +533,6 @@ def build_dashboard_cost_snapshot(
                         m_entry["today_calls"] = int(m_entry["today_calls"]) + 1
                         m_entry["today_tokens"] = int(m_entry["today_tokens"]) + t_tok
                         m_entry["today_cny"] = float(m_entry["today_cny"]) + cny
-
                     if day_str in daily_map:
                         d_entry = daily_map[day_str]
                         d_entry["sub_equiv_cny"] = float(d_entry["sub_equiv_cny"]) + cny
@@ -602,7 +545,6 @@ def build_dashboard_cost_snapshot(
                             d_entry["interactive_cny"] = float(d_entry["interactive_cny"]) + cny
                         else:
                             d_entry["background_cny"] = float(d_entry["background_cny"]) + cny
-
                     if sub_recent_collected < 24:
                         sub_recent_collected += 1
                         raw_recent.append(
@@ -626,10 +568,8 @@ def build_dashboard_cost_snapshot(
                 break
         finally:
             sub_conn.close()
-
     raw_recent.sort(key=lambda item: item[0], reverse=True)
     recent_records = [item[1] for item in raw_recent[:24]]
-
     purpose_rows = []
     for item in purpose_map.values():
         all_calls = int(item["all_time_calls"])
@@ -661,7 +601,6 @@ def build_dashboard_cost_snapshot(
         key=lambda r: (r["today_cny"], r["days_7_cny"], r["all_time_cny"]),
         reverse=True,
     )
-
     model_rows = []
     for item in model_map.values():
         all_prompt = int(item["all_time_prompt_tokens"])
@@ -688,7 +627,6 @@ def build_dashboard_cost_snapshot(
         key=lambda r: (r["today_cny"], r["days_7_cny"], r["all_time_cny"]),
         reverse=True,
     )
-
     daily_series = [
         {
             "date": d["date"],
@@ -707,11 +645,9 @@ def build_dashboard_cost_snapshot(
         }
         for d in daily_map.values()
     ]
-
     today_total_cny = today_api_cny + today_sub_equiv_cny
     days_7_total_cny = days_7_api_cny + days_7_sub_equiv_cny
     all_time_total_cny = all_time_api_cny + all_time_sub_equiv_cny
-
     return {
         "contract": "world-v2-dashboard-cost-meter.1",
         "generated_at": current.isoformat(),

@@ -1,11 +1,4 @@
-"""Bounded RSS/Atom acquisition adapters.
-
-Feed material is untrusted evidence.  These adapters parse transport payloads;
-they do not decide truth, relevance, character attention, or behaviour.
-"""
-
 from __future__ import annotations
-
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
@@ -14,9 +7,7 @@ import ipaddress
 import json
 from urllib.parse import urlsplit, urlunsplit
 import xml.etree.ElementTree as ET
-
 import httpx
-
 from .contracts import (
     ExternalSignalSourceFailure,
     ExternalSignalSourceItem,
@@ -24,18 +15,13 @@ from .contracts import (
     MAX_EVIDENCE_BYTES,
     SourceCursor,
 )
-
-
 _UNSAFE_XML_MARKERS = (b"<!doctype", b"<!entity")
-
-
 class _PlainText(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self._parts: list[str] = []
         self._ignored_depth = 0
         self._elements: list[tuple[str, bool]] = []
-
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         normalized_tag = tag.casefold()
         attributes = {name.casefold(): value for name, value in attrs}
@@ -50,7 +36,6 @@ class _PlainText(HTMLParser):
         self._elements.append((normalized_tag, hidden))
         if hidden:
             self._ignored_depth += 1
-
     def handle_endtag(self, tag: str) -> None:
         normalized_tag = tag.casefold()
         for index in range(len(self._elements) - 1, -1, -1):
@@ -63,22 +48,15 @@ class _PlainText(HTMLParser):
                 self._ignored_depth - sum(1 for _, hidden in closed if hidden),
             )
             break
-
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self.handle_starttag(tag, attrs)
         self.handle_endtag(tag)
-
     def handle_data(self, data: str) -> None:
         if not self._ignored_depth:
             self._parts.append(data)
-
     def text(self, *, limit: int) -> str:
         return " ".join(" ".join(self._parts).split())[:limit]
-
-
 class RssAtomSourceAdapter:
-    """Fetch one fixed RSS/Atom URL using conditional HTTP validators."""
-
     def __init__(
         self,
         *,
@@ -111,7 +89,6 @@ class RssAtomSourceAdapter:
         self._allowed_hosts = normalized_allowed_hosts
         self._gateway_ref = gateway_ref or _default_gateway_ref(feed_url)
         self._allow_undated_items = allow_undated_items
-
     async def fetch(
         self,
         *,
@@ -157,7 +134,6 @@ class RssAtomSourceAdapter:
             raise ExternalSignalSourceFailure("source_timeout") from exc
         except httpx.HTTPError as exc:
             raise ExternalSignalSourceFailure("source_transport_error") from exc
-
         items, rejected_count = _parse_feed(
             payload,
             source_id=self.source_id,
@@ -176,11 +152,7 @@ class RssAtomSourceAdapter:
             parser_rejected_item_count=rejected_count,
             parser_failure_codes=("feed_item_malformed",) if rejected_count else (),
         )
-
-
 class RssHubPullAdapter(RssAtomSourceAdapter):
-    """RSSHub transport restricted to a deployment-owned local route allowlist."""
-
     def __init__(
         self,
         *,
@@ -220,8 +192,6 @@ class RssHubPullAdapter(RssAtomSourceAdapter):
             transport_allowed_hosts=frozenset({base_host}),
             allow_undated_items=allow_undated_items,
         )
-
-
 async def _read_bounded(response: httpx.Response) -> bytes:
     chunks: list[bytes] = []
     size = 0
@@ -231,8 +201,6 @@ async def _read_bounded(response: httpx.Response) -> bytes:
             raise ExternalSignalSourceFailure("source_response_too_large")
         chunks.append(chunk)
     return b"".join(chunks)
-
-
 def _parse_feed(
     payload: bytes,
     *,
@@ -293,12 +261,9 @@ def _parse_feed(
                 )
             )
         except (KeyError, TypeError, ValueError):
-            # One malformed feed entry cannot poison the whole provider page.
             rejected_count += 1
             continue
     return tuple(parsed), rejected_count
-
-
 def _parse_rss_item(element: ET.Element, allow_undated_items: bool) -> dict[str, object]:
     headline = _plain(_child_text(element, "title"), limit=1_000)
     if not headline:
@@ -314,8 +279,6 @@ def _parse_rss_item(element: ET.Element, allow_undated_items: bool) -> dict[str,
         "canonical_url": _child_text(element, "link"),
         "published_at": published,
     }
-
-
 def _parse_atom_entry(element: ET.Element, allow_undated_items: bool) -> dict[str, object]:
     headline = _plain(_child_text(element, "title"), limit=1_000)
     if not headline:
@@ -345,27 +308,19 @@ def _parse_atom_entry(element: ET.Element, allow_undated_items: bool) -> dict[st
         "published_at": published,
         "updated_at": updated,
     }
-
-
 def _child_text(element: ET.Element, name: str) -> str:
     wanted = name.casefold()
     for child in element:
         if _local_name(child.tag) == wanted:
             return "".join(child.itertext()).strip()
     return ""
-
-
 def _local_name(tag: str) -> str:
     return tag.rsplit("}", 1)[-1].casefold()
-
-
 def _plain(value: str, *, limit: int) -> str:
     parser = _PlainText()
     parser.feed(value)
     parser.close()
     return parser.text(limit=limit)
-
-
 def _parse_source_datetime(value: str) -> datetime:
     if not value:
         raise ValueError("feed item has no publication time")
@@ -376,8 +331,6 @@ def _parse_source_datetime(value: str) -> datetime:
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         parsed = parsed.replace(tzinfo=UTC)
     return parsed.astimezone(UTC)
-
-
 def _conditional_headers(after: SourceCursor | None) -> dict[str, str]:
     if after is None:
         return {}
@@ -393,8 +346,6 @@ def _conditional_headers(after: SourceCursor | None) -> dict[str, str]:
     if isinstance(cursor.get("last_modified"), str) and cursor["last_modified"]:
         headers["If-Modified-Since"] = cursor["last_modified"]
     return headers
-
-
 def _response_cursor(response: httpx.Response, *, observed_at: datetime) -> SourceCursor:
     return SourceCursor(
         opaque_value=json.dumps(
@@ -407,13 +358,9 @@ def _response_cursor(response: httpx.Response, *, observed_at: datetime) -> Sour
             separators=(",", ":"),
         )
     )
-
-
 def _retry_after_seconds(response: httpx.Response) -> int | None:
     value = response.headers.get("retry-after", "").strip()
     return int(value) if value.isdecimal() and int(value) > 0 else None
-
-
 def _safe_item_url(value: object, *, allowed_hosts: frozenset[str]) -> str | None:
     if not isinstance(value, str) or not value.strip():
         return None
@@ -423,8 +370,6 @@ def _safe_item_url(value: object, *, allowed_hosts: frozenset[str]) -> str | Non
     except ValueError:
         return None
     return candidate[:4_096]
-
-
 def _fallback_item_id(
     *,
     source_id: str,
@@ -436,8 +381,6 @@ def _fallback_item_id(
         (source_id, canonical_url or "", headline, published_at.isoformat() if published_at else "")
     )
     return "derived:sha256:" + hashlib.sha256(material.encode()).hexdigest()
-
-
 def _validate_http_url(
     value: str,
     *,
@@ -453,14 +396,10 @@ def _validate_http_url(
         raise ValueError("source URL must be an absolute HTTP(S) URL without userinfo")
     if allowed_hosts is not None and parsed.hostname.casefold() not in allowed_hosts:
         raise ValueError("source URL hostname is not in the deployment allowlist")
-
-
 def _default_gateway_ref(feed_url: str) -> str:
     parsed = urlsplit(feed_url)
     public_endpoint = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))
     return f"direct-rss:{public_endpoint}"
-
-
 def _validate_local_rsshub_base(value: str) -> None:
     _validate_http_url(value)
     parsed = urlsplit(value)
@@ -473,6 +412,4 @@ def _validate_local_rsshub_base(value: str) -> None:
             local = False
     if not local or parsed.query or parsed.fragment:
         raise ValueError("RSSHub base URL must identify a local deployment")
-
-
 __all__ = ["RssAtomSourceAdapter", "RssHubPullAdapter"]

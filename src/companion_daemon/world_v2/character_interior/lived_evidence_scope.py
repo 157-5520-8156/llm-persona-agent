@@ -1,5 +1,3 @@
-"""Shared first-draft evidence boundary for dialogue and private cognition."""
-
 LIVED_EVIDENCE_SCOPE = {
     "contract": "character-lived-evidence.1",
     "instruction": (

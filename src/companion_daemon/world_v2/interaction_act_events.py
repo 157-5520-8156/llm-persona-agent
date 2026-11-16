@@ -1,13 +1,8 @@
-"""Typed proposal and accepted-effect payloads for interaction-act authority."""
-
 from __future__ import annotations
-
 import hashlib
 import json
 from typing import Literal
-
 from pydantic import Field, field_validator, model_validator
-
 from .interaction_act_identity import (
     interaction_act_overlapping_occurrence_count,
     normalize_interaction_act_source_text,
@@ -16,8 +11,6 @@ from .interaction_act_schemas import InteractionActMutation
 from .proposal_envelope import TypedChange
 from .schema_core import FrozenModel, canonicalize_json_value
 from .schemas import WorldEvent
-
-
 def _canonical_hash(value: object) -> str:
     encoded = json.dumps(
         canonicalize_json_value(value),
@@ -27,8 +20,6 @@ def _canonical_hash(value: object) -> str:
         separators=(",", ":"),
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
-
-
 def canonical_interaction_act_mutation_hash(
     mutation: InteractionActMutation | dict[str, object],
 ) -> str:
@@ -38,21 +29,15 @@ def canonical_interaction_act_mutation_hash(
         else dict(mutation)
     )
     return _canonical_hash(material)
-
-
 def canonical_interaction_act_change_hash(
     change: TypedChange | dict[str, object],
 ) -> str:
-    """Bind the full generic change envelope, not only its semantic payload."""
-
     material = (
         change.model_dump(mode="json")
         if isinstance(change, TypedChange)
         else dict(change)
     )
     return _canonical_hash(material)
-
-
 def interaction_act_accepted_event_id(
     *,
     world_id: str,
@@ -72,8 +57,6 @@ def interaction_act_accepted_event_id(
         }
     )
     return f"event:interaction-act-transition-accepted:{digest}"
-
-
 def interaction_act_typed_proposal_id(
     *,
     source_audit_event_ref: str,
@@ -99,11 +82,7 @@ def interaction_act_typed_proposal_id(
         }
     )
     return f"proposal:interaction-act-compiled:{digest}"
-
-
 class InteractionActProposalRecordedPayload(FrozenModel):
-    """Compiled proposal authority before any interaction-act World mutation."""
-
     contract: Literal["interaction-act-proposal.1"]
     proposal_id: str = Field(min_length=1, max_length=256)
     proposal_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
@@ -118,7 +97,6 @@ class InteractionActProposalRecordedPayload(FrozenModel):
         max_length=12_000,
         exclude_if=lambda value: value is None,
     )
-
     @field_validator("observed_source_text", mode="before")
     @classmethod
     def normalize_observed_source_text(cls, value: object) -> object:
@@ -127,7 +105,6 @@ class InteractionActProposalRecordedPayload(FrozenModel):
             if isinstance(value, str)
             else value
         )
-
     @model_validator(mode="after")
     def mutation_hash_is_exact(self) -> InteractionActProposalRecordedPayload:
         if self.mutation_payload_hash != canonical_interaction_act_mutation_hash(
@@ -166,11 +143,7 @@ class InteractionActProposalRecordedPayload(FrozenModel):
                     "interaction act observed object label is not exact-once"
                 )
         return self
-
-
 class InteractionActAcceptedPayload(FrozenModel):
-    """Accepted effect payload binding audit, proposal, change, and mutation."""
-
     contract: Literal["interaction-act-accepted.1"] = "interaction-act-accepted.1"
     world_id: str = Field(min_length=1, max_length=256)
     acceptance_id: str = Field(min_length=1, max_length=256)
@@ -186,7 +159,6 @@ class InteractionActAcceptedPayload(FrozenModel):
     evaluated_world_revision: int = Field(ge=0)
     mutation_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     mutation: InteractionActMutation
-
     @model_validator(mode="after")
     def accepted_mutation_is_exact(self) -> InteractionActAcceptedPayload:
         if self.mutation_payload_hash != canonical_interaction_act_mutation_hash(
@@ -204,8 +176,6 @@ class InteractionActAcceptedPayload(FrozenModel):
         if self.accepted_event_ref != expected_event_ref:
             raise ValueError("interaction act accepted event identity is invalid")
         return self
-
-
 def canonical_interaction_act_accepted_payload_hash(
     payload: InteractionActAcceptedPayload | dict[str, object],
 ) -> str:
@@ -215,8 +185,6 @@ def canonical_interaction_act_accepted_payload_hash(
         else dict(payload)
     )
     return _canonical_hash(material)
-
-
 def build_interaction_act_accepted_payload(
     *,
     acceptance_id: str,
@@ -249,8 +217,6 @@ def build_interaction_act_accepted_payload(
         mutation_payload_hash=proposal.mutation_payload_hash,
         mutation=proposal.mutation,
     )
-
-
 __all__ = [
     "InteractionActAcceptedPayload",
     "InteractionActProposalRecordedPayload",

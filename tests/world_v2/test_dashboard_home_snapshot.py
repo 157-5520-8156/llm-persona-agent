@@ -1,14 +1,11 @@
 from __future__ import annotations
-
 import asyncio
 from datetime import UTC, datetime, timedelta
 import json
 import threading
 from types import SimpleNamespace
-
 import pytest
 from pydantic import ValidationError
-
 import companion_daemon.world_v2.dashboard_home_snapshot as snapshot_module
 from companion_daemon.world_v2.audited_change_terminal import (
     RELATIONSHIP_COMMITMENT_TERMINAL_REASON,
@@ -30,14 +27,9 @@ from companion_daemon.world_v2.schemas import (
     LegacyExperienceEvidenceRef,
     LegacyExperienceProjection,
 )
-
 from test_relationship_commitment_compiler import _compiler_fixture
-
-
 CAPTURED_AT = datetime(2026, 8, 12, 1, 0, tzinfo=UTC)
 WORLD_ID = "world:dashboard-home"
-
-
 def _runtime_observation(**changes: object) -> DashboardRuntimeObservation:
     return DashboardRuntimeObservation(
         observed_at=CAPTURED_AT,
@@ -56,19 +48,14 @@ def _runtime_observation(**changes: object) -> DashboardRuntimeObservation:
         semantic_recall_state="ready",
         semantic_embedding_enabled=True,
     ).model_copy(update=changes)
-
-
 def test_runtime_contract_preserves_busy_and_rejects_unclassified_reason_text() -> None:
     busy = _runtime_observation(local_provider_capacity_state="busy")
-
     assert busy.local_provider_capacity_state == "busy"
     with pytest.raises(ValidationError):
         DashboardRuntimeReason(
             signal="storage",
             reason_code="/private/secret.sqlite: connection failed",
         )
-
-
 def test_dashboard_field_policy_requires_an_explicit_decision_for_every_projection_field() -> None:
     assert set(DASHBOARD_LEDGER_FIELD_POLICY) == set(LedgerProjection.model_fields)
     assert DASHBOARD_LEDGER_FIELD_POLICY["semantic_hash"].exposure == (
@@ -77,8 +64,6 @@ def test_dashboard_field_policy_requires_an_explicit_decision_for_every_projecti
     assert DASHBOARD_LEDGER_FIELD_POLICY["proposal_audits"].exposure == "count_only"
     assert DASHBOARD_LEDGER_FIELD_POLICY["private_impressions"].exposure == "count_only"
     assert DASHBOARD_LEDGER_FIELD_POLICY["facts"].exposure == "typed_summary"
-
-
 @pytest.mark.asyncio
 async def test_empty_owner_snapshot_is_stable_and_never_invents_room_presence() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
@@ -88,10 +73,8 @@ async def test_empty_owner_snapshot_is_stable_and_never_invents_room_presence() 
         boot_id="boot:test",
         clock=lambda: CAPTURED_AT,
     )
-
     first = await module.capture()
     second = await module.capture()
-
     assert first.to_payload() == second.to_payload()
     payload = first.to_payload()
     assert payload["schema_version"] == "world-v2-dashboard-home.1"
@@ -164,8 +147,6 @@ async def test_empty_owner_snapshot_is_stable_and_never_invents_room_presence() 
     )
     assert len(first.snapshot_hash) == 64
     assert ledger.project().ledger_sequence == 0
-
-
 @pytest.mark.asyncio
 async def test_room_fails_closed_for_mixed_privacy_duplicate_heads() -> None:
     base = WorldLedger.in_memory(world_id=WORLD_ID).project()
@@ -214,17 +195,13 @@ async def test_room_fails_closed_for_mixed_privacy_duplicate_heads() -> None:
             "plans": (public_plan, private_plan),
         }
     )
-
     class _Ledger:
         world_id = WORLD_ID
         blocks_event_loop = False
-
         def project(self):  # type: ignore[no-untyped-def]
             return projection
-
         def lookup_event_commit(self, _event_id):  # type: ignore[no-untyped-def]
             return None
-
     room = (
         await DashboardHomeSnapshotModule(
             ledger=_Ledger(),  # type: ignore[arg-type]
@@ -233,11 +210,8 @@ async def test_room_fails_closed_for_mixed_privacy_duplicate_heads() -> None:
             clock=lambda: CAPTURED_AT,
         ).capture()
     ).to_payload()["sections"]["room"]
-
     assert room["state"] == "unavailable"
     assert room["render_state"]["route"]["availability"] == "unavailable"
-
-
 @pytest.mark.asyncio
 async def test_runtime_operations_require_typed_observation_and_change_cache_key() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
@@ -247,7 +221,6 @@ async def test_runtime_operations_require_typed_observation_and_change_cache_key
         boot_id="boot:test",
         clock=lambda: CAPTURED_AT,
     )
-
     without_runtime = await module.capture()
     with_runtime = await module.capture(
         DashboardRuntimeObservation(
@@ -274,7 +247,6 @@ async def test_runtime_operations_require_typed_observation_and_change_cache_key
             ),
         )
     )
-
     section = with_runtime.to_payload()["sections"]["runtime_operations"]
     assert without_runtime.snapshot_hash != with_runtime.snapshot_hash
     assert section["state"] == "ready"
@@ -360,8 +332,6 @@ async def test_runtime_operations_require_typed_observation_and_change_cache_key
         "semantic_embedding_enabled": True,
         "semantic_embedding_label": "语义嵌入已启用",
     }
-
-
 @pytest.mark.asyncio
 async def test_nonempty_projection_compiles_every_section_without_raw_sensitive_material() -> None:
     secret = "secret-marker:prompt:provider:raw-payload:evidence-hash"
@@ -566,17 +536,13 @@ async def test_nonempty_projection_compiles_every_section_without_raw_sensitive_
             "model_result_audits": (SimpleNamespace(audit_json=secret),),
         }
     )
-
     class _Ledger:
         world_id = WORLD_ID
         blocks_event_loop = False
-
         def project(self):  # type: ignore[no-untyped-def]
             return projection
-
         def lookup_event_commit(self, _event_id):  # type: ignore[no-untyped-def]
             raise AssertionError("the fixture has no typed terminal")
-
     payload = (
         await DashboardHomeSnapshotModule(
             ledger=_Ledger(),  # type: ignore[arg-type]
@@ -585,7 +551,6 @@ async def test_nonempty_projection_compiles_every_section_without_raw_sensitive_
             clock=lambda: CAPTURED_AT,
         ).capture(_runtime_observation())
     ).to_payload()
-
     assert payload["sections"]["room"]["state"] == "ready"
     assert payload["sections"]["room"]["render_state"]["route"] == {
         "scene_id": "zhizhi-home",
@@ -648,8 +613,6 @@ async def test_nonempty_projection_compiles_every_section_without_raw_sensitive_
     assert plan_highlight["title"] == "专注读书"
     assert location_highlight["title"] == "华东师大宿舍"
     assert location_highlight["status_label"] == "可以给人看"
-
-
 @pytest.mark.asyncio
 async def test_missed_plan_window_and_committed_experience_use_owner_labels() -> None:
     base = WorldLedger.in_memory(world_id=WORLD_ID).project()
@@ -682,17 +645,13 @@ async def test_missed_plan_window_and_committed_experience_use_owner_labels() ->
             "experiences": (experience,),
         }
     )
-
     class _Ledger:
         world_id = WORLD_ID
         blocks_event_loop = False
-
         def project(self):  # type: ignore[arg-type]
             return projection
-
         def lookup_event_commit(self, _event_id):  # type: ignore[arg-type]
             return None
-
     highlights = (
         await DashboardHomeSnapshotModule(
             ledger=_Ledger(),  # type: ignore[arg-type]
@@ -705,14 +664,11 @@ async def test_missed_plan_window_and_committed_experience_use_owner_labels() ->
     experience_highlight = next(
         item for item in highlights if item["kind"] == "experience"
     )
-
     assert plan_highlight["title"] == "自主活动"
     assert plan_highlight["status_code"] == "window_missed"
     assert plan_highlight["status_label"] == "窗口过了还没开始"
     assert experience_highlight["status_code"] == "committed"
     assert experience_highlight["status_label"] == "已记下"
-
-
 @pytest.mark.asyncio
 async def test_legacy_experience_is_summarized_without_requiring_typed_values() -> None:
     base = WorldLedger.in_memory(world_id=WORLD_ID).project()
@@ -736,17 +692,13 @@ async def test_legacy_experience_is_summarized_without_requiring_typed_values() 
     projection = base.model_copy(
         update={"logical_time": CAPTURED_AT, "experiences": (legacy,)}
     )
-
     class _Ledger:
         world_id = WORLD_ID
         blocks_event_loop = False
-
         def project(self):  # type: ignore[no-untyped-def]
             return projection
-
         def lookup_event_commit(self, _event_id):  # type: ignore[no-untyped-def]
             return None
-
     section = (
         await DashboardHomeSnapshotModule(
             ledger=_Ledger(),  # type: ignore[arg-type]
@@ -755,21 +707,17 @@ async def test_legacy_experience_is_summarized_without_requiring_typed_values() 
             clock=lambda: CAPTURED_AT,
         ).capture()
     ).to_payload()["sections"]["overview_life"]
-
     assert section["state"] == "ready"
     experience = next(item for item in section["data"]["highlights"] if item["kind"] == "experience")
     assert experience["status_code"] == "legacy-unverified"
     assert experience["privacy_class"] == "private"
     assert experience["occurred_at"] == "2026-08-12T01:00:00Z"
-
-
 @pytest.mark.asyncio
 async def test_unsettled_typed_change_candidate_is_not_counted_as_included() -> None:
     wrapped, _proposal, _audit_cursor, _current_cursor = _compiler_fixture(
         target_stage="close_friend"
     )
     ledger = wrapped._delegate
-
     section = (
         await DashboardHomeSnapshotModule(
             ledger=ledger,
@@ -778,7 +726,6 @@ async def test_unsettled_typed_change_candidate_is_not_counted_as_included() -> 
             clock=lambda: CAPTURED_AT,
         ).capture()
     ).to_payload()["sections"]["relationship_lifecycle"]
-
     assert section["data"]["typed_change_candidate_count"] == 1
     assert section["data"]["typed_change_lookup_count"] == 1
     assert section["data"]["typed_change_terminal_count"] == 0
@@ -791,50 +738,37 @@ async def test_unsettled_typed_change_candidate_is_not_counted_as_included() -> 
         "included_count": 0,
         "truncated": False,
     }
-
-
 @pytest.mark.asyncio
 async def test_concurrent_capture_is_single_flight_for_a_stable_cursor() -> None:
     projection = WorldLedger.in_memory(world_id=WORLD_ID).project()
     main_thread = threading.get_ident()
-
     class _BlockingLedger:
         world_id = WORLD_ID
         blocks_event_loop = True
-
         def __init__(self) -> None:
             self.project_thread_ids: list[int] = []
-
         def project(self):  # type: ignore[no-untyped-def]
             self.project_thread_ids.append(threading.get_ident())
             return projection
-
         def lookup_event_commit(self, _event_id):  # type: ignore[no-untyped-def]
             raise AssertionError("the fixture has no typed terminal")
-
     ledger = _BlockingLedger()
     clock_calls = 0
-
     def clock() -> datetime:
         nonlocal clock_calls
         clock_calls += 1
         return CAPTURED_AT + timedelta(microseconds=clock_calls)
-
     module = DashboardHomeSnapshotModule(
         ledger=ledger,  # type: ignore[arg-type]
         deployment_id="deployment:test",
         boot_id="boot:test",
         clock=clock,
     )
-
     first, second = await asyncio.gather(module.capture(), module.capture())
-
     assert first.to_payload() == second.to_payload()
     assert clock_calls == 1
     assert ledger.project_thread_ids
     assert all(thread_id != main_thread for thread_id in ledger.project_thread_ids)
-
-
 @pytest.mark.asyncio
 async def test_owner_snapshot_exposes_effect_free_terminal_without_closing_sibling_lanes() -> None:
     wrapped, proposal, audit_cursor, _current_cursor = _compiler_fixture(
@@ -859,26 +793,20 @@ async def test_owner_snapshot_exposes_effect_free_terminal_without_closing_sibli
         actor="worker:relationship-commitment",
         source="test:dashboard-terminal",
     )
-
     class _BlockingLedger:
         blocks_event_loop = True
-
         def __init__(self, delegate) -> None:  # type: ignore[no-untyped-def]
             self._delegate = delegate
             self.calls: list[tuple[str, int]] = []
-
         @property
         def world_id(self) -> str:
             return self._delegate.world_id
-
         def project(self):  # type: ignore[no-untyped-def]
             self.calls.append(("project", threading.get_ident()))
             return self._delegate.project()
-
         def lookup_event_commit(self, event_id):  # type: ignore[no-untyped-def]
             self.calls.append(("lookup", threading.get_ident()))
             return self._delegate.lookup_event_commit(event_id)
-
     observed_ledger = _BlockingLedger(ledger)
     main_thread = threading.get_ident()
     module = DashboardHomeSnapshotModule(
@@ -887,10 +815,8 @@ async def test_owner_snapshot_exposes_effect_free_terminal_without_closing_sibli
         boot_id="boot:test",
         clock=lambda: CAPTURED_AT,
     )
-
     payload = (await module.capture()).to_payload()
     section = payload["sections"]["relationship_lifecycle"]
-
     assert section["state"] == "ready"
     assert section["coverage"] == {
         "known_count": 1,
@@ -928,28 +854,21 @@ async def test_owner_snapshot_exposes_effect_free_terminal_without_closing_sibli
     assert any(kind == "lookup" for kind, _thread_id in observed_ledger.calls)
     assert len({thread_id for _kind, thread_id in observed_ledger.calls}) == 1
     assert observed_ledger.calls[0][1] != main_thread
-
-
 @pytest.mark.asyncio
 async def test_same_cursor_semantic_change_cannot_reuse_an_old_cached_snapshot() -> None:
     first_projection = WorldLedger.in_memory(world_id=WORLD_ID).project()
     second_projection = first_projection.model_copy(
         update={"semantic_hash": "f" * 64}
     )
-
     class _Ledger:
         world_id = WORLD_ID
         blocks_event_loop = False
-
         def __init__(self) -> None:
             self.projections = iter((first_projection, second_projection))
-
         def project(self):  # type: ignore[no-untyped-def]
             return next(self.projections)
-
         def lookup_event_commit(self, _event_id):  # type: ignore[no-untyped-def]
             return None
-
     ticks = iter((CAPTURED_AT, CAPTURED_AT + timedelta(seconds=1)))
     module = DashboardHomeSnapshotModule(
         ledger=_Ledger(),  # type: ignore[arg-type]
@@ -957,14 +876,10 @@ async def test_same_cursor_semantic_change_cannot_reuse_an_old_cached_snapshot()
         boot_id="boot:test",
         clock=lambda: next(ticks),
     )
-
     first = await module.capture()
     second = await module.capture()
-
     assert first.generated_at != second.generated_at
     assert first.snapshot_hash != second.snapshot_hash
-
-
 @pytest.mark.asyncio
 async def test_terminal_uses_its_exact_event_when_commit_contains_a_sibling(
     monkeypatch: pytest.MonkeyPatch,
@@ -1002,21 +917,16 @@ async def test_terminal_uses_its_exact_event_when_commit_contains_a_sibling(
         "find_terminal_audited_change",
         lambda **_kwargs: settlement,
     )
-
     class _Ledger:
         world_id = WORLD_ID
         blocks_event_loop = False
-
         def __init__(self) -> None:
             self.lookups: list[str] = []
-
         def project(self):  # type: ignore[no-untyped-def]
             return projection
-
         def lookup_event_commit(self, event_id):  # type: ignore[no-untyped-def]
             self.lookups.append(event_id)
             return SimpleNamespace(logical_time=CAPTURED_AT), commit
-
     ledger = _Ledger()
     section = (
         await DashboardHomeSnapshotModule(
@@ -1026,7 +936,6 @@ async def test_terminal_uses_its_exact_event_when_commit_contains_a_sibling(
             clock=lambda: CAPTURED_AT,
         ).capture()
     ).to_payload()["sections"]["relationship_lifecycle"]
-
     assert ledger.lookups == [exact_event_id]
     assert not {
         "source_proposal_id",
@@ -1035,8 +944,6 @@ async def test_terminal_uses_its_exact_event_when_commit_contains_a_sibling(
         "terminal_event_ref",
         "subject_ref",
     } & section["data"]["typed_change_terminals"][0].keys()
-
-
 @pytest.mark.asyncio
 async def test_terminal_totals_are_exact_when_safe_details_are_bounded(
     monkeypatch: pytest.MonkeyPatch,
@@ -1065,7 +972,6 @@ async def test_terminal_totals_are_exact_when_safe_details_are_bounded(
         )
         for index in range(70)
     }
-
     monkeypatch.setattr(
         snapshot_module,
         "_relationship_terminal_candidates",
@@ -1098,17 +1004,13 @@ async def test_terminal_totals_are_exact_when_safe_details_are_bounded(
             commitment_code="mutual_friendship",
         ),
     )
-
     class _Ledger:
         world_id = WORLD_ID
         blocks_event_loop = False
-
         def project(self):  # type: ignore[no-untyped-def]
             return projection
-
         def lookup_event_commit(self, event_id):  # type: ignore[no-untyped-def]
             return SimpleNamespace(logical_time=CAPTURED_AT), commits[event_id]
-
     section = (
         await DashboardHomeSnapshotModule(
             ledger=_Ledger(),  # type: ignore[arg-type]
@@ -1117,7 +1019,6 @@ async def test_terminal_totals_are_exact_when_safe_details_are_bounded(
             clock=lambda: CAPTURED_AT,
         ).capture()
     ).to_payload()["sections"]["relationship_lifecycle"]
-
     data = section["data"]
     assert data["typed_change_candidate_count"] == 70
     assert data["typed_change_lookup_count"] == 70

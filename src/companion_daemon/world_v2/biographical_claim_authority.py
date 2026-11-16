@@ -1,27 +1,8 @@
-"""Exact claim capabilities derived from one pinned biographical reading.
-
-The model-facing ``biographical_context`` item is intentionally rich: it lets
-the character notice age, academic phase, season, residence and active Life
-Arcs together.  That whole item must not also be a bearer token for an
-arbitrary current or past occurrence.  This module derives narrow,
-content-addressed claim capabilities for the coordinates that the item
-actually contains.
-
-These capabilities do not decide what the character says.  They only make the
-epistemic boundary executable: a visible or durable biographical assertion can
-cite an exact coordinate, while the parent item remains attention context.
-"""
-
 from __future__ import annotations
-
 import hashlib
 import json
 from typing import Literal, NamedTuple
-
-
 BiographicalClaimScope = Literal["current_world"]
-
-
 def _canonical_json(value: object) -> str:
     return json.dumps(
         value,
@@ -30,22 +11,15 @@ def _canonical_json(value: object) -> str:
         sort_keys=True,
         separators=(",", ":"),
     )
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(_canonical_json(value).encode("utf-8")).hexdigest()
-
-
 class BiographicalCoordinateAuthority(NamedTuple):
-    """One exact coordinate and the only WorldClaim lane it can enter."""
-
     source_ref: str
     parent_item_ref: str
     scope: BiographicalClaimScope
     field_path: str
     logical_at: str
     value: object
-
     def evidence_material(self) -> dict[str, object]:
         material: dict[str, object] = {
             "contract": "biographical-coordinate-authority.1",
@@ -56,8 +30,6 @@ class BiographicalCoordinateAuthority(NamedTuple):
         }
         material["logical_at"] = self.logical_at
         return material
-
-
 _PINNED_COORDINATES = (
     "age",
     "academic_phase",
@@ -75,8 +47,6 @@ _ACTIVE_ARC_SEMANTIC_FIELDS = (
     "ends_at",
     "context_summary",
 )
-
-
 def _coordinate(
     *,
     parent_item_ref: str,
@@ -101,8 +71,6 @@ def _coordinate(
         logical_at=logical_at,
         value=value,
     )
-
-
 def _biographical_items(context: dict[str, object]) -> tuple[dict[str, object], ...]:
     slices = context.get("slices")
     world_life = slices.get("world_life") if isinstance(slices, dict) else None
@@ -121,11 +89,7 @@ def _biographical_items(context: dict[str, object]) -> tuple[dict[str, object], 
         and isinstance(item.get("value"), dict)
         and item["value"].get("context_kind") == "biographical_context"
     )
-
-
 def biographical_parent_attention_refs(context: dict[str, object]) -> frozenset[str]:
-    """Return broad biography item identities that may be noticed, never cited."""
-
     refs: set[str] = set()
     for item in _biographical_items(context):
         for field in ("item_ref", "source_ref"):
@@ -133,13 +97,9 @@ def biographical_parent_attention_refs(context: dict[str, object]) -> frozenset[
             if isinstance(value, str) and value:
                 refs.add(value)
     return frozenset(refs)
-
-
 def biographical_coordinate_authorities(
     context: dict[str, object],
 ) -> tuple[BiographicalCoordinateAuthority, ...]:
-    """Derive deterministic field-level claim capabilities from visible Context."""
-
     authorities: list[BiographicalCoordinateAuthority] = []
     context_logical_at = context.get("logical_time")
     for item in _biographical_items(context):
@@ -152,12 +112,7 @@ def biographical_coordinate_authorities(
         logical_at_value = value.get("logical_at", context_logical_at)
         logical_at = logical_at_value if isinstance(logical_at_value, str) else None
         if logical_at is None:
-            # Every coordinate is a reading at pinned Logical Time.  Without
-            # that anchor there is no current-world capability to grant.
             continue
-        # Every field here is a reading *at the pinned logical time*.  Age and
-        # academic phase evolve just as season and residence do; immutable
-        # identity belongs to character_core, not to this clock-derived view.
         for field in _PINNED_COORDINATES:
             coordinate_value = value.get(field)
             if coordinate_value is None or coordinate_value in ([], ()):
@@ -201,8 +156,6 @@ def biographical_coordinate_authorities(
                 continue
             coordinate_ref = coordinate.get("coordinate_ref")
             privacy_class = coordinate.get("privacy_class")
-            # A private self-state may guide deliberation, but only explicitly
-            # shareable coordinates grant an expression claim capability.
             if (
                 not isinstance(coordinate_ref, str)
                 or not coordinate_ref
@@ -244,8 +197,6 @@ def biographical_coordinate_authorities(
             ),
         )
     )
-
-
 __all__ = [
     "BiographicalClaimScope",
     "BiographicalCoordinateAuthority",

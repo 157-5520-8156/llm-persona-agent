@@ -1,19 +1,6 @@
-"""Source-bound planning orchestration for the first Media v2 lane.
-
-This runtime never constructs prompts.  It writes immutable opportunity bytes
-to the sidecar before the ledger command, creates one deterministic planning
-Action, and records exactly one terminal planner result.  A retry joins the
-same Action/result; it never creates a replacement opportunity or re-plans.
-
-Selection-time lived facts stay on the character decision payload.  Planning
-still reads only the frozen evidence snapshot.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime
 import json
-
 from .event_identity import domain_idempotency_key
 from .ledger import LedgerPort
 from .media_v2 import (
@@ -27,20 +14,9 @@ from .schemas import (
     Action, BudgetReservation, ExecutionReceipt, ExternalObservation,
     ProjectionCursor, ProviderMediaGrantBinding, TriggerProcess, WorldEvent,
 )
-
-
 class MediaPlanningError(ValueError):
     pass
-
-
 def unsourced_legacy_plan_reason(body: str) -> str | None:
-    """Fail closed before a paid render when a real plan is missing lived evidence.
-
-    Test doubles and non-legacy sidecars omit ``event_id`` and are left alone.
-    Production sourced-life inspection would reject these after OpenAI spend;
-    catching them here is the cheap preflight.
-    """
-
     try:
         data = json.loads(body)
     except json.JSONDecodeError:
@@ -48,9 +24,7 @@ def unsourced_legacy_plan_reason(body: str) -> str | None:
     if not isinstance(data, dict) or "event_id" not in data:
         return None
     from types import SimpleNamespace
-
     from companion_daemon.world_v2.sourced_life_media import sourced_life_closure_error
-
     return sourced_life_closure_error(
         SimpleNamespace(
             event_id=data.get("event_id"),
@@ -58,11 +32,7 @@ def unsourced_legacy_plan_reason(body: str) -> str | None:
             evidence_values=data.get("evidence_values") or {},
         )
     )
-
-
 def reject_unsourced_planning_result(result: MediaPlanningResult) -> MediaPlanningResult:
-    """Turn an unsourced frozen plan into NotRenderable instead of a render Action."""
-
     if result.plan is None or result.plan_payload is None:
         return result
     reason = unsourced_legacy_plan_reason(result.plan_payload.body)
@@ -77,30 +47,18 @@ def reject_unsourced_planning_result(result: MediaPlanningResult) -> MediaPlanni
             planner_version=result.plan.planner_version,
         )
     )
-
-
 def _event_id(*, role: str, stable: str) -> str:
     return "event:media-v2:" + role + ":" + media_digest({"role": role, "stable": stable})
-
-
 def _idempotency(*, event_type: str, world_id: str, payload: dict[str, object]) -> str:
     value = domain_idempotency_key(event_type=event_type, world_id=world_id, payload=payload)
     if value is not None:
         return value
-    # Generic lifecycle events (BudgetReserved, ActionDelivered, and their
-    # receipt/settlement siblings) intentionally have no public domain-id
-    # function.  They are nevertheless part of this immutable media batch,
-    # so bind them to the exact payload rather than making an otherwise valid
-    # frozen opportunity impossible to schedule.
     return "world-v2:media-planning:" + media_digest(
         {"event_type": event_type, "world_id": world_id, "payload": payload}
     )
-
-
 class MediaPlanningRuntime:
     def __init__(self, *, ledger: LedgerPort, sidecar: ImmutableMediaPayloadStore) -> None:
         self._ledger, self._sidecar = ledger, sidecar
-
     @staticmethod
     def _cursor(projection) -> ProjectionCursor:
         return ProjectionCursor(
@@ -108,7 +66,6 @@ class MediaPlanningRuntime:
             deliberation_revision=projection.deliberation_revision,
             ledger_sequence=projection.ledger_sequence,
         )
-
     def freeze_and_authorize(
         self,
         *, candidate: PhotoCandidate, opportunity: MediaOpportunity, snapshot_body: str,
@@ -122,10 +79,6 @@ class MediaPlanningRuntime:
         if opportunity.event_snapshot_hash != media_payload_hash(snapshot_body):
             raise MediaPlanningError("frozen snapshot hash does not bind supplied sidecar bytes")
         try:
-            # The immutable sidecar is canonical JSON.  Validate it through
-            # Pydantic's JSON path so JSON arrays can hydrate the frozen tuple
-            # fields; decoding first would make strict tuple validation reject
-            # the exact bytes we wrote ourselves.
             snapshot = FrozenMediaEvidenceSnapshot.model_validate_json(snapshot_body)
         except Exception as exc:
             raise MediaPlanningError("frozen snapshot bytes do not satisfy the evidence contract") from exc
@@ -142,9 +95,6 @@ class MediaPlanningRuntime:
             or any(committed_hashes.get(item.event_ref) != item.payload_hash for item in snapshot.source_events)
         ):
             raise MediaPlanningError("frozen snapshot is not exactly bound to committed source evidence")
-        # The v5 image machine reads these richer values solely from the
-        # hashed sidecar.  Refuse a partial/mismatched snapshot rather than
-        # letting a later worker fill it from mutable projection state.
         complete = snapshot.complete_candidate
         if complete is not None and complete.get("candidate_id") not in {None, candidate.candidate_id}:
             raise MediaPlanningError("complete candidate snapshot is not bound to candidate")
@@ -204,14 +154,7 @@ class MediaPlanningRuntime:
                 idempotency_key=_idempotency(event_type=event_type, world_id=self._ledger.world_id, payload=payload), payload=payload,
             ))
         return self._ledger.commit_at_cursor(events, expected_cursor=cursor, commit_id="commit:media-freeze:" + media_digest([event.event_id for event in events]))
-
     async def execute_planning_once(self, *, action_id: str, planner: MediaPlanner):
-        """Call the legacy planner only for a dispatched immutable Action.
-
-        Dispatch/recovery ownership remains external; this method is deliberately
-        easy to call after a crash because it asks the old planner for the same
-        request id before making a second RPC.
-        """
         projection = self._ledger.project()
         action = next((item for item in projection.actions if item.action_id == action_id), None)
         if action is None or action.kind != "media_planning":
@@ -234,7 +177,6 @@ class MediaPlanningRuntime:
             result = await planner.plan(opportunity=opportunity, planning_request_id=action.idempotency_key)
         result = reject_unsourced_planning_result(result)
         return self.record_terminal_result(action_id=action_id, result=result, logical_time=projection.logical_time or action.logical_time)
-
     def record_terminal_result(self, *, action_id: str, result: MediaPlanningResult, logical_time: datetime):
         projection = self._ledger.project()
         action = next((item for item in projection.actions if item.action_id == action_id), None)
@@ -312,8 +254,6 @@ class MediaPlanningRuntime:
                 source="world-v2:media-planning", trace_id=action.trace_id, causation_id=events[-1].event_id if events else action_id,
                 correlation_id=action.correlation_id, idempotency_key=_idempotency(event_type=event_type, world_id=self._ledger.world_id, payload=payload), payload=payload))
         return self._ledger.commit_at_cursor(events, expected_cursor=self._cursor(projection), commit_id="commit:media-plan:" + media_digest([event.event_id for event in events]))
-
-
 __all__ = [
     "MediaPlanningError",
     "MediaPlanningRuntime",

@@ -1,28 +1,16 @@
-"""Cold-replay compatibility for the retired independent quick-reaction author.
-
-New production has no quick-reaction model, worker, config switch or runtime
-hook.  Historical generic V2 events remain valid immutable ledger input.
-"""
-
 from datetime import UTC, datetime
 import hashlib
 import json
-
 from companion_daemon.world_v2.random_authority import RandomDrawRecordedPayload
 from companion_daemon.world_v2.reducers import ReducerState, reduce_event
 from companion_daemon.world_v2.schemas import WorldEvent
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 def test_historical_quick_reaction_draw_still_cold_replays_without_live_author() -> None:
     now = datetime(2026, 7, 1, 12, 0, tzinfo=UTC)
     world_id = "world:historical-quick-reaction"
-
     def event(event_id: str, event_type: str, payload: dict[str, object]) -> WorldEvent:
         return WorldEvent.from_payload(
             schema_version="world-v2.1",
@@ -39,7 +27,6 @@ def test_historical_quick_reaction_draw_still_cold_replays_without_live_author()
             idempotency_key=f"idempotency:{event_id}",
             payload=payload,
         )
-
     state = reduce_event(
         ReducerState(),
         event("event:historical:start", "WorldStarted", {}),
@@ -55,7 +42,6 @@ def test_historical_quick_reaction_draw_still_cold_replays_without_live_author()
         catalog_version="quick-reaction-act-hold.1",
         sampler_version="random-authority.1",
     )
-
     replayed = reduce_event(
         state,
         event(
@@ -64,5 +50,4 @@ def test_historical_quick_reaction_draw_still_cold_replays_without_live_author()
             draw.model_dump(mode="json"),
         ),
     )
-
     assert replayed.logical_time == now

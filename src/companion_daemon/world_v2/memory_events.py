@@ -1,17 +1,11 @@
-"""Typed authority events for source-bound retrieval memory candidates."""
-
 from __future__ import annotations
-
 from collections.abc import Mapping
 import hashlib
 import json
 from typing import Annotated, Any, Literal
-
 from pydantic import Field, model_validator
 from pydantic_core import to_jsonable_python
-
 from .schema_core import canonicalize_utc_json_value
-
 from .schemas import (
     EvidenceRef,
     FrozenModel,
@@ -21,21 +15,15 @@ from .schemas import (
     MemorySourceKind,
 )
 from .proposal_audit_schemas import ModelResultRecordedPayload
-
-
 MemoryOperation = Literal[
     "open", "accept", "reject", "revise", "reinforce", "forget", "review"
 ]
-
-
 class MemoryClockForgetAuthority(FrozenModel):
     authority_kind: Literal["clock"] = "clock"
     reason: Literal["scheduled_decay", "obsolete_review"]
     clock_event_ref: str = Field(min_length=1)
     clock_world_revision: int = Field(ge=1)
     clock_payload_hash: str = Field(min_length=64, max_length=64)
-
-
 class MemoryEvidenceForgetAuthority(FrozenModel):
     authority_kind: Literal["evidence"] = "evidence"
     reason: Literal["privacy_request", "explicit_suppression"]
@@ -44,7 +32,6 @@ class MemoryEvidenceForgetAuthority(FrozenModel):
     decision_subject_ref: str = Field(min_length=1)
     decision_scope_hash: str = Field(min_length=64, max_length=64)
     decision_content_hash: str = Field(min_length=64, max_length=64)
-
     @model_validator(mode="after")
     def evidence_kind_matches_reason(self) -> MemoryEvidenceForgetAuthority:
         expected = {
@@ -62,21 +49,15 @@ class MemoryEvidenceForgetAuthority(FrozenModel):
         ):
             raise ValueError("memory forget decision scope hash is invalid")
         return self
-
-
 class MemorySourceIdentityRef(FrozenModel):
     source_kind: MemorySourceKind
     source_id: str = Field(min_length=1)
     source_entity_revision: int = Field(ge=1)
     source_authority_id: str = Field(min_length=64, max_length=64)
-
-
 class MemorySourceInvalidationForgetAuthority(FrozenModel):
     authority_kind: Literal["source_invalidation"] = "source_invalidation"
     reason: Literal["source_invalidated"] = "source_invalidated"
     sources: tuple[MemorySourceIdentityRef, ...] = Field(min_length=1)
-
-
 class MemoryCompressionForgetAuthority(FrozenModel):
     authority_kind: Literal["compression"] = "compression"
     reason: Literal["compressed_into"] = "compressed_into"
@@ -85,13 +66,9 @@ class MemoryCompressionForgetAuthority(FrozenModel):
     target_event_ref: str = Field(min_length=1)
     target_world_revision: int = Field(ge=1)
     target_payload_hash: str = Field(min_length=64, max_length=64)
-
-
 class MemoryDeliberativeForgetAuthority(FrozenModel):
     authority_kind: Literal["accepted_deliberation"] = "accepted_deliberation"
     reason: Literal["low_future_utility"] = "low_future_utility"
-
-
 MemoryForgetAuthority = Annotated[
     MemoryClockForgetAuthority
     | MemoryEvidenceForgetAuthority
@@ -100,8 +77,6 @@ MemoryForgetAuthority = Annotated[
     | MemoryDeliberativeForgetAuthority,
     Field(discriminator="authority_kind"),
 ]
-
-
 def memory_forget_scope_hash(
     *,
     reason: str,
@@ -123,8 +98,6 @@ def memory_forget_scope_hash(
         separators=(",", ":"),
     ).encode()
     return hashlib.sha256(encoded).hexdigest()
-
-
 def memory_source_evidence(binding: MemorySourceBinding) -> EvidenceRef:
     if binding.source_kind == "fact":
         return EvidenceRef(
@@ -149,8 +122,6 @@ def memory_source_evidence(binding: MemorySourceBinding) -> EvidenceRef:
         source_world_revision=binding.authority_world_revision,
         immutable_hash=binding.authority_payload_hash,
     )
-
-
 class MemoryCandidateAuthorizedMutationPayload(FrozenModel):
     change_id: str = Field(min_length=1)
     transition_id: str = Field(min_length=1)
@@ -161,8 +132,6 @@ class MemoryCandidateAuthorizedMutationPayload(FrozenModel):
     proposal_id: str = Field(min_length=1)
     evaluated_world_revision: int = Field(ge=0)
     accepted_change_hash: str = Field(min_length=64, max_length=64)
-
-
 class MemoryCandidateChangedPayload(MemoryCandidateAuthorizedMutationPayload):
     operation: MemoryOperation
     candidate_before: MemoryCandidateProjection | None
@@ -185,7 +154,6 @@ class MemoryCandidateChangedPayload(MemoryCandidateAuthorizedMutationPayload):
         default=None,
         exclude_if=lambda value: value is None,
     )
-
     @model_validator(mode="after")
     def mutation_is_complete(self) -> MemoryCandidateChangedPayload:
         after = self.candidate_after
@@ -274,8 +242,6 @@ class MemoryCandidateChangedPayload(MemoryCandidateAuthorizedMutationPayload):
         if self.operation != "revise" and self.revise_kind is not None:
             raise ValueError("only memory revision may carry a revision kind")
         return self
-
-
 MEMORY_CANDIDATE_PAYLOAD_MODELS = {
     "MemoryCandidateOpened": MemoryCandidateChangedPayload,
     "MemoryCandidateAccepted": MemoryCandidateChangedPayload,
@@ -285,8 +251,6 @@ MEMORY_CANDIDATE_PAYLOAD_MODELS = {
     "MemoryCandidateReinforced": MemoryCandidateChangedPayload,
     "MemoryCandidateForgotten": MemoryCandidateChangedPayload,
 }
-
-
 def memory_candidate_mutation_hash(
     payload: MemoryCandidateAuthorizedMutationPayload | Mapping[str, Any],
 ) -> str:

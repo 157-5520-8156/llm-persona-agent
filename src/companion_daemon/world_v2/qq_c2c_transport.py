@@ -1,13 +1,4 @@
-"""QQ C2C adapter for an already-authorized World v2 text Action.
-
-The adapter is intentionally narrower than the legacy QQ coalescer.  It maps
-an opaque, composition-owned World target to one configured QQ recipient, and
-returns only evidence the provider actually supplied.  It cannot manufacture a
-delivery confirmation or reach a World ledger.
-"""
-
 from __future__ import annotations
-
 import base64
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from datetime import datetime
@@ -18,37 +9,26 @@ from pathlib import Path
 import re
 import stat
 from typing import Protocol
-
 from pydantic import Field
-
 from companion_daemon.qq_delivery import QQDelivery
-
 from .action_pump import TerminalPreDispatchFailure
 from .platform_action_executor import PlatformDispatchReceipt, PlatformDispatchRequest
 from .qq_attachment_archive import sniff_image_media_type
 from .schema_core import FrozenModel
-
-
 class QQC2CDelivery(Protocol):
     async def send_text(self, recipient_id: str, text: str) -> dict[str, object]: ...
-
     async def send_reaction(
         self, recipient_id: str, *, message_id: str, reaction_id: str
     ) -> dict[str, object]: ...
-
     async def send_sticker(
         self, recipient_id: str, *, sticker_id: str
     ) -> dict[str, object]: ...
-
     async def send_typing(
         self, recipient_id: str, *, state: str
     ) -> dict[str, object]: ...
-
     async def send_image_message(
         self, recipient_id: str, *, image_path: Path
     ) -> dict[str, object]: ...
-
-
 _MEDIA_DELIVERY_OUTBOX = Path("output/media-delivered")
 _IMAGE_SUFFIX_BY_TYPE = {
     "image/jpeg": ".jpg",
@@ -56,52 +36,32 @@ _IMAGE_SUFFIX_BY_TYPE = {
     "image/gif": ".gif",
     "image/webp": ".webp",
 }
-
-
 class _ReactionPayload(FrozenModel):
     provider_message_id: str = Field(min_length=1, max_length=256)
     reaction_id: str = Field(min_length=1, max_length=128)
     version: str = Field(pattern=r"^expression-reaction\.1$")
-
-
 class _StickerPayload(FrozenModel):
     sticker_id: str = Field(pattern=r"^(?:qq-face:[0-9]{1,10}|meme:[a-z0-9_-]{1,64})$")
     version: str = Field(pattern=r"^expression-sticker\.1$")
-
-
 class _TypingPayload(FrozenModel):
     state: str = Field(pattern=r"^composing$")
     version: str = Field(pattern=r"^expression-typing\.1$")
-
-
 class _QQProviderDispatchError(Exception):
-    """Marks uncertainty from the external QQ call, not local validation."""
-
     def __init__(self, cause: Exception) -> None:
         super().__init__(type(cause).__name__)
         self.cause = cause
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str).encode(
             "utf-8"
         )
     ).hexdigest()
-
-
 def _platform_message_id(provider_ref: str) -> str | None:
-    """Extract the raw message id from a ``platform:<key>:<value>`` ack ref."""
-
     parts = provider_ref.split(":", 2)
     if len(parts) != 3 or parts[0] != "platform" or parts[1] not in {"message_id", "id", "msg_id"}:
         return None
     return parts[2] or None
-
-
 def _get_msg_confirms(response: object, message_id: str) -> bool:
-    """Whether one ``get_msg`` response positively identifies the message."""
-
     if not isinstance(response, Mapping):
         return False
     retcode = response.get("retcode")
@@ -121,11 +81,7 @@ def _get_msg_confirms(response: object, message_id: str) -> bool:
         if value not in {None, ""} and str(value) == message_id:
             return True
     return False
-
-
 def _write_private_media_copy(path: Path, image: bytes) -> None:
-    """Materialize exact authorized bytes as a private, no-overwrite artifact."""
-
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(path.parent, 0o700)
     no_follow = getattr(os, "O_NOFOLLOW", 0)
@@ -163,20 +119,8 @@ def _write_private_media_copy(path: Path, image: bytes) -> None:
         if created:
             path.unlink(missing_ok=True)
         raise
-
-
 class QQC2CPlatformTransport:
-    """Dispatch text to one of the explicitly registered QQ C2C targets.
-
-    QQ's current send API acknowledges accepting a request but does not expose
-    a durable delivery lookup.  Therefore a fresh response is recorded as
-    ``provider_accepted`` (never ``delivered``).  If the process dies before
-    settlement, a missing lookup result is itself recorded as unknown rather
-    than duplicating an uncertain human-facing send.
-    """
-
     provider = "qq:c2c"
-
     def __init__(
         self,
         *,
@@ -193,12 +137,10 @@ class QQC2CPlatformTransport:
         self._receipts: dict[str, PlatformDispatchReceipt] = {}
         self._recent_own_message_ids: dict[str, datetime] = {}
         self._owned_recent_message_ids_provider = owned_recent_message_ids
-
     def bind_owned_recent_message_ids(
         self, provider: Callable[[], Collection[str]]
     ) -> None:
         self._owned_recent_message_ids_provider = provider
-
     def _is_owned_recent_message_id(self, message_id: str) -> bool:
         now = self._now()
         stale_ids = [
@@ -214,7 +156,6 @@ class QQC2CPlatformTransport:
         if self._owned_recent_message_ids_provider is not None:
             return message_id in self._owned_recent_message_ids_provider()
         return False
-
     async def send(self, request: PlatformDispatchRequest) -> PlatformDispatchReceipt:
         recipient_id = self._recipients_by_target.get(request.target)
         if recipient_id is None:
@@ -240,19 +181,13 @@ class QQC2CPlatformTransport:
             receipt = self._receipt_for(request=request, response=response)
         self._receipts[request.idempotency_key] = receipt
         return receipt
-
     async def _call_provider(
         self, operation: Awaitable[dict[str, object]]
     ) -> dict[str, object]:
         try:
             return await operation
         except Exception as exc:
-            # Once a network/provider call starts, a raised exception cannot
-            # prove whether QQ accepted the effect.  Preserve that uncertainty
-            # so effect-once recovery never re-sends the same human-facing
-            # Action.
             raise _QQProviderDispatchError(exc) from exc
-
     async def _dispatch(
         self, *, request: PlatformDispatchRequest, recipient_id: str
     ) -> dict[str, object]:
@@ -357,18 +292,9 @@ class QQC2CPlatformTransport:
             error_class="local_preflight_action_unsupported",
             message="QQ C2C transport does not support this Action payload",
         )
-
     async def _dispatch_media(
         self, *, request: PlatformDispatchRequest, recipient_id: str
     ) -> dict[str, object]:
-        """Send one operator-approved immutable artifact as a NapCat image.
-
-        The Action executor has already verified the payload hash against the
-        authorized Action, and the media-delivery approval gate ran on the
-        final ledger projection.  This adapter only decodes the exact frozen
-        bytes and forwards them; it cannot substitute or re-render an image.
-        """
-
         send_image = getattr(self._delivery, "send_image_message", None)
         if not callable(send_image):
             raise TerminalPreDispatchFailure(
@@ -393,9 +319,6 @@ class QQC2CPlatformTransport:
                 error_class="local_preflight_payload_semantics_rejected",
                 message="QQ media artifact payload is empty",
             )
-        # A durable on-disk copy doubles as the audit trail of what was sent.
-        # NapCat infers type from the file suffix; sniff the bytes, never the
-        # provider-declared name (Civitai returns JPEG under a .png request).
         media_type = sniff_image_media_type(image)
         suffix = _IMAGE_SUFFIX_BY_TYPE.get(media_type or "", ".bin")
         image_path = _MEDIA_DELIVERY_OUTBOX / (
@@ -412,7 +335,6 @@ class QQC2CPlatformTransport:
         return await self._call_provider(
             send_image(recipient_id, image_path=image_path)
         )
-
     async def lookup(
         self, *, idempotency_key: str, request_fingerprint: str
     ) -> PlatformDispatchReceipt | None:
@@ -420,10 +342,6 @@ class QQC2CPlatformTransport:
         if receipt is not None and receipt.request_fingerprint != request_fingerprint:
             raise ValueError("QQ C2C lookup fingerprint conflicts with the original dispatch")
         if receipt is None:
-            # QQ exposes no durable lookup by our idempotency key.  A persisted
-            # ActionDispatchStarted means the external effect may already have
-            # happened; absence from this process-local cache is therefore a
-            # terminal unknown, never permission to dispatch it again.
             receipt = self._unknown_receipt(
                 idempotency_key=idempotency_key,
                 request_fingerprint=request_fingerprint,
@@ -431,7 +349,6 @@ class QQC2CPlatformTransport:
             )
             self._receipts[idempotency_key] = receipt
         return receipt
-
     @staticmethod
     def _provider_error_class(error: Exception) -> str:
         response = getattr(error, "response", None)
@@ -443,7 +360,6 @@ class QQC2CPlatformTransport:
         if 100 <= code <= 599:
             return f"provider_http_{code}"
         return "provider_exception_" + type(error).__name__.lower()
-
     def _unknown_receipt(
         self,
         *,
@@ -467,20 +383,9 @@ class QQC2CPlatformTransport:
             idempotency_key=idempotency_key,
             request_fingerprint=request_fingerprint,
         )
-
     async def verify_delivery(
         self, *, idempotency_key: str, target: str, provider_ref: str
     ) -> PlatformDispatchReceipt | None:
-        """Upgrade one acknowledged send to ``delivered`` with provider evidence.
-
-        The synchronous send response only proves acceptance, but NapCat/OneBot
-        expose ``get_msg``: a positive lookup of the acknowledged message id
-        proves the platform durably persisted the message.  Without that
-        evidence (no message id, no lookup capability, provider unreachable,
-        or an unknown/negative response) this returns ``None`` and the caller
-        keeps its existing uncertainty policy.  It never re-sends anything.
-        """
-
         recipient_id = self._recipients_by_target.get(target)
         message_id = _platform_message_id(provider_ref)
         get_message = getattr(self._delivery, "get_message", None)
@@ -489,7 +394,6 @@ class QQC2CPlatformTransport:
         try:
             response = await get_message(recipient_id, message_id=message_id)
         except Exception:
-            # An unreachable provider is uncertainty, not evidence.
             return None
         if not _get_msg_confirms(response, message_id):
             return None
@@ -502,15 +406,12 @@ class QQC2CPlatformTransport:
         )
         return PlatformDispatchReceipt(
             provider_receipt_id=f"receipt:qq-c2c:verified:{identity}",
-            # A distinct reference keeps this terminal receipt from colliding
-            # with the earlier ack receipt that shares the platform id.
             provider_ref=f"{provider_ref}:verified",
             status="delivered",
             received_at=self._now(),
             raw_payload_hash="sha256:" + _digest(response),
             idempotency_key=idempotency_key,
         )
-
     def _receipt_for(
         self, *, request: PlatformDispatchRequest, response: dict[str, object]
     ) -> PlatformDispatchReceipt:
@@ -544,6 +445,4 @@ class QQC2CPlatformTransport:
             idempotency_key=request.idempotency_key,
             request_fingerprint=request.fingerprint,
         )
-
-
 __all__ = ["QQC2CDelivery", "QQC2CPlatformTransport"]

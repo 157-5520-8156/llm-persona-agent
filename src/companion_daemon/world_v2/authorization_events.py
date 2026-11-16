@@ -1,21 +1,11 @@
-"""Root-attested capability, consent, and privacy contracts.
-
-``shadow`` remains strictly diagnostic.  ``enforcement`` is a separate
-attestation contract and is the only origin which can be bound into a real
-provider media grant.
-"""
-
 from __future__ import annotations
-
 from collections.abc import Mapping
 from datetime import datetime
 import hashlib
 import json
 from typing import Any, Literal
-
 from pydantic import Field, model_validator
 from pydantic_core import to_jsonable_python
-
 from .actor_authority_events import DeploymentRootProof
 from .schemas import (
     CapabilityGrantValues,
@@ -24,8 +14,6 @@ from .schemas import (
     PrincipalActionEvidence,
     PrivacyPolicyValues,
 )
-
-
 CAPABILITY_KINDS_V1 = frozenset(
     {
         "message_send",
@@ -56,8 +44,6 @@ TARGET_ALLOWED_SCOPES_V1 = TARGET_SCOPES_V1 | {
 }
 CAPABILITY_KINDS = CAPABILITY_ALLOWED_KINDS_V1 | {"public_information_read"}
 TARGET_SCOPES = TARGET_ALLOWED_SCOPES_V1 | {"channel:public_information"}
-# Consent policy .1 remains byte-for-byte stable. Public information is role-
-# owned public data and does not acquire a user consent action scope.
 ACTION_SCOPES = CAPABILITY_KINDS_V1
 DATA_SCOPES = frozenset(
     {"data:message_content", "data:user_profile", "data:attachment", "data:location"}
@@ -76,8 +62,6 @@ MEDIA_RULES = frozenset(
     {"media:private_only", "media:share_allowed", "media:auto_delivery_allowed"}
 )
 RETENTION_RULES = frozenset({"retention:session", "retention:30d", "retention:persistent"})
-
-
 def _policy_digest(name: str, matrix: Mapping[str, object]) -> str:
     return hashlib.sha256(
         json.dumps(
@@ -86,8 +70,6 @@ def _policy_digest(name: str, matrix: Mapping[str, object]) -> str:
             separators=(",", ":"),
         ).encode("utf-8")
     ).hexdigest()
-
-
 EXTERNAL_PRINCIPAL_AUTH_POLICY_DIGEST = _policy_digest(
     "external-principal-auth.1",
     {"maximum_ttl_seconds": 600, "environment": "shadow"},
@@ -96,8 +78,6 @@ ENFORCEMENT_EXTERNAL_PRINCIPAL_AUTH_POLICY_DIGEST = _policy_digest(
     "external-principal-auth.enforcement.1",
     {"maximum_ttl_seconds": 600, "environment": "enforcement", "principal_possession": "verified"},
 )
-
-
 CAPABILITY_POLICY_DIGEST = _policy_digest(
     "capability-policy.1",
     {"kinds": sorted(CAPABILITY_KINDS_V1), "targets": sorted(TARGET_SCOPES_V1)},
@@ -123,8 +103,6 @@ PRIVACY_POLICY_DIGEST = _policy_digest(
         "retention": sorted(RETENTION_RULES),
     },
 )
-
-
 class _AuthorizationMutationBase(FrozenModel):
     world_id: str = Field(min_length=1)
     entity_id: str = Field(min_length=1)
@@ -139,15 +117,12 @@ class _AuthorizationMutationBase(FrozenModel):
     changed_at: datetime
     compensates_transition_id: str | None = None
     root_proof: DeploymentRootProof
-
-
 class CapabilityMutationPayload(_AuthorizationMutationBase):
     operation: Literal["grant", "revise", "revoke", "compensate"]
     values_before: CapabilityGrantValues | None = None
     values_after: CapabilityGrantValues
     policy_version: Literal["capability-policy.1", "capability-policy.2"]
     policy_digest: str = Field(min_length=64, max_length=64)
-
     @model_validator(mode="after")
     def validate_contract(self) -> CapabilityMutationPayload:
         if self.policy_version == "capability-policy.1":
@@ -168,36 +143,27 @@ class CapabilityMutationPayload(_AuthorizationMutationBase):
         )
         _validate_mutation(self, "capability", expected)
         return self
-
-
 class ConsentMutationPayload(_AuthorizationMutationBase):
     operation: Literal["grant", "revise", "revoke", "compensate"]
     values_before: ConsentGrantValues | None = None
     values_after: ConsentGrantValues
     policy_version: Literal["consent-policy.1"]
     policy_digest: str = Field(min_length=64, max_length=64)
-
     @model_validator(mode="after")
     def validate_contract(self) -> ConsentMutationPayload:
         _validate_mutation(self, "consent", CONSENT_POLICY_DIGEST)
         return self
-
-
 class PrivacyMutationPayload(_AuthorizationMutationBase):
     operation: Literal["revise", "revoke", "compensate"]
     values_before: PrivacyPolicyValues | None = None
     values_after: PrivacyPolicyValues
     policy_version: Literal["privacy-policy.1"]
     policy_digest: str = Field(min_length=64, max_length=64)
-
     @model_validator(mode="after")
     def validate_contract(self) -> PrivacyMutationPayload:
         _validate_mutation(self, "privacy", PRIVACY_POLICY_DIGEST)
         return self
-
-
 AuthorizationPayload = CapabilityMutationPayload | ConsentMutationPayload | PrivacyMutationPayload
-
 _CAPABILITY_EVENTS = {
     "CapabilityGranted": "grant",
     "CapabilityRevised": "revise",
@@ -225,8 +191,6 @@ AUTHORIZATION_PAYLOAD_MODELS = {
     **{name: ConsentMutationPayload for name in _CONSENT_EVENTS},
     **{name: PrivacyMutationPayload for name in _PRIVACY_EVENTS},
 }
-
-
 def authorization_domain(event_type: str) -> Literal["capability", "consent", "privacy"]:
     if event_type in _CAPABILITY_EVENTS:
         return "capability"
@@ -235,13 +199,9 @@ def authorization_domain(event_type: str) -> Literal["capability", "consent", "p
     if event_type in _PRIVACY_EVENTS:
         return "privacy"
     raise ValueError("unknown authorization event type")
-
-
 def validate_authorization_event_operation(event_type: str, operation: str) -> None:
     if AUTHORIZATION_EVENT_OPERATIONS.get(event_type) != operation:
         raise ValueError("authorization event type does not match operation")
-
-
 def authorization_scope_hash(domain: str, values: object) -> str:
     material = to_jsonable_python(values)
     if not isinstance(material, dict):
@@ -278,8 +238,6 @@ def authorization_scope_hash(domain: str, values: object) -> str:
     return hashlib.sha256(
         json.dumps(scope, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
-
-
 def principal_action_evidence_hash(evidence: PrincipalActionEvidence) -> str:
     return hashlib.sha256(
         json.dumps(
@@ -289,8 +247,6 @@ def principal_action_evidence_hash(evidence: PrincipalActionEvidence) -> str:
             separators=(",", ":"),
         ).encode("utf-8")
     ).hexdigest()
-
-
 def principal_action_challenge_identity(world_id: str, evidence: PrincipalActionEvidence) -> str:
     material = {
         "world_id": world_id,
@@ -299,8 +255,6 @@ def principal_action_challenge_identity(world_id: str, evidence: PrincipalAction
     return hashlib.sha256(
         json.dumps(material, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
-
-
 def principal_action_source_identity(world_id: str, evidence: PrincipalActionEvidence) -> str:
     material = {
         "world_id": world_id,
@@ -309,8 +263,6 @@ def principal_action_source_identity(world_id: str, evidence: PrincipalActionEvi
     return hashlib.sha256(
         json.dumps(material, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
-
-
 def authorization_intent_hash(domain: str, payload: Mapping[str, Any]) -> str:
     evidence = PrincipalActionEvidence.model_validate_json(
         json.dumps(payload["principal_action_evidence"])
@@ -349,8 +301,6 @@ def authorization_intent_hash(domain: str, payload: Mapping[str, Any]) -> str:
             "utf-8"
         )
     ).hexdigest()
-
-
 def authorization_mutation_hash(
     event_type: str, payload: AuthorizationPayload | Mapping[str, Any]
 ) -> str:
@@ -373,8 +323,6 @@ def authorization_mutation_hash(
             "utf-8"
         )
     ).hexdigest()
-
-
 def _canonical_unsigned(domain: str, material: Mapping[str, Any]) -> dict[str, Any]:
     copied = json.loads(
         json.dumps(material, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -399,8 +347,6 @@ def _canonical_unsigned(domain: str, material: Mapping[str, Any]) -> dict[str, A
         str(copied["changed_at"]).replace("Z", "+00:00")
     ).isoformat()
     return copied
-
-
 def _validate_mutation(
     payload: AuthorizationPayload, domain: str, expected_policy_digest: str
 ) -> None:

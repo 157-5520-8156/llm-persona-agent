@@ -1,13 +1,8 @@
-"""CharacterInterior private-impression scheduling and typed acceptance."""
-
 from __future__ import annotations
-
 from datetime import datetime, timedelta
 import json
 from types import SimpleNamespace
-
 import pytest
-
 from companion_daemon.world_v2.appraisal_events import appraisal_mutation_hash
 from companion_daemon.world_v2.batch_invariants import (
     interaction_appraisal_trigger_identity,
@@ -53,7 +48,6 @@ from companion_daemon.world_v2.schemas import (
     TriggerProcess,
 )
 from companion_daemon.world_v2.companion_identity import CompanionIdentityFrame
-
 from test_appraisal_authority import (
     accepted_payload as appraisal_payload,
     authorized_batch as appraisal_authorized_batch,
@@ -63,12 +57,8 @@ from test_appraisal_authority import (
     prepare_claimed_interaction,
     record_proposal as record_appraisal_proposal,
 )
-
-
 WORLD_ID = "world-v2-appraisal-authority"
 OWNER = "worker:test:private-impression"
-
-
 def _ledger_with_active_appraisal():
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     commit(ledger, [event("world-start", "WorldStarted", {})])
@@ -77,8 +67,6 @@ def _ledger_with_active_appraisal():
     record_appraisal_proposal(ledger, trigger, evidence, payload)
     commit(ledger, appraisal_authorized_batch(trigger, payload))
     return ledger
-
-
 def _append_second_appraisal(ledger: WorldLedger) -> None:
     logical_time = ledger.project().logical_time
     assert logical_time is not None
@@ -243,8 +231,6 @@ def _append_second_appraisal(ledger: WorldLedger) -> None:
             ),
         ],
     )
-
-
 def test_reflection_capsule_combines_role_relationship_affect_and_lived_layers() -> None:
     projection = _ledger_with_active_appraisal().project()
     anchor = projection.appraisals[0]
@@ -325,7 +311,6 @@ def test_reflection_capsule_combines_role_relationship_affect_and_lived_layers()
             ),
         ),
     )
-
     capsule = compile_private_impression_reflection_capsule(
         projection=layered,
         appraisal=anchor,
@@ -336,7 +321,6 @@ def test_reflection_capsule_combines_role_relationship_affect_and_lived_layers()
         world_id=WORLD_ID,
         content_reader=lambda ref: "一起喝茶时聊了很久。" if ref == "content:shared-tea" else None,
     )
-
     assert {item.source_kind for item in capsule.sources} == {
         "appraisal",
         "character_core",
@@ -347,21 +331,15 @@ def test_reflection_capsule_combines_role_relationship_affect_and_lived_layers()
     }
     experience = next(item for item in capsule.sources if item.source_kind == "experience")
     assert json.loads(experience.value_json)["summary_text"] == "一起喝茶时聊了很久。"
-
-
 class _Model:
     model = "test-private-impression"
-
     def __init__(self, responses: list[str]) -> None:
         self.responses = list(responses)
         self.calls: list[list[dict[str, str]]] = []
-
     async def complete(self, messages, *, temperature: float = 0.2) -> str:  # type: ignore[no-untyped-def]
         del temperature
         self.calls.append(messages)
         return self.responses.pop(0)
-
-
 class _PrivateInteriorProjection:
     async def project(self, *, subject):  # type: ignore[no-untyped-def]
         source_refs = subject.source_refs
@@ -389,17 +367,11 @@ class _PrivateInteriorProjection:
                 for name in FACET_NAMES
             },
         }
-
-
 class _PrivateInteriorWireModel:
-    """Test-only old response fixtures translated into the unified role wire."""
-
     supports_required_tool_choice = True
-
     def __init__(self, delegate: _Model) -> None:
         self._delegate = delegate
         self.model = delegate.model
-
     async def complete(self, messages, *, temperature: float = 0.8):  # type: ignore[no-untyped-def]
         raw = await self._delegate.complete(messages, temperature=temperature)
         try:
@@ -412,8 +384,6 @@ class _PrivateInteriorWireModel:
         if decision is None and isinstance(value.get("retain"), bool):
             decision = "retain" if value["retain"] else "no_change"
         request = json.loads(messages[-1]["content"])
-        # The manifest may offer older appraisals as optional evidence, while
-        # this turn's pinned snapshot is the actor's actually attended set.
         source_refs = request["inner_life_snapshot"]["source_refs"]
         if decision == "no_change":
             result = {
@@ -445,7 +415,6 @@ class _PrivateInteriorWireModel:
         else:
             return raw
         return json.dumps(result, ensure_ascii=False)
-
     async def complete_json(
         self,
         messages,
@@ -467,8 +436,6 @@ class _PrivateInteriorWireModel:
         }:
             raise AssertionError("private impression tool choice was not forced")
         return await self.complete(messages, temperature=temperature)
-
-
 def _private_runtime(
     ledger,
     model,
@@ -496,8 +463,6 @@ def _private_runtime(
     )
     authority.bind((_PrivateImpressionInteriorAuthorityHandler(runtime),))
     return runtime, interior
-
-
 def _retain(
     source_refs: list[str],
     *,
@@ -513,13 +478,10 @@ def _retain(
         },
         ensure_ascii=False,
     )
-
-
 @pytest.mark.asyncio
 async def test_opener_leaves_one_deterministic_trigger_per_accepted_appraisal() -> None:
     ledger = _ledger_with_active_appraisal()
     opener = PrivateImpressionTriggerOpener(ledger=ledger, owner_id=OWNER)
-
     trigger_id = await opener.open_once()
     assert trigger_id == private_impression_trigger_identity(
         WORLD_ID, "interaction-appraisal-accepted"
@@ -530,20 +492,14 @@ async def test_opener_leaves_one_deterministic_trigger_per_accepted_appraisal() 
     assert process.process_kind == "private_impression_deliberation"
     assert process.source_evidence_ref == "interaction-appraisal-accepted"
     assert process.state == "open"
-
-    # The identity is durable: repeated passes never open a second trigger.
     assert await opener.open_once() is None
-
-
 @pytest.mark.asyncio
 async def test_character_interior_accepts_one_source_bound_private_impression() -> None:
     ledger = _ledger_with_active_appraisal()
     await PrivateImpressionTriggerOpener(ledger=ledger, owner_id=OWNER).open_once()
     model = _Model([_retain(["appraisal:appraisal:interaction:1:meaning:disappointment"])])
     runtime, _interior = _private_runtime(ledger, model)
-
     result = await runtime.drain_one()
-
     assert result.work_status == "accepted"
     assert result.opportunity_ref is not None
     assert result.source_refs == ("interaction-appraisal-accepted",)
@@ -572,8 +528,6 @@ async def test_character_interior_accepts_one_source_bound_private_impression() 
     assert health.accepted_count == 1
     assert health.opportunity_count == 1
     assert (await runtime.drain_one()).status == "idle"
-
-
 @pytest.mark.asyncio
 async def test_private_impression_does_not_open_historical_appraisals_behind_head() -> None:
     ledger = _ledger_with_active_appraisal()
@@ -581,21 +535,17 @@ async def test_private_impression_does_not_open_historical_appraisals_behind_hea
     opener = PrivateImpressionTriggerOpener(ledger=ledger, owner_id=OWNER)
     assert await opener.open_once() is not None
     assert await opener.open_once() is None
-
-
 @pytest.mark.asyncio
 async def test_new_accepted_appraisal_opens_a_new_private_impression_epoch() -> None:
     ledger = _ledger_with_active_appraisal()
     opener = PrivateImpressionTriggerOpener(ledger=ledger, owner_id=OWNER)
     assert await opener.open_once() is not None
-
     first_runtime, _interior = _private_runtime(
         ledger,
         _Model([_retain(["appraisal:appraisal:interaction:1:meaning:disappointment"])]),
     )
     first = await first_runtime.drain_one()
     assert first.work_status == "accepted"
-
     _append_second_appraisal(ledger)
     assert await opener.open_once() is not None
     second_runtime, _interior = _private_runtime(
@@ -603,13 +553,10 @@ async def test_new_accepted_appraisal_opens_a_new_private_impression_epoch() -> 
         _Model([_retain(["appraisal:appraisal:interaction:2:meaning:disappointment"])]),
     )
     second = await second_runtime.drain_one()
-
     assert second.work_status == "accepted"
     assert second.source_refs == ("interaction-appraisal-accepted:2",)
     assert second.epoch == "interaction-appraisal-accepted:2"
     assert second.opportunity_ref != first.opportunity_ref
-
-
 @pytest.mark.asyncio
 async def test_private_impression_policy_survives_cold_replay() -> None:
     ledger = _ledger_with_active_appraisal()
@@ -621,7 +568,6 @@ async def test_private_impression_policy_survives_cold_replay() -> None:
         merge_window_seconds=old_policy.merge_window_seconds,
         expiry_seconds=old_policy.expiry_seconds,
     )
-
     result = await runtime.drain_one()
     process = next(
         item
@@ -641,14 +587,11 @@ async def test_private_impression_policy_survives_cold_replay() -> None:
         epoch=process.source_evidence_ref,
         policy=CausalOpportunityPolicy(merge_window_seconds=240, expiry_seconds=901),
     )
-
     assert process.claim_lease is not None
     assert causal_opportunity_policy_from_attempt_id(process.claim_lease.attempt_id) == old_policy
     assert result.opportunity_ref == health.last_opportunity_ref
     assert result.opportunity_ref == changed_identity.opportunity_ref
     assert health.technical_failure_count == 0
-
-
 @pytest.mark.asyncio
 async def test_expired_private_impression_is_not_character_no_change() -> None:
     ledger = _ledger_with_active_appraisal()
@@ -675,23 +618,17 @@ async def test_expired_private_impression_is_not_character_no_change() -> None:
             )
         ],
     )
-
     result = await runtime.drain_one()
-
     assert result.work_status == "expired"
     assert runtime.health_snapshot(WORLD_ID).expired_count == 1
     assert runtime.health_snapshot(WORLD_ID).no_change_count == 0
-
-
 @pytest.mark.asyncio
 async def test_character_interior_no_change_consumes_only_that_trigger() -> None:
     ledger = _ledger_with_active_appraisal()
     await PrivateImpressionTriggerOpener(ledger=ledger, owner_id=OWNER).open_once()
     model = _Model(['{"decision":"no_change"}'])
     runtime, _interior = _private_runtime(ledger, model)
-
     result = await runtime.drain_one()
-
     assert result.work_status == "no_change"
     assert ledger.project().private_impressions == ()
     assert ledger.project().trigger_processes[-1].state == "terminal"
@@ -704,17 +641,13 @@ async def test_character_interior_no_change_consumes_only_that_trigger() -> None
     assert completion is not None
     quiet_audit = completion[0].payload()["character_interior_model_result"]
     assert quiet_audit["audit_contract"] == "model-result-audit.7"
-
-
 @pytest.mark.asyncio
 async def test_invalid_private_reflection_uses_one_interior_correction_then_retries_later() -> None:
     ledger = _ledger_with_active_appraisal()
     await PrivateImpressionTriggerOpener(ledger=ledger, owner_id=OWNER).open_once()
     model = _Model(["{}", "{}"])
     runtime, interior = _private_runtime(ledger, model)
-
     result = await runtime.drain_one()
-
     assert result.work_status == "technical_failure"
     assert len(model.calls) == 2
     assert ledger.project().private_impressions == ()
@@ -724,24 +657,15 @@ async def test_invalid_private_reflection_uses_one_interior_correction_then_retr
         "invalid_role_result_after_correction"
     )
     assert (await runtime.drain_one()).status == "owned_elsewhere"
-
-
 @pytest.mark.asyncio
 async def test_repeated_validation_failures_terminal_the_trigger_after_bounded_attempts() -> None:
-    """A reflection whose model output never validates must not reclaim
-    forever.  After ``_PRIVATE_IMPRESSION_MAX_ATTEMPTS`` attempts the process
-    is terminal, no further provider calls are made, and the opener does not
-    re-derive the same trigger (it was opened once already)."""
     ledger = _ledger_with_active_appraisal()
     await PrivateImpressionTriggerOpener(ledger=ledger, owner_id=OWNER).open_once()
     model = _Model(["{}"] * (_PRIVATE_IMPRESSION_MAX_ATTEMPTS * 2))
     runtime, _ = _private_runtime(ledger, model)
-
     for _ in range(_PRIVATE_IMPRESSION_MAX_ATTEMPTS):
         result = await runtime.drain_one()
         assert result.work_status == "technical_failure"
-        # Advance the logical clock past the claim lease so the next drain
-        # may reclaim (mirrors production clock ticks).
         projection = ledger.project()
         assert projection.logical_time is not None
         commit(
@@ -760,9 +684,6 @@ async def test_repeated_validation_failures_terminal_the_trigger_after_bounded_a
                 )
             ],
         )
-
-    # The bounded attempts are exhausted: the next drain terminals the
-    # process without another provider call, and the drain then idles.
     result = await runtime.drain_one()
     assert result.status == "owned_elsewhere"
     processes = [
@@ -773,49 +694,29 @@ async def test_repeated_validation_failures_terminal_the_trigger_after_bounded_a
     assert all(item.state == "terminal" for item in processes)
     assert len(model.calls) <= _PRIVATE_IMPRESSION_MAX_ATTEMPTS * 2
     assert (await runtime.drain_one()).status == "idle"
-
-
 @pytest.mark.asyncio
 async def test_short_token_capability_maps_to_real_refs_and_recovers_on_missed_anchor() -> None:
-    """The private-impression capability hands the model short tokens so any
-    provider can select a source without echoing very long hash refs.  A
-    short-token proposal must map back to the real refs before validation,
-    and a first attempt that misses the anchor must recover on the interior
-    correction exactly like a real flash-grade model would."""
     ledger = _ledger_with_active_appraisal()
     _append_second_appraisal(ledger)
     await PrivateImpressionTriggerOpener(ledger=ledger, owner_id=OWNER).open_once()
-
     capability = _compile_live_capability(ledger)
-
-    # Short tokens are present, anchors are expressed as short tokens, and the
-    # map resolves to the real (long) source refs.
     assert len(capability["short_tokens"]) >= 4
     assert capability["anchor_short_tokens"]
     assert (
         capability["token_map"][capability["anchor_short_tokens"][0]]
         in (capability["anchor_source_refs"])
     )
-
     model = _ShortTokenModel()
     runtime, _ = _private_runtime(ledger, model)
     result = await runtime.drain_one()
-
     assert result.work_status == "accepted"
-    # Either the first pick already hit the anchor (one call) or the interior
-    # correction recovered a missed anchor (two calls).  Both are production-
-    # valid; what matters is the impression landed with real refs.
     assert 1 <= len(model.calls) <= 2
     impressions = [item for item in ledger.project().private_impressions if item.status == "active"]
     assert len(impressions) == 1
-    # The persisted impression references real source refs, never short tokens.
     assert all(
         not ref.startswith("s") or not ref[1:].isdigit()
         for ref in impressions[0].interpretation_refs
     )
-    # The accepted transition payload carries real refs too: the recorded
-    # model-result audit exists and its audit payload must not contain any
-    # short token reference.
     assert ledger.project().model_result_audits
     process = next(
         item
@@ -844,16 +745,10 @@ async def test_short_token_capability_maps_to_real_refs_and_recovers_on_missed_a
     )
     for token in capability["short_tokens"]:
         assert f'"{token}"' not in audit_json
-
-
 class _ShortTokenModel:
-    """Flash-grade model that selects short tokens; misses the anchor once."""
-
     model = "deepseek-v4-flash"
-
     def __init__(self) -> None:
         self.calls: list[list[dict[str, str]]] = []
-
     async def complete(self, messages, *, temperature: float = 0.2) -> str:  # type: ignore[no-untyped-def]
         del temperature
         self.calls.append(messages)
@@ -888,14 +783,11 @@ class _ShortTokenModel:
             },
             ensure_ascii=False,
         )
-
-
 def _compile_live_capability(ledger) -> dict[str, object]:
     from companion_daemon.world_v2.private_impression_producer import (
         _private_impression_capability,
         compile_private_impression_reflection_capsule,
     )
-
     projection = ledger.project()
     process = next(
         item
@@ -915,42 +807,25 @@ def _compile_live_capability(ledger) -> dict[str, object]:
     )
     manifest = _private_impression_capability(capsule)
     return json.loads(manifest.payload_json)
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("seed", range(10))
 @pytest.mark.asyncio
 async def test_short_token_contract_accepts_ten_production_like_runs(seed: int) -> None:
-    """Ten production-like runs must all accept the private impression when the
-    model selects short tokens (with per-seed variation: some miss the anchor
-    first and rely on the interior correction; some pick two sources).  This
-    is the acceptance bar for the short-token contract: any provider can hit
-    >= 90% without echoing long hash refs."""
     ledger = _ledger_with_active_appraisal()
     if seed in (1, 3, 5, 7, 9):
         _append_second_appraisal(ledger)
     await PrivateImpressionTriggerOpener(ledger=ledger, owner_id=OWNER).open_once()
-
     model = _ProductionShortTokenModel(seed=seed)
     runtime, _ = _private_runtime(ledger, model)
     result = await runtime.drain_one()
-
     assert result.work_status == "accepted", f"run {seed} failed: {result.work_status}"
     impressions = [item for item in ledger.project().private_impressions if item.status == "active"]
     assert len(impressions) == 1, f"run {seed} produced no active impression"
-
-
 class _ProductionShortTokenModel:
-    """Flash-grade model: selects short tokens, may miss the anchor on the
-    first attempt (interior correction recovers it), and may select two
-    sources on some runs."""
-
     model = "deepseek-v4-flash"
-
     def __init__(self, seed: int) -> None:
         self.seed = seed
         self.calls: list[list[dict[str, str]]] = []
-
     async def complete(self, messages, *, temperature: float = 0.2) -> str:  # type: ignore[no-untyped-def]
         del temperature
         self.calls.append(messages)
@@ -990,8 +865,6 @@ class _ProductionShortTokenModel:
             },
             ensure_ascii=False,
         )
-
-
 def _retain_capsule(*, source_ref: str = "src:appraisal:1", appraisal_id: str = "ap:1"):
     source = PrivateImpressionReflectionSource(
         source_ref=source_ref,
@@ -1011,8 +884,6 @@ def _retain_capsule(*, source_ref: str = "src:appraisal:1", appraisal_id: str = 
         identity_frame=CompanionIdentityFrame(companion_name="枝枝", counterpart_name="对方"),
         sources=(source,),
     )
-
-
 def test_retain_with_empty_predecessor_refs_is_legal() -> None:
     capsule = _retain_capsule()
     draft = _materialize_draft(
@@ -1033,8 +904,6 @@ def test_retain_with_empty_predecessor_refs_is_legal() -> None:
     assert draft is not None
     assert draft.decision == "retain"
     assert draft.predecessor_refs == ()
-
-
 def test_no_change_ignores_unknown_keys() -> None:
     capsule = _retain_capsule()
     assert (
@@ -1047,8 +916,6 @@ def test_no_change_ignores_unknown_keys() -> None:
         )
         is None
     )
-
-
 def _advance_clock(ledger: WorldLedger, delta: timedelta, *, event_id: str) -> None:
     current = ledger.project().logical_time
     assert current is not None
@@ -1067,8 +934,6 @@ def _advance_clock(ledger: WorldLedger, delta: timedelta, *, event_id: str) -> N
             )
         ],
     )
-
-
 def _ask_now_policy(**overrides: object) -> PrivateImpressionDrainPolicy:
     payload = {
         "daily_model_call_limit": 3,
@@ -1077,8 +942,6 @@ def _ask_now_policy(**overrides: object) -> PrivateImpressionDrainPolicy:
     }
     payload.update(overrides)
     return PrivateImpressionDrainPolicy(**payload)
-
-
 def _background_driver(ledger, runtime, policy: PrivateImpressionDrainPolicy):
     driver = object.__new__(_CharacterInteriorBackgroundDriver)
     driver._ledger = ledger
@@ -1088,38 +951,28 @@ def _background_driver(ledger, runtime, policy: PrivateImpressionDrainPolicy):
     )
     driver._private_impression_policy = policy
     return driver
-
-
 @pytest.mark.asyncio
 async def test_opener_still_finds_an_appraisal_when_head_is_a_later_clock() -> None:
     ledger = _ledger_with_active_appraisal()
     _advance_clock(ledger, timedelta(minutes=5), event_id="private-impression-clock-head")
     opener = PrivateImpressionTriggerOpener(ledger=ledger, owner_id=OWNER)
-
     trigger_id = await opener.open_once()
-
     assert trigger_id == private_impression_trigger_identity(
         WORLD_ID, "interaction-appraisal-accepted"
     )
     assert ledger.project().committed_world_event_refs[-1].event_type == "ClockAdvanced"
-
-
 @pytest.mark.asyncio
 async def test_enabled_drain_asks_once_when_gates_are_open() -> None:
     ledger = _ledger_with_active_appraisal()
     model = _Model([_retain(["appraisal:appraisal:interaction:1:meaning:disappointment"])])
     runtime, _interior = _private_runtime(ledger, model)
     driver = _background_driver(ledger, runtime, _ask_now_policy())
-
     result = await driver.drain_private_impression_once()
-
     assert result is not None
     assert result.work_status == "accepted"
     assert len(ledger.project().private_impressions) == 1
     assert len(model.calls) == 1
     assert recorded_private_impression_gates(ledger) == ()
-
-
 @pytest.mark.asyncio
 async def test_drain_skips_quietly_while_he_just_spoke() -> None:
     ledger = _ledger_with_active_appraisal()
@@ -1128,10 +981,8 @@ async def test_drain_skips_quietly_while_he_just_spoke() -> None:
     driver = _background_driver(
         ledger, runtime, _ask_now_policy(idle_after_user_seconds=1_800)
     )
-
     skipped = await driver.drain_private_impression_once()
     gates = recorded_private_impression_gates(ledger)
-
     assert skipped is None
     assert model.calls == []
     assert ledger.project().private_impressions == ()
@@ -1142,12 +993,9 @@ async def test_drain_skips_quietly_while_he_just_spoke() -> None:
         if item.process_kind == "private_impression_deliberation" and item.state != "terminal"
     ]
     assert len(pending) == 1
-
     skipped_again = await driver.drain_private_impression_once()
     assert skipped_again is None
     assert recorded_private_impression_gates(ledger) == gates
-
-
 @pytest.mark.asyncio
 async def test_drain_asks_after_the_idle_window() -> None:
     ledger = _ledger_with_active_appraisal()
@@ -1158,14 +1006,10 @@ async def test_drain_asks_after_the_idle_window() -> None:
     )
     await driver.drain_private_impression_once()
     _advance_clock(ledger, timedelta(seconds=1_800), event_id="private-impression-idle")
-
     result = await driver.drain_private_impression_once()
-
     assert result is not None
     assert result.work_status == "accepted"
     assert len(model.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_drain_respects_min_interval_without_calling_the_model() -> None:
     ledger = _ledger_with_active_appraisal()
@@ -1175,7 +1019,6 @@ async def test_drain_respects_min_interval_without_calling_the_model() -> None:
     first_runtime, _interior = _private_runtime(ledger, first_model)
     first_driver = _background_driver(ledger, first_runtime, _ask_now_policy())
     assert (await first_driver.drain_private_impression_once()).work_status == "accepted"
-
     _append_second_appraisal(ledger)
     second_model = _Model(
         [_retain(["appraisal:appraisal:interaction:2:meaning:disappointment"])]
@@ -1186,20 +1029,15 @@ async def test_drain_respects_min_interval_without_calling_the_model() -> None:
         second_runtime,
         _ask_now_policy(min_interval_seconds=3_600),
     )
-
     skipped = await second_driver.drain_private_impression_once()
-
     assert skipped is None
     assert second_model.calls == []
     assert [item["reason"] for item in recorded_private_impression_gates(ledger)] == [
         "min_interval"
     ]
-
-
 @pytest.mark.asyncio
 async def test_interval_uses_drain_clock_not_appraisal_logical_time() -> None:
     """ModelResultRecorded copies the appraisal's time.  Interval must not."""
-
     ledger = _ledger_with_active_appraisal()
     appraisal_at = ledger.project().logical_time
     assert appraisal_at is not None
@@ -1210,7 +1048,6 @@ async def test_interval_uses_drain_clock_not_appraisal_logical_time() -> None:
     first_runtime, _interior = _private_runtime(ledger, first_model)
     first_driver = _background_driver(ledger, first_runtime, _ask_now_policy())
     assert (await first_driver.drain_private_impression_once()).work_status == "accepted"
-
     process = next(
         item
         for item in ledger.project().trigger_processes
@@ -1231,7 +1068,6 @@ async def test_interval_uses_drain_clock_not_appraisal_logical_time() -> None:
     assert farm_model.logical_time == appraisal_at
     completed_at = datetime.fromisoformat(completion.payload()["completed_at"])
     assert completed_at > appraisal_at
-
     _append_second_appraisal(ledger)
     _advance_clock(ledger, timedelta(seconds=40), event_id="private-impression-inside-interval")
     second_model = _Model(
@@ -1243,29 +1079,22 @@ async def test_interval_uses_drain_clock_not_appraisal_logical_time() -> None:
         second_runtime,
         _ask_now_policy(min_interval_seconds=90),
     )
-
     skipped = await second_driver.drain_private_impression_once()
-
     assert skipped is None
     assert second_model.calls == []
     assert [item["reason"] for item in recorded_private_impression_gates(ledger)] == [
         "min_interval"
     ]
-
     _advance_clock(ledger, timedelta(seconds=60), event_id="private-impression-past-interval")
     third_model = _Model(
         [_retain(["appraisal:appraisal:interaction:2:meaning:disappointment"])]
     )
     third_runtime, _interior = _private_runtime(ledger, third_model)
     third_driver = _background_driver(ledger, third_runtime, _ask_now_policy(min_interval_seconds=90))
-
     asked = await third_driver.drain_private_impression_once()
-
     assert asked is not None
     assert asked.work_status == "accepted"
     assert len(third_model.calls) == 1
-
-
 @pytest.mark.asyncio
 async def test_drain_stops_at_the_daily_model_call_cap() -> None:
     ledger = _ledger_with_active_appraisal()
@@ -1279,7 +1108,6 @@ async def test_drain_stops_at_the_daily_model_call_cap() -> None:
         _ask_now_policy(daily_model_call_limit=1, local_timezone="UTC"),
     )
     assert (await first_driver.drain_private_impression_once()).work_status == "accepted"
-
     _append_second_appraisal(ledger)
     _advance_clock(ledger, timedelta(hours=5), event_id="private-impression-next-window")
     second_model = _Model(
@@ -1293,9 +1121,7 @@ async def test_drain_stops_at_the_daily_model_call_cap() -> None:
             daily_model_call_limit=1, min_interval_seconds=0, local_timezone="UTC"
         ),
     )
-
     skipped = await second_driver.drain_private_impression_once()
-
     assert skipped is None
     assert second_model.calls == []
     assert [item["reason"] for item in recorded_private_impression_gates(ledger)] == [
@@ -1303,17 +1129,13 @@ async def test_drain_stops_at_the_daily_model_call_cap() -> None:
     ]
     assert recorded_private_impression_gates(ledger)[0]["daily_calls"] == 1
     assert recorded_private_impression_gates(ledger)[0]["daily_limit"] == 1
-
-
 @pytest.mark.asyncio
 async def test_no_change_is_her_choice_and_not_a_gate_skip() -> None:
     ledger = _ledger_with_active_appraisal()
     model = _Model(['{"decision":"no_change"}'])
     runtime, _interior = _private_runtime(ledger, model)
     driver = _background_driver(ledger, runtime, _ask_now_policy())
-
     result = await driver.drain_private_impression_once()
-
     assert result is not None
     assert result.work_status == "no_change"
     assert ledger.project().private_impressions == ()
@@ -1324,8 +1146,6 @@ async def test_no_change_is_her_choice_and_not_a_gate_skip() -> None:
         if item.process_kind == "private_impression_deliberation" and item.state == "terminal"
     ]
     assert completed[-1].runtime_outcome_ref.endswith(":no-change")
-
-
 def test_settings_expose_conservative_private_impression_defaults() -> None:
     policy = private_impression_drain_policy_from_settings(
         SimpleNamespace(
@@ -1341,22 +1161,17 @@ def test_settings_expose_conservative_private_impression_defaults() -> None:
     assert policy.allows_model_calls is True
     disabled = PrivateImpressionDrainPolicy(daily_model_call_limit=0)
     assert disabled.allows_model_calls is False
-
-
 def test_env_overrides_private_impression_drain_limits(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("WORLD_V2_PRIVATE_IMPRESSION_DAILY_MODEL_CALL_LIMIT", "1")
     monkeypatch.setenv("WORLD_V2_PRIVATE_IMPRESSION_MIN_INTERVAL_SECONDS", "600")
     monkeypatch.setenv("WORLD_V2_PRIVATE_IMPRESSION_IDLE_AFTER_USER_SECONDS", "120")
     from companion_daemon.config import Settings, get_settings
-
     get_settings.cache_clear()
     settings = Settings()
     assert settings.world_v2_private_impression_daily_model_call_limit == 1
     assert settings.world_v2_private_impression_min_interval_seconds == 600
     assert settings.world_v2_private_impression_idle_after_user_seconds == 120
     get_settings.cache_clear()
-
-
 def test_evaluate_gate_is_idle_when_nothing_is_pending() -> None:
     projection = _ledger_with_active_appraisal().project()
     decision = evaluate_private_impression_drain_gate(
@@ -1364,8 +1179,6 @@ def test_evaluate_gate_is_idle_when_nothing_is_pending() -> None:
     )
     assert decision.action == "idle"
     assert decision.reason is None
-
-
 def test_in_memory_gate_rows_stay_on_their_own_ledger() -> None:
     first = _ledger_with_active_appraisal()
     second = _ledger_with_active_appraisal()

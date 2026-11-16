@@ -1,21 +1,9 @@
-"""Typed CharacterInterior bridge for sourced external-attention opportunities.
-
-The perception Hub owns acquisition, licensing, evidence windows and live
-acceptance.  This bridge owns no provider and cannot recover a raw character
-model from :class:`CharacterInterior`.  It offers one source-bound capability
-to ``CharacterInterior.consider`` and translates the resulting typed decision
-back to the existing coordinator contract.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
 from typing import TypeAlias
-
 from pydantic import ValidationError
-
 from ..external_world_perception.contracts import (
     AuditedLiveCharacterAttentionResult,
     CharacterAttentionRequest,
@@ -38,15 +26,10 @@ from ..schemas import ProjectionCursor
 from .audit import recorded_character_interior_lineage
 from .contracts import InnerDecision, InteriorOpportunity, _InteriorCapabilityManifest
 from .core import CharacterInterior
-
-
 _PURPOSE = "external_perception_attention"
 _CAPABILITY_CONTRACT = "external-perception-attention-capability.1"
 _DECISION_CONTRACT = "external-perception-attention-decision.1"
-
 _AttentionRequest: TypeAlias = CharacterAttentionRequest | LiveCharacterAttentionRequest
-
-
 def _canonical(value: object) -> str:
     return json.dumps(
         value,
@@ -55,12 +38,8 @@ def _canonical(value: object) -> str:
         sort_keys=True,
         separators=(",", ":"),
     )
-
-
 def _technical(code: str) -> CharacterAttentionTechnicalFailure:
     return CharacterAttentionTechnicalFailure(code[:128])
-
-
 def _opportunity_coordinates(
     request: _AttentionRequest,
 ) -> tuple[ProjectionCursor, datetime]:
@@ -78,19 +57,7 @@ def _opportunity_coordinates(
     if logical_time.tzinfo is None or logical_time.utcoffset() is None:
         raise _technical("external_attention_coordinates_invalid")
     return cursor, logical_time
-
-
 def _capability_source_refs(request: _AttentionRequest) -> tuple[str, ...]:
-    """Return only ledger-verifiable authority for the offered capability.
-
-    Candidate/revision/draw/snapshot identifiers are sidecar identities.  The
-    canonical manifest payload (and, in live mode, the complete durable
-    snapshot hashes) binds those values, but they are not World event refs and
-    therefore must never be presented to the production projection as ledger
-    evidence.  Channel evidence is the committed authority proving that this
-    actor may inspect the offered sources at the pinned cursor.
-    """
-
     refs: list[str] = []
     for dossier in request.window.candidates:
         for channel in dossier.accessible_channels:
@@ -101,8 +68,6 @@ def _capability_source_refs(request: _AttentionRequest) -> tuple[str, ...]:
     if len(normalized) > 64:
         raise _technical("external_attention_source_closure_too_large")
     return normalized
-
-
 def _manifest(request: _AttentionRequest) -> _InteriorCapabilityManifest:
     allowed_context_refs = sorted(
         {
@@ -169,8 +134,6 @@ def _manifest(request: _AttentionRequest) -> _InteriorCapabilityManifest:
         )
     except (ValidationError, TypeError, ValueError) as exc:
         raise _technical("external_attention_capability_invalid") from exc
-
-
 def _opportunity(request: _AttentionRequest) -> InteriorOpportunity:
     cursor, logical_time = _opportunity_coordinates(request)
     manifest = _manifest(request)
@@ -192,8 +155,6 @@ def _opportunity(request: _AttentionRequest) -> InteriorOpportunity:
         )
     except (ValidationError, TypeError, ValueError) as exc:
         raise _technical("external_attention_opportunity_invalid") from exc
-
-
 def _decision_payload(raw: object) -> dict[str, object]:
     if (
         not isinstance(raw, dict)
@@ -208,12 +169,8 @@ def _decision_payload(raw: object) -> dict[str, object]:
     if not isinstance(result, (tuple, list)):
         raise _technical("external_attention_decision_result_missing")
     return payload
-
-
 def _bare_hash(value: str) -> str:
     return value.removeprefix("sha256:")
-
-
 def _live_model_result(
     *,
     request: LiveCharacterAttentionRequest,
@@ -290,18 +247,11 @@ def _live_model_result(
         audit_json=audit_json,
         audit_hash=sha256(audit_json),
     )
-
-
 class _CharacterInteriorAttentionBase:
     model_id = "character-interior"
-
     def __init__(self, interior: CharacterInterior) -> None:
         self._interior = interior
-
     async def _consider(self, request: _AttentionRequest):
-        # Semantic/shape correction belongs to the same CharacterInterior
-        # author call.  Reaching the old coordinator reselection ordinal must
-        # never open a second provider lane or a second character choice.
         if request.selection_ordinal != 0:
             raise _technical("reselection_owned_by_character_interior")
         opportunity = _opportunity(request)
@@ -319,11 +269,7 @@ class _CharacterInteriorAttentionBase:
         if decision.status == "model_silent":
             return None
         return _decision_payload(decision.decision), decision
-
-
 class CharacterInteriorShadowAttentionPort(_CharacterInteriorAttentionBase):
-    """Shadow attention through the sole character decision entry point."""
-
     async def consider_attention(self, request: CharacterAttentionRequest) -> object:
         considered = await self._consider(request)
         if considered is None:
@@ -335,18 +281,10 @@ class CharacterInteriorShadowAttentionPort(_CharacterInteriorAttentionBase):
             )
         except (ValidationError, TypeError, ValueError) as exc:
             raise _technical("external_attention_decision_result_invalid") from exc
-
-
 class CharacterInteriorLiveAttentionPort(_CharacterInteriorAttentionBase):
-    """Live attention through CharacterInterior plus the existing audit boundary."""
-
     async def consider_attention(self, request: LiveCharacterAttentionRequest) -> object:
         considered = await self._consider(request)
         if considered is None:
-            # A live no-selection is still a real provider result and must be
-            # auditable.  The same-author Faculty should therefore encode an
-            # empty selections decision; the bridge derives the immutable
-            # audit from its trusted author lineage, never from model claims.
             raise _technical("live_model_silence_missing_audit")
         payload, decision = considered
         try:
@@ -363,18 +301,12 @@ class CharacterInteriorLiveAttentionPort(_CharacterInteriorAttentionBase):
             )
         except (ValidationError, TypeError, ValueError) as exc:
             raise _technical("external_attention_live_audit_invalid") from exc
-
-
 def character_interior_shadow_attention_port(
     interior: CharacterInterior,
 ) -> CharacterInteriorShadowAttentionPort:
     return CharacterInteriorShadowAttentionPort(interior)
-
-
 def character_interior_live_attention_port(
     interior: CharacterInterior,
 ) -> CharacterInteriorLiveAttentionPort:
     return CharacterInteriorLiveAttentionPort(interior)
-
-
 __all__: list[str] = []

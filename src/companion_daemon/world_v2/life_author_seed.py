@@ -1,24 +1,11 @@
-"""Reviewed seed catalog for clock-bound life-plan openings.
-
-The catalog is configuration, not mutable world history.  It exposes matrix
-coordinates and eligibility while keeping plan/event identity out of YAML.
-The catalog may also describe a bounded set of reviewed places and people.
-Those values are configuration candidates only: production installs NPC
-identity in the ledger and records an exact wake-bound availability snapshot
-before a selected plan may reference either one.
-"""
-
 from __future__ import annotations
-
 from datetime import date, datetime, time, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
 from typing import ClassVar, Literal
-
 from pydantic import Field, model_validator
 from ..safe_yaml import load_yaml_text
-
 from .local_chronology import LocalChronology
 from .biographical_lifecycle import (
     BiographicalContext,
@@ -28,15 +15,10 @@ from .appearance_state import VisibleAppearanceAttribute
 from .schema_core import FrozenModel, PrivacyClass
 from .schemas import FrozenLifeArcEffectDescriptor
 from .visible_physical_state import VisiblePhysicalCue
-
-
 LifeOpeningSource = Literal[
     "routine", "intentional_goal", "social", "environmental_opportunity",
     "interruption", "aftermath", "user_influence",
 ]
-# Reviewed self-capture facts an opening's settled occurrence may declare.
-# The vocabulary intentionally mirrors the image-evidence capture contract;
-# it never includes third parties the catalog cannot prove present.
 ReviewedCaptureCapability = Literal[
     "character_front_camera", "character_rear_camera", "mirror", "timer_fixed", "requested_helper",
 ]
@@ -53,14 +35,10 @@ VisualPotential = Literal[
     "character", "private_transition",
 ]
 _PRIVACY_RANK = {"public": 0, "shareable": 1, "personal": 2, "private": 3, "withhold": 4}
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 class ReviewedLifeSeedOpening(FrozenModel):
     id: str = Field(pattern=r"^[a-z0-9][a-z0-9._-]{0,127}$")
     activity_kind: str = Field(pattern=r"^[a-z0-9][a-z0-9._-]{0,127}$")
@@ -77,30 +55,14 @@ class ReviewedLifeSeedOpening(FrozenModel):
     max_per_local_day: int = Field(default=1, ge=1, le=8)
     location_id: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9._-]{0,127}$")
     npc_id: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9._-]{0,127}$")
-    # Only meaningful for shared_private future openings: the user
-    # relationship's slow closeness variable must have reached this floor
-    # before the opening may even be offered to the invitation lane.
     requires_relationship_closeness_bp: int | None = Field(default=None, ge=0, le=10_000)
     outcomes: tuple["ReviewedLifeOutcome", ...] = ()
-    # Optional reviewed visual annex.  Presence never creates a photo; it only
-    # registers which always-true visible facts a settled occurrence of this
-    # opening may later declare through the source-bound declaration seam.
     visual_evidence: "ReviewedOpeningVisualEvidence | None" = None
-    # Hard truth eligibility from the projected biography. These tags describe
-    # whether an activity is possible (classes are not possible after
-    # graduation); they never decide whether the character wants to do it.
     requires_all_context_tags: tuple[str, ...] = Field(default=(), max_length=12)
     excludes_context_tags: tuple[str, ...] = Field(default=(), max_length=12)
-    # Soft relevance belongs to recorded opportunity weighting, not semantic
-    # choice. An active Life Arc can make its own openings more available
-    # without excluding the rest of a person's life.
     context_affinity_tags: tuple[str, ...] = Field(default=(), max_length=12)
     context_affinity_bp: int = Field(default=10_000, ge=1_000, le=25_000)
-
-    # Present-moment openings stay alone/NPC; the future subclass additionally
-    # reviews user-participating shared_private invitations.
     _REVIEWED_SOCIAL_SHAPES: ClassVar[frozenset[str]] = frozenset({"alone", "npc"})
-
     @model_validator(mode="after")
     def reviewed_coordinates_are_canonical(self) -> "ReviewedLifeSeedOpening":
         if self.weekdays != tuple(sorted(set(self.weekdays))) or any(
@@ -145,13 +107,11 @@ class ReviewedLifeSeedOpening(FrozenModel):
         if set(self.requires_all_context_tags) & set(self.excludes_context_tags):
             raise ValueError("life opening cannot require and exclude the same context")
         return self
-
     def eligible_at(self, local_time: datetime) -> bool:
         minute = local_time.hour * 60 + local_time.minute
         return local_time.weekday() in self.weekdays and any(
             _contains_minute(window, minute) for window in self.local_windows
         )
-
     def policy_refs(self, *, catalog_version: str) -> tuple[str, ...]:
         return tuple(sorted({
             f"policy:life-author-catalog:{catalog_version}",
@@ -170,52 +130,36 @@ class ReviewedLifeSeedOpening(FrozenModel):
                 for item in self.excludes_context_tags
             ),
         }))
-
     def eligible_in_context(self, context: BiographicalContext) -> bool:
         tags = set(context.context_tags)
         return set(self.requires_all_context_tags).issubset(tags) and not (
             set(self.excludes_context_tags) & tags
         )
-
-
 class ReviewedLifeArcEffect(FrozenModel):
-    """A reviewed long-lived consequence available to one settled outcome."""
-
     arc_kind: Literal["academic", "employment", "residence", "travel", "personal"]
     context_pack_ref: str = Field(min_length=1, max_length=256)
     context_tags: tuple[str, ...] = Field(min_length=1, max_length=16)
     duration_days: int | None = Field(default=None, ge=1, le=730)
     privacy: PrivacyClass = "personal"
-
     @model_validator(mode="after")
     def tags_are_canonical(self) -> "ReviewedLifeArcEffect":
         if self.context_tags != tuple(sorted(set(self.context_tags))):
             raise ValueError("reviewed Life Arc context tags must be sorted and unique")
         return self
-
-
 class ReviewedLifeOutcome(FrozenModel):
     id: str = Field(pattern=r"^[a-z0-9][a-z0-9._-]{0,127}$")
     text: str = Field(min_length=1, max_length=800)
     privacy: PrivacyClass
     life_arc_effect: ReviewedLifeArcEffect | None = None
-
-
 class ReviewedVisualLocationFacts(FrozenModel):
-    """Reviewed, always-true visible facts of an opening's bound place."""
-
     id: str = Field(min_length=1, max_length=128)
     kind: str | None = Field(default=None, min_length=1, max_length=64)
     city: str | None = Field(default=None, min_length=1, max_length=64)
     publicness: Literal["public", "semi_public", "private"] | None = None
     mirror_available: bool | None = None
-
-
 class ReviewedVisualEnvironmentFacts(FrozenModel):
     light: str | None = Field(default=None, min_length=1, max_length=120)
     structure: str | None = Field(default=None, min_length=1, max_length=160)
-
-
 class ReviewedVisualObjectFacts(FrozenModel):
     id: str = Field(min_length=1, max_length=128)
     kind: str | None = Field(default=None, min_length=1, max_length=64)
@@ -223,18 +167,7 @@ class ReviewedVisualObjectFacts(FrozenModel):
     visibility: PrivacyClass | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-
-
 class ReviewedOpeningVisualEvidence(FrozenModel):
-    """The reviewed visual slice a settled occurrence of this opening supports.
-
-    This is configuration, not history: nothing here asserts that a photo
-    exists or may be sent.  A declaration author may copy these values
-    verbatim into a source-bound visual declaration only after the occurrence
-    actually settled; the settled outcome text remains the event-specific
-    evidence.  Free-form prompt material stays forbidden.
-    """
-
     activity_description: str = Field(min_length=1, max_length=240)
     location: ReviewedVisualLocationFacts | None = None
     environment: ReviewedVisualEnvironmentFacts | None = None
@@ -247,7 +180,6 @@ class ReviewedOpeningVisualEvidence(FrozenModel):
     visible_physical_cues: tuple[VisiblePhysicalCue, ...] = Field(
         default=(), max_length=8, exclude_if=lambda value: not value
     )
-
     @model_validator(mode="after")
     def capture_facts_are_canonical(self) -> "ReviewedOpeningVisualEvidence":
         if len(set(self.self_capture)) != len(self.self_capture):
@@ -264,60 +196,25 @@ class ReviewedOpeningVisualEvidence(FrozenModel):
         if len(object_ids) != len(set(object_ids)):
             raise ValueError("reviewed visual object ids must be unique")
         return self
-
-
 class ReviewedLifeSeedFutureOpening(ReviewedLifeSeedOpening):
-    """A reviewed opening the companion may commit to days ahead of time.
-
-    A future opening never competes with the present-moment lane: it is only
-    offered to the Future Life Author, which schedules a concrete slot inside
-    one of its ``local_windows`` on a day ``advance_days_min..advance_days_max``
-    ahead.  The lifecycle machinery then honors the resulting plan exactly like
-    any other clock-bound plan when its day arrives.
-    """
-
     advance_days_min: int = Field(default=1, ge=1, le=7)
     advance_days_max: int = Field(default=7, ge=1, le=7)
-
-    # Future openings may additionally review one user-participating
-    # shared_private shape: the invitation lane alone consumes it, gated by
-    # relationship closeness, and only a real user answer can start it.
     _REVIEWED_SOCIAL_SHAPES: ClassVar[frozenset[str]] = frozenset(
         {"alone", "npc", "shared_private"}
     )
-
     @model_validator(mode="after")
     def future_slot_is_schedulable(self) -> "ReviewedLifeSeedFutureOpening":
         if self.advance_days_min > self.advance_days_max:
             raise ValueError("future opening advance day range is inverted")
         for window in self.local_windows:
             start, end = _parse_window(window)
-            # A future slot is scheduled at the window start with the reviewed
-            # duration, so the window must not wrap midnight and must be able
-            # to contain the whole slot within one civil day.
             if start >= end:
                 raise ValueError("future opening window cannot wrap midnight")
             if start + self.duration_minutes > end:
                 raise ValueError("future opening duration does not fit its window")
         return self
-
-
-
 NpcInitiativeKind = Literal["small_favor", "shared_time", "friction"]
-
-
 class ReviewedNpcInitiatedEvent(FrozenModel):
-    """A reviewed possibility of one NPC entering her day uninvited.
-
-    These are the only moments in which an NPC may act first (borrow a book,
-    pull her aside, disagree about the reading list).  Whether one actually
-    happens is decided by the NPC-initiative runtime: a recorded weighted draw
-    whose "nothing happened" candidate is always legal, then a bounded model
-    confirmation.  ``base_chance_bp`` is the reviewed per-check baseline mass
-    inside a 10_000 probability space shared with that nothing candidate, so
-    small values keep NPC initiative a rare texture rather than a schedule.
-    """
-
     id: str = Field(pattern=r"^[a-z0-9][a-z0-9._-]{0,127}$")
     initiative_kind: NpcInitiativeKind
     npc_id: str = Field(pattern=r"^[a-z0-9][a-z0-9._-]{0,127}$")
@@ -329,15 +226,11 @@ class ReviewedNpcInitiatedEvent(FrozenModel):
     duration_minutes: int = Field(ge=5, le=180)
     base_chance_bp: int = Field(ge=1, le=10_000)
     outcomes: tuple["ReviewedLifeOutcome", ...] = Field(min_length=2, max_length=4)
-
     @model_validator(mode="after")
     def reviewed_initiative_is_canonical(self) -> "ReviewedNpcInitiatedEvent":
         _validate_availability(self.local_windows, self.weekdays)
         for window in self.local_windows:
             start, end = _parse_window(window)
-            # An initiated occurrence opens at the wake instant and runs its
-            # full reviewed duration, so like future openings the window must
-            # not wrap midnight and must be able to host the whole slot.
             if start >= end:
                 raise ValueError("npc initiated event window cannot wrap midnight")
             if start + self.duration_minutes > end:
@@ -351,10 +244,7 @@ class ReviewedNpcInitiatedEvent(FrozenModel):
         ):
             raise ValueError("npc initiated event outcome cannot weaken its event privacy")
         return self
-
     def eligible_at(self, local_time: datetime) -> bool:
-        """The full reviewed duration must fit a window starting right now."""
-
         minute = local_time.hour * 60 + local_time.minute
         if local_time.weekday() not in self.weekdays:
             return False
@@ -363,35 +253,15 @@ class ReviewedNpcInitiatedEvent(FrozenModel):
             if start <= minute and minute + self.duration_minutes <= end:
                 return True
         return False
-
-
 class ReviewedAspirationSeed(FrozenModel):
-    """One reviewed low-stakes wish the companion may quietly come to hold.
-
-    Unlike openings, a seed carries no windows or durations: an aspiration has
-    no due window and never enters the lifecycle pipeline.  ``text`` is the
-    wish exactly as she would hold it (anti-fabrication: the model confirms or
-    declines, it never writes the wish).  ``base_chance_bp`` is the per-check
-    planting mass inside a 10_000 space shared with an always-legal "nothing"
-    candidate, so wishes stay rare (production values sit around 500-1000).
-    ``requires_recent_activity_kinds`` is the eligibility witness: the wish may
-    only sprout while at least one plan of a listed kind was accepted within
-    the runtime's recent-material window (empty = no witness required).
-    """
-
     id: str = Field(pattern=r"^[a-z0-9][a-z0-9._-]{0,127}$")
     text: str = Field(min_length=1, max_length=240)
     privacy: PrivacyClass
     base_chance_bp: int = Field(ge=1, le=10_000)
     requires_recent_activity_kinds: tuple[str, ...] = Field(default=(), max_length=8)
-    # The reviewed crystallization seam: when set, an active wish grown from
-    # this seed may — rarely, via a recorded draw plus a bounded model
-    # confirmation — turn into one concrete future plan of exactly this
-    # reviewed future opening.  ``None`` keeps the wish forever ambient.
     crystallizes_into: str | None = Field(
         default=None, pattern=r"^[a-z0-9][a-z0-9._-]{0,127}$"
     )
-
     @model_validator(mode="after")
     def witness_kinds_are_canonical(self) -> "ReviewedAspirationSeed":
         if self.requires_recent_activity_kinds != tuple(
@@ -399,8 +269,6 @@ class ReviewedAspirationSeed(FrozenModel):
         ):
             raise ValueError("aspiration witness kinds must be unique and sorted")
         return self
-
-
 class ReviewedLifeSeedLocation(FrozenModel):
     id: str = Field(pattern=r"^[a-z0-9][a-z0-9._-]{0,127}$")
     location_ref: str = Field(min_length=1, max_length=256)
@@ -408,11 +276,7 @@ class ReviewedLifeSeedLocation(FrozenModel):
     local_windows: tuple[str, ...] = Field(min_length=1, max_length=8)
     weekdays: tuple[int, ...] = Field(min_length=1, max_length=7)
     requires_all_context_tags: tuple[str, ...] = ()
-    # A reviewed destination can be entered by a future travel plan even when
-    # it is not the character's current residence. Present-moment openings
-    # still require the ordinary context gate.
     future_entry_authorized: bool = False
-
     @model_validator(mode="after")
     def availability_is_canonical(self) -> "ReviewedLifeSeedLocation":
         _validate_availability(self.local_windows, self.weekdays)
@@ -421,14 +285,10 @@ class ReviewedLifeSeedLocation(FrozenModel):
         ):
             raise ValueError("reviewed location context tags must be sorted and unique")
         return self
-
     def available_at(self, local_time: datetime) -> bool:
         return _available_at(self.local_windows, self.weekdays, local_time)
-
     def eligible_in_context(self, context: BiographicalContext) -> bool:
         return set(self.requires_all_context_tags).issubset(context.context_tags)
-
-
 class ReviewedLifeSeedNpc(FrozenModel):
     id: str = Field(pattern=r"^[a-z0-9][a-z0-9._-]{0,127}$")
     npc_id: str = Field(pattern=r"^[a-z0-9][a-z0-9._-]{0,127}$")
@@ -442,14 +302,10 @@ class ReviewedLifeSeedNpc(FrozenModel):
     known_trait_refs: tuple[str, ...] = ()
     privacy: PrivacyClass
     location_id: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9._-]{0,127}$")
-    # ``location_id`` is the NPC's reviewed current/default presence.  A future
-    # outing may bind one additional reviewed venue without pretending the NPC
-    # is already there at planning time.
     future_location_ids: tuple[str, ...] = Field(default=(), max_length=8)
     local_windows: tuple[str, ...] = Field(min_length=1, max_length=8)
     weekdays: tuple[int, ...] = Field(min_length=1, max_length=7)
     requires_all_context_tags: tuple[str, ...] = ()
-
     @model_validator(mode="after")
     def availability_is_canonical(self) -> "ReviewedLifeSeedNpc":
         _validate_availability(self.local_windows, self.weekdays)
@@ -464,20 +320,13 @@ class ReviewedLifeSeedNpc(FrozenModel):
         ):
             raise ValueError("reviewed NPC context tags must be sorted and unique")
         return self
-
     def available_at(self, local_time: datetime) -> bool:
         return _available_at(self.local_windows, self.weekdays, local_time)
-
     def eligible_in_context(self, context: BiographicalContext) -> bool:
         return set(self.requires_all_context_tags).issubset(context.context_tags)
-
-
 class ReviewedCompletedLifeArcContinuation(FrozenModel):
-    """Reviewed capability context established by one completed Life Arc."""
-
     source_context_pack_ref: str = Field(min_length=1, max_length=256)
     completion_context_tags: tuple[str, ...] = Field(min_length=1, max_length=16)
-
     @model_validator(mode="after")
     def tags_are_canonical(self) -> "ReviewedCompletedLifeArcContinuation":
         if self.completion_context_tags != tuple(
@@ -492,14 +341,9 @@ class ReviewedCompletedLifeArcContinuation(FrozenModel):
                 "Life Author continuity cannot override calendar or residence"
             )
         return self
-
-
 class _CatalogDocument(FrozenModel):
     version: str = Field(pattern=r"^[a-z0-9][a-z0-9._-]{0,127}$")
     story_candidate_role: Literal["legacy_replay_and_fixture"] | None = None
-    # Open life development needs no operator-authored story candidate.
-    # Locations, NPC fixtures and reviewed capability metadata remain useful
-    # even when every legacy opening family is intentionally empty.
     openings: tuple[ReviewedLifeSeedOpening, ...] = Field(default=(), max_length=128)
     future_openings: tuple[ReviewedLifeSeedFutureOpening, ...] = Field(
         default=(), max_length=32
@@ -515,7 +359,6 @@ class _CatalogDocument(FrozenModel):
     completed_life_arc_continuities: tuple[
         ReviewedCompletedLifeArcContinuation, ...
     ] = ()
-
     @model_validator(mode="after")
     def opening_ids_are_unique(self) -> "_CatalogDocument":
         ids = tuple(
@@ -546,8 +389,6 @@ class _CatalogDocument(FrozenModel):
                 raise ValueError(
                     "aspiration seed crystallizes into an unknown future opening"
                 )
-        # Aftermath resolves outcomes by activity kind, so a kind may not be
-        # claimed by both a present-moment opening and a future opening.
         kinds = tuple(
             item.activity_kind for item in (*self.openings, *self.future_openings)
         )
@@ -635,9 +476,6 @@ class _CatalogDocument(FrozenModel):
                 raise ValueError("npc initiated event cannot weaken its reviewed NPC privacy")
             if _PRIVACY_RANK[event.privacy] < _PRIVACY_RANK[location.privacy]:
                 raise ValueError("npc initiated event cannot weaken its reviewed location privacy")
-            # The event may only happen while the NPC is present: every legal
-            # start minute plus the full duration must lie inside the NPC's
-            # and the location's reviewed weekly availability.
             for weekday in event.weekdays:
                 for window in event.local_windows:
                     start, end = _parse_window(window)
@@ -651,8 +489,6 @@ class _CatalogDocument(FrozenModel):
                                 "npc initiated event window is outside reviewed availability"
                             )
         return self
-
-
 class ReviewedLifeSeedCandidate(FrozenModel):
     token: str = Field(pattern=r"^[0-9a-f]{64}$")
     opening: ReviewedLifeSeedOpening
@@ -661,19 +497,8 @@ class ReviewedLifeSeedCandidate(FrozenModel):
     availability_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     daypart_fit_bp: int = Field(default=10_000, ge=1, le=10_000)
     context_fit_bp: int = Field(default=10_000, ge=1_000, le=25_000)
-    # Pure weight-policy callers may construct a candidate without a catalog.
-    # Production catalog compilation always supplies this source-bound context.
     biographical_context: BiographicalContext | None = None
-
-
 class ReviewedLifeSeedFutureCandidate(FrozenModel):
-    """One concrete future slot: a reviewed opening on a specific local day.
-
-    The token deliberately excludes the wake event: the same local day must
-    compile the same candidate identity on every wake, so the daily recorded
-    draw and its bounded model decision replay instead of re-rolling.
-    """
-
     token: str = Field(pattern=r"^[0-9a-f]{64}$")
     opening: ReviewedLifeSeedFutureOpening
     target_local_date: date
@@ -686,33 +511,19 @@ class ReviewedLifeSeedFutureCandidate(FrozenModel):
     availability_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     context_fit_bp: int = Field(default=10_000, ge=1_000, le=25_000)
     biographical_context: BiographicalContext | None = None
-
-
 class NpcInitiativeCandidate(FrozenModel):
-    """One reviewed NPC-initiated event that could legally start right now.
-
-    The token deliberately excludes the wake event and the minute: one local
-    day compiles one stable identity per reviewed event, so the daily check
-    budget and the at-most-one-occurrence-per-day rule replay deterministically.
-    """
-
     token: str = Field(pattern=r"^[0-9a-f]{64}$")
     event: ReviewedNpcInitiatedEvent
     npc_ref: str = Field(min_length=1)
     location_ref: str = Field(min_length=1)
     availability_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
-
 class ReviewedLifeSeedReachability(FrozenModel):
-    """Catalog-level proof that all reviewed authorities can overlap."""
-
     opening_id: str = Field(min_length=1)
     activity_kind: str = Field(min_length=1)
     reachable: bool
     witness_weekday: int | None = Field(default=None, ge=0, le=6)
     witness_minute: int | None = Field(default=None, ge=0, le=1_439)
     reason_code: Literal["reachable", "no_joint_reviewed_availability"]
-
     @model_validator(mode="after")
     def witness_matches_status(self) -> "ReviewedLifeSeedReachability":
         has_witness = self.witness_weekday is not None and self.witness_minute is not None
@@ -721,11 +532,7 @@ class ReviewedLifeSeedReachability(FrozenModel):
         if self.reachable != (self.reason_code == "reachable"):
             raise ValueError("life opening reachability reason does not match status")
         return self
-
-
 class ReviewedLifeSeedCatalog:
-    """Load once, then compile eligible candidates from local chronology."""
-
     def __init__(
         self,
         *,
@@ -743,7 +550,6 @@ class ReviewedLifeSeedCatalog:
                 "biography_hash": biography.document_hash,
             }
         )
-
     @classmethod
     def from_yaml(cls, *, path: Path, chronology: LocalChronology) -> "ReviewedLifeSeedCatalog":
         raw = load_yaml_text(path.read_text(encoding="utf-8"))
@@ -771,7 +577,6 @@ class ReviewedLifeSeedCatalog:
                     "self_capture": tuple(annex.get("self_capture", ())),
                 },
             }
-
         def _canonical_outcomes(values: object) -> tuple[object, ...]:
             if not isinstance(values, (list, tuple)):
                 return ()
@@ -788,7 +593,6 @@ class ReviewedLifeSeedCatalog:
                 else outcome
                 for outcome in values
             )
-
         for field, values in (
             ("openings", openings),
             ("future_openings", future_openings),
@@ -885,7 +689,6 @@ class ReviewedLifeSeedCatalog:
                 timezone_name=chronology.timezone_name,
             ),
         )
-
     def candidates_at(
         self, *, instant: datetime, wake_event_ref: str, plans: tuple[object, ...],
         npcs: tuple[object, ...] = (), life_arcs: tuple[object, ...] = (),
@@ -979,22 +782,11 @@ class ReviewedLifeSeedCatalog:
                 biographical_context=biography,
             ))
         return tuple(candidates)
-
     @staticmethod
     def _present_lane_suppressed(
         *, open_plans: tuple[object, ...], instant: datetime,
         opening: ReviewedLifeSeedOpening,
     ) -> bool:
-        """Decide whether existing plans occupy the present-moment slot.
-
-        Only a life that is actually in motion suppresses a new present
-        opening: an active/paused plan, a planned window that would overlap
-        the would-be activity ``[instant, instant + duration]``, or an
-        overdue planned window still waiting on lifecycle resolution.  A plan
-        whose window opens strictly beyond the current opening ("周三去湖边"
-        made on Monday) leaves today's life free instead of freezing it.
-        """
-
         horizon = instant + timedelta(minutes=opening.duration_minutes)
         for plan in open_plans:
             if getattr(plan, "status", None) in {"active", "paused"}:
@@ -1004,7 +796,6 @@ class ReviewedLifeSeedCatalog:
             if not isinstance(opens_at, datetime) or opens_at <= horizon:
                 return True
         return False
-
     def future_candidates_at(
         self, *, instant: datetime, plans: tuple[object, ...],
         npcs: tuple[object, ...] = (), horizon_days: int = 7,
@@ -1012,19 +803,6 @@ class ReviewedLifeSeedCatalog:
         social_shapes: frozenset[str] = frozenset({"alone", "npc"}),
         life_arcs: tuple[object, ...] = (),
     ) -> tuple[ReviewedLifeSeedFutureCandidate, ...]:
-        """Compile concrete future slots from the reviewed future catalog.
-
-        Each candidate is one (future opening, local day, window) triple whose
-        reviewed weekly location/NPC availability covers the whole slot and
-        whose slot does not collide with an already-committed plan window.
-        Identity is wake-independent so one local day compiles one stable
-        candidate set (see ``ReviewedLifeSeedFutureCandidate``).
-
-        ``social_shapes`` keeps the lanes honest: the ordinary future life
-        author never schedules a ``shared_private`` invitation on its own,
-        and the invitation lane compiles only that shape.
-        """
-
         local = self._chronology.localize(instant)
         assert local is not None
         occupied = tuple(
@@ -1166,19 +944,10 @@ class ReviewedLifeSeedCatalog:
                     ))
         candidates.sort(key=lambda item: (item.day_offset, item.opening.id, item.local_window))
         return tuple(candidates[:max_candidates])
-
     def npc_initiative_candidates_at(
         self, *, instant: datetime, npcs: tuple[object, ...] = (),
         life_arcs: tuple[object, ...] = (),
     ) -> tuple[NpcInitiativeCandidate, ...]:
-        """Compile the NPC-initiated events that may legally begin right now.
-
-        Presence is absolute: an event is offered only while its reviewed NPC
-        (and location) can cover the whole duration, and only for an NPC that
-        is registered active in the ledger.  Everything past this point is
-        probability and semantics, never eligibility.
-        """
-
         local = self._chronology.localize(instant)
         assert local is not None
         biography = self.biographical_context_at(
@@ -1203,9 +972,6 @@ class ReviewedLifeSeedCatalog:
                 or not location.eligible_in_context(biography)
             ):
                 continue
-            # Load-time validation already proved the reviewed windows lie
-            # inside NPC/location availability; re-checking here keeps "never
-            # while the NPC is absent" true even if that invariant loosens.
             if not all(
                 _weekly_covers_slot(
                     schedule.local_windows, schedule.weekdays,
@@ -1237,23 +1003,18 @@ class ReviewedLifeSeedCatalog:
             ))
         candidates.sort(key=lambda item: item.event.id)
         return tuple(candidates)
-
     @property
     def story_candidate_role(self) -> Literal["legacy_replay_and_fixture"] | None:
         return self._document.story_candidate_role
-
     @property
     def timezone_name(self) -> str:
         return self._chronology.timezone_name
-
     @property
     def reviewed_locations(self) -> tuple[ReviewedLifeSeedLocation, ...]:
         return self._document.locations
-
     @property
     def reviewed_npcs(self) -> tuple[ReviewedLifeSeedNpc, ...]:
         return self._document.npcs
-
     def biographical_context_at(
         self,
         *,
@@ -1292,44 +1053,26 @@ class ReviewedLifeSeedCatalog:
                 )
             }
         )
-
     @property
     def reviewed_future_openings(self) -> tuple[ReviewedLifeSeedFutureOpening, ...]:
         return self._document.future_openings
-
     @property
     def reviewed_npc_initiated_events(self) -> tuple[ReviewedNpcInitiatedEvent, ...]:
         return self._document.npc_initiated_events
-
     @property
     def reviewed_aspiration_seeds(self) -> tuple[ReviewedAspirationSeed, ...]:
         return self._document.aspiration_seeds
-
     def localize(self, instant: datetime) -> datetime:
-        """Expose the deployment-owned civil time this catalog was reviewed in."""
-
         local = self._chronology.localize(instant)
         assert local is not None
         return local
-
     @property
     def activity_domains(self) -> dict[str, str]:
-        """Reviewed activity-to-domain coordinates used by generic rhythm policy."""
-
         return {
             item.activity_kind: item.domain
             for item in (*self._document.openings, *self._document.future_openings)
         }
-
     def reachability_report(self) -> tuple[ReviewedLifeSeedReachability, ...]:
-        """Prove every opening against reviewed weekly location/NPC schedules.
-
-        This does not assert that an activity happened or that a dynamic NPC
-        will be active.  It only exposes whether the reviewed possibility
-        catalog contains at least one civil minute at which all of its static
-        authorities can legally overlap.
-        """
-
         locations = {item.id: item for item in self._document.locations}
         npcs = {item.id: item for item in self._document.npcs}
         report: list[ReviewedLifeSeedReachability] = []
@@ -1377,8 +1120,6 @@ class ReviewedLifeSeedCatalog:
                     else "no_joint_reviewed_availability"
                 ),
             ))
-        # NPC-initiated events always bind one NPC and one location, and a
-        # witness must be a legal *start* minute (the whole duration fits).
         for event in self._document.npc_initiated_events:
             npc = npcs[event.npc_id]
             location = locations[event.location_id]
@@ -1415,7 +1156,6 @@ class ReviewedLifeSeedCatalog:
                 ),
             ))
         return tuple(report)
-
     def outcomes_for_activity(self, activity_kind: str) -> tuple[ReviewedLifeOutcome, ...]:
         matches = tuple(
             item.outcomes
@@ -1425,7 +1165,6 @@ class ReviewedLifeSeedCatalog:
         if len(matches) > 1:
             raise ValueError("reviewed aftermath is ambiguous for activity kind")
         return matches[0] if matches else ()
-
     def life_arc_effect_for_settlement(
         self, *, activity_kind: str, candidate_result_ref: str
     ) -> ReviewedLifeArcEffect | None:
@@ -1439,12 +1178,9 @@ class ReviewedLifeSeedCatalog:
             None,
         )
         return outcome.life_arc_effect if outcome is not None else None
-
     def frozen_life_arc_effect_for_outcome(
         self, *, activity_kind: str, outcome_id: str
     ) -> FrozenLifeArcEffectDescriptor | None:
-        """Freeze reviewed long-lived authority before an occurrence commits."""
-
         outcome = next(
             (
                 item
@@ -1465,7 +1201,6 @@ class ReviewedLifeSeedCatalog:
             catalog_version=self.version,
             catalog_hash=self.catalog_hash,
         )
-
     def contextual_npcs(
         self, context: BiographicalContext
     ) -> tuple[ReviewedLifeSeedNpc, ...]:
@@ -1474,10 +1209,7 @@ class ReviewedLifeSeedCatalog:
             for item in self._document.npcs
             if item.requires_all_context_tags and item.eligible_in_context(context)
         )
-
     def opening_for_activity(self, activity_kind: str) -> ReviewedLifeSeedOpening | None:
-        """Return the unique reviewed opening owning one activity kind."""
-
         return next(
             (
                 item
@@ -1486,8 +1218,6 @@ class ReviewedLifeSeedCatalog:
             ),
             None,
         )
-
-
 def _parse_window(value: str) -> tuple[int, int]:
     try:
         start, end = value.split("-", 1)
@@ -1502,36 +1232,17 @@ def _parse_window(value: str) -> tuple[int, int]:
     if start_total == end_total:
         raise ValueError("life seed local window cannot be empty")
     return start_total, end_total
-
-
 def _contains_minute(window: str, minute: int) -> bool:
     start, end = _parse_window(window)
     return start <= minute < end if start < end else minute >= start or minute < end
-
-
 def _attributed_local_date(accepted_local: datetime, *, opening: ReviewedLifeSeedOpening):
-    """Attribute one accepted plan to the local day its life-night belongs to.
-
-    A midnight-wrapping window such as bedtime ``22:30-00:30`` regularly
-    accepts its plan a few minutes after midnight.  Charging that acceptance
-    to the *new* civil day used to consume the whole next day's quota — at
-    23:50 tonight she "already prepared for bed today" because of last
-    night's 00:01 acceptance — freezing the life author for the entire
-    evening.  An acceptance inside the after-midnight tail of a wrapping
-    window therefore belongs to the previous local day.
-    """
-
     minute = accepted_local.hour * 60 + accepted_local.minute
     for window in opening.local_windows:
         start, end = _parse_window(window)
         if start > end and minute < end:
             return accepted_local.date() - timedelta(days=1)
     return accepted_local.date()
-
-
 def _daypart_fit_bp(windows: tuple[str, ...], local: datetime) -> int:
-    """Softly prefer the middle of an eligible window without forbidding edges."""
-
     minute = local.hour * 60 + local.minute
     fits: list[int] = []
     for window in windows:
@@ -1545,26 +1256,18 @@ def _daypart_fit_bp(windows: tuple[str, ...], local: datetime) -> int:
             6_000 + 4_000 * (duration - distance_from_center) // duration
         )
     return max(fits, default=1)
-
-
 def _validate_availability(windows: tuple[str, ...], weekdays: tuple[int, ...]) -> None:
     if weekdays != tuple(sorted(set(weekdays))) or any(value < 0 or value > 6 for value in weekdays):
         raise ValueError("availability weekdays must be unique Monday=0 values")
     for value in windows:
         _parse_window(value)
-
-
 def _available_at(windows: tuple[str, ...], weekdays: tuple[int, ...], local: datetime) -> bool:
     minute = local.hour * 60 + local.minute
     return local.weekday() in weekdays and any(_contains_minute(window, minute) for window in windows)
-
-
 def _weekly_covers_slot(
     windows: tuple[str, ...], weekdays: tuple[int, ...], *,
     weekday: int, start_minute: int, duration_minutes: int,
 ) -> bool:
-    """Check one reviewed weekly schedule covers a whole non-wrapping slot."""
-
     if weekday not in weekdays:
         return False
     slot_end = start_minute + duration_minutes
@@ -1573,15 +1276,11 @@ def _weekly_covers_slot(
         if start < end:
             if start <= start_minute and slot_end <= end:
                 return True
-        # A wrapping window ("22:00-02:00") covers the slot if it fits either
-        # the late-evening arm or the small-hours arm of the same civil day.
         elif start_minute >= start and slot_end <= end + 1_440:
             return True
         elif slot_end <= end:
             return True
     return False
-
-
 __all__ = [
     "NpcInitiativeCandidate",
     "NpcInitiativeKind",

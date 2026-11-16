@@ -1,5 +1,4 @@
 from __future__ import annotations
-
 import asyncio
 import json
 import threading
@@ -7,7 +6,6 @@ from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from types import SimpleNamespace
-
 import httpx
 import pytest
 from world_v2_application import (
@@ -15,7 +13,6 @@ from world_v2_application import (
     compose_fixture_character_interior,
     compose_fixture_character_purpose,
 )
-
 import companion_daemon.world_v2.proactive_action as proactive_action_module
 from companion_daemon.world_v2.accepted_ledger_batch import AcceptedLedgerBatchIssuer
 from companion_daemon.world_v2.character_interior.inbound_wire import (
@@ -100,34 +97,25 @@ from companion_daemon.world_v2.schemas import (
 from companion_daemon.world_v2.social_initiative import SocialInitiativePolicy
 from companion_daemon.world_v2.sqlite_ledger import SQLiteWorldLedger
 from companion_daemon.world_v2.thread_events import ThreadChangedPayload, thread_mutation_hash
-
 NOW = datetime(2026, 7, 16, 8, 0, tzinfo=UTC)
 WORLD = "world:proactive-production"
-
-
 def test_proactive_stimulus_evidence_deduplicates_replayed_projection_rows() -> None:
     first = SimpleNamespace(event_id="event:stimulus:1", world_revision=4)
     replayed = SimpleNamespace(event_id="event:stimulus:1", world_revision=4)
     second = SimpleNamespace(event_id="event:stimulus:2", world_revision=5)
     projection = SimpleNamespace(committed_world_event_refs=(first, replayed, second))
-
     resolved = _unique_committed_stimulus_refs(
         projection,
         ("event:stimulus:1", "event:stimulus:1", "event:stimulus:2"),
     )
-
     assert resolved == (first, second)
-
-
 def test_proactive_stimulus_evidence_keeps_anchor_and_newest_rows_within_contract() -> None:
     refs = tuple(SimpleNamespace(event_id=f"event:stimulus:{index}") for index in range(10))
     projection = SimpleNamespace(committed_world_event_refs=refs)
-
     resolved = _unique_committed_stimulus_refs(
         projection,
         tuple(item.event_id for item in refs),
     )
-
     assert tuple(item.event_id for item in resolved) == (
         "event:stimulus:0",
         "event:stimulus:3",
@@ -138,15 +126,11 @@ def test_proactive_stimulus_evidence_keeps_anchor_and_newest_rows_within_contrac
         "event:stimulus:8",
         "event:stimulus:9",
     )
-
-
 def _application_config(**kwargs):  # type: ignore[no-untyped-def]
     return WorldV2TurnApplicationConfig(
         character_memory_enabled=False,
         **kwargs,
     )
-
-
 def _proactive_model_request() -> ModelInput:
     source_ref = "event:ambient:1"
     return ModelInput(
@@ -199,16 +183,12 @@ def _proactive_model_request() -> ModelInput:
             ensure_ascii=False,
         ),
     )
-
-
 class _ProactiveReplySequence:
     model = "test-proactive-grounding"
-
     def __init__(self, replies: list[dict[str, object] | str | BaseException]) -> None:
         self.replies = list(replies)
         self.calls = 0
         self.messages: list[list[dict[str, str]]] = []
-
     async def complete(self, messages, *, temperature=0.8):  # type: ignore[no-untyped-def]
         del temperature
         self.calls += 1
@@ -217,8 +197,6 @@ class _ProactiveReplySequence:
         if isinstance(reply, BaseException):
             raise reply
         return reply if isinstance(reply, str) else json.dumps(reply, ensure_ascii=False)
-
-
 def _usage(*, provider: str, ordinal: int) -> ModelUsageProvenance:
     material = {
         "usage_contract": "model-usage.1",
@@ -240,8 +218,6 @@ def _usage(*, provider: str, ordinal: int) -> ModelUsageProvenance:
         ).encode()
     ).hexdigest()
     return ModelUsageProvenance(**material, provider_usage_hash=digest)
-
-
 class _MeteredProactiveReplySequence(_ProactiveReplySequence):
     async def complete_with_usage(self, messages, *, temperature=0.8):  # type: ignore[no-untyped-def]
         self.calls += 1
@@ -251,11 +227,8 @@ class _MeteredProactiveReplySequence(_ProactiveReplySequence):
             raise reply
         raw = reply if isinstance(reply, str) else json.dumps(reply, ensure_ascii=False)
         return raw, _usage(provider=self.model, ordinal=self.calls)
-
     async def complete_json_with_usage(self, messages, *, temperature=0.8):  # type: ignore[no-untyped-def]
         return await self.complete_with_usage(messages, temperature=temperature)
-
-
 def _source_closure_review(
     *,
     claim_indexes: tuple[int, ...] = (),
@@ -272,12 +245,8 @@ def _source_closure_review(
         },
         ensure_ascii=False,
     )
-
-
 def _supporting_source_reviewer() -> _ProactiveReplySequence:
     return _ProactiveReplySequence([_source_closure_review()])
-
-
 def _candidate_inventory(
     text: str,
     *,
@@ -301,24 +270,18 @@ def _candidate_inventory(
         },
         ensure_ascii=False,
     )
-
-
 class _ProactiveCoverageAuthority:
     model = "test-proactive-coverage-authority"
-
     def __init__(self, *, unclosed_texts: tuple[str, ...] = (), metered: bool = False) -> None:
         self._unclosed_texts = frozenset(unclosed_texts)
         self._metered = metered
         self.calls = 0
         self.messages: list[list[dict[str, str]]] = []
-
     async def complete_json(self, messages, *, temperature=0.0):  # type: ignore[no-untyped-def]
         raw, _usage_value = await self._complete(messages, temperature=temperature)
         return raw
-
     async def complete_json_with_usage(self, messages, *, temperature=0.0):  # type: ignore[no-untyped-def]
         return await self._complete(messages, temperature=temperature)
-
     async def _complete(self, messages, *, temperature=0.0):  # type: ignore[no-untyped-def]
         del temperature
         self.calls += 1
@@ -350,17 +313,12 @@ class _ProactiveCoverageAuthority:
                 ensure_ascii=False,
             )
         return raw, _usage(provider=self.model, ordinal=self.calls)
-
-
 class _EmptyV5ProactiveCoverageAuthority:
     model = "test-empty-v5-proactive-coverage-authority"
-
     def __init__(self) -> None:
         self.calls = 0
-
     def supports_strict_output_contract(self, contract: str) -> bool:
         return contract == "candidate-external-proposition-coverage.5"
-
     async def complete_json(self, _messages, *, temperature=0.0):  # type: ignore[no-untyped-def]
         del temperature
         self.calls += 1
@@ -371,34 +329,25 @@ class _EmptyV5ProactiveCoverageAuthority:
             },
             ensure_ascii=False,
         )
-
-
 class _RainAssociationEmbedding:
     version = "rain-association-fixture.1"
     dimensions = 2
-
     def embed(self, texts: tuple[str, ...]) -> tuple[tuple[float, ...], ...]:
         return tuple(
             (1.0, 0.0) if ("听雨" in value or "雨夜" in value) else (0.0, 1.0) for value in texts
         )
-
-
 class _BlockingProactivePrefetchEmbedding:
     version = "blocking-proactive-prefetch-fixture.1"
     dimensions = FeatureHashRecallEmbedding.dimensions
-
     def __init__(self) -> None:
         self.started = threading.Event()
         self.release = threading.Event()
         self._delegate = FeatureHashRecallEmbedding()
-
     def embed(self, texts: tuple[str, ...]) -> tuple[tuple[float, ...], ...]:
         if any("听雨" in value for value in texts):
             self.started.set()
             self.release.wait(timeout=2)
         return self._delegate.embed(texts)
-
-
 def _proactive_draft(text: str, *, claims: list[dict[str, object]] | None = None):
     return {
         "timing_choice": "now",
@@ -410,8 +359,6 @@ def _proactive_draft(text: str, *, claims: list[dict[str, object]] | None = None
         "world_claims": claims or [],
         "confidence": 7_000,
     }
-
-
 def _private_proactive_draft(
     choice: str,
     *,
@@ -438,8 +385,6 @@ def _private_proactive_draft(
     if choice == "later":
         value.update(delay_seconds=60, expires_after_seconds=600)
     return value
-
-
 @pytest.mark.asyncio
 async def test_later_proactive_multi_beat_plan_preserves_ordered_effect_once_actions() -> None:
     ledger, _unused_model, _unused_runtime, _turn = _runtime(choice="silent")
@@ -467,7 +412,6 @@ async def test_later_proactive_multi_beat_plan_preserves_ordered_effect_once_act
         issuer=ledger._accepted_batch_issuer,  # noqa: SLF001 - acceptance seam fixture
         model=model,
     )
-
     assert (await runtime.drain_one()).status == "opened"
     result = await runtime.drain_one()
     assert result.status == "authorized"
@@ -476,8 +420,6 @@ async def test_later_proactive_multi_beat_plan_preserves_ordered_effect_once_act
     assert actions[1].dependencies == (actions[0].action_id,)
     assert actions[0].not_before == actions[1].not_before
     assert actions[0].expires_at == actions[1].expires_at
-
-
 def _proactive_biography_request() -> ModelInput:
     request = _proactive_model_request()
     context = json.loads(request.model_content_json)
@@ -501,8 +443,6 @@ def _proactive_biography_request() -> ModelInput:
     return request.model_copy(
         update={"model_content_json": json.dumps(context, ensure_ascii=False)}
     )
-
-
 def _proactive_recall_fixture(
     *,
     semantic_embedding: RecallEmbedding | None = None,
@@ -565,8 +505,6 @@ def _proactive_recall_fixture(
         trigger_ref=request.trigger_ref,
     )
     return request, recall
-
-
 def _event(
     event_id: str, event_type: str, payload: dict[str, object], *, at: datetime = NOW
 ) -> WorldEvent:
@@ -588,8 +526,6 @@ def _event(
         ),
         payload=payload,
     )
-
-
 def _commit(ledger: WorldLedger, *events: WorldEvent) -> None:
     projection = ledger.project()
     ledger.commit(
@@ -597,8 +533,6 @@ def _commit(ledger: WorldLedger, *events: WorldEvent) -> None:
         expected_world_revision=projection.world_revision,
         expected_deliberation_revision=projection.deliberation_revision,
     )
-
-
 def _seed_due_thread(
     ledger: WorldLedger,
     *,
@@ -748,45 +682,29 @@ def _seed_due_thread(
                 at=due,
             ),
         )
-
-
 class _Router:
     async def route(self, _request: RouteRequest) -> ModelRoute:
         return ModelRoute(tier="flash", reason_code="proactive-test", router_version="test.1")
-
-
 class _InvalidMain:
     async def propose(self, _request: ModelInput) -> ModelOutput:
         return ModelOutput(model_id="invalid", model_version="test.1", raw_proposal={})
-
-
 class _InvalidQuick:
     async def recover(self, _request: ModelInput, _failure: str) -> ModelOutput:
         return ModelOutput(model_id="invalid-quick", model_version="test.1", raw_proposal={})
-
-
 class _Identities:
     def resolve(self, *, platform: str, platform_user_id: str) -> tuple[str, str]:
         assert platform == "http" and platform_user_id == "user.1"
         return "user:primary", "user:primary"
-
-
 class _NoDispatchTransport:
     provider = "platform:test"
-
     async def send(self, _request):  # type: ignore[no-untyped-def]
         raise AssertionError("invalid ordinary turn must not dispatch")
-
     async def lookup(self, **_kwargs):  # type: ignore[no-untyped-def]
         return None
-
-
 class _DeliveredTransport:
     provider = "platform:test"
-
     def __init__(self) -> None:
         self.bodies: list[str] = []
-
     async def send(self, request):  # type: ignore[no-untyped-def]
         self.bodies.append(request.body)
         return PlatformDispatchReceipt(
@@ -798,11 +716,8 @@ class _DeliveredTransport:
             idempotency_key=request.idempotency_key,
             request_fingerprint=request.fingerprint,
         )
-
     async def lookup(self, **_kwargs):  # type: ignore[no-untyped-def]
         return None
-
-
 class _FailedTransport(_DeliveredTransport):
     async def send(self, request):  # type: ignore[no-untyped-def]
         self.bodies.append(request.body)
@@ -816,28 +731,21 @@ class _FailedTransport(_DeliveredTransport):
             idempotency_key=request.idempotency_key,
             request_fingerprint=request.fingerprint,
         )
-
-
 class _QQDelivery:
     def __init__(self, *, failed: bool = False) -> None:
         self.failed = failed
         self.sent: list[tuple[str, str]] = []
-
     async def send_text(self, recipient_id: str, text: str) -> dict[str, object]:
         self.sent.append((recipient_id, text))
         if self.failed:
             return {"status": "failed", "retcode": 100, "message": "rejected"}
         return {"status": "ok", "data": {"message_id": f"qq-{len(self.sent)}"}}
-
-
 class _DraftModel:
     model = "test-proactive-flash"
-
     def __init__(self, choice: str) -> None:
         self.choice = choice
         self.calls = 0
         self.messages: list[list[dict[str, str]]] = []
-
     async def complete(self, messages, *, temperature: float = 0.8):  # type: ignore[no-untyped-def]
         del temperature
         self.calls += 1
@@ -855,30 +763,21 @@ class _DraftModel:
         if self.choice == "later":
             value.update(delay_seconds=60, expires_after_seconds=600)
         return json.dumps(value, ensure_ascii=False)
-
     def captured_capsule(self) -> dict[str, object]:
         assert len(self.messages) == 1
         envelope = json.loads(self.messages[0][1]["content"])
         return envelope["inner_life_snapshot"]
-
-
 class _SequenceDraftModel(_DraftModel):
     def __init__(self, choices: tuple[str, ...]) -> None:
         super().__init__(choices[0])
         self._choices = iter(choices)
-
     async def complete(self, messages, *, temperature: float = 0.8):  # type: ignore[no-untyped-def]
         self.choice = next(self._choices)
         return await super().complete(messages, temperature=temperature)
-
-
 class _WarmthDraftModel(_DraftModel):
-    """Same visible choice as ``now``, plus her explicit lasting affect."""
-
     def __init__(self, *, reading: str) -> None:
         super().__init__("now")
         self.reading = reading
-
     async def complete(self, messages, *, temperature: float = 0.8):  # type: ignore[no-untyped-def]
         raw = json.loads(await super().complete(messages, temperature=temperature))
         raw["appraisal_draft"] = {
@@ -900,17 +799,13 @@ class _WarmthDraftModel(_DraftModel):
         raw["impulse_summary"] = self.reading[:240]
         raw["beats"] = [{"modality": "text", "text": "你最近怎么样？雅思还顺利吗。"}]
         return json.dumps(raw, ensure_ascii=False)
-
-
 class _SlowPrimaryThenSilentDraftModel:
     model = "test-slow-primary-then-silent-proactive"
-
     def __init__(self, *, primary_delay_seconds: float) -> None:
         self.primary_delay_seconds = primary_delay_seconds
         self.calls = 0
         self.primary_cancelled = False
         self.second_call_started_after_primary_cancel = False
-
     async def complete(self, _messages, *, temperature: float = 0.8):  # type: ignore[no-untyped-def]
         del temperature
         self.calls += 1
@@ -938,30 +833,22 @@ class _SlowPrimaryThenSilentDraftModel:
             value,
             ensure_ascii=False,
         )
-
-
 class _DelayedSupportingSourceReviewer(_ProactiveReplySequence):
     def __init__(self, *, delay_seconds: float) -> None:
         super().__init__([_source_closure_review()])
         self.delay_seconds = delay_seconds
-
     async def complete(self, messages, *, temperature: float = 0.8):  # type: ignore[no-untyped-def]
         await asyncio.sleep(self.delay_seconds)
         return await super().complete(messages, temperature=temperature)
-
-
 class _JsonPreferredProactiveModel:
     model = "test-json-preferred-proactive"
-
     def __init__(self) -> None:
         self.general_calls = 0
         self.json_calls = 0
-
     async def complete_with_usage(self, _messages, *, temperature: float = 0.8):  # type: ignore[no-untyped-def]
         del temperature
         self.general_calls += 1
         return "{}", _usage(provider=self.model, ordinal=self.general_calls)
-
     async def complete_json_with_usage(self, _messages, *, temperature: float = 0.8):  # type: ignore[no-untyped-def]
         del temperature
         self.json_calls += 1
@@ -979,43 +866,30 @@ class _JsonPreferredProactiveModel:
             ),
             _usage(provider=self.model, ordinal=self.json_calls),
         )
-
-
 class _MalformedProactiveModel:
     model = "test-malformed-proactive"
-
     def __init__(self) -> None:
         self.calls = 0
-
     async def complete(self, _messages, *, temperature: float = 0.8):  # type: ignore[no-untyped-def]
         del temperature
         self.calls += 1
         return "{}"
-
-
 class _TimeoutProactiveModel:
     model = "test-timeout-proactive"
-
     def __init__(self) -> None:
         self.calls = 0
-
     async def complete(self, _messages, *, temperature: float = 0.8):  # type: ignore[no-untyped-def]
         del temperature
         self.calls += 1
         raise TimeoutError("proactive provider window exhausted")
-
-
 class _ProviderRejectionProactiveModel:
     model = "test-provider-rejection-proactive"
     supports_required_tool_choice = True
     supports_strict_tool_choice = True
-
     def __init__(self) -> None:
         self.calls = 0
-
     async def complete(self, messages, *, temperature: float = 0.8):  # type: ignore[no-untyped-def]
         return await self.complete_json(messages, temperature=temperature)
-
     async def complete_json(
         self,
         messages,
@@ -1037,11 +911,8 @@ class _ProviderRejectionProactiveModel:
             request=request,
             response=response,
         )
-
-
 class _RetainedPreferenceFactModel:
     model = "test-retained-preference-fact"
-
     async def complete(self, _messages, *, temperature: float = 0.2):  # type: ignore[no-untyped-def]
         assert temperature == 0.1
         return json.dumps(
@@ -1055,39 +926,28 @@ class _RetainedPreferenceFactModel:
             },
             ensure_ascii=False,
         )
-
-
 class _JsonOnlyProactiveModel(_DraftModel):
     async def complete(self, _messages, *, temperature: float = 0.8):  # type: ignore[no-untyped-def]
         del temperature
         raise AssertionError("structured proactive lane must use provider JSON mode")
-
     async def complete_json(self, messages, *, temperature: float = 0.8):  # type: ignore[no-untyped-def]
         return await super().complete(messages, temperature=temperature)
-
-
 class _LooseProactiveModel:
     model = "test-loose-proactive"
-
     def __init__(self, payload: dict[str, object]) -> None:
         self.payload = payload
         self.calls = 0
         self.messages: list[list[dict[str, str]]] = []
-
     async def complete(self, messages, *, temperature: float = 0.8):  # type: ignore[no-untyped-def]
         del temperature
         self.calls += 1
         self.messages.append(messages)
         return json.dumps(self.payload, ensure_ascii=False)
-
     def captured_capsule(self) -> dict[str, object]:
         envelope = json.loads(self.messages[0][1]["content"])
         return json.loads(envelope["request"]["model_content_json"])
-
-
 class _ResponseExpectingChat:
     model = "test-response-expecting-chat"
-
     async def complete(self, _messages, *, temperature: float = 0.8):  # type: ignore[no-untyped-def]
         del temperature
         return json.dumps(
@@ -1112,11 +972,8 @@ class _ResponseExpectingChat:
             },
             ensure_ascii=False,
         )
-
-
 class _NoExpectationChat:
     model = "test-no-response-expectation-chat"
-
     async def complete(self, _messages, *, temperature: float = 0.8):  # type: ignore[no-untyped-def]
         del temperature
         return json.dumps(
@@ -1134,11 +991,8 @@ class _NoExpectationChat:
             },
             ensure_ascii=False,
         )
-
-
 class _ExpectationAssessmentChat:
     model = "test-expectation-assessment-chat"
-
     def __init__(self) -> None:
         self.replies = [
             {
@@ -1177,19 +1031,14 @@ class _ExpectationAssessmentChat:
                 },
             },
         ]
-
     async def complete(self, _messages, *, temperature: float = 0.8):  # type: ignore[no-untyped-def]
         del temperature
         return json.dumps(self.replies.pop(0), ensure_ascii=False)
-
-
 def _production_expression_wire(model: object) -> _ExpressionDraftWire:
     return _ExpressionDraftWire(
         model=model,  # type: ignore[arg-type]
         expression_capabilities=PRODUCTION_TEXT_ONLY_EXPRESSION_CAPABILITIES,
     )
-
-
 @pytest.mark.asyncio
 async def test_inbound_cognition_durably_fulfills_the_exact_prior_expectation(
     tmp_path,
@@ -1226,14 +1075,12 @@ async def test_inbound_cognition_durably_fulfills_the_exact_prior_expectation(
         assert (await app.drain_actions_once()).status == "settled"
         original_commit = WorldRuntime._commit  # noqa: SLF001
         conflicts = 0
-
         async def conflict_twice(runtime, events, **kwargs):  # type: ignore[no-untyped-def]
             nonlocal conflicts
             if events and events[0].event_type == "ResponseExpectationAssessed" and conflicts < 2:
                 conflicts += 1
                 raise ConcurrencyConflict("simulated assessment CAS race")
             return await original_commit(runtime, events, **kwargs)
-
         monkeypatch.setattr(WorldRuntime, "_commit", conflict_twice)
         second = await app.inbound(
             platform="http",
@@ -1247,19 +1094,15 @@ async def test_inbound_cognition_durably_fulfills_the_exact_prior_expectation(
         assert not app._ledger.project().response_expectation_assessments  # noqa: SLF001
         monkeypatch.setattr(WorldRuntime, "_commit", original_commit)
         await app.drain_background_once()
-
         assessments = app._ledger.project().response_expectation_assessments  # noqa: SLF001
         assert len(assessments) == 1
         assert assessments[0].status == "fulfilled"
         assert assessments[0].inbound_observation_id.endswith("message:shenzhen:2")
     finally:
         app.close()
-
-
 class _DeliveredExecutor:
     def __init__(self) -> None:
         self.dispatch_calls = 0
-
     async def dispatch(self, action: Action) -> ProviderReceipt:
         self.dispatch_calls += 1
         return ProviderReceipt(
@@ -1273,11 +1116,8 @@ class _DeliveredExecutor:
             received_at=action.logical_time,
             raw_payload_hash="sha256:proactive-delivered",
         )
-
     async def lookup_result(self, _action: Action) -> ProviderReceipt | None:
         return None
-
-
 class _ProactiveInteriorProjection:
     async def project(self, *, subject):  # type: ignore[no-untyped-def]
         source_refs = subject.source_refs
@@ -1305,21 +1145,14 @@ class _ProactiveInteriorProjection:
                 for name in FACET_NAMES
             },
         }
-
-
 class _ProactiveInteriorWireModel:
-    """Test-only translation of historical draft fixtures into the one role wire."""
-
     supports_required_tool_choice = True
-
     def __init__(self, delegate) -> None:  # type: ignore[no-untyped-def]
         self._delegate = delegate
         self.model = str(getattr(delegate, "model", "test-proactive-character"))
-
     async def complete(self, messages, *, temperature: float = 0.8):  # type: ignore[no-untyped-def]
         raw = await self._delegate.complete(messages, temperature=temperature)
         return self._wrap(raw, messages=messages)
-
     async def complete_json(
         self,
         messages,
@@ -1341,7 +1174,6 @@ class _ProactiveInteriorWireModel:
             else self._delegate.complete(messages, temperature=temperature)
         )
         return self._wrap(raw, messages=messages)
-
     @staticmethod
     def _wrap(raw: str, *, messages: list[dict[str, str]]) -> str:
         try:
@@ -1367,25 +1199,16 @@ class _ProactiveInteriorWireModel:
             },
             ensure_ascii=False,
         )
-
-
 class _StrictProactiveInteriorWireModel(_ProactiveInteriorWireModel):
     supports_strict_tool_choice = True
-
-
 class _InvalidProactiveRoleWrapperModel:
-    """Production-shaped DeepSeek wrapper: extra siblings, no inner role object."""
-
     model = "test-invalid-proactive-wrapper"
     supports_required_tool_choice = True
     supports_strict_tool_choice = True
-
     def __init__(self) -> None:
         self.calls = 0
-
     async def complete(self, messages, *, temperature: float = 0.8):  # type: ignore[no-untyped-def]
         return await self.complete_json(messages, temperature=temperature)
-
     async def complete_json(
         self,
         messages,
@@ -1404,8 +1227,6 @@ class _InvalidProactiveRoleWrapperModel:
             },
             ensure_ascii=False,
         )
-
-
 def _fixture_character_interior(
     *,
     inbound_author: object,
@@ -1420,8 +1241,6 @@ def _fixture_character_interior(
             ),
         ),
     )
-
-
 def _make_proactive_runtime(
     *,
     ledger,
@@ -1478,8 +1297,6 @@ def _make_proactive_runtime(
         immediate_emotion_worker=immediate_emotion_worker,
     )
     return runtime, turn
-
-
 def _runtime(
     *,
     choice: str,
@@ -1518,8 +1335,6 @@ def _runtime(
     model = _DraftModel(choice)
     runtime, turn = _make_proactive_runtime(ledger=ledger, issuer=issuer, model=model)
     return ledger, model, runtime, turn
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("choice", "status", "action_kind"),
@@ -1548,8 +1363,6 @@ async def test_due_thread_is_a_model_opportunity_not_a_timer_message(
         reservation = projection.budget_reservations[-1]
         assert reservation.category == "proactive"
         assert reservation.action_id == projection.actions[-1].action_id
-
-
 def _immediate_emotion_worker(*, ledger, issuer):
     return ImmediateEmotionProposalWorker(
         appraisal_worker=AppraisalProposalWorker(
@@ -1564,8 +1377,6 @@ def _immediate_emotion_worker(*, ledger, issuer):
         affect_acceptance=AffectAcceptanceRuntime(ledger=ledger, batch_issuer=issuer),
         actor="worker:immediate-affect",
     )
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "her_reading",
@@ -1578,8 +1389,6 @@ def _immediate_emotion_worker(*, ledger, issuer):
 async def test_proactive_mood_lands_appraisal_without_killing_the_message(
     her_reading: str,
 ) -> None:
-    """Same claimed trigger must accept her reading and still authorize the text."""
-
     issuer = AcceptedLedgerBatchIssuer()
     ledger = WorldLedger.in_memory(world_id=WORLD, accepted_batch_issuer=issuer)
     _commit(ledger, _event("event:world:start", "WorldStarted", {}))
@@ -1616,10 +1425,8 @@ async def test_proactive_mood_lands_appraisal_without_killing_the_message(
         model=model,
         immediate_emotion_worker=_immediate_emotion_worker(ledger=ledger, issuer=issuer),
     )
-
     assert (await runtime.drain_one()).status == "opened"
     result = await runtime.drain_one()
-
     projection = ledger.project()
     assert result.status == "authorized"
     assert projection.actions[-1].kind == "proactive_message"
@@ -1639,12 +1446,8 @@ async def test_proactive_mood_lands_appraisal_without_killing_the_message(
     assert str(process.runtime_outcome_ref).startswith("proactive:authorized:")
     assert len(projection.affect_episodes) == 1
     assert projection.affect_episodes[0].components[0].dimension == "warmth"
-
-
 @pytest.mark.asyncio
 async def test_repeated_unpinned_claim_ends_proactive_turn_without_outer_retry_or_action() -> None:
-    """Invalid evidence gets one same-role correction, then a technical failure."""
-
     ledger, _model, _runtime_value, _turn = _runtime(choice="silent")
     unsupported_claim = {
         "claim_text": "对方之前说去成都看熊猫",
@@ -1657,13 +1460,11 @@ async def test_repeated_unpinned_claim_ends_proactive_turn_without_outer_retry_o
     )
     original = deepcopy(rejected)
     second = deepcopy(rejected)
-
     class RepeatedUnpinnedClaimRole(_ProactiveReplySequence):
         async def complete(self, messages, *, temperature=0.8):
             assert ledger.project().actions == ()
             assert ledger.project().proposal_audits == ()
             return await super().complete(messages, temperature=temperature)
-
     model = RepeatedUnpinnedClaimRole([rejected, second])
     runtime, _ = _make_proactive_runtime(
         ledger=ledger,
@@ -1671,10 +1472,8 @@ async def test_repeated_unpinned_claim_ends_proactive_turn_without_outer_retry_o
         model=model,
         owner="worker:proactive:grounding-rejected",
     )
-
     assert (await runtime.drain_one()).status == "opened"
     rejected_result = await runtime.drain_one()
-
     assert rejected_result.status == "failed_safe"
     assert rejected_result.reason_code == "proactive.deliberation_failed"
     assert model.calls == len(model.messages) == 2
@@ -1720,15 +1519,11 @@ async def test_repeated_unpinned_claim_ends_proactive_turn_without_outer_retry_o
     assert (await runtime.drain_one()).status == "idle"
     assert model.calls == 2
     assert ledger.project().model_result_audits == projection.model_result_audits
-
-
 @pytest.mark.asyncio
 async def test_visible_proactive_expression_is_bound_to_its_semantic_opportunity() -> None:
     ledger, model, runtime, _turn = _runtime(choice="now")
-
     assert (await runtime.drain_one()).status == "opened"
     result = await runtime.drain_one()
-
     assert result.status == "authorized"
     audit = ledger.project().proposal_audits[-1]
     proposal = json.loads(audit.proposal_json)
@@ -1778,8 +1573,6 @@ async def test_visible_proactive_expression_is_bound_to_its_semantic_opportunity
         proposal["trigger_ref"]
     ]
     assert model_audit["character_interior_lineage"]["causal_actor_ref"] == ("actor:companion")
-
-
 @pytest.mark.asyncio
 async def test_proactive_draft_uses_provider_json_mode_when_available() -> None:
     ledger, _model, _runtime_value, _turn = _runtime(choice="silent")
@@ -1789,12 +1582,9 @@ async def test_proactive_draft_uses_provider_json_mode_when_available() -> None:
         issuer=ledger._accepted_batch_issuer,  # noqa: SLF001 - provider seam fixture
         model=model,
     )
-
     assert (await runtime.drain_one()).status == "opened"
     assert (await runtime.drain_one()).status == "silent"
     assert model.calls == 1
-
-
 @pytest.mark.asyncio
 async def test_proactive_output_requires_the_shared_expression_draft_shape() -> None:
     ledger, _model, _runtime_value, _turn = _runtime(choice="silent")
@@ -1804,13 +1594,9 @@ async def test_proactive_output_requires_the_shared_expression_draft_shape() -> 
         issuer=ledger._accepted_batch_issuer,  # noqa: SLF001 - provider salvage seam
         model=model,
     )
-
     assert (await runtime.drain_one()).status == "opened"
     result = await runtime.drain_one()
-
     assert result.status == "failed_safe"
-
-
 @pytest.mark.asyncio
 async def test_proactive_silence_requires_the_shared_expression_draft_shape() -> None:
     ledger, _model, _runtime_value, _turn = _runtime(choice="silent")
@@ -1822,18 +1608,13 @@ async def test_proactive_silence_requires_the_shared_expression_draft_shape() ->
         issuer=ledger._accepted_batch_issuer,  # noqa: SLF001 - provider salvage seam
         model=model,
     )
-
     assert (await runtime.drain_one()).status == "opened"
     assert (await runtime.drain_one()).status == "failed_safe"
-
-
 @pytest.mark.asyncio
 async def test_silent_proactive_proposal_records_that_the_opportunity_was_considered() -> None:
     ledger, _model, runtime, _turn = _runtime(choice="silent")
-
     assert (await runtime.drain_one()).status == "opened"
     assert (await runtime.drain_one()).status == "silent"
-
     proposal = json.loads(ledger.project().proposal_audits[-1].proposal_json)
     basis = proposal["proactive_opportunity_decision"]
     source = ledger.lookup_event_commit(proposal["trigger_ref"])
@@ -1846,8 +1627,6 @@ async def test_silent_proactive_proposal_records_that_the_opportunity_was_consid
         "source_payload_hash": "sha256:" + source[0].payload_hash,
         "source_world_revision": source[1].world_revision,
     }
-
-
 @pytest.mark.asyncio
 async def test_proactive_material_uses_projection_time_not_old_opportunity_time() -> None:
     ledger, _model, runtime, _turn = _runtime(choice="now")
@@ -1866,10 +1645,8 @@ async def test_proactive_material_uses_projection_time_not_old_opportunity_time(
             at=projection_time,
         ),
     )
-
     assert (await runtime.drain_one()).status == "opened"
     assert (await runtime.drain_one()).status == "authorized"
-
     proactive_events = tuple(
         stored.event
         for stored in ledger._events  # noqa: SLF001 - verify emitted envelopes at the seam
@@ -1883,8 +1660,6 @@ async def test_proactive_material_uses_projection_time_not_old_opportunity_time(
     assert {event.created_at for event in proactive_events} == {projection_time}
     projection = ledger.project()
     assert projection.actions[-1].created_at == projection_time
-
-
 @pytest.mark.asyncio
 async def test_exhausted_proactive_budget_abandons_with_a_durable_terminal_outcome() -> None:
     ledger, model, runtime, _turn = _runtime(choice="now", budget=0)
@@ -1897,8 +1672,6 @@ async def test_exhausted_proactive_budget_abandons_with_a_durable_terminal_outco
     terminal = projection.trigger_processes[-1]
     assert terminal.state == "terminal"
     assert terminal.runtime_outcome_ref == "proactive:budget-exhausted:abandoned"
-
-
 @pytest.mark.asyncio
 async def test_two_unparseable_choices_are_technical_failure_not_character_silence() -> None:
     ledger, _model, _runtime_value, _turn = _runtime(choice="silent")
@@ -1909,16 +1682,11 @@ async def test_two_unparseable_choices_are_technical_failure_not_character_silen
         model=malformed,
         owner="worker:proactive:malformed",
     )
-
     assert (await runtime.drain_one()).status == "opened"
     result = await runtime.drain_one()
-
     assert result.status == "failed_safe"
     assert malformed.calls == 2
     projection = ledger.project()
-    # CharacterInterior owns the invalid wire and its one same-role
-    # correction. The outer worker records one terminal orchestration audit;
-    # it does not fabricate a main/backup character decision pair.
     assert len(projection.model_result_audits) == 1
     audit = json.loads(projection.model_result_audits[0].audit_json)
     assert audit["status"] == "main_exception"
@@ -1932,8 +1700,6 @@ async def test_two_unparseable_choices_are_technical_failure_not_character_silen
     waiting = await runtime.drain_one()
     assert waiting.status == "idle"
     assert malformed.calls == 2
-
-
 @pytest.mark.asyncio
 async def test_unwrap_failure_audit_keeps_original_code_and_rejected_text() -> None:
     ledger, _model, _runtime_value, _turn = _runtime(choice="silent")
@@ -1945,10 +1711,8 @@ async def test_unwrap_failure_audit_keeps_original_code_and_rejected_text() -> N
         owner="worker:proactive:unwrap-audit",
         strict_tools=True,
     )
-
     assert (await runtime.drain_one()).status == "opened"
     result = await runtime.drain_one()
-
     assert result.status == "failed_safe"
     assert malformed.calls == 2
     projection = ledger.project()
@@ -1962,8 +1726,6 @@ async def test_unwrap_failure_audit_keeps_original_code_and_rejected_text() -> N
     assert "刚在傍晚散步呢" in rejection["rejected_raw_excerpt"]
     assert rejection["rejected_raw_hash"]
     assert projection.trigger_processes[-1].state == "terminal"
-
-
 def test_interior_invalid_codes_are_not_all_mapped_to_non_retryable_reselection() -> None:
     map_fn = proactive_action_module.map_character_interior_proactive_failure
     assert map_fn("authored_expression_reselection_invalid") == (
@@ -1982,8 +1744,6 @@ def test_interior_invalid_codes_are_not_all_mapped_to_non_retryable_reselection(
     )
     assert map_fn("provider_timeout") == "authored_subcall_timeout"
     assert map_fn("provider_rejection") == "provider_rejection"
-
-
 @pytest.mark.asyncio
 async def test_http_400_is_retryable_provider_rejection_with_failure_detail() -> None:
     ledger, _model, _runtime_value, _turn = _runtime(choice="silent")
@@ -1995,10 +1755,8 @@ async def test_http_400_is_retryable_provider_rejection_with_failure_detail() ->
         owner="worker:proactive:provider-rejection",
         strict_tools=True,
     )
-
     assert (await runtime.drain_one()).status == "opened"
     result = await runtime.drain_one()
-
     assert result.status == "failed_safe"
     assert rejected.calls == 1
     projection = ledger.project()
@@ -2012,8 +1770,6 @@ async def test_http_400_is_retryable_provider_rejection_with_failure_detail() ->
     assert waiting.status == "retry_wait"
     assert waiting.retry_ordinal == 1
     assert waiting.reason_code == "proactive.technical_failure_backoff"
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "invalid_choice, failure_detail",
@@ -2040,15 +1796,12 @@ async def test_proactive_timing_requires_same_role_correction_before_authorizati
             beats=[{"modality": "text", "text": "我想晚些再和你说话。"}],
         )
     authored_second = deepcopy(second)
-
     class TimingRole(_ProactiveReplySequence):
         async def complete(self, messages, *, temperature=0.8):
             assert self.calls < 2, "timing failure opened another character call"
-            # Neither rejection nor correction preparation may authorize the first draft.
             assert ledger.project().actions == ()
             assert ledger.project().proposal_audits == ()
             return await super().complete(messages, temperature=temperature)
-
     model = TimingRole([draft, second])
     runtime, _ = _make_proactive_runtime(
         ledger=ledger,
@@ -2056,12 +1809,10 @@ async def test_proactive_timing_requires_same_role_correction_before_authorizati
         model=model,
         owner="worker:proactive:timing-correction",
     )
-
     assert (await runtime.drain_one()).status == "opened"
     pinned_at = ledger.project().logical_time
     assert pinned_at is not None
     result = await runtime.drain_one()
-
     assert model.calls == 2
     assert model.replies == [], "both authored replies must be consumed"
     assert draft == original
@@ -2075,7 +1826,6 @@ async def test_proactive_timing_requires_same_role_correction_before_authorizati
     assert failure["scope"] == "return_a_complete_new_result_for_the_same_pinned_request"
     assert correction == initial
     assert model.messages[0][0] == model.messages[1][0]
-
     projection = ledger.project()
     if corrected:
         assert result.status == "authorized"
@@ -2120,8 +1870,6 @@ async def test_proactive_timing_requires_same_role_correction_before_authorizati
     assert projection.trigger_processes[-1].state == "terminal"
     assert (await runtime.drain_one()).status == "idle"
     assert model.calls == 2
-
-
 @pytest.mark.asyncio
 async def test_repeated_unpinned_private_state_commits_no_effect_and_waits_for_retry() -> None:
     ledger, _model, _runtime_value, _turn = _runtime(choice="silent")
@@ -2147,10 +1895,8 @@ async def test_repeated_unpinned_private_state_commits_no_effect_and_waits_for_r
         owner="worker:proactive:private-state-failure",
         expression_capabilities=capabilities,
     )
-
     assert (await runtime.drain_one()).status == "opened"
     result = await runtime.drain_one()
-
     assert result.status == "failed_safe"
     assert model.calls == 2
     projection = ledger.project()
@@ -2159,8 +1905,6 @@ async def test_repeated_unpinned_private_state_commits_no_effect_and_waits_for_r
     waiting = await runtime.drain_one()
     assert waiting.status == "idle"
     assert model.calls == 2
-
-
 @pytest.mark.asyncio
 async def test_technical_backoff_does_not_starve_a_later_due_opportunity(
     monkeypatch: pytest.MonkeyPatch,
@@ -2175,7 +1919,6 @@ async def test_technical_backoff_does_not_starve_a_later_due_opportunity(
             "consideration_id": "consideration:proactive:second-due-source",
         }
     )
-
     async def next_opportunity(  # type: ignore[no-untyped-def]
         _projection, *, excluded_consideration_ids=frozenset()
     ):
@@ -2184,27 +1927,19 @@ async def test_technical_backoff_does_not_starve_a_later_due_opportunity(
         if runtime._consideration_id(second) not in excluded_consideration_ids:  # noqa: SLF001
             return second
         return None
-
     def retry_state(*, opportunity, **_kwargs):  # type: ignore[no-untyped-def]
         if opportunity is first:
             return 1, projection.logical_time + timedelta(minutes=10)
         return 0, None
-
     opened = []
-
     async def open_process(**kwargs):  # type: ignore[no-untyped-def]
         opened.append(kwargs["opportunity"])
-
     monkeypatch.setattr(runtime, "_next_opportunity", next_opportunity)
     monkeypatch.setattr(runtime, "_retry_state", retry_state)
     monkeypatch.setattr(runtime, "_open", open_process)
-
     result = await runtime.drain_one()
-
     assert result.status == "opened"
     assert opened == [second]
-
-
 @pytest.mark.asyncio
 async def test_terminal_social_candidate_without_retry_authority_is_skipped() -> None:
     ledger, _model, runtime, _turn = _runtime(choice="silent")
@@ -2218,7 +1953,6 @@ async def test_terminal_social_candidate_without_retry_authority_is_skipped() ->
             "consideration_id": "consideration:ambient-after-recovered-failure",
         }
     )
-
     class _StaleRetryThenAmbient:
         async def next_opportunity(  # type: ignore[no-untyped-def]
             self, _projection, *, excluded_consideration_ids=frozenset()
@@ -2226,14 +1960,9 @@ async def test_terminal_social_candidate_without_retry_authority_is_skipped() ->
             if runtime._consideration_id(stale) not in excluded_consideration_ids:  # noqa: SLF001
                 return stale
             return alternate
-
     runtime._social_initiative = _StaleRetryThenAmbient()  # type: ignore[assignment]  # noqa: SLF001
-
     selected = await runtime._next_opportunity(ledger.project())  # noqa: SLF001
-
     assert selected == alternate
-
-
 @pytest.mark.asyncio
 async def test_settled_occurrence_cannot_bypass_situation_change_schedule(
     monkeypatch: pytest.MonkeyPatch,
@@ -2270,26 +1999,19 @@ async def test_settled_occurrence_cannot_bypass_situation_change_schedule(
         committed_world_event_refs=(source_ref,),
         model_result_audits=(),
     )
-
     class _NotDueSituationInitiative:
         async def next_opportunity(self, _projection):  # type: ignore[no-untyped-def]
             return None
-
     async def lookup(event_id: str):  # type: ignore[no-untyped-def]
         assert event_id == settlement.event_id
         return settlement, SimpleNamespace(world_revision=source_ref.world_revision)
-
     runtime._social_initiative = _NotDueSituationInitiative()  # noqa: SLF001
     monkeypatch.setattr(runtime, "_lookup", lookup)
-
     def unused_legacy_history(*args, **kwargs):
         raise AssertionError("no legacy candidate exists; archived retry proofs must not be scanned")
-
     monkeypatch.setattr("companion_daemon.world_v2.proactive_action.proactive_technical_retry_states", unused_legacy_history)
     monkeypatch.setattr("companion_daemon.world_v2.proactive_action.technical_failure_point", unused_legacy_history)
     assert await runtime._next_opportunity(projection) is None  # noqa: SLF001
-
-
 @pytest.mark.parametrize(
     ("participant_refs", "expected_kind"),
     [
@@ -2344,23 +2066,16 @@ async def test_legacy_settlement_recovery_requires_protagonist_participation(
         committed_world_event_refs=(source_ref,),
         model_result_audits=(),
     )
-
     class _NoNewSocialOpportunity:
         async def next_opportunity(self, _projection):  # type: ignore[no-untyped-def]
             return None
-
     async def lookup(event_id: str):  # type: ignore[no-untyped-def]
         assert event_id == settlement.event_id
         return settlement, SimpleNamespace(world_revision=source_ref.world_revision)
-
     runtime._social_initiative = _NoNewSocialOpportunity()  # type: ignore[assignment]  # noqa: SLF001
     monkeypatch.setattr(runtime, "_lookup", lookup)
-
     opportunity = await runtime._next_opportunity(projection)  # noqa: SLF001
-
     assert (opportunity.source_kind if opportunity is not None else None) == expected_kind
-
-
 @pytest.mark.asyncio
 async def test_restart_closes_an_audited_technical_failure_then_waits_for_retry() -> None:
     ledger, _model, _runtime_value, _turn = _runtime(choice="silent")
@@ -2386,15 +2101,11 @@ async def test_restart_closes_an_audited_technical_failure_then_waits_for_retry(
     )
     assert commit.proposal_id is None
     assert malformed.calls == 2
-
     result = await runtime.drain_one()
-
     assert result.status == "failed_safe"
     assert malformed.calls == 2
     assert ledger.project().trigger_processes[-1].state == "terminal"
     assert (await runtime.drain_one()).status == "idle"
-
-
 @pytest.mark.asyncio
 async def test_authorized_proactive_action_reaches_a_durable_delivery_receipt() -> None:
     ledger, model, proactive, _turn = _runtime(choice="now")
@@ -2408,9 +2119,7 @@ async def test_authorized_proactive_action_reaches_a_durable_delivery_receipt() 
         action_executor=executor,
         action_pump_owner="worker:proactive-action-pump",
     )
-
     result = await runtime.drain_actions_once()
-
     assert result is not None and result.status == "settled"
     assert executor.dispatch_calls == 1
     assert model.calls == 1
@@ -2427,8 +2136,6 @@ async def test_authorized_proactive_action_reaches_a_durable_delivery_receipt() 
         if item.reservation_id == action.budget_reservation_id
     )
     assert reservation.state == "settled"
-
-
 @pytest.mark.asyncio
 async def test_restart_reuses_the_terminal_decision_without_a_second_model_call() -> None:
     ledger, model, runtime, _turn = _runtime(choice="silent")
@@ -2446,8 +2153,6 @@ async def test_restart_reuses_the_terminal_decision_without_a_second_model_call(
         )
         == 1
     )
-
-
 @pytest.mark.asyncio
 async def test_sqlite_restart_resumes_open_proactive_process_once(tmp_path) -> None:  # type: ignore[no-untyped-def]
     path = tmp_path / "proactive-restart.sqlite3"
@@ -2477,7 +2182,6 @@ async def test_sqlite_restart_resumes_open_proactive_process_once(tmp_path) -> N
     assert (await first.drain_one()).status == "opened"
     assert unopened_model.calls == 0
     ledger.close()
-
     reopened_issuer = AcceptedLedgerBatchIssuer()
     reopened = SQLiteWorldLedger(path=path, world_id=WORLD, accepted_batch_issuer=reopened_issuer)
     resumed_model = _DraftModel("now")
@@ -2491,7 +2195,6 @@ async def test_sqlite_restart_resumes_open_proactive_process_once(tmp_path) -> N
     assert resumed_model.calls == 1
     assert len(reopened.project().actions) == 1
     reopened.close()
-
     terminal_issuer = AcceptedLedgerBatchIssuer()
     terminal = SQLiteWorldLedger(path=path, world_id=WORLD, accepted_batch_issuer=terminal_issuer)
     unused_model = _DraftModel("now")
@@ -2505,8 +2208,6 @@ async def test_sqlite_restart_resumes_open_proactive_process_once(tmp_path) -> N
     assert unused_model.calls == 0
     assert len(terminal.project().actions) == 1
     terminal.close()
-
-
 @pytest.mark.asyncio
 async def test_concurrent_proactive_workers_authorize_one_chain_and_one_model_call() -> None:
     ledger, model, first, turn = _runtime(choice="now")
@@ -2536,8 +2237,6 @@ async def test_concurrent_proactive_workers_authorize_one_chain_and_one_model_ca
     assert sum(item.status == "authorized" for item in results) == 1
     assert model.calls == 1
     assert len(ledger.project().actions) == 1
-
-
 @pytest.mark.asyncio
 async def test_proactive_source_hash_cannot_be_rebound_to_a_committed_event() -> None:
     ledger, model, _runtime_value, turn = _runtime(choice="silent")
@@ -2561,8 +2260,6 @@ async def test_proactive_source_hash_cannot_be_rebound_to_a_committed_event() ->
             cursor=ProactiveActionRuntime._cursor(projection),
         )
     assert model.calls == 0
-
-
 @pytest.mark.asyncio
 async def test_sqlite_production_composition_installs_proactive_budget_without_an_extra_ordinary_turn_call(
     tmp_path,
@@ -2612,19 +2309,14 @@ async def test_sqlite_production_composition_installs_proactive_budget_without_a
         assert account.limit == 1_000
     finally:
         ledger.close()
-
-
 @pytest.mark.asyncio
 async def test_production_proactive_lane_does_not_reauthor_after_timeout(
     tmp_path,
 ) -> None:  # type: ignore[no-untyped-def]
     class SetupChat(_NoExpectationChat):
         async def complete(self, messages, **kwargs):
-            # The interactive precondition is deliberately slower than the
-            # background ceiling. It must not inherit that lane's test budget.
             await asyncio.sleep(0.28)
             return await super().complete(messages, **kwargs)
-
     proactive = _SlowPrimaryThenSilentDraftModel(primary_delay_seconds=0.4)
     chat = _production_expression_wire(SetupChat())
     app = build_sqlite_world_v2_test_application(
@@ -2634,8 +2326,6 @@ async def test_production_proactive_lane_does_not_reauthor_after_timeout(
             companion_actor_ref="actor:companion",
             reply_target="user:primary",
             action_pump_owner="worker:actions",
-            # Proactive authorship now owns a separate ceiling, so the timeout
-            # under test belongs only to that lane; chat uses production defaults.
             background_turn_budget_policy=InteractiveTurnBudgetPolicy(
                 total_seconds=0.25,
                 hedge_after_seconds=0.02,
@@ -2680,18 +2370,14 @@ async def test_production_proactive_lane_does_not_reauthor_after_timeout(
             correlation_id="conversation:proactive-timeout-policy",
             reason="test_idle",
         )
-
         assert (await app.drain_background_once()).status == "opened"
         result = await app.drain_background_once()
-
         assert result.status == "failed_safe"
         assert proactive.calls == 1
         assert proactive.primary_cancelled is True
         assert proactive.second_call_started_after_primary_cancel is False
     finally:
         app.close()
-
-
 @pytest.mark.asyncio
 async def test_production_application_opens_one_grounded_spontaneous_contact_after_idle(
     tmp_path,
@@ -2772,8 +2458,6 @@ async def test_production_application_opens_one_grounded_spontaneous_contact_aft
         assert transport.bodies == ["好，你先忙。", "刚才那件事我又想了一下。"]
     finally:
         app.close()
-
-
 @pytest.mark.asyncio
 async def test_model_silence_is_reconsidered_in_the_next_cadence_epoch(tmp_path) -> None:
     proactive = _SequenceDraftModel(("silent", "now"))
@@ -2849,8 +2533,6 @@ async def test_model_silence_is_reconsidered_in_the_next_cadence_epoch(tmp_path)
         )
     finally:
         app.close()
-
-
 @pytest.mark.asyncio
 async def test_expired_quiet_gap_is_dropped_instead_of_ambient_backfill(
     tmp_path,
@@ -2905,8 +2587,6 @@ async def test_expired_quiet_gap_is_dropped_instead_of_ambient_backfill(
         assert proactive.calls == 0
     finally:
         app.close()
-
-
 @pytest.mark.asyncio
 async def test_technical_failures_retry_at_ten_thirty_then_capped_one_twenty_minutes() -> None:
     ledger, _model, _runtime_value, _turn = _runtime(choice="silent")
@@ -2917,7 +2597,6 @@ async def test_technical_failures_retry_at_ten_thirty_then_capped_one_twenty_min
         model=timed_out,
         owner="worker:proactive:retry-backoff",
     )
-
     assert (await runtime.drain_one()).status == "opened"
     assert (await runtime.drain_one()).status == "failed_safe"
     expected_delays = (600, 1_800, 7_200, 7_200)
@@ -2948,10 +2627,7 @@ async def test_technical_failures_retry_at_ten_thirty_then_capped_one_twenty_min
             opened,
         )
         assert (await runtime.drain_one()).status == "failed_safe"
-
     assert timed_out.calls == 5
-
-
 @pytest.mark.parametrize(
     ("attempted_model_version", "expected"),
     [
@@ -2973,8 +2649,6 @@ def test_only_exact_retired_binder_version_bypasses_backoff(
         )
         is expected
     )
-
-
 def test_proactive_retry_timer_tracks_newest_unresolved_consideration(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3005,9 +2679,7 @@ def test_proactive_retry_timer_tracks_newest_unresolved_consideration(
         "proactive_technical_retry_states",
         lambda _projection: (old, newest),
     )
-
     assert next_proactive_retry_due(SimpleNamespace()) == newest.next_retry_at
-
     monkeypatch.setattr(
         proactive_action_module,
         "proactive_technical_retry_states",
@@ -3017,8 +2689,6 @@ def test_proactive_retry_timer_tracks_newest_unresolved_consideration(
         ),
     )
     assert next_proactive_retry_due(SimpleNamespace()) is None
-
-
 @pytest.mark.asyncio
 async def test_technical_failure_retry_survives_sixty_four_attempts_and_runtime_restart() -> None:
     ledger, _model, _runtime_value, _turn = _runtime(
@@ -3032,7 +2702,6 @@ async def test_technical_failure_retry_survives_sixty_four_attempts_and_runtime_
         model=timed_out,
         owner="worker:proactive:retry-before-restart",
     )
-
     assert (await runtime.drain_one()).status == "opened"
     assert (await runtime.drain_one()).status == "failed_safe"
     for retry_ordinal in range(1, 65):
@@ -3056,7 +2725,6 @@ async def test_technical_failure_retry_survives_sixty_four_attempts_and_runtime_
         )
         assert (await runtime.drain_one()).status == "opened"
         assert (await runtime.drain_one()).status == "failed_safe"
-
     restarted, _ = _make_proactive_runtime(
         ledger=ledger,
         issuer=ledger._accepted_batch_issuer,  # noqa: SLF001
@@ -3064,11 +2732,9 @@ async def test_technical_failure_retry_survives_sixty_four_attempts_and_runtime_
         owner="worker:proactive:retry-after-restart",
     )
     waiting = await restarted.drain_one()
-
     assert waiting.status == "retry_wait"
     assert waiting.retry_ordinal == 65
     assert waiting.next_retry_at == ledger.project().logical_time + timedelta(minutes=120)
-
     current = ledger.project().logical_time
     assert current is not None
     assert waiting.next_retry_at is not None
@@ -3087,7 +2753,6 @@ async def test_technical_failure_retry_survives_sixty_four_attempts_and_runtime_
     assert (await restarted.drain_one()).status == "opened"
     assert (await restarted.drain_one()).status == "failed_safe"
     calls_after_retry = timed_out.calls
-
     restarted_again, _ = _make_proactive_runtime(
         ledger=ledger,
         issuer=ledger._accepted_batch_issuer,  # noqa: SLF001
@@ -3098,8 +2763,6 @@ async def test_technical_failure_retry_survives_sixty_four_attempts_and_runtime_
     assert next_wait.status == "retry_wait"
     assert next_wait.retry_ordinal == 66
     assert timed_out.calls == calls_after_retry
-
-
 @pytest.mark.asyncio
 async def test_invalid_proactive_source_after_claim_is_terminal_not_a_scheduler_crash() -> None:
     issuer = AcceptedLedgerBatchIssuer()
@@ -3122,28 +2785,22 @@ async def test_invalid_proactive_source_after_claim_is_terminal_not_a_scheduler_
         created_at=source.created_at,
         consideration_id="consideration:invalid-proactive-source",
     )
-
     class FixedInitiative:
         async def next_opportunity(self, _projection):  # type: ignore[no-untyped-def]
             return opportunity
-
     runtime, _turn = _make_proactive_runtime(
         ledger=ledger,
         issuer=issuer,
         model=_DraftModel("silent"),
         social_initiative=FixedInitiative(),
     )
-
     assert (await runtime.drain_one()).status == "opened"
     result = await runtime.drain_one()
-
     assert result.status == "failed_safe"
     assert result.reason_code == "proactive.source_binding_invalid"
     process = ledger.project().trigger_processes[-1]
     assert process.state == "terminal"
     assert process.runtime_outcome_ref == "proactive:source-binding-invalid"
-
-
 @pytest.mark.asyncio
 async def test_new_user_observation_keeps_an_unfinished_legacy_threads_retry() -> None:
     ledger, _model, _runtime_value, _turn = _runtime(choice="silent")
@@ -3200,26 +2857,20 @@ async def test_new_user_observation_keeps_an_unfinished_legacy_threads_retry() -
             at=observed_at,
         ),
     )
-
     result = await runtime.drain_one()
-
     assert result.status == "retry_wait"
     assert timed_out.calls == 1
     assert len(proactive_technical_retry_states(ledger.project())) == 1
     assert next_proactive_retry_due(ledger.project()) == current + timedelta(minutes=10)
-
-
 def test_proactive_retry_history_lookup_grows_linearly() -> None:
     class CountedEvents:
         def __init__(self, size):
             self.size = size
             self.reads = 0
-
         def __iter__(self):
             for index in range(self.size):
                 self.reads += 1
                 yield SimpleNamespace(event_id=f"event:{index}")
-
     reads = []
     for size in (16, 64):
         events = CountedEvents(size)
@@ -3237,12 +2888,9 @@ def test_proactive_retry_history_lookup_grows_linearly() -> None:
             completed_trigger_ids=tuple(p.trigger_id for p in processes),
             committed_world_event_refs=events, model_result_audits=(),
         )
-        # A claimed failure without its exact audit still grants no retry.
         assert proactive_technical_retry_states(projection) == ()
         reads.append(events.reads)
     assert reads[1] <= reads[0] * 5, reads
-
-
 @pytest.mark.asyncio
 async def test_proactive_retry_wait_does_not_starve_ready_background_cognition(
     tmp_path,
@@ -3293,13 +2941,10 @@ async def test_proactive_retry_wait_does_not_starve_ready_background_cognition(
             correlation_id="conversation:background-fairness",
             reason="test_idle",
         )
-
         assert (await app.drain_background_once()).status == "opened"
         assert (await app.drain_background_once()).status == "failed_safe"
         retry_due = first_due + timedelta(minutes=10)
-
         background = await app.drain_background_once()
-
         assert background is not None
         assert background.status == "processed"
         assert background.work_status == "accepted"
@@ -3311,8 +2956,6 @@ async def test_proactive_retry_wait_does_not_starve_ready_background_cognition(
         assert any(fact.values.predicate_code == "preference.likes" for fact in projection.facts)
     finally:
         app.close()
-
-
 @pytest.mark.asyncio
 async def test_new_cadence_epoch_cannot_bypass_a_social_technical_backoff(
     tmp_path,
@@ -3384,8 +3027,6 @@ async def test_new_cadence_epoch_cannot_bypass_a_social_technical_backoff(
         assert health["initiative_retry_ordinal"] == 1
         assert health["initiative_last_failure_code"] == ("authored_subcall_timeout")
         waiting = await app.drain_background_once()
-        # A future retry remains visible in health/timer projections, but is
-        # not reported as work performed by this background pass.
         assert waiting is None
         assert timed_out.calls == 1
         await app.tick(
@@ -3422,9 +3063,7 @@ async def test_new_cadence_epoch_cannot_bypass_a_social_technical_backoff(
         )
         assert (await app.drain_background_once()).status == "opened"
         assert (await app.drain_background_once()).status == "failed_safe"
-
         repeated_failure = await app.world_health_diagnostics()
-
         assert repeated_failure["initiative_consecutive_technical_failures"] == 3
         assert repeated_failure["initiative_warning"] is True
         assert repeated_failure["initiative_warning_reasons"] == [
@@ -3433,8 +3072,6 @@ async def test_new_cadence_epoch_cannot_bypass_a_social_technical_backoff(
         ]
     finally:
         app.close()
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("semantic_draft", "expected_status", "expected_outcome", "expected_decision"),
@@ -3502,7 +3139,6 @@ async def test_newer_semantic_consideration_does_not_settle_another_threads_retr
         failed_at = app._ledger.project().logical_time  # noqa: SLF001
         assert failed_at is not None
         retry_due = failed_at + timedelta(minutes=10)
-
         _seed_due_thread(
             app._ledger,  # noqa: SLF001
             thread_key="2",
@@ -3519,9 +3155,6 @@ async def test_newer_semantic_consideration_does_not_settle_another_threads_retr
         )
         assert len({item.trigger_ref for item in proactive_processes}) == 2
         assert str(proactive_processes[-1].runtime_outcome_ref).startswith(expected_outcome)
-        # Simulate reverse completion without changing process-open order:
-        # the later-opened consideration completes first, then the
-        # earlier-opened attempt records its technical failure.
         failed_trigger_id = proactive_processes[0].trigger_id
         successful_trigger_id = proactive_processes[-1].trigger_id
         reverse_completion = projection.model_copy(
@@ -3543,9 +3176,7 @@ async def test_newer_semantic_consideration_does_not_settle_another_threads_retr
         replayed = app._ledger.rebuild()  # noqa: SLF001 - verify immutable completion order
         assert len(proactive_technical_retry_states(replayed)) == 1
         assert next_proactive_retry_due(replayed) == retry_due
-
         health = await app.world_health_diagnostics()
-
         assert health["initiative_next_consideration_at"] == retry_due.isoformat()
         assert health["initiative_consecutive_technical_failures"] == 1
         assert health["initiative_retry_ordinal"] == 1
@@ -3568,8 +3199,6 @@ async def test_newer_semantic_consideration_does_not_settle_another_threads_retr
         assert processes[-1].source_evidence_ref == proactive_processes[0].source_evidence_ref
     finally:
         app.close()
-
-
 @pytest.mark.asyncio
 async def test_proactive_health_keeps_a_24_hour_failure_visible_after_a_newer_success(
     tmp_path,
@@ -3607,7 +3236,6 @@ async def test_proactive_health_keeps_a_24_hour_failure_visible_after_a_newer_su
         assert (await interior._drain_proactive_once()).status == "failed_safe"  # noqa: SLF001
         current_time = app._ledger.project().logical_time  # noqa: SLF001
         assert current_time is not None
-
         _seed_due_thread(
             app._ledger,  # noqa: SLF001
             thread_key="newer",
@@ -3617,10 +3245,8 @@ async def test_proactive_health_keeps_a_24_hour_failure_visible_after_a_newer_su
         assert (await interior._drain_proactive_once()).status == "opened"  # noqa: SLF001
         assert (await interior._drain_proactive_once()).status == "authorized"  # noqa: SLF001
         assert (await app.drain_actions_once()).status == "settled"
-
         health = await app.world_health_diagnostics()
         reliability = health["initiative_reliability_24h"]
-
         assert reliability == {
             "window_hours": 24,
             "as_of": current_time.isoformat(),
@@ -3652,8 +3278,6 @@ async def test_proactive_health_keeps_a_24_hour_failure_visible_after_a_newer_su
         assert "technical_failures_24h" in health["initiative_warning_reasons"]
     finally:
         app.close()
-
-
 @pytest.mark.asyncio
 async def test_same_consideration_does_not_open_a_second_role_author(
     tmp_path,
@@ -3689,10 +3313,8 @@ async def test_same_consideration_does_not_open_a_second_role_author(
         assert (await interior._drain_proactive_once()).status == "opened"  # noqa: SLF001
         assert (await interior._drain_proactive_once()).status == "failed_safe"  # noqa: SLF001
         assert proactive.calls == 2
-
         health = await app.world_health_diagnostics()
         reliability = health["initiative_reliability_24h"]
-
         assert reliability["attempt_count"] == 1
         assert reliability["consideration_count"] == 1
         assert reliability["technical_failure_attempt_count"] == 1
@@ -3706,8 +3328,6 @@ async def test_same_consideration_does_not_open_a_second_role_author(
         assert health["initiative_warning"] is True
     finally:
         app.close()
-
-
 @pytest.mark.asyncio
 async def test_delivered_response_expectation_does_not_open_a_proactive_lane(
     tmp_path,
@@ -3762,8 +3382,6 @@ async def test_delivered_response_expectation_does_not_open_a_proactive_lane(
         assert transport.bodies == ["你忙完跟我说一声呀。"]
     finally:
         app.close()
-
-
 @pytest.mark.asyncio
 async def test_real_qq_provider_expectation_remains_advisory_only(
     tmp_path,
@@ -3822,8 +3440,6 @@ async def test_real_qq_provider_expectation_remains_advisory_only(
         assert proactive.calls == 0
     finally:
         app.close()
-
-
 @pytest.mark.asyncio
 async def test_failed_qq_send_never_opens_a_response_gap(tmp_path) -> None:  # type: ignore[no-untyped-def]
     proactive = _DraftModel("silent")
@@ -3879,8 +3495,6 @@ async def test_failed_qq_send_never_opens_a_response_gap(tmp_path) -> None:  # t
         assert proactive.calls == 0
     finally:
         app.close()
-
-
 @pytest.mark.asyncio
 async def test_unknown_qq_send_never_opens_a_response_gap(tmp_path) -> None:  # type: ignore[no-untyped-def]
     proactive = _DraftModel("silent")
@@ -3937,8 +3551,6 @@ async def test_unknown_qq_send_never_opens_a_response_gap(tmp_path) -> None:  # 
         assert proactive.calls == 0
     finally:
         app.close()
-
-
 @pytest.mark.asyncio
 async def test_persisted_qq_provider_expectation_does_not_reopen_after_restart(
     tmp_path,
@@ -3983,7 +3595,6 @@ async def test_persisted_qq_provider_expectation_does_not_reopen_after_restart(
         assert (await first.drain_actions_once()).status == "settled"
     finally:
         first.close()
-
     restarted_proactive = _DraftModel("silent")
     restarted = build_sqlite_world_v2_test_application(
         path=path,
@@ -4017,8 +3628,6 @@ async def test_persisted_qq_provider_expectation_does_not_reopen_after_restart(
         assert restarted_proactive.calls == 0
     finally:
         restarted.close()
-
-
 @pytest.mark.asyncio
 async def test_production_application_does_not_infer_response_gap_from_message_text(
     tmp_path,
@@ -4071,8 +3680,6 @@ async def test_production_application_does_not_infer_response_gap_from_message_t
         assert proactive.calls == 0
     finally:
         app.close()
-
-
 @pytest.mark.asyncio
 async def test_failed_spontaneous_delivery_is_settled_once_and_not_resent(
     tmp_path,
@@ -4139,12 +3746,9 @@ async def test_failed_spontaneous_delivery_is_settled_once_and_not_resent(
         assert proactive_actions[0].state == "failed"
     finally:
         ledger.close()
-
-
 @pytest.mark.asyncio
 async def test_proactive_runtime_authorizes_napcat_sticker_beat_through_proactive_turn() -> None:
     from companion_daemon.world_v2.expression_draft import qq_expression_capabilities
-
     ledger, _model, _runtime_value, _turn = _runtime(choice="silent")
     draft = _proactive_draft("突然想到你。")
     draft["beats"] = [
@@ -4159,17 +3763,13 @@ async def test_proactive_runtime_authorizes_napcat_sticker_beat_through_proactiv
         owner="worker:proactive:napcat-sticker",
         expression_capabilities=qq_expression_capabilities("napcat"),
     )
-
     assert (await runtime.drain_one()).status == "opened"
     result = await runtime.drain_one()
-
     assert result.status == "authorized"
     assert [action.kind for action in ledger.project().actions] == [
         "proactive_message",
         "sticker",
     ]
-
-
 @pytest.mark.asyncio
 async def test_proactive_declared_display_authorizes_now_skips_silent_and_withdraws() -> None:
     from companion_daemon.world_v2.declared_display_contract import (
@@ -4179,19 +3779,15 @@ async def test_proactive_declared_display_authorizes_now_skips_silent_and_withdr
     from companion_daemon.world_v2.media_conversation_window import (
         _has_active_media_request_or_display,
     )
-
     class _DeclaredDisplayProactiveModel(_DraftModel):
         def __init__(self, choice: str, *, declared_display: str | None) -> None:
             super().__init__(choice)
             self.declared_display = declared_display
-
         async def complete(self, messages, *, temperature: float = 0.8):  # type: ignore[no-untyped-def]
             payload = json.loads(await super().complete(messages, temperature=temperature))
             if self.declared_display is not None:
                 payload["declared_display"] = self.declared_display
             return json.dumps(payload, ensure_ascii=False)
-
-    # 1. Silent proactive turn must NEVER land DeclaredDisplayRecorded.
     silent_issuer = AcceptedLedgerBatchIssuer()
     silent_ledger = WorldLedger.in_memory(world_id=WORLD, accepted_batch_issuer=silent_issuer)
     _commit(silent_ledger, _event("event:world:start", "WorldStarted", {}))
@@ -4223,9 +3819,6 @@ async def test_proactive_declared_display_authorizes_now_skips_silent_and_withdr
         for ref in silent_ledger.project().committed_world_event_refs
         if ref.event_type in {DECLARED_DISPLAY_RECORDED, DECLARED_DISPLAY_WITHDRAWN}
     ] == []
-
-    # 2. Visible proactive turn ("now") lands DeclaredDisplayRecorded from ActionAuthorized,
-    #    activating the recipient-bound adult media window; a later "withdraw" withdraws it.
     issuer = AcceptedLedgerBatchIssuer()
     ledger = WorldLedger.in_memory(world_id=WORLD, accepted_batch_issuer=issuer)
     _commit(ledger, _event("event:world:start", "WorldStarted", {}))
@@ -4250,7 +3843,6 @@ async def test_proactive_declared_display_authorizes_now_skips_silent_and_withdr
     assert (await runtime.drain_one()).status == "opened"
     first_result = await runtime.drain_one()
     assert first_result.status == "authorized"
-
     projection = ledger.project()
     recorded_refs = [
         ref
@@ -4264,12 +3856,9 @@ async def test_proactive_declared_display_authorizes_now_skips_silent_and_withdr
     assert display_payload["source_event_type"] == "ActionAuthorized"
     assert display_payload["recipient_ref"] == "user:primary"
     assert display_payload["media_intent"] == "explicit_adult"
-
     assert _has_active_media_request_or_display(
         projection, logical_time=projection.logical_time, ledger=ledger
     ) == (False, True)
-
-    # Follow up with a second due proactive turn that withdraws display intent.
     assert projection.logical_time is not None
     later = projection.logical_time + timedelta(minutes=5)
     _commit(
@@ -4295,7 +3884,6 @@ async def test_proactive_declared_display_authorizes_now_skips_silent_and_withdr
     assert (await runtime.drain_one()).status == "opened"
     second_result = await runtime.drain_one()
     assert second_result.status == "authorized"
-
     projection_after = ledger.project()
     withdrawn_refs = [
         ref
@@ -4307,7 +3895,6 @@ async def test_proactive_declared_display_authorizes_now_skips_silent_and_withdr
     assert located_withdraw is not None
     assert located_withdraw[0].payload()["source_event_type"] == "ActionAuthorized"
     assert located_withdraw[0].payload()["recipient_ref"] == "user:primary"
-
     assert _has_active_media_request_or_display(
         projection_after, logical_time=later, ledger=ledger
     ) == (False, False)

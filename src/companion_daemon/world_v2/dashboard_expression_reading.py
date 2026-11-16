@@ -1,8 +1,5 @@
-"""Read accepted, delivered text only; never decode opaque payloads or drafts."""
 from dataclasses import dataclass
 from datetime import datetime
-
-
 @dataclass(frozen=True)
 class DashboardExpressionReading:
     status: str
@@ -11,8 +8,6 @@ class DashboardExpressionReading:
     beat_count: int = 0
     delivered_count: int = 0
     shown_count: int = 0
-
-
 def read_dashboard_expression(projection, plan):
     manifests = [m for m in projection.expression_plan_manifests
                  if m.plan_id == plan.plan_id and m.acceptance_id == plan.acceptance_id
@@ -47,8 +42,6 @@ def read_dashboard_expression(projection, plan):
               else 'not_delivered' if not delivered else 'not_displayable')
     return DashboardExpressionReading(status, '\n'.join(texts) or None, event.logical_time,
                                       len(manifest.beats), delivered, len(texts))
-
-
 def expectation_display_status(projection, manifest):
     expectation = manifest.response_expectation
     matching = [a for a in projection.response_expectation_assessments
@@ -59,8 +52,6 @@ def expectation_display_status(projection, manifest):
         return latest.status
     window = window_display_status(projection.logical_time, expectation)
     return latest.status if latest is not None and window == 'open' else window
-
-
 def window_display_status(logical_time, window):
     if logical_time is None:
         return 'unknown'

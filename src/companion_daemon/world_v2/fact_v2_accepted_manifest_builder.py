@@ -1,19 +1,9 @@
-"""ManifestBuilder for the first production Fact-v2 accepted-effect vertical.
-
-It consumes only an opaque revalidated production-plan handle.  The builder
-derives canonical manifest/effect/bundle DTOs and stores them behind another
-opaque handle; it neither materializes a ``WorldEvent`` nor owns a ledger.
-"""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 import hashlib
 import json
 from weakref import WeakKeyDictionary
-
 from pydantic import Field, model_validator
-
 from .accepted_effect_contracts import (
     EFFECT_AUTHORITY_VERSION,
     AcceptanceAuthorizedEffectV3,
@@ -40,31 +30,20 @@ from .proposal_envelope_v2 import (
     validate_fact_commit_proposal_v2,
 )
 from .schema_core import FrozenModel
-
-
 FACT_V2_ACCEPTED_EVENT_TYPE = "FactCommittedV2"
-
-
 class FactV2AcceptedManifestBuilderError(ValueError):
     """Stable failure at the Fact-v2 ManifestBuilder boundary."""
-
-
 def _canonical_json(value: object) -> str:
     return json.dumps(
         value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")
     )
-
-
 class FactV2ProductionAcceptedBundle(FrozenModel):
-    """Inspectable canonical bundle value; it has no event/write operation."""
-
     plan: FactV2ProductionExecutionPlan
     manifest: AcceptanceManifestV3
     effect_event_id: str = Field(min_length=1, max_length=512)
     effect_idempotency_key: str = Field(min_length=1, max_length=512)
     ordered_effect_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     bundle_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
-
     @model_validator(mode="after")
     def bundle_binds_its_exact_manifest_and_effect(self) -> FactV2ProductionAcceptedBundle:
         if len(self.manifest.authorized_effects) != 1:
@@ -85,35 +64,21 @@ class FactV2ProductionAcceptedBundle(FrozenModel):
         ):
             raise ValueError("Fact v2 bundle digest is not canonical")
         return self
-
-
 class FactV2ProductionAcceptedBundleHandle:
-    """Opaque ManifestBuilder-issued capability for the future recorder."""
-
     __slots__ = ("__weakref__",)
-
     def __reduce__(self) -> object:
         raise TypeError("Fact v2 accepted bundle handles cannot be serialized")
-
     def __copy__(self) -> object:
         raise TypeError("Fact v2 accepted bundle handles cannot be copied")
-
     def __deepcopy__(self, memo: object) -> object:
         del memo
         raise TypeError("Fact v2 accepted bundle handles cannot be copied")
-
-
 @dataclass(frozen=True, slots=True)
 class _BundleMaterial:
     plan_handle: FactV2ProductionExecutionPlanHandle
     bundle: FactV2ProductionAcceptedBundle
-
-
 class FactV2AcceptedManifestBuilder:
-    """Rebuild canonical Fact-v2 accepted bundles from production plans only."""
-
     __slots__ = ("__plan_issuer", "__handles")
-
     def __init__(self, *, plan_issuer: FactV2ProductionPlanIssuer) -> None:
         if type(plan_issuer) is not FactV2ProductionPlanIssuer:
             raise TypeError("Fact v2 ManifestBuilder requires the exact plan issuer")
@@ -121,7 +86,6 @@ class FactV2AcceptedManifestBuilder:
         self.__handles: WeakKeyDictionary[
             FactV2ProductionAcceptedBundleHandle, _BundleMaterial
         ] = WeakKeyDictionary()
-
     def build(
         self, *, plan_handle: FactV2ProductionExecutionPlanHandle
     ) -> FactV2ProductionAcceptedBundleHandle:
@@ -133,12 +97,10 @@ class FactV2AcceptedManifestBuilder:
         handle = FactV2ProductionAcceptedBundleHandle()
         self.__handles[handle] = _BundleMaterial(plan_handle=plan_handle, bundle=bundle)
         return handle
-
     def inspect(
         self, *, handle: FactV2ProductionAcceptedBundleHandle
     ) -> FactV2ProductionAcceptedBundle:
         return self.__material(handle).bundle.model_copy(deep=True)
-
     def revalidate(
         self, *, handle: FactV2ProductionAcceptedBundleHandle
     ) -> FactV2ProductionAcceptedBundle:
@@ -153,10 +115,8 @@ class FactV2AcceptedManifestBuilder:
                 "Fact v2 bundle no longer matches its production plan"
             )
         return rebuilt.model_copy(deep=True)
-
     def owns(self, value: object) -> bool:
         return type(value) is FactV2ProductionAcceptedBundleHandle and value in self.__handles
-
     def __material(self, handle: FactV2ProductionAcceptedBundleHandle) -> _BundleMaterial:
         if type(handle) is not FactV2ProductionAcceptedBundleHandle:
             raise FactV2AcceptedManifestBuilderError("Fact v2 bundle handle belongs to another builder")
@@ -164,8 +124,6 @@ class FactV2AcceptedManifestBuilder:
         if material is None:
             raise FactV2AcceptedManifestBuilderError("Fact v2 bundle handle belongs to another builder")
         return material
-
-
 def _derive_bundle(plan: FactV2ProductionExecutionPlan) -> FactV2ProductionAcceptedBundle:
     if type(plan) is not FactV2ProductionExecutionPlan:
         raise FactV2AcceptedManifestBuilderError("Fact v2 bundle plan must use its exact contract")
@@ -256,8 +214,6 @@ def _derive_bundle(plan: FactV2ProductionExecutionPlan) -> FactV2ProductionAccep
             plan=plan, manifest=manifest, ordered_effect_digest=ordered_effect_digest
         ),
     )
-
-
 def _proposal_from_audit(plan: FactV2ProductionExecutionPlan) -> FactCommitProposalEnvelopeV2:
     audit = plan.proposal_audit
     try:
@@ -276,8 +232,6 @@ def _proposal_from_audit(plan: FactV2ProductionExecutionPlan) -> FactCommitPropo
     ):
         raise FactV2AcceptedManifestBuilderError("Fact v2 proposal audit binding is not exact")
     return proposal
-
-
 def _effect_event_id(
     *,
     plan: FactV2ProductionExecutionPlan,
@@ -302,8 +256,6 @@ def _effect_event_id(
         ).encode("utf-8")
     ).hexdigest()
     return f"event:accepted-effect-v3:{digest}"
-
-
 def _effect_idempotency(*, plan: FactV2ProductionExecutionPlan) -> str:
     payload: FactCommitMaterializedPayloadV2 = plan.payload
     identity = domain_idempotency_key(
@@ -314,16 +266,12 @@ def _effect_idempotency(*, plan: FactV2ProductionExecutionPlan) -> str:
     if identity is None:
         raise FactV2AcceptedManifestBuilderError("Fact v2 event has no domain identity")
     return identity
-
-
 def _ordered_effect_digest(manifest: AcceptanceManifestV3) -> str:
     return hashlib.sha256(
         _canonical_json(
             tuple(effect.model_dump(mode="json") for effect in manifest.authorized_effects)
         ).encode("utf-8")
     ).hexdigest()
-
-
 def _bundle_digest(
     *,
     plan: FactV2ProductionExecutionPlan,
@@ -344,8 +292,6 @@ def _bundle_digest(
             }
         ).encode("utf-8")
     ).hexdigest()
-
-
 __all__ = [
     "FACT_V2_ACCEPTED_EVENT_TYPE",
     "FactV2AcceptedManifestBuilder",

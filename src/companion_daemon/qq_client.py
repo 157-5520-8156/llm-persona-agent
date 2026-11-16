@@ -3,16 +3,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
 from typing import Any
-
 import httpx
-
-
 @dataclass
 class QQAccessToken:
     value: str
     expires_at: float
-
-
 class QQOfficialClient:
     def __init__(
         self,
@@ -29,7 +24,6 @@ class QQOfficialClient:
         self.token_url = token_url
         self.transport = transport
         self._token: QQAccessToken | None = None
-
     async def send_c2c_text(
         self,
         openid: str,
@@ -47,7 +41,6 @@ class QQOfficialClient:
         if is_wakeup is not None:
             payload["is_wakeup"] = is_wakeup
         return await self._post(f"/v2/users/{openid}/messages", payload)
-
     async def send_group_text(
         self,
         group_openid: str,
@@ -62,7 +55,6 @@ class QQOfficialClient:
         if event_id:
             payload["event_id"] = event_id
         return await self._post(f"/v2/groups/{group_openid}/messages", payload)
-
     async def upload_c2c_file_data(
         self,
         openid: str,
@@ -77,7 +69,6 @@ class QQOfficialClient:
             "srv_send_msg": srv_send_msg,
         }
         return await self._post(f"/v2/users/{openid}/files", payload)
-
     async def upload_group_file_data(
         self,
         group_openid: str,
@@ -92,7 +83,6 @@ class QQOfficialClient:
             "srv_send_msg": srv_send_msg,
         }
         return await self._post(f"/v2/groups/{group_openid}/files", payload)
-
     async def send_c2c_media(
         self,
         openid: str,
@@ -113,7 +103,6 @@ class QQOfficialClient:
         if is_wakeup is not None:
             payload["is_wakeup"] = is_wakeup
         return await self._post(f"/v2/users/{openid}/messages", payload)
-
     async def send_group_media(
         self,
         group_openid: str,
@@ -131,7 +120,6 @@ class QQOfficialClient:
         if event_id:
             payload["event_id"] = event_id
         return await self._post(f"/v2/groups/{group_openid}/messages", payload)
-
     async def send_c2c_local_image(
         self,
         openid: str,
@@ -159,7 +147,6 @@ class QQOfficialClient:
             event_id=event_id,
             is_wakeup=is_wakeup,
         )
-
     async def send_group_local_image(
         self,
         group_openid: str,
@@ -185,7 +172,6 @@ class QQOfficialClient:
             msg_id=msg_id,
             event_id=event_id,
         )
-
     async def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
         token = await self._access_token()
         async with httpx.AsyncClient(transport=self.transport, timeout=10, trust_env=False) as client:
@@ -196,7 +182,6 @@ class QQOfficialClient:
             )
             response.raise_for_status()
             return response.json()
-
     async def _access_token(self) -> str:
         if self._token and self._token.expires_at - monotonic() > 60:
             return self._token.value

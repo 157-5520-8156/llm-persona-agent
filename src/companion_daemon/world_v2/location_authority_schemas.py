@@ -1,38 +1,25 @@
-"""Immutable value objects for the `.16.0` LocationAuthority pure seam."""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
 import unicodedata
 from typing import Annotated, Literal
-
 from pydantic import Field, field_validator, model_validator
-
 from .goal_situation_schemas import DomainOperatorAuthorityBinding
 from .location_authority_contract import location_event_for_operation
 from .schema_core import EvidenceRef, FrozenModel, PrivacyClass
-
-
 SceneVisibility = Literal["private", "shareable", "public"]
-
-
 class V2LocationValues(FrozenModel):
     location_ref: str = Field(min_length=1)
     zone_ref: str | None = Field(default=None, min_length=1)
     scene_visibility: SceneVisibility
     privacy_class: PrivacyClass
     since: datetime
-
-
 class V2LocationOrigin(FrozenModel):
     change_id: str = Field(min_length=1)
     transition_id: str = Field(min_length=1)
     policy_refs: tuple[str, ...] = Field(min_length=1)
     accepted_event_ref: str = Field(min_length=1)
-
-
 def v2_location_semantic_fingerprint(
     *, actor_ref: str, values: V2LocationValues, policy_refs: tuple[str, ...]
 ) -> str:
@@ -47,8 +34,6 @@ def v2_location_semantic_fingerprint(
             separators=(",", ":"),
         ).encode()
     ).hexdigest()
-
-
 class V2LocationProjection(FrozenModel):
     actor_ref: str = Field(min_length=1)
     entity_revision: int = Field(ge=1)
@@ -56,12 +41,9 @@ class V2LocationProjection(FrozenModel):
     values: V2LocationValues
     origin: V2LocationOrigin
     updated_at: datetime
-
-
 class LocationCorrectionRationale(FrozenModel):
     text: str = Field(min_length=1, max_length=512)
     privacy_class: PrivacyClass
-
     @field_validator("text")
     @classmethod
     def text_is_canonical(cls, value: str) -> str:
@@ -72,8 +54,6 @@ class LocationCorrectionRationale(FrozenModel):
         ):
             raise ValueError("location correction rationale must be trimmed NFC text")
         return value
-
-
 class LocationOperatorCorrectionBasis(FrozenModel):
     basis_kind: Literal["location_operator_correction"] = "location_operator_correction"
     correction_class: Literal[
@@ -83,8 +63,6 @@ class LocationOperatorCorrectionBasis(FrozenModel):
         "privacy_classification_error",
     ]
     privacy_class: PrivacyClass
-
-
 class LocationCompensationCauseAuthority(FrozenModel):
     kind: Literal["location_compensation"] = "location_compensation"
     target_transition_id: str = Field(min_length=1)
@@ -96,14 +74,10 @@ class LocationCompensationCauseAuthority(FrozenModel):
     correction_basis: LocationOperatorCorrectionBasis
     correction_rationale: LocationCorrectionRationale
     operator_authority: DomainOperatorAuthorityBinding
-
-
 LocationCauseAuthority = Annotated[
     DomainOperatorAuthorityBinding | LocationCompensationCauseAuthority,
     Field(discriminator="kind"),
 ]
-
-
 class V2LocationTransitionProjection(FrozenModel):
     transition_id: str = Field(min_length=1)
     actor_ref: str = Field(min_length=1)
@@ -119,12 +93,9 @@ class V2LocationTransitionProjection(FrozenModel):
     accepted_at: datetime
     cause_authority: LocationCauseAuthority
     compensates_transition_id: str | None = None
-
-
 class V2LocationProposedMutation(FrozenModel):
     event_type: Literal["V2LocationChanged", "V2LocationChangeCompensated"]
     payload_json: str = Field(min_length=2)
-
     @model_validator(mode="after")
     def payload_is_canonical_json_object(self) -> V2LocationProposedMutation:
         decoded = json.loads(self.payload_json)
@@ -134,8 +105,6 @@ class V2LocationProposedMutation(FrozenModel):
         if self.payload_json != canonical:
             raise ValueError("location proposed mutation JSON must be canonical")
         return self
-
-
 class V2LocationProposalProjection(FrozenModel):
     proposal_id: str = Field(min_length=1)
     proposal_kind: Literal["v2_location_transition"] = "v2_location_transition"
@@ -152,7 +121,6 @@ class V2LocationProposalProjection(FrozenModel):
     evidence_refs: tuple[EvidenceRef, ...] = ()
     policy_refs: tuple[str, ...] = Field(min_length=1)
     proposed_mutation: V2LocationProposedMutation
-
     @model_validator(mode="after")
     def transition_matches_event_and_payload(self) -> V2LocationProposalProjection:
         expected = location_event_for_operation(self.transition_kind)
@@ -170,8 +138,6 @@ class V2LocationProposalProjection(FrozenModel):
         if any(decoded.get(key) != value for key, value in expected_fields.items()):
             raise ValueError("location proposal envelope does not match proposed mutation")
         return self
-
-
 def validate_v2_location_authority_state(
     locations: tuple[V2LocationProjection, ...],
     transitions: tuple[V2LocationTransitionProjection, ...],
@@ -183,8 +149,6 @@ def validate_v2_location_authority_state(
     committed_events: tuple[object, ...] = (),
     logical_time: datetime | None = None,
 ) -> None:
-    """Validate a rebuilt Location projection without trusting reducer history."""
-
     actor_refs = tuple(item.actor_ref for item in locations)
     if len(actor_refs) != len(set(actor_refs)):
         raise ValueError("Location heads must contain at most one head per actor")
@@ -198,7 +162,6 @@ def validate_v2_location_authority_state(
     ):
         if len(values) != len(set(values)):
             raise ValueError(f"Location {label} must be globally unique")
-
     by_actor: dict[str, list[V2LocationTransitionProjection]] = {}
     for transition in transitions:
         by_actor.setdefault(transition.actor_ref, []).append(transition)
@@ -408,7 +371,6 @@ def validate_v2_location_authority_state(
                 or getattr(authority, "policy_version", None)
                 != "actor-authority-policy.2"
                 or getattr(authority, "policy_digest", None)
-                # ACTOR_AUTHORITY_V2_POLICY_DIGEST after the 2026-07-20 production-2 root rotation.
                 != "a4648e30df25bbb3b8a709ceb579ab5ea8cc2f292bfc1a5fbc02e3e34cbdf19f"
                 or getattr(authority, "policy_digest", None)
                 != operator.authority_policy_digest
@@ -458,7 +420,6 @@ def validate_v2_location_authority_state(
             or head.updated_at != latest.accepted_at
         ):
             raise ValueError("Location head must exactly match its latest transition")
-
     if len(proposal_ids) != len(set(proposal_ids)):
         raise ValueError("Location proposal ids must be globally unique")
     actual_ids = tuple(item.proposal_id for item in proposals)
@@ -472,7 +433,6 @@ def validate_v2_location_authority_state(
         V2_LOCATION_POLICY_REFS,
         V2_LOCATION_POLICY_VERSION,
     )
-
     for proposal in proposals:
         payload = V2LocationChangedPayload.model_validate_json(
             proposal.proposed_mutation.payload_json
@@ -681,7 +641,6 @@ def validate_v2_location_authority_state(
             or getattr(authority, "policy_version", None)
             != "actor-authority-policy.2"
             or getattr(authority, "policy_digest", None)
-            # ACTOR_AUTHORITY_V2_POLICY_DIGEST after the 2026-07-20 production-2 root rotation.
             != "a4648e30df25bbb3b8a709ceb579ab5ea8cc2f292bfc1a5fbc02e3e34cbdf19f"
             or getattr(authority, "policy_digest", None)
             != operator.authority_policy_digest

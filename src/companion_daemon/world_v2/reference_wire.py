@@ -1,96 +1,20 @@
-"""Lossless presentation of repeated opaque identifiers, with exact decoding.
-
-No facts, permissions or choices are selected here. Full identifiers appear
-once in the request dictionary; outputs may use them or their exact aliases.
-The dictionary belongs to the pinned request, never to a model response.
-"""
 from collections import Counter
 from copy import deepcopy
 import hashlib
 import json
 import re
-
 CONTRACT = "opaque-reference-wire.1"
 HOST_CONTRACT = "opaque-reference-wire.2"
 ORDINAL_CONTRACT = "opaque-reference-wire.3"
 BINDINGS_CONTRACT = "opaque-reference-bindings.2"
 FIELD = "reference_dictionary"
 _HASH = re.compile(r"[0-9a-f]{32}")
-
-
 def _wire(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-
-
 def _opaque(value):
     return (isinstance(value, str) and 64 <= len(value) <= 4096
             and value.isascii() and not any(c.isspace() for c in value)
             and _HASH.search(value) is not None)
-
-
-def pack_reference_view(value: dict) -> dict:
-    if FIELD in value:
-        raise ValueError("reference dictionary field already belongs to the input")
-    counts = Counter()
-    literals = []
-
-    def collect(node):
-        if isinstance(node, str):
-            literals.append(node)
-            if _opaque(node):
-                counts[node] += 1
-        elif isinstance(node, dict):
-            literals.extend(node)
-            for child in node.values():
-                collect(child)
-        elif isinstance(node, list):
-            for child in node:
-                collect(child)
-
-    collect(value)
-    prefix = "@r:"
-    while any(prefix in literal for literal in literals):
-        prefix = "@" + prefix
-    forward = {}
-    entries = {}
-    for original, count in counts.items():
-        if count < 2:
-            continue
-        digest = hashlib.sha256(original.encode()).hexdigest()
-        width = 8
-        alias = prefix + digest[:width]
-        while alias in entries and entries[alias] != original:
-            if width == 64:
-                raise ValueError("reference digest collision")
-            width += 4
-            alias = prefix + digest[:width]
-        forward[original] = alias
-        entries[alias] = original
-    if not entries or len(entries) > 8192:
-        return deepcopy(value)
-
-    def replace(node):
-        if isinstance(node, str):
-            return forward.get(node, node)
-        if isinstance(node, dict):
-            return {key: replace(child) for key, child in node.items()}
-        if isinstance(node, list):
-            return [replace(child) for child in node]
-        return node
-
-    packed = {**replace(value), FIELD: {
-        "contract": CONTRACT, "prefix": prefix, "entries": entries,
-        "instruction": "Each @r-style token is the exact full identifier in entries. "
-        "It grants no authority. In JSON reference fields you may copy either the "
-        "token or the full identifier; keep human-readable prose free of tokens.",
-    }}
-    if len(_wire(packed).encode()) >= len(_wire(value).encode()):
-        return deepcopy(value)
-    if expand_reference_view(packed) != value:
-        raise ValueError("reference presentation changed its original value")
-    return packed
-
-
 def expand_reference_values(value, dictionary):
     if dictionary is None:
         return deepcopy(value)
@@ -112,7 +36,6 @@ def expand_reference_values(value, dictionary):
         if not ordinal and (len(suffix) not in range(8, 65, 4) or hashlib.sha256(original.encode()).hexdigest()[:len(suffix)] != suffix):
             raise ValueError("reference alias does not bind its exact identifier")
         originals.add(original)
-
     def expand(node, path=()):
         if isinstance(node, str) and prefix in node:
             if node not in entries:
@@ -124,15 +47,10 @@ def expand_reference_values(value, dictionary):
         if isinstance(node, list):
             return [expand(child, (*path, str(index))) for index, child in enumerate(node)]
         return deepcopy(node)
-
     return expand(value)
-
-
 def reference_bindings_hash(dictionary):
     return hashlib.sha256(json.dumps(dictionary, ensure_ascii=False, sort_keys=True,
                                      separators=(",", ":")).encode()).hexdigest()
-
-
 def _reference_field(key):
     return key in {
         "ref",
@@ -144,18 +62,12 @@ def _reference_field(key):
     } or key.endswith(
         ("_ref", "_refs", "_id", "_ids")
     )
-
-
 def _reference_map_parent(path):
     return bool(path) and path[-1] in {"token_map", "source_ref_aliases", "source_refs_by_scope"}
-
-
 _HOST_IDENTITY_PATHS = frozenset({
     ("capability_manifest", "payload_hash"),
     ("inner_life_snapshot", "snapshot_hash"),
 })
-
-
 def _typed_rows(node, key, value):
     columns = node.get("columns")
     if (key not in {"rows", "stable_rows", "volatile_last_row"}
@@ -168,20 +80,11 @@ def _typed_rows(node, key, value):
     if not isinstance(rows, list) or any(not isinstance(row, list) or len(row) != len(columns) for row in rows):
         return None
     return columns, rows, single
-
-
 def prepare_reference_view(value):
-    """Return provider values and host-only bindings for typed opaque fields.
-
-    Text/summary/content strings are never interned, even if they resemble an
-    identifier. The complete map is retained in the local invocation identity;
-    the provider receives its digest and exact selectable handles only.
-    """
     if FIELD in value:
         raise ValueError("reference dictionary field already belongs to the input")
     literals = []
     selected = {}
-
     def collect(node, reference=False, path=()):
         if isinstance(node, str):
             literals.append(node)
@@ -208,10 +111,6 @@ def prepare_reference_view(value):
         elif isinstance(node, list):
             for child in node:
                 collect(child, reference, (*path, "[]"))
-
-    # A same-role correction quotes rejected wire bytes, which may contain
-    # this request's aliases. Keep those literal records outside the codec:
-    # they are not new source values and must not renumber the original pin.
     protected = {key: deepcopy(child) for key, child in value.items() if key in {"correction", "role_result_correction"}}
     core = {key: child for key, child in value.items() if key not in protected}
     collect(core)
@@ -222,13 +121,9 @@ def prepare_reference_view(value):
         prefix = "@" + prefix
     entries = {}
     for index, original in enumerate(selected):
-        # Opaque source changes must not invalidate the provider's schema
-        # prefix. The exact per-request map (including ordinals) is retained
-        # in the invocation identity and bound by its digest below.
         alias = prefix + str(index)
         selected[original] = alias
         entries[alias] = original
-
     def replace(node, reference=False, path=()):
         if isinstance(node, str):
             return selected.get(node, node) if reference else node
@@ -254,7 +149,6 @@ def prepare_reference_view(value):
         if isinstance(node, list):
             return [replace(child, reference, (*path, "[]")) for child in node]
         return deepcopy(node)
-
     bindings = {"contract": BINDINGS_CONTRACT, "prefix": prefix, "entries": entries}
     view = {**replace(core), **protected, FIELD: {
         "contract": ORDINAL_CONTRACT, "prefix": prefix,
@@ -269,21 +163,12 @@ def prepare_reference_view(value):
     if expand_reference_view(view, bindings) != value:
         raise ValueError("host reference presentation changed its original value")
     return view, bindings
-
-
 def reference_schema(schema, dictionary):
-    """Encode exact offered enum/const values and permit handles on string patterns.
-
-    This is a wire grammar only. After request-bound expansion the unchanged
-    canonical validators enforce the original pattern and source authority.
-    """
     if dictionary is None:
         return deepcopy(schema)
     from .character_interior.schema_nodes import map_schema_children
-
     forward = {value: key for key, value in dictionary["entries"].items()}
     prefix = dictionary["prefix"]
-
     def visit(node):
         if not isinstance(node, dict):
             return deepcopy(node)
@@ -298,7 +183,6 @@ def reference_schema(schema, dictionary):
                         if tail.isdigit():
                             return (0, int(tail), item)
                     return (1, 0, str(item))
-
                 mapped = sorted(mapped, key=_enum_sort_key)
             result["enum"] = mapped
         if isinstance(result.get("const"), str):
@@ -307,10 +191,7 @@ def reference_schema(schema, dictionary):
             suffix = "[0-9]{1,4}" if dictionary["contract"] == BINDINGS_CONTRACT else "[0-9a-f]{8,64}"
             result["pattern"] = "(?:" + result["pattern"] + ")|(?:^" + re.escape(prefix) + suffix + "$)"
         return result
-
     return visit(schema)
-
-
 def expand_reference_view(value, dictionary=None):
     if not isinstance(value, dict) or FIELD not in value:
         return deepcopy(value)
@@ -328,17 +209,9 @@ def expand_reference_view(value, dictionary=None):
     else:
         dictionary = marker
     return expand_reference_values({key: child for key, child in value.items() if key != FIELD}, dictionary)
-
-
 def expand_inbound_arguments(raw, dictionary):
-    """Restore identities before the slim parser interprets a chosen capability.
-
-    Keep the original raw bytes separately for the provider audit. Duplicate
-    keys or unknown aliases are errors, not a request to salvage the output.
-    """
     if dictionary is None:
         return raw
-
     def unique(pairs):
         value = {}
         for key, item in pairs:
@@ -346,14 +219,12 @@ def expand_inbound_arguments(raw, dictionary):
                 raise ValueError('duplicate inbound reference carrier field')
             value[key] = item
         return value
-
     def _loads(text):
         try:
             return json.loads(text, object_pairs_hook=unique)
         except json.JSONDecodeError:
             from .json_wire_repair import loads_one_json_object
             return loads_one_json_object(text, object_pairs_hook=unique)
-
     value = _loads(raw)
     outer_extras = isinstance(value, dict) and isinstance(value.get('extras_json'), str)
     if outer_extras:
@@ -375,7 +246,6 @@ def expand_inbound_arguments(raw, dictionary):
             r'[\(（\[]?\s*' + re.escape(prefix) + r'[0-9A-Za-z_.:-]+\s*[\)）\]]?'
         )
         s_alias_prose_pattern = re.compile(r'[\[\(（]\s*S\d{1,4}\s*[\]\)）]')
-
         def _clean_inbound_node(node, key=None):
             if isinstance(node, str):
                 if key in {'my_state', 'my_stance'}:
@@ -448,7 +318,6 @@ def expand_inbound_arguments(raw, dictionary):
                     return out_list
                 return [_clean_inbound_node(item, key=key) for item in node]
             return node
-
         value = _clean_inbound_node(value)
     value = expand_reference_values(value, dictionary)
     if string_payload:

@@ -1,11 +1,7 @@
-"""Accept one audited, combined Appraisal/Affect decision without another model call."""
-
 from __future__ import annotations
-
 import logging
 import time
 from typing import Literal
-
 from .affect_acceptance_runtime import AffectAcceptanceRuntime
 from .affect_proposal_compiler import AffectProposalCompiler
 from .appraisal_proposal_worker import AppraisalProposalWorkResult, AppraisalProposalWorker
@@ -13,11 +9,7 @@ from .decision_proposal_authority import DecisionProposalAuthorityReader
 from .errors import ConcurrencyConflict
 from .schema_core import FrozenModel
 from .schemas import CommitResult, ProjectionCursor
-
-
 _LOG = logging.getLogger(__name__)
-
-
 class ImmediateEmotionProposalWorkResult(FrozenModel):
     status: Literal["no_change", "appraisal_only", "accepted"]
     source_proposal_id: str
@@ -27,32 +19,11 @@ class ImmediateEmotionProposalWorkResult(FrozenModel):
     typed_affect_proposal_id: str | None = None
     affect_compile_commit: CommitResult | None = None
     affect_acceptance_commit: CommitResult | None = None
-
-
 class ImmediateEmotionConcurrencyConflict(ConcurrencyConflict):
-    """A cursor race with enough phase identity for safe recovery.
-
-    Appraisal contention means no Appraisal mutation was accepted and the
-    role must reconsider against a fresh pinned World Context. Affect
-    contention happens only after the source Appraisal is authoritative, so
-    recovery must reuse the same audited decision rather than create a second
-    Appraisal for one Observation.
-    """
-
     def __init__(self, *, stage: Literal["appraisal", "affect"]) -> None:
         super().__init__(f"immediate emotion {stage} cursor became stale")
         self.stage = stage
-
-
 class ImmediateEmotionProposalWorker:
-    """Rebase one proposal's Affect only after its Appraisal is authoritative.
-
-    The worker has no model port. ``audit_cursor`` always identifies the one
-    persisted DecisionProposal; Appraisal acceptance may advance World
-    revision, after which the compiler records the Affect candidate against the
-    new head while retaining the original proposal audit binding.
-    """
-
     def __init__(
         self,
         *,
@@ -74,11 +45,9 @@ class ImmediateEmotionProposalWorker:
         self._decision_reader = DecisionProposalAuthorityReader(ledger=ledger)
         self._actor = actor
         self._source = source
-
     @property
     def ledger(self):
         return self._ledger
-
     def process(
         self,
         *,
@@ -182,7 +151,6 @@ class ImmediateEmotionProposalWorker:
             affect_compile_commit=affect.commit,
             affect_acceptance_commit=accepted,
         )
-
     def _accepted_appraisal(
         self,
         *,
@@ -191,8 +159,6 @@ class ImmediateEmotionProposalWorker:
         current_cursor: ProjectionCursor | None,
         proposal_id: str,
     ) -> AppraisalProposalWorkResult | None:
-        """Rejoin Appraisal after its atomic batch terminalized the source trigger."""
-
         authority = self._decision_reader.read(
             self._decision_reader.pin(
                 world_id=world_id,
@@ -244,8 +210,6 @@ class ImmediateEmotionProposalWorker:
             typed_proposal_id=accepted[0].proposal_id,
             acceptance_commit=located[1],
         )
-
-
 __all__ = [
     "ImmediateEmotionConcurrencyConflict",
     "ImmediateEmotionProposalWorker",

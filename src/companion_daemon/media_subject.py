@@ -1,13 +1,4 @@
-"""Shot-local character presentation for event media.
-
-The World may provide durable visible appearance facts.  Everything else in
-this module is a frozen photographic performance, not a mutation of World
-state.  Candidate bundles keep pose axes coherent while leaving the planning
-model a bounded, replayable choice.
-"""
-
 from __future__ import annotations
-
 from dataclasses import asdict, dataclass, replace
 from functools import lru_cache
 from hashlib import sha256
@@ -15,9 +6,7 @@ import json
 from math import exp, log
 from pathlib import Path
 from typing import Any, Mapping, Sequence
-
 import yaml
-
 from companion_daemon.media_domain import PRIVACY_RANK
 from companion_daemon.media_facial import (
     FacialDisplayStrategy,
@@ -25,8 +14,6 @@ from companion_daemon.media_facial import (
     facial_prompt_block,
 )
 from companion_daemon.visual_identity import load_visual_identity
-
-
 DEFAULT_SUBJECT_CONFIG = Path("configs/media_subject_templates.yaml")
 _PERFORMANCE_REQUIRED_FIELDS = (
     "head_yaw",
@@ -43,7 +30,6 @@ _OCCLUSION_RANK = {"low": 0, "medium": 1, "high": 2}
 SUBJECT_PRESENTATION_V2 = "subject-presentation-v2"
 SUBJECT_PRESENTATION_V3 = "subject-presentation-v3"
 SUBJECT_PRESENTATION_V4 = "subject-presentation-v4"
-
 EXPRESSION_FAMILIES = {
     "neutral_present",
     "warm",
@@ -99,8 +85,6 @@ GAZE_SEQUENCES = {
     "no_face",
 }
 FACIAL_ENERGIES = {"low", "contained", "lively", "breathless", "held", "recovering"}
-
-
 @dataclass(frozen=True)
 class FacialPerformance:
     expression_family: str
@@ -109,10 +93,8 @@ class FacialPerformance:
     brow_behavior: str
     gaze_sequence: str
     facial_energy: str
-
     def to_payload(self) -> dict[str, str]:
         return asdict(self)
-
     @classmethod
     def from_payload(cls, value: object) -> "FacialPerformance":
         if not isinstance(value, dict):
@@ -141,12 +123,8 @@ class FacialPerformance:
         if any(item not in allowed for item, allowed in enums):
             raise ValueError("invalid facial performance enum")
         return result
-
-
 @dataclass(frozen=True)
 class PhotoDisplayStrategy:
-    """A shot-local social performance, expanded so replay never rereads recipes."""
-
     strategy_id: str
     communicative_goals: tuple[str, ...]
     intentionality: str
@@ -163,14 +141,12 @@ class PhotoDisplayStrategy:
     minimum_privacy: str = "ordinary"
     requires_relationship: bool = False
     exclude_when_severe_affect: bool = False
-
     def to_payload(self) -> dict[str, object]:
         value = asdict(self)
         value["communicative_goals"] = list(self.communicative_goals)
         value["forbidden_cues"] = list(self.forbidden_cues)
         value["tone_affinities"] = list(self.tone_affinities)
         return value
-
     @classmethod
     def from_payload(cls, value: object) -> "PhotoDisplayStrategy":
         if not isinstance(value, dict):
@@ -195,8 +171,6 @@ class PhotoDisplayStrategy:
             requires_relationship=bool(value.get("requires_relationship", False)),
             exclude_when_severe_affect=bool(value.get("exclude_when_severe_affect", False)),
         )
-
-
 @dataclass(frozen=True)
 class SubjectAppearance:
     source: str
@@ -205,13 +179,11 @@ class SubjectAppearance:
     grooming: str
     accessories: tuple[str, ...] = ()
     evidence_refs: tuple[str, ...] = ()
-
     def to_payload(self) -> dict[str, object]:
         value = asdict(self)
         value["accessories"] = list(self.accessories)
         value["evidence_refs"] = list(self.evidence_refs)
         return value
-
     @classmethod
     def from_payload(cls, value: object) -> "SubjectAppearance":
         if not isinstance(value, dict):
@@ -227,8 +199,6 @@ class SubjectAppearance:
             accessories=tuple(str(item) for item in value.get("accessories", [])),
             evidence_refs=tuple(str(item) for item in value.get("evidence_refs", [])),
         )
-
-
 @dataclass(frozen=True)
 class SubjectPerformance:
     head_yaw: str
@@ -242,10 +212,8 @@ class SubjectPerformance:
     photo_awareness: str
     hand_occupancy: str = "unspecified"
     occlusion_complexity: str = "unknown"
-
     def to_payload(self) -> dict[str, str]:
         return asdict(self)
-
     @classmethod
     def from_payload(cls, value: object) -> "SubjectPerformance":
         if not isinstance(value, dict):
@@ -255,8 +223,6 @@ class SubjectPerformance:
             hand_occupancy=_optional_text(value, "hand_occupancy", "unspecified"),
             occlusion_complexity=_optional_text(value, "occlusion_complexity", "unknown"),
         )
-
-
 @dataclass(frozen=True)
 class SubjectPresentationPlan:
     variant_id: str
@@ -268,7 +234,6 @@ class SubjectPresentationPlan:
     facial_performance: FacialPerformance | None = None
     facial_display_strategy: FacialDisplayStrategy | None = None
     facial_micro_performance: FacialMicroPerformance | None = None
-
     def to_payload(self) -> dict[str, object]:
         payload: dict[str, object] = {
             "variant_id": self.variant_id,
@@ -304,7 +269,6 @@ class SubjectPresentationPlan:
                 else None
             )
         return payload
-
     @classmethod
     def create_v2(
         cls,
@@ -322,7 +286,6 @@ class SubjectPresentationPlan:
             version=SUBJECT_PRESENTATION_V2,
             display_strategy=display_strategy,
         )
-
     @classmethod
     def from_payload(cls, value: object) -> "SubjectPresentationPlan":
         if not isinstance(value, dict):
@@ -401,13 +364,9 @@ class SubjectPresentationPlan:
         ):
             raise ValueError("invalid subject signature")
         return presentation
-
-
 def upgrade_subject_presentation_v3(
     presentation: SubjectPresentationPlan,
 ) -> SubjectPresentationPlan:
-    """Split a coherent v2 display recipe into pose and facial contracts."""
-
     if presentation.version == SUBJECT_PRESENTATION_V3:
         return presentation
     if presentation.version != SUBJECT_PRESENTATION_V2 or presentation.display_strategy is None:
@@ -429,16 +388,12 @@ def upgrade_subject_presentation_v3(
         display_strategy=presentation.display_strategy,
         facial_performance=facial,
     )
-
-
 def upgrade_subject_presentation_v4(
     presentation: SubjectPresentationPlan,
     *,
     facial_display_strategy: FacialDisplayStrategy,
     facial_micro_performance: FacialMicroPerformance,
 ) -> SubjectPresentationPlan:
-    """Freeze a visible still-frame face contract without altering pose or appearance."""
-
     if presentation.version not in {SUBJECT_PRESENTATION_V3, SUBJECT_PRESENTATION_V4}:
         raise ValueError("subject v4 requires an expression-separated subject presentation")
     performance = replace(
@@ -462,17 +417,10 @@ def upgrade_subject_presentation_v4(
         facial_display_strategy=facial_display_strategy,
         facial_micro_performance=facial_micro_performance,
     )
-
-
-
-
-
-
 @dataclass(frozen=True)
 class SubjectCandidate:
     variant_id: str
     presentation: SubjectPresentationPlan
-
     def planner_payload(self) -> dict[str, object]:
         return {
             "subject_variant_id": self.variant_id,
@@ -485,8 +433,6 @@ class SubjectCandidate:
                 else None
             ),
         }
-
-
 @dataclass(frozen=True)
 class SubjectCatalog:
     variants: tuple[dict[str, object], ...]
@@ -494,8 +440,6 @@ class SubjectCatalog:
     render_lexicon: dict[str, dict[str, str]]
     display_strategies: dict[str, PhotoDisplayStrategy]
     bindings: dict[str, tuple[str, ...]]
-
-
 @lru_cache(maxsize=8)
 def load_subject_catalog(path: Path = DEFAULT_SUBJECT_CONFIG) -> SubjectCatalog:
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
@@ -537,8 +481,6 @@ def load_subject_catalog(path: Path = DEFAULT_SUBJECT_CONFIG) -> SubjectCatalog:
             if isinstance(value, list)
         },
     )
-
-
 def build_subject_candidates(
     *,
     snapshot: Mapping[str, object],
@@ -553,7 +495,6 @@ def build_subject_candidates(
     config_path: Path = DEFAULT_SUBJECT_CONFIG,
     limit: int = 6,
 ) -> tuple[SubjectCandidate, ...]:
-    """Return deterministic legal bundles for the planning model to choose."""
     catalog = load_subject_catalog(config_path)
     appearance_state = _mapping(_mapping(snapshot.get("character")).get("appearance_state"))
     world_appearance = _world_appearance(appearance_state) if appearance_state else None
@@ -633,7 +574,6 @@ def build_subject_candidates(
             )
             if presentation.subject_signature not in recent:
                 candidates.append(SubjectCandidate(candidate_id, presentation))
-
     def weighted_key(item: SubjectCandidate) -> tuple[float, int, str]:
         signature = item.presentation.subject_signature
         axes = signature.split("|")
@@ -655,10 +595,7 @@ def build_subject_candidates(
         weight = exp(-0.7 * penalty) * (1.15 if composite == 0 else 1.0)
         uniform = (int(stable[:16], 16) + 1) / ((1 << 64) + 1)
         return -log(uniform) / weight, composite, stable
-
     ranked = sorted(candidates, key=weighted_key)
-    # Stable weighted sampling without replacement across social-strategy
-    # strata keeps the shortlist semantically varied before the LLM chooses.
     representatives: list[SubjectCandidate] = []
     seen_strategies: set[str] = set()
     for item in ranked:
@@ -675,8 +612,6 @@ def build_subject_candidates(
         selected_ids = {item.variant_id for item in selected}
         selected.extend(item for item in ranked if item.variant_id not in selected_ids)
     return tuple(selected[:limit])
-
-
 def select_identity_references(
     *,
     identity_path: Path,
@@ -686,7 +621,6 @@ def select_identity_references(
     relationship_tier: str | None = None,
     limit: int = 2,
 ) -> tuple[Path, ...]:
-    """Choose identity anchors whose nuisance pose least resembles the plan."""
     identity = load_visual_identity(str(identity_path))
     catalog = load_subject_catalog(subject_config_path)
     performance = presentation.performance
@@ -713,8 +647,6 @@ def select_identity_references(
         copy_score = sum(metadata.get(key) == value for key, value in axes.items())
         scored.append((copy_score, index, path))
     return tuple(item[2] for item in sorted(scored)[:limit])
-
-
 def presentation_prompt_block(
     presentation: SubjectPresentationPlan,
     *,
@@ -722,16 +654,6 @@ def presentation_prompt_block(
     appearance_mode: str = "full",
     include_identity_reference_guidance: bool = True,
 ) -> str:
-    """Compile the frozen subject performance without changing its facts.
-
-    Most renderers need the complete shot-local appearance contract.  A
-    reference-free, LoRA-bound private workflow is different: its event
-    evidence and embodied contract own wardrobe, grooming, and accessories.
-    Repeating the ordinary fallback wardrobe from a generic presentation can
-    otherwise contradict an evidenced private outfit.  The two flags expose
-    that seam without creating a second subject-presentation format.
-    """
-
     if appearance_mode not in {"full", "event_authoritative"}:
         raise ValueError("invalid subject presentation appearance mode")
     appearance = presentation.appearance
@@ -740,10 +662,8 @@ def presentation_prompt_block(
         lexicon = load_subject_catalog(config_path).render_lexicon
     except (OSError, TypeError, ValueError):
         lexicon = {}
-
     def render(field: str, value: str) -> str:
         return lexicon.get(field, {}).get(value, value.replace("_", " "))
-
     accessories = "; ".join(render("accessories", item) for item in appearance.accessories)
     accessories = accessories or "no accessory"
     social = ""
@@ -836,15 +756,12 @@ def presentation_prompt_block(
         f"{social}"
         f"{identity_guidance}"
     )
-
-
 def capture_hand_feasibility_error(
     presentation: SubjectPresentationPlan,
     *,
     capture_mode: str,
     character_visibility: str,
 ) -> str | None:
-    """Validate frozen hand responsibilities while allowing pre-extension v2 payloads."""
     performance = presentation.performance
     expected_hands = _derive_hand_occupancy(capture_mode, performance.gesture)
     if performance.hand_occupancy not in {"unspecified", expected_hands}:
@@ -859,11 +776,7 @@ def capture_hand_feasibility_error(
     if actual_rank is None or actual_rank < expected_rank:
         return "capture_occlusion_complexity_conflict"
     return None
-
-
 def _appearance_state_text(value: Mapping[str, object], *keys: str) -> str:
-    """Read flat media fields or sparse world ``visible_attributes`` aspects."""
-
     for key in keys:
         raw = value.get(key)
         if isinstance(raw, str) and raw.strip():
@@ -881,8 +794,6 @@ def _appearance_state_text(value: Mapping[str, object], *keys: str) -> str:
         if found:
             return found
     return ""
-
-
 def _world_appearance(value: Mapping[str, object]) -> SubjectAppearance | None:
     hair = _appearance_state_text(value, "hair_arrangement", "hair")
     outfit = _appearance_state_text(value, "outfit_role", "outfit", "wardrobe")
@@ -902,8 +813,6 @@ def _world_appearance(value: Mapping[str, object]) -> SubjectAppearance | None:
         accessories=accessories,
         evidence_refs=("/character/appearance_state",),
     )
-
-
 def _media_local_appearance(
     variant: Mapping[str, object], *, snapshot: Mapping[str, object], stable_seed: str
 ) -> SubjectAppearance:
@@ -912,10 +821,6 @@ def _media_local_appearance(
     grooming = _stable_choice(choices.get("grooming"), stable_seed + ":grooming", "natural")
     accessory_options = choices.get("accessory_options", [[]])
     accessories = _stable_choice_raw(accessory_options, stable_seed + ":accessories", [])
-    # Keep the catalog role key here.  Candidate disclosure hashes the full
-    # appearance into presentation_candidate_id; a long situation phrase would
-    # reshuffle the balanced 24-candidate set.  Concrete clothing is applied at
-    # freeze via materialize_situation_outfit().
     return SubjectAppearance(
         source="media_local",
         hair_arrangement=str(hair),
@@ -923,21 +828,12 @@ def _media_local_appearance(
         grooming=str(grooming),
         accessories=tuple(str(item) for item in accessories if item),
     )
-
-
 def materialize_situation_outfit(
     presentation: SubjectPresentationPlan,
     *,
     snapshot: Mapping[str, object],
     stable_seed: str,
 ) -> SubjectPresentationPlan:
-    """Expand media_local role keys into shot-local clothing for a frozen plan.
-
-    Planning candidates keep short outfit_role keys so disclosure ranking stays
-    stable.  Once a candidate is chosen, replace the key with a concrete
-    situation phrase before prompt compile.  world_fact looks are left alone.
-    """
-
     appearance = presentation.appearance
     if appearance.source != "media_local":
         return presentation
@@ -946,8 +842,6 @@ def materialize_situation_outfit(
         return presentation
     composed = _compose_situation_outfit(snapshot, role=role, stable_seed=stable_seed)
     return replace(presentation, appearance=replace(appearance, outfit_role=composed))
-
-
 def _infer_outfit_role(snapshot: Mapping[str, object]) -> str:
     kind = str(_mapping(snapshot.get("activity")).get("kind") or "").lower()
     return {
@@ -967,8 +861,6 @@ def _infer_outfit_role(snapshot: Mapping[str, object]) -> str:
         "travel": "travel_casual",
         "walking": "outdoor_casual",
     }.get(kind, "event_appropriate_casual")
-
-
 def _time_of_day_hint(logical_at: str) -> str:
     if "T" not in logical_at:
         return ""
@@ -983,19 +875,9 @@ def _time_of_day_hint(logical_at: str) -> str:
     if 17 <= hour < 22:
         return "evening"
     return "late night"
-
-
 def _compose_situation_outfit(
     snapshot: Mapping[str, object], *, role: str, stable_seed: str
 ) -> str:
-    """Derive shot-local garment classes from structured life context.
-
-    This is deterministic media_local guidance, not her personal wardrobe and
-    not a character decision.  Vague role labels lose to concrete identity-ref
-    clothing; situation phrases must be specific enough to override that pull
-    without inventing a fixed closet inventory.
-    """
-
     activity = _mapping(snapshot.get("activity"))
     location = _mapping(snapshot.get("location"))
     environment = _mapping(snapshot.get("environment"))
@@ -1046,14 +928,11 @@ def _compose_situation_outfit(
     pool = variants.get(role) or variants["event_appropriate_casual"]
     chosen = _stable_choice_raw(list(pool), stable_seed + ":outfit_phrase", pool[0])
     phrase = str(chosen)
-    # Keep one short situational clause so the provider cannot ignore place/weather.
     where = f" for {kind or 'this activity'} at {place}" if place else f" for {kind or 'this activity'}"
     return (
         f"{phrase}{where}, matching {climate}; "
         "do not reuse identity-reference wardrobe, hoodie color, or garment silhouette"
     )
-
-
 def _subject_signature(
     appearance: SubjectAppearance,
     performance: SubjectPerformance,
@@ -1093,9 +972,6 @@ def _subject_signature(
     if facial_display_strategy:
         axes.extend(facial_display_strategy.to_payload().values())
     if facial_micro_performance:
-        # v1 only contained strings, and its exact historical signature must
-        # remain replay-compatible. v2 freezes a list of visible evidence, so
-        # compact the whole contract instead of flattening a non-string value.
         if facial_micro_performance.version == "facial-micro-performance-v1":
             axes.extend(facial_micro_performance.to_payload().values())
         else:
@@ -1110,8 +986,6 @@ def _subject_signature(
                 ).hexdigest()
             )
     return "|".join(axes)
-
-
 def _facial_performance(strategy: PhotoDisplayStrategy) -> FacialPerformance:
     family = {
         "pretend_innocent": "playfully_performed",
@@ -1169,8 +1043,6 @@ def _facial_performance(strategy: PhotoDisplayStrategy) -> FacialPerformance:
             else "contained"
         ),
     )
-
-
 def _forbidden_cue_text(value: str) -> str:
     articles = {
         "exaggerated_duck_face": "not an exaggerated duck face",
@@ -1179,16 +1051,12 @@ def _forbidden_cue_text(value: str) -> str:
         "distressed_expression": "no genuinely distressed expression",
     }
     return articles.get(value, f"no {value.replace('_', ' ')}")
-
-
 def _is_severe_public_affect(value: Mapping[str, object] | None) -> bool:
     if not value:
         return False
     if str(value.get("severity") or "").lower() in {"severe", "acute"}:
         return True
     return any(value.get(key) is True for key in ("acute_pain", "severe_distress"))
-
-
 def _public_affect_labels(
     snapshot: Mapping[str, object],
     value: Mapping[str, object] | None,
@@ -1208,8 +1076,6 @@ def _public_affect_labels(
             if isinstance(item, (int, float)) and item > 0
         )
     return labels
-
-
 def _derive_hand_occupancy(capture_mode: str, gesture: str) -> str:
     evidence_gestures = {
         "show_primary_evidence",
@@ -1227,8 +1093,6 @@ def _derive_hand_occupancy(capture_mode: str, gesture: str) -> str:
     if capture_mode == "mirror":
         return "one_hand_holds_phone_other_performs_gesture"
     return "both_hands_available"
-
-
 def _derive_occlusion_complexity(capture_mode: str, character_visibility: str, gesture: str) -> str:
     evidence_gestures = {
         "show_primary_evidence",
@@ -1241,37 +1105,25 @@ def _derive_occlusion_complexity(capture_mode: str, character_visibility: str, g
     ):
         return "medium"
     return "low"
-
-
 def _max_occlusion_complexity(derived: str, configured: str) -> str:
     if configured not in _OCCLUSION_RANK:
         return derived
     return max((derived, configured), key=_OCCLUSION_RANK.__getitem__)
-
-
 def _stable_choice(value: object, seed: str, fallback: str) -> str:
     selected = _stable_choice_raw(value, seed, fallback)
     return str(selected)
-
-
 def _stable_choice_raw(value: object, seed: str, fallback: Any) -> Any:
     if not isinstance(value, list) or not value:
         return fallback
     index = int(sha256(seed.encode()).hexdigest()[:8], 16) % len(value)
     return value[index]
-
-
 def _required_text(value: Mapping[str, object], key: str) -> str:
     result = value.get(key)
     if not isinstance(result, str) or not result.strip():
         raise ValueError(f"missing {key}")
     return result.strip()
-
-
 def _optional_text(value: Mapping[str, object], key: str, fallback: str) -> str:
     result = value.get(key)
     return result.strip() if isinstance(result, str) and result.strip() else fallback
-
-
 def _mapping(value: object) -> Mapping[str, object]:
     return value if isinstance(value, dict) else {}

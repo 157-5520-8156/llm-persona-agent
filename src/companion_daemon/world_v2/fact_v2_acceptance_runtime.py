@@ -1,18 +1,7 @@
-"""Production composition root for the first accepted Fact-v2 vertical.
-
-The general WorldRuntime does not yet perform LLM deliberation or Fact proposal
-normalization.  This narrow seam owns the pieces that *must* share process
-identity once an audited Fact proposal reaches acceptance: proof reader,
-sealed preparation registry, plan/manifest/atomic recorder, and the ledger's
-opaque accepted-batch issuer.  It deliberately exposes no raw v3 write path.
-"""
-
 from __future__ import annotations
-
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-
 from .accepted_ledger_batch import AcceptedLedgerBatchIssuer
 from .fact_accepted_contracts import FactCommitIntentV2
 from .fact_proof_backed_evidence import (
@@ -38,18 +27,8 @@ from .sealed_production_fact_registry_v2 import (
     SealedProductionFactPreparationRegistryV2,
 )
 from .sqlite_ledger import SQLiteProofBackedObservationReader, SQLiteWorldLedger
-
-
 @dataclass(slots=True)
 class FactV2AcceptanceRuntime:
-    """One process-local Fact acceptance unit of work bound to one SQLite world.
-
-    Opaque capabilities intentionally cannot cross a process restart.  A
-    caller must pin, resolve, prepare, and accept against one current cursor;
-    the final ledger CAS detects any intervening event before a new Fact is
-    recorded.
-    """
-
     ledger: SQLiteWorldLedger
     _proposal_reader: FactCommitProposalAuthorityReaderV2
     _history_reader: SQLiteProofBackedObservationReader
@@ -59,11 +38,8 @@ class FactV2AcceptanceRuntime:
     _plan_issuer: FactV2ProductionPlanIssuer
     _manifest_builder: FactV2AcceptedManifestBuilder
     _recorder: FactV2AtomicRecorder
-
     @classmethod
     def open(cls, *, path: Path, world_id: str) -> FactV2AcceptanceRuntime:
-        """Create the only supported production wiring for this vertical."""
-
         batch_issuer = AcceptedLedgerBatchIssuer()
         ledger = SQLiteWorldLedger(
             path=path,
@@ -71,7 +47,6 @@ class FactV2AcceptanceRuntime:
             accepted_batch_issuer=batch_issuer,
         )
         return cls.compose(ledger=ledger, batch_issuer=batch_issuer)
-
     @classmethod
     def compose(
         cls,
@@ -79,15 +54,6 @@ class FactV2AcceptanceRuntime:
         ledger: SQLiteWorldLedger,
         batch_issuer: AcceptedLedgerBatchIssuer,
     ) -> FactV2AcceptanceRuntime:
-        """Attach Fact acceptance to an already-owned SQLite ledger.
-
-        The chat composition root owns one ledger and one accepted-batch
-        issuer.  Opening a second Fact runtime against the same database
-        would create a competing writer and would make its opaque batch
-        capabilities unusable by the host ledger.  This constructor is the
-        explicit, same-process alternative.
-        """
-
         if type(ledger) is not SQLiteWorldLedger:
             raise TypeError("Fact v2 acceptance requires the exact SQLite ledger")
         if type(batch_issuer) is not AcceptedLedgerBatchIssuer:
@@ -117,10 +83,8 @@ class FactV2AcceptanceRuntime:
                 batch_issuer=batch_issuer,
             ),
         )
-
     def close(self) -> None:
         self.ledger.close()
-
     def pin_proposal(
         self, *, cursor: ProjectionCursor, proposal_id: str
     ) -> PinnedFactCommitProposalAuthorityHandleV2:
@@ -129,14 +93,10 @@ class FactV2AcceptanceRuntime:
             cursor=cursor,
             proposal_id=proposal_id,
         )
-
     def proposal_audit_event_ref(
         self, *, proposal_handle: PinnedFactCommitProposalAuthorityHandleV2
     ) -> str:
-        """Return only the durable causation reference needed by a request."""
-
         return self._proposal_reader.audit(handle=proposal_handle).event_ref
-
     def resolve_sources(
         self,
         *,
@@ -149,7 +109,6 @@ class FactV2AcceptanceRuntime:
             intent=intent,
             locators=locators,
         )
-
     def prepare(
         self,
         *,
@@ -164,7 +123,6 @@ class FactV2AcceptanceRuntime:
             policy=policy,
             world_id=self.ledger.world_id,
         )
-
     def accept(
         self,
         *,
@@ -173,13 +131,10 @@ class FactV2AcceptanceRuntime:
         prepared: PreparedFactCommitMaterializationV2,
         sources: ResolvedFactCommitSourcesV2,
     ) -> CommitResult:
-        """Run the only accepted Fact-v2 materialization and ledger CAS path."""
-
         batch = self.prepare_batch(
             request=request, proposal_handle=proposal_handle, prepared=prepared, sources=sources,
         )
         return self.ledger.commit_accepted(batch, expected_cursor=request.cursor)
-
     def prepare_batch(
         self,
         *,
@@ -188,7 +143,6 @@ class FactV2AcceptanceRuntime:
         prepared: PreparedFactCommitMaterializationV2,
         sources: ResolvedFactCommitSourcesV2,
     ):
-        """Build the same source-closed batch before its atomic ledger CAS."""
         envelope_handle = self._envelope_issuer.issue(
             proposal_reader=self._proposal_reader,
             proposal_handle=proposal_handle,
@@ -202,6 +156,4 @@ class FactV2AcceptanceRuntime:
         )
         bundle_handle = self._manifest_builder.build(plan_handle=plan_handle)
         return self._recorder.prepare_batch(bundle_handle=bundle_handle)
-
-
 __all__ = ["FactV2AcceptanceRuntime"]

@@ -1,17 +1,12 @@
 from __future__ import annotations
-
 from datetime import UTC, datetime, timedelta
 import asyncio
 from pathlib import Path
-
 import pytest
-
 from companion_daemon.config import Settings
 from companion_daemon.delayed_trigger_catalog import load_delayed_trigger_catalog
 from companion_daemon.llm import FakeCompanionModel
 from companion_daemon.world_v2.qq_c2c_host import build_qq_c2c_host
-
-
 HOST_QUALIFICATION_DECLARATION = {
     "qualification_layer": "public_host_scenario",
     "scenario_id": "life.ecology-clock-wake-retry-isolation.1",
@@ -26,19 +21,12 @@ HOST_QUALIFICATION_DECLARATION = {
     ),
     "qualification_scope": "public_host_life_scheduler_terminal",
 }
-
 _CATALOG = Path("configs/delayed_trigger_qualification.v1.yaml")
-
-
 class _UnavailableLifeWorldAuthor:
-    """A bounded World Author outage for scheduler-failure qualification."""
-
     model = "fixture:life-ecology-world-author-unavailable"
     semantic_authority_id = "semantic-authority:fixture:life-ecology-unavailable"
-
     def __init__(self) -> None:
         self.calls = 0
-
     async def complete(
         self,
         _messages: list[dict[str, str]],
@@ -48,19 +36,15 @@ class _UnavailableLifeWorldAuthor:
         del temperature
         self.calls += 1
         raise TimeoutError("qualified World Author outage")
-
-
 class _Delivery:
     def __init__(self) -> None:
         self.texts: list[str] = []
-
     async def send_text(self, _recipient_id: str, text: str) -> dict[str, object]:
         self.texts.append(text)
         return {
             "status": "ok",
             "data": {"message_id": f"message:life-qualification:{len(self.texts)}"},
         }
-
     async def send_reaction(
         self,
         _recipient_id: str,
@@ -70,7 +54,6 @@ class _Delivery:
     ) -> dict[str, object]:
         del message_id, reaction_id
         return {"status": "failed"}
-
     async def send_sticker(
         self,
         _recipient_id: str,
@@ -79,7 +62,6 @@ class _Delivery:
     ) -> dict[str, object]:
         del sticker_id
         return {"status": "failed"}
-
     async def send_typing(
         self,
         _recipient_id: str,
@@ -88,7 +70,6 @@ class _Delivery:
     ) -> dict[str, object]:
         del state
         return {"status": "ok", "data": {"message_id": "typing"}}
-
     async def get_message(
         self,
         _recipient_id: str,
@@ -100,8 +81,6 @@ class _Delivery:
             "retcode": 0,
             "data": {"message_id": message_id, "message": self.texts[-1]},
         }
-
-
 def _host_scenario(nodeid: str) -> object:
     evidence = load_delayed_trigger_catalog(_CATALOG).host_scenario(
         "life.ecology-clock-wake-retry-isolation.1"
@@ -112,8 +91,6 @@ def _host_scenario(nodeid: str) -> object:
         "qualification_scope"
     ]
     return evidence
-
-
 @pytest.mark.asyncio
 async def test_public_host_life_ecology_wake_terminal_and_retry_does_not_block_inbound(
     tmp_path: Path,
@@ -132,11 +109,9 @@ async def test_public_host_life_ecology_wake_terminal_and_retry_does_not_block_i
         PRIMARY_USER_ID="geoff",
         WORLD_V2_EXPRESSION_EPISODE_MODE="off",
     )
-
     async def skip_pacing(seconds: float) -> None:
         pacing_clock["now"] += timedelta(seconds=max(0.0, seconds))
         await asyncio.sleep(0)
-
     def build():
         return build_qq_c2c_host(
             settings=settings,
@@ -149,7 +124,6 @@ async def test_public_host_life_ecology_wake_terminal_and_retry_does_not_block_i
             ingress_sleep=skip_pacing,
             action_due_now=lambda: scheduler_clock["now"],
         )
-
     first_due = started_at + timedelta(minutes=10)
     first = build()
     try:
@@ -164,8 +138,6 @@ async def test_public_host_life_ecology_wake_terminal_and_retry_does_not_block_i
             )
             == "observed_only"
         )
-        # The World Author may be consulted on a life wake; what must not happen
-        # is a second consultation from replay or from a repeated drain.
         first_wake_calls = world_author.calls
         scheduler_clock["now"] = first_due + timedelta(seconds=1)
         pacing_clock["now"] = scheduler_clock["now"]
@@ -180,7 +152,6 @@ async def test_public_host_life_ecology_wake_terminal_and_retry_does_not_block_i
         after_inbound = first.export_replay_evidence()
     finally:
         await first.aclose()
-
     second = build()
     try:
         rebuilt = second.export_replay_evidence()
@@ -192,7 +163,6 @@ async def test_public_host_life_ecology_wake_terminal_and_retry_does_not_block_i
         assert after_drain.projection.semantic_hash == after_first_drain.projection.semantic_hash
     finally:
         await second.aclose()
-
     cold = build()
     try:
         replayed = cold.export_replay_evidence()

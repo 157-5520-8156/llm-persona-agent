@@ -1,16 +1,6 @@
-"""Provider-free recovery of delivered, role-authored relationship commitments.
-
-The durable DecisionProposal is the only commitment author.  This worker waits
-until the same proposal's expression has a terminal delivered receipt, then
-invokes the deterministic compiler and the atomic commitment acceptance
-vertical.  It never calls a model and never classifies message text.
-"""
-
 from __future__ import annotations
-
 import json
 from typing import Literal
-
 from .audited_change_terminal import RELATIONSHIP_COMMITMENT_TERMINAL_REASONS
 from .audited_proposal_settlement import (
     find_terminal_audited_change,
@@ -29,16 +19,10 @@ from .relationship_proposal_compiler import (
 from .schema_core import FrozenModel
 from .schemas import CommitResult, ProjectionCursor
 from .stale_proposal_settlement import settle_stale_typed_proposal
-
-
 class RelationshipCommitmentWorkerError(ValueError):
-    """Stable technical or authority failure at background settlement."""
-
     def __init__(self, code: str) -> None:
         self.code = f"relationship_commitment_worker.{code}"
         super().__init__(self.code)
-
-
 class RelationshipCommitmentWorkResult(FrozenModel):
     status: Literal["accepted", "rejected", "stale"] = "accepted"
     source_proposal_id: str
@@ -46,11 +30,7 @@ class RelationshipCommitmentWorkResult(FrozenModel):
     typed_proposal_id: str | None = None
     compile_commit: CommitResult | None = None
     reason_code: str | None = None
-
-
 class RelationshipCommitmentWorker:
-    """Settle at most one delivered commitment from immutable ledger authority."""
-
     def __init__(
         self,
         *,
@@ -71,14 +51,10 @@ class RelationshipCommitmentWorker:
         self._acceptance = acceptance
         self._actor = actor
         self._source = source
-
     @property
     def ledger(self) -> LedgerPort:
         return self._ledger
-
     async def drain_one(self) -> RelationshipCommitmentWorkResult | None:
-        """Accept one exact delivered commitment, or remain idle."""
-
         projection = self._ledger.project()
         current_cursor = ProjectionCursor(
             world_revision=projection.world_revision,
@@ -225,7 +201,6 @@ class RelationshipCommitmentWorker:
                 acceptance_commit=accepted,
             )
         return None
-
     def _stale_candidate(self, *, projection, audit, change, current_cursor):
         decided = {item.proposal_id for item in projection.acceptance_decisions}
         for candidate in projection.relationship_proposals:
@@ -256,7 +231,6 @@ class RelationshipCommitmentWorker:
                 )
             return candidate, located[0], located[1]
         return None
-
     @staticmethod
     def _has_terminal_delivered_expression(*, projection, proposal_id: str) -> bool:
         plans = tuple(
@@ -293,8 +267,6 @@ class RelationshipCommitmentWorker:
                     ):
                         return True
         return False
-
-
 __all__ = [
     "RelationshipCommitmentWorker",
     "RelationshipCommitmentWorkerError",

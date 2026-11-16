@@ -1,13 +1,8 @@
-"""Plan disruption appraisal: one durable inner-feeling opportunity per abandoned plan."""
-
 from __future__ import annotations
-
 from datetime import UTC, datetime, timedelta
 import hashlib
 import json
-
 import pytest
-
 from companion_daemon.world_v2.accepted_ledger_batch import AcceptedLedgerBatchIssuer
 from companion_daemon.world_v2.activity_plan_runtime import (
     ActivityPlanCommand,
@@ -23,18 +18,12 @@ from companion_daemon.world_v2.plan_disruption_appraisal_trigger import (
 )
 from companion_daemon.world_v2.runtime import WorldRuntime
 from companion_daemon.world_v2.schemas import DueWindow, Observation, TriggerProcess, WorldEvent
-
-
 WORLD_ID = "world:plan-disruption"
 NOW = datetime(2026, 7, 15, 12, 0, tzinfo=UTC)
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 def _seed_event(event_id: str, event_type: str, payload: dict[str, object], *, at: datetime) -> WorldEvent:
     return WorldEvent.from_payload(
         schema_version="world-v2.1",
@@ -51,12 +40,8 @@ def _seed_event(event_id: str, event_type: str, payload: dict[str, object], *, a
         idempotency_key=event_id,
         payload=payload,
     )
-
-
 async def _abandoned_plan_world(
 ):
-    """One in-memory world with a clock, one observed message, and appraisal lanes."""
-
     issuer = AcceptedLedgerBatchIssuer()
     ledger = WorldLedger.in_memory(world_id=WORLD_ID, accepted_batch_issuer=issuer)
     ledger.commit(
@@ -106,8 +91,6 @@ async def _abandoned_plan_world(
         )
     )
     return runtime, ledger, None, None
-
-
 def _plan_and_abandon(
     ledger,
     *,
@@ -115,8 +98,6 @@ def _plan_and_abandon(
     activity_id: str = "activity:literature",
     future_window: bool = False,
 ) -> str:
-    """Create one companion-owned plan, abandon it, and return the abandonment event id."""
-
     plans = ActivityPlanRuntime(ledger=ledger, owner_actor_ref="agent:companion")
     plans.plan(
         ActivityPlanCommand(
@@ -157,18 +138,11 @@ def _plan_and_abandon(
     plan = next(item for item in ledger.project().plans if item.plan_id == plan_id)
     assert plan.status == "abandoned" and plan.authority_origin is not None
     return plan.authority_origin.accepted_event_ref
-
-
-# --- projection layer -------------------------------------------------------
-
-
 @pytest.mark.asyncio
 async def test_opportunity_binds_the_abandoned_plan_facts() -> None:
     _runtime, ledger, _worker, _turn = await _abandoned_plan_world()
     abandoned_ref = _plan_and_abandon(ledger, future_window=True)
-
     opportunity = plan_disruption_opportunity(ledger.project())
-
     assert opportunity is not None
     assert opportunity.source_evidence_ref == abandoned_ref
     assert opportunity.plan_id == "plan:literature"
@@ -178,35 +152,25 @@ async def test_opportunity_binds_the_abandoned_plan_facts() -> None:
     assert opportunity.trigger_id == plan_disruption_appraisal_trigger_identity(
         WORLD_ID, abandoned_ref
     )
-    # Pure derivation: repeated evaluation of the same projection is identical.
     assert opportunity == plan_disruption_opportunity(ledger.project())
-
-
 @pytest.mark.asyncio
 async def test_only_the_latest_abandonment_can_open() -> None:
     _runtime, ledger, _worker, _turn = await _abandoned_plan_world()
     _plan_and_abandon(ledger, plan_id="plan:first", activity_id="activity:first")
     second_ref = _plan_and_abandon(ledger, plan_id="plan:second", activity_id="activity:second")
     opener = PlanDisruptionAppraisalTriggerOpener(ledger=ledger, owner_id="worker:appraisal")
-
     opportunity = plan_disruption_opportunity(ledger.project())
     assert opportunity is not None and opportunity.source_evidence_ref == second_ref
-
     assert await opener.open_once() is not None
-    # The stale first abandonment never resurfaces once a newer one anchored.
     assert plan_disruption_opportunity(ledger.project()) is None
     assert await opener.open_once() is None
-
-
 @pytest.mark.asyncio
 async def test_opener_is_idempotent_per_abandonment_anchor() -> None:
     _runtime, ledger, _worker, _turn = await _abandoned_plan_world()
     abandoned_ref = _plan_and_abandon(ledger)
     opener = PlanDisruptionAppraisalTriggerOpener(ledger=ledger, owner_id="worker:appraisal")
-
     trigger_id = await opener.open_once()
     duplicate = await opener.open_once()
-
     assert trigger_id is not None and duplicate is None
     process = next(
         item
@@ -217,11 +181,6 @@ async def test_opener_is_idempotent_per_abandonment_anchor() -> None:
     assert process.state == "open"
     assert process.source_evidence_ref == abandoned_ref
     assert process.trigger_ref == f"plan-disruption:{abandoned_ref}"
-
-
-# --- reducer layer ----------------------------------------------------------
-
-
 def _opened_event(process: TriggerProcess) -> WorldEvent:
     payload = {"process": process.model_dump(mode="json")}
     identity = domain_idempotency_key(
@@ -243,8 +202,6 @@ def _opened_event(process: TriggerProcess) -> WorldEvent:
         idempotency_key=identity,
         payload=payload,
     )
-
-
 @pytest.mark.asyncio
 async def test_reducer_rejects_a_trigger_bound_to_a_non_abandonment_event() -> None:
     _runtime, ledger, _worker, _turn = await _abandoned_plan_world()
@@ -262,14 +219,12 @@ async def test_reducer_rejects_a_trigger_bound_to_a_non_abandonment_event() -> N
         source_evidence_ref=observation_ref,
         state="open",
     )
-
     with pytest.raises(ValueError, match="requires a committed plan abandonment"):
         ledger.commit(
             (_opened_event(forged),),
             expected_world_revision=projection.world_revision,
             expected_deliberation_revision=projection.deliberation_revision,
         )
-
 @pytest.mark.asyncio
 async def test_reducer_rejects_a_trigger_with_a_forged_identity() -> None:
     _runtime, ledger, _worker, _turn = await _abandoned_plan_world()
@@ -282,7 +237,6 @@ async def test_reducer_rejects_a_trigger_with_a_forged_identity() -> None:
         source_evidence_ref=abandoned_ref,
         state="open",
     )
-
     with pytest.raises(ValueError, match="identity is not deterministic"):
         ledger.commit(
             (_opened_event(forged),),

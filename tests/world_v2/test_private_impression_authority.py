@@ -1,12 +1,9 @@
 from __future__ import annotations
-
 import asyncio
 import hashlib
 import json
 import sqlite3
-
 import pytest
-
 from companion_daemon.world_v2.context_resolver import query_from_projection
 from companion_daemon.world_v2.ledger import WorldLedger
 from companion_daemon.world_v2.ledger_context_resolver import (
@@ -28,7 +25,6 @@ from companion_daemon.world_v2.schemas import (
     ProjectionCursor,
 )
 from companion_daemon.world_v2.sqlite_ledger import SQLiteWorldLedger
-
 from test_appraisal_authority import (
     NOW,
     accepted_payload as appraisal_payload,
@@ -39,8 +35,6 @@ from test_appraisal_authority import (
     record_proposal as record_appraisal_proposal,
 )
 from test_private_impression_producer import _private_runtime
-
-
 def _private_payload(ledger) -> dict[str, object]:
     appraisal = ledger.project().appraisals[0]
     evidence = appraisal.evidence_refs[0]
@@ -86,8 +80,6 @@ def _private_payload(ledger) -> dict[str, object]:
     }
     payload["accepted_change_hash"] = private_impression_mutation_hash(payload)
     return payload
-
-
 def _proposal_event(payload: dict[str, object]):
     return event(
         "private-impression-proposed",
@@ -114,8 +106,6 @@ def _proposal_event(payload: dict[str, object]):
             },
         },
     )
-
-
 def _acceptance_event(payload: dict[str, object]):
     return event(
         "private-impression-acceptance",
@@ -129,8 +119,6 @@ def _acceptance_event(payload: dict[str, object]):
             "accepted_change_hash": payload["accepted_change_hash"],
         },
     )
-
-
 def _ledger_with_active_appraisal():
     ledger = WorldLedger.in_memory(world_id="world-v2-appraisal-authority")
     commit(ledger, [event("world-start", "WorldStarted", {})])
@@ -139,14 +127,10 @@ def _ledger_with_active_appraisal():
     record_appraisal_proposal(ledger, trigger, evidence, payload)
     commit(ledger, appraisal_authorized_batch(trigger, payload))
     return ledger
-
-
 def test_private_impression_is_appraisal_bound_and_visible_only_to_internal_context() -> None:
     ledger = _ledger_with_active_appraisal()
-
     class Model:
         model = "test-role-reflection"
-
         async def complete(self, messages, *, temperature=0.1):  # type: ignore[no-untyped-def]
             del messages, temperature
             return json.dumps(
@@ -159,7 +143,6 @@ def test_private_impression_is_appraisal_bound_and_visible_only_to_internal_cont
                 },
                 ensure_ascii=False,
             )
-
     async def produce() -> None:
         await PrivateImpressionTriggerOpener(
             ledger=ledger,
@@ -172,13 +155,10 @@ def test_private_impression_is_appraisal_bound_and_visible_only_to_internal_cont
         )
         result = await runtime.drain_one()
         assert result.work_status == "accepted"
-
     asyncio.run(produce())
-
     projection = ledger.project()
     assert projection.private_impressions[0].reflection_summary is not None
     assert projection.private_impression_proposals == ()
-
     compiler = context_capsule_compiler_from_ledger(
         ledger=ledger,
         relevance_scope=ContextRelevanceScope(
@@ -193,29 +173,21 @@ def test_private_impression_is_appraisal_bound_and_visible_only_to_internal_cont
     assert capsule.private_impressions.availability == "available"
     assert capsule.private_impressions.items[0].item_ref.startswith("impression:")
     assert capsule.private_impressions.items[0].privacy_class == "withhold"
-
-
 def test_private_impression_cannot_replace_source_refs_or_bypass_acceptance() -> None:
     ledger = _ledger_with_active_appraisal()
     payload = _private_payload(ledger)
     payload["impression"] = dict(payload["impression"])
     payload["impression"]["interpretation_refs"] = ["the user is difficult"]
     payload["accepted_change_hash"] = private_impression_mutation_hash(payload)
-
     with pytest.raises(ValueError, match="interpretations must be appraisal references"):
         commit(ledger, [_proposal_event(payload)])
-
     valid = _private_payload(ledger)
     with pytest.raises(ValueError, match="new_write_requires_role_reflection"):
         commit(
             ledger,
             [event("private-impression-without-proposal", "PrivateImpressionAccepted", valid)],
         )
-
-
 def test_v3_private_impression_payload_retains_its_exact_legacy_hash_material() -> None:
-    """Adding v4 transition fields must not reinterpret immutable v3 bytes."""
-
     ledger = _ledger_with_active_appraisal()
     payload = _private_payload(ledger)
     impression = dict(payload["impression"])
@@ -238,19 +210,13 @@ def test_v3_private_impression_payload_retains_its_exact_legacy_hash_material() 
         sort_keys=True,
         separators=(",", ":"),
     )
-
     decoded = PrivateImpressionAcceptedPayload.model_validate_json(legacy_payload_json)
-
     assert private_impression_payload_material(decoded) == json.loads(legacy_payload_json)
     assert private_impression_mutation_hash(decoded) == payload["accepted_change_hash"]
     assert "transition_kind" not in private_impression_payload_material(decoded)
     assert "predecessor_refs" not in private_impression_payload_material(decoded)
     assert "reflection_decision" not in private_impression_payload_material(decoded)
-
-
 def test_v44_head_with_v4_private_impression_cold_replays_under_v45(tmp_path) -> None:
-    """A daemon that briefly wrote v4 semantics under .44 is migrated, not trusted."""
-
     path = tmp_path / "private-impression-v44-head.sqlite3"
     ledger = SQLiteWorldLedger(path=path, world_id="world-v2-appraisal-authority")
     commit(ledger, [event("world-start", "WorldStarted", {})])
@@ -258,10 +224,8 @@ def test_v44_head_with_v4_private_impression_cold_replays_under_v45(tmp_path) ->
     payload = appraisal_payload(ledger, trigger, evidence)
     record_appraisal_proposal(ledger, trigger, evidence, payload)
     commit(ledger, appraisal_authorized_batch(trigger, payload))
-
     class Model:
         model = "test-role-reflection-v4"
-
         async def complete(self, messages, *, temperature=0.1):  # type: ignore[no-untyped-def]
             del messages, temperature
             return json.dumps(
@@ -276,7 +240,6 @@ def test_v44_head_with_v4_private_impression_cold_replays_under_v45(tmp_path) ->
                 },
                 ensure_ascii=False,
             )
-
     async def produce() -> None:
         await PrivateImpressionTriggerOpener(
             ledger=ledger,
@@ -289,7 +252,6 @@ def test_v44_head_with_v4_private_impression_cold_replays_under_v45(tmp_path) ->
         )
         result = await runtime.drain_one()
         assert result.work_status == "accepted"
-
     asyncio.run(produce())
     expected = ledger.project()
     cursor = ProjectionCursor(
@@ -325,7 +287,6 @@ def test_v44_head_with_v4_private_impression_cold_replays_under_v45(tmp_path) ->
         )
     ).hexdigest()
     ledger.close()
-
     with sqlite3.connect(path) as connection:
         history_before = connection.execute(
             """
@@ -359,14 +320,12 @@ def test_v44_head_with_v4_private_impression_cold_replays_under_v45(tmp_path) ->
                 expected.world_id,
             ),
         )
-
     reopened = SQLiteWorldLedger(path=path, world_id=expected.world_id)
     migrated = reopened.project()
     assert migrated.reducer_bundle_version == "world-v2-reducers.56"
     assert migrated.private_impressions == expected.private_impressions
     assert reopened.rebuild() == migrated
     reopened.close()
-
     with sqlite3.connect(path) as connection:
         history_after = connection.execute(
             """

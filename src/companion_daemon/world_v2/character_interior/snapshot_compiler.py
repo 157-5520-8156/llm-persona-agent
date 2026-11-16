@@ -1,21 +1,11 @@
-"""Deterministic compiler for the one canonical ``InnerLifeSnapshot``.
-
-The input is the verified Context Capsule's model material.  This module owns
-the semantic join and snapshot identity; provider-specific views may only
-redact its model view and must retain the same snapshot id and hash.
-"""
-
 from __future__ import annotations
-
 from ..world_consequence_contract import WORLD_CONSEQUENCE_CONTRACTS
-
 import hashlib
 import json
 import re
 from datetime import datetime, timedelta
 from collections.abc import Iterable, Mapping, Sequence
 from zoneinfo import ZoneInfo
-
 from ..dialogue_fold import fold_dialogue_entries, fold_dialogue_line
 from ..pinned_source_ref import PinnedSourceCatalog
 from ..photographable_inventory import (
@@ -61,10 +51,7 @@ from .life_context_presentation import (
     LIFE_CONTEXT_COMPILER_VERSION, PENDING_WORLD_SCOPE, SETTLED_WORLD_SCOPE,
     is_pending_world_material,
 )
-
 SNAPSHOT_COMPILER_VERSION = "inner-life-snapshot-compiler.23"
-
-
 def _has_scoped_world_material(value: object) -> bool:
     if isinstance(value, list):
         return any(_has_scoped_world_material(item) for item in value)
@@ -76,7 +63,6 @@ def _has_scoped_world_material(value: object) -> bool:
     ) or value.get("context_kind") == "active_world_occurrence" or any(
         _has_scoped_world_material(item) for item in value.values()
     )
-
 _AUTHORITY_VALUE_KEYS = frozenset(
     {
         "origin",
@@ -95,8 +81,6 @@ _AUTHORITY_VALUE_KEYS = frozenset(
         "semantic_fingerprint",
     }
 )
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(
@@ -107,8 +91,6 @@ def _digest(value: object) -> str:
             allow_nan=False,
         ).encode("utf-8")
     ).hexdigest()
-
-
 def _semantic_value(value: object) -> object:
     if isinstance(value, list):
         return [_semantic_value(item) for item in value]
@@ -123,8 +105,6 @@ def _semantic_value(value: object) -> object:
         and not key.endswith("_digest")
         and not key.endswith("_version")
     }
-
-
 def _dialogue_causal_order(entry: Mapping[str, object]) -> tuple[int, str, str]:
     sequence = entry.get("sequence")
     seq = sequence if isinstance(sequence, int) and not isinstance(sequence, bool) else 0
@@ -138,8 +118,6 @@ def _dialogue_causal_order(entry: Mapping[str, object]) -> tuple[int, str, str]:
     dialogue_id = entry.get("dialogue_id")
     did = dialogue_id if isinstance(dialogue_id, str) else ""
     return (seq, occurred_key, did)
-
-
 def _media_delivery_dialogue_source(entry: dict[str, object]) -> dict[str, object]:
     dialogue_id = entry.get("dialogue_id")
     prefix = "dialogue:media-delivery:"
@@ -148,19 +126,13 @@ def _media_delivery_dialogue_source(entry: dict[str, object]) -> dict[str, objec
         if delivery_id:
             return {**entry, "source_ref": delivery_id}
     return entry
-
-
 def _living_or_capsule_items(
     slices: Mapping[str, object], *, living_name: str, capsule_name: str
 ) -> list[dict[str, object]]:
-    """Prefer a projection-installed living lane, including a true empty set."""
-
     living = slices.get(living_name)
     if isinstance(living, dict) and living.get("availability") == "available":
         return _slice_items(slices, living_name)
     return _slice_items(slices, capsule_name)
-
-
 def _slice_items(slices: Mapping[str, object], name: str) -> list[dict[str, object]]:
     lane = slices.get(name)
     if not isinstance(lane, dict) or lane.get("availability") != "available":
@@ -182,8 +154,6 @@ def _slice_items(slices: Mapping[str, object], name: str) -> list[dict[str, obje
             }
         )
     return normalized
-
-
 def _state_entry(
     item: dict[str, object], *, fields: tuple[str, ...] | None = None
 ) -> dict[str, object] | None:
@@ -200,11 +170,7 @@ def _state_entry(
     if not isinstance(semantic, dict) or not semantic:
         return None
     return {**semantic, "source_ref": source_ref}
-
-
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
-
-
 def _shared_photo_when(
     shared_at: object, logical_time: datetime | None
 ) -> str | None:
@@ -214,24 +180,16 @@ def _shared_photo_when(
     if logical_time.tzinfo is None or logical_time.utcoffset() is None:
         return None
     if instant > logical_time:
-        # Execution receipts may stamp wall time after the conversation clock.
-        # A committed delivery is still "刚刚", not a future event.
         return "刚刚"
     return _elapsed_phrase(instant, logical_time)
-
-
 def _shared_photo_clock(shared_at: object) -> str | None:
     instant = shared_at if isinstance(shared_at, datetime) else _instant(shared_at)
     if instant is None:
         return None
     return instant.astimezone(_SHANGHAI).strftime("%H:%M")
-
-
 def _photos_i_shared_entry(
     item: dict[str, object], *, logical_time: datetime | None
 ) -> dict[str, object] | None:
-    """Bind one delivery as a fact she can read, not a UTC sidecar."""
-
     entry = _state_entry(
         item,
         fields=(
@@ -267,16 +225,12 @@ def _photos_i_shared_entry(
         f"{age}{stamp}已经发给他{about.strip()}，这张已经出现在你们的对话里。{after}"
     )
     return entry
-
-
 def _messages_waiting_to_send_entry(
     item: dict[str, object],
     *,
     logical_time: datetime | None,
     delivered_dialogue: Sequence[Mapping[str, object]] = (),
 ) -> dict[str, object] | None:
-    """Bind one unsent later followup as a fact she can read."""
-
     entry = _state_entry(
         item,
         fields=(
@@ -345,8 +299,6 @@ def _messages_waiting_to_send_entry(
             f"{written_stamp}、还没发出，{send_stamp}。正文：「{preview}」{i_spoke}{he_spoke}"
         )
     return entry
-
-
 _ORDINARY_COMMITTED_STAGES = frozenset({"acquaintance", "friend", "close_friend"})
 _RELATIONSHIP_HEAD_FIELDS = (
     "relationship_id",
@@ -372,8 +324,6 @@ _USER_RELATIONSHIP_HEAD_FIELDS = (
     "recent_authored_signals",
     "accepted_commitments",
 )
-
-
 def _authored_signal_view(item: object) -> dict[str, object] | None:
     if not isinstance(item, dict):
         return None
@@ -393,8 +343,6 @@ def _authored_signal_view(item: object) -> dict[str, object] | None:
         "rationale_code": rationale_code.strip(),
         "confidence_bp": confidence_bp,
     }
-
-
 def _accepted_commitment_view(item: object) -> dict[str, object] | None:
     if not isinstance(item, dict):
         return None
@@ -412,8 +360,6 @@ def _accepted_commitment_view(item: object) -> dict[str, object] | None:
         "commitment_code": commitment_code.strip(),
         "visible_text_span": visible_text_span.strip(),
     }
-
-
 def _relationship_entry(
     item: dict[str, object], *, fields: tuple[str, ...]
 ) -> dict[str, object] | None:
@@ -449,8 +395,6 @@ def _relationship_entry(
     else:
         entry.pop("accepted_commitments", None)
     return entry
-
-
 def _core_entry(item: dict[str, object]) -> dict[str, object] | None:
     source_ref = item.get("source_ref")
     value = item.get("value")
@@ -459,8 +403,6 @@ def _core_entry(item: dict[str, object]) -> dict[str, object] | None:
     if not isinstance(source_ref, str) or not isinstance(slow, dict):
         return None
     return {"slow_evolving": _semantic_value(slow), "source_ref": source_ref}
-
-
 def _affect_entry(item: dict[str, object]) -> dict[str, object] | None:
     source_ref = item.get("source_ref")
     value = item.get("value")
@@ -490,10 +432,6 @@ def _affect_entry(item: dict[str, object]) -> dict[str, object] | None:
         }
         decay_profile = component.get("decay_profile")
         if isinstance(decay_profile, dict):
-            # These are already accepted deterministic lifecycle parameters,
-            # not a second mood verdict.  Keep the complete profile so the
-            # character can perceive whether a feeling is rising, lingering,
-            # or only resting on residue instead of seeing one flat number.
             continuity["decay_profile"] = {
                 key: decay_profile[key]
                 for key in (
@@ -532,8 +470,6 @@ def _affect_entry(item: dict[str, object]) -> dict[str, object] | None:
         },
         "source_ref": source_ref,
     }
-
-
 def _recalled_entry(
     item: dict[str, object], *, kinds: frozenset[str]
 ) -> dict[str, object] | None:
@@ -567,22 +503,11 @@ def _recalled_entry(
         **{key: value[key] for key in fields if value.get(key) is not None},
         "source_ref": source_ref,
     }
-
-
 def _is_typed_settled_world_item(
     item: dict[str, object], *, source_envelopes: Mapping[str, Mapping[str, object]] | None,
 ) -> bool:
-    """Recognize an already selected typed record, never infer a settlement.
-
-    Chat compaction removes proof hashes, so use the retained Capsule value
-    when available and require the visible semantic value to match it. No
-    fields are restored to the model's content and no source permission is
-    granted here. Partial/unknown mappings are not a substitute for the type.
-    """
     from pydantic import ValidationError
-
     from ..world_life_context import WorldLifeContextItem
-
     source_ref, visible = item.get("source_ref"), item.get("value")
     if not isinstance(source_ref, str) or not isinstance(visible, dict):
         return False
@@ -601,8 +526,6 @@ def _is_typed_settled_world_item(
     except (ValidationError, ValueError, TypeError):
         return False
     return typed.occurrence_id == source_ref and _semantic_value(raw) == _semantic_value(visible)
-
-
 def _experience_entry(
     item: dict[str, object], *, lane: str, include_source_kind: bool = False,
     typed_settled_world: bool = False,
@@ -652,9 +575,6 @@ def _experience_entry(
             if value.get("context_kind") == "active_world_occurrence":
                 semantic["context_kind"] = "active_world_occurrence"
             elif typed_settled_world:
-                # The record is a World circumstance. Its nested environment
-                # and execution-bound result retain their separate authority;
-                # participants/location alone do not establish a lived action.
                 semantic["context_kind"] = "settled_world_occurrence"
                 semantic["epistemic_scope"] = SETTLED_WORLD_SCOPE
     else:
@@ -701,8 +621,6 @@ def _experience_entry(
         if isinstance(semantic, dict) and semantic
         else None
     )
-
-
 def _slice_source_refs(slices: Mapping[str, object], name: str) -> tuple[str, ...]:
     lane = slices.get(name)
     if not isinstance(lane, dict):
@@ -715,8 +633,6 @@ def _slice_source_refs(slices: Mapping[str, object], name: str) -> tuple[str, ..
         for item in _slice_items(slices, name)
         if isinstance(item.get("source_ref"), str)
     )
-
-
 def _moment_what_happened(entry: Mapping[str, object]) -> str | None:
     content = entry.get("content")
     if isinstance(content, dict):
@@ -729,8 +645,6 @@ def _moment_what_happened(entry: Mapping[str, object]) -> str | None:
     if isinstance(happened, str) and happened.strip():
         return happened.strip()[:240]
     return None
-
-
 _SHAREABLE_HOLD = frozenset(
     {
         "expired",
@@ -742,8 +656,6 @@ _SHAREABLE_HOLD = frozenset(
         "not_available",
     }
 )
-
-
 def _parse_optional_datetime(value: object) -> datetime | None:
     if isinstance(value, datetime):
         return value
@@ -753,8 +665,6 @@ def _parse_optional_datetime(value: object) -> datetime | None:
         except ValueError:
             return None
     return None
-
-
 def _shareable_photo_entry(item: Mapping[str, object]) -> dict[str, object] | None:
     source_ref = item.get("source_ref")
     value = item.get("value")
@@ -777,8 +687,6 @@ def _shareable_photo_entry(item: Mapping[str, object]) -> dict[str, object] | No
         "content": value.get("content"),
         "what_happened": value.get("what_happened"),
     }
-
-
 def _moment_fact_from_entry(
     entry: Mapping[str, object],
 ) -> PhotographableMomentFact | None:
@@ -808,11 +716,7 @@ def _moment_fact_from_entry(
         candidate_id=candidate_id if isinstance(candidate_id, str) else None,
         taxonomy=taxonomy if isinstance(taxonomy, str) else None,
     )
-
-
 def _present_moment_from_situation(slices: Mapping[str, object]) -> dict[str, object]:
-    """Whether she is in an active, non-sleep activity that could be photographed."""
-
     items = _slice_items(slices, "current_situation")
     refs = _slice_source_refs(slices, "current_situation")
     active: dict[str, object] | None = None
@@ -852,16 +756,12 @@ def _present_moment_from_situation(slices: Mapping[str, object]) -> dict[str, ob
     if refs:
         payload["source_refs"] = list(refs)
     return payload
-
-
 def _moments_i_can_share(
     slices: Mapping[str, object],
     *,
     recent: list[dict[str, object]],
     already_sent_count: int,
 ) -> dict[str, object] | None:
-    """Always state album emptiness.  Never a suggestion to take or send."""
-
     shareable_lane = slices.get("shareable_photos")
     using_candidates = (
         isinstance(shareable_lane, dict)
@@ -909,8 +809,6 @@ def _moments_i_can_share(
         ),
         slices,
     )
-
-
 def _with_present_moment(
     material: dict[str, object], slices: Mapping[str, object]
 ) -> dict[str, object]:
@@ -929,8 +827,6 @@ def _with_present_moment(
     elif refs:
         material["source_refs"] = refs
     return material
-
-
 def _material_refs(value: object) -> tuple[str, ...]:
     candidates = value.get("items") if isinstance(value, dict) else value
     if not isinstance(candidates, list):
@@ -940,21 +836,14 @@ def _material_refs(value: object) -> tuple[str, ...]:
         for item in candidates
         if isinstance(item, dict) and isinstance(item.get("source_ref"), str)
     )
-
-
 def _inventory_text(item: Mapping[str, object], *keys: str) -> str | None:
     for key in keys:
         value = item.get(key)
         if isinstance(value, str) and value:
             return value
     return None
-
-
 def _unique_refs(value: object, *, keys: frozenset[str]) -> tuple[str, ...]:
-    """Extract only explicitly typed ref fields, never arbitrary string values."""
-
     refs: list[str] = []
-
     def visit(item: object, field_name: str | None = None) -> None:
         if isinstance(item, dict):
             for key, child in item.items():
@@ -979,11 +868,8 @@ def _unique_refs(value: object, *, keys: frozenset[str]) -> tuple[str, ...]:
         elif isinstance(item, list):
             for child in item:
                 visit(child, field_name)
-
     visit(value)
     return tuple(dict.fromkeys(refs))
-
-
 _DIRECT_REF_FIELDS = frozenset(
     {
         "source_refs",
@@ -1022,8 +908,6 @@ _REVISION_REF_FIELDS = frozenset(
         "superseded_by_thread_ref",
     }
 )
-
-
 def _entity_revision(value: object) -> int | None:
     if not isinstance(value, dict):
         return None
@@ -1037,8 +921,6 @@ def _entity_revision(value: object) -> int | None:
             return candidate
     nested = value.get("values")
     return _entity_revision(nested)
-
-
 def _source_envelope(
     item: Mapping[str, object],
     *,
@@ -1095,11 +977,7 @@ def _source_envelope(
         _unique_refs(raw_value, keys=_CONFLICT_REF_FIELDS),
         _unique_refs(raw_value, keys=_REVISION_REF_FIELDS),
     )
-
-
 def source_envelopes_from_capsule(capsule: object) -> dict[str, dict[str, object]]:
-    """Extract full trusted item proofs without placing them in model material."""
-
     result: dict[str, dict[str, object]] = {}
     for lane in (
         "character_core",
@@ -1134,20 +1012,10 @@ def source_envelopes_from_capsule(capsule: object) -> dict[str, dict[str, object
     inventory = getattr(capsule, "pinned_appraisals", None)
     if inventory is not None:
         from ..pinned_appraisal_context import appraisal_context_envelopes
-        # These native records replace the selected lane's normalized views.
-        # Both are compiler-owned at this exact capsule pin.
         for envelope in appraisal_context_envelopes(inventory):
             result[envelope["item_ref"]] = envelope
     return result
-
-
-# The provider view only needs enough source tokens to ground its attended
-# refs (the role contract caps attended_source_refs at eight); the durable
-# snapshot keeps the full ref list for replay/audit authority.  Capping the
-# visible slice avoids paying thousands of hash-id tokens on every turn.
 _MAX_VISIBLE_SOURCE_REFS_PER_VIEW = 64
-
-
 def _view(
     materials: Mapping[str, object], keys: tuple[str, ...]
 ) -> _InteriorContextView:
@@ -1162,8 +1030,6 @@ def _view(
     return _InteriorContextView.from_material(
         availability="available", content=selected, source_refs=refs
     )
-
-
 def _datetime(value: object) -> datetime | None:
     if not isinstance(value, str) or not value:
         return None
@@ -1171,8 +1037,6 @@ def _datetime(value: object) -> datetime | None:
         return datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None
-
-
 def _dialogue_stimulus_index(items: list[dict[str, object]]) -> dict[str, str]:
     index: dict[str, str] = {}
     for item in items:
@@ -1197,8 +1061,6 @@ def _dialogue_stimulus_index(items: list[dict[str, object]]) -> dict[str, str]:
                     if isinstance(ref, str) and ref:
                         index[ref] = body
     return index
-
-
 def _stimulus_excerpts(
     evidence_refs: object, dialogue_by_ref: Mapping[str, str]
 ) -> list[str]:
@@ -1220,8 +1082,6 @@ def _stimulus_excerpts(
         seen.add(text)
         excerpts.append(text)
     return excerpts
-
-
 def _experience_line(entry: dict[str, object]) -> str | None:
     content = entry.get("content")
     if isinstance(content, dict):
@@ -1238,8 +1098,6 @@ def _experience_line(entry: dict[str, object]) -> str | None:
         if isinstance(summary, str) and summary.strip():
             return summary.strip()[:160]
     return None
-
-
 def _experience_day(
     entry: dict[str, object], timezone_name: str = "Asia/Shanghai"
 ) -> str | None:
@@ -1255,14 +1113,10 @@ def _experience_day(
             if instant is not None:
                 return instant.astimezone(ZoneInfo(timezone_name)).date().isoformat()
     return None
-
-
 def _week_diary(
     entries: list[dict[str, object]],
     logical_time: datetime | None,
 ) -> list[dict[str, object]]:
-    """One sourced row per diary line so redaction can drop a hidden day."""
-
     if logical_time is None:
         return []
     local = logical_time.astimezone(ZoneInfo("Asia/Shanghai")).date()
@@ -1309,14 +1163,10 @@ def _week_diary(
         day = (local - timedelta(days=offset)).isoformat()
         diary.extend(grouped.get(day, ()))
     return diary
-
-
 def _sourced_folded_dialogue(
     chunks: list[dict[str, object]],
     original: list[dict[str, object]],
 ) -> list[dict[str, object]]:
-    """Flatten fold chunks into sourced lines so a hidden message can drop."""
-
     by_id = {
         dialogue_id: entry
         for entry in original
@@ -1349,8 +1199,6 @@ def _sourced_folded_dialogue(
                 row["occurred_at"] = occurred
             sourced.append(row)
     return sourced
-
-
 def _cursor(context: Mapping[str, object]) -> ProjectionCursor | None:
     values = tuple(context.get(key) for key in (
         "world_revision", "deliberation_revision", "ledger_sequence"
@@ -1362,21 +1210,15 @@ def _cursor(context: Mapping[str, object]) -> ProjectionCursor | None:
         deliberation_revision=values[1],
         ledger_sequence=values[2],
     )
-
-
 def _binding(context: Mapping[str, object], key: str, reason: str) -> _InteriorBinding:
     value = context.get(key)
     return _InteriorBinding.available(value) if value is not None else _InteriorBinding.unavailable(reason)
-
-
 def compile_inner_life_snapshot(
     context: Mapping[str, object],
     *,
     source_envelopes: Mapping[str, Mapping[str, object]] | None = None,
     life_source_origin: LifeSourceOrigin | None = None,
 ) -> InnerLifeSnapshot:
-    """Compile the canonical typed snapshot from verified Capsule material."""
-
     raw_slices = context.get("slices")
     slices: Mapping[str, object] = raw_slices if isinstance(raw_slices, dict) else {}
     scoped_world_material = _has_scoped_world_material(context)
@@ -1386,7 +1228,6 @@ def compile_inner_life_snapshot(
         materials["logical_time"] = logical_time.isoformat()
     dialogue_items = _slice_items(slices, "recent_dialogue")
     dialogue_by_ref = _dialogue_stimulus_index(dialogue_items)
-
     stable = [entry for item in _slice_items(slices, "character_core") if (entry := _core_entry(item))]
     if stable:
         materials["stable_self"] = stable
@@ -1404,7 +1245,6 @@ def compile_inner_life_snapshot(
     ]
     if biography:
         materials["biographical_context"] = biography
-
     lifecycle_states = [
         entry for item in _slice_items(slices, "world_life")
         if isinstance(item.get("value"), dict)
@@ -1416,7 +1256,6 @@ def compile_inner_life_snapshot(
     ]
     if lifecycle_states:
         materials["activity_lifecycle_states"] = lifecycle_states
-
     current_activities = [
         entry
         for item in _slice_items(slices, "world_life")
@@ -1441,7 +1280,6 @@ def compile_inner_life_snapshot(
     ]
     if current_activities:
         materials["current_activities"] = current_activities
-
     planned_activities = [
         entry
         for item in _slice_items(slices, "world_life")
@@ -1454,7 +1292,6 @@ def compile_inner_life_snapshot(
     ]
     if planned_activities:
         materials["planned_activities"] = planned_activities
-
     arrangements = [
         entry for item in _slice_items(slices, "world_life")
         if isinstance(item.get("value"), dict) and item["value"].get("world_planning") is not None
@@ -1462,7 +1299,6 @@ def compile_inner_life_snapshot(
     ]
     if arrangements:
         materials["world_planning"] = arrangements
-
     historical_intentions = [
         entry for item in _slice_items(slices, 'world_life')
         if isinstance(item.get('value'), dict)
@@ -1474,7 +1310,6 @@ def compile_inner_life_snapshot(
     ]
     if historical_intentions:
         materials['historical_activity_intentions'] = historical_intentions
-
     recently_ended = [
         entry
         for item in _slice_items(slices, "world_life")
@@ -1487,7 +1322,6 @@ def compile_inner_life_snapshot(
     ]
     if recently_ended:
         materials["recently_ended_activities"] = recently_ended
-
     lanes = (
         ("situation", "current_situation", (
             "logical_time", "time_segment", "location_slice", "activity_slices", "goal_slices",
@@ -1618,7 +1452,6 @@ def compile_inner_life_snapshot(
             materials["advisories"] = remaining
         else:
             materials.pop("advisories")
-
     compiled_appraisals = materials.get("appraisals")
     if isinstance(compiled_appraisals, list):
         raw_appraisals = {
@@ -1637,7 +1470,6 @@ def compile_inner_life_snapshot(
             )
             if excerpts:
                 entry["stimulus_excerpts"] = excerpts
-
     affect = [
         entry
         for item in _living_or_capsule_items(
@@ -1664,14 +1496,11 @@ def compile_inner_life_snapshot(
         if (entry := _recalled_entry(item, kinds=frozenset({"reflective"})))
     ][:PRESENT_IMPRESSION_ITEM_LIMIT]
     if remembered_understandings:
-        # Do not merge archived readings into the living lane: its emptiness
-        # and active-only semantics are authoritative current state.
         materials["remembered_understandings"] = remembered_understandings
     standing_understandings = [entry for item in _slice_items(slices, "memory_understandings")
                               if (entry := _state_entry(item))]
     if standing_understandings:
         materials["memory_understandings"] = standing_understandings
-
     compiled_dialogue = [
         _media_delivery_dialogue_source(entry)
         for item in dialogue_items
@@ -1702,11 +1531,6 @@ def compile_inner_life_snapshot(
         materials["folded_dialogue"] = sourced_folds
     if recent_dialogue:
         materials["recent_dialogue"] = recent_dialogue
-
-    # Verified facts are memory material, not host-authored conclusions about
-    # what the character should do.  Keeping them in the same snapshot lets
-    # every purpose reason from one source closure while preserving the role's
-    # freedom to ignore or reinterpret their relevance.
     relevant_facts = [
         entry
         for item in _slice_items(slices, "relevant_facts")
@@ -1714,7 +1538,6 @@ def compile_inner_life_snapshot(
     ][:PRESENT_FACT_ITEM_LIMIT]
     if relevant_facts:
         materials["relevant_facts"] = relevant_facts
-
     experience_lanes = [
         [entry for item in _slice_items(slices, lane)
          if (entry := _experience_entry(item, lane=lane, include_source_kind=scoped_world_material,
@@ -1780,7 +1603,6 @@ def compile_inner_life_snapshot(
     week_diary = _week_diary(diary_source, logical_time)
     if week_diary:
         materials["week_diary"] = week_diary
-
     facet_keys = {
         "private_self": ("stable_self", "biographical_context", "week_diary", "situation", "private_impressions", "remembered_understandings", "memory_understandings", "recent_self_experiences", "perception"),
         "selective_memory": (
@@ -1870,7 +1692,6 @@ def compile_inner_life_snapshot(
             source_refs=refs,
         )
         facets.append(_InteriorFacet(name=name, **view.model_dump(mode="python")))
-
     privacy_by_ref = {
         item["source_ref"]: item.get("privacy_class")
         for lane in slices
@@ -1946,7 +1767,6 @@ def compile_inner_life_snapshot(
             ))
     inventory.sort(key=lambda item: (item.source_ref, item.scope))
     source_refs = tuple(dict.fromkeys(item.source_ref for item in inventory))
-
     capabilities = _slice_items(slices, "available_capabilities")
     capability_scope = (
         _InteriorBinding.available({
@@ -1990,11 +1810,7 @@ def compile_inner_life_snapshot(
         ),
         truncation=_binding(context, "truncation", "truncation_metadata_unavailable"),
     )
-
-
 def visible_source_refs(context: Mapping[str, object]) -> frozenset[str]:
-    """Return the source tokens visible in one redacted provider Context."""
-
     slices = context.get("slices")
     if not isinstance(slices, dict):
         return frozenset()
@@ -2004,17 +1820,7 @@ def visible_source_refs(context: Mapping[str, object]) -> frozenset[str]:
         for item in _slice_items(slices, lane)
         if isinstance((source_ref := item.get("source_ref")), str)
     )
-
-
 def citeable_source_labels(snapshot: InnerLifeSnapshot) -> dict[str, str]:
-    """Short identity labels for the pickable catalog, never a suggested cite.
-
-    Derived after the snapshot exists, so this does not enter snapshot
-    identity.  Labels only restate material already in the provider view
-    (who said a line, which advisory kind) so she can pick an id instead of
-    reconstructing an opaque string.
-    """
-
     labels: dict[str, str] = {}
     materials = snapshot.materials
     dialogue = materials.get("recent_dialogue")
@@ -2052,25 +1858,9 @@ def citeable_source_labels(snapshot: InnerLifeSnapshot) -> dict[str, str]:
             if isinstance(source_ref, str) and isinstance(kind, str) and kind:
                 labels.setdefault(source_ref, kind)
     return labels
-
-
-def compile_citeable_source_catalog(
-    snapshot: InnerLifeSnapshot,
-    *,
-    extra_refs: Iterable[str] = (),
-) -> PinnedSourceCatalog:
-    """Presentation catalog: short ids over this snapshot's pinned refs."""
-
-    return PinnedSourceCatalog.from_refs(
-        (*snapshot.source_refs, *extra_refs),
-        labels=citeable_source_labels(snapshot),
-    )
-
-
 __all__ = [
     "SNAPSHOT_COMPILER_VERSION",
     "citeable_source_labels",
-    "compile_citeable_source_catalog",
     "compile_inner_life_snapshot",
     "source_envelopes_from_capsule",
     "visible_source_refs",

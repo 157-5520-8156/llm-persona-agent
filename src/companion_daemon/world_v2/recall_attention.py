@@ -1,22 +1,10 @@
-"""Bounded present-attention packets for automatic associative recall.
-
-The packet separates exact inbound wording from a small semantic description
-of the companion's already-accepted current state.  It is accessibility input,
-not a motive, mood verdict, or response instruction.  Opaque source identities
-stay in structured link selectors instead of consuming embedding text.
-"""
-
 from __future__ import annotations
-
 import json
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Literal
-
 from .recall_audit import CharacterRecallRequest
 from .recall_index import MAX_RECALL_QUERY_CHARACTERS
-
-
 _MAX_LEXICAL_CHARACTERS = 768
 _MAX_AUTOMATIC_QUERY_CHARACTERS = 256
 _MAX_DENSE_OBSERVATION_CHARACTERS = 384
@@ -28,33 +16,15 @@ _MAX_THREADS = 3
 _MAX_RECENT_DIALOGUE_ITEMS = 4
 _MAX_RECENT_COUNTERPART_DIALOGUE_ITEMS = 2
 _MAX_RECENT_DIALOGUE_TEXT_CHARACTERS = 240
-
-
 def _mapping(value: object) -> Mapping[str, object]:
     return value if isinstance(value, Mapping) else {}
-
-
 def _sequence(value: object) -> Sequence[object]:
     return value if isinstance(value, (list, tuple)) else ()
-
-
 def select_recent_dialogue_for_automatic_recall(
     values: Sequence[Mapping[str, object]],
 ) -> tuple[Mapping[str, object], ...]:
-    """Select a compact, speaker-balanced semantic cue for automatic recall.
-
-    Callers provide a chronological, already source-bound dialogue tail with
-    the current inbound turn removed.  This is only an attention allocation:
-    it neither classifies the words nor infers why either person said them.
-    Reserving two recent counterpart turns prevents a multi-bubble companion
-    reply from erasing the very conversational context that can make a later
-    recall query meaningful.  The remaining slots retain the current
-    companion tail.  Input order is replay-stable and is preserved in output.
-    """
-
     if len(values) <= _MAX_RECENT_DIALOGUE_ITEMS:
         return tuple(values)
-
     counterpart_indexes = tuple(
         index
         for index, value in enumerate(values)
@@ -71,8 +41,6 @@ def select_recent_dialogue_for_automatic_recall(
         selected_indexes.update(companion_indexes[-remaining:])
     remaining = _MAX_RECENT_DIALOGUE_ITEMS - len(selected_indexes)
     if remaining > 0:
-        # Preserve existing chronological tail semantics for legacy or
-        # malformed speaker labels rather than manufacturing an attribution.
         for index in range(len(values) - 1, -1, -1):
             if index in selected_indexes:
                 continue
@@ -80,22 +48,10 @@ def select_recent_dialogue_for_automatic_recall(
             if len(selected_indexes) >= _MAX_RECENT_DIALOGUE_ITEMS:
                 break
     return tuple(value for index, value in enumerate(values) if index in selected_indexes)
-
-
-def _compact_json(value: object) -> str:
-    return json.dumps(
-        value,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    )
-
-
 def _append_bounded(parts: list[str], material: str) -> None:
     material = material.strip()
     if not material:
         return
-    # Joining a new part also adds one separator for every existing part.
     used = sum(len(item) for item in parts) + len(parts)
     remaining = MAX_RECALL_QUERY_CHARACTERS - used
     if remaining <= 0:
@@ -105,8 +61,6 @@ def _append_bounded(parts: list[str], material: str) -> None:
         return
     if remaining >= 8:
         parts.append(material[: remaining - 1].rstrip() + "…")
-
-
 def _affect_summary(values: Sequence[Mapping[str, object]]) -> str:
     tokens: list[str] = []
     for episode in values:
@@ -124,8 +78,6 @@ def _affect_summary(values: Sequence[Mapping[str, object]]) -> str:
             if len(tokens) >= _MAX_AFFECT_COMPONENTS:
                 return ",".join(tokens)
     return ",".join(tokens)
-
-
 def _appraisal_summary(values: Sequence[Mapping[str, object]]) -> str:
     ordered = (
         sorted(
@@ -145,8 +97,6 @@ def _appraisal_summary(values: Sequence[Mapping[str, object]]) -> str:
                 text = meaning.strip()
                 meanings.append(text if len(text) <= 36 else text[:35] + "…")
     return "；".join(meanings)
-
-
 def _relationship_summary(values: Sequence[Mapping[str, object]]) -> str:
     tokens: list[str] = []
     for value in values[:_MAX_RELATIONSHIPS]:
@@ -158,8 +108,6 @@ def _relationship_summary(values: Sequence[Mapping[str, object]]) -> str:
         if parts:
             tokens.append(",".join(parts))
     return "；".join(tokens)
-
-
 def _situation_summary(value: Mapping[str, object]) -> str:
     parts: list[str] = []
     time_seg = value.get("time_segment")
@@ -175,8 +123,6 @@ def _situation_summary(value: Mapping[str, object]) -> str:
     if isinstance(relation, str) and relation.strip():
         parts.append(relation.strip())
     return ",".join(parts)
-
-
 def _thread_summary(values: Sequence[Mapping[str, object]]) -> str:
     tokens: list[str] = []
     for value in values[:_MAX_THREADS]:
@@ -184,8 +130,6 @@ def _thread_summary(values: Sequence[Mapping[str, object]]) -> str:
         if isinstance(kind, str) and kind.strip():
             tokens.append(kind.strip())
     return ",".join(tokens)
-
-
 def _dialogue_summary(values: Sequence[Mapping[str, object]]) -> str:
     items: list[tuple[str, str]] = []
     for value in values[-_MAX_RECENT_DIALOGUE_ITEMS:]:
@@ -211,23 +155,9 @@ def _dialogue_summary(values: Sequence[Mapping[str, object]]) -> str:
         f"{label}：{text if len(text) <= per_item else text[: per_item - 1] + '…'}"
         for label, text in items
     )
-
-
 def _lexical_attention_cue(text: str) -> str | None:
-    """Keep exact matching only when the inbound wording carries enough shape.
-
-    The dense query still receives every non-empty Observation. A one- or
-    two-character cue has only one CJK bigram, so query-coverage scoring can
-    award an unrelated containing phrase a perfect lexical score (for example
-    ``来了`` inside ``回来了``). Withholding only that brittle channel leaves
-    semantic/contextual attention available without classifying what the user
-    meant or hard-coding conversational phrases.
-    """
-
     semantic_characters = tuple(character for character in text if character.isalnum())
     return text if len(semantic_characters) >= 3 else None
-
-
 def build_automatic_recall_request(
     *,
     observation_text: str,
@@ -245,15 +175,6 @@ def build_automatic_recall_request(
     limit: int = 4,
     observation_label: Literal["用户刚说", "她刚经历"] = "用户刚说",
 ) -> CharacterRecallRequest:
-    """Build the canonical bounded request used by automatic prefetch.
-
-    Values must already come from the pinned projection.  This function only
-    selects human-readable semantic fields and enforces the downstream schema
-    budget before Pydantic construction.  ``observation_label`` names whose
-    present moment cues the association: his inbound words, or a moment she
-    just lived (a settled life event, an activity result) when no one spoke.
-    """
-
     lexical = observation_text.strip()
     if not lexical:
         raise ValueError("automatic recall requires present observation text")
@@ -278,9 +199,6 @@ def build_automatic_recall_request(
     threads = _thread_summary(open_thread_values)
     if threads:
         _append_bounded(parts, "未完话题：" + threads)
-    # Allocate this disposable cue across supplied facets rather than letting
-    # one long Observation or dialogue consume the entire embedding budget.
-    # Full source material and the separate focused Observation stay intact.
     query_text = "\n".join(parts)
     if len(query_text) > _MAX_AUTOMATIC_QUERY_CHARACTERS:
         room = _MAX_AUTOMATIC_QUERY_CHARACTERS - (len(parts) - 1)
@@ -300,11 +218,6 @@ def build_automatic_recall_request(
                                for part, width in zip(parts, widths, strict=True))
     priority_links = tuple(sorted({item for item in priority_link_refs if item}))[:16]
     optional_links = tuple(sorted({item for item in link_refs if item}))
-    # Structured recall normalizes each exact link against the whole selector
-    # list. Mixing one story anchor with many unrelated refs dilutes it below
-    # the top-k even though the anchor is the reason this prehistory was
-    # selected. Let a relevant attended story own this one bounded lookup;
-    # absent a story anchor, preserve the normal mixed selector behavior.
     canonical_links = priority_links or optional_links[:16]
     canonical_kinds = tuple(sorted(set(memory_kinds)))
     return CharacterRecallRequest(
@@ -316,8 +229,6 @@ def build_automatic_recall_request(
         memory_kinds=canonical_kinds,
         limit=min(max(limit, 1), 8),
     )
-
-
 __all__ = [
     "MAX_RECALL_QUERY_CHARACTERS",
     "build_automatic_recall_request",

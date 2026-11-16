@@ -1,31 +1,10 @@
-"""Diagnostics and validation shared by current expression interfaces.
-
-The former :class:`ExpressionEpisode` provisional/full coordinator was a live
-two-author race.  It is intentionally absent: immutable ledger events retain
-their schema/reducer compatibility, while current execution is either one
-complete author (``off``), an observational shadow (``shadow``), or semantic
-units from one physical role-author stream (``stream``).
-"""
-
 from __future__ import annotations
-
 from threading import Lock
 from typing import Literal
-
 from .proposal_envelope import DecisionProposal, ProposalInput, validate_proposal_envelope
 from .unified_inbound_decision import inspect_unified_inbound_decision
-
-
 ExpressionEpisodeMode = Literal["off", "shadow", "stream"]
-
-
 def validate_provisional_proposal(proposal: ProposalInput | dict[str, object]) -> str:
-    """Validate an observational shadow candidate's single text beat.
-
-    The name is retained because old shadow audit code records the historical
-    candidate vocabulary.  Passing validation grants no Action authority.
-    """
-
     if isinstance(proposal, dict):
         proposal = validate_proposal_envelope(proposal)
     if not isinstance(proposal, DecisionProposal):
@@ -52,11 +31,7 @@ def validate_provisional_proposal(proposal: ProposalInput | dict[str, object]) -
     ):
         raise ValueError("provisional text is empty or non-text")
     return text.strip()
-
-
 class ExpressionEpisodeDiagnostics:
-    """Process-local expression-interface evidence; never stores candidate text."""
-
     def __init__(self, *, mode: ExpressionEpisodeMode = "shadow") -> None:
         if mode not in {"off", "shadow", "stream"}:
             raise ValueError("expression episode mode must be off, shadow, or stream")
@@ -78,11 +53,9 @@ class ExpressionEpisodeDiagnostics:
         }
         self._candidate_ms: list[float] = []
         self._full_ms: list[float] = []
-
     @property
     def mode(self) -> ExpressionEpisodeMode:
         return self._mode
-
     def record(
         self,
         *,
@@ -107,25 +80,21 @@ class ExpressionEpisodeDiagnostics:
                 self._candidate_ms.append(max(0.0, candidate_ms))
                 if len(self._candidate_ms) > 2_048:
                     del self._candidate_ms[: len(self._candidate_ms) - 2_048]
-
     def record_full(self, full_ms: float) -> None:
         with self._lock:
             self._full_ms.append(max(0.0, full_ms))
             if len(self._full_ms) > 2_048:
                 del self._full_ms[: len(self._full_ms) - 2_048]
-
     def snapshot(self) -> dict[str, object]:
         with self._lock:
             counts = dict(self._counts)
             values = sorted(self._candidate_ms)
             full_values = sorted(self._full_ms)
-
         def percentile(source: list[float], fraction: float) -> float | None:
             if not source:
                 return None
             index = min(len(source) - 1, max(0, int((len(source) - 1) * fraction)))
             return round(source[index], 3)
-
         active_reply_interface = {
             "stream": "fast_stream",
             "off": None,
@@ -147,8 +116,6 @@ class ExpressionEpisodeDiagnostics:
             "full_ms_p95": percentile(full_values, 0.95),
             "full_ms_max": round(full_values[-1], 3) if full_values else None,
         }
-
-
 __all__ = [
     "ExpressionEpisodeDiagnostics",
     "ExpressionEpisodeMode",

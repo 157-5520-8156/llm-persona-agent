@@ -1,29 +1,14 @@
-"""Exact settled-life material binding, with no semantic verdict or retrieval.
-
-The public Capsule reader owns ledger/content verification.  A review row may
-use only that selected World's settlement and descriptor; a character's private
-response, an opaque payload address, or an unselected outcome is not that proof.
-"""
-
 from __future__ import annotations
-
 import hashlib
 import json
-
 from .context_capsule import ResolvedSourceBinding, source_bindings_hash
 from .world_life_context import WorldLifeContextItem
-
 _PRIVACY_RANK = {"public": 0, "shareable": 1, "personal": 2, "private": 3, "withhold": 4}
-
-
 def _hash(value: object) -> str:
     return hashlib.sha256(json.dumps(
         value, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
     ).encode()).hexdigest()
-
-
 def settled_life_source_support(material: dict, source_ref: str) -> tuple[str, dict] | None:
-    """Revalidate the exact typed material and one ref, never the prose meaning."""
     if (
         material.get("kind") != "pinned_context_item"
         or material.get("lane") != "world_life"

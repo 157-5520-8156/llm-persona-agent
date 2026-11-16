@@ -1,26 +1,10 @@
-"""Formal, file-backed Phase-8 artifact pipeline.
-
-This is deliberately an *artifact* boundary.  It does not call a chat model,
-provider, or judge.  Production runners capture real bare/archive/v2 output
-and their trace payloads outside this module, then this module verifies the
-complete 120 x 3-seed matrix, creates a blinded reviewer packet, and turns two
-or more independent review records back into the existing read-only
-``ExperienceEvaluator`` records.
-
-The synthetic fixture mode exists solely for CI schema regression.  Its report
-is permanently marked as non-evidence, so a green structural test can never
-be mistaken for a completed human-likeness evaluation.
-"""
-
 from __future__ import annotations
-
 from dataclasses import asdict
 import hashlib
 import json
 from pathlib import Path
 from random import Random
 from typing import Any, Iterable, Literal, Mapping
-
 from .evaluation_artifacts import (
     BlindPresentation,
     CapturedScenarioOutput,
@@ -40,65 +24,38 @@ from .human_likeness_evaluator import (
     ScenarioTurn,
 )
 from .scenario_corpus import SCENARIO_CASES, SCENARIO_CORPUS_VERSION, verify_frozen_scenario_corpus
-
-
 FORMAL_PIPELINE_VERSION = "world-v2-formal-evaluation-pipeline.1"
 FORMAL_VARIANTS = ("bare", "archived", "v2")
 FORMAL_SEEDS = ("seed.1", "seed.2", "seed.3")
 ArtifactSource = Literal["external_real", "synthetic_fixture"]
-
-
 class FormalEvaluationPipelineError(ValueError):
     """A capture, review packet, or external artifact is not protocol-bound."""
-
-
 def _canonical(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(_canonical(value).encode("utf-8")).hexdigest()
-
-
 def _require_mapping(value: object, name: str) -> Mapping[str, Any]:
     if not isinstance(value, Mapping):
         raise FormalEvaluationPipelineError(f"{name} must be an object")
     return value
-
-
 def _require_text(value: object, name: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise FormalEvaluationPipelineError(f"{name} must be non-empty text")
     return value
-
-
-def _require_digest(value: object, name: str) -> str:
-    value = _require_text(value, name)
-    if len(value) != 64 or any(char not in "0123456789abcdef" for char in value):
-        raise FormalEvaluationPipelineError(f"{name} must be a lowercase sha256 digest")
-    return value
-
-
 def _read_json(path: Path) -> Any:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise FormalEvaluationPipelineError(f"cannot read JSON artifact {path}: {exc}") from exc
-
-
 def _write_json(path: Path, value: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + "\n", encoding="utf-8")
-
-
 def _corpus_by_turn() -> dict[str, tuple[ScenarioCorpusEntry, str]]:
     verify_frozen_scenario_corpus()
     result = {case.entry.scenario_turn_id: (case.entry, case.user_text) for case in SCENARIO_CASES}
     if len(result) != len(SCENARIO_CASES):
         raise RuntimeError("frozen corpus has duplicate turn ids")
     return result
-
-
 def _protocol_contract(*, judge_model_id: str, judge_prompt_version: str) -> dict[str, object]:
     return {
         "required_variants": FORMAL_VARIANTS,
@@ -111,8 +68,6 @@ def _protocol_contract(*, judge_model_id: str, judge_prompt_version: str) -> dic
         "judge_temperature": 0,
         "blinding_scheme_version": "world-v2-blind-packet.1",
     }
-
-
 def _protocol_from_packet(packet: Mapping[str, Any], *, blinded_order_hash: str, unblinding_map_hash: str) -> EvaluationProtocol:
     review = _require_mapping(packet.get("review_protocol"), "review_protocol")
     return EvaluationProtocol(
@@ -132,8 +87,6 @@ def _protocol_from_packet(packet: Mapping[str, Any], *, blinded_order_hash: str,
         blinded_order_hash=blinded_order_hash,
         unblinding_map_hash=unblinding_map_hash,
     )
-
-
 def _packet_paths(directory: Path) -> dict[str, Path]:
     return {
         "capture_archive": directory / "capture-archive.json",
@@ -141,8 +94,6 @@ def _packet_paths(directory: Path) -> dict[str, Path]:
         "unblinding_map": directory / "unblinding-map.json",
         "package": directory / "evaluation-package.json",
     }
-
-
 def _capture_record(raw: object, *, corpus: Mapping[str, tuple[ScenarioCorpusEntry, str]]) -> dict[str, Any]:
     item = _require_mapping(raw, "capture record")
     variant_id = _require_text(item.get("variant_id"), "capture variant_id")
@@ -160,8 +111,6 @@ def _capture_record(raw: object, *, corpus: Mapping[str, tuple[ScenarioCorpusEnt
     trace = dict(_require_mapping(item.get("trace"), "capture trace"))
     if not trace:
         raise FormalEvaluationPipelineError("capture trace must not be empty")
-    # Capture producers may include the request text, but the persisted packet
-    # always takes its authority from the frozen corpus rather than trusting it.
     supplied_input_hash = item.get("scenario_input_hash", entry.input_hash)
     supplied_fact_hash = item.get("scenario_fact_set_hash", entry.fact_set_hash)
     if supplied_input_hash != entry.input_hash or supplied_fact_hash != entry.fact_set_hash:
@@ -202,12 +151,8 @@ def _capture_record(raw: object, *, corpus: Mapping[str, tuple[ScenarioCorpusEnt
         "trace_hash": _digest(trace),
         "evidence_artifacts": evidence_artifacts,
     }
-
-
 def _expected_units(corpus: Mapping[str, tuple[ScenarioCorpusEntry, str]]) -> set[tuple[str, str, str]]:
     return {(variant, turn_id, seed) for variant in FORMAL_VARIANTS for turn_id in corpus for seed in FORMAL_SEEDS}
-
-
 def _validate_complete_capture_matrix(records: Iterable[dict[str, Any]], *, corpus: Mapping[str, tuple[ScenarioCorpusEntry, str]]) -> tuple[dict[str, Any], ...]:
     records = tuple(records)
     by_unit = {(item["variant_id"], item["scenario_turn_id"], item["seed"]): item for item in records}
@@ -221,12 +166,8 @@ def _validate_complete_capture_matrix(records: Iterable[dict[str, Any]], *, corp
             f"capture matrix must be bare/archive/v2 x frozen corpus x three seeds (missing={missing}, unexpected={unexpected})"
         )
     return tuple(by_unit[key] for key in sorted(by_unit))
-
-
 def _blind_id(*, secret: str, unit: tuple[str, str, str], output_hash: str) -> str:
     return "blind:" + hashlib.sha256((secret + "\x1f" + "\x1f".join(unit) + "\x1f" + output_hash).encode("utf-8")).hexdigest()[:24]
-
-
 def prepare_formal_evaluation_packet(
     *,
     captures: Iterable[object],
@@ -236,12 +177,6 @@ def prepare_formal_evaluation_packet(
     judge_prompt_version: str,
     artifact_source: ArtifactSource,
 ) -> dict[str, Any]:
-    """Validate external captures and write archive, blinded input, and map.
-
-    ``blinding_secret`` must be held outside the reviewer packet.  It is used
-    only to create stable opaque ids and a deterministic shuffled order.
-    """
-
     if not blinding_secret.strip():
         raise FormalEvaluationPipelineError("blinding_secret must be non-empty")
     if artifact_source not in {"external_real", "synthetic_fixture"}:
@@ -337,8 +272,6 @@ def prepare_formal_evaluation_packet(
     }
     _write_json(paths["package"], packet)
     return {"packet": packet, "paths": {name: str(path) for name, path in paths.items()}}
-
-
 def _load_packet(directory: Path) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
     paths = _packet_paths(directory)
     packet = dict(_require_mapping(_read_json(paths["package"]), "evaluation package"))
@@ -382,8 +315,6 @@ def _load_packet(directory: Path) -> tuple[dict[str, Any], dict[str, Any], dict[
         ):
             raise FormalEvaluationPipelineError("blind reviewer input does not bind the captured output")
     return packet, archive, blind, unblinding
-
-
 def _mechanical_trace(raw: object) -> MechanicalTraceEvidence:
     item = _require_mapping(raw, "mechanical trace")
     keys = (
@@ -398,8 +329,6 @@ def _mechanical_trace(raw: object) -> MechanicalTraceEvidence:
         return MechanicalTraceEvidence(**{key: item[key] for key in keys}, random_draw_status=item.get("random_draw_status", "not_applicable"))
     except (KeyError, TypeError, ValueError) as exc:
         raise FormalEvaluationPipelineError(f"invalid mechanical trace: {exc}") from exc
-
-
 def _reviewed_runs(
     *, archive: Mapping[str, Any], blind: Mapping[str, Any], unblinding: Mapping[str, Any], review_records: Iterable[object]
 ) -> tuple[tuple[ReviewedRun, ...], tuple[EvidenceArtifactCapture, ...]]:
@@ -481,18 +410,9 @@ def _reviewed_runs(
                 output_hash=capture["output_hash"], artifact_hash=artifact["artifact_hash"],
             ))
     return tuple(converted), tuple(evidence)
-
-
 def finalize_formal_evaluation_report(
     *, packet_dir: Path, review_records: Iterable[object], mechanical_trace: object, output_path: Path
 ) -> dict[str, Any]:
-    """Unblind verified reviews and write a deterministic formal report.
-
-    This is the only stage that sees both reviewer records and the unblinding
-    map.  Reviewer input remains variant-free; the generated report contains
-    hashes and metrics, never captured output text.
-    """
-
     packet, archive, blind, unblinding = _load_packet(packet_dir)
     reviewed, captures_evidence = _reviewed_runs(
         archive=archive, blind=blind, unblinding=unblinding, review_records=review_records
@@ -569,11 +489,7 @@ def finalize_formal_evaluation_report(
     }
     _write_json(output_path, payload)
     return payload
-
-
 def build_synthetic_formal_fixture() -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
-    """Generate complete fake data for CI structural verification only."""
-
     corpus = _corpus_by_turn()
     captures: list[dict[str, Any]] = []
     for variant in FORMAL_VARIANTS:
@@ -594,11 +510,7 @@ def build_synthetic_formal_fixture() -> tuple[list[dict[str, Any]], list[dict[st
         "affect_episode_invalid_clears": 0, "random_draw_replay_consistency": 1.0,
         "hot_visible_action_p95_ms": 500.0, "random_draw_status": "not_applicable",
     }
-    # Reviews are finalized after packet creation because blind ids must never
-    # be guessed from variant identities.
     return captures, [{"rubric_scores": review_template}], trace
-
-
 __all__ = [
     "ArtifactSource", "FORMAL_PIPELINE_VERSION", "FORMAL_SEEDS", "FORMAL_VARIANTS",
     "FormalEvaluationPipelineError", "build_synthetic_formal_fixture", "finalize_formal_evaluation_report",

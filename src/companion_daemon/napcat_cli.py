@@ -1,24 +1,10 @@
-"""NapCat (OneBot v11) adapter CLI.
-
-The CLI runs the dedicated World v2 C2C lane.  The historical Engine/QQ
-coalescer lane was retired; its source lives in git history only.  A
-*compatible* deployment is single-recipient private text: groups, multiple
-private recipients, and other shapes must be rejected here instead of being
-silently narrowed into ambiguous world ownership.  ``--world-v2-c2c`` remains
-as an explicit override and ``--archive-qq`` now fails fast with a clear
-error instead of resurrecting the removed runtime.
-"""
-
 from __future__ import annotations
-
 import argparse
 import logging
 import os
 from typing import TYPE_CHECKING
-
 import uvicorn
 from fastapi import FastAPI
-
 from companion_daemon.config import Settings, get_settings
 from companion_daemon.process_lock import AlreadyRunningError
 from companion_daemon.qq_outbound_owner import (
@@ -26,21 +12,13 @@ from companion_daemon.qq_outbound_owner import (
     qq_outbound_owner_lock_path,
     validate_qq_outbound_configuration,
 )
-
 logger = logging.getLogger(__name__)
-
 if TYPE_CHECKING:
     from companion_daemon.world_v2.platform_action_executor import MediaProviderTransport
     from companion_daemon.world_v2.production_turn_application import MediaPreviewDeployment
-
-
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 _FALSE_VALUES = frozenset({"0", "false", "no", "off"})
-
-
 def _parse_optional_boolean(value: str | None, *, name: str) -> bool | None:
-    """Parse an unset/explicit migration switch without guessing its intent."""
-
     if value is None or not value.strip():
         return None
     normalized = value.strip().lower()
@@ -49,46 +27,21 @@ def _parse_optional_boolean(value: str | None, *, name: str) -> bool | None:
     if normalized in _FALSE_VALUES:
         return False
     raise ValueError(f"{name} must be one of true/false, not {value!r}")
-
-
 def _qq_c2c_v2_is_compatible(settings: Settings) -> bool:
-    """Whether this process can select the narrow V2 C2C adapter by default.
-
-    The V2 adapter deliberately has one relationship and supports private
-    text only.  Choosing it for a group-enabled or multi-recipient deployment
-    would turn otherwise valid traffic into ambiguous world ownership.  Those
-    deployments must be rejected until their own V2 adapter exists.
-    """
-
     return (
         not settings.napcat_allow_group_messages
         and len(_parse_id_list(settings.napcat_allowed_private_user_ids)) == 1
     )
-
-
 def resolve_cli_world_v2_c2c_selection(
     *, settings: Settings, requested: bool | None
 ) -> bool:
-    """Select exactly one QQ authority for the documented CLI entry point.
-
-    Precedence is intentionally simple: an argument wins; the legacy boolean
-    environment override remains supported; otherwise a compatible C2C-only
-    deployment defaults to World v2.  ``WORLD_V2_QQ_C2C_MODE=archive`` is kept
-    as a recognized value so an operator gets an explicit removal error from
-    ``create_app`` instead of a confusing unknown-mode failure, while ``=v2``
-    verifies that the current deployment is actually compatible instead of
-    silently narrowing it.
-    """
-
     if requested is not None:
         return requested
-
     legacy_override = _parse_optional_boolean(
         os.getenv("WORLD_V2_QQ_C2C_ENABLED"), name="WORLD_V2_QQ_C2C_ENABLED"
     )
     if legacy_override is not None:
         return legacy_override
-
     mode = os.getenv("WORLD_V2_QQ_C2C_MODE", "auto").strip().lower() or "auto"
     if mode == "archive":
         return False
@@ -104,8 +57,6 @@ def resolve_cli_world_v2_c2c_selection(
     if mode != "auto":
         raise ValueError("WORLD_V2_QQ_C2C_MODE must be one of auto/v2/archive")
     return compatible
-
-
 def create_app(
     *,
     adapter: str = "napcat",
@@ -122,16 +73,12 @@ def create_app(
     if adapter not in {"napcat", "onebot"}:
         raise ValueError(f"unsupported OneBot adapter: {adapter}")
     if world_v2_c2c is None:
-        # Programmatic and CLI construction share one authority-selection
-        # contract.  A compatible private, single-recipient deployment is V2
-        # by default; anything else must fail explicitly below.
         world_v2_c2c = resolve_cli_world_v2_c2c_selection(
             settings=settings,
             requested=None,
         )
     if world_v2_c2c:
         from companion_daemon.world_v2.qq_c2c_onebot_app import create_qq_c2c_onebot_app
-
         return create_qq_c2c_onebot_app(
             adapter=adapter,
             settings=settings,
@@ -147,20 +94,10 @@ def create_app(
         "selected archive mode (unsupported shape, --archive-qq, or "
         "WORLD_V2_QQ_C2C_MODE=archive) but only the World v2 C2C lane exists"
     )
-
-
 def _parse_id_list(value: str) -> set[str]:
     return {item.strip() for item in value.split(",") if item.strip()}
-
-
 def main() -> None:
     _run_cli(default_adapter="napcat")
-
-
-def onebot_main() -> None:
-    _run_cli(default_adapter="onebot")
-
-
 def apply_production_world_v2_env_defaults(settings: Settings) -> None:
     os.environ.setdefault(
         "WORLD_V2_PRIVATE_IMPRESSION_DAILY_MODEL_CALL_LIMIT",
@@ -207,8 +144,6 @@ def apply_production_world_v2_env_defaults(settings: Settings) -> None:
             "WORLD_V2_BILIBILI_CACHE_DB_PATH",
             settings.world_v2_bilibili_cache_db_path.strip(),
         )
-
-
 def _run_cli(*, default_adapter: str) -> None:
     parser = argparse.ArgumentParser(description="Run a OneBot v11 companion adapter.")
     parser.add_argument("--adapter", choices=("napcat", "onebot"), default=default_adapter)
@@ -231,7 +166,6 @@ def _run_cli(*, default_adapter: str) -> None:
         help="Removed lane; selecting it fails fast with a removal error.",
     )
     args = parser.parse_args()
-
     logging.basicConfig(level=logging.INFO)
     settings = get_settings()
     apply_production_world_v2_env_defaults(settings)
@@ -251,7 +185,5 @@ def _run_cli(*, default_adapter: str) -> None:
             )
     except AlreadyRunningError as exc:
         raise SystemExit(f"QQ outbound adapter cannot start: {exc}") from exc
-
-
 if __name__ == "__main__":
     main()

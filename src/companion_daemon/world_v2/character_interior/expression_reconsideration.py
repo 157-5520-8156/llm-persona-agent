@@ -1,18 +1,8 @@
-"""Expression interruption review through the sole CharacterInterior author.
-
-The durable reconsideration runtime still owns claim, CAS, cancellation and
-Action settlement.  This private bridge only presents the exact interrupted
-beat as a capability and translates the character's source-bound choice back
-to that runtime's closed disposition contract.
-"""
-
 from __future__ import annotations
-
 import asyncio
 import hashlib
 import json
 from collections.abc import Mapping
-
 from ..expression_reconsideration_runtime import ExpressionReconsiderationDecision
 from ..proposal_envelope import (
     DecisionProposal,
@@ -24,13 +14,9 @@ from .contracts import InnerDecision, InteriorOpportunity, _InteriorCapabilityMa
 from .core import CharacterInterior
 from .audit import recorded_character_interior_lineage
 from .run_result import CausalOpportunityRuntime
-
-
 _PURPOSE = "expression_reconsideration"
 _DECISION_CONTRACT = "character-interior-purpose-decision.1"
 _PAYLOAD_CONTRACT = "character-interior-expression-reconsideration-decision.1"
-
-
 def _canonical(value: object) -> str:
     return json.dumps(
         value,
@@ -39,20 +25,9 @@ def _canonical(value: object) -> str:
         sort_keys=True,
         separators=(",", ":"),
     )
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(_canonical(value).encode()).hexdigest()
-
-
 class CharacterInteriorExpressionReconsiderationReviewer:
-    """Offer one already-gated expression beat to ``CharacterInterior``.
-
-    No legacy reconsideration model, prompt, snapshot compiler or recall lane
-    is used here.  A technical/no-payload result raises so the durable gate
-    remains claimed and retryable; it can never be interpreted as continue.
-    """
-
     def __init__(
         self,
         *,
@@ -69,7 +44,6 @@ class CharacterInteriorExpressionReconsiderationReviewer:
         self._interior = character_interior
         self._ledger = ledger
         self._actor_ref = actor_ref
-
     async def review(
         self,
         *,
@@ -160,9 +134,6 @@ class CharacterInteriorExpressionReconsiderationReviewer:
                 observation_event=observation_event,
             )
             if replacement_plan_ref is None:
-                # The character requested replacement semantics, but this
-                # worker has no authority to invent/accept replacement prose.
-                # Retire the old beat at the hard boundary.
                 disposition = "cancel"
         return ExpressionReconsiderationDecision(
             disposition=disposition,
@@ -176,12 +147,10 @@ class CharacterInteriorExpressionReconsiderationReviewer:
                 causal_opportunity=opportunity_identity,
             ),
         )
-
     async def _project(self, cursor: ProjectionCursor) -> object:
         if bool(getattr(self._ledger, "blocks_event_loop", False)):
             return await asyncio.to_thread(self._ledger.project_at, cursor)
         return self._ledger.project_at(cursor)
-
     @staticmethod
     def _lineage(process: TriggerProcess) -> dict[str, str]:
         prefix = "expression-reconsideration:"
@@ -194,7 +163,6 @@ class CharacterInteriorExpressionReconsiderationReviewer:
         ):
             raise ValueError("expression reconsideration trigger lineage is invalid")
         return value
-
     @staticmethod
     def _pending_text(*, beat: object, projection: object) -> str | None:
         payload_ref = getattr(beat, "payload_ref", None)
@@ -206,21 +174,12 @@ class CharacterInteriorExpressionReconsiderationReviewer:
             ),
             None,
         )
-
     @staticmethod
     def _old_private_turn_state_context(
         *,
         beat: object,
         projection: object,
     ) -> dict[str, object] | None:
-        """Recover the prior turn-local audit without granting fact authority.
-
-        This is projection material from the same pinned cursor, not a second
-        role model or a compatibility author.  Malformed historical audit
-        records are optional advisory context and therefore fail closed to no
-        prior private state while the accepted beat remains reconsiderable.
-        """
-
         proposal_id = getattr(beat, "proposal_id", None)
         if not isinstance(proposal_id, str) or not proposal_id:
             return None
@@ -252,7 +211,6 @@ class CharacterInteriorExpressionReconsiderationReviewer:
             "authority": "turn_local_audit_only",
             "fact_authority": False,
         }
-
     @classmethod
     def _capability(
         cls,
@@ -310,7 +268,6 @@ class CharacterInteriorExpressionReconsiderationReviewer:
             payload_hash="sha256:" + hashlib.sha256(payload_json.encode()).hexdigest(),
             source_refs=source_refs,
         )
-
     @staticmethod
     def _disposition(
         decision: InnerDecision,
@@ -352,7 +309,6 @@ class CharacterInteriorExpressionReconsiderationReviewer:
         }:
             raise ValueError("expression reconsideration disposition is invalid")
         return disposition
-
     @classmethod
     def _already_delivered_in_chat(
         cls,
@@ -385,7 +341,6 @@ class CharacterInteriorExpressionReconsiderationReviewer:
             if isinstance(p_ref, str) and payloads_by_ref.get(p_ref) == target:
                 return True
         return False
-
     @staticmethod
     def _accepted_replacement(
         *,
@@ -426,6 +381,4 @@ class CharacterInteriorExpressionReconsiderationReviewer:
             if latest_after is not None:
                 return latest_after
         return None
-
-
 __all__: list[str] = []

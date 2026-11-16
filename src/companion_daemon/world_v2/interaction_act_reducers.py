@@ -1,16 +1,10 @@
-"""Pure reducer for typed interaction-act continuity."""
-
 from __future__ import annotations
-
 from datetime import datetime
-
 from .interaction_act_schemas import (
     InteractionActMutation,
     InteractionActProjection,
     InteractionActTransitionProjection,
 )
-
-
 def reduce_interaction_act(
     current: tuple[InteractionActProjection, ...],
     history: tuple[InteractionActTransitionProjection, ...],
@@ -22,8 +16,6 @@ def reduce_interaction_act(
     tuple[InteractionActProjection, ...],
     tuple[InteractionActTransitionProjection, ...],
 ]:
-    """Apply one authorized mutation with effect-once identity checks."""
-
     if not accepted_event_ref:
         raise ValueError("interaction act accepted event ref is required")
     after = mutation.act_after
@@ -154,6 +146,4 @@ def reduce_interaction_act(
         accepted_at=logical_time,
     )
     return updated, (*history, transition)
-
-
 __all__ = ["reduce_interaction_act"]

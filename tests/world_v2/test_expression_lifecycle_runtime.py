@@ -1,9 +1,6 @@
 from __future__ import annotations
-
 from datetime import UTC, datetime, timedelta
-
 import pytest
-
 from companion_daemon.world_v2.batch_invariants import validate_commit_batch
 from companion_daemon.world_v2.action_pump import ActionPump
 from companion_daemon.world_v2.expression_lifecycle_runtime import ExpressionReceiptLifecycle
@@ -30,12 +27,8 @@ from companion_daemon.world_v2.schemas import (
     TriggerProcess,
     WorldEvent,
 )
-
-
 NOW = datetime(2026, 7, 15, 12, 0, tzinfo=UTC)
 WORLD = "world:expression-lifecycle"
-
-
 def _event(event_type: str, payload: dict[str, object], suffix: str) -> WorldEvent:
     return WorldEvent.from_payload(
         schema_version="world-v2.1",
@@ -52,8 +45,6 @@ def _event(event_type: str, payload: dict[str, object], suffix: str) -> WorldEve
         idempotency_key=f"test:expression-lifecycle:{suffix}",
         payload=payload,
     )
-
-
 def _action() -> Action:
     lease = ClaimLease(
         owner_id="test", attempt_id="attempt:expression:1", acquired_at=NOW, expires_at=NOW.replace(minute=2)
@@ -82,8 +73,6 @@ def _action() -> Action:
         state="delivered",
         recovery_policy="effect_once",
     )
-
-
 def _receipt() -> ExecutionReceipt:
     return ExecutionReceipt(
         receipt_id="receipt:expression:1",
@@ -99,8 +88,6 @@ def _receipt() -> ExecutionReceipt:
         received_at=NOW,
         raw_payload_hash="raw:expression:1",
     )
-
-
 def _plan() -> ExpressionPlanProjection:
     return ExpressionPlanProjection(
         acceptance_id="acceptance:expression:1",
@@ -117,8 +104,6 @@ def _plan() -> ExpressionPlanProjection:
             ),
         ),
     )
-
-
 def _beat() -> ExpressionBeatProjection:
     return ExpressionBeatProjection(
         acceptance_id="acceptance:expression:1",
@@ -142,8 +127,6 @@ def _beat() -> ExpressionBeatProjection:
             ),
         ),
     )
-
-
 def _projection() -> LedgerProjection:
     return LedgerProjection(
         world_id=WORLD,
@@ -154,8 +137,6 @@ def _projection() -> LedgerProjection:
         expression_plans=(_plan(),),
         expression_beats=(_beat(),),
     )
-
-
 def _manifest() -> MinimalReplyManifestRef:
     return MinimalReplyManifestRef(
         acceptance_id="acceptance:expression:1",
@@ -183,19 +164,15 @@ def _manifest() -> MinimalReplyManifestRef:
         acceptance_event_payload_hash="e" * 64,
         recorded_at_world_revision=1,
     )
-
-
 def test_terminal_receipt_compiles_and_reduces_one_beat_lifecycle() -> None:
     receipt_event = _event("ExecutionReceiptRecorded", {"receipt": _receipt().model_dump(mode="json")}, "receipt")
     compiled = ExpressionReceiptLifecycle().events_for_terminal_receipt(
         projection=_projection(), action=_action(), receipt=_receipt(), receipt_event=receipt_event
     )
-
     assert [item.event_type for item in compiled] == ["ExpressionBeatSettled", "ExpressionPlanCompleted"]
     beat_event = _event(compiled[0].event_type, compiled[0].payload, compiled[0].suffix)
     plan_event = _event(compiled[1].event_type, compiled[1].payload, compiled[1].suffix)
     validate_commit_batch((receipt_event, beat_event, plan_event), expected_world_revision=0)
-
     state = ReducerState(
         actions=(_action(),),
         pending_actions=(),
@@ -206,13 +183,10 @@ def test_terminal_receipt_compiles_and_reduces_one_beat_lifecycle() -> None:
     state = reduce_event(state, receipt_event)
     state = reduce_event(state, beat_event)
     state = reduce_event(state, plan_event)
-
     assert state.expression_beats[0].state == "settled"
     assert state.expression_beats[0].history[-1].receipt_id == _receipt().receipt_id
     assert state.expression_plans[0].state == "completed"
     assert state.expression_plans[0].history[-1].terminal_action_state == "delivered"
-
-
 def test_lifecycle_rejects_tampered_receipt_binding() -> None:
     receipt_event = _event("ExecutionReceiptRecorded", {"receipt": _receipt().model_dump(mode="json")}, "receipt")
     compiled = ExpressionReceiptLifecycle().events_for_terminal_receipt(
@@ -222,11 +196,8 @@ def test_lifecycle_rejects_tampered_receipt_binding() -> None:
         update={"receipt_id": "receipt:other"}
     )
     beat_event = _event("ExpressionBeatSettled", beat.model_dump(mode="json"), "beat")
-
     with pytest.raises(ValueError, match="expression_lifecycle.beat_receipt_binding_invalid"):
         validate_commit_batch((receipt_event, beat_event), expected_world_revision=0)
-
-
 def test_lifecycle_rejects_forged_plan_termination_source_hash() -> None:
     failed_action = _action().model_copy(update={"state": "failed"})
     failed_receipt = _receipt().model_copy(update={"observed_state": "failed"})
@@ -245,11 +216,8 @@ def test_lifecycle_rejects_forged_plan_termination_source_hash() -> None:
     forged = dict(compiled[1].payload)
     forged["source_event_payload_hash"] = "0" * 64
     plan_event = _event("ExpressionPlanTerminated", forged, "forged-termination-plan")
-
     with pytest.raises(ValueError, match="termination_source_binding_invalid"):
         validate_commit_batch((receipt_event, beat_event, plan_event), expected_world_revision=0)
-
-
 def test_multibeat_plan_completes_only_after_the_last_independent_receipt() -> None:
     first = _beat()
     second_action = _action().model_copy(
@@ -285,8 +253,6 @@ def test_multibeat_plan_completes_only_after_the_last_independent_receipt() -> N
         action=second_action, receipt=second_receipt, receipt_event=second_event,
     )
     assert [item.event_type for item in last_events] == ["ExpressionBeatSettled", "ExpressionPlanCompleted"]
-
-
 def test_failed_typing_prelude_settles_without_terminating_visible_expression() -> None:
     typing_action = _action().model_copy(
         update={
@@ -356,7 +322,6 @@ def test_failed_typing_prelude_settles_without_terminating_visible_expression() 
             ),
         }
     )
-
     events = ExpressionReceiptLifecycle().events_for_terminal_receipt(
         projection=projection,
         action=typing_action,
@@ -388,7 +353,6 @@ def test_failed_typing_prelude_settles_without_terminating_visible_expression() 
         trigger_id=settlement_trigger_id,
         projection=projection,
     )
-
     assert [item.event_type for item in events] == ["ExpressionBeatSettled"]
     assert "ExpressionPlanTerminated" not in tuple(
         item.event_type for item in planned.events
@@ -398,8 +362,6 @@ def test_failed_typing_prelude_settles_without_terminating_visible_expression() 
         action=visible_action,
         actions=(typing_action, visible_action),
     )
-
-
 def test_visible_delivery_completes_plan_after_failed_typing_prelude() -> None:
     typing_action = _action().model_copy(
         update={
@@ -452,7 +414,6 @@ def test_visible_delivery_completes_plan_after_failed_typing_prelude() -> None:
         {"receipt": visible_receipt.model_dump(mode="json")},
         "visible-after-typing-receipt",
     )
-
     events = ExpressionReceiptLifecycle().events_for_terminal_receipt(
         projection=_projection().model_copy(
             update={
@@ -464,13 +425,10 @@ def test_visible_delivery_completes_plan_after_failed_typing_prelude() -> None:
         receipt=visible_receipt,
         receipt_event=receipt_event,
     )
-
     assert [item.event_type for item in events] == [
         "ExpressionBeatSettled",
         "ExpressionPlanCompleted",
     ]
-
-
 @pytest.mark.parametrize("terminal_state", ["delivered", "failed", "unknown"])
 def test_late_typing_terminal_receipt_settles_after_visible_plan_completed(
     terminal_state: str,
@@ -508,7 +466,6 @@ def test_late_typing_terminal_receipt_settles_after_visible_plan_completed(
         {"receipt": receipt.model_dump(mode="json")},
         f"late-typing-{terminal_state}",
     )
-
     events = ExpressionReceiptLifecycle().events_for_terminal_receipt(
         projection=_projection().model_copy(
             update={
@@ -521,10 +478,7 @@ def test_late_typing_terminal_receipt_settles_after_visible_plan_completed(
         receipt=receipt,
         receipt_event=receipt_event,
     )
-
     assert [item.event_type for item in events] == ["ExpressionBeatSettled"]
-
-
 @pytest.mark.parametrize("terminal_state", ["failed", "unknown", "cancelled", "expired"])
 def test_non_delivered_terminal_beat_terminates_but_never_completes_plan(
     terminal_state: str,
@@ -539,7 +493,6 @@ def test_non_delivered_terminal_beat_terminates_but_never_completes_plan(
         "ExpressionBeatSettled",
         "ExpressionPlanTerminated",
     ]
-
     beat_event = _event(events[0].event_type, events[0].payload, f"{terminal_state}-beat")
     plan_event = _event(events[1].event_type, events[1].payload, f"{terminal_state}-plan")
     validate_commit_batch((receipt_event, beat_event, plan_event), expected_world_revision=0)
@@ -556,8 +509,6 @@ def test_non_delivered_terminal_beat_terminates_but_never_completes_plan(
     assert state.expression_beats[0].state == "settled"
     assert state.expression_plans[0].state == "terminated"
     assert state.expression_plans[0].history[-1].terminal_disposition == terminal_state
-
-
 def test_failed_multibeat_plan_abandons_undispatched_siblings_without_false_delivery() -> None:
     first = _beat()
     second_action = _action().model_copy(
@@ -662,7 +613,6 @@ def test_failed_multibeat_plan_abandons_undispatched_siblings_without_false_deli
     state = reduce_event(state, beat_terminated_event)
     state = reduce_event(state, budget_release)
     state = reduce_event(state, plan_event)
-
     assert [beat.state for beat in state.expression_beats] == ["settled", "terminated"]
     assert state.expression_beats[1].history[-1].receipt_id is None
     assert state.expression_beats[1].history[-1].terminal_disposition == "cancelled"
@@ -677,8 +627,6 @@ def test_failed_multibeat_plan_abandons_undispatched_siblings_without_false_deli
         }
     )
     assert not ActionPump._expression_dispatch_allowed(state.actions[1], terminal_projection)
-
-
 def test_inflight_sibling_receipt_settles_after_plan_termination_without_reopening_it() -> None:
     in_flight_action = _action().model_copy(
         update={
@@ -720,7 +668,6 @@ def test_inflight_sibling_receipt_settles_after_plan_termination_without_reopeni
         {"receipt": receipt.model_dump(mode="json")},
         "inflight-receipt-after-plan-terminal",
     )
-
     events = ExpressionReceiptLifecycle().events_for_terminal_receipt(
         projection=_projection().model_copy(
             update={
@@ -732,10 +679,7 @@ def test_inflight_sibling_receipt_settles_after_plan_termination_without_reopeni
         receipt=receipt,
         receipt_event=receipt_event,
     )
-
     assert [event.event_type for event in events] == ["ExpressionBeatSettled"]
-
-
 def test_settlement_planner_explicitly_retires_undispatched_multibeat_siblings() -> None:
     failed_action = _action().model_copy(update={"state": "dispatch_started"})
     sibling_action = _action().model_copy(
@@ -805,12 +749,10 @@ def test_settlement_planner_explicitly_retires_undispatched_multibeat_siblings()
         observed_at=NOW,
         raw_payload_hash="raw:expression:failed",
     )
-
     planned = SettlementPlanner(world_id=WORLD).plan(
         result, trigger_id=trigger_id, projection=projection
     )
     event_types = tuple(event.event_type for event in planned.events)
-
     assert event_types[:8] == (
         "ActionFailed",
         "ExecutionReceiptRecorded",
@@ -822,8 +764,6 @@ def test_settlement_planner_explicitly_retires_undispatched_multibeat_siblings()
         "BudgetSettled",
     )
     validate_commit_batch(planned.events, expected_world_revision=0)
-
-
 def test_settlement_planner_appends_lifecycle_as_one_receipt_suffix() -> None:
     action = _action().model_copy(update={"state": "dispatch_started"})
     trigger_id = "trigger:settlement:provider:test:source:expression:1"
@@ -868,11 +808,9 @@ def test_settlement_planner_appends_lifecycle_as_one_receipt_suffix() -> None:
         observed_at=NOW,
         raw_payload_hash="raw:expression:1",
     )
-
     plan = SettlementPlanner(world_id=WORLD).plan(
         result, trigger_id=trigger_id, projection=projection
     )
-
     assert tuple(event.event_type for event in plan.events[:4]) == (
         "ActionDelivered",
         "ExecutionReceiptRecorded",

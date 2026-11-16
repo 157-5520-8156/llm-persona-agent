@@ -1,23 +1,11 @@
-"""Typed mutation payload and codec for `.16.0` ResourceAuthority.
-
-DORMANT — no producer: no production ledger holds a committed ``V2Resource*``
-event and no runtime constructs these payloads.  Before wiring a producer,
-read the Producer-First Authority rule in CONTEXT.md and record the
-activation verdict in ``configs/mechanism_closure.yaml``
-(``v16-situation-constituents``).
-"""
-
 from __future__ import annotations
-
 from collections.abc import Mapping
 from datetime import datetime
 import hashlib
 import json
 from typing import Literal
-
 from pydantic import Field, TypeAdapter, model_validator
 from pydantic_core import to_jsonable_python
-
 from .goal_situation_schemas import (
     ClockCauseAuthority,
     DeliberativeCauseAuthority,
@@ -41,8 +29,6 @@ from .resource_authority_schemas import (
 from .schema_core import EvidenceRef, canonicalize_json_value
 from .schema_core import FrozenModel
 from .typed_proposals import AcceptedMutationBinding, ProposalAuthorityBinding
-
-
 def v2_resource_mutation_hash(value: object) -> str:
     if hasattr(value, "model_dump"):
         material = value.model_dump(mode="json")  # type: ignore[attr-defined]
@@ -57,8 +43,6 @@ def v2_resource_mutation_hash(value: object) -> str:
             separators=(",", ":"),
         ).encode()
     ).hexdigest()
-
-
 def _event_evidence(
     *, ref: str, revision: int, payload_hash: str, purpose: str
 ) -> EvidenceRef:
@@ -69,8 +53,6 @@ def _event_evidence(
         source_world_revision=revision,
         immutable_hash=payload_hash,
     )
-
-
 def _operator_evidence(binding: DomainOperatorAuthorityBinding) -> EvidenceRef:
     return _event_evidence(
         ref=binding.authority_event_ref,
@@ -78,8 +60,6 @@ def _operator_evidence(binding: DomainOperatorAuthorityBinding) -> EvidenceRef:
         payload_hash=binding.authority_payload_hash,
         purpose="action_authorization",
     )
-
-
 def v2_resource_evidence_refs(value: object) -> tuple[EvidenceRef, ...]:
     raw = (
         value.model_dump(mode="python") if hasattr(value, "model_dump") else dict(value)  # type: ignore[arg-type]
@@ -119,8 +99,6 @@ def v2_resource_evidence_refs(value: object) -> tuple[EvidenceRef, ...]:
         if cause.operator_authority is not None:
             refs.append(_operator_evidence(cause.operator_authority))
     return tuple(sorted(set(refs), key=lambda item: item.ref_id))
-
-
 class V2ResourceChangedPayload(V16AuthorizedMutationEnvelope):
     operation: V2ResourceOperation
     authority_lane: Literal[
@@ -135,7 +113,6 @@ class V2ResourceChangedPayload(V16AuthorizedMutationEnvelope):
     cause_authority: ResourceCauseAuthority
     policy_version: str
     policy_digest: str
-
     @model_validator(mode="after")
     def envelope_is_exact(self) -> V2ResourceChangedPayload:
         after = self.resource_after
@@ -180,16 +157,10 @@ class V2ResourceChangedPayload(V16AuthorizedMutationEnvelope):
         if self.accepted_change_hash != v2_resource_mutation_hash(self):
             raise ValueError("resource accepted change hash is invalid")
         return self
-
-
 V2_RESOURCE_PAYLOAD_MODELS = {
     event_type: V2ResourceChangedPayload for event_type in V2_RESOURCE_EVENT_TYPES
 }
-
-
 class V2ResourceProposalCodec:
-    """Canonical event-aware codec; registration remains an integration concern."""
-
     def encode_payload(self, payload: V2ResourceChangedPayload) -> str:
         if payload.selection_mode != "direct" or payload.random_draw_binding is not None:
             raise ValueError("random_authority_not_installed")
@@ -199,7 +170,6 @@ class V2ResourceProposalCodec:
             sort_keys=True,
             separators=(",", ":"),
         )
-
     def decode_payload(self, event_type: str, payload_json: str) -> V2ResourceChangedPayload:
         if event_type not in V2_RESOURCE_PAYLOAD_MODELS:
             raise ValueError("event type is not owned by ResourceAuthority")
@@ -216,7 +186,6 @@ class V2ResourceProposalCodec:
             raise ValueError("random_authority_not_installed")
         require_resource_event_operation(event_type=event_type, operation=model.operation)
         return model
-
     def decode_record(
         self, *, event_type: str, payload: dict[str, object]
     ) -> V2ResourceProposalProjection:
@@ -225,7 +194,6 @@ class V2ResourceProposalCodec:
         return V2ResourceProposalProjection.model_validate_json(
             json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         )
-
     def bind(self, proposal: object) -> ProposalAuthorityBinding:
         if not isinstance(proposal, V2ResourceProposalProjection):
             raise TypeError("Resource codec received an incompatible proposal")
@@ -239,7 +207,6 @@ class V2ResourceProposalCodec:
             expected_entity_revision=proposal.expected_entity_revision,
             mutation_event_type=proposal.proposed_mutation.event_type,
         )
-
     def decode_mutation(
         self, *, event_type: str, payload: dict[str, object]
     ) -> V2ResourceChangedPayload:
@@ -247,7 +214,6 @@ class V2ResourceProposalCodec:
             event_type,
             json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
         )
-
     def bind_mutation(self, mutation: object) -> AcceptedMutationBinding:
         if not isinstance(mutation, V2ResourceChangedPayload):
             raise TypeError("Resource codec received an incompatible mutation")
@@ -258,7 +224,6 @@ class V2ResourceProposalCodec:
             change_id=mutation.change_id,
             accepted_change_hash=mutation.accepted_change_hash,
         )
-
     def record_identity(
         self, *, world_id: str, event_type: str, payload: dict[str, object]
     ) -> tuple[object, ...]:
@@ -268,7 +233,6 @@ class V2ResourceProposalCodec:
             payload.get("change_id"),
             payload.get("authority_contract_ref"),
         )
-
     def mutation_identity(
         self, *, world_id: str, event_type: str, payload: dict[str, object]
     ) -> tuple[object, ...]:
@@ -280,11 +244,7 @@ class V2ResourceProposalCodec:
             payload.get("expected_entity_revision"),
             payload.get("transition_id"),
         )
-
-
 V2_RESOURCE_CODEC = V2ResourceProposalCodec()
-
-
 class V2SettledRecoveryInterval(FrozenModel):
     recovery_id: str = Field(min_length=1)
     actor_ref: str = Field(min_length=1)
@@ -298,17 +258,12 @@ class V2SettledRecoveryInterval(FrozenModel):
     source_entity_ref: str = Field(min_length=1)
     source_entity_revision: int = Field(ge=1)
     privacy_class: Literal["public", "shareable", "personal", "private", "withhold"]
-
     @model_validator(mode="after")
     def interval_is_exact(self) -> V2SettledRecoveryInterval:
         if self.interval_end <= self.interval_start:
             raise ValueError("recovery interval must move forward")
         return self
-
-
 class V2ResourceClockAdjustedPayload(FrozenModel):
-    """Mechanical wire payload; `.16.0` installs no recovery capability."""
-
     world_id: str = Field(min_length=1)
     change_id: str = Field(min_length=1)
     transition_id: str = Field(min_length=1)
@@ -322,7 +277,6 @@ class V2ResourceClockAdjustedPayload(FrozenModel):
     input_digest: str = Field(min_length=64, max_length=64)
     recovery_policy_version: str = Field(min_length=1)
     recovery_policy_digest: str = Field(min_length=64, max_length=64)
-
     @model_validator(mode="after")
     def mechanical_input_is_exact(self) -> V2ResourceClockAdjustedPayload:
         before, after = self.resource_before, self.resource_after
@@ -389,18 +343,12 @@ class V2ResourceClockAdjustedPayload(FrozenModel):
         ).hexdigest():
             raise ValueError("Resource mechanical recovery input digest is invalid")
         return self
-
-
 V2_RESOURCE_MECHANICAL_PAYLOAD_MODELS = {
     "V2ResourceClockAdjusted": V2ResourceClockAdjustedPayload
 }
-
-
 def reduce_v2_resource_clock_adjustment(
     resources: tuple[V2ResourceProjection, ...],
     payload: V2ResourceClockAdjustedPayload,
 ) -> tuple[V2ResourceProjection, ...]:
     del payload
-    # The wire contract is parseable, but no rate/recovery policy artifact is
-    # installed in `.16.0`; therefore it has no mutation authority.
     raise ValueError("resource_recovery_authority_not_installed")

@@ -1,22 +1,15 @@
-"""Recipient-aware facial display and visible still-frame performance contracts."""
-
 from __future__ import annotations
-
 from dataclasses import asdict, dataclass
 from functools import lru_cache
 from hashlib import sha256
 import json
 from pathlib import Path
-
 import yaml
-
-
 FACIAL_DISPLAY_VERSION = "facial-display-strategy-v1"
 FACIAL_MICRO_VERSION_V1 = "facial-micro-performance-v1"
 FACIAL_MICRO_VERSION = "facial-micro-performance-v2"
 FACIAL_CATALOG_VERSION = "media-facial-catalog-v1"
 DEFAULT_FACIAL_CATALOG = Path("configs/media_facial_performance_templates.yaml")
-
 DISPLAY_FAMILIES = {
     "present_and_available",
     "warm_connection",
@@ -137,8 +130,6 @@ TEMPORAL_PHASES = {
     "not_visible",
 }
 FACIAL_ENERGIES = {"low", "contained", "lively", "breathless", "held", "recovering", "not_visible"}
-
-
 @dataclass(frozen=True)
 class FacialDisplayStrategy:
     strategy_family: str
@@ -147,7 +138,6 @@ class FacialDisplayStrategy:
     catalog_version: str
     contract_signature: str
     version: str = FACIAL_DISPLAY_VERSION
-
     @classmethod
     def create(
         cls,
@@ -161,7 +151,6 @@ class FacialDisplayStrategy:
         result = cls(*payload, contract_signature=_signature(payload))
         result._validate()
         return result
-
     def _validate(self) -> None:
         if (
             self.version != FACIAL_DISPLAY_VERSION
@@ -180,10 +169,8 @@ class FacialDisplayStrategy:
             )
         ):
             raise ValueError("invalid facial display contract")
-
     def to_payload(self) -> dict[str, str]:
         return asdict(self)
-
     @classmethod
     def from_payload(cls, value: object) -> "FacialDisplayStrategy":
         if not isinstance(value, dict):
@@ -203,8 +190,6 @@ class FacialDisplayStrategy:
         )
         result._validate()
         return result
-
-
 @dataclass(frozen=True)
 class FacialMicroPerformance:
     brow_action: str
@@ -224,7 +209,6 @@ class FacialMicroPerformance:
     version: str = FACIAL_MICRO_VERSION
     expression_beat_id: str = "legacy"
     visible_evidence: tuple[str, ...] = ()
-
     @classmethod
     def create(cls, **values: str) -> "FacialMicroPerformance":
         names = (
@@ -265,7 +249,6 @@ class FacialMicroPerformance:
         )
         result._validate()
         return result
-
     def _validate(self) -> None:
         enums = (
             (self.brow_action, BROW_ACTIONS),
@@ -312,7 +295,6 @@ class FacialMicroPerformance:
             and (not self.expression_beat_id or not self.visible_evidence)
         ) or self.contract_signature != _signature(signature_payload):
             raise ValueError("invalid facial micro-performance contract")
-
     def to_payload(self) -> dict[str, object]:
         value: dict[str, object] = asdict(self)
         value["visible_evidence"] = list(self.visible_evidence)
@@ -320,7 +302,6 @@ class FacialMicroPerformance:
             value.pop("expression_beat_id", None)
             value.pop("visible_evidence", None)
         return value
-
     @classmethod
     def from_payload(cls, value: object) -> "FacialMicroPerformance":
         if not isinstance(value, dict):
@@ -362,8 +343,6 @@ class FacialMicroPerformance:
         )
         result._validate()
         return result
-
-
 def _micro(
     brow_action: str,
     eye_aperture: str,
@@ -378,8 +357,6 @@ def _micro(
     facial_energy: str,
 ) -> dict[str, str]:
     return locals()
-
-
 _MICRO_ACTION_FIELDS = (
     "brow_action",
     "eye_aperture",
@@ -393,8 +370,6 @@ _MICRO_ACTION_FIELDS = (
     "temporal_phase",
     "facial_energy",
 )
-
-
 def choose_facial_contract(
     *,
     stable_seed: str,
@@ -485,8 +460,6 @@ def choose_facial_contract(
             visible_evidence=visible_evidence,
         ),
     )
-
-
 def _capture_compatible(recipe: dict[str, str], *, capture_mode: str) -> bool:
     authorship = recipe["performance_authorship"]
     gaze = recipe["gaze_target"]
@@ -514,8 +487,6 @@ def _capture_compatible(recipe: dict[str, str], *, capture_mode: str) -> bool:
             and sequence != "screen_then_lens"
         )
     return True
-
-
 def _choose_expression_beat(
     *,
     stable_seed: str,
@@ -523,13 +494,6 @@ def _choose_expression_beat(
     compatible_recipes: tuple[dict[str, str], ...],
     configured_beats: dict[str, tuple[dict[str, object], ...]],
 ) -> tuple[str, tuple[str, ...], tuple[dict[str, str], ...]]:
-    """Choose a whole visible beat, then a compatible face recipe.
-
-    This deliberately keeps the renderer out of the business of assembling a
-    nose, mouth, gaze and temporal claim independently.  A catalogue beat is
-    only eligible if an already-valid still-frame recipe can visibly support it.
-    """
-
     eligible: list[tuple[str, tuple[str, ...], tuple[dict[str, str], ...]]] = []
     for beat in configured_beats.get(family, ()):
         required = beat["requires"]
@@ -549,8 +513,6 @@ def _choose_expression_beat(
             compatible_recipes,
         )
     return _pick_object(stable_seed + ":expression-beat", tuple(eligible))
-
-
 @lru_cache(maxsize=8)
 def _load_affinity_catalog(
     path: Path,
@@ -560,8 +522,6 @@ def _load_affinity_catalog(
     dict[str, tuple[dict[str, object], ...]],
     dict[str, tuple[dict[str, str], ...]],
 ]:
-    """Load the extensible semantic matrix and complete visible performances."""
-
     if not path.is_file():
         if path != DEFAULT_FACIAL_CATALOG and DEFAULT_FACIAL_CATALOG.is_file():
             return _load_affinity_catalog(DEFAULT_FACIAL_CATALOG)
@@ -569,7 +529,6 @@ def _load_affinity_catalog(
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     if raw.get("schema_version") != FACIAL_CATALOG_VERSION:
         raise ValueError("unsupported facial performance catalog")
-
     def matrix(name: str) -> dict[str, tuple[str, ...]]:
         values = raw.get(name)
         if not isinstance(values, dict):
@@ -583,7 +542,6 @@ def _load_affinity_catalog(
                 raise ValueError(f"unknown facial family in catalog: {name}")
             result[key] = frozen
         return result
-
     axes = raw.get("visible_action_axes")
     expected_axes = {
         "brow_action": BROW_ACTIONS,
@@ -681,8 +639,6 @@ def _load_affinity_catalog(
     if set(recipes) != DISPLAY_FAMILIES:
         raise ValueError("facial micro recipe catalog does not cover display families")
     return matrix("tactic_affinities"), matrix("attraction_affinities"), beats, recipes
-
-
 def facial_prompt_block(strategy: FacialDisplayStrategy, micro: FacialMicroPerformance) -> str:
     return (
         "Facial Display Strategy (social meaning for this recipient):\n"
@@ -701,16 +657,10 @@ def facial_prompt_block(strategy: FacialDisplayStrategy, micro: FacialMicroPerfo
         "the nose bridge or carving deep nasolabial folds.\n"
         f"- frozen expression beat {micro.expression_beat_id}: {'; '.join(micro.visible_evidence)}"
     )
-
-
 def _pick(seed: str, values: tuple[str, ...]) -> str:
     return values[int(sha256(seed.encode()).hexdigest()[:16], 16) % len(values)]
-
-
 def _pick_object(seed: str, values: tuple[dict[str, str], ...]) -> dict[str, str]:
     return values[int(sha256(seed.encode()).hexdigest()[:16], 16) % len(values)]
-
-
 def _signature(value: object) -> str:
     return sha256(
         json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()

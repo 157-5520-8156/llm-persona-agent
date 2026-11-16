@@ -1,11 +1,8 @@
 from __future__ import annotations
-
 from datetime import UTC, datetime, timedelta
 import hashlib
 import json
-
 import pytest
-
 from companion_daemon.world_v2.actor_authority_reducers import (
     ACTOR_AUTHORITY_V2_POLICY_DIGEST,
 )
@@ -69,18 +66,12 @@ from companion_daemon.world_v2.schemas import (
     plan_authority_projection_hash,
 )
 from companion_daemon.world_v2.schema_core import EvidenceRef
-
-
 NOW = datetime(2026, 7, 15, 12, tzinfo=UTC)
 ACTOR = "actor:companion"
-
-
 def digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 def operator_authority() -> tuple[
     ActorAuthorityProjection, CommittedWorldEventRef, DomainOperatorAuthorityBinding
 ]:
@@ -130,8 +121,6 @@ def operator_authority() -> tuple[
         required_operation="v2_attention_governance",
     )
     return authority, event, binding
-
-
 def authority_transition(
     authority: ActorAuthorityProjection,
     event: CommittedWorldEventRef,
@@ -154,8 +143,6 @@ def authority_transition(
         accepted_payload_hash=event.payload_hash,
         changed_at=event.logical_time,
     )
-
-
 def intention(
     at: datetime, revision: int = 7, *, rationale_privacy: str = "private"
 ) -> DeliberativeCauseAuthority:
@@ -182,8 +169,6 @@ def intention(
     material["rationale"] = raw["rationale"].model_dump(mode="json")
     raw["intention_material_hash"] = digest(material)
     return DeliberativeCauseAuthority(basis=InternalIntentionBasis.model_validate(raw))
-
-
 def projection(
     revision: int,
     values: V2AttentionValues,
@@ -207,8 +192,6 @@ def projection(
         origin=origin,
         updated_at=updated_at,
     )
-
-
 def payload(
     after: V2AttentionProjection,
     *,
@@ -241,8 +224,6 @@ def payload(
     raw["evidence_refs"] = v2_attention_evidence_refs(raw)
     raw["accepted_change_hash"] = v2_attention_mutation_hash(raw)
     return V2AttentionChangedPayload.model_validate(raw)
-
-
 def available(at: datetime, *, privacy: str = "private") -> V2AttentionValues:
     return V2AttentionValues(
         mode="available",
@@ -251,8 +232,6 @@ def available(at: datetime, *, privacy: str = "private") -> V2AttentionValues:
         since=at,
         privacy_class=privacy,
     )
-
-
 def test_operator_establishes_single_head_without_mapping_numeric_fields() -> None:
     authority, authority_event, cause = operator_authority()
     after = projection(1, available(NOW), event_ref="event:attention:1", updated_at=NOW)
@@ -269,8 +248,6 @@ def test_operator_establishes_single_head_without_mapping_numeric_fields() -> No
     assert heads == (after,)
     assert history[0].values_after.allocation_bp == 3000
     assert history[0].values_after.interruptibility_bp == 8000
-
-
 def test_deliberative_change_preserves_since_when_mode_and_focus_are_unchanged() -> None:
     before = projection(1, available(NOW), event_ref="event:attention:1", updated_at=NOW)
     changed_at = NOW + timedelta(minutes=2)
@@ -297,8 +274,6 @@ def test_deliberative_change_preserves_since_when_mode_and_focus_are_unchanged()
         committed_events=(),
     )
     assert heads[0].values.since == NOW
-
-
 def test_mode_change_resets_since_and_allows_same_tick() -> None:
     authority, authority_event, cause = operator_authority()
     before = projection(1, available(NOW), event_ref="event:attention:1", updated_at=NOW)
@@ -322,8 +297,6 @@ def test_mode_change_resets_since_and_allows_same_tick() -> None:
     )
     assert heads[0].values.mode == "do_not_disturb"
     assert heads[0].values.interruptibility_bp == 8000
-
-
 def test_typed_plan_focus_must_resolve_exact_current_active_projection() -> None:
     authority, authority_event, cause = operator_authority()
     plan_event = CommittedWorldEventRef(
@@ -399,7 +372,6 @@ def test_typed_plan_focus_must_resolve_exact_current_active_projection() -> None
         actor_authorities=(authority,), committed_events=(authority_event, plan_event), plans=(plan,),
     )
     assert heads[0].values.focus_binding == binding
-
     forged_origin = plan_origin.model_copy(update={"accepted_event_type": "ActivityPaused"})
     forged_plan = plan.model_copy(update={"authority_origin": forged_origin})
     forged_binding = binding.model_copy(
@@ -419,7 +391,6 @@ def test_typed_plan_focus_must_resolve_exact_current_active_projection() -> None
             committed_events=(authority_event, plan_event),
             plans=(forged_plan,),
         )
-
     stale = plan.model_copy(update={"status": "completed"})
     with pytest.raises(ValueError, match="Plan focus"):
         reduce_v2_attention(
@@ -427,8 +398,6 @@ def test_typed_plan_focus_must_resolve_exact_current_active_projection() -> None
             event_type="V2AttentionChanged", event_id="event:attention:focus", logical_time=NOW,
             actor_authorities=(authority,), committed_events=(authority_event,), plans=(stale,),
         )
-
-
 def test_trigger_focus_fails_closed_until_trigger_actor_authority_is_installed() -> None:
     authority, authority_event, cause = operator_authority()
     trigger = TriggerProcess(
@@ -469,8 +438,6 @@ def test_trigger_focus_fails_closed_until_trigger_actor_authority_is_installed()
             committed_events=(authority_event,),
             triggers=(trigger,),
         )
-
-
 def test_focus_mode_invariants_and_normal_expiry_fail_closed() -> None:
     with pytest.raises(ValueError, match="requires a typed focus"):
         V2AttentionValues(
@@ -490,8 +457,6 @@ def test_focus_mode_invariants_and_normal_expiry_fail_closed() -> None:
             event_type="V2AttentionChanged", event_id="event:attention:expired", logical_time=NOW,
             actor_authorities=(authority,), committed_events=(authority_event,),
         )
-
-
 def test_random_draw_is_wire_visible_but_payload_and_codec_reject_it() -> None:
     _, _, cause = operator_authority()
     after = projection(1, available(NOW), event_ref="event:attention:random", updated_at=NOW)
@@ -508,8 +473,6 @@ def test_random_draw_is_wire_visible_but_payload_and_codec_reject_it() -> None:
     encoded = json.dumps(raw, default=str, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     with pytest.raises(ValueError):
         V2_ATTENTION_CODEC.decode_payload("V2AttentionChanged", encoded)
-
-
 def test_reducer_revalidates_model_copy_lane_random_and_focus_attacks() -> None:
     authority, authority_event, cause = operator_authority()
     after = projection(1, available(NOW), event_ref="event:attention:copy", updated_at=NOW)
@@ -555,7 +518,6 @@ def test_reducer_revalidates_model_copy_lane_random_and_focus_attacks() -> None:
                 actor_authorities=(authority,),
                 committed_events=(authority_event,),
             )
-
     changed_at = NOW + timedelta(minutes=1)
     changed = projection(
         2,
@@ -590,8 +552,6 @@ def test_reducer_revalidates_model_copy_lane_random_and_focus_attacks() -> None:
             actor_authorities=(),
             committed_events=(),
         )
-
-
 def test_codec_roundtrip_and_proposal_mapping_are_closed() -> None:
     authority, authority_event, cause = operator_authority()
     after = projection(1, available(NOW), event_ref="event:attention:codec", updated_at=NOW)
@@ -613,7 +573,6 @@ def test_codec_roundtrip_and_proposal_mapping_are_closed() -> None:
         proposed_mutation=proposed,
     )
     assert V2_ATTENTION_CODEC.bind(proposal).proposal_kind == "v2_attention_transition"
-
     cutoff = CommittedWorldEventRef(
         event_id="event:cutoff:7",
         event_type="ClockAdvanced",
@@ -642,8 +601,6 @@ def test_codec_roundtrip_and_proposal_mapping_are_closed() -> None:
             actor_authority_transitions=(authority_history,),
             committed_events=(authority_event, cutoff),
         )
-
-
 def test_replay_state_validator_requires_exact_committed_event_and_head() -> None:
     authority, authority_event, cause = operator_authority()
     after = projection(1, available(NOW), event_ref="event:attention:state", updated_at=NOW)
@@ -678,8 +635,6 @@ def test_replay_state_validator_requires_exact_committed_event_and_head() -> Non
             actor_authority_transitions=(authority_transition(authority, authority_event),),
             committed_events=(authority_event, mutation_event),
         )
-
-
 def test_replay_state_validator_rejects_deliberative_privacy_ghost() -> None:
     authority, authority_event, operator = operator_authority()
     first = projection(
@@ -768,8 +723,6 @@ def test_replay_state_validator_rejects_deliberative_privacy_ghost() -> None:
             actor_authority_transitions=(authority_transition(authority, authority_event),),
             committed_events=(authority_event, *events),
         )
-
-
 def test_operator_compensation_targets_exact_latest_and_restores_privacy_max() -> None:
     authority, authority_event, operator = operator_authority()
     before = projection(1, available(NOW), event_ref="event:attention:1", updated_at=NOW)
@@ -818,8 +771,6 @@ def test_operator_compensation_targets_exact_latest_and_restores_privacy_max() -
     )
     assert heads[0].values == restored_values
     assert new_history[-1].compensates_transition_id == history[-1].transition_id
-
-
 def test_expiry_due_is_read_only_exact_and_one_per_attention_revision() -> None:
     expires = NOW + timedelta(minutes=5)
     current = projection(
@@ -882,8 +833,6 @@ def test_expiry_due_is_read_only_exact_and_one_per_attention_revision() -> None:
             due, current=current, clock_transition_history=(clock,), current_logical_time=expires,
             occupied_target_identities=(target,),
         )
-
-
 def test_queries_do_not_implicitly_expire_attention() -> None:
     past = NOW - timedelta(minutes=1)
     committed = projection(

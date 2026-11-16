@@ -1,28 +1,12 @@
-"""One pinned offer for already displayed, source-verified story references."""
-
 from __future__ import annotations
-
 import json
 from typing import Literal
-
 from .context_capsule import ResolvedItemMetadata, canonical_value_hash
 from .lived_story import StoryAnchor, anchor_catalog
 from .schema_core import FrozenModel, PrivacyClass
 from .world_life_context import WorldLifeContextItem
-
-
 _RANK = {value: rank for rank, value in enumerate(("public", "shareable", "personal", "private", "withhold"))}
-
-
 def history_query_text(*, context, current_outlook):
-    """Search already presented prose; query text grants no source authority.
-
-    Read current Context alongside ongoing threads, so a prior outlook cannot
-    completely replace new life evidence in the next lookup. Read only
-    documented text fields of the trusted, bounded Context view, never
-    arbitrary JSON strings or metadata. Equal space prevents one long item
-    from hiding the other selected materials; no topic or motive is inferred.
-    """
     fields = {
         "world_life": (
             ("content", "text"),
@@ -93,26 +77,18 @@ def history_query_text(*, context, current_outlook):
             parts.append(value)
     if not parts:
         return "生活"
-    # The Context compiler already bounds item count. Keep the query bound
-    # even for a caller with more items than the usual compiled inventory.
     parts = parts[:512]
     width = (1024 - len(parts) + 1) // len(parts)
     return "\n".join(text[:width] for text in parts)
-
-
 class OfferedStoryAnchor(FrozenModel):
     anchor: StoryAnchor
     privacy_class: PrivacyClass
-
-
 class OutlookHistoryOffer(FrozenModel):
     contract: Literal["outlook-history-offer.1"] = "outlook-history-offer.1"
     items: tuple[OfferedStoryAnchor, ...]
-
     @property
     def anchors(self) -> tuple[StoryAnchor, ...]:
         return tuple(item.anchor for item in self.items)
-
     def validate_privacy(self, draft, *, precise_errors=False) -> None:
         floors = {item.anchor: item.privacy_class for item in self.items}
         threads = {item.thread_id: item for item in draft.threads}
@@ -133,20 +109,10 @@ class OutlookHistoryOffer(FrozenModel):
             raise ValueError("outlook execution privacy is below its linked history: " + "; ".join(
                 f"{identity!r} requires at least {floor}" for identity, floor in minimums.items()
             ))
-
-
 def prepare_history_offer(*, projection, actor_ref, context, history_material, current_outlook):
-    """Union eligible references actually shown through the three input surfaces.
-
-    The catalog proves availability; it is never itself an offer. A quoted ID,
-    resolver metadata, active plan or undisplayed record cannot add a source.
-    No source text is fetched, rewritten or duplicated here.
-    """
     catalog = anchor_catalog(projection, actor_ref=actor_ref)
     floors = {r.record.record_id: r.record.privacy_class for r in projection.prehistory_records}
     floors.update({o.occurrence_id: o.visibility for o in projection.world_occurrences})
-    # Content privacy belongs to the settled source, not the route by which it
-    # happened to be displayed this turn. Carry/retrieval must retain it too.
     occurrences = {o.occurrence_id: o for o in projection.world_occurrences}
     for occurrence in occurrences.values():
         for outcome in occurrence.candidate_outcomes:
@@ -176,7 +142,6 @@ def prepare_history_offer(*, projection, actor_ref, context, history_material, c
                         (floors[binding.source_id], candidate.values.privacy_ceiling), key=_RANK.__getitem__,
                     )
     offered = {}
-
     def add(anchor, privacy=None):
         if catalog.get(anchor.source_ref) != anchor:
             return
@@ -187,7 +152,6 @@ def prepare_history_offer(*, projection, actor_ref, context, history_material, c
         if previous is not None:
             floor = max((floor, previous.privacy_class), key=_RANK.__getitem__)
         offered[anchor.source_ref] = OfferedStoryAnchor(anchor=anchor, privacy_class=floor)
-
     for item in history_material:
         add(StoryAnchor.model_validate(item["anchor"]))
     for thread in current_outlook.get("threads", ()):
@@ -196,11 +160,7 @@ def prepare_history_offer(*, projection, actor_ref, context, history_material, c
     for anchor, privacy in _visible_settlements(projection, actor_ref, context, catalog):
         add(anchor, privacy)
     return OutlookHistoryOffer(items=tuple(offered.values()))
-
-
 def _visible_settlements(projection, actor_ref, context, catalog):
-    # Background slicing preserves these pinned identities even when it drops
-    # items. Iterate the actual item list, never the pre-slicing resolver refs.
     if context.get("actor_ref") != actor_ref or any(
         context.get(key) != getattr(projection, key)
         for key in ("world_id", "world_revision", "deliberation_revision", "ledger_sequence")

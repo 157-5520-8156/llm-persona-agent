@@ -1,22 +1,12 @@
-"""Evidence-only lane eligibility for event media.
-
-World owns whether an event is worth sharing.  This module only prevents an
-ordinary event from being cosmetically re-labelled as private expression.
-"""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 from typing import Mapping
-
 from companion_daemon.media_suggestive_lane import (
     EXPLICIT_PRIVATE_LANE,
     P3_RELATIONSHIP_STAGE_FLOOR,
     PRIVATE_RENDER_LANES,
     SUGGESTIVE_PRIVATE_LANE,
 )
-
-
 PRIVATE_BASIS_KINDS = frozenset(
     {
         "relational_turn",
@@ -27,15 +17,7 @@ PRIVATE_BASIS_KINDS = frozenset(
     }
 )
 CHARGE_RANK = {"none": 0, "subtle": 1, "charged": 2, "veiled": 3}
-
-# Re-exported from media_suggestive_lane so the eligibility router and the
-# suggestive-private authorization seam share one installed stage floor.
 DECLARED_DISPLAY_EVIDENCE_REF = "/relationship_media_context/declared_display"
-
-# These names describe what the recipient is being shown, rather than how
-# much skin happens to be visible.  `explicit_reserved` is kept only to reject
-# stale proposal payloads; current high private lanes are renderable through a
-# separately configured provider capability.
 MEDIA_LANES = frozenset(
     {
         "ordinary_life",
@@ -61,26 +43,18 @@ HIGH_PRIVATE_INTENT_BY_LANE = {
     SUGGESTIVE_PRIVATE_LANE: "sexual_suggestive",
     EXPLICIT_PRIVATE_LANE: "explicit_adult",
 }
-
-
 @dataclass(frozen=True)
 class MediaLaneRecommendation:
-    """The bounded semantic recommendation returned by the planning model."""
-
     lane: str
     recipient_access: str
     attraction_expression: str
-
     @classmethod
     def from_proposal(cls, proposal: Mapping[str, object]) -> "MediaLaneRecommendation":
-        # MediaPlan payloads store this value as the compact contract itself;
-        # planner proposals carry the same fields at top level.
         return cls(
             lane=str(proposal.get("lane") or proposal.get("media_lane") or ""),
             recipient_access=str(proposal.get("recipient_access") or ""),
             attraction_expression=str(proposal.get("attraction_expression") or ""),
         )
-
     def validate(self) -> str | None:
         if self.lane not in MEDIA_LANES:
             return "invalid_media_lane"
@@ -89,16 +63,11 @@ class MediaLaneRecommendation:
         if self.attraction_expression not in ATTRACTION_EXPRESSIONS:
             return "invalid_attraction_expression"
         return None
-
-
 @dataclass(frozen=True)
 class PrivateExpressionBasis:
-    """One World-frozen, visual reason an event may enter private expression."""
-
     kind: str
     evidence_refs: tuple[str, ...]
     required_charge: str = "subtle"
-
     def validate(self, snapshot: Mapping[str, object], *, recipient_ref: str = "") -> str | None:
         if self.kind not in PRIVATE_BASIS_KINDS:
             return "unknown_private_expression_basis"
@@ -128,12 +97,9 @@ class PrivateExpressionBasis:
         ):
             return "private_expression_basis_schema_invalid"
         return None
-
     def freeze(
         self, snapshot: Mapping[str, object], *, recipient_ref: str = ""
     ) -> "FrozenPrivateExpressionBasis":
-        """Capture one validated, bounded proof for replay and inspection."""
-
         error = self.validate(snapshot, recipient_ref=recipient_ref)
         if error:
             raise ValueError(error)
@@ -145,18 +111,13 @@ class PrivateExpressionBasis:
             required_charge=self.required_charge,
             recipient_ref=recipient_ref,
         )
-
-
 @dataclass(frozen=True)
 class FrozenPrivateExpressionBasis:
-    """The exact event proof that justified a private v5 plan."""
-
     kind: str
     evidence_ref: str
     evidence_value: object
     required_charge: str
     recipient_ref: str
-
     def to_payload(self) -> dict[str, object]:
         return {
             "kind": self.kind,
@@ -165,7 +126,6 @@ class FrozenPrivateExpressionBasis:
             "required_charge": self.required_charge,
             "recipient_ref": self.recipient_ref,
         }
-
     @classmethod
     def from_payload(cls, payload: object) -> "FrozenPrivateExpressionBasis":
         if not isinstance(payload, dict):
@@ -180,7 +140,6 @@ class FrozenPrivateExpressionBasis:
         if result.validate_payload():
             raise ValueError("invalid frozen private expression basis")
         return result
-
     def validate_payload(self) -> str | None:
         if self.kind not in PRIVATE_BASIS_KINDS:
             return "unknown_private_expression_basis"
@@ -200,8 +159,6 @@ class FrozenPrivateExpressionBasis:
         ):
             return "private_expression_basis_schema_invalid"
         return None
-
-
 @dataclass(frozen=True)
 class MediaLaneDecision:
     lane: str
@@ -209,11 +166,7 @@ class MediaLaneDecision:
     reason: str = ""
     details: str = ""
     required_charge: str = "none"
-
-
 class MediaEligibilityRouter:
-    """Classify one frozen opportunity without selecting a shot or changing it."""
-
     def classify(
         self,
         *,
@@ -226,9 +179,6 @@ class MediaEligibilityRouter:
     ) -> MediaLaneDecision:
         wants_private = privacy_ceiling == "intimate" or expression_charge_ceiling != "none"
         if family == "life_share":
-            # The existing v5 intimate-life-share route is object/environment
-            # only and is normalized before rendering; it is not character
-            # private expression and therefore needs no presentation basis.
             return MediaLaneDecision(
                 "intimate_life_share" if wants_private else "life_share",
                 True,
@@ -259,7 +209,6 @@ class MediaEligibilityRouter:
         return MediaLaneDecision(
             "private_expression", True, required_charge=private_expression_basis.required_charge
         )
-
     def classify_recommendation(
         self,
         *,
@@ -279,13 +228,6 @@ class MediaEligibilityRouter:
         selected_attraction_mechanism: str | None = None,
         selected_coverage_mode: str | None = None,
     ) -> MediaLaneDecision:
-        """Accept a proposed Lane only when its frozen visual contract supports it.
-
-        This is deliberately called after the model has selected an indivisible
-        v5 candidate: the router can verify the actual capture authorship and
-        expression charge instead of trusting prose about them.
-        """
-
         error = recommendation.validate()
         if error:
             return MediaLaneDecision(recommendation.lane or "unknown", False, error)
@@ -299,11 +241,6 @@ class MediaEligibilityRouter:
                 return MediaLaneDecision(
                     high_lane, False, "media_lane_requires_character_media"
                 )
-            # A high provider route is not a cosmetic upgrade for an ordinary
-            # selfie.  World must freeze a recipient-bound, event-grounded
-            # private-expression basis before the planner may select one.
-            # This is visual provenance, not the separate adult-authorization
-            # decision owned by the upstream policy environment.
             private_grounding = self.classify(
                 family=family,
                 privacy_ceiling=privacy_ceiling,
@@ -349,10 +286,6 @@ class MediaEligibilityRouter:
                 return MediaLaneDecision(
                     high_lane, False, "private_render_charge_below_grounding_floor"
                 )
-            # Authorization and relation policy are intentionally upstream
-            # responsibilities.  This router only verifies a coherent,
-            # self-authored photographic contract; no model output can invent
-            # its capture physics or recipient-directed visual semantics.
             return MediaLaneDecision(high_lane, True, required_charge="charged")
         if family != "character_media":
             return MediaLaneDecision(
@@ -362,7 +295,6 @@ class MediaEligibilityRouter:
             return MediaLaneDecision(
                 recommendation.lane, False, "invalid_candidate_expression_charge"
             )
-
         if recommendation.lane == "ordinary_life":
             if (
                 recommendation.attraction_expression != "none"
@@ -373,7 +305,6 @@ class MediaEligibilityRouter:
                     "ordinary_life", False, "ordinary_lane_contains_attraction_expression"
                 )
             return MediaLaneDecision("ordinary_life", True)
-
         if recommendation.lane == "alluring_life":
             if recommendation.recipient_access == "recipient_exclusive":
                 return MediaLaneDecision(
@@ -395,9 +326,6 @@ class MediaEligibilityRouter:
                     "alluring_life", False, "alluring_lane_visual_contract_invalid"
                 )
             return MediaLaneDecision("alluring_life", True)
-
-        # `exclusive_private` intentionally reuses the existing evidence-only
-        # basis contract.  A private label is never granted by the model alone.
         legacy = self.classify(
             family=family,
             privacy_ceiling=privacy_ceiling,
@@ -427,10 +355,7 @@ class MediaEligibilityRouter:
                 "exclusive_private", False, "exclusive_lane_visual_contract_invalid"
             )
         return MediaLaneDecision("exclusive_private", True, required_charge=legacy.required_charge)
-
-
 _MISSING = object()
-
 _BASIS_ROOTS = {
     "relational_turn": "/relationship_media_context/active_exchange",
     "recipient_display": DECLARED_DISPLAY_EVIDENCE_REF,
@@ -438,21 +363,9 @@ _BASIS_ROOTS = {
     "private_transition": "/activity/private_transition",
     "shared_ritual": "/relationship_media_context/shared_ritual",
 }
-
-
 def _high_private_intent_error(
     snapshot: Mapping[str, object], *, lane: str, recipient_ref: str
 ) -> str | None:
-    """Require an explicit world fact about *what* the private display means.
-
-    ``recipient_display`` alone means that a character is intentionally
-    showing something to one person; it does not imply sexual content.  The
-    high rendering route therefore needs a discrete content intent alongside
-    the event proof.  This is not an adult-consent check: upstream owns that
-    separately.  It is a routing fact that prevents a normal affectionate
-    image from being cosmetically re-labelled as high private media.
-    """
-
     expected = HIGH_PRIVATE_INTENT_BY_LANE.get(lane)
     display = _pointer(snapshot, DECLARED_DISPLAY_EVIDENCE_REF)
     if not isinstance(display, Mapping):
@@ -462,8 +375,6 @@ def _high_private_intent_error(
     if str(display.get("media_intent") or "").strip() != expected:
         return "high_private_intent_mismatch"
     return None
-
-
 def _meaningful(value: object) -> bool:
     if value is _MISSING or value is None or value is False:
         return False
@@ -472,22 +383,17 @@ def _meaningful(value: object) -> bool:
     if isinstance(value, (list, tuple, dict)):
         return bool(value)
     return True
-
-
 def _basis_value_matches_kind(*, kind: str, root_value: object, recipient_ref: str) -> bool:
     if kind == "embodied_state":
         if not isinstance(root_value, Mapping):
             return False
         cues = root_value.get("cues")
         if not isinstance(cues, list):
-            # World v2 VisiblePhysicalStateProjection dumps `positive_cues`.
             cues = root_value.get("positive_cues")
         return isinstance(cues, list) and any(
             isinstance(cue, Mapping) and str(cue.get("cue_id") or "").strip() for cue in cues
         )
     if kind == "private_transition":
-        # World v2 compiles `activity.private_transition` as a boolean flag.
-        # Planner-oriented tests may instead freeze a mapping with event_id/kind.
         if root_value is True:
             return True
         if not isinstance(root_value, Mapping):
@@ -504,8 +410,6 @@ def _basis_value_matches_kind(*, kind: str, root_value: object, recipient_ref: s
         linked_recipient = str(root_value.get("recipient_ref") or "").strip()
         return bool(linked_recipient) and linked_recipient == recipient_ref
     return False
-
-
 def _pointer(value: object, pointer: str) -> object:
     if not pointer.startswith("/"):
         return _MISSING

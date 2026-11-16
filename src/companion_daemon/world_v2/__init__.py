@@ -1,9 +1,3 @@
-"""World v2 public interfaces.
-
-Only names exported here are application-facing. Internal ledger and reducer modules remain
-behind :class:`WorldRuntime`.
-"""
-
 from .runtime import WorldRuntime
 from .fact_v2_acceptance_runtime import FactV2AcceptanceRuntime
 from .projection import ProjectionAuthority, ProjectionGrant
@@ -62,7 +56,6 @@ from .schemas import (
     TriggerProcess,
     WorldProjection,
 )
-
 __all__ = [
     "AcceptanceErrorCode",
     "Action",

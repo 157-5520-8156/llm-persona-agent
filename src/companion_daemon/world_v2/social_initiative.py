@@ -1,21 +1,11 @@
-"""Authority-only compiler for human-like conversation initiative opportunities.
-
-Timers never write prose here.  They only make an immutable source eligible for
-the existing proactive deliberation lane, where the model remains free to act
-now, later, or stay silent.
-"""
-
 from __future__ import annotations
-
 import asyncio
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from typing import Literal
 from zoneinfo import ZoneInfo
-
 from pydantic import Field, model_validator
-
 from .later_expression_freshness import (
     LATER_REFRESH_CONSIDERATION_PREFIX,
     due_stale_later_actions,
@@ -44,8 +34,6 @@ from .revisit_intention_view import (
 )
 from .schema_core import FrozenModel
 from .schemas import CommittedWorldEventRef, WorldEvent
-
-
 _SITUATION_STIMULUS_EVENT_TYPES = frozenset(
     {
         "ActivityStarted",
@@ -88,12 +76,6 @@ _ACTOR_SCOPED_SITUATION_EVENT_TYPES = frozenset(
         "NpcStatusChanged",
     }
 )
-# Tier B: only these may independently mint a consider after the short ambient
-# window closes. Pause/resume, relationship internals, and thread/commitment
-# leftovers stay hitch-only (they have their own lanes or are too noisy to
-# wake him).  Affect high points — a new episode or an authored intensity
-# change ("心情不好想找人说话") — may mint: life-driven sharing is meant to
-# be the main waker, and the shared outreach budget still bounds the total.
 _INDEPENDENT_SITUATION_MINT_EVENT_TYPES = frozenset(
     {
         "ActivityCompleted",
@@ -105,13 +87,10 @@ _INDEPENDENT_SITUATION_MINT_EVENT_TYPES = frozenset(
         "AffectEpisodeUpdated",
     }
 )
-
-
 def situation_stimulus_is_observable(
     *, projection, event: WorldEvent, actor_ref: str
 ) -> bool:
     """Return whether one committed situation event may enter ``actor_ref``'s mind.
-
     Privacy labels govern later sharing; they do not prove that the protagonist
     witnessed an NPC-owned event.  Actor-scoped sources therefore require an
     exact participation, ownership, or accepted perception binding.  An
@@ -119,7 +98,6 @@ def situation_stimulus_is_observable(
     something learned indirectly; the private source it summarized is not
     promoted into the protagonist's context.
     """
-
     if event.event_type not in _SITUATION_STIMULUS_EVENT_TYPES:
         return False
     if event.event_type not in _ACTOR_SCOPED_SITUATION_EVENT_TYPES:
@@ -177,47 +155,24 @@ def situation_stimulus_is_observable(
             None,
         )
         return plan is not None and getattr(plan, "owner_actor_ref", None) == actor_ref
-    # NPC lifecycle is not perception authority, even when the new state is
-    # public/shareable. Shared participation or a later perception event has
-    # its own committed source and can independently wake consideration.
     return False
-
-
-# A quiet gap may become ambient only at the first scheduler wake after its
-# spontaneous window expires.  Later wakes must drop the stale context instead
-# of backfilling an old conversation.
 _AMBIENT_EXPIRY_GRACE_SECONDS = 60
-
-
 class SocialInitiativePolicy(FrozenModel):
     spontaneous_idle_seconds: int = Field(default=1_800, ge=60, le=172_800)
-    # Quiet-gap TTL for the short spontaneous/ambient lane (not the delay
-    # ceiling). Delay candidates max out near 8h; this expiry is 12h.
     spontaneous_expiry_seconds: int = Field(default=43_200, ge=120, le=604_800)
     contact_cooldown_seconds: int = Field(default=900, ge=60, le=86_400)
     local_timezone: str = Field(default="Asia/Shanghai", min_length=1, max_length=64)
     consideration_band_override_seconds: tuple[int, int] | None = None
-    # Optional short-window continuation band (e.g., (120, 240)) when a multi-turn
-    # back-and-forth suddenly goes quiet without an explicit waiting_for/come_back.
     hot_chat_continuation_seconds: tuple[int, int] | None = None
-    # Shared daily budget for S18 long_silence (A) + post-ambient situation
-    # independent mint (B). One shared cap keeps "惦记" from becoming 话痨.
-    # Two life-driven considers per day (3h apart) make life the main waker
-    # instead of her own hope-expiry alarm clocks.
     shared_outreach_daily_limit: int = Field(default=2, ge=0, le=4)
     shared_outreach_min_interval_seconds: int = Field(
         default=10_800, ge=3_600, le=172_800
     )
-    # After ambient closes, draw a further delay so the first ask lands ~18–36h
-    # after his last message (12h expiry + 6–24h), not on a fixed clock.
     long_silence_delay_band_seconds: tuple[int, int] = (21_600, 86_400)
-    # Soft respect for consecutive silents on shared-budget lanes: after this
-    # many, add one extra day of cooldown. Cap is intentional — never mute forever.
     shared_outreach_silent_streak_threshold: int = Field(default=2, ge=1, le=8)
     shared_outreach_silent_extra_cooldown_seconds: int = Field(
         default=86_400, ge=0, le=604_800
     )
-
     @model_validator(mode="after")
     def expiry_follows_opening(self) -> "SocialInitiativePolicy":
         if self.spontaneous_expiry_seconds <= self.spontaneous_idle_seconds:
@@ -238,8 +193,6 @@ class SocialInitiativePolicy(FrozenModel):
         if not 3_600 <= delay_low <= delay_high <= 172_800:
             raise ValueError("long silence delay band must stay within 1h–48h")
         return self
-
-
 SocialInitiativeSourceKind = Literal[
     "spontaneous_contact",
     "ambient_presence",
@@ -253,7 +206,6 @@ SocialInitiativeSourceKind = Literal[
     "private_impression",
     "later_expression_refresh",
 ]
-
 PRIVATE_IMPRESSION_OCCASION_REASON = "private_impression:unresolved"
 _PRIVATE_IMPRESSION_CONSIDERATION_PREFIX = (
     "consideration:social-initiative:private-impression:"
@@ -288,13 +240,9 @@ LONG_SILENCE_OPPORTUNITY_CONTEXT = (
     "open leftovers, and recent life materials are timing and attention "
     "evidence only; she still decides whether to speak, wait, or stay silent."
 )
-
-
 def long_silence_consideration_id(
     *, observation_id: str, local_day: str, delay_seconds: int
 ) -> str:
-    """One effect-once long-silence identity per observation day and delay draw."""
-
     return _LONG_SILENCE_CONSIDERATION_PREFIX + hashlib.sha256(
         json.dumps(
             {
@@ -306,11 +254,7 @@ def long_silence_consideration_id(
             separators=(",", ":"),
         ).encode()
     ).hexdigest()
-
-
 def situation_independent_consideration_id(*, stimulus_anchor_event_id: str) -> str:
-    """One effect-once identity for an independently minted situation window."""
-
     return _SITUATION_INDEPENDENT_CONSIDERATION_PREFIX + hashlib.sha256(
         json.dumps(
             {"stimulus_anchor_event_id": stimulus_anchor_event_id},
@@ -318,11 +262,7 @@ def situation_independent_consideration_id(*, stimulus_anchor_event_id: str) -> 
             separators=(",", ":"),
         ).encode()
     ).hexdigest()
-
-
 def counterpart_interaction_consideration_id(*, settlement_event_id: str) -> str:
-    """One effect-once identity for a counterpart-participating world settlement."""
-
     return _COUNTERPART_INTERACTION_CONSIDERATION_PREFIX + hashlib.sha256(
         json.dumps(
             {"settlement_event_id": settlement_event_id},
@@ -330,11 +270,7 @@ def counterpart_interaction_consideration_id(*, settlement_event_id: str) -> str
             separators=(",", ":"),
         ).encode()
     ).hexdigest()
-
-
 def counterpart_care_consideration_id(*, fact_id: str, accepted_event_ref: str) -> str:
-    """One effect-once identity per committed counterpart care/commitment Fact version."""
-
     return _COUNTERPART_CARE_CONSIDERATION_PREFIX + hashlib.sha256(
         json.dumps(
             {
@@ -345,8 +281,6 @@ def counterpart_care_consideration_id(*, fact_id: str, accepted_event_ref: str) 
             separators=(",", ":"),
         ).encode()
     ).hexdigest()
-
-
 def is_shared_outreach_consideration_id(consideration_id: str) -> bool:
     return (
         consideration_id.startswith(_LONG_SILENCE_CONSIDERATION_PREFIX)
@@ -354,15 +288,9 @@ def is_shared_outreach_consideration_id(consideration_id: str) -> bool:
         or consideration_id.startswith(_PRIVATE_IMPRESSION_CONSIDERATION_PREFIX)
         or consideration_id.startswith(_COUNTERPART_CARE_CONSIDERATION_PREFIX)
     )
-
-
 def long_silence_opportunity_context() -> str:
     return LONG_SILENCE_OPPORTUNITY_CONTEXT
-
-
 def private_impression_consideration_id(impression_id: str) -> str:
-    """Return one effect-once consideration identity for a living impression."""
-
     return _PRIVATE_IMPRESSION_CONSIDERATION_PREFIX + hashlib.sha256(
         json.dumps(
             {"impression_id": impression_id},
@@ -370,21 +298,9 @@ def private_impression_consideration_id(impression_id: str) -> str:
             separators=(",", ":"),
         ).encode()
     ).hexdigest()
-
-
 def private_impression_opportunity_context() -> str:
-    """Advisory text: eligibility only. Never the withheld reflection."""
-
     return PRIVATE_IMPRESSION_OPPORTUNITY_CONTEXT
-
-
 def living_private_impression(projection, *, include_non_counterpart: bool = False):
-    """Return the newest active impression with a committed origin, or None.
-
-    Presence is eligibility for a consider. This reader does not inspect
-    ``reflection_summary``; wording remains the character's, not a script.
-    """
-
     candidates = []
     for impression in getattr(projection, "private_impressions", ()):
         if getattr(impression, "status", None) != "active":
@@ -426,13 +342,9 @@ def living_private_impression(projection, *, include_non_counterpart: bool = Fal
         )
     )
     return candidates[-1]
-
-
 def private_impression_source_binds_head(
     *, projection, event: WorldEvent, opportunity
 ) -> bool:
-    """Return whether a proactive source is the current living impression head."""
-
     impression = next(
         (
             item
@@ -450,8 +362,6 @@ def private_impression_source_binds_head(
         and origin.accepted_event_ref == event.event_id
         and origin.accepted_event_ref == opportunity.source_event_ref
     )
-
-
 class SocialInitiativeOpportunity(FrozenModel):
     source_kind: SocialInitiativeSourceKind
     source_id: str
@@ -466,25 +376,15 @@ class SocialInitiativeOpportunity(FrozenModel):
     scheduled_for: datetime
     cadence_reason_codes: tuple[str, ...] = ()
     stimulus_event_refs: tuple[str, ...] = ()
-
-
 class SocialInitiativeDecisionProfile(FrozenModel):
-    """Explainable timing range; it never decides whether the character speaks."""
-
     consideration_band_seconds: tuple[int, int]
     delay_candidates_seconds: tuple[int, ...] = Field(min_length=1, max_length=3)
     candidate_weights: dict[str, int]
     reason_codes: tuple[str, ...]
-
-
 class SocialInitiativeContextPolicy:
-    """Translate relationship, affect, activity, and daypart into soft preference mass."""
-
     version = "social-initiative-context.2"
-
     def __init__(self, *, policy: SocialInitiativePolicy) -> None:
         self._policy = policy
-
     def compile(self, *, projection, logical_time: datetime) -> SocialInitiativeDecisionProfile:
         user_relationships = [
             item
@@ -516,12 +416,10 @@ class SocialInitiativeContextPolicy:
         else:
             low, high = 21_600, 28_800
             relationship_reason = "relationship:stranger"
-
         override = self._policy.consideration_band_override_seconds
         if override is not None:
             low, high = override
             relationship_reason = "relationship:test_override"
-
         connected = (
             stage in {"friend", "close_friend", "ambiguous", "lover"}
             or (closeness + mutuality) // 2 >= 4_000
@@ -545,19 +443,16 @@ class SocialInitiativeContextPolicy:
             affect_reason = "affect:guarded"
         else:
             affect_reason = "affect:neutral"
-
         engaged = any(getattr(plan, "status", None) == "active" for plan in projection.plans)
         if engaged:
             activity_reason = "activity:engaged"
         else:
             activity_reason = "activity:available"
-
         local_hour = logical_time.astimezone(ZoneInfo(self._policy.local_timezone)).hour
         if local_hour < 6:
             daypart_reason = "daypart:overnight"
         else:
             daypart_reason = "daypart:day"
-
         cadence_floor = 60 if override is not None else 2_700
         cadence_ceiling = min(28_800, self._policy.spontaneous_expiry_seconds - 1)
         low = min(max(cadence_floor, low), cadence_ceiling)
@@ -594,14 +489,10 @@ class SocialInitiativeContextPolicy:
                 daypart_reason,
             ),
         )
-
-
 def social_initiative_attempt_id(
     *, source_event_ref: str, profile: SocialInitiativeDecisionProfile,
     policy_version: str = SocialInitiativeContextPolicy.version,
 ) -> str:
-    """Return the stable source/profile identity shared by writers and read models."""
-
     material = {
         "source_event_ref": source_event_ref,
         "policy_version": policy_version,
@@ -618,8 +509,6 @@ def social_initiative_attempt_id(
             separators=(",", ":"),
         ).encode()
     ).hexdigest()
-
-
 def social_initiative_consideration_id(
     *,
     attempt_id: str,
@@ -639,22 +528,14 @@ def social_initiative_consideration_id(
             separators=(",", ":"),
         ).encode()
     ).hexdigest()
-
-
 _POST_SILENT_CONSIDERATION_PREFIX = "consideration:social-initiative:post-silent:"
-
-
 def _local_day_key(instant: datetime, *, timezone_name: str) -> str:
     return instant.astimezone(ZoneInfo(timezone_name)).date().isoformat()
-
-
 def _committed_ref_by_id(projection, event_id: str | None):
     if not isinstance(event_id, str) or not event_id:
         return None
     refs = getattr(projection, "committed_world_event_refs", ()) or ()
     return lookup_first(refs, "event_id", event_id)
-
-
 def _observation_ref_for_revision(projection, world_revision: int):
     refs = getattr(projection, "committed_world_event_refs", ()) or ()
     candidates = lookup_all(refs, "world_revision", world_revision)
@@ -662,8 +543,6 @@ def _observation_ref_for_revision(projection, world_revision: int):
         if getattr(item, "event_type", None) == "ObservationRecorded":
             return item
     return None
-
-
 def _clock_ref_in_window(projection, *, scheduled_for: datetime, logical_time: datetime):
     refs = getattr(projection, "committed_world_event_refs", ()) or ()
     clock_refs = lookup_all(refs, "event_type", "ClockAdvanced")
@@ -676,16 +555,12 @@ def _clock_ref_in_window(projection, *, scheduled_for: datetime, logical_time: d
         key=lambda item: (item.logical_time, item.event_id),
         default=None,
     )
-
-
 def _situation_stimulus_refs(projection) -> tuple:
     refs = getattr(projection, "committed_world_event_refs", ()) or ()
     items = []
     for event_type in _SITUATION_STIMULUS_EVENT_TYPES:
         items.extend(lookup_all(refs, "event_type", event_type))
     return tuple(items)
-
-
 def _failed_audit_for_result(projection, result_ref: str):
     audits = getattr(projection, "model_result_audits", ()) or ()
     return lookup_last(
@@ -694,10 +569,7 @@ def _failed_audit_for_result(projection, result_ref: str):
         result_ref,
         predicate=lambda item: getattr(item, "proposal_hash", None) is None,
     )
-
-
 def unanswered_proactive_outreach_count(projection) -> int:
-    """Count distinct proactive/followup outreach plans or processes since the latest user message."""
     observations = getattr(projection, "message_observations", ())
     latest_message_revision = observations[-1].world_revision if observations else 0
     latest_message_time = next(
@@ -754,12 +626,9 @@ def unanswered_proactive_outreach_count(projection) -> int:
             if ident is not None:
                 authorized_processes.add(ident)
     return max(len(action_groups), len(authorized_processes))
-
-
 def effective_contact_cooldown_seconds(
     projection, *, policy: SocialInitiativePolicy
 ) -> int:
-    """Derive post-outreach contact cooldown from psychological state (Affect + Relationship)."""
     base = policy.contact_cooldown_seconds
     if policy.consideration_band_override_seconds is not None:
         return base
@@ -784,8 +653,6 @@ def effective_contact_cooldown_seconds(
         base,
         min(profile.consideration_band_seconds[0], policy.spontaneous_expiry_seconds),
     )
-
-
 def post_silent_consideration_id(
     *,
     attempt_id: str,
@@ -793,16 +660,6 @@ def post_silent_consideration_id(
     epoch: int,
     prior_trigger_id: str,
 ) -> str:
-    """Return a durable, self-describing identity for a post-silent draw.
-
-    ``TriggerProcess`` deliberately keeps the long-lived trigger reference
-    opaque.  Recovery still needs to distinguish a post-silent opportunity
-    from an ambient Clock opportunity, however; otherwise the same persisted
-    process can be reopened through the ambient lane.  The prior trigger id is
-    encoded (rather than interpreted) so this marker carries no semantic
-    decision and remains reversible without a schema migration.
-    """
-
     base = social_initiative_consideration_id(
         attempt_id=attempt_id,
         delay_seconds=delay_seconds,
@@ -813,18 +670,9 @@ def post_silent_consideration_id(
     return _POST_SILENT_CONSIDERATION_PREFIX + encoded_trigger + ":" + base.rsplit(
         ":", 1
     )[-1]
-
-
 def post_silent_attempt_id(
     *, completion_event_ref: str, prior_trigger_id: str, policy_version: str
 ) -> str:
-    """Return one stable draw identity for a silent epoch.
-
-    Timing is selected once from the context available when this chain opens.
-    Later affect/activity changes may alter the next model context, but they
-    must not mint another draw for the same completed silent trigger.
-    """
-
     material = {
         "completion_event_ref": completion_event_ref,
         "prior_trigger_id": prior_trigger_id,
@@ -833,11 +681,7 @@ def post_silent_attempt_id(
     return "social-initiative-post-silent:" + hashlib.sha256(
         json.dumps(material, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 def post_silent_prior_trigger_id(consideration_id: str) -> str | None:
-    """Decode the prior silent trigger marker, failing closed on old ids."""
-
     if not consideration_id.startswith(_POST_SILENT_CONSIDERATION_PREFIX):
         return None
     encoded = consideration_id[len(_POST_SILENT_CONSIDERATION_PREFIX) :].split(":", 1)[0]
@@ -848,11 +692,7 @@ def post_silent_prior_trigger_id(consideration_id: str) -> str | None:
     except (ValueError, UnicodeDecodeError):
         return None
     return decoded or None
-
-
 def scheduled_domain_consideration_kind(event_type: str, consideration_id: str) -> str | None:
-    """Recognize declared domain work without reclassifying situation stimuli."""
-
     if event_type in {"ThreadOpened", "ThreadUpdated"} and consideration_id.startswith((
         "consideration:social-initiative:due-thread:", "consideration:proactive:",
     )):
@@ -862,11 +702,7 @@ def scheduled_domain_consideration_kind(event_type: str, consideration_id: str) 
     )):
         return "commitment"
     return None
-
-
 def current_scheduled_domain_source_id(projection, *, source_kind: str, source_event_ref: str):
-    """Bind a consideration to the still-unfinished accepted domain intention."""
-
     if source_kind == "thread":
         return next((
             item.thread_id for item in projection.threads
@@ -886,11 +722,7 @@ def current_scheduled_domain_source_id(projection, *, source_kind: str, source_e
             )
         ), None)
     return None
-
-
 class SocialInitiativeCompiler:
-    """Find one eligible source without interpreting words or inventing facts."""
-
     def __init__(
         self, *, ledger: LedgerPort, actor_ref: str, policy: SocialInitiativePolicy
     ) -> None:
@@ -903,7 +735,6 @@ class SocialInitiativeCompiler:
         self._random = RandomAuthority(
             ledger=ledger, source="world-v2:social-initiative-random"
         )
-
     async def next_opportunity(
         self,
         projection,
@@ -918,10 +749,6 @@ class SocialInitiativeCompiler:
             excluded_consideration_ids=excluded_consideration_ids,
         )
         if pending is not None:
-            # Opening a process durably consumes the timing opportunity.
-            # Recovery therefore follows that process even if a later
-            # contact cooldown or an expired stimulus window would no longer
-            # mint the same opportunity from scratch.
             return pending
         recent_contact = max(
             (
@@ -932,18 +759,12 @@ class SocialInitiativeCompiler:
             ),
             default=None,
         )
-        # A contact produced by another consideration controls only the normal
-        # social cadence. It cannot settle or postpone an already committed
-        # technical failure whose stable retry lineage is still valid. The
-        # retry reader itself remains fail-closed on a newer user Observation.
         retry = await self._failed_consideration_retry(projection)
         if (
             retry is not None
             and retry.source_kind in {"thread", "commitment", "revisit_intention"}
             and retry.consideration_id in excluded_consideration_ids
         ):
-            # Independent intentions keep independent backoffs. Cadence
-            # retries still occupy their original idle slot below.
             retry = await self._failed_consideration_retry(
                 projection, excluded_consideration_ids=excluded_consideration_ids,
             )
@@ -951,9 +772,6 @@ class SocialInitiativeCompiler:
             retry is not None
             and retry.consideration_id not in excluded_consideration_ids
         ):
-            # A due idle/retry slot is already a paid consider. Name it as
-            # the living impression when one exists; do not wait out the
-            # retry backoff just to ask about the same quiet gap.
             if retry.source_kind in {
                 "spontaneous_contact",
                 "ambient_presence",
@@ -1001,14 +819,6 @@ class SocialInitiativeCompiler:
             projection, policy=self._policy
         ):
             return None
-        # Situation stimuli are materials for already-paid considers. Do not
-        # mint a dedicated model call on a delay table.
-        # A pending message/ambient retry still owns that cadence context.
-        # Once the runtime excludes the not-yet-due consideration, minting a
-        # sibling cadence epoch would bypass its durable backoff. A failed
-        # situation consideration is narrower: it owns only that stimulus
-        # attempt and must not occupy the independent ambient cadence until
-        # its retry becomes due.
         if retry is not None and retry.source_kind in {
             "spontaneous_contact",
             "ambient_presence",
@@ -1079,16 +889,7 @@ class SocialInitiativeCompiler:
         return await self._hitch_situation_materials(
             projection, logical_time, adopted or long_silence
         )
-
     async def peek_next_due(self, projection) -> datetime | None:
-        """Return the next compiler due instant without recording a draw.
-
-        The QQ scheduler clock only wakes on exact dues.  Initiative cadence
-        (post-silent or spontaneous) must be one of those dues, or a frozen
-        Life interval can leave ``consideration_due`` true in health while
-        ``drain_proactive_once`` stays idle until the next Life tick.
-        """
-
         logical_time = projection.logical_time
         if logical_time is None:
             return None
@@ -1105,13 +906,11 @@ class SocialInitiativeCompiler:
             allow_future=True,
         )
         declared_due = declared.scheduled_for if declared is not None else None
-
         def earliest(other: datetime | None) -> datetime | None:
             return min(
                 (due for due in (declared_due, other) if due is not None),
                 default=None,
             )
-
         if declared_due is not None and declared_due <= logical_time:
             return declared_due
         counterpart_ix = await self._counterpart_interaction_situation_contact(
@@ -1202,15 +1001,7 @@ class SocialInitiativeCompiler:
         if long_silence is None:
             return declared_due
         return earliest(long_silence.scheduled_for)
-
     async def unrecorded_cadence_still_open(self, projection) -> bool:
-        """True when health may keep a message-formula due without a draw.
-
-        ``peek_next_due`` is None both before the first RandomDraw and after
-        ambient/post-silent are honestly closed.  Only the open-window case
-        should keep health's parallel cadence shadow.
-        """
-
         logical_time = projection.logical_time
         if logical_time is None:
             return False
@@ -1250,7 +1041,6 @@ class SocialInitiativeCompiler:
         except (TypeError, ValueError, AttributeError):
             pending = None
         return pending is None
-
     async def _pending_consideration(
         self,
         projection,
@@ -1290,8 +1080,6 @@ class SocialInitiativeCompiler:
             if consideration_id.startswith("consideration:proactive:") and event.event_type not in {
                 "ThreadOpened", "ThreadUpdated", "PrivateCommitmentOpened", "PrivateCommitmentDue",
             }:
-                # The runtime retains separate recovery of legacy settlements.
-                # This reader adopts only already-open domain considerations.
                 continue
             consideration_is_revisit = (
                 event.event_type == "ExecutionReceiptRecorded"
@@ -1467,22 +1255,9 @@ class SocialInitiativeCompiler:
                 stimulus_event_refs=stimulus_event_refs,
             )
         return None
-
     async def _post_silent_chain_active(self, projection) -> bool:
-        """Keep a role-owned silent cadence from spawning an ambient sibling.
-
-        Once a consideration has been answered with ``silent``, its next
-        recorded draw owns the idle cadence until that post-silent
-        consideration settles, or a newer user Observation supersedes it.
-        Settled means any terminal outcome on the post-silent process
-        (authorized, silent again, grounding_rejected, deliberation-failed
-        without an open retry).  Holding the chain forever after settlement
-        starved ambient contact while health still reported consideration_due.
-        """
-
         logical_time = projection.logical_time
         if logical_time is not None:
-            # Outstanding (possibly future) post-silent still owns cadence.
             outstanding = await self._post_silent_consideration(
                 projection,
                 logical_time,
@@ -1491,7 +1266,6 @@ class SocialInitiativeCompiler:
             )
             if outstanding is not None:
                 return True
-
         latest_message_revision = (
             projection.message_observations[-1].world_revision
             if projection.message_observations
@@ -1523,9 +1297,6 @@ class SocialInitiativeCompiler:
             completion_ref = await self._silent_completion_ref(projection, prior_trigger_id)
             if completion_ref is None or latest_message_revision > completion_ref.world_revision:
                 return False
-            # Draw not yet recorded (peek/health path): hold ambient so the
-            # next advance can mint the post-silent draw instead of a sibling.
-            # Once any post-silent process for this silent is terminal, release.
             saw_post_silent = False
             for other in getattr(projection, "trigger_processes", ()):
                 if other.process_kind != "proactive_action_deliberation":
@@ -1546,7 +1317,6 @@ class SocialInitiativeCompiler:
                 return False
             return True
         return False
-
     async def _post_silent_consideration(
         self,
         projection,
@@ -1555,13 +1325,6 @@ class SocialInitiativeCompiler:
         record_draw: bool = True,
         allow_future: bool = False,
     ) -> SocialInitiativeOpportunity | None:
-        """Open the next recorded opportunity after a role-owned silence.
-
-        A silent decision closes exactly one consideration.  The next timing
-        draw is a new opportunity anchored to that immutable terminal event;
-        it never reuses the old model result or invents a motive/wording.
-        """
-
         if (
             not allow_future
             and is_overnight_local(logical_time)
@@ -1639,16 +1402,6 @@ class SocialInitiativeCompiler:
                 delay_seconds = int(draw.selected_candidate_ref.removeprefix("delay:"))
             except (AttributeError, ValueError):
                 raise ValueError("post-silent initiative draw did not select a delay")
-            # A committed draw is replayed by attempt id, and that identity
-            # deliberately excludes the candidate set ("must not mint another
-            # draw").  Re-validating it against a profile recompiled from the
-            # *current* relationship stage therefore wedged forever as soon as
-            # the stage moved the band: production threw
-            # "post-silent initiative draw selected an unknown delay" on every
-            # scheduler pass and never advanced its clock again.  The draw's own
-            # recorded candidates are the only authority that survives a stage
-            # change; a fresh draw records exactly the band it was drawn from,
-            # so the sampler is still checked in both paths.
             recorded_delays = {
                 int(ref.removeprefix("delay:"))
                 for ref in draw.candidate_refs
@@ -1686,12 +1439,9 @@ class SocialInitiativeCompiler:
                 cadence_reason_codes=("after:role_silent", *profile.reason_codes),
             )
         return None
-
     async def _recorded_random_draw(
         self, projection, attempt_id: str
     ) -> RandomDrawRecordedPayload | None:
-        """Reuse a committed draw before compiling a changed soft profile."""
-
         for ref in reversed(projection.committed_world_event_refs):
             if ref.event_type != "RandomDrawRecorded":
                 continue
@@ -1704,7 +1454,6 @@ class SocialInitiativeCompiler:
                     json.dumps(payload, ensure_ascii=False)
                 )
         return None
-
     async def _silent_completion_ref(self, projection, trigger_id: str):
         finder = getattr(self._ledger, "find_trigger_completion", None)
         if callable(finder):
@@ -1725,7 +1474,6 @@ class SocialInitiativeCompiler:
                         logical_time=completion.logical_time,
                     )
         return None
-
     async def _observable_stimulus_refs(
         self, projection, refs: tuple[object, ...]
     ) -> tuple[object, ...]:
@@ -1747,7 +1495,6 @@ class SocialInitiativeCompiler:
             ):
                 observable.append(ref)
         return tuple(observable)
-
     async def _recent_observable_situation_refs(
         self, projection, logical_time: datetime
     ) -> tuple[str, ...]:
@@ -1834,7 +1581,6 @@ class SocialInitiativeCompiler:
             else:
                 latest_cluster.append(ref)
         return tuple(item.event_id for item in latest_cluster)
-
     async def _hitch_situation_materials(
         self,
         projection,
@@ -1857,7 +1603,6 @@ class SocialInitiativeCompiler:
                 "cadence_reason_codes": reason_codes,
             }
         )
-
     async def _failed_consideration_retry(
         self, projection, *, excluded_consideration_ids: frozenset[str] = frozenset(),
     ) -> SocialInitiativeOpportunity | None:
@@ -1913,7 +1658,6 @@ class SocialInitiativeCompiler:
             if retry is not None:
                 return retry
         return None
-
     async def _retry_from_failed_process(
         self,
         projection,
@@ -2052,8 +1796,6 @@ class SocialInitiativeCompiler:
                 projection, source_kind=source_kind, source_event_ref=source_ref.event_id,
             )
             if source_id is None:
-                # A newer accepted schedule supersedes this failed attempt;
-                # its new opportunity must not resurrect the former window.
                 return None
         elif source_kind == "expired_expectation":
             source_id = next(
@@ -2130,7 +1872,6 @@ class SocialInitiativeCompiler:
             cadence_reason_codes=("technical_failure:retry",),
             stimulus_event_refs=stimulus_event_refs,
         )
-
     async def _later_expression_refresh(
         self,
         projection,
@@ -2139,7 +1880,6 @@ class SocialInitiativeCompiler:
         excluded_consideration_ids: frozenset[str],
     ):
         from .expression_reconsideration import expression_beat_is_gated
-
         for action in due_stale_later_actions(projection, logical_time):
             plan_id = getattr(action, "expression_plan_id", None)
             beat_id = getattr(action, "expression_beat_id", None)
@@ -2194,7 +1934,6 @@ class SocialInitiativeCompiler:
                 cadence_reason_codes=("later_expression:stale_before_dispatch",),
             )
         return None
-
     async def _declared_attention_opportunity(
         self,
         projection,
@@ -2203,12 +1942,6 @@ class SocialInitiativeCompiler:
         excluded_consideration_ids: frozenset[str],
         allow_future: bool = False,
     ) -> SocialInitiativeOpportunity | None:
-        """One shared read for scheduling and draining her declared attention.
-
-        No draw or model call occurs here. A future opening is returned only
-        for scheduler inspection; drain selects already-due declarations.
-        """
-
         expectation = await self._expired_expectation_contact(
             projection,
             logical_time,
@@ -2226,7 +1959,6 @@ class SocialInitiativeCompiler:
             key=lambda item: (item.scheduled_for or logical_time, item.consideration_id),
             default=None,
         )
-
     async def _expired_expectation_contact(
         self,
         projection,
@@ -2273,8 +2005,6 @@ class SocialInitiativeCompiler:
             consideration_id = expired_expectation_consideration_id(expired.plan_id)
             if consideration_id in excluded_consideration_ids:
                 continue
-            # Every plan retains one opportunity. Considering a newer plan
-            # does not spend the opportunities of other declared hopes.
             if self._terminal_consideration(projection, consideration_id):
                 continue
             if (
@@ -2296,7 +2026,6 @@ class SocialInitiativeCompiler:
             if opportunity is not None:
                 return opportunity
         return None
-
     def _leftover_already_materialized(self, projection, *, thread) -> bool:
         values = thread.values
         return any(
@@ -2310,7 +2039,6 @@ class SocialInitiativeCompiler:
             )
             for commitment in getattr(projection, "commitments", ())
         )
-
     async def _due_leftover_contact(
         self,
         projection,
@@ -2386,9 +2114,6 @@ class SocialInitiativeCompiler:
                 for item in getattr(projection, "trigger_processes", ())
             ):
                 continue
-            # Old ledgers keyed a due process by entity alone. Its original
-            # source still identifies which accepted schedule was considered;
-            # it cannot consume a later character-accepted reschedule.
             if self._terminal_consideration(
                 projection,
                 due_thread_consideration_id(thread.thread_id),
@@ -2535,12 +2260,9 @@ class SocialInitiativeCompiler:
             return None
         candidates.sort(key=lambda item: (item[0], item[1].source_id))
         return candidates[0][1]
-
     def _terminal_legacy_domain_consideration(
         self, projection, *, source_kind: str, source_event_refs: tuple[str, ...],
     ) -> bool:
-        # Frozen pre-SocialInitiative identity. Read consumed historical work;
-        # never mint a second opportunity through this compatibility formula.
         return any(
             self._terminal_consideration(
                 projection,
@@ -2554,7 +2276,6 @@ class SocialInitiativeCompiler:
             )
             for ref in source_event_refs
         )
-
     def _terminal_consideration(
         self,
         projection,
@@ -2577,7 +2298,6 @@ class SocialInitiativeCompiler:
             None,
         )
         return existing is not None and existing.state == "terminal"
-
     async def _adopt_private_impression(
         self,
         projection,
@@ -2585,13 +2305,6 @@ class SocialInitiativeCompiler:
         excluded_consideration_ids: frozenset[str],
         timing: SocialInitiativeOpportunity,
     ) -> SocialInitiativeOpportunity | None:
-        """Reuse an already-due consider slot as a private-impression occasion.
-
-        Timing stays the relationship-band / cadence-floor draw that would have
-        asked her anyway. This method only names the source. It does not read
-        impression prose, invent a message, or decide whether she speaks.
-        """
-
         if unanswered_proactive_outreach_count(projection) >= 1:
             return None
         impression = living_private_impression(projection)
@@ -2625,17 +2338,14 @@ class SocialInitiativeCompiler:
             cadence_reason_codes=reason_codes,
             stimulus_event_refs=timing.stimulus_event_refs,
         )
-
     def _source_world_revision(self, projection, event_id: str) -> int:
         ref = _committed_ref_by_id(projection, event_id)
         return getattr(ref, "world_revision", 1)
-
     def _ambient_window_closed(self, *, elapsed_seconds: float) -> bool:
         return (
             elapsed_seconds
             >= self._policy.spontaneous_expiry_seconds + _AMBIENT_EXPIRY_GRACE_SECONDS
         )
-
     def _shared_outreach_processes(self, projection):
         seen_considerations: set[str] = set()
         for process in getattr(projection, "trigger_processes", ()):
@@ -2661,7 +2371,6 @@ class SocialInitiativeCompiler:
                 continue
             seen_considerations.add(consideration_id)
             yield process, consideration_id
-
     def _shared_outreach_effective_time(
         self, projection, process
     ) -> datetime | None:
@@ -2683,7 +2392,6 @@ class SocialInitiativeCompiler:
         if isinstance(acquired_at, datetime):
             candidates.append(acquired_at)
         return max(candidates) if candidates else None
-
     def _shared_outreach_uses_on_local_day(
         self, projection, logical_time: datetime
     ) -> int:
@@ -2700,7 +2408,6 @@ class SocialInitiativeCompiler:
             ) == day:
                 count += 1
         return count
-
     def _last_shared_outreach_at(self, projection) -> datetime | None:
         latest: datetime | None = None
         for process, _consideration_id in self._shared_outreach_processes(projection):
@@ -2710,7 +2417,6 @@ class SocialInitiativeCompiler:
             if latest is None or effective_at > latest:
                 latest = effective_at
         return latest
-
     def _shared_outreach_silent_streak(self, projection) -> int:
         streak = 0
         for process, _consideration_id in reversed(
@@ -2723,7 +2429,6 @@ class SocialInitiativeCompiler:
                 continue
             break
         return streak
-
     def _shared_outreach_budget_allows(
         self, projection, logical_time: datetime
     ) -> bool:
@@ -2749,7 +2454,6 @@ class SocialInitiativeCompiler:
             if (logical_time - last_at).total_seconds() < required:
                 return False
         return True
-
     async def _latest_user_observation_source(self, projection):
         if not projection.message_observations:
             return None
@@ -2761,7 +2465,6 @@ class SocialInitiativeCompiler:
         if source is None or source[0].event_type != "ObservationRecorded":
             return None
         return latest, source
-
     async def _counterpart_interaction_situation_contact(
         self,
         projection,
@@ -2770,15 +2473,6 @@ class SocialInitiativeCompiler:
         excluded_consideration_ids: frozenset[str],
         allow_future: bool = False,
     ):
-        """Mint a situation_change consider when a counterpart-participating world event settles.
-
-        A takeaway delivered from the user or a parcel signed for by the user is
-        a direct counterpart interaction in the physical world, not solo ambient
-        life outreach. It must not be dropped by the solo daily outreach cap or
-        overwritten by a later solo world-outlook event before she has considered
-        whether to react (now / later / silent).
-        """
-
         observed = await self._latest_user_observation_source(projection)
         if observed is None:
             return None
@@ -2858,7 +2552,6 @@ class SocialInitiativeCompiler:
                 stimulus_event_refs=stimulus_event_refs,
             )
         return None
-
     async def _situation_independent_contact(
         self,
         projection,
@@ -2868,32 +2561,16 @@ class SocialInitiativeCompiler:
         record_draw: bool = True,
         allow_future: bool = False,
     ):
-        """Mint a situation_change consider after ambient closes (tier B).
-
-        Inside the short spontaneous window situation materials only hitch.
-        After that window, a protagonist-observable life beat may open one
-        shared-budget consider. She still chooses now/later/silent.
-        """
-
         del record_draw  # No delay table; due at the stimulus cluster time.
         if is_overnight_local(logical_time):
             return None
         if self._policy.consideration_band_override_seconds is not None:
-            # Qualification fixtures pin the short window only.
             return None
         if not self._shared_outreach_budget_allows(projection, logical_time):
             return None
         observed = await self._latest_user_observation_source(projection)
         if observed is None:
-            # There must be a conversation for her to consider speaking into.
             return None
-        # Deliberately not gated on how long he has been quiet. That gate
-        # belongs to the ambient lane ("he has gone quiet, maybe I will ping
-        # him"); applying it here meant her own settled life event could not
-        # become a consideration until he had been silent for
-        # spontaneous_expiry_seconds (12h), which is the host deciding when she
-        # may think about her own day. Frequency stays bounded by the
-        # shared-outreach daily budget and the stimulus cluster window below.
         refs = await self._recent_observable_situation_refs(projection, logical_time)
         if not refs:
             return None
@@ -2937,7 +2614,6 @@ class SocialInitiativeCompiler:
             ),
             stimulus_event_refs=refs,
         )
-
     async def _long_silence_contact(
         self,
         projection,
@@ -2947,13 +2623,6 @@ class SocialInitiativeCompiler:
         record_draw: bool = True,
         allow_future: bool = False,
     ):
-        """Sparse long-silence consider after ambient closes (tier A / S18).
-
-        Randomness chooses whether/when the opportunity appears. Once due,
-        deliberation is a full proactive consider: she may speak, wait, or
-        stay silent. No timer writes prose.
-        """
-
         if is_overnight_local(logical_time):
             return None
         if self._policy.consideration_band_override_seconds is not None:
@@ -3004,7 +2673,6 @@ class SocialInitiativeCompiler:
         )
         draw = await self._recorded_random_draw(projection, attempt_id)
         if draw is None and not record_draw:
-            # Peek only: expose the soonest possible due without recording.
             earliest = source[0].logical_time + timedelta(
                 seconds=self._policy.spontaneous_expiry_seconds + delay_low
             )
@@ -3113,7 +2781,6 @@ class SocialInitiativeCompiler:
                 LONG_SILENCE_OCCASION_REASON,
             ),
         )
-
     async def _counterpart_care_fact_contact(
         self,
         projection,
@@ -3122,14 +2789,6 @@ class SocialInitiativeCompiler:
         excluded_consideration_ids: frozenset[str],
         allow_future: bool = False,
     ) -> SocialInitiativeOpportunity | None:
-        """One effect-once cross-day consideration per active counterpart care/commitment Fact.
-
-        Opens 14h..26h after the Fact was committed/updated (clamped out of
-        overnight hours and requiring >= 4h of quiet), sharing the daily outreach
-        cap. Timing and eligibility only; she remains free to send a short ping,
-        a sticker, or stay silent.
-        """
-
         if not allow_future and is_overnight_local(logical_time):
             return None
         if self._policy.consideration_band_override_seconds is not None:
@@ -3150,7 +2809,6 @@ class SocialInitiativeCompiler:
             and not allow_future
         ):
             return None
-
         facts = getattr(projection, "facts", ()) or ()
         candidates: list[tuple[datetime, str, str]] = []
         tz = ZoneInfo(self._policy.local_timezone)
@@ -3202,7 +2860,6 @@ class SocialInitiativeCompiler:
             if logical_time < scheduled_for and not allow_future:
                 continue
             candidates.append((scheduled_for, fact_id, cid))
-
         if not candidates:
             return None
         candidates.sort(key=lambda item: (item[0], item[2]))
@@ -3245,7 +2902,6 @@ class SocialInitiativeCompiler:
                     ),
                 )
             return None
-
         clock_ref = _clock_ref_in_window(
             projection, scheduled_for=scheduled_for, logical_time=logical_time
         )
@@ -3263,7 +2919,6 @@ class SocialInitiativeCompiler:
                 COUNTERPART_CARE_OCCASION_REASON,
             ),
         )
-
     def _is_hot_chat_dropoff(
         self, projection, *, latest_obs, latest_source_time: datetime
     ) -> bool:
@@ -3291,7 +2946,6 @@ class SocialInitiativeCompiler:
         if unfinished_revisits(projection, due_only=False):
             return False
         return True
-
     async def _spontaneous_contact(
         self,
         projection,
@@ -3300,8 +2954,6 @@ class SocialInitiativeCompiler:
         record_draw: bool = True,
         allow_future: bool = False,
     ):
-        # Hard boundary: do not offer a morning ping before local 07:00.
-        # She still chooses now / later / silent once the day starts.
         if is_overnight_local(logical_time):
             return None
         if not projection.message_observations:
@@ -3309,8 +2961,6 @@ class SocialInitiativeCompiler:
         latest = projection.message_observations[-1]
         source = await self._lookup(f"event:observation:{latest.observation_id}")
         if source is None:
-            # Observation event ids are deployment-defined; resolve by the
-            # exact committed revision retained in the projection instead.
             ref = _observation_ref_for_revision(projection, latest.world_revision)
             source = await self._lookup(ref.event_id) if ref is not None else None
         if source is None or source[0].event_type != "ObservationRecorded":
@@ -3335,15 +2985,10 @@ class SocialInitiativeCompiler:
         if not hot_dropoff and elapsed < self._policy.spontaneous_idle_seconds:
             return None
         if elapsed >= self._policy.spontaneous_expiry_seconds:
-            # Test/qualification overrides pin a deterministic band and do not
-            # intend an ambient backfill after that band closes.
             if self._policy.consideration_band_override_seconds is not None:
                 return None
             if elapsed >= self._policy.spontaneous_expiry_seconds + _AMBIENT_EXPIRY_GRACE_SECONDS:
                 return None
-        # Expiry switches the source_kind to ambient_presence below for the
-        # first wake after the spontaneous window closes; later stale context
-        # is dropped, never backfilled.
         profile = self._context.compile(projection=projection, logical_time=logical_time)
         if hot_dropoff and self._policy.hot_chat_continuation_seconds is not None:
             hot_low, hot_high = self._policy.hot_chat_continuation_seconds
@@ -3467,11 +3112,8 @@ class SocialInitiativeCompiler:
             None,
         )
         if current is not None and current.state == "terminal":
-            # A completed epoch is effect-once. A failed epoch is returned only
-            # by the retry path once its technical backoff is actually due.
             return None
         return opportunity
-
     async def _from_source(
         self,
         *,
@@ -3510,18 +3152,12 @@ class SocialInitiativeCompiler:
             cadence_reason_codes=cadence_reason_codes,
             stimulus_event_refs=stimulus_event_refs,
         )
-
     async def _lookup(self, event_id: str):
         if self._ledger.blocks_event_loop:
             import asyncio
-
             return await asyncio.to_thread(self._ledger.lookup_event_commit, event_id)
         return self._ledger.lookup_event_commit(event_id)
-
-
 def technical_failure_point(*, projection, process) -> tuple[int | None, datetime | None]:
-    """Locate the durable failure boundary shared by retry and health readers."""
-
     result_ref = str(process.runtime_outcome_ref).removeprefix(
         "proactive:deliberation-failed:"
     )
@@ -3541,8 +3177,6 @@ def technical_failure_point(*, projection, process) -> tuple[int | None, datetim
             else None
         ),
     )
-
-
 __all__ = [
     "LONG_SILENCE_OCCASION_REASON",
     "LONG_SILENCE_OPPORTUNITY_CONTEXT",

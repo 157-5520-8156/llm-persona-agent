@@ -1,12 +1,8 @@
-"""Compile a bounded delivered-media deliberation into a dedicated Thread lane."""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
 from typing import Literal
-
 from .decision_proposal_authority import DecisionProposalAuthorityReader
 from .event_identity import domain_idempotency_key
 from .ledger import LedgerPort
@@ -24,41 +20,27 @@ from .schemas import (
     WorldEvent,
     thread_semantic_fingerprint,
 )
-
-
 _CONTRACT = "media-delivery-thread-proposal-compiler.1"
 _POLICY = ("policy:thread-v1",)
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 class MediaThreadProposalCompilerError(ValueError):
     def __init__(self, code: str) -> None:
         self.code = f"media_thread_proposal_compiler.{code}"
         super().__init__(self.code)
-
-
 class MediaThreadProposalCompilation(FrozenModel):
     status: Literal["candidate_recorded"]
     source_proposal_id: str
     typed_proposal_id: str
     commit: CommitResult
-
-
 class MediaDeliveryThreadProposalCompiler:
     def __init__(self, *, ledger: LedgerPort) -> None:
         self._ledger, self._reader = ledger, DecisionProposalAuthorityReader(ledger=ledger)
-
     @property
     def ledger(self) -> LedgerPort:
-        """The sole ledger this specialized compiler may mutate."""
-
         return self._ledger
-
     def record(
         self, *, world_id: str, cursor: ProjectionCursor, proposal_id: str
     ) -> MediaThreadProposalCompilation:
@@ -198,7 +180,6 @@ class MediaDeliveryThreadProposalCompiler:
             typed_proposal_id=typed_id,
             commit=commit,
         )
-
     def _verify(self, authority, cursor):
         if len(authority.proposal.proposed_changes) != 1:
             raise MediaThreadProposalCompilerError("change_count_invalid")
@@ -260,13 +241,11 @@ class MediaDeliveryThreadProposalCompiler:
         ):
             raise MediaThreadProposalCompilerError("source_evidence_invalid")
         return change, source_event, source_commit[1], trigger, operation
-
     def _event(self, event_id: str) -> WorldEvent:
         located = self._ledger.lookup_event_commit(event_id)
         if located is None:
             raise MediaThreadProposalCompilerError("source_event_missing")
         return located[0]
-
     @staticmethod
     def _parse_time(value: object) -> datetime | None:
         if value is None or isinstance(value, datetime):
@@ -274,8 +253,6 @@ class MediaDeliveryThreadProposalCompiler:
         if isinstance(value, str):
             return datetime.fromisoformat(value.replace("Z", "+00:00"))
         raise MediaThreadProposalCompilerError("time_invalid")
-
-
 __all__ = [
     "MediaThreadProposalCompilation",
     "MediaDeliveryThreadProposalCompiler",

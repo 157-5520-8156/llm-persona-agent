@@ -1,12 +1,8 @@
-"""CAS acceptance vertical for explicit, role-authored relationship commitments."""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
-
 from .accepted_ledger_batch import AcceptedLedgerBatchHandle, AcceptedLedgerBatchIssuer
 from .event_identity import domain_idempotency_key
 from .ledger import LedgerPort, WorldLedger
@@ -26,34 +22,22 @@ from .relationship_events import (
 )
 from .schemas import CommitResult, ProjectionCursor, WorldEvent
 from .sqlite_ledger import SQLiteWorldLedger
-
-
 def _canonical_json(value: object) -> str:
     return json.dumps(
         value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")
     )
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(_canonical_json(value).encode("utf-8")).hexdigest()
-
-
 class RelationshipCommitmentAcceptanceError(ValueError):
-    """Stable failure at the relationship commitment acceptance seam."""
-
     def __init__(self, code: str) -> None:
         self.code = f"relationship_commitment_acceptance.{code}"
         super().__init__(self.code)
-
-
 def relationship_commitment_acceptance_event_id(
     *, world_id: str, proposal_id: str, change_id: str
 ) -> str:
     return "event:relationship-commitment-acceptance:" + _digest(
         {"world_id": world_id, "proposal_id": proposal_id, "change_id": change_id}
     )
-
-
 def relationship_commitment_mutation_event_id(
     *, world_id: str, proposal_id: str, transition_id: str
 ) -> str:
@@ -65,13 +49,8 @@ def relationship_commitment_mutation_event_id(
             "event_type": "RelationshipCommitmentAccepted",
         }
     )
-
-
 class RelationshipCommitmentAtomicRecorder:
-    """Sole materializer for one closed commitment-and-stage mutation batch."""
-
     __slots__ = ("__reader", "__batch_issuer")
-
     def __init__(
         self,
         *,
@@ -80,7 +59,6 @@ class RelationshipCommitmentAtomicRecorder:
     ) -> None:
         self.__reader = proposal_reader
         self.__batch_issuer = batch_issuer
-
     def prepare_batch(
         self,
         *,
@@ -212,13 +190,8 @@ class RelationshipCommitmentAtomicRecorder:
             registry_digest=RELATIONSHIP_COMMITMENT_ACCEPTANCE_POLICY_DIGEST,
             commit_id=commit_id,
         )
-
-
 class RelationshipCommitmentAcceptanceRuntime:
-    """Composition root for the isolated relationship commitment lane."""
-
     __slots__ = ("ledger", "_reader", "_recorder")
-
     def __init__(self, *, ledger: LedgerPort, batch_issuer: AcceptedLedgerBatchIssuer) -> None:
         self.ledger = ledger
         self._reader = RelationshipProposalAuthorityReader(ledger=ledger)
@@ -226,7 +199,6 @@ class RelationshipCommitmentAcceptanceRuntime:
             proposal_reader=self._reader,
             batch_issuer=batch_issuer,
         )
-
     @classmethod
     def in_memory(cls, *, world_id: str) -> RelationshipCommitmentAcceptanceRuntime:
         issuer = AcceptedLedgerBatchIssuer()
@@ -234,7 +206,6 @@ class RelationshipCommitmentAcceptanceRuntime:
             ledger=WorldLedger.in_memory(world_id=world_id, accepted_batch_issuer=issuer),
             batch_issuer=issuer,
         )
-
     @classmethod
     def open(
         cls, *, path: Path, world_id: str
@@ -244,12 +215,10 @@ class RelationshipCommitmentAcceptanceRuntime:
             ledger=SQLiteWorldLedger(path=path, world_id=world_id, accepted_batch_issuer=issuer),
             batch_issuer=issuer,
         )
-
     def close(self) -> None:
         close = getattr(self.ledger, "close", None)
         if close is not None:
             close()
-
     def pin_proposal(
         self, *, cursor: ProjectionCursor, proposal_id: str
     ) -> PinnedRelationshipProposalAuthorityHandle:
@@ -258,7 +227,6 @@ class RelationshipCommitmentAcceptanceRuntime:
             cursor=cursor,
             proposal_id=proposal_id,
         )
-
     def accept(
         self,
         *,
@@ -283,7 +251,6 @@ class RelationshipCommitmentAcceptanceRuntime:
             correlation_id=correlation_id,
         )
         return self.ledger.commit_accepted(batch, expected_cursor=cursor)
-
     def accept_runtime_owned(
         self,
         *,
@@ -303,8 +270,6 @@ class RelationshipCommitmentAcceptanceRuntime:
             trace_id=proposal_event.trace_id,
             correlation_id=proposal_event.correlation_id,
         )
-
-
 __all__ = [
     "RELATIONSHIP_COMMITMENT_ACCEPTANCE_POLICY_DIGEST",
     "RELATIONSHIP_COMMITMENT_ACCEPTANCE_POLICY_VERSION",

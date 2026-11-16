@@ -1,15 +1,10 @@
-"""Immutable contracts for the pure `.16.0` AttentionAuthority seam."""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
 import unicodedata
 from typing import Annotated, Literal
-
 from pydantic import Field, field_validator, model_validator
-
 from .attention_authority_contract import V2AttentionEventType, V2AttentionOperation
 from .goal_situation_schemas import (
     DeliberativeCauseAuthority,
@@ -18,8 +13,6 @@ from .goal_situation_schemas import (
     SettledEventCauseAuthority,
 )
 from .schema_core import EvidenceRef, FrozenModel, PrivacyClass, canonicalize_json_value
-
-
 AttentionMode = Literal[
     "available",
     "glancing",
@@ -29,8 +22,6 @@ AttentionMode = Literal[
     "recovering_attention",
 ]
 AttentionAuthorityLane = Literal["operator", "deliberative", "settlement", "compensation"]
-
-
 class PlanAttentionFocusBinding(FrozenModel):
     kind: Literal["plan"] = "plan"
     actor_ref: str = Field(min_length=1)
@@ -39,14 +30,11 @@ class PlanAttentionFocusBinding(FrozenModel):
     entity_revision: int = Field(ge=1)
     projection_hash: str = Field(min_length=64, max_length=64)
     pinned_world_revision: int = Field(ge=0)
-
     @model_validator(mode="after")
     def ref_is_derived(self) -> PlanAttentionFocusBinding:
         if self.focus_ref != self.plan_id:
             raise ValueError("Plan focus_ref must equal plan_id")
         return self
-
-
 class OccurrenceAttentionFocusBinding(FrozenModel):
     kind: Literal["world_occurrence"] = "world_occurrence"
     actor_ref: str = Field(min_length=1)
@@ -55,14 +43,11 @@ class OccurrenceAttentionFocusBinding(FrozenModel):
     entity_revision: int = Field(ge=1)
     projection_hash: str = Field(min_length=64, max_length=64)
     pinned_world_revision: int = Field(ge=0)
-
     @model_validator(mode="after")
     def ref_is_derived(self) -> OccurrenceAttentionFocusBinding:
         if self.focus_ref != self.occurrence_id:
             raise ValueError("Occurrence focus_ref must equal occurrence_id")
         return self
-
-
 class TriggerAttentionFocusBinding(FrozenModel):
     kind: Literal["trigger"] = "trigger"
     actor_ref: str = Field(min_length=1)
@@ -71,20 +56,15 @@ class TriggerAttentionFocusBinding(FrozenModel):
     trigger_ref: str = Field(min_length=1)
     projection_hash: str = Field(min_length=64, max_length=64)
     pinned_world_revision: int = Field(ge=0)
-
     @model_validator(mode="after")
     def ref_is_derived(self) -> TriggerAttentionFocusBinding:
         if self.focus_ref != self.trigger_id:
             raise ValueError("Trigger focus_ref must equal trigger_id")
         return self
-
-
 AttentionFocusBinding = Annotated[
     PlanAttentionFocusBinding | OccurrenceAttentionFocusBinding | TriggerAttentionFocusBinding,
     Field(discriminator="kind"),
 ]
-
-
 class V2AttentionValues(FrozenModel):
     mode: AttentionMode
     focus_ref: str | None = Field(default=None, min_length=1)
@@ -94,7 +74,6 @@ class V2AttentionValues(FrozenModel):
     since: datetime
     expires_at: datetime | None = None
     privacy_class: PrivacyClass
-
     @model_validator(mode="after")
     def focus_matches_mode(self) -> V2AttentionValues:
         required = self.mode in {"glancing", "occupied", "deep_focus"}
@@ -108,15 +87,11 @@ class V2AttentionValues(FrozenModel):
         if self.focus_binding is not None and self.focus_ref != self.focus_binding.focus_ref:
             raise ValueError("focus_ref must be derived from the typed focus binding")
         return self
-
-
 class V2AttentionOrigin(FrozenModel):
     change_id: str = Field(min_length=1)
     transition_id: str = Field(min_length=1)
     policy_refs: tuple[str, ...] = Field(min_length=1)
     accepted_event_ref: str = Field(min_length=1)
-
-
 def canonical_projection_hash(value: object) -> str:
     material = value.model_dump(mode="json") if hasattr(value, "model_dump") else value
     return hashlib.sha256(
@@ -124,8 +99,6 @@ def canonical_projection_hash(value: object) -> str:
             canonicalize_json_value(material), sort_keys=True, separators=(",", ":")
         ).encode()
     ).hexdigest()
-
-
 def v2_attention_semantic_fingerprint(
     *, actor_ref: str, values: V2AttentionValues, policy_refs: tuple[str, ...]
 ) -> str:
@@ -136,8 +109,6 @@ def v2_attention_semantic_fingerprint(
             "policy_refs": sorted(policy_refs),
         }
     )
-
-
 class V2AttentionProjection(FrozenModel):
     actor_ref: str = Field(min_length=1)
     entity_revision: int = Field(ge=1)
@@ -145,12 +116,9 @@ class V2AttentionProjection(FrozenModel):
     values: V2AttentionValues
     origin: V2AttentionOrigin
     updated_at: datetime
-
-
 class AttentionCorrectionRationale(FrozenModel):
     text: str = Field(min_length=1, max_length=512)
     privacy_class: PrivacyClass
-
     @field_validator("text")
     @classmethod
     def text_is_canonical(cls, value: str) -> str:
@@ -161,8 +129,6 @@ class AttentionCorrectionRationale(FrozenModel):
         ):
             raise ValueError("Attention correction rationale must be trimmed NFC text")
         return value
-
-
 class AttentionOperatorCorrectionBasis(FrozenModel):
     basis_kind: Literal["attention_operator_correction"] = "attention_operator_correction"
     correction_class: Literal[
@@ -173,8 +139,6 @@ class AttentionOperatorCorrectionBasis(FrozenModel):
         "privacy_classification_error",
     ]
     privacy_class: PrivacyClass
-
-
 class AttentionReappraisalCorrectionBasis(FrozenModel):
     basis_kind: Literal["attention_reappraisal_correction"] = (
         "attention_reappraisal_correction"
@@ -184,14 +148,10 @@ class AttentionReappraisalCorrectionBasis(FrozenModel):
     ]
     new_intention: InternalIntentionBasis
     privacy_class: PrivacyClass
-
-
 AttentionCorrectionBasis = Annotated[
     AttentionOperatorCorrectionBasis | AttentionReappraisalCorrectionBasis,
     Field(discriminator="basis_kind"),
 ]
-
-
 class AttentionCompensationCauseAuthority(FrozenModel):
     kind: Literal["attention_compensation"] = "attention_compensation"
     target_transition_id: str = Field(min_length=1)
@@ -203,8 +163,6 @@ class AttentionCompensationCauseAuthority(FrozenModel):
     correction_basis: AttentionCorrectionBasis
     correction_rationale: AttentionCorrectionRationale
     operator_authority: DomainOperatorAuthorityBinding | None = None
-
-
 AttentionCauseAuthority = Annotated[
     DomainOperatorAuthorityBinding
     | DeliberativeCauseAuthority
@@ -212,8 +170,6 @@ AttentionCauseAuthority = Annotated[
     | AttentionCompensationCauseAuthority,
     Field(discriminator="kind"),
 ]
-
-
 class V2AttentionTransitionProjection(FrozenModel):
     transition_id: str = Field(min_length=1)
     actor_ref: str = Field(min_length=1)
@@ -229,12 +185,9 @@ class V2AttentionTransitionProjection(FrozenModel):
     accepted_at: datetime
     cause_authority: AttentionCauseAuthority
     compensates_transition_id: str | None = None
-
-
 class V2AttentionProposedMutation(FrozenModel):
     event_type: V2AttentionEventType
     payload_json: str = Field(min_length=2)
-
     @model_validator(mode="after")
     def payload_is_canonical_object(self) -> V2AttentionProposedMutation:
         decoded = json.loads(self.payload_json)
@@ -245,8 +198,6 @@ class V2AttentionProposedMutation(FrozenModel):
         ):
             raise ValueError("Attention proposed mutation JSON must be canonical")
         return self
-
-
 class V2AttentionProposalProjection(FrozenModel):
     proposal_id: str = Field(min_length=1)
     proposal_kind: Literal["v2_attention_transition"] = "v2_attention_transition"
@@ -264,12 +215,10 @@ class V2AttentionProposalProjection(FrozenModel):
     evidence_refs: tuple[EvidenceRef, ...] = ()
     policy_refs: tuple[str, ...] = Field(min_length=1)
     proposed_mutation: V2AttentionProposedMutation
-
     @model_validator(mode="after")
     def transition_matches_payload(self) -> V2AttentionProposalProjection:
         from .attention_authority_contract import attention_event_for_operation
         from .attention_authority_events import V2_ATTENTION_CODEC
-
         if self.proposed_mutation.event_type != attention_event_for_operation(
             self.transition_kind
         ):
@@ -293,8 +242,6 @@ class V2AttentionProposalProjection(FrozenModel):
         if mutation.evidence_refs != self.evidence_refs or mutation.policy_refs != self.policy_refs:
             raise ValueError("Attention proposal authority material does not match mutation")
         return self
-
-
 class AttentionExpiryDueBinding(FrozenModel):
     actor_ref: str = Field(min_length=1)
     attention_entity_revision: int = Field(ge=1)
@@ -311,15 +258,11 @@ class AttentionExpiryDueBinding(FrozenModel):
     expiry_policy_digest: str = Field(min_length=64, max_length=64)
     idempotency_key: str = Field(min_length=64, max_length=64)
     target_identity: str = Field(min_length=64, max_length=64)
-
-
 class V2AttentionExpiryDuePayload(FrozenModel):
     world_id: str = Field(min_length=1)
     process_kind: Literal["v2_attention_expiry_due"] = "v2_attention_expiry_due"
     trigger_id: str = Field(min_length=64, max_length=64)
     binding: AttentionExpiryDueBinding
-
-
 def validate_v2_attention_authority_state(
     attentions: tuple[V2AttentionProjection, ...],
     transitions: tuple[V2AttentionTransitionProjection, ...],
@@ -330,10 +273,6 @@ def validate_v2_attention_authority_state(
     actor_authority_transitions: tuple[object, ...] = (),
     committed_events: tuple[object, ...] = (),
 ) -> None:
-    """Validate canonical replay shape without trusting persisted head indexes."""
-
-    # Replay objects may have been produced with model_copy, which skips nested
-    # validators.  Rebuild every authority object before trusting its fields.
     attentions = tuple(
         V2AttentionProjection.model_validate(item.model_dump(mode="python"))
         for item in attentions
@@ -346,7 +285,6 @@ def validate_v2_attention_authority_state(
         V2AttentionProposalProjection.model_validate(item.model_dump(mode="python"))
         for item in proposals
     )
-
     actor_refs = tuple(item.actor_ref for item in attentions)
     if len(actor_refs) != len(set(actor_refs)) or actor_refs != tuple(sorted(actor_refs)):
         raise ValueError("Attention heads must contain canonical unique actors")
@@ -385,7 +323,6 @@ def validate_v2_attention_authority_state(
         V2_ATTENTION_POLICY_REFS,
         V2_ATTENTION_POLICY_VERSION,
     )
-
     def require_operator(
         operator: DomainOperatorAuthorityBinding,
         *,
@@ -431,7 +368,6 @@ def validate_v2_attention_authority_state(
             != operator.authority_payload_hash
             or getattr(authority, "policy_version", None) != "actor-authority-policy.2"
             or getattr(authority, "policy_digest", None)
-            # ACTOR_AUTHORITY_V2_POLICY_DIGEST after the 2026-07-20 production-2 root rotation.
             != "a4648e30df25bbb3b8a709ceb579ab5ea8cc2f292bfc1a5fbc02e3e34cbdf19f"
             or getattr(authority, "policy_digest", None)
             != operator.authority_policy_digest
@@ -456,7 +392,6 @@ def validate_v2_attention_authority_state(
             or getattr(event, "world_revision", 0) >= cutoff_world_revision
         ):
             raise ValueError("Attention lacks exact operator authority")
-
     for actor_ref, lineage in by_actor.items():
         previous: V2AttentionTransitionProjection | None = None
         previous_world_revision = 0
@@ -719,11 +654,9 @@ def validate_v2_attention_authority_state(
         raise ValueError("Attention proposal index does not match proposals")
     if any(item not in global_proposal_ids for item in actual_proposal_ids):
         raise ValueError("Attention proposal id is absent from global index")
-
     if not proposals:
         return
     from .attention_authority_events import V2_ATTENTION_CODEC
-
     current_world_revision = max(
         (int(getattr(item, "world_revision", 0)) for item in committed_events),
         default=0,
@@ -764,7 +697,6 @@ def validate_v2_attention_authority_state(
             or payload.random_draw_binding is not None
         ):
             raise ValueError("pending Attention proposal uses uninstalled authority")
-
         eligible: list[V2AttentionTransitionProjection] = []
         for transition in transitions:
             if transition.actor_ref != proposal.actor_ref:

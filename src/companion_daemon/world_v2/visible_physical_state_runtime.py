@@ -1,12 +1,8 @@
-"""Ledger-only recording seam for short-lived visible physical state."""
-
 from __future__ import annotations
-
 import hashlib
 import json
 from datetime import datetime
 from typing import Any
-
 from .event_identity import domain_idempotency_key
 from .schema_core import PrivacyClass
 from .schemas import CommitResult, ProjectionCursor, WorldEvent
@@ -16,19 +12,13 @@ from .visible_physical_state import (
     VisiblePhysicalStateRecordCommand,
     VisiblePhysicalStateRecordedPayload,
 )
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(
             value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")
         ).encode()
     ).hexdigest()
-
-
 class VisiblePhysicalStateRuntime:
-    """Resolve source hash/type/visibility from the ledger before appending."""
-
     def __init__(
         self,
         *,
@@ -36,7 +26,6 @@ class VisiblePhysicalStateRuntime:
         source: str = "world-v2:visible-physical-state",
     ) -> None:
         self._ledger, self._source = ledger, source
-
     def record(
         self,
         command: VisiblePhysicalStateRecordCommand,
@@ -130,7 +119,6 @@ class VisiblePhysicalStateRuntime:
             commit_id="commit:visible-physical-state:"
             + _digest({"cursor": cursor.model_dump(mode="json"), "event_id": event.event_id}),
         )
-
     @staticmethod
     def _source_visibility(projection: Any, source_event_ref: str) -> PrivacyClass:
         for plan in projection.plans:
@@ -149,6 +137,4 @@ class VisiblePhysicalStateRuntime:
             if getattr(origin, "accepted_event_ref", None) == source_event_ref and values is not None:
                 return getattr(values, "privacy_class")
         raise ValueError("visible physical state source has no visibility authority")
-
-
 __all__ = ["VisiblePhysicalStateRuntime"]

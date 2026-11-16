@@ -1,11 +1,8 @@
 from __future__ import annotations
-
 import json
-
 import httpx
 import pytest
 from jsonschema import Draft202012Validator
-
 from companion_daemon.llm import DeepSeekChatModel
 from companion_daemon.world_v2.character_interior.inbound_author import _parse_combined
 from companion_daemon.world_v2.character_interior.inbound_tool_contract import (
@@ -30,8 +27,6 @@ from companion_daemon.world_v2.expression_draft import (
     QQ_NAPCAT_EXPRESSION_CAPABILITIES,
     qq_expression_capabilities,
 )
-
-
 def _reply_only_stream_arguments() -> dict[str, object]:
     return {
         "result_kind": "reply_only",
@@ -79,13 +74,10 @@ def _reply_only_stream_arguments() -> dict[str, object]:
             {"type": "end"},
         ],
     }
-
-
 def _fill_strict_private_turn_state(payload: dict[str, object]) -> dict[str, object]:
     cloned = json.loads(json.dumps(payload))
     if isinstance(cloned.get("appraisal_draft"), dict):
         cloned["appraisal_draft"].setdefault("life_intent", None)
-
     def walk(value: object) -> None:
         if isinstance(value, dict):
             if value.get("contract") == "private-turn-state.1":
@@ -103,11 +95,8 @@ def _fill_strict_private_turn_state(payload: dict[str, object]) -> dict[str, obj
         elif isinstance(value, list):
             for item in value:
                 walk(item)
-
     walk(cloned)
     return cloned
-
-
 def _strip_none_hitch_fields(value: object) -> object:
     if isinstance(value, dict):
         stripped = {
@@ -135,8 +124,6 @@ def _strip_none_hitch_fields(value: object) -> object:
     if isinstance(value, list):
         return [_strip_none_hitch_fields(item) for item in value]
     return value
-
-
 def _reply_only_appraisal_effect_arguments() -> dict[str, object]:
     candidate = _reply_only_stream_arguments()
     candidate["appraisal_draft"] = {
@@ -165,8 +152,6 @@ def _reply_only_appraisal_effect_arguments() -> dict[str, object]:
         "resolution_summary": None,
     }
     return candidate
-
-
 def _compact_gate_carrier(result: dict[str, object]) -> dict[str, object]:
     kind = result.get("result_kind")
     if kind == "full_turn":
@@ -179,8 +164,6 @@ def _compact_gate_carrier(result: dict[str, object]) -> dict[str, object]:
             separators=(",", ":"),
         )
     return {"result_kind": kind, "payload_json": payload_json}
-
-
 def test_compact_gate_strict_contract_is_small_and_keeps_role_owned_branches() -> None:
     contract = InboundToolContracts().compact_gate_for(
         capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES,
@@ -189,7 +172,6 @@ def test_compact_gate_strict_contract_is_small_and_keeps_role_owned_branches() -
     )
     function = contract.provider_tools[0]["function"]
     parameters = function["parameters"]
-
     Draft202012Validator.check_schema(parameters)
     assert function["name"] == "character_inbound_compact_gate_v2"
     assert len(
@@ -212,7 +194,6 @@ def test_compact_gate_strict_contract_is_small_and_keeps_role_owned_branches() -
         "full_turn",
         "recall",
     ]
-
     description = function["description"]
     assert isinstance(description, str)
     assert "the text bubbles you choose to send now (optionally with photo/media_request)" in description
@@ -236,7 +217,6 @@ def test_compact_gate_strict_contract_is_small_and_keeps_role_owned_branches() -
     assert "complete chosen branch object as a JSON string in payload_json" in description
     assert "full_turn_json" not in description
     assert _object_type_array_paths(parameters) == []
-
     multi_paragraph = _reply_only_stream_arguments()
     events = multi_paragraph["events"]
     assert isinstance(events, list)
@@ -258,8 +238,6 @@ def test_compact_gate_strict_contract_is_small_and_keeps_role_owned_branches() -
     assert contract.decode(json.dumps(compact_carrier, ensure_ascii=False))[
         "events"
     ] == events
-
-
 def _object_type_array_paths(schema: object, path: str = "$") -> list[str]:
     hits: list[str] = []
     if isinstance(schema, dict):
@@ -272,8 +250,6 @@ def _object_type_array_paths(schema: object, path: str = "$") -> list[str]:
         for index, value in enumerate(schema):
             hits.extend(_object_type_array_paths(value, f"{path}[{index}]"))
     return hits
-
-
 def test_deepseek_strict_projection_rewrites_handwritten_object_null_type_array() -> None:
     projected = deepseek_strict_tool_schema(
         {
@@ -290,7 +266,6 @@ def test_deepseek_strict_projection_rewrites_handwritten_object_null_type_array(
             "additionalProperties": False,
         }
     )
-
     assert _object_type_array_paths(projected) == []
     payload = projected["properties"]["payload"]
     assert payload == {
@@ -304,8 +279,6 @@ def test_deepseek_strict_projection_rewrites_handwritten_object_null_type_array(
             {"type": "null"},
         ]
     }
-
-
 def test_deepseek_strict_projection_does_not_change_compact_gate_carrier() -> None:
     contract = InboundToolContracts().compact_gate_for(
         capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES,
@@ -314,7 +287,6 @@ def test_deepseek_strict_projection_does_not_change_compact_gate_carrier() -> No
     )
     parameters = contract.provider_tools[0]["function"]["parameters"]
     projected = deepseek_strict_tool_schema(parameters)
-
     assert parameters == {
         "type": "object",
         "properties": {
@@ -329,8 +301,6 @@ def test_deepseek_strict_projection_does_not_change_compact_gate_carrier() -> No
     }
     assert _object_type_array_paths(projected) == []
     assert set(projected["properties"]) == {"result_kind", "payload_json"}
-
-
 def test_compact_gate_provider_tools_do_not_fork_on_recall_permission() -> None:
     contracts = InboundToolContracts()
     allowed = contracts.compact_gate_for(
@@ -364,14 +334,11 @@ def test_compact_gate_provider_tools_do_not_fork_on_recall_permission() -> None:
         }
     )
     raw = json.dumps(recall, ensure_ascii=False)
-
     assert allowed.provider_tools == denied.provider_tools
     assert allowed.identity.schema_sha256 == denied.identity.schema_sha256
     assert allowed.decode(raw)["result_kind"] == "recall"
     with pytest.raises(ValueError, match="unavailable"):
         denied.decode(raw)
-
-
 def test_initial_provider_tools_do_not_fork_on_recall_permission() -> None:
     contracts = InboundToolContracts()
     allowed = contracts.contract_for(
@@ -399,14 +366,11 @@ def test_initial_provider_tools_do_not_fork_on_recall_permission() -> None:
     for key in parameters["properties"]:
         recall.setdefault(key, None)
     raw = json.dumps(recall, ensure_ascii=False)
-
     assert allowed.provider_tools == denied.provider_tools
     assert allowed.identity.schema_sha256 == denied.identity.schema_sha256
     assert json.loads(allowed.unwrap(raw))["recall_request"]["query_text"] == "此前相关记忆"
     with pytest.raises(ValueError, match="unavailable"):
         denied.unwrap(raw)
-
-
 @pytest.mark.parametrize(
     ("result", "expected_keys"),
     (
@@ -469,15 +433,11 @@ def test_compact_gate_decoder_removes_only_strict_null_siblings(
         schema_dialect="deepseek-strict",
     )
     strict_result = _compact_gate_carrier(result)
-
     Draft202012Validator(
         contract.provider_tools[0]["function"]["parameters"]
     ).validate(strict_result)
     decoded = contract.decode(json.dumps(strict_result, ensure_ascii=False))
-
     assert set(decoded) == expected_keys
-
-
 def test_compact_gate_accepts_observed_result_code_discriminator_alias() -> None:
     contract = InboundToolContracts().compact_gate_for(
         capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES,
@@ -487,15 +447,11 @@ def test_compact_gate_accepts_observed_result_code_discriminator_alias() -> None
     captured = _compact_gate_carrier(_reply_only_stream_arguments())
     captured["result_code"] = captured.pop("result_kind")
     raw = json.dumps(captured, ensure_ascii=False, separators=(",", ":"))
-
     decoded = contract.decode(raw)
     first = _incremental_first_expression(raw, forced_tool=True, compact_gate=True)
-
     assert decoded["result_kind"] == "reply_only"
     assert first is not None
     assert json.loads(first)["expression_draft"]["beats"][0]["text"] == "嗯，我在听。"
-
-
 def test_compact_gate_result_code_alias_rejects_ambiguous_or_extra_transport_fields() -> None:
     contract = InboundToolContracts().compact_gate_for(
         capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES,
@@ -504,19 +460,14 @@ def test_compact_gate_result_code_alias_rejects_ambiguous_or_extra_transport_fie
     )
     alias = _compact_gate_carrier(_reply_only_stream_arguments())
     alias["result_code"] = alias.pop("result_kind")
-
     ambiguous = {**alias, "result_kind": "reply_only"}
     with pytest.raises(ValueError, match="ambiguous branch discriminators"):
         contract.decode(json.dumps(ambiguous, ensure_ascii=False))
-
     with pytest.raises(ValueError, match="invalid transport shape"):
         contract.decode(json.dumps({**alias, "unexpected": "value"}, ensure_ascii=False))
-
     unavailable = {**alias, "result_code": "not-a-branch"}
     with pytest.raises(ValueError, match="result_code alias is unavailable"):
         contract.decode(json.dumps(unavailable, ensure_ascii=False))
-
-
 def test_compact_gate_decoder_rejects_non_null_cross_branch_semantics() -> None:
     contract = InboundToolContracts().compact_gate_for(
         capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES,
@@ -535,11 +486,8 @@ def test_compact_gate_decoder_rejects_non_null_cross_branch_semantics() -> None:
             separators=(",", ":"),
         ),
     }
-
     with pytest.raises(ValueError, match="exact event envelope"):
         contract.decode(json.dumps(result, ensure_ascii=False))
-
-
 def test_compact_gate_carrier_rejects_duplicate_or_inner_transport_authority() -> None:
     contract = InboundToolContracts().compact_gate_for(
         capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES,
@@ -553,7 +501,6 @@ def test_compact_gate_carrier_rejects_duplicate_or_inner_transport_authority() -
     }
     with pytest.raises(ValueError, match="duplicate field"):
         contract.decode(json.dumps(duplicate_inner, separators=(",", ":")))
-
     inner_authority = _reply_only_stream_arguments()
     inner_authority["result_kind"] = "full_turn"
     with pytest.raises(ValueError, match="cannot own transport authority"):
@@ -566,7 +513,6 @@ def test_compact_gate_carrier_rejects_duplicate_or_inner_transport_authority() -
                 ensure_ascii=False,
             )
         )
-
     payload_json = _compact_gate_carrier(_reply_only_stream_arguments())["payload_json"]
     assert isinstance(payload_json, str)
     duplicate_outer = (
@@ -578,8 +524,6 @@ def test_compact_gate_carrier_rejects_duplicate_or_inner_transport_authority() -
         contract.decode(duplicate_outer)
     with pytest.raises(ValueError, match="conflicting duplicated field"):
         _stream_first_expression(duplicate_outer)
-
-
 def test_compact_gate_accepts_payload_json_already_parsed_as_an_object() -> None:
     contract = InboundToolContracts().compact_gate_for(
         capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES,
@@ -602,8 +546,6 @@ def test_compact_gate_accepts_payload_json_already_parsed_as_an_object() -> None
     assert decoded["events"][0]["beat"]["text"] == "桂花乌龙啊，我也想喝"
     assert decoded["appraisal_draft"]["appraise"] is True
     assert decoded["appraisal_draft"]["meanings"][0]["meaning"] == "这杯茶听起来很诱人"
-
-
 _REPRODUCED_QUOTED_DIALOGUE_PAYLOAD_JSON = (
     '{"messages":["……我知道你是认真的"],'
     '"meaning_of_this":"他连着追问，语气很认真。",'
@@ -616,20 +558,15 @@ _REPRODUCED_QUOTED_DIALOGUE_PAYLOAD_JSON = (
     '"why_us":"认识不算久，但他这样认真地问，让我觉得这段关系可能比我想的更重。",'
     '"us_deltas":{"closeness_bp":30,"trust_bp":20}}'
 )
-
-
 def test_compact_gate_accepts_missing_inner_wrapper_brace() -> None:
     from companion_daemon.world_v2.character_interior.inbound_tool_contract import (
         _expand_compact_gate_payload,
     )
-
     inner = '{"messages":["嗯"],"meaning_of_this":"他还想说","my_state":"我先接住"'
     expanded = _expand_compact_gate_payload(
         {"result_kind": "reply_only", "payload_json": inner}
     )
     assert expanded["events"][0]["beat"]["text"] == "嗯"
-
-
 def test_completed_compact_gate_stream_repairs_missing_outer_brace() -> None:
     inner = json.dumps(
         {
@@ -647,8 +584,6 @@ def test_completed_compact_gate_stream_repairs_missing_outer_brace() -> None:
     first = _stream_first_expression(raw[:-1])
     parsed = json.loads(first)
     assert parsed["expression_draft"]["beats"][0]["text"] == "嗯"
-
-
 def test_incremental_compact_gate_does_not_close_a_partial_object() -> None:
     inner = json.dumps(
         {
@@ -663,13 +598,10 @@ def test_incremental_compact_gate_does_not_close_a_partial_object() -> None:
         ensure_ascii=False,
     )
     assert _incremental_first_expression(raw[:-1], compact_gate=True) is None
-
-
 def test_compact_gate_accepts_reproduced_unescaped_dialogue_quotes() -> None:
     from companion_daemon.world_v2.character_interior.inbound_tool_contract import (
         _expand_compact_gate_payload,
     )
-
     carrier = {
         "result_kind": "reply_only",
         "payload_json": _REPRODUCED_QUOTED_DIALOGUE_PAYLOAD_JSON,
@@ -689,8 +621,6 @@ def test_compact_gate_accepts_reproduced_unescaped_dialogue_quotes() -> None:
     first = _stream_first_expression(json.dumps(carrier, ensure_ascii=False))
     parsed_first = json.loads(first)
     assert parsed_first["expression_draft"]["beats"][0]["text"] == "……我知道你是认真的"
-
-
 _OVERNIGHT_MIXED_SLIM_APPRAISAL = {
     "messages": ["嗯……看到了", "就是刚才那句还没睡", "你倒水干嘛 这么晚还不睡"],
     "meaning_of_this": "他大半夜还惦记着看我有没有睡。",
@@ -708,14 +638,11 @@ _OVERNIGHT_MIXED_SLIM_APPRAISAL = {
         "severity": 2500,
     },
 }
-
-
 def test_compact_gate_accepts_slim_reply_with_extra_appraisal_draft_sibling() -> None:
     from companion_daemon.world_v2.character_interior.inbound_tool_contract import (
         _expand_compact_gate_payload,
     )
     from companion_daemon.world_v2.present_prompt import compile_slim_consider_payload
-
     carrier = {
         "result_kind": "reply_only",
         "payload_json": json.dumps(_OVERNIGHT_MIXED_SLIM_APPRAISAL, ensure_ascii=False),
@@ -737,21 +664,15 @@ def test_compact_gate_accepts_slim_reply_with_extra_appraisal_draft_sibling() ->
     ]
     first = json.loads(_stream_first_expression(json.dumps(carrier, ensure_ascii=False)))
     assert first["expression_draft"]["beats"][0]["text"] == "嗯……看到了"
-
-
 def test_complete_event_envelope_is_not_treated_as_slim() -> None:
     from companion_daemon.world_v2.present_prompt import compile_slim_consider_payload
-
     envelope = _reply_only_stream_arguments()
     envelope["messages"] = ["不该走 slim"]
     assert compile_slim_consider_payload(envelope) is None
-
-
 def test_compact_gate_ignores_sibling_reasoning_and_merges_outer_slim_fields() -> None:
     from companion_daemon.world_v2.character_interior.inbound_tool_contract import (
         _expand_compact_gate_payload,
     )
-
     expanded = _expand_compact_gate_payload(
         {
             "result_kind": "reply_only",
@@ -777,13 +698,10 @@ def test_compact_gate_ignores_sibling_reasoning_and_merges_outer_slim_fields() -
     assert expanded["appraisal_draft"]["relationship_commitment"]["target_stage"] == (
         "ambiguous"
     )
-
-
 def test_compact_gate_still_rejects_nonempty_foreign_capability_siblings() -> None:
     from companion_daemon.world_v2.character_interior.inbound_tool_contract import (
         _expand_compact_gate_payload,
     )
-
     with pytest.raises(ValueError, match="cross-branch fields keys=recall_request"):
         _expand_compact_gate_payload(
             {
@@ -799,8 +717,6 @@ def test_compact_gate_still_rejects_nonempty_foreign_capability_siblings() -> No
                 "recall_request": {"query": "what did he say last week"},
             }
         )
-
-
 def test_stream_contract_contains_one_constrained_role_owned_reply_branch() -> None:
     contract = InboundToolContracts().contract_for(
         phase="initial",
@@ -812,7 +728,6 @@ def test_stream_contract_contains_one_constrained_role_owned_reply_branch() -> N
     parameters = function["parameters"]
     Draft202012Validator.check_schema(parameters)
     validator = Draft202012Validator(parameters)
-
     reply_only = _reply_only_stream_arguments()
     assert list(validator.iter_errors(reply_only)) == []
     assert json.loads(contract.unwrap(json.dumps(reply_only, ensure_ascii=False))) == {
@@ -856,8 +771,6 @@ def test_stream_contract_contains_one_constrained_role_owned_reply_branch() -> N
     ]
     assert head["properties"]["media_request"]["enum"] == ["none"]
     assert reply_branch["properties"]["events"]["maxItems"] == 2
-
-
 @pytest.mark.parametrize(
     ("field", "value"),
     (
@@ -880,14 +793,11 @@ def test_stream_reply_only_rejects_expression_capability_escalation(
     events = list(candidate["events"])
     events[0] = {**events[0], field: value}
     candidate["events"] = events
-
     assert list(
         Draft202012Validator(
             contract.provider_tools[0]["function"]["parameters"]
         ).iter_errors(candidate)
     )
-
-
 def test_stream_reply_only_accepts_canonical_appraisal_affect_but_rejects_cross_turn_effects() -> None:
     contract = InboundToolContracts().contract_for(
         phase="initial",
@@ -903,7 +813,6 @@ def test_stream_reply_only_accepts_canonical_appraisal_affect_but_rejects_cross_
     assert "嗯，我在听。" in _stream_first_expression(
         json.dumps(appraisal_effect, ensure_ascii=False)
     )
-
     for patch in (
         {
             "relationship_commitment": {
@@ -926,39 +835,20 @@ def test_stream_reply_only_accepts_canonical_appraisal_affect_but_rejects_cross_
             **patch,
         }
         assert list(validator.iter_errors(candidate))
-
-
 def test_stream_reply_only_broken_appraisal_keeps_legal_head() -> None:
-    """A malformed wire must not cost her the visible reply."""
-
     candidate = _reply_only_appraisal_effect_arguments()
     del candidate["appraisal_draft"]["components"]
-
     first = json.loads(_stream_first_expression(json.dumps(candidate, ensure_ascii=False)))
-
     assert first["expression_draft"]["beats"][0]["text"] == "嗯，我在听。"
     assert first["appraisal_draft"]["appraise"] is False
     assert first["appraisal_draft"]["affect"] == "no_change"
-
-
 def test_stream_reply_only_broken_wire_keeps_the_feeling_she_named() -> None:
-    """The host may not decide she felt nothing (AGENTS.md).
-
-    When the rest of the appraisal wire is unreadable but the affect lifecycle
-    she wrote is well formed, that lifecycle survives instead of being replaced
-    with a manufactured no_change.
-    """
-
     candidate = _reply_only_appraisal_effect_arguments()
     del candidate["appraisal_draft"]["meanings"]
-
     first = json.loads(_stream_first_expression(json.dumps(candidate, ensure_ascii=False)))
-
     assert first["expression_draft"]["beats"][0]["text"] == "嗯，我在听。"
     assert first["appraisal_draft"]["affect"] != "no_change"
     assert first["appraisal_draft"]["components"]
-
-
 def test_reply_only_silence_survives_broken_appraisal_and_compact_gate_unwrap() -> None:
     candidate = _reply_only_stream_arguments()
     head = candidate["events"][0]
@@ -980,19 +870,15 @@ def test_reply_only_silence_survives_broken_appraisal_and_compact_gate_unwrap() 
         "payload_json": json.dumps(envelope, ensure_ascii=False),
     }
     raw = json.dumps(compact, ensure_ascii=False)
-
     first = json.loads(_stream_first_expression(raw))
     assert first["expression_draft"]["timing_choice"] == "silent"
     assert first["expression_draft"]["beats"] == []
     assert first["appraisal_draft"]["appraise"] is False
     assert first["appraisal_draft"]["affect"] == "no_change"
-
     combined = _parse_combined(raw)
     assert combined["expression_draft"]["timing_choice"] == "silent"
     assert combined["expression_draft"]["beats"] == []
     assert combined["appraisal_draft"]["affect"] == "no_change"
-
-
 def test_stream_reply_only_requires_pending_expectation_assessment_when_pinned() -> None:
     contract = InboundToolContracts().contract_for(
         phase="initial",
@@ -1015,11 +901,8 @@ def test_stream_reply_only_requires_pending_expectation_assessment_when_pinned()
         },
     }
     assessed["events"] = events
-
     assert list(validator.iter_errors(missing_assessment))
     assert list(validator.iter_errors(assessed)) == []
-
-
 def test_stream_reply_only_and_full_decision_share_one_strict_tool_request() -> None:
     contract = InboundToolContracts().contract_for(
         phase="initial",
@@ -1050,14 +933,11 @@ def test_stream_reply_only_and_full_decision_share_one_strict_tool_request() -> 
         for key, value in original.items()
         if key != "result_kind"
     }
-
-
 def test_reply_only_stream_parser_closes_strict_schema_capability_gaps() -> None:
     good = _reply_only_stream_arguments()
     assert "嗯，我在听。" in _stream_first_expression(
         json.dumps(good, ensure_ascii=False)
     )
-
     strict_empty_padding = json.loads(json.dumps(good, ensure_ascii=False))
     strict_empty_padding.update(
         {
@@ -1069,19 +949,14 @@ def test_reply_only_stream_parser_closes_strict_schema_capability_gaps() -> None
     assert "嗯，我在听。" in _stream_first_expression(
         json.dumps(strict_empty_padding, ensure_ascii=False)
     )
-
     compact_carrier = _compact_gate_carrier(good)
     assert "嗯，我在听。" in _stream_first_expression(
         json.dumps(compact_carrier, ensure_ascii=False)
     )
-
     appraisal_effect = _reply_only_appraisal_effect_arguments()
     assert "嗯，我在听。" in _stream_first_expression(
         json.dumps(appraisal_effect, ensure_ascii=False)
     )
-
-    # A relationship reading is her own inner state on a turn already paid for,
-    # so reply_only carries it instead of freezing relationship movement.
     relationship_effect = json.loads(json.dumps(good, ensure_ascii=False))
     relationship_effect["appraisal_draft"]["relationship_signal"] = {
         "signal_code": "closer_after_open_talk",
@@ -1100,8 +975,6 @@ def test_reply_only_stream_parser_closes_strict_schema_capability_gaps() -> None
     assert "嗯，我在听。" in _stream_first_expression(
         json.dumps(relationship_effect, ensure_ascii=False)
     )
-
-    # The external interaction protocol stays out of the cheap path.
     interaction_effect = json.loads(json.dumps(good, ensure_ascii=False))
     interaction_effect["appraisal_draft"]["interaction_act"] = {
         "act_code": "asked_him_out",
@@ -1109,7 +982,6 @@ def test_reply_only_stream_parser_closes_strict_schema_capability_gaps() -> None
     }
     with pytest.raises(ValueError, match="reply-only appraisal"):
         _stream_first_expression(json.dumps(interaction_effect, ensure_ascii=False))
-
     extra_beat = json.loads(json.dumps(good, ensure_ascii=False))
     extra_beat["events"].insert(
         1,
@@ -1121,20 +993,14 @@ def test_reply_only_stream_parser_closes_strict_schema_capability_gaps() -> None
     )
     with pytest.raises(ValueError, match="exactly one head"):
         _stream_tail_expression(json.dumps(extra_beat, ensure_ascii=False))
-
-
 def test_reply_only_incremental_release_requires_exact_head_and_end() -> None:
     good = _reply_only_stream_arguments()
     raw = json.dumps(good, ensure_ascii=False)
     end_frame = json.dumps({"type": "end"}, ensure_ascii=False)
-
-    # A complete first head is not enough authority: the end frame proves that
-    # this constrained branch contains no second visible beat.
     assert _incremental_first_expression(
         raw[: raw.index(end_frame)],
         forced_tool=True,
     ) is None
-
     contract = InboundToolContracts().contract_for(
         phase="initial",
         transport="stream",
@@ -1152,28 +1018,22 @@ def test_reply_only_incremental_release_requires_exact_head_and_end() -> None:
     ]
     for field in parameters["properties"]:
         duplicate_head.setdefault(field, None)
-    # DeepSeek's strict projection deliberately drops min/maxItems. The host
-    # parser remains the final capability boundary for this malformed result.
     Draft202012Validator(parameters).validate(duplicate_head)
     with pytest.raises(ValueError, match="terminate after its single text head"):
         _incremental_first_expression(
             json.dumps(duplicate_head, ensure_ascii=False),
             forced_tool=True,
         )
-
     assert "嗯，我在听。" in _incremental_first_expression(
         raw,
         forced_tool=True,
     )
-
-
 def test_initial_contract_keeps_recall_as_a_role_owned_legal_outcome() -> None:
     contract = InboundToolContracts().contract_for(
         phase="initial",
         capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES,
         recall_allowed=True,
     )
-
     raw = json.dumps(
         {
             "result_kind": "recall",
@@ -1186,7 +1046,6 @@ def test_initial_contract_keeps_recall_as_a_role_owned_legal_outcome() -> None:
         },
         ensure_ascii=False,
     )
-
     assert json.loads(contract.unwrap(raw)) == {
         "private_turn_state": {
             "contract": "private-turn-state.1",
@@ -1197,19 +1056,14 @@ def test_initial_contract_keeps_recall_as_a_role_owned_legal_outcome() -> None:
     }
     assert contract.provider_tools[0]["function"]["name"] == "character_inbound_initial_v1"
     assert contract.identity.schema_sha256.startswith("sha256:")
-
-
 def test_after_recall_contract_cannot_reopen_recall() -> None:
     contract = InboundToolContracts().contract_for(
         phase="after_recall",
         capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES,
         recall_allowed=False,
     )
-
     with pytest.raises(ValueError, match="recall"):
         contract.unwrap(json.dumps({"result_kind": "recall", "recall_request": {}}))
-
-
 def test_media_enabled_inbound_contract_requires_an_explicit_role_owned_choice() -> None:
     contract = InboundToolContracts().contract_for(
         phase="initial",
@@ -1225,14 +1079,11 @@ def test_media_enabled_inbound_contract_requires_an_explicit_role_owned_choice()
         if branch["properties"]["result_kind"]["enum"] == ["decision"]
     )
     expression = decision["properties"]["expression_draft"]
-
     assert {"media_request", "media_source_refs"} <= set(expression["required"])
     assert expression["properties"]["media_request"]["enum"] == [
         "none",
         "consider_available_candidate",
     ]
-
-
 def test_deepseek_media_contract_never_transports_source_refs_as_null() -> None:
     contract = InboundToolContracts().contract_for(
         phase="initial",
@@ -1249,15 +1100,12 @@ def test_deepseek_media_contract_never_transports_source_refs_as_null() -> None:
         if branch["properties"]["result_kind"]["enum"] == ["decision"]
     )
     expression = decision["properties"]["expression_draft"]
-
     assert {"media_source_refs", "world_claims"} <= set(expression["required"])
     for timing_branch in expression["anyOf"]:
         for field_name in ("media_source_refs", "world_claims"):
             field = timing_branch["properties"][field_name]
             assert field["type"] == "array"
             assert "anyOf" not in field
-
-
 def test_deepseek_stream_head_never_transports_authored_arrays_as_null() -> None:
     contract = InboundToolContracts().contract_for(
         phase="initial",
@@ -1280,15 +1128,12 @@ def test_deepseek_stream_head_never_transports_authored_arrays_as_null() -> None
         for branch in event_variants
         if branch["properties"]["type"]["enum"] == ["head"]
     )
-
     assert {"media_source_refs", "world_claims"} <= set(head["required"])
     for timing_branch in head["anyOf"]:
         for field_name in ("media_source_refs", "world_claims"):
             field = timing_branch["properties"][field_name]
             assert field["type"] == "array"
             assert "anyOf" not in field
-
-
 def test_stream_contract_preserves_append_only_expression_event_transport() -> None:
     contract = InboundToolContracts().contract_for(
         phase="initial",
@@ -1302,7 +1147,6 @@ def test_stream_contract_preserves_append_only_expression_event_transport() -> N
         for branch in parameters["anyOf"]
         if branch["properties"]["result_kind"]["enum"] == ["decision"]
     )
-
     assert contract.identity.transport == "stream"
     assert contract.identity.tool_name == "character_inbound_initial_stream_v1"
     assert decision["required"] == [
@@ -1315,8 +1159,6 @@ def test_stream_contract_preserves_append_only_expression_event_transport() -> N
         "character-interior-events.1"
     ]
     assert decision["properties"]["events"]["minItems"] == 2
-
-
 def test_stream_function_parameters_have_an_object_root_for_deepseek() -> None:
     contract = InboundToolContracts().contract_for(
         phase="initial",
@@ -1324,9 +1166,7 @@ def test_stream_function_parameters_have_an_object_root_for_deepseek() -> None:
         capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES,
         recall_allowed=True,
     )
-
     parameters = contract.provider_tools[0]["function"]["parameters"]
-
     assert parameters["type"] == "object"
     assert parameters["required"] == ["result_kind"]
     assert parameters["properties"]["result_kind"]["enum"] == [
@@ -1342,7 +1182,6 @@ def test_stream_function_parameters_have_an_object_root_for_deepseek() -> None:
         "recall_request",
         "private_turn_state",
     }
-
     raw = json.dumps(
         {
             "result_kind": "decision",
@@ -1368,10 +1207,7 @@ def test_stream_function_parameters_have_an_object_root_for_deepseek() -> None:
         },
         ensure_ascii=False,
     )
-
     assert json.loads(contract.unwrap(raw))["protocol"] == "character-interior-events.1"
-
-
 def test_stream_provider_root_accepts_both_decision_and_recall_branches() -> None:
     contract = InboundToolContracts().contract_for(
         phase="initial",
@@ -1381,7 +1217,6 @@ def test_stream_provider_root_accepts_both_decision_and_recall_branches() -> Non
     )
     schema = contract.provider_tools[0]["function"]["parameters"]
     validator = Draft202012Validator(schema)
-
     decision = {
         "result_kind": "decision",
         "protocol": "character-interior-events.1",
@@ -1392,11 +1227,8 @@ def test_stream_provider_root_accepts_both_decision_and_recall_branches() -> Non
         "result_kind": "recall",
         "recall_request": {"query_text": "上次说的那家店"},
     }
-
     assert list(validator.iter_errors(decision)) == []
     assert list(validator.iter_errors(recall)) == []
-
-
 def test_deepseek_strict_dialect_projects_optional_fields_to_required_nulls() -> None:
     contract = InboundToolContracts().contract_for(
         phase="initial",
@@ -1410,7 +1242,6 @@ def test_deepseek_strict_dialect_projects_optional_fields_to_required_nulls() ->
     assert contract.identity.schema_dialect == "deepseek-strict"
     parameters = function["parameters"]
     Draft202012Validator.check_schema(parameters)
-
     def assert_strict_objects(value: object) -> None:
         if isinstance(value, list):
             for item in value:
@@ -1425,13 +1256,10 @@ def test_deepseek_strict_dialect_projects_optional_fields_to_required_nulls() ->
             assert set(value.get("required", ())) == set(properties)
         for item in value.values():
             assert_strict_objects(item)
-
     assert_strict_objects(parameters)
     assert "maxLength" not in json.dumps(parameters)
     assert "minLength" not in json.dumps(parameters)
     assert '"date-time"' not in json.dumps(parameters)
-
-
 def test_deepseek_strict_unwrap_removes_only_outer_null_branch_siblings() -> None:
     contract = InboundToolContracts().contract_for(
         phase="initial",
@@ -1460,8 +1288,6 @@ def test_deepseek_strict_unwrap_removes_only_outer_null_branch_siblings() -> Non
         "appraisal_draft": _appraisal(),
         "expression_draft": value["expression_draft"],
     }
-
-
 def test_final_contract_is_a_decision_only_atomic_contract() -> None:
     contract = InboundToolContracts().contract_for(
         phase="final",
@@ -1469,13 +1295,10 @@ def test_final_contract_is_a_decision_only_atomic_contract() -> None:
         capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES,
         recall_allowed=True,
     )
-
     assert contract.recall_allowed is False
     assert contract.identity.phase == "final"
     assert contract.identity.tool_name == "character_inbound_final_atomic_v1"
     assert len(contract.provider_tools[0]["function"]["parameters"]["anyOf"]) == 1
-
-
 @pytest.mark.parametrize(
     "mixed",
     [
@@ -1500,11 +1323,8 @@ def test_unwrap_rejects_ambiguous_or_missing_forced_transport_kind(
     contract = InboundToolContracts().contract_for(
         phase="initial", capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES, recall_allowed=True
     )
-
     with pytest.raises(ValueError, match="transport"):
         contract.unwrap(json.dumps(mixed))
-
-
 def _appraisal() -> dict[str, object]:
     return {
         "appraise": True,
@@ -1533,16 +1353,12 @@ def _appraisal() -> dict[str, object]:
             },
         },
     }
-
-
 def _private_state() -> dict[str, object]:
     return {
         "contract": "private-turn-state.1",
         "inner_state_summary": "我想把这份暖意表达出来。",
         "attended_source_refs": [],
     }
-
-
 def _object_schema(value: object) -> dict[str, object]:
     if isinstance(value, dict) and isinstance(value.get("properties"), dict):
         return value
@@ -1551,8 +1367,6 @@ def _object_schema(value: object) -> dict[str, object]:
             if isinstance(variant, dict) and isinstance(variant.get("properties"), dict):
                 return variant
     raise AssertionError("expected object schema")
-
-
 def test_schema_parity_and_deletion_guard_cover_authoritative_wires() -> None:
     capabilities = QQ_NAPCAT_EXPRESSION_CAPABILITIES.model_copy(
         update={"private_turn_state_mode": "required", "recorded_cadence_mode": "on"}
@@ -1567,10 +1381,7 @@ def test_schema_parity_and_deletion_guard_cover_authoritative_wires() -> None:
     root_properties = _object_schema(root)["properties"]
     expression = _object_schema(root_properties["expression_draft"])
     appraisal = _object_schema(root_properties["appraisal_draft"])
-
     assert set(ExpressionDraft.model_fields) <= set(expression["properties"])
-    # A missing own-Plan capability must not advertise mutations. The copied
-    # capability-specific contract must expose the entire canonical wire.
     assert set(AppraisalDraftWire.model_fields) - {"plan_response"} <= set(appraisal["properties"])
     assert "plan_response" not in appraisal["properties"]
     managed=contract.with_plan_management({"contract":"world-plan-management.1",
@@ -1605,14 +1416,9 @@ def test_schema_parity_and_deletion_guard_cover_authoritative_wires() -> None:
     ]
     assert expression["properties"]["beats"]["maxItems"] == capabilities.max_beats
     assert {"timing_choice", "beats", "confidence", "stance", "brief_rationale", "cadence", "turn_posture", "private_turn_state"} <= set(expression["required"])
-
-    # Deleting a canonical provider field makes the parity assertion fail;
-    # this protects against a future hand-written/shrunk tool projection.
     deleted = dict(expression["properties"])
     deleted.pop("response_expectation")
     assert not set(ExpressionDraft.model_fields) <= set(deleted)
-
-
 def test_contract_identity_changes_with_executable_capability_or_route() -> None:
     contracts = InboundToolContracts()
     base = contracts.contract_for(
@@ -1635,15 +1441,12 @@ def test_contract_identity_changes_with_executable_capability_or_route() -> None
     final = contracts.contract_for(
         phase="after_recall", capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES, recall_allowed=False
     )
-
     assert base.identity.schema_sha256 != text_only.identity.schema_sha256
     assert base.identity.schema_sha256 == profile_revision.identity.schema_sha256
     assert base.identity.capabilities_sha256 != profile_revision.identity.capabilities_sha256
     assert base.identity.contract_sha256 != profile_revision.identity.contract_sha256
     assert base.identity.schema_sha256 != final.identity.schema_sha256
     assert base.identity.tool_name != final.identity.tool_name
-
-
 def test_local_contract_identity_is_bound_into_provider_request_hash() -> None:
     contract = InboundToolContracts().contract_for(
         phase="initial", capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES, recall_allowed=True
@@ -1656,20 +1459,12 @@ def test_local_contract_identity_is_bound_into_provider_request_hash() -> None:
         "tools": list(contract.provider_tools),
         "tool_choice": contract.provider_tool_choice,
     }
-
     unbound = _provider_invocation_identity(**common)
     bound = _provider_invocation_identity(
         **common,
         tool_contract_identity=contract.identity.request_identity_material(),
     )
-
     assert bound.request_hash != unbound.request_hash
-
-
-
-
-
-
 @pytest.mark.parametrize(
     "select_role_changes",
     [False, True],
@@ -1759,8 +1554,6 @@ def test_deepseek_strict_contract_preserves_optional_role_changes(
     decoded = _parse_combined(contract.unwrap(arguments_json))["appraisal_draft"]
     assert decoded.get("relationship_commitment") == (commitment if select_role_changes else None)
     assert decoded.get("interaction_act") == (interaction_act if select_role_changes else None)
-
-
 def test_later_branch_carries_the_stricter_capability_beat_limit() -> None:
     capabilities = QQ_NAPCAT_EXPRESSION_CAPABILITIES.model_copy(
         update={"max_beats": 6, "max_later_beats": 2}
@@ -1773,7 +1566,6 @@ def test_later_branch_carries_the_stricter_capability_beat_limit() -> None:
             "expression_draft"
         ]
     )
-
     later_branches = [
         branch
         for branch in expression.get("anyOf", [])
@@ -1783,8 +1575,6 @@ def test_later_branch_carries_the_stricter_capability_beat_limit() -> None:
     assert later_branches[0]["properties"]["beats"]["items"]["properties"]["modality"][
         "enum"
     ] == ["text"]
-
-
 def test_stream_later_head_preserves_the_full_deferred_beat_budget() -> None:
     capabilities = QQ_NAPCAT_EXPRESSION_CAPABILITIES.model_copy(
         update={"max_beats": 6, "max_later_beats": 2}
@@ -1817,13 +1607,10 @@ def test_stream_later_head_preserves_the_full_deferred_beat_budget() -> None:
         for branch in head_schema["anyOf"]
         if _object_schema(branch)["properties"]["timing_choice"]["enum"] == ["later"]
     )
-
     beats = head_schema["properties"]["beats"]
     assert isinstance(beats, dict)
     assert beats["maxItems"] == 2
     assert "beats" in _object_schema(later)["required"]
-
-
 def test_text_only_contract_never_advertises_later_reaction_or_sticker() -> None:
     capabilities = QQ_NAPCAT_EXPRESSION_CAPABILITIES.model_copy(
         update={"modalities": ("text",), "reaction_options": (), "sticker_options": ()}
@@ -1841,19 +1628,13 @@ def test_text_only_contract_never_advertises_later_reaction_or_sticker() -> None
         for branch in expression["anyOf"]
         if branch.get("properties", {}).get("timing_choice", {}).get("enum") == ["later"]
     )
-
     assert later["properties"]["beats"]["items"]["properties"]["modality"]["enum"] == [
         "text"
     ]
-
-
 def test_canonical_appraisal_wire_rejects_an_attribution_legacy_materializer_rejects() -> None:
     invalid = _appraisal() | {"attribution": "uncertain"}
-
     with pytest.raises(ValueError, match="attribution"):
         AppraisalDraftWire.model_validate_json(json.dumps(invalid), strict=True)
-
-
 def test_capability_contract_keeps_all_live_expression_coordinates() -> None:
     capabilities = QQ_NAPCAT_EXPRESSION_CAPABILITIES.model_copy(
         update={"private_turn_state_mode": "required", "recorded_cadence_mode": "on"}
@@ -1902,14 +1683,12 @@ def test_capability_contract_keeps_all_live_expression_coordinates() -> None:
             }
         ],
     }
-
     unwrapped = contract.unwrap(
         json.dumps(
             {"result_kind": "decision", "appraisal_draft": _appraisal(), "expression_draft": expression},
             ensure_ascii=False,
         )
     )
-
     assert json.loads(unwrapped)["expression_draft"] == expression
     provider_schema = contract.provider_tools[0]["function"]["parameters"]
     assert provider_schema["anyOf"][0]["required"] == [
@@ -1917,8 +1696,6 @@ def test_capability_contract_keeps_all_live_expression_coordinates() -> None:
         "appraisal_draft",
         "expression_draft",
     ]
-
-
 @pytest.mark.parametrize(
     ("timing_choice", "beats", "due"),
     [
@@ -1942,7 +1719,6 @@ def test_contract_preserves_later_and_silent_role_choices(
         "confidence": 6000,
         **due,
     }
-
     assert json.loads(
         contract.unwrap(
             json.dumps(
@@ -1951,26 +1727,20 @@ def test_contract_preserves_later_and_silent_role_choices(
             )
         )
     )["expression_draft"]["timing_choice"] == timing_choice
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("transport", ["plain", "forced", "metered"])
 async def test_retired_inner_reselection_never_emits_a_provider_request(transport):
     calls = []
-
     class Provider:
         async def complete(self, *args, **kwargs):
             calls.append((args, kwargs))
             raise AssertionError("retired retry must not call any completion interface")
-
         complete_json = complete
         complete_with_usage = complete
         complete_json_with_usage = complete
-
     def http_request(request):
         calls.append(request)
         raise AssertionError("retired retry must not emit HTTP")
-
     model = (DeepSeekChatModel(
         "offline-fixture", "http://127.0.0.1:9", "deepseek-v4-flash",
         thinking_enabled=False, transport=httpx.MockTransport(http_request),
@@ -1995,14 +1765,11 @@ async def test_retired_inner_reselection_never_emits_a_provider_request(transpor
         if transport == "metered":
             await model.aclose()
     assert calls == []
-
-
 def test_compact_gate_accepts_result_mode_alias_and_split_messages_array() -> None:
     from companion_daemon.world_v2.character_interior.inbound_tool_contract import (
         _expand_compact_gate_payload,
         normalize_compact_gate_transport,
     )
-
     normalized = normalize_compact_gate_transport(
         {
             "result_mode": "reply_only",

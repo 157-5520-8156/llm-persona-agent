@@ -1,9 +1,6 @@
 from __future__ import annotations
-
 from datetime import UTC, datetime
-
 import pytest
-
 from companion_daemon.world_v2.dashboard_projection_adapter import (
     DashboardPublicProjectionAdapter,
     DashboardPublicRouteCatalog,
@@ -16,22 +13,15 @@ from companion_daemon.world_v2.schemas import (
     PublicSituationProjection,
     WorldProjection,
 )
-
-
 NOW = datetime(2026, 7, 16, 14, 0, tzinfo=UTC)
 WORLD_ID = "world:dashboard-public"
-
-
 class _Source:
     def __init__(self, projection: WorldProjection) -> None:
         self.projection = projection
         self.requests: list[ProjectionRequest] = []
-
     def project(self, request: ProjectionRequest) -> WorldProjection:
         self.requests.append(request)
         return self.projection
-
-
 def _request(**changes: object) -> ProjectionRequest:
     return ProjectionRequest(
         schema_version="world-v2.1",
@@ -43,8 +33,6 @@ def _request(**changes: object) -> ProjectionRequest:
         trace_id="trace:dashboard-public",
         redaction_policy="dashboard-public-v1",
     ).model_copy(update=changes)
-
-
 def _projection(view: DashboardPublicProjectionView) -> WorldProjection:
     return WorldProjection(
         world_id=WORLD_ID,
@@ -57,8 +45,6 @@ def _projection(view: DashboardPublicProjectionView) -> WorldProjection:
         logical_time=NOW,
         view=view,
     )
-
-
 def _adapter(source: _Source) -> DashboardPublicProjectionAdapter:
     return DashboardPublicProjectionAdapter(
         source=source,
@@ -70,8 +56,6 @@ def _adapter(source: _Source) -> DashboardPublicProjectionAdapter:
             activity_labels={"focused_work": "在看资料", "relax": "放松一下"},
         ),
     )
-
-
 def test_public_adapter_compiles_one_cursor_whitelisted_dashboard_dto() -> None:
     source = _Source(
         _projection(
@@ -89,10 +73,8 @@ def test_public_adapter_compiles_one_cursor_whitelisted_dashboard_dto() -> None:
             )
         )
     )
-
     dto = _adapter(source).capture(_request())
     payload = dto.to_payload()
-
     assert payload["schema_version"] == "world-v2-dashboard.1"
     assert payload["cursor"] == {"world_revision": 7, "ledger_sequence": 13}
     assert payload["room"] == {
@@ -119,8 +101,6 @@ def test_public_adapter_compiles_one_cursor_whitelisted_dashboard_dto() -> None:
     assert payload["freshness"] == {"observed_at": NOW.isoformat(), "stale_after_seconds": 30}
     assert len(payload["projection_hash"]) == 64
     assert source.requests == [_request()]
-
-
 def test_public_adapter_omits_unknown_agenda_and_never_forwards_private_route_values() -> None:
     secret = "location:private-bedroom:user:geoff"
     source = _Source(
@@ -139,9 +119,7 @@ def test_public_adapter_omits_unknown_agenda_and_never_forwards_private_route_va
             )
         )
     )
-
     payload = _adapter(source).capture(_request()).to_payload()
-
     assert payload["room"]["availability"] == "unavailable"
     assert payload["now"] == {
         "activity_id": "unavailable",
@@ -151,8 +129,6 @@ def test_public_adapter_omits_unknown_agenda_and_never_forwards_private_route_va
     assert payload["agenda"] == []
     assert secret not in str(payload)
     assert "private_recovery" not in str(payload)
-
-
 @pytest.mark.parametrize(
     ("projection_request", "message"),
     [
@@ -165,20 +141,15 @@ def test_public_adapter_rejects_nonfixed_or_elevated_capabilities(
     projection_request: ProjectionRequest, message: str
 ) -> None:
     source = _Source(_projection(DashboardPublicProjectionView()))
-
     with pytest.raises(PermissionError, match=message):
         _adapter(source).capture(projection_request)
-
     assert source.requests == []
-
-
 def test_public_adapter_rejects_untyped_notices_and_source_view_substitution() -> None:
     source = _Source(
         _projection(DashboardPublicProjectionView(notice_kinds=("pending_commitment",)))
     )
     with pytest.raises(PermissionError, match="unsupported public notice"):
         _adapter(source).capture(_request())
-
     source.projection = source.projection.model_copy(update={"viewer_kind": "room_renderer"})
     with pytest.raises(PermissionError, match="unexpected public projection"):
         _adapter(source).capture(_request())

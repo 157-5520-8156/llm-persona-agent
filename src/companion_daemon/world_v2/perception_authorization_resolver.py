@@ -1,15 +1,10 @@
-"""Fail-closed deterministic resolver for perception enforcement grants."""
-
 from __future__ import annotations
 from datetime import datetime
 from .schemas import LedgerProjection, PerceptionAuthorizationBinding
-
 _DATA = {
     "perception:vision": "data:image_content",
     "perception:transcription": "data:audio_content",
 }
-
-
 class ProjectionPerceptionAuthorizationResolver:
     def resolve(
         self,
@@ -22,10 +17,8 @@ class ProjectionPerceptionAuthorizationResolver:
     ) -> PerceptionAuthorizationBinding:
         if not isinstance(logical_time, datetime) or target not in _DATA:
             raise ValueError("perception authorization needs a supported target and logical time")
-
         def active(start, end) -> bool:
             return start <= logical_time and (end is None or logical_time < end)
-
         caps = tuple(
             x
             for x in projection.capability_grants
@@ -73,6 +66,4 @@ class ProjectionPerceptionAuthorizationResolver:
             privacy_policy_id=policies[0].policy_id,
             privacy_policy_revision=policies[0].entity_revision,
         )
-
-
 __all__ = ["ProjectionPerceptionAuthorizationResolver"]

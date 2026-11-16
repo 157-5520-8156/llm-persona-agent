@@ -1,11 +1,8 @@
 from __future__ import annotations
-
 from datetime import timedelta
 import hashlib
 import json
-
 import pytest
-
 from companion_daemon.world_v2.accepted_ledger_batch import AcceptedLedgerBatchIssuer
 from companion_daemon.world_v2.deliberation import DeliberationResult
 from companion_daemon.world_v2.ledger import WorldLedger
@@ -67,22 +64,17 @@ from companion_daemon.world_v2.schemas import (
     TriggerProcess,
     WorldEvent,
 )
-
 from test_appraisal_authority import NOW, WORLD_ID, prepare_claimed_interaction
 from test_character_interior_inbound_relationship import (
     _record_relationship_decision,
 )
 from test_proposal_audit import _digest, _result
-
-
 TEXT = "好呀，那说好了，你是我朋友了。"
 SPAN = "你是我朋友了"
 PLAN_ID = "plan:relationship-commitment-expression"
 BEAT_ID = "beat:relationship-commitment-expression"
 ACTION_ID = "action:relationship-commitment-expression"
 RECEIPT_ID = "receipt:relationship-commitment-expression"
-
-
 def _event(event_id: str, event_type: str, payload: dict[str, object]) -> WorldEvent:
     return WorldEvent.from_payload(
         schema_version="world-v2.1",
@@ -99,8 +91,6 @@ def _event(event_id: str, event_type: str, payload: dict[str, object]) -> WorldE
         idempotency_key=f"identity:{event_id}",
         payload=payload,
     )
-
-
 def _authorized_action(
     *, proposal_id: str, payload_hash: str, target: str = "user:test"
 ) -> Action:
@@ -127,8 +117,6 @@ def _authorized_action(
         state="authorized",
         recovery_policy="effect_once",
     )
-
-
 def _proof_projection(
     base,
     *,
@@ -349,8 +337,6 @@ def _proof_projection(
         for index, event in enumerate(proof_events, start=1)
     }
     return projection, commits
-
-
 class _CompilerLedger:
     def __init__(self, delegate, *, audit_cursor: ProjectionCursor, current, proof_commits):
         self.world_id = delegate.world_id
@@ -359,14 +345,11 @@ class _CompilerLedger:
         self._current = current
         self._proof_commits = proof_commits
         self.recorded: tuple[WorldEvent, ...] = ()
-
     @property
     def blocks_event_loop(self):
         return self._delegate.blocks_event_loop
-
     def project(self):
         return self._current
-
     def project_at(self, cursor: ProjectionCursor):
         if cursor == self._audit_cursor:
             return self._delegate.project_at(cursor)
@@ -377,10 +360,8 @@ class _CompilerLedger:
         ):
             return self._current
         raise AssertionError(f"unexpected cursor: {cursor}")
-
     def lookup_event_commit(self, event_id: str):
         return self._proof_commits.get(event_id) or self._delegate.lookup_event_commit(event_id)
-
     def commit_at_cursor(self, events, *, expected_cursor, commit_id=None):
         del commit_id
         assert expected_cursor.world_revision == self._current.world_revision
@@ -391,13 +372,10 @@ class _CompilerLedger:
             ledger_sequence=expected_cursor.ledger_sequence + len(self.recorded),
             event_ids=tuple(item.event_id for item in self.recorded),
         )
-
     def without_delivered_action(self) -> None:
         self._current = self._current.model_copy(
             update={"execution_receipts": (), "actions": ()}
         )
-
-
 def _record_relationship_commitment_decision(
     ledger: WorldLedger,
     *,
@@ -479,8 +457,6 @@ def _record_relationship_commitment_decision(
         ),
     )
     return proposal, recorded.cursor, source_event
-
-
 def _compiler_fixture(
     *,
     include_commitment: bool = True,
@@ -532,8 +508,6 @@ def _compiler_fixture(
         ledger_sequence=current.ledger_sequence,
     )
     return wrapped, proposal, audit_cursor, current_cursor
-
-
 def _canonical_json(value: object) -> str:
     return json.dumps(
         value,
@@ -541,8 +515,6 @@ def _canonical_json(value: object) -> str:
         sort_keys=True,
         separators=(",", ":"),
     )
-
-
 def _compiled_commitment_proposal_event(
     *, delivery_target: str = "user:test"
 ) -> tuple[_CompilerLedger, object, ProjectionCursor, WorldEvent]:
@@ -558,8 +530,6 @@ def _compiled_commitment_proposal_event(
     assert result.status == "candidate_recorded"
     assert len(ledger.recorded) == 1
     return ledger, source_proposal, audit_cursor, ledger.recorded[0]
-
-
 def _reducer_state_with_delivery(
     ledger: _CompilerLedger,
     *,
@@ -579,8 +549,6 @@ def _reducer_state_with_delivery(
             "trigger_processes": current.trigger_processes,
         }
     )
-
-
 def _rewrite_compiled_commitment_event(
     event: WorldEvent,
     payload: RelationshipCommitmentAcceptedPayload,
@@ -617,8 +585,6 @@ def _rewrite_compiled_commitment_event(
         idempotency_key=f"{event.idempotency_key}:{suffix}",
         payload=rewritten_proposal.model_dump(mode="json"),
     )
-
-
 def test_public_reducer_accepts_commitment_from_a_delivered_nonfinal_beat() -> None:
     ledger, _source, _audit_cursor, proposal_event = (
         _compiled_commitment_proposal_event()
@@ -634,15 +600,11 @@ def test_public_reducer_accepts_commitment_from_a_delivered_nonfinal_beat() -> N
             )
         }
     )
-
     reduced = reduce_event(
         _reducer_state_with_delivery(ledger, delivery_projection=delivery),
         proposal_event,
     )
-
     assert len(reduced.relationship_proposals) == 1
-
-
 @pytest.mark.parametrize(
     "coordinate",
     ("target_stage", "commitment_code", "visible_text_span"),
@@ -667,7 +629,6 @@ def test_public_reducer_rejects_commitment_semantics_changed_from_typed_source(
     elif coordinate == "commitment_code":
         commitment_update["commitment_code"] = "forged_friendship_commitment"
     else:
-        # Still exact-once in the delivered text, but not the span the role selected.
         commitment_update["visible_text_span"] = "好呀"
     crafted = payload.model_copy(
         update={
@@ -680,11 +641,8 @@ def test_public_reducer_rejects_commitment_semantics_changed_from_typed_source(
         crafted,
         suffix=f"forged-{coordinate}",
     )
-
     with pytest.raises(ValueError):
         reduce_event(_reducer_state_with_delivery(ledger), crafted_event)
-
-
 def test_public_reducer_rejects_overlapping_delivered_visible_span() -> None:
     ledger, source_proposal, audit_cursor, _current_cursor = _compiler_fixture(
         text="aaa",
@@ -772,7 +730,6 @@ def test_public_reducer_rejects_overlapping_delivered_visible_span() -> None:
         idempotency_key=f"{crafted_event.idempotency_key}:source-bound",
         payload=crafted_proposal.model_dump(mode="json"),
     )
-
     with pytest.raises(
         ValueError,
         match="relationship commitment delivered expression is not terminal",
@@ -781,8 +738,6 @@ def test_public_reducer_rejects_overlapping_delivered_visible_span() -> None:
             _reducer_state_with_delivery(ledger),
             crafted_event,
         )
-
-
 def test_public_reducer_rejects_commitment_subject_not_bound_to_observation_actor() -> None:
     ledger, _source, _audit_cursor, proposal_event = (
         _compiled_commitment_proposal_event()
@@ -813,11 +768,8 @@ def test_public_reducer_rejects_commitment_subject_not_bound_to_observation_acto
         crafted,
         suffix="forged-subject",
     )
-
     with pytest.raises(ValueError):
         reduce_event(_reducer_state_with_delivery(ledger), crafted_event)
-
-
 def test_public_reducer_rejects_commitment_action_target_not_bound_to_observation_reply_target() -> None:
     expected_target = "conversation:qq:c2c:expected"
     forged_target = "conversation:qq:c2c:forged"
@@ -861,7 +813,6 @@ def test_public_reducer_rejects_commitment_action_target_not_bound_to_observatio
         crafted,
         suffix="forged-action-target",
     )
-
     with pytest.raises(ValueError):
         reduce_event(
             _reducer_state_with_delivery(
@@ -870,18 +821,14 @@ def test_public_reducer_rejects_commitment_action_target_not_bound_to_observatio
             ),
             crafted_event,
         )
-
-
 def test_record_commitment_rebased_requires_delivered_expression_and_records_typed_candidate() -> None:
     ledger, proposal, audit_cursor, current_cursor = _compiler_fixture()
-
     result = RelationshipProposalCompiler(ledger=ledger).record_commitment_rebased(
         world_id=WORLD_ID,
         audit_cursor=audit_cursor,
         current_cursor=current_cursor,
         proposal_id=proposal.proposal_id,
     )
-
     assert result.status == "candidate_recorded"
     assert len(ledger.recorded) == 1
     typed = RelationshipProposalProjection.model_validate_json(ledger.recorded[0].payload_json)
@@ -907,8 +854,6 @@ def test_record_commitment_rebased_requires_delivered_expression_and_records_typ
             transition_id=typed.transition_id,
         )
     )
-
-
 def test_record_commitment_rebased_accepts_a_delivered_nonfinal_beat() -> None:
     ledger, proposal, audit_cursor, current_cursor = _compiler_fixture()
     plan = ledger._current.expression_plans[0]  # noqa: SLF001 - projection fixture
@@ -922,14 +867,12 @@ def test_record_commitment_rebased_accepts_a_delivered_nonfinal_beat() -> None:
             )
         }
     )
-
     result = RelationshipProposalCompiler(ledger=ledger).record_commitment_rebased(
         world_id=WORLD_ID,
         audit_cursor=audit_cursor,
         current_cursor=current_cursor,
         proposal_id=proposal.proposal_id,
     )
-
     assert result.status == "candidate_recorded"
     mutation = RelationshipCommitmentAcceptedPayload.model_validate_json(
         RelationshipProposalProjection.model_validate_json(
@@ -937,20 +880,16 @@ def test_record_commitment_rebased_accepts_a_delivered_nonfinal_beat() -> None:
         ).proposed_mutation.payload_json
     )
     assert mutation.commitment.delivery_proof.receipt_id == RECEIPT_ID
-
-
 def test_record_commitment_rebased_binds_qq_target_separately_from_subject() -> None:
     ledger, proposal, audit_cursor, current_cursor = _compiler_fixture(
         delivery_target="conversation:qq:c2c:openid"
     )
-
     result = RelationshipProposalCompiler(ledger=ledger).record_commitment_rebased(
         world_id=WORLD_ID,
         audit_cursor=audit_cursor,
         current_cursor=current_cursor,
         proposal_id=proposal.proposal_id,
     )
-
     assert result.status == "candidate_recorded"
     typed = RelationshipProposalProjection.model_validate_json(ledger.recorded[0].payload_json)
     mutation = RelationshipCommitmentAcceptedPayload.model_validate_json(
@@ -961,8 +900,6 @@ def test_record_commitment_rebased_binds_qq_target_separately_from_subject() -> 
     assert mutation.commitment.delivery_proof.action_target_ref == (
         "conversation:qq:c2c:openid"
     )
-
-
 def test_record_commitment_rebased_recovers_accepted_descendant_effect_once() -> None:
     ledger, proposal, audit_cursor, current_cursor = _compiler_fixture()
     compiler = RelationshipProposalCompiler(ledger=ledger)
@@ -1021,39 +958,30 @@ def test_record_commitment_rebased_recovers_accepted_descendant_effect_once() ->
         deliberation_revision=ledger._current.deliberation_revision,
         ledger_sequence=ledger._current.ledger_sequence,
     )
-
     recovered = compiler.record_commitment_rebased(
         world_id=WORLD_ID,
         audit_cursor=audit_cursor,
         current_cursor=replay_cursor,
         proposal_id=proposal.proposal_id,
     )
-
     assert recovered.typed_proposal_id == typed.proposal_id
     assert recovered.commit == first.commit
     assert ledger.recorded == ()
-
-
 def test_record_commitment_rebased_does_nothing_without_typed_commitment() -> None:
     ledger, proposal, audit_cursor, current_cursor = _compiler_fixture(
         include_commitment=False
     )
-
     result = RelationshipProposalCompiler(ledger=ledger).record_commitment_rebased(
         world_id=WORLD_ID,
         audit_cursor=audit_cursor,
         current_cursor=current_cursor,
         proposal_id=proposal.proposal_id,
     )
-
     assert result.status == "no_change"
     assert ledger.recorded == ()
-
-
 def test_record_commitment_rebased_fails_closed_without_delivered_receipt() -> None:
     ledger, proposal, audit_cursor, current_cursor = _compiler_fixture()
     ledger.without_delivered_action()
-
     with pytest.raises(
         RelationshipProposalCompilerError,
         match="commitment_expression_not_delivered",
@@ -1064,13 +992,10 @@ def test_record_commitment_rebased_fails_closed_without_delivered_receipt() -> N
             current_cursor=current_cursor,
             proposal_id=proposal.proposal_id,
         )
-
-
 def test_record_commitment_rebased_requires_visible_span_exactly_once() -> None:
     ledger, proposal, audit_cursor, current_cursor = _compiler_fixture(
         text=f"{SPAN}，是真的，{SPAN}。"
     )
-
     with pytest.raises(
         RelationshipProposalCompilerError,
         match="commitment_visible_span_not_exact",
@@ -1081,14 +1006,11 @@ def test_record_commitment_rebased_requires_visible_span_exactly_once() -> None:
             current_cursor=current_cursor,
             proposal_id=proposal.proposal_id,
         )
-
-
 def test_record_commitment_rebased_counts_overlapping_visible_span_occurrences() -> None:
     ledger, proposal, audit_cursor, current_cursor = _compiler_fixture(
         text="aaa",
         visible_text_span="aa",
     )
-
     with pytest.raises(
         RelationshipProposalCompilerError,
         match="commitment_visible_span_not_exact",
@@ -1099,8 +1021,6 @@ def test_record_commitment_rebased_counts_overlapping_visible_span_occurrences()
             current_cursor=current_cursor,
             proposal_id=proposal.proposal_id,
         )
-
-
 @pytest.mark.parametrize("target_stage", ("close_friend", "lover"))
 def test_record_commitment_rebased_rejects_uninstalled_stage_skip(
     target_stage: str,
@@ -1108,7 +1028,6 @@ def test_record_commitment_rebased_rejects_uninstalled_stage_skip(
     ledger, proposal, audit_cursor, current_cursor = _compiler_fixture(
         target_stage=target_stage
     )
-
     with pytest.raises(
         RelationshipProposalCompilerError,
         match="commitment_stage_transition_not_installed",
@@ -1119,13 +1038,10 @@ def test_record_commitment_rebased_rejects_uninstalled_stage_skip(
             current_cursor=current_cursor,
             proposal_id=proposal.proposal_id,
         )
-
-
 def test_record_commitment_rebased_rejects_unbound_subject() -> None:
     ledger, proposal, audit_cursor, current_cursor = _compiler_fixture(
         subject_ref="user:forged"
     )
-
     with pytest.raises(
         RelationshipProposalCompilerError,
         match="subject_not_bound_to_source",
@@ -1136,13 +1052,10 @@ def test_record_commitment_rebased_rejects_unbound_subject() -> None:
             current_cursor=current_cursor,
             proposal_id=proposal.proposal_id,
         )
-
-
 def test_record_commitment_rebased_rejects_stored_text_not_bound_to_event() -> None:
     ledger, proposal, audit_cursor, current_cursor = _compiler_fixture(
         stored_event_text="这条持久事件里没有那句关系承诺。"
     )
-
     with pytest.raises(
         RelationshipProposalCompilerError,
         match="commitment_expression_authority_mismatch",
@@ -1153,13 +1066,9 @@ def test_record_commitment_rebased_rejects_stored_text_not_bound_to_event() -> N
             current_cursor=current_cursor,
             proposal_id=proposal.proposal_id,
         )
-
-
 H26_RETIRED_POLICY_DIGEST = (
     "13bfa71dd9f8377b968714eb3d4f9a927e587832c92d2381c6ecc772071deede"
 )
-
-
 def _with_carried_relationship_state(ledger, *, policy_digest: str):
     state = RelationshipStateProjection(
         relationship_id=relationship_primary_id(subject_ref="user:test"),
@@ -1172,20 +1081,16 @@ def _with_carried_relationship_state(ledger, *, policy_digest: str):
         update={"relationship_states": (state,)}
     )
     return state
-
-
 def test_record_commitment_rebased_reads_retired_policy_and_writes_installed_digest() -> None:
     assert H26_RETIRED_POLICY_DIGEST in RETIRED_RELATIONSHIP_POLICY_DIGESTS
     ledger, proposal, audit_cursor, current_cursor = _compiler_fixture()
     _with_carried_relationship_state(ledger, policy_digest=H26_RETIRED_POLICY_DIGEST)
-
     result = RelationshipProposalCompiler(ledger=ledger).record_commitment_rebased(
         world_id=WORLD_ID,
         audit_cursor=audit_cursor,
         current_cursor=current_cursor,
         proposal_id=proposal.proposal_id,
     )
-
     assert result.status == "candidate_recorded"
     assert result.commit is not None
     typed = RelationshipProposalProjection.model_validate_json(
@@ -1199,12 +1104,9 @@ def test_record_commitment_rebased_reads_retired_policy_and_writes_installed_dig
     assert mutation.stage_before == "stranger"
     assert mutation.stage_after == "friend"
     assert mutation.expected_entity_revision == 1
-
-
 def test_record_commitment_rebased_still_rejects_a_foreign_policy_stamp() -> None:
     ledger, proposal, audit_cursor, current_cursor = _compiler_fixture()
     _with_carried_relationship_state(ledger, policy_digest="0" * 64)
-
     with pytest.raises(
         RelationshipProposalCompilerError,
         match="relationship_state_policy_uninstalled",
@@ -1215,14 +1117,11 @@ def test_record_commitment_rebased_still_rejects_a_foreign_policy_stamp() -> Non
             current_cursor=current_cursor,
             proposal_id=proposal.proposal_id,
         )
-
-
 def test_record_commitment_rebased_still_rejects_stage_skip_on_retired_state() -> None:
     ledger, proposal, audit_cursor, current_cursor = _compiler_fixture(
         target_stage="close_friend"
     )
     _with_carried_relationship_state(ledger, policy_digest=H26_RETIRED_POLICY_DIGEST)
-
     with pytest.raises(
         RelationshipProposalCompilerError,
         match="commitment_stage_transition_not_installed",

@@ -1,21 +1,9 @@
-"""Lossless request ordering for provider prefix caching.
-
-This is a presentation operation before the actual request is hashed, not a
-Context compiler or an authority cache. Every value and array order is retained.
-Old request/receipt bytes are never reconstructed through this module.
-"""
-
 from collections.abc import Mapping
 from copy import deepcopy
 import json
-
-
 def _wire(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-
-
 def pack_literal_rows(items: list[dict[str, object]]) -> dict[str, object] | list[dict[str, object]]:
-    """Share field names, keeping every cell (especially selectable refs) literal."""
     if len(items) < 2 or any(not isinstance(item, dict) for item in items):
         return items
     columns = sorted({key for item in items for key in item})
@@ -36,8 +24,6 @@ def pack_literal_rows(items: list[dict[str, object]]) -> dict[str, object] | lis
     if unpack_literal_rows(packet) != items:
         raise ValueError("literal row presentation changed its original value")
     return packet
-
-
 def unpack_literal_rows(packet: dict[str, object]) -> list[dict[str, object]]:
     if set(packet) != {"contract", "columns", "stable_rows", "absent_cell"} or packet["contract"] != "literal-row-table.1":
         raise ValueError("invalid literal row table")
@@ -49,11 +35,8 @@ def unpack_literal_rows(packet: dict[str, object]) -> list[dict[str, object]]:
         raise ValueError("invalid literal row columns or cells")
     return [{key: deepcopy(cell) for key, cell in zip(columns, row, strict=True) if cell != absent}
             for row in rows]
-
-
 def _flat_record(record: dict[str, object]) -> dict[str, object]:
     flat: dict[str, object] = {}
-
     def collect(node, path):
         if isinstance(node, dict) and node:
             for key, value in node.items():
@@ -63,14 +46,10 @@ def _flat_record(record: dict[str, object]) -> dict[str, object]:
         else:
             pointer = "/" + "/".join(key.replace("~", "~0").replace("/", "~1") for key in path)
             flat[pointer] = deepcopy(node)
-
     for key, value in record.items():
         collect(value, (key,))
     return flat
-
-
 def pack_flat_literal_rows(items: list[dict[str, object]]) -> dict[str, object] | list[dict[str, object]]:
-    """Share nested field names; arrays, text and selectable refs stay literal."""
     if len(items) < 2 or any(not isinstance(item, dict) for item in items):
         return items
     packet = pack_literal_rows([_flat_record(item) for item in items])
@@ -82,8 +61,6 @@ def pack_flat_literal_rows(items: list[dict[str, object]]) -> dict[str, object] 
     if unpack_flat_literal_rows(packet) != items:
         raise ValueError("flat row presentation changed its original value")
     return packet
-
-
 def unpack_flat_literal_rows(packet: dict[str, object]) -> list[dict[str, object]]:
     if packet.get("contract") != "literal-flat-row-table.1":
         raise ValueError("invalid flat row table")
@@ -105,27 +82,17 @@ def unpack_flat_literal_rows(packet: dict[str, object]) -> list[dict[str, object
             raise ValueError("flat row paths are not canonical")
         result.append(record)
     return result
-
-
 def _ordered(value: Mapping[str, object], first: tuple[str, ...]) -> dict[str, object]:
     return {
         **{key: value[key] for key in first if key in value},
         **{key: child for key, child in value.items() if key not in first},
     }
-
-
 def cache_ordered_background_material(material: dict[str, object]) -> dict[str, object]:
-    """Keep ticking situation/time after stable background evidence, losslessly.
-
-    The full situation remains visible. This is byte ordering, not a relevance
-    ranking, a remembered response, or permission to reuse an old World view.
-    """
     def tail(value: dict[str, object], keys: tuple[str, ...]) -> dict[str, object]:
         return {
             **{key: item for key, item in value.items() if key not in keys},
             **{key: value[key] for key in keys if key in value},
         }
-
     snapshot = material.get("inner_life_snapshot")
     if not isinstance(snapshot, dict):
         return material
@@ -174,29 +141,18 @@ def cache_ordered_background_material(material: dict[str, object]) -> dict[str, 
         "snapshot_id", "snapshot_hash", "source_inventory", "capability_scope", "source_refs",
     ))
     return {**material, "inner_life_snapshot": ordered_snap}
-
-
 def cache_ordered_inbound_material(material: dict[str, object]) -> dict[str, object]:
-    """Put reusable evidence before cursor, inbound text and changing dialogue.
-
-    These priorities describe expected byte stability, never relevance or what
-    the character should attend to. A life/state change still changes its value
-    and naturally invalidates the corresponding provider prefix.
-    """
     def tail(value: dict[str, object], keys: tuple[str, ...]) -> dict[str, object]:
         return {
             **{key: item for key, item in value.items() if key not in keys},
             **{key: value[key] for key in keys if key in value},
         }
-
     result = dict(material)
     snapshot = material.get("inner_life_snapshot")
     if isinstance(snapshot, dict):
         snapshot = dict(snapshot)
         materials = snapshot.get("materials")
         if isinstance(materials, dict):
-            # An existing shared-string packet is opaque here: reordering its
-            # dictionary/value independently could destabilize reference names.
             if materials.get("contract") != "shared-string-view.1":
                 materials = dict(materials)
                 album = materials.get("moments_i_can_share")
@@ -250,21 +206,12 @@ def cache_ordered_inbound_material(material: dict[str, object]) -> dict[str, obj
         "dialogue_observation_timing", "reference_dictionary", "request",
         "current_trigger_message", "role_result_correction",
     ))
-
-
 def dialogue_tail_inbound_material(material: dict[str, object]) -> dict[str, object]:
-    """Keep the live conversation and volatile turn envelope at the end of an author request.
-
-    Apply after reference encoding: aliases, source permissions, text and array
-    order are unchanged. This only orders object members before request hashing;
-    persisted requests and receipts never pass through this presentation step.
-    """
     def tail(value: dict[str, object], keys: tuple[str, ...]) -> dict[str, object]:
         return {
             **{key: item for key, item in value.items() if key not in keys},
             **{key: value[key] for key in keys if key in value},
         }
-
     result = dict(material)
     snapshot = result.get("inner_life_snapshot")
     if isinstance(snapshot, dict):
@@ -289,8 +236,6 @@ def dialogue_tail_inbound_material(material: dict[str, object]) -> dict[str, obj
         "dialogue_observation_timing", "reference_dictionary",
         "request", "current_trigger_message", "role_result_correction",
     ))
-
-
 _WIRE_SCAFFOLDING_DROP_KEYS: frozenset[str] = frozenset(
     {
         "occurrence_entity_revision",
@@ -313,8 +258,6 @@ _WIRE_SCAFFOLDING_DROP_KEYS: frozenset[str] = frozenset(
         "change_id",
     }
 )
-
-
 def _strip_wire_scaffolding_item(item: object) -> object:
     if not isinstance(item, dict):
         return item
@@ -336,8 +279,6 @@ def _strip_wire_scaffolding_item(item: object) -> object:
         else:
             cleaned[key] = val
     return cleaned
-
-
 def _strip_wire_scaffolding_slice(slice_val: object) -> object:
     if isinstance(slice_val, list):
         return [_strip_wire_scaffolding_item(it) for it in slice_val]
@@ -347,8 +288,6 @@ def _strip_wire_scaffolding_slice(slice_val: object) -> object:
             "items": [_strip_wire_scaffolding_item(it) for it in slice_val["items"]],
         }
     return slice_val
-
-
 def _bp_intensity_label(raw_digits: str) -> str:
     value = int(raw_digits)
     if value <= 800:
@@ -362,12 +301,8 @@ def _bp_intensity_label(raw_digits: str) -> str:
     if value <= 8000:
         return "偏高"
     return "很强"
-
-
 def _detelemetrize_inner_moment_bp(raw: str) -> str:
-    """Scrub raw xxxxbp coordinate spreadsheets from outbound current_inner_moment."""
     import re
-
     out = re.sub(
         r"（(?:当前公开阶段=[^；）]+；)?客观关系坐标：亲近\d+bp[^）]*）",
         "",
@@ -388,8 +323,6 @@ def _detelemetrize_inner_moment_bp(raw: str) -> str:
         out,
     )
     return out
-
-
 def _compact_world_consequence_item(
     item: object,
     *,
@@ -426,8 +359,6 @@ def _compact_world_consequence_item(
     else:
         out["world_consequence"] = wc_copy
     return out
-
-
 def _deduplicate_rolling_schedule_slices(mats: dict[str, object]) -> None:
     seen_env_texts: set[str] = set()
     for slice_key in ("recent_self_experiences", "week_diary", "world_planning"):
@@ -445,19 +376,8 @@ def _deduplicate_rolling_schedule_slices(mats: dict[str, object]) -> None:
                     for it in raw_slice["items"]
                 ],
             }
-
-
 def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]:
-    """Zero-amnesia wire deduplication & de-telemetry for slim4/v25 outbound payloads.
-
-    Eliminates duplicate host echoes (request.plan_response_input, faculties,
-    snapshot.source_refs, duplicate conversation/lived_moment mirrors), raw
-    xxxxbp telemetry, and internal plumbing keys while preserving 100% of
-    autobiographical memories, experiences, dialogue turns, source handles,
-    and explicit KV-cache split anchors (`since_he_last_spoke`).
-    """
     result = dict(material)
-
     req = result.get("request")
     if isinstance(req, dict):
         result["request"] = {
@@ -465,7 +385,6 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
             for k, v in req.items()
             if k not in {"plan_response_input", "model_content_json", "trigger_evidence"}
         }
-
     cur_msg = result.get("current_trigger_message")
     has_full_inner_moment = (
         isinstance(cur_msg, dict)
@@ -479,7 +398,6 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
                 str(cur_msg["current_inner_moment"])
             ),
         }
-
     dot = result.get("dialogue_observation_timing")
     if isinstance(dot, dict):
         result["dialogue_observation_timing"] = {
@@ -487,7 +405,6 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
             for k, v in dot.items()
             if k not in {"since_my_last_message_human", "seconds_since_latest_companion_turn"}
         }
-
     snapshot = result.get("inner_life_snapshot")
     if isinstance(snapshot, dict):
         snap_copy = {
@@ -498,10 +415,8 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
         materials = snap_copy.get("materials")
         if isinstance(materials, dict) and materials.get("contract") != "shared-string-view.1":
             mats = dict(materials)
-            # Deduplicate verbatim conversation mirror when recent_dialogue is already present
             if "recent_dialogue" in mats and "conversation" in mats:
                 mats.pop("conversation", None)
-            # Deduplicate 2.2KB lived_moment mirror when current_trigger_message.current_inner_moment carries it
             if has_full_inner_moment and "lived_moment" in mats:
                 lm = mats["lived_moment"]
                 if isinstance(lm, dict):
@@ -511,7 +426,6 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
                     }
                 elif isinstance(lm, str):
                     mats["lived_moment"] = "（见末尾 current_trigger_message.current_inner_moment）"
-            # Strip raw *_bp spreadsheet variables from relationship items (felt sense is in core_life_atlas)
             rel_val = mats.get("relationship")
             if isinstance(rel_val, list):
                 mats["relationship"] = [
@@ -535,7 +449,6 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
                     mats["relationship"] = {
                         rk: rv for rk, rv in rel_val.items() if rk != "variables"
                     }
-            # Keep `since_he_last_spoke` key for Qwen explicit KV-cache breakpoint, strip nagging human counters
             shls = mats.get("since_he_last_spoke")
             if isinstance(shls, dict):
                 mats["since_he_last_spoke"] = {
@@ -578,10 +491,7 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
             snap_copy["materials"] = mats
         result["inner_life_snapshot"] = snap_copy
     return result
-
-
 def compact_inbound_media_rows(material: dict[str, object]) -> dict[str, object]:
-    """Lossless transport of the album, including all unavailable/expired entries."""
     snapshot = material.get("inner_life_snapshot")
     if not isinstance(snapshot, dict):
         return material

@@ -1,13 +1,4 @@
-"""Cursor-pinned Context → Deliberation → Proposal-Audit composition.
-
-This is intentionally the first, non-authorizing WorldRuntime turn vertical.
-It turns an already recorded Observation into a trusted Capsule and an audited
-model result/proposal at one complete cursor.  Acceptance and Action remain
-separate modules; this module never materializes an accepted world effect.
-"""
-
 from __future__ import annotations
-
 import asyncio
 from dataclasses import replace
 import hashlib
@@ -15,9 +6,7 @@ import json
 import logging
 import time
 from typing import Literal
-
 from companion_daemon.llm import model_request_emission_scope
-
 from .affect_target_bounds import lower_bounds_from_projection
 from .context_capsule import (
     ContextCapsuleCompiler,
@@ -60,27 +49,17 @@ from .revisit_intention_view import (
     unfinished_revisits,
 )
 from .schemas import LedgerProjection, Observation, ProjectionCursor, WorldEvent
-
-
 _LOG = logging.getLogger(__name__)
-
-
 class InflightExpressionSuperseded(Exception):
-    """Raised when pre-commit expression generation is interrupted by newer ingress."""
-
     def __init__(self, reason_ref: str | None = None) -> None:
         self.reason_ref = reason_ref
         super().__init__(reason_ref or "newer_inbound")
-
-
 _RETRYABLE_CONTEXT_PREPARATION_ERRORS = (
     ConnectionError,
     OSError,
     TimeoutError,
     RecallEmbeddingUnavailable,
 )
-
-
 def _attempt_id(
     *, trigger_ref: str, cursor: ProjectionCursor, namespace: str | None = None
 ) -> str:
@@ -89,8 +68,6 @@ def _attempt_id(
         "trigger_ref": trigger_ref,
         "cursor": cursor.model_dump(mode="json"),
     }
-    # Preserve pre-relationship attempt identities exactly.  Only a second
-    # consumer of the same accepted appraisal needs a namespace.
     if namespace is not None:
         material["namespace"] = namespace
     material = json.dumps(
@@ -100,11 +77,7 @@ def _attempt_id(
         separators=(",", ":"),
     ).encode()
     return f"attempt:pinned-turn:{hashlib.sha256(material).hexdigest()}"
-
-
 class PinnedTurnCompiler:
-    """Deep module for one cursor-consistent, audit-only Deliberation attempt."""
-
     def __init__(
         self,
         *,
@@ -131,23 +104,9 @@ class PinnedTurnCompiler:
         self._companion_actor_ref = companion_actor_ref
         self._relationship_evaluation = relationship_evaluation
         self._latency = latency_recorder
-        # The unified inbound author opts in: when she was waiting for a
-        # response she invited earlier, the same character turn should know
-        # what she hoped this new message would be.  It remains advisory and
-        # cannot prescribe an appraisal or reply.
         self._pending_expectation_advisory = pending_expectation_advisory
-        # Active aspirations are ledger-backed subjective state.  Every
-        # canonical turn sees the same source-bound view; callers cannot hide
-        # that faculty behind a composition switch.
-
-        # Change Phase (CONTEXT.md): a projection-level reading of whether
-        # she is departing from or returning toward baseline.  Advisory only.
         self._change_phase_advisory = change_phase_advisory
-        # Per-NPC relationship reading derived from committed shared history;
-        # like the others it is read-only texture, never a rule.
         self._npc_relationship_advisory = npc_relationship_advisory
-        # A pending shared_private invitation plan she may still need to
-        # voice (or is waiting on); read-only texture, never an obligation.
         self._shared_private_invitation_advisory = shared_private_invitation_advisory
         self._affect_target_bounds_enabled = affect_target_bounds_enabled
         self._plan_material_reader=plan_material_reader
@@ -156,19 +115,12 @@ class PinnedTurnCompiler:
         self._recorded_cadence_mode = recorded_cadence_mode
         self._inflight_expression_tasks: dict[str, set[asyncio.Task[DeliberationResult]]] = {}
         self._superseded_inflight_tasks: dict[asyncio.Task[DeliberationResult], str] = {}
-
     def interrupt_inflight_expression_generation(
         self,
         *,
         reason_ref: str | None = None,
         exclude_trigger_ref: str | None = None,
     ) -> int:
-        """Cancel active pre-commit Deliberation generation for newer ingress.
-
-        Tasks unregister before ``_record()`` begins, so committed audits and
-        post-authorization dispatch are never interrupted.
-        """
-
         cancelled = 0
         for trigger_ref, tasks in list(self._inflight_expression_tasks.items()):
             if exclude_trigger_ref is not None and trigger_ref == exclude_trigger_ref:
@@ -180,7 +132,6 @@ class PinnedTurnCompiler:
                 if task.cancel():
                     cancelled += 1
         return cancelled
-
     async def _deliberate_interruptibly(
         self,
         *,
@@ -218,19 +169,13 @@ class PinnedTurnCompiler:
             if not bucket:
                 self._inflight_expression_tasks.pop(trigger_ref, None)
             self._superseded_inflight_tasks.pop(deliberate_task, None)
-
     def expression_episode_diagnostics(self) -> dict[str, object]:
-        """Expose aggregate process-local episode evidence without text."""
-
         return self._deliberation.expression_episode_diagnostics()
-
     @property
     def expression_episode_mode(self) -> str:
         return self._deliberation.expression_episode_mode
-
     def has_expression_episode_tail(self, trigger_ref: str) -> bool:
         return self._deliberation.has_expression_episode_tail(trigger_ref)
-
     async def cancel_superseded_expression_streams(
         self, current_trigger_ref: str
     ) -> None:
@@ -263,11 +208,6 @@ class PinnedTurnCompiler:
                 expected_deliberation_revision=projection.deliberation_revision,
                 expected_ledger_sequence=projection.ledger_sequence,
             )
-            # Cancellation races the already-authorized head's settlement by
-            # construction.  Rebase this content-free terminal audit at the
-            # latest head; a stale CAS must never abort the newer user's
-            # ingress.  If the sibling settlement already recorded the same
-            # semantic tail, the audit is complete and no retry is needed.
             for retry_ordinal in range(3):
                 try:
                     await self._record(tail.deliberation, context)
@@ -297,22 +237,17 @@ class PinnedTurnCompiler:
                             "expected_ledger_sequence": projection.ledger_sequence,
                         }
                     )
-
     @property
     def recorded_cadence_mode(self) -> str:
         return self._recorded_cadence_mode
-
     async def await_expression_episode_tail(self, trigger_ref: str):
         return await self._deliberation.await_expression_episode_tail(trigger_ref)
-
     async def audit_expression_episode_tail(
         self,
         *,
         observation: Observation,
         observation_event: WorldEvent,
     ) -> tuple[ProposalAuditCommit | None, str]:
-        """Persist a completed full tail without another provider call."""
-
         tail = await self._deliberation.await_expression_episode_tail(
             observation_event.event_id
         )
@@ -347,19 +282,8 @@ class PinnedTurnCompiler:
             message.world_revision > proposal.evaluated_world_revision
             for message in projection.message_observations
         ):
-            # The tail was authored against an older user turn. Unlike the
-            # already-authorized head, it has no external effect yet and must
-            # not be rebound across a newer Observation.
             return None, "cancel_pending"
         if self._deliberation.expression_episode_mode == "stream":
-            # A streamed tail shares one physical authorship with its already
-            # accepted head. Rebase it only across that head's own expected
-            # settlement chain. Any Clock, Affect, relationship, life, or
-            # unrelated Action change invalidates the still-unsent unit.
-            #
-            # The historical test-only ``on`` mode has two independently
-            # authored proposals and its established receipt-gated semantics;
-            # do not retroactively apply the one-SSE identity rule to it.
             allowed_head_settlement_types = {
                 "AcceptanceRecorded",
                 "MessagePayloadStored",
@@ -431,7 +355,6 @@ class PinnedTurnCompiler:
             expected_ledger_sequence=projection.ledger_sequence,
         )
         return await self._record(rebound_result, context), "append"
-
     async def audit_observation(
         self,
         *,
@@ -442,16 +365,6 @@ class PinnedTurnCompiler:
         recorded_cadence_draws: tuple[CadenceDraw, ...] = (),
         expression_attempt_id: str | None = None,
     ) -> ProposalAuditCommit:
-        """Compile an audit at a cursor that includes the committed Observation.
-
-        The audit is a deliberation-only commit.  Any world revision change
-        between the read and write makes the attempt stale; callers must build
-        a fresh turn rather than reusing its Capsule or proposal.  A background
-        appraisal may legitimately run after the observation's trigger process
-        was durably opened, so its source event need only be at-or-before the
-        pinned cursor; the evidence retains that event's original revision.
-        """
-
         if observation.world_id != self._ledger.world_id or observation_event.world_id != observation.world_id:
             raise ValueError("Pinned turn observation belongs to another world")
         if observation_event.event_type != "ObservationRecorded":
@@ -488,10 +401,6 @@ class PinnedTurnCompiler:
                 async with latency_trace.measure("snapshot"):
                     projection = await self._project_at(cursor)
         except _RETRYABLE_CONTEXT_PREPARATION_ERRORS as exc:
-            # ``project_at`` is itself part of pre-provider Context
-            # preparation.  We may record a content-free technical result only
-            # when the current head still proves the exact supplied cursor and
-            # attempt authority; otherwise this is a genuine stale turn.
             current = await self._project()
             if (
                 current.world_revision != cursor.world_revision
@@ -624,10 +533,6 @@ class PinnedTurnCompiler:
                     completion_marker=latency_trace.mark_auxiliary_provider_completion,
                 ):
                     capsule = await capsule_operation
-            # Keep an operator-readable answer to the most important
-            # production question: did the character mechanisms reach this
-            # turn at all? The summary contains only counts/statuses and never
-            # logs model-facing prose or private memory values.
             mechanism_summary = mechanism_consumption_summary(
                 capsule.capsule.model_content_json
             )
@@ -659,11 +564,6 @@ class PinnedTurnCompiler:
                 expression_attempt_id=expression_attempt_id,
             )
         except ValueError as exc:
-            # Trusted resolvers that expose only the current projection reject
-            # a cursor when an independent background commit lands between
-            # snapshot and Context resolution. Translate only that proven
-            # head advance into the normal expression repin lifecycle; a
-            # genuine same-cursor validation error still propagates unchanged.
             await self._raise_if_stale(cursor, exc)
             raise
         _LOG.warning(
@@ -682,10 +582,6 @@ class PinnedTurnCompiler:
                     deadline=turn_budget.deadline + context_overrun,
                     hedge_at=turn_budget.hedge_at + context_overrun,
                 )
-        # Keep an operator-readable answer to the most important production
-        # question: did the character mechanisms reach this turn at all?  The
-        # summary contains only counts/statuses and never logs model-facing
-        # prose or private memory values.
         _LOG.info(
             "pinned turn mechanism consumption trace=%s summary=%s",
             observation.trace_id,
@@ -715,18 +611,13 @@ class PinnedTurnCompiler:
         )
         if latency_trace is not None and turn_budget is not None:
             prior_marker = turn_budget.marker
-
             def latency_milestone(event: str) -> None:
-                # These are ingress-relative streaming markers; older budget
-                # observers only understand the historical duration-segment
-                # vocabulary.
                 if prior_marker is not None and event not in {
                     "first_expression_frame",
                     "source_closure_completed",
                 }:
                     prior_marker(event)
                 latency_trace.mark_interactive_milestone(event)
-
             turn_budget = replace(turn_budget, marker=latency_milestone)
             deliberate_kwargs["budget"] = turn_budget
         if latency_trace is not None:
@@ -750,7 +641,6 @@ class PinnedTurnCompiler:
             if bounds is not None:
                 deliberate_kwargs["plan_response_input"]=bounds
         from .character_interior.contracts import chat_disclosure_ledger_scope
-
         model_started = time.perf_counter()
         with chat_disclosure_ledger_scope(projection, world_id=self._ledger.world_id):
             result = await self._deliberate_interruptibly(
@@ -788,11 +678,6 @@ class PinnedTurnCompiler:
             await self._raise_if_stale(cursor, exc)
             raise
         except ValueError:
-            # The completed provider audit failed strict revalidation
-            # (typically metering drift under heavy retry/correction). The
-            # model call already spent; record a content-free technical
-            # result so the turn ends through the durable lifecycle instead
-            # of killing the whole turn with no audit at all.
             _LOG.warning(
                 "pinned turn audit strict revalidation failed trace=%s attempt=%s",
                 observation.trace_id,
@@ -809,7 +694,6 @@ class PinnedTurnCompiler:
                 expression_attempt_id=expression_attempt_id,
                 failure_code="main_exception",
             )
-
     async def _record_content_free_result_at_current_head(
         self,
         *,
@@ -821,15 +705,6 @@ class PinnedTurnCompiler:
         expression_attempt_id: str,
         cause: Exception,
     ) -> ProposalAuditCommit:
-        """Durably close a technical attempt after unrelated head progress.
-
-        A proposal-free result contains no wording, decision, or World effect
-        that could become semantically stale.  Rebinding only its write CAS
-        preserves the original Capsule, request, attempt, evaluated revision,
-        and timestamps while making the durable retry lifecycle observable.
-        A content-bearing Proposal never enters this path.
-        """
-
         if result.proposal is not None or any(
             audit.attempt_id != expression_attempt_id
             for audit in result.attempt_audits
@@ -859,7 +734,6 @@ class PinnedTurnCompiler:
                 raise ConcurrencyConflict(
                     "content-free expression result was superseded by newer inbound"
                 ) from cause
-
             trigger_audits = tuple(
                 item
                 for item in current.model_result_audits
@@ -872,7 +746,6 @@ class PinnedTurnCompiler:
                 raise ConcurrencyConflict(
                     "expression attempt already owns a different model result"
                 ) from cause
-
             process = next(
                 item
                 for item in current.trigger_processes
@@ -914,7 +787,6 @@ class PinnedTurnCompiler:
                 raise ConcurrencyConflict(
                     "expression episode already owns an authorized Action"
                 ) from cause
-
             rebased_context = context.model_copy(
                 update={
                     "expected_commit_world_revision": current.world_revision,
@@ -925,15 +797,10 @@ class PinnedTurnCompiler:
             try:
                 return await self._record(result, rebased_context)
             except ConcurrencyConflict:
-                # A competing writer may have moved the head or committed the
-                # same deterministic audit. Reproject and revalidate every
-                # authority condition; the recorder joins an exact commit by
-                # its stable commit id on the next iteration.
                 continue
         raise ConcurrencyConflict(
             "content-free expression result rebase did not converge"
         ) from cause
-
     async def record_expression_repin_exhausted(
         self,
         *,
@@ -942,13 +809,6 @@ class PinnedTurnCompiler:
         cursor: ProjectionCursor,
         expression_attempt_id: str,
     ) -> ProposalAuditCommit:
-        """Close one attempt whose durable fresh-context allowance is spent.
-
-        This crosses no provider boundary and authors no character content. It
-        records only the technical terminal needed by the ordinary durable
-        retry schedule.
-        """
-
         if (
             observation.world_id != self._ledger.world_id
             or observation_event.world_id != observation.world_id
@@ -998,7 +858,6 @@ class PinnedTurnCompiler:
             expression_attempt_id=expression_attempt_id,
             failure_code="expression_fresh_context_repin_exhausted",
         )
-
     async def _record_pre_provider_failure(
         self,
         *,
@@ -1011,12 +870,6 @@ class PinnedTurnCompiler:
         expression_attempt_id: str | None,
         failure_code: str = "main_exception",
     ) -> ProposalAuditCommit:
-        """Persist one content-free technical result before any model call.
-
-        The identity binds only source authority, cursor and attempt. Neither
-        the exception message nor partially compiled Context is retained.
-        """
-
         authority = {
             "contract": "pinned-turn-pre-provider-failure.1",
             "world_id": context.world_id,
@@ -1097,7 +950,6 @@ class PinnedTurnCompiler:
                 expression_attempt_id=expression_attempt_id,
                 cause=exc,
             )
-
     @staticmethod
     def _require_current_expression_attempt(
         *,
@@ -1131,7 +983,6 @@ class PinnedTurnCompiler:
                 "Pinned reply attempt must be the current expression episode claim "
                 "for its Observation"
             )
-
     async def _raise_if_stale(self, cursor: ProjectionCursor, cause: Exception) -> None:
         current = await self._project()
         if (
@@ -1140,22 +991,18 @@ class PinnedTurnCompiler:
             or current.ledger_sequence != cursor.ledger_sequence
         ):
             raise ConcurrencyConflict("Pinned turn cursor became stale") from cause
-
     async def _project(self):
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._ledger.project)
         return self._ledger.project()
-
     async def _lookup_event_commit(self, event_id: str):
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._ledger.lookup_event_commit, event_id)
         return self._ledger.lookup_event_commit(event_id)
-
     async def _project_at(self, cursor: ProjectionCursor):
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._ledger.project_at, cursor)
         return self._ledger.project_at(cursor)
-
     async def _compile_capsule(self, query):
         if self._relationship_evaluation:
             compile_relationship = getattr(
@@ -1165,7 +1012,6 @@ class PinnedTurnCompiler:
                 raise ValueError("Context Capsule compiler lacks relationship deliberation support")
             return await asyncio.to_thread(compile_relationship, query)
         return await asyncio.to_thread(self._capsules.compile_for_deliberation, query)
-
     def _expectation_advisories(
         self,
         projection: LedgerProjection,
@@ -1173,12 +1019,6 @@ class PinnedTurnCompiler:
         observation_event: WorldEvent,
         source_world_revision: int,
     ) -> tuple[InnerAdvisoryProjection, ...]:
-        """Derive the deterministic pending-expectation advisory, if opted in.
-
-        The revision bound keeps causality honest: an inbound message may
-        only be weighed against a hope she declared before it arrived.
-        """
-
         if not self._pending_expectation_advisory:
             return ()
         logical_time = projection.logical_time or observation_event.logical_time
@@ -1188,8 +1028,6 @@ class PinnedTurnCompiler:
                 projection, before_world_revision=source_world_revision
             )
         except (TypeError, ValueError):
-            # Expectation advice is best-effort context.  A projection defect
-            # must not make a normal user turn fail.
             view = None
         if view is not None and logical_time is not None:
             advisories.append(
@@ -1222,43 +1060,25 @@ class PinnedTurnCompiler:
                 )
             )
         return tuple(advisories)
-
     def _aspiration_advisories(
         self, projection: LedgerProjection
     ) -> tuple[InnerAdvisoryProjection, ...]:
-        """Derive the deterministic active-wish advisory.
-
-        Best-effort context like the expectation advisory: a defect here must
-        never make an ordinary turn fail, it only omits the wish texture.
-        """
-
         try:
             return active_aspiration_advisories(projection)
         except (TypeError, ValueError):
             return ()
-
     def _change_phase_view_advisories(
         self, projection: LedgerProjection
     ) -> tuple[InnerAdvisoryProjection, ...]:
-        """Derive the deterministic Change Phase advisory, if opted in.
-
-        Best-effort context like the wish advisory: expression should feel
-        the difference between "刚陷入低落" and "正在走出低落", but a defect
-        here must never fail an ordinary turn.
-        """
-
         if not self._change_phase_advisory:
             return ()
         try:
             return change_phase_advisories(projection)
         except (TypeError, ValueError):
             return ()
-
     def _npc_relationship_view_advisories(
         self, projection: LedgerProjection
     ) -> tuple[InnerAdvisoryProjection, ...]:
-        """Derive the deterministic per-NPC relationship advisory, if opted in."""
-
         if not self._npc_relationship_advisory:
             return ()
         try:
@@ -1268,19 +1088,15 @@ class PinnedTurnCompiler:
             )
         except (TypeError, ValueError):
             return ()
-
     def _shared_private_invitation_view_advisories(
         self, projection: LedgerProjection
     ) -> tuple[InnerAdvisoryProjection, ...]:
-        """Derive the pending shared_private invitation advisory, if opted in."""
-
         if not self._shared_private_invitation_advisory:
             return ()
         try:
             return pending_shared_private_invitation_advisories(projection)
         except (TypeError, ValueError):
             return ()
-
     async def _compile_capsule_with_extra(
         self, query, extra: tuple[InnerAdvisoryProjection, ...]
     ):
@@ -1289,7 +1105,6 @@ class PinnedTurnCompiler:
         return await asyncio.to_thread(
             self._capsules.compile_for_deliberation_with_advisories, query, extra
         )
-
     async def _compile_capsule_with_source_context(
         self,
         *,
@@ -1299,30 +1114,19 @@ class PinnedTurnCompiler:
         latency_trace: TurnLatencyTrace | None = None,
         source_context_advisories: tuple[InnerAdvisoryProjection, ...] = (),
     ):
-        # These are source-bound projection views (for example an already
-        # accepted aspiration or an unexpired response expectation), not a
-        # second semantic interpretation of the current Observation.  The
-        # canonical CharacterInterior author alone forms current Appraisal,
-        # Affect, relationship stance and private self in its inner turn.
         del projection, observation_event
         operation = self._compile_capsule_with_extra(query, source_context_advisories)
         if latency_trace is None:
             return await operation
         async with latency_trace.measure("context"):
             return await operation
-
     @staticmethod
     def _reply_target(observation: Observation) -> str:
-        """Read the platform target from the immutable observation, never a model choice."""
-
         context = observation.reply_context
         target = context.get("target") if isinstance(context, dict) else None
         return target if isinstance(target, str) and target else observation.actor
-
     @staticmethod
     def _coalesced_provider_refs(observation: Observation, key: str) -> tuple[str, ...]:
-        """Read opaque ingress refs from committed metadata; never invent labels."""
-
         raw = observation.coalescing_metadata.get(key)
         if not isinstance(raw, (list, tuple)):
             return ()
@@ -1334,13 +1138,10 @@ class PinnedTurnCompiler:
             if len(items) >= 16:
                 break
         return tuple(items)
-
     @staticmethod
     def _coalesced_sticker_labels(
         observation: Observation, *, expected: int
     ) -> tuple[str | None, ...]:
-        """Copy provider-supplied sticker summaries; never invent a name."""
-
         if expected <= 0:
             return ()
         raw = observation.coalescing_metadata.get("sticker_provider_labels")
@@ -1355,14 +1156,11 @@ class PinnedTurnCompiler:
         while len(labels) < expected:
             labels.append(None)
         return tuple(labels)
-
     @staticmethod
     def _resolve_quoted_reply_texts(
         reply_refs: tuple[str, ...],
         projection: LedgerProjection | None,
     ) -> tuple[str, ...]:
-        """Resolve platform quote-reply refs against committed projection facts."""
-
         if not reply_refs or projection is None:
             return ()
         payload_by_ref = {
@@ -1421,7 +1219,6 @@ class PinnedTurnCompiler:
             if matched:
                 resolved.append(f"{ref} -> {matched}"[:512])
         return tuple(resolved[:16])
-
     @classmethod
     def _trigger_message(
         cls,
@@ -1431,8 +1228,6 @@ class PinnedTurnCompiler:
         source_world_revision: int,
         projection: LedgerProjection | None = None,
     ) -> TriggerMessage | None:
-        """Expose committed inbound evidence, never fabricated contents or mood."""
-
         reaction_refs = cls._coalesced_provider_refs(observation, "reaction_refs")
         sticker_refs = cls._coalesced_provider_refs(observation, "sticker_refs")
         reply_refs = cls._coalesced_provider_refs(observation, "reply_refs")
@@ -1479,9 +1274,6 @@ class PinnedTurnCompiler:
                     raw_attention_advisory
                 )
             except (TypeError, ValueError):
-                # Endpoint evidence is optional provider-local advice. A
-                # malformed/recovered batch still reaches the role with the
-                # verified message and no synthetic replacement.
                 attention_advisory = None
         return TriggerMessage(
             event_ref=observation_event.event_id,
@@ -1521,13 +1313,10 @@ class PinnedTurnCompiler:
             ),
             turn_attention_advisory=attention_advisory,
         )
-
     @staticmethod
     def _attachment_media_type(
         attachment_ref: str,
     ) -> Literal["image", "audio", "video", "file", "unknown"]:
-        """Read only the provider-normalized type prefix; never dereference content."""
-
         tokens = tuple(token.lower() for token in attachment_ref.split(":"))
         if "image" in tokens:
             return "image"
@@ -1538,13 +1327,10 @@ class PinnedTurnCompiler:
         if "file" in tokens:
             return "file"
         return "unknown"
-
     async def _record(
         self, result, context: ProposalAuditContext
     ) -> ProposalAuditCommit:
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._recorder.record, result, context)
         return self._recorder.record(result, context)
-
-
 __all__ = ["PinnedTurnCompiler"]

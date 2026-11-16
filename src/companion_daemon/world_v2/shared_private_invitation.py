@@ -1,20 +1,8 @@
-"""Read-only projection helpers for historical shared-private plans.
-
-The catalog/random/model invitation Runtime was retired with the unified
-CharacterInterior cutover.  Accepted historical plans remain ordinary ledger
-facts and therefore stay visible through these deterministic, source-bound
-views.  This module has no model, draw, write, scheduling, or Action authority.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime, timedelta
 import hashlib
 import json
-
 from .schemas import PlanStateProjection
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(
@@ -24,34 +12,8 @@ def _digest(value: object) -> str:
             separators=(",", ":"),
         ).encode()
     ).hexdigest()
-
-
-def shared_private_pending_plans(
-    projection,
-    *,
-    user_participant_ref: str,
-) -> tuple[PlanStateProjection, ...]:
-    """Return still-planned private activities with one exact user participant."""
-
-    return tuple(
-        sorted(
-            (
-                plan
-                for plan in getattr(projection, "plans", ())
-                if plan.status == "planned"
-                and plan.participant_refs == (user_participant_ref,)
-                and plan.privacy_class in {"private", "withhold"}
-            ),
-            key=lambda plan: (plan.scheduled_window.opens_at, plan.plan_id),
-        )
-    )
-
-
 def pending_shared_private_invitation_advisories(projection) -> tuple:
-    """Compile a source-bound advisory from accepted, unexpired plan state."""
-
     from .context_capsule import InnerAdvisoryCandidate, InnerAdvisoryProjection
-
     logical_time = getattr(projection, "logical_time", None)
     if not isinstance(logical_time, datetime):
         return ()
@@ -96,9 +58,6 @@ def pending_shared_private_invitation_advisories(projection) -> tuple:
             producer_version="shared-private-invitation-view.2",
         ),
     )
-
-
 __all__ = [
     "pending_shared_private_invitation_advisories",
-    "shared_private_pending_plans",
-]
+    ]

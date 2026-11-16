@@ -1,10 +1,6 @@
-"""Opaque accepted-batch materializer for one ordinary text reply."""
-
 from __future__ import annotations
-
 import hashlib
 import json
-
 from .accepted_ledger_batch import AcceptedLedgerBatchHandle, AcceptedLedgerBatchIssuer
 from .event_identity import domain_idempotency_key
 from .minimal_reply_acceptance import MinimalReplyAcceptanceMaterial
@@ -17,28 +13,18 @@ from .minimal_reply_events import (
 )
 from .minimal_reply_manifest import build_minimal_reply_manifest
 from .schemas import WorldEvent
-
-
 class MinimalReplyAtomicRecorderError(ValueError):
     """Stable failure at the ordinary-reply materialization boundary."""
-
-
 def _canonical_json(value: object) -> str:
     return json.dumps(
         value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")
     )
-
-
 class MinimalReplyAtomicRecorder:
-    """The sole writer capability for the isolated reply acceptance lane."""
-
     __slots__ = ("__batch_issuer",)
-
     def __init__(self, *, batch_issuer: AcceptedLedgerBatchIssuer) -> None:
         if type(batch_issuer) is not AcceptedLedgerBatchIssuer:
             raise TypeError("minimal reply recorder requires the exact accepted-batch issuer")
         self.__batch_issuer = batch_issuer
-
     def prepare_batch(
         self,
         *,
@@ -47,8 +33,6 @@ class MinimalReplyAtomicRecorder:
         actor: str,
         source: str,
     ) -> AcceptedLedgerBatchHandle:
-        """Derive six closed envelopes; only the issuer can turn them into a write."""
-
         if type(acceptance_id) is not str or not acceptance_id:
             raise MinimalReplyAtomicRecorderError("minimal reply acceptance id is invalid")
         manifest = build_minimal_reply_manifest(acceptance_id=acceptance_id, material=material)
@@ -143,8 +127,6 @@ class MinimalReplyAtomicRecorder:
             registry_digest=material.policy_digest,
             commit_id=commit_id,
         )
-
-
 def _commit_id(
     *, material: MinimalReplyAcceptanceMaterial, manifest_hash: str, events: tuple[WorldEvent, ...]
 ) -> str:
@@ -160,6 +142,4 @@ def _commit_id(
         ).encode("utf-8")
     ).hexdigest()
     return f"commit:minimal-reply:{digest}"
-
-
 __all__ = ["MinimalReplyAtomicRecorder", "MinimalReplyAtomicRecorderError"]

@@ -1,11 +1,4 @@
-"""Bounded technical sidecar for durable CharacterInterior effect-once turns.
-
-Rows in this store are coordination state only.  They never enter World V2
-events, reducer heads, prefix proofs, or domain authority projections.
-"""
-
 from __future__ import annotations
-
 import sqlite3
 import hashlib
 import json
@@ -15,10 +8,7 @@ from pathlib import Path
 import secrets
 from threading import RLock
 from typing import Literal, Protocol
-
 from ..sqlite_coordination import configure_shared_sqlite_connection, sqlite_write_lock
-
-
 @dataclass(frozen=True, slots=True)
 class _TurnCoordinationRequest:
     world_id: str
@@ -33,8 +23,6 @@ class _TurnCoordinationRequest:
     snapshot_id: str
     snapshot_hash: str
     capability_hash: str
-
-
 @dataclass(frozen=True, slots=True)
 class _TurnCoordinationRecord:
     request: _TurnCoordinationRequest
@@ -48,14 +36,10 @@ class _TurnCoordinationRecord:
     terminal_result_json: str | None
     terminal_result_hash: str | None
     updated_at: datetime
-
-
 @dataclass(frozen=True, slots=True)
 class _TurnAcquisition:
     status: Literal["acquired", "recovered", "terminal", "owned_elsewhere"]
     record: _TurnCoordinationRecord
-
-
 class _CharacterInteriorTurnStore(Protocol):
     def acquire(
         self,
@@ -65,7 +49,6 @@ class _CharacterInteriorTurnStore(Protocol):
         now: datetime,
         lease_seconds: int,
     ) -> _TurnAcquisition: ...
-
     def checkpoint(
         self,
         *,
@@ -78,7 +61,6 @@ class _CharacterInteriorTurnStore(Protocol):
         now: datetime,
         expected_authored_state_hash: str | None = None,
     ) -> _TurnCoordinationRecord: ...
-
     def complete(
         self,
         *,
@@ -90,7 +72,6 @@ class _CharacterInteriorTurnStore(Protocol):
         terminal_result_hash: str,
         now: datetime,
     ) -> _TurnCoordinationRecord: ...
-
     def release(
         self,
         *,
@@ -100,11 +81,9 @@ class _CharacterInteriorTurnStore(Protocol):
         attempt_ordinal: int,
         now: datetime,
     ) -> _TurnCoordinationRecord | None: ...
-
     def terminal_records_for_source(
         self, *, world_id: str, actor_ref: str, purpose: str, source_ref: str
     ) -> tuple[_TurnCoordinationRecord, ...]: ...
-
     def health(
         self,
         *,
@@ -112,14 +91,9 @@ class _CharacterInteriorTurnStore(Protocol):
         actor_ref: str,
         now: datetime | None = None,
     ) -> dict[str, object]: ...
-
     def prune_terminal(self, *, world_id: str, before: datetime, limit: int = 256) -> int: ...
-
     async def aclose(self) -> None: ...
-
-
 def _terminal_has_source(record: _TurnCoordinationRecord, source_ref: str) -> bool:
-    # Match only explicit typed sources. This is never a search in authored prose.
     raw = record.terminal_result_json
     authored = record.authored_state_json
     for material, expected in (
@@ -137,18 +111,10 @@ def _terminal_has_source(record: _TurnCoordinationRecord, source_ref: str) -> bo
     value = json.loads(raw)
     decision = value.get("decision") if isinstance(value, dict) else None
     return isinstance(decision, dict) and source_ref in decision.get("source_refs", ())
-
-
 def _utc(value: datetime) -> datetime:
     if value.tzinfo is None or value.utcoffset() is None:
         raise ValueError("CharacterInterior technical clock must be timezone-aware")
     return value.astimezone(UTC)
-
-
-def _same_request(left: _TurnCoordinationRequest, right: _TurnCoordinationRequest) -> bool:
-    return left == right
-
-
 def _health_scope(*, world_id: str, actor_ref: str) -> str:
     if world_id and actor_ref:
         return "world_actor"
@@ -157,285 +123,7 @@ def _health_scope(*, world_id: str, actor_ref: str) -> str:
     if actor_ref:
         return "actor"
     return "all"
-
-
-def _health_payload(
-    rows: tuple[_TurnCoordinationRecord, ...],
-    *,
-    world_id: str,
-    actor_ref: str,
-    now: datetime,
-) -> dict[str, object]:
-    return {
-        "scope": _health_scope(world_id=world_id, actor_ref=actor_ref),
-        "pending_claim_count": sum(row.state != "terminal" for row in rows),
-        "checkpointed_claim_count": sum(row.state == "checkpointed" for row in rows),
-        "terminal_turn_count": sum(row.state == "terminal" for row in rows),
-        "expired_claim_count": sum(
-            row.state != "terminal"
-            and row.lease_expires_at is not None
-            and row.lease_expires_at <= now
-            for row in rows
-        ),
-        "recovered_attempt_count": sum(row.attempt_ordinal > 1 for row in rows),
-    }
-
-
-class _InMemoryCharacterInteriorTurnStore:
-    """Same CAS semantics as the SQLite sidecar for non-persistent ledgers."""
-
-    def __init__(self) -> None:
-        self._lock = RLock()
-        self._rows: dict[tuple[str, str, str], _TurnCoordinationRecord] = {}
-
-    @staticmethod
-    def _key(request: _TurnCoordinationRequest) -> tuple[str, str, str]:
-        return request.world_id, request.actor_ref, request.inner_turn_id
-
-    def acquire(
-        self,
-        *,
-        request: _TurnCoordinationRequest,
-        owner_id: str,
-        now: datetime,
-        lease_seconds: int,
-    ) -> _TurnAcquisition:
-        now = _utc(now)
-        if not owner_id or lease_seconds < 1:
-            raise ValueError("CharacterInterior lease configuration is invalid")
-        key = self._key(request)
-        with self._lock:
-            row = self._rows.get(key)
-            if row is None:
-                row = _TurnCoordinationRecord(
-                    request=request,
-                    state="claimed",
-                    lease_owner=owner_id,
-                    lease_token=secrets.token_urlsafe(24),
-                    lease_expires_at=now + timedelta(seconds=lease_seconds),
-                    attempt_ordinal=1,
-                    authored_state_json=None,
-                    authored_state_hash=None,
-                    terminal_result_json=None,
-                    terminal_result_hash=None,
-                    updated_at=now,
-                )
-                self._rows[key] = row
-                return _TurnAcquisition(status="acquired", record=row)
-            if not _same_request(row.request, request):
-                raise ValueError("CharacterInterior turn identity has conflicting request bytes")
-            if row.state == "terminal":
-                return _TurnAcquisition(status="terminal", record=row)
-            if row.lease_expires_at is not None and now < row.lease_expires_at:
-                return _TurnAcquisition(status="owned_elsewhere", record=row)
-            row = replace(
-                row,
-                lease_owner=owner_id,
-                lease_token=secrets.token_urlsafe(24),
-                lease_expires_at=now + timedelta(seconds=lease_seconds),
-                attempt_ordinal=row.attempt_ordinal + 1,
-                updated_at=now,
-            )
-            self._rows[key] = row
-            return _TurnAcquisition(
-                status="recovered" if row.authored_state_json is not None else "acquired",
-                record=row,
-            )
-
-    def checkpoint(
-        self,
-        *,
-        request: _TurnCoordinationRequest,
-        owner_id: str,
-        lease_token: str,
-        attempt_ordinal: int,
-        authored_state_json: str,
-        authored_state_hash: str,
-        now: datetime,
-        expected_authored_state_hash: str | None = None,
-    ) -> _TurnCoordinationRecord:
-        now = _utc(now)
-        with self._lock:
-            row = self._owned(request, owner_id, lease_token, attempt_ordinal, now)
-            if row.authored_state_json is not None:
-                if (
-                    row.authored_state_json == authored_state_json
-                    and row.authored_state_hash == authored_state_hash
-                ):
-                    return row
-                if row.authored_state_hash != expected_authored_state_hash:
-                    raise RuntimeError("CharacterInterior checkpoint CAS lost")
-            elif expected_authored_state_hash is not None:
-                raise RuntimeError("CharacterInterior checkpoint CAS lost")
-            row = replace(
-                row,
-                state="checkpointed",
-                authored_state_json=authored_state_json,
-                authored_state_hash=authored_state_hash,
-                updated_at=now,
-            )
-            self._rows[self._key(request)] = row
-            return row
-
-    def complete(
-        self,
-        *,
-        request: _TurnCoordinationRequest,
-        owner_id: str,
-        lease_token: str,
-        attempt_ordinal: int,
-        terminal_result_json: str,
-        terminal_result_hash: str,
-        now: datetime,
-    ) -> _TurnCoordinationRecord:
-        now = _utc(now)
-        with self._lock:
-            row = self._rows.get(self._key(request))
-            if row is None or not _same_request(row.request, request):
-                raise ValueError("CharacterInterior terminal turn is unknown")
-            if row.state == "terminal":
-                if (
-                    row.terminal_result_json != terminal_result_json
-                    or row.terminal_result_hash != terminal_result_hash
-                ):
-                    raise ValueError("CharacterInterior terminal result bytes changed")
-                return row
-            row = self._owned(request, owner_id, lease_token, attempt_ordinal, now)
-            if row.authored_state_json is None:
-                raise ValueError("CharacterInterior terminal result lacks authored checkpoint")
-            row = replace(
-                row,
-                state="terminal",
-                lease_owner=None,
-                lease_expires_at=None,
-                terminal_result_json=terminal_result_json,
-                terminal_result_hash=terminal_result_hash,
-                updated_at=now,
-            )
-            self._rows[self._key(request)] = row
-            return row
-
-    def release(
-        self,
-        *,
-        request: _TurnCoordinationRequest,
-        owner_id: str,
-        lease_token: str,
-        attempt_ordinal: int,
-        now: datetime,
-    ) -> _TurnCoordinationRecord | None:
-        now = _utc(now)
-        key = self._key(request)
-        with self._lock:
-            row = self._rows.get(key)
-            if row is None:
-                return None
-            if not _same_request(row.request, request):
-                raise ValueError("CharacterInterior turn identity has conflicting request bytes")
-            if row.state == "terminal":
-                return row
-            if (
-                row.lease_owner != owner_id
-                or row.lease_token != lease_token
-                or row.attempt_ordinal != attempt_ordinal
-            ):
-                return row
-            if row.authored_state_json is None:
-                del self._rows[key]
-                return None
-            row = replace(
-                row,
-                lease_expires_at=now,
-                updated_at=now,
-            )
-            self._rows[key] = row
-            return row
-
-    def _owned(
-        self,
-        request: _TurnCoordinationRequest,
-        owner_id: str,
-        lease_token: str,
-        attempt_ordinal: int,
-        now: datetime,
-    ) -> _TurnCoordinationRecord:
-        row = self._rows.get(self._key(request))
-        if (
-            row is None
-            or not _same_request(row.request, request)
-            or row.state == "terminal"
-            or row.lease_owner != owner_id
-            or row.lease_token != lease_token
-            or row.attempt_ordinal != attempt_ordinal
-            or row.lease_expires_at is None
-            or now >= row.lease_expires_at
-        ):
-            raise RuntimeError("CharacterInterior turn lease is no longer owned")
-        return row
-
-    def terminal_records_for_source(
-        self, *, world_id: str, actor_ref: str, purpose: str, source_ref: str
-    ) -> tuple[_TurnCoordinationRecord, ...]:
-        with self._lock:
-            found = tuple(
-                row
-                for row in self._rows.values()
-                if row.state == "terminal"
-                and row.request.world_id == world_id
-                and row.request.actor_ref == actor_ref
-                and row.request.purpose == purpose
-                and row.request.phase == "consider"
-                and _terminal_has_source(row, source_ref)
-            )
-        if len(found) > 64:
-            raise ValueError("completed_consideration.source_not_bounded")
-        return found
-
-    def health(
-        self,
-        *,
-        world_id: str,
-        actor_ref: str,
-        now: datetime | None = None,
-    ) -> dict[str, object]:
-        now = _utc(now or datetime.now(UTC))
-        with self._lock:
-            rows = tuple(
-                row
-                for key, row in self._rows.items()
-                if (not world_id or key[0] == world_id) and (not actor_ref or key[1] == actor_ref)
-            )
-        return _health_payload(
-            rows,
-            world_id=world_id,
-            actor_ref=actor_ref,
-            now=now,
-        )
-
-    def prune_terminal(self, *, world_id: str, before: datetime, limit: int = 256) -> int:
-        before = _utc(before)
-        if limit < 1:
-            raise ValueError("CharacterInterior prune limit must be positive")
-        with self._lock:
-            keys = [
-                key
-                for key, row in sorted(
-                    self._rows.items(), key=lambda item: item[1].updated_at
-                )
-                if row.state == "terminal" and row.updated_at < before
-                and row.request.world_id == world_id
-            ][:limit]
-            for key in keys:
-                del self._rows[key]
-        return len(keys)
-
-    async def aclose(self) -> None:
-        return None
-
-
 class _SQLiteCharacterInteriorTurnStore:
-    """SQLite BEGIN IMMEDIATE/CAS implementation outside the immutable ledger."""
-
     def __init__(
         self,
         *,
@@ -449,7 +137,6 @@ class _SQLiteCharacterInteriorTurnStore:
         self._world_id = world_id
         self._database_write_lock = database_write_lock
         self._thread_lock = thread_lock
-
     @staticmethod
     def create_schema(connection: sqlite3.Connection) -> None:
         connection.execute(
@@ -497,9 +184,6 @@ class _SQLiteCharacterInteriorTurnStore:
             )
         }
         if "lease_token" not in columns:
-            # The sidecar was introduced after the first WIP checkpoint.  This
-            # additive migration keeps old coordination rows recoverable while
-            # ensuring every newly acquired lease has a distinct token.
             connection.execute(
                 "ALTER TABLE world_v2_character_interior_turns ADD COLUMN lease_token TEXT"
             )
@@ -509,7 +193,6 @@ class _SQLiteCharacterInteriorTurnStore:
             ON world_v2_character_interior_turns (state, updated_at)
             """
         )
-
     def acquire(
         self,
         *,
@@ -584,7 +267,6 @@ class _SQLiteCharacterInteriorTurnStore:
             except Exception:
                 self._connection.rollback()
                 raise
-
     def checkpoint(
         self,
         *,
@@ -620,7 +302,6 @@ class _SQLiteCharacterInteriorTurnStore:
                 expected_authored_state_hash,
             ),
         )
-
     def complete(
         self,
         *,
@@ -677,7 +358,6 @@ class _SQLiteCharacterInteriorTurnStore:
             except Exception:
                 self._connection.rollback()
                 raise
-
     def release(
         self,
         *,
@@ -750,7 +430,6 @@ class _SQLiteCharacterInteriorTurnStore:
             except Exception:
                 self._connection.rollback()
                 raise
-
     def _write_owned(
         self,
         *,
@@ -793,7 +472,6 @@ class _SQLiteCharacterInteriorTurnStore:
             except Exception:
                 self._connection.rollback()
                 raise
-
     def terminal_records_for_source(
         self, *, world_id: str, actor_ref: str, purpose: str, source_ref: str
     ) -> tuple[_TurnCoordinationRecord, ...]:
@@ -809,9 +487,6 @@ class _SQLiteCharacterInteriorTurnStore:
                 (world_id, actor_ref, purpose),
             )
             try:
-                # Validate immutable bytes before trusting their source list.
-                # Stream all scoped rows so historical count cannot hide a
-                # matching or damaged terminal; only returned matches are capped.
                 for row in cursor:
                     record = self._record(row)
                     if _terminal_has_source(record, source_ref):
@@ -821,7 +496,6 @@ class _SQLiteCharacterInteriorTurnStore:
             finally:
                 cursor.close()
         return tuple(found)
-
     def health(
         self,
         *,
@@ -861,7 +535,6 @@ class _SQLiteCharacterInteriorTurnStore:
             ),
             "recovered_attempt_count": sum(int(row["attempt_ordinal"]) > 1 for row in rows),
         }
-
     def prune_terminal(self, *, world_id: str, before: datetime, limit: int = 256) -> int:
         before = _utc(before)
         if limit < 1:
@@ -883,14 +556,11 @@ class _SQLiteCharacterInteriorTurnStore:
             except Exception:
                 self._connection.rollback()
                 raise
-
     def close(self) -> None:
         with self._database_write_lock, self._thread_lock:
             self._connection.close()
-
     async def aclose(self) -> None:
         self.close()
-
     @staticmethod
     def _request_values(request: _TurnCoordinationRequest) -> tuple[object, ...]:
         return (
@@ -907,14 +577,12 @@ class _SQLiteCharacterInteriorTurnStore:
             request.snapshot_hash,
             request.capability_hash,
         )
-
     def _select(self, request: _TurnCoordinationRequest):  # type: ignore[no-untyped-def]
         return self._connection.execute(
             """SELECT * FROM world_v2_character_interior_turns
                WHERE world_id = ? AND actor_ref = ? AND inner_turn_id = ?""",
             (request.world_id, request.actor_ref, request.inner_turn_id),
         ).fetchone()
-
     def _select_required(
         self, request: _TurnCoordinationRequest
     ) -> _TurnCoordinationRecord:
@@ -922,7 +590,6 @@ class _SQLiteCharacterInteriorTurnStore:
         if row is None:
             raise RuntimeError("CharacterInterior coordination row disappeared")
         return self._record(row)
-
     @staticmethod
     def _record(row) -> _TurnCoordinationRecord:  # type: ignore[no-untyped-def]
         request = _TurnCoordinationRequest(
@@ -972,19 +639,10 @@ class _SQLiteCharacterInteriorTurnStore:
             ),
             updated_at=datetime.fromisoformat(str(row["updated_at"])),
         )
-
-
 def read_completed_considerations(
     *, path: str | Path, world_id: str, actor_ref: str, purposes: tuple[str, ...]
 ):
-    """Read verified terminal bytes without creating a store or authoring a turn.
-
-    These remain coordination evidence. A domain must revalidate full lineage
-    before applying any choice; this seam also allows migrations to leave an
-    unfinished old choice alone instead of replacing it with defaults.
-    """
     from .contracts import InnerDecision
-
     connection = sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)
     connection.row_factory = sqlite3.Row
     try:
@@ -1006,18 +664,9 @@ def read_completed_considerations(
         return tuple(results)
     finally:
         connection.close()
-
-
 def open_sqlite_character_interior_turn_store(
     *, path: str | Path, world_id: str
 ) -> _SQLiteCharacterInteriorTurnStore:
-    """Open the technical CharacterInterior sidecar over one World database.
-
-    The connection is independent from the immutable ledger connection, while
-    sharing its file-level writer lock and WAL policy.  No sidecar row is part
-    of a World event, reducer head, or prefix proof.
-    """
-
     database_path = Path(path).expanduser().absolute()
     connection = sqlite3.connect(
         str(database_path), isolation_level=None, check_same_thread=False
@@ -1038,8 +687,6 @@ def open_sqlite_character_interior_turn_store(
     except BaseException:
         connection.close()
         raise
-
-
 __all__ = [
     "open_sqlite_character_interior_turn_store",
 ]

@@ -1,14 +1,9 @@
-"""Unit & integration tests for conversational reply splitting, period trim, and decoupled replyer."""
-
 from __future__ import annotations
-
 import asyncio
 from dataclasses import replace
 import json
-
 import httpx
 import pytest
-
 from companion_daemon.llm import DeepSeekChatModel
 from companion_daemon.world_v2.character_interior.inbound_author import _InboundCharacterAuthor
 from companion_daemon.world_v2.character_interior.reply_post_process import (
@@ -25,8 +20,6 @@ from world_v2_application import (
     build_sqlite_world_v2_test_application,
     compose_fixture_character_interior,
 )
-
-
 def test_strip_casual_trailing_period_preserves_question_bang_ellipsis_and_stickers():
     assert strip_casual_trailing_period("先吃点清淡的吧。") == "先吃点清淡的吧"
     assert strip_casual_trailing_period("你晚上还出门吗？") == "你晚上还出门吗？"
@@ -34,8 +27,6 @@ def test_strip_casual_trailing_period_preserves_question_bang_ellipsis_and_stick
     assert strip_casual_trailing_period("无语死了。。") == "无语死了。。"
     assert strip_casual_trailing_period("[sticker:hug]") == "[sticker:hug]"
     assert strip_casual_trailing_period("链接放这 https://example.com/a.") == "链接放这 https://example.com/a."
-
-
 def test_split_conversational_messages_respects_quotes_urls_and_budget():
     split = split_conversational_messages(
         ("先吃点清淡的吧。我下午也要去超市一趟，你要不要我顺便帮你带瓶电解质水？",),
@@ -45,7 +36,6 @@ def test_split_conversational_messages_respects_quotes_urls_and_budget():
         "先吃点清淡的吧。",
         "我下午也要去超市一趟，你要不要我顺便帮你带瓶电解质水？",
     )
-
     quoted = split_conversational_messages(
         ('他刚刚发消息说“先别出门。外面在下大雨”。那我干脆等雨停了再去买奶茶！',),
         max_bubbles=4,
@@ -54,7 +44,6 @@ def test_split_conversational_messages_respects_quotes_urls_and_budget():
         '他刚刚发消息说“先别出门。外面在下大雨”。',
         "那我干脆等雨停了再去买奶茶！",
     )
-
     with_url_and_decimal = split_conversational_messages(
         ("温度设到1.3效果挺自然的。你可以看看 https://example.com/v1.3/doc 再决定！",),
         max_bubbles=4,
@@ -63,14 +52,11 @@ def test_split_conversational_messages_respects_quotes_urls_and_budget():
         "温度设到1.3效果挺自然的。",
         "你可以看看 https://example.com/v1.3/doc 再决定！",
     )
-
     capped = split_conversational_messages(
         ("第一句先这样说吧。第二句接着补充。第三句继续问问你。第四句最后收个尾！",),
         max_bubbles=2,
     )
     assert len(capped) == 2
-
-
 def test_post_process_expression_draft_preserves_said_as_nontext_and_silent():
     shaped = post_process_expression_draft(
         {
@@ -96,19 +82,15 @@ def test_post_process_expression_draft_preserves_said_as_nontext_and_silent():
         {"modality": "text", "text": "我下午也顺便去趟超市，要我带瓶水吗？"},
         {"modality": "text", "text": "那我们就这么说定了。"},
     ]
-
     silent = {
         "timing_choice": "silent",
         "beats": [],
     }
     assert post_process_expression_draft(silent) == silent
-
-
 class _DecoupledHTTP(_CurrentSlimHTTP):
     def __init__(self, *, first_payload: dict[str, object], stage2_response: object):
         super().__init__(first_payload=first_payload)
         self.stage2_response = stage2_response
-
     async def __call__(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content.decode("utf-8"))
         messages = body.get("messages") or []
@@ -127,8 +109,6 @@ class _DecoupledHTTP(_CurrentSlimHTTP):
                 },
             )
         return await super().__call__(request)
-
-
 async def _run_single_turn_with_author(tmp_path, monkeypatch, http: _CurrentSlimHTTP):
     monkeypatch.setenv("COMPANION_DISABLE_DEBUG_USAGE_LEDGER", "1")
     models = [
@@ -179,8 +159,6 @@ async def _run_single_turn_with_author(tmp_path, monkeypatch, http: _CurrentSlim
     finally:
         app.close()
         await asyncio.gather(*(m.aclose() for m in models))
-
-
 @pytest.mark.asyncio
 async def test_inbound_author_runs_decoupled_replyer_and_splitter_preserving_appraisal(
     tmp_path, monkeypatch
@@ -203,8 +181,6 @@ async def test_inbound_author_runs_decoupled_replyer_and_splitter_preserving_app
         "我待会去楼下买热饮，你要不要顺手带一杯？",
     )
     assert any("口语化顺气" in str(r["messages"][0]["content"]) for r in http.requests)
-
-
 @pytest.mark.asyncio
 async def test_decoupled_replyer_fails_open_to_stage1_on_malformed_output(
     tmp_path, monkeypatch
@@ -222,11 +198,8 @@ async def test_decoupled_replyer_fails_open_to_stage1_on_malformed_output(
         "外面确实冷了",
         "先添件衣服吧！",
     )
-
-
 def test_extract_style_cues_reads_nested_context_window():
     from companion_daemon.world_v2.character_interior.reply_post_process import _extract_style_cues
-
     payload = json.dumps(
         {
             "context_window": {
@@ -239,8 +212,6 @@ def test_extract_style_cues_reads_nested_context_window():
     cues = _extract_style_cues(payload)
     assert cues["spoken_style_anchors"] == [{"situation": "熬夜", "habit": "困死了快"}]
     assert cues["recent_jargon"] == [{"term": "ddl", "count": 2}]
-
-
 @pytest.mark.asyncio
 async def test_decoupled_replyer_sets_attributable_model_call_scope():
     from companion_daemon.llm import _MODEL_CALL_PURPOSE
@@ -248,14 +219,11 @@ async def test_decoupled_replyer_sets_attributable_model_call_scope():
         refine_expression_draft_with_decoupled_replyer,
     )
     from companion_daemon.world_v2.model_usage_budget import VISIBLE_INBOUND_PURPOSES
-
     seen_purposes: list[str] = []
-
     class _ScopeRecordingProvider:
         async def complete_json(self, messages, *, temperature: float):
             seen_purposes.append(_MODEL_CALL_PURPOSE.get())
             return json.dumps({"messages": ["行，周六见"]}, ensure_ascii=False)
-
     assert "decoupled_replyer" in VISIBLE_INBOUND_PURPOSES
     refined = await refine_expression_draft_with_decoupled_replyer(
         expression_draft={

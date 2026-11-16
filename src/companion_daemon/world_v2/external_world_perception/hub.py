@@ -1,12 +1,4 @@
-"""SQLite-backed Phase-1 World Perception Hub.
-
-The Hub owns disposable external-signal state only.  It receives no ledger,
-character model, Life Ecology runtime, or message transport, making it
-structurally unable to claim perception or cause visible behaviour.
-"""
-
 from __future__ import annotations
-
 import asyncio
 from datetime import UTC, datetime, timedelta
 import hashlib
@@ -19,7 +11,6 @@ from threading import RLock
 from typing import Any
 import unicodedata
 from urllib.parse import urlsplit, urlunsplit
-
 from ..sqlite_coordination import configure_shared_sqlite_connection, sqlite_write_lock
 from ..delayed_trigger_policies import TECHNICAL_RETRY_BACKOFF_SECONDS
 from .attention import SQLiteShadowAttentionCoordinator
@@ -39,26 +30,14 @@ from .contracts import (
     LiveAttentionRuntime,
     WallClock,
 )
-
-
 _FAILURE_BACKOFF_SECONDS = TECHNICAL_RETRY_BACKOFF_SECONDS
-
-
 def _canonical_json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
 def _sha256(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
-
-
 def _stable_ref(prefix: str, value: object) -> str:
     return f"{prefix}:" + _sha256(_canonical_json(value).encode("utf-8"))
-
-
 class SQLiteWorldPerceptionHub:
-    """Advance one acquisition unit behind the deep World Perception Interface."""
-
     def __init__(
         self,
         *,
@@ -160,7 +139,6 @@ class SQLiteWorldPerceptionHub:
                 else None
             )
         )
-
     def _create_schema(self) -> None:
         self._connection.executescript(
             """
@@ -180,13 +158,11 @@ class SQLiteWorldPerceptionHub:
                 is_configured INTEGER NOT NULL CHECK (is_configured IN (0, 1)),
                 last_result TEXT NOT NULL
             );
-
             CREATE TABLE IF NOT EXISTS external_perception_source_policies (
                 policy_revision TEXT PRIMARY KEY,
                 policy_json TEXT NOT NULL,
                 registered_at TEXT NOT NULL
             );
-
             CREATE TABLE IF NOT EXISTS external_perception_raw_evidence (
                 evidence_ref TEXT PRIMARY KEY,
                 evidence_hash TEXT NOT NULL,
@@ -194,7 +170,6 @@ class SQLiteWorldPerceptionHub:
                 content BLOB NOT NULL,
                 first_observed_at TEXT NOT NULL
             );
-
             CREATE TABLE IF NOT EXISTS external_perception_source_evidence (
                 source_id TEXT NOT NULL,
                 evidence_ref TEXT NOT NULL,
@@ -202,7 +177,6 @@ class SQLiteWorldPerceptionHub:
                 expires_at TEXT NOT NULL,
                 PRIMARY KEY (source_id, evidence_ref)
             );
-
             CREATE TABLE IF NOT EXISTS external_signal_revisions (
                 signal_revision_ref TEXT PRIMARY KEY,
                 signal_id TEXT NOT NULL,
@@ -219,7 +193,6 @@ class SQLiteWorldPerceptionHub:
                 correction_of_ref TEXT,
                 UNIQUE (source_id, upstream_item_id, revision)
             );
-
             CREATE TABLE IF NOT EXISTS external_signal_observation_state (
                 signal_id TEXT PRIMARY KEY,
                 source_id TEXT NOT NULL,
@@ -228,7 +201,6 @@ class SQLiteWorldPerceptionHub:
                 effective_expires_at TEXT NOT NULL,
                 normalized_delete_at TEXT NOT NULL
             );
-
             CREATE TABLE IF NOT EXISTS external_perception_rejected_items (
                 source_id TEXT NOT NULL,
                 evidence_ref TEXT NOT NULL,
@@ -238,32 +210,26 @@ class SQLiteWorldPerceptionHub:
                 observed_at TEXT NOT NULL,
                 PRIMARY KEY (source_id, evidence_ref, upstream_item_id)
             );
-
             CREATE TABLE IF NOT EXISTS external_signal_cluster_membership (
                 signal_id TEXT PRIMARY KEY,
                 cluster_ref TEXT NOT NULL,
                 basis_key TEXT NOT NULL,
                 assigned_at TEXT NOT NULL
             );
-
             CREATE INDEX IF NOT EXISTS external_signal_cluster_basis
             ON external_signal_cluster_membership (basis_key, assigned_at);
-
             CREATE TABLE IF NOT EXISTS external_signal_search_documents (
                 signal_revision_ref TEXT PRIMARY KEY,
                 search_text TEXT NOT NULL
             );
-
             CREATE VIRTUAL TABLE IF NOT EXISTS external_signal_fts
             USING fts5(signal_revision_ref UNINDEXED, search_text, tokenize='unicode61');
-
             CREATE TABLE IF NOT EXISTS external_signal_embeddings (
                 signal_revision_ref TEXT PRIMARY KEY,
                 embedding_version TEXT NOT NULL,
                 dimensions INTEGER NOT NULL,
                 embedding_json TEXT NOT NULL
             );
-
             CREATE TABLE IF NOT EXISTS external_signal_embedding_jobs (
                 signal_revision_ref TEXT PRIMARY KEY,
                 search_text TEXT NOT NULL,
@@ -272,49 +238,37 @@ class SQLiteWorldPerceptionHub:
                 next_attempt_at TEXT NOT NULL,
                 last_failure_code TEXT
             );
-
             CREATE TABLE IF NOT EXISTS external_perception_index_health (
                 singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
                 last_embedding_failure_code TEXT,
                 last_embedding_attempt_at TEXT
             );
-
             INSERT OR IGNORE INTO external_perception_index_health (
                 singleton, last_embedding_failure_code, last_embedding_attempt_at
             ) VALUES (1, NULL, NULL);
-
             CREATE TABLE IF NOT EXISTS external_perception_storage_samples (
                 recorded_at TEXT PRIMARY KEY,
                 sidecar_bytes INTEGER NOT NULL
             );
-
             CREATE INDEX IF NOT EXISTS external_signal_revisions_latest
             ON external_signal_revisions (source_id, upstream_item_id, revision DESC);
-
             CREATE INDEX IF NOT EXISTS external_signal_revisions_expiry
             ON external_signal_revisions (effective_expires_at);
-
             CREATE INDEX IF NOT EXISTS external_signal_revisions_observed
             ON external_signal_revisions (observed_at);
-
             CREATE INDEX IF NOT EXISTS external_signal_revisions_correction
             ON external_signal_revisions (correction_of_ref)
             WHERE correction_of_ref IS NOT NULL;
-
             CREATE INDEX IF NOT EXISTS external_signal_observation_expiry
             ON external_signal_observation_state (effective_expires_at);
-
             CREATE INDEX IF NOT EXISTS external_signal_observation_retention
             ON external_signal_observation_state (normalized_delete_at);
-
             CREATE INDEX IF NOT EXISTS external_signal_embedding_jobs_due
             ON external_signal_embedding_jobs (next_attempt_at);
-
             CREATE INDEX IF NOT EXISTS external_perception_sources_due
             ON external_perception_source_state (is_configured, next_refresh_at);
             """
         )
-
     def _register_source_policy(
         self,
         policy: SourcePolicyRevision,
@@ -339,13 +293,11 @@ class SQLiteWorldPerceptionHub:
             """,
             (policy.policy_revision, policy_json, _iso_utc(registered_at)),
         )
-
     async def advance_once(self, *, observed_at: datetime) -> PerceptionAdvanceResult:
         async with self._advance_lock:
             result = await self._advance_once(observed_at=observed_at)
             self._record_storage_sample(observed_at=observed_at)
             return result
-
     def _record_storage_sample(
         self,
         *,
@@ -381,7 +333,6 @@ class SQLiteWorldPerceptionHub:
                 """,
                 (_iso_utc(observed_at - timedelta(hours=48)),),
             )
-
     async def _advance_once(self, *, observed_at: datetime) -> PerceptionAdvanceResult:
         if observed_at.tzinfo is None or observed_at.utcoffset() is None:
             raise ValueError("World Perception advance time must be timezone-aware")
@@ -464,7 +415,6 @@ class SQLiteWorldPerceptionHub:
             next_wake_at=self._next_wake_at(),
             more_due=False,
         )
-
     def _has_due_work(self, observed_at: datetime) -> bool:
         return bool(
             self._due_sources(observed_at)
@@ -474,7 +424,6 @@ class SQLiteWorldPerceptionHub:
             )
             or self._due_embedding_jobs(observed_at)
         )
-
     def _delete_expired_raw_evidence(self, observed_at: datetime) -> None:
         with self._database_write_lock, self._lock:
             self._connection.execute("BEGIN IMMEDIATE")
@@ -499,7 +448,6 @@ class SQLiteWorldPerceptionHub:
             except Exception:
                 self._connection.execute("ROLLBACK")
                 raise
-
     def _delete_expired_search_index(self, observed_at: datetime) -> None:
         with self._database_write_lock, self._lock:
             self._connection.execute("BEGIN IMMEDIATE")
@@ -519,7 +467,6 @@ class SQLiteWorldPerceptionHub:
             except Exception:
                 self._connection.execute("ROLLBACK")
                 raise
-
     def _delete_revision_index(self, signal_revision_ref: str) -> None:
         self._connection.execute(
             "DELETE FROM external_signal_fts WHERE signal_revision_ref = ?",
@@ -537,7 +484,6 @@ class SQLiteWorldPerceptionHub:
             "DELETE FROM external_signal_search_documents WHERE signal_revision_ref = ?",
             (signal_revision_ref,),
         )
-
     def _delete_expired_normalized_signals(self, observed_at: datetime) -> None:
         with self._database_write_lock, self._lock:
             self._connection.execute("BEGIN IMMEDIATE")
@@ -596,7 +542,6 @@ class SQLiteWorldPerceptionHub:
             except Exception:
                 self._connection.execute("ROLLBACK")
                 raise
-
     def _due_sources(self, observed_at: datetime) -> tuple[str, ...]:
         with self._lock:
             rows = self._connection.execute(
@@ -613,7 +558,6 @@ class SQLiteWorldPerceptionHub:
             if row["next_refresh_at"] is None
             or observed_at >= _parse_datetime(str(row["next_refresh_at"]))
         )
-
     def _due_embedding_jobs(self, observed_at: datetime) -> tuple[str, ...]:
         if self._embedding is None:
             return ()
@@ -628,7 +572,6 @@ class SQLiteWorldPerceptionHub:
                 (_iso_utc(observed_at),),
             ).fetchall()
         return tuple(str(row["signal_revision_ref"]) for row in rows)
-
     def _source_cursor(self, source_id: str) -> SourceCursor | None:
         with self._lock:
             row = self._connection.execute(
@@ -640,7 +583,6 @@ class SQLiteWorldPerceptionHub:
             ).fetchone()
         value = row["cursor_value"] if row is not None else None
         return SourceCursor(opaque_value=str(value)) if value is not None else None
-
     def _record_page(
         self,
         *,
@@ -765,7 +707,6 @@ class SQLiteWorldPerceptionHub:
             except Exception:
                 self._connection.execute("ROLLBACK")
                 raise
-
     def _record_rejected_item(
         self,
         *,
@@ -792,7 +733,6 @@ class SQLiteWorldPerceptionHub:
                 _iso_utc(observed_at),
             ),
         )
-
     def _source_cursor_value_in_transaction(self, source_id: str) -> str | None:
         row = self._connection.execute(
             """
@@ -801,11 +741,9 @@ class SQLiteWorldPerceptionHub:
             (source_id,),
         ).fetchone()
         return str(row["cursor_value"]) if row is not None and row["cursor_value"] else None
-
     @staticmethod
     def _strip_bilibili_volatile_stats(summary: str) -> str:
         return re.sub(r"数据：播放[^；。]*[；。]?\s*", "", summary or "").strip()
-
     @classmethod
     def _is_equivalent_or_less_rich_bilibili_revision(
         cls,
@@ -843,7 +781,6 @@ class SQLiteWorldPerceptionHub:
         ) == cls._strip_bilibili_volatile_stats(item.licensed_summary):
             return previous
         return None
-
     def _record_item(
         self,
         *,
@@ -982,7 +919,6 @@ class SQLiteWorldPerceptionHub:
             observed_at=observed_at,
         )
         return "accepted"
-
     def _record_signal_observation(
         self,
         *,
@@ -1015,7 +951,6 @@ class SQLiteWorldPerceptionHub:
                 _iso_utc(normalized_delete_at),
             ),
         )
-
     def _index_signal_revision(
         self,
         *,
@@ -1067,7 +1002,6 @@ class SQLiteWorldPerceptionHub:
                 _iso_utc(observed_at),
             ),
         )
-
     def _reconcile_embedding_jobs(self, *, observed_at: datetime) -> None:
         if self._embedding is None:
             return
@@ -1120,7 +1054,6 @@ class SQLiteWorldPerceptionHub:
                     _iso_utc(observed_at),
                 ),
             )
-
     async def _advance_embedding_job(
         self,
         *,
@@ -1220,7 +1153,6 @@ class SQLiteWorldPerceptionHub:
             next_wake_at=self._next_wake_at(),
             more_due=self._has_due_work(observed_at),
         )
-
     def _update_embedding_health(self, *, observed_at: datetime) -> None:
         failure = self._connection.execute(
             """
@@ -1242,7 +1174,6 @@ class SQLiteWorldPerceptionHub:
                 _iso_utc(observed_at),
             ),
         )
-
     def _assign_cluster(
         self,
         *,
@@ -1304,7 +1235,6 @@ class SQLiteWorldPerceptionHub:
             """,
             (signal_id, cluster_ref, stored_basis, _iso_utc(observed_at)),
         )
-
     def _record_failure(
         self,
         *,
@@ -1342,7 +1272,6 @@ class SQLiteWorldPerceptionHub:
                     source_id,
                 ),
             )
-
     def _next_wake_at(self) -> datetime | None:
         with self._lock:
             row = self._connection.execute(
@@ -1369,7 +1298,6 @@ class SQLiteWorldPerceptionHub:
             (item for item in (acquisition_wake, attention_wake) if item is not None),
             default=None,
         )
-
     def health_snapshot(self) -> PerceptionHealthSnapshot:
         as_of = self._wall_clock()
         if as_of.tzinfo is None or as_of.utcoffset() is None:
@@ -1558,7 +1486,6 @@ class SQLiteWorldPerceptionHub:
             **({"shadow_attention": shadow_attention} if shadow_attention is not None else {}),
             warning_reasons=warning_reasons,
         )
-
     def _source_health(
         self,
         *,
@@ -1597,21 +1524,14 @@ class SQLiteWorldPerceptionHub:
             rejected_item_count=int(row["rejected_item_count"]),
             last_page_rejected_item_count=int(row["last_page_rejected_item_count"]),
         )
-
     async def aclose(self) -> None:
         async with self._advance_lock:
             with self._lock:
                 self._connection.close()
-
-
 def _parse_datetime(value: str) -> datetime:
     return datetime.fromisoformat(value)
-
-
 def _optional_datetime(value: object) -> datetime | None:
     return _parse_datetime(str(value)) if value is not None else None
-
-
 def _cluster_basis_key(item: ExternalSignalSourceItem) -> str:
     if item.canonical_url:
         parsed = urlsplit(item.canonical_url)
@@ -1627,21 +1547,15 @@ def _cluster_basis_key(item: ExternalSignalSourceItem) -> str:
         "headline-publication-day",
         {"headline": normalized_headline, "publication_day": publication_day.isoformat()},
     )
-
-
 def _file_size(path: Path) -> int:
     try:
         return path.stat().st_size
     except FileNotFoundError:
         return 0
-
-
 def _iso_utc(value: datetime) -> str:
     if value.tzinfo is None or value.utcoffset() is None:
         raise ValueError("external perception timestamps must be timezone-aware")
     return value.astimezone(UTC).isoformat()
-
-
 def _source_page_result(
     *,
     page: ExternalSignalSourcePage,
@@ -1658,6 +1572,4 @@ def _source_page_result(
     if duplicates:
         return "duplicates_only"
     return "no_new_signal"
-
-
 __all__ = ["SQLiteWorldPerceptionHub"]

@@ -1,32 +1,17 @@
-"""Recorded NPC decision occasions and weekly actor-call caps.
-
-Randomness here only decides whether an ambient wake opens a new NPC decision
-opportunity and which eligible actor hash-selects into that slot. It does not
-choose NPC behavior.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime, timedelta
 import json
-
 from .weighted_table import inject_nothing_mass, pick_weighted_token
-
 NPC_DECISION_OPPORTUNITY_REF = "npc-ecology:decision-opportunity"
 NPC_DECISION_NOTHING_REF = "nothing:npc-ecology-decision"
-# ~16% on ambient wakes → ~6–7 actor opportunities/week at ~6 wakes/day.
 NPC_DECISION_OPPORTUNITY_MASS_BP = 1_600
 NPC_WEEKLY_ACTOR_DECISION_CAP = 8
 NPC_DECISION_WINDOW_DAYS = 7
-
-
 def draw_npc_decision_occasion(
     *,
     wake_event_ref: str,
     opportunity_mass_bp: int = NPC_DECISION_OPPORTUNITY_MASS_BP,
 ) -> bool:
-    """Return whether this ambient wake opens a new NPC actor decision occasion."""
-
     if opportunity_mass_bp <= 0:
         return False
     weights = inject_nothing_mass(
@@ -42,8 +27,6 @@ def draw_npc_decision_occasion(
         },
     )
     return token == NPC_DECISION_OPPORTUNITY_REF
-
-
 def count_npc_actor_model_calls(
     *,
     projection: object,
@@ -51,8 +34,6 @@ def count_npc_actor_model_calls(
     logical_time: datetime,
     window_days: int = NPC_DECISION_WINDOW_DAYS,
 ) -> int:
-    """Count distinct NPC actor model attempts in the rolling logical-time window."""
-
     window_start = logical_time - timedelta(days=window_days)
     seen_attempt_ids: set[str] = set()
     for ref in getattr(projection, "committed_world_event_refs", ()):
@@ -82,8 +63,6 @@ def count_npc_actor_model_calls(
         if isinstance(route, dict) and route.get("reason_code") == "npc_ecology_actor":
             seen_attempt_ids.add(str(payload.get("model_call_id") or ref.event_id))
     return len(seen_attempt_ids)
-
-
 def npc_weekly_actor_cap_exceeded(
     *,
     projection: object,
@@ -101,8 +80,6 @@ def npc_weekly_actor_cap_exceeded(
         )
         >= weekly_cap
     )
-
-
 __all__ = [
     "NPC_DECISION_NOTHING_REF",
     "NPC_DECISION_OPPORTUNITY_MASS_BP",

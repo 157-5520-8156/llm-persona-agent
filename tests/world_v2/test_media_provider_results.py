@@ -1,10 +1,7 @@
 from __future__ import annotations
-
 from datetime import UTC, datetime
 from types import SimpleNamespace
-
 import pytest
-
 from companion_daemon.world_v2.media_execution_runtime import (
     MediaExecutionError,
     MediaExecutionWorker,
@@ -15,12 +12,8 @@ from companion_daemon.world_v2.media_provider_results import (
 )
 from companion_daemon.world_v2.media_v2 import media_payload_hash
 from companion_daemon.world_v2.schemas import Action, ExecutionReceipt
-
-
 NOW = datetime(2026, 7, 16, 12, 0, tzinfo=UTC)
 FINGERPRINT = "sha256:" + "a" * 64
-
-
 def _action() -> Action:
     return Action.model_construct(
         schema_version="world-v2.1",
@@ -44,8 +37,6 @@ def _action() -> Action:
         state="delivered",
         recovery_policy="effect_once",
     )
-
-
 def _result() -> MediaProviderArtifactResult:
     body = '{"image":"opaque-provider-bytes"}'
     return MediaProviderArtifactResult(
@@ -57,37 +48,25 @@ def _result() -> MediaProviderArtifactResult:
         artifact_content_type="application/vnd.world-v2.media-artifact+json",
         artifact_body=body,
     )
-
-
 class _Runtime:
     def __init__(self) -> None:
         self.calls: list[tuple[object, ...]] = []
-
     def record_rendered_artifact(self, **kwargs):
         self.calls.append(("artifact", kwargs))
-
     def record_render_failure(self, **kwargs):
         self.calls.append(("failed", kwargs))
-
-
 class _Ledger:
     def __init__(self, projection) -> None:
         self._projection = projection
-
     def project(self):
         return self._projection
-
-
 class _Transport:
     def __init__(self, result) -> None:
         self.result = result
         self.calls: list[tuple[str, str, str]] = []
-
     async def lookup_execution_result(self, *, action_id, idempotency_key, request_fingerprint):
         self.calls.append((action_id, idempotency_key, request_fingerprint))
         return self.result
-
-
 @pytest.mark.asyncio
 async def test_worker_only_materializes_provider_bytes_bound_to_terminal_receipt() -> None:
     action = _action()
@@ -116,13 +95,10 @@ async def test_worker_only_materializes_provider_bytes_bound_to_terminal_receipt
     runtime = _Runtime()
     transport = _Transport(result)
     worker = MediaExecutionWorker(runtime=runtime, ledger=_Ledger(projection), transport=transport)
-
     assert await worker.drain_once(logical_time=NOW) == "artifact_recorded"
     assert transport.calls == [(action.action_id, action.idempotency_key, FINGERPRINT)]
     assert runtime.calls[0][0] == "artifact"
     assert runtime.calls[0][1]["artifact_payload"].body == result.artifact_body
-
-
 @pytest.mark.asyncio
 async def test_worker_rejects_result_not_bound_to_terminal_receipt_hash() -> None:
     action = _action()
@@ -146,11 +122,8 @@ async def test_worker_rejects_result_not_bound_to_terminal_receipt_hash() -> Non
         actions=(action,), media_artifacts=(), media_inspections=(), execution_receipts=(receipt,)
     )
     worker = MediaExecutionWorker(runtime=_Runtime(), ledger=_Ledger(projection), transport=_Transport(result))
-
     with pytest.raises(MediaExecutionError, match="terminal receipt hash"):
         await worker.drain_once(logical_time=NOW)
-
-
 @pytest.mark.asyncio
 async def test_worker_closes_a_terminal_repair_failure_without_a_second_provider_call() -> None:
     action = _action().model_copy(update={"kind": "media_repair", "state": "failed"})
@@ -160,7 +133,6 @@ async def test_worker_closes_a_terminal_repair_failure_without_a_second_provider
     runtime = _Runtime()
     transport = _Transport(_result())
     worker = MediaExecutionWorker(runtime=runtime, ledger=_Ledger(projection), transport=transport)
-
     assert await worker.drain_once(logical_time=NOW) == "render_failed"
     assert transport.calls == []
     assert runtime.calls == [

@@ -1,24 +1,8 @@
-"""Closed proposal grammar for every production ``Deliberation`` lane.
-
-``DecisionProposal`` is deliberately a broad, inert interchange envelope.  It
-must not, however, become a broad *production* mutation grammar merely because
-one model adapter can serialize it.  This module is the composition-level
-allow-list: every LLM-backed lane names the one specialized compiler/manifest
-chain that may consume its proposal.  All other registered typed changes stay
-inert and are rejected before a ``ProposalAudit`` can make them reachable.
-
-Mechanical workflows (Fact draft, ActivityPlan, Media continuation and
-reply-later) do not use ``DecisionProposal`` and are intentionally absent.
-"""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Callable, Literal, Mapping
-
 from .expression_episode import ExpressionEpisodeDiagnostics
-
 from .affect_acceptance_manifest import AffectAcceptanceManifest
 from .affect_acceptance_runtime import AffectAcceptanceRuntime
 from .affect_proposal_compiler import AffectProposalCompiler
@@ -42,7 +26,6 @@ from .interaction_bid_proposal_compiler import InteractionBidProposalCompiler
 from .media_thread_acceptance_manifest import MediaDeliveryThreadAcceptanceManifest
 from .media_thread_acceptance_runtime import MediaDeliveryThreadAcceptanceRuntime
 from .media_thread_proposal_compiler import MediaDeliveryThreadProposalCompiler
-
 from .world_life_intent_contract import WorldLifeIntentOrigin
 from .world_life_intent_runtime import derive_world_life_plan, validate_world_life_plan_event
 from .chat_life_intent_contract import ChatLifeIntentOrigin
@@ -59,8 +42,6 @@ from .unified_inbound_decision import (
     UnifiedInboundDecisionError,
     inspect_unified_inbound_decision,
 )
-
-
 ProductionProposalLaneId = Literal[
     "chat_reply",
     "interaction_appraisal",
@@ -73,20 +54,12 @@ ProductionProposalLaneId = Literal[
     "interaction_bid",
     "proactive",
 ]
-
-
 class ProductionProposalGrammarError(ValueError):
-    """A model output is structurally valid but unreachable in production."""
-
     def __init__(self, code: str) -> None:
         self.code = f"production_proposal_grammar.{code}"
         super().__init__(self.code)
-
-
 @dataclass(frozen=True, slots=True)
 class SpecializedProposalCapability:
-    """One concrete accepted-effect lane, including its reverse-check seam."""
-
     change_kind: str
     transition: str
     compiler_ref: str
@@ -94,39 +67,26 @@ class SpecializedProposalCapability:
     reverse_verifier_ref: str
     allows_actions: bool = False
     action_kinds: frozenset[str] = frozenset()
-
-
 @dataclass(frozen=True, slots=True)
 class SpecializedAuthoritySeam:
-    """Resolved implementation objects for one accepted proposal capability."""
-
     compiler: Callable[..., object] | type
     manifest: type
     reverse_verifier: Callable[..., object]
-
-
 @dataclass(frozen=True, slots=True)
 class ProductionProposalGrammar:
-    """Small immutable allow-list applied before an audit is persisted."""
-
     lane_id: ProductionProposalLaneId
     capabilities: tuple[SpecializedProposalCapability, ...]
     allows_no_change_decision: bool
     allows_minimal_reply: bool = False
-
     def validate(self, proposal: ProposalInput) -> None:
         if isinstance(proposal, MinimalProposal):
             if not self.allows_minimal_reply:
                 raise ProductionProposalGrammarError("minimal_proposal_not_reachable")
-            # MinimalProposal's own validator already fixes this to one
-            # expression reply/followup.  Keep this assertion here so a future
-            # envelope expansion cannot silently escape the chat manifest.
             if any(intent.kind not in {"reply", "followup"} for intent in proposal.action_intents):
                 raise ProductionProposalGrammarError("minimal_action_not_reachable")
             return
         if not isinstance(proposal, DecisionProposal):
             raise ProductionProposalGrammarError("proposal_kind_not_reachable")
-
         if not proposal.proposed_changes:
             if not self.allows_no_change_decision or proposal.action_intents:
                 raise ProductionProposalGrammarError("no_change_not_reachable")
@@ -147,7 +107,6 @@ class ProductionProposalGrammar:
             return
         if len(proposal.proposed_changes) != 1:
             raise ProductionProposalGrammarError("change_count_not_reachable")
-
         change = proposal.proposed_changes[0]
         capability = next(
             (
@@ -170,23 +129,11 @@ class ProductionProposalGrammar:
                 raise ProductionProposalGrammarError("action_not_reachable")
         elif proposal.action_intents:
             raise ProductionProposalGrammarError("action_not_reachable")
-
     def _validate_chat_reply(self, proposal: DecisionProposal) -> None:
-        """Close the unified inbound result to its three installed authorities.
-
-        CharacterInterior authors one result for an inbound opportunity.  The
-        envelope may therefore contain the visible ExpressionPlan together
-        with the same-call Appraisal and its optional, exactly-bound Affect.
-        This is not generic multi-change authority: each change must still be
-        consumed by its specialized compiler/manifest/runtime seam below the
-        audit, and every Action must be caused by the sole expression change.
-        """
-
         try:
             shape = inspect_unified_inbound_decision(proposal)
         except UnifiedInboundDecisionError as exc:
             raise ProductionProposalGrammarError(f"chat_{exc.code}") from exc
-
         if shape.expression is None:
             return
         expression_capability = next(
@@ -208,10 +155,7 @@ class ProductionProposalGrammar:
             for intent in proposal.action_intents
         ):
             raise ProductionProposalGrammarError("action_not_reachable")
-
     def _validate_interaction_appraisal(self, proposal: DecisionProposal) -> None:
-        """Close appraisal lanes to appraisal plus optional bound affect/relationship."""
-
         allows_relationship_signal = any(
             item.change_kind == "relationship_signal" and item.transition == "suggest"
             for item in self.capabilities
@@ -237,7 +181,6 @@ class ProductionProposalGrammar:
                 relationship_signals.append(change)
             else:
                 raise ProductionProposalGrammarError("interaction_change_not_reachable")
-
         if len(appraisals) != 1:
             raise ProductionProposalGrammarError("interaction_appraisal_count_invalid")
         if len(affects) > 1:
@@ -246,28 +189,20 @@ class ProductionProposalGrammar:
             raise ProductionProposalGrammarError("interaction_relationship_signal_count_invalid")
         if proposal.action_intents:
             raise ProductionProposalGrammarError("action_not_reachable")
-
         if not affects:
             if proposal.affect_decision != "no_change":
                 raise ProductionProposalGrammarError("interaction_affect_decision_invalid")
             return
-
         if proposal.affect_decision != "propose":
             raise ProductionProposalGrammarError("interaction_affect_decision_invalid")
         appraisal_refs = affects[0].payload.value().get("appraisal_change_refs")
         if appraisal_refs != [appraisals[0].change_id]:
             raise ProductionProposalGrammarError("interaction_affect_appraisal_binding_invalid")
-
     def _validate_proactive(self, proposal: DecisionProposal) -> None:
-        """Allow proactive expression with optional same-turn appraisal/affect."""
-
         try:
             shape = inspect_unified_inbound_decision(proposal)
         except UnifiedInboundDecisionError as exc:
             raise ProductionProposalGrammarError(f"proactive_{exc.code}") from exc
-        # Same hitchhike as inbound slim: us_deltas / we_are land as
-        # relationship_signal / relationship_commitment. interaction_act still
-        # needs his current message, so it stays inbound-only.
         if shape.interaction_act is not None:
             raise ProductionProposalGrammarError("proactive_interaction_act_not_reachable")
         if shape.expression is None:
@@ -293,8 +228,6 @@ class ProductionProposalGrammar:
             for intent in proposal.action_intents
         ):
             raise ProductionProposalGrammarError("action_not_reachable")
-
-
 _EXPRESSION = SpecializedProposalCapability(
     change_kind="expression_plan_transition",
     transition="accept",
@@ -302,10 +235,6 @@ _EXPRESSION = SpecializedProposalCapability(
     manifest_ref="expression-plan-manifest.1",
     reverse_verifier_ref="expression-plan-acceptance.1",
     allows_actions=True,
-    # Do not infer reachability from the deliberation matrix or from a
-    # platform adapter's low-level request type.  This closes only the action
-    # kinds whose payload, acceptance, concrete transport and recovery are
-    # installed in the current production composition.
     action_kinds=production_expression_action_kinds(),
 )
 _APPRAISAL = SpecializedProposalCapability(
@@ -357,26 +286,21 @@ _MEDIA_DELIVERY_THREAD_UPDATE = SpecializedProposalCapability(
     manifest_ref="media-delivery-thread-acceptance-manifest.1",
     reverse_verifier_ref="media-delivery-thread-acceptance-runtime.1",
 )
-
-
 _LIFE_INTENT = SpecializedProposalCapability(
     change_kind="life_intent", transition="plan",
     compiler_ref="chat-life-intent-compiler.1", manifest_ref="chat-life-intent-origin.1",
     reverse_verifier_ref="chat-life-intent-reverse-verifier.1",
 )
-
 _WORLD_LIFE_INTENT = SpecializedProposalCapability(
     change_kind="world_life_intent", transition="plan",
     compiler_ref="world-life-intent-compiler.1", manifest_ref="world-life-intent-origin.1",
     reverse_verifier_ref="world-life-intent-reverse-verifier.1",
 )
-
 _PLAN_RESPONSES = tuple(SpecializedProposalCapability(
     change_kind="world_plan_response",transition=operation,
     compiler_ref="role-plan-response-compiler.1",manifest_ref="role-plan-response.1",
     reverse_verifier_ref="role-plan-response-reverse-verifier.1")
     for operation in ("continue","revise","end"))
-
 _SPECIALIZED_AUTHORITY_SEAMS: Mapping[tuple[str, str, str], SpecializedAuthoritySeam] = (
     MappingProxyType(
         {
@@ -460,7 +384,6 @@ _SPECIALIZED_AUTHORITY_SEAMS: Mapping[tuple[str, str, str], SpecializedAuthority
         }
     )
 )
-
 _EXPECTED_PRODUCTION_PROPOSAL_GRAMMARS: Mapping[
     ProductionProposalLaneId, ProductionProposalGrammar
 ] = MappingProxyType(
@@ -481,8 +404,6 @@ _EXPECTED_PRODUCTION_PROPOSAL_GRAMMARS: Mapping[
             capabilities=(_APPRAISAL, _AFFECT, _WORLD_LIFE_INTENT),
             allows_no_change_decision=True,
         ),
-        # Silence / disruption share settled-world discipline: appraisal plus
-        # optional character-chosen lasting Affect bound to that appraisal.
         "silence_appraisal": ProductionProposalGrammar(
             lane_id="silence_appraisal",
             capabilities=(_APPRAISAL, _AFFECT, _RELATIONSHIP_SIGNAL),
@@ -506,11 +427,6 @@ _EXPECTED_PRODUCTION_PROPOSAL_GRAMMARS: Mapping[
         ),
         "interaction_bid": ProductionProposalGrammar(
             lane_id="interaction_bid",
-            # A delivered artifact can lead to exactly one bounded private
-            # continuation: a bid, a durable follow-up thread, or no change.
-            # Both mutations have independent compiler/manifest/recorder
-            # chains; sharing this deliberation trigger never grants a
-            # generic Thread authority.
             capabilities=(
                 _INTERACTION_BID,
                 _MEDIA_DELIVERY_THREAD,
@@ -538,19 +454,8 @@ _EXPECTED_PRODUCTION_PROPOSAL_GRAMMARS: Mapping[
         ),
     }
 )
-# A public read-only view is useful to architecture tests and diagnostics, but
-# production construction uses the private immutable catalogue below.
 PRODUCTION_PROPOSAL_GRAMMARS = _EXPECTED_PRODUCTION_PROPOSAL_GRAMMARS
-
-
 def assert_production_proposal_grammar_coverage() -> None:
-    """Executable gate for the closed grammar catalogue.
-
-    The check deliberately validates descriptors in addition to kind/transition
-    membership.  A new reachable change therefore needs a named compiler,
-    accepted-manifest and reverse verifier rather than merely a parser entry.
-    """
-
     assert_external_capability_catalog_coverage()
     if PRODUCTION_PROPOSAL_GRAMMARS is not _EXPECTED_PRODUCTION_PROPOSAL_GRAMMARS:
         raise RuntimeError("production proposal grammar public view was replaced")
@@ -599,13 +504,9 @@ def assert_production_proposal_grammar_coverage() -> None:
                 raise RuntimeError("production proposal grammar action capability is incomplete")
         if grammar.allows_minimal_reply and lane_id != "chat_reply":
             raise RuntimeError("minimal reply is only reachable in chat")
-
-
 _PROACTIVE_EXPRESSION_ACTION_KINDS: frozenset[str] = frozenset(
     {"proactive_message", "followup", "sticker", "typing"}
 )
-
-
 def production_proposal_grammar(
     lane_id: ProductionProposalLaneId,
     *,
@@ -643,8 +544,6 @@ def production_proposal_grammar(
         ),
         allows_minimal_reply=grammar.allows_minimal_reply,
     )
-
-
 def compose_production_deliberation(
     *,
     lane_id: ProductionProposalLaneId,
@@ -658,32 +557,17 @@ def compose_production_deliberation(
     expression_episode_diagnostics: ExpressionEpisodeDiagnostics | None = None,
     visible_source_review_required: bool = False,
 ):
-    """Create the only Deliberation shape permitted by production composition.
-
-    The local import intentionally keeps the generic deliberation module free
-    of a production-composition dependency while ensuring call sites cannot
-    forget the grammar argument.
-    """
-
     from .deliberation import Deliberation
-
     if expression_episode_mode not in {"off", "shadow", "stream"}:
         raise ValueError(
             "production expression episode mode must be off, shadow, or stream"
         )
-
     return Deliberation(
         router=router,  # type: ignore[arg-type]
         main_model=main_model,  # type: ignore[arg-type]
         quick_recovery=quick_recovery,  # type: ignore[arg-type]
         main_timeout_seconds=main_timeout_seconds,
         quick_timeout_seconds=quick_timeout_seconds,
-        # CharacterInterior owns same-author correction and every production
-        # business trigger owns later retry.  The second port may carry the
-        # inbound port itself, but only so a configured speculative hedge can
-        # occupy that slot; generic Deliberation's recovery-author lane stays
-        # disabled and its `recover` fallback role is still never installed by
-        # this composition.
         technical_recovery_enabled=False,
         expression_episode_mode=expression_episode_mode,
         expression_episode_diagnostics=expression_episode_diagnostics,
@@ -698,12 +582,8 @@ def compose_production_deliberation(
         proposal_grammar=production_proposal_grammar(
             lane_id, expression_action_kinds=expression_action_kinds
         ),
-        # Retained only as inert generic-Deliberation configuration; no
-        # production recovery author is installed above.
         recovery_mode="proposal_grammar",
     )
-
-
 __all__ = [
     "PRODUCTION_PROPOSAL_GRAMMARS",
     "ProductionProposalGrammar",

@@ -1,20 +1,10 @@
-"""Source-bound categorical compute hints derived from a trusted Context Capsule."""
-
 from __future__ import annotations
-
 import json
 from typing import Literal, Self
-
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-
 from .context_capsule import ContextCapsule, TrustedContextCapsuleHandle
-
-
 class RouteHints(BaseModel):
-    """No content, secret, reply instruction, or behaviour preference crosses this seam."""
-
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
-
     source: Literal["none", "trusted_capsule"] = "none"
     source_capsule_id: str | None = Field(
         default=None, pattern=r"^[0-9a-f]{64}$"
@@ -24,14 +14,11 @@ class RouteHints(BaseModel):
     conflict_complexity: Literal["ordinary", "complex"] = "ordinary"
     continuity: Literal["transient", "persistent"] = "transient"
     derivation_version: Literal["route-hints.1"] = "route-hints.1"
-
     @model_validator(mode="after")
     def source_binding_is_complete(self) -> Self:
         if (self.source == "trusted_capsule") != (self.source_capsule_id is not None):
             raise ValueError("route hints require a complete capsule source binding")
         return self
-
-
 _AMBIGUOUS = frozenset({"uncertainty", "misunderstanding", "user_confused"})
 _AMBIGUOUS_USER_AFFECT = frozenset({"confused", "uncertain"})
 _NEGATIVE = frozenset(
@@ -49,16 +36,7 @@ _NEGATIVE = frozenset(
     }
 )
 _SEVERITY_ORDER = {"ordinary": 0, "moderate": 1, "high": 2, "acute": 3}
-
-
 def derive_route_hints(capsule_handle: TrustedContextCapsuleHandle) -> RouteHints:
-    """Compress trusted typed slices to compute-only categories.
-
-    The caller passes the compiler-issued capsule, not arbitrary message text.  Only exact
-    typed appraisal and advisory coordinates are inspected; all prose and private values are
-    discarded before the router sees the result.
-    """
-
     if type(capsule_handle) is not TrustedContextCapsuleHandle:
         raise ValueError("route hints require a trusted compiler-issued Context Capsule handle")
     capsule = ContextCapsule.model_validate(
@@ -67,7 +45,6 @@ def derive_route_hints(capsule_handle: TrustedContextCapsuleHandle) -> RouteHint
     meanings: set[str] = set()
     severity = "ordinary"
     negative_appraisals = 0
-
     for item in capsule.appraisals.items:
         value = json.loads(item.payload_json)
         hypotheses = value.get("hypotheses", ())
@@ -88,7 +65,6 @@ def derive_route_hints(capsule_handle: TrustedContextCapsuleHandle) -> RouteHint
                 ):
                     severity = candidate_severity
         negative_appraisals += appraisal_is_negative
-
     for item in capsule.advisories.items:
         value = json.loads(item.payload_json)
         kind = value.get("kind")
@@ -115,7 +91,6 @@ def derive_route_hints(capsule_handle: TrustedContextCapsuleHandle) -> RouteHint
                 if kind == "appraisal.severity" and label in _SEVERITY_ORDER:
                     if _SEVERITY_ORDER[label] > _SEVERITY_ORDER[severity]:
                         severity = label
-
     persistent = bool(capsule.open_threads.items) or bool(capsule.appraisals.items)
     negative_meanings = meanings & _NEGATIVE
     complex_conflict = negative_appraisals >= 2 or len(negative_meanings) >= 2
@@ -127,6 +102,4 @@ def derive_route_hints(capsule_handle: TrustedContextCapsuleHandle) -> RouteHint
         conflict_complexity="complex" if complex_conflict else "ordinary",
         continuity="persistent" if persistent else "transient",
     )
-
-
 __all__ = ["RouteHints", "derive_route_hints"]

@@ -1,14 +1,10 @@
 from __future__ import annotations
-
 from datetime import UTC, datetime, timedelta
 import hashlib
 import json
 import sqlite3
-
 import pytest
-
 from legacy_migration_support import read_head_state_json, strip_v16_state_fields
-
 from companion_daemon.world_v2.event_identity import domain_idempotency_key
 from companion_daemon.world_v2.fact_events import FactChangedPayload, fact_mutation_hash
 from companion_daemon.world_v2.fact_memory_candidate_lifecycle import (
@@ -74,12 +70,8 @@ from companion_daemon.world_v2.schemas import (
 )
 from companion_daemon.world_v2.reducers import ReducerState
 from companion_daemon.world_v2.sqlite_ledger import SQLiteWorldLedger
-
-
 NOW = datetime(2026, 7, 15, 15, 0, tzinfo=UTC)
 WORLD = "world-memory-authority"
-
-
 def canonical_hash(value) -> str:
     return hashlib.sha256(json.dumps(
         value.model_dump(mode="json"),
@@ -87,8 +79,6 @@ def canonical_hash(value) -> str:
         sort_keys=True,
         separators=(",", ":"),
     ).encode()).hexdigest()
-
-
 def fact_authority(
     *,
     revision: int = 1,
@@ -172,8 +162,6 @@ def fact_authority(
         logical_time=fact.updated_at,
     )
     return fact, transition, committed
-
-
 def binding(
     fact: FactProjection,
     transition: FactTransitionProjection,
@@ -188,8 +176,6 @@ def binding(
         authority_payload_hash=committed.payload_hash,
         source_values_hash=canonical_hash(transition.values_after),
     )
-
-
 def hardened_experience_authority() -> tuple[
     ExperienceProjection,
     ExperienceTransitionProjection,
@@ -256,8 +242,6 @@ def hardened_experience_authority() -> tuple[
         source_values_hash=canonical_hash(values),
     )
     return experience, transition, committed, source
-
-
 def thread_authority(*, terminal: bool) -> tuple[
     ThreadProjection,
     ThreadTransitionProjection,
@@ -335,8 +319,6 @@ def thread_authority(*, terminal: bool) -> tuple[
         source_values_hash=canonical_hash(values),
     )
     return thread, transition, committed, source
-
-
 def salience(**updates) -> MemorySalienceVector:
     raw = {
         "autobiographical_relevance_bp": 6000,
@@ -351,8 +333,6 @@ def salience(**updates) -> MemorySalienceVector:
     }
     raw.update(updates)
     return MemorySalienceVector(**raw)
-
-
 def candidate(
     source: MemorySourceBinding,
     *,
@@ -423,8 +403,6 @@ def candidate(
         opened_at=opened_at,
         updated_at=updated_at,
     )
-
-
 def mutation(
     after: MemoryCandidateProjection,
     *,
@@ -484,8 +462,6 @@ def mutation(
     }
     raw["accepted_change_hash"] = memory_candidate_mutation_hash(raw)
     return MemoryCandidateChangedPayload.model_validate(raw)
-
-
 def event(
     event_id: str,
     event_type: str,
@@ -511,8 +487,6 @@ def event(
         or f"identity:{event_id}",
         payload=payload,
     )
-
-
 def memory_proposal(value: MemoryCandidateChangedPayload) -> MemoryCandidateProposalProjection:
     event_type = {
         "open": "MemoryCandidateOpened",
@@ -544,8 +518,6 @@ def memory_proposal(value: MemoryCandidateChangedPayload) -> MemoryCandidateProp
             ),
         ),
     )
-
-
 def acceptance(value: MemoryCandidateChangedPayload, *, status: str = "accepted") -> dict[str, object]:
     return {
         "acceptance_id": value.acceptance_id,
@@ -555,8 +527,6 @@ def acceptance(value: MemoryCandidateChangedPayload, *, status: str = "accepted"
         "accepted_change_id": value.change_id if status == "accepted" else None,
         "accepted_change_hash": value.accepted_change_hash if status == "accepted" else None,
     }
-
-
 def record_memory_proposal(ledger: WorldLedger, value: MemoryCandidateChangedPayload) -> None:
     projected = ledger.project()
     proposal = memory_proposal(value)
@@ -565,8 +535,6 @@ def record_memory_proposal(ledger: WorldLedger, value: MemoryCandidateChangedPay
         expected_world_revision=projected.world_revision,
         expected_deliberation_revision=projected.deliberation_revision,
     )
-
-
 def record_memory_accept_mutate(ledger: WorldLedger, value: MemoryCandidateChangedPayload) -> None:
     record_memory_proposal(ledger, value)
     projected = ledger.project()
@@ -583,8 +551,6 @@ def record_memory_accept_mutate(ledger: WorldLedger, value: MemoryCandidateChang
         expected_world_revision=projected.world_revision,
         expected_deliberation_revision=projected.deliberation_revision,
     )
-
-
 def record_privacy_message(ledger: WorldLedger | SQLiteWorldLedger) -> EvidenceRef:
     payload = {
         "schema_version": "world-v2.1",
@@ -636,8 +602,6 @@ def record_privacy_message(ledger: WorldLedger | SQLiteWorldLedger) -> EvidenceR
         source_world_revision=retained.world_revision,
         immutable_hash=retained.event_payload_hash,
     )
-
-
 def initialized_ledger_with_fact(
     ledger: WorldLedger | SQLiteWorldLedger | None = None,
 ) -> tuple[WorldLedger | SQLiteWorldLedger, MemorySourceBinding]:
@@ -750,8 +714,6 @@ def initialized_ledger_with_fact(
         if item.event_id == fact_value.origin.accepted_event_ref
     )
     return ledger, binding(projected.facts[0], projected.fact_transitions[0], committed)
-
-
 def reduce(
     candidates,
     history,
@@ -785,8 +747,6 @@ def reduce(
         thread_history=thread_history,
         committed_events=committed,
     )
-
-
 def test_memory_open_is_source_bound_and_zero_cascade() -> None:
     fact, transition, committed = fact_authority()
     source = binding(fact, transition, committed)
@@ -799,8 +759,6 @@ def test_memory_open_is_source_bound_and_zero_cascade() -> None:
     assert len(history) == 1
     assert history[0].operation == "open"
     assert history[0].values_after.source_bindings == (source,)
-
-
 def test_reducer_state_rejects_orphan_and_discontinuous_memory_lineage() -> None:
     fact, transition, committed = fact_authority()
     source = binding(fact, transition, committed)
@@ -831,8 +789,6 @@ def test_reducer_state_rejects_orphan_and_discontinuous_memory_lineage() -> None
                 history[0].model_copy(update={"entity_revision": 2}),
             ),
         )
-
-
 def test_summary_cannot_be_substituted_for_source_evidence() -> None:
     fact, transition, committed = fact_authority()
     source = binding(fact, transition, committed)
@@ -848,8 +804,6 @@ def test_summary_cannot_be_substituted_for_source_evidence() -> None:
     raw["accepted_change_hash"] = memory_candidate_mutation_hash(raw)
     with pytest.raises(ValueError, match="derived only from source bindings"):
         MemoryCandidateChangedPayload.model_validate(raw)
-
-
 def test_same_source_cluster_cannot_reopen_with_different_summary_after_rejection() -> None:
     fact, transition, committed = fact_authority()
     source = binding(fact, transition, committed)
@@ -871,8 +825,6 @@ def test_same_source_cluster_cannot_reopen_with_different_summary_after_rejectio
             (terminal,), (), mutation(duplicate, operation="open"),
             facts=(fact,), fact_history=(transition,), committed=(committed,),
         )
-
-
 def test_pending_and_stale_candidates_are_suppressed_without_state_write() -> None:
     fact1, transition1, committed1 = fact_authority()
     source = binding(fact1, transition1, committed1)
@@ -884,7 +836,6 @@ def test_pending_and_stale_candidates_are_suppressed_without_state_write() -> No
     )
     assert decisions[0].eligible is False
     assert decisions[0].suppression_reasons == ("not_active",)
-
     active = candidate(
         source, revision=2, status="active", reviewed_at=NOW,
         accepted_event_ref="event:memory:accepted",
@@ -901,8 +852,6 @@ def test_pending_and_stale_candidates_are_suppressed_without_state_write() -> No
     assert decisions[0].stale_source_ids == (fact1.fact_id,)
     assert decisions[0].review_required is True
     assert active.values.status == "active"
-
-
 def test_active_correction_replaces_stale_source_without_reinforcement() -> None:
     fact1, transition1, committed1 = fact_authority()
     source1 = binding(fact1, transition1, committed1)
@@ -936,8 +885,6 @@ def test_active_correction_replaces_stale_source_without_reinforcement() -> None
     )
     assert heads[0].values.reinforcement_count == 0
     assert history[0].revise_kind == "correct"
-
-
 def test_active_correction_preserves_other_current_reinforcement_sources() -> None:
     fact1, transition1, committed1 = fact_authority()
     source1 = binding(fact1, transition1, committed1)
@@ -969,7 +916,6 @@ def test_active_correction_preserves_other_current_reinforcement_sources() -> No
         privacy_ceiling=fact2.values.privacy_class,
         logical_time=NOW + timedelta(minutes=1),
     )
-
     assert corrected.values.source_bindings == (source2, thread_source)
     heads, history = reduce(
         (active,),
@@ -988,8 +934,6 @@ def test_active_correction_preserves_other_current_reinforcement_sources() -> No
     )
     assert heads == (corrected,)
     assert history[0].revise_kind == "correct"
-
-
 def test_source_retirement_preserves_independently_current_memory_authority() -> None:
     fact1, transition1, committed1 = fact_authority()
     source1 = binding(fact1, transition1, committed1)
@@ -1014,7 +958,6 @@ def test_source_retirement_preserves_independently_current_memory_authority() ->
         remaining=(thread_source,),
         logical_time=NOW + timedelta(minutes=1),
     )
-
     assert retired.values.source_bindings == (thread_source,)
     assert retired.values.consumed_source_authority_ids == (
         active.values.consumed_source_authority_ids
@@ -1037,8 +980,6 @@ def test_source_retirement_preserves_independently_current_memory_authority() ->
     )
     assert heads == (retired,)
     assert history[-1].operation == "revise"
-
-
 def test_reinforcement_strength_cannot_be_arbitrarily_reported() -> None:
     fact1, transition1, committed1 = fact_authority()
     source1 = binding(fact1, transition1, committed1)
@@ -1084,8 +1025,6 @@ def test_reinforcement_strength_cannot_be_arbitrarily_reported() -> None:
             facts=(fact1, fact2), fact_history=(transition1, transition2),
             committed=(committed1, committed2),
         )
-
-
 def test_reinforcement_rejects_exact_source_replay_and_authority_alias() -> None:
     fact, transition, committed = fact_authority()
     source = binding(fact, transition, committed)
@@ -1109,7 +1048,6 @@ def test_reinforcement_rejects_exact_source_replay_and_authority_alias() -> None
             updated_at=NOW + timedelta(minutes=1),
             sources=(source, source),
         )
-
     alias = source.model_copy(update={"source_id": "fact:authority-alias"})
     with pytest.raises(ValueError, match="authority events must not be aliased"):
         candidate(
@@ -1129,8 +1067,6 @@ def test_reinforcement_rejects_exact_source_replay_and_authority_alias() -> None
             ),
             cluster_lineage=active.source_cluster_lineage,
         )
-
-
 def test_deliberative_forget_does_not_fabricate_clock_authority() -> None:
     fact, transition, committed = fact_authority()
     source = binding(fact, transition, committed)
@@ -1160,8 +1096,6 @@ def test_deliberative_forget_does_not_fabricate_clock_authority() -> None:
     )
     assert heads[0].values.status == "forgotten"
     assert history[0].forget_reason == "low_future_utility"
-
-
 def test_clock_forget_requires_latest_exact_clock_at_or_after_frozen_due() -> None:
     fact, transition, committed = fact_authority()
     source = binding(fact, transition, committed)
@@ -1207,7 +1141,6 @@ def test_clock_forget_requires_latest_exact_clock_at_or_after_frozen_due() -> No
             fact_history=(transition,),
             committed=(committed, early_clock),
         )
-
     due_clock = early_clock.model_copy(
         update={"event_id": "clock:due", "payload_hash": "3" * 64, "logical_time": due}
     )
@@ -1226,8 +1159,6 @@ def test_clock_forget_requires_latest_exact_clock_at_or_after_frozen_due() -> No
         committed=(committed, due_clock),
     )
     assert heads[0].values.status == "forgotten"
-
-
 def test_compression_forget_rejects_self_and_requires_covering_active_target() -> None:
     fact1, transition1, committed1 = fact_authority()
     source1 = binding(fact1, transition1, committed1)
@@ -1270,7 +1201,6 @@ def test_compression_forget_rejects_self_and_requires_covering_active_target() -
         updated_at=NOW + timedelta(minutes=1),
         accepted_event_ref="event:memory:compressed",
     )
-
     def compression_authority(candidate_value: MemoryCandidateProjection) -> MemoryCompressionForgetAuthority:
         return MemoryCompressionForgetAuthority(
             target_candidate_id=candidate_value.candidate_id,
@@ -1279,7 +1209,6 @@ def test_compression_forget_rejects_self_and_requires_covering_active_target() -
             target_world_revision=target_event.world_revision,
             target_payload_hash=target_event.payload_hash,
         )
-
     with pytest.raises(ValueError, match="compression target"):
         reduce(
             (active, target),
@@ -1330,8 +1259,6 @@ def test_compression_forget_rejects_self_and_requires_covering_active_target() -
         committed=(committed1, committed2, target_event),
     )
     assert heads[0].values.status == "forgotten"
-
-
 def test_correction_cannot_drop_current_source_but_may_drop_stale_source() -> None:
     fact1, transition1, committed1 = fact_authority()
     source1 = binding(fact1, transition1, committed1)
@@ -1369,7 +1296,6 @@ def test_correction_cannot_drop_current_source_but_may_drop_stale_source() -> No
             fact_history=(transition1, transition2),
             committed=(committed1, committed2),
         )
-
     fact1_new, transition1_new, committed1_new = fact_authority(
         revision=2, event_ref="event:fact:2", value_hash="f" * 64
     )
@@ -1382,8 +1308,6 @@ def test_correction_cannot_drop_current_source_but_may_drop_stale_source() -> No
         committed=(committed1, committed1_new, committed2),
     )
     assert heads[0].values.source_bindings == (source2,)
-
-
 def test_withheld_memory_is_never_returned_by_ordinary_selector() -> None:
     fact, transition, committed = fact_authority(privacy="withhold")
     source = binding(fact, transition, committed)
@@ -1408,8 +1332,6 @@ def test_withheld_memory_is_never_returned_by_ordinary_selector() -> None:
     )[0]
     assert decision.eligible is False
     assert decision.suppression_reasons == ("privacy_ceiling",)
-
-
 def test_retrieval_accepts_only_exact_hardened_experience_authority() -> None:
     experience, transition, committed, source = hardened_experience_authority()
     active = candidate(
@@ -1419,7 +1341,6 @@ def test_retrieval_accepts_only_exact_hardened_experience_authority() -> None:
         reviewed_at=NOW,
         accepted_event_ref="event:memory:accepted-experience",
     )
-
     def decision_for(current, candidate_value=active):
         return evaluate_memory_retrieval(
             (candidate_value,),
@@ -1432,7 +1353,6 @@ def test_retrieval_accepts_only_exact_hardened_experience_authority() -> None:
             committed_events=(committed,),
             viewer_privacy_ceiling="private",
         )[0]
-
     assert decision_for(experience).eligible is True
     legacy = LegacyExperienceProjection(
         experience_id=experience.experience_id,
@@ -1456,7 +1376,6 @@ def test_retrieval_accepts_only_exact_hardened_experience_authority() -> None:
     legacy_decision = decision_for(legacy)
     assert legacy_decision.eligible is False
     assert legacy_decision.suppression_reasons == ("stale_source",)
-
     wrong_hash_source = source.model_copy(update={"source_values_hash": "0" * 64})
     wrong_hash = candidate(
         wrong_hash_source,
@@ -1466,8 +1385,6 @@ def test_retrieval_accepts_only_exact_hardened_experience_authority() -> None:
         accepted_event_ref="event:memory:wrong-experience-hash",
     )
     assert decision_for(experience, wrong_hash).eligible is False
-
-
 def test_retrieval_accepts_only_exact_current_terminal_thread() -> None:
     open_thread, open_transition, open_event, open_source = thread_authority(terminal=False)
     open_memory = candidate(
@@ -1490,7 +1407,6 @@ def test_retrieval_accepts_only_exact_current_terminal_thread() -> None:
     )[0]
     assert open_decision.eligible is False
     assert open_decision.suppression_reasons == ("stale_source",)
-
     terminal, terminal_transition, terminal_event, terminal_source = thread_authority(
         terminal=True
     )
@@ -1535,8 +1451,6 @@ def test_retrieval_accepts_only_exact_current_terminal_thread() -> None:
         viewer_privacy_ceiling="private",
     )[0]
     assert wrong_revision.eligible is False
-
-
 def test_privacy_forget_binds_exact_message_actor_content_and_target() -> None:
     ledger, source = initialized_ledger_with_fact()
     opened = candidate(source)
@@ -1577,7 +1491,6 @@ def test_privacy_forget_binds_exact_message_actor_content_and_target() -> None:
         reviewed_at=NOW,
         forgotten_at=NOW,
     )
-
     def authority(
         *, subject: str = "user:primary", content_hash: str = "d" * 64,
         target: str = active.candidate_id,
@@ -1596,7 +1509,6 @@ def test_privacy_forget_binds_exact_message_actor_content_and_target() -> None:
                 decision_content_hash=content_hash,
             ),
         )
-
     for forged in (
         authority(subject="user:attacker"),
         authority(content_hash="e" * 64),
@@ -1611,7 +1523,6 @@ def test_privacy_forget_binds_exact_message_actor_content_and_target() -> None:
         )
         with pytest.raises(ValueError, match="principal message scope|targets another candidate"):
             record_memory_proposal(ledger, forged_payload)
-
     valid = mutation(
         forgotten,
         operation="forget",
@@ -1621,8 +1532,6 @@ def test_privacy_forget_binds_exact_message_actor_content_and_target() -> None:
     )
     record_memory_accept_mutate(ledger, valid)
     assert ledger.project().memory_candidates[0].values.status == "forgotten"
-
-
 def test_ledger_memory_open_accept_is_typed_and_zero_cascade() -> None:
     ledger, source = initialized_ledger_with_fact()
     baseline = ledger.project()
@@ -1650,7 +1559,6 @@ def test_ledger_memory_open_accept_is_typed_and_zero_cascade() -> None:
         "commitments",
     ):
         assert getattr(after_open, field) == getattr(baseline, field)
-
     accepted = candidate(
         source,
         revision=2,
@@ -1673,8 +1581,6 @@ def test_ledger_memory_open_accept_is_typed_and_zero_cascade() -> None:
         "open",
         "accept",
     )
-
-
 def test_ledger_memory_mutation_rejects_rejected_and_nonadjacent_acceptance() -> None:
     ledger, source = initialized_ledger_with_fact()
     opened = candidate(source)
@@ -1703,7 +1609,6 @@ def test_ledger_memory_mutation_rejects_rejected_and_nonadjacent_acceptance() ->
             expected_world_revision=projected.world_revision,
             expected_deliberation_revision=projected.deliberation_revision,
         )
-
     ledger, source = initialized_ledger_with_fact()
     opened = candidate(source)
     value = mutation(
@@ -1727,8 +1632,6 @@ def test_ledger_memory_mutation_rejects_rejected_and_nonadjacent_acceptance() ->
             expected_world_revision=projected.world_revision,
             expected_deliberation_revision=projected.deliberation_revision,
         )
-
-
 def test_sqlite_migrates_nonempty_v13_head_to_v14_and_rebuilds(tmp_path) -> None:
     path = tmp_path / "memory-v13.sqlite3"
     ledger = SQLiteWorldLedger(path=path, world_id=WORLD)
@@ -1736,7 +1639,6 @@ def test_sqlite_migrates_nonempty_v13_head_to_v14_and_rebuilds(tmp_path) -> None
     before = ledger.project()
     assert before.facts
     ledger.close()
-
     with sqlite3.connect(path) as connection:
         row = connection.execute(
             "SELECT world_revision FROM world_v2_heads WHERE world_id = ?",
@@ -1778,7 +1680,6 @@ def test_sqlite_migrates_nonempty_v13_head_to_v14_and_rebuilds(tmp_path) -> None
                 WORLD,
             ),
         )
-
     migrated = SQLiteWorldLedger(path=path, world_id=WORLD)
     projected = migrated.project()
     assert projected.reducer_bundle_version == "world-v2-reducers.56"

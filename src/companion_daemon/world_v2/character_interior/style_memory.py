@@ -1,13 +1,4 @@
-"""Incremental style-habit & jargon sidecar memory (MaiBot-inspired, non-authoritative).
-
-Learns clean conversational habits (filtering AI-slop patterns) and recurring
-counterpart jargon from settled dialogue turns into a rebuildable SQLite
-sidecar.  Retrieved items enter ``context_window`` strictly as advisory texture;
-they never constrain role agency or fabricate World facts.
-"""
-
 from __future__ import annotations
-
 from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -19,13 +10,10 @@ import re
 import sqlite3
 import threading
 from typing import Iterable, Mapping, Sequence
-
-
 _MAX_HABITS = 200
 _MAX_JARGON = 200
 _DEFAULT_MAX_ANCHORS = 3
 _DEFAULT_MAX_JARGON = 5
-
 _SLOP_PATTERN = re.compile(
     r"(?:不是.{0,28}而是|(?:^|[，,。！!？?\s])不是(?:说|指|因为|由于|故意|想要|刻意)"
     r"|之所以|综上所述|总而言之|值得一提的是|不可否认|不仅如此|话虽如此|换句话说)"
@@ -83,7 +71,6 @@ _JARGON_FILLER_SUBSTR = (
     "到时候",
     "没关系",
 )
-
 _JARGON_STOPWORDS = frozenset(
     {
         "今天",
@@ -195,19 +182,11 @@ _JARGON_STOPWORDS = frozenset(
         "熬夜",
     }
 )
-
-
 @dataclass(frozen=True)
 class StyleMemoryAnchors:
-    """Retrieved advisory style anchors and recurring counterpart jargon."""
-
     spoken_style_anchors: tuple[dict[str, str], ...] = ()
     recent_jargon: tuple[dict[str, object], ...] = ()
-
-
 def is_clean_style_habit(text: str) -> bool:
-    """Return True only for short, natural habits free of AI-slop, theater tags, or meta tokens."""
-
     cleaned = text.strip()
     if len(cleaned) < 2 or len(cleaned) > 28:
         return False
@@ -219,11 +198,7 @@ def is_clean_style_habit(text: str) -> bool:
     ):
         return False
     return bool(re.search(r"[\u4e00-\u9fffA-Za-z0-9]", cleaned))
-
-
 def extract_expression_habits(text: str, *, limit: int = 2) -> tuple[str, ...]:
-    """Extract up to ``limit`` clean conversational habits from delivered prose."""
-
     normalized = re.sub(r"\s+", " ", str(text or "")).strip()
     if not normalized or _META_PATTERN.search(normalized):
         return ()
@@ -244,11 +219,7 @@ def extract_expression_habits(text: str, *, limit: int = 2) -> tuple[str, ...]:
             if len(candidates) >= limit:
                 break
     return tuple(candidates)
-
-
 def _is_valid_jargon_term(term: str) -> bool:
-    """Return True only for clean slang/abbreviations, rejecting broken CJK slices."""
-
     cleaned = str(term or "").strip()
     if not cleaned:
         return False
@@ -263,18 +234,13 @@ def _is_valid_jargon_term(term: str) -> bool:
     if cleaned in _JARGON_STOPWORDS or len(set(cleaned)) == 1:
         return False
     return not any(filler in cleaned for filler in _JARGON_FILLER_SUBSTR)
-
-
 def extract_jargon_candidates(text: str) -> tuple[tuple[str, str], ...]:
-    """Extract recurring slang, mixed abbreviations, and salient CJK phrases."""
-
     normalized = re.sub(r"\s+", " ", str(text or "")).strip()
     if not normalized or _META_PATTERN.search(normalized):
         return ()
     context_gloss = normalized[:60]
     found: list[str] = []
     seen: set[str] = set()
-
     for token in _MIXED_TOKEN_RE.findall(normalized):
         low = token.lower()
         if low in {"http", "https", "json", "null", "true", "false"}:
@@ -282,14 +248,12 @@ def extract_jargon_candidates(text: str) -> tuple[tuple[str, str], ...]:
         if low not in seen:
             seen.add(low)
             found.append(token)
-
     def _push_cjk(term: str) -> None:
         if not _is_valid_jargon_term(term):
             return
         if term not in seen:
             seen.add(term)
             found.append(term)
-
     cjk_source = re.sub(
         r"([\u4e00-\u9fff]{2,})[加和跟与或配](?=[A-Za-z0-9])",
         r"\1 ",
@@ -300,26 +264,16 @@ def extract_jargon_candidates(text: str) -> tuple[tuple[str, str], ...]:
             term = chunk.strip()
             _push_cjk(term)
     return tuple((term, context_gloss) for term in found)
-
-
 def _normalize_similarity_text(text: str) -> str:
     return re.sub(r"[\s，,。！？!?、~\"'“”‘’（）()]+", "", str(text or "").lower())
-
-
 def compute_bigram_tf(text: str) -> Counter[str]:
-    """Character-bigram counts (unigram fallback only for 1-char strings)."""
-
     compact = _normalize_similarity_text(text)
     if not compact:
         return Counter()
     if len(compact) == 1:
         return Counter(compact)
     return Counter(compact[i : i + 2] for i in range(len(compact) - 1))
-
-
 def sparse_cosine_similarity(a: Counter[str], b: Counter[str]) -> float:
-    """Cosine similarity between two sparse frequency mappings."""
-
     if not a or not b:
         return 0.0
     if len(a) > len(b):
@@ -332,11 +286,7 @@ def sparse_cosine_similarity(a: Counter[str], b: Counter[str]) -> float:
     if norm_a <= 0 or norm_b <= 0:
         return 0.0
     return float(dot / (norm_a * norm_b))
-
-
 def dense_cosine_similarity(a: Sequence[float], b: Sequence[float]) -> float:
-    """Cosine similarity between two equal-length dense vectors."""
-
     if not a or len(a) != len(b):
         return 0.0
     dot = sum(float(x) * float(y) for x, y in zip(a, b, strict=True))
@@ -347,8 +297,6 @@ def dense_cosine_similarity(a: Sequence[float], b: Sequence[float]) -> float:
     if norm_a <= 0.0 or norm_b <= 0.0:
         return 0.0
     return float(dot / (norm_a * norm_b))
-
-
 def _resolve_sidecar_path(path: Path | str | None) -> str:
     if path is None or str(path) == ":memory:":
         return ":memory:"
@@ -356,11 +304,7 @@ def _resolve_sidecar_path(path: Path | str | None) -> str:
     if candidate.name.endswith(".style_memory.sqlite"):
         return str(candidate)
     return str(candidate) + ".style_memory.sqlite"
-
-
 class SQLiteStyleMemoryStore:
-    """Rebuildable SQLite sidecar storing learned expression habits and jargon."""
-
     def __init__(
         self,
         *,
@@ -386,7 +330,6 @@ class SQLiteStyleMemoryStore:
                 self._connection.execute("PRAGMA journal_mode=WAL")
                 self._connection.execute("PRAGMA synchronous=NORMAL")
             self._init_schema()
-
     def _init_schema(self) -> None:
         self._connection.executescript(
             """
@@ -415,14 +358,12 @@ class SQLiteStyleMemoryStore:
             );
             """
         )
-
     def close(self) -> None:
         with self._lock:
             if self._closed:
                 return
             self._closed = True
             self._connection.close()
-
     def _safe_embed_one(self, text: str) -> tuple[float, ...] | None:
         embed_fn = getattr(self._semantic_embedding, "embed", None)
         cleaned = str(text or "").strip()
@@ -438,7 +379,6 @@ class SQLiteStyleMemoryStore:
         if not isinstance(vec, Sequence) or not vec:
             return None
         return tuple(float(v) for v in vec)
-
     def record_delivered_turn(
         self,
         *,
@@ -448,8 +388,6 @@ class SQLiteStyleMemoryStore:
         turn_key: str | None = None,
         occurred_at: str | None = None,
     ) -> int:
-        """Ingest one settled turn into expression habits and jargon tables."""
-
         with self._lock:
             if self._closed:
                 return 0
@@ -464,7 +402,6 @@ class SQLiteStyleMemoryStore:
                 )
                 if cur.rowcount == 0:
                     return 0
-
             recorded = 0
             sit_clean = re.sub(r"\s+", " ", str(situation_text or "")).strip()[:120]
             habits: list[str] = []
@@ -488,7 +425,6 @@ class SQLiteStyleMemoryStore:
                         (self._world_id, sit_clean, habit, emb_json, now_iso),
                     )
                     recorded += 1
-
             for source_text in (*counterpart_texts, *companion_texts):
                 for term, gloss in extract_jargon_candidates(str(source_text)):
                     self._connection.execute(
@@ -503,10 +439,8 @@ class SQLiteStyleMemoryStore:
                         """,
                         (self._world_id, term, gloss, now_iso),
                     )
-
             self._prune_excess_locked()
             return recorded
-
     def _prune_excess_locked(self) -> None:
         self._connection.execute(
             """
@@ -534,15 +468,12 @@ class SQLiteStyleMemoryStore:
             """,
             (self._world_id, self._world_id, _MAX_JARGON),
         )
-
     def sync_from_dialogue(
         self,
         dialogue_rows: object,
         *,
         situation_label: str = "",
     ) -> int:
-        """Idempotently ingest settled turns from a ``recent_dialogue`` payload."""
-
         rows = (
             dialogue_rows
             if isinstance(dialogue_rows, list)
@@ -590,7 +521,6 @@ class SQLiteStyleMemoryStore:
                     occurred_at=occurred_at,
                 )
         return total
-
     def retrieve_anchors(
         self,
         *,
@@ -599,8 +529,6 @@ class SQLiteStyleMemoryStore:
         max_jargon: int = _DEFAULT_MAX_JARGON,
         exclude_habits: Sequence[str] = (),
     ) -> StyleMemoryAnchors:
-        """Retrieve top-k situation-matched spoken habits and recurring jargon."""
-
         with self._lock:
             if self._closed:
                 return StyleMemoryAnchors()
@@ -624,7 +552,6 @@ class SQLiteStyleMemoryStore:
                 """,
                 (self._world_id, max(20, max_jargon * 4)),
             ).fetchall()
-
         exclude_set: set[str] = set()
         for raw_item in exclude_habits:
             cleaned = re.sub(r"\s+", " ", str(raw_item or "")).strip()
@@ -633,11 +560,9 @@ class SQLiteStyleMemoryStore:
             exclude_set.add(cleaned)
             exclude_set.add(cleaned.strip(" ，,。！？!?、~\"'“”‘’"))
             exclude_set.update(extract_expression_habits(cleaned, limit=8))
-
         query_clean = str(query_text or "").strip()
         query_bigram = compute_bigram_tf(query_clean)
         query_vec = self._safe_embed_one(query_clean) if habit_rows else None
-
         scored_habits: list[tuple[float, str, str]] = []
         for idx, (sit_text, habit_text, hit_count, emb_json) in enumerate(habit_rows):
             if not is_clean_style_habit(habit_text):
@@ -669,10 +594,8 @@ class SQLiteStyleMemoryStore:
                 continue
             else:
                 sim = 0.0
-            # Mild recency + repetition prior breaks ties without surfacing unrelated turns.
             score = sim + 0.02 * min(int(hit_count), 5) - 0.0005 * idx
             scored_habits.append((score, str(sit_text), str(habit_text)))
-
         scored_habits.sort(key=lambda item: item[0], reverse=True)
         selected_habits_list: list[dict[str, str]] = []
         seen_situations: set[str] = set()
@@ -686,7 +609,6 @@ class SQLiteStyleMemoryStore:
             if len(selected_habits_list) >= limit_habits:
                 break
         selected_habits = tuple(selected_habits_list)
-
         query_lower = query_clean.lower()
         scored_jargon: list[tuple[float, str, str, int]] = []
         for term, gloss, hit_count in jargon_rows:
@@ -700,7 +622,6 @@ class SQLiteStyleMemoryStore:
             {"term": term, "context": gloss, "count": count}
             for _s, term, gloss, count in scored_jargon[: max(0, max_jargon)]
         )
-
         return StyleMemoryAnchors(
             spoken_style_anchors=selected_habits,
             recent_jargon=selected_jargon,

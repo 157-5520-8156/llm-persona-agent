@@ -1,7 +1,4 @@
-"""Deterministic internal and viewer-specific projections for World v2."""
-
 from __future__ import annotations
-
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -10,7 +7,6 @@ import hmac
 import json
 import secrets
 from typing import Protocol
-
 from .ledger import LedgerPort
 from .proposal_audit_schemas import ModelResultAuditProjection, ProposalAuditProjection
 from .acceptance_manifest import AcceptanceManifestRefV2
@@ -35,8 +31,6 @@ from .schemas import (
     ProjectionSystemHealth,
     WorldProjection,
 )
-
-
 @dataclass(frozen=True, slots=True)
 class ProjectionLimits:
     pending_actions: int = 128
@@ -52,7 +46,6 @@ class ProjectionLimits:
     appraisals: int = 128
     affect_episodes: int = 128
     relationship_boundaries: int = 128
-
     def __post_init__(self) -> None:
         if any(
             limit <= 0
@@ -73,8 +66,6 @@ class ProjectionLimits:
             )
         ):
             raise ValueError("projection limits must be positive")
-
-
 @dataclass(frozen=True, slots=True)
 class ProjectionGrant:
     world_id: str
@@ -84,7 +75,6 @@ class ProjectionGrant:
     redaction_policy: str
     action_targets: frozenset[str] = frozenset()
     grant_revision: int = 1
-
     def __post_init__(self) -> None:
         if not self.world_id or not self.viewer_id:
             raise ValueError("projection grant identity must not be empty")
@@ -124,34 +114,23 @@ class ProjectionGrant:
                 raise ValueError("platform action-status grant requires target scope")
         elif self.action_targets:
             raise ValueError("only platform grants may declare action target scope")
-
-
 @dataclass(frozen=True, slots=True)
 class AuthorizedProjection:
     world_id: str
     permissions: frozenset[str]
     action_targets: frozenset[str]
     grant_revision: int
-
-
 @dataclass(frozen=True, slots=True)
 class AuthenticatedProjectionPrincipal:
     principal_id: str
     world_id: str
     authentication_context: str
-
     def __post_init__(self) -> None:
         if not self.principal_id or not self.world_id or not self.authentication_context:
             raise ValueError("authenticated projection principal must be complete")
-
-
 class ProjectionPrincipalVerifier(Protocol):
     def authenticate(self, credential: object) -> AuthenticatedProjectionPrincipal: ...
-
-
 class ProjectionAuthority:
-    """Verify short-lived projection capabilities; it does not authenticate ingress."""
-
     def __init__(
         self,
         *,
@@ -178,7 +157,6 @@ class ProjectionAuthority:
         self._key_version = key_version
         self._clock = clock or (lambda: datetime.now(UTC))
         self._capability_ttl = capability_ttl
-
     def _bind_authenticated(
         self,
         request: ProjectionRequest,
@@ -207,7 +185,6 @@ class ProjectionAuthority:
             }
         )
         return stamped.model_copy(update={"authority_token": self._token(stamped, grant)})
-
     def authorize(self, request: ProjectionRequest) -> AuthorizedProjection:
         grant = self._matching_grant(request)
         self._validate_scope(request, grant)
@@ -227,7 +204,6 @@ class ProjectionAuthority:
             action_targets=grant.action_targets,
             grant_revision=grant.grant_revision,
         )
-
     def _matching_grant(self, request: ProjectionRequest) -> ProjectionGrant:
         grant = self._grants.get((request.world_id, request.viewer_id))
         if grant is None:
@@ -238,12 +214,10 @@ class ProjectionAuthority:
         ):
             raise PermissionError("projection principal grant does not match request")
         return grant
-
     @staticmethod
     def _validate_scope(request: ProjectionRequest, grant: ProjectionGrant) -> None:
         if not request.permissions <= grant.permissions:
             raise PermissionError("projection request exceeds principal permissions")
-
     def _token(self, request: ProjectionRequest, grant: ProjectionGrant) -> str:
         intent = {
             "schema_version": request.schema_version,
@@ -269,11 +243,7 @@ class ProjectionAuthority:
         }
         encoded = json.dumps(intent, sort_keys=True, separators=(",", ":")).encode("utf-8")
         return hmac.new(self._signing_key, encoded, hashlib.sha256).hexdigest()
-
-
 class ProjectionCapabilityIssuer:
-    """Trusted-ingress component; never pass it to Runtime or viewer code."""
-
     def __init__(
         self,
         *,
@@ -282,22 +252,15 @@ class ProjectionCapabilityIssuer:
     ) -> None:
         self._authority = authority
         self._principal_verifier = principal_verifier
-
     def bind(self, request: ProjectionRequest, *, credential: object) -> ProjectionRequest:
         principal = self._principal_verifier.authenticate(credential)
         return self._authority._bind_authenticated(request, principal)
-
-
 class InternalAuthorityReader:
-    """Exact and paginated authority reads for Acceptance and recovery."""
-
     def __init__(self, *, ledger: LedgerPort) -> None:
         self._ledger = ledger
-
     def current_cursor(self, *, world_id: str) -> ProjectionCursor:
         projection = self._current(world_id=world_id)
         return self._cursor(projection)
-
     def model_result_audit_by_ref(
         self,
         *,
@@ -320,7 +283,6 @@ class InternalAuthorityReader:
             ),
             None,
         )
-
     def proposal_audit_by_id(
         self,
         *,
@@ -339,7 +301,6 @@ class InternalAuthorityReader:
             (audit for audit in projection.proposal_audits if audit.proposal_id == proposal_id),
             None,
         )
-
     def acceptance_manifest_by_id(
         self,
         *,
@@ -358,7 +319,6 @@ class InternalAuthorityReader:
             ),
             None,
         )
-
     def action_by_id(
         self,
         *,
@@ -373,7 +333,6 @@ class InternalAuthorityReader:
             (action for action in projection.actions if action.action_id == action_id),
             None,
         )
-
     def budget_account_by_id(
         self,
         *,
@@ -388,7 +347,6 @@ class InternalAuthorityReader:
             (account for account in projection.budget_accounts if account.account_id == account_id),
             None,
         )
-
     def budget_reservation_by_id(
         self,
         *,
@@ -407,7 +365,6 @@ class InternalAuthorityReader:
             ),
             None,
         )
-
     def external_observation_by_result_id(
         self,
         *,
@@ -426,7 +383,6 @@ class InternalAuthorityReader:
             ),
             None,
         )
-
     def execution_receipt_by_id(
         self,
         *,
@@ -445,7 +401,6 @@ class InternalAuthorityReader:
             ),
             None,
         )
-
     def pending_action_page(
         self,
         *,
@@ -479,19 +434,15 @@ class InternalAuthorityReader:
             next_after_action_id=None if complete or not actions else actions[-1].action_id,
             complete=complete,
         )
-
     def _current(self, *, world_id: str) -> LedgerProjection:
         self._validate_world(world_id)
         return self._ledger.project()
-
     def _at(self, *, world_id: str, cursor: ProjectionCursor) -> LedgerProjection:
         self._validate_world(world_id)
         return self._ledger.project_at(cursor)
-
     def _validate_world(self, world_id: str) -> None:
         if world_id != self._ledger.world_id:
             raise ValueError("authority query belongs to another world")
-
     @staticmethod
     def _cursor(projection: LedgerProjection) -> ProjectionCursor:
         return ProjectionCursor(
@@ -499,11 +450,7 @@ class InternalAuthorityReader:
             deliberation_revision=projection.deliberation_revision,
             ledger_sequence=projection.ledger_sequence,
         )
-
-
 class ProjectionCompiler:
-    """Apply viewer ceilings and bounded read policies behind one interface."""
-
     def __init__(
         self,
         *,
@@ -512,14 +459,10 @@ class ProjectionCompiler:
     ) -> None:
         self._authority = authority or ProjectionAuthority()
         self._limits = limits or ProjectionLimits()
-
     def authorize(self, request: ProjectionRequest) -> AuthorizedProjection:
-        """Authorize before any ledger read, especially historical replay."""
-
         if request.include_debug_refs and "projection:debug_refs" not in request.permissions:
             raise PermissionError("debug refs require explicit requested permission")
         return self._authority.authorize(request)
-
     def compile(
         self,
         projection: LedgerProjection,
@@ -548,7 +491,6 @@ class ProjectionCompiler:
             total=len(visible_actions), returned=len(bounded_actions)
         )
         pending = tuple(self._action_view(action, mode=action_mode) for action in bounded_actions)
-
         diagnostics = (
             request.viewer_kind == "dashboard_operator" and "projection:diagnostics" in permissions
         )
@@ -568,13 +510,11 @@ class ProjectionCompiler:
                 ordering_policy="ledger-sequence-v1",
                 retention_policy_version="world-v2-retention.1",
             )
-
         slice_windows = ()
         if action_mode is not None:
             slice_windows = (*slice_windows, action_window)
         if debug_window is not None:
             slice_windows = (*slice_windows, debug_window)
-
         view = self._view(
             request=request,
             permissions=permissions,
@@ -626,7 +566,6 @@ class ProjectionCompiler:
             logical_time=projection.logical_time,
             view=view,
         )
-
     @staticmethod
     def _action_mode(viewer: str, permissions: frozenset[str]) -> str | None:
         if viewer == "platform_adapter" and "projection:actions:status" in permissions:
@@ -634,7 +573,6 @@ class ProjectionCompiler:
         if viewer == "dashboard_operator" and "projection:actions:diagnostic" in permissions:
             return "diagnostic"
         return None
-
     @staticmethod
     def _visible_actions(
         *,
@@ -649,7 +587,6 @@ class ProjectionCompiler:
         if viewer_kind == "platform_adapter":
             actions = tuple(action for action in actions if action.target in action_targets)
         return actions
-
     @staticmethod
     def _action_window(*, total: int, returned: int) -> ProjectionSliceWindow:
         return ProjectionSliceWindow(
@@ -660,7 +597,6 @@ class ProjectionCompiler:
             ordering_policy="authorization-ledger-order-v1",
             retention_policy_version="world-v2-retention.1",
         )
-
     @staticmethod
     def _view(
         *,
@@ -697,7 +633,6 @@ class ProjectionCompiler:
                 NamedCount(name=name, count=count) for name, count in sorted(counts.items())
             )
         )
-
     @staticmethod
     def _action_view(
         action, *, mode: str | None
@@ -716,7 +651,6 @@ class ProjectionCompiler:
         if mode == "status":
             return PlatformActionStatusProjection(**shared, target=action.target)
         raise ValueError("action projection mode is not visible")
-
     @staticmethod
     def _health(projection: LedgerProjection, *, diagnostics: bool) -> ProjectionSystemHealth:
         if not diagnostics:

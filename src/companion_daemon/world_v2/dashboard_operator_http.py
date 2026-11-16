@@ -1,42 +1,26 @@
-"""Typed daemon Adapter for the QQ owner's private Dashboard snapshot."""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 from datetime import date
 import ipaddress
 from typing import Protocol
 from urllib.parse import urlsplit
-
 import httpx
-
 from .dashboard_home_snapshot import DashboardHomeSnapshot
-
-
 _SNAPSHOT_PATH = "/internal/world-v2/dashboard/operator-snapshot"
-
-
 class DashboardHomeSourceError(RuntimeError):
-    """Stable, secret-free failure returned by the remote owner Adapter."""
-
     def __init__(self, code: str) -> None:
         self.code = code
         super().__init__(f"dashboard owner source failed: {code}")
-
-
 @dataclass(frozen=True, slots=True)
 class DashboardHomeFetchResult:
     snapshot: DashboardHomeSnapshot | None
     etag: str
     not_modified: bool
-
     def __post_init__(self) -> None:
         if not self.etag:
             raise ValueError("dashboard owner response requires an ETag")
         if self.not_modified != (self.snapshot is None):
             raise ValueError("dashboard owner response state is inconsistent")
-
-
 class DashboardHomeSource(Protocol):
     async def fetch(
         self,
@@ -45,11 +29,7 @@ class DashboardHomeSource(Protocol):
         week: date | None = None,
         page: int | None = None,
     ) -> DashboardHomeFetchResult: ...
-
-
 class QQDashboardHomeHttpAdapter:
-    """Read one fixed QQ-owner route without inheriting ambient proxy state."""
-
     def __init__(
         self,
         *,
@@ -70,7 +50,6 @@ class QQDashboardHomeHttpAdapter:
         self._timeout_seconds = timeout_seconds
         self._max_response_bytes = max_response_bytes
         self._transport = transport
-
     async def fetch(
         self,
         *,
@@ -126,7 +105,6 @@ class QQDashboardHomeHttpAdapter:
                         body.extend(chunk)
         except httpx.TransportError as exc:
             raise DashboardHomeSourceError("owner_unreachable") from exc
-
         try:
             snapshot = DashboardHomeSnapshot.model_validate_json(
                 bytes(body),
@@ -142,8 +120,6 @@ class QQDashboardHomeHttpAdapter:
             etag=etag,
             not_modified=False,
         )
-
-
 def _snapshot_url(base_url: str) -> str:
     parsed = urlsplit(base_url)
     if parsed.scheme not in {"http", "https"} or parsed.hostname is None:
@@ -155,8 +131,6 @@ def _snapshot_url(base_url: str) -> str:
     if not _is_loopback(parsed.hostname):
         raise ValueError("QQ dashboard owner URL must be loopback")
     return base_url.rstrip("/") + _SNAPSHOT_PATH
-
-
 def _is_loopback(hostname: str) -> bool:
     if hostname.lower() == "localhost":
         return True
@@ -164,8 +138,6 @@ def _is_loopback(hostname: str) -> bool:
         return ipaddress.ip_address(hostname).is_loopback
     except ValueError:
         return False
-
-
 __all__ = [
     "DashboardHomeFetchResult",
     "DashboardHomeSource",

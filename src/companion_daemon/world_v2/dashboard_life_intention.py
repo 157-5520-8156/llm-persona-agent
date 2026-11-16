@@ -1,30 +1,17 @@
-"""Read an accepted role intention at the owner's captured ledger prefix.
-
-This display reader grants no activity or source authority. Domain validators
-re-prove the original role choice; only its text and closed source kind leave
-this module. It never projects a newer head or searches nearby events.
-"""
-
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
-
 from .life_events import ActivityPlannedPayload
 from .projection_lookup import lookup_first
 from .schemas import LedgerProjection, PlanStateProjection, WorldEvent, validate_plan_authority_state
-
-
 @dataclass(frozen=True)
 class DashboardLifeIntention:
     intention: str
     source_kind: Literal["chat", "world", "day_open", "role_revision"]
     selected_at: datetime
-
-
 def read_dashboard_life_intention(
     *, ledger, projection: LedgerProjection, plan: PlanStateProjection,
 ) -> DashboardLifeIntention | None:
-    """Return only a verified original intention; missing proof stays absent."""
     if (
         not isinstance(plan, PlanStateProjection)
         or plan.privacy_class == "withhold"
@@ -48,7 +35,6 @@ def read_dashboard_life_intention(
         except (ValueError,TypeError,KeyError):
             return None
         return None
-
     families = (
         ("chat", "chat_intent_origin", derive_chat_life_plan, validate_chat_life_plan_event),
         ("world", "world_intent_origin", derive_world_life_plan, validate_world_life_plan_event),
@@ -78,8 +64,6 @@ def read_dashboard_life_intention(
                 return None
             payload = ActivityPlannedPayload.model_validate_json(created.payload_json)
             validate(state=projection, event=created, payload=payload)
-            # The lifecycle may change status and transition time, never the
-            # meaning, participants or place of the original accepted Plan.
             if any(getattr(payload.plan, name) != getattr(plan, name) for name in (
                 "plan_id", "activity_id", "activity_kind", "owner_actor_ref",
                 "location_ref", "participant_refs", "privacy_class", "scheduled_window",
@@ -112,8 +96,6 @@ def read_dashboard_life_intention(
         except (ValueError, TypeError, KeyError):
             return None
     return None
-
-
 def _event_at(ledger, projection, event_ref, event_type) -> WorldEvent | None:
     reference = lookup_first(
         projection.committed_world_event_refs, "event_id", event_ref
@@ -122,8 +104,6 @@ def _event_at(ledger, projection, event_ref, event_type) -> WorldEvent | None:
     if reference is None or located is None:
         return None
     event, commit = located
-    # Revalidate the complete event instead of treating a returned hash alone
-    # as proof of the body the reader is about to inspect.
     event = WorldEvent.model_validate_json(event.model_dump_json())
     if (
         event.event_id != event_ref

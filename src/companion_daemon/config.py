@@ -3,25 +3,12 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Literal
-
 from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
-
-
 DEFAULT_CIVITAI_KREA2_TEMPLATE_PATH = (
     Path(__file__).resolve().parents[2] / "configs" / "civitai-krea2-celia-realism-template.json"
 )
-
-
 def _macos_launchctl_env(name: str) -> str | None:
-    """Read a GUI-session variable when the daemon was launched from macOS.
-
-    Desktop applications inherit LaunchServices rather than the interactive
-    shell environment.  This fallback makes a user-owned ``ARK_API_KEY``
-    available to a local daemon without logging or persisting its value.
-    A normal process environment value still wins through Pydantic's alias.
-    """
-
     if sys.platform != "darwin":
         return None
     try:
@@ -36,15 +23,9 @@ def _macos_launchctl_env(name: str) -> str | None:
         return None
     value = result.stdout.strip()
     return value or None
-
-
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
-
     deepseek_api_key: str | None = Field(default=None, alias="DEEPSEEK_API_KEY")
-    # Clones, scripts and companion-sim must use this key instead of the live
-    # recharge balance.  Non-production ledger paths refuse DEEPSEEK_API_KEY when
-    # this is unset (see spend_account.resolve_deepseek_api_key).
     deepseek_debug_api_key: str | None = Field(default=None, alias="DEEPSEEK_DEBUG_API_KEY")
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_model: str = "deepseek-v4-flash"
@@ -92,10 +73,6 @@ class Settings(BaseSettings):
     world_v2_background_tokens_7d: int = Field(
         default=500_000_000, gt=0, alias='WORLD_V2_BACKGROUND_TOKENS_7D'
     )
-    # Historical reply/expression/thinking selectors described separate role
-    # authors but have no production consumer after the CharacterInterior
-    # cutover. Keep them only as rejected inputs so a stale deployment cannot
-    # appear configured while silently running a different topology.
     removed_deepseek_reply_model: str | None = Field(
         default=None, alias="DEEPSEEK_REPLY_MODEL", exclude=True, repr=False
     )
@@ -124,8 +101,6 @@ class Settings(BaseSettings):
         default="deepseek-v4-flash", alias="DEEPSEEK_CHARACTER_THINKING_MODEL"
     )
     deepseek_character_thinking_enabled: bool = Field(
-        # This is a second compute route for the same CharacterInterior author,
-        # never an independent Appraisal/Affect role.
         default=False, alias="DEEPSEEK_CHARACTER_THINKING_ENABLED"
     )
     deepseek_character_thinking_reasoning_effort: str = Field(
@@ -140,10 +115,6 @@ class Settings(BaseSettings):
     world_v2_text_endpoint_api_key: str = Field(
         default="local", alias="WORLD_V2_TEXT_ENDPOINT_API_KEY"
     )
-    # Removed settings remain declared only so an old environment fails with a
-    # precise migration error. They are not aliases and never enter runtime
-    # composition, which prevents an old deployment from silently re-enabling
-    # the retired semantic-appraisal side path.
     removed_deepseek_deep_appraisal_model: str | None = Field(
         default=None,
         alias="DEEPSEEK_DEEP_APPRAISAL_MODEL",
@@ -221,10 +192,6 @@ class Settings(BaseSettings):
         default=True,
         alias="NAPCAT_ACCEPT_UNAUTHENTICATED_LOCAL_EVENTS",
     )
-    # The 30-second scheduler pass is normally read-only: it checks recovery,
-    # exact Action/retry deadlines and WAL maintenance. Durable ClockAdvanced
-    # events are ingress/due driven with the idle heartbeat below as a
-    # ten-minute fallback, so visible replies never wait for this interval.
     qq_c2c_scheduler_interval_seconds: float = Field(
         default=30.0,
         alias="QQ_C2C_SCHEDULER_INTERVAL_SECONDS",
@@ -235,8 +202,6 @@ class Settings(BaseSettings):
         alias="QQ_C2C_IDLE_HEARTBEAT_SECONDS",
         ge=60,
     )
-    # This is transport packet coalescing only. Human turn completion is
-    # estimated separately by the advisory text endpoint model.
     qq_c2c_transport_coalesce_ms: int = Field(
         default=100,
         alias="QQ_C2C_TRANSPORT_COALESCE_MS",
@@ -247,9 +212,6 @@ class Settings(BaseSettings):
         default=True,
         alias="QQ_C2C_BARGE_IN_ENABLED",
     )
-    # Provider-local typing gap before each already-authored follow-up beat
-    # (world_v2/beat_composition_pacing.py). Presentation physics only: it
-    # never changes what she says, how many bubbles, or now/later/silent.
     qq_c2c_followup_composition_pacing_enabled: bool = Field(
         default=True,
         alias="QQ_C2C_FOLLOWUP_COMPOSITION_PACING_ENABLED",
@@ -261,9 +223,6 @@ class Settings(BaseSettings):
         le=1_000,
     )
     world_v2_text_endpoint_enabled: bool = Field(
-        # Requires the explicitly enabled local inference deployment below;
-        # production opts in via environment rather than silently claiming an
-        # endpoint model exists when only fixed fallback pacing is available.
         default=False,
         alias="WORLD_V2_TEXT_ENDPOINT_ENABLED",
     )
@@ -273,12 +232,6 @@ class Settings(BaseSettings):
         ge=0.01,
         le=3.0,
     )
-    # Interactive reply timing posture.  These are the cancellation ceilings of
-    # one user-visible turn, not a target: the compact fast lane answers in
-    # ~1.5-2.0 s (measured p50 2.08 s end-to-end on 8 real turns, 2026-09-12),
-    # so the ceiling only decides when the host gives up and defers, and when a
-    # speculative second candidate is started.  They are environment-tunable so
-    # a 3 s deployment can tighten the posture without a code change.
     world_v2_interactive_turn_budget_seconds: float = Field(
         default=12.0,
         gt=0,
@@ -295,11 +248,6 @@ class Settings(BaseSettings):
             "stay below the turn budget minus the acceptance/dispatch reserve."
         ),
     )
-    # A speculative second candidate is a second *physical* author invocation
-    # of the same pinned ModelInput: the first validated result wins and the
-    # loser is audit evidence only.  It buys tail latency with money and
-    # provider capacity, so the threshold above never starts a second call on
-    # its own; a deployment has to accept both explicitly.
     world_v2_interactive_hedge_enabled: bool = Field(
         default=False,
         alias="WORLD_V2_INTERACTIVE_HEDGE_ENABLED",
@@ -308,7 +256,6 @@ class Settings(BaseSettings):
             "lane.  Off keeps exactly one physical author call per turn."
         ),
     )
-
     @model_validator(mode="after")
     def reject_removed_semantic_model_configuration(self) -> "Settings":
         removed = (
@@ -389,16 +336,10 @@ class Settings(BaseSettings):
                     f"removed configuration {old_name}; use {replacement} for its exact role"
                 )
         return self
-
-    # Origin of the QQ process that owns the private Dashboard snapshot.  The
-    # typed daemon Adapter constrains this to loopback HTTP or HTTPS before it
-    # sends the dedicated read-only credential.
     qq_c2c_adapter_url: str = Field(
         default="http://127.0.0.1:8787",
         alias="QQ_C2C_ADAPTER_URL",
     )
-    # Least-privilege credential shared only by the daemon and the QQ owning
-    # process for the read-only private Dashboard snapshot.
     world_v2_dashboard_operator_token: str | None = Field(
         default=None,
         alias="WORLD_V2_DASHBOARD_OPERATOR_TOKEN",
@@ -428,9 +369,6 @@ class Settings(BaseSettings):
     conversation_core: str = Field(default="prompt", alias="CONVERSATION_CORE")
     sillytavern_base_url: str = Field(default="http://127.0.0.1:8000", alias="SILLYTAVERN_BASE_URL")
     database_path: Path = Path("data/companion.sqlite")
-    # HTTP World-v2 is a standalone simulator/room authority.  Keeping its
-    # ledger separate prevents an old HTTP fixture from poisoning the QQ
-    # archive while preserving that archive for provenance and migration.
     world_v2_http_database_path: Path | None = Field(
         default=None, alias="WORLD_V2_HTTP_DATABASE_PATH"
     )
@@ -440,10 +378,6 @@ class Settings(BaseSettings):
     attachment_cache_path: Path = Field(
         default=Path("data/attachments"), alias="ATTACHMENT_CACHE_PATH"
     )
-    # External reality is an independently retained sidecar.  Production is
-    # fail-closed until an audited source registry is supplied; possessing a
-    # chat credential does not authorize fetching, embedding, model exposure,
-    # durable snapshots, or use of user location.
     world_v2_external_perception_mode: Literal["off", "shadow", "live"] = Field(
         default="off",
         alias="WORLD_V2_EXTERNAL_PERCEPTION_MODE",
@@ -497,11 +431,6 @@ class Settings(BaseSettings):
     openai_api_key: str | None = Field(default=None, alias="OPENAI_API_KEY")
     openai_base_url: str = Field(default="https://api.openai.com/v1", alias="OPENAI_BASE_URL")
     openai_proxy_url: str | None = Field(default=None, alias="OPENAI_PROXY_URL")
-    # Semantic lane for the rebuildable World-v2 Recall Index.  It is opt-in
-    # because both automatic attention and character-chosen recall may send
-    # source text to the configured embedding endpoint. A general chat
-    # credential does not opt into that disclosure. The base/fallback index
-    # remains local; the semantic endpoint may itself be a local service.
     world_v2_recall_semantic_enabled: bool = Field(
         default=False,
         alias="WORLD_V2_RECALL_SEMANTIC_ENABLED",
@@ -681,26 +610,14 @@ class Settings(BaseSettings):
             "Production rejects a value different from DEEPSEEK_MODEL."
         ),
     )
-    # Life Ecology source closure is a hard dependency of life_development
-    # (fail-closed when the reviewer is absent), using its own isolated runtime
-    # from the visible chat source boundary. Default on for the event machine.
     world_v2_life_source_review_enabled: bool = Field(
         default=True,
         alias="WORLD_V2_LIFE_SOURCE_REVIEW_ENABLED",
     )
-    # Normally the Life reviewer must be a provider the World Author cannot be,
-    # so a draft is never audited by its own author.  Enabling this trades that
-    # boundary for cost and for keeping the event machine running at all; it is
-    # off by default and reported through life_source_authority_health.
     world_v2_life_self_review_allowed: bool = Field(
         default=False,
         alias="WORLD_V2_LIFE_SELF_REVIEW_ALLOWED",
     )
-    # 2026-10-21 operator decision: Life Development keeps its review lifecycle
-    # (audit records, hashes, replay) but no longer asks a model to judge prose.
-    # "structural" installs the provider-free reviewer in
-    # life_structural_review.py; "model" restores the semantic reviewer
-    # topology above (independent / self-review) for comparison runs.
     world_v2_life_review_mode: Literal["structural", "model"] = Field(
         default="structural",
         alias="WORLD_V2_LIFE_REVIEW_MODE",
@@ -734,52 +651,27 @@ class Settings(BaseSettings):
         description="Retired Inventory compatibility model; not a production chat route.",
     )
     world_v2_source_inventory_enabled: bool = Field(
-        # Retained only for configuration/replay compatibility. Production
-        # semantic chat rejects Inventory and uses the compact exhaustive guard.
         default=True,
         alias="WORLD_V2_SOURCE_INVENTORY_ENABLED",
     )
     world_v2_source_inventory_timeout_seconds: float = Field(
-        # Compatibility ceiling for the primary Inventory probe. Production
-        # clamps it to three seconds and reserves eight seconds for the
-        # independently qualified direct fallback, all inside the existing
-        # 22-second Inventory boundary.
         default=10.0,
         ge=0.1,
         le=10.0,
         alias="WORLD_V2_SOURCE_INVENTORY_TIMEOUT_SECONDS",
     )
     world_v2_source_review_hedge_after_seconds: float = Field(
-        # Historical setting name retained for deployment compatibility. It is
-        # now the primary review attempt timeout; the reserve reviewer is not
-        # started until that call has failed or been cancelled at this bound.
-        # Six seconds remains inside the fixed 21.5-second authority window,
-        # while covering the observed 4.0-5.1-second qualified Qwen RTT. A
-        # dead primary still leaves a bounded reserve lane; this changes lane
-        # allocation, not the enclosing caller deadline.
         default=6.0,
         ge=0.1,
         le=15.0,
         alias="WORLD_V2_SOURCE_REVIEW_HEDGE_AFTER_SECONDS",
     )
     world_v2_source_review_deadline_seconds: float = Field(
-        # Compatibility-preserving requested ceiling. The expression
-        # composition clamps it below its 22-second caller bound, retaining a
-        # short reserve in which the authority can publish its own terminal
-        # exhaustion instead of being cancelled and retried by the caller.
         default=30.0,
         ge=1.0,
         le=30.0,
         alias="WORLD_V2_SOURCE_REVIEW_DEADLINE_SECONDS",
     )
-    # ``stream`` is the production fast-reply interface: one role-author
-    # request is incrementally split into source-reviewed semantic units.
-    # ``off`` retains the complete-response interface for a future explicit
-    # delayed-attention capability (for example, the character was occupied
-    # and did not answer immediately). It is not selected by production now.
-    # The historical two-author ``on`` vocabulary remains only in immutable
-    # event replay/codecs. It has no Settings or production-composition entry
-    # because its provisional author can disagree with the full one.
     world_v2_expression_episode_mode: Literal["off", "shadow", "stream"] = Field(
         default="stream", alias="WORLD_V2_EXPRESSION_EPISODE_MODE"
     )
@@ -788,14 +680,6 @@ class Settings(BaseSettings):
     )
     multimodal_provider: str = Field(default="auto", alias="MULTIMODAL_PROVIDER")
     vision_model: str = Field(default="qwen3-vl-flash", alias="VISION_MODEL")
-    # World v2 QQ perception lane: the deployment's restrained analysis cap.
-    # The value is both the perception budget account limit (frozen ledger
-    # semantics: one full-limit reservation serializes in-flight analyses)
-    # and the decision adapter's durable per-local-day dispatch ceiling.
-    # ``0`` disables the lane; enabling additionally requires QWEN_API_KEY
-    # and one run of scripts/provision_world_v2_perception_authority.py.
-    # Once a world is bootstrapped, changing this value requires a matching
-    # ledger budget account, so treat it as a deployment constant.
     world_v2_perception_budget_limit: int = Field(
         default=12, alias="PERCEPTION_BUDGET_LIMIT", ge=0
     )
@@ -852,12 +736,6 @@ class Settings(BaseSettings):
         default=None,
         alias="CIVITAI_SUGGESTIVE_IMAGE_MODEL",
     )
-    # Generic Civitai imageGen profile used by Krea2 LoRAs.  The raw
-    # safetensors file stays local/account-scoped; only resolved AIR resource
-    # identifiers are accepted by the cloud renderer.  Defaults on so the
-    # adult P3 route can install; composition still requires CIVITAI_API_KEY
-    # and the reviewed template, never falls back to OpenAI, and leaves the
-    # ordinary life lane running if this route stays fail-closed.
     civitai_krea2_enabled: bool = Field(default=True, alias="CIVITAI_KREA2_ENABLED")
     civitai_krea2_template_path: Path | None = Field(
         default=DEFAULT_CIVITAI_KREA2_TEMPLATE_PATH,
@@ -904,12 +782,6 @@ class Settings(BaseSettings):
     monthly_budget_cny: float = Field(default=80.0, alias="MONTHLY_BUDGET_CNY")
     daily_budget_cny: float = Field(default=3.0, alias="DAILY_BUDGET_CNY")
     soft_daily_budget_cny: float = Field(default=2.0, alias="SOFT_DAILY_BUDGET_CNY")
-    # One explicit master switch for every model spend ceiling.  It exists
-    # because three of those ceilings are plain floats with no documented "off"
-    # value: setting them to zero would deny every call rather than lift the
-    # cap, so there was no honest way to disable the mechanism.  Turning this on
-    # lifts them together instead of asking an operator to write a fake large
-    # number into each one.  Visible and background lanes are both released.
     world_v2_model_usage_budget_disabled: bool = Field(
         default=False,
         alias="WORLD_V2_MODEL_USAGE_BUDGET_DISABLED",
@@ -918,13 +790,6 @@ class Settings(BaseSettings):
             "target stays a forecast input only."
         ),
     )
-    # One daily ceiling for background World V2 work only (life ecology, NPC,
-    # appraisal, private impression, retention, proactive consideration).  It
-    # is what keeps a honeymoon-phase chat month inside the monthly target:
-    # 3000 chat turns at the compact fast lane cost roughly CNY 35, so the
-    # event machine must stay near CNY 1.5/day.  Visible turns are never
-    # denied by this envelope -- they keep their own monthly/daily hard caps.
-    # Zero disables the ceiling (legacy shared-envelope behaviour).
     world_v2_background_daily_budget_cny: float = Field(
         default=1.5,
         ge=0,
@@ -941,37 +806,18 @@ class Settings(BaseSettings):
     allow_auto_image_generation: bool = Field(default=True, alias="ALLOW_AUTO_IMAGE_GENERATION")
     allow_auto_vision: bool = Field(default=True, alias="ALLOW_AUTO_VISION")
     allow_auto_transcription: bool = Field(default=True, alias="ALLOW_AUTO_TRANSCRIPTION")
-    # World v2 media lane.  Defaults on so lived-world photos can dispatch;
-    # composition still requires DeepSeek + OpenAI credentials and a
-    # provisioned media enforcement grant chain, and disables itself with
-    # one log line when a prerequisite is missing.
     world_v2_media_preview_enabled: bool = Field(
         default=True, alias="WORLD_V2_MEDIA_PREVIEW_ENABLED"
     )
-    # Adult P3 intensity.  Default off: relationship stage never implies an
-    # adult lane.  Production also needs the ledger CapabilityGranted /
-    # ConsentGranted pair written by the adult-media provisioner.  The
-    # character still chooses whether to take or send a photo.
     world_v2_adult_media_enabled: bool = Field(
         default=False, alias="WORLD_V2_ADULT_MEDIA_ENABLED"
     )
-    # Planner model for the image machine's one bounded planning call.
-    # Defaults to the flash chat model when unset.
     world_v2_media_planner_model: str | None = Field(
         default=None, alias="WORLD_V2_MEDIA_PLANNER_MODEL"
     )
-    # Visual acceptance model for the media lane (at most a few calls per
-    # day).  This is deliberately separate from the chat VISION_MODEL: the
-    # v7 inspection contract needs the stronger model, and the smaller one
-    # was observed to fail-close most honest life shots.
     world_v2_media_inspection_model: str = Field(
         default="gpt-4o", alias="WORLD_V2_MEDIA_INSPECTION_MODEL"
     )
-    # Independent private-impression farm ("she thinks of him when he is
-    # quiet").  The cap counts ledger farm asks per local calendar day
-    # (TriggerProcessCompleted with a model outcome), not accepted impressions
-    # and not HTTP reselections of the same ask.  She may still choose
-    # no_change.  Zero disables the farm; inbound hitch is separate.
     world_v2_private_impression_daily_model_call_limit: int = Field(
         default=1,
         validation_alias=AliasChoices(
@@ -1093,15 +939,12 @@ class Settings(BaseSettings):
             "world_v2_decoupled_replyer_enabled",
         ),
     )
-
     @field_validator("world_v2_qwen_presence_penalty", mode="before")
     @classmethod
     def _empty_presence_penalty_is_none(cls, value: object) -> object:
         if isinstance(value, str) and value.strip().lower() in {"", "none", "null", "off"}:
             return None
         return value
-
-
 @lru_cache
 def get_settings() -> Settings:
     return Settings()

@@ -1,19 +1,10 @@
-"""Production source authority and Context readers for external evidence.
-
-Character-authored attention belongs to ``CharacterInterior``.  This module
-only freezes trusted Context slices and proves which external channels the
-character may inspect; it never calls a model or authors an attention choice.
-"""
-
 from __future__ import annotations
-
 import asyncio
 from datetime import UTC, datetime
 import hashlib
 import json
 import re
 from typing import Protocol
-
 from ..context_capsule import ContextCapsule, ContextCapsuleCompiler
 from ..context_resolver import query_from_projection
 from ..ledger import LedgerPort
@@ -24,8 +15,6 @@ from .contracts import (
     PerceptionChannelProof,
     SourceBoundAttentionContextItem,
 )
-
-
 _CONTEXT_SLICE_GROUPS = {
     "situation": ("current_situation", "world_life"),
     "relevant_context": (
@@ -35,19 +24,12 @@ _CONTEXT_SLICE_GROUPS = {
         "recent_experiences",
     ),
 }
-
 _REGISTRY_HASH = re.compile(r"^sha256:[0-9a-f]{64}$")
 PUBLIC_INFORMATION_CAPABILITY_ID_PREFIX = "capability:world-v2:public-information-read:"
-
-
 def public_information_capability_id(registry_content_hash: str) -> str:
-    """Bind source-list authority to the registry's complete semantic hash."""
-
     if not _REGISTRY_HASH.fullmatch(registry_content_hash):
         raise ValueError("public information capability requires a registry sha256")
     return PUBLIC_INFORMATION_CAPABILITY_ID_PREFIX + registry_content_hash.removeprefix("sha256:")
-
-
 def _canonical(value: object) -> str:
     return json.dumps(
         value,
@@ -56,15 +38,9 @@ def _canonical(value: object) -> str:
         sort_keys=True,
         separators=(",", ":"),
     )
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(_canonical(value).encode()).hexdigest()
-
-
 class LiveAttentionChannelPort(Protocol):
-    """Read-only authorization seam; a source registry may implement it later."""
-
     async def available_channels(
         self,
         *,
@@ -74,22 +50,12 @@ class LiveAttentionChannelPort(Protocol):
         capsule: ContextCapsule,
         observed_at: datetime,
     ) -> tuple[PerceptionChannelProof, ...]: ...
-
-
 class StaticLiveAttentionChannelPort:
-    """Immutable candidate adapter for tests and prevalidated operator wiring.
-
-    The production Context port still binds every returned evidence ref to the
-    exact pinned World projection; this adapter cannot mint authority merely
-    by returning a string.
-    """
-
     def __init__(self, channels: tuple[PerceptionChannelProof, ...]) -> None:
         self._channels = tuple(
             PerceptionChannelProof.model_validate(item.model_dump(mode="python"), strict=True)
             for item in channels
         )
-
     async def available_channels(
         self,
         *,
@@ -102,17 +68,7 @@ class StaticLiveAttentionChannelPort:
         del world_id, actor_ref, cursor, capsule
         del observed_at
         return self._channels
-
-
 class LedgerPublicInformationChannelPort:
-    """Resolve one public-information channel from an enforcement capability.
-
-    The capability authorizes read-only public web access; the immutable
-    deployment registry independently narrows that broad permission to the
-    exact source ids exposed by this channel.  Neither side proves that the
-    character noticed or believed any item.
-    """
-
     def __init__(
         self,
         *,
@@ -127,7 +83,6 @@ class LedgerPublicInformationChannelPort:
         self._accessible_source_ids = source_ids
         self._registry_content_hash = registry_content_hash
         self._capability_id = public_information_capability_id(registry_content_hash)
-
     def authority_is_available(self, *, actor_ref: str) -> bool:
         projection = self._ledger.project()
         if projection.logical_time is None:
@@ -140,7 +95,6 @@ class LedgerPublicInformationChannelPort:
             )
             is not None
         )
-
     async def available_channels(
         self,
         *,
@@ -181,7 +135,6 @@ class LedgerPublicInformationChannelPort:
                 valid_until=values.expires_at or datetime.max.replace(tzinfo=UTC),
             ),
         )
-
     def _active_grant(
         self, *, projection: object, actor_ref: str, logical_time: datetime
     ) -> object | None:
@@ -208,17 +161,7 @@ class LedgerPublicInformationChannelPort:
         ):
             return None
         return grant
-
-
 class CapsuleBackedLiveAttentionContextPort:
-    """Freeze role-safe Context slices at one complete read-only ledger cursor.
-
-    User dialogue, user Facts, MemoryCandidates, and private impressions are
-    deliberately not accessed here.  In particular, this attention lane has
-    no route to a user's inferred/current location unless a future explicit
-    authorization seam adds a source-bound role-facing Context item.
-    """
-
     def __init__(
         self,
         *,
@@ -229,14 +172,12 @@ class CapsuleBackedLiveAttentionContextPort:
         self._ledger = ledger
         self._capsule_compiler = capsule_compiler
         self._channel_port = channel_port
-
     def cursor_is_current(
         self,
         *,
         world_id: str,
         cursor: ProjectionCursor,
     ) -> bool:
-        """Return whether the pinned read cursor still matches the ledger head."""
         if world_id != self._ledger.world_id:
             raise ValueError("live attention Context requested another world")
         projection = self._ledger.project()
@@ -245,7 +186,6 @@ class CapsuleBackedLiveAttentionContextPort:
             and projection.deliberation_revision == cursor.deliberation_revision
             and projection.ledger_sequence == cursor.ledger_sequence
         )
-
     async def freeze_attention_context(
         self,
         *,
@@ -295,7 +235,6 @@ class CapsuleBackedLiveAttentionContextPort:
             relevant_context=relevant_context,
             available_channels=channels,
         )
-
     async def _compile_at_current_cursor(
         self, *, actor_ref: str, observed_at: datetime
     ) -> tuple[LedgerProjection, ContextCapsule]:
@@ -321,11 +260,9 @@ class CapsuleBackedLiveAttentionContextPort:
                 )
             )
             return projection, capsule
-
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(compile_pinned)
         return compile_pinned()
-
     @staticmethod
     def _items(capsule: ContextCapsule, group: str) -> tuple[SourceBoundAttentionContextItem, ...]:
         compiled: list[SourceBoundAttentionContextItem] = []
@@ -344,11 +281,7 @@ class CapsuleBackedLiveAttentionContextPort:
                     )
                 )
         return tuple(compiled)
-
-
 class CapsuleBackedShadowAttentionContextPort:
-    """Shadow view of the same production Context without ledger authority."""
-
     def __init__(
         self,
         *,
@@ -361,7 +294,6 @@ class CapsuleBackedShadowAttentionContextPort:
             capsule_compiler=capsule_compiler,
             channel_port=channel_port,
         )
-
     async def freeze_attention_context(
         self,
         *,
@@ -384,8 +316,6 @@ class CapsuleBackedShadowAttentionContextPort:
             relevant_context=live.relevant_context,
             available_channels=live.available_channels,
         )
-
-
 __all__ = [
     "CapsuleBackedLiveAttentionContextPort",
     "CapsuleBackedShadowAttentionContextPort",

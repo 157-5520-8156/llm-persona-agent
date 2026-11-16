@@ -1,17 +1,7 @@
-"""Compile audited relationship choices into typed relationship authority.
-
-The model never writes relationship state.  It may author a bounded signal or
-an explicit visible stage commitment in one replayable decision audit.  This
-compiler re-proves the source and derives the mechanical authority candidate;
-it never infers either choice from dialogue text.
-"""
-
 from __future__ import annotations
-
 import hashlib
 import json
 from typing import Literal
-
 from .decision_proposal_authority import DecisionProposalAuthorityReader
 from .proposal_envelope import DecisionProposal, validate_proposal_envelope
 from .character_interior.relationship_context import (
@@ -57,8 +47,6 @@ from .schemas import (
     WorldEvent,
     relationship_signal_fingerprint,
 )
-
-
 _CONTRACT = "relationship-proposal-compiler.1"
 _COMMITMENT_CONTRACT = "relationship-commitment-proposal-compiler.1"
 _WORLD_STIMULUS_CONTRACT = "relationship-proposal-compiler.world-stimulus.1"
@@ -72,16 +60,10 @@ _WORLD_STIMULUS_SOURCE_EVIDENCE = {
     "PerceptionResultAccepted": "committed_world_event",
     "AppraisalAccepted": "committed_world_event",
 }
-
-
 def _canonical(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(_canonical(value).encode()).hexdigest()
-
-
 def relationship_mutation_event_id(
     *, world_id: str, proposal_id: str, transition_id: str, event_type: str
 ) -> str:
@@ -93,14 +75,10 @@ def relationship_mutation_event_id(
             "event_type": event_type,
         }
     )
-
-
 class RelationshipProposalCompilerError(ValueError):
     def __init__(self, code: str) -> None:
         self.code = f"relationship_proposal_compiler.{code}"
         super().__init__(self.code)
-
-
 class RelationshipProposalCompilation(FrozenModel):
     status: Literal["no_change", "candidate_recorded"]
     source_proposal_id: str
@@ -108,19 +86,13 @@ class RelationshipProposalCompilation(FrozenModel):
     typed_proposal_id: str | None = None
     commit: CommitResult | None = None
     acceptance_cursor: ProjectionCursor | None = None
-
-
 class RelationshipProposalCompiler:
-    """Narrow source-bound compiler for the signal-before-adjustment stage."""
-
     def __init__(self, *, ledger: LedgerPort) -> None:
         self._ledger = ledger
         self._reader = DecisionProposalAuthorityReader(ledger=ledger)
-
     @property
     def ledger(self) -> LedgerPort:
         return self._ledger
-
     def record(
         self, *, world_id: str, cursor: ProjectionCursor, proposal_id: str
     ) -> RelationshipProposalCompilation:
@@ -132,7 +104,6 @@ class RelationshipProposalCompiler:
             commit_cursor=cursor,
             identity_world_revision=None,
         )
-
     def record_rebased(
         self,
         *,
@@ -141,14 +112,6 @@ class RelationshipProposalCompiler:
         current_cursor: ProjectionCursor,
         proposal_id: str,
     ) -> RelationshipProposalCompilation:
-        """Compile one already-authored signal against the current World head.
-
-        The Character decision is authenticated only at ``audit_cursor``.
-        Trigger ownership and the typed signal candidate are checked at
-        ``current_cursor`` so expression or same-turn inner-state acceptance
-        may advance the World without causing a second character call.
-        """
-
         if (
             current_cursor.ledger_sequence < audit_cursor.ledger_sequence
             or current_cursor.world_revision < audit_cursor.world_revision
@@ -197,7 +160,6 @@ class RelationshipProposalCompiler:
             commit_cursor=current_cursor,
             identity_world_revision=current_cursor.world_revision,
         )
-
     def record_commitment_rebased(
         self,
         *,
@@ -206,14 +168,6 @@ class RelationshipProposalCompiler:
         current_cursor: ProjectionCursor,
         proposal_id: str,
     ) -> RelationshipProposalCompilation:
-        """Compile one delivered, explicitly authored stage commitment.
-
-        The DecisionProposal remains pinned at ``audit_cursor``.  The visible
-        expression and its terminal receipt are proved at ``current_cursor``;
-        no model is called and message text is used only for exact span
-        identity, never for semantic classification.
-        """
-
         self._require_rebase_order(
             audit_cursor=audit_cursor,
             current_cursor=current_cursor,
@@ -288,7 +242,6 @@ class RelationshipProposalCompiler:
             commit=commit,
             acceptance_cursor=self._cursor_from_commit(commit),
         )
-
     def accepted_descendant(
         self,
         *,
@@ -297,8 +250,6 @@ class RelationshipProposalCompiler:
         current_cursor: ProjectionCursor,
         proposal_id: str,
     ) -> str | None:
-        """Return the accepted typed descendant of one exact audited choice."""
-
         if (
             current_cursor.ledger_sequence < audit_cursor.ledger_sequence
             or current_cursor.world_revision < audit_cursor.world_revision
@@ -325,7 +276,6 @@ class RelationshipProposalCompiler:
             change=changes[0],
         )
         return accepted[0].proposal_id if accepted is not None else None
-
     def accepted_commitment_descendant(
         self,
         *,
@@ -334,8 +284,6 @@ class RelationshipProposalCompiler:
         current_cursor: ProjectionCursor,
         proposal_id: str,
     ) -> str | None:
-        """Return the accepted typed commitment for one exact role audit."""
-
         self._require_rebase_order(
             audit_cursor=audit_cursor,
             current_cursor=current_cursor,
@@ -363,7 +311,6 @@ class RelationshipProposalCompiler:
             acceptance_manifest_version="relationship-commitment-acceptance.1",
         )
         return accepted[0].proposal_id if accepted is not None else None
-
     def record_world_stimulus_rebased(
         self,
         *,
@@ -373,14 +320,6 @@ class RelationshipProposalCompiler:
         proposal_id: str,
         source_event_id: str,
     ) -> RelationshipProposalCompilation:
-        """Compile one same-audit world-stimulus signal without a second author.
-
-        This deliberately separate entry point accepts only the three committed
-        CharacterInterior world-stimulus event kinds.  It re-proves the exact
-        capability subject set recorded by that purpose and never weakens the
-        Observation/Appraisal trigger requirements of :meth:`record_rebased`.
-        """
-
         self._require_rebase_order(
             audit_cursor=audit_cursor,
             current_cursor=current_cursor,
@@ -436,7 +375,6 @@ class RelationshipProposalCompiler:
             source_binding=(source_event, subject, evidence),
             identity_contract=_WORLD_STIMULUS_CONTRACT,
         )
-
     def accepted_world_stimulus_descendant(
         self,
         *,
@@ -446,8 +384,6 @@ class RelationshipProposalCompiler:
         proposal_id: str,
         source_event_id: str,
     ) -> str | None:
-        """Return an accepted descendant only after re-proving its purpose binding."""
-
         self._require_rebase_order(
             audit_cursor=audit_cursor,
             current_cursor=current_cursor,
@@ -482,7 +418,6 @@ class RelationshipProposalCompiler:
             change=changes[0],
         )
         return accepted[0].proposal_id if accepted is not None else None
-
     def world_stimulus_signal_present(
         self,
         *,
@@ -492,8 +427,6 @@ class RelationshipProposalCompiler:
         proposal_id: str,
         source_event_id: str,
     ) -> bool:
-        """Read-only proof that this exact purpose audit authored one signal."""
-
         self._require_rebase_order(
             audit_cursor=audit_cursor,
             current_cursor=current_cursor,
@@ -522,7 +455,6 @@ class RelationshipProposalCompiler:
             source_event_id=source_event_id,
         )
         return True
-
     def record_proactive_rebased(
         self,
         *,
@@ -532,8 +464,6 @@ class RelationshipProposalCompiler:
         proposal_id: str,
         source_event_id: str,
     ) -> RelationshipProposalCompilation:
-        """Compile one same-audit proactive signal while its proactive trigger is claimed."""
-
         self._require_rebase_order(
             audit_cursor=audit_cursor,
             current_cursor=current_cursor,
@@ -589,7 +519,6 @@ class RelationshipProposalCompiler:
             source_binding=(source_event, subject, evidence),
             identity_contract=_PROACTIVE_CONTRACT,
         )
-
     def accepted_proactive_descendant(
         self,
         *,
@@ -599,8 +528,6 @@ class RelationshipProposalCompiler:
         proposal_id: str,
         source_event_id: str,
     ) -> str | None:
-        """Return an accepted proactive descendant after re-proving its trigger binding."""
-
         self._require_rebase_order(
             audit_cursor=audit_cursor,
             current_cursor=current_cursor,
@@ -635,7 +562,6 @@ class RelationshipProposalCompiler:
             change=changes[0],
         )
         return accepted[0].proposal_id if accepted is not None else None
-
     def _record_authority(
         self,
         *,
@@ -689,7 +615,6 @@ class RelationshipProposalCompiler:
             commit=commit,
             acceptance_cursor=self._cursor_from_commit(commit),
         )
-
     def _existing_rebased_candidate(
         self,
         *,
@@ -708,7 +633,6 @@ class RelationshipProposalCompiler:
         if accepted is not None:
             candidate, commit = accepted
             return candidate, commit, self._cursor_from_commit(commit)
-
         located_existing: list[
             tuple[RelationshipProposalProjection, CommitResult]
         ] = []
@@ -756,14 +680,8 @@ class RelationshipProposalCompiler:
             candidate, commit = current[0]
             return candidate, commit, current_cursor
         if located_existing:
-            # A crash may leave an unactioned typed candidate.  Reusing it at a
-            # different World revision would violate its manifest; silently
-            # creating another candidate would leave two live authorities for
-            # one character choice.  Keep the trigger retryable and expose the
-            # exact technical condition instead.
             raise RelationshipProposalCompilerError("rebased_candidate_stale")
         return None
-
     def _accepted_rebased_candidate(
         self,
         *,
@@ -776,13 +694,7 @@ class RelationshipProposalCompiler:
             projection=projection, audit=authority.audit, change=change,
             acceptance_manifest_version=acceptance_manifest_version,
         )
-
     def is_world_stimulus_pending_in_projection(self, *, projection, audit) -> bool:
-        """Select recovery work from verified head data, without replaying it.
-
-        This grants no write authority. The selected job still uses the full
-        pinned compiler/acceptance path before it can produce any effect.
-        """
         if audit not in projection.proposal_audits:
             raise RelationshipProposalCompilerError("recovery_audit_not_in_projection")
         proposal = validate_proposal_envelope(json.loads(audit.proposal_json))
@@ -796,7 +708,6 @@ class RelationshipProposalCompiler:
         return self._accepted_rebased_candidate_for_audit(
             projection=projection, audit=audit, change=changes[0],
         ) is None
-
     def _accepted_rebased_candidate_for_audit(
         self, *, projection, audit, change,
         acceptance_manifest_version: str = "relationship-acceptance.1",
@@ -846,7 +757,6 @@ class RelationshipProposalCompiler:
                 "rebased_candidate_accepted_ambiguous"
             )
         return matches[0] if matches else None
-
     @staticmethod
     def _cursor_from_commit(commit: CommitResult) -> ProjectionCursor:
         return ProjectionCursor(
@@ -854,7 +764,6 @@ class RelationshipProposalCompiler:
             deliberation_revision=commit.deliberation_revision,
             ledger_sequence=commit.ledger_sequence,
         )
-
     def _compile_commitment(
         self,
         *,
@@ -915,7 +824,6 @@ class RelationshipProposalCompiler:
             raise RelationshipProposalCompilerError("commitment_payload_invalid")
         if projection.logical_time is None:
             raise RelationshipProposalCompilerError("logical_time_missing")
-
         delivery_proof = self._commitment_delivery_proof(
             projection=projection,
             current_cursor=current_cursor,
@@ -935,9 +843,6 @@ class RelationshipProposalCompiler:
                 raise RelationshipProposalCompilerError(
                     "relationship_state_identity_invalid"
                 )
-            # Read the carried projection, including retired stamps from H22/H26
-            # digest migrations.  The mutation below still writes the installed
-            # digest, so the first successful commitment migrates the state.
             if not relationship_state_policy_is_readable(current):
                 raise RelationshipProposalCompilerError(
                     "relationship_state_policy_uninstalled"
@@ -957,7 +862,6 @@ class RelationshipProposalCompiler:
             raise RelationshipProposalCompilerError(
                 "commitment_stage_transition_not_installed"
             )
-
         identity = _digest(
             {
                 "source_proposal_event": authority.audit.event_ref,
@@ -1043,7 +947,6 @@ class RelationshipProposalCompiler:
                 change_payload_hash=change.payload.payload_hash,
             ),
         )
-
     def _commitment_delivery_proof(
         self,
         *,
@@ -1147,15 +1050,10 @@ class RelationshipProposalCompiler:
             and item.receipt_id == receipt.receipt_id
             and item.terminal_action_state == "delivered"
         )
-        # A multi-beat plan is completed by its final beat's receipt.  The
-        # relationship sentence may be an earlier delivered beat, whose own
-        # terminal receipt is already bound above.  Requiring both receipt IDs
-        # to be identical made every non-final declaration impossible to land.
         if len(plan_terminal) != 1 or len(beat_terminal) != 1:
             raise RelationshipProposalCompilerError(
                 "commitment_expression_not_delivered"
             )
-
         plan_event, _ = self._pinned_projected_event(
             projection=projection,
             current_cursor=current_cursor,
@@ -1251,7 +1149,6 @@ class RelationshipProposalCompiler:
             receipt_event_payload_hash=receipt_event.payload_hash,
             receipt_world_revision=receipt_committed.world_revision,
         )
-
     def _pinned_projected_event(
         self,
         *,
@@ -1290,7 +1187,6 @@ class RelationshipProposalCompiler:
                 "commitment_expression_authority_mismatch"
             )
         return event, authority
-
     def _committed_payload_events(
         self,
         *,
@@ -1316,7 +1212,6 @@ class RelationshipProposalCompiler:
             if isinstance(raw, dict) and raw.get(identity_key) == identity_value:
                 matches.append((event, authority, raw))
         return tuple(matches)
-
     def _compile_signal(
         self,
         *,
@@ -1360,8 +1255,6 @@ class RelationshipProposalCompiler:
             or not isinstance(deltas, dict)
         ):
             raise RelationshipProposalCompilerError("signal_payload_invalid")
-        # Revalidate all six values before we emit typed authority.  They are
-        # retained as a non-operative hint for the later adjustment worker.
         RelationshipVariableDeltas.model_validate(deltas)
         if projection.logical_time is None:
             raise RelationshipProposalCompilerError("logical_time_missing")
@@ -1440,7 +1333,6 @@ class RelationshipProposalCompiler:
                 change_payload_hash=change.payload.payload_hash,
             ),
         )
-
     @staticmethod
     def _require_rebase_order(
         *,
@@ -1456,7 +1348,6 @@ class RelationshipProposalCompiler:
             raise RelationshipProposalCompilerError(
                 "rebase_cursor_precedes_audit"
             )
-
     def _world_stimulus_binding(
         self,
         *,
@@ -1509,10 +1400,6 @@ class RelationshipProposalCompiler:
             or source_event_id not in lineage.causal_source_refs
         ):
             raise RelationshipProposalCompilerError("world_stimulus_lineage_mismatch")
-        # A merged causal opportunity is one authored observation over a
-        # canonical source set.  The signal must retain that complete set;
-        # neither a caller-supplied subset nor arbitrary extra evidence may
-        # widen the relationship claim.
         if tuple(change.evidence_refs) != lineage.causal_source_refs:
             raise RelationshipProposalCompilerError("signal_evidence_not_exact_opportunity")
         audit_event = self._event(authority.audit.event_ref)
@@ -1568,9 +1455,6 @@ class RelationshipProposalCompiler:
             )
             source = proposal_evidence.get(ref_id)
             allowed_evidence_types = {expected_evidence_type}
-            # The stimulus author labels non-trigger sources as generic
-            # committed events. Retain that exact typed binding while still
-            # requiring a committed, cursor-pinned source event.
             if expected_evidence_type != "committed_world_event":
                 allowed_evidence_types.add("committed_world_event")
             if (
@@ -1613,7 +1497,6 @@ class RelationshipProposalCompiler:
             subject_ref,
             tuple(evidence),
         )
-
     def _proactive_binding(
         self,
         *,
@@ -1699,7 +1582,6 @@ class RelationshipProposalCompiler:
                 ),
             ),
         )
-
     def _source_relationship_subject(
         self, *, trigger_ref: str, projection
     ) -> tuple[WorldEvent, str]:
@@ -1747,7 +1629,6 @@ class RelationshipProposalCompiler:
                 "source_observation_not_authoritative"
             )
         return event, observation.actor
-
     def _require_claimed_trigger(self, *, source_event: WorldEvent, projection) -> None:
         if source_event.event_type == "AppraisalAccepted":
             trigger_id = relationship_deliberation_trigger_id(
@@ -1772,7 +1653,6 @@ class RelationshipProposalCompiler:
             or process.source_evidence_ref != source_event.event_id
         ):
             raise RelationshipProposalCompilerError("relationship_trigger_not_claimed")
-
     def _evidence(self, proposal, refs, appraisal_event: WorldEvent, projection) -> tuple[EvidenceRef, ...]:
         if tuple(refs) != (appraisal_event.event_id,):
             raise RelationshipProposalCompilerError("signal_evidence_not_exact_trigger")
@@ -1800,13 +1680,9 @@ class RelationshipProposalCompiler:
                 immutable_hash=appraisal_event.payload_hash,
             ),
         )
-
     def _proposal_event(self, *, typed: RelationshipProposalProjection, source_event: WorldEvent, logical_time) -> WorldEvent:
         if logical_time is None:
             raise RelationshipProposalCompilerError("logical_time_missing")
-        # Persist the complete projection image. The authority reader compares
-        # this recorded payload byte-for-byte against its later projection, so
-        # omitting optional None fields would make a valid proposal unpinnable.
         payload = typed.model_dump(mode="json")
         identity = domain_idempotency_key(event_type="ProposalRecorded", world_id=self._ledger.world_id, payload=payload)
         if identity is None:
@@ -1827,14 +1703,11 @@ class RelationshipProposalCompiler:
             idempotency_key=identity,
             payload=payload,
         )
-
     def _event(self, event_id: str) -> WorldEvent:
         located = self._ledger.lookup_event_commit(event_id)
         if located is None or located[0].event_type != "ProposalRecorded":
             raise RelationshipProposalCompilerError("source_audit_event_missing")
         return located[0]
-
-
 __all__ = [
     "RelationshipProposalCompilation",
     "RelationshipProposalCompiler",

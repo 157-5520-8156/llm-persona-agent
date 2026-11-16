@@ -1,14 +1,9 @@
-"""Orchestrate one bounded media capability into a persisted Proposal."""
-
 from __future__ import annotations
-
 import hashlib
 import json
 from datetime import datetime
 from typing import Literal
-
 from companion_daemon.budget import admit_image_generation, occupancy_from_media_projection
-
 from .character_interior import CharacterInterior, InteriorOpportunity
 from .character_interior.audit import recorded_character_interior_model_result
 from .media_selection import MediaSelection
@@ -46,26 +41,11 @@ from .media_selection_occasion import (
 from .random_authority import RandomAuthority
 from .schema_core import FrozenModel
 from .schemas import ProjectionCursor, WorldEvent
-
-
 class MediaSelectionRunResult(FrozenModel):
     status: Literal["proposed", "reaffirmed", "no_op", "blocked"]
     proposal_event_ref: str | None = None
     reason_code: str | None = None
-
-
 class MediaSelectionWorker:
-    """Offer bounded candidates to CharacterInterior, then persist its choice.
-
-    Candidate discovery, privacy derivation, random recording and Acceptance
-    remain objective authority seams.  Whether to share anything, and which
-    offered opaque token to choose, is one cursor-pinned character decision.
-
-    Conversation occasion only decides *when* the offer is made.  It does not
-    change her answer, does not inspect counterpart wording, and does not
-    bypass generation spend caps.
-    """
-
     def __init__(
         self,
         *,
@@ -89,10 +69,7 @@ class MediaSelectionWorker:
         self._random = RandomAuthority(ledger=ledger)
         self._relationship_context_resolver = RelationshipMediaContextResolver()
         self._candidate_material_reader = candidate_material_reader
-        # Timing gate only: whether this drain may *offer* a candidate.
-        # It never rewrites her select / no_op, and never inspects his wording.
         self._require_conversation_occasion = require_conversation_occasion
-
     async def select_once(self, *, logical_time: datetime, actor: str, trace_id: str, correlation_id: str) -> MediaSelectionRunResult:
         projection = self._ledger.project()
         if projection.logical_time != logical_time:
@@ -130,12 +107,6 @@ class MediaSelectionWorker:
             and getattr(item, "expected_candidate_revision", None) is not None
             and getattr(item, "proposal_event_ref", None) is not None
         }
-        # A proposal deliberately leaves a candidate ``available`` until
-        # Acceptance.  Do not call the model again for the same aggregate
-        # revision while that proposal is waiting to be accepted or closed.
-        # Both public life-share and P2 ordinary character candidates are
-        # selectable here; the compiler and authorizer independently close
-        # their permitted authority shapes before any opportunity is frozen.
         selections = {
             item.candidate_id: selection
             for item in eligible
@@ -179,24 +150,15 @@ class MediaSelectionWorker:
             ):
                 recoverable.append(event.event_id)
         if recoverable:
-            # A crash may occur after ProposalRecorded but before Acceptance.
-            # Reuse that immutable head proposal without another model call.
             return MediaSelectionRunResult(
                 status="proposed",
                 proposal_event_ref=sorted(recoverable)[0],
                 reason_code="media_selection.recovered_pending_proposal",
             )
         if invalid_pending:
-            # A missing or mismatched audit record is an authority failure,
-            # not a stale decision.  Never deliberate around corrupted
-            # proposal lineage.
             return MediaSelectionRunResult(
                 status="blocked", reason_code="media_selection.pending_proposal_invalid"
             )
-        # A valid non-head proposal is immutable stale audit history.  It can
-        # no longer be accepted at the current cursor, so Phase 4's fresh-only
-        # rule permits a new deliberation.  Proposal identity includes the new
-        # complete cursor and therefore cannot collide with the stale record.
         bounded_candidates = []
         bounded_source_refs: set[str] = set()
         for item in sorted(selectable, key=lambda value: value.candidate_id):
@@ -232,14 +194,10 @@ class MediaSelectionWorker:
                 )
             )
             if not reask_only:
-                # Cost hard boundary: a photo she cannot currently deliver must
-                # not start a paid chain.  The candidate stays available.
                 return MediaSelectionRunResult(
                     status="blocked",
                     reason_code="media_selection.generation_spend_cap:" + spend.reason,
                 )
-            # A lapsed send decision already paid for the render.  Asking
-            # again must not start a second generation chain.
             candidates = reask_only
         if self._require_conversation_occasion:
             occasioned = tuple(
@@ -254,8 +212,6 @@ class MediaSelectionWorker:
                 is not None
             )
             if not occasioned:
-                # Timing gate, not a decline.  The candidate stays available
-                # for a later conversation-adjacent drain.
                 return MediaSelectionRunResult(
                     status="no_op",
                     reason_code="media_selection.no_conversation_occasion",
@@ -319,14 +275,9 @@ class MediaSelectionWorker:
                 ),
             )
         cursor = ProjectionCursor(world_revision=projection.world_revision, deliberation_revision=projection.deliberation_revision, ledger_sequence=projection.ledger_sequence)
-        # The token is deliberately distinct from the candidate id: model text
-        # cannot become an authority-bearing identifier by coincidence.
         tokens = {"media-candidate:" + hashlib.sha256(item.candidate_id.encode()).hexdigest(): item for item in candidates}
         ordered_tokens = sorted(tokens)
         attempt_causation_id: str | None = None
-        # Production ledgers persist the draw before Deliberation.  Narrow
-        # embedded test adapters without durable lookup retain a no-draw path;
-        # they cannot claim replayable variability.
         if durable_lookup:
             try:
                 draw = self._random.draw(
@@ -344,10 +295,6 @@ class MediaSelectionWorker:
                 for token, item in tokens.items()
                 if item.candidate_id == draw.selected_candidate_ref
             )
-            # Recorded randomness may shape which candidate reaches attention
-            # first, but it must not tell the character which semantic choice
-            # to make. The model sees an ordered candidate environment and is
-            # still free to choose any candidate or no_op.
             ordered_tokens = [
                 attention_token,
                 *(token for token in ordered_tokens if token != attention_token),
@@ -451,9 +398,6 @@ class MediaSelectionWorker:
         try:
             interior_decision = await self._interior.consider(opportunity)
         except Exception:
-            # The Module is expected to structure provider/runtime failures,
-            # but this final isolation keeps ecology drains alive if its own
-            # process boundary fails unexpectedly.
             return MediaSelectionRunResult(
                 status="blocked",
                 reason_code="media_selection.character_interior_unavailable",
@@ -606,7 +550,6 @@ class MediaSelectionWorker:
                 reason_code="media_selection.conversation_window_reaffirmed",
             )
         return MediaSelectionRunResult(status="proposed", proposal_event_ref=recorded.proposal_event_ref)
-
     def _record_selection_proposal(
         self,
         *,
@@ -622,18 +565,6 @@ class MediaSelectionWorker:
         normalized_output_hash: str,
         character_interior_model_result,
     ):  # type: ignore[no-untyped-def]
-        """Persist the choice she already authored, re-pinning a moved head.
-
-        Her deliberation costs a provider round trip, and unrelated commits
-        land inside that window as a matter of course: a paced later beat
-        becoming due advances the clock, its receipt settles, Affect decays,
-        he sends another message.  Losing the choice to that race would make
-        the photo unreachable in exactly the conversation that asked for it.
-        Only candidate authority is re-evaluated against the winning cursor;
-        the decision bytes, their source closure and the model audit stay the
-        ones she authored.
-        """
-
         for _attempt in range(3):
             cursor = ProjectionCursor(
                 world_revision=projection.world_revision,
@@ -661,9 +592,6 @@ class MediaSelectionWorker:
             except ConcurrencyConflict:
                 pass
             except (MediaSelectionProposalError, MediaSelectionAcceptanceError):
-                # The candidate she chose is no longer current.  Neither this
-                # worker nor the recorder may persist it anyway; report the
-                # race and leave the candidate for a later drain.
                 return None
             else:
                 return recorded, projection, candidate
@@ -675,10 +603,7 @@ class MediaSelectionWorker:
                 return None
             projection, candidate, selection = current
         return None
-
     def _reselectable_candidate(self, *, candidate_id: str, expected_revision: int):  # type: ignore[no-untyped-def]
-        """Re-read the exact revision she chose after losing a cursor race."""
-
         projection = self._ledger.project()
         if projection.logical_time is None:
             return None
@@ -704,17 +629,12 @@ class MediaSelectionWorker:
             and getattr(item, "expected_candidate_revision", None) == expected_revision
             for item in getattr(projection, "proposal_revisions", ())
         ):
-            # A competing writer already persisted a proposal for this exact
-            # revision.  Recovery belongs to that proposal, never a second one.
             return None
         selection = self._derive_selection(projection=projection, candidate=candidate)
         if selection is None:
             return None
         return projection, candidate, selection
-
     def _candidate_safe_summary(self, *, projection, candidate) -> str:
-        """Post-redaction label derived from sourced lived facts."""
-
         return safe_summary_from_lived_facts(
             compile_lived_facts(
                 projection=projection,
@@ -724,7 +644,6 @@ class MediaSelectionWorker:
                 character_actor_ref=self._character_actor_ref,
             )
         )
-
     @staticmethod
     def _decision_hash(value: dict[str, object]) -> str:
         normalized = json.dumps(
@@ -734,7 +653,6 @@ class MediaSelectionWorker:
             separators=(",", ":"),
         )
         return "sha256:" + hashlib.sha256(normalized.encode("utf-8")).hexdigest()
-
     def _record_terminal_attempt(
         self, *, cursor: ProjectionCursor, candidates, attempt_id: str,
         event_id: str, logical_time: datetime, actor: str, trace_id: str,
@@ -780,9 +698,6 @@ class MediaSelectionWorker:
             except ConcurrencyConflict:
                 refreshed = self._ledger.project()
                 if refreshed.logical_time != logical_time:
-                    # This attempt's identity is bound to the moment she was
-                    # asked.  A moved clock makes it a different question, so
-                    # her answer cannot be back-stamped onto the new head.
                     break
                 cursor = ProjectionCursor(
                     world_revision=refreshed.world_revision,
@@ -800,10 +715,7 @@ class MediaSelectionWorker:
             status="no_op" if outcome == "declined" else "blocked",
             reason_code="media_selection.model_declined" if outcome == "declined" else failure_code,
         )
-
     def _derive_selection(self, *, projection, candidate) -> MediaSelection | None:  # type: ignore[no-untyped-def]
-        """Derive all P3 authority from ledger facts, never from model output."""
-
         if candidate.family != "character_media":
             return MediaSelection(candidate_id=candidate.candidate_id, family=candidate.family)
         if not self._recipient_scoped_private_candidate(candidate=candidate):
@@ -850,7 +762,6 @@ class MediaSelectionWorker:
             expression_charge_ceiling="subtle", recipient_ref=recipient_ref,
             private_expression_basis_ref=context.private_expression_basis.basis_id,
         )
-
     def _recipient_scoped_private_candidate(self, *, candidate) -> bool:  # type: ignore[no-untyped-def]
         if candidate.privacy_ceiling not in {"personal", "private"}:
             return False
@@ -861,7 +772,6 @@ class MediaSelectionWorker:
             if located[0].event_type == "RecipientScopedImageEvidenceDeclared":
                 return True
         return False
-
     @staticmethod
     def _private_transition(*, declaration, declaration_event, valid_until):  # type: ignore[no-untyped-def]
         activity = declaration.image_evidence.activity
@@ -879,6 +789,4 @@ class MediaSelectionWorker:
             recipient_ref=declaration.recipient_ref, activity_id=activity["id"],
             activity_kind=activity["kind"], valid_until=valid_until,
         )
-
-
 __all__ = ["MediaSelectionRunResult", "MediaSelectionWorker"]

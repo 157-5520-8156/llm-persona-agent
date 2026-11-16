@@ -1,9 +1,6 @@
 from __future__ import annotations
-
 import json
-
 import pytest
-
 from companion_daemon.world_v2.affect_target_bounds import (
     AFFECT_DIMENSIONS,
     AffectTargetBelowMinimumError,
@@ -27,8 +24,6 @@ from companion_daemon.world_v2.proposal_envelope import (
 from companion_daemon.world_v2.unified_inbound_decision import (
     inspect_unified_inbound_decision,
 )
-
-
 def _bounds(*, hurt_minimum_bp: int) -> AffectTargetLowerBounds:
     return AffectTargetLowerBounds(
         source_world_revision=3,
@@ -52,8 +47,6 @@ def _bounds(*, hurt_minimum_bp: int) -> AffectTargetLowerBounds:
             for dimension in AFFECT_DIMENSIONS
         ),
     )
-
-
 def _request(
     *,
     hurt_minimum_bp: int | None = None,
@@ -127,8 +120,6 @@ def _request(
             else None
         ),
     )
-
-
 def _materialize(value: dict[str, object], *, request: ModelInput | None = None) -> DecisionProposal:
     return DecisionProposal.model_validate_json(
         json.dumps(
@@ -138,8 +129,6 @@ def _materialize(value: dict[str, object], *, request: ModelInput | None = None)
             )
         )
     )
-
-
 def _appraisal(**changes: object) -> dict[str, object]:
     return {
         "appraise": True,
@@ -156,18 +145,13 @@ def _appraisal(**changes: object) -> dict[str, object]:
         "severity": 5800,
         **changes,
     }
-
-
 def _affect_component() -> dict[str, object]:
     return {
         "dimension": "hurt",
         "target_intensity_bp": 2400,
     }
-
-
 def test_appraisal_prompt_is_an_inert_compiler_for_the_unified_author() -> None:
     messages = _appraisal_draft_messages(_request())
-
     assert "AppraisalDraft" in messages[0]["content"]
     assert "before the visible reply" in messages[0]["content"]
     assert "virtual companion" not in messages[0]["content"].lower()
@@ -175,11 +159,8 @@ def test_appraisal_prompt_is_an_inert_compiler_for_the_unified_author() -> None:
     assert "no message count" in messages[0]["content"]
     assert "may still choose appraise=false" in messages[0]["content"]
     assert '"trigger_evidence"' in messages[1]["content"]
-
-
 def test_appraisal_prompt_matches_the_canonical_live_wire_bounds() -> None:
     prompt = _appraisal_draft_messages(_request())[0]["content"]
-
     assert "brief_rationale (1-240 characters)" in prompt
     assert "each 1-128 characters" in prompt
     assert "1-3 objects" in prompt
@@ -188,8 +169,6 @@ def test_appraisal_prompt_matches_the_canonical_live_wire_bounds() -> None:
     assert "omitting affect means no_change" not in prompt
     assert "trust is not an affect component dimension" in prompt
     assert "trust belongs only in relationship_signal" in prompt
-
-
 @pytest.mark.parametrize(
     ("affect", "changes"),
     [
@@ -206,11 +185,8 @@ def test_canonical_appraisal_rejects_incomplete_affect_lifecycle(
     changes: dict[str, object],
 ) -> None:
     draft = _appraisal(affect=affect, **changes)
-
     with pytest.raises(ValueError, match="AppraisalDraft wire is invalid"):
         canonicalize_appraisal_draft_wire(draft)
-
-
 def test_appraisal_prompt_keeps_values_but_omits_capsule_proof_noise() -> None:
     noisy_context = json.dumps(
         {
@@ -246,23 +222,18 @@ def test_appraisal_prompt_keeps_values_but_omits_capsule_proof_noise() -> None:
         ensure_ascii=False,
     )
     request = _request().model_copy(update={"model_content_json": noisy_context})
-
     supplied = json.loads(_appraisal_draft_messages(request)[1]["content"])["request"]
     compact = json.loads(supplied["model_content_json"])
     dialogue = compact["slices"]["recent_dialogue"]
-
     assert dialogue["items"][0]["value"]["text"] == "你刚刚的回复让我有点失望。"
     assert dialogue["items"][0]["source_ref"] == "dialogue:user:1"
     assert "resolver_proof" not in dialogue
     assert len(json.dumps(compact, ensure_ascii=False)) < len(noisy_context) // 2
     assert request.model_content_json == noisy_context
-
-
 def test_appraisal_prompt_exposes_exact_active_affect_head_authority() -> None:
     supplied = json.loads(
         _appraisal_draft_messages(_request(active_affect=True))[1]["content"]
     )["request"]
-
     assert supplied["active_affect_heads"] == [
         {
             "episode_id": "affect:existing:1",
@@ -282,19 +253,14 @@ def test_appraisal_prompt_exposes_exact_active_affect_head_authority() -> None:
             ],
         }
     ]
-
-
 def test_materializer_binds_fallible_appraisal_to_verified_observation() -> None:
     proposal = _materialize(_appraisal())
-
     assert proposal.proposal_kind == "decision"
     assert proposal.appraisals[0].change_ref == proposal.proposed_changes[0].change_id
     assert proposal.evidence_refs[0].ref_id == "observation:1"
     payload = proposal.proposed_changes[0].payload.value()
     assert payload["meaning_candidates"][0]["meaning"] == "disappointment"
     assert proposal.affect_decision == "no_change"
-
-
 def test_materializer_preserves_source_bound_free_text_meaning() -> None:
     proposal = _materialize(
         _appraisal(
@@ -306,7 +272,6 @@ def test_materializer_preserves_source_bound_free_text_meaning() -> None:
             ]
         )
     )
-
     payload = proposal.proposed_changes[0].payload.value()
     assert payload["meaning_candidates"] == [
         {
@@ -314,8 +279,6 @@ def test_materializer_preserves_source_bound_free_text_meaning() -> None:
             "confidence": 8100,
         }
     ]
-
-
 def test_materializer_binds_same_turn_appraisal_and_affect() -> None:
     proposal = _materialize(
         _appraisal(
@@ -327,7 +290,6 @@ def test_materializer_binds_same_turn_appraisal_and_affect() -> None:
             ],
         )
     )
-
     assert [change.kind for change in proposal.proposed_changes] == [
         "appraisal_transition",
         "affect_transition",
@@ -341,8 +303,6 @@ def test_materializer_binds_same_turn_appraisal_and_affect() -> None:
         {"dimension": "sadness", "target_intensity_bp": 1800},
     ]
     assert proposal.affect_decision == "propose"
-
-
 @pytest.mark.parametrize(
     ("affect_fields", "expected_transition", "expected_payload"),
     (
@@ -411,7 +371,6 @@ def test_materializer_can_author_exact_existing_affect_lifecycle_transition(
         _appraisal(**affect_fields),
         request=_request(active_affect=True),
     )
-
     affect_change = proposal.proposed_changes[1]
     assert affect_change.transition == expected_transition
     assert affect_change.target_id == "affect:existing:1"
@@ -429,8 +388,6 @@ def test_materializer_can_author_exact_existing_affect_lifecycle_transition(
         ).affect
         == affect_change
     )
-
-
 @pytest.mark.parametrize("active_affect", [False, True])
 @pytest.mark.parametrize("operation", ["update", "resolve", "supersede"])
 def test_materializer_rejects_unoffered_identity_without_changing_role_decision(operation, active_affect) -> None:
@@ -440,8 +397,6 @@ def test_materializer_rejects_unoffered_identity_without_changing_role_decision(
                 components=[{"dimension": "warmth", "target_intensity_bp": 3000}]),
             request=_request(active_affect=active_affect),
         )
-
-
 def test_update_cannot_mix_components_from_two_offered_episodes() -> None:
     request = _request(active_affect=True)
     content = json.loads(request.model_content_json)
@@ -458,21 +413,15 @@ def test_update_cannot_mix_components_from_two_offered_episodes() -> None:
     ]
     with pytest.raises(ValueError, match="component:warmth:2.*does not belong to episode_id='affect:existing:1'"):
         _materialize(_appraisal(affect="update", episode_id="affect:existing:1", components=components), request=request)
-    # Either individual update remains available; code does not pick one.
     for index, component in enumerate(components, 1):
         proposal = _materialize(_appraisal(affect="update", episode_id=f"affect:existing:{index}",
             components=[component]), request=request)
         assert proposal.proposed_changes[1].payload.value()["component_targets"] == [component]
-
-
 def test_materialized_fields_are_part_of_proposal_identity() -> None:
     first = _materialize(_appraisal(display_strategy="restrained_acknowledgement"))
     second = _materialize(_appraisal(display_strategy="direct_acknowledgement"))
-
     assert first.proposal_id != second.proposal_id
     assert first.proposed_changes[0].change_id != second.proposed_changes[0].change_id
-
-
 def test_materializer_accepts_probability_scale_meaning_confidence() -> None:
     proposal = _materialize(
         _appraisal(
@@ -482,14 +431,11 @@ def test_materializer_accepts_probability_scale_meaning_confidence() -> None:
             ],
         )
     )
-
     payload = proposal.proposed_changes[0].payload.value()
     assert payload["meaning_candidates"] == [
         {"meaning": "he cares", "confidence": 7_000},
         {"meaning": "he is curious", "confidence": 3_000},
     ]
-
-
 def test_materializer_rejects_out_of_range_probability_confidence() -> None:
     with pytest.raises(ValueError, match="meaning is invalid"):
         _materialize(
@@ -497,8 +443,6 @@ def test_materializer_rejects_out_of_range_probability_confidence() -> None:
                 meanings=[{"meaning": "he cares", "confidence": 1.5}],
             )
         )
-
-
 def test_materializer_can_represent_character_chosen_no_change() -> None:
     proposal = _materialize(
         {
@@ -510,11 +454,8 @@ def test_materializer_can_represent_character_chosen_no_change() -> None:
             "confidence": 3000,
         }
     )
-
     assert proposal.proposed_changes == ()
     assert proposal.affect_decision == "no_change"
-
-
 @pytest.mark.parametrize(
     ("value", "message"),
     (
@@ -556,8 +497,6 @@ def test_materializer_fails_closed_for_illegal_appraisal_shape(
 ) -> None:
     with pytest.raises(ValueError, match=message):
         _materialize(value)
-
-
 def test_materializer_never_clamps_a_target_below_pinned_bound() -> None:
     with pytest.raises(AffectTargetBelowMinimumError):
         _materialize(
@@ -567,8 +506,6 @@ def test_materializer_never_clamps_a_target_below_pinned_bound() -> None:
             ),
             request=_request(hurt_minimum_bp=4200),
         )
-
-
 def test_materializer_accepts_active_affect_head_preserved_by_inner_life_snapshot_when_capsule_slice_truncates() -> None:
     from companion_daemon.world_v2.character_interior.inbound_turn import (
         _living_affect_binding_slice,
@@ -576,7 +513,6 @@ def test_materializer_accepts_active_affect_head_preserved_by_inner_life_snapsho
     from companion_daemon.world_v2.character_interior.snapshot_compiler import (
         compile_inner_life_snapshot,
     )
-
     request = _request(active_affect=True)
     content = json.loads(request.model_content_json)
     first_item = content["slices"]["affect_episodes"]["items"][0]
@@ -594,15 +530,12 @@ def test_materializer_accepts_active_affect_head_preserved_by_inner_life_snapsho
         dimension="warmth",
         intensity_bp=2600,
     )
-    # Simulate ContextCapsule dropping the 2nd episode from slices["affect_episodes"]
-    # while install_living_state_context preserved both in slices["living_affect"].
     snapshot_context = json.loads(json.dumps(content))
     snapshot_context["slices"]["living_affect"] = {
         "availability": "available",
         "items": [first_item, second_item],
     }
     snapshot = compile_inner_life_snapshot(snapshot_context)
-
     repinned = _living_affect_binding_slice(
         snapshot,
         content["slices"]["affect_episodes"],
@@ -612,9 +545,6 @@ def test_materializer_accepts_active_affect_head_preserved_by_inner_life_snapsho
         "affect:existing:1",
         "affect:existing:2",
     ]
-    # Also verify that even if only inner_life_snapshot.model_view() is present on
-    # ModelInput without slices["affect_episodes"] having the 2nd item, the 2nd
-    # active affect head is offered and accepted for update/resolve/supersede.
     content["inner_life_snapshot"] = snapshot.model_view()
     truncated_request = request.model_copy(
         update={"model_content_json": json.dumps(content)}

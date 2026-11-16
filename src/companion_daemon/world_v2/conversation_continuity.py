@@ -1,49 +1,25 @@
-"""Deterministic conversational attention over source-bound dialogue.
-
-The ledger remains the history authority.  This module only decides which
-verified dialogue items deserve scarce working-context space for one turn.
-It models three distinct signals instead of treating recency as continuity:
-the current turn, unacknowledged counterpart messages, and older dialogue
-whose language is reactivated by the current message.
-"""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 from datetime import timedelta
-
 from .associative_recall import AssociativeRecallCandidate, AssociativeRecallCompiler
 from .present_prompt import (
     PRESENT_COMPANION_DIALOGUE_ITEM_LIMIT,
     PRESENT_RECENT_DIALOGUE_ITEM_LIMIT,
 )
 from .recent_dialogue import RecentDialogueItem
-
-
 _ACKNOWLEDGED_COMPANION_TAIL = 48
 _ACKNOWLEDGED_BURST_WINDOW = timedelta(minutes=5)
 _PENDING_INTERACTION_MAX_AGE = timedelta(hours=2)
-# ResolverProof proves up to 128 authority refs per slice. Compact claims keep
-# ~2 refs each, so the pack can reserve a 24-turn (48-line) back-and-forth
-# working window for long stories and multi-bubble exchanges.
 WORKING_DIALOGUE_SOURCE_REF_BUDGET = 128
 WORKING_DIALOGUE_ITEM_BUDGET = 56
 WORKING_DIALOGUE_COMPANION_ITEMS = 24
 WORKING_DIALOGUE_COUNTERPART_ITEMS = 24
-
-
 @dataclass(frozen=True, slots=True)
 class ConversationContinuitySelection:
     dialogue: tuple[RecentDialogueItem, ...]
     rank_overrides: frozenset[tuple[str, str]] = frozenset()
-
-
 ContinuityRetrievalCandidate = AssociativeRecallCandidate
-
-
 class ConversationContinuityCompiler:
-    """Select bounded working dialogue behind one small deterministic interface."""
-
     def __init__(
         self,
         *,
@@ -66,7 +42,6 @@ class ConversationContinuityCompiler:
         self._associative_recall = AssociativeRecallCompiler(
             max_items=max_reactivated_items
         )
-
     def compile(
         self,
         *,
@@ -77,7 +52,6 @@ class ConversationContinuityCompiler:
     ) -> ConversationContinuitySelection:
         if not dialogue:
             return ConversationContinuitySelection(dialogue=())
-
         ordered = tuple(
             sorted(
                 dialogue,
@@ -118,9 +92,7 @@ class ConversationContinuityCompiler:
             return ConversationContinuitySelection(
                 dialogue=ordered[-self._max_items :]
             )
-
         selected: dict[str, tuple[RecentDialogueItem, set[str], int]] = {}
-
         def retain(item: RecentDialogueItem, reason: str, score: int) -> None:
             existing = selected.get(item.dialogue_id)
             if existing is None:
@@ -128,7 +100,6 @@ class ConversationContinuityCompiler:
                 return
             existing[1].add(reason)
             selected[item.dialogue_id] = (existing[0], existing[1], max(existing[2], score))
-
         retain(current, "current_turn", 10_000)
         companions_before = tuple(
             item
@@ -181,11 +152,9 @@ class ConversationContinuityCompiler:
         )[-self._max_pending :]
         for offset, item in enumerate(reversed(pending)):
             retain(item, "pending_interaction", 9_850 - offset * 50)
-
         recent_companion_window = (*companions_before, *companions_after)[-self._max_companion :]
         for offset, item in enumerate(reversed(recent_companion_window)):
             retain(item, "recent_companion", 9_400 - offset * 50)
-
         counterpart_by_source_ref = {
             claim.authority_event_ref: item
             for item in ordered
@@ -193,10 +162,6 @@ class ConversationContinuityCompiler:
             for claim in item.source_claims
         }
         recent_companions = companions_before[-self._max_companion :]
-        # Same tail as the live-head companion window.  Only the last two
-        # beats were consulted before, so an inbound reaction could keep the
-        # photo-thread acknowledgements and drop the line she actually
-        # answered minutes earlier.
         for offset, companion in enumerate(
             reversed(recent_companions[-_ACKNOWLEDGED_COMPANION_TAIL:])
         ):
@@ -229,16 +194,13 @@ class ConversationContinuityCompiler:
                                 "acknowledged_context",
                                 9_740 - offset * 20,
                             )
-
         for offset, item in enumerate(reversed(recent_counterpart)):
             if item.dialogue_id not in selected:
                 retain(item, "recent", 9_500 - offset * 40)
-
         for offset, item in enumerate(reversed(ordered)):
             if len(selected) >= self._max_items:
                 break
             retain(item, "recent", max(1, 8_500 - offset * 25))
-
         ranked = sorted(
             selected.values(),
             key=lambda value: (
@@ -268,15 +230,11 @@ class ConversationContinuityCompiler:
             dialogue=selected_dialogue,
             rank_overrides=rank_overrides,
         )
-
-
 def _dialogue_source_refs(item: RecentDialogueItem) -> set[str]:
     refs = {claim.authority_event_ref for claim in item.source_claims}
     if item.sidecar_ref:
         refs.add(item.sidecar_ref)
     return refs
-
-
 def pack_recent_dialogue_under_source_budget(
     items: tuple[RecentDialogueItem, ...] | list[RecentDialogueItem],
     *,
@@ -285,21 +243,11 @@ def pack_recent_dialogue_under_source_budget(
     companion_items: int = WORKING_DIALOGUE_COMPANION_ITEMS,
     counterpart_items: int = WORKING_DIALOGUE_COUNTERPART_ITEMS,
 ) -> tuple[RecentDialogueItem, ...]:
-    """Keep a real back-and-forth inside the ResolverProof source-ref bound.
-
-    Rank-order filling spends the 32-ref budget on whichever speaker the
-    continuity tags currently favour. The live window is both speakers,
-    newest first, with a reserved seat for her last beats so the next turn
-    can see what she just said.
-    """
-
     if not items:
         return ()
-
     selected: list[RecentDialogueItem] = []
     selected_ids: set[str] = set()
     used_refs: set[str] = set()
-
     def try_add(item: RecentDialogueItem) -> bool:
         if item.dialogue_id in selected_ids:
             return True
@@ -312,10 +260,8 @@ def pack_recent_dialogue_under_source_budget(
         selected_ids.add(item.dialogue_id)
         used_refs.update(candidate)
         return True
-
     def has_reason(item: RecentDialogueItem, reason: str) -> bool:
         return reason in item.continuity_reasons
-
     for item in items:
         if has_reason(item, "current_turn"):
             try_add(item)
@@ -342,13 +288,11 @@ def pack_recent_dialogue_under_source_budget(
             continue
         if try_add(item):
             live_counterpart_added += 1
-
     newest_first = sorted(
         items,
         key=lambda item: (item.sequence, item.occurred_at, item.dialogue_id),
         reverse=True,
     )
-
     companion_added = 0
     for item in newest_first:
         if companion_added >= companion_items:
@@ -360,7 +304,6 @@ def pack_recent_dialogue_under_source_budget(
             continue
         if try_add(item):
             companion_added += 1
-
     oldest_selected_seq = min((s.sequence for s in selected), default=0)
     for item in newest_first:
         if (
@@ -368,7 +311,6 @@ def pack_recent_dialogue_under_source_budget(
             and item.sequence >= oldest_selected_seq
         ):
             try_add(item)
-
     counterpart_added = 0
     for item in newest_first:
         if counterpart_added >= counterpart_items:
@@ -388,11 +330,9 @@ def pack_recent_dialogue_under_source_budget(
             continue
         if try_add(item):
             counterpart_added += 1
-
     for item in newest_first:
         if has_reason(item, "acknowledged_context"):
             try_add(item)
-
     oldest_selected_seq = min((s.sequence for s in selected), default=0)
     for item in newest_first:
         if companion_added >= companion_items:
@@ -405,10 +345,7 @@ def pack_recent_dialogue_under_source_budget(
                 continue
             if item.dialogue_id not in selected_ids and try_add(item):
                 companion_added += 1
-
     return tuple(selected)
-
-
 __all__ = [
     "ContinuityRetrievalCandidate",
     "ConversationContinuityCompiler",

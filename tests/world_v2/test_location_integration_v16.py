@@ -1,12 +1,9 @@
 from __future__ import annotations
-
 from datetime import UTC, datetime, timedelta
 import hashlib
 import json
-
 from nacl.signing import SigningKey
 import pytest
-
 from companion_daemon.world_v2.actor_authority_events import (
     ROOT_KEYSET_DIGEST,
     actor_authority_mutation_hash,
@@ -89,19 +86,13 @@ from companion_daemon.world_v2.schemas import (
 )
 from companion_daemon.world_v2.sqlite_ledger import SQLiteWorldLedger
 from companion_daemon.world_v2.typed_proposal_families import family_for_mutation
-
-
 NOW = datetime(2026, 7, 15, 22, 0, tzinfo=UTC)
 WORLD = "world:location-integration"
 ROOT_SIGNING_KEY = SigningKey(bytes.fromhex("11" * 32))
-
-
 def canonical_hash(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 def world_event(
     event_id: str,
     event_type: str,
@@ -129,8 +120,6 @@ def world_event(
         idempotency_key=identity or event_id,
         payload=payload,
     )
-
-
 def bootstrap_event() -> WorldEvent:
     values = ActorAuthorityValues(
         principal_ref="operator:deployment",
@@ -195,8 +184,6 @@ def bootstrap_event() -> WorldEvent:
         raw,
         source="deployment-root-ingress",
     )
-
-
 def revoke_event(projection: LedgerProjection) -> WorldEvent:
     authority = projection.actor_authorities[0]
     revoked = authority.values.model_copy(update={"status": "revoked"})
@@ -250,8 +237,6 @@ def revoke_event(projection: LedgerProjection) -> WorldEvent:
         raw,
         source="deployment-root-ingress",
     )
-
-
 def operator_binding(projection: LedgerProjection) -> DomainOperatorAuthorityBinding:
     authority = projection.actor_authorities[0]
     source = next(
@@ -271,8 +256,6 @@ def operator_binding(projection: LedgerProjection) -> DomainOperatorAuthorityBin
         authorization_contract="deployment-actor-authority:v16-domain.1",
         required_operation="v2_location_governance",
     )
-
-
 def location_payload(
     projection: LedgerProjection,
     *,
@@ -349,8 +332,6 @@ def location_payload(
         ),
     )
     return payload, proposal
-
-
 def resource_payload(
     projection: LedgerProjection,
     *,
@@ -447,8 +428,6 @@ def resource_payload(
         ),
     )
     return payload, proposal
-
-
 def attention_payload(
     projection: LedgerProjection,
     *,
@@ -543,8 +522,6 @@ def attention_payload(
         ),
     )
     return payload, proposal
-
-
 def seed_operator(ledger: WorldLedger | SQLiteWorldLedger) -> LedgerProjection:
     ledger.commit(
         [
@@ -567,8 +544,6 @@ def seed_operator(ledger: WorldLedger | SQLiteWorldLedger) -> LedgerProjection:
         expected_deliberation_revision=clocked.deliberation_revision,
     )
     return ledger.project()
-
-
 def test_attention_typed_roundtrip_reopen_rebuild_and_semantic_hash(
     tmp_path, monkeypatch
 ) -> None:
@@ -630,13 +605,10 @@ def test_attention_typed_roundtrip_reopen_rebuild_and_semantic_hash(
     assert expected.attention_proposals == expected.attention_proposal_ids == ()
     assert ledger.rebuild() == expected
     ledger.close()
-
     reopened = SQLiteWorldLedger(path=path, world_id=WORLD)
     assert reopened.project() == expected
     assert reopened.rebuild() == expected
     reopened.close()
-
-
 def test_location_typed_roundtrip_reopen_rebuild_and_project_at(
     tmp_path, monkeypatch
 ) -> None:
@@ -749,7 +721,6 @@ def test_location_typed_roundtrip_reopen_rebuild_and_project_at(
     expected = ledger.project()
     assert expected.locations == located.locations
     assert expected.location_transitions == located.location_transitions
-
     stale_origin = payload.location_after.origin.model_copy(
         update={
             "change_id": "change:location:after-revoke",
@@ -824,13 +795,10 @@ def test_location_typed_roundtrip_reopen_rebuild_and_project_at(
     assert ledger.project_at(proposed_cursor).location_proposals == (proposal,)
     assert ledger.rebuild() == expected
     ledger.close()
-
     reopened = SQLiteWorldLedger(path=path, world_id=WORLD)
     assert reopened.project() == expected
     assert reopened.rebuild() == expected
     reopened.close()
-
-
 def test_location_registry_catalog_identity_and_proposal_dry_run_cas(monkeypatch) -> None:
     monkeypatch.setenv("WORLD_V2_ENABLE_INSECURE_TEST_ROOT", "1")
     ledger = WorldLedger.in_memory(world_id=WORLD)
@@ -852,7 +820,6 @@ def test_location_registry_catalog_identity_and_proposal_dry_run_cas(monkeypatch
         payload=payload.model_dump(mode="json"),
     )
     assert mutation_identity is not None
-
     stale_raw = proposal.model_dump(mode="json")
     stale_raw["expected_entity_revision"] = 1
     stale_raw["proposed_mutation"] = dict(stale_raw["proposed_mutation"])
@@ -878,8 +845,6 @@ def test_location_registry_catalog_identity_and_proposal_dry_run_cas(monkeypatch
             expected_deliberation_revision=before.deliberation_revision,
         )
     assert ledger.project() == before
-
-
 def test_resource_typed_roundtrip_sqlite_reopen_rebuild_and_project_at(
     tmp_path, monkeypatch
 ) -> None:
@@ -1024,8 +989,6 @@ def test_resource_typed_roundtrip_sqlite_reopen_rebuild_and_project_at(
     assert reopened.project() == expected
     assert reopened.rebuild() == expected
     reopened.close()
-
-
 @pytest.mark.parametrize(
     "field",
     ("resources", "resource_transitions", "resource_proposals", "resource_proposal_ids"),
@@ -1039,8 +1002,6 @@ def test_legacy_heads_cannot_inject_resource_authority_fields(tmp_path, field: s
             reducer_bundle_version="world-v2-reducers.15",
         )
     ledger.close()
-
-
 @pytest.mark.parametrize(
     "field",
     ("locations", "location_transitions", "location_proposals", "location_proposal_ids"),
@@ -1054,8 +1015,6 @@ def test_legacy_heads_cannot_inject_location_authority_fields(tmp_path, field: s
             reducer_bundle_version="world-v2-reducers.15",
         )
     ledger.close()
-
-
 def test_location_state_validation_rejects_forged_lineage(monkeypatch) -> None:
     monkeypatch.setenv("WORLD_V2_ENABLE_INSECURE_TEST_ROOT", "1")
     ledger = WorldLedger.in_memory(world_id=WORLD)
@@ -1098,18 +1057,15 @@ def test_location_state_validation_rejects_forged_lineage(monkeypatch) -> None:
     raw["location_transitions"][0]["policy_refs"] = ["policy:forged"]
     with pytest.raises(ValueError, match="uninstalled policy"):
         ReducerState.model_validate_json(json.dumps(raw))
-
     projection_raw = ledger.project().model_dump(mode="json")
     projection_raw["locations"][0]["origin"]["accepted_event_ref"] = "event:forged"
     with pytest.raises(ValueError, match="latest transition"):
         LedgerProjection.model_validate_json(json.dumps(projection_raw))
-
     ghost = ledger.project().model_dump(mode="json")
     ghost["actor_authority_transitions"] = []
     ghost["committed_world_event_refs"] = []
     with pytest.raises(ValueError, match="committed mutation event|operator authority"):
         LedgerProjection.model_validate_json(json.dumps(ghost))
-
     current_projection = ledger.project()
     ghost_after = payload.location_after.model_copy(
         update={

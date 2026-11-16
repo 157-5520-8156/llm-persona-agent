@@ -1,11 +1,8 @@
 from __future__ import annotations
-
 from datetime import UTC, datetime
 import hashlib
 import json
-
 import pytest
-
 from perception_test_support import perception_authorized_ledger
 from companion_daemon.world_v2.deliberation import DeliberationResult
 from companion_daemon.world_v2.event_identity import domain_idempotency_key
@@ -39,16 +36,10 @@ from companion_daemon.world_v2.schemas import (
     WorldEvent,
 )
 from test_proposal_audit import _digest as audit_digest, _result as base_deliberation_result
-
-
 NOW = datetime(2026, 7, 16, 12, 0, tzinfo=UTC)
 WORLD = "world:perception"
-
-
 def _hash(body: str) -> str:
     return "sha256:" + hashlib.sha256(body.encode()).hexdigest()
-
-
 def _source(ledger, *, attachment_refs: tuple[str, ...] = ()) -> WorldEvent:
     observation = Observation(
         schema_version="world-v2.1",
@@ -120,8 +111,6 @@ def _source(ledger, *, attachment_refs: tuple[str, ...] = ()) -> WorldEvent:
         expected_deliberation_revision=head.deliberation_revision,
     )
     return event
-
-
 class Inputs:
     def describe(self, *, attachment_ref: str, analysis_kind: str):
         return PerceptionInputDescriptor(
@@ -129,24 +118,17 @@ class Inputs:
             analysis_kind=analysis_kind,
             content_hash=_hash("image-bytes-as-sidecar-token"),
         )
-
     async def resolve(self, action):
         return action.payload_ref, action.payload_hash, "image-bytes-as-sidecar-token"
-
-
 class Provider:
     provider = "perception:test"
-
     def __init__(self):
         self.calls = 0
-
     async def analyze(self, **_kwargs):
         self.calls += 1
         return "result:vision:1", _hash('{"labels":["cat"]}'), "provider:vision:1", 2, NOW
-
     async def lookup(self, **_kwargs):
         return "result:vision:1", _hash('{"labels":["cat"]}'), "provider:vision:1", 2, NOW
-
     def read_exact(self, *, result_ref: str):
         if result_ref != "result:vision:1":
             return None
@@ -155,16 +137,12 @@ class Provider:
             result_hash=_hash('{"labels":["cat"]}'),
             text='{"labels":["cat"]}',
         )
-
-
 def _cursor(projection) -> ProjectionCursor:
     return ProjectionCursor(
         world_revision=projection.world_revision,
         deliberation_revision=projection.deliberation_revision,
         ledger_sequence=projection.ledger_sequence,
     )
-
-
 def _claim_perception_trigger(ledger, source: WorldEvent) -> None:
     observation = Observation.model_validate_json(source.payload_json)
     opened = perception_trigger_event(observation=observation, observation_event=source)
@@ -209,8 +187,6 @@ def _claim_perception_trigger(ledger, source: WorldEvent) -> None:
         expected_world_revision=head.world_revision,
         expected_deliberation_revision=head.deliberation_revision,
     )
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("analysis_kind", ("vision", "transcription"))
 @pytest.mark.asyncio
@@ -263,15 +239,9 @@ async def test_injected_perception_provider_is_source_bound_private_and_result_t
     assert projection.perception_results[0].analysis_kind == analysis_kind
     assert projection.perception_results[0].result_ref == "result:vision:1"
     assert projection.trigger_processes[-1].process_kind == "perception_result_deliberation"
-    # A result cannot become protagonist Context through a deterministic
-    # consumer. Production composes this trigger into CharacterInterior's
-    # world-stimulus lane; this standalone hard-boundary fixture intentionally
-    # leaves it open.
     assert await runtime.drain_background_once() is None
     process = ledger.project().trigger_processes[-1]
     assert process.state == "open"
-
-
 @pytest.mark.asyncio
 async def test_perception_executor_fails_closed_without_final_pump_authorization(
     monkeypatch,
@@ -311,8 +281,6 @@ async def test_perception_executor_fails_closed_without_final_pump_authorization
         await PerceptionActionExecutor(inputs=Inputs(), transport=Provider()).dispatch(
             ledger.project().actions[0]
         )
-
-
 @pytest.mark.asyncio
 async def test_audited_attachment_selection_compiles_without_model_supplied_bytes(
     monkeypatch,

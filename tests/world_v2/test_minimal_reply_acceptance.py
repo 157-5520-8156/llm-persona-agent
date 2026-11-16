@@ -1,11 +1,8 @@
 from __future__ import annotations
-
 from datetime import UTC, datetime
 from hashlib import sha256
 import json
-
 import pytest
-
 from companion_daemon.world_v2.minimal_reply_acceptance import (
     MinimalReplyAcceptanceError,
     ReplyBudgetPolicy,
@@ -34,12 +31,8 @@ from companion_daemon.world_v2.schemas import (
     ProjectionCursor,
     WorldEvent,
 )
-
-
 NOW = datetime(2026, 7, 15, 12, 0, tzinfo=UTC)
 WORLD = "world:minimal-reply"
-
-
 def _proposal(*, text: str = "我明白了，刚刚确实没有接住。") -> MinimalProposal:
     payload_hash = "sha256:" + sha256(text.encode()).hexdigest()
     return MinimalProposal(
@@ -104,8 +97,6 @@ def _proposal(*, text: str = "我明白了，刚刚确实没有接住。") -> Mi
         response_text=text,
         stance="acknowledge_briefly",
     )
-
-
 def _audit(proposal: MinimalProposal | None = None) -> ProposalAuditProjection:
     value = proposal or _proposal()
     return ProposalAuditProjection(
@@ -123,8 +114,6 @@ def _audit(proposal: MinimalProposal | None = None) -> ProposalAuditProjection:
         event_ref="event:proposal:1",
         event_payload_hash="c" * 64,
     )
-
-
 def _policy() -> ReplyBudgetPolicy:
     return ReplyBudgetPolicy(
         account_id="account:chat:1",
@@ -133,14 +122,10 @@ def _policy() -> ReplyBudgetPolicy:
         target="user:primary",
         recovery_policy="effect_once",
     )
-
-
 def _account(*, limit: int = 1_000) -> BudgetAccount:
     return BudgetAccount(
         account_id="account:chat:1", category="chat", window_id="window:1", limit=limit
     )
-
-
 def _replace_event_payload(event: WorldEvent, payload: dict[str, object]) -> WorldEvent:
     return WorldEvent.from_payload(
         schema_version=event.schema_version,
@@ -157,8 +142,6 @@ def _replace_event_payload(event: WorldEvent, payload: dict[str, object]) -> Wor
         idempotency_key=event.idempotency_key,
         payload=payload,
     )
-
-
 def _closed_reply_events() -> tuple[WorldEvent, ...]:
     material = derive_minimal_reply_material(
         audit=_audit(),
@@ -180,8 +163,6 @@ def _closed_reply_events() -> tuple[WorldEvent, ...]:
     )
     events, _ = issuer.verify(handle=handle, world_id=WORLD, expected_cursor=material.cursor)
     return events
-
-
 def test_derives_reply_action_and_reservation_only_from_audited_minimal_proposal() -> None:
     material = derive_minimal_reply_material(
         audit=_audit(),
@@ -194,13 +175,10 @@ def test_derives_reply_action_and_reservation_only_from_audited_minimal_proposal
         trace_id="trace:1",
         correlation_id="correlation:1",
     )
-
     assert material.action.kind == "reply"
     assert material.reservation.category == "chat"
     assert material.action.payload_hash == material.beat.payload.payload_hash
     assert material.action.budget_reservation_id == material.reservation.reservation_id
-
-
 def test_private_turn_state_does_not_change_minimal_reply_effect_identity() -> None:
     base = _proposal()
     proposals = tuple(
@@ -217,7 +195,6 @@ def test_private_turn_state_does_not_change_minimal_reply_effect_identity() -> N
             "我有点歉疚，想直接而温和地补上回应。",
         )
     )
-
     materials = tuple(
         derive_minimal_reply_material(
             audit=_audit(proposal),
@@ -234,14 +211,11 @@ def test_private_turn_state_does_not_change_minimal_reply_effect_identity() -> N
         )
         for proposal in proposals
     )
-
     assert proposals[0].proposal_hash != proposals[1].proposal_hash
     assert proposals[0].effect_hash == proposals[1].effect_hash
     assert materials[0].action.action_id == materials[1].action.action_id
     assert materials[0].action.idempotency_key == materials[1].action.idempotency_key
     assert materials[0].reservation.reservation_id == materials[1].reservation.reservation_id
-
-
 def test_rejects_stale_or_unaffordable_reply_without_deriving_an_action() -> None:
     with pytest.raises(MinimalReplyAcceptanceError, match="stale_revision"):
         derive_minimal_reply_material(
@@ -255,8 +229,6 @@ def test_rejects_stale_or_unaffordable_reply_without_deriving_an_action() -> Non
             trace_id="trace:1",
             correlation_id="correlation:1",
         )
-
-
 def test_manifest_binds_every_reply_side_effect_to_its_audited_material() -> None:
     material = derive_minimal_reply_material(
         audit=_audit(),
@@ -270,7 +242,6 @@ def test_manifest_binds_every_reply_side_effect_to_its_audited_material() -> Non
         correlation_id="correlation:1",
     )
     manifest = build_minimal_reply_manifest(acceptance_id="acceptance:reply:1", material=material)
-
     assert manifest.action_id == material.action.action_id
     assert manifest.reservation_id == material.reservation.reservation_id
     assert manifest.message_payload_hash == material.beat.payload.payload_hash
@@ -286,8 +257,6 @@ def test_manifest_binds_every_reply_side_effect_to_its_audited_material() -> Non
             trace_id="trace:1",
             correlation_id="correlation:1",
         )
-
-
 def test_rejects_a_model_selected_target_that_conflicts_with_composition_policy() -> None:
     proposal = _proposal().model_copy(
         update={
@@ -308,8 +277,6 @@ def test_rejects_a_model_selected_target_that_conflicts_with_composition_policy(
             trace_id="trace:1",
             correlation_id="correlation:1",
         )
-
-
 @pytest.mark.parametrize(
     ("event_index", "mutate", "error"),
     (
@@ -337,11 +304,8 @@ def test_closed_reply_batch_rejects_tampered_full_side_effect_values(
     payload = json.loads(events[event_index].payload_json)
     mutate(payload)
     events[event_index] = _replace_event_payload(events[event_index], payload)
-
     with pytest.raises(ValueError, match=error):
         validate_commit_batch(events, expected_world_revision=4, accepted_manifest_v3_authorized=True)
-
-
 def test_recorder_materializes_a_closed_reply_batch_that_reduces_to_dispatchable_state() -> None:
     material = derive_minimal_reply_material(
         audit=_audit(),
@@ -371,7 +335,6 @@ def test_recorder_materializes_a_closed_reply_batch_that_reduces_to_dispatchable
         "ActionAuthorized",
     )
     validate_commit_batch(events, expected_world_revision=4, accepted_manifest_v3_authorized=True)
-
     state = ReducerState(
         proposal_audits=(_audit(),),
         budget_accounts=(_account(),),
@@ -388,7 +351,6 @@ def test_recorder_materializes_a_closed_reply_batch_that_reduces_to_dispatchable
     )
     for event in events:
         state = reduce_event(state, event)
-
     assert state.stored_message_payloads[0].text == "我明白了，刚刚确实没有接住。"
     assert state.expression_beats[0].beat_id == "beat:reply:1"
     assert state.pending_actions == (material.action,)

@@ -1,10 +1,7 @@
 from __future__ import annotations
-
 import hashlib
 import json
-
 import pytest
-
 from companion_daemon.world_v2.event_identity import domain_idempotency_key
 from companion_daemon.world_v2.read_only_tool import (
     ReadOnlyToolAcceptanceRuntime,
@@ -14,18 +11,11 @@ from companion_daemon.world_v2.read_only_tool_executor import ReadOnlyToolAction
 from companion_daemon.world_v2.read_only_tool_trigger import read_only_tool_trigger_event
 from companion_daemon.world_v2.runtime import WorldRuntime
 from companion_daemon.world_v2.schemas import ClaimLease, ProjectionCursor, TriggerProcess, WorldEvent
-
 from authorization_test_support import enforcement_tool_ledger
 from test_read_only_tool_vertical import NOW, WORLD, Provider, Queries, _source
-
-
 def _cursor(projection) -> ProjectionCursor:
     return ProjectionCursor(world_revision=projection.world_revision, deliberation_revision=projection.deliberation_revision, ledger_sequence=projection.ledger_sequence)
-
-
 def _claim_tool_trigger(ledger, source) -> None:
-    # The trigger helper deliberately verifies the original Observation.  Read it back instead
-    # of relying on an untrusted caller-owned object.
     from companion_daemon.world_v2.schemas import Observation
     observation = Observation.model_validate_json(source.payload_json)
     opened = read_only_tool_trigger_event(observation=observation, observation_event=source)
@@ -45,16 +35,8 @@ def _claim_tool_trigger(ledger, source) -> None:
     )
     head = ledger.project()
     ledger.commit((event,), expected_world_revision=head.world_revision, expected_deliberation_revision=head.deliberation_revision)
-
-
 @pytest.mark.asyncio
 async def test_injected_tool_lane_settles_result_without_retired_parallel_author(monkeypatch) -> None:
-    # The independent read-only-tool author was retired by the CharacterInterior
-    # migration.  Opening (and even claiming) the legacy tool trigger now
-    # derives a deterministic retired-technical outcome; the production lane
-    # must settle tool results through the typed acceptance runtime instead of
-    # a retired parallel author.  This test pins the retirement semantics and
-    # proves the injected tool lane still works end to end.
     ledger, authorization = enforcement_tool_ledger(monkeypatch, world_id=WORLD, now=NOW, actor="agent:companion", subject="user:primary")
     source = _source(ledger)
     _claim_tool_trigger(ledger, source)
@@ -73,9 +55,6 @@ async def test_injected_tool_lane_settles_result_without_retired_parallel_author
         "retired-technical:read-only-tool-independent-author-removed"
     )
     assert retired.trigger_id in projection.completed_trigger_ids
-
-    # The typed acceptance lane (the production path) still settles the tool
-    # result without ever re-arming the retired author trigger.
     proposal = ReadOnlyToolProposal(
         proposal_id="proposal:tool:production:1",
         source_event_ref=source.event_id,

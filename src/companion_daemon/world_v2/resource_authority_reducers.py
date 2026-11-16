@@ -1,18 +1,7 @@
-"""Pure `.16.0` ResourceAuthority reducer with closed installed capabilities.
-
-DORMANT — no producer: no production ledger holds a committed ``V2Resource*``
-event and no runtime constructs these payloads (the tests guard replay
-semantics only).  Before wiring a producer, read the Producer-First Authority
-rule in CONTEXT.md and record the activation verdict in
-``configs/mechanism_closure.yaml`` (``v16-situation-constituents``).
-"""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
-
 from .actor_authority_reducers import ACTOR_AUTHORITY_V2_POLICY_DIGEST
 from .goal_situation_schemas import (
     DeliberativeCauseAuthority,
@@ -36,8 +25,6 @@ from .resource_authority_schemas import (
 )
 from .schema_core import canonicalize_json_value
 from .schemas import ActorAuthorityProjection, CommittedWorldEventRef
-
-
 RESOURCE_KINDS = (
     "cognitive_capacity",
     "physical_energy",
@@ -62,7 +49,6 @@ RESOURCE_BAND_POLICY_DIGEST = hashlib.sha256(
         _RESOURCE_BAND_POLICY_ARTIFACT, sort_keys=True, separators=(",", ":")
     ).encode()
 ).hexdigest()
-
 V2_RESOURCE_POLICY_REFS = ("policy:v2-resource-authority.1",)
 V2_RESOURCE_POLICY_VERSION = "v2-resource-authority-policy.1"
 V2_RESOURCE_OPERATOR_OPERATION = "v2_resource_governance"
@@ -83,7 +69,6 @@ _V2_RESOURCE_POLICY_ARTIFACT = {
 V2_RESOURCE_POLICY_DIGEST = hashlib.sha256(
     json.dumps(_V2_RESOURCE_POLICY_ARTIFACT, sort_keys=True, separators=(",", ":")).encode()
 ).hexdigest()
-
 V2_RESOURCE_INTERNAL_BASIS_POLICY_VERSION = "v2-resource-self-regulation.1"
 _V2_RESOURCE_INTERNAL_BASIS_POLICY_ARTIFACT = {
     "version": V2_RESOURCE_INTERNAL_BASIS_POLICY_VERSION,
@@ -98,7 +83,6 @@ V2_RESOURCE_INTERNAL_BASIS_POLICY_DIGEST = hashlib.sha256(
         separators=(",", ":"),
     ).encode()
 ).hexdigest()
-
 _PRIVACY_RANK = {
     "public": 0,
     "shareable": 1,
@@ -106,15 +90,11 @@ _PRIVACY_RANK = {
     "private": 3,
     "withhold": 4,
 }
-
-
 def derive_resource_band(value_bp: int) -> str:
     for band, lower, upper in _RESOURCE_BAND_INTERVALS:
         if lower <= value_bp <= upper:
             return band
     raise ValueError("resource value is outside integer basis-point bounds")
-
-
 def reduce_v2_resource(
     resources: tuple[V2ResourceProjection, ...],
     history: tuple[V2ResourceTransitionProjection, ...],
@@ -152,7 +132,6 @@ def reduce_v2_resource(
         raise ValueError("random_authority_not_installed")
     if payload.authority_lane == "settlement":
         raise ValueError("resource_settlement_authority_not_installed")
-
     after = payload.resource_after
     _validate_projection(after, logical_time=logical_time, event_id=event_id)
     if any(
@@ -170,7 +149,6 @@ def reduce_v2_resource(
     if len(matches) > 1:
         raise ValueError("actor has duplicate current Resource heads for one kind")
     current = matches[0] if matches else None
-
     if payload.operation == "initialize":
         _resolve_operator(
             payload.cause_authority,
@@ -234,7 +212,6 @@ def reduce_v2_resource(
             committed_events=committed_events,
             logical_time=logical_time,
         )
-
     new_heads = tuple(
         sorted(
             (
@@ -280,8 +257,6 @@ def reduce_v2_resource(
         ),
     )
     return new_heads, (*history, transition)
-
-
 def _validate_projection(
     projection: V2ResourceProjection, *, logical_time: datetime, event_id: str
 ) -> None:
@@ -305,8 +280,6 @@ def _validate_projection(
     )
     if projection.semantic_fingerprint != expected:
         raise ValueError("Resource projection semantic fingerprint is invalid")
-
-
 def _validate_current_and_revision(
     current: V2ResourceProjection | None,
     payload: V2ResourceChangedPayload,
@@ -325,8 +298,6 @@ def _validate_current_and_revision(
     ):
         raise ValueError("Resource before image or entity revision is stale")
     _validate_committed_head(current)
-
-
 def _validate_committed_head(current: V2ResourceProjection) -> None:
     expected = v2_resource_semantic_fingerprint(
         actor_ref=current.actor_ref,
@@ -342,8 +313,6 @@ def _validate_committed_head(current: V2ResourceProjection) -> None:
         or current.semantic_fingerprint != expected
     ):
         raise ValueError("current Resource head is not valid under its pinned policy")
-
-
 def _resolve_internal_deliberation(
     cause: object,
     *,
@@ -368,8 +337,6 @@ def _resolve_internal_deliberation(
     return max(
         (basis.privacy_class, basis.rationale.privacy_class), key=_PRIVACY_RANK.__getitem__
     )
-
-
 def _resolve_operator(
     cause: object,
     *,
@@ -419,8 +386,6 @@ def _resolve_operator(
         or cause.authority_policy_digest != authority.policy_digest
     ):
         raise ValueError("Resource operator cause lacks active exact ActorAuthority")
-
-
 def _validate_compensation(
     current: V2ResourceProjection,
     after: V2ResourceProjection,
@@ -476,7 +441,6 @@ def _validate_compensation(
     effective_lane = _effective_lane(target, same_resource)
     if cause.expected_target_lane is not None and cause.expected_target_lane != effective_lane:
         raise ValueError("Resource compensation expected lane is not authoritative")
-
     privacy_sources = [
         target.values_before.privacy_class,
         current.values.privacy_class,
@@ -516,8 +480,6 @@ def _validate_compensation(
     )
     if after.values != expected_values:
         raise ValueError("Resource compensation must restore prior values with lifetime privacy")
-
-
 def _effective_lane(
     target: V2ResourceTransitionProjection,
     same_resource: tuple[V2ResourceTransitionProjection, ...],
@@ -541,14 +503,10 @@ def _effective_lane(
     if current.authority_lane not in {"operator", "deliberative"}:
         raise ValueError("Resource compensation lineage has unsupported effective lane")
     return current.authority_lane
-
-
 def _require_privacy_floor(actual: str, *sources: str) -> None:
     required = max(sources, key=_PRIVACY_RANK.__getitem__)
     if _PRIVACY_RANK[actual] < _PRIVACY_RANK[required]:
         raise ValueError("Resource privacy cannot weaken below lifetime or cause floor")
-
-
 def _canonical_hash(value: object) -> str:
     if hasattr(value, "model_dump"):
         value = value.model_dump(mode="json")  # type: ignore[attr-defined]

@@ -1,11 +1,8 @@
 from __future__ import annotations
-
 from datetime import UTC, datetime, timedelta, timezone
 import hashlib
 import json
-
 import pytest
-
 from companion_daemon.world_v2.event_identity import domain_idempotency_key
 from companion_daemon.world_v2.event_catalog import event_contract
 from companion_daemon.world_v2.goal_authority_events import (
@@ -98,18 +95,12 @@ from companion_daemon.world_v2.schemas import (
     fact_conflict_key,
     fact_semantic_fingerprint,
 )
-
-
 NOW = datetime(2026, 7, 15, 18, 0, tzinfo=UTC)
 OPEN_TIME = NOW - timedelta(hours=1)
-
-
 def canonical_hash(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 def ledger_event(
     event_id: str,
     event_type: str,
@@ -137,8 +128,6 @@ def ledger_event(
         idempotency_key=identity or event_id,
         payload=payload,
     )
-
-
 def proposal_for_goal_payload(
     payload: V2GoalChangedPayload,
     *,
@@ -166,8 +155,6 @@ def proposal_for_goal_payload(
             payload_json=proposed_json,
         ),
     )
-
-
 def record_accept_open_goal(
     ledger: WorldLedger | SQLiteWorldLedger,
     *,
@@ -249,8 +236,6 @@ def record_accept_open_goal(
         expected_deliberation_revision=proposed.deliberation_revision,
     )
     return after
-
-
 def goal_projection(
     *,
     revision: int,
@@ -282,8 +267,6 @@ def goal_projection(
         updated_at=updated_at,
         closed_at=(updated_at if values.status in {"completed", "abandoned", "expired"} else None),
     )
-
-
 def goal_payload(
     after: V2GoalProjection,
     *,
@@ -338,8 +321,6 @@ def goal_payload(
     raw["evidence_refs"] = v2_goal_evidence_refs(raw)
     raw["accepted_change_hash"] = v2_goal_mutation_hash(raw)
     return V2GoalChangedPayload.model_validate(raw)
-
-
 def goal_expiry_payload(
     before: V2GoalProjection,
     after: V2GoalProjection,
@@ -385,8 +366,6 @@ def goal_expiry_payload(
     }
     raw["mechanical_change_hash"] = v2_goal_expiry_hash(raw)
     return V2GoalExpiredPayload.model_validate(raw)
-
-
 def settled_occurrence(
     *, index: int, privacy: str = "private"
 ) -> tuple[CommittedWorldEventRef, WorldOccurrenceProjection, SettledEventCauseAuthority]:
@@ -424,8 +403,6 @@ def settled_occurrence(
         world_revision=source.world_revision,
         payload_hash=source.payload_hash,
     )
-
-
 def deliberative_occurrence_cause(
     source: CommittedWorldEventRef, occurrence: WorldOccurrenceProjection
 ) -> DeliberativeCauseAuthority:
@@ -443,12 +420,8 @@ def deliberative_occurrence_cause(
             )
         )
     )
-
-
 def rationale(text: str, privacy: str = "private") -> V2GoalRationale:
     return V2GoalRationale(text=text, privacy_class=privacy)
-
-
 def internal_cause(
     *, policy_digest: str = V2_GOAL_INTERNAL_BASIS_POLICY_DIGEST,
     rationale_privacy: str = "private",
@@ -482,8 +455,6 @@ def internal_cause(
         }
     )
     return DeliberativeCauseAuthority(basis=basis)
-
-
 def blocker(
     *, blocker_id: str, blocker_class: str, basis: object, text: str
 ) -> V2GoalBlocker:
@@ -499,8 +470,6 @@ def blocker(
             V2GoalBlocker.model_construct(**material).model_dump(mode="json")
         )}
     )
-
-
 def completion_contract(
     *,
     cutoff: int = 6,
@@ -547,8 +516,6 @@ def completion_contract(
     return V2GoalCompletionContract.model_validate(
         {**material, "contract_digest": v2_goal_completion_contract_digest(material)}
     )
-
-
 def active_completion_fact(
     *,
     event_ref: str,
@@ -609,8 +576,6 @@ def active_completion_fact(
         committed_at=NOW - timedelta(minutes=1),
         updated_at=NOW - timedelta(minutes=1),
     )
-
-
 def operator_authority(
     *, policy_version: str = "actor-authority-policy.2"
 ) -> tuple[
@@ -669,8 +634,6 @@ def operator_authority(
         required_operation="v2_goal_governance",
     )
     return authority, event_ref, binding
-
-
 def progress_transition_for_compensation(
     *, index: int = 40,
 ) -> tuple[
@@ -732,8 +695,6 @@ def progress_transition_for_compensation(
         logical_time=progressed.updated_at,
     )
     return before, progressed, history, target_event
-
-
 def test_goal_open_at_full_progress_remains_active() -> None:
     source = CommittedWorldEventRef(
         event_id="event:outcome-source",
@@ -823,7 +784,6 @@ def test_goal_open_at_full_progress_remains_active() -> None:
     raw["evidence_refs"] = v2_goal_evidence_refs(raw)
     raw["accepted_change_hash"] = v2_goal_mutation_hash(raw)
     payload = V2GoalChangedPayload.model_validate(raw)
-
     heads, history = reduce_v2_goal(
         (),
         (),
@@ -836,13 +796,10 @@ def test_goal_open_at_full_progress_remains_active() -> None:
         random_draws=(),
         world_occurrences=(occurrence,),
     )
-
     assert heads == (after,)
     assert heads[0].values.progress_bp == 10_000
     assert heads[0].values.status == "active"
     assert history[0].operation == "open"
-
-
 def test_same_goal_can_open_and_progress_at_the_same_logical_tick() -> None:
     source, occurrence, _ = settled_occurrence(index=31)
     opened = goal_projection(
@@ -916,8 +873,6 @@ def test_same_goal_can_open_and_progress_at_the_same_logical_tick() -> None:
     )
     assert tuple(item.entity_revision for item in state.goal_transitions) == (1, 2)
     assert tuple(item.accepted_at for item in state.goal_transitions) == (NOW, NOW)
-
-
 def test_goal_hashes_normalize_equivalent_datetime_offsets() -> None:
     china = timezone(timedelta(hours=8))
     utc_values = V2GoalValues(
@@ -952,8 +907,6 @@ def test_goal_hashes_normalize_equivalent_datetime_offsets() -> None:
     ) == v2_goal_expiry_hash(
         {"deadline": NOW.astimezone(china).isoformat(), "goal_id": "goal:timezone"}
     )
-
-
 @pytest.mark.parametrize(
     ("status", "blockers"),
     (("paused", ()), ("blocked", ("blocker:editing",))),
@@ -1004,7 +957,6 @@ def test_deliberative_progress_preserves_paused_or_blocked_status(
             rationale=rationale("This made the next writing step materially easier."),
         ),
     )
-
     heads, history = reduce_v2_goal(
         (before,),
         (),
@@ -1017,12 +969,9 @@ def test_deliberative_progress_preserves_paused_or_blocked_status(
         random_draws=(),
         world_occurrences=(occurrence,),
     )
-
     assert heads == (after,)
     assert heads[0].values.status == status
     assert history[-1].operation == "progress"
-
-
 def test_unblocking_one_of_multiple_blockers_remains_blocked() -> None:
     cause_event, cause_occurrence, cause = settled_occurrence(index=3)
     blocker_event, blocker_occurrence, _ = settled_occurrence(index=4)
@@ -1082,7 +1031,6 @@ def test_unblocking_one_of_multiple_blockers_remains_blocked() -> None:
             ),
         ),
     )
-
     heads, history = reduce_v2_goal(
         (before,),
         (),
@@ -1095,12 +1043,9 @@ def test_unblocking_one_of_multiple_blockers_remains_blocked() -> None:
         random_draws=(),
         world_occurrences=(cause_occurrence, blocker_occurrence),
     )
-
     assert heads[0].values.status == "blocked"
     assert heads[0].values.blockers == (remaining,)
     assert history[-1].operation == "unblock"
-
-
 def test_deliberative_block_installs_typed_blocker() -> None:
     source, occurrence, _ = settled_occurrence(index=5)
     cause = deliberative_occurrence_cause(source, occurrence)
@@ -1136,7 +1081,6 @@ def test_deliberative_block_installs_typed_blocker() -> None:
         cause=cause,
         before=before,
     )
-
     heads, history = reduce_v2_goal(
         (before,),
         (),
@@ -1149,11 +1093,8 @@ def test_deliberative_block_installs_typed_blocker() -> None:
         random_draws=(),
         world_occurrences=(occurrence,),
     )
-
     assert heads[0].values.blockers == (installed,)
     assert history[-1].selection_mode == "direct"
-
-
 def test_unblock_rejects_resolution_for_another_blocker_hash() -> None:
     source, occurrence, _ = settled_occurrence(index=6)
     cause = deliberative_occurrence_cause(source, occurrence)
@@ -1197,7 +1138,6 @@ def test_unblock_rejects_resolution_for_another_blocker_hash() -> None:
             ),
         ),
     )
-
     with pytest.raises(ValueError, match="exact non-empty blocker diff"):
         reduce_v2_goal(
             (before,),
@@ -1211,8 +1151,6 @@ def test_unblock_rejects_resolution_for_another_blocker_hash() -> None:
             random_draws=(),
             world_occurrences=(occurrence,),
         )
-
-
 def test_progress_rejects_zero_delta_instead_of_writing_no_change() -> None:
     source, occurrence, _ = settled_occurrence(index=7)
     cause = deliberative_occurrence_cause(source, occurrence)
@@ -1247,8 +1185,6 @@ def test_progress_rejects_zero_delta_instead_of_writing_no_change() -> None:
                 rationale=rationale("I do not think this changed the goal yet."),
             ),
         )
-
-
 def test_progress_rejects_privacy_downgrade_and_time_rollback() -> None:
     source, occurrence, _ = settled_occurrence(index=8)
     cause = deliberative_occurrence_cause(source, occurrence)
@@ -1328,8 +1264,6 @@ def test_progress_rejects_privacy_downgrade_and_time_rollback() -> None:
             random_draws=(),
             world_occurrences=(occurrence,),
         )
-
-
 def test_random_draw_is_fail_closed_even_with_complete_placeholder() -> None:
     source, occurrence, _ = settled_occurrence(index=9)
     cause = deliberative_occurrence_cause(source, occurrence)
@@ -1388,13 +1322,9 @@ def test_random_draw_is_fail_closed_even_with_complete_placeholder() -> None:
             random_draws=(),
             world_occurrences=(occurrence,),
         )
-
-
 def test_rationale_rejects_control_characters() -> None:
     with pytest.raises(ValueError, match="trimmed NFC"):
         rationale("quiet\u0000thought")
-
-
 def test_progress_rejects_settlement_lane_and_stale_before_image() -> None:
     source, occurrence, settled = settled_occurrence(index=10)
     cause = deliberative_occurrence_cause(source, occurrence)
@@ -1453,11 +1383,7 @@ def test_progress_rejects_settlement_lane_and_stale_before_image() -> None:
             random_draws=(),
             world_occurrences=(occurrence,),
         )
-
-
 def test_goal_lane_matrix_covers_the_typed_contract_and_excludes_settlement_writes() -> None:
-    """The shared cause union must not silently enlarge Goal capabilities."""
-
     assert set(_INSTALLED_GOAL_LANES_BY_OPERATION) == {
         "open",
         "revise",
@@ -1478,8 +1404,6 @@ def test_goal_lane_matrix_covers_the_typed_contract_and_excludes_settlement_writ
         "settlement" not in lanes
         for lanes in _INSTALLED_GOAL_LANES_BY_OPERATION.values()
     )
-
-
 def test_goal_replay_rejects_bypassed_settlement_write_lane() -> None:
     source, occurrence, settled = settled_occurrence(index=10_1)
     before = goal_projection(
@@ -1519,9 +1443,6 @@ def test_goal_replay_rejects_bypassed_settlement_write_lane() -> None:
         ),
         event_ref="event:goal:settlement-replay-attack",
     )
-    # ``model_copy`` intentionally bypasses payload validators, simulating a
-    # malformed historical row.  The reducer/replay boundary must still deny
-    # the shared SettledEventCauseAuthority as a direct Goal write.
     bypassed = goal_payload(
         after,
         operation="complete",
@@ -1546,8 +1467,6 @@ def test_goal_replay_rejects_bypassed_settlement_write_lane() -> None:
             random_draws=(),
             world_occurrences=(occurrence,),
         )
-
-
 def test_character_core_wire_source_is_fail_closed_for_goal_deliberation() -> None:
     basis = CommittedEvidenceBasis(
         sources=(
@@ -1599,8 +1518,6 @@ def test_character_core_wire_source_is_fail_closed_for_goal_deliberation() -> No
             random_draws=(),
             world_occurrences=(),
         )
-
-
 def test_open_rejects_private_other_person_occurrence() -> None:
     source, occurrence, _ = settled_occurrence(index=11)
     occurrence = occurrence.model_copy(update={"participant_refs": ("actor:other",)})
@@ -1631,8 +1548,6 @@ def test_open_rejects_private_other_person_occurrence() -> None:
             random_draws=(),
             world_occurrences=(occurrence,),
         )
-
-
 def test_internal_intention_rejects_uninstalled_policy_and_withhold_downgrade() -> None:
     after = goal_projection(
         revision=1,
@@ -1684,8 +1599,6 @@ def test_internal_intention_rejects_uninstalled_policy_and_withhold_downgrade() 
             random_draws=(),
             world_occurrences=(),
         )
-
-
 def test_open_rejects_superseding_nonterminal_goal() -> None:
     source, occurrence, _ = settled_occurrence(index=12)
     cause = deliberative_occurrence_cause(source, occurrence)
@@ -1748,8 +1661,6 @@ def test_open_rejects_superseding_nonterminal_goal() -> None:
             random_draws=(),
             world_occurrences=(occurrence,),
         )
-
-
 def test_abandon_persists_structured_terminal_reason() -> None:
     cause = internal_cause()
     before = goal_projection(
@@ -1787,7 +1698,6 @@ def test_abandon_persists_structured_terminal_reason() -> None:
         lifecycle_reason=reason,
         terminal_reason=terminal,
     )
-
     heads, history = reduce_v2_goal(
         (before,),
         (),
@@ -1801,8 +1711,6 @@ def test_abandon_persists_structured_terminal_reason() -> None:
         world_occurrences=(),
     )
     assert heads[0].values.terminal_reason == terminal
-
-
 def test_settled_occurrence_cannot_write_goal_completion_directly() -> None:
     source, occurrence, cause = settled_occurrence(index=12)
     contract = completion_contract()
@@ -1843,9 +1751,6 @@ def test_settled_occurrence_cannot_write_goal_completion_directly() -> None:
         ),
         event_ref="event:goal:settled-completed",
     )
-    # A committed occurrence is sufficient *evidence* for the following
-    # accepted deliberation (covered by the next test), never a direct Goal
-    # mutation authority.  This preserves the frozen two-phase boundary.
     with pytest.raises(ValueError, match="not allowed in authority lane"):
         goal_payload(
             after,
@@ -1856,8 +1761,6 @@ def test_settled_occurrence_cannot_write_goal_completion_directly() -> None:
             completion_evidence=evidence,
             terminal_reason=terminal,
         )
-
-
 def test_complete_resolves_exact_post_cutoff_occurrence_outcome() -> None:
     source, occurrence, _ = settled_occurrence(index=13)
     occurrence = occurrence.model_copy(
@@ -1911,7 +1814,6 @@ def test_complete_resolves_exact_post_cutoff_occurrence_outcome() -> None:
         completion_evidence=evidence,
         terminal_reason=terminal,
     )
-
     heads, history = reduce_v2_goal(
         (before,),
         (),
@@ -1926,7 +1828,6 @@ def test_complete_resolves_exact_post_cutoff_occurrence_outcome() -> None:
     )
     assert heads[0].values.status == "completed"
     assert history[-1].completion_evidence == evidence
-
     correction_event = CommittedWorldEventRef(
         event_id="event:fact:occurrence-completion-correction",
         event_type="FactCommitted",
@@ -2000,7 +1901,6 @@ def test_complete_resolves_exact_post_cutoff_occurrence_outcome() -> None:
             world_occurrences=(),
             facts=(correction_fact,),
         )
-
     authority, authority_event, operator_binding = operator_authority()
     governed = compensation.model_copy(
         update={"operator_authority": operator_binding}
@@ -2028,7 +1928,6 @@ def test_complete_resolves_exact_post_cutoff_occurrence_outcome() -> None:
         facts=(correction_fact,),
     )
     assert restored_heads == (restored,)
-
     first_compensation_event = CommittedWorldEventRef(
         event_id=restored.origin.accepted_event_ref,
         event_type="V2GoalTransitionCompensated",
@@ -2084,7 +1983,6 @@ def test_complete_resolves_exact_post_cutoff_occurrence_outcome() -> None:
         facts=(correction_fact,),
     )
     assert completed_heads == (completed_again,)
-
     attacked_occurrences = (
         (),
         (occurrence, occurrence.model_copy()),
@@ -2112,7 +2010,6 @@ def test_complete_resolves_exact_post_cutoff_occurrence_outcome() -> None:
                 world_occurrences=current_occurrences,
                 facts=(correction_fact,),
             )
-
 def test_progress_can_strengthen_privacy_to_meet_new_private_basis() -> None:
     source, occurrence, _ = settled_occurrence(index=14, privacy="private")
     cause = deliberative_occurrence_cause(source, occurrence)
@@ -2148,7 +2045,6 @@ def test_progress_can_strengthen_privacy_to_meet_new_private_basis() -> None:
             rationale=rationale("This private experience moved my draft forward."),
         ),
     )
-
     heads, history = reduce_v2_goal(
         (before,),
         (),
@@ -2162,8 +2058,6 @@ def test_progress_can_strengthen_privacy_to_meet_new_private_basis() -> None:
         world_occurrences=(occurrence,),
     )
     assert heads[0].values.privacy_class == "private"
-
-
 def test_unblock_resolves_each_resolution_basis_exactly() -> None:
     source, occurrence, _ = settled_occurrence(index=15)
     cause = deliberative_occurrence_cause(source, occurrence)
@@ -2232,8 +2126,6 @@ def test_unblock_resolves_each_resolution_basis_exactly() -> None:
             random_draws=(),
             world_occurrences=(occurrence,),
         )
-
-
 def test_complete_rejects_evidence_at_contract_cutoff() -> None:
     source, occurrence, _ = settled_occurrence(index=16)
     occurrence = occurrence.model_copy(
@@ -2300,8 +2192,6 @@ def test_complete_rejects_evidence_at_contract_cutoff() -> None:
             random_draws=(),
             world_occurrences=(occurrence,),
         )
-
-
 def test_complete_rejects_duplicate_current_occurrence_heads() -> None:
     source, occurrence, _ = settled_occurrence(index=17)
     occurrence = occurrence.model_copy(
@@ -2368,8 +2258,6 @@ def test_complete_rejects_duplicate_current_occurrence_heads() -> None:
             random_draws=(),
             world_occurrences=(occurrence, occurrence.model_copy()),
         )
-
-
 def test_expire_is_independent_mechanical_clock_transition() -> None:
     due = V2GoalDueWindow(
         starts_at=NOW - timedelta(days=1),
@@ -2458,7 +2346,6 @@ def test_expire_is_independent_mechanical_clock_transition() -> None:
         world_id="world:test",
         payload=other_goal,
     )
-
     heads, history = reduce_v2_goal_expiry(
         (before,),
         (),
@@ -2473,7 +2360,6 @@ def test_expire_is_independent_mechanical_clock_transition() -> None:
     assert history[-1].removed_blocker_fingerprints == (
         active_blocker.blocker_semantic_hash,
     )
-
     wrong_removed = payload.model_copy(update={"removed_blocker_fingerprints": ()})
     with pytest.raises(ValueError, match="clear exact current blockers"):
         reduce_v2_goal_expiry(
@@ -2485,7 +2371,6 @@ def test_expire_is_independent_mechanical_clock_transition() -> None:
             logical_time=NOW,
             clock_transition_history=(clock,),
         )
-
     stale_clock = clock.model_copy(
         update={"logical_time_to": NOW - timedelta(seconds=1)}
     )
@@ -2499,7 +2384,6 @@ def test_expire_is_independent_mechanical_clock_transition() -> None:
             logical_time=NOW,
             clock_transition_history=(stale_clock,),
         )
-
     forged_cause = payload.cause_authority.model_copy(
         update={"clock_payload_hash": "0" * 64}
     )
@@ -2514,7 +2398,6 @@ def test_expire_is_independent_mechanical_clock_transition() -> None:
             logical_time=NOW,
             clock_transition_history=(clock,),
         )
-
     with pytest.raises(ValueError, match="identity already exists"):
         reduce_v2_goal_expiry(
             (before,),
@@ -2525,7 +2408,6 @@ def test_expire_is_independent_mechanical_clock_transition() -> None:
             logical_time=NOW,
             clock_transition_history=(clock,),
         )
-
     authority, authority_event, operator_binding = operator_authority()
     target_event = CommittedWorldEventRef(
         event_id=after.origin.accepted_event_ref,
@@ -2622,7 +2504,6 @@ def test_expire_is_independent_mechanical_clock_transition() -> None:
         clock_transition_history=(clock,),
     )
     assert restored_heads == (restored,)
-
     generic_cause = compensation.model_copy(
         update={"correction_basis": committed_sources}
     )
@@ -2655,7 +2536,6 @@ def test_expire_is_independent_mechanical_clock_transition() -> None:
             facts=(correction_fact,),
             clock_transition_history=(clock,),
         )
-
     first_compensation_event = CommittedWorldEventRef(
         event_id=restored.origin.accepted_event_ref,
         event_type="V2GoalTransitionCompensated",
@@ -2754,7 +2634,6 @@ def test_expire_is_independent_mechanical_clock_transition() -> None:
     assert expired_heads == (expired_again,)
     assert expired_heads[0].closed_at == second_correction_event.logical_time
     assert expired_heads[0].values.terminal_reason == terminal
-
     for attacked_clock_history in (
         (),
         (clock.model_copy(update={"payload_hash": "0" * 64}),),
@@ -2780,7 +2659,6 @@ def test_expire_is_independent_mechanical_clock_transition() -> None:
                 facts=(second_fact,),
                 clock_transition_history=attacked_clock_history,
             )
-
     for incorrect_privacy in ("public", "withhold"):
         wrong_privacy_basis = expiry_correction.model_copy(
             update={"privacy_class": incorrect_privacy}
@@ -2817,7 +2695,6 @@ def test_expire_is_independent_mechanical_clock_transition() -> None:
                 facts=(correction_fact,),
                 clock_transition_history=(clock,),
             )
-
     for unsupported_class in ("clock_transition", "policy_application"):
         unsupported_basis = expiry_correction.model_copy(
             update={"correction_class": unsupported_class}
@@ -2854,7 +2731,6 @@ def test_expire_is_independent_mechanical_clock_transition() -> None:
                 facts=(correction_fact,),
                 clock_transition_history=(clock,),
             )
-
     wrong_authority_basis = expiry_correction.model_copy(
         update={
             "operator_authority": operator_binding.model_copy(
@@ -2894,7 +2770,6 @@ def test_expire_is_independent_mechanical_clock_transition() -> None:
             facts=(correction_fact,),
             clock_transition_history=(clock,),
         )
-
     stale_source = committed_sources.sources[0].model_copy(
         update={"world_revision": target_event.world_revision}
     )
@@ -2931,8 +2806,6 @@ def test_expire_is_independent_mechanical_clock_transition() -> None:
             facts=(correction_fact,),
             clock_transition_history=(clock,),
         )
-
-
 @pytest.mark.parametrize("status", ("active", "paused", "blocked"))
 def test_expire_supports_each_nonterminal_status_and_rejects_not_due(
     status: str,
@@ -3000,7 +2873,6 @@ def test_expire_supports_each_nonterminal_status_and_rejects_not_due(
             logical_time=NOW,
             clock_transition_history=(clock,),
         )
-
     due_clock = clock.model_copy(
         update={
             "clock_event_ref": f"event:clock:due:{status}",
@@ -3038,8 +2910,6 @@ def test_expire_supports_each_nonterminal_status_and_rejects_not_due(
         clock_transition_history=(clock, due_clock),
     )
     assert heads == (due_after,)
-
-
 def test_complete_resolves_exact_active_fact_predicate() -> None:
     fact_event = CommittedWorldEventRef(
         event_id="event:fact:published-story",
@@ -3131,7 +3001,6 @@ def test_complete_resolves_exact_active_fact_predicate() -> None:
         facts=(fact,),
     )
     assert heads == (after,)
-
     wrong_fact = active_completion_fact(
         event_ref=fact_event.event_id,
         value_hash="a" * 64,
@@ -3150,7 +3019,6 @@ def test_complete_resolves_exact_active_fact_predicate() -> None:
             world_occurrences=(),
             facts=(wrong_fact,),
         )
-
     withdrawal_event = CommittedWorldEventRef(
         event_id="event:fact:published-story-withdrawn",
         event_type="FactWithdrawn",
@@ -3249,7 +3117,6 @@ def test_complete_resolves_exact_active_fact_predicate() -> None:
         facts=(withdrawn,),
     )
     assert restored_heads == (restored,)
-
     corrected_event = withdrawal_event.model_copy(
         update={
             "event_id": "event:fact:published-story-corrected-but-still-valid",
@@ -3307,7 +3174,6 @@ def test_complete_resolves_exact_active_fact_predicate() -> None:
             world_occurrences=(),
             facts=(corrected,),
         )
-
     first_compensation_event = CommittedWorldEventRef(
         event_id=restored.origin.accepted_event_ref,
         event_type="V2GoalTransitionCompensated",
@@ -3357,8 +3223,6 @@ def test_complete_resolves_exact_active_fact_predicate() -> None:
             world_occurrences=(),
             facts=(withdrawn,),
         )
-
-
 def test_operator_open_requires_current_policy_v2_actor_authority() -> None:
     authority, authority_event, cause = operator_authority()
     after = goal_projection(
@@ -3388,7 +3252,6 @@ def test_operator_open_requires_current_policy_v2_actor_authority() -> None:
     )
     assert heads == (after,)
     assert history[-1].authority_lane == "operator"
-
     legacy, legacy_event, legacy_cause = operator_authority(
         policy_version="actor-authority-policy.1"
     )
@@ -3408,8 +3271,6 @@ def test_operator_open_requires_current_policy_v2_actor_authority() -> None:
             random_draws=(),
             world_occurrences=(),
         )
-
-
 def test_typed_goal_roundtrip_and_two_expiries_share_one_clock_authority(
     tmp_path,
 ) -> None:
@@ -3485,7 +3346,6 @@ def test_typed_goal_roundtrip_and_two_expiries_share_one_clock_authority(
             expected_deliberation_revision=opened.deliberation_revision,
         )
     assert ledger.project() == opened
-
     before_clock = ledger.project()
     due_clock_event = ledger_event(
         "clock:goal-due",
@@ -3508,7 +3368,6 @@ def test_typed_goal_roundtrip_and_two_expiries_share_one_clock_authority(
         deliberation_revision=after_clock.deliberation_revision,
         ledger_sequence=after_clock.ledger_sequence,
     )
-
     expiry_events = []
     for index, before in enumerate((first, second), start=1):
         terminal = V2GoalExpiredTerminalReason(
@@ -3541,7 +3400,6 @@ def test_typed_goal_roundtrip_and_two_expiries_share_one_clock_authority(
                 logical_time=NOW,
             )
         )
-
     assert family_for_mutation("V2GoalExpired") is None
     assert "proposal_id" not in event_contract("V2GoalExpired").payload_model.model_fields
     assert event_contract("V2GoalExpired").allowed_predecessors == (
@@ -3549,7 +3407,6 @@ def test_typed_goal_roundtrip_and_two_expiries_share_one_clock_authority(
         "V2GoalExpired",
     )
     assert expiry_events[0].idempotency_key != expiry_events[1].idempotency_key
-
     before_expiry = ledger.project()
     ledger.commit(
         [expiry_events[0]],
@@ -3577,7 +3434,6 @@ def test_typed_goal_roundtrip_and_two_expiries_share_one_clock_authority(
         for item in expected.goal_transitions
         if item.operation == "expire"
     ) == (clock.clock_event_ref, clock.clock_event_ref)
-
     at_open = ledger.project_at(opened_cursor)
     assert tuple(item.values.status for item in at_open.goals) == ("active", "active")
     assert len(at_open.goal_transitions) == 2
@@ -3597,7 +3453,6 @@ def test_typed_goal_roundtrip_and_two_expiries_share_one_clock_authority(
         for item in at_first_expiry.goal_transitions
     )
     assert ledger.rebuild() == expected
-
     valid_state = SQLiteWorldLedger._state_from_projection(expected)
     for model, source in (
         (LedgerProjection, expected.model_dump(mode="json")),
@@ -3607,14 +3462,12 @@ def test_typed_goal_roundtrip_and_two_expiries_share_one_clock_authority(
         missing_latest["goal_transitions"].pop()
         with pytest.raises(ValueError, match="latest transition"):
             model.model_validate_json(json.dumps(missing_latest))
-
         duplicate_transition = json.loads(json.dumps(source))
         duplicate_transition["goal_transitions"][-1]["transition_id"] = (
             duplicate_transition["goal_transitions"][0]["transition_id"]
         )
         with pytest.raises(ValueError, match="transition ids must be globally unique"):
             model.model_validate_json(json.dumps(duplicate_transition))
-
         duplicate_proposals = json.loads(json.dumps(source))
         proposed = duplicate_proposal.model_dump(mode="json")
         duplicate_proposals["goal_proposals"] = [proposed, proposed]
@@ -3625,7 +3478,6 @@ def test_typed_goal_roundtrip_and_two_expiries_share_one_clock_authority(
         duplicate_proposals["proposal_ids"].append(duplicate_proposal.proposal_id)
         with pytest.raises(ValueError, match="proposal ids must be globally unique"):
             model.model_validate_json(json.dumps(duplicate_proposals))
-
         incomplete_index = json.loads(json.dumps(source))
         incomplete_index["goal_proposals"] = [proposed]
         incomplete_index["goal_proposal_ids"] = []
@@ -3633,13 +3485,10 @@ def test_typed_goal_roundtrip_and_two_expiries_share_one_clock_authority(
         with pytest.raises(ValueError, match="exactly index"):
             model.model_validate_json(json.dumps(incomplete_index))
     ledger.close()
-
     reopened = SQLiteWorldLedger(path=path, world_id="world:goal-integration")
     assert reopened.project() == expected
     assert reopened.rebuild() == expected
     reopened.close()
-
-
 def test_occurrence_settled_outcome_shape_is_closed() -> None:
     _, occurrence, _ = settled_occurrence(index=18)
     raw = occurrence.model_dump(mode="json")
@@ -3669,8 +3518,6 @@ def test_occurrence_settled_outcome_shape_is_closed() -> None:
         context={"source_reducer_bundle": "world-v2-reducers.15"},
     )
     assert legacy.settled_outcome_ref is None
-
-
 def test_block_canonical_evidence_indexes_outer_and_nested_bases() -> None:
     outer_event, outer_occurrence, _ = settled_occurrence(index=19)
     nested_event, nested_occurrence, _ = settled_occurrence(index=20)
@@ -3717,7 +3564,6 @@ def test_block_canonical_evidence_indexes_outer_and_nested_bases() -> None:
     raw["accepted_change_hash"] = v2_goal_mutation_hash(raw)
     with pytest.raises(ValueError, match="EvidenceRefs are not exact"):
         V2GoalChangedPayload.model_validate_json(json.dumps(raw))
-
     heads, _ = reduce_v2_goal(
         (before,),
         (),
@@ -3731,8 +3577,6 @@ def test_block_canonical_evidence_indexes_outer_and_nested_bases() -> None:
         world_occurrences=(outer_occurrence, nested_occurrence),
     )
     assert heads[0].values.blockers == (added,)
-
-
 def test_compensation_restores_latest_deliberative_transition_with_privacy_floor() -> None:
     source, occurrence, _ = settled_occurrence(index=21)
     progress_cause = deliberative_occurrence_cause(source, occurrence)
@@ -3816,7 +3660,6 @@ def test_compensation_restores_latest_deliberative_transition_with_privacy_floor
         compensation_target=compensation,
         evaluated_world_revision=9,
     )
-
     heads, compensated_history = reduce_v2_goal(
         (progressed,),
         history,
@@ -3831,8 +3674,6 @@ def test_compensation_restores_latest_deliberative_transition_with_privacy_floor
     )
     assert heads[0].values == before.values
     assert compensated_history[-1].compensates_transition_id == history[-1].transition_id
-
-
 def test_compensation_rejects_target_event_as_sole_correction_basis() -> None:
     before, progressed, history, target_event = progress_transition_for_compensation(
         index=41
@@ -3884,8 +3725,6 @@ def test_compensation_rejects_target_event_as_sole_correction_basis() -> None:
             random_draws=(),
             world_occurrences=(),
         )
-
-
 @pytest.mark.parametrize(
     "attack",
     ("stale", "cross_goal", "wrong_event_type", "wrong_effective_lane"),
@@ -3953,8 +3792,6 @@ def test_compensation_target_binding_fails_closed(attack: str) -> None:
             random_draws=(),
             world_occurrences=(),
         )
-
-
 def test_operator_origin_compensation_and_undo_rederive_effective_authority() -> None:
     authority, authority_event, operator_binding = operator_authority()
     before = goal_projection(
@@ -4171,7 +4008,6 @@ def test_operator_origin_compensation_and_undo_rederive_effective_authority() ->
             random_draws=(),
             world_occurrences=(),
         )
-
     reauthorized_cause = second_cause.model_copy(
         update={"operator_authority": operator_binding}
     )
@@ -4198,8 +4034,6 @@ def test_operator_origin_compensation_and_undo_rederive_effective_authority() ->
     )
     assert heads == (reapplied,)
     assert final_history[-1].compensates_transition_id == compensated_history[-1].transition_id
-
-
 def test_undo_compensation_restores_terminal_closed_at_at_new_event_time() -> None:
     abandoned_at = NOW - timedelta(hours=1)
     abandon_cause = internal_cause(
@@ -4354,8 +4188,6 @@ def test_undo_compensation_restores_terminal_closed_at_at_new_event_time() -> No
     )
     assert heads[0].values.status == "abandoned"
     assert heads[0].closed_at == undo_time
-
-
 @pytest.mark.parametrize(
     ("operation", "before_status", "after_status", "reason_kind", "event_type"),
     (
@@ -4402,7 +4234,6 @@ def test_pause_and_resume_require_typed_deliberative_reason(
         before=before,
         lifecycle_reason=reason,
     )
-
     heads, history = reduce_v2_goal(
         (before,),
         (),
@@ -4417,8 +4248,6 @@ def test_pause_and_resume_require_typed_deliberative_reason(
     )
     assert heads[0].values.status == after_status
     assert history[-1].lifecycle_reason == reason
-
-
 def test_recontract_installs_new_contract_at_current_cutoff() -> None:
     cause = internal_cause()
     old_contract = completion_contract(cutoff=6)
@@ -4451,7 +4280,6 @@ def test_recontract_installs_new_contract_at_current_cutoff() -> None:
         before=before,
         revise_kind="recontract",
     )
-
     heads, _ = reduce_v2_goal(
         (before,),
         (),

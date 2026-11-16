@@ -1,27 +1,4 @@
-"""Bilibili popular video feed source adapter.
-
-Video metadata is untrusted external evidence. This adapter parses public feed
-transport payloads; it never decides truth, relevance, character attention, or
-whether the character shares a video.
-
-Inspired by ``c1overzz/dsh-bili-scroll``, deep content inspection follows a
-strict low-cost funnel:
-1. Only a bounded number of newly encountered videos per poll are deep-inspected
-   (with process-level deduplication cache by ``bvid``); remaining items stay
-   lightweight feed cards until a future poll.
-2. Subtitle-first: Bilibili AI/CC subtitles + danmaku + top comments are fetched
-   first at zero multimodal token cost. When subtitles already explain the
-   video clearly, vision is skipped altogether.
-3. Cropped storyboard tiles on demand: when vision is needed (no subtitles,
-   visual/demo categories, or subtitle references to on-screen action), cover
-   images use CDN ``@512w.jpg`` scaling and storyboards are locally cropped via
-   Pillow into 3 individual ``480x270`` JPEG tiles (with ``pvdata`` binary
-   index fallback and ms/sec unit normalization) instead of sending full
-   10x10 sprite sheets.
-"""
-
 from __future__ import annotations
-
 import asyncio
 import base64
 from dataclasses import asdict, dataclass
@@ -40,10 +17,8 @@ import tempfile
 import time
 from typing import Any
 from urllib.parse import urlsplit
-
 import httpx
 from PIL import Image, ImageDraw
-
 from ..video_understanding import (
     analyze_video_clip_with_omni as _shared_analyze_video_clip_with_omni,
     analyze_visual_data_urls_with_vision as _shared_analyze_visual_data_urls_with_vision,
@@ -59,8 +34,6 @@ from .contracts import (
     ExternalSignalSourcePage,
     SourceCursor,
 )
-
-
 BILIBILI_POPULAR_URL = "https://api.bilibili.com/x/web-interface/popular?ps=20&pn=1"
 _ALLOWED_API_HOSTS = frozenset({"api.bilibili.com"})
 _ALLOWED_API_PATHS = frozenset({"/x/web-interface/popular"})
@@ -93,15 +66,8 @@ _DEFAULT_DAILY_VISION_LIMIT = 20
 _STAGE1_CACHE_TTL_SECONDS = 2 * 3600
 _COMPLETE_CACHE_TTL_SECONDS = 72 * 3600
 _MAX_PERSISTENT_CACHE_ROWS = 1000
-
-
 def _find_ffmpeg() -> str | None:
     return _shared_find_ffmpeg()
-
-
-# Categories and subtitle cues where visual frames carry the core content even
-# when some text exists (aligned with dsh-bili-scroll's duty.md visual rules
-# plus meme/comedy/pet/animation categories where visual contrast carries the gag).
 _VISUAL_DEMO_CATEGORIES = frozenset(
     {
         "舞蹈",
@@ -150,16 +116,12 @@ _VISUAL_DEICTIC_CUES = (
     "给大家看",
     "这一幕",
 )
-
-
 @dataclass(frozen=True, slots=True)
 class _CroppedStoryboardFrame:
     want_sec: float
     got_sec: float
     data_url: str
     kb: float
-
-
 @dataclass(frozen=True, slots=True)
 class _BilibiliVideoContentEnrichment:
     inspection_mode: str = "card_only"  # "subtitle" | "frames" | "subtitle+frames" | "comments_only" | "card_only"
@@ -168,20 +130,11 @@ class _BilibiliVideoContentEnrichment:
     frame_timestamps_sec: tuple[float, ...] = ()
     danmaku_highlights: tuple[str, ...] = ()
     top_comments: tuple[str, ...] = ()
-
-
-# Process-level LRU-bounded cache by bvid so repeated 15-minute polls do not
-# re-download storyboards, re-bill the multimodal vision model, or churn
-# normalized_hash when play/danmaku counters tick up on the same video.
 _VIDEO_ENRICHMENT_CACHE: dict[str, _BilibiliVideoContentEnrichment] = {}
 _VIDEO_ENRICHMENT_DONE_CACHE: dict[str, bool] = {}
 _VIDEO_ITEM_CACHE: dict[tuple[str, str], ExternalSignalSourceItem] = {}
 _MAX_CACHE_ENTRIES = 256
-
-
 class _BilibiliPersistentCache:
-    """SQLite-backed Bilibili enrichment cache and daily vision call budget ledger."""
-
     def __init__(self, db_path: Path) -> None:
         self._db_path = db_path
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -201,10 +154,8 @@ class _BilibiliPersistentCache:
                 );
                 """
             )
-
     def _connect(self) -> sqlite3.Connection:
         return sqlite3.connect(str(self._db_path), timeout=5.0)
-
     def get(self, bvid: str) -> tuple[_BilibiliVideoContentEnrichment, bool] | None:
         if not bvid:
             return None
@@ -242,7 +193,6 @@ class _BilibiliPersistentCache:
             return enrichment, bool(vision_done_int)
         except Exception:
             return None
-
     def put(
         self,
         bvid: str,
@@ -285,7 +235,6 @@ class _BilibiliPersistentCache:
                 )
         except Exception:
             return
-
     def daily_calls_used(self, day_key: str) -> int:
         try:
             with self._connect() as conn:
@@ -296,7 +245,6 @@ class _BilibiliPersistentCache:
             return int(row[0]) if row else 0
         except Exception:
             return 0
-
     def try_claim_daily_slot(self, day_key: str, *, daily_limit: int) -> bool:
         if daily_limit <= 0:
             return False
@@ -331,7 +279,6 @@ class _BilibiliPersistentCache:
             return False
         finally:
             conn.close()
-
     def refund_daily_slot(self, day_key: str) -> None:
         try:
             with self._connect() as conn:
@@ -345,42 +292,21 @@ class _BilibiliPersistentCache:
                 )
         except Exception:
             return
-
-
 def _https(url: str) -> str:
-    """Normalize Bilibili resource URLs to https.
-
-    Bilibili view/popular APIs frequently return ``http://i0.hdslb.com/...`` or
-    protocol-relative ``//...`` URLs.
-    """
     u = str(url or "").strip()
     if u.startswith("//"):
         return "https:" + u
     if u.startswith("http://"):
         return "https://" + u[len("http://") :]
     return u
-
-
 def _cover_url(pic: str, width: int = _COVER_WIDTH) -> str:
-    """Convert raw cover URL to Bilibili CDN resized URL (``@<width>w.jpg``)."""
     base = _https(str(pic).split("@", 1)[0])
     if not base:
         return ""
     return f"{base}@{width}w.jpg"
-
-
 def _image_headers() -> dict[str, str]:
-    """Headers for Bilibili CDN image/storyboard requests — never attach cookies."""
     return {"User-Agent": _WEB_UA, "Referer": "https://www.bilibili.com/"}
-
-
 def _snapshot_entries(data: dict[str, Any], duration: float = 0.0) -> list[tuple[float, int]]:
-    """Normalize videoshot ``index`` into ``[(seconds, tile_index), ...]``.
-
-    Bilibili returns timestamps in either seconds or milliseconds depending on
-    the video. Comparing against ``duration * 1.5`` avoids misclassifying
-    multi-hour videos (e.g. 22163s) as milliseconds.
-    """
     raws: list[tuple[float, int]] = []
     for i, item in enumerate(data.get("index") or []):
         ts = item.get("timestamp") if isinstance(item, dict) else item
@@ -394,25 +320,19 @@ def _snapshot_entries(data: dict[str, Any], duration: float = 0.0) -> list[tuple
     looks_ms = duration > 0 and biggest > duration * 1.5
     scale = 1000.0 if looks_ms else 1.0
     return [(v / scale, i) for v, i in raws]
-
-
 def _unpack_pvdata_entries(raw: bytes) -> list[tuple[float, int]]:
-    """Fallback when ``index`` is empty: ``pvdata`` is a big-endian uint16 seconds array."""
     if not raw or len(raw) % 2 != 0:
         return []
     count = len(raw) // 2
     if count > 20_000:
         return []
     return [(float(sec), i) for i, sec in enumerate(struct.unpack(f">{count}H", raw))]
-
-
 def _crop_tile(
     sheet: bytes,
     tile_index: int,
     tw: int = _TILE_W_DEFAULT,
     th: int = _TILE_H_DEFAULT,
 ) -> bytes:
-    """Crop the ``tile_index``-th frame from a Bilibili videoshot sprite sheet."""
     img = Image.open(io.BytesIO(sheet))
     cols = max(1, img.width // tw)
     rows = max(1, img.height // th)
@@ -423,15 +343,7 @@ def _crop_tile(
     buf = io.BytesIO()
     tile.save(buf, format="JPEG", quality=85)
     return buf.getvalue()
-
-
 def _tile_sharpness(tile_bytes: bytes) -> float:
-    """Estimate frame sharpness via 2D discrete Laplacian variance (dsh-video-storyboard pattern).
-
-    Downsamples to a 64x36 grayscale grid in pure Pillow (zero OpenCV/NumPy dependency)
-    and penalizes near-black / near-white fade frames so storyboard tile selection
-    avoids motion-blurred transitions and black fades.
-    """
     try:
         gray = Image.open(io.BytesIO(tile_bytes)).convert("L").resize((64, 36))
     except Exception:
@@ -461,13 +373,9 @@ def _tile_sharpness(tile_bytes: bytes) -> float:
     mean_lap = sum(lap_vals) / len(lap_vals)
     variance = sum((v - mean_lap) ** 2 for v in lap_vals) / len(lap_vals)
     return round(variance, 2)
-
-
 def _format_mmss(sec: float) -> str:
     total = max(0, int(round(sec)))
     return f"{total // 60:02d}:{total % 60:02d}"
-
-
 def _compose_storyboard_contact_sheet(
     frames: tuple[_CroppedStoryboardFrame, ...],
     *,
@@ -475,13 +383,6 @@ def _compose_storyboard_contact_sheet(
     tile_w: int = _CONTACT_TILE_W,
     tile_h: int = _CONTACT_TILE_H,
 ) -> str | None:
-    """Compose cropped storyboard frames into a numbered 3x3 contact sheet data URL.
-
-    Adopts ``SAOS-3624/dsh-video-storyboard``'s core visual-compression design:
-    instead of sending many separate image blocks to the VLM, pack up to 9 frames
-    across the full video timeline into one grid image with high-contrast
-    ``#k MM:SS`` cell badges in the top-left corner of each tile.
-    """
     if not frames:
         return None
     decoded_images: list[tuple[int, float, Image.Image]] = []
@@ -522,14 +423,11 @@ def _compose_storyboard_contact_sheet(
     if len(raw_sheet) > _MAX_IMAGE_BYTES:
         return None
     return "data:image/jpeg;base64," + base64.b64encode(raw_sheet).decode("ascii")
-
-
 def _build_storyboard_cell_manifest(
     frames: tuple[_CroppedStoryboardFrame, ...],
     subtitle_excerpt: str,
     danmaku_highlights: tuple[str, ...],
 ) -> str:
-    """Align subtitle and danmaku snippets to each numbered storyboard cell ``#1..#N``."""
     if not frames:
         return ""
     sub_items = [
@@ -556,23 +454,11 @@ def _build_storyboard_cell_manifest(
             parts.append("弹幕:" + "/".join(cell_dms))
         lines.append(" ".join(parts))
     return " ； ".join(lines)[:600]
-
-
 def _should_inspect_frames(
     *,
     entry: dict[str, Any],
     subtitle_excerpt: str,
 ) -> bool:
-    """Decide whether visual/audio inspection adds needed evidence beyond subtitles.
-
-    - When subtitles are missing, very short, or repetitive/non-narrative, inspect
-      the video stream or storyboard frames.
-    - When the video belongs to a visual/demo/comedy/meme category (food, dance,
-      crafts, gaming, pets, guichu, comedy) or the subtitle explicitly points to
-      on-screen action ("看这里", "如图所示"), inspect visuals/audio too.
-    - When subtitles already clearly carry dense commentary/news/science narrative,
-      skip paid vision to conserve budget for visual/abstract videos.
-    """
     clean_sub = subtitle_excerpt.strip()
     if len(clean_sub) < 100:
         return True
@@ -588,14 +474,10 @@ def _should_inspect_frames(
     if any(cue in subtitle_excerpt for cue in _VISUAL_DEICTIC_CUES):
         return True
     return False
-
-
 def _score_visual_candidate(
     entry: dict[str, Any],
     stage1: _BilibiliVideoContentEnrichment,
 ) -> float:
-    """Objective priority weight for selecting which visual/abstract candidates to inspect."""
-
     score = 1.0
     duration = float(entry.get("duration") or 0.0) if isinstance(entry.get("duration"), (int, float)) else 0.0
     if 0 < duration <= 180:
@@ -624,16 +506,12 @@ def _score_visual_candidate(
     if stage1.top_comments:
         score += 0.4
     return max(0.2, score)
-
-
 def _weighted_sample_indices(
     scored_candidates: list[tuple[int, float]],
     *,
     k: int,
     rng: random.Random | None = None,
 ) -> list[int]:
-    """Sample up to k candidates proportionally to weight without replacement."""
-
     if k <= 0 or not scored_candidates:
         return []
     gen = rng or random.Random()
@@ -643,8 +521,6 @@ def _weighted_sample_indices(
         reverse=True,
     )
     return [idx for idx, _ in ranked[:k]]
-
-
 def _validate_bilibili_endpoint(url: str) -> None:
     parsed = urlsplit(url)
     if (
@@ -656,11 +532,7 @@ def _validate_bilibili_endpoint(url: str) -> None:
         or parsed.fragment
     ):
         raise ValueError("Bilibili popular feed URL is not in the exact endpoint allowlist")
-
-
 class BilibiliPopularAdapter:
-    """Acquire Bilibili popular video metadata without assigning World truth."""
-
     def __init__(
         self,
         *,
@@ -730,10 +602,8 @@ class BilibiliPopularAdapter:
             if bili_sessdata is not None
             else (os.environ.get("BILI_SESSDATA", "") if not is_mock else "")
         )
-
     def _today_key(self) -> str:
         return datetime.now().astimezone().strftime("%Y-%m-%d")
-
     def _try_claim_vision_slot(self) -> tuple[bool, str]:
         day_key = self._today_key()
         if self._daily_vision_limit <= 0:
@@ -750,7 +620,6 @@ class BilibiliPopularAdapter:
             return False, day_key
         self._in_memory_daily_usage[day_key] = used + 1
         return True, day_key
-
     def _refund_vision_slot(self, day_key: str) -> None:
         if self._persistent_cache is not None:
             self._persistent_cache.refund_daily_slot(day_key)
@@ -758,7 +627,6 @@ class BilibiliPopularAdapter:
         used = self._in_memory_daily_usage.get(day_key, 0)
         if used > 0:
             self._in_memory_daily_usage[day_key] = used - 1
-
     async def fetch(
         self,
         *,
@@ -846,7 +714,6 @@ class BilibiliPopularAdapter:
             parser_rejected_item_count=rejected,
             parser_failure_codes=("bilibili_video_item_malformed",) if rejected else (),
         )
-
     def _load_cached_enrichment(
         self, bvid: str
     ) -> tuple[_BilibiliVideoContentEnrichment, bool] | None:
@@ -862,7 +729,6 @@ class BilibiliPopularAdapter:
                 self._remember_in_process_cache(bvid, enrichment, vision_done=vision_done)
                 return loaded
         return None
-
     def _remember_in_process_cache(
         self,
         bvid: str,
@@ -876,7 +742,6 @@ class BilibiliPopularAdapter:
             _VIDEO_ENRICHMENT_DONE_CACHE.pop(evicted, None)
         _VIDEO_ENRICHMENT_CACHE[bvid] = enrichment
         _VIDEO_ENRICHMENT_DONE_CACHE[bvid] = vision_done
-
     def _save_cached_enrichment(
         self,
         bvid: str,
@@ -899,7 +764,6 @@ class BilibiliPopularAdapter:
                 vision_done=vision_done,
                 ttl_seconds=ttl,
             )
-
     @staticmethod
     def _compose_enrichment(
         *,
@@ -932,24 +796,20 @@ class BilibiliPopularAdapter:
             danmaku_highlights=danmaku_highlights[:8],
             top_comments=top_comments[:4],
         )
-
     async def _enrich_entries(
         self,
         entries: list[Any],
         *,
         deadline_monotonic: float | None = None,
     ) -> tuple[_BilibiliVideoContentEnrichment, ...]:
-        """Two-pass funnel: free text tracks first for all new videos, then smart budget vision."""
         is_mock = isinstance(getattr(self._http_client, "_transport", None), httpx.MockTransport)
         if is_mock and not self._vision_api_key and not self._bili_sessdata:
             return tuple(_BilibiliVideoContentEnrichment() for _ in entries)
-
         results: list[_BilibiliVideoContentEnrichment] = [
             _BilibiliVideoContentEnrichment() for _ in entries
         ]
         need_stage1: list[tuple[int, dict[str, Any], str]] = []
         stage2_pool: dict[int, tuple[dict[str, Any], str, _BilibiliVideoContentEnrichment]] = {}
-
         for idx, entry in enumerate(entries):
             if not isinstance(entry, dict):
                 continue
@@ -972,18 +832,14 @@ class BilibiliPopularAdapter:
                     stage2_pool[idx] = (entry, bvid, cached_enrichment)
                 continue
             need_stage1.append((idx, entry, bvid))
-
-        # Pass 1: Fetch free text evidence (subtitles + danmaku + comments) in parallel.
         if need_stage1:
             stage1_sem = asyncio.Semaphore(6)
-
             async def _run_stage1(
                 idx: int, entry: dict[str, Any], bvid: str
             ) -> tuple[int, dict[str, Any], str, _BilibiliVideoContentEnrichment]:
                 async with stage1_sem:
                     s1 = await self._collect_stage1_evidence(entry, bvid=bvid)
                 return idx, entry, bvid, s1
-
             stage1_done = await asyncio.gather(
                 *(_run_stage1(idx, entry, bvid) for idx, entry, bvid in need_stage1)
             )
@@ -992,13 +848,9 @@ class BilibiliPopularAdapter:
                 if not _should_inspect_frames(
                     entry=entry, subtitle_excerpt=s1.subtitle_excerpt
                 ):
-                    # Text-sufficient (e.g. news/commentary with clear transcript):
-                    # mark complete without consuming any vision slot or daily quota.
                     self._save_cached_enrichment(bvid, s1, vision_done=True)
                 else:
                     stage2_pool[idx] = (entry, bvid, s1)
-
-        # Pass 2: Pick up to K visual/meme candidates objectively and run multimodal vision.
         chosen_with_slots: dict[int, str] = {}
         remaining_secs = (
             (deadline_monotonic - time.monotonic())
@@ -1024,10 +876,8 @@ class BilibiliPopularAdapter:
                 if not claimed:
                     break
                 chosen_with_slots[idx] = day_key
-
         if chosen_with_slots:
             stage2_sem = asyncio.Semaphore(3)
-
             async def _run_stage2(idx: int, day_key: str) -> None:
                 entry, bvid, s1 = stage2_pool[idx]
                 async with stage2_sem:
@@ -1045,19 +895,13 @@ class BilibiliPopularAdapter:
                 self._save_cached_enrichment(
                     bvid, full_enrichment, vision_done=completed
                 )
-
             await asyncio.gather(
                 *(_run_stage2(idx, day_key) for idx, day_key in chosen_with_slots.items())
             )
-
-        # Defer unchosen visual candidates with short Stage-1 TTL so future polls
-        # skip Stage-1 HTTP overhead and give them a turn in Pass 2.
         for idx, (_entry, bvid, s1) in stage2_pool.items():
             if idx not in chosen_with_slots:
                 self._save_cached_enrichment(bvid, s1, vision_done=False)
-
         return tuple(results)
-
     async def _collect_stage1_evidence(
         self, entry: dict[str, Any], *, bvid: str
     ) -> _BilibiliVideoContentEnrichment:
@@ -1091,7 +935,6 @@ class BilibiliPopularAdapter:
             danmaku_highlights=danmaku_highlights,
             top_comments=top_comments,
         )
-
     async def _inspect_stage2_vision(
         self,
         entry: dict[str, Any],
@@ -1100,10 +943,6 @@ class BilibiliPopularAdapter:
         stage1: _BilibiliVideoContentEnrichment,
         deadline_monotonic: float | None = None,
     ) -> tuple[_BilibiliVideoContentEnrichment, bool, bool]:
-        """Run Omni video+audio or storyboard VL inspection on a single Stage-1 item.
-
-        Returns ``(enrichment, api_slot_used, vision_done)``.
-        """
         cid = entry.get("cid")
         duration = (
             float(entry.get("duration") or 0.0)
@@ -1119,18 +958,15 @@ class BilibiliPopularAdapter:
         desc = _clean_text(entry.get("desc"), limit=400)
         if desc == "-":
             desc = ""
-
         if deadline_monotonic is not None:
             remaining = deadline_monotonic - time.monotonic()
             if remaining < 2.2:
                 return stage1, False, False
-
         vision_summary = ""
         frame_timestamps: tuple[float, ...] = ()
         used_omni_video = False
         invoked_vision = False
         is_mock = isinstance(getattr(self._http_client, "_transport", None), httpx.MockTransport)
-
         allow_omni = (
             deadline_monotonic is None
             or (deadline_monotonic - time.monotonic()) >= 5.0
@@ -1150,7 +986,6 @@ class BilibiliPopularAdapter:
                 )
                 if vision_summary:
                     used_omni_video = True
-
         if not vision_summary:
             frames_task = (
                 self._fetch_cropped_videoshot_frames(
@@ -1182,7 +1017,6 @@ class BilibiliPopularAdapter:
                     danmaku_highlights=stage1.danmaku_highlights,
                     top_comments=stage1.top_comments,
                 )
-
         enrichment = self._compose_enrichment(
             subtitle_excerpt=stage1.subtitle_excerpt,
             vision_summary=vision_summary,
@@ -1191,10 +1025,8 @@ class BilibiliPopularAdapter:
             danmaku_highlights=stage1.danmaku_highlights,
             top_comments=stage1.top_comments,
         )
-        # Mark vision_done when vision succeeded OR there were no visual frames to inspect.
         completed = bool(vision_summary) or not invoked_vision
         return enrichment, invoked_vision, completed
-
     async def _enrich_single_video(
         self, entry: dict[str, Any], *, bvid: str, allow_vision: bool = True
     ) -> _BilibiliVideoContentEnrichment:
@@ -1211,9 +1043,7 @@ class BilibiliPopularAdapter:
             entry, bvid=bvid, stage1=stage1
         )
         return enrichment
-
     async def _fetch_subtitle_excerpt(self, *, bvid: str, cid: int) -> str:
-        """Fetch Bilibili AI/CC subtitle text (0 vision token cost)."""
         headers = dict(_DEFAULT_HEADERS)
         if self._bili_sessdata:
             headers["Cookie"] = f"SESSDATA={self._bili_sessdata}"
@@ -1245,7 +1075,6 @@ class BilibiliPopularAdapter:
             sub_url = _https(str(target.get("subtitle_url") or ""))
             if not sub_url.startswith("https://"):
                 return ""
-            # Never send SESSDATA cookie to subtitle CDN host
             sub_resp = await self._http_client.get(
                 sub_url,
                 headers=_image_headers(),
@@ -1273,14 +1102,12 @@ class BilibiliPopularAdapter:
                 lines.append(f"[{sec}s]{content}")
             if not lines:
                 return ""
-            # Sample evenly across the video if the transcript is long
             if len(lines) > 24:
                 step = max(1, len(lines) // 24)
                 lines = lines[::step][:24]
             return _clean_text(" ".join(lines), limit=700)
         except Exception:
             return ""
-
     async def _fetch_danmaku_highlights(self, cid: int) -> tuple[str, ...]:
         try:
             resp = await self._http_client.get(
@@ -1319,7 +1146,6 @@ class BilibiliPopularAdapter:
             return tuple(sampled)
         except Exception:
             return ()
-
     async def _fetch_top_comments(self, aid: int) -> tuple[str, ...]:
         try:
             resp = await self._http_client.get(
@@ -1348,9 +1174,6 @@ class BilibiliPopularAdapter:
                 ).strip()
                 pictures = content.get("pictures")
                 has_pictures = isinstance(pictures, list) and len(pictures) > 0
-                # Skip pure emoji comments ("[doge]") or short captions attached
-                # to unseen comment-section images ("大会员就是干这个的", "申请支援")
-                # that make no sense without viewing the commenter's image.
                 if not stripped_text:
                     continue
                 if has_pictures and len(stripped_text) < 16:
@@ -1367,9 +1190,7 @@ class BilibiliPopularAdapter:
             return tuple(out)
         except Exception:
             return ()
-
     async def _fetch_video_clip_data_url(self, *, bvid: str, cid: int) -> str | None:
-        """Fetch a low-res 360p MP4 clip (video + audio) for Qwen-Omni inspection."""
         try:
             resp = await self._http_client.get(
                 (
@@ -1430,7 +1251,6 @@ class BilibiliPopularAdapter:
             return "data:video/mp4;base64," + base64.b64encode(clip_bytes).decode("ascii")
         except Exception:
             return None
-
     async def _analyze_video_with_omni(
         self,
         *,
@@ -1442,7 +1262,6 @@ class BilibiliPopularAdapter:
         danmaku_highlights: tuple[str, ...] = (),
         top_comments: tuple[str, ...] = (),
     ) -> str:
-        """Use Qwen-Omni on actual video+audio stream plus danmaku/comments for meme & visual decoding."""
         summary = await _shared_analyze_video_clip_with_omni(
             api_key=self._vision_api_key,
             video_data_url=video_data_url,
@@ -1457,7 +1276,6 @@ class BilibiliPopularAdapter:
             timeout_seconds=20.0,
         )
         return _clean_text(summary, limit=450) if summary else ""
-
     async def _fetch_cropped_videoshot_frames(
         self,
         *,
@@ -1466,7 +1284,6 @@ class BilibiliPopularAdapter:
         duration: float,
         num: int = _FRAME_MAX,
     ) -> tuple[_CroppedStoryboardFrame, ...]:
-        """Fetch Bilibili storyboard and crop ``num`` 480x270 JPEG tiles (dsh-bili-scroll pattern)."""
         try:
             resp = await self._http_client.get(
                 f"https://api.bilibili.com/x/player/videoshot?bvid={bvid}&cid={cid}&index=1",
@@ -1482,7 +1299,6 @@ class BilibiliPopularAdapter:
             sheets = snap.get("image") or []
             if not isinstance(sheets, list) or not sheets:
                 return ()
-
             covered = duration if duration > 0 else 120.0
             entries = _snapshot_entries(snap, covered)
             if not entries:
@@ -1495,7 +1311,6 @@ class BilibiliPopularAdapter:
                     )
                     if pv_resp.status_code == 200:
                         entries = _unpack_pvdata_entries(pv_resp.content)
-
             if entries:
                 story_max = max((e[0] for e in entries), default=0.0)
                 if story_max > 0:
@@ -1511,14 +1326,10 @@ class BilibiliPopularAdapter:
                     seen_tiles.add(tile)
                     picked.append((round(t, 1), round(ts, 1), tile))
             else:
-                # Even if both index and pvdata are missing, still crop 3 tiles
-                # (start / middle / end) from the first sprite sheet.
                 picked = [(0.0, 0.0, 0), (30.0, 30.0, 4), (60.0, 60.0, 8)]
-
             tw = int(snap.get("img_x_size") or _TILE_W_DEFAULT)
             th = int(snap.get("img_y_size") or _TILE_H_DEFAULT)
             sheet_cache: dict[int, bytes] = {}
-
             async def _get_sheet(no: int) -> bytes | None:
                 if no in sheet_cache:
                     return sheet_cache[no]
@@ -1536,13 +1347,11 @@ class BilibiliPopularAdapter:
                     return None
                 sheet_cache[no] = r.content
                 return r.content
-
             first_sheet = await _get_sheet(0)
             if not first_sheet:
                 return ()
             first_im = Image.open(io.BytesIO(first_sheet))
             cap = max(1, (first_im.width // tw) * (first_im.height // th))
-
             out: list[_CroppedStoryboardFrame] = []
             used_positions: set[tuple[int, int]] = set()
             for want_sec, got_sec, tile_idx in picked:
@@ -1554,9 +1363,6 @@ class BilibiliPopularAdapter:
                     raw_tile = _crop_tile(sheet_bytes, pos, tw, th)
                 except Exception:
                     continue
-                # Laplacian sharpness selection (dsh-video-storyboard pattern):
-                # when the target tile is a dark fade or motion-blurred frame, check
-                # immediate neighbor tiles on the same sprite sheet at zero extra HTTP cost.
                 base_sharpness = _tile_sharpness(raw_tile)
                 if base_sharpness < 18.0:
                     best_tile = raw_tile
@@ -1591,7 +1397,6 @@ class BilibiliPopularAdapter:
             return tuple(out)
         except Exception:
             return ()
-
     async def _fetch_image_data_url(self, url: str) -> str | None:
         try:
             resp = await self._http_client.get(
@@ -1604,7 +1409,6 @@ class BilibiliPopularAdapter:
             return "data:image/jpeg;base64," + base64.b64encode(resp.content).decode("ascii")
         except Exception:
             return None
-
     async def _analyze_video_with_vision(
         self,
         *,
@@ -1658,22 +1462,16 @@ class BilibiliPopularAdapter:
             timeout_seconds=18.0,
         )
         return _clean_text(summary, limit=450) if summary else ""
-
-
 def _clean_text(value: object, *, limit: int) -> str:
     if not isinstance(value, str):
         return ""
     return " ".join(value.split())[:limit]
-
-
 def _format_count(value: object) -> str | None:
     if not isinstance(value, int) or isinstance(value, bool) or value < 0:
         return None
     if value >= 10_000:
         return f"{value / 10_000:.1f}万"
     return str(value)
-
-
 def _source_item(
     value: Any,
     *,
@@ -1707,11 +1505,9 @@ def _source_item(
     likes = _format_count(stat.get("like"))
     danmaku = _format_count(stat.get("danmaku"))
     canonical_url = f"https://www.bilibili.com/video/{bvid}"
-
     prefix = f"【{tname}】" if tname else ""
     suffix = f"（UP主：{owner_name}）" if owner_name else ""
     headline = f"{prefix}{title}{suffix}"[:1_000]
-
     summary_parts: list[str] = [f"B站热门视频《{title}》（BV号：{bvid}）"]
     if owner_name:
         summary_parts.append(f"UP主：{owner_name}")
@@ -1750,7 +1546,6 @@ def _source_item(
             )
     summary_parts.append(f"链接：{canonical_url}")
     licensed_summary = "；".join(summary_parts)[:8_000]
-
     return ExternalSignalSourceItem(
         upstream_item_id=f"bvid:{bvid}",
         gateway_ref=gateway_ref,
@@ -1761,19 +1556,14 @@ def _source_item(
         canonical_url=canonical_url,
         published_at=published_at,
     )
-
-
 _BVID_PATTERN = re.compile(r"\b(BV1[0-9A-Za-z]{9})\b")
 _B23_SHORTLINK_PATTERN = re.compile(r"https?://b23\.tv/([0-9A-Za-z_-]{4,24})")
 _INBOUND_BILI_SUMMARY_CACHE: dict[str, str] = {}
-
-
 async def extract_or_resolve_bvid(
     text: str,
     *,
     http_client: httpx.AsyncClient | None = None,
 ) -> str | None:
-    """Extract a ``BV1...`` ID from text or resolve a ``b23.tv`` short link."""
     if not text:
         return None
     direct = _BVID_PATTERN.search(text)
@@ -1783,7 +1573,6 @@ async def extract_or_resolve_bvid(
     if short is None:
         return None
     short_url = f"https://b23.tv/{short.group(1)}"
-
     async def _resolve(client: httpx.AsyncClient) -> str | None:
         try:
             resp = await client.get(
@@ -1797,13 +1586,10 @@ async def extract_or_resolve_bvid(
             return m.group(1) if m is not None else None
         except Exception:
             return None
-
     if http_client is not None:
         return await _resolve(http_client)
     async with httpx.AsyncClient(trust_env=False) as client:
         return await _resolve(client)
-
-
 async def inspect_bilibili_video_by_bvid(
     bvid: str,
     *,
@@ -1811,13 +1597,11 @@ async def inspect_bilibili_video_by_bvid(
     vision_api_key: str | None = None,
     bili_sessdata: str | None = None,
 ) -> str | None:
-    """Fetch metadata + subtitle/frames/danmaku/comments for a user-shared Bilibili video."""
     if not bvid or not bvid.startswith("BV"):
         return None
     cached_summary = _INBOUND_BILI_SUMMARY_CACHE.get(bvid)
     if cached_summary:
         return cached_summary
-
     async def _inspect(client: httpx.AsyncClient) -> str | None:
         try:
             resp = await client.get(
@@ -1883,13 +1667,10 @@ async def inspect_bilibili_video_by_bvid(
             return item.licensed_summary
         except Exception:
             return None
-
     if http_client is not None:
         return await _inspect(http_client)
     async with httpx.AsyncClient(trust_env=False) as client:
         return await _inspect(client)
-
-
 async def enrich_qq_fragment_with_bilibili_video(
     fragment: Any,
     *,
@@ -1897,9 +1678,7 @@ async def enrich_qq_fragment_with_bilibili_video(
     vision_api_key: str | None = None,
     bili_sessdata: str | None = None,
 ) -> Any:
-    """When an inbound QQ fragment carries a Bilibili video link/card, append real video inspection."""
     from dataclasses import replace
-
     text = getattr(fragment, "text", None)
     if not isinstance(text, str) or not text:
         return fragment
@@ -1920,8 +1699,6 @@ async def enrich_qq_fragment_with_bilibili_video(
         return fragment
     enriched_text = f"{text}\n【对方分享的B站视频实看：{summary}】"[:12_000]
     return replace(fragment, text=enriched_text)
-
-
 __all__ = [
     "BILIBILI_POPULAR_URL",
     "BilibiliPopularAdapter",

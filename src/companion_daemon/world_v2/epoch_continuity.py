@@ -1,17 +1,13 @@
 """Compile a bounded continuity snapshot and hydrate it at WorldStarted.
-
 The snapshot is what she remembers — facts, relationships, active feeling,
 open threads — not TriggerProcess leases, clock history, or model audits.
 Imported authorities are rebound to the new WorldStarted so the new ledger
 never reuses the archive's observation idempotency namespace.
 """
-
 from __future__ import annotations
-
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 import json
-
 from .character_core_reducers import (
     CHARACTER_CORE_POLICY_DIGEST,
     CHARACTER_CORE_POLICY_VERSION,
@@ -44,8 +40,6 @@ from .schemas import (
     thread_semantic_fingerprint,
     commitment_semantic_fingerprint,
 )
-
-
 EPOCH_CONTINUITY_VERSION = "epoch-continuity.2"
 _EXPERIENCE_WINDOW = timedelta(days=30)
 _FACT_LIMIT = 64
@@ -57,7 +51,6 @@ _THREAD_LIMIT = 16
 _COMMITMENT_LIMIT = 16
 _EXPERIENCE_LIMIT = 24
 _NPC_LIMIT = 32
-
 _PROCESS_FIELDS = (
     "trigger_processes",
     "completed_trigger_ids",
@@ -66,8 +59,6 @@ _PROCESS_FIELDS = (
     "proposal_audits",
     "observation_refs",
 )
-
-
 class ContinuitySnapshot(FrozenModel):
     epoch_id: str
     archive_world_id: str
@@ -86,132 +77,17 @@ class ContinuitySnapshot(FrozenModel):
     npcs: tuple[dict[str, Any], ...] = ()
     private_impressions: tuple[dict[str, Any], ...] = ()
     character_core: dict[str, Any] | None = None
-
-
 def _hydrate[T](model: type[T], raw: dict[str, Any]) -> T:
     return model.model_validate_json(json.dumps(raw, ensure_ascii=False))
-
-
-def _dump(item: object) -> dict[str, Any]:
-    dumped = item.model_dump(mode="json")  # type: ignore[attr-defined]
-    if not isinstance(dumped, dict):
-        raise TypeError("continuity item must dump to an object")
-    return dumped
-
-
-def _dump_npc(item: object) -> dict[str, Any]:
-    dumped = _dump(item)
-    dumped.pop("promotion_edge", None)
-    return dumped
-
-
 def _status(item: object) -> str:
     values = getattr(item, "values", None)
     if values is not None:
         return str(getattr(values, "status", "") or "")
     return str(getattr(item, "status", "") or "")
-
-
 def _as_utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         return value.replace(tzinfo=UTC)
     return value.astimezone(UTC)
-
-
-def _updated_at(item: object) -> datetime:
-    for name in (
-        "updated_at",
-        "committed_at",
-        "accepted_at",
-        "opened_at",
-        "occurred_to",
-        "occurred_from",
-    ):
-        value = getattr(item, name, None)
-        if isinstance(value, datetime):
-            return _as_utc(value)
-        nested = getattr(getattr(item, "values", None), name, None)
-        if isinstance(nested, datetime):
-            return _as_utc(nested)
-    return datetime.min.replace(tzinfo=UTC)
-
-
-def compile_continuity_snapshot(
-    projection: object,
-    *,
-    epoch_id: str,
-    logical_time: datetime | None = None,
-) -> ContinuitySnapshot:
-    """Compile remembered state. Process/audit/observation fields are dropped."""
-
-    if set(ContinuitySnapshot.model_fields) & set(_PROCESS_FIELDS):
-        raise RuntimeError("continuity snapshot must not carry process tables")
-    at = logical_time or getattr(projection, "logical_time", None)
-    facts = tuple(item for item in getattr(projection, "facts", ()) if _status(item) == "active")
-    facts = tuple(sorted(facts, key=_updated_at, reverse=True)[:_FACT_LIMIT])
-    memories = tuple(
-        item for item in getattr(projection, "memory_candidates", ()) if _status(item) == "active"
-    )
-    memories = tuple(sorted(memories, key=_updated_at, reverse=True)[:_MEMORY_LIMIT])
-    affect = tuple(
-        item
-        for item in getattr(projection, "affect_episodes", ())
-        if getattr(item, "status", None) == "active"
-    )[:_AFFECT_LIMIT]
-    appraisals = tuple(
-        item
-        for item in getattr(projection, "appraisals", ())
-        if getattr(item, "status", None) == "active"
-    )[:_APPRAISAL_LIMIT]
-    threads = tuple(item for item in getattr(projection, "threads", ()) if _status(item) == "open")[
-        :_THREAD_LIMIT
-    ]
-    commitments = tuple(
-        item for item in getattr(projection, "commitments", ()) if _status(item) == "open"
-    )[:_COMMITMENT_LIMIT]
-    experiences = tuple(getattr(projection, "experiences", ()) or ())
-    if isinstance(at, datetime):
-        floor = _as_utc(at) - _EXPERIENCE_WINDOW
-        experiences = tuple(item for item in experiences if _updated_at(item) >= floor)
-    experiences = tuple(sorted(experiences, key=_updated_at, reverse=True)[:_EXPERIENCE_LIMIT])
-    impressions = tuple(
-        item
-        for item in getattr(projection, "private_impressions", ())
-        if getattr(item, "status", None) == "active"
-    )[:_IMPRESSION_LIMIT]
-    npcs = tuple(
-        item
-        for item in getattr(projection, "npcs", ())
-        if getattr(item, "status", None) == "active"
-    )[:_NPC_LIMIT]
-    arcs = tuple(
-        item
-        for item in getattr(projection, "life_arcs", ())
-        if getattr(item, "status", None) in {"active", "open", None}
-    )
-    core = getattr(projection, "character_core", None)
-    return ContinuitySnapshot(
-        epoch_id=epoch_id,
-        archive_world_id=str(getattr(projection, "world_id", "")),
-        archive_head_hash=str(getattr(projection, "semantic_hash", "") or ""),
-        archive_world_revision=int(getattr(projection, "world_revision", 0) or 0),
-        facts=tuple(_dump(item) for item in facts),
-        memory_candidates=tuple(_dump(item) for item in memories),
-        relationship_states=tuple(
-            _dump(item) for item in getattr(projection, "relationship_states", ())
-        ),
-        affect_episodes=tuple(_dump(item) for item in affect),
-        appraisals=tuple(_dump(item) for item in appraisals),
-        threads=tuple(_dump(item) for item in threads),
-        commitments=tuple(_dump(item) for item in commitments),
-        experiences=tuple(_dump(item) for item in experiences),
-        life_arcs=tuple(_dump(item) for item in arcs),
-        npcs=tuple(_dump_npc(item) for item in npcs),
-        private_impressions=tuple(_dump(item) for item in impressions),
-        character_core=_dump(core) if core is not None else None,
-    )
-
-
 def _genesis_evidence(event_id: str, payload_hash: str) -> EvidenceRef:
     return EvidenceRef(
         ref_id=event_id,
@@ -220,16 +96,10 @@ def _genesis_evidence(event_id: str, payload_hash: str) -> EvidenceRef:
         source_world_revision=1,
         immutable_hash=payload_hash,
     )
-
-
 def _genesis_transition_id(kind: str, entity_id: str) -> str:
     return f"transition:epoch-genesis:{kind}:{entity_id}"
-
-
 def _genesis_change_id(kind: str, entity_id: str) -> str:
     return f"change:epoch-genesis:{kind}:{entity_id}"
-
-
 def _rebind_fact(
     raw: dict[str, Any],
     *,
@@ -264,9 +134,6 @@ def _rebind_fact(
                 asserted_subject_ref=binding.asserted_subject_ref,
                 content_payload_hash=fact.values.value_hash,
             )
-    # Keep rebound originals first: a newly built archive EvidenceRef can
-    # share (type, ref_id) with a richer original and would otherwise drop
-    # the object that anchors still point at.
     rebound_sources = _rebind_evidence(fact.values.source_evidence_refs, genesis=genesis)
     rebound_anchors = _rebind_evidence(fact.values.anchor_evidence_refs, genesis=genesis)
     source_evidence_refs = _unique_evidence(
@@ -297,8 +164,6 @@ def _rebind_fact(
             "entity_revision": 1,
         }
     )
-
-
 def _unique_evidence(refs: tuple[EvidenceRef, ...]) -> tuple[EvidenceRef, ...]:
     unique: list[EvidenceRef] = []
     seen: set[tuple[str, str]] = set()
@@ -309,8 +174,6 @@ def _unique_evidence(refs: tuple[EvidenceRef, ...]) -> tuple[EvidenceRef, ...]:
         seen.add(key)
         unique.append(item)
     return tuple(unique)
-
-
 def _rebind_evidence(
     refs: tuple[EvidenceRef, ...], *, genesis: EvidenceRef
 ) -> tuple[EvidenceRef, ...]:
@@ -323,14 +186,10 @@ def _rebind_evidence(
         seen.add(replacement.ref_id)
         rebound.append(replacement)
     return tuple(rebound)
-
-
 def _rebind_all_evidence(
     refs: tuple[EvidenceRef, ...], *, genesis: EvidenceRef
 ) -> tuple[EvidenceRef, ...]:
     return (genesis,) if refs else ()
-
-
 def _rebind_event_strings(refs: tuple[str, ...], *, genesis_event_id: str) -> tuple[str, ...]:
     if not refs:
         return ()
@@ -343,8 +202,6 @@ def _rebind_event_strings(refs: tuple[str, ...], *, genesis_event_id: str) -> tu
         seen.add(replacement)
         rebound.append(replacement)
     return tuple(rebound) or (genesis_event_id,)
-
-
 def apply_continuity_snapshot(
     snapshot: ContinuitySnapshot,
     *,
@@ -353,8 +210,6 @@ def apply_continuity_snapshot(
     logical_time: datetime,
     legacy_fact_binding: Literal["genesis", "archive"] = "genesis",
 ) -> dict[str, object]:
-    """Hydrate remembered fields. Process tables stay empty."""
-
     at = _as_utc(logical_time)
     genesis = _genesis_evidence(genesis_event_id, genesis_payload_hash)
     facts = tuple(
@@ -658,11 +513,8 @@ def apply_continuity_snapshot(
         "proposal_audits": (),
         "observation_refs": (),
     }
-
-
 __all__ = [
     "ContinuitySnapshot",
     "EPOCH_CONTINUITY_VERSION",
     "apply_continuity_snapshot",
-    "compile_continuity_snapshot",
-]
+    ]

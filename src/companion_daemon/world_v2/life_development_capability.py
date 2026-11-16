@@ -1,11 +1,7 @@
-"""Production Capability Manifest compilation for open life development."""
-
 from __future__ import annotations
-
 from collections.abc import Sequence
 import json
 from datetime import timedelta
-
 from .life_review_identity import SOURCE_BOUND_LIFE_REVIEW_MANIFEST_VERSION, CURRENT_EXECUTION_INTENTION_SOURCES_VERSION
 from .life_author_seed import ReviewedLifeSeedCatalog
 from .life_content_store import ImmutableLifeContentStore
@@ -20,8 +16,6 @@ from .life_development_draft import (
 from .npc_identity_view import npc_identity_views
 from .npc_relationship_view import npc_relationship_readings
 from .schemas import ProjectionCursor, WorldEvent
-
-
 _CAPSULE_SLICE_NAMES = (
     "character_core",
     "current_situation",
@@ -36,10 +30,7 @@ _CAPSULE_SLICE_NAMES = (
     "perception_results",
     "private_impressions",
 )
-
 _CURRENT_PRESENCE_AUTHORITY_HORIZON = timedelta(minutes=5)
-
-
 def active_capability_npc_refs(
     projection: object,
     *,
@@ -107,11 +98,7 @@ def active_capability_npc_refs(
             or f"npc:{item.npc_id}" in kept_ephemeral_npc_refs
         )
     }
-
-
 class ProjectionLifeCapabilityManifestCompiler:
-    """Expose pinned facts and affordances without choosing a story candidate."""
-
     def __init__(
         self,
         *,
@@ -128,11 +115,9 @@ class ProjectionLifeCapabilityManifestCompiler:
         self._max_future_days = max_future_days
         self._max_window_minutes = max_window_minutes
         self._content_store = content_store
-
     @property
     def catalog(self) -> ReviewedLifeSeedCatalog:
         return self._catalog
-
     def compile(
         self,
         *,
@@ -145,7 +130,6 @@ class ProjectionLifeCapabilityManifestCompiler:
         model_content = getattr(capsule, "model_content_json", None)
         if not isinstance(model_content, str):
             raise ValueError("life capability manifest requires a pinned Context Capsule")
-
         committed_refs = tuple(
             item
             for item in getattr(projection, "committed_world_event_refs", ())
@@ -153,16 +137,11 @@ class ProjectionLifeCapabilityManifestCompiler:
         )
         committed_ids = {item.event_id for item in committed_refs}
         epoch_roots = {item.event_id for item in committed_refs if item.event_type == "WorldStarted"}
-
         def npc_authority_refs(view):
             refs = set(view.source_refs) & committed_ids
             if view.promotion_event_ref not in committed_ids:
-                # Continuity retains the archive registration locator, while
-                # the current epoch is the citable identity definition. The
-                # source reader still proves its exact carried NPC entry.
                 refs.update(epoch_roots)
             return tuple(sorted(refs))
-
         available_slices = tuple(
             value
             for name in _CAPSULE_SLICE_NAMES
@@ -175,13 +154,9 @@ class ProjectionLifeCapabilityManifestCompiler:
             for ref in getattr(slice_, "source_refs", ())
             if isinstance(ref, str) and ref in committed_ids
         }
-        # The exact scheduler wake is verified separately by the runtime and
-        # remains a legal anchor even when compact Context framing omits its
-        # identifier from prose.
         visible_refs.add(wake.event_id)
         if wake.event_id not in visible_refs:
             raise ValueError("life capability manifest wake is outside the pinned prefix")
-
         location_capabilities: list[LifeDevelopmentLocationCapability] = [
             LifeDevelopmentLocationCapability(
                 location_ref=item.values.location_ref,
@@ -225,9 +200,6 @@ class ProjectionLifeCapabilityManifestCompiler:
                 and stored.content_payload_hash == item.summary_payload_hash
             )
             if not identity_is_exact:
-                # The settled event proves that a place identity exists, but
-                # planning must not use an opaque place whose descriptive
-                # bytes are unavailable or fail their immutable hash.
                 continue
             assert stored is not None
             location_capabilities.append(LifeDevelopmentLocationCapability(
@@ -329,11 +301,6 @@ class ProjectionLifeCapabilityManifestCompiler:
         grounding_refs_set = {
             *visible_refs, *pinned_context_grounding_refs(context_document)
         }
-        # The manifest already exposes reviewed location policies, active NPC
-        # registration identities, settled biographical coordinates and the
-        # genesis timeline as first-class authority.  Those exact refs must be
-        # citable by the World Author for existing-world claims, otherwise the
-        # model is forced to either invent novel-world claims or fail closure.
         for capability in unique_location_capabilities.values():
             grounding_refs_set.update(
                 ref for ref in capability.authority_refs if isinstance(ref, str) and ref
@@ -380,9 +347,6 @@ class ProjectionLifeCapabilityManifestCompiler:
         ][:16]
         anchor_refs = tuple(sorted(prioritized_anchor_refs))
         return LifeDevelopmentCapabilityManifest(
-            # Fresh requests use the separated World/character authorship
-            # contract. Recovery reads the original persisted manifest; the
-            # manifest schema's legacy omitted value remains unchanged.
             version=SOURCE_BOUND_LIFE_REVIEW_MANIFEST_VERSION,
             outcome_contract="world-consequence.2",
             execution_intention_sources_version=CURRENT_EXECUTION_INTENTION_SOURCES_VERSION,
@@ -464,6 +428,4 @@ class ProjectionLifeCapabilityManifestCompiler:
             max_future_days=self._max_future_days,
             max_window_minutes=self._max_window_minutes,
         )
-
-
 __all__ = ["ProjectionLifeCapabilityManifestCompiler"]

@@ -1,20 +1,12 @@
-"""Authority payloads for private commitments; never schedules behavior."""
-
 from __future__ import annotations
-
 from collections.abc import Mapping
 import hashlib
 import json
 from typing import Any, Literal
-
 from pydantic import Field, model_validator
 from pydantic_core import to_jsonable_python
-
 from .schema_core import canonicalize_utc_json_value
-
 from .schemas import CommitmentProjection, EvidenceRef, FrozenModel
-
-
 class CommitmentAuthorizedMutationPayload(FrozenModel):
     change_id: str = Field(min_length=1)
     transition_id: str = Field(min_length=1)
@@ -25,7 +17,6 @@ class CommitmentAuthorizedMutationPayload(FrozenModel):
     proposal_id: str = Field(min_length=1)
     evaluated_world_revision: int = Field(ge=0)
     accepted_change_hash: str = Field(min_length=64, max_length=64)
-
     @model_validator(mode="after")
     def authority_is_unique(self) -> CommitmentAuthorizedMutationPayload:
         if len(self.policy_refs) != len(set(self.policy_refs)):
@@ -35,13 +26,10 @@ class CommitmentAuthorizedMutationPayload(FrozenModel):
         ):
             raise ValueError("commitment evidence refs must be unique")
         return self
-
-
 class CommitmentChangedPayload(CommitmentAuthorizedMutationPayload):
     operation: Literal["open", "fulfill", "break", "release"]
     commitment_before: CommitmentProjection | None
     commitment_after: CommitmentProjection
-
     @model_validator(mode="after")
     def mutation_is_complete(self) -> CommitmentChangedPayload:
         if self.accepted_change_hash != commitment_mutation_hash(self):
@@ -69,8 +57,6 @@ class CommitmentChangedPayload(CommitmentAuthorizedMutationPayload):
             if after.entity_revision != self.expected_entity_revision + 1:
                 raise ValueError("commitment transition must advance one revision")
         return self
-
-
 class CommitmentClockTransitionPayload(FrozenModel):
     change_id: str = Field(min_length=1)
     transition_id: str = Field(min_length=1)
@@ -83,7 +69,6 @@ class CommitmentClockTransitionPayload(FrozenModel):
     clock_event_payload_hash: str = Field(min_length=64, max_length=64)
     policy_version: str = Field(min_length=1)
     policy_digest: str = Field(min_length=64, max_length=64)
-
     @model_validator(mode="after")
     def transition_is_mechanical(self) -> CommitmentClockTransitionPayload:
         if (
@@ -96,15 +81,12 @@ class CommitmentClockTransitionPayload(FrozenModel):
         if self.commitment_after.entity_revision != self.expected_entity_revision + 1:
             raise ValueError("commitment clock transition must advance one revision")
         return self
-
-
 COMMITMENT_ACCEPTED_PAYLOAD_MODELS = {
     "PrivateCommitmentOpened": CommitmentChangedPayload,
     "PrivateCommitmentFulfilled": CommitmentChangedPayload,
     "PrivateCommitmentReleased": CommitmentChangedPayload,
     "PrivateCommitmentBroken": CommitmentChangedPayload,
 }
-
 COMMITMENT_MECHANICAL_PAYLOAD_MODELS = {
     "PrivateCommitmentDue": CommitmentClockTransitionPayload,
     "PrivateCommitmentDeadlineBroken": CommitmentClockTransitionPayload,
@@ -113,8 +95,6 @@ COMMITMENT_PAYLOAD_MODELS = {
     **COMMITMENT_ACCEPTED_PAYLOAD_MODELS,
     **COMMITMENT_MECHANICAL_PAYLOAD_MODELS,
 }
-
-
 def commitment_mutation_hash(
     payload: CommitmentAuthorizedMutationPayload | Mapping[str, Any],
 ) -> str:

@@ -1,23 +1,11 @@
-"""Recovery-safe deliberation gate for user-interrupted expression beats.
-
-This runtime intentionally has a tiny authority surface.  It may claim a
-source-bound trigger and, only after a reviewer explicitly returns ``continue``,
-close that gate.  It cannot alter a frozen payload or dispatch an Action.  An
-absent/ambiguous reviewer leaves the gate durable and active, which is the safe
-default: the Action pump will not send the old beat.
-"""
-
 from __future__ import annotations
-
 import asyncio
 from datetime import timedelta
 import hashlib
 import json
 import logging
 from typing import Literal, Protocol
-
 from pydantic import Field
-
 from .errors import ConcurrencyConflict
 from .event_identity import domain_idempotency_key
 from .minimal_reply_events import (
@@ -27,35 +15,17 @@ from .minimal_reply_events import (
 from .proposal_audit_schemas import RecordedCharacterInteriorTurnLineage
 from .schema_core import FrozenModel
 from .schemas import ClaimLease, ProjectionCursor, TriggerProcess, WorldEvent
-
 _LOG = logging.getLogger(__name__)
-
-
 class _ReviewCursorAdvanced(RuntimeError):
     """The World changed after the role model saw its pinned Context."""
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 ExpressionReconsiderationDisposition = Literal[
     "continue", "cancel", "merge", "defer", "supersede", "new_beat"
 ]
-
-
 class ExpressionReconsiderationDecision(FrozenModel):
-    """An LLM-facing, closed decision for one frozen beat.
-
-    ``replacement_plan_ref`` is deliberately opaque.  A reviewer may point to
-    an already-audited follow-up ExpressionPlan proposal, but it cannot inject
-    prose or mutate this beat's payload through this decision.  A composition
-    root is responsible for accepting that new plan through the normal
-    ExpressionPlan acceptance capability.
-    """
-
     disposition: ExpressionReconsiderationDisposition
     rationale_ref: str | None = None
     replacement_plan_ref: str | None = None
@@ -63,19 +33,9 @@ class ExpressionReconsiderationDecision(FrozenModel):
         default=None,
         exclude_if=lambda value: value is None,
     )
-
     def requires_replacement(self) -> bool:
         return self.disposition in {"merge", "supersede", "new_beat"}
-
-
 class _CharacterInteriorReconsiderationPort(Protocol):
-    """Private port for the CharacterInterior-owned reconsideration decision.
-
-    Returning ``None`` means no explicit acceptance.  Replacement dispositions
-    may only reference a separately audited plan; this worker never accepts
-    arbitrary generated text or changes an already-dispatched payload.
-    """
-
     async def review(
         self,
         *,
@@ -83,8 +43,6 @@ class _CharacterInteriorReconsiderationPort(Protocol):
         observation_event: WorldEvent,
         cursor: ProjectionCursor,
     ) -> ExpressionReconsiderationDecision | ExpressionReconsiderationDisposition | None: ...
-
-
 class ExpressionReconsiderationRunResult(FrozenModel):
     trigger_id: str
     status: Literal[
@@ -99,11 +57,7 @@ class ExpressionReconsiderationRunResult(FrozenModel):
     ]
     disposition: ExpressionReconsiderationDisposition | None = None
     replacement_plan_ref: str | None = None
-
-
 class ExpressionReconsiderationRuntime:
-    """Claim/reclaim one gate without granting old-payload dispatch by default."""
-
     def __init__(
         self,
         *,
@@ -120,11 +74,7 @@ class ExpressionReconsiderationRuntime:
         self._reviewer = reviewer
         self._lease_seconds = lease_seconds
         self._source = source
-
     async def drain_one(self) -> ExpressionReconsiderationRunResult:
-        # A crash may occur after the atomic Action/budget/gate cancellation
-        # and before its separately-deliberated commitment release.  Repair
-        # that bounded gap before looking for new work.
         await self._recover_cancelled_commitments()
         projection = await self._project()
         process = next(
@@ -149,15 +99,6 @@ class ExpressionReconsiderationRuntime:
             )
         moot_reason = self._moot_reason(process=active, projection=await self._project())
         if moot_reason is not None:
-            # The gate's frozen beat can no longer be retired through this
-            # process: its Action already reached a provider, settled, or was
-            # cancelled/terminated by an earlier decision on the same plan.
-            # There is no semantic judgement left to ask a reviewer for, so
-            # complete deterministically (recorded as a moot continuation)
-            # instead of wedging the whole lane on an impossible cancellation.
-            # This is exactly how a backlog of stale gates drains after the
-            # reviewer was absent for a while: the first real decision retires
-            # the beat and every later gate on it becomes moot.
             await self._complete(
                 process=active,
                 source_event=source[0],
@@ -209,9 +150,6 @@ class ExpressionReconsiderationRuntime:
                 trigger_id=active.trigger_id, status="continued", disposition=decision.disposition
             )
         if decision.disposition == "defer":
-            # Completion makes the decision durable, while the gate helper
-            # keeps this particular frozen beat non-dispatchable until a later
-            # source-bound observation opens a fresh reconsideration trigger.
             try:
                 await self._complete(
                     process=active,
@@ -241,13 +179,10 @@ class ExpressionReconsiderationRuntime:
             disposition=decision.disposition,
             replacement_plan_ref=decision.replacement_plan_ref,
         )
-
     @staticmethod
     def _cursor_advanced_result(
         process: TriggerProcess,
     ) -> ExpressionReconsiderationRunResult:
-        # Keep the claimed trigger non-terminal. The next drain reuses/reclaims
-        # it and asks the role model again with a fresh pinned capsule.
         _LOG.info(
             "expression reconsideration Context advanced during review; "
             "keeping trigger retryable trigger_id=%s",
@@ -257,17 +192,8 @@ class ExpressionReconsiderationRuntime:
             trigger_id=process.trigger_id,
             status="awaiting_review",
         )
-
     @classmethod
     def _moot_reason(cls, *, process: TriggerProcess, projection) -> str | None:
-        """Name why no reconsideration decision remains, or ``None`` if one does.
-
-        Mirrors the trigger-opening eligibility: a gate only means something
-        while its beat is authorized and its Action has not been handed to a
-        provider.  Anything else is evidence the beat already settled or was
-        retired, and only the terminal-state name is recorded.
-        """
-
         lineage = cls._lineage(process)
         beat = next(
             (
@@ -290,7 +216,6 @@ class ExpressionReconsiderationRuntime:
         if action.state not in {"authorized", "scheduled", "claimed"}:
             return f"action-{action.state}"
         return None
-
     @staticmethod
     def _normalize_decision(
         value: ExpressionReconsiderationDecision | ExpressionReconsiderationDisposition | None,
@@ -306,7 +231,6 @@ class ExpressionReconsiderationRuntime:
         if value.disposition == "defer" and value.replacement_plan_ref is not None:
             raise ValueError("expression reconsideration defer cannot carry a replacement plan")
         return value
-
     async def _claim_or_reclaim(
         self, *, process: TriggerProcess, source_event: WorldEvent, projection
     ) -> TriggerProcess | None:
@@ -369,7 +293,6 @@ class ExpressionReconsiderationRuntime:
             + _digest([process.trigger_id, attempt_id]),
         )
         return claimed
-
     async def _complete(
         self,
         *,
@@ -426,7 +349,6 @@ class ExpressionReconsiderationRuntime:
             if decision_cursor is None:
                 raise
             raise _ReviewCursorAdvanced from exc
-
     async def _replace_or_cancel(
         self,
         *,
@@ -436,13 +358,6 @@ class ExpressionReconsiderationRuntime:
         projection=None,
         decision_cursor: ProjectionCursor | None = None,
     ) -> None:
-        """Atomically retire the old, not-yet-dispatched Action and its budget.
-
-        ``ActionCancelled`` is intentionally unavailable for dispatch-started
-        actions (the reducer transition table rejects it).  That property is
-        the durable guard against silently changing an effect already handed to
-        a provider.
-        """
         if process.claim_lease is None:
             raise ValueError("expression reconsideration cancellation requires a claim")
         if projection is None:
@@ -752,7 +667,6 @@ class ExpressionReconsiderationRuntime:
             source_event=source_event,
             causation_id=completion.event_id,
         )
-
     async def _recover_cancelled_commitments(self) -> None:
         projection = await self._project()
         active_action_ids = {
@@ -786,7 +700,6 @@ class ExpressionReconsiderationRuntime:
                 source_event=source[0],
                 causation_id=process.trigger_id,
             )
-
     @classmethod
     def _lineage_matches_action(cls, process: TriggerProcess, action) -> bool:
         try:
@@ -797,12 +710,10 @@ class ExpressionReconsiderationRuntime:
             action.expression_plan_id == lineage["plan_id"]
             and action.expression_beat_id == lineage["beat_id"]
         )
-
     async def _release_interrupted_commitment(
         self, *, action_id: str, source_event: WorldEvent, causation_id: str
     ) -> None:
         from .deferred_reply_runtime import DeferredReplyRuntime
-
         kwargs = dict(
             action_id=action_id,
             observation_event_id=source_event.event_id,
@@ -820,7 +731,6 @@ class ExpressionReconsiderationRuntime:
             await asyncio.to_thread(runtime.release_interrupted_action, **kwargs)
         else:
             runtime.release_interrupted_action(**kwargs)
-
     @staticmethod
     def _lineage(process: TriggerProcess) -> dict[str, str]:
         prefix = "expression-reconsideration:"
@@ -833,13 +743,10 @@ class ExpressionReconsiderationRuntime:
         ):
             raise ValueError("expression reconsideration trigger lineage is invalid")
         return value
-
     @classmethod
     def _outcome_ref(
         cls, *, process: TriggerProcess, decision: ExpressionReconsiderationDecision
     ) -> str:
-        # A canonical JSON ref is the durable decision/audit lineage.  The
-        # payload itself remains immutable and any replacement is only a ref.
         return "expression-reconsideration-decision:" + json.dumps(
             {
                 "trigger_id": process.trigger_id,
@@ -850,17 +757,14 @@ class ExpressionReconsiderationRuntime:
             sort_keys=True,
             separators=(",", ":"),
         )
-
     async def _project(self):
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._ledger.project)
         return self._ledger.project()
-
     async def _lookup(self, event_id: str):
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._ledger.lookup_event_commit, event_id)
         return self._ledger.lookup_event_commit(event_id)
-
     async def _commit(
         self, events, *, world_revision: int, deliberation_revision: int, commit_id: str
     ):
@@ -878,7 +782,6 @@ class ExpressionReconsiderationRuntime:
             expected_deliberation_revision=deliberation_revision,
             commit_id=commit_id,
         )
-
     async def _commit_at_cursor(self, events, *, cursor: ProjectionCursor, commit_id: str):
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(
@@ -888,7 +791,6 @@ class ExpressionReconsiderationRuntime:
                 commit_id=commit_id,
             )
         return self._ledger.commit_at_cursor(events, expected_cursor=cursor, commit_id=commit_id)
-
     @staticmethod
     def _cursor(projection) -> ProjectionCursor:
         return ProjectionCursor(
@@ -896,8 +798,6 @@ class ExpressionReconsiderationRuntime:
             deliberation_revision=projection.deliberation_revision,
             ledger_sequence=projection.ledger_sequence,
         )
-
-
 __all__ = [
     "ExpressionReconsiderationDisposition",
     "ExpressionReconsiderationDecision",

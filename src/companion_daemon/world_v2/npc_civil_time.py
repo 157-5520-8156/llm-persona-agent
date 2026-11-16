@@ -1,26 +1,16 @@
-"""A narrow civil-time reading; no NPC access to the rest of the biography."""
-
 from datetime import datetime
 import hashlib
 import sqlite3
 from typing import Literal
-
 from pydantic import Field, model_validator
-
 from .biographical_timeline_authority import BiographicalTimelineConfiguredPayload
 from .local_chronology import LocalChronology
 from .schema_core import FrozenModel
 from .world_life_context import WorldLifeSourceBinding
-
-
 class NpcTimeFieldBinding(WorldLifeSourceBinding):
-    """Event provenance authorizes only this displayed JSON-pointer field."""
-
     field_path: Literal["/logical_time_to", "/timezone_name"]
     value: str
     authority_scope: Literal["exact_time_field_only"] = "exact_time_field_only"
-
-
 class NpcCivilTime(FrozenModel):
     contract: Literal["npc-civil-time.1"] = "npc-civil-time.1"
     status: Literal["available", "unavailable"] = "unavailable"
@@ -28,7 +18,6 @@ class NpcCivilTime(FrozenModel):
     timezone_name: str | None = None
     local_time: str | None = None
     source_bindings: tuple[NpcTimeFieldBinding, ...] = Field(default=(), max_length=2)
-
     @model_validator(mode="after")
     def availability_matches_sources(self):
         if self.status == "available":
@@ -48,12 +37,9 @@ class NpcCivilTime(FrozenModel):
         ):
             raise ValueError("unavailable NPC civil time cannot carry inferred fields")
         return self
-
     @property
     def source_refs(self) -> tuple[str, ...]:
         return tuple(item.authority_event_ref for item in self.source_bindings)
-
-
 def _read_exact(ledger, authority):
     reader = getattr(ledger, "lookup_event_commit", None)
     if not callable(reader):
@@ -77,11 +63,7 @@ def _read_exact(ledger, authority):
     ):
         raise ValueError("NPC time source binding is inconsistent")
     return event
-
-
 def compile_npc_civil_time(*, ledger, projection, catalog_timezone_name=None) -> NpcCivilTime:
-    """Read the pinned Clock and immutable World timezone, never infer from place."""
-
     now = projection.logical_time
     if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
         return NpcCivilTime(reason_code="clock_missing")

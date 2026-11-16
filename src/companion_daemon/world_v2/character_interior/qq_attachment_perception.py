@@ -1,21 +1,10 @@
-"""Source-bound QQ attachment perception through the sole CharacterInterior.
-
-The QQ boundary owns archived bytes, duplicate evidence and deployment budget.
-It offers only eligible opaque attachment capabilities to ``CharacterInterior``;
-the character owns whether to use one.  Provider, projection and schema failures
-raise technical failures and can never be converted into a local decline.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
 from typing import Callable, Mapping
 from zoneinfo import ZoneInfo
-
 from pydantic import ValidationError
-
 from ..deliberation import ModelInput, ModelOutput
 from ..perception_executor import PerceptionTransport
 from ..perception_input_source import PerceptionInputDescriptor, PerceptionInputSource
@@ -30,26 +19,16 @@ from ..schemas import ProjectionCursor
 from .contracts import InnerDecision, InteriorOpportunity, _InteriorCapabilityManifest
 from .core import CharacterInterior
 from .audit import recorded_character_interior_lineage
-
-
 _PURPOSE = "qq_attachment_perception"
 _CAPABILITY_CONTRACT = "qq-attachment-perception-capability.1"
 _DECISION_CONTRACT = "character-interior-purpose-decision.1"
 _PAYLOAD_CONTRACT = "character-interior-qq-attachment-perception-decision.1"
-
-
 class QQAttachmentPerceptionTechnicalFailure(RuntimeError):
-    """A retryable technical terminal, never a character choice."""
-
     def __init__(self, code: str) -> None:
         self.code = code[:128]
         super().__init__(self.code)
-
-
 def _technical(code: str) -> QQAttachmentPerceptionTechnicalFailure:
     return QQAttachmentPerceptionTechnicalFailure(code)
-
-
 def _canonical(value: object) -> str:
     return json.dumps(
         value,
@@ -58,18 +37,11 @@ def _canonical(value: object) -> str:
         sort_keys=True,
         separators=(",", ":"),
     )
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(_canonical(value).encode("utf-8")).hexdigest()
-
-
 class CharacterInteriorQQAttachmentPerceptionPort:
-    """Deliberation adapter whose only semantic author is CharacterInterior."""
-
     model_id = "character-interior"
     model_version = "character-interior-qq-attachment-perception.1"
-
     def __init__(
         self,
         *,
@@ -103,7 +75,6 @@ class CharacterInteriorQQAttachmentPerceptionPort:
         self._daily_limit = daily_limit
         self._zone = zone
         self._now = now or (lambda: datetime.now(zone))
-
     async def propose(self, request: ModelInput) -> ModelOutput:
         trigger = request.trigger_message
         if trigger is None:
@@ -114,7 +85,6 @@ class CharacterInteriorQQAttachmentPerceptionPort:
         dispatched_count = self._daily_dispatched_count()
         if dispatched_count >= self._daily_limit:
             return self._boundary_no_change(request, "daily_budget_exhausted")
-
         opportunity = self._opportunity(
             request,
             candidates=candidates,
@@ -130,9 +100,6 @@ class CharacterInteriorQQAttachmentPerceptionPort:
             raise _technical("character_interior_perception_result_invalid")
         if decision.status == "technical_failure":
             raise _technical(decision.failure_code or "character_interior_perception_failure")
-        # The canonical snapshot is compiled exactly once by CharacterInterior
-        # from this cursor-bound opportunity.  This bridge validates only the
-        # final coordinates and lets the Interior own snapshot identity.
         if (
             decision.cursor != opportunity.cursor
             or decision.actor_ref != opportunity.actor_ref
@@ -156,19 +123,9 @@ class CharacterInteriorQQAttachmentPerceptionPort:
             opportunity=opportunity,
             attachment_ref=attachment_ref,
         )
-
     async def recover(self, request: ModelInput, failure_code: str) -> ModelOutput:
-        """Keep Deliberation's recovery lane technical for a later durable retry.
-
-        ``CharacterInterior`` already owns its one same-author structural
-        correction. Re-entering it here with the same pinned attempt would
-        either read the effect-once terminal or fabricate a second authoring
-        opportunity, so the trigger worker performs the later retry instead.
-        """
-
         del request, failure_code
         raise _technical("qq_attachment_perception_retry_deferred")
-
     def _eligible_candidates(
         self,
         request: ModelInput,
@@ -189,7 +146,6 @@ class CharacterInteriorQQAttachmentPerceptionPort:
                     analysis_kind="vision",
                 )
             except ValueError:
-                # No archived/supported bytes means that no capability exists.
                 continue
             except Exception as exc:  # noqa: BLE001 - storage faults are retryable
                 raise _technical("perception_input_description_unavailable") from exc
@@ -205,7 +161,6 @@ class CharacterInteriorQQAttachmentPerceptionPort:
                 continue
             eligible.append((attachment_ref, media_type, descriptor))
         return tuple(eligible)
-
     def _daily_dispatched_count(self) -> int:
         local_now = self._now()
         if local_now.tzinfo is None or local_now.utcoffset() is None:
@@ -219,7 +174,6 @@ class CharacterInteriorQQAttachmentPerceptionPort:
         if not isinstance(count, int) or isinstance(count, bool) or count < 0:
             raise _technical("perception_dispatch_evidence_invalid")
         return count
-
     @staticmethod
     def _context(request: ModelInput) -> Mapping[str, object]:
         try:
@@ -229,7 +183,6 @@ class CharacterInteriorQQAttachmentPerceptionPort:
         if not isinstance(context, dict):
             raise _technical("canonical_inner_life_context_invalid")
         return context
-
     @classmethod
     def _opportunity_coordinates(
         cls,
@@ -254,15 +207,10 @@ class CharacterInteriorQQAttachmentPerceptionPort:
         trigger = request.trigger_message
         if trigger is None or not request.trigger_evidence:
             raise _technical("qq_attachment_perception_source_evidence_missing")
-        # ``trigger_evidence.ref_id`` is the domain Observation identity, not a
-        # committed event ID.  Capability evidence crosses the canonical
-        # snapshot authority by the exact immutable event that carried that
-        # Observation; opaque attachment refs stay only in the hashed payload.
         if trigger.event_ref != request.trigger_ref:
             raise _technical("qq_attachment_perception_trigger_event_mismatch")
         source_refs = (trigger.event_ref,)
         return world_id, actor_ref, logical_time, source_refs
-
     def _manifest(
         self,
         request: ModelInput,
@@ -305,10 +253,6 @@ class CharacterInteriorQQAttachmentPerceptionPort:
             },
         }
         payload_json = _canonical(payload)
-        # Only committed trigger evidence crosses the projection authority.
-        # Opaque attachment keys remain offered tokens in the hashed payload;
-        # pretending those byte-store keys are ledger facts would create a
-        # second source authority.
         try:
             return _InteriorCapabilityManifest(
                 capability_ref=(
@@ -328,7 +272,6 @@ class CharacterInteriorQQAttachmentPerceptionPort:
             )
         except (ValidationError, TypeError, ValueError) as exc:
             raise _technical("qq_attachment_perception_capability_invalid") from exc
-
     def _opportunity(
         self,
         request: ModelInput,
@@ -368,7 +311,6 @@ class CharacterInteriorQQAttachmentPerceptionPort:
             )
         except (ValidationError, TypeError, ValueError) as exc:
             raise _technical("qq_attachment_perception_opportunity_invalid") from exc
-
     @staticmethod
     def _selected_attachment(
         decision: InnerDecision,
@@ -410,7 +352,6 @@ class CharacterInteriorQQAttachmentPerceptionPort:
         if not isinstance(selected, str) or selected not in offered:
             raise _technical("qq_attachment_perception_selection_not_offered")
         return selected
-
     def _boundary_no_change(self, request: ModelInput, code: str) -> ModelOutput:
         return self._no_change(
             request,
@@ -419,7 +360,6 @@ class CharacterInteriorQQAttachmentPerceptionPort:
             model_id="character-interior-capability-boundary",
             model_version="character-interior-capability-boundary.1",
         )
-
     def _character_no_change(
         self,
         request: ModelInput,
@@ -446,7 +386,6 @@ class CharacterInteriorQQAttachmentPerceptionPort:
             winning_model_call_id=lineage.model_call_id,
             winning_request_hash=lineage.request_hash.removeprefix("sha256:"),
         )
-
     def _no_change(
         self,
         request: ModelInput,
@@ -487,7 +426,6 @@ class CharacterInteriorQQAttachmentPerceptionPort:
             winning_model_call_id=winning_model_call_id,
             winning_request_hash=winning_request_hash,
         )
-
     def _request_proposal(
         self,
         request: ModelInput,
@@ -564,6 +502,4 @@ class CharacterInteriorQQAttachmentPerceptionPort:
                 capability_ref=manifest.capability_ref,
             ),
         )
-
-
 __all__: list[str] = []

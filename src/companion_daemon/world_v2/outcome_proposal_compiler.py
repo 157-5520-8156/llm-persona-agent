@@ -1,17 +1,8 @@
-"""Fail-closed bridge from an audited DecisionProposal to Outcome authority.
-
-This module deliberately accepts no host supplied occurrence, candidate or
-evidence objects.  It is the narrow seam that future Outcome workers use after
-claiming an ``outcome_deliberation`` trigger.
-"""
-
 from __future__ import annotations
-
 from datetime import timedelta
 import hashlib
 import json
 from typing import Literal
-
 from .decision_proposal_authority import DecisionProposalAuthorityReader
 from .event_identity import domain_idempotency_key
 from .ledger import LedgerPort
@@ -19,29 +10,17 @@ from .life_events import outcome_mutation_hash
 from .outcome_candidate_reader import OutcomeCandidateReader
 from .schema_core import EvidenceRef, FrozenModel
 from .schemas import CommitResult, ProjectionCursor, WorldEvent
-
-
 _CONTRACT = "outcome-proposal-compiler.1"
 _POLICY_REFS = ("policy:outcome-v1",)
-
-
 def _canonical(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(_canonical(value).encode()).hexdigest()
-
-
 class OutcomeProposalCompilerError(ValueError):
     def __init__(self, code: str) -> None:
         self.code = f"outcome_proposal_compiler.{code}"
         super().__init__(self.code)
-
-
 class OutcomeProposalAuthority(FrozenModel):
-    """The verified, non-mutable input that an Outcome compiler may inspect."""
-
     cursor: ProjectionCursor
     source_proposal_id: str
     source_proposal_event_ref: str
@@ -49,34 +28,26 @@ class OutcomeProposalAuthority(FrozenModel):
     occurrence_entity_revision: int
     deliberation_trigger_id: str
     source_observation_id: str
-
-
 class OutcomeProposalCompilation(FrozenModel):
     status: Literal["candidate_recorded"]
     source_proposal_id: str
     source_proposal_event_ref: str
     typed_proposal_id: str
     commit: CommitResult
-
-
 class OutcomeProposalCompiler:
     """Verify the generic proposal's worker/source boundary before compilation.
-
     ``record`` is the only write interface.  It derives a dedicated, source-
     bound `OutcomeProposalRecorded` event from a generic deliberation audit;
     it never accepts host supplied occurrence, candidate, evidence, or event
     identity objects.  Acceptance remains a separate capability.
     """
-
     def __init__(self, *, ledger: LedgerPort, candidate_reader: OutcomeCandidateReader) -> None:
         self._ledger = ledger
         self._reader = DecisionProposalAuthorityReader(ledger=ledger)
         self._candidate_reader = candidate_reader
-
     @property
     def ledger(self) -> LedgerPort:
         return self._ledger
-
     def record(
         self, *, world_id: str, cursor: ProjectionCursor, proposal_id: str
     ) -> OutcomeProposalCompilation:
@@ -166,7 +137,6 @@ class OutcomeProposalCompiler:
             typed_proposal_id=typed_proposal_id,
             commit=commit,
         )
-
     def verify_input(
         self, *, world_id: str, cursor: ProjectionCursor, proposal_id: str
     ) -> OutcomeProposalAuthority:
@@ -174,7 +144,6 @@ class OutcomeProposalCompiler:
             self._reader.pin(world_id=world_id, cursor=cursor, proposal_id=proposal_id)
         )
         return self._verify(authority=authority, cursor=cursor)
-
     def _verify(self, *, authority, cursor: ProjectionCursor) -> OutcomeProposalAuthority:
         changes = tuple(
             item for item in authority.proposal.proposed_changes if item.kind == "outcome_settlement"
@@ -256,7 +225,6 @@ class OutcomeProposalCompiler:
             deliberation_trigger_id=trigger.trigger_id,
             source_observation_id=source_observation_id,
         )
-
     def _validate_observation_bindings(self, observations: object) -> None:
         if not isinstance(observations, list) or not observations:
             raise OutcomeProposalCompilerError("observation_bindings_invalid")
@@ -274,7 +242,6 @@ class OutcomeProposalCompiler:
                 != event.payload_hash.removeprefix("sha256:")
             ):
                 raise OutcomeProposalCompilerError("observation_binding_mismatch")
-
     def _validate_source_evidence(self, *, proposal, refs, source_event_ref: str) -> None:
         if not refs or len(set(refs)) != len(refs):
             raise OutcomeProposalCompilerError("evidence_not_authoritative")
@@ -291,7 +258,6 @@ class OutcomeProposalCompiler:
             != event.payload_hash.removeprefix("sha256:")
         ):
             raise OutcomeProposalCompilerError("source_evidence_invalid")
-
     def _evidence(self, proposal, refs) -> tuple[EvidenceRef, ...]:
         by_id = {item.ref_id: item for item in proposal.evidence_refs}
         if not refs or len(set(refs)) != len(refs) or any(ref not in by_id for ref in refs):
@@ -311,7 +277,6 @@ class OutcomeProposalCompiler:
                 )
             )
         return tuple(result)
-
     @staticmethod
     def _occurrence(projection, occurrence_id: str):
         occurrence = next(
@@ -321,14 +286,11 @@ class OutcomeProposalCompiler:
         if occurrence is None:
             raise OutcomeProposalCompilerError("occurrence_not_current")
         return occurrence
-
     def _event(self, event_id: str) -> WorldEvent:
         located = self._ledger.lookup_event_commit(event_id)
         if located is None:
             raise OutcomeProposalCompilerError("source_event_missing")
         return located[0]
-
-
 __all__ = [
     "OutcomeProposalAuthority",
     "OutcomeProposalCompilation",

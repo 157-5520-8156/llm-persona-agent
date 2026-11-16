@@ -1,26 +1,14 @@
-"""Frozen whole-image phone-photography behavior for event media.
-
-This contract describes how a plausible device would render a grounded scene.
-It deliberately does not invent scene facts and does not equate authenticity
-with indiscriminate blur, grain, or low quality.
-"""
-
 from __future__ import annotations
-
 from dataclasses import asdict, dataclass
 from functools import lru_cache
 from hashlib import sha256
 import json
 from pathlib import Path
 from typing import Mapping
-
 import yaml
-
-
 PHOTOGRAPHIC_AUTHENTICITY_VERSION = "photographic-authenticity-v1"
 AUTHENTICITY_CATALOG_VERSION = "media-authenticity-catalog-v1"
 DEFAULT_AUTHENTICITY_CATALOG = Path("configs/media_photographic_authenticity_templates.yaml")
-
 DEVICE_RENDERINGS = {
     "front_wide",
     "rear_standard",
@@ -77,8 +65,6 @@ AESTHETIC_INTENTS = {
     "commercial",
     "artifact_inherited",
 }
-
-
 @dataclass(frozen=True)
 class PhotographicAuthenticityProfile:
     profile_id: str
@@ -94,7 +80,6 @@ class PhotographicAuthenticityProfile:
     catalog_version: str
     contract_signature: str
     version: str = PHOTOGRAPHIC_AUTHENTICITY_VERSION
-
     @classmethod
     def create(cls, **values: str) -> "PhotographicAuthenticityProfile":
         catalog_version = str(values.get("catalog_version") or AUTHENTICITY_CATALOG_VERSION)
@@ -114,7 +99,6 @@ class PhotographicAuthenticityProfile:
         result = cls(*payload, contract_signature=_signature(payload))
         result._validate()
         return result
-
     def _validate(self) -> None:
         enums = (
             (self.device_rendering, DEVICE_RENDERINGS),
@@ -152,10 +136,8 @@ class PhotographicAuthenticityProfile:
         )
         if self.contract_signature != expected:
             raise ValueError("invalid photographic authenticity contract")
-
     def to_payload(self) -> dict[str, str]:
         return asdict(self)
-
     @classmethod
     def from_payload(cls, value: object) -> "PhotographicAuthenticityProfile":
         if not isinstance(value, dict):
@@ -178,8 +160,6 @@ class PhotographicAuthenticityProfile:
         result = cls(**{name: str(value.get(name) or "") for name in names})
         result._validate()
         return result
-
-
 def choose_authenticity_profile(
     *,
     stable_seed: str,
@@ -191,10 +171,7 @@ def choose_authenticity_profile(
     event_snapshot: Mapping[str, object] | None = None,
     catalog_path: Path = DEFAULT_AUTHENTICITY_CATALOG,
 ) -> PhotographicAuthenticityProfile:
-    """Choose one coherent profile with stable variation and conservative grounding."""
-
     _validate_catalog(catalog_path)
-
     if capture_mode == "existing_artifact":
         return PhotographicAuthenticityProfile.create(
             profile_id="artifact_inherited",
@@ -244,11 +221,6 @@ def choose_authenticity_profile(
             for item in intent_options
             if item not in {"editorial", "commercial"} or explicit_intent == item
         )
-    # Character presence should still read as an event photo, not as a product
-    # shoot.  Community workflows solve identity, eyes and local repair in
-    # separate modules; they do not require the whole frame to become a beauty
-    # render. Explicit world requirements remain an escape hatch for a genuine
-    # professional artifact, but ordinary character media stays phone-native.
     if character_visible and not explicit_intent:
         intent_options = tuple(
             item for item in intent_options if item not in {"editorial", "commercial"}
@@ -318,8 +290,6 @@ def choose_authenticity_profile(
         entropy_options = ("normal", "sparse")
     imperfection_options = ["clean", "off_center", "partial_crop"]
     if character_visible and capture_mode in {"character_front_camera", "mirror"}:
-        # A chosen private or friendly photo can be good-looking without having
-        # the centred, airbrushed regularity of a commercial portrait.
         imperfection_options = ["off_center", "partial_crop"]
     if any(token in activity_text for token in ("walking", "running", "dance", "步行", "跑", "舞")):
         imperfection_options.extend(("minor_motion", "focus_transition"))
@@ -346,8 +316,6 @@ def choose_authenticity_profile(
         regional_grounding=regional,
         aesthetic_intent=intent,
     )
-
-
 def authenticity_prompt_block(profile: PhotographicAuthenticityProfile) -> str:
     return (
         "Photographic Authenticity (one coherent phone-image behavior, not a generic quality filter):\n"
@@ -360,14 +328,10 @@ def authenticity_prompt_block(profile: PhotographicAuthenticityProfile) -> str:
         "that is not present in selected event evidence. Authenticity does not require blanket grain, blur, "
         "desaturation, clutter, or poor image quality."
     )
-
-
 def _pick(seed: str, values: tuple[str, ...]) -> str:
     if not values:
         raise ValueError("empty authenticity choice")
     return values[int(sha256(seed.encode()).hexdigest()[:16], 16) % len(values)]
-
-
 @lru_cache(maxsize=8)
 def _validate_catalog(path: Path) -> None:
     if not path.is_file():
@@ -392,8 +356,6 @@ def _validate_catalog(path: Path) -> None:
         for name, allowed in expected.items()
     ):
         raise ValueError("authenticity catalog axes do not match runtime contract")
-
-
 def _signature(value: object) -> str:
     return sha256(
         json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()

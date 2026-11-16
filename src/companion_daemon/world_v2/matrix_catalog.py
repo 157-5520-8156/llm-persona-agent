@@ -1,18 +1,7 @@
-"""Versioned vocabulary for World v2 situation coordinates.
-
-The catalog deliberately stops at naming and validating coordinates.  It does not rank a
-visible response, select a stance, or render text: classifiers provide distributions and the
-main deliberation may accept, combine, or reject them.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime
 from typing import Literal, Self
-
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-
-
 FixedPoint = int
 CatalogOwner = Literal[
     "observation",
@@ -31,24 +20,14 @@ Persistence = Literal[
     "accepted_event",
     "external_result",
 ]
-
-
 class _FrozenModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-
-
 class MatrixSchemaError(ValueError):
     """A coordinate or distribution does not belong to the selected catalog version."""
-
-
 class MatrixSelection(_FrozenModel):
     field_id: str = Field(min_length=1)
     value: str = Field(min_length=1)
-
-
 class MatrixField(_FrozenModel):
-    """One catalog coordinate and its provenance/lifecycle contract."""
-
     field_id: str = Field(min_length=1)
     value_set: tuple[str, ...] = Field(min_length=1)
     owner: CatalogOwner
@@ -60,11 +39,8 @@ class MatrixField(_FrozenModel):
     catalog_version: str = Field(min_length=1)
     compatible_values: tuple[MatrixSelection, ...] = ()
     cardinality: Literal["one", "many"] = "one"
-    # A catalog coordinate never has authority to prescribe visible behaviour.  Keeping this
-    # as a literal makes an accidental rules-engine extension fail schema validation.
     behavior_authority: Literal["none"] = "none"
     hard_invariant_refs: tuple[str, ...] = ()
-
     @model_validator(mode="after")
     def values_are_unique(self) -> Self:
         if len(set(self.value_set)) != len(self.value_set):
@@ -72,44 +48,30 @@ class MatrixField(_FrozenModel):
         if self.hard_invariant_refs and self.owner in {"advisory", "deliberation"}:
             raise ValueError("hard invariants belong to authority fields, not aesthetic guidance")
         return self
-
-
 class CombinationConstraint(_FrozenModel):
-    """A schema-level contradiction, never a preferred or mandatory behaviour."""
-
     constraint_id: str = Field(min_length=1)
     when: tuple[MatrixSelection, ...] = Field(min_length=1)
     incompatible_with: tuple[MatrixSelection, ...] = Field(min_length=1)
     rationale: str = Field(min_length=1)
     constraint_type: Literal["compatibility"] = "compatibility"
-
-
 class FrequencyBudget(_FrozenModel):
-    """Recorded variation pressure supplied to deliberation, not a dispatch quota."""
-
     state: Literal["normal", "recently_varied", "cooldown_required"]
     window: str = Field(min_length=1)
     used: int = Field(ge=0)
     limit: int = Field(gt=0)
     source_refs: tuple[str, ...] = Field(min_length=1)
-
     @model_validator(mode="after")
     def usage_is_bounded(self) -> Self:
         if self.used > self.limit:
             raise ValueError("frequency budget used cannot exceed its limit")
         return self
-
-
 class ClassificationCandidate(_FrozenModel):
-    """One fallible interpretation produced outside the authoritative ledger."""
-
     value: str = Field(min_length=1)
     weight: FixedPoint = Field(ge=0, le=10_000)
     confidence: FixedPoint = Field(ge=0, le=10_000)
     source_refs: tuple[str, ...] = Field(min_length=1)
     producer: str = Field(min_length=1)
     expires_at: datetime | None = None
-
     @model_validator(mode="after")
     def expiry_is_timezone_aware(self) -> Self:
         if self.expires_at is not None and (
@@ -117,37 +79,25 @@ class ClassificationCandidate(_FrozenModel):
         ):
             raise ValueError("expires_at must be timezone-aware")
         return self
-
     def is_active(self, *, at: datetime) -> bool:
         return self.expires_at is None or self.expires_at > at
-
-
 class CandidateDistribution(_FrozenModel):
-    """Alternative labels for one field; preserving uncertainty is intentional."""
-
     catalog_version: str = Field(min_length=1)
     field_id: str = Field(min_length=1)
     candidates: tuple[ClassificationCandidate, ...] = Field(min_length=1)
     frequency_budget: FrequencyBudget | None = None
     produced_at: datetime
-
     @model_validator(mode="after")
     def produced_at_is_timezone_aware(self) -> Self:
         if self.produced_at.tzinfo is None or self.produced_at.utcoffset() is None:
             raise ValueError("produced_at must be timezone-aware")
         return self
-
     def active_candidates(self, *, at: datetime) -> tuple[ClassificationCandidate, ...]:
         return tuple(candidate for candidate in self.candidates if candidate.is_active(at=at))
-
-
 class MatrixCatalog(_FrozenModel):
-    """Immutable, versioned matrix vocabulary used by compilers and deliberation."""
-
     catalog_version: str = Field(min_length=1)
     fields: tuple[MatrixField, ...] = Field(min_length=1)
     constraints: tuple[CombinationConstraint, ...] = ()
-
     @model_validator(mode="after")
     def catalog_is_internally_consistent(self) -> Self:
         field_ids = [field.field_id for field in self.fields]
@@ -170,13 +120,11 @@ class MatrixCatalog(_FrozenModel):
                         f"{selection.field_id}={selection.value}"
                     )
         return self
-
     def lookup(self, field_id: str) -> MatrixField:
         for field in self.fields:
             if field.field_id == field_id:
                 return field
         raise MatrixSchemaError(f"unknown field: {field_id}")
-
     def validate_schema(
         self, selections: tuple[MatrixSelection, ...]
     ) -> tuple[MatrixSelection, ...]:
@@ -191,14 +139,12 @@ class MatrixCatalog(_FrozenModel):
             selected_by_field.setdefault(selection.field_id, set()).add(selection.value)
             if field.cardinality == "one" and len(selected_by_field[selection.field_id]) > 1:
                 raise MatrixSchemaError(f"multiple values selected for {selection.field_id}")
-
         for constraint in self.constraints:
             if set(constraint.when).issubset(selected) and any(
                 forbidden in selected for forbidden in constraint.incompatible_with
             ):
                 raise MatrixSchemaError(f"incompatible coordinates: {constraint.constraint_id}")
         return selections
-
     def validate_candidates(
         self, distribution: CandidateDistribution, *, at: datetime
     ) -> CandidateDistribution:
@@ -217,12 +163,8 @@ class MatrixCatalog(_FrozenModel):
                 raise MatrixSchemaError(
                     f"confidence required for {distribution.field_id}: {candidate.value}"
                 )
-        # Expired alternatives remain in the record for audit/replay.  Callers explicitly ask
-        # ``active_candidates`` when constructing a current capsule.
         distribution.active_candidates(at=at)
         return distribution
-
-
 def _field(
     field_id: str,
     values: tuple[str, ...],
@@ -249,13 +191,8 @@ def _field(
         cardinality=cardinality,
         hard_invariant_refs=hard_invariant_refs,
     )
-
-
 def default_matrix_catalog() -> MatrixCatalog:
-    """Return the frozen World v2 matrix vocabulary from specification section 5."""
-
     fields = (
-        # 5.1 Observation and evidence
         _field(
             "observation.trigger_source",
             (
@@ -316,7 +253,6 @@ def default_matrix_catalog() -> MatrixCatalog:
             owner="deliberation",
             persistence="proposal",
         ),
-        # 5.2 Life situation
         _field(
             "life.time_period",
             ("deep_night", "morning", "midday", "afternoon", "evening", "late_evening"),
@@ -445,7 +381,6 @@ def default_matrix_catalog() -> MatrixCatalog:
             confidence_required=False,
             cardinality="many",
         ),
-        # 5.3 Affect, needs, personality and drives
         _field(
             "affect.dimension",
             ("hurt", "anger", "sadness", "loneliness", "anxiety", "resentment", "warmth", "joy"),
@@ -520,7 +455,6 @@ def default_matrix_catalog() -> MatrixCatalog:
             persistence="proposal",
             cardinality="many",
         ),
-        # 5.4 Appraisal
         _field(
             "appraisal.base",
             (
@@ -604,7 +538,6 @@ def default_matrix_catalog() -> MatrixCatalog:
             ),
             cardinality="many",
         ),
-        # 5.5 Relationship and continuity
         _field(
             "relationship.stage",
             ("stranger", "acquaintance", "friend", "close_friend", "ambiguous", "lover"),
@@ -681,15 +614,12 @@ def default_matrix_catalog() -> MatrixCatalog:
             persistence="projection",
             confidence_required=False,
         ),
-        # Explicit candidate space for "noticed, but chose not to intervene".  These are options
-        # seen by deliberation, not a mapping from relationship stage or appraisal.
         _field(
             "social_response_option",
             ("intervene", "no_intervention", "defer_intervention", "leave_open"),
             owner="deliberation",
             persistence="proposal",
         ),
-        # 5.6 Stance and expression
         _field(
             "expression.stance",
             (
@@ -760,7 +690,6 @@ def default_matrix_catalog() -> MatrixCatalog:
             owner="deliberation",
             persistence="proposal",
         ),
-        # 5.7 Variation
         _field(
             "variation.deviation_kind",
             (
@@ -815,7 +744,6 @@ def default_matrix_catalog() -> MatrixCatalog:
             persistence="projection",
             confidence_required=False,
         ),
-        # 5.8 Action/capability/budget
         _field(
             "action.family",
             (
@@ -901,7 +829,6 @@ def default_matrix_catalog() -> MatrixCatalog:
             confidence_required=False,
             hard_invariant_refs=("action-terminal-state-v1",),
         ),
-        # 5.9-5.11
         _field(
             "behavior.tendency",
             (
@@ -947,7 +874,6 @@ def default_matrix_catalog() -> MatrixCatalog:
             confidence_required=False,
             hard_invariant_refs=("action-authority-v1",),
         ),
-        # 5.12 lifecycle (shared with appraisal above)
         _field(
             "impression.lifecycle",
             ("candidate", "active", "contradicted", "expired", "superseded", "released"),
@@ -955,7 +881,6 @@ def default_matrix_catalog() -> MatrixCatalog:
             persistence="projection",
             confidence_required=False,
         ),
-        # 5.13 persistence
         _field(
             "continuity.persistence_kind",
             (
@@ -1002,7 +927,6 @@ def default_matrix_catalog() -> MatrixCatalog:
             persistence="projection",
             confidence_required=False,
         ),
-        # 5.14 rhythm, interruption and beats
         _field(
             "conversation.input_state",
             ("user_typing", "coalescing", "complete_thought", "long_narration", "new_interjection"),
@@ -1051,8 +975,6 @@ def default_matrix_catalog() -> MatrixCatalog:
         ),
     )
     return MatrixCatalog(catalog_version="world-v2-matrix-2", fields=fields)
-
-
 __all__ = [
     "CandidateDistribution",
     "ClassificationCandidate",

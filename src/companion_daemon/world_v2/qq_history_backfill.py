@@ -1,51 +1,15 @@
-"""Restart-window compensation for the World v2 QQ C2C lane.
-
-While the adapter process is down, NapCat keeps receiving private messages
-but has nobody to deliver its push events to.  This module replays that gap
-after startup: it pulls the peer's recent private history from the provider,
-normalizes each missed inbound message through the exact same
-``normalize_onebot_qq_ingress`` shape used by live push events, and submits
-it to the host's ordinary ingress path.
-
-No new authority is created here:
-
-* idempotency rests entirely on the durable ingress store's
-  ``source_event_id`` dedupe (a replayed provider ``message_id`` that was
-  already batched returns its committed outcome instead of a second turn)
-  and, downstream, on the ledger's observation identity;
-* only messages *sent by the peer* are candidates — her own outbound history
-  is delivery evidence, never ingress;
-* a bounded recency window plus a count cap keeps the very first deployment
-  of this feature from replaying weeks of already-answered history that
-  predates the durable ingress store.
-"""
-
 from __future__ import annotations
-
 import asyncio
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 import logging
 from typing import Any, Awaitable, Callable, Mapping
-
 from .qq_ingress_policy import normalize_onebot_qq_ingress
-
-
 logger = logging.getLogger(__name__)
-
-# Flood protection for the first run after this feature ships; the durable
-# dedupe, not this window, is the correctness mechanism.
 DEFAULT_BACKFILL_WINDOW = timedelta(hours=48)
-# One restart catch-up is one sender volley.  Keep the provider fetch within
-# the ingress matrix's maximum batch membership so a stale/migrated database
-# can never turn one startup into a sequence of visible character replies.
 DEFAULT_BACKFILL_COUNT = 16
-
-
 @dataclass(frozen=True, slots=True)
 class QQHistoryBackfillReport:
-    """Process-local evidence of one startup compensation pass."""
-
     fetched: int = 0
     replayed: int = 0
     deduplicated: int = 0
@@ -53,17 +17,9 @@ class QQHistoryBackfillReport:
     failed: int = 0
     error: str | None = None
     statuses: tuple[str, ...] = field(default=())
-
-
 def history_message_to_onebot_event(
     message: Mapping[str, Any], *, recipient_id: str
 ) -> dict[str, Any] | None:
-    """Rebuild one provider history record as a private OneBot message event.
-
-    Returns ``None`` for records that are not an inbound private message from
-    the configured peer (her own sent messages, group noise, malformed rows).
-    """
-
     sender = message.get("sender")
     sender_id = str(
         (sender.get("user_id") if isinstance(sender, Mapping) else None)
@@ -89,8 +45,6 @@ def history_message_to_onebot_event(
         "message": segments if isinstance(segments, list) else [],
         "raw_message": message.get("raw_message") or "",
     }
-
-
 async def backfill_missed_private_messages(
     *,
     host,
@@ -100,18 +54,6 @@ async def backfill_missed_private_messages(
     window: timedelta = DEFAULT_BACKFILL_WINDOW,
     archive_event: Callable[[Mapping[str, Any]], Awaitable[object]] | None = None,
 ) -> QQHistoryBackfillReport:
-    """Replay inbound private messages missed while the adapter was down.
-
-    Every failure is contained: a provider without the history action, a
-    malformed record, or one failing turn degrades to a logged skip.  The
-    scheduler and live push ingress never depend on this pass.
-
-    ``archive_event`` is the optional attachment-bytes hook used by the
-    perception deployment; it runs for every in-window inbound event (even
-    already-deduplicated ones, because a crash may have accepted the message
-    without archiving its bytes) and owns its own failures.
-    """
-
     at = now or datetime.now(UTC)
     try:
         messages = await fetch_history()
@@ -121,7 +63,6 @@ async def backfill_missed_private_messages(
             type(exc).__name__,
         )
         return QQHistoryBackfillReport(error=type(exc).__name__)
-
     replayed = deduplicated = skipped = failed = 0
     statuses: list[str] = []
     missed_fragments = []
@@ -165,12 +106,10 @@ async def backfill_missed_private_messages(
             deduplicated += 1
             continue
         missed_fragments.append((event, fragment))
-
     async def _submit(pair):  # type: ignore[no-untyped-def]
         raw_event, fragment = pair
         try:
             from .qq_inbound_enrichment import enrich_inbound_qq_fragment
-
             fragment = await enrich_inbound_qq_fragment(
                 fragment, raw_event=raw_event
             )
@@ -180,12 +119,6 @@ async def backfill_missed_private_messages(
                 "QQ history backfill failed for message %s", fragment.source_event_id
             )
             return None
-
-    # Submit the complete historical window concurrently.  QQC2CHost persists
-    # every immutable provider message id, then its ordinary ingress matrix
-    # joins these fragments into one bounded batch.  Sequentially awaiting
-    # each fragment would let every old bubble finish a separate role turn and
-    # flood the user with replies immediately after restart.
     results = await asyncio.gather(*(_submit(pair) for pair in missed_fragments))
     for result in results:
         if result is None:
@@ -206,8 +139,6 @@ async def backfill_missed_private_messages(
         failed=failed,
         statuses=tuple(statuses),
     )
-
-
 __all__ = [
     "DEFAULT_BACKFILL_COUNT",
     "DEFAULT_BACKFILL_WINDOW",

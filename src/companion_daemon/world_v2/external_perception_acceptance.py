@@ -1,13 +1,9 @@
-"""Producer-first acceptance seam for live External Perception deliveries."""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path
 from weakref import WeakKeyDictionary
-
 from .accepted_ledger_batch import AcceptedLedgerBatchHandle, AcceptedLedgerBatchIssuer
 from .event_identity import domain_idempotency_key
 from .external_perception_acceptance_manifest import (
@@ -25,8 +21,6 @@ from .ledger import LedgerPort, WorldLedger
 from .schema_core import FrozenModel
 from .schemas import CommitResult, WorldEvent
 from .sqlite_ledger import SQLiteWorldLedger
-
-
 def _canonical_json(value: object) -> str:
     return json.dumps(
         value,
@@ -35,60 +29,39 @@ def _canonical_json(value: object) -> str:
         sort_keys=True,
         separators=(",", ":"),
     )
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(_canonical_json(value).encode()).hexdigest()
-
-
 class ExternalPerceptionAcceptanceError(ValueError):
     def __init__(self, code: str) -> None:
         self.code = f"external_perception_acceptance.{code}"
         super().__init__(self.code)
-
-
 class ExternalPerceptionAcceptedBinding(FrozenModel):
     perception_id: str
     perception_event_ref: str
     snapshot_ref: str
     snapshot_event_ref: str
-
-
 class ExternalPerceptionAcceptanceReceipt(FrozenModel):
     attention_attempt_id: str
     acceptance_event_ref: str
     model_result_event_ref: str
     perceptions: tuple[ExternalPerceptionAcceptedBinding, ...]
     commit_result: CommitResult
-
     @property
     def world_revision(self) -> int:
         return self.commit_result.world_revision
-
     @property
     def deliberation_revision(self) -> int:
         return self.commit_result.deliberation_revision
-
-
 class ExternalPerceptionDeliveryHandle:
-    """Opaque producer-issued capability for one validated live delivery."""
-
     __slots__ = ("__weakref__",)
-
     def __reduce__(self) -> object:
         raise TypeError("external perception delivery handles cannot be serialized")
-
-
 class ExternalPerceptionDeliveryProducer:
-    """Validate live handoff material before it can approach ledger authority."""
-
     __slots__ = ("__deliveries",)
-
     def __init__(self) -> None:
         self.__deliveries: WeakKeyDictionary[
             ExternalPerceptionDeliveryHandle, ExternalPerceptionLiveDelivery
         ] = WeakKeyDictionary()
-
     def prepare(self, delivery: ExternalPerceptionLiveDelivery) -> ExternalPerceptionDeliveryHandle:
         if type(delivery) is not ExternalPerceptionLiveDelivery:
             raise ExternalPerceptionAcceptanceError("delivery_contract_invalid")
@@ -106,7 +79,6 @@ class ExternalPerceptionDeliveryProducer:
         handle = ExternalPerceptionDeliveryHandle()
         self.__deliveries[handle] = rebuilt
         return handle
-
     def materialize(
         self, handle: ExternalPerceptionDeliveryHandle
     ) -> ExternalPerceptionLiveDelivery:
@@ -116,27 +88,18 @@ class ExternalPerceptionDeliveryProducer:
         if delivery is None:
             raise ExternalPerceptionAcceptanceError("delivery_handle_untrusted")
         return delivery
-
-
 def _event_id(*, world_id: str, role: str, identity: object) -> str:
     return f"event:external-perception:{role}:" + _digest(
         {"world_id": world_id, "identity": identity}
     )
-
-
 @dataclass(frozen=True, slots=True)
 class _MaterializedDelivery:
     delivery: ExternalPerceptionLiveDelivery
     events: tuple[WorldEvent, ...]
     manifest_hash: str
     commit_id: str
-
-
 class ExternalPerceptionAtomicRecorder:
-    """Sole materializer for the accepted audit/snapshot/perception batch."""
-
     __slots__ = ("__producer", "__batch_issuer")
-
     def __init__(
         self,
         *,
@@ -145,7 +108,6 @@ class ExternalPerceptionAtomicRecorder:
     ) -> None:
         self.__producer = delivery_producer
         self.__batch_issuer = batch_issuer
-
     def prepare_batch(
         self, handle: ExternalPerceptionDeliveryHandle
     ) -> tuple[
@@ -164,7 +126,6 @@ class ExternalPerceptionAtomicRecorder:
             commit_id=material.commit_id,
         )
         return batch, delivery, material
-
     @staticmethod
     def _materialize(delivery: ExternalPerceptionLiveDelivery) -> _MaterializedDelivery:
         common = {
@@ -199,7 +160,6 @@ class ExternalPerceptionAtomicRecorder:
             or model_event_id,
             payload=model_payload,
         )
-
         snapshot_events: list[WorldEvent] = []
         perception_events: list[WorldEvent] = []
         acceptance_id = "acceptance:external-perception:" + _digest(
@@ -283,7 +243,6 @@ class ExternalPerceptionAtomicRecorder:
             )
             snapshot_events.append(snapshot_event)
             perception_events.append(perception_event)
-
         effects = (
             ExternalPerceptionAcceptedEffect(
                 ordinal=0,
@@ -357,13 +316,8 @@ class ExternalPerceptionAtomicRecorder:
                 }
             ),
         )
-
-
 class ExternalPerceptionAcceptanceRuntime:
-    """Accept only producer-issued deliveries at their complete pinned cursor."""
-
     __slots__ = ("ledger", "_recorder")
-
     def __init__(
         self,
         *,
@@ -376,7 +330,6 @@ class ExternalPerceptionAcceptanceRuntime:
             delivery_producer=delivery_producer,
             batch_issuer=batch_issuer,
         )
-
     @classmethod
     def in_memory(
         cls,
@@ -393,7 +346,6 @@ class ExternalPerceptionAcceptanceRuntime:
             batch_issuer=issuer,
             delivery_producer=delivery_producer,
         )
-
     @classmethod
     def open(
         cls,
@@ -412,7 +364,6 @@ class ExternalPerceptionAcceptanceRuntime:
             batch_issuer=issuer,
             delivery_producer=delivery_producer,
         )
-
     def accept(
         self, handle: ExternalPerceptionDeliveryHandle
     ) -> ExternalPerceptionAcceptanceReceipt:
@@ -449,13 +400,10 @@ class ExternalPerceptionAcceptanceRuntime:
             ),
             commit_result=committed,
         )
-
     def close(self) -> None:
         close = getattr(self.ledger, "close", None)
         if close is not None:
             close()
-
-
 __all__ = [
     "EXTERNAL_PERCEPTION_ACCEPTANCE_POLICY_DIGEST",
     "EXTERNAL_PERCEPTION_ACCEPTANCE_POLICY_VERSION",

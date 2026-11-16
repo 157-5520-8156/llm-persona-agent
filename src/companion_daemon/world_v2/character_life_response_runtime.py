@@ -1,15 +1,7 @@
-"""Record explicit source-bound character readings without creating outcomes.
-
-The role proposal is already durable. Acceptance only proves and records it;
-crash recovery uses that same audit, including an explicit null response.
-"""
-
 from __future__ import annotations
-
 from functools import lru_cache
 import hashlib
 import json
-
 from .character_life_response_contract import (
     CHARACTER_LIFE_RESPONSE_POLICY_REF,
     CHARACTER_LIFE_RESPONSE_REGISTRY_VERSION,
@@ -26,13 +18,9 @@ from .world_stimulus_choice_authority import (
     world_stimulus_source_origin,
     world_life_response_source_refs,
 )
-
-
 SOURCE = "world-v2:character-life-response"
 RESPONSE_PREFIX = "response:character-life-response:"
 EVENT_PREFIX = "event:character-life-response:"
-
-
 @lru_cache(maxsize=4096)
 def character_life_response_id(*, world_id: str, actor_ref: str, source_event_ref: str) -> str:
     material = json.dumps(
@@ -41,19 +29,13 @@ def character_life_response_id(*, world_id: str, actor_ref: str, source_event_re
         separators=(",", ":"),
     )
     return RESPONSE_PREFIX + hashlib.sha256(material.encode()).hexdigest()
-
-
 class CharacterLifeResponseError(ValueError):
     def __init__(self, code: str) -> None:
         self.code = "character_life_response." + code
         super().__init__(self.code)
-
-
 @lru_cache(maxsize=4096)
 def _parsed_character_life_response(canonical_json: str) -> CharacterLifeResponsePayload:
     return CharacterLifeResponsePayload.model_validate_json(canonical_json)
-
-
 def derive_character_life_responses(
     *,
     state,
@@ -66,8 +48,6 @@ def derive_character_life_responses(
         world_id=world_id,
         proposal_id=proposal_id,
         owner_actor_ref=owner_actor_ref,
-        # The same World role may pair its response with a shared Plan
-        # operation. Registry .9 retains this exact response/source contract.
         registry_versions=(CHARACTER_LIFE_RESPONSE_REGISTRY_VERSION, 'world-v2-proposals.8',
                            'world-v2-proposals.9'),
         error_type=CharacterLifeResponseError,
@@ -128,10 +108,7 @@ def derive_character_life_responses(
     if seen_sources != set(required):
         raise CharacterLifeResponseError("response_source_coverage_invalid")
     return tuple(sorted(responses, key=lambda item: item.response_id))
-
-
 def reduce_character_life_response(state, event: WorldEvent):
-    """Validate accepted bytes; generic committed-event authority stores the result."""
     payload = CharacterLifeResponseRecordedPayload.model_validate_json(event.payload_json)
     if (
         event.event_type != "CharacterLifeResponseRecorded"
@@ -154,15 +131,12 @@ def reduce_character_life_response(state, event: WorldEvent):
     if lookup_first(state.committed_world_event_refs, "event_id", event.event_id, build_immediately=True) is not None:
         raise CharacterLifeResponseError("response_already_recorded")
     return state
-
-
 class CharacterLifeResponseRuntime:
     def __init__(self, *, ledger, owner_actor_ref: str) -> None:
         if not owner_actor_ref:
             raise ValueError("character life response requires an owner")
         self.ledger = ledger
         self._owner = owner_actor_ref
-
     def accept(self, *, world_id: str, audit_cursor: ProjectionCursor, proposal_id: str):
         reader = DecisionProposalAuthorityReader(ledger=self.ledger)
         authority = reader.read(
@@ -232,8 +206,6 @@ class CharacterLifeResponseRuntime:
                 )
             )
         return tuple(receipts)
-
-
 __all__ = [
     "CharacterLifeResponseError",
     "CharacterLifeResponseRuntime",

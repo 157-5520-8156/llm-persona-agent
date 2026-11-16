@@ -1,5 +1,4 @@
 from __future__ import annotations
-
 import asyncio
 from dataclasses import replace
 import hashlib
@@ -8,7 +7,6 @@ import logging
 import time
 from uuid import uuid4
 from datetime import UTC, datetime, timedelta
-
 from .delayed_trigger_policies import TECHNICAL_RETRY_BACKOFF_SECONDS
 from .errors import ConcurrencyConflict, IdempotencyConflict
 from .model_usage_budget import BackgroundSpendCapDenied
@@ -139,58 +137,20 @@ from .schemas import (
     WorldEvent,
     WorldProjection,
 )
-
-
-# Immutable V2 ledgers may contain proposals written by the retired independent
-# quick-reaction author.  The prefix remains only as replay/join discrimination;
-# no live worker, model port or composition switch is retained.
 _HISTORICAL_QUICK_REACTION_PROPOSAL_PREFIX = "proposal:quick-reaction:"
-
-
 _LOG = logging.getLogger(__name__)
 _INGRESS_CAS_MAX_ATTEMPTS = 8
-
-
 class _BackgroundWorkerIsolated:
-    """One unexpected worker failure; drain continues, then re-raises if idle."""
-
     __slots__ = ("exc",)
-
     def __init__(self, exc: BaseException | None) -> None:
         self.exc = exc
-
-
 _COMPILER_BACKOFF_EXCEPTIONS = (
     RelationshipProposalCompilerError,
     RelationshipCommitmentWorkerError,
 )
-
-
-def _user_perceived_ms(observation: Observation) -> str | None:
-    """Wall-clock elapsed since the user's first fragment arrived, if known.
-
-    The QQ ingress store stamps ``window_opened_at`` (first fragment
-    ``received_at``) into the batch metadata.  This is observability only —
-    never an authority input — so a missing or malformed stamp reads as None.
-    """
-
-    opened_raw = (observation.coalescing_metadata or {}).get("window_opened_at")
-    if not isinstance(opened_raw, str):
-        return None
-    try:
-        opened = datetime.fromisoformat(opened_raw)
-    except ValueError:
-        return None
-    if opened.tzinfo is None or opened.utcoffset() is None:
-        return None
-    return f"{(datetime.now(UTC) - opened).total_seconds() * 1000:.1f}"
-
-
 def _matches_outcome_observation_command(
     event: WorldEvent, observation: OutcomeObservation
 ) -> bool:
-    """Compare the immutable command image without re-resolving current state."""
-
     if (
         event.event_type != "OutcomeObservationRecorded"
         or event.world_id != observation.world_id
@@ -202,11 +162,7 @@ def _matches_outcome_observation_command(
     ):
         return False
     return event.payload().get("observation") == observation.as_projection().model_dump(mode="json")
-
-
 def _observation_ingress_payload_hash(observation: Observation) -> str:
-    """Recompute the transport digest from the exact persisted ingress fields."""
-
     if (
         observation.text is not None
         and not observation.attachment_refs
@@ -222,21 +178,11 @@ def _observation_ingress_payload_hash(observation: Observation) -> str:
         payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
     )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-
 class _InboundSettlementTechnicalFailure(RuntimeOutcome):
     @property
     def work_status(self) -> str:
         return "technical_failure"
-
-
 class WorldRuntime:
-    """World v2's only application-facing runtime seam.
-
-    Runtime owns orchestration only. WorldLedger is the sole event, revision, idempotency,
-    and projection authority.
-    """
-
     def __init__(
         self,
         *,
@@ -296,10 +242,6 @@ class WorldRuntime:
         self._pinned_turn = pinned_turn
         if expression_episode_owner is not None and not expression_episode_owner:
             raise ValueError("expression episode owner must not be empty")
-        # This lease owner identifies one live Runtime instance, not merely a
-        # deployment role.  A process-stable constant makes another daemon
-        # indistinguishable from the worker that is still inside its provider
-        # call, so a second runtime can generate the same reply concurrently.
         self._expression_episode_owner = expression_episode_owner or (
             f"worker:world-v2:expression-episode:{uuid4().hex}"
         )
@@ -455,36 +397,17 @@ class WorldRuntime:
         self._perception_before_expression = perception_before_expression
         self._latency = latency_recorder
         self._lock = asyncio.Lock()
-        # A durable expression claim may be observed concurrently by ingress
-        # and the retry scheduler.  This process-local table is the atomic join
-        # seam for the provider phase of one exact attempt.  The tiny lock only
-        # protects task publication; it is never held while Context compilation
-        # or a provider call is running.
         self._expression_attempt_task_lock = asyncio.Lock()
         self._expression_attempt_tasks: dict[
             str, asyncio.Task[ProposalAuditCommit]
         ] = {}
-        # Background cognition is serialized with itself, but must not hold
-        # the world mutation lock while an external model is thinking.  The
-        # visible inbound lane can then commit/answer while affect, memory,
-        # appraisal, and proactive workers continue on a stale-safe cursor.
         self._background_lock = asyncio.Lock()
-        # Process-local backoff for unexpected worker exceptions.  Typed
-        # terminals are durable and do not use this table; CAS/idempotency
-        # keep their existing control-flow exceptions.
         self._background_worker_failures: dict[str, tuple[int, float]] = {}
-
     @property
     def world_id(self) -> str:
-        """Stable identity exposed to platform-neutral ingress adapters."""
-
         return self._world_id
-
     async def current_logical_time(self):
-        """Return the durable Clock authority used to pin an ingress envelope."""
-
         return (await self._project_for_write()).logical_time
-
     async def _audit_expression_attempt_once(
         self,
         *,
@@ -495,13 +418,6 @@ class WorldRuntime:
         turn_budget: InteractiveTurnBudget | None = None,
         recorded_cadence_draws: tuple[CadenceDraw, ...] = (),
     ) -> ProposalAuditCommit:
-        """Join one process-local provider invocation for an exact attempt.
-
-        Ledger CAS remains the durable authority across processes.  This join
-        closes the narrower in-process race where ingress acquires the world
-        lock after the scheduler has already observed it as free.
-        """
-
         if self._pinned_turn is None:
             raise ValueError("expression attempt audit requires a pinned turn")
         if not expression_attempt_id:
@@ -523,9 +439,6 @@ class WorldRuntime:
                 )
                 self._expression_attempt_tasks[expression_attempt_id] = task
         try:
-            # A joining caller must not cancel the shared provider invocation.
-            # The creator still owns cancellation so an interrupted ingest can
-            # leave the same durable no-audit claim recoverable immediately.
             result = await task if owns_invocation else await asyncio.shield(task)
         except BaseException:
             async with self._expression_attempt_task_lock:
@@ -536,11 +449,7 @@ class WorldRuntime:
                 ):
                     self._expression_attempt_tasks.pop(expression_attempt_id, None)
             raise
-
         async with self._expression_attempt_task_lock:
-            # Retain recent successful tasks so a stale concurrent caller that
-            # arrives just after completion still joins the exact result.
-            # Bound this operational cache; durable audits remain authoritative.
             if len(self._expression_attempt_tasks) > 256:
                 for key, candidate in tuple(self._expression_attempt_tasks.items()):
                     if len(self._expression_attempt_tasks) <= 256:
@@ -548,35 +457,19 @@ class WorldRuntime:
                     if key != expression_attempt_id and candidate.done():
                         self._expression_attempt_tasks.pop(key, None)
         return result
-
     async def _forget_expression_attempt_task(self, attempt_id: str) -> None:
-        """Drop a completed local join after its Proposal becomes stale."""
-
         async with self._expression_attempt_task_lock:
             task = self._expression_attempt_tasks.get(attempt_id)
             if task is not None and task.done():
                 self._expression_attempt_tasks.pop(attempt_id, None)
-
     async def _expression_attempt_task_is_live(self, attempt_id: str) -> bool:
-        """Return whether this Runtime is already inside the exact provider attempt."""
-
         async with self._expression_attempt_task_lock:
             task = self._expression_attempt_tasks.get(attempt_id)
             return task is not None and not task.done()
-
     async def _cancel_superseded_expression_attempt_tasks(
         self,
         attempt_ids: tuple[str, ...],
     ) -> None:
-        """Release provider work after newer inbound durably superseded it.
-
-        The ledger commit is the authority for supersession.  This method is
-        only process-local cleanup after that commit: it cannot choose which
-        turn wins and it never touches an episode that already authorized an
-        Action.  Without this cleanup, obsolete author/reviewer calls retain
-        the shared provider ceiling and can make the newest user turn fail.
-        """
-
         if not attempt_ids:
             return
         async with self._expression_attempt_task_lock:
@@ -590,19 +483,13 @@ class WorldRuntime:
                 task.cancel()
         if not tasks:
             return
-        # Normal HTTP transports unwind cancellation immediately.  Give their
-        # callbacks one bounded scheduling window to release provider slots,
-        # but never let a cancellation-suppressing transport delay the newest
-        # visible turn.
         await asyncio.wait(tasks, timeout=0.05)
-
     def _background_worker_is_deferred(self, name: str) -> bool:
         recorded = self._background_worker_failures.get(name)
         if recorded is None:
             return False
         _count, deferred_until = recorded
         return time.monotonic() < deferred_until
-
     def _record_background_worker_failure(self, name: str) -> None:
         count, _until = self._background_worker_failures.get(name, (0, 0.0))
         count += 1
@@ -615,27 +502,9 @@ class WorldRuntime:
             count,
             delay,
         )
-
     def _clear_background_worker_failure(self, name: str) -> None:
         self._background_worker_failures.pop(name, None)
-
     async def _isolated_background_worker(self, name: str, drain):
-        """Run one background worker without letting an unexpected exception abort drain.
-
-        ``ConcurrencyConflict`` and ``IdempotencyConflict`` keep their existing
-        control-flow semantics.  Other exceptions are logged and the remaining
-        workers still run.  Compiler/commitment errors that will fail the same
-        way on retry also enter process-local technical backoff.  If the whole
-        drain would otherwise be idle, the isolated exception is re-raised so
-        the host still records a technical failure.
-
-        A worker that *returns* ``work_status="technical_failure"`` is the same
-        kind of non-progress: it has already persisted its durable retry and
-        must not consume this drain's one successful-work slot.  Generic
-        ``ValueError`` is still not backed off; silence comes from letting a
-        later independent worker run, not from sleeping the broken one.
-        """
-
         if self._background_worker_is_deferred(name):
             _LOG.warning(
                 "world v2 background worker %s still in technical backoff; skipping",
@@ -647,11 +516,6 @@ class WorldRuntime:
         except (ConcurrencyConflict, IdempotencyConflict):
             raise
         except BackgroundSpendCapDenied:
-            # Today's background envelope is spent.  That is capacity, not a
-            # failure: the worker is skipped without a traceback and the drain
-            # never re-raises it as a technical failure, so a capped day cannot
-            # fill the log with fake incidents or poison the retry ledger.
-            # Visible turns keep their own caps and never reach this branch.
             return _BackgroundWorkerIsolated(None)
         except Exception as exc:
             _LOG.exception(
@@ -663,39 +527,18 @@ class WorldRuntime:
             return _BackgroundWorkerIsolated(exc)
         self._clear_background_worker_failure(name)
         return result
-
     async def memory_consolidation_next_due(self):
-        # Overdue work is still drained; it must not hide the next clock boundary.
         return await self._memory_consolidation.next_due(future_only=True) if self._memory_consolidation is not None else None
-
     def set_fact_background_commit_gate(self, gate) -> None:
-        """Install a process-local priority gate; durable CAS remains authoritative."""
         if self._fact_background_commit_gate is not None:
             raise RuntimeError("Fact background commit gate is already installed")
         self._fact_background_commit_gate = gate
-
     async def drain_background_once(self):
-        """Run background workers until one makes progress.
-
-        Workers are tried in priority order.  Idle, isolated exceptions, and
-        returned ``technical_failure`` do not count as progress: the next
-        independent worker still runs in this same call.  The first accepted
-        unit is returned.  If every worker is idle, an isolated exception is
-        re-raised; a leftover technical failure is returned so the host can
-        record it without inventing success.
-        """
-
         try:
             return await self._drain_background_once_impl()
         except ConcurrencyConflict:
-            # A visible inbound turn may win the ledger cursor while a
-            # background provider call is in flight.  That is normal after
-            # separating the locks; leave the durable claim for recovery and
-            # let the next scheduler wake retry it instead of surfacing a
-            # scheduler exception.
             _LOG.info("background cognition lost a cursor race; retrying later")
             return None
-
     async def _drain_background_once_impl(
         self,
     ) -> (
@@ -710,17 +553,6 @@ class WorldRuntime:
         | RuntimeOutcome
         | None
     ):
-        """Run one low-priority mental-state job without delaying an interactive turn.
-
-        Hosts call this from their durable worker loop.  It is intentionally
-        separate from :meth:`ingest`: an affect reflection may use a thinking
-        route, while the visible reply path must stay latency-bounded.
-        """
-
-        # Do not use the world mutation lock here.  Every worker below owns a
-        # durable claim/acceptance seam and can lose a cursor race cleanly;
-        # holding ``_lock`` across its provider call would make a slow
-        # low-priority thought block the next user message.
         async with self._background_lock:
             from .world_plan_management import recover_pending
             if self._ledger.blocks_event_loop:
@@ -729,7 +561,6 @@ class WorldRuntime:
                 recover_pending(ledger=self._ledger)
             isolated_exc: BaseException | None = None
             technical_result = None
-
             async def invoke(name: str, drain):
                 nonlocal isolated_exc, technical_result
                 result = await self._isolated_background_worker(name, drain)
@@ -738,19 +569,10 @@ class WorldRuntime:
                         isolated_exc = result.exc
                     return None
                 if getattr(result, "work_status", None) == "technical_failure":
-                    # The worker already recorded a durable retry.  Production
-                    # gives the scheduler one background unit per 30s pass;
-                    # treating this as "did work" lets one poisoned trigger
-                    # starve every later lane (private impression, memory).
                     if technical_result is None:
                         technical_result = result
                     return None
                 return result
-
-            # A user-visible turn that failed for technical reasons outranks
-            # advisory cognition once its recorded retry lease expires.  The
-            # process is event-sourced and source-bound; this does not turn a
-            # model-authored `silent` choice into a retry.
             expression_retry = await invoke(
                 "expression_retry",
                 self._drain_expression_retry_once,
@@ -780,12 +602,6 @@ class WorldRuntime:
                 )
                 if reconsideration is not None:
                     return reconsideration
-            # Initiative is time-sensitive: an eligible silence or explicit
-            # response gap should not sit behind an arbitrarily large backlog
-            # of per-observation semantic jobs.  The compiler only exposes an
-            # evidence-bound opportunity; the model still owns now/later/
-            # silent.  Before its opening window this check is idle and costs
-            # no authority, so ordinary appraisal/fact work keeps its order.
             if self._character_interior is not None:
                 proactive = await invoke(
                     "proactive",
@@ -810,7 +626,6 @@ class WorldRuntime:
             if self._outcome_deliberation_turn is not None:
                 assert self._outcome_worker is not None
                 assert self._outcome_deliberation_owner is not None
-
                 async def _drain_outcome():
                     return await OutcomeTriggerRuntime(
                         ledger=self._ledger,
@@ -818,21 +633,15 @@ class WorldRuntime:
                         worker=self._outcome_worker,
                         owner_id=self._outcome_deliberation_owner,
                     ).drain_one()
-
                 outcome = await invoke(
                     "outcome_deliberation",
                     _drain_outcome,
                 )
                 if outcome is not None and outcome.status != "idle":
                     return outcome
-            # Settle source-bound user Facts before the larger appraisal/NPC
-            # backlog can consume a bounded scheduler pass. This keeps names
-            # and preferences available to the next recall turn without
-            # adding work to the visible reply lane.
             if self._fact_acceptance is not None:
                 assert self._fact_adapter is not None
                 assert self._interaction_fact_owner is not None
-
                 async def _drain_fact():
                     return await InteractionFactTriggerRuntime(
                         ledger=self._fact_acceptance.ledger,
@@ -844,7 +653,6 @@ class WorldRuntime:
                         owner_id=self._interaction_fact_owner,
                         commit_gate=self._fact_background_commit_gate,
                     ).drain_one()
-
                 fact = await invoke(
                     "interaction_fact",
                     _drain_fact,
@@ -855,14 +663,12 @@ class WorldRuntime:
                 ):
                     return fact
             if self._reflection_scheduler is not None:
-
                 async def _drain_reflection():
                     result = self._reflection_scheduler.open_once(
                         trace_id="trace:reflection-scheduler",
                         correlation_id="correlation:reflection-scheduler",
                     )
                     return result if result.opened else None
-
                 reflection = await invoke(
                     "reflection_scheduler",
                     _drain_reflection,
@@ -888,14 +694,12 @@ class WorldRuntime:
                     return relationship
             if self._relationship_adjustment_worker is not None:
                 assert self._relationship_adjustment_owner is not None
-
                 async def _drain_adjustment():
                     return await RelationshipAdjustmentTriggerRuntime(
                         ledger=self._ledger,
                         worker=self._relationship_adjustment_worker,
                         owner_id=self._relationship_adjustment_owner,
                     ).drain_one()
-
                 adjustment = await invoke(
                     "relationship_adjustment",
                     _drain_adjustment,
@@ -926,10 +730,6 @@ class WorldRuntime:
                 periodic = await invoke("memory_consolidation", self._memory_consolidation.drain_one)
                 if periodic is not None and periodic.status not in {"idle", "owned_elsewhere"}:
                     return periodic
-            # A delayed social effect is useful, but it must not starve the
-            # same observation's appraisal, fact, relationship or affect
-            # consumers. Immediate and silent decisions are already final in
-            # the shared proposal audit and are filtered by the worker.
             if self._social_action_worker is not None:
                 social_action = await invoke(
                     "social_action",
@@ -943,7 +743,6 @@ class WorldRuntime:
             if isolated_exc is not None and technical_result is None:
                 raise isolated_exc
             return technical_result
-
     async def _settle_inbound_attachment_perception_before_expression(
         self,
         *,
@@ -980,7 +779,6 @@ class WorldRuntime:
                 observation.trace_id,
                 exc_info=True,
             )
-
     async def drain_actions_once(
         self,
         *,
@@ -989,13 +787,11 @@ class WorldRuntime:
         ) = None,
     ) -> ActionPumpResult | None:
         """Dispatch one authorized external Action through the durable pump.
-
         This deliberately does not hold ``_lock`` while calling an executor:
         ``ActionDispatchStarted`` is already durable before that call and a
         receipt comes back through :meth:`settle`, which owns its own lock.
         Concurrent pump instances race only on ledger CAS and must retry.
         """
-
         if self._action_executor is None:
             return None
         assert self._action_pump_owner is not None
@@ -1010,10 +806,7 @@ class WorldRuntime:
                 provider_accepted_reconciliation_gate
             )
         )
-
     async def drain_action(self, action_id: str) -> ActionPumpResult | None:
-        """Advance one ingress-bound Action without selecting a sibling."""
-
         if self._action_executor is None:
             return None
         assert self._action_pump_owner is not None
@@ -1024,7 +817,6 @@ class WorldRuntime:
             owner_id=self._action_pump_owner,
             excluded_action_kinds=self._action_pump_excluded_kinds,
         ).drain_action(action_id)
-
     @classmethod
     def in_memory(
         cls,
@@ -1033,12 +825,10 @@ class WorldRuntime:
         projection_authority: ProjectionAuthority | None = None,
     ) -> WorldRuntime:
         return cls(world_id=world_id, projection_authority=projection_authority)
-
     async def _project_for_write(self):
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._ledger.project)
         return self._ledger.project()
-
     async def _commit(
         self,
         events: list[WorldEvent],
@@ -1061,7 +851,6 @@ class WorldRuntime:
             expected_deliberation_revision=deliberation_revision,
             commit_id=commit_id,
         )
-
     async def _commit_at_cursor(
         self,
         events: list[WorldEvent],
@@ -1081,12 +870,10 @@ class WorldRuntime:
             expected_cursor=cursor,
             commit_id=commit_id,
         )
-
     async def _lookup_event_commit(self, event_id: str):
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._ledger.lookup_event_commit, event_id)
         return self._ledger.lookup_event_commit(event_id)
-
     async def _hitch_paid_inbound_side_effects(
         self,
         *,
@@ -1099,8 +886,6 @@ class WorldRuntime:
         state = getattr(proposal, "private_turn_state", None)
         if state is None:
             return
-        # Subjective attention stays in this authored turn.  Only an accepted
-        # World Author proposal can introduce a new objective life occurrence.
         keep = getattr(state, "keep_impression", None)
         summary = getattr(state, "stuck_with_me", None)
         if (
@@ -1122,8 +907,6 @@ class WorldRuntime:
                     observation_event.event_id,
                     exc_info=True,
                 )
-        # Display intent changes media authorization, so it is a world claim:
-        # only a turn whose external effect actually landed may write it.
         self._hitch_paid_inbound_declared_display(
             state=state,
             observation=observation,
@@ -1131,7 +914,6 @@ class WorldRuntime:
             proposal_id=getattr(audited, "proposal_id", None),
             external_effect_landed=external_effect_landed,
         )
-
     def _hitch_paid_inbound_declared_display(
         self,
         *,
@@ -1141,13 +923,6 @@ class WorldRuntime:
         proposal_id: str | None = None,
         external_effect_landed: bool = True,
     ) -> DeclaredDisplayHitchResult:
-        """Land her paid display intent, or make the miss visible and classified.
-
-        Recipient is the inbound observation actor.  Omission does nothing:
-        a missing field is not a withdraw and not a fail-closed error.
-        A superseded or unsent turn does not land a world authorization.
-        """
-
         return hitch_declared_display(
             ledger=self._ledger,
             world_id=self._world_id,
@@ -1159,7 +934,6 @@ class WorldRuntime:
             channel_label="paid inbound",
             log=_LOG,
         )
-
     async def _record_response_expectation_assessment(
         self,
         *,
@@ -1206,9 +980,6 @@ class WorldRuntime:
                 before_world_revision=observation_ref.world_revision,
                 at_logical_time=observation.logical_time,
             )
-            # Reconstruct the exact historical advisory at this Observation:
-            # later deliveries cannot qualify by revision, and wall-clock
-            # expiry cannot erase the source during delayed reconciliation.
             if manifest is None:
                 return False
             payload = ResponseExpectationAssessedPayload(
@@ -1260,10 +1031,7 @@ class WorldRuntime:
             observation.observation_id,
         )
         return False
-
     async def reconcile_response_expectation_assessment(self) -> bool:
-        """Retry one durable audited assessment that lost its post-reply CAS."""
-
         projection = await self._project_for_write()
         recorded_observations = {
             item.inbound_observation_id
@@ -1297,14 +1065,12 @@ class WorldRuntime:
             ):
                 return True
         return False
-
     async def _commit_accepted(self, batch, *, cursor: ProjectionCursor):
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(
                 self._ledger.commit_accepted, batch, expected_cursor=cursor
             )
         return self._ledger.commit_accepted(batch, expected_cursor=cursor)
-
     async def _commit_visible_acceptance(
         self,
         *,
@@ -1315,8 +1081,6 @@ class WorldRuntime:
         source: str,
         trace_id: str,
     ):
-        """Measure only the real accepted-batch preparation and CAS commit."""
-
         trace = self._latency.get(trace_id) if self._latency is not None else None
         if trace is None:
             batch = recorder.prepare_batch(
@@ -1334,7 +1098,6 @@ class WorldRuntime:
                 source=source,
             )
             return await self._commit_accepted(batch, cursor=material.cursor)
-
     async def _record_reply_acceptance_failure(
         self,
         *,
@@ -1342,15 +1105,6 @@ class WorldRuntime:
         observation: Observation,
         failure_code: str,
     ) -> str:
-        """Close one unusable reply Proposal without pretending the model was silent.
-
-        A stale Proposal must be reconsidered immediately at the new World
-        cursor.  A current Proposal that cannot cross a hard Acceptance
-        boundary (most commonly budget/account availability) is rejected and
-        retried on the expression lifecycle's 10/30/120 technical schedule.
-        The immutable Proposal remains in the ledger for audit and replay.
-        """
-
         projection = await self._project_for_write()
         existing = next(
             (
@@ -1441,13 +1195,8 @@ class WorldRuntime:
             failure_code,
         )
         if status == "stale":
-            # This exact Proposal is now terminal and the current World cursor
-            # requires fresh deliberation.  Releasing the completed local join
-            # does not weaken the concurrent-call mutex: the stale Acceptance
-            # is durable before another invocation can begin.
             await self._forget_expression_attempt_task(audit.attempt_id)
         return status
-
     async def _settle_unified_inbound_state(
         self,
         *,
@@ -1456,14 +1205,6 @@ class WorldRuntime:
         audit_cursor: ProjectionCursor,
         proposal_id: str,
     ) -> tuple[str, ...]:
-        """Settle every inner-state facet from one audited inbound decision.
-
-        Expression acceptance may advance World revision first.  The typed
-        compilers authenticate the same role bytes at the immutable audit
-        cursor and deterministically rebase their candidates to the current
-        prefix.  No second role call or local semantic inference is introduced.
-        """
-
         projection = await self._project_for_write()
         audit = next(
             (item for item in projection.proposal_audits if item.proposal_id == proposal_id),
@@ -1482,7 +1223,6 @@ class WorldRuntime:
             return ()
         shape = inspect_unified_inbound_decision(proposal)
         deferred: list[str] = []
-
         appraisal_process = next((
             item for item in projection.trigger_processes
             if item.process_kind == "interaction_appraisal"
@@ -1494,8 +1234,6 @@ class WorldRuntime:
             and not any(item.origin.change_id == shape.appraisal.change_id for item in projection.appraisals)
         )
         if appraisal_rejected:
-            # This facet already ended without a mutation. Its rejection must
-            # neither be reinterpreted nor block a separately accepted intent.
             pass
         elif shape.appraisal is None:
             await self._finish_inline_appraisal_trigger(
@@ -1530,9 +1268,6 @@ class WorldRuntime:
                         proposal_id=proposal_id,
                     )
             except ConcurrencyConflict:
-                # The claimed trigger remains durable and retryable. A cursor
-                # race is technical failure, never authority to invent or erase
-                # the role-authored appraisal or Affect.
                 deferred.append("character_interior.inbound_state_cursor_conflict")
             except ValueError as exc:
                 failure_code = str(
@@ -1555,10 +1290,6 @@ class WorldRuntime:
                         outcome_ref=f"outcome:{proposal_id}:no-appraisal",
                         rejection=None,
                     )
-
-        # Relationship is optional and independent of whether this turn also
-        # changed Affect. It is still authored by the exact same CharacterInterior
-        # proposal and settled only through typed relationship authorities.
         if shape.relationship is not None:
             if self._inbound_relationship_worker is None:
                 deferred.append(
@@ -1645,13 +1376,11 @@ class WorldRuntime:
             except (ConcurrencyConflict,ValueError):
                 deferred.append("chat_plan_response.acceptance_failure")
         return tuple(dict.fromkeys(deferred))
-
     @staticmethod
     def _plan_response_complete(projection, proposal_id, shape):
         from .world_plan_management import receipt_id
         return shape.plan_response is None or any(r.event_id==receipt_id(proposal_id)
             for r in projection.committed_world_event_refs)
-
     async def _renew_inline_appraisal_claim_for_retry(
         self,
         *,
@@ -1659,20 +1388,6 @@ class WorldRuntime:
         observation_event: WorldEvent,
         proposal_event_ref: str,
     ) -> None:
-        """Reclaim the same inner-state lifecycle after a durable reply retry.
-
-        The inbound Observation opens both the visible-expression lifecycle and
-        the same-turn inner-state lifecycle.  A technical expression failure
-        may be retried ten minutes later, well after the original two-minute
-        inner-state lease.  The successful retry still owns one unified role
-        result, so it must append a new claim attempt before settling that
-        result; completing the expired attempt would violate the ledger's
-        effect-once proof.
-
-        This method only renews deterministic execution authority.  It neither
-        asks another model nor makes a semantic decision.
-        """
-
         trigger_id = interaction_appraisal_trigger_identity(
             self._world_id, observation.observation_id
         )
@@ -1696,7 +1411,6 @@ class WorldRuntime:
                 return
             if self._inbound_state_owner is None:
                 raise RuntimeError("unified inbound state owner is unavailable")
-
             attempt_ordinal = len(process.attempt_ids) + 1
             attempt_id = CHARACTER_INTERIOR_INBOUND_ATTEMPT_PREFIX + hashlib.sha256(
                 json.dumps(
@@ -1766,7 +1480,6 @@ class WorldRuntime:
             except (ConcurrencyConflict, IdempotencyConflict):
                 await asyncio.sleep(0)
         raise ConcurrencyConflict("unified inbound state reclaim remained contended")
-
     async def _finish_inline_appraisal_trigger(
         self,
         *,
@@ -1776,8 +1489,6 @@ class WorldRuntime:
         outcome_ref: str,
         rejection: tuple[str, str, Exception] | None,
     ) -> None:
-        """Audit advisory rejection and terminalize an unmutated trigger once."""
-
         trigger_id = interaction_appraisal_trigger_identity(
             self._world_id, observation.observation_id
         )
@@ -1910,12 +1621,9 @@ class WorldRuntime:
             except (ConcurrencyConflict, IdempotencyConflict):
                 await asyncio.sleep(0)
         raise ConcurrencyConflict("unified inbound state terminalization remained contended")
-
     async def evaluate_replay(
         self, *, evaluator: ReplayEvaluator | None = None
     ) -> ReplayEvaluation:
-        """Run deterministic diagnostics without model calls or side effects."""
-
         evidence_export = getattr(self._ledger, "export_replay_evidence", None)
         if callable(evidence_export):
             if self._ledger.blocks_event_loop:
@@ -1932,39 +1640,29 @@ class WorldRuntime:
         else:
             projection, replay = self._ledger.project(), rebuild()
         return (evaluator or ReplayEvaluator()).evaluate(projection=projection, replay=replay)
-
     def expression_episode_diagnostics(self) -> dict[str, object]:
-        """Return text-free process aggregates for health endpoints."""
-
         if self._pinned_turn is None:
             return {"mode": "off"}
         return self._pinned_turn.expression_episode_diagnostics()
-
     async def cancel_superseded_expression_streams(
         self, current_trigger_ref: str
     ) -> None:
-        """Invalidate unsent stream units when provider ingress shifts attention."""
-
         if self._pinned_turn is not None:
             await self._pinned_turn.cancel_superseded_expression_streams(
                 current_trigger_ref
             )
-
     def interrupt_inflight_expression_generation(
         self,
         *,
         reason_ref: str | None = None,
         exclude_trigger_ref: str | None = None,
     ) -> int:
-        """Cancel active pre-commit Deliberation generation when newer input arrives."""
-
         if self._pinned_turn is None:
             return 0
         return self._pinned_turn.interrupt_inflight_expression_generation(
             reason_ref=reason_ref,
             exclude_trigger_ref=exclude_trigger_ref,
         )
-
     async def _claim_expression_episode(
         self, observation: Observation
     ) -> tuple[TriggerProcess | None, ProjectionCursor | None]:
@@ -1992,21 +1690,12 @@ class WorldRuntime:
             at=at,
         )
         if work_due is not None and at < work_due:
-            # The short provider lease may already have expired while a
-            # recorded technical failure is still inside its independent
-            # 30-second/30-minute/120-minute schedule. Neither duplicate
-            # ingress nor another continuation path may reclaim early.
             return process, None
         if process.state == "claimed":
             if (
                 process.claim_lease is None
                 or at < process.claim_lease.expires_at
             ) and not early_retry_reclaim:
-                # A duplicate ingress joins the durable failure state but may
-                # not bypass its retry schedule. An exact current-attempt
-                # terminal failure is the sole exception: its installed due
-                # rotates a new attempt even while the old in-flight lease is
-                # still open.
                 return process, None
         event, claimed = expression_episode_claim_event(
             world_id=self._world_id,
@@ -2031,21 +1720,12 @@ class WorldRuntime:
             deliberation_revision=committed.deliberation_revision,
             ledger_sequence=committed.ledger_sequence,
         )
-
     async def _ensure_expression_retry_process(
         self,
         *,
         observation: Observation,
         observation_event: WorldEvent,
     ) -> TriggerProcess | None:
-        """Open the durable retry lifecycle only after a technical failure.
-
-        Expression Episode shadow/on modes already open the lifecycle beside
-        ingress.  Production currently keeps that feature mode off, so a
-        failed model result must create the same event-sourced recovery seam
-        without adding two lifecycle events to every successful turn.
-        """
-
         if self._pinned_turn is None:
             return None
         projection = await self._project_for_write()
@@ -2085,15 +1765,12 @@ class WorldRuntime:
             commit_id=f"commit:{trigger_id}:technical-retry-open",
         )
         return claimed
-
     async def _expression_retry_source(
         self,
         *,
         projection,
         process: TriggerProcess,
     ) -> tuple[Observation, WorldEvent, CommitResult, int] | None:
-        """Resolve the exact committed Observation authority for one retry."""
-
         source = next(
             (
                 item
@@ -2128,20 +1805,7 @@ class WorldRuntime:
         if observation.observation_id != source.observation_id:
             return None
         return observation, persisted[0], persisted[1], source.world_revision
-
     async def _drain_inbound_state_settlement_once(self) -> RuntimeOutcome | None:
-        """Resume typed settlement from one already-audited InnerTurn.
-
-        Appraisal/Affect acceptance follows visible expression authorization so
-        both consume the same CharacterInterior result. Appraisal Acceptance
-        may terminalize its narrow typed trigger before Affect or Relationship
-        wins a later CAS. The immutable generic proposal is therefore the
-        settlement journal: this worker finds an incomplete facet from that
-        exact audit and retries only typed authority writes. It never re-enters
-        PinnedTurn, opens the retired Affect author, or asks a second character
-        for a fresh interpretation.
-        """
-
         if (
             (self._chat_life_intent is None and (
                 self._appraisal_worker is None or self._immediate_emotion_worker is None
@@ -2179,9 +1843,6 @@ class WorldRuntime:
                 located_observation is None
                 or located_observation[0].event_type != "ObservationRecorded"
             ):
-                # World-stimulus and proactive decisions have their own
-                # source-bound settlement workers.  This recovery seam owns
-                # inbound CharacterInterior turns only.
                 continue
             try:
                 observation = Observation.model_validate_json(
@@ -2210,14 +1871,7 @@ class WorldRuntime:
                 and appraisal_process.state == "terminal"
             )
             if appraisal_rejected:
-                # Terminal rejection closes only this facet. Other explicit
-                # same-turn intentions still own their independent work journal.
                 appraisal_accepted = True
-            # Affect/relationship proposals vanish from their pending
-            # projections once accepted, so acceptance must be judged from
-            # the settled state (components reference the appraisal change;
-            # signals keep their semantic identity), never from the pending
-            # proposal list.
             affect_accepted = appraisal_rejected or shape.affect is None or (
                 shape.appraisal is not None
                 and any(
@@ -2306,16 +1960,10 @@ class WorldRuntime:
                 projection_hint=f"world-revision:{current.world_revision}",
             )
         return None
-
     async def _drain_expression_retry_once(self) -> RuntimeOutcome | None:
-        """Reconsider one technically failed reply after its durable backoff."""
-
         if self._pinned_turn is None:
             return None
         if self._lock.locked():
-            # Fast path only.  Correctness does not depend on this observation:
-            # ingress may acquire the lock immediately after it, in which case
-            # both callers atomically join ``_audit_expression_attempt_once``.
             return None
         projection = await self._project_for_write()
         at = projection.logical_time
@@ -2335,9 +1983,6 @@ class WorldRuntime:
                 process.claim_lease.attempt_id
             )
         ):
-            # The short ingress mutation lock is intentionally released before
-            # provider work.  A local claimed/no-audit shape therefore is not a
-            # crash when its exact process-local task is still running.
             return None
         source = await self._expression_retry_source(
             projection=projection,
@@ -2386,16 +2031,7 @@ class WorldRuntime:
                 process.claim_lease.owner_id != self._expression_episode_owner
                 and not current_attempt_has_result
             ):
-                # Another Runtime may still be inside the provider call.  Its
-                # no-audit shape is not evidence of a crash until its durable
-                # lease expires.
                 return None
-            # The active claim has either not reached a bound model result yet
-            # (process death after claim), or already owns a durable Proposal
-            # whose exact continuation remains. Only the original owner may
-            # resume generation before expiry; an immutable Proposal may be
-            # continued by any Runtime under CAS/effect-once. Reclaiming here
-            # would falsely count a crash as another failure.
             claimed = process
             cursor = ProjectionCursor(
                 world_revision=projection.world_revision,
@@ -2406,11 +2042,6 @@ class WorldRuntime:
             claimed, cursor = await self._claim_expression_episode(observation)
         if claimed is None or cursor is None:
             return None
-
-        # A newer inbound message owns the current conversational moment.
-        # Replaying an old answer after it would be less human and can
-        # duplicate a later turn's meaning, so terminate the stale technical
-        # retry without asking deterministic code to invent a replacement.
         current = await self._project_for_write()
         if any(
             item.world_revision > source_world_revision
@@ -2432,7 +2063,6 @@ class WorldRuntime:
                 deferred_refs=("expression_episode.superseded",),
                 projection_hint=f"world-revision:{settled.world_revision}",
             )
-
         return await self._existing_observation_outcome(
             observation=observation,
             observation_event=observation_event,
@@ -2445,7 +2075,6 @@ class WorldRuntime:
             retry_cursor=cursor,
             retry_turn_budget=self._expression_retry_budget_policy.start(),
         )
-
     async def _complete_expression_episode(
         self,
         *,
@@ -2495,13 +2124,10 @@ class WorldRuntime:
             deliberation_revision=projection.deliberation_revision,
             commit_id=f"commit:{process.trigger_id}:complete",
         )
-
     async def _expression_episode_was_superseded(
         self,
         process: TriggerProcess | None,
     ) -> bool:
-        """Recognize the stale provider race authorized by a newer inbound."""
-
         if process is None:
             return False
         projection = await self._project_for_write()
@@ -2519,20 +2145,14 @@ class WorldRuntime:
             and current.runtime_outcome_ref
             == "expression-episode:superseded-by-newer-inbound"
         )
-
     async def _cancelled_expression_attempt_was_superseded(
         self,
         process: TriggerProcess | None,
     ) -> bool:
-        """Distinguish local stale-work cleanup from caller cancellation."""
-
         current_task = asyncio.current_task()
         if current_task is not None and current_task.cancelling():
-            # Shutdown or an explicit caller cancellation must keep unwinding,
-            # even if a newer inbound happened to supersede the same episode.
             return False
         return await self._expression_episode_was_superseded(process)
-
     async def _expression_attempt_repin_cursor(
         self,
         *,
@@ -2540,8 +2160,6 @@ class WorldRuntime:
         observation_event: WorldEvent,
         expression_attempt_id: str,
     ) -> ProjectionCursor | None:
-        """Return a fresh cursor only while the exact unanswered attempt still owns work."""
-
         projection = await self._project_for_write()
         process = next(
             (
@@ -2592,7 +2210,6 @@ class WorldRuntime:
             deliberation_revision=projection.deliberation_revision,
             ledger_sequence=projection.ledger_sequence,
         )
-
     async def _reserve_expression_attempt_repin_cursor(
         self,
         *,
@@ -2600,13 +2217,6 @@ class WorldRuntime:
         observation_event: WorldEvent,
         expression_attempt_id: str,
     ) -> tuple[ProjectionCursor, int] | None:
-        """CAS-reserve one durable fresh-context provider call.
-
-        The reservation is committed before model I/O. A process crash may
-        conservatively consume a slot, but can never forget it and mint an
-        unbounded fourth call on same-owner recovery.
-        """
-
         for _ in range(4):
             projection = await self._project_for_write()
             process = next(
@@ -2686,7 +2296,6 @@ class WorldRuntime:
         raise ConcurrencyConflict(
             "expression repin reservation CAS did not converge"
         )
-
     async def _audit_expression_retry_with_durable_repins(
         self,
         *,
@@ -2696,16 +2305,10 @@ class WorldRuntime:
         cursor: ProjectionCursor,
         turn_budget: InteractiveTurnBudget | None,
     ) -> ProposalAuditCommit | None:
-        """Resume one attempt without renewing its durable re-pin allowance."""
-
         if self._pinned_turn is None or process.claim_lease is None:
             return None
         expression_attempt_id = process.claim_lease.attempt_id
         audited: ProposalAuditCommit | None = None
-
-        # With no prior reservation this is recovery of the base call that may
-        # have died immediately after claiming. Once any re-pin is durable,
-        # every further provider call must first consume the next shared slot.
         if not process.expression_repin_reservation_ids:
             try:
                 audited = await self._audit_expression_attempt_once(
@@ -2724,7 +2327,6 @@ class WorldRuntime:
             except ConcurrencyConflict:
                 if await self._expression_episode_was_superseded(process):
                     return None
-
         while audited is None:
             reservation = await self._reserve_expression_attempt_repin_cursor(
                 observation=observation,
@@ -2780,7 +2382,6 @@ class WorldRuntime:
                 if await self._expression_episode_was_superseded(process):
                     return None
         return audited
-
     async def _settle_expression_episode_for_action(
         self, result: ExternalObservation
     ) -> None:
@@ -2838,11 +2439,6 @@ class WorldRuntime:
             and self._pinned_turn.expression_episode_mode == "stream"
             and self._pinned_turn.has_expression_episode_tail(located[0].event_id)
         ):
-            # The typing prelude has already crossed the provider boundary and
-            # its receipt is durably settled before this hook runs.  Do not
-            # hold the next authored beat behind the same stream's tail audit:
-            # the visible beat's own receipt will join that audit, while the
-            # typing pulse remains best-effort and non-semantic.
             return
         if process is not None and (
             process.state == "open"
@@ -2850,10 +2446,6 @@ class WorldRuntime:
             or (projection.logical_time or observation.logical_time)
             >= process.claim_lease.expires_at
         ):
-            # Provider receipts may arrive long after the model-attempt lease.
-            # Reclaim the exact lifecycle before completing it; otherwise the
-            # Action can settle durably while TriggerProcessCompleted is
-            # rejected as using an expired owner.
             reclaimed, _ = await self._claim_expression_episode(observation)
             if reclaimed is not None:
                 process = reclaimed
@@ -2954,31 +2546,14 @@ class WorldRuntime:
             process=process,
             outcome_ref=f"expression-episode:{disposition}:{result.status}",
         )
-
     def _expression_episode_tail_is_runtime_owned(self, trigger_ref: str) -> bool:
-        """Whether this runtime can still settle a visible Episode tail.
-
-        A streamed tail is deliberately process-local: after restart the
-        already-sent head is immutable and the missing tail must complete
-        without regeneration.
-        """
-
         if self._pinned_turn is None:
             return False
         return (
             self._pinned_turn.expression_episode_mode == "stream"
             and self._pinned_turn.has_expression_episode_tail(trigger_ref)
         )
-
     async def accept_appraisal_proposal(self, proposal_id: str) -> RuntimeOutcome:
-        """Atomically consume one already-persisted appraisal proposal.
-
-        Proposal production remains outside this method; it may use an LLM or
-        a deterministic continuation, but it cannot materialize an accepted
-        effect.  This Runtime seam pins the exact current cursor and delegates
-        only to the opaque Appraisal acceptance recorder.
-        """
-
         if self._appraisal_acceptance is None or self._appraisal_acceptance_actor is None:
             raise ValueError("appraisal acceptance is not configured")
         if not proposal_id:
@@ -3090,10 +2665,7 @@ class WorldRuntime:
             status="observed_only",
             projection_hint=f"world-revision:{committed.world_revision}",
         )
-
     async def accept_affect_proposal(self, proposal_id: str) -> RuntimeOutcome:
-        """Atomically consume one persisted Affect proposal at its exact cursor."""
-
         if self._affect_acceptance is None or self._affect_acceptance_actor is None:
             raise ValueError("affect acceptance is not configured")
         if not proposal_id:
@@ -3214,15 +2786,7 @@ class WorldRuntime:
             status="observed_only",
             projection_hint=f"world-revision:{committed.world_revision}",
         )
-
     async def reject_affect_proposal(self, proposal_id: str) -> RuntimeOutcome:
-        """Record a no-Affect decision without granting a mutation write path.
-
-        A current proposal is rejected; a proposal pinned before a later world
-        change is recorded as stale.  Both decisions are durable and discard
-        the proposal through the existing typed-proposal reducer registry.
-        """
-
         if not proposal_id:
             raise ValueError("affect proposal id must not be empty")
         async with self._lock:
@@ -3325,7 +2889,6 @@ class WorldRuntime:
             terminal_errors=(f"affect.proposal_{decision_status}",),
             projection_hint=f"world-revision:{committed.world_revision}",
         )
-
     async def _commit_ingress_observation(
         self,
         *,
@@ -3341,14 +2904,6 @@ class WorldRuntime:
         tuple[str, ...],
         tuple[str, ...],
     ]:
-        """Commit one Observation and its source-owned triggers under a short lock.
-
-        The returned boolean distinguishes an idempotent existing Observation.
-        No model, context compilation, acceptance, or external effect is allowed
-        inside this phase: a newer inbound must be able to commit while an older
-        provider invocation is still thinking.
-        """
-
         async with self._lock:
             existing = await self._lookup_event_commit(event.event_id)
             if existing is not None:
@@ -3362,11 +2917,6 @@ class WorldRuntime:
                         "committed observation cannot be decoded"
                     ) from exc
                 if persisted != event:
-                    # A locked-head clock rebase and the process-local endpoint
-                    # estimate are the only permitted retry differences. The
-                    # estimate is advisory-only and is deliberately forgotten
-                    # after the first ingress claim, so recovery must reuse the
-                    # exact version already frozen in the Observation.
                     normalized_metadata = dict(observation.coalescing_metadata)
                     persisted_advisory = persisted_observation.coalescing_metadata.get(
                         "turn_attention_advisory"
@@ -3395,15 +2945,7 @@ class WorldRuntime:
                         update={
                             "logical_time": persisted_observation.logical_time,
                             "coalescing_metadata": normalized_metadata,
-                            # The live process may retain the original platform
-                            # fragment id while restart recovery only has the
-                            # durable coalesced batch id. The committed reply
-                            # target is authoritative for this same batch.
                             "reply_context": persisted_observation.reply_context,
-                            # The transport payload digest historically
-                            # included the process-local attention advisory.
-                            # Once every substantive field above matches, the
-                            # first committed digest remains the batch truth.
                             "payload_hash": persisted_observation.payload_hash,
                         }
                     )
@@ -3422,12 +2964,7 @@ class WorldRuntime:
                     (),
                     (),
                 )
-
             before = await self._project_for_write()
-            # WorldTurnRuntime resolves the clock just before entering this
-            # lock. A concurrent scheduler tick can win that gap. Bind a new
-            # Observation to the locked head; an idempotent retry above keeps
-            # its original immutable envelope.
             locked_logical_time = before.logical_time
             if (
                 locked_logical_time is not None
@@ -3456,10 +2993,6 @@ class WorldRuntime:
                     or f"observation:{observation.source}:{observation.source_event_id}",
                     payload=observation.model_dump(mode="json"),
                 )
-
-            # Observation, reconsideration, and source-owned trigger openings
-            # are one ingress fact. Commit them as one CAS batch so a newer
-            # Observation can atomically supersede a still-unanswered episode.
             superseded_expression_processes = tuple(
                 process
                 for process in before.trigger_processes
@@ -3543,9 +3076,6 @@ class WorldRuntime:
             ]
             episode_process: TriggerProcess | None = None
             if self._pinned_turn is not None:
-                # Reliability lifecycle is distinct from the optional
-                # speculative Episode feature. Open and claim it with the
-                # Observation so a crash after this short phase is recoverable.
                 opened_event = expression_episode_open_event(
                     observation=observation,
                     observation_event=event,
@@ -3604,18 +3134,11 @@ class WorldRuntime:
                     superseded_expression_attempt_ids,
                     folded_appraisal_trigger_ids,
                 )
-
-        # ``self._lock`` coordinates only this Runtime instance. Background
-        # workers and another Runtime over the same SQLite World may still win
-        # the shared ledger head. Re-enter the whole short phase so logical
-        # time, superseded episodes, and every source-owned trigger are rebuilt
-        # from one fresh projection; no partially stale batch is reused.
         return await self._commit_ingress_observation(
             observation=observation,
             event=event,
             _retry_ordinal=_retry_ordinal + 1,
         )
-
     async def ingest(
         self,
         observation: Observation,
@@ -3696,9 +3219,6 @@ class WorldRuntime:
                 observation.trace_id,
                 (time.perf_counter() - started) * 1000,
             )
-            # The sole CharacterInterior ordinary-inbound turn owns every
-            # visible expression beat.  Nothing may author or commit a side
-            # reaction between ingress and this cursor pin.
             reply_cursor = ProjectionCursor(
                 world_revision=committed.world_revision,
                 deliberation_revision=committed.deliberation_revision,
@@ -3801,11 +3321,6 @@ class WorldRuntime:
                 except InflightExpressionSuperseded:
                     expression_superseded_by_inbound = True
                 except asyncio.CancelledError:
-                    # A newer Observation first terminalizes this episode in
-                    # the ledger and only then cancels its obsolete local
-                    # provider task.  Treat that exact cancellation as the
-                    # already-recorded supersession; unrelated caller or
-                    # shutdown cancellation must still propagate.
                     if await self._cancelled_expression_attempt_was_superseded(
                         episode_process
                     ):
@@ -3813,9 +3328,6 @@ class WorldRuntime:
                     else:
                         raise
                 except ConcurrencyConflict as initial_stale:
-                    # A newer Observation may deliberately terminate this
-                    # still-unanswered episode while its provider is in flight.
-                    # The old candidate then has no audit/Action authority.
                     if await self._expression_episode_was_superseded(
                         episode_process
                     ):
@@ -3823,19 +3335,6 @@ class WorldRuntime:
                     elif expression_attempt_id is None:
                         raise
                     else:
-                        # Action receipts and other independent workers may
-                        # advance the head while the model is composing. A
-                        # content-bearing draft can never be rebased. Discard
-                        # it and give the same character a bounded chance to
-                        # author again against the current complete Context.
-                        # If the head remains busy, leave the durable episode
-                        # retryable rather than surfacing a transport error or
-                        # inventing a fallback reply.
-                        # Repinning is still the same user-visible turn.  Its
-                        # author may use only the original absolute deadline;
-                        # a cursor race is not authority to mint another model
-                        # budget. A later durable retry gets its own budget only
-                        # after the event-sourced retry lifecycle says it is due.
                         stale_repin_budget = turn_budget
                         for _ in range(EXPRESSION_FRESH_CONTEXT_REPIN_LIMIT):
                             reservation = (
@@ -3936,12 +3435,6 @@ class WorldRuntime:
                     observation.trace_id,
                     (time.perf_counter() - started) * 1000,
                 )
-            # CharacterInterior's one audited inbound decision is consumed by
-            # specialized authorities in strict order.  Appraisal/Affect wait
-            # until the visible Expression has crossed its own acceptance so
-            # no sibling authority makes that cursor stale.  This is the
-            # canonical inbound path, not a compatibility worker or a second
-            # semantic author lane.
             inline_inbound_state = (
                 (audited.cursor, audited.proposal_id)
                 if (
@@ -4175,7 +3668,6 @@ class WorldRuntime:
                 proposal_id=inline_inbound_state[1],
             )
             reply_deferred_refs = (*reply_deferred_refs, *advisory_deferred)
-
         if reply_authorized:
             status = "action_authorized"
         elif reply_terminal_errors:
@@ -4206,10 +3698,6 @@ class WorldRuntime:
                 reply_deferred_refs = (
                     "expression_episode.technical_retry_pending",
                 )
-        # This advisory ledger record must never sit in front of visible reply
-        # authorization. Its helper is effect-once and absorbs a bounded CAS
-        # race, so background World progress cannot turn a valid reply into
-        # "typing, then silence".
         if assessment_proposal is not None:
             await self._record_response_expectation_assessment(
                 proposal=assessment_proposal,
@@ -4217,9 +3705,6 @@ class WorldRuntime:
                 observation_event=event,
             )
         if assessment_proposal is not None and audited is not None:
-            # Inner state she already authored and paid for survives a failed or
-            # superseded send: losing the reply is a transport problem, and it
-            # must not also erase what this turn left with her.
             await self._hitch_paid_inbound_side_effects(
                 proposal=assessment_proposal,
                 audited=audited,
@@ -4262,7 +3747,6 @@ class WorldRuntime:
             terminal_errors=reply_terminal_errors,
             projection_hint=f"world-revision:{final_projection.world_revision}",
         )
-
     async def _existing_observation_outcome(
         self,
         *,
@@ -4274,14 +3758,6 @@ class WorldRuntime:
         retry_cursor: ProjectionCursor | None = None,
         retry_turn_budget: InteractiveTurnBudget | None = None,
     ) -> RuntimeOutcome:
-        """Join a completed reply acceptance without repeating model work.
-
-        The Observation itself commits before its deliberation and acceptance
-        follow-ups.  On ingress retry, the durable minimal manifest is the
-        authority for the final visible outcome; returning the Observation's
-        old cursor would incorrectly erase an already-authorized reply.
-        """
-
         projection = await self._project_for_write()
         episode = next(
             (
@@ -4294,7 +3770,6 @@ class WorldRuntime:
             ),
             None,
         )
-
         def reply_audit_from(current_projection):
             decided_proposal_ids = {
                 decision.proposal_id
@@ -4329,7 +3804,6 @@ class WorldRuntime:
                 ):
                     return candidate, proposal
             return None
-
         async def acceptance_retry_outcome(audit, failure_code: str) -> RuntimeOutcome:
             decision_status = await self._record_reply_acceptance_failure(
                 audit=audit,
@@ -4350,7 +3824,6 @@ class WorldRuntime:
                 ),
                 projection_hint=f"world-revision:{current.world_revision}",
             )
-
         async def settle_recovered_inbound_state(audit) -> None:
             if (
                 (self._appraisal_worker is None and self._chat_life_intent is None)
@@ -4371,7 +3844,6 @@ class WorldRuntime:
                 ),
                 proposal_id=audit.proposal_id,
             )
-
         reply_audit = reply_audit_from(projection)
         if (
             reply_audit is None
@@ -4408,12 +3880,6 @@ class WorldRuntime:
                     )
                 )
             ):
-                # The process may have committed its claim and then crashed
-                # before its reply-lane provider result was recorded. Other
-                # lane audits on the same Observation do not change that
-                # fact. There is no failed attempt to back off from, so the
-                # duplicate on the same live Runtime resumes under the same
-                # durable claim. A foreign Runtime must wait for expiry.
                 claimed = episode
                 cursor = ProjectionCursor(
                     world_revision=projection.world_revision,
@@ -4422,9 +3888,6 @@ class WorldRuntime:
                 )
             else:
                 claimed, cursor = await self._claim_expression_episode(observation)
-            # A duplicate ingress before the retry lease expires is a pure
-            # join.  Only the scheduler-owned reclaim receives a fresh cursor
-            # and may invoke the model again.
             if cursor is not None:
                 if claimed.claim_lease is None:
                     raise ConcurrencyConflict(
@@ -4450,17 +3913,11 @@ class WorldRuntime:
                 >= episode.claim_lease.expires_at
             )
         ):
-            # Proposal/manifest continuation also owns a lease.  If the
-            # process died after recording its exact model result and that
-            # lease later expired, reclaim before completing rather than
-            # borrowing the stale attempt or regenerating prose.
             claimed, _ = await self._claim_expression_episode(observation)
             if claimed is not None:
                 episode = claimed
                 projection = await self._project_for_write()
                 reply_audit = reply_audit_from(projection)
-        # A quick-reaction manifest shares the observation trigger but is not
-        # the visible answer; retry joining must resolve the reply lane only.
         manifest = next(
             (
                 item
@@ -4512,10 +3969,6 @@ class WorldRuntime:
                     )
                 )
                 if persisted is None:
-                    # Social deferred acceptance deliberately owns a separate
-                    # event-identity namespace while projecting the same
-                    # immutable expression manifest. Recover by exact action
-                    # id from committed ActionAuthorized authority.
                     for ref in reversed(projection.committed_world_event_refs):
                         if ref.event_type != "ActionAuthorized":
                             continue
@@ -4589,9 +4042,6 @@ class WorldRuntime:
                 item.world_revision > source_ref.world_revision
                 for item in projection.message_observations
             ):
-                # The provider result is durable, but it was overtaken before
-                # gaining Action authority.  Preserve the audit and terminate
-                # the old lifecycle; never send old prose after a newer turn.
                 await self._complete_expression_episode(
                     observation=observation,
                     process=episode,
@@ -4608,7 +4058,6 @@ class WorldRuntime:
                     deferred_refs=("expression_episode.superseded",),
                     projection_hint=f"world-revision:{projection.world_revision}",
                 )
-
             timing_choice = (
                 proposal.timing_choice
                 if isinstance(proposal, DecisionProposal)
@@ -4723,7 +4172,6 @@ class WorldRuntime:
                     else (),
                     projection_hint=f"world-revision:{projection.world_revision}",
                 )
-
             if isinstance(proposal, MinimalProposal):
                 if self._reply_policy is None or self._reply_recorder is None:
                     return await acceptance_retry_outcome(
@@ -4819,9 +4267,7 @@ class WorldRuntime:
                     trace_id=observation.trace_id,
                 )
                 action_ids = tuple(item.action.action_id for item in material.beats)
-
             await settle_recovered_inbound_state(audit)
-
             if not self._expression_episode_tail_is_runtime_owned(
                 observation_event.event_id
             ):
@@ -4842,12 +4288,6 @@ class WorldRuntime:
                 projection_hint=f"world-revision:{committed.world_revision}",
             )
         if manifest is None:
-            # A reply lane may terminate with only durable deliberation audit
-            # evidence (for example, main and quick-recovery both fail
-            # validation).  The first ingress reports the cursor after those
-            # audit events.  A duplicate must join that same completed work,
-            # rather than regress to the earlier Observation commit cursor.
-            # This remains read-only recovery: no model or reducer is invoked.
             has_bound_deliberation = any(
                 item.trigger_ref == observation_event.event_id
                 for item in (
@@ -4863,10 +4303,6 @@ class WorldRuntime:
                 for item in projection.trigger_processes
             )
             if has_bound_deliberation or has_appraisal_trigger:
-                # No Proposal means a technical model/validation failure, not
-                # a character choice to stay silent.  Keep the claimed
-                # lifecycle recoverable; a successful, source-bound `silent`
-                # proposal is handled and terminalized above.
                 projection = await self._project_for_write()
                 technical_retry_pending = has_bound_deliberation
                 return RuntimeOutcome(
@@ -4926,7 +4362,6 @@ class WorldRuntime:
             authorized_action_ids=(manifest.action_id,),
             projection_hint=f"world-revision:{committed.world_revision}",
         )
-
     def _affect_decay_events(
         self,
         projection,
@@ -4935,11 +4370,9 @@ class WorldRuntime:
         clock_event: WorldEvent,
     ) -> list[WorldEvent]:
         """H10: intensity stays a read-time function.
-
         Clock ticks write AffectEpisodeDecayed only when live intensity has
         reached the recorded residue/floor, so the slot can leave active.
         """
-
         return build_due_affect_residue_close_events(
             world_id=self._world_id,
             episodes=projection.affect_episodes,
@@ -4947,7 +4380,6 @@ class WorldRuntime:
             clock=clock,
             clock_event=clock_event,
         )
-
     def _appraisal_expiry_events(
         self,
         projection,
@@ -4961,7 +4393,6 @@ class WorldRuntime:
             clock=clock,
             clock_event=clock_event,
         )
-
     def _goal_expiry_events(
         self,
         projection,
@@ -4981,7 +4412,6 @@ class WorldRuntime:
             clock=clock,
             clock_transition=clock_transition,
         )
-
     def _occurrence_clock_events(
         self,
         projection,
@@ -5001,7 +4431,6 @@ class WorldRuntime:
             clock=clock,
             clock_transition=clock_transition,
         )
-
     async def advance(self, clock: ClockObservation) -> RuntimeOutcome:
         if clock.world_id != self._world_id:
             raise ValueError("clock belongs to another world")
@@ -5080,15 +4509,7 @@ class WorldRuntime:
             status="observed_only",
             projection_hint=f"world-revision:{committed.world_revision}",
         )
-
     async def record_outcome_observation(self, observation: OutcomeObservation) -> RuntimeOutcome:
-        """Record an externally observed result for one active occurrence.
-
-        The host supplies the observation payload and source references only.
-        Exact evidence is derived from the pinned ledger projection by the
-        runtime, which keeps platform adapters out of the ledger authority lane.
-        """
-
         if observation.world_id != self._world_id:
             raise ValueError("outcome observation belongs to another world")
         trigger_id = f"trigger:outcome-observation:{observation.observation_id}"
@@ -5138,7 +4559,6 @@ class WorldRuntime:
             original_commit=committed,
             runtime_trigger_id=trigger_id,
         )
-
     async def _ensure_outcome_deliberation_trigger(
         self,
         *,
@@ -5147,8 +4567,6 @@ class WorldRuntime:
         original_commit: CommitResult,
         runtime_trigger_id: str,
     ) -> RuntimeOutcome:
-        """Open the background-work opportunity only after its source is durable."""
-
         for _attempt in range(3):
             projection = await self._project_for_write()
             recorded = next(
@@ -5197,7 +4615,6 @@ class WorldRuntime:
                 trigger_id=runtime_trigger_id, committed=committed
             )
         raise ConcurrencyConflict("outcome deliberation trigger recovery did not converge")
-
     async def _recover_goal_expiries(
         self,
         *,
@@ -5206,8 +4623,6 @@ class WorldRuntime:
         original_outcome: RuntimeOutcome,
         trigger_id: str,
     ) -> RuntimeOutcome:
-        """Idempotently supplement due Goals omitted after an exact latest Clock."""
-
         for _attempt in range(3):
             current = await self._project_for_write()
             try:
@@ -5274,7 +4689,6 @@ class WorldRuntime:
                 committed=committed,
             )
         raise ConcurrencyConflict("Goal expiry recovery did not converge")
-
     @staticmethod
     def _runtime_outcome_for_commit(*, trigger_id: str, committed: CommitResult) -> RuntimeOutcome:
         return RuntimeOutcome(
@@ -5285,7 +4699,6 @@ class WorldRuntime:
             status="observed_only",
             projection_hint=f"world-revision:{committed.world_revision}",
         )
-
     @staticmethod
     def _clock_retry_outcome(
         *,
@@ -5307,7 +4720,6 @@ class WorldRuntime:
             status="observed_only",
             projection_hint=f"world-revision:{original_commit.world_revision}",
         )
-
     async def settle(self, result: ExternalObservation) -> RuntimeOutcome:
         if result.world_id != self._world_id:
             raise ValueError("external observation belongs to another world")
@@ -5400,7 +4812,6 @@ class WorldRuntime:
             deferred_refs=(plan.deferred_ref,) if plan.deferred_ref else (),
             projection_hint=plan.projection_hint,
         )
-
     def project(self, viewer: ProjectionRequest) -> WorldProjection:
         if viewer.world_id != self._world_id:
             raise PermissionError("projection request belongs to another world")

@@ -1,11 +1,7 @@
-"""Machine-enforced domain idempotency identities for typed event families."""
-
 from __future__ import annotations
-
 import hashlib
 import json
 from typing import Any
-
 from .schemas import WorldEvent
 from .typed_proposal_families import family_for_mutation, family_for_record
 from .appraisal_acceptance_manifest import APPRAISAL_ACCEPTANCE_MANIFEST_VERSION
@@ -36,13 +32,9 @@ from .social_action_acceptance import (
 from .external_perception_acceptance_manifest import (
     EXTERNAL_PERCEPTION_ACCEPTANCE_MANIFEST_VERSION,
 )
-
-
 def domain_idempotency_key(
     *, event_type: str, world_id: str, payload: dict[str, Any]
 ) -> str | None:
-    """Derive the installed event identity; return None for legacy families."""
-
     components = _life_identity_components(event_type, world_id, payload)
     if components is None:
         return None
@@ -53,8 +45,6 @@ def domain_idempotency_key(
     ).encode("utf-8")
     digest = hashlib.sha256(encoded).hexdigest()
     return f"world-v2:{event_type}:{digest}"
-
-
 def validate_event_identity(event: WorldEvent) -> None:
     if event.event_type in {
         "LegacyAcceptanceAuditRecorded",
@@ -68,8 +58,6 @@ def validate_event_identity(event: WorldEvent) -> None:
     )
     if expected is not None and event.idempotency_key != expected:
         raise ValueError(f"{event.event_type} idempotency key does not match its domain identity")
-
-
 def _life_identity_components(
     event_type: str, world_id: str, payload: dict[str, Any]
 ) -> tuple[object, ...] | None:
@@ -718,14 +706,10 @@ def _life_identity_components(
             payload.get("reserved_ledger_sequence"),
         )
     return None
-
-
 def _nested(payload: dict[str, Any], parent: str, child: str) -> object:
     value = payload.get(parent)
     if not isinstance(value, dict):
         return None
     return value.get(child)
-
-
 def _mapping_value(value: object, key: str) -> object:
     return value.get(key) if isinstance(value, dict) else None

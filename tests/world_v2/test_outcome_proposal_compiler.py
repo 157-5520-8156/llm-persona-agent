@@ -1,9 +1,6 @@
 from __future__ import annotations
-
 from datetime import timedelta
-
 import pytest
-
 from companion_daemon.world_v2.deliberation import DeliberationResult
 from companion_daemon.world_v2.life_content_store import (
     InMemoryImmutableLifeContentStore,
@@ -31,13 +28,10 @@ from companion_daemon.world_v2.schemas import (
     OutcomeObservation,
     WorldOccurrenceProjection,
 )
-
 from test_life_projection import LIFE_TIME, WORLD_ID, commit, event, model_hash, mutation, seed_through_proposal
 from test_occurrence_clock_continuation import _clock
 from test_proposal_audit import _digest, _result
 from companion_daemon.world_v2.ledger import WorldLedger
-
-
 async def _prepare_claimed_outcome(*, include_content: bool = True):
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     store = InMemoryImmutableLifeContentStore()
@@ -159,8 +153,6 @@ async def _prepare_claimed_outcome(*, include_content: bool = True):
     assert located is not None
     source_event, source_commit = located
     return ledger, store, target, claimed, source_event, source_commit
-
-
 def _audited_proposal(*, ledger, target, source_event, source_commit, result_payload_hash=None):
     payload_hash = result_payload_hash or "sha256:" + "e" * 64
     observation_id = "outcome-observation:compiler-tea-ready"
@@ -248,8 +240,6 @@ def _audited_proposal(*, ledger, target, source_event, source_commit, result_pay
             expected_ledger_sequence=head.ledger_sequence,
         ),
     )
-
-
 @pytest.mark.asyncio
 async def test_compiler_records_a_source_bound_outcome_candidate() -> None:
     ledger, store, target, claimed, source_event, source_commit = await _prepare_claimed_outcome()
@@ -259,7 +249,6 @@ async def test_compiler_records_a_source_bound_outcome_candidate() -> None:
         source_event=source_event,
         source_commit=source_commit,
     )
-
     compiler = OutcomeProposalCompiler(
         ledger=ledger, candidate_reader=OutcomeCandidateReader(store=store)
     )
@@ -269,7 +258,6 @@ async def test_compiler_records_a_source_bound_outcome_candidate() -> None:
     compiled = compiler.record(
         world_id=WORLD_ID, cursor=recorded.cursor, proposal_id=proposal.proposal_id
     )
-
     assert verified.occurrence_id == "occurrence:compiler-outcome"
     assert verified.deliberation_trigger_id == claimed.trigger_id
     assert compiled.typed_proposal_id == ledger.project().outcome_proposals[-1].outcome_proposal_id
@@ -277,8 +265,6 @@ async def test_compiler_records_a_source_bound_outcome_candidate() -> None:
     assert typed.decision_proposal_id == proposal.proposal_id
     assert typed.source_observation_id == "outcome-observation:compiler-tea-ready"
     assert typed.precondition_refs == ("plan:plan-tea",)
-
-
 @pytest.mark.asyncio
 async def test_compiler_rejects_a_mismatched_result_payload_binding() -> None:
     ledger, store, target, _, source_event, source_commit = await _prepare_claimed_outcome()
@@ -289,13 +275,10 @@ async def test_compiler_rejects_a_mismatched_result_payload_binding() -> None:
         source_commit=source_commit,
         result_payload_hash="sha256:" + "d" * 64,
     )
-
     with pytest.raises(OutcomeProposalCompilerError, match="candidate_result_mismatch"):
         OutcomeProposalCompiler(
             ledger=ledger, candidate_reader=OutcomeCandidateReader(store=store)
         ).verify_input(world_id=WORLD_ID, cursor=recorded.cursor, proposal_id=proposal.proposal_id)
-
-
 @pytest.mark.asyncio
 async def test_compiler_fails_closed_when_candidate_sidecar_is_missing() -> None:
     ledger, store, target, _, source_event, source_commit = await _prepare_claimed_outcome(
@@ -307,7 +290,6 @@ async def test_compiler_fails_closed_when_candidate_sidecar_is_missing() -> None
         source_event=source_event,
         source_commit=source_commit,
     )
-
     with pytest.raises(OutcomeProposalCompilerError, match="candidate_content_unavailable"):
         OutcomeProposalCompiler(
             ledger=ledger, candidate_reader=OutcomeCandidateReader(store=store)

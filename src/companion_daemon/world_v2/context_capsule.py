@@ -1,20 +1,10 @@
-"""Pure, revision-pinned Context Capsule compilation.
-
-The compiler deliberately performs no retrieval.  Its inputs are already-resolved,
-typed projection slices from one world revision.  It only bounds, canonicalizes and
-source-binds those inputs for deliberation; it does not infer behaviour or prose.
-"""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 from datetime import datetime
 import hashlib
 import json
 from typing import Generic, Literal, TypeVar
-
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-
 from .associative_recall import ASSOCIATIVE_PREFETCH_POLICY_VERSION
 from .fact_predicate_stability import fact_predicate_is_stable
 from .fact_recall_item import (
@@ -66,8 +56,6 @@ from .present_prompt import (
     PRESENT_SHARED_MEDIA_ITEM_LIMIT,
 )
 from .recent_dialogue import RecentDialogueItem
-
-
 T = TypeVar("T")
 SliceName = Literal[
     "character_core",
@@ -95,16 +83,11 @@ TruncationReason = Literal[
     "character_budget",
     "source_envelope_budget",
     "global_character_budget",
-    # Required heads (character_core / current_situation) kept their whole
-    # typed CapsuleItem but the model-facing envelope was compacted or
-    # character-truncated so the slice could still compile under its cap.
     "required_slice_model_fit",
 ]
-
 _REQUIRED_WHOLE_ITEM_SLICES: frozenset[SliceName] = frozenset(
     {"character_core", "current_situation"}
 )
-
 MAX_INPUT_ITEMS_PER_SLICE = 256
 MAX_RESOLVER_DOMAIN_SCAN_ITEMS = 4_096
 MAX_SOURCE_REFS_PER_ITEM = 32
@@ -112,19 +95,9 @@ MAX_SOURCE_REFS_PER_SLICE = 128
 MAX_SOURCE_REF_CHARACTERS = 256
 MAX_ITEM_SERIALIZED_CHARACTERS = 64_000
 MAX_INPUT_SERIALIZED_CHARACTERS_PER_SLICE = 1_000_000
-
-
 class _FrozenModel(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-
-
 class SharedMediaDeliveryContextItem(_FrozenModel):
-    """World fact that she already delivered a photo to him.
-
-    This is what she showed him, not how it was rendered. Prompt bytes, payload
-    hashes, provider names, capture modes, and private-lane charge stay out.
-    """
-
     delivery_id: str = Field(min_length=1, max_length=256)
     shared_at: datetime
     family: Literal["life_share", "character_media"]
@@ -136,20 +109,16 @@ class SharedMediaDeliveryContextItem(_FrozenModel):
     authority_event_ref: str = Field(min_length=1)
     authority_world_revision: int = Field(ge=1)
     authority_payload_hash: str = Field(min_length=64, max_length=64)
-
     @field_validator("authority_payload_hash")
     @classmethod
     def authority_hash_is_digest(cls, value: str) -> str:
         return _validate_hex_digest(value, label="shared media delivery authority hash")
-
     @field_validator("shared_at")
     @classmethod
     def shared_at_is_aware(cls, value: datetime) -> datetime:
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("shared media delivery time must be timezone-aware")
         return value
-
-
 _CHARACTER_KIND_ABOUT = {
     "public_checkin": "一张在外面拍的照片",
     "selfie": "一张自拍",
@@ -171,8 +140,6 @@ _ECOLOGY_ABOUT = {
     "plan_change": "计划改了之后的照片",
     "plan_repair": "把计划修好之后的照片",
 }
-
-
 def _shared_media_about(*, family: str, kind: str) -> str:
     if kind in _CHARACTER_KIND_ABOUT:
         return _CHARACTER_KIND_ABOUT[kind]
@@ -181,8 +148,6 @@ def _shared_media_about(*, family: str, kind: str) -> str:
     if family == "character_media":
         return "一张她自己的照片"
     return "一张生活照"
-
-
 def compile_shared_media_delivery_item(
     *,
     delivery_id: str,
@@ -196,8 +161,6 @@ def compile_shared_media_delivery_item(
     authority_payload_hash: str,
     about: str | None = None,
 ) -> SharedMediaDeliveryContextItem:
-    """Bind one delivered photo as a source-closed world fact."""
-
     privacy_class: PrivacyClass = "private" if privacy_layer == "intimate" else "personal"
     label = about.strip() if isinstance(about, str) and about.strip() else ""
     return SharedMediaDeliveryContextItem(
@@ -213,16 +176,7 @@ def compile_shared_media_delivery_item(
         authority_world_revision=authority_world_revision,
         authority_payload_hash=authority_payload_hash,
     )
-
-
 class PendingOutboundExpressionItem(_FrozenModel):
-    """World fact that she already wrote a message that has not been sent yet.
-
-    This is the frozen later payload as a fact, not a suggestion to drop or
-    rewrite it. Prompt bytes keep the text and clocks; authority hashes stay
-    off the model-facing view.
-    """
-
     action_id: str = Field(min_length=1, max_length=256)
     plan_id: str = Field(min_length=1, max_length=256)
     beat_id: str = Field(min_length=1, max_length=256)
@@ -235,20 +189,16 @@ class PendingOutboundExpressionItem(_FrozenModel):
     authority_event_ref: str = Field(min_length=1)
     authority_world_revision: int = Field(ge=1)
     authority_payload_hash: str = Field(min_length=64, max_length=64)
-
     @field_validator("authority_payload_hash")
     @classmethod
     def authority_hash_is_digest(cls, value: str) -> str:
         return _validate_hex_digest(value, label="pending outbound authority hash")
-
     @field_validator("written_at", "send_at")
     @classmethod
     def pending_times_are_aware(cls, value: datetime) -> datetime:
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("pending outbound time must be timezone-aware")
         return value
-
-
 def compile_pending_outbound_expression_item(
     *,
     action_id: str,
@@ -263,8 +213,6 @@ def compile_pending_outbound_expression_item(
     authority_world_revision: int,
     authority_payload_hash: str,
 ) -> PendingOutboundExpressionItem:
-    """Bind one unsent later followup as a source-closed world fact."""
-
     body = text.strip()
     return PendingOutboundExpressionItem(
         action_id=action_id,
@@ -280,8 +228,6 @@ def compile_pending_outbound_expression_item(
         authority_world_revision=authority_world_revision,
         authority_payload_hash=authority_payload_hash,
     )
-
-
 def _canonical_json(value: object) -> str:
     return json.dumps(
         value,
@@ -289,12 +235,8 @@ def _canonical_json(value: object) -> str:
         sort_keys=True,
         separators=(",", ":"),
     )
-
-
 def _hash(value: object) -> str:
     return hashlib.sha256(_canonical_json(value).encode()).hexdigest()
-
-
 RESOLVER_ID = "context-capsule-resolver"
 RESOLVER_VERSION = "context-capsule-resolver.1"
 RESOLUTION_POLICY_VERSION = "context-capsule-resolution-policy.1"
@@ -307,9 +249,6 @@ RANK_DOMAIN_IMPORTANCE_BP: dict[SliceName, int] = {
     "appraisals": 8_500,
     "affect_episodes": 8_500,
     "open_threads": 8_000,
-    # Durable user facts must not be globally evicted behind generic old
-    # dialogue/appraisal envelopes.  A real two-part recall probe otherwise
-    # retained the name Fact but dropped the equally active preference Fact.
     "relevant_facts": 9_000,
     "recent_experiences": 7_750,
     "world_life": 7_250,
@@ -349,8 +288,6 @@ RESOLUTION_POLICY_DIGEST = _hash(
 )
 _COMPILER_AUTHORITY = object()
 _COMPILER_PROVENANCE_VERSION = "context-capsule-compiler.1"
-
-
 def _compiler_result_tag(result_hash: str) -> str:
     return _hash(
         {
@@ -358,14 +295,8 @@ def _compiler_result_tag(result_hash: str) -> str:
             "result_hash": result_hash,
         }
     )
-
-
 def canonical_value_hash(value: BaseModel) -> str:
-    """Digest the complete typed value; truncation never changes this authority hash."""
-
     return _hash(value.model_dump(mode="json"))
-
-
 class ResolvedSourceBinding(_FrozenModel):
     source_kind: Literal[
         "committed_event", "execution_receipt", "projection_snapshot", "immutable_payload"
@@ -374,17 +305,12 @@ class ResolvedSourceBinding(_FrozenModel):
     ref: str = Field(min_length=1, max_length=MAX_SOURCE_REF_CHARACTERS)
     source_world_revision: int = Field(ge=0)
     immutable_hash: str = Field(min_length=64, max_length=64)
-
     @field_validator("immutable_hash")
     @classmethod
     def immutable_hash_is_hex(cls, value: str) -> str:
         return _validate_hex_digest(value, label="source binding immutable hash")
-
-
 def source_bindings_hash(bindings: tuple[ResolvedSourceBinding, ...]) -> str:
     return _hash(tuple(item.model_dump(mode="json") for item in bindings))
-
-
 class ResolverProof(_FrozenModel):
     resolver_id: Literal["context-capsule-resolver"]
     resolver_version: Literal["context-capsule-resolver.1"]
@@ -402,7 +328,6 @@ class ResolverProof(_FrozenModel):
     explicit_authority_refs: tuple[str, ...] = Field(max_length=MAX_SOURCE_REFS_PER_SLICE)
     authority_refs_digest: str = Field(min_length=64, max_length=64)
     result_set_hash: str = Field(min_length=64, max_length=64)
-
     @model_validator(mode="after")
     def proof_digests_are_canonical(self) -> ResolverProof:
         for label, value in (
@@ -419,8 +344,6 @@ class ResolverProof(_FrozenModel):
         if self.authority_refs_digest != authority_refs_digest(self.explicit_authority_refs):
             raise ValueError("resolver authority refs digest is invalid")
         return self
-
-
 class ResolvedItemMetadata(_FrozenModel):
     item_ref: str = Field(min_length=1, max_length=256)
     rank_score_bp: int = Field(ge=0, le=10_000)
@@ -430,7 +353,6 @@ class ResolvedItemMetadata(_FrozenModel):
     )
     source_hash: str = Field(min_length=64, max_length=64)
     value_hash: str = Field(min_length=64, max_length=64)
-
     @model_validator(mode="after")
     def hashes_and_refs_are_exact(self) -> ResolvedItemMetadata:
         identities = tuple(
@@ -450,8 +372,6 @@ class ResolvedItemMetadata(_FrozenModel):
         if self.source_hash != source_bindings_hash(self.source_bindings):
             raise ValueError("resolved item source hash does not match source bindings")
         return self
-
-
 def resolved_result_set_hash(
     slice_name: SliceName, metadata: tuple[ResolvedItemMetadata, ...]
 ) -> str:
@@ -472,15 +392,9 @@ def resolved_result_set_hash(
             ),
         }
     )
-
-
 def authority_refs_digest(refs: tuple[str, ...]) -> str:
     return _hash({"authority_refs": refs})
-
-
 class ResolvedSlice(_FrozenModel, Generic[T]):
-    """Typed material plus the immutable authority that resolved it."""
-
     world_id: str = Field(min_length=1, max_length=256)
     snapshot_id: str = Field(min_length=1, max_length=256)
     snapshot_hash: str = Field(min_length=64, max_length=64)
@@ -488,53 +402,35 @@ class ResolvedSlice(_FrozenModel, Generic[T]):
     value: T
     resolver_proof: ResolverProof
     item_metadata: tuple[ResolvedItemMetadata, ...] = Field(max_length=MAX_INPUT_ITEMS_PER_SLICE)
-
     @model_validator(mode="after")
     def source_identity_is_canonical(self) -> ResolvedSlice[T]:
         _validate_hex_digest(self.snapshot_hash, label="resolved slice snapshot hash")
         return self
-
-
 class InnerAdvisoryCandidate(_FrozenModel):
-    """One explicitly non-authoritative candidate retained for Deliberation."""
-
     candidate_ref: str = Field(min_length=1)
     value: str = Field(min_length=1, max_length=256)
     weight_bp: int = Field(ge=0, le=10_000)
     confidence_bp: int = Field(ge=0, le=10_000)
-
-
 class WorldConsequenceAdvisoryCandidate(_FrozenModel):
-    """The offered World-only branch, still not an accepted outcome."""
-
     candidate_ref: str = Field(min_length=1)
     world_consequence: WorldConsequenceReading
     weight_bp: int = Field(ge=0, le=10_000)
     confidence_bp: int = Field(ge=0, le=10_000)
-
-
 class InnerAdvisoryProjection(_FrozenModel):
-    """Non-authoritative, source-bound candidate coordinates for one deliberation."""
-
     advisory_id: str = Field(min_length=1)
     kind: str = Field(min_length=1)
     source_refs: tuple[str, ...] = Field(min_length=1)
     candidate_refs: tuple[str, ...] = Field(min_length=1)
-    # ``candidate_refs`` alone made an advisory impossible for a model to use:
-    # it conveyed opaque identities but none of the classifier's candidate
-    # meaning.  The compact summaries remain read-only hints, never state.
     candidates: tuple[InnerAdvisoryCandidate | WorldConsequenceAdvisoryCandidate, ...] = Field(default=(), max_length=8)
     confidence_bp: int = Field(ge=0, le=10_000)
     expiry: datetime
     producer_version: str = Field(min_length=1)
-
     @field_validator("expiry")
     @classmethod
     def expiry_is_aware(cls, value: datetime) -> datetime:
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("advisory expiry must be timezone-aware")
         return value
-
     @model_validator(mode="after")
     def references_are_unique(self) -> InnerAdvisoryProjection:
         if len(self.source_refs) != len(set(self.source_refs)):
@@ -547,17 +443,11 @@ class InnerAdvisoryProjection(_FrozenModel):
         ):
             raise ValueError("advisory candidate summaries must match candidate refs")
         return self
-
-
 class SliceBudget(_FrozenModel):
     max_items: int = Field(default=8, ge=0)
     max_fields: int = Field(default=96, ge=0)
     max_characters: int = Field(default=4_000, ge=0)
-
-
 class ContextCapsuleBudgetPolicy(_FrozenModel):
-    """Independent caps prevent one verbose domain from consuming every slice."""
-
     hard_max_characters: int = Field(default=PRESENT_CAPSULE_HARD_MAX_CHARACTERS, ge=0)
     character_core: SliceBudget = Field(
         default_factory=lambda: SliceBudget(max_items=1, max_fields=96, max_characters=6_000)
@@ -568,33 +458,16 @@ class ContextCapsuleBudgetPolicy(_FrozenModel):
     recent_dialogue: SliceBudget = Field(
         default_factory=lambda: SliceBudget(
             max_items=PRESENT_RECENT_DIALOGUE_ITEM_LIMIT,
-            # A dialogue item dumps ~11–13 keys. 768 fields fits up to ~56
-            # dialogue lines (24+ back-and-forth turns) inside the 128-ref
-            # slice proof bound.
             max_fields=768,
             max_characters=80_000,
         )
     )
     relationship_slice: SliceBudget = Field(
-        # A current relationship head includes hysteresis and exact accepted
-        # source bindings.  Two thousand characters can reject that single
-        # item wholesale, which makes accepted relationship changes invisible
-        # to ordinary chat.  Keep exactly one bounded head with enough room for
-        # its complete authority envelope.
         default_factory=lambda: SliceBudget(max_items=1, max_fields=48, max_characters=4_000)
     )
     appraisals: SliceBudget = Field(
-        # A mixed same-turn appraisal carries several weighted hypotheses plus
-        # exact Observation and accepted-event authority.  The generic 4k
-        # envelope can drop that one fresh item wholesale.
         default_factory=lambda: SliceBudget(max_items=8, max_fields=96, max_characters=6_500)
     )
-    # An accepted episode carries its appraisal hypotheses and immutable
-    # provenance.  Four thousand characters can reject the entire highest
-    # priority episode, leaving the next deliberation affect-blind.  Reserve
-    # enough room for one fully source-bound episode, including a merged
-    # multi-stimulus lineage; the global capsule cap and per-slice selection
-    # still bound total context.
     affect_episodes: SliceBudget = Field(
         default_factory=lambda: SliceBudget(max_items=8, max_fields=96, max_characters=16_000)
     )
@@ -602,31 +475,13 @@ class ContextCapsuleBudgetPolicy(_FrozenModel):
         default_factory=lambda: SliceBudget(max_items=12, max_fields=144, max_characters=4_000)
     )
     relevant_facts: SliceBudget = Field(
-        # A verified FactRecall item deliberately carries both the accepted
-        # Fact and source Observation authority — roughly 5-6k characters per
-        # fact.  The 30-turn recall eval showed 12k pinned this slice at
-        # exactly two facts for 25 consecutive turns while six more committed
-        # facts stayed invisible, so even a direct "do you remember my name"
-        # probe missed.  36k holds stable profile facts plus 2-3 fresh dynamic
-        # counterpart facts; the global hard cap still bounds the whole capsule,
-        # and provider-facing compaction strips the proof envelopes before the prompt.
         default_factory=lambda: SliceBudget(
             max_items=16,
-            # Each FactRecallItem exposes ~18 typed keys. 192 fields kept only
-            # ~10 items before episodic selection could evict stable profile
-            # Facts that must remain visible regardless of recency.
             max_fields=320,
             max_characters=36_000,
         )
     )
     recent_experiences: SliceBudget = Field(
-        # A source-closed Experience includes the committed Experience and
-        # LifeContentRecorded bindings plus its exact settlement lineage.
-        # The generic 4k envelope can therefore discard one otherwise valid
-        # autobiographical item before global compaction gets a chance to
-        # preserve the recent-self floor.  Provider-facing compaction strips
-        # these proof envelopes, so this raises audit capacity rather than
-        # prompt prose.
         default_factory=lambda: SliceBudget(
             max_items=8,
             max_fields=160,
@@ -634,10 +489,6 @@ class ContextCapsuleBudgetPolicy(_FrozenModel):
         )
     )
     world_life: SliceBudget = Field(
-        # Lived settlements carry full ResolverProof envelopes alongside
-        # published world_planning schedules, active activities, and planned
-        # activities. Keep enough item and character capacity so published
-        # schedules and plans do not evict recent settled life occurrences.
         default_factory=lambda: SliceBudget(
             max_items=12,
             max_fields=256,
@@ -645,17 +496,9 @@ class ContextCapsuleBudgetPolicy(_FrozenModel):
         )
     )
     perception_results: SliceBudget = Field(
-        # Each ExternalPerceptionLifeInfluenceView carries a deep multimodal
-        # video summary plus subjective reading (~6.3k ASCII-escaped JSON
-        # characters). An 8k cap dropped every external perception whenever one
-        # user image PerceptionResultContextItem (~4k with proof) was present.
         default_factory=lambda: SliceBudget(max_items=4, max_fields=96, max_characters=28_000)
     )
     active_memory_candidates: SliceBudget = Field(
-        # Two compact source excerpts are the minimum useful cross-turn recall
-        # unit for questions that join identity and preference/history.  The
-        # former 4k default frequently retained only one otherwise-active
-        # memory, making an explicit two-part recall question look forgotten.
         default_factory=lambda: SliceBudget(max_items=8, max_fields=128, max_characters=8_000)
     )
     available_capabilities: SliceBudget = Field(
@@ -666,15 +509,6 @@ class ContextCapsuleBudgetPolicy(_FrozenModel):
     )
     private_impressions: SliceBudget = Field(default_factory=SliceBudget)
     advisories: SliceBudget = Field(
-        # One source-bound advisory item includes resolver metadata as well as
-        # its compact alternatives.  The former 3k cap routinely retained
-        # only the first classification, making user-affect/thread/interrupt
-        # alternatives disappear before the main model could weigh them.
-        # Proactive self-history binds up to 12 committed events (reply gap,
-        # recent unanswered outbound messages, and unanswered hopes), whose
-        # resolver_proof envelope can reach ~12k-16k characters; 24k keeps
-        # self-history and expectation advisories intact while the capsule-wide
-        # 32k hard cap still limits total prompt growth.
         default_factory=lambda: SliceBudget(max_items=12, max_fields=192, max_characters=24_000)
     )
     media_deliveries: SliceBudget = Field(
@@ -691,8 +525,6 @@ class ContextCapsuleBudgetPolicy(_FrozenModel):
             max_characters=8_000,
         )
     )
-
-
 class ContextCapsuleRequest(_FrozenModel):
     world_id: str = Field(min_length=1, max_length=256)
     snapshot_id: str = Field(min_length=1, max_length=256)
@@ -729,21 +561,16 @@ class ContextCapsuleRequest(_FrozenModel):
     media_deliveries: ResolvedSlice[tuple[SharedMediaDeliveryContextItem, ...]] | None = None
     pending_outbound: ResolvedSlice[tuple[PendingOutboundExpressionItem, ...]] | None = None
     pinned_appraisals: PinnedAppraisalContext | None = None
-
     @field_validator("logical_time")
     @classmethod
     def logical_time_is_aware(cls, value: datetime | None) -> datetime | None:
         if value is not None and (value.tzinfo is None or value.utcoffset() is None):
             raise ValueError("Context Capsule logical time must be timezone-aware")
         return value
-
-
 class TruncationEntry(_FrozenModel):
     slice_name: SliceName
     reason: TruncationReason
     omitted_count: int = Field(ge=1)
-
-
 class SliceBudgetUsage(_FrozenModel):
     max_items: int = Field(ge=0)
     max_fields: int = Field(ge=0)
@@ -751,7 +578,6 @@ class SliceBudgetUsage(_FrozenModel):
     used_items: int = Field(ge=0)
     used_fields: int = Field(ge=0)
     used_characters: int = Field(ge=0)
-
     @model_validator(mode="after")
     def usage_does_not_exceed_caps(self) -> SliceBudgetUsage:
         if (
@@ -761,8 +587,6 @@ class SliceBudgetUsage(_FrozenModel):
         ):
             raise ValueError("Context Capsule slice usage exceeds its budget")
         return self
-
-
 class CapsuleItem(_FrozenModel):
     item_ref: str = Field(min_length=1)
     rank_score_bp: int = Field(ge=0, le=10_000)
@@ -773,7 +597,6 @@ class CapsuleItem(_FrozenModel):
     included_fields: tuple[str, ...]
     payload_json: str
     character_count: int = Field(ge=0)
-
     @model_validator(mode="after")
     def payload_accounting_is_exact(self) -> CapsuleItem:
         decoded = json.loads(self.payload_json)
@@ -790,8 +613,6 @@ class CapsuleItem(_FrozenModel):
         if self.value_hash != _hash(decoded):
             raise ValueError("capsule item value hash does not match payload")
         return self
-
-
 class CapsuleSlice(_FrozenModel):
     availability: Literal["available", "unavailable"]
     unavailable_reason: Literal["authority_unavailable"] | None = None
@@ -804,7 +625,6 @@ class CapsuleSlice(_FrozenModel):
     model_content_json: str
     budget: SliceBudgetUsage
     truncated: bool = False
-
     @model_validator(mode="after")
     def availability_has_explicit_authority(self) -> CapsuleSlice:
         if self.availability == "unavailable":
@@ -845,8 +665,6 @@ class CapsuleSlice(_FrozenModel):
         if self.budget.used_characters != len(self.model_content_json):
             raise ValueError("Capsule slice model content budget is inconsistent")
         return self
-
-
 class ContextBudgetAudit(_FrozenModel):
     hard_max_characters: int = Field(ge=0)
     used_characters: int = Field(ge=0)
@@ -854,7 +672,6 @@ class ContextBudgetAudit(_FrozenModel):
     framing_characters: int = Field(ge=0)
     used_by_slice: tuple[tuple[SliceName, int], ...]
     truncation_log: tuple[TruncationEntry, ...]
-
     @model_validator(mode="after")
     def totals_are_exact_and_bounded(self) -> ContextBudgetAudit:
         if len(self.used_by_slice) != len({name for name, _ in self.used_by_slice}):
@@ -866,27 +683,12 @@ class ContextBudgetAudit(_FrozenModel):
         if self.used_characters > self.hard_max_characters:
             raise ValueError("Context Capsule exceeds its global character budget")
         return self
-
-
 class RelationshipEvaluationSource(_FrozenModel):
-    """Compact, source-bound authority descriptor for the relationship lane."""
-
     item_ref: str = Field(min_length=1)
     source_bindings: tuple[ResolvedSourceBinding, ...] = Field(min_length=1)
     source_hash: str = Field(min_length=64, max_length=64)
     value_hash: str = Field(min_length=64, max_length=64)
-
-
 class RelationshipEvaluationContext(_FrozenModel):
-    """Bounded relationship/appraisal view for a post-appraisal deliberation.
-
-    This is deliberately not a second relationship authority.  It is a compact
-    model-facing view whose values and source descriptors are derived from the
-    same pinned resolver output as the ordinary slices.  In particular, it
-    keeps the exact triggering appraisal available even when accumulated
-    generic slices cannot fit their whole-item envelopes.
-    """
-
     subject_ref: str = Field(min_length=1)
     trigger_appraisal_id: str | None = Field(default=None, min_length=1)
     appraisal_summary_json: str | None = Field(default=None, min_length=2)
@@ -895,7 +697,6 @@ class RelationshipEvaluationContext(_FrozenModel):
     appraisal_source: RelationshipEvaluationSource | None = None
     interaction_source: RelationshipEvaluationSource | None = None
     relationship_source: RelationshipEvaluationSource | None = None
-
     @field_validator(
         "appraisal_summary_json",
         "interaction_source_summary_json",
@@ -912,7 +713,6 @@ class RelationshipEvaluationContext(_FrozenModel):
         if not isinstance(decoded, dict) or _canonical_json(decoded) != value:
             raise ValueError("relationship evaluation summary must be canonical JSON object")
         return value
-
     @model_validator(mode="after")
     def exact_source_is_complete(self) -> "RelationshipEvaluationContext":
         appraisal = (
@@ -935,8 +735,6 @@ class RelationshipEvaluationContext(_FrozenModel):
         ):
             raise ValueError("relationship evaluation appraisal source is partial")
         return self
-
-
 class ContextCapsule(_FrozenModel):
     capsule_id: str = Field(min_length=64, max_length=64)
     provenance_kind: Literal["trusted_resolver_compiled", "test_only_untrusted"]
@@ -974,7 +772,6 @@ class ContextCapsule(_FrozenModel):
     pinned_appraisals: PinnedAppraisalContext | None = None
     model_content_json: str
     budget: ContextBudgetAudit
-
     @model_validator(mode="after")
     def capsule_identity_binds_complete_output(self) -> ContextCapsule:
         material = {
@@ -1040,8 +837,6 @@ class ContextCapsule(_FrozenModel):
         if self.budget.used_characters != len(self.model_content_json):
             raise ValueError("Context Capsule model content budget is inconsistent")
         return self
-
-
 _ITEM_IDS: dict[SliceName, str] = {
     "character_core": "core_id",
     "current_situation": "actor_ref",
@@ -1062,15 +857,11 @@ _ITEM_IDS: dict[SliceName, str] = {
     "media_deliveries": "delivery_id",
     "pending_outbound": "action_id",
 }
-
-
 def _values(bound: ResolvedSlice[object]) -> tuple[BaseModel, ...]:
     value = bound.value
     if isinstance(value, tuple):
         return value
     return (value,)
-
-
 def _identity(slice_name: SliceName, item: BaseModel) -> str:
     field = (
         "activity_event_ref"
@@ -1086,8 +877,6 @@ def _identity(slice_name: SliceName, item: BaseModel) -> str:
     if slice_name == "action_budget":
         identity = f"{identity}:{getattr(item, 'window_id')}"
     return str(identity)
-
-
 def _empty_usage(limit: SliceBudget, *, used_characters: int) -> SliceBudgetUsage:
     return SliceBudgetUsage(
         max_items=limit.max_items,
@@ -1097,8 +886,6 @@ def _empty_usage(limit: SliceBudget, *, used_characters: int) -> SliceBudgetUsag
         used_fields=0,
         used_characters=used_characters,
     )
-
-
 def _unavailable(limit: SliceBudget) -> CapsuleSlice:
     content = _canonical_json({"availability": "unavailable"})
     if len(content) > limit.max_characters:
@@ -1109,8 +896,6 @@ def _unavailable(limit: SliceBudget) -> CapsuleSlice:
         model_content_json=content,
         budget=_empty_usage(limit, used_characters=len(content)),
     )
-
-
 _PRIVACY_RANK: dict[PrivacyClass, int] = {
     "public": 0,
     "shareable": 1,
@@ -1118,20 +903,9 @@ _PRIVACY_RANK: dict[PrivacyClass, int] = {
     "private": 3,
     "withhold": 4,
 }
-
-
 def _strictest_privacy(values: tuple[PrivacyClass, ...]) -> PrivacyClass | None:
     return max(values, key=_PRIVACY_RANK.__getitem__) if values else None
-
-
 def derived_privacy_floor(slice_name: SliceName, item: BaseModel) -> PrivacyClass | None:
-    """Strictest privacy the typed value itself proves for one slice item.
-
-    This is the exact floor ``_compile_slice`` enforces against the resolver's
-    ``ResolvedItemMetadata.privacy_class``; the resolver must therefore stamp
-    metadata with at least this class (see ``ledger_context_resolver._privacy``).
-    """
-
     conservative: dict[SliceName, PrivacyClass] = {
         "character_core": "withhold",
         "current_situation": "private",
@@ -1205,8 +979,6 @@ def derived_privacy_floor(slice_name: SliceName, item: BaseModel) -> PrivacyClas
     if slice_name == "pending_outbound" and isinstance(item, PendingOutboundExpressionItem):
         typed.append(item.privacy_class)
     return _strictest_privacy(tuple(typed))
-
-
 def _typed_source_refs(slice_name: SliceName, item: BaseModel) -> tuple[str, ...] | None:
     if slice_name == "current_situation":
         refs = tuple(source.event_ref for source in item.source_revisions)
@@ -1250,8 +1022,6 @@ def _typed_source_refs(slice_name: SliceName, item: BaseModel) -> tuple[str, ...
     if slice_name == "perception_results" and isinstance(item, ExternalPerceptionLifeInfluenceView):
         return (item.source_event_ref,)
     if slice_name == "relevant_facts" and isinstance(item, FactProjection):
-        # The accepted Fact event is the whole immutable authority for the
-        # projection.  Its observation id stays an internal Fact anchor.
         return (item.origin.accepted_event_ref,)
     if slice_name == "relevant_facts" and isinstance(item, FactRecallItem):
         if (
@@ -1261,13 +1031,11 @@ def _typed_source_refs(slice_name: SliceName, item: BaseModel) -> tuple[str, ...
             return (item.accepted_fact_event_ref,)
         return tuple(sorted((item.accepted_fact_event_ref, item.observation_event_ref)))
     if slice_name == "appraisals" and isinstance(item, AppraisalProjection):
-        # AppraisalAccepted seals stimulus evidence; observation ids stay anchors.
         return (item.origin.accepted_event_ref,)
     if slice_name == "affect_episodes" and isinstance(item, AffectEpisodeProjection):
         return (item.origin.accepted_event_ref,)
     if slice_name == "active_memory_candidates" and isinstance(item, MemoryRetrievalItem):
         return tuple(claim[0] for claim in item.committed_source_claims())
-
     refs: set[str] = set()
     origin = getattr(item, "origin", None)
     for field in ("accepted_event_ref", "event_ref"):
@@ -1286,8 +1054,6 @@ def _typed_source_refs(slice_name: SliceName, item: BaseModel) -> tuple[str, ...
     for evidence in getattr(item, "evidence_refs", ()):
         refs.add(evidence.ref_id)
     return tuple(sorted(refs)) or None
-
-
 def _typed_source_authorities(item: BaseModel) -> tuple[tuple[str, str, int, str], ...]:
     if isinstance(item, RecentDialogueItem):
         return tuple(
@@ -1309,13 +1075,8 @@ def _typed_source_authorities(item: BaseModel) -> tuple[tuple[str, str, int, str
             ),
         )
     if isinstance(item, FactProjection):
-        # The Fact reducer validates its immutable evidence closure.  Context
-        # pins the resulting accepted Fact event, while the retained evidence
-        # uses durable observation identities rather than committed event ids.
         return ()
     if isinstance(item, (AppraisalProjection, AffectEpisodeProjection)):
-        # Same sealed-acceptance pattern as Facts: stimulus evidence is inside
-        # the accepted psychological event, not a second Context authority.
         return ()
     if isinstance(item, FactRecallItem):
         if (
@@ -1465,8 +1226,6 @@ def _typed_source_authorities(item: BaseModel) -> tuple[tuple[str, str, int, str
                 )
             )
     return tuple(sorted(authorities))
-
-
 def _typed_source_hashes(item: BaseModel) -> tuple[tuple[str, str, str], ...]:
     values = getattr(item, "values", None)
     hashes: set[tuple[str, str, str]] = set()
@@ -1476,8 +1235,6 @@ def _typed_source_hashes(item: BaseModel) -> tuple[tuple[str, str, str], ...]:
         if ref is not None and immutable_hash is not None:
             hashes.add(("execution_receipt", ref, immutable_hash))
     return tuple(sorted(hashes))
-
-
 def _slice_model_content(
     *,
     slice_name: SliceName,
@@ -1501,11 +1258,6 @@ def _slice_model_content(
             "value": value,
         }
         if slice_name == "recent_dialogue":
-            # Drop the heavy binding table from the prompt, but keep a slim
-            # claimable identity: item_ref plus the primary authority event(s).
-            # Without those, proactive world_claims that cite the observation
-            # trigger (or her own spoken line) fail lane binding even though
-            # the line is sitting in the dialogue window.
             primary_refs = tuple(
                 dict.fromkeys(
                     (
@@ -1567,10 +1319,6 @@ def _slice_model_content(
                     }
                 }
         if slice_name == "relevant_facts":
-            # Keep exact typed FactRecall authority on the CapsuleItem, but ship
-            # a compact semantic view to the model.  Full proof envelopes made
-            # each recall ~3k characters and let global compaction drop stable
-            # identity Facts before episodic circumstances.
             material.pop("source_bindings")
             material["source_ref"] = item.item_ref
             if isinstance(value, dict):
@@ -1596,9 +1344,6 @@ def _slice_model_content(
             "character_core",
             "current_situation",
         }:
-            # The trusted CapsuleItem below remains a complete whole item with
-            # its exact authority closure.  This request-specific model view
-            # removes only duplicated proof bookkeeping, never semantic state.
             material.pop("source_bindings")
             material.pop("source_hash")
             material.pop("value_hash")
@@ -1619,7 +1364,6 @@ def _slice_model_content(
                     }
                 }
         return material
-
     content: dict[str, object] = {
         "availability": "available",
         "source_refs": source_refs,
@@ -1628,15 +1372,9 @@ def _slice_model_content(
         "items": tuple(model_item(item) for item in items),
     }
     if slice_name in {"recent_dialogue", "media_deliveries", "pending_outbound"}:
-        # The exact refs remain in CapsuleSlice.source_refs and CapsuleItem;
-        # the model-facing packet only needs proof that the verified authority
-        # set is fixed. Long provider-generated ids are otherwise repeated at
-        # the slice and item levels despite carrying no conversational meaning.
         content["source_ref_count"] = len(source_refs)
         content.pop("source_refs")
     return _canonical_json(content)
-
-
 def _make_available_slice(
     *,
     slice_name: SliceName,
@@ -1683,8 +1421,6 @@ def _make_available_slice(
         ),
         truncated=truncated,
     )
-
-
 def _compile_slice(
     *,
     slice_name: SliceName,
@@ -1695,7 +1431,6 @@ def _compile_slice(
 ) -> tuple[CapsuleSlice, tuple[TruncationEntry, ...]]:
     if bound is None:
         return _unavailable(limit), ()
-
     values = _values(bound)
     if len(values) > MAX_INPUT_ITEMS_PER_SLICE:
         raise ValueError(f"{slice_name} exceeds the resolved input item limit")
@@ -1738,10 +1473,6 @@ def _compile_slice(
         ):
             raise ValueError(f"{slice_name} metadata privacy downgrades typed authority")
         resolved.append((item, metadata))
-    # A proactive opportunity is not merely another classifier hint: it is
-    # the exact semantic subject of the proactive lane's model request.  Keep
-    # it ahead of optional advisories so both the per-slice cap and the global
-    # tail-eviction policy preserve its source-bound contract.
     if slice_name == "pending_outbound":
         resolved.sort(
             key=lambda pair: (
@@ -1784,10 +1515,6 @@ def _compile_slice(
             pair for pair in resolved if isinstance(pair[0], ExternalPerceptionLifeInfluenceView)
         ]
         if top_media is not None and ext_pairs:
-            # Keep the most recent counterpart media perception and her most
-            # recent external perceptions together in the top slice window so
-            # multiple older stickers from the past day cannot crowd out every
-            # Bilibili video she watched (or vice versa).
             pinned_front = sorted(
                 (top_media, ext_pairs[0]),
                 key=lambda pair: (-pair[1].rank_score_bp, pair[1].item_ref),
@@ -1855,8 +1582,6 @@ def _compile_slice(
         )
         if len(candidate_content) > limit.max_characters:
             if slice_name in _REQUIRED_WHOLE_ITEM_SLICES:
-                # Required heads must not discard their only typed claim and
-                # then raise. Keep the whole item; fit the model view below.
                 output.append(candidate)
                 remaining_fields -= len(material)
                 required_kept_over_character_budget = True
@@ -1895,8 +1620,6 @@ def _compile_slice(
         }
     )
     if slice_name in _REQUIRED_WHOLE_ITEM_SLICES and values and not output:
-        # Field/item caps emptied a required head before any model-fit path
-        # could run. Fail closed rather than compile an empty situation/core.
         raise ValueError(f"{slice_name} minimum whole-item budget is not satisfied")
     if required_kept_over_character_budget or (
         slice_name in _REQUIRED_WHOLE_ITEM_SLICES
@@ -1938,11 +1661,6 @@ def _compile_slice(
     if len(minimum_content) > limit.max_characters:
         if slice_name in _REQUIRED_WHOLE_ITEM_SLICES:
             raise ValueError(f"{slice_name} minimum whole-item budget is not satisfied")
-        # Optional domains must not make an otherwise valid turn unavailable
-        # merely because their resolver proof/source envelope grew beyond a
-        # small lane budget.  Mark the entire slice unavailable instead of
-        # emitting an unauditable partial envelope; required situation/core
-        # remain fail-closed above.
         return _unavailable(limit), tuple(
             (
                 *log,
@@ -1968,18 +1686,10 @@ def _compile_slice(
     if slice_name in _REQUIRED_WHOLE_ITEM_SLICES and values and not compiled.items:
         raise ValueError(f"{slice_name} minimum whole-item budget is not satisfied")
     return compiled, tuple(log)
-
-
 def _companion_core_actor_matches(core_actor_ref: str, request_actor_ref: str) -> bool:
-    # ``agent:companion`` is the canonical companion actor reference.
-    # Early character-core provisioning committed ``actor:companion`` as a
-    # legacy alias of the same core; ledger_context_resolver accepts both and
-    # this contract check must mirror that rule.
     if core_actor_ref == request_actor_ref:
         return True
     return request_actor_ref == "agent:companion" and core_actor_ref == "actor:companion"
-
-
 def _validate_appraisal_pin(inventory: PinnedAppraisalContext, context) -> None:
     if (inventory.world_id != context.world_id
             or inventory.owner_actor_ref != context.actor_ref
@@ -1989,8 +1699,6 @@ def _validate_appraisal_pin(inventory: PinnedAppraisalContext, context) -> None:
                 inventory.cursor.ledger_sequence) != (context.world_revision,
                     context.deliberation_revision, context.ledger_sequence)):
         raise ValueError("appraisal inventory belongs to another Context pin")
-
-
 def _validate_input_contract(request: ContextCapsuleRequest) -> None:
     if request.pinned_appraisals is not None:
         _validate_appraisal_pin(request.pinned_appraisals, request)
@@ -2208,18 +1916,9 @@ def _validate_input_contract(request: ContextCapsuleRequest) -> None:
             for item in request.advisories.value
         ):
             raise ValueError("advisory sources must be resolved by the advisory slice")
-
-
 def _relationship_evaluation_context(
     request: ContextCapsuleRequest,
 ) -> RelationshipEvaluationContext | None:
-    """Derive the relationship lane's compact view from untruncated authority.
-
-    The exact source can be an accepted Appraisal or an ordinary observed
-    counterpart turn.  The latter carries no sentiment or relationship score;
-    it merely keeps source identity available after dialogue proof compaction.
-    """
-
     if not request.relationship_evaluation_requested:
         return None
     appraisal = None
@@ -2361,8 +2060,6 @@ def _relationship_evaluation_context(
             }
         )
     return RelationshipEvaluationContext.model_validate(common)
-
-
 def _context_model_content(
     request: ContextCapsuleRequest,
     slices: dict[str, CapsuleSlice],
@@ -2384,16 +2081,7 @@ def _context_model_content(
     if relationship_evaluation is not None:
         material["relationship_evaluation"] = relationship_evaluation.model_dump(mode="json")
     return _canonical_json(material)
-
-
 def _replace_model_content(compiled: CapsuleSlice, content: str) -> CapsuleSlice:
-    """Swap only the model-facing view of an available slice.
-
-    Every authority field (items, hashes, resolver proof) is retained exactly;
-    the degraded view is a presentation decision under the global character
-    budget, never a change to what this capsule can prove.
-    """
-
     return compiled.model_copy(
         update={
             "model_content_json": content,
@@ -2401,17 +2089,7 @@ def _replace_model_content(compiled: CapsuleSlice, content: str) -> CapsuleSlice
             "truncated": True,
         }
     )
-
-
 def _collapsed_slice_view(compiled: CapsuleSlice) -> CapsuleSlice:
-    """Collapse an emptied available slice to an explicit minimal model view.
-
-    After the global envelope evicted every item, the remaining resolver
-    proof/source envelope carries no conversational content.  The collapsed
-    view keeps the omission visible to the model while the slice retains its
-    full source authority for auditing.
-    """
-
     content = _canonical_json(
         {
             "availability": "available",
@@ -2420,18 +2098,9 @@ def _collapsed_slice_view(compiled: CapsuleSlice) -> CapsuleSlice:
         }
     )
     return _replace_model_content(compiled, content)
-
-
 def _character_truncated_head_view(
     compiled: CapsuleSlice, *, preview_characters: int
 ) -> CapsuleSlice:
-    """Bound a mandatory head slice by characters as the final degradation.
-
-    The trusted CapsuleItem keeps its complete payload and hash closure; only
-    the model-facing view is reduced to a bounded payload prefix so prompt
-    construction can always terminate inside the global budget.
-    """
-
     previews = []
     for item in compiled.items:
         shown = {"item_ref": item.item_ref, "rank_score_bp": item.rank_score_bp,
@@ -2444,13 +2113,9 @@ def _character_truncated_head_view(
         previews.append(shown)
     material: dict[str, object] = {"availability": "available", "truncated": True, "items": previews}
     return _replace_model_content(compiled, _canonical_json(material))
-
-
 def _replace_model_content_within_limit(
     compiled: CapsuleSlice, content: str, *, limit: SliceBudget, truncated: bool
 ) -> CapsuleSlice:
-    """Swap only the model-facing bytes while restoring the caller's real caps."""
-
     return compiled.model_copy(
         update={
             "model_content_json": content,
@@ -2465,8 +2130,6 @@ def _replace_model_content_within_limit(
             "truncated": truncated or compiled.truncated,
         }
     )
-
-
 def _fit_required_slice_model_content(
     *,
     slice_name: SliceName,
@@ -2477,26 +2140,13 @@ def _fit_required_slice_model_content(
     source_hash: str,
     model_content_profile: Literal["general", "proactive_decision"],
 ) -> tuple[CapsuleSlice, TruncationEntry | None]:
-    """Keep whole required items; degrade only the model-facing envelope.
-
-    Per-slice character filtering used to omit the sole situation/core item
-    and then raise — an illegal intermediate empty state.  Required heads must
-    either retain their typed claim (possibly with a compacted or preview
-    model view) or fail closed with an explicit budget error.
-    """
-
     if not items:
         raise ValueError(f"{slice_name} minimum whole-item budget is not satisfied")
-
-    # Authority package may exceed the real character cap; inflate only while
-    # assembling CapsuleItems so SliceBudgetUsage validation can pass, then
-    # immediately re-fit the model view under the caller's real limit.
     profiles: tuple[Literal["general", "proactive_decision"], ...]
     if model_content_profile == "proactive_decision":
         profiles = ("proactive_decision",)
     else:
         profiles = (model_content_profile, "proactive_decision")
-
     authority: CapsuleSlice | None = None
     for profile in profiles:
         content = _slice_model_content(
@@ -2544,7 +2194,6 @@ def _fit_required_slice_model_content(
                 truncated=True,
                 model_content_profile=profile,
             )
-
     assert authority is not None
     preview = min(1_024, max(0, limit.max_characters // 2))
     while True:
@@ -2564,10 +2213,7 @@ def _fit_required_slice_model_content(
         if preview == 0:
             break
         preview //= 2
-
     raise ValueError(f"{slice_name} minimum whole-item budget is not satisfied")
-
-
 def _evict_last_item(
     *,
     slice_name: SliceName,
@@ -2597,8 +2243,6 @@ def _evict_last_item(
         truncated=True,
         model_content_profile=model_content_profile,
     )
-
-
 def _compile_resolved_context(
     request: ContextCapsuleRequest,
     *,
@@ -2606,8 +2250,6 @@ def _compile_resolved_context(
     _authority: object | None = None,
     model_content_profile: Literal["general", "proactive_decision"] = "general",
 ) -> ContextCapsule:
-    """Compile a deterministic, bounded packet without I/O, inference or randomness."""
-
     request = ContextCapsuleRequest.model_validate(
         request.model_dump(mode="python", warnings="error")
     )
@@ -2645,9 +2287,6 @@ def _compile_resolved_context(
     for slice_name, bound in inputs:
         preferred = frozenset()
         if slice_name == 'world_life' and bound is not None:
-            # Keep an original meaning for a Plan already offered by the
-            # current situation. This is a source join, not a chosen topic;
-            # privacy, whole-item and global budgets still apply below.
             plan_ids = {
                 activity['plan_id']
                 for item in slices['current_situation'].items
@@ -2665,10 +2304,6 @@ def _compile_resolved_context(
         )
         slices[slice_name] = compiled
         truncation_log.extend(entries)
-        # Guard: a required head with resolved values must never compile to an
-        # empty available slice.  _compile_slice either keeps (possibly
-        # model-fitted) items or raises; this catches regressions that skip
-        # that contract.
         if (
             slice_name in _REQUIRED_WHOLE_ITEM_SLICES
             and bound is not None
@@ -2676,7 +2311,6 @@ def _compile_resolved_context(
             and not compiled.items
         ):
             raise ValueError(f"{slice_name} minimum whole-item budget is not satisfied")
-
     relationship_evaluation = _relationship_evaluation_context(request)
     model_content = _context_model_content(request, slices, relationship_evaluation)
     global_omissions: dict[SliceName, int] = {}
@@ -2693,13 +2327,6 @@ def _compile_resolved_context(
         max(0, len(slices["relevant_facts"].items) - stable_relevant_fact_floor),
     )
     relevant_fact_floor = max(2, stable_relevant_fact_floor + dynamic_relevant_fact_floor)
-    # Preserve one unit of the state that gives an otherwise capable reply its
-    # interpersonal continuity.  Treating these like ordinary ranked items
-    # allowed a large capability/budget/advisory envelope to evict the sole
-    # relationship, affect episode, or unfinished thread.  The model would
-    # then have durable state in the ledger but be unable to use it in chat.
-    # Additional items remain rank-evictable, so this is a minimum continuity
-    # floor rather than an unbounded prompt reservation.
     minimum_retained_items: dict[SliceName, int] = {
         "character_core": 1,
         "current_situation": 1,
@@ -2708,23 +2335,10 @@ def _compile_resolved_context(
         "appraisals": 1,
         "affect_episodes": 1,
         "open_threads": 1,
-        # Stable single-slot Facts (name, residence, timezone) must survive
-        # global compaction ahead of episodic circumstances.  The floor is the
-        # resolved stable count, not a host-chosen subset of predicates.
         "relevant_facts": relevant_fact_floor,
-        # A companion with committed autobiographical history must keep at
-        # least one exact, source-bound recent Experience in the model packet.
-        # Otherwise emergency global compaction can make a healthy ledger look
-        # as though she has no recent life at all.
         "recent_experiences": min(4, len(slices["recent_experiences"].items)),
         "world_life": min(6, len(slices["world_life"].items)),
         "active_memory_candidates": 2,
-        # An advisory overlay is the semantic decision matrix explicitly
-        # requested by the current lane.  Keep the whole bounded matrix
-        # together: dropping the thread or boundary coordinate while keeping
-        # only affect would make the model see a distorted interpretation of
-        # the same utterance.  The compiler already caps the slice and the
-        # global envelope remains the final safety bound.
         "advisories": len(slices["advisories"].items),
         "perception_results": 2,
         "media_deliveries": 1,
@@ -2750,14 +2364,8 @@ def _compile_resolved_context(
         if set(json.loads(item.payload_json).get("continuity_reasons", ()))
         & {"current_turn", "pending_interaction", "recent_companion"}
     }
-    # Current attention, an unacknowledged counterpart message, and her own
-    # live tail are not interchangeable with ordinary recency. Acknowledged
-    # history can recede; pinning it kept a four-hour-old reaction current.
     terminal_minimum_items: dict[SliceName, int] = {
         "recent_dialogue": len(required_dialogue_ids),
-        # Preserve one recent self Experience all the way through emergency
-        # compaction. Required head previews may shrink, but accepted history
-        # is not silently replaced by an empty provider view.
         "recent_experiences": 1 if slices["recent_experiences"].items else 0,
         "perception_results": (
             2
@@ -2790,22 +2398,12 @@ def _compile_resolved_context(
             )
         ),
     }
-    # Character-truncation state for the mandatory head slices (final tier).
-    # ``None`` means the head still shows its ordinary whole-item view; a
-    # non-negative number is the current bounded payload preview length.
     head_preview_characters: dict[SliceName, int | None] = {
         "character_core": None,
         "current_situation": None,
     }
     collapse_attempted: set[SliceName] = set()
-
     def _floor_eviction_candidate() -> SliceName | None:
-        """Tier 1: the pre-existing rank eviction above continuity floors.
-
-        Every compilation this tier can satisfy follows the historical
-        eviction order and produces the same capsule.
-        """
-
         candidates = [
             (slice_.items[-1].rank_score_bp, name)
             for name, slice_ in slices.items()
@@ -2814,16 +2412,7 @@ def _compile_resolved_context(
         if candidates:
             return min(candidates, key=lambda item: (item[0], item[1]))[1]
         return None
-
     def _collapse_candidate() -> SliceName | None:
-        """Tier 3: the largest emptied available envelope not yet collapsed.
-
-        An emptied available slice still spends hundreds of characters on its
-        resolver-proof/source envelope.  That envelope carries no content the
-        model could use, so collapsing its view is the cheapest degradation
-        once ordinary eviction has nothing left to remove.
-        """
-
         candidates = [
             (slice_.budget.used_characters, name)
             for name, slice_ in slices.items()
@@ -2834,30 +2423,12 @@ def _compile_resolved_context(
         if not candidates:
             return None
         return max(candidates, key=lambda item: (item[0], item[1]))[1]
-
     def _deep_eviction_candidate() -> SliceName | None:
-        """Tiers 4-6: degrade the protected continuity set itself.
-
-        Tier 4 takes every protected non-head, non-advisory slice down to its
-        bounded semantic floor (normally one; current + pending dialogue may
-        require two). Tier 5 then degrades advisories item-by-item by rank; the
-        per-slice sort keeps a proactive_opportunity or response_expectation
-        advisory at the head, so it is the last advisory standing. Tier 6 allows
-        zero items everywhere except the mandatory heads; a remaining
-        protected advisory is the semantic subject of its lane,
-        so it outlasts every other optional single item.
-        """
-
         candidates = [
             (slice_.items[-1].rank_score_bp, name)
             for name, slice_ in slices.items()
             if name not in {"character_core", "current_situation"}
             and name != "advisories"
-            # Keep stable Fact recall intact while other duplicated continuity
-            # lanes are reduced to one.  Fact and Memory commonly describe the
-            # same authorities; reducing both independently to one made their
-            # identity tie-breaks occasionally retain the same source twice and
-            # omit the other accepted fact.
             and len(slice_.items)
             > (
                 relevant_fact_floor
@@ -2884,7 +2455,6 @@ def _compile_resolved_context(
         if last_candidates:
             return min(last_candidates)[2]
         return None
-
     def _evict(selected_name: SliceName) -> None:
         selected_bound = bounds[selected_name]
         if selected_bound is None:  # pragma: no cover - guarded by available items
@@ -2897,7 +2467,6 @@ def _compile_resolved_context(
             model_content_profile=model_content_profile,
         )
         global_omissions[selected_name] = global_omissions.get(selected_name, 0) + 1
-
     while len(model_content) > active_policy.hard_max_characters:
         selected_name = _floor_eviction_candidate()
         if selected_name is not None:
@@ -2918,21 +2487,12 @@ def _compile_resolved_context(
             _evict(selected_name)
             model_content = _context_model_content(request, slices, relationship_evaluation)
             continue
-        # Tier 7: every optional envelope is gone and only the mandatory
-        # heads remain.  Bound their model views by characters (halving the
-        # payload preview each pass) so the loop provably terminates with a
-        # legal, explicitly truncated capsule instead of raising on this
-        # required prompt-construction path.
         truncatable = [
             (slices[name].budget.used_characters, name)
             for name, preview in head_preview_characters.items()
             if slices[name].items and (preview is None or preview > 0)
         ]
         if not truncatable:
-            # Structural floor: the framing plus minimal slice views alone
-            # exceed the configured budget.  No resolved data can reach this
-            # branch; only a deployment budget below the capsule's fixed
-            # representation cost does.
             raise ValueError(
                 "global Context Capsule budget is below the minimum whole-item budget "
                 "for required envelopes"
@@ -2957,11 +2517,9 @@ def _compile_resolved_context(
         )
         for name, count in sorted(global_omissions.items())
     )
-
     used_by_slice = tuple((name, slices[name].budget.used_characters) for name, _ in inputs)
     slice_content_characters = sum(value for _, value in used_by_slice)
     used_characters = len(model_content)
-
     budget = ContextBudgetAudit(
         hard_max_characters=active_policy.hard_max_characters,
         used_characters=used_characters,
@@ -3020,42 +2578,21 @@ def _compile_resolved_context(
         budget=budget,
         **slices,
     )
-
-
 class TrustedContextCapsuleHandle:
-    """Process-local, non-serializable proof that the compiler issued a Capsule.
-
-    The handle is an architectural capability for a non-hostile composition
-    root.  It is not a sandbox against arbitrary code executing in-process.
-    """
-
     __slots__ = ("__capsule",)
-
     def __init__(self, capsule: ContextCapsule, *, _authority: object | None = None) -> None:
         if _authority is not _COMPILER_AUTHORITY:
             raise ValueError("trusted Context Capsule handles are compiler-issued")
         if capsule.provenance_kind != "trusted_resolver_compiled":
             raise ValueError("trusted handle cannot wrap a test-only Capsule")
         self.__capsule = capsule
-
     @property
     def capsule(self) -> ContextCapsule:
         return self.__capsule
-
     def __reduce__(self) -> object:
         raise TypeError("trusted Context Capsule handles cannot be serialized")
-
-
 class PreparedContextCapsuleHandle:
-    """Opaque one-resolution Context material awaiting an optional advisory overlay.
-
-    The base capsule and the overlay must consume the same typed resolver result.
-    Keeping that result behind a compiler-instance capability removes a second
-    full projection resolution without exposing a caller-mutable Context request.
-    """
-
     __slots__ = ("__capsule", "__issuer", "__query", "__resolved")
-
     def __init__(
         self,
         *,
@@ -3068,26 +2605,16 @@ class PreparedContextCapsuleHandle:
         self.__resolved = resolved
         self.__capsule = capsule
         self.__issuer = issuer
-
     def issued_by(self, issuer: object) -> bool:
         return self.__issuer is issuer
-
     def __reduce__(self) -> object:
         raise TypeError("prepared Context Capsule handles cannot be serialized")
-
-
 @dataclass(frozen=True, slots=True)
 class ContextCompilerPerformanceCounters:
-    """Non-authoritative evidence for exact compiled-capsule reuse."""
-
     compile_calls: int
     cache_hits: int
     cache_misses: int
-
-
 class ContextCapsuleCompiler:
-    """Production seam: resolve internally, then compile the pinned trusted result."""
-
     def __init__(
         self,
         *,
@@ -3107,30 +2634,19 @@ class ContextCapsuleCompiler:
         self._compile_calls = 0
         self._compile_cache_hits = 0
         self._compile_cache_misses = 0
-
     def with_policy(self, policy: ContextCapsuleBudgetPolicy) -> ContextCapsuleCompiler:
-        """Share exact source resolution, with independent presentation budgets.
-
-        The resolver owns its collaborators, scope and cursor validation. Only
-        the untrimmed resolved request is shared; compiled bytes and prepared
-        handle issuers remain local to each compiler.
-        """
         return ContextCapsuleCompiler(resolver=self._resolver, policy=policy)
-
     def prepare_memory_index(self, *, actor_ref: str) -> dict[str, object]:
-        """Prepare the same authorized memory corpus used by ordinary turns."""
         prepare = getattr(self._resolver, "prepare_recall_index", None)
         if not callable(prepare):
             raise TypeError("Context resolver does not support memory index preparation")
         return prepare(actor_ref=actor_ref)
-
     def performance_counters(self) -> ContextCompilerPerformanceCounters:
         return ContextCompilerPerformanceCounters(
             compile_calls=self._compile_calls,
             cache_hits=self._compile_cache_hits,
             cache_misses=self._compile_cache_misses,
         )
-
     def _resolve(
         self, query: ContextCompileQuery
     ) -> tuple[ContextCompileQuery, ContextCapsuleRequest]:
@@ -3172,15 +2688,11 @@ class ContextCapsuleCompiler:
         ):
             raise ValueError("trusted resolver result does not match the compile query")
         return pinned_query, resolved
-
     def compile(self, query: ContextCompileQuery) -> ContextCapsule:
         self._compile_calls += 1
         query_hash = context_query_hash(query)
         cached = self._compiled_context_cache.get(query_hash)
         if cached is not None:
-            # The resolver's exact-head check remains the invalidation gate for
-            # cross-connection writes. Avoid only the repeated deep Pydantic
-            # validation, hash/proof work and model-view serialization.
             pinned_query = ContextCompileQuery.model_validate(
                 query.model_dump(mode="python", warnings="error")
             )
@@ -3204,28 +2716,21 @@ class ContextCapsuleCompiler:
         while len(self._compiled_context_cache) > 16:
             self._compiled_context_cache.pop(next(iter(self._compiled_context_cache)))
         return compiled
-
     def compile_for_deliberation(self, query: ContextCompileQuery) -> TrustedContextCapsuleHandle:
         return self.finalize_prepared(self.prepare_for_deliberation(query))
-
     def compile_for_audit_recovery(self, query: ContextCompileQuery) -> ContextCapsule:
-        """Rebuild historical bytes without issuing a new deliberation handle."""
-
         factory = getattr(self._resolver, "for_audit_recovery", None)
         if not callable(factory):
             raise ValueError("Context resolver cannot reconstruct an audited prefix")
         return ContextCapsuleCompiler(
             resolver=factory(query), policy=self._policy,
         ).compile(query)
-
     def prepare_for_deliberation(
         self,
         query: ContextCompileQuery,
         *,
         relationship_evaluation: bool = False,
     ) -> PreparedContextCapsuleHandle:
-        """Resolve one pinned Context exactly once before optional enrichment."""
-
         pinned_query, resolved = self._resolve(query)
         query_hash = context_query_hash(pinned_query)
         if relationship_evaluation:
@@ -3254,7 +2759,6 @@ class ContextCapsuleCompiler:
             capsule=capsule,
             issuer=self._prepared_issuer,
         )
-
     def _prepared_material(
         self, prepared: PreparedContextCapsuleHandle
     ) -> tuple[ContextCompileQuery, ContextCapsuleRequest, ContextCapsule]:
@@ -3267,29 +2771,17 @@ class ContextCapsuleCompiler:
             object.__getattribute__(prepared, "_PreparedContextCapsuleHandle__resolved"),
             object.__getattribute__(prepared, "_PreparedContextCapsuleHandle__capsule"),
         )
-
     def finalize_prepared(
         self, prepared: PreparedContextCapsuleHandle
     ) -> TrustedContextCapsuleHandle:
-        """Finalize a base prepared result without another resolver read."""
-
         _, _, capsule = self._prepared_material(prepared)
         return TrustedContextCapsuleHandle(capsule, _authority=_COMPILER_AUTHORITY)
-
     def compile_for_relationship_deliberation(
         self, query: ContextCompileQuery
     ) -> TrustedContextCapsuleHandle:
-        """Compile a normal capsule plus the bounded post-appraisal relation view.
-
-        Only the relationship lane requests this overlay.  Other deliberations
-        retain their generic context shape and cannot accidentally depend on a
-        relationship-specific compact projection.
-        """
-
         return self.finalize_prepared(
             self.prepare_for_deliberation(query, relationship_evaluation=True)
         )
-
     def compile_for_deliberation_with_advisories(
         self,
         query: ContextCompileQuery,
@@ -3297,18 +2789,10 @@ class ContextCapsuleCompiler:
         *,
         model_content_profile: Literal["general", "proactive_decision"] = "general",
     ) -> TrustedContextCapsuleHandle:
-        """Compile one trusted capsule with resolver-verified advisory candidates.
-
-        Advisory outputs are intentionally supplied as ordinary data.  The ledger
-        resolver must re-resolve every source reference at the same cursor before
-        they can enter a Context Capsule; this method is not a mutation path.
-        """
-
         prepared = self.prepare_for_deliberation(query)
         return self.compile_prepared_with_advisories(
             prepared, advisories, model_content_profile=model_content_profile
         )
-
     def compile_prepared_with_advisories(
         self,
         prepared: PreparedContextCapsuleHandle,
@@ -3316,8 +2800,6 @@ class ContextCapsuleCompiler:
         *,
         model_content_profile: Literal["general", "proactive_decision"] = "general",
     ) -> TrustedContextCapsuleHandle:
-        """Attach verified advisories to an already resolved pinned Context."""
-
         pinned_query, resolved, base_capsule = self._prepared_material(prepared)
         build_slice = getattr(self._resolver, "resolve_advisory_slice", None)
         if not callable(build_slice):

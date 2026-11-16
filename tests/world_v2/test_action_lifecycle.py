@@ -1,9 +1,6 @@
 from __future__ import annotations
-
 from datetime import UTC, datetime, timedelta
-
 import pytest
-
 from companion_daemon.world_v2 import (
     Action,
     BudgetAccount,
@@ -15,14 +12,10 @@ from companion_daemon.world_v2.errors import IdempotencyConflict, InvalidActionT
 from companion_daemon.world_v2.ledger import WorldLedger
 from companion_daemon.world_v2.schemas import WorldEvent
 from companion_daemon.world_v2.sqlite_ledger import SQLiteWorldLedger
-
-
 NOW = datetime(2026, 7, 14, 12, 0, tzinfo=UTC)
 WORLD_ID = "world-v2-action-test"
 CLAIMED_AT = NOW
 CLAIM_EXPIRES_AT = NOW + timedelta(minutes=1)
-
-
 def claim_payload(
     *,
     owner_id: str = "action-pump:test",
@@ -39,8 +32,6 @@ def claim_payload(
             "expires_at": expires_at.isoformat(),
         },
     }
-
-
 def dispatch_payload(
     *,
     owner_id: str = "action-pump:test",
@@ -53,8 +44,6 @@ def dispatch_payload(
         "attempt_id": attempt_id,
         "started_at": started_at.isoformat(),
     }
-
-
 def action(*, state: str = "authorized") -> Action:
     return Action.model_validate(
         {
@@ -79,8 +68,6 @@ def action(*, state: str = "authorized") -> Action:
             "recovery_policy": "effect_once",
         }
     )
-
-
 def budget_reservation() -> BudgetReservation:
     return BudgetReservation(
         reservation_id="budget-reply-1",
@@ -89,8 +76,6 @@ def budget_reservation() -> BudgetReservation:
         category="chat",
         amount_limit=10_000,
     )
-
-
 def budget_account() -> BudgetAccount:
     return BudgetAccount(
         account_id="budget-account-chat",
@@ -98,8 +83,6 @@ def budget_account() -> BudgetAccount:
         window_id="test-window",
         limit=1_000_000,
     )
-
-
 def reserve_and_authorize(ledger: WorldLedger | SQLiteWorldLedger, *, prefix: str) -> None:
     before = ledger.project()
     ledger.commit(
@@ -123,8 +106,6 @@ def reserve_and_authorize(ledger: WorldLedger | SQLiteWorldLedger, *, prefix: st
         expected_world_revision=before.world_revision,
         expected_deliberation_revision=before.deliberation_revision,
     )
-
-
 def action_event(
     *,
     event_id: str,
@@ -148,8 +129,6 @@ def action_event(
         idempotency_key=event_id,
         payload=payload,
     )
-
-
 def external_result(
     *,
     result_id: str,
@@ -183,8 +162,6 @@ def external_result(
             "raw_payload_hash": raw_payload_hash or f"sha256:{source_event_id}",
         }
     )
-
-
 def dispatch_started_ledger() -> WorldLedger:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     reserve_and_authorize(ledger, prefix="event-action-ready")
@@ -207,19 +184,13 @@ def dispatch_started_ledger() -> WorldLedger:
             expected_deliberation_revision=before.deliberation_revision,
         )
     return ledger
-
-
 def test_authorized_action_is_registered_in_the_authoritative_projection() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     authorized = action()
     reserve_and_authorize(ledger, prefix="event-action-authorized-1")
-
     assert ledger.project().actions == (authorized,)
-
-
 def test_action_cannot_be_authorized_without_its_budget_reservation() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
-
     with pytest.raises(ValueError, match="budget reservation"):
         ledger.commit(
             [
@@ -232,13 +203,10 @@ def test_action_cannot_be_authorized_without_its_budget_reservation() -> None:
             expected_world_revision=0,
             expected_deliberation_revision=0,
         )
-
-
 def test_budget_window_rejects_reservations_beyond_available_capacity() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     account = budget_account().model_copy(update={"limit": 5})
     reservation = budget_reservation().model_copy(update={"amount_limit": 6})
-
     with pytest.raises(ValueError, match="insufficient available capacity"):
         ledger.commit(
             [
@@ -257,14 +225,11 @@ def test_budget_window_rejects_reservations_beyond_available_capacity() -> None:
             expected_deliberation_revision=0,
         )
     assert ledger.project().world_revision == 0
-
-
 def test_two_actions_cannot_share_one_external_effect_identity() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     authorized = action()
     reserve_and_authorize(ledger, prefix="event-action-authorized-1")
     duplicate_effect = authorized.model_copy(update={"action_id": "action-reply-2"})
-
     with pytest.raises(ValueError, match="idempotency_key"):
         ledger.commit(
             [
@@ -278,8 +243,6 @@ def test_two_actions_cannot_share_one_external_effect_identity() -> None:
             expected_deliberation_revision=0,
         )
     assert ledger.project().actions == (authorized,)
-
-
 def test_action_follows_the_frozen_pre_dispatch_lifecycle() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     reserve_and_authorize(ledger, prefix="event-action-lifecycle")
@@ -288,7 +251,6 @@ def test_action_follows_the_frozen_pre_dispatch_lifecycle() -> None:
         ("ActionClaimed", claim_payload()),
         ("ActionDispatchStarted", dispatch_payload()),
     )
-
     for index, (event_type, payload) in enumerate(event_types):
         before = ledger.project()
         ledger.commit(
@@ -302,10 +264,7 @@ def test_action_follows_the_frozen_pre_dispatch_lifecycle() -> None:
             expected_world_revision=before.world_revision,
             expected_deliberation_revision=before.deliberation_revision,
         )
-
     assert ledger.project().actions[0].state == "dispatch_started"
-
-
 def test_action_claim_requires_a_finite_lease_atomically() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     reserve_and_authorize(ledger, prefix="event-action-claim-no-lease")
@@ -322,7 +281,6 @@ def test_action_claim_requires_a_finite_lease_atomically() -> None:
         expected_deliberation_revision=before.deliberation_revision,
     )
     before_claim = ledger.project()
-
     with pytest.raises(ValueError, match="claim_lease"):
         ledger.commit(
             [
@@ -335,10 +293,7 @@ def test_action_claim_requires_a_finite_lease_atomically() -> None:
             expected_world_revision=before_claim.world_revision,
             expected_deliberation_revision=before_claim.deliberation_revision,
         )
-
     assert ledger.project() == before_claim
-
-
 def test_action_claim_acquisition_must_match_its_frozen_event_time() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     reserve_and_authorize(ledger, prefix="event-action-claim-time")
@@ -355,7 +310,6 @@ def test_action_claim_acquisition_must_match_its_frozen_event_time() -> None:
         expected_deliberation_revision=before.deliberation_revision,
     )
     scheduled = ledger.project()
-
     with pytest.raises(ValueError, match="event created_at"):
         ledger.commit(
             [
@@ -368,10 +322,7 @@ def test_action_claim_acquisition_must_match_its_frozen_event_time() -> None:
             expected_world_revision=scheduled.world_revision,
             expected_deliberation_revision=scheduled.deliberation_revision,
         )
-
     assert ledger.project() == scheduled
-
-
 def test_only_the_active_claim_owner_can_begin_dispatch() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     reserve_and_authorize(ledger, prefix="event-action-owner")
@@ -386,7 +337,6 @@ def test_only_the_active_claim_owner_can_begin_dispatch() -> None:
             expected_deliberation_revision=before.deliberation_revision,
         )
     claimed = ledger.project()
-
     with pytest.raises(ValueError, match="active claim lease"):
         ledger.commit(
             [
@@ -400,10 +350,7 @@ def test_only_the_active_claim_owner_can_begin_dispatch() -> None:
             expected_world_revision=claimed.world_revision,
             expected_deliberation_revision=claimed.deliberation_revision,
         )
-
     assert ledger.project() == claimed
-
-
 def test_expired_action_claim_can_be_reclaimed_before_dispatch() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     reserve_and_authorize(ledger, prefix="event-action-reclaim")
@@ -439,13 +386,10 @@ def test_expired_action_claim_can_be_reclaimed_before_dispatch() -> None:
         expected_deliberation_revision=before.deliberation_revision,
     )
     reclaimed = ledger.project().actions[0]
-
     assert reclaimed.state == "claimed"
     assert reclaimed.claim_lease is not None
     assert reclaimed.claim_lease.owner_id == "action-pump:recovery"
     assert reclaimed.claim_lease.attempt_id == "attempt-action-2"
-
-
 def test_action_claim_cannot_be_stolen_before_lease_expiry() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     reserve_and_authorize(ledger, prefix="event-action-premature-reclaim")
@@ -460,7 +404,6 @@ def test_action_claim_cannot_be_stolen_before_lease_expiry() -> None:
             expected_deliberation_revision=before.deliberation_revision,
         )
     claimed = ledger.project()
-
     with pytest.raises(ValueError, match="has not expired"):
         ledger.commit(
             [
@@ -480,10 +423,7 @@ def test_action_claim_cannot_be_stolen_before_lease_expiry() -> None:
             expected_world_revision=claimed.world_revision,
             expected_deliberation_revision=claimed.deliberation_revision,
         )
-
     assert ledger.project() == claimed
-
-
 def test_dispatch_cannot_start_after_the_claim_lease_expires() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     reserve_and_authorize(ledger, prefix="event-action-expired-dispatch")
@@ -498,7 +438,6 @@ def test_dispatch_cannot_start_after_the_claim_lease_expires() -> None:
             expected_deliberation_revision=before.deliberation_revision,
         )
     claimed = ledger.project()
-
     with pytest.raises(ValueError, match="expired"):
         ledger.commit(
             [
@@ -512,10 +451,7 @@ def test_dispatch_cannot_start_after_the_claim_lease_expires() -> None:
             expected_world_revision=claimed.world_revision,
             expected_deliberation_revision=claimed.deliberation_revision,
         )
-
     assert ledger.project() == claimed
-
-
 def test_reclaimed_action_lease_survives_sqlite_restart(tmp_path) -> None:
     path = tmp_path / "world-v2-action-claim.sqlite3"
     ledger = SQLiteWorldLedger(path=path, world_id=WORLD_ID)
@@ -553,21 +489,16 @@ def test_reclaimed_action_lease_survives_sqlite_restart(tmp_path) -> None:
         )
     expected = ledger.project()
     ledger.close()
-
     reopened = SQLiteWorldLedger(path=path, world_id=WORLD_ID)
     recovered = reopened.project().actions[0]
-
     assert reopened.rebuild() == expected
     assert recovered.claim_lease is not None
     assert recovered.claim_lease.owner_id == "action-pump:restarted"
     assert recovered.claim_lease.attempt_id == "attempt-action-restarted"
     reopened.close()
-
-
 def test_illegal_action_transition_is_rejected_without_advancing_the_world() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     reserve_and_authorize(ledger, prefix="event-action-authorized-invalid-transition")
-
     with pytest.raises(InvalidActionTransition):
         ledger.commit(
             [
@@ -580,12 +511,9 @@ def test_illegal_action_transition_is_rejected_without_advancing_the_world() -> 
             expected_world_revision=3,
             expected_deliberation_revision=0,
         )
-
     projection = ledger.project()
     assert projection.world_revision == 3
     assert projection.actions[0].state == "authorized"
-
-
 @pytest.mark.asyncio
 async def test_provider_acceptance_settlement_is_effect_once() -> None:
     ledger = dispatch_started_ledger()
@@ -595,10 +523,8 @@ async def test_provider_acceptance_settlement_is_effect_once() -> None:
         source_event_id="receipt-provider-accepted-1",
         status="provider_accepted",
     )
-
     first = await runtime.settle(receipt)
     duplicate = await runtime.settle(receipt)
-
     assert duplicate == first
     assert first.status == "action_executed"
     projection = ledger.project()
@@ -607,8 +533,6 @@ async def test_provider_acceptance_settlement_is_effect_once() -> None:
     assert len(projection.execution_receipts) == 1
     assert projection.execution_receipts[0].observed_state == "provider_accepted"
     assert projection.budget_settlements == ()
-
-
 @pytest.mark.asyncio
 async def test_delivered_is_effect_once_and_cannot_be_overwritten() -> None:
     ledger = dispatch_started_ledger()
@@ -625,12 +549,10 @@ async def test_delivered_is_effect_once_and_cannot_be_overwritten() -> None:
         source_event_id="receipt-delivered-1",
         status="delivered",
     )
-
     first = await runtime.settle(delivered)
     duplicate = await runtime.settle(delivered)
     assert duplicate == first
     assert ledger.project().actions[0].state == "delivered"
-
     conflict = await runtime.settle(
         external_result(
             result_id="result-failed-after-delivery",
@@ -644,13 +566,10 @@ async def test_delivered_is_effect_once_and_cannot_be_overwritten() -> None:
     assert projection.reconciliations[-1].reason == "terminal_conflict"
     assert projection.execution_receipts[-1].result_id == "result-failed-after-delivery"
     assert projection.pending_external_observations == ()
-
-
 @pytest.mark.asyncio
 async def test_unknown_action_converges_when_later_delivery_confirms_the_same_effect() -> None:
     ledger = dispatch_started_ledger()
     runtime = WorldRuntime(world_id=WORLD_ID, ledger=ledger)
-
     await runtime.settle(
         external_result(
             result_id="result-unknown-1",
@@ -659,7 +578,6 @@ async def test_unknown_action_converges_when_later_delivery_confirms_the_same_ef
         )
     )
     assert ledger.project().actions[0].state == "unknown"
-
     confirmed = await runtime.settle(
         external_result(
             result_id="result-delivered-after-unknown",
@@ -674,13 +592,10 @@ async def test_unknown_action_converges_when_later_delivery_confirms_the_same_ef
     assert projection.budget_settlements[-1].settlement_kind == "reconciliation_adjustment"
     assert [item.cost_delta for item in projection.budget_settlements] == [0, 7]
     assert projection.budget_accounts[-1].spent == 7
-
-
 @pytest.mark.asyncio
 async def test_terminal_provider_failure_can_settle_from_dispatch_started() -> None:
     ledger = dispatch_started_ledger()
     runtime = WorldRuntime(world_id=WORLD_ID, ledger=ledger)
-
     await runtime.settle(
         external_result(
             result_id="result-immediate-failure",
@@ -688,16 +603,12 @@ async def test_terminal_provider_failure_can_settle_from_dispatch_started() -> N
             status="failed",
         )
     )
-
     assert ledger.project().actions[0].state == "failed"
     assert ledger.project().budget_settlements[-1].state == "settled"
-
-
 @pytest.mark.asyncio
 async def test_real_external_cost_above_reservation_is_still_recorded() -> None:
     ledger = dispatch_started_ledger()
     runtime = WorldRuntime(world_id=WORLD_ID, ledger=ledger)
-
     await runtime.settle(
         external_result(
             result_id="result-cost-overrun",
@@ -706,17 +617,13 @@ async def test_real_external_cost_above_reservation_is_still_recorded() -> None:
             cost_actual=12_000,
         )
     )
-
     projection = ledger.project()
     assert projection.budget_reservations[-1].settled_cost == 12_000
     assert projection.budget_accounts[-1].spent == 12_000
-
-
 @pytest.mark.asyncio
 async def test_unknown_action_receipt_is_recorded_for_reconciliation() -> None:
     ledger = dispatch_started_ledger()
     runtime = WorldRuntime(world_id=WORLD_ID, ledger=ledger)
-
     outcome = await runtime.settle(
         external_result(
             result_id="result-unknown-action",
@@ -725,13 +632,10 @@ async def test_unknown_action_receipt_is_recorded_for_reconciliation() -> None:
             action_id="action-that-does-not-exist",
         )
     )
-
     assert outcome.status == "deferred"
     projection = ledger.project()
     assert projection.pending_external_observations == ()
     assert projection.reconciliations[-1].reason == "unknown_action"
-
-
 @pytest.mark.asyncio
 async def test_terminal_settlement_atomically_records_receipt_budget_and_completion() -> None:
     ledger = dispatch_started_ledger()
@@ -741,10 +645,8 @@ async def test_terminal_settlement_atomically_records_receipt_budget_and_complet
         source_event_id="receipt-delivered-atomic",
         status="delivered",
     )
-
     outcome = await runtime.settle(result)
     projection = ledger.project()
-
     assert outcome.status == "action_executed"
     assert projection.actions[0].state == "delivered"
     assert projection.execution_receipts[-1].result_id == result.result_id
@@ -754,8 +656,6 @@ async def test_terminal_settlement_atomically_records_receipt_budget_and_complet
     assert projection.trigger_processes[-1].state == "terminal"
     assert projection.trigger_processes[-1].runtime_outcome_ref == outcome.outcome_id
     assert projection.pending_external_observations == ()
-
-
 @pytest.mark.asyncio
 async def test_atomic_settlement_survives_sqlite_restart(tmp_path) -> None:
     path = tmp_path / "world-v2-settlement.sqlite3"
@@ -785,19 +685,15 @@ async def test_atomic_settlement_survives_sqlite_restart(tmp_path) -> None:
         source_event_id="receipt-sqlite-delivered",
         status="delivered",
     )
-
     first = await runtime.settle(result)
     ledger.close()
     reopened = SQLiteWorldLedger(path=path, world_id=WORLD_ID)
     retried = await WorldRuntime(world_id=WORLD_ID, ledger=reopened).settle(result)
-
     assert retried == first
     assert reopened.rebuild() == reopened.project()
     assert reopened.project().actions[0].state == "delivered"
     assert reopened.project().budget_settlements[-1].result_id == result.result_id
     reopened.close()
-
-
 @pytest.mark.asyncio
 async def test_provider_event_identity_cannot_be_reused_with_different_content() -> None:
     ledger = dispatch_started_ledger()
@@ -815,15 +711,11 @@ async def test_provider_event_identity_cannot_be_reused_with_different_content()
             "raw_payload_hash": "sha256:different-provider-payload",
         }
     )
-
     with pytest.raises(IdempotencyConflict):
         await runtime.settle(conflicting)
-
     projection = ledger.project()
     assert projection.actions[0].state == "provider_accepted"
     assert len(projection.execution_receipts) == 1
-
-
 @pytest.mark.asyncio
 async def test_provider_ref_reuse_under_a_new_source_event_enters_reconciliation() -> None:
     ledger = dispatch_started_ledger()
@@ -837,7 +729,6 @@ async def test_provider_ref_reuse_under_a_new_source_event_enters_reconciliation
             status="provider_accepted",
         )
     )
-
     outcome = await runtime.settle(
         external_result(
             result_id="result-provider-ref-second",
@@ -847,12 +738,9 @@ async def test_provider_ref_reuse_under_a_new_source_event_enters_reconciliation
             status="delivered",
         )
     )
-
     assert outcome.status == "deferred"
     assert ledger.project().actions[0].state == "provider_accepted"
     assert ledger.project().reconciliations[-1].reason == "identity_mismatch"
-
-
 @pytest.mark.asyncio
 async def test_result_id_reuse_under_a_different_provider_event_is_reconciled() -> None:
     ledger = dispatch_started_ledger()
@@ -864,7 +752,6 @@ async def test_result_id_reuse_under_a_different_provider_event_is_reconciled() 
             status="provider_accepted",
         )
     )
-
     outcome = await runtime.settle(
         external_result(
             result_id="reused-result-id",
@@ -872,12 +759,9 @@ async def test_result_id_reuse_under_a_different_provider_event_is_reconciled() 
             status="delivered",
         )
     )
-
     assert outcome.status == "deferred"
     assert ledger.project().pending_external_observations == ()
     assert ledger.project().reconciliations[-1].reason == "identity_mismatch"
-
-
 @pytest.mark.asyncio
 async def test_terminal_result_id_collision_does_not_leave_a_pending_inbox() -> None:
     ledger = dispatch_started_ledger()
@@ -890,7 +774,6 @@ async def test_terminal_result_id_collision_does_not_leave_a_pending_inbox() -> 
             cost_actual=3,
         )
     )
-
     outcome = await runtime.settle(
         external_result(
             result_id="terminal-reused-result-id",
@@ -899,14 +782,11 @@ async def test_terminal_result_id_collision_does_not_leave_a_pending_inbox() -> 
             cost_actual=5,
         )
     )
-
     assert outcome.status == "deferred"
     projection = ledger.project()
     assert projection.pending_external_observations == ()
     assert projection.reconciliations[-1].reason == "identity_mismatch"
     assert projection.budget_settlements[-1].cost_delta == 2
-
-
 @pytest.mark.asyncio
 async def test_same_provider_receipt_triple_under_new_source_event_has_no_second_effect() -> None:
     ledger = dispatch_started_ledger()
@@ -921,7 +801,6 @@ async def test_same_provider_receipt_triple_under_new_source_event_has_no_second
     )
     await runtime.settle(first)
     before = ledger.project()
-
     duplicate = external_result(
         result_id="result-provider-duplicate",
         source_event_id="adapter-event-duplicate",
@@ -932,7 +811,6 @@ async def test_same_provider_receipt_triple_under_new_source_event_has_no_second
     )
     outcome = await runtime.settle(duplicate)
     after = ledger.project()
-
     assert outcome.status == "observed_only"
     assert after.actions[0].state == "delivered"
     assert len(after.execution_receipts) == len(before.execution_receipts)

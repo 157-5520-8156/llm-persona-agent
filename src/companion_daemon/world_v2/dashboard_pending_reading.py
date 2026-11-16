@@ -1,15 +1,10 @@
-"""Recover only the exact accepted Thread author's description for the owner."""
 import json
-
 from .proposal_envelope import DecisionProposal, validate_proposal_envelope
 from .thread_events import ThreadChangedPayload
 from .schemas import ThreadProposalProjection
-
-
 def read_thread_reason(*, ledger, projection, thread):
     if thread.values.privacy_class == 'withhold' or thread not in projection.threads:
         return None
-
     def read(ref, kind=None):
         found = ledger.lookup_event_commit(ref)
         if found is None:
@@ -22,7 +17,6 @@ def read_thread_reason(*, ledger, projection, thread):
             or commit.ledger_sequence > projection.ledger_sequence):
             raise ValueError('pending-item source is outside its pin')
         return event
-
     try:
         changed = read(thread.origin.accepted_event_ref)
         if changed.event_type not in {'ThreadOpened', 'ThreadUpdated', 'ThreadResolved', 'ThreadCancelled', 'ThreadSuperseded', 'ThreadCompensated'}:

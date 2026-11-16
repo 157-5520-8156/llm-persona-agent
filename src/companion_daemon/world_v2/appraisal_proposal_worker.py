@@ -1,36 +1,16 @@
-"""One background work unit for a persisted generic Appraisal decision.
-
-Scheduling is intentionally outside this module.  A scheduler only needs to
-persist or retry ``(world_id, cursor, proposal_id)`` and call ``process``; the
-worker owns the compile/accept ordering and never has a reply-generation port.
-"""
-
 from __future__ import annotations
-
 from typing import Literal
-
 from .appraisal_acceptance_runtime import AppraisalAcceptanceRuntime
 from .appraisal_proposal_compiler import AppraisalProposalCompiler
 from .schema_core import FrozenModel
 from .schemas import CommitResult, ProjectionCursor
-
-
 class AppraisalProposalWorkResult(FrozenModel):
     status: Literal["no_change", "accepted"]
     source_proposal_id: str
     typed_proposal_id: str | None = None
     compile_commit: CommitResult | None = None
     acceptance_commit: CommitResult | None = None
-
-
 class AppraisalProposalWorker:
-    """Compile then accept one generic decision without exposing intermediate authority.
-
-    A caller cannot substitute a typed proposal, event sequence, or timestamp:
-    the compiler derives the candidate from an audited cursor and the existing
-    acceptance runtime derives all accepted events from its opaque handle.
-    """
-
     def __init__(
         self,
         *,
@@ -47,13 +27,9 @@ class AppraisalProposalWorker:
         self._acceptance = acceptance
         self._actor = actor
         self._source = source
-
     @property
     def ledger(self):
-        """The ledger this worker may compile and accept against."""
-
         return self._compiler.ledger
-
     def process(
         self, *, world_id: str, cursor: ProjectionCursor, proposal_id: str
     ) -> AppraisalProposalWorkResult:
@@ -66,7 +42,6 @@ class AppraisalProposalWorker:
             compiled=compiled,
             fallback_cursor=cursor,
         )
-
     def process_rebased(
         self,
         *,
@@ -85,7 +60,6 @@ class AppraisalProposalWorker:
             compiled=compiled,
             fallback_cursor=current_cursor,
         )
-
     def _accept_compiled(
         self,
         *,
@@ -121,6 +95,4 @@ class AppraisalProposalWorker:
             compile_commit=compiled.commit,
             acceptance_commit=accepted,
         )
-
-
 __all__ = ["AppraisalProposalWorker", "AppraisalProposalWorkResult"]

@@ -1,55 +1,31 @@
-"""Read two authors' exact material without turning a reading into a World fact.
-
-The accepted Experience/descriptor grants access to the composite. The selected
-World candidate supplies only its settled environment and bound attempt result;
-the character's response remains a private interpretation, including explicit
-null. Text clipping is a presentation budget, never a new semantic judgement.
-"""
-
 from __future__ import annotations
-
 from .world_consequence_contract import WORLD_CONSEQUENCE_CONTRACTS
 from functools import lru_cache
-
 import json
 from typing import Literal
-
 from pydantic import Field
-
 from .schema_core import FrozenModel
 from .lived_story import LivedStoryNavigation
 from .projection_lookup import lookup_first
 from .life_content_store import life_content_payload_hash
 from .world_consequence_contract import WorldConsequenceExecutionBinding, WorldConsequenceV2
-
-
 _PRIVACY = {"public": 0, "shareable": 1, "personal": 2, "private": 3, "withhold": 4}
-
-
 class WorldEnvironmentExcerpt(FrozenModel):
     text: str = Field(min_length=1)
     truncated: bool = False
     epistemic_scope: Literal["settled_world_environment", "candidate_world_environment"] = "settled_world_environment"
-
-
 class AuthorizedAttemptExcerpt(FrozenModel):
     text: str = Field(min_length=1)
     truncated: bool = False
     execution_binding: WorldConsequenceExecutionBinding
     epistemic_scope: Literal["settled_result_of_bound_attempt", "candidate_result_of_bound_attempt"] = "settled_result_of_bound_attempt"
-
-
 class WorldConsequenceReading(FrozenModel):
     contract: Literal["world-consequence.2", "world-consequence.3"] = "world-consequence.2"
     environment: WorldEnvironmentExcerpt
-    # Reader-internal association metadata; only corpus-filtered opaque links
-    # may leave through Recall. Raw historical refs never reach model JSON.
     story_navigation: LivedStoryNavigation | None = Field(default=None, exclude=True)
     authorized_attempt_result: AuthorizedAttemptExcerpt | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
-
-
 class CharacterResponseReading(FrozenModel):
     source_event_ref: str = Field(min_length=1)
     actor_ref: str = Field(min_length=1)
@@ -58,14 +34,11 @@ class CharacterResponseReading(FrozenModel):
     epistemic_scope: Literal["private_interpretation_not_world_fact"] = (
         "private_interpretation_not_world_fact"
     )
-
-
 class LifeContentReading(FrozenModel):
     world_consequence: WorldConsequenceReading
     character_response: CharacterResponseReading | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
-
     def text_characters(self) -> int:
         result = len(self.world_consequence.environment.text)
         if self.world_consequence.authorized_attempt_result is not None:
@@ -73,7 +46,6 @@ class LifeContentReading(FrozenModel):
         if self.character_response is not None:
             result += len(self.character_response.response_text or "")
         return result
-
     @property
     def truncated(self) -> bool:
         return any((
@@ -82,7 +54,6 @@ class LifeContentReading(FrozenModel):
             and self.world_consequence.authorized_attempt_result.truncated,
             self.character_response is not None and self.character_response.truncated,
         ))
-
     def bounded(self, max_characters: int | None) -> LifeContentReading:
         if max_characters is None or self.text_characters() <= max_characters:
             return self
@@ -96,8 +67,6 @@ class LifeContentReading(FrozenModel):
             raise ValueError("life reading budget cannot expose both authors")
         remaining = max_characters
         bounded = []
-        # Every nonempty field gets a share. A long environment must not hide
-        # that a distinct character response exists, or vice versa.
         for ordinal, item in enumerate(fields):
             key = "response_text" if isinstance(item, CharacterResponseReading) else "text"
             original = getattr(item, key)
@@ -118,21 +87,12 @@ class LifeContentReading(FrozenModel):
             ),
             character_response=response,
         )
-
-
 def _bare_sha256(value: str) -> str:
     return value.removeprefix("sha256:")
-
-
 def selected_world_consequence(
     *, store, projection, occurrence, actor_ref: str, viewer_privacy_ceiling: str,
     user_channel_limited_content_refs: frozenset[str] = frozenset(),
 ) -> WorldConsequenceV2:
-    """Resolve only the accepted selected descriptor, never an arbitrary ref.
-
-    Callers separately enforce their published descriptor/Experience and viewer
-    gates. This helper cannot itself publish a candidate or grant read access.
-    """
     source = lookup_first(projection.committed_world_event_refs, "event_id", occurrence.settlement_event_ref)
     if source is None or (
         source.event_type != "WorldOccurrenceSettled"
@@ -177,8 +137,6 @@ def selected_world_consequence(
     from .world_consequence_contract import validate_consequence_descriptor
     validate_consequence_descriptor(consequence, candidate)
     return consequence
-
-
 @lru_cache(maxsize=4096)
 def parse_world_consequence_content(text: str) -> WorldConsequenceV2:
     consequence = WorldConsequenceV2.model_validate_json(text)
@@ -189,8 +147,6 @@ def parse_world_consequence_content(text: str) -> WorldConsequenceV2:
     if canonical != text:
         raise ValueError("world consequence body is not the canonical accepted carrier")
     return consequence
-
-
 def world_consequence_reading(
     consequence: WorldConsequenceV2, *, settled: bool = True,
 ) -> WorldConsequenceReading:
@@ -210,14 +166,11 @@ def world_consequence_reading(
             if attempt is not None else None
         ),
     )
-
-
 def read_character_life_experience_content(
     *, store, projection, experience, actor_ref: str, viewer_privacy_ceiling: str,
     max_characters: int | None = None,
     user_channel_limited_content_refs: frozenset[str] = frozenset(),
 ) -> LifeContentReading:
-    """Read the exact .2 composite; failure never falls back to raw summary JSON."""
     from .context_read_scope import memoized_context_read
     material = memoized_context_read(
         store=store, projection=projection, kind="life_experience_material", owners=(experience,),
@@ -229,15 +182,12 @@ def read_character_life_experience_content(
         ),
     )
     return material.bounded(max_characters)
-
-
 def _read_character_life_experience_material(
     *, store, projection, experience, actor_ref, viewer_privacy_ceiling,
     user_channel_limited_content_refs,
 ):
     from .character_life_experience_contract import validate_character_life_experience_summary
     from .character_life_experience_runtime import validate_character_life_experience_binding
-
     if (
         experience.authority_contract_version != "experience.2"
         or actor_ref not in experience.values.participant_refs

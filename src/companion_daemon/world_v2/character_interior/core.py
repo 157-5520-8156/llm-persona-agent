@@ -1,12 +1,4 @@
-"""Unified Character Interior orchestration.
-
-This module owns one cursor-pinned private interpretation and one stable inner
-turn identity.  It never writes an independent state store and never converts a
-provider failure into a character choice.
-"""
-
 from __future__ import annotations
-
 import asyncio
 from collections import Counter, OrderedDict, deque
 from datetime import UTC, datetime
@@ -20,9 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 from typing import Mapping
-
 from pydantic import ValidationError
-
 from ..occasion import (
     OccasionAlreadyConsidered,
     OccasionConsiderGate,
@@ -66,8 +56,6 @@ from .turn_store import (
     _TurnCoordinationRecord,
     _TurnCoordinationRequest,
 )
-
-
 _CACHE_LIMIT = 128
 _REJECTED_ROLE_RAW_EXCERPT_CHARS = 800
 _FAILURE_DETAIL_CHARS = 2_000
@@ -75,16 +63,11 @@ _SECRET_FRAGMENT_RE = re.compile(r"(?i)(bearer\s+)\S+|(sk-[A-Za-z0-9_-]{8,})")
 logger = logging.getLogger(__name__)
 _NON_RETRYABLE_ROLE_ERRORS = frozenset(
     {
-        # These describe a host/provider capability or wiring defect.  Asking
-        # the character model to correct them cannot change the unavailable
-        # capability and would erase the useful terminal failure code.
         "required_tool_choice_unsupported",
         "capability_manifest_required",
         "role_rejected_candidate_unavailable",
     }
 )
-
-
 def _digest(value: object) -> str:
     material = json.dumps(
         canonicalize_json_value(value),
@@ -94,14 +77,10 @@ def _digest(value: object) -> str:
         allow_nan=False,
     ).encode("utf-8")
     return hashlib.sha256(material).hexdigest()
-
-
 async def _resolve(value: object) -> object:
     if inspect.isawaitable(value):
         return await value
     return value
-
-
 def _turn_cache_key(subject: InteriorStimulus | InteriorOpportunity) -> str:
     capability = subject.capability_manifest
     subject_kind = "stimulus" if isinstance(subject, InteriorStimulus) else "opportunity"
@@ -133,8 +112,6 @@ def _turn_cache_key(subject: InteriorStimulus | InteriorOpportunity) -> str:
         }
     )
     return f"character-inner-turn-subject:sha256:{digest}"
-
-
 def _faculty_identity(faculty: object) -> dict[str, object]:
     supplied = getattr(faculty, "author_identity", None)
     if callable(supplied):
@@ -146,8 +123,6 @@ def _faculty_identity(faculty: object) -> dict[str, object]:
         "version": str(getattr(faculty, "VERSION", getattr(faculty, "version", "unversioned"))),
         "implementation": f"{type(faculty).__module__}.{type(faculty).__qualname__}",
     }
-
-
 def _inner_turn_id(
     subject: InteriorStimulus | InteriorOpportunity,
     *,
@@ -181,17 +156,7 @@ def _inner_turn_id(
         }
     )
     return f"character-inner-turn:sha256:{digest}"
-
-
 def _snapshot_cache_key(subject: InteriorStimulus | InteriorOpportunity) -> str:
-    """Identity of one deterministic canonical projection, before Recall.
-
-    Opportunity/stimulus identity is intentionally absent: two private turns
-    may share one exact actor/cursor/scope projection while retaining distinct
-    author identities.  Trigger and capability scope remain present because
-    they can change the verified Capsule material or its redaction.
-    """
-
     capability = subject.capability_manifest
     return "character-inner-snapshot-key:sha256:" + _digest(
         {
@@ -207,8 +172,6 @@ def _snapshot_cache_key(subject: InteriorStimulus | InteriorOpportunity) -> str:
             "capability": (capability.model_dump(mode="json") if capability is not None else None),
         }
     )
-
-
 class _InteriorTechnicalError(RuntimeError):
     def __init__(
         self,
@@ -221,15 +184,11 @@ class _InteriorTechnicalError(RuntimeError):
         self.code = code
         self.snapshot = snapshot
         self.role_failure_evidence = role_failure_evidence
-
-
 def _redact_secret_fragments(text: str) -> str:
     return _SECRET_FRAGMENT_RE.sub(
         lambda match: f"{match.group(1)}[redacted]" if match.group(1) else "[redacted]",
         text,
     )
-
-
 def _http_status_code(exc: BaseException) -> int | None:
     response = getattr(exc, "response", None)
     status = getattr(response, "status_code", None)
@@ -242,8 +201,6 @@ def _http_status_code(exc: BaseException) -> int | None:
     if 100 <= value <= 599:
         return value
     return None
-
-
 def _sanitized_exception_detail(exc: BaseException) -> str:
     parts = [f"{type(exc).__name__}: {exc}"]
     response = getattr(exc, "response", None)
@@ -262,8 +219,6 @@ def _sanitized_exception_detail(exc: BaseException) -> str:
     if len(text) > _FAILURE_DETAIL_CHARS:
         return text[:_FAILURE_DETAIL_CHARS]
     return text or type(exc).__name__
-
-
 def _role_faculty_error_from_exception(
     exc: BaseException,
     *,
@@ -271,12 +226,7 @@ def _role_faculty_error_from_exception(
     faculty: object,
 ) -> _InteriorTechnicalError:
     from ..model_usage_budget import BackgroundSpendCapDenied, ModelUsageAdmissionError
-
     status = _http_status_code(exc)
-    # Programming errors in our own path are not "faculty unavailable". Keep
-    # them on the shared role_faculty_unavailable code (closed vocabulary) but
-    # surface the exception type in failure_detail so ops and retry policy can
-    # tell a mid-deploy NameError from a missing provider.
     code = (
         exc.reason
         if isinstance(exc, BackgroundSpendCapDenied)
@@ -306,8 +256,6 @@ def _role_faculty_error_from_exception(
             failure_detail=_sanitized_exception_detail(exc),
         ),
     )
-
-
 def _unprefixed_sha256(value: str | None) -> str | None:
     if not isinstance(value, str) or not value:
         return None
@@ -315,16 +263,12 @@ def _unprefixed_sha256(value: str | None) -> str | None:
     if len(digest) != 64 or any(item not in "0123456789abcdef" for item in digest):
         return None
     return digest
-
-
 def _rejected_raw_excerpt(raw: str | None) -> str | None:
     if not isinstance(raw, str) or not raw:
         return None
     if len(raw) <= _REJECTED_ROLE_RAW_EXCERPT_CHARS:
         return raw
     return raw[:_REJECTED_ROLE_RAW_EXCERPT_CHARS]
-
-
 def _role_contract_error_evidence(
     exc: _RoleResultContractError,
     *,
@@ -363,17 +307,8 @@ def _role_contract_error_evidence(
         rejected_raw_hash=response_hash,
         rejected_raw_excerpt=excerpt,
     )
-
-
 @dataclass(frozen=True, slots=True)
 class _RoleFacultyTechnicalEvidence:
-    """Provider evidence crossing the frozen Faculty seam.
-
-    Identity and usage stay prompt-free. A truncated rejected role payload is
-    retained so a technical failure can still show the original wire code and
-    the words that were refused.
-    """
-
     failure_code: str
     model_call_id: str | None = None
     request_hash: str | None = None
@@ -387,13 +322,8 @@ class _RoleFacultyTechnicalEvidence:
     failure_detail: str | None = None
     rejected_raw_hash: str | None = None
     rejected_raw_excerpt: str | None = None
-
-
 class _RoleFacultyTechnicalFailure(RuntimeError):
-    """Sanitized technical category crossing one installed Faculty port."""
-
     __slots__ = ("evidence", "failure_code")
-
     def __init__(
         self,
         failure_code: str,
@@ -428,8 +358,6 @@ class _RoleFacultyTechnicalFailure(RuntimeError):
             rejected_raw_hash=rejected_raw_hash,
             rejected_raw_excerpt=rejected_raw_excerpt,
         )
-
-
 @dataclass
 class _TurnCacheEntry:
     snapshot: InnerLifeSnapshot | None = None
@@ -440,12 +368,8 @@ class _TurnCacheEntry:
     presented_prefetch_traces: list[PrefetchPresentationAudit] | None = None
     transition: InnerTransition | None = None
     decision: InnerDecision | None = None
-
-
 @dataclass(frozen=True, slots=True)
 class _RecallTurnCheckpoint:
-    """Durable progress after one completed external result in a Recall turn."""
-
     stage: str
     initial_result: _InteriorRoleResult
     initial_snapshot: InnerLifeSnapshot
@@ -453,8 +377,6 @@ class _RecallTurnCheckpoint:
     correction_attempted: bool
     presented_prefetch_traces: tuple[PrefetchPresentationAudit, ...]
     source_reference_contract: str | None = None
-
-
 def _coordination_request(
     subject: InteriorStimulus | InteriorOpportunity,
     *,
@@ -498,8 +420,6 @@ def _coordination_request(
             capability.model_dump(mode="json") if capability is not None else None
         ),
     )
-
-
 def _prepared_turn_json(
     *,
     result: _InteriorRoleResult,
@@ -512,7 +432,6 @@ def _prepared_turn_json(
         PREPARED_CONTRACT,
         _validated_initial_snapshot,
     )
-
     if snapshot.life_source_origin is not None and result.life_source_view is None:
         raise _InteriorTechnicalError("life_source_preparation_missing", snapshot=snapshot)
     if result.life_source_view is not None:
@@ -535,17 +454,11 @@ def _prepared_turn_json(
             payload, result=result, snapshot=snapshot, private=private_self_lineage
         )
     return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
 def _durable_snapshot_value(snapshot: InnerLifeSnapshot) -> dict[str, object]:
-    """Retain recovery-only trusted traces excluded from ordinary model dumps."""
-
     value = snapshot.model_dump(mode="json")
     value["recall_trace_json"] = snapshot.recall_trace_json
     value["prefetch_trace_json"] = snapshot.prefetch_trace_json
     return value
-
-
 def _recall_turn_json(
     *,
     stage: str,
@@ -578,8 +491,6 @@ def _recall_turn_json(
         sort_keys=True,
         separators=(",", ":"),
     )
-
-
 def _restore_prepared_turn(
     raw: str,
     *,
@@ -619,13 +530,10 @@ def _restore_prepared_turn(
             for item in payload.get("presented_prefetch_traces", ())
         )
         from .inbound_output_record import _validated_initial_snapshot
-
         _validated_initial_snapshot(payload, result=result, snapshot=snapshot, private=lineage)
         return result, snapshot, lineage, traces
     except (KeyError, TypeError, ValueError, ValidationError, json.JSONDecodeError) as exc:
         raise _InteriorTechnicalError("invalid_durable_turn_checkpoint") from exc
-
-
 def _restore_recall_turn(raw: str) -> _RecallTurnCheckpoint:
     try:
         payload = json.loads(raw)
@@ -675,8 +583,6 @@ def _restore_recall_turn(raw: str) -> _RecallTurnCheckpoint:
         )
     except (KeyError, TypeError, ValueError, ValidationError, json.JSONDecodeError) as exc:
         raise _InteriorTechnicalError("invalid_durable_turn_checkpoint") from exc
-
-
 def _checkpoint_contract(raw: str) -> str:
     try:
         value = json.loads(raw)
@@ -691,11 +597,7 @@ def _checkpoint_contract(raw: str) -> str:
     }:
         raise _InteriorTechnicalError("invalid_durable_turn_checkpoint")
     return str(contract)
-
-
 class CharacterInterior:
-    """Deep module for private experience, choice, and source-bound projection."""
-
     def __init__(
         self,
         *,
@@ -751,8 +653,6 @@ class CharacterInterior:
         self._snapshot_cache: OrderedDict[str, InnerLifeSnapshot] = OrderedDict()
         self._snapshot_locks: dict[str, asyncio.Lock] = {}
         self._role_failure_evidence: OrderedDict[str, _RoleFacultyTechnicalEvidence] = OrderedDict()
-        # Only a completed consider with this exact same-pin acquire may read
-        # a durable inbound body. This is not a source-wide ingress retry gate.
         self._inbound_output_requests: OrderedDict[str, _TurnCoordinationRequest] = OrderedDict()
         self._background_driver: object | None = None
         self._metrics: Counter[str] = Counter()
@@ -761,21 +661,16 @@ class CharacterInterior:
         self._last_snapshot_faculty_state: dict[str, dict[str, object]] = {}
         self._last_terminal_status: str | None = None
         self._last_failure_code: str | None = None
-
     def _install_recall_port(self, recall: object) -> None:
-        """Late-bind the ledger-backed Recall sidecar exactly once."""
-
         if self._recall is not None:
             raise RuntimeError("CharacterInterior recall port is already installed")
         if not callable(getattr(recall, "recall", None)):
             raise TypeError("CharacterInterior recall port must provide recall")
         self._recall = recall
-
     def _install_occasion_gate(self, gate: OccasionConsiderGate) -> None:
         if not isinstance(gate, OccasionConsiderGate):
             raise TypeError("CharacterInterior occasion gate is invalid")
         self._occasion_gate = gate
-
     def _resolved_occasion(
         self, opportunity: InteriorOpportunity
     ) -> OccasionIdentity | None:
@@ -788,15 +683,8 @@ class CharacterInterior:
             kind=kind,
             source_event_ref=opportunity.trigger_ref,
             created_at=opportunity.logical_time,
-            # Callers that genuinely want several triggers to collapse into one
-            # Occasion mint it themselves above.  Without that explicit intent
-            # the only safe merge key is the same identity that decides whether
-            # this is a distinct inner turn: an opportunity_ref alone would let
-            # a changed source closure or a later cadence epoch silently spend
-            # an earlier Occasion and skip her consider entirely.
             merge_key=_turn_cache_key(opportunity),
         )
-
     def _admit_consider_occasion(
         self,
         opportunity: InteriorOpportunity,
@@ -817,17 +705,13 @@ class CharacterInterior:
                 "occasion_already_considered",
                 snapshot=snapshot,
             ) from exc
-
     def _mark_consider_occasion(self, opportunity: InteriorOpportunity) -> None:
         occasion = self._resolved_occasion(opportunity)
         spent_id = (
             occasion.occasion_id if occasion is not None else opportunity.opportunity_ref
         )
         self._occasion_gate.mark_spent(spent_id)
-
     def _install_background_driver(self, driver: object) -> None:
-        """Install the sole scheduler bridge without exposing its authors."""
-
         if self._background_driver is not None:
             raise RuntimeError("CharacterInterior background driver is already installed")
         required = (
@@ -840,17 +724,14 @@ class CharacterInterior:
         if any(not callable(getattr(driver, name, None)) for name in required):
             raise TypeError("CharacterInterior background driver is incomplete")
         self._background_driver = driver
-
     def _is_bound_to(self, ledger: object) -> bool:
         driver = self._background_driver
         return bool(driver is not None and getattr(driver, "is_bound_to")(ledger))
-
     def _turn_now(self) -> datetime:
         value = self._turn_clock() if self._turn_clock is not None else datetime.now(UTC)
         if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
             raise _InteriorTechnicalError("turn_store_clock_invalid")
         return value
-
     def _acquire_turn(
         self,
         *,
@@ -876,7 +757,6 @@ class CharacterInterior:
         if acquisition.status == "owned_elsewhere":
             raise _InteriorTechnicalError("turn_owned_elsewhere", snapshot=snapshot)
         return request, acquisition.record
-
     def _checkpoint_turn(
         self,
         *,
@@ -889,10 +769,7 @@ class CharacterInterior:
         if durable is None or self._turn_store is None:
             return durable[1] if durable is not None else None
         request, record = durable
-        # Preserve the original checkpoint, not a later Context reconstruction.
-        # Only inbound output .2 needs this new carrier; other purposes retain .1.
         from .inbound_output_record import DECISION_CONTRACT
-
         initial_snapshot = None
         if (
             request.purpose == "inbound_turn"
@@ -933,7 +810,6 @@ class CharacterInterior:
             )
         except Exception as exc:
             raise _InteriorTechnicalError("turn_checkpoint_failed", snapshot=snapshot) from exc
-
     def _checkpoint_recall_turn(
         self,
         *,
@@ -944,8 +820,6 @@ class CharacterInterior:
         current_snapshot: InnerLifeSnapshot,
         entry: _TurnCacheEntry,
     ) -> tuple[_TurnCoordinationRequest, _TurnCoordinationRecord] | None:
-        """CAS one completed Recall-stage external result into the sidecar."""
-
         if durable is None or self._turn_store is None:
             return durable
         request, record = durable
@@ -973,7 +847,6 @@ class CharacterInterior:
                 snapshot=current_snapshot,
             ) from exc
         return request, checkpointed
-
     def _complete_turn(
         self,
         *,
@@ -1001,20 +874,10 @@ class CharacterInterior:
             )
         except Exception as exc:
             raise _InteriorTechnicalError("turn_completion_failed") from exc
-
     def _release_turn(
         self,
         durable: tuple[_TurnCoordinationRequest, _TurnCoordinationRecord] | None,
     ) -> None:
-        """Drop an unfinished claim so a later retry can reacquire this turn.
-
-        Technical failures are not character decisions. Completing them as a
-        terminal sidecar result would freeze the same inner-turn identity and
-        block replay/retry. Uncheckpointed rows are deleted; checkpointed
-        authored state is kept and the lease is expired so recovery can resume
-        after the last durable external result.
-        """
-
         if durable is None or self._turn_store is None:
             return
         request, record = durable
@@ -1034,7 +897,6 @@ class CharacterInterior:
                 request.inner_turn_id,
                 exc_info=True,
             )
-
     @staticmethod
     def _restore_terminal(
         *,
@@ -1066,15 +928,9 @@ class CharacterInterior:
         ):
             raise _InteriorTechnicalError("durable_turn_identity_mismatch")
         return result
-
     def completed_considerations_for_source(
         self, *, world_id: str, actor_ref: str, purpose: str, source_ref: str
     ) -> tuple[InnerDecision, ...]:
-        """Read original terminal choices for domain recovery without authoring.
-
-        These are coordination evidence, not new domain authority. The domain
-        consumer must still bind its source events and the original decision.
-        """
         reader = getattr(self._turn_store, "terminal_records_for_source", None)
         if not callable(reader):
             return ()
@@ -1116,35 +972,29 @@ class CharacterInterior:
                 raise ValueError("completed_consideration.identity_mismatch")
             restored.append(result)
         return tuple(restored)
-
     async def _drain_reconsideration_once(self):
         driver = self._background_driver
         if driver is None:
             return None
         return await _resolve(getattr(driver, "drain_reconsideration_once")())
-
     async def _world_stimulus_retry_next_due(self):
         reader = getattr(self._background_driver, "world_stimulus_retry_next_due", None)
         return await _resolve(reader()) if callable(reader) else None
-
     async def _drain_world_stimulus_once(self):
         driver = self._background_driver
         if driver is None:
             return None
         return await _resolve(getattr(driver, "drain_world_stimulus_once")())
-
     async def _drain_proactive_once(self):
         driver = self._background_driver
         if driver is None:
             return None
         return await _resolve(getattr(driver, "drain_proactive_once")())
-
     async def _drain_private_impression_once(self):
         driver = self._background_driver
         if driver is None:
             return None
         return await _resolve(getattr(driver, "drain_private_impression_once")())
-
     async def _hitch_paid_inbound_impression(
         self,
         *,
@@ -1167,26 +1017,17 @@ class CharacterInterior:
                 source_event=source_event,
             )
         )
-
     def _register_purpose_capability(
         self,
         purpose: str,
         payload: object,
         **metadata: object,
     ):
-        """Let the frozen purpose Faculty seal one process-local capability.
-
-        The application never receives the Faculty.  It hands opaque input to
-        the Interior, whose registry dispatches and returns only the bounded
-        manifest later consumed by ``consider``/``experience``.
-        """
-
         faculty = self._registry.for_purpose(purpose)
         operation = getattr(faculty, "register_capability", None)
         if not callable(operation):
             raise RuntimeError(f"CharacterInterior purpose has no capability broker: {purpose}")
         return operation(payload, **metadata)
-
     def _consume_purpose_output(
         self,
         purpose: str,
@@ -1196,14 +1037,11 @@ class CharacterInterior:
         decision: InnerDecision | None = None,
         model_input: object | None = None,
     ) -> object:
-        """Resolve one exact output without exposing its owning Faculty."""
-
         if decision is not None:
             if purpose != "inbound_turn":
                 raise ValueError("durable output is only available for inbound_turn")
             if self._turn_store is not None:
                 from .inbound_output_record import _restore_completed_inbound_output
-
                 expected_request = self._inbound_output_requests.get(decision.inner_turn_id)
                 if expected_request is None:
                     raise ValueError("inbound_output_record.same_pin_acquire_unavailable")
@@ -1225,27 +1063,16 @@ class CharacterInterior:
                 model_input=model_input,
             )
         return operation(output_ref=output_ref, output_hash=output_hash)
-
     def _consume_role_failure_evidence(
         self,
         *,
         inner_turn_id: str,
         failure_code: str,
     ) -> _RoleFacultyTechnicalEvidence | None:
-        """Consume the prompt/body-free evidence for one failed inner turn.
-
-        ``InnerDecision`` deliberately keeps its stable public terminal shape.
-        The Deliberation adapter consumes this bounded process-local sidecar
-        immediately after the failed decision and turns it into immutable
-        ``ModelResult`` audit material. A missing or mismatched sidecar fails
-        closed to the installed technical category alone.
-        """
-
         evidence = self._role_failure_evidence.pop(inner_turn_id, None)
         if evidence is None or evidence.failure_code != failure_code:
             return None
         return evidence
-
     def _remember_role_failure_evidence(
         self,
         *,
@@ -1259,7 +1086,6 @@ class CharacterInterior:
         self._role_failure_evidence.move_to_end(inner_turn_id)
         while len(self._role_failure_evidence) > _CACHE_LIMIT:
             self._role_failure_evidence.popitem(last=False)
-
     def _purpose_transport_available(
         self,
         purpose: str,
@@ -1267,12 +1093,9 @@ class CharacterInterior:
         transport: str,
         payload: object,
     ) -> bool:
-        """Query a Faculty's physical transport without exposing its author."""
-
         faculty = self._registry.for_purpose(purpose)
         operation = getattr(faculty, "transport_available", None)
         return bool(callable(operation) and operation(transport=transport, payload=payload))
-
     async def _continue_purpose_transport(
         self,
         purpose: str,
@@ -1280,13 +1103,6 @@ class CharacterInterior:
         transport: str,
         payload: object,
     ) -> object:
-        """Read later bytes from one already-authored purpose decision.
-
-        This is deliberately private and cannot create an InnerTurn or call a
-        semantic author.  It only lets a purpose Faculty finish a physical
-        transport whose head already crossed :meth:`consider`.
-        """
-
         faculty = self._registry.for_purpose(purpose)
         operation = getattr(faculty, "continue_transport", None)
         if not callable(operation):
@@ -1294,7 +1110,6 @@ class CharacterInterior:
                 f"CharacterInterior purpose has no continuation transport: {purpose}"
             )
         return await _resolve(operation(transport=transport, payload=payload))
-
     def _publish_purpose_transport(
         self,
         purpose: str,
@@ -1303,30 +1118,22 @@ class CharacterInterior:
         payload: object,
         output: object | None,
     ) -> None:
-        """Publish only the final Interior-approved head to its continuation."""
-
         faculty = self._registry.for_purpose(purpose)
         operation = getattr(faculty, "publish_transport", None)
         if not callable(operation):
             raise RuntimeError(f"CharacterInterior purpose has no transport publisher: {purpose}")
         operation(transport=transport, payload=payload, output=output)
-
     def _advance_purpose_attention(
         self,
         purpose: str,
         *,
         attention_ref: str,
     ) -> None:
-        """Invalidate unfinished physical bytes after newer durable attention."""
-
         faculty = self._registry.for_purpose(purpose)
         operation = getattr(faculty, "advance_attention", None)
         if callable(operation):
             operation(attention_ref=attention_ref)
-
     def runtime_health(self) -> dict[str, object]:
-        """Expose topology and aggregate outcomes, never private inner material."""
-
         primary_author_route = _faculty_identity(self._registry.primary)
         primary_author_model = primary_author_route.get("model_id")
         if not isinstance(primary_author_model, str) or not primary_author_model:
@@ -1390,7 +1197,6 @@ class CharacterInterior:
                     "status": "unavailable",
                     "error": type(exc).__name__,
                 }
-
         def percentile(fraction: float) -> float | None:
             if not snapshot_latency:
                 return None
@@ -1399,7 +1205,6 @@ class CharacterInterior:
                 max(0, int(round((len(snapshot_latency) - 1) * fraction))),
             )
             return round(snapshot_latency[index], 3)
-
         if technical_failures:
             status = "degraded"
         elif topology_issues:
@@ -1411,10 +1216,6 @@ class CharacterInterior:
             "status": status,
             "topology_issues": topology_issues,
             "installed": True,
-            # These fields are derived from the same frozen registry and
-            # process-local conflict counters as the rest of this snapshot.
-            # Platform health surfaces must forward them, not reconstruct a
-            # second view of the protagonist-author topology.
             "semantic_author_count": self._registry.semantic_author_count,
             "primary_author_model": primary_author_model,
             "primary_author_route": primary_author_route,
@@ -1504,21 +1305,16 @@ class CharacterInterior:
                 "unverified_author_faculty_names": list(
                     self._registry.unverified_author_faculty_names
                 ),
-                # Source reviewers are deterministic epistemic boundaries and
-                # are intentionally outside this protagonist-author registry.
                 "semantic_author_scope": "character_purpose_faculties_only",
                 "evidence_contract": "frozen-faculty-registry.1",
             },
             "projection_contract": "subject_bound",
             "durable_turn_store": turn_store_health,
         }
-
     async def project(
         self,
         subject: InteriorStimulus | InteriorOpportunity,
     ) -> InnerLifeSnapshot:
-        """Return one canonical snapshot without invoking Recall or a role model."""
-
         snapshot_key = _snapshot_cache_key(subject)
         lock = self._snapshot_locks.setdefault(snapshot_key, asyncio.Lock())
         async with lock:
@@ -1539,10 +1335,7 @@ class CharacterInterior:
             self._snapshot_cache.move_to_end(snapshot_key)
             self._trim_cache()
             return snapshot
-
     async def experience(self, stimulus: InteriorStimulus) -> InnerTransition:
-        """Let the role interpret a stimulus and submit only its sparse typed effects."""
-
         faculty = self._registry.for_purpose(stimulus.purpose)
         cache_key = _turn_cache_key(stimulus)
         turn_id = _inner_turn_id(stimulus, snapshot=None, faculty=faculty)
@@ -1712,11 +1505,6 @@ class CharacterInterior:
             if transition.status == "technical_failure":
                 self._release_turn(durable)
             entry = self._cache.setdefault(cache_key, _TurnCacheEntry())
-            # Technical failures are retryable work, not effect-once
-            # outcomes.  Keeping them in the process-local result cache would
-            # prevent a later scheduler pass (or an expired sidecar lease)
-            # from ever reacquiring the same turn.  Durable checkpoints still
-            # preserve any already-authored role result across that retry.
             entry.transition = None if transition.status == "technical_failure" else transition
             self._cache.move_to_end(cache_key)
             self._trim_cache()
@@ -1733,10 +1521,7 @@ class CharacterInterior:
             )
             await self._finish_prefetch_turn(stimulus, turn_id=transition.inner_turn_id)
             return transition
-
     async def consider(self, opportunity: InteriorOpportunity) -> InnerDecision:
-        """Let the character choose; a technical error can never become silence."""
-
         faculty = self._registry.for_purpose(opportunity.purpose)
         cache_key = _turn_cache_key(opportunity)
         turn_id = _inner_turn_id(opportunity, snapshot=None, faculty=faculty)
@@ -1924,8 +1709,6 @@ class CharacterInterior:
                 while len(self._inbound_output_requests) > 128:
                     self._inbound_output_requests.popitem(last=False)
             entry = self._cache.setdefault(cache_key, _TurnCacheEntry())
-            # A model/provider/authority failure must remain retryable; only
-            # a role-authored decision or silence is effect-once cached.
             entry.decision = None if decision.status == "technical_failure" else decision
             if decision.status != "technical_failure":
                 self._mark_consider_occasion(opportunity)
@@ -1949,7 +1732,6 @@ class CharacterInterior:
                     evidence=role_failure_evidence,
                 )
             return decision
-
     async def _snapshot_without_relocking(
         self,
         subject: InteriorStimulus | InteriorOpportunity,
@@ -1966,7 +1748,6 @@ class CharacterInterior:
         entry.snapshot = snapshot
         self._cache[cache_key] = entry
         return snapshot
-
     async def _compile_snapshot(
         self,
         subject: InteriorStimulus | InteriorOpportunity,
@@ -1999,7 +1780,6 @@ class CharacterInterior:
         ):
             raise _InteriorTechnicalError("projection_privacy_scope_mismatch")
         return self._bind_capability_scope(snapshot, subject)
-
     async def _recall_once(
         self,
         *,
@@ -2048,7 +1828,6 @@ class CharacterInterior:
             merged = self._merge_prefetch(merged, recalled.prefetch)
         self._record_snapshot_health(merged)
         return merged
-
     async def _prefetch_for_first_pass(
         self,
         *,
@@ -2058,8 +1837,6 @@ class CharacterInterior:
         snapshot: InnerLifeSnapshot,
         entry: _TurnCacheEntry,
     ) -> InnerLifeSnapshot:
-        """Offer scheduled candidates without turning them into a role choice."""
-
         raw_join = getattr(faculty, "automatic_prefetch_join_seconds", None)
         operation = getattr(self._recall, "prefetch", None)
         if raw_join is None or not callable(operation) or entry.prefetch_attempted:
@@ -2070,8 +1847,6 @@ class CharacterInterior:
         entry.prefetch_attempted = True
         self._metrics["prefetch_attempt"] += 1
         try:
-            # Built inside the guard: an optional association that cannot be
-            # requested must leave the pinned snapshot usable, never fail the turn.
             request = _PrefetchRequest(
                 inner_turn_id=turn_id,
                 world_id=subject.world_id,
@@ -2089,9 +1864,6 @@ class CharacterInterior:
             prefetched = _PrefetchResult.model_validate(raw)
             self._validate_prefetch_identity(prefetched, snapshot)
         except Exception:
-            # Automatic attention is optional candidate material.  Its
-            # absence must never be misreported as the character's silence or
-            # prevent the role model from seeing the pinned base snapshot.
             self._metrics["prefetch_failure"] += 1
             return snapshot
         if not prefetched.source_refs:
@@ -2102,7 +1874,6 @@ class CharacterInterior:
         self._metrics["prefetch_hit"] += 1
         self._record_snapshot_health(merged)
         return merged
-
     async def _finish_prefetch_turn(
         self,
         subject: InteriorStimulus | InteriorOpportunity,
@@ -2121,10 +1892,7 @@ class CharacterInterior:
                 )
             )
         except Exception:
-            # Cleanup is generation-token guarded and observational.  A
-            # failed cleanup cannot rewrite an already-authored outcome.
             self._metrics["prefetch_cleanup_failure"] += 1
-
     @staticmethod
     def _validate_prefetch_identity(
         prefetched: _PrefetchResult,
@@ -2134,7 +1902,6 @@ class CharacterInterior:
             raise ValueError("prefetch actor does not match its pinned snapshot")
         if prefetched.cursor != snapshot.cursor:
             raise ValueError("prefetch cursor does not match its pinned snapshot")
-
     @staticmethod
     def _build_snapshot(material: _ProjectionMaterial) -> InnerLifeSnapshot:
         situation = _InteriorContextView.from_material(
@@ -2167,7 +1934,6 @@ class CharacterInterior:
             continuity=continuity,
             facets=facets,
         )
-
     @staticmethod
     def _merge_recall(
         snapshot: InnerLifeSnapshot,
@@ -2179,9 +1945,6 @@ class CharacterInterior:
                 facets.append(facet)
                 continue
             if not recalled.source_refs:
-                # An audited empty retrieval still consumes the one bounded
-                # pull and is carried to the final model audit, but it cannot
-                # manufacture an "available" memory facet without a source.
                 facets.append(facet)
                 continue
             content = dict(facet.content)
@@ -2194,8 +1957,6 @@ class CharacterInterior:
             )
             if "selected_recall" not in material_keys:
                 material_keys.append("selected_recall")
-            # Recall result content may not forge the structural Faculty-to-
-            # material binding used by the provider view and health evidence.
             content["material_keys"] = material_keys
             refs = tuple(dict.fromkeys((*facet.source_refs, *recalled.source_refs)))
             view = _InteriorContextView.from_material(
@@ -2216,11 +1977,6 @@ class CharacterInterior:
                 "source_refs": list(recalled.source_refs),
             }
         else:
-            # An empty pull still consumes the one bounded retrieval and is
-            # carried on ``recall_trace_json``. A sourceless
-            # ``{content, source_refs: []}`` wrapper fails snapshot identity
-            # (the compile-time source-bound gate) and would be dropped by
-            # redaction anyway, so it must not be minted.
             materials.pop("selected_recall", None)
         recalled_hash = _digest(recalled.content)
         inventory = tuple(
@@ -2262,19 +2018,11 @@ class CharacterInterior:
             recall_trace_json=recalled.recall_trace_json,
             prefetch_trace_json=snapshot.prefetch_trace_json,
         )
-
     @staticmethod
     def _merge_prefetch(
         snapshot: InnerLifeSnapshot,
         prefetched: _PrefetchResult,
     ) -> InnerLifeSnapshot:
-        """Replace the automatic candidate slice without selecting it.
-
-        A later semantic result may supersede a local first-pass candidate for
-        the same InnerTurn.  The selected-Recall material, if any, remains a
-        distinct key and is never inferred from this automatic environment.
-        """
-
         old_inventory = tuple(
             item for item in snapshot.source_inventory if item.scope != "automatic_prefetch"
         )
@@ -2350,7 +2098,6 @@ class CharacterInterior:
             recall_trace_json=snapshot.recall_trace_json,
             prefetch_trace_json=prefetched.prefetch_trace_json,
         )
-
     @staticmethod
     def _bind_capability_scope(
         snapshot: InnerLifeSnapshot,
@@ -2385,7 +2132,6 @@ class CharacterInterior:
             recall_trace_json=snapshot.recall_trace_json,
             prefetch_trace_json=snapshot.prefetch_trace_json,
         )
-
     @staticmethod
     def _assemble_snapshot(
         *,
@@ -2436,7 +2182,6 @@ class CharacterInterior:
             snapshot_compiler=_InteriorBinding.available("character-interior-projection.1"),
             truncation=_InteriorBinding.unavailable("truncation_not_requested"),
         )
-
     @staticmethod
     def _validate_subject_sources(
         subject: InteriorStimulus | InteriorOpportunity,
@@ -2444,7 +2189,6 @@ class CharacterInterior:
     ) -> None:
         if set(subject.source_refs) - set(snapshot.source_refs):
             raise _InteriorTechnicalError("subject_source_unpinned", snapshot=snapshot)
-
     async def _run_role_phase(
         self,
         *,
@@ -2539,7 +2283,6 @@ class CharacterInterior:
                         raise
                     structural_failure_code = exc.code
                     structural_failure_detail = str(exc)
-
             assert structural_failure_code is not None
             if entry.correction_attempted:
                 raise _InteriorTechnicalError(
@@ -2638,7 +2381,6 @@ class CharacterInterior:
                         snapshot=current_request.snapshot,
                     ) from correction_error
                 raise
-
         if resume_recall is None:
             result = await invoke(
                 request,
@@ -2750,7 +2492,6 @@ class CharacterInterior:
             ),
             durable,
         )
-
     async def _record_prefetch_presentation(
         self,
         *,
@@ -2821,7 +2562,6 @@ class CharacterInterior:
                     "prefetch_presentation_audit_failed",
                     snapshot=request.snapshot,
                 ) from exc
-
     @staticmethod
     def _validate_role_result(
         raw: object,
@@ -2835,7 +2575,6 @@ class CharacterInterior:
             result = _InteriorRoleResult.model_validate(raw)
         except (ValidationError, TypeError, ValueError) as exc:
             import logging
-
             logging.getLogger(__name__).warning(
                 "role result wire invalid purpose=%s detail=%s",
                 getattr(snapshot, "actor_ref", "?"),
@@ -2853,14 +2592,12 @@ class CharacterInterior:
         offered_attention = set(request.attention_source_refs if request is not None else snapshot.source_refs)
         if set(result.attended_source_refs) - offered_attention:
             import logging
-
             logging.getLogger(__name__).warning(
                 "role result attended refs unpinned extra=%s",
                 sorted(set(result.attended_source_refs) - offered_attention)[:5],
             )
             raise _InteriorTechnicalError("invalid_role_result", snapshot=snapshot)
         return result
-
     async def _submit_proposals(
         self,
         *,
@@ -2905,7 +2642,6 @@ class CharacterInterior:
             refs = tuple(raw_refs)
         except Exception as exc:
             import logging
-
             logging.getLogger(__name__).warning(
                 "authority submission failed purpose=%s type=%s detail=%s",
                 subject.purpose,
@@ -2920,7 +2656,6 @@ class CharacterInterior:
             raise _InteriorTechnicalError("invalid_authority_result", snapshot=snapshot)
         self._metrics["typed_proposal_submitted"] += len(refs)
         return refs
-
     @staticmethod
     def _failed_transition(
         stimulus: InteriorStimulus,
@@ -2939,7 +2674,6 @@ class CharacterInterior:
             status="technical_failure",
             failure_code=error.code,
         )
-
     @staticmethod
     def _failed_decision(
         opportunity: InteriorOpportunity,
@@ -2958,7 +2692,6 @@ class CharacterInterior:
             status="technical_failure",
             failure_code=error.code,
         )
-
     def _trim_cache(self) -> None:
         while len(self._cache) > _CACHE_LIMIT:
             stale_turn_id, _ = self._cache.popitem(last=False)
@@ -2966,10 +2699,7 @@ class CharacterInterior:
         while len(self._snapshot_cache) > _CACHE_LIMIT:
             stale_snapshot_key, _ = self._snapshot_cache.popitem(last=False)
             self._snapshot_locks.pop(stale_snapshot_key, None)
-
     def _record_snapshot_health(self, snapshot: InnerLifeSnapshot) -> None:
-        """Retain only aggregate source-closure evidence for the latest snapshot."""
-
         inventory_refs = {item.source_ref for item in snapshot.source_inventory}
         truncation_reason = (
             snapshot.truncation.reason
@@ -2991,7 +2721,6 @@ class CharacterInterior:
                 "truncation_reason": truncation_reason,
             }
         self._last_snapshot_faculty_state = state
-
     def _record_terminal(
         self,
         phase: str,
@@ -3019,6 +2748,4 @@ class CharacterInterior:
         }
         self._last_terminal_status = status
         self._last_failure_code = failure_code
-
-
 __all__ = ["CharacterInterior"]

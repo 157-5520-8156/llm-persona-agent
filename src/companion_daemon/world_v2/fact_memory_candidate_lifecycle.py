@@ -1,18 +1,7 @@
-"""Two-stage, source-bound MemoryCandidate acceptance for one Fact.
-
-This module owns the generic typed-proposal sequence for memory candidates.
-Callers supply an already accepted Fact and a bounded retention classification;
-they cannot choose event identities, evidence, hashes, source bindings, or
-the candidate's privacy ceiling.  The resulting pending then active lifecycle
-keeps the existing reducer's review semantics intact.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
-
 from .event_identity import domain_idempotency_key
 from .errors import ConcurrencyConflict
 from .fact_events import FactChangedPayload
@@ -43,26 +32,17 @@ from .schemas import (
     memory_source_cluster_fingerprint,
 )
 from .sqlite_ledger import SQLiteWorldLedger
-
-
 def _canonical(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(_canonical(value).encode()).hexdigest()
-
-
 class FactMemoryCandidateLifecycle:
-    """Accept one pending→active candidate from one current accepted Fact."""
-
     def __init__(self, *, ledger: SQLiteWorldLedger, actor: str, source: str) -> None:
         if type(ledger) is not SQLiteWorldLedger or not actor or not source:
             raise ValueError("memory lifecycle requires SQLite ledger, actor, and source")
         self._ledger = ledger
         self._actor = actor
         self._source = source
-
     def accept(
         self,
         *,
@@ -76,13 +56,6 @@ class FactMemoryCandidateLifecycle:
         trace_id: str,
         correlation_id: str,
     ) -> MemoryCandidateProjection | None:
-        """Write open then acceptance transitions, or return an existing source candidate."""
-
-        # Pin authority, logical time, and both proposal transitions inside one
-        # cross-process writer sequence.  A sibling worker may legitimately
-        # advance World time after the caller classified the Fact; rebuilding
-        # the mechanical timestamps here prevents that race from turning a
-        # valid retention decision into a stale lived-world event.
         with self._ledger.serialized_commit_sequence():
             projected = self._ledger.project()
             current_fact = next(
@@ -98,9 +71,6 @@ class FactMemoryCandidateLifecycle:
                 or current_fact.values.status != "active"
                 or current_fact.origin.accepted_event_ref != fact_event.event_id
             ):
-                # The model's retention decision remains an auditable result
-                # for its source epoch, but a superseded/withdrawn Fact may no
-                # longer create or revise retrieval memory.
                 self._settle_stale_fact_proposals(
                     projection=projected,
                     fact_event_ref=fact_event.event_id,
@@ -132,7 +102,6 @@ class FactMemoryCandidateLifecycle:
                 trace_id=trace_id,
                 correlation_id=correlation_id,
             )
-
     def _accept_serialized(
         self,
         *,
@@ -217,8 +186,6 @@ class FactMemoryCandidateLifecycle:
                 or existing.values.source_bindings != (source,)
             ):
                 raise ValueError("existing pending Fact memory candidate does not match its source")
-            # The open transition is durable.  Resume the second transition
-            # after a process crash instead of treating pending as terminal.
             opened = existing
             draft = FactMemoryRetentionDraft(
                 cue_kind=opened.values.cue_kind,
@@ -279,7 +246,6 @@ class FactMemoryCandidateLifecycle:
             for item in self._ledger.project().memory_candidates
             if item.candidate_id == candidate_id
         )
-
     def _source_binding(
         self,
         *,
@@ -327,7 +293,6 @@ class FactMemoryCandidateLifecycle:
             authority_payload_hash=committed.payload_hash,
             source_values_hash=_canonical_hash(projected_transition.values_after),
         )
-
     @staticmethod
     def _candidate(
         *,
@@ -376,7 +341,6 @@ class FactMemoryCandidateLifecycle:
             opened_at=opened_at,
             updated_at=updated_at,
         )
-
     @staticmethod
     def _corrected_candidate(
         *,
@@ -457,7 +421,6 @@ class FactMemoryCandidateLifecycle:
             opened_at=before.opened_at,
             updated_at=logical_time,
         )
-
     def retire_superseded_fact_source(
         self,
         *,
@@ -467,14 +430,6 @@ class FactMemoryCandidateLifecycle:
         trace_id: str,
         correlation_id: str,
     ) -> MemoryCandidateProjection | None:
-        """Remove stale Fact authority while preserving independent sources.
-
-        This is source hygiene, not a semantic forgetting decision.  A
-        single-source candidate is deliberately left active-but-suppressed;
-        only a candidate that still has independently current authority can
-        shed the obsolete Fact binding.
-        """
-
         with self._ledger.serialized_commit_sequence():
             projection = self._ledger.project()
             current_fact = next(
@@ -519,9 +474,6 @@ class FactMemoryCandidateLifecycle:
                 viewer_privacy_ceiling="withhold",
             )[0]
             if retrieval.stale_source_ids != (fact.fact_id,):
-                # Do not create an orphan proposal when any independent
-                # authority is also stale.  Its own lifecycle must settle that
-                # source before this candidate can be safely rewritten.
                 return None
             remaining = tuple(
                 binding
@@ -555,7 +507,6 @@ class FactMemoryCandidateLifecycle:
                 for item in self._ledger.project().memory_candidates
                 if item.candidate_id == before.candidate_id
             )
-
     @staticmethod
     def _candidate_without_superseded_fact(
         *,
@@ -617,7 +568,6 @@ class FactMemoryCandidateLifecycle:
             opened_at=before.opened_at,
             updated_at=logical_time,
         )
-
     def _record_and_accept(
         self,
         *,
@@ -643,7 +593,6 @@ class FactMemoryCandidateLifecycle:
                 correlation_id=correlation_id,
                 _proposal_attempt=_proposal_attempt,
             )
-
     def _record_and_accept_serialized(
         self,
         *,
@@ -780,8 +729,6 @@ class FactMemoryCandidateLifecycle:
             except ConcurrencyConflict:
                 if _proposal_attempt >= 2:
                     raise
-                # No proposal bytes were committed. Recompile the exact same
-                # source-bound transition against the winning cursor.
                 return self._record_and_accept(
                     after=after,
                     before=before,
@@ -834,7 +781,6 @@ class FactMemoryCandidateLifecycle:
                     raise
                 continue
             break
-
     def _settle_stale_fact_proposals(
         self,
         *,
@@ -871,7 +817,6 @@ class FactMemoryCandidateLifecycle:
                 trace_id=trace_id,
                 correlation_id=correlation_id,
             )
-
     def _settle_proposal_stale(
         self,
         *,
@@ -905,7 +850,6 @@ class FactMemoryCandidateLifecycle:
             expected_world_revision=projection.world_revision,
             expected_deliberation_revision=projection.deliberation_revision,
         )
-
     @staticmethod
     def _candidate_for_world_epoch(
         *,
@@ -929,7 +873,6 @@ class FactMemoryCandidateLifecycle:
             }
         )
         return after.model_copy(update={"origin": origin})
-
     @staticmethod
     def _mutation(
         *,
@@ -965,7 +908,6 @@ class FactMemoryCandidateLifecycle:
         }
         raw["accepted_change_hash"] = memory_candidate_mutation_hash(raw)
         return MemoryCandidateChangedPayload.model_validate(raw)
-
     def _event(
         self,
         *,
@@ -998,6 +940,4 @@ class FactMemoryCandidateLifecycle:
             idempotency_key=identity,
             payload=payload,
         )
-
-
 __all__ = ["FactMemoryCandidateLifecycle"]

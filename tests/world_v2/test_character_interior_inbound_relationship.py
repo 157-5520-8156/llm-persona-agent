@@ -1,7 +1,5 @@
 from __future__ import annotations
-
 import pytest
-
 from companion_daemon.world_v2.accepted_ledger_batch import AcceptedLedgerBatchIssuer
 from companion_daemon.world_v2.character_interior.inbound_relationship import (
     InboundRelationshipSignalWorker,
@@ -32,7 +30,6 @@ from companion_daemon.world_v2.schemas import (
 )
 from companion_daemon.world_v2.runtime import WorldRuntime
 from companion_daemon.world_v2.sqlite_ledger import SQLiteWorldLedger
-
 from test_appraisal_authority import (
     NOW,
     WORLD_ID,
@@ -42,8 +39,6 @@ from test_appraisal_authority import (
     prepare_claimed_interaction,
 )
 from test_proposal_audit import _digest, _result
-
-
 def _cursor(ledger) -> ProjectionCursor:
     projection = ledger.project()
     return ProjectionCursor(
@@ -51,8 +46,6 @@ def _cursor(ledger) -> ProjectionCursor:
         deliberation_revision=projection.deliberation_revision,
         ledger_sequence=projection.ledger_sequence,
     )
-
-
 def _record_relationship_decision(
     ledger,
     *,
@@ -170,8 +163,6 @@ def _record_relationship_decision(
         ),
     )
     return proposal, recorded.cursor, source_event
-
-
 def _worker(
     *,
     ledger,
@@ -189,18 +180,12 @@ def _worker(
         ),
         owner_id="worker:character-interior-relationship",
     )
-
-
 class _InjectedCompilerFailure(RelationshipProposalCompiler):
     def record_rebased(self, **_kwargs):
         raise RelationshipProposalCompilerError("injected_technical_failure")
-
-
 class _InjectedAcceptanceFailure(RelationshipAcceptanceRuntime):
     def accept_runtime_owned(self, **_kwargs):
         raise RuntimeError("injected acceptance failure")
-
-
 @pytest.mark.asyncio
 async def test_one_authored_inbound_relationship_signal_settles_once_without_a_model_call() -> None:
     issuer = AcceptedLedgerBatchIssuer()
@@ -211,7 +196,6 @@ async def test_one_authored_inbound_relationship_signal_settles_once_without_a_m
     prepare_claimed_interaction(ledger)
     proposal, audit_cursor, source_event = _record_relationship_decision(ledger)
     model_results_before = ledger.project().model_result_audits
-
     first = await _worker(ledger=ledger, issuer=issuer).process(
         world_id=WORLD_ID,
         audit_cursor=audit_cursor,
@@ -220,7 +204,6 @@ async def test_one_authored_inbound_relationship_signal_settles_once_without_a_m
         source_event=source_event,
     )
     settled = ledger.project()
-
     assert first.status == "accepted"
     assert len(settled.relationship_signals) == 1
     assert settled.relationship_signals[0].subject_ref == "user:test"
@@ -233,7 +216,6 @@ async def test_one_authored_inbound_relationship_signal_settles_once_without_a_m
     assert process.state == "terminal"
     assert process.runtime_outcome_ref is not None
     assert process.runtime_outcome_ref.endswith(":accepted")
-
     second = await _worker(ledger=ledger, issuer=issuer).process(
         world_id=WORLD_ID,
         audit_cursor=audit_cursor,
@@ -241,12 +223,9 @@ async def test_one_authored_inbound_relationship_signal_settles_once_without_a_m
         proposal_id=proposal.proposal_id,
         source_event=source_event,
     )
-
     assert second.status == "accepted"
     assert second.replayed is True
     assert ledger.project() == settled
-
-
 @pytest.mark.asyncio
 async def test_omitted_relationship_signal_neither_opens_work_nor_infers_a_change() -> None:
     issuer = AcceptedLedgerBatchIssuer()
@@ -260,7 +239,6 @@ async def test_omitted_relationship_signal_neither_opens_work_nor_infers_a_chang
         include_signal=False,
     )
     before = ledger.project()
-
     result = await _worker(ledger=ledger, issuer=issuer).process(
         world_id=WORLD_ID,
         audit_cursor=audit_cursor,
@@ -268,7 +246,6 @@ async def test_omitted_relationship_signal_neither_opens_work_nor_infers_a_chang
         proposal_id=proposal.proposal_id,
         source_event=source_event,
     )
-
     assert result.status == "no_change"
     assert result.trigger_id is None
     assert ledger.project() == before
@@ -277,8 +254,6 @@ async def test_omitted_relationship_signal_neither_opens_work_nor_infers_a_chang
         item.process_kind == "relationship_deliberation"
         for item in ledger.project().trigger_processes
     )
-
-
 @pytest.mark.asyncio
 async def test_world_runtime_settles_relationship_even_when_the_same_turn_has_no_appraisal() -> None:
     issuer = AcceptedLedgerBatchIssuer()
@@ -295,14 +270,12 @@ async def test_world_runtime_settles_relationship_even_when_the_same_turn_has_no
         inbound_state_owner="worker:interaction-appraisal",
         inbound_relationship_worker=worker,
     )
-
     deferred = await runtime._settle_unified_inbound_state(  # noqa: SLF001
         observation=Observation.model_validate_json(source_event.payload_json),
         observation_event=source_event,
         audit_cursor=audit_cursor,
         proposal_id=proposal.proposal_id,
     )
-
     projection = ledger.project()
     assert deferred == ()
     assert len(projection.relationship_signals) == 1
@@ -311,8 +284,6 @@ async def test_world_runtime_settles_relationship_even_when_the_same_turn_has_no
         for item in projection.trigger_processes
         if item.process_kind == "interaction_appraisal"
     ).state == "terminal"
-
-
 @pytest.mark.asyncio
 async def test_authored_signal_rebases_after_same_turn_world_effects_without_reauthoring() -> None:
     issuer = AcceptedLedgerBatchIssuer()
@@ -334,7 +305,6 @@ async def test_authored_signal_rebases_after_same_turn_world_effects_without_rea
             )
         ],
     )
-
     result = await _worker(ledger=ledger, issuer=issuer).process(
         world_id=WORLD_ID,
         audit_cursor=audit_cursor,
@@ -342,7 +312,6 @@ async def test_authored_signal_rebases_after_same_turn_world_effects_without_rea
         proposal_id=proposal.proposal_id,
         source_event=source_event,
     )
-
     assert result.status == "accepted"
     assert result.compile_commit is not None
     proposal_event = next(
@@ -357,8 +326,6 @@ async def test_authored_signal_rebases_after_same_turn_world_effects_without_rea
     assert typed.source_audit is not None
     assert typed.source_audit.proposal_event_ref == ledger.project().proposal_audits[0].event_ref
     assert ledger.project().model_result_audits == model_results_before
-
-
 @pytest.mark.asyncio
 async def test_restart_recovers_a_claimed_signal_after_technical_failure_without_no_change(
     tmp_path,
@@ -372,7 +339,6 @@ async def test_restart_recovers_a_claimed_signal_after_technical_failure_without
     )
     prepare_claimed_interaction(first)
     proposal, audit_cursor, source_event = _record_relationship_decision(first)
-
     with pytest.raises(
         RelationshipProposalCompilerError,
         match="injected_technical_failure",
@@ -388,7 +354,6 @@ async def test_restart_recovers_a_claimed_signal_after_technical_failure_without
             proposal_id=proposal.proposal_id,
             source_event=source_event,
         )
-
     failed = first.project()
     relationship_process = next(
         item
@@ -399,7 +364,6 @@ async def test_restart_recovers_a_claimed_signal_after_technical_failure_without
     assert relationship_process.runtime_outcome_ref is None
     assert failed.relationship_signals == ()
     first.close()
-
     reopened_issuer = AcceptedLedgerBatchIssuer()
     reopened = SQLiteWorldLedger(
         path=path,
@@ -417,7 +381,6 @@ async def test_restart_recovers_a_claimed_signal_after_technical_failure_without
             inbound_relationship_worker=worker,
         )
         recovered = await runtime.drain_background_once()
-
         projection = reopened.project()
         assert recovered is not None
         assert recovered.status == "accepted"
@@ -430,8 +393,6 @@ async def test_restart_recovers_a_claimed_signal_after_technical_failure_without
         assert reopened.rebuild() == projection
     finally:
         reopened.close()
-
-
 @pytest.mark.asyncio
 async def test_acceptance_survives_completion_crash_and_retry_is_effect_once(
     monkeypatch,
@@ -445,7 +406,6 @@ async def test_acceptance_survives_completion_crash_and_retry_is_effect_once(
     proposal, audit_cursor, source_event = _record_relationship_decision(ledger)
     original_commit_at_cursor = ledger.commit_at_cursor
     failed_once = False
-
     def fail_first_completion(events, *, expected_cursor, commit_id=None):
         nonlocal failed_once
         if (
@@ -460,7 +420,6 @@ async def test_acceptance_survives_completion_crash_and_retry_is_effect_once(
             expected_cursor=expected_cursor,
             commit_id=commit_id,
         )
-
     monkeypatch.setattr(ledger, "commit_at_cursor", fail_first_completion)
     with pytest.raises(RuntimeError, match="injected completion crash"):
         await _worker(ledger=ledger, issuer=issuer).process(
@@ -470,7 +429,6 @@ async def test_acceptance_survives_completion_crash_and_retry_is_effect_once(
             proposal_id=proposal.proposal_id,
             source_event=source_event,
         )
-
     interrupted = ledger.project()
     assert len(interrupted.relationship_signals) == 1
     process = next(
@@ -482,7 +440,6 @@ async def test_acceptance_survives_completion_crash_and_retry_is_effect_once(
     accepted_event_ids = tuple(
         item.origin.accepted_event_ref for item in interrupted.relationship_signals
     )
-
     recovered = await _worker(ledger=ledger, issuer=issuer).process(
         world_id=WORLD_ID,
         audit_cursor=audit_cursor,
@@ -490,7 +447,6 @@ async def test_acceptance_survives_completion_crash_and_retry_is_effect_once(
         proposal_id=proposal.proposal_id,
         source_event=source_event,
     )
-
     projection = ledger.project()
     assert recovered.status == "accepted"
     assert tuple(
@@ -502,8 +458,6 @@ async def test_acceptance_survives_completion_crash_and_retry_is_effect_once(
         for item in projection.trigger_processes
         if item.trigger_id == recovered.trigger_id
     ).state == "terminal"
-
-
 @pytest.mark.asyncio
 async def test_pending_compiled_proposal_is_reused_after_acceptance_failure() -> None:
     issuer = AcceptedLedgerBatchIssuer()
@@ -513,7 +467,6 @@ async def test_pending_compiled_proposal_is_reused_after_acceptance_failure() ->
     )
     prepare_claimed_interaction(ledger)
     proposal, audit_cursor, source_event = _record_relationship_decision(ledger)
-
     with pytest.raises(RuntimeError, match="injected acceptance failure"):
         await _worker(
             ledger=ledger,
@@ -529,12 +482,10 @@ async def test_pending_compiled_proposal_is_reused_after_acceptance_failure() ->
             proposal_id=proposal.proposal_id,
             source_event=source_event,
         )
-
     interrupted = ledger.project()
     assert len(interrupted.relationship_proposals) == 1
     typed_proposal_id = interrupted.relationship_proposals[0].proposal_id
     assert interrupted.relationship_signals == ()
-
     recovered = await _worker(ledger=ledger, issuer=issuer).process(
         world_id=WORLD_ID,
         audit_cursor=audit_cursor,
@@ -542,7 +493,6 @@ async def test_pending_compiled_proposal_is_reused_after_acceptance_failure() ->
         proposal_id=proposal.proposal_id,
         source_event=source_event,
     )
-
     assert recovered.status == "accepted"
     assert recovered.typed_proposal_id == typed_proposal_id
     assert len(ledger.project().relationship_signals) == 1

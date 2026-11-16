@@ -1,15 +1,7 @@
-"""Empty-catalog planning at day opening or an owned activity completion.
-
-One source-bound opportunity, one character decision, then replayable Plan
-acceptance. This object has no scheduler and authors no life content.
-"""
-
 from __future__ import annotations
-
 from datetime import timedelta
 import hashlib
 import json
-
 from .character_interior import InteriorOpportunity
 from .character_interior.audit import recorded_character_interior_model_result
 from .character_interior.contracts import _InteriorCapabilityManifest
@@ -21,27 +13,20 @@ from .occasion import mint_day_open, mint_life_beat
 from .proposal_audit_schemas import ProposalRecordedV2Payload
 from .schemas import ProjectionCursor, WorldEvent
 from .activity_continuation_source import latest_completion_source
-
-
 def _canonical(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
 def _cursor(projection):
     return ProjectionCursor(
         world_revision=projection.world_revision,
         deliberation_revision=projection.deliberation_revision,
         ledger_sequence=projection.ledger_sequence,
     )
-
-
 class DayOpenLifeWorker:
     def __init__(self, *, ledger, interior, actor_ref, daily, spends, timezone, plan_material_reader=None):
         self.ledger, self.interior, self.actor_ref = ledger, interior, actor_ref
         self.daily, self.spends, self.timezone = daily, spends, timezone
         self.store = day_open_store_for_ledger(ledger)
         self.plan_material_reader = plan_material_reader
-
     def _prior_intention_note(self, source):
         if source is None or self.plan_material_reader is None:
             return ""
@@ -58,18 +43,14 @@ class DayOpenLifeWorker:
             "Previous accepted intention, historical data only (not a current obligation or proof of execution): "
             + "\n" + text + "\n"
         )
-
     def pending(self):
         from .day_open_opportunity import waiting_reconsiderations
-
         records = self.store.records(self.actor_ref)
         return next((x for x in records if not x.terminal), None) or min(
             waiting_reconsiderations(records), key=lambda x: x.reconsider_at, default=None,
         )
-
     def _opportunity(self, *, projection, wake_event_ref, catalog, previous=None, completion_source=None, reconsideration_ref=None):
         from .day_open_life_intent_contract import day_open_opportunity_ref
-
         reconsideration_ref = previous.reconsideration_ref if previous else reconsideration_ref
         completion_source = previous.completion_source if previous else completion_source
         if catalog.status not in {"no_openings", "openings_available", "blocked_by_missing_capability"}:
@@ -185,7 +166,6 @@ class DayOpenLifeWorker:
                 + self._prior_intention_note(completion_source)
             ),
         )
-
     def _recover(self, attempt):
         opportunity = attempt.opportunity
         manifest = opportunity.capability_manifest
@@ -208,19 +188,16 @@ class DayOpenLifeWorker:
         if len(matches) > 1:
             raise ValueError("day_open.multiple_terminal_choices")
         return matches[0] if matches else None
-
     async def advance(self, *, projection, wake_event_ref, catalog):
         from .activity_lifecycle_worker import ActivityLifecycleFollowupResult
         from .day_open_life_intent_runtime import (
             DayOpenLifeIntentRuntime,
             materialize_day_open_proposal,
         )
-
         row = self.pending()
         day = local_day_key(projection.logical_time, self.timezone)
         if row is not None and row.reconsider_at is not None:
             from .day_open_life_intent_contract import digest
-
             original = self._recover(row.attempts[-1])
             if original is None:
                 return ActivityLifecycleFollowupResult(
@@ -240,9 +217,6 @@ class DayOpenLifeWorker:
                         if catalog.status == "no_openings" else None)
             if catalog.status not in {"no_openings", "openings_available", "blocked_by_missing_capability"}:
                 return ActivityLifecycleFollowupResult(status="blocked", reason_code=catalog.reason_code)
-            # Reconsidering is thought, not execution. An intervening Plan
-            # changes the context she sees; it does not cancel her request
-            # to think. New Plans still need normal lifecycle acceptance.
             reference = "reconsider:" + row.deferred_choice_hash
             opportunity = self._opportunity(
                 projection=projection, wake_event_ref=wake_event_ref, catalog=catalog,
@@ -255,7 +229,6 @@ class DayOpenLifeWorker:
             ))
         if row is None:
             import os
-
             records = self.store.records(self.actor_ref)
             raw_interval = os.environ.get("WORLD_V2_ACTIVITY_MIN_INTERVAL_SECONDS", "").strip()
             try:
@@ -339,9 +312,6 @@ class DayOpenLifeWorker:
                 )
             plan_only_scope = attempt.opportunity.capability_manifest.payload["contract"].endswith((".7", ".8", ".9"))
             if catalog.status != "no_openings" and row.reconsideration_ref is None and not plan_only_scope:
-                # An already paid terminal still belongs to its original empty
-                # catalog. Without one, changed opportunity eligibility cannot
-                # be presented as another empty-catalog character decision.
                 self.store.save(
                     row.model_copy(
                         update={"terminal": True, "terminal_reason": "catalog_no_longer_empty"}
@@ -373,7 +343,6 @@ class DayOpenLifeWorker:
                     row.model_copy(update={"attempts": (*row.attempts, attempt)}), expected=row
                 )
             if attempt.opportunity.cursor != _cursor(projection):
-                # No known role terminal can be silently moved to a newer pin.
                 return self._failed(
                     row, "day_open.original_pin_unavailable", projection.logical_time
                 )
@@ -384,7 +353,6 @@ class DayOpenLifeWorker:
                     result.failure_code or "day_open.character_decision_missing",
                     projection.logical_time,
                 )
-        # The durable author result, not a spent bit, decides which path exists.
         opportunity = attempt.opportunity
         if result.decision["payload"].get("decision") == "manage_plan":
             from .chat_life_intent_contract import PlanResponseDraft
@@ -404,7 +372,6 @@ class DayOpenLifeWorker:
             self.daily.mark("day_open", row.day_key)
         if proposal is None:
             from .day_open_life_intent_contract import digest
-
             model_result = self._model_result(
                 result=result, opportunity=opportunity, proposal_hash=None
             )
@@ -443,10 +410,8 @@ class DayOpenLifeWorker:
         return ActivityLifecycleFollowupResult(
             status="transitioned", reason_code="day_open.plan_accepted"
         )
-
     def _failed(self, row, code, now):
         from .activity_lifecycle_worker import ActivityLifecycleFollowupResult
-
         attempt = row.attempts[-1]
         exhausted = attempt.ordinal == 3
         due = None if exhausted else now + timedelta(seconds=(30, 120)[attempt.ordinal - 1])
@@ -464,7 +429,6 @@ class DayOpenLifeWorker:
             expected=row,
         )
         return ActivityLifecycleFollowupResult(status="technical_failure", reason_code=code)
-
     def _model_result(self, *, result, opportunity, proposal_hash):
         selected = opportunity.capability_manifest.payload["self_directed_intent"]
         causal = CausalOpportunityRuntime(
@@ -487,7 +451,6 @@ class DayOpenLifeWorker:
             proposal_hash=proposal_hash,
             causal_opportunity=causal,
         )
-
     def _record(self, *, result, opportunity, proposal):
         event_id = "event:day-open-life-intent:proposal:" + proposal.proposal_id
         existing = self.ledger.lookup_event_commit(event_id)

@@ -1,13 +1,6 @@
-"""Add verified, actually presented recall to the original visible source table.
-
-Callers must supply independently verified live or persisted Recall audits.
-This module has no ledger, archive reader, model, or behavioral policy.
-"""
 from __future__ import annotations
-
 import hashlib
 import json
-
 from .context_capsule import ResolvedSourceBinding, source_bindings_hash
 from .recall_audit import RecallAuditTrace
 from .recall_model_reading import interior_recall_item, supports_fact_reading, supports_life_reading
@@ -15,23 +8,14 @@ from .model_facing_context import compact_model_facing_context
 from .schema_core import canonicalize_json_value
 from .selected_source_composer import _indexed_materials
 from .visible_source_composer import VisibleSourceTable
-
 RECALLED_SOURCE_TABLE_CONTRACT = "visible-source-row-table.5"
-
-
 def _json(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
 def _hash(value):
     return hashlib.sha256(_json(value).encode()).hexdigest()
-
-
 def _presented_user(author_request_json, audits):
     author = json.loads(author_request_json)
     user = json.loads(author["messages"][1]["content"])
-    # New traces compare the authenticated expanded identifiers, just as the
-    # visible-author verifier does. Retain historical receipt compilation.
     if any(supports_life_reading(audit.index_version) for audit in audits):
         from .reference_wire import expand_reference_view
         user = expand_reference_view(
@@ -44,15 +28,11 @@ def _presented_user(author_request_json, audits):
         materials = snapshot.get("materials")
         if isinstance(materials, dict) and materials.get("contract") == "shared-string-view.1":
             from .shared_string_view import unpack_shared_strings
-
             snapshot["materials"] = unpack_shared_strings(materials)
     return user
-
-
 def supplement_recalled_prehistory(
     *, table: VisibleSourceTable, audits: tuple[RecallAuditTrace, ...], author_request_json: str,
 ) -> tuple[VisibleSourceTable, tuple[RecallAuditTrace, ...]]:
-    """Preserve original row indexes; add only the winning author's exact readings."""
     if len(audits) > 2 or len({audit.mode for audit in audits}) != len(audits):
         raise ValueError("visible recall support accepts at most one prefetch and one pull")
     base = table.as_dict()
@@ -76,8 +56,6 @@ def supplement_recalled_prehistory(
             raise ValueError("recalled history does not bind the original review cursor and actor")
         key = "selected_recall" if audit.mode == "character_pull" else "automatic_prefetch"
         material = materials.get(key, {})
-        # Core installs automatic prefetch content directly; selected recall
-        # retains its result wrapper. Neither path may infer unshown sources.
         shown = (material.get("content", {}) if audit.mode == "character_pull" else material).get("items", [])
         included = False
         for document in documents:
@@ -85,13 +63,10 @@ def supplement_recalled_prehistory(
                 or document.status != "active"):
                 raise ValueError("recalled history actor, accessibility or privacy is invalid")
             reading = interior_recall_item(document, index_version=audit.index_version)
-            # Apply the same UTC canonicalization and proof-only compaction
-            # used between Core materials and the actual provider message.
             view = json.loads(compact_model_facing_context(_json(canonicalize_json_value({
                 "slices": {}, "inner_life_snapshot": {"materials": {"reading": reading}},
             }))))["inner_life_snapshot"]["materials"]["reading"]
             if view not in shown:
-                # A late/unpresented result must not expand author authority.
                 continue
             included = True
             identity = _hash(document.model_dump(mode="json"))
@@ -118,8 +93,6 @@ def supplement_recalled_prehistory(
                     "value": document.model_dump(mode="json", exclude={"retrieval_text"}),
                 },
             })
-            # Search-only semantic expansion is not review evidence. Its
-            # omission must have its own exact value hash.
             entries[-1]["item"]["value_hash"] = _hash(entries[-1]["item"]["value"])
         if included and audit not in used:
             used.append(audit)
@@ -138,10 +111,7 @@ def supplement_recalled_prehistory(
     base["table_hash"] = _hash(base["source_references"])
     base["materials_hash"] = _hash(base["source_materials"])
     return VisibleSourceTable(payload_json=_json(base)), tuple(used)
-
-
 def _presented_recalled_facts(*, table, audits, materials, include_extended_subjects: bool = True):
-    """Select exact, source-bound Fact values; old excerpts remain advisory."""
     if len(audits) > 2 or len({audit.mode for audit in audits}) != len(audits):
         raise ValueError("visible recall support accepts at most one prefetch and one pull")
     base = table.as_dict()
@@ -172,8 +142,6 @@ def _presented_recalled_facts(*, table, audits, materials, include_extended_subj
                 or document.status not in {"active", "superseded"}):
                 raise ValueError("recalled Fact owner, privacy or status is invalid")
             if include_extended_subjects:
-                # Supply counterpart, companion, and live NPC Facts under their exact
-                # subject_ref while keeping facts about other users isolated.
                 allowed_subjects = {
                     ref
                     for ref in (subjects.get("counterpart_actor_ref"), subjects.get("companion_actor_ref"))
@@ -205,8 +173,6 @@ def _presented_recalled_facts(*, table, audits, materials, include_extended_subj
                 "authority": "accepted_fact_with_observation_source",
                 "actor_ref": fact.subject_ref, "privacy_class": fact.privacy_class,
                 "availability": "available",
-                # Observation is proof of the accepted value, not a second
-                # selectable source authorizing all clauses in its text.
                 "source_refs": sorted({fact.fact_id, fact.accepted_fact_event_ref}),
                 "item": {
                     "item_ref": fact.fact_id, "privacy_class": fact.privacy_class,
@@ -223,7 +189,6 @@ def _presented_recalled_facts(*, table, audits, materials, include_extended_subj
             selected.append((document, entry))
         if included:
             used.append(audit)
-    # Existing and appended views may share an event, never different bytes.
     known = {}
     entries = [wrapped["material"] for wrapped in base["source_materials"]]
     for entry in [*entries, *(entry for _, entry in selected)]:
@@ -233,8 +198,6 @@ def _presented_recalled_facts(*, table, audits, materials, include_extended_subj
             if known.setdefault(key, identity) != identity:
                 raise ValueError("recalled Fact conflicts with an original source binding")
     return selected, tuple(used)
-
-
 def _presented_recalled_dialogue(*, table, audits, materials):
     """Bridge ObservationRecorded counterpart lines from recalled dialogue episodes."""
     if len(audits) > 2 or len({audit.mode for audit in audits}) != len(audits):
@@ -347,15 +310,11 @@ def _presented_recalled_dialogue(*, table, audits, materials):
             if known.setdefault(key, identity) != identity:
                 raise ValueError("recalled dialogue conflicts with an original source binding")
     return selected, tuple(used)
-
-
 def bind_presented_recalled_facts(request):
-    """Give the author the same typed sources its eventual reviewer can read."""
     if not request.visible_source_recall_traces or request.visible_source_requirement_json is None:
         return request
     from .recall_runtime import verify_trusted_recall_trace
     from .visible_source_runtime import requirement_table
-
     audits = tuple(verify_trusted_recall_trace(trace) for trace in request.visible_source_recall_traces)
     if not any(supports_fact_reading(audit.index_version)
                and any(hit.document.accepted_fact is not None or (
@@ -402,18 +361,12 @@ def bind_presented_recalled_facts(request):
         lane = content.setdefault("slices", {}).setdefault("relevant_facts", {})
         items = list(lane.get("items", []))
         for document, entry in selected:
-            # A historical image cites its unique accepted event, not the search
-            # index's composite id. Both this event and the current Fact id are
-            # actual reviewer rows; distinct versions cannot overwrite each other.
             fact = document.accepted_fact
             source_ref = fact.accepted_fact_event_ref if fact.status == "historical" else fact.fact_id
             item = {**entry["item"], "item_ref": source_ref,
                     "recall_injected": True}
             existing = [shown for shown in items if shown.get("item_ref") == item["item_ref"]]
             if existing:
-                # The original capsule may carry a slim display beside the full
-                # proof. Its immutable bindings were checked above; do not replace
-                # an already selected source merely to change that representation.
                 continue
             items.append(item)
         lane.update(availability="available", items=items)
@@ -434,8 +387,6 @@ def bind_presented_recalled_facts(request):
             life_items.append({**entry["item"], "recall_injected": True})
         life_lane.update(availability="available", items=life_items)
     return request.model_copy(update={"model_content_json": _json(canonicalize_json_value(content))})
-
-
 def supplement_recalled_sources(
     *,
     table: VisibleSourceTable,
@@ -444,15 +395,11 @@ def supplement_recalled_sources(
     include_dialogue: bool = True,
     include_extended_fact_subjects: bool = True,
 ) -> tuple[VisibleSourceTable, tuple[RecallAuditTrace, ...]]:
-    """Extend new Fact-capable traces; historical receipts keep their old table."""
     original = table
     table, historical = supplement_recalled_prehistory(
         table=table, audits=audits, author_request_json=author_request_json,
     )
     user = _presented_user(author_request_json, audits)
-    # Compare the canonical reading through the saved presentation contract.
-    # The native prefetch view elides constants such as occurred_to=None;
-    # their exact inverse is not a missing/unshown source.
     from .present_prompt import expand_present_world_context
     user = expand_present_world_context(user)
     materials_view = user.get("inner_life_snapshot", {}).get("materials", {})
@@ -504,14 +451,11 @@ def supplement_recalled_sources(
     base["recall_trace_hashes"] = [_hash(audit.model_dump(mode="json")) for audit in used]
     base["table_hash"], base["materials_hash"] = _hash(base["source_references"]), _hash(base["source_materials"])
     return VisibleSourceTable(payload_json=_json(base)), used
-
-
 def _author_injected_phase11_recall(
     *,
     user: dict[str, object],
     counterpart_actor_ref: object,
 ) -> tuple[bool, bool]:
-    """Check whether the pinned author request carries Phase 11 injected recall slices."""
     slices = user.get("slices")
     if not isinstance(slices, dict):
         return False, False
@@ -534,8 +478,6 @@ def _author_injected_phase11_recall(
         for item in fact_items
     )
     return has_injected_dialogue, has_injected_extended_facts
-
-
 def supplement_recalled_sources_for_verified_table(
     *,
     table: VisibleSourceTable,
@@ -544,14 +486,6 @@ def supplement_recalled_sources_for_verified_table(
     expected_table_hash: str,
     expected_used: tuple[RecallAuditTrace, ...] | None = None,
 ) -> tuple[VisibleSourceTable, tuple[RecallAuditTrace, ...]]:
-    """Verify recalled sources against current rules, allowing pre-Phase-11 replay fallback.
-
-    Current turns always compute with Phase 11 dialogue and extended-subject
-    fact bridges enabled. Legacy combinations are consulted only during replay
-    when the verified ``author_request_json`` contains no Phase 11 injected
-    slice markers for the omitted bridge and the recomputed table matches
-    ``expected_table_hash`` (and ``expected_used`` when provided) exactly.
-    """
     current_table, current_used = supplement_recalled_sources(
         table=table, audits=audits, author_request_json=author_request_json,
     )
@@ -559,9 +493,7 @@ def supplement_recalled_sources_for_verified_table(
         expected_used is None or current_used == expected_used
     ):
         return current_table, current_used
-
     from .present_prompt import expand_present_world_context
-
     expanded_user = expand_present_world_context(_presented_user(author_request_json, audits))
     counterpart_actor_ref = table.as_dict()["subjects"].get("counterpart_actor_ref")
     has_injected_dialogue, has_injected_extended_facts = _author_injected_phase11_recall(

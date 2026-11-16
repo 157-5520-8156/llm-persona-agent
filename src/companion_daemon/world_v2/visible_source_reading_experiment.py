@@ -1,15 +1,7 @@
-"""Single-coordinate evidence transport, experimental and non-authoritative.
-
-The model selects a pinned scalar reading; the host supplies its exact original
-coordinate and value. This avoids asking a semantic reviewer to retype evidence.
-All source bodies remain visible. No source is selected by candidate keywords.
-"""
-
 from copy import deepcopy
 from dataclasses import dataclass
 import hashlib
 import json
-
 from .visible_source_closure_protocol import _eligible_reference
 from .visible_source_subject_authority import source_subject_permissions
 from .visible_source_witness_experiment import (
@@ -20,15 +12,12 @@ from .visible_source_witness_experiment import (
     _unique,
     prepare_witness_experiment,
 )
-
 LEGACY_CONTRACT = "visible-source-reading-experiment.1"
 REPORT_UPTAKE_CONTRACT = "visible-source-reading-experiment.2"
 CONTRACT = "visible-source-reading-experiment.3"
 CONTENT_FIELD_CONTRACT = "visible-source-reading-experiment.4"
 PREHISTORY_CONTRACT = "visible-source-reading-experiment.5"
 CONTENT_FIELD_CONTRACTS = frozenset((CONTENT_FIELD_CONTRACT, PREHISTORY_CONTRACT))
-
-
 def _direct_paths(
     row: dict,
     shown: dict,
@@ -37,11 +26,6 @@ def _direct_paths(
     prehistory_authority: bool = False,
     legacy_catalog_paths: bool = False,
 ) -> list[str]:
-    """Choose typed evidence bodies, not hashes or bookkeeping identifiers.
-
-    Surrounding actor/time/status/qualification data stays in the full card.
-    Unknown readers retain their existing scalar surface in this experiment.
-    """
     paths = _relative_pointer_choices([shown])
     if prehistory_authority:
         from .visible_prehistory_readings import prehistory_field_permissions
@@ -94,20 +78,12 @@ def _direct_paths(
             "/item/value/started_at", "/item/value/ended_at",
         }]
     return paths
-
-
 def _catalog(
     packet: dict, *, report_uptake: bool = False, content_fields_only: bool = False,
     prehistory_authority: bool = False, fact_value_authority: bool = False,
     allow_companion_activity_lifecycle: bool = True,
     legacy_catalog_paths: bool = False,
 ) -> list[dict]:
-    """Merge only exact scalar/material/owner/permission equivalents.
-
-    Original aliases and proofs remain in the host preparation. Baseline and
-    invalid aliases never enter a direct reading, including when their material
-    happens to equal an eligible alias. Permission checks run on original rows.
-    """
     catalog: list[dict] = []
     identities: dict[str, dict] = {}
     for row, material_index in zip(packet["sources"], packet["material_indexes"], strict=True):
@@ -118,8 +94,6 @@ def _catalog(
             try:
                 descriptor = compile_fact_value_reading(row)
             except ValueError:
-                # Preserve the complete source card, but an unqualified Fact
-                # must not fall back to permissions on its bookkeeping scalars.
                 continue
             if descriptor is not None:
                 catalog.append({'reading_id': f'r{len(catalog)}', **descriptor,
@@ -155,8 +129,6 @@ def _catalog(
                 ]
             if not permissions:
                 continue
-            # This prototype reuses the frozen witness consumer's bound rather
-            # than truncating evidence or silently skipping an eligible field.
             if len(value) > max_reading_chars:
                 raise ValueError("reading exceeds witness transport bound")
             descriptor = {
@@ -175,22 +147,16 @@ def _catalog(
             catalog.append(reading)
             identities[identity] = reading
     return catalog
-
-
 @dataclass(frozen=True)
 class PreparedReadingExperiment:
     payload_json: str
-
     @property
     def sha256(self) -> str:
         return hashlib.sha256(self.payload_json.encode()).hexdigest()
-
     def request(self) -> dict:
         return json.loads(self.payload_json)["request"]
-
     def inspect_response(self, raw: str) -> dict:
         from jsonschema import Draft202012Validator
-
         packet = json.loads(self.payload_json)
         if packet.get("contract") not in {LEGACY_CONTRACT, REPORT_UPTAKE_CONTRACT, CONTRACT, *CONTENT_FIELD_CONTRACTS}:
             raise ValueError("unsupported reading transport contract")
@@ -203,8 +169,6 @@ class PreparedReadingExperiment:
             path = "/" + "/".join(str(p) for p in error.absolute_path)
             raise ValueError(f"response violates reading tool schema at {path}")
         base = PreparedWitnessExperiment(packet["witness_preparation_json"])
-        # Reject altered mappings even when the substituted text is also in the
-        # pin. A reading ID denotes precisely the compiled evidence selection.
         catalog = _catalog(json.loads(base.payload_json), report_uptake=packet["contract"] != LEGACY_CONTRACT,
                            content_fields_only=packet["contract"] in CONTENT_FIELD_CONTRACTS,
                            prehistory_authority=packet["contract"] == PREHISTORY_CONTRACT)
@@ -216,9 +180,6 @@ class PreparedReadingExperiment:
         for decision in expanded["decisions"]:
             for part in decision["parts"]:
                 if part["verdict"] != "closed":
-                    # v3 explicitly carries an empty selection on negative/free
-                    # branches. v1/v2 use absence. Neither has evidence authority;
-                    # the pinned schema rejects a nonempty negative selection.
                     part.pop("reading_ids", None)
                     if part["claim_scope"] == "report_uptake":
                         part["claim_scope"] = "external_fact"
@@ -229,11 +190,6 @@ class PreparedReadingExperiment:
                 readings = [by_id[ref] for ref in ids]
                 if any([part["claim_scope"], part["subject_role"]] not in r["permissions"] for r in readings):
                     raise ValueError("selected reading exceeds declared source authority")
-                # The frozen witness inspector used external_fact for natural
-                # report uptake as well. This is an explicit transport mapping
-                # after the stricter new scope/role/reading checks; the original
-                # report_uptake decision remains in transport_readings. It grants
-                # no objective World authority, receipt or Action.
                 if part["claim_scope"] == "report_uptake":
                     part["claim_scope"] = "external_fact"
                 part["witnesses"] = [
@@ -250,8 +206,6 @@ class PreparedReadingExperiment:
             "transport_readings": value,
             "receipt_authority": False,
         }
-
-
 def prepare_reading_experiment(*, beats: tuple[str, ...], sources: tuple[dict, ...], content_fields_only: bool = False, prehistory_authority: bool = False) -> PreparedReadingExperiment:
     if type(content_fields_only) is not bool:
         raise TypeError("content field authority must be boolean")
@@ -267,8 +221,6 @@ def prepare_reading_experiment(*, beats: tuple[str, ...], sources: tuple[dict, .
         raise ValueError("reading experiment requires eligible scalar evidence")
     request = base.request()
     body = json.loads(request["messages"][1]["content"])
-    # Replace reference aliases with field-local choices. The material is still
-    # presented once, byte-equivalent to the original semantic evidence card.
     del body["source_reference_tables"]
     body["output_contract"]["contract"] = contract
     body["source_support_contract"] = (
@@ -302,9 +254,6 @@ def prepare_reading_experiment(*, beats: tuple[str, ...], sources: tuple[dict, .
         "items": {"type": "string", "enum": [r["reading_id"] for r in catalog]},
     }
     closed["required"].append("reading_ids")
-    # A source permission is a host-owned ceiling. Constrain source selection
-    # in the provider schema as well as in the consumer, rather than asking the
-    # model to remember that an eligible source may be ineligible for this scope.
     branches = []
     for scope in ("utterance_record", "accepted_intention", "activity_lifecycle", "environment", "external_fact", "report_uptake"):
         groups: dict[tuple[str, ...], list[str]] = {}
@@ -322,8 +271,6 @@ def prepare_reading_experiment(*, beats: tuple[str, ...], sources: tuple[dict, .
     name = "review_visible_source_readings_v5" if prehistory_authority else "review_visible_source_readings_v4" if content_fields_only else "review_visible_source_readings_v3"
     request["tools"][0]["function"]["name"] = name
     request["tool_choice"]["function"]["name"] = name
-    # Use the same semantic audit rules, but remove superseded coordinate and
-    # quote instructions instead of layering conflicting output protocols.
     system = request["messages"][0]["content"]
     start = system.index("For every witness provide")
     end = system.index("A direct witness must", start)

@@ -1,10 +1,6 @@
-"""Opaque accepted-batch materializer for one deferred social expression."""
-
 from __future__ import annotations
-
 import hashlib
 import json
-
 from .accepted_ledger_batch import AcceptedLedgerBatchHandle, AcceptedLedgerBatchIssuer
 from .event_identity import domain_idempotency_key
 from .expression_plan_atomic_recorder import expression_plan_idempotency_key
@@ -19,29 +15,19 @@ from .social_action_acceptance import (
     build_social_deferred_manifest,
     social_deferred_commitment_event_id,
 )
-
-
 def _canonical_json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
-
-
 def _event_id(*, manifest_hash: str, role: str, stable_id: str) -> str:
     return "event:social-deferred:" + role + ":" + hashlib.sha256(
         _canonical_json({"contract": "social-deferred-event.1", "manifest_hash": manifest_hash,
                          "role": role, "stable_id": stable_id}).encode("utf-8")
     ).hexdigest()
-
-
 class SocialDeferredAtomicRecorder:
-    """The sole capability that can atomically authorize a delayed reply."""
-
     __slots__ = ("__batch_issuer",)
-
     def __init__(self, *, batch_issuer: AcceptedLedgerBatchIssuer) -> None:
         if type(batch_issuer) is not AcceptedLedgerBatchIssuer:
             raise TypeError("social deferred recorder requires the exact accepted-batch issuer")
         self.__batch_issuer = batch_issuer
-
     def prepare_batch(
         self, *, material: SocialDeferredAcceptanceMaterial, actor: str, source: str
     ) -> AcceptedLedgerBatchHandle:
@@ -157,6 +143,4 @@ class SocialDeferredAtomicRecorder:
             registry_digest=material.policy_digest,
             commit_id=commit_id,
         )
-
-
 __all__ = ["SocialDeferredAtomicRecorder"]

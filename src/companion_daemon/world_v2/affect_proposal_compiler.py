@@ -1,18 +1,9 @@
-"""Compile one audited generic affect choice into a typed Affect candidate.
-
-This module sits strictly before :mod:`affect_acceptance_runtime`: it may
-record a deliberation-only candidate, but never an accepted Affect mutation.
-"""
-
 from __future__ import annotations
-
 from datetime import timedelta
 import hashlib
 import json
 from typing import Literal
-
 from pydantic_core import to_jsonable_python
-
 from .affect_acceptance_runtime import affect_mutation_event_id
 from .affect_events import AffectComponentUpdate, affect_mutation_hash
 from .affect_math import DecayAnchor, DecayProfile, decay_intensity_bp
@@ -51,8 +42,6 @@ from .schemas import (
     WorldEvent,
     affect_decay_config_digest,
 )
-
-
 _CONTRACT = "affect-proposal-compiler.1"
 _POLICY_REFS = ("policy:affect-v1",)
 _MATRIX_VERSION = "affect-matrix.1"
@@ -87,22 +76,14 @@ _DIMENSIONS = {
     "warmth",
     "joy",
 }
-
-
 def _canonical(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(_canonical(value).encode()).hexdigest()
-
-
 class AffectProposalCompilerError(ValueError):
     def __init__(self, code: str) -> None:
         self.code = f"affect_proposal_compiler.{code}"
         super().__init__(self.code)
-
-
 class AffectProposalCompilation(FrozenModel):
     status: Literal["no_change", "candidate_recorded"]
     source_proposal_id: str
@@ -112,30 +93,13 @@ class AffectProposalCompilation(FrozenModel):
     commit: CommitResult | None = None
     acceptance_cursor: ProjectionCursor | None = None
     settled_acceptance_commit: CommitResult | None = None
-
-
 class AffectProposalCompiler:
-    """Deep compiler for role-authored Affect lifecycle candidates.
-
-    ``record`` has one small interface: it resolves the generic proposal from
-    the ledger itself, validates all authority at the exact cursor, and either
-    records one typed candidate or returns its durable no-change audit.  It
-    deterministically translates a merge-eligible ``open`` choice into an
-    ``update`` of the exact active source-cluster/dimension episode.  Explicit
-    ``update``, ``resolve`` and ``supersede`` remain the role's semantic choice;
-    this compiler only verifies exact heads, evidence, bounds and event shape.
-    """
-
     def __init__(self, *, ledger: LedgerPort) -> None:
         self._ledger = ledger
         self._reader = DecisionProposalAuthorityReader(ledger=ledger)
-
     @property
     def ledger(self) -> LedgerPort:
-        """The immutable composition dependency shared with Acceptance."""
-
         return self._ledger
-
     def record(
         self, *, world_id: str, cursor: ProjectionCursor, proposal_id: str
     ) -> AffectProposalCompilation:
@@ -179,7 +143,6 @@ class AffectProposalCompiler:
             commit=commit,
             acceptance_cursor=self._cursor_from_commit(commit),
         )
-
     def record_rebased(
         self,
         *,
@@ -188,15 +151,6 @@ class AffectProposalCompiler:
         current_cursor: ProjectionCursor,
         proposal_id: str,
     ) -> AffectProposalCompilation:
-        """Compile Affect after this same audited proposal's Appraisal was accepted.
-
-        The generic DecisionProposal is authenticated only at its immutable
-        audit cursor.  The current cursor supplies the newly accepted
-        Appraisal and the revision against which the typed Affect candidate is
-        recorded.  This is deliberately narrower than making the generic
-        authority reader accept stale proposals at arbitrary cursors.
-        """
-
         if (
             current_cursor.ledger_sequence < audit_cursor.ledger_sequence
             or current_cursor.world_revision < audit_cursor.world_revision
@@ -298,9 +252,6 @@ class AffectProposalCompiler:
                 source_proposal_event_ref=authority.audit.event_ref,
                 typed_proposal_id=candidate.proposal_id,
                 commit=commit,
-                # Rejoining an already accepted immutable effect uses the
-                # original Proposal cursor; commit idempotency returns the
-                # existing accepted batch without attempting a new mutation.
                 acceptance_cursor=self._cursor_from_commit(commit),
             )
         current_existing = tuple(
@@ -318,9 +269,6 @@ class AffectProposalCompiler:
                 source_proposal_event_ref=authority.audit.event_ref,
                 typed_proposal_id=candidate.proposal_id,
                 commit=commit,
-                # Deliberation-only events may have advanced the full cursor
-                # after this candidate was recorded. Its World revision is
-                # still current, so pin acceptance to the caller's fresh head.
                 acceptance_cursor=current_cursor,
             )
         from .affect_source_lifecycle import source_appraisal_closed
@@ -331,9 +279,6 @@ class AffectProposalCompiler:
                 source_proposal_event_ref=authority.audit.event_ref,
                 skip_reason="affect_proposal_compiler.source_appraisal_closed",
             )
-        # Completed/reusable candidates and closed Appraisals do not inspect
-        # historical target bounds. Reconstruct them only for a new mutation;
-        # cold backlog recovery otherwise replays years for an unused value.
         pinned_projection = self._ledger.project_at(audit_cursor)
         if self._target_lower_bound_changed_after_pin(
             raw=raw,
@@ -393,7 +338,6 @@ class AffectProposalCompiler:
             commit=commit,
             acceptance_cursor=self._cursor_from_commit(commit),
         )
-
     def _accepted_rebased_candidate(
         self,
         *,
@@ -401,8 +345,6 @@ class AffectProposalCompiler:
         authority,
         change,
     ) -> tuple[AffectProposalProjection, CommitResult, CommitResult] | None:
-        """Locate an already settled candidate descended from this source choice."""
-
         matches: list[tuple[AffectProposalProjection, CommitResult, CommitResult]] = []
         for decision in projection.acceptance_decisions:
             if (
@@ -443,8 +385,6 @@ class AffectProposalCompiler:
                 or binding.change_payload_hash != change.payload.payload_hash
             ):
                 continue
-            # Recover the original receipt, not fresh permission to mutate.
-            # Bind both sides of the atomic accepted batch before returning it.
             manifest = AffectAcceptanceManifest.model_validate_json(acceptance[0].payload_json)
             mutation = self._ledger.lookup_event_commit(manifest.mutation_event_id)
             if (
@@ -464,7 +404,6 @@ class AffectProposalCompiler:
         if len(matches) > 1:
             raise AffectProposalCompilerError("rebased_candidate_accepted_ambiguous")
         return matches[0] if matches else None
-
     @staticmethod
     def _cursor_from_commit(commit: CommitResult) -> ProjectionCursor:
         return ProjectionCursor(
@@ -472,7 +411,6 @@ class AffectProposalCompiler:
             deliberation_revision=commit.deliberation_revision,
             ledger_sequence=commit.ledger_sequence,
         )
-
     @staticmethod
     def _typed_identity(
         *,
@@ -486,14 +424,8 @@ class AffectProposalCompiler:
             "typed_contract": _CONTRACT,
         }
         if identity_world_revision is not None:
-            # A combined Appraisal/Affect choice may survive a technical CAS
-            # loss after its first typed candidate was recorded. Recompiling
-            # the same audited choice against a newer World revision needs a
-            # distinct immutable candidate identity; no model-authored
-            # emotion or semantic field is changed by this discriminator.
             material["rebase_world_revision"] = identity_world_revision
         return _digest(material)
-
     def _compile_transition(
         self,
         *,
@@ -657,7 +589,6 @@ class AffectProposalCompiler:
                 change_payload_hash=change.payload.payload_hash,
             ),
         )
-
     @staticmethod
     def _target_episode(*, projection, change, raw) -> AffectEpisodeProjection:
         episode_id = raw.get("episode_id")
@@ -677,7 +608,6 @@ class AffectProposalCompiler:
         if episode.entity_revision != expected_revision:
             raise AffectProposalCompilerError("target_revision_stale")
         return episode
-
     @staticmethod
     def _append_meanings(existing, additions):
         values = list(existing)
@@ -685,7 +615,6 @@ class AffectProposalCompiler:
             if item not in values:
                 values.append(item)
         return tuple(values)
-
     def _compile_explicit_update(
         self,
         *,
@@ -698,8 +627,6 @@ class AffectProposalCompiler:
         cluster: str | None = None,
         identity_world_revision,
     ) -> AffectProposalProjection:
-        """Compile the role's exact component revisions without a merge timeout."""
-
         at = projection.logical_time
         if at is None:
             raise AffectProposalCompilerError("logical_time_missing")
@@ -935,7 +862,6 @@ class AffectProposalCompiler:
             updates=tuple(updates),
             identity_world_revision=identity_world_revision,
         )
-
     def _compiled_update_projection(
         self,
         *,
@@ -994,7 +920,6 @@ class AffectProposalCompiler:
             authority_contract_ref=_CONTRACT,
             source_audit=self._source_binding(authority=authority, change=change),
         )
-
     def _compile_resolve(
         self,
         *,
@@ -1043,8 +968,6 @@ class AffectProposalCompiler:
             "episode_id": episode.episode_id,
             "resolved_at": to_jsonable_python(at),
             "resolution_refs": [item.model_dump(mode="json") for item in evidence],
-            # The historical event field is named reason_code, but its value is
-            # deliberately the role's bounded free text, never a local enum.
             "reason_code": reason.strip(),
         }
         mutation["accepted_change_hash"] = affect_mutation_hash(mutation)
@@ -1066,7 +989,6 @@ class AffectProposalCompiler:
             authority_contract_ref=_CONTRACT,
             source_audit=self._source_binding(authority=authority, change=change),
         )
-
     def _compile_supersede(
         self,
         *,
@@ -1166,7 +1088,6 @@ class AffectProposalCompiler:
             authority_contract_ref=_CONTRACT,
             source_audit=self._source_binding(authority=authority, change=change),
         )
-
     @staticmethod
     def _source_binding(*, authority, change) -> AffectProposalAuditBinding:
         source = authority.audit
@@ -1178,7 +1099,6 @@ class AffectProposalCompiler:
             change_id=change.change_id,
             change_payload_hash=change.payload.payload_hash,
         )
-
     def _merge_target(self, *, projection, components):
         if projection.logical_time is None:
             raise AffectProposalCompilerError("logical_time_missing")
@@ -1233,12 +1153,8 @@ class AffectProposalCompiler:
             if episode.episode_id != target.episode_id
             for component in episode.components
         ):
-            # Adding that component to the selected episode would duplicate an
-            # already active causal dimension in another episode.  Resolving
-            # or superseding two episodes is outside this immediate lane.
             raise AffectProposalCompilerError("merge_target_ambiguous")
         return target
-
     def _compile_update(
         self,
         *,
@@ -1252,14 +1168,6 @@ class AffectProposalCompiler:
         component_semantics,
         identity_world_revision,
     ) -> AffectProposalProjection:
-        """Translate a merge-eligible audited open hint into one typed update.
-
-        The model still chooses the emotional dimensions and either an explicit
-        target intensity (current contract) or a signed delta (legacy
-        contract). This compiler only applies that recorded numeric choice
-        after materializing decay; it does not infer emotional meaning.
-        """
-
         at = projection.logical_time
         if at is None:
             raise AffectProposalCompilerError("logical_time_missing")
@@ -1385,7 +1293,6 @@ class AffectProposalCompiler:
                 change_payload_hash=change.payload.payload_hash,
             ),
         )
-
     @staticmethod
     def _materialized_intensity(*, component, at, baselines) -> int:
         baseline = next(
@@ -1410,7 +1317,6 @@ class AffectProposalCompiler:
             ),
             at,
         )
-
     def _appraisals(self, *, projection, change_refs: object):
         if not isinstance(change_refs, list) or not change_refs:
             raise AffectProposalCompilerError("appraisal_refs_invalid")
@@ -1425,7 +1331,6 @@ class AffectProposalCompiler:
         if len(result) != len(change_refs):
             raise AffectProposalCompilerError("appraisal_not_active")
         return result
-
     def _evidence(self, *, proposal, refs: tuple[str, ...], projection) -> tuple[EvidenceRef, ...]:
         if not refs:
             raise AffectProposalCompilerError("evidence_missing")
@@ -1437,10 +1342,6 @@ class AffectProposalCompiler:
             source = by_id[ref]
             ref_id = source.ref_id
             if source.evidence_kind == "observed_message":
-                # Context exposes committed event ids so generic Deliberation
-                # can prove provenance.  Affect reducers, however, index an
-                # observed-message EvidenceRef by its observation id.  Reverse
-                # only an exact revision/hash alias from this pinned projection.
                 aliases = tuple(
                     item.observation_id
                     for item in projection.message_observations
@@ -1461,7 +1362,6 @@ class AffectProposalCompiler:
                 )
             )
         return tuple(result)
-
     def _components(
         self,
         *,
@@ -1550,7 +1450,6 @@ class AffectProposalCompiler:
                 )
             )
         return tuple(result), component_semantics
-
     @staticmethod
     def _target_lower_bound_changed_after_pin(
         *,
@@ -1582,7 +1481,6 @@ class AffectProposalCompiler:
             if selected < current_minimum:
                 became_invalid = True
         return became_invalid
-
     def _proposal_event(
         self, *, typed: AffectProposalProjection, source_event: WorldEvent, logical_time
     ) -> WorldEvent:
@@ -1610,12 +1508,9 @@ class AffectProposalCompiler:
             idempotency_key=identity,
             payload=payload,
         )
-
     def _event(self, event_id: str) -> WorldEvent:
         located = self._ledger.lookup_event_commit(event_id)
         if located is None:
             raise AffectProposalCompilerError("source_event_missing")
         return located[0]
-
-
 __all__ = ["AffectProposalCompilation", "AffectProposalCompiler", "AffectProposalCompilerError"]

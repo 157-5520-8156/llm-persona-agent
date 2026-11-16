@@ -1,24 +1,15 @@
-"""Shared conditional-HTTP transport for fixed authoritative source adapters."""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 from datetime import datetime
 import json
-
 import httpx
-
 from .contracts import ExternalSignalSourceFailure, MAX_EVIDENCE_BYTES, SourceCursor
-
-
 @dataclass(frozen=True, slots=True)
 class SourceHttpResult:
     evidence_bytes: bytes
     media_type: str
     cursor: SourceCursor | None
     not_modified: bool = False
-
-
 async def fetch_source_bytes(
     *,
     http_client: httpx.AsyncClient,
@@ -98,8 +89,6 @@ async def fetch_source_bytes(
         raise ExternalSignalSourceFailure("source_timeout") from exc
     except httpx.HTTPError as exc:
         raise ExternalSignalSourceFailure("source_transport_error") from exc
-
-
 def _conditional_headers(after: SourceCursor | None) -> dict[str, str]:
     if after is None:
         return {}
@@ -115,6 +104,4 @@ def _conditional_headers(after: SourceCursor | None) -> dict[str, str]:
     if isinstance(value.get("last_modified"), str) and value["last_modified"]:
         headers["If-Modified-Since"] = value["last_modified"]
     return headers
-
-
 __all__ = ["SourceHttpResult", "fetch_source_bytes"]

@@ -1,19 +1,12 @@
-"""Typed authority events for unfinished conversation matters."""
-
 from __future__ import annotations
-
 from collections.abc import Mapping
 from datetime import UTC, datetime
 import hashlib
 import json
 from typing import Any, Literal
-
 from pydantic import Field, model_validator
 from pydantic_core import to_jsonable_python
-
 from .schemas import EvidenceRef, FrozenModel, ThreadProjection
-
-
 class ThreadAuthorizedMutationPayload(FrozenModel):
     change_id: str = Field(min_length=1)
     transition_id: str = Field(min_length=1)
@@ -24,7 +17,6 @@ class ThreadAuthorizedMutationPayload(FrozenModel):
     proposal_id: str = Field(min_length=1)
     evaluated_world_revision: int = Field(ge=0)
     accepted_change_hash: str = Field(min_length=64, max_length=64)
-
     @model_validator(mode="after")
     def authority_inputs_are_unique(self) -> ThreadAuthorizedMutationPayload:
         if len(self.policy_refs) != len(set(self.policy_refs)):
@@ -32,14 +24,11 @@ class ThreadAuthorizedMutationPayload(FrozenModel):
         if len(self.evidence_refs) != len({item.ref_id for item in self.evidence_refs}):
             raise ValueError("thread evidence refs must be unique")
         return self
-
-
 class ThreadChangedPayload(ThreadAuthorizedMutationPayload):
     operation: Literal["open", "update", "resolve", "cancel", "supersede", "compensate"]
     thread_before: ThreadProjection | None
     thread_after: ThreadProjection
     compensates_transition_id: str | None = None
-
     @model_validator(mode="after")
     def mutation_is_complete(self) -> ThreadChangedPayload:
         if self.accepted_change_hash != thread_mutation_hash(self):
@@ -69,8 +58,6 @@ class ThreadChangedPayload(ThreadAuthorizedMutationPayload):
         if self.operation != "compensate" and self.compensates_transition_id is not None:
             raise ValueError("ordinary thread transition cannot compensate")
         return self
-
-
 THREAD_PAYLOAD_MODELS = {
     "ThreadOpened": ThreadChangedPayload,
     "ThreadUpdated": ThreadChangedPayload,
@@ -79,8 +66,6 @@ THREAD_PAYLOAD_MODELS = {
     "ThreadSuperseded": ThreadChangedPayload,
     "ThreadCompensated": ThreadChangedPayload,
 }
-
-
 class ThreadExpiredPayload(FrozenModel):
     change_id: str = Field(min_length=1)
     transition_id: str = Field(min_length=1)
@@ -93,7 +78,6 @@ class ThreadExpiredPayload(FrozenModel):
     policy_version: str = Field(min_length=1)
     policy_digest: str = Field(min_length=64, max_length=64)
     expires_at: datetime
-
     @model_validator(mode="after")
     def expiry_is_mechanical(self) -> ThreadExpiredPayload:
         if self.clock_evidence_ref.evidence_type != "clock_observation":
@@ -105,11 +89,7 @@ class ThreadExpiredPayload(FrozenModel):
         if self.thread_after.entity_revision != self.expected_entity_revision + 1:
             raise ValueError("thread expiry must advance one entity revision")
         return self
-
-
 THREAD_MECHANICAL_PAYLOAD_MODELS = {"ThreadExpired": ThreadExpiredPayload}
-
-
 def thread_mutation_hash(payload: ThreadAuthorizedMutationPayload | Mapping[str, Any]) -> str:
     material = (
         payload.model_dump(mode="json")
@@ -121,8 +101,6 @@ def thread_mutation_hash(payload: ThreadAuthorizedMutationPayload | Mapping[str,
     material = _canonicalize_typed_value(material)
     encoded = json.dumps(material, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(encoded.encode()).hexdigest()
-
-
 def _canonicalize_typed_value(value: Any) -> Any:
     if isinstance(value, dict):
         return {key: _canonicalize_typed_value(item) for key, item in value.items()}

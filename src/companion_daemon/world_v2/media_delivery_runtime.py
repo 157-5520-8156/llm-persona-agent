@@ -1,15 +1,5 @@
-"""Operator-approved Media v2 automatic delivery.
-
-Preview remains the default.  This module is the deliberately small exception
-path: an operator freezes a passed inspection into a short-lived approval,
-then an Action can send precisely that immutable artifact.  It owns no media
-rendering and never turns a failed/unknown receipt into a share claim.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime
-
 from .event_identity import domain_idempotency_key
 from .media_conversation_window import conversation_send_allowed
 from .ledger import LedgerPort
@@ -26,25 +16,14 @@ from .schemas import (
     Action, BudgetReservation, ExecutionReceipt, LedgerProjection,
     MediaDeliveryApprovalBinding, ProjectionCursor, WorldEvent,
 )
-
-
 MEDIA_DELIVERY_ACTION_KIND = "media_delivery"
-
-
 class MediaDeliveryError(ValueError):
     pass
-
-
 def _event_id(role: str, stable: str) -> str:
     return f"event:media-delivery:{role}:{stable}"
-
-
 class MediaDeliveryRuntime:
-    """Ledger adapter for approval revisioning and one delivery Action."""
-
     def __init__(self, *, ledger: LedgerPort) -> None:
         self._ledger = ledger
-
     @staticmethod
     def _cursor(projection: LedgerProjection) -> ProjectionCursor:
         return ProjectionCursor(
@@ -52,7 +31,6 @@ class MediaDeliveryRuntime:
             deliberation_revision=projection.deliberation_revision,
             ledger_sequence=projection.ledger_sequence,
         )
-
     def approve(
         self, *, approval: MediaAutomaticDeliveryApproval, trace_id: str,
         correlation_id: str, causation_id: str,
@@ -81,7 +59,6 @@ class MediaDeliveryRuntime:
             commit_id="commit:media-delivery-approval:" + approval.approval_id + ":" + str(approval.entity_revision),
         )
         return approval
-
     def authorize_delivery(
         self, *, approval_id: str, approval_revision: int, actor: str, target: str,
         account_id: str, amount_limit: int, logical_time: datetime, trace_id: str,
@@ -150,19 +127,14 @@ class MediaDeliveryRuntime:
             commit_id="commit:media-delivery-authorize:" + action_id,
         )
         return action
-
     def _event(
         self, *, event_type: str, stable: str, payload: dict[str, object], actor: str,
         logical_time: datetime, trace_id: str, correlation_id: str, causation_id: str,
     ) -> WorldEvent:
         key = domain_idempotency_key(event_type=event_type, world_id=self._ledger.world_id, payload=payload)
         if key is None:
-            # Generic lifecycle events (``BudgetReserved``/``ActionAuthorized``)
-            # have no public domain-id function; bind them to their exact
-            # payload bytes exactly like the media planning batch does.
             import hashlib as _hashlib
             import json as _json
-
             key = "world-v2:media-delivery:" + _hashlib.sha256(
                 _json.dumps(
                     {"event_type": event_type, "world_id": self._ledger.world_id, "payload": payload},
@@ -175,11 +147,7 @@ class MediaDeliveryRuntime:
             actor=actor, source="world-v2:media-delivery", trace_id=trace_id,
             causation_id=causation_id, correlation_id=correlation_id, idempotency_key=key, payload=payload,
         )
-
-
 class MediaDeliveryReceiptLifecycle:
-    """Pure receipt-to-share materializer used by the generic settlement UoW."""
-
     def events_for_terminal_receipt(
         self, *, projection: LedgerProjection, action: Action, receipt: ExecutionReceipt,
     ) -> tuple[tuple[str, str, dict[str, object]], ...]:
@@ -210,11 +178,7 @@ class MediaDeliveryReceiptLifecycle:
             return ()
         return (("MediaDeliveryShared", delivery.delivery_id,
                  MediaDeliverySharedPayload(delivery=delivery).model_dump(mode="json")),)
-
-
 def require_current_media_delivery_approval(*, action: Action, projection: LedgerProjection, logical_time: datetime) -> MediaAutomaticDeliveryApproval:
-    """Final ActionPump gate: revisions and expiry invalidate pre-dispatch work."""
-
     binding = action.media_delivery_approval
     if action.kind != MEDIA_DELIVERY_ACTION_KIND or binding is None:
         raise MediaDeliveryError("delivery authority verifier received a non-media-delivery Action")
@@ -235,8 +199,6 @@ def require_current_media_delivery_approval(*, action: Action, projection: Ledge
             "media delivery conversational window has elapsed"
         )
     return exact
-
-
 __all__ = [
     "MEDIA_DELIVERY_ACTION_KIND",
     "MediaDeliveryError", "MediaDeliveryReceiptLifecycle", "MediaDeliveryRuntime",

@@ -1,39 +1,23 @@
-"""Controlled authoring seam for source-bound visual declarations."""
-
 from __future__ import annotations
-
 import hashlib
 import json
 from datetime import datetime
-
 from pydantic import Field
-
 from .event_identity import domain_idempotency_key
 from .image_evidence_contract import ImageEvidenceDeclaredPayload, ImageEvidenceV1
 from .schema_core import FrozenModel, PrivacyClass
 from .schemas import CommitResult, ProjectionCursor, WorldEvent
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 class ImageEvidenceDeclarationCommand(FrozenModel):
-    """A request to describe visual evidence of one already committed event."""
-
     command_id: str = Field(min_length=1, max_length=256)
     source_event_ref: str = Field(min_length=1, max_length=512)
     image_evidence: ImageEvidenceV1
-
-
 class ImageEvidenceDeclarationRuntime:
-    """Derive declaration coordinates from projection; never trust caller ones."""
-
     def __init__(self, *, ledger, source: str = "world-v2:image-evidence") -> None:  # type: ignore[no-untyped-def]
         self._ledger, self._source = ledger, source
-
     def declare(
         self,
         command: ImageEvidenceDeclarationCommand,
@@ -102,7 +86,6 @@ class ImageEvidenceDeclarationRuntime:
                 {"cursor": cursor.model_dump(mode="json"), "event_id": event.event_id}
             ),
         )
-
     @staticmethod
     def _source_privacy(*, projection, source_event_ref: str) -> PrivacyClass:  # type: ignore[no-untyped-def]
         for plan in projection.plans:
@@ -123,6 +106,4 @@ class ImageEvidenceDeclarationRuntime:
             if getattr(origin, "accepted_event_ref", None) == source_event_ref and values is not None:
                 return getattr(values, "privacy_class")
         raise ValueError("image evidence declaration source has no public lifecycle authority")
-
-
 __all__ = ["ImageEvidenceDeclarationCommand", "ImageEvidenceDeclarationRuntime"]

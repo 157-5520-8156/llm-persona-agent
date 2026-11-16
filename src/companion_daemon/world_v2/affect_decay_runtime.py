@@ -1,13 +1,4 @@
-"""Residue-floor Affect close for ``WorldRuntime.advance``.
-
-H10 computes intensity at read time, so clock ticks do not rewrite the decay
-curve.  Once every live component is at its recorded residue/floor, the
-episode leaves the unsettled working set.  That is a natural process, not
-``resolve`` (her decision to let go).
-"""
-
 from __future__ import annotations
-
 from .affect_events import AffectComponentDecay, AffectEpisodeDecayedPayload
 from .affect_live import episode_at_residue_floor, live_component_intensity_bp
 from .event_identity import domain_idempotency_key
@@ -18,8 +9,6 @@ from .schemas import (
     EvidenceRef,
     WorldEvent,
 )
-
-
 def build_due_affect_residue_close_events(
     *,
     world_id: str,
@@ -28,8 +17,6 @@ def build_due_affect_residue_close_events(
     clock: ClockObservation,
     clock_event: WorldEvent,
 ) -> list[WorldEvent]:
-    """Close active episodes whose live intensity has reached residue/floor."""
-
     if clock.world_id != world_id:
         raise ValueError("affect residue close clock belongs to another world")
     due = [
@@ -52,8 +39,6 @@ def build_due_affect_residue_close_events(
         )
         for item in due
     ]
-
-
 def build_affect_residue_close_event(
     *,
     world_id: str,
@@ -62,15 +47,12 @@ def build_affect_residue_close_event(
     clock: ClockObservation,
     clock_event: WorldEvent,
 ) -> WorldEvent:
-    """Materialize residue intensity once and close the active slot."""
-
     if clock.world_id != world_id:
         raise ValueError("affect residue close clock belongs to another world")
     if clock_event.world_id != world_id or clock_event.event_type != "ClockAdvanced":
         raise ValueError("affect residue close requires its ClockAdvanced authority")
     if clock_event.logical_time != clock.logical_time_to:
         raise ValueError("affect residue close clock event does not match the observation")
-
     baseline_by_dimension = {item.dimension: item.baseline_bp for item in baselines}
     results = tuple(
         AffectComponentDecay(
@@ -129,8 +111,6 @@ def build_affect_residue_close_event(
         or f"affect-decay:{episode.episode_id}:{episode.entity_revision}:{clock.tick_id}",
         payload=payload,
     )
-
-
 __all__ = [
     "build_affect_residue_close_event",
     "build_due_affect_residue_close_events",

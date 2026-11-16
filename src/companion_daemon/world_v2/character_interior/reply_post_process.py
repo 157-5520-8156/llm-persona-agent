@@ -1,22 +1,11 @@
-"""Conversational QQ reply shaping & opt-in 2-stage decoupled replyer (MaiBot-inspired).
-
-Zero typos / zero typo self-correction by design. Preserves all World source
-claims, ``said_as`` relationship commitment lines, non-text beats, and
-role-owned silence/deferral decisions.
-"""
-
 from __future__ import annotations
-
 import asyncio
 from collections.abc import Mapping, Sequence
 import json
 import logging
 import re
 from typing import Any
-
 logger = logging.getLogger(__name__)
-
-
 def _parse_json_object_tolerant(raw: str) -> dict[str, Any] | None:
     text = str(raw or "").strip()
     if text.startswith("```"):
@@ -34,12 +23,10 @@ def _parse_json_object_tolerant(raw: str) -> dict[str, Any] | None:
         except ValueError:
             return None
     return parsed if isinstance(parsed, dict) else None
-
 _STICKER_TOKEN_RE = re.compile(r"^\[sticker:[^\]]+\]$")
 _URL_RE = re.compile(r"https?://\S+")
 _TRAILING_URL_RE = re.compile(r"https?://\S+$")
 _VISIBLE_CONTENT_RE = re.compile(r"[\u4e00-\u9fffA-Za-z0-9]")
-
 _OPEN_TO_CLOSE = {
     "“": "”",
     "「": "」",
@@ -53,28 +40,19 @@ _OPEN_TO_CLOSE = {
 _TOGGLE_QUOTES = frozenset({'"', "'"})
 _END_PUNCTUATION = frozenset({"。", "！", "？", "!", "?", "；", ";"})
 _TRAILING_ATTACH = frozenset({"”", "」", "』", '"', "'", "）", ")", "》", "~", "～", "。", "！", "？", "!", "?", "…"})
-
-
 def strip_casual_trailing_period(text: str) -> str:
-    """Drop a lone formal Chinese full stop at the end of a casual QQ bubble."""
-
     stripped = str(text or "").strip()
     if not stripped or _STICKER_TOKEN_RE.match(stripped):
         return stripped
     if not stripped.endswith("。"):
         return stripped
-    # Keep playful double periods (。。), ellipses, multi-sentence blocks, or trailing URLs intact.
     if stripped.endswith("。。") or len(stripped) > 90 or stripped.count("。") >= 2:
         return stripped
     if _TRAILING_URL_RE.search(stripped[:-1]):
         return stripped
     trimmed = stripped[:-1].rstrip()
     return trimmed if trimmed else stripped
-
-
 def _protected_mask(text: str) -> list[bool]:
-    """Mark indices inside quotes, parens, URLs, or decimals as unbreakable."""
-
     n = len(text)
     masked = [False] * n
     for match in _URL_RE.finditer(text):
@@ -83,7 +61,6 @@ def _protected_mask(text: str) -> list[bool]:
     for match in re.finditer(r"\d+\.\d+", text):
         for idx in range(match.start(), match.end()):
             masked[idx] = True
-
     stack: list[str] = []
     active_toggle: set[str] = set()
     for idx, ch in enumerate(text):
@@ -107,17 +84,12 @@ def _protected_mask(text: str) -> list[bool]:
         if inside:
             masked[idx] = True
     return masked
-
-
 def _visible_char_count(text: str) -> int:
     return len(_VISIBLE_CONTENT_RE.findall(text))
-
-
 def _split_one_message(text: str, *, min_split_chars: int = 14) -> list[str]:
     cleaned = str(text or "").strip()
     if not cleaned or _STICKER_TOKEN_RE.match(cleaned) or len(cleaned) < min_split_chars:
         return [cleaned] if cleaned else []
-
     if "\n" in cleaned:
         raw_lines = [line.strip() for line in cleaned.splitlines() if line.strip()]
         if len(raw_lines) >= 2:
@@ -125,7 +97,6 @@ def _split_one_message(text: str, *, min_split_chars: int = 14) -> list[str]:
             for line in raw_lines:
                 expanded.extend(_split_one_message(line, min_split_chars=min_split_chars))
             return expanded
-
     masked = _protected_mask(cleaned)
     n = len(cleaned)
     segments: list[str] = []
@@ -137,7 +108,6 @@ def _split_one_message(text: str, *, min_split_chars: int = 14) -> list[str]:
             end = idx + 1
             while end < n and (cleaned[end] in _TRAILING_ATTACH or cleaned[end].isspace()):
                 end += 1
-            # Do not cut right before a closing quote/paren that belonged to an enclosing span.
             piece = cleaned[start:end].strip()
             rest = cleaned[end:].strip()
             if piece and rest:
@@ -149,11 +119,8 @@ def _split_one_message(text: str, *, min_split_chars: int = 14) -> list[str]:
     tail = cleaned[start:].strip()
     if tail:
         segments.append(tail)
-
     if len(segments) <= 1:
         return [cleaned]
-
-    # Merge tiny (<4 visible chars) standalone fragments into an adjacent bubble.
     merged: list[str] = []
     idx = 0
     while idx < len(segments):
@@ -169,16 +136,12 @@ def _split_one_message(text: str, *, min_split_chars: int = 14) -> list[str]:
             merged.append(seg)
         idx += 1
     return [item for item in merged if item]
-
-
 def split_conversational_messages(
     texts: Sequence[str],
     *,
     max_bubbles: int = 4,
     min_split_chars: int = 14,
 ) -> tuple[str, ...]:
-    """Split dense multi-sentence bubbles into natural QQ-sized bubbles within ``max_bubbles``."""
-
     raw_items = [str(item).strip() for item in texts if isinstance(item, str) and str(item).strip()]
     if not raw_items:
         return ()
@@ -191,8 +154,6 @@ def split_conversational_messages(
         tail = " ".join(expanded[limit - 1 :]).strip()
         expanded = [*head, tail] if tail else head
     return tuple(expanded)
-
-
 def _protected_said_as_texts(expression_draft: Mapping[str, Any]) -> frozenset[str]:
     protected: set[str] = set()
     top_said_as = expression_draft.get("said_as")
@@ -204,8 +165,6 @@ def _protected_said_as_texts(expression_draft: Mapping[str, Any]) -> frozenset[s
         if isinstance(inner_said_as, str) and inner_said_as.strip():
             protected.add(inner_said_as.strip())
     return frozenset(protected)
-
-
 def post_process_expression_draft(
     expression_draft: Mapping[str, Any],
     *,
@@ -213,15 +172,12 @@ def post_process_expression_draft(
     trim_trailing_period: bool = True,
     split_long_bubbles: bool = True,
 ) -> dict[str, Any]:
-    """Shape casual QQ text bubbles while preserving non-text beats and ``said_as``."""
-
     result = dict(expression_draft)
     if result.get("timing_choice") == "silent":
         return result
     beats = result.get("beats")
     if not isinstance(beats, list) or not beats:
         return result
-
     protected = _protected_said_as_texts(result)
     non_text_count = sum(
         1
@@ -230,7 +186,6 @@ def post_process_expression_draft(
     )
     available_text_slots = max(0, max_bubbles - non_text_count)
     remaining_text_beats = len(beats) - non_text_count
-
     next_beats: list[Any] = []
     emitted_text = 0
     for beat in beats:
@@ -245,7 +200,6 @@ def post_process_expression_draft(
             next_beats.append({**dict(beat), "text": raw_text})
             emitted_text += 1
             continue
-
         budget_for_this = max(1, available_text_slots - emitted_text - remaining_text_beats)
         if split_long_bubbles and budget_for_this > 1:
             parts = list(split_conversational_messages((raw_text,), max_bubbles=budget_for_this))
@@ -262,13 +216,10 @@ def post_process_expression_draft(
                 item.update(extra_keys)
             next_beats.append(item)
             emitted_text += 1
-
     if not next_beats:
         return result
     result["beats"] = next_beats
     return result
-
-
 def _extract_recent_dialogue_tail(model_content_json: str, *, limit: int = 4) -> list[dict[str, str]]:
     try:
         parsed = json.loads(model_content_json)
@@ -282,7 +233,6 @@ def _extract_recent_dialogue_tail(model_content_json: str, *, limit: int = 4) ->
         materials = inner["materials"]
     if materials.get("contract") == "shared-string-view.1":
         from .inbound_context_window import unpack_shared_strings
-
         materials = unpack_shared_strings(materials)
     dialogue = materials.get("recent_dialogue")
     rows = (
@@ -301,8 +251,6 @@ def _extract_recent_dialogue_tail(model_content_json: str, *, limit: int = 4) ->
         if speaker and text:
             tail.append({"speaker": speaker, "text": text})
     return tail
-
-
 def _extract_style_cues(model_content_json: str) -> dict[str, Any]:
     try:
         parsed = json.loads(model_content_json)
@@ -322,8 +270,6 @@ def _extract_style_cues(model_content_json: str) -> dict[str, Any]:
                 cues[key] = val
                 break
     return cues
-
-
 def build_decoupled_replyer_messages(
     *,
     draft_messages: Sequence[str],
@@ -332,8 +278,6 @@ def build_decoupled_replyer_messages(
     style_cues: Mapping[str, Any],
     max_bubbles: int = 4,
 ) -> list[dict[str, str]]:
-    """Build Stage-2 phrasing-polish prompt keeping facts and inner stance fixed."""
-
     system_prompt = (
         "你是沈知栀本人在 QQ 私聊里准备把心里那句话敲出来发给对方前的最后一道口语化顺气。"
         "上面已经定好了要表达的意思、语气和全部事实依据。"
@@ -357,8 +301,6 @@ def build_decoupled_replyer_messages(
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False, separators=(",", ":"))},
     ]
-
-
 async def refine_expression_draft_with_decoupled_replyer(
     *,
     expression_draft: Mapping[str, Any],
@@ -368,18 +310,14 @@ async def refine_expression_draft_with_decoupled_replyer(
     max_bubbles: int = 4,
     timeout_seconds: float | None = 8.0,
 ) -> dict[str, Any]:
-    """Run opt-in Stage-2 conversational polish on text beats, failing open to Stage 1."""
-
     draft = dict(expression_draft)
     if draft.get("timing_choice", "now") != "now":
         return draft
     if _protected_said_as_texts(draft):
-        # Preserve explicit relationship declaration phrasing untouched.
         return draft
     beats = draft.get("beats")
     if not isinstance(beats, list) or not beats:
         return draft
-
     text_indices: list[int] = []
     text_values: list[str] = []
     for idx, beat in enumerate(beats):
@@ -396,7 +334,6 @@ async def refine_expression_draft_with_decoupled_replyer(
         return draft
     non_text_count = len(beats) - len(text_indices)
     max_text_slots = max(1, max_bubbles - non_text_count)
-
     world_claims = draft.get("world_claims")
     claims_seq = [c for c in world_claims if isinstance(c, Mapping)] if isinstance(world_claims, list) else []
     messages = build_decoupled_replyer_messages(
@@ -406,10 +343,8 @@ async def refine_expression_draft_with_decoupled_replyer(
         style_cues=_extract_style_cues(model_content_json),
         max_bubbles=max_text_slots,
     )
-
     try:
         from companion_daemon.llm import model_call_scope
-
         complete_json = getattr(provider, "complete_json", None)
         async with asyncio.timeout(timeout_seconds):
             with model_call_scope("decoupled_replyer", actor="agent:companion"):
@@ -421,7 +356,6 @@ async def refine_expression_draft_with_decoupled_replyer(
     except Exception as exc:
         logger.warning("decoupled replyer stage-2 skipped (failing open): %s", type(exc).__name__)
         return draft
-
     if not isinstance(parsed, Mapping) or not isinstance(parsed.get("messages"), list):
         return draft
     refined_texts = [
@@ -431,7 +365,6 @@ async def refine_expression_draft_with_decoupled_replyer(
     ]
     if not refined_texts or len(refined_texts) > max_text_slots:
         return draft
-
     first_text_pos = text_indices[0]
     preserved_non_text = [
         (idx, beat) for idx, beat in enumerate(beats) if idx not in set(text_indices)

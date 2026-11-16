@@ -1,11 +1,7 @@
-"""Pinned ordinary-preview acceptance: selection proposal → frozen planning Action."""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
-
 from .accepted_ledger_batch import AcceptedLedgerBatchHandle, AcceptedLedgerBatchIssuer
 from .event_identity import domain_idempotency_key
 from .ledger import LedgerPort
@@ -38,21 +34,13 @@ from .schemas import (
     ProviderMediaGrantBinding,
     WorldEvent,
 )
-
-
 _CONTRACT = "media-selection-acceptance-runtime.1"
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 def _event_id(*, role: str, stable: str) -> str:
     return "event:media-selection:" + role + ":" + _digest({"role": role, "stable": stable})
-
-
 def _identity(*, event_type: str, world_id: str, payload: dict[str, object]) -> str:
     exact = domain_idempotency_key(event_type=event_type, world_id=world_id, payload=payload)
     if exact is not None:
@@ -60,23 +48,11 @@ def _identity(*, event_type: str, world_id: str, payload: dict[str, object]) -> 
     return "world-v2:media-selection:" + _digest(
         {"event_type": event_type, "world_id": world_id, "payload": payload}
     )
-
-
 class MediaSelectionAcceptanceError(ValueError):
     def __init__(self, code: str) -> None:
         self.code = f"media_selection_acceptance.{code}"
         super().__init__(self.code)
-
-
 def _candidate_opening_matches(*, opened: PhotoCandidate, candidate: PhotoCandidate) -> bool:
-    """Same photographable moment, ignoring lifecycle status/revision.
-
-    A lapsed send decision may re-record a choice against a generated
-    aggregate.  Status and entity_revision are the only fields
-    ``_advance_media_candidate`` mutates; source identity must still match
-    the opening envelope.
-    """
-
     return (
         opened.candidate_id == candidate.candidate_id
         and opened.source_event_refs == candidate.source_event_refs
@@ -87,18 +63,14 @@ def _candidate_opening_matches(*, opened: PhotoCandidate, candidate: PhotoCandid
         and opened.opened_at == candidate.opened_at
         and opened.character_media_contract == candidate.character_media_contract
     )
-
-
 def _candidate_lineage_is_bound(*, ledger: LedgerPort, candidate: PhotoCandidate) -> bool:
     """Verify the aggregate still derives from its exact opening envelope.
-
     Projection references alone prove that IDs once existed, but do not prove
     that the available aggregate is the same candidate which that opening
     envelope carried.  Acceptance reads immutable event bytes again so a
     direct, structurally valid proposal cannot substitute a sibling source or
     bypass the ``PhotoCandidateOpened`` causation edge.
     """
-
     if (
         candidate.opened_at is None
         or candidate.opened_event_ref is None
@@ -136,22 +108,16 @@ def _candidate_lineage_is_bound(*, ledger: LedgerPort, candidate: PhotoCandidate
         and located[0].payload_hash == source.payload_hash
         for source in candidate.source_events
     )
-
-
 class MediaSelectionProposalRecord:
     __slots__ = ("proposal", "proposal_event_ref", "proposal_event_payload_hash", "commit")
-
     def __init__(self, *, proposal, proposal_event_ref: str, proposal_event_payload_hash: str, commit: CommitResult) -> None:
         self.proposal = proposal
         self.proposal_event_ref = proposal_event_ref
         self.proposal_event_payload_hash = proposal_event_payload_hash
         self.commit = commit
-
-
 class MediaSelectionProposalRecorder:
     def __init__(self, *, ledger: LedgerPort) -> None:
         self._ledger = ledger
-
     def record(
         self,
         *,
@@ -203,9 +169,6 @@ class MediaSelectionProposalRecorder:
             or not _candidate_lineage_is_bound(ledger=self._ledger, candidate=candidate)
             or media_candidate_authority_hash(candidate) != proposal.candidate_authority_hash
         ):
-            # The compiler normally establishes these conditions, but this
-            # recorder is also a persistence boundary.  It must never turn a
-            # forged/stale proposal into an event with a placeholder lineage.
             raise MediaSelectionAcceptanceError("proposal_candidate_not_current")
         payload = proposal.model_dump(mode="json")
         event = WorldEvent.from_payload(
@@ -237,28 +200,19 @@ class MediaSelectionProposalRecorder:
             proposal_event_payload_hash=event.payload_hash,
             commit=commit,
         )
-
-
 class _PinnedMediaSelectionProposal:
     __slots__ = ("__proposal", "__event", "__cursor", "__issuer")
-
     def __init__(self, *, proposal, event: WorldEvent, cursor: ProjectionCursor, issuer: object) -> None:
         self.__proposal, self.__event, self.__cursor, self.__issuer = proposal, event, cursor, issuer
-
     def issued_by(self, issuer: object) -> bool:
         return self.__issuer is issuer
-
     def __reduce__(self):
         raise TypeError("pinned media selection proposal cannot be serialized")
-
-
 class MediaSelectionProposalAuthorityReader:
     def __init__(self, *, ledger: LedgerPort) -> None:
         self._ledger, self._issuer = ledger, object()
-
     def owns(self, handle: _PinnedMediaSelectionProposal) -> bool:
         return type(handle) is _PinnedMediaSelectionProposal and handle.issued_by(self._issuer)
-
     def pin(self, *, cursor: ProjectionCursor, proposal_event_ref: str) -> _PinnedMediaSelectionProposal:
         projection = self._ledger.project_at(cursor)
         located = self._ledger.lookup_event_commit(proposal_event_ref)
@@ -299,8 +253,6 @@ class MediaSelectionProposalAuthorityReader:
         return _PinnedMediaSelectionProposal(
             proposal=proposal, event=event, cursor=cursor, issuer=self._issuer
         )
-
-
 class MediaSelectionAtomicRecorder:
     def __init__(
         self,
@@ -318,7 +270,6 @@ class MediaSelectionAtomicRecorder:
             sidecar,
             batch_issuer,
         )
-
     def prepare_batch(
         self,
         *,
@@ -521,7 +472,6 @@ class MediaSelectionAtomicRecorder:
             commit_id="commit:media-selection-acceptance:"
             + _digest({"cursor": cursor.model_dump(mode="json"), "manifest": manifest.manifest_hash}),
         )
-
     def record_unrenderable(
         self,
         *,
@@ -534,14 +484,6 @@ class MediaSelectionAtomicRecorder:
         correlation_id: str,
         reason_code: str,
     ) -> CommitResult:
-        """Close the exact candidate when frozen evidence cannot be compiled.
-
-        This is a mechanical terminal fact, not an Acceptance substitute: no
-        opportunity, budget, or provider Action was authorized.  Keeping it
-        outside the accepted four-effect batch also means a failed compiler
-        can never leave an orphaned reservation.
-        """
-
         if not self._reader.owns(handle):
             raise MediaSelectionAcceptanceError("proposal_handle_untrusted")
         proposal = object.__getattribute__(handle, "_PinnedMediaSelectionProposal__proposal")
@@ -594,8 +536,6 @@ class MediaSelectionAtomicRecorder:
                 {"cursor": cursor.model_dump(mode="json"), "event_id": event.event_id}
             ),
         )
-
-
 class MediaSelectionAcceptanceRuntime:
     def __init__(
         self,
@@ -615,10 +555,8 @@ class MediaSelectionAcceptanceRuntime:
             sidecar=sidecar,
             batch_issuer=batch_issuer,
         )
-
     def pin_proposal(self, *, cursor: ProjectionCursor, proposal_event_ref: str) -> _PinnedMediaSelectionProposal:
         return self._reader.pin(cursor=cursor, proposal_event_ref=proposal_event_ref)
-
     def accept(
         self,
         *,
@@ -659,8 +597,6 @@ class MediaSelectionAcceptanceRuntime:
                 reason_code=exc.reason_code,
             )
         return self.ledger.commit_accepted(batch, expected_cursor=cursor)
-
-
 __all__ = [
     "MediaSelectionAcceptanceError",
     "MediaSelectionAcceptanceRuntime",

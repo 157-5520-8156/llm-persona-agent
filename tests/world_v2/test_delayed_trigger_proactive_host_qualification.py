@@ -1,26 +1,17 @@
 from __future__ import annotations
-
 import asyncio
 from datetime import UTC, datetime, timedelta
 import json
 from pathlib import Path
-
 import pytest
-
 from companion_daemon.config import Settings
 from companion_daemon.delayed_trigger_catalog import load_delayed_trigger_catalog
 from companion_daemon.llm import FakeCompanionModel
 from companion_daemon.world_v2.proactive_action import proactive_technical_retry_states
 from companion_daemon.world_v2.social_initiative import post_silent_prior_trigger_id
 from companion_daemon.world_v2.qq_c2c_host import build_qq_c2c_host
-
-
-# Shanghai 11:00 so NOW+8h / +12h / +20h all stay at or after local 07:00.
-# Wall-clock now()+12h often lands overnight; ambient then offers nothing.
 NOW = datetime(2026, 8, 19, 3, 0, tzinfo=UTC)
 _CATALOG = Path("configs/delayed_trigger_qualification.v1.yaml")
-
-
 def _host_scenario(
     scenario_id: str, nodeid: str, *, mechanism_ids: tuple[str, ...], qualification_scope: str
 ):
@@ -36,19 +27,15 @@ def _host_scenario(
         "24_hour_soak",
     } <= set(evidence.excluded_scope)
     return evidence
-
-
 class _DeliveredQQ:
     def __init__(self) -> None:
         self.sent: list[tuple[str, str]] = []
-
     async def send_text(self, recipient_id: str, text: str) -> dict[str, object]:
         self.sent.append((recipient_id, text))
         return {
             "status": "ok",
             "data": {"message_id": f"qq-public-host-{len(self.sent)}"},
         }
-
     async def send_reaction(
         self, recipient_id: str, *, message_id: str, reaction_id: str
     ) -> dict[str, object]:
@@ -57,35 +44,28 @@ class _DeliveredQQ:
             "status": "ok",
             "data": {"message_id": f"qq-public-host-{len(self.sent)}"},
         }
-
     async def send_sticker(self, recipient_id: str, *, sticker_id: str) -> dict[str, object]:
         self.sent.append((recipient_id, f"sticker:{sticker_id}"))
         return {
             "status": "ok",
             "data": {"message_id": f"qq-public-host-{len(self.sent)}"},
         }
-
     async def send_typing(self, recipient_id: str, *, state: str) -> dict[str, object]:
         self.sent.append((recipient_id, f"typing:{state}"))
         return {
             "status": "ok",
             "data": {"message_id": f"qq-public-host-{len(self.sent)}"},
         }
-
-
 class _ProactiveRoleScript:
     model = "fixture:public-host-proactive-qualification"
     supports_required_tool_choice = True
-
     def __init__(self, proactive_replies: tuple[dict[str, object] | str, ...]) -> None:
         self._proactive_replies = list(proactive_replies)
         self.proactive_calls = 0
         self.proactive_source_kinds: list[str] = []
         self._ordinary = FakeCompanionModel()
-
     async def complete(self, messages: list[dict[str, str]], *, temperature: float = 0.8) -> str:
         return await self._next(messages, temperature=temperature)
-
     async def complete_json(
         self,
         messages: list[dict[str, str]],
@@ -101,7 +81,6 @@ class _ProactiveRoleScript:
                 "function": {"name": "character_role_proactive_contact_v1"},
             }
         return await self._next(messages, temperature=temperature)
-
     async def _next(self, messages: list[dict[str, str]], *, temperature: float) -> str:
         joined = "\n".join(message["content"] for message in messages)
         if "proactive_contact" not in joined or "impulse_summary" not in joined:
@@ -135,7 +114,6 @@ class _ProactiveRoleScript:
             },
             ensure_ascii=False,
         )
-
     @staticmethod
     def _capability_source_ref(messages: list[dict[str, str]]) -> str:
         def find(value: object) -> str | None:
@@ -155,7 +133,6 @@ class _ProactiveRoleScript:
                     if found is not None:
                         return found
             return None
-
         for message in messages:
             try:
                 decoded = json.loads(message["content"])
@@ -165,8 +142,6 @@ class _ProactiveRoleScript:
             if found is not None:
                 return found
         raise AssertionError("proactive role request omitted capability source refs")
-
-
 def _silent() -> dict[str, object]:
     return {
         "timing_choice": "silent",
@@ -178,23 +153,17 @@ def _silent() -> dict[str, object]:
         "confidence": 7_000,
         "world_claims": [],
     }
-
-
 def _proactive_action_count(host) -> int:  # type: ignore[no-untyped-def]
     return sum(
         action.kind == "proactive_message"
         for action in host.export_replay_evidence().projection.actions
     )
-
-
 def _proactive_terminal_outcomes(host) -> tuple[str, ...]:  # type: ignore[no-untyped-def]
     return tuple(
         str(process.runtime_outcome_ref)
         for process in host.export_replay_evidence().projection.trigger_processes
         if process.process_kind == "proactive_action_deliberation" and process.state == "terminal"
     )
-
-
 @pytest.mark.asyncio
 async def test_public_host_event_driven_silence_is_effect_once(
     tmp_path: Path, request: pytest.FixtureRequest
@@ -221,9 +190,6 @@ async def test_public_host_event_driven_silence_is_effect_once(
         delivery=_DeliveredQQ(),
         use_configured_recall_embedding=False,
     )
-    # The production stranger cadence is a deterministic draw inside the
-    # six-to-eight-hour band. Crossing the upper edge qualifies every legal
-    # draw without installing a test-only scheduler policy.
     due = NOW + timedelta(hours=8, seconds=1)
     try:
         await host.inbound_text(
@@ -241,11 +207,9 @@ async def test_public_host_event_driven_silence_is_effect_once(
             run_life_ecology=False,
         )
         await host.drain(max_action_units=8, max_background_units=16)
-
         assert model.proactive_calls == 1
         assert _proactive_action_count(host) == 0
         assert _proactive_terminal_outcomes(host) == ("proactive:silent",)
-
         await host.tick(
             tick_id="tick:public-host-proactive:first",
             logical_time_from=NOW,
@@ -255,14 +219,11 @@ async def test_public_host_event_driven_silence_is_effect_once(
             run_life_ecology=False,
         )
         await host.drain(max_action_units=8, max_background_units=16)
-
         assert model.proactive_calls == 1
         assert _proactive_action_count(host) == 0
         assert _proactive_terminal_outcomes(host) == ("proactive:silent",)
     finally:
         await host.aclose()
-
-
 @pytest.mark.asyncio
 async def test_public_host_ambient_consideration_survives_restart_and_is_effect_once(
     tmp_path: Path, request: pytest.FixtureRequest
@@ -308,7 +269,6 @@ async def test_public_host_ambient_consideration_survives_restart_and_is_effect_
             run_life_ecology=False,
         )
         await host.drain(max_action_units=8, max_background_units=16)
-
         assert model.proactive_calls == 1
         assert _proactive_action_count(host) == 0
         assert _proactive_terminal_outcomes(host) == ("proactive:silent",)
@@ -326,7 +286,6 @@ async def test_public_host_ambient_consideration_survives_restart_and_is_effect_
         assert source_ref.event_type == "ClockAdvanced"
     finally:
         await host.aclose()
-
     restarted = build_qq_c2c_host(
         settings=settings,
         recipient_id="10001",
@@ -366,7 +325,6 @@ async def test_public_host_ambient_consideration_survives_restart_and_is_effect_
         )
     finally:
         await restarted.aclose()
-
     assert restarted_evidence is not None
     cold = build_qq_c2c_host(
         settings=settings,
@@ -399,8 +357,6 @@ async def test_public_host_ambient_consideration_survives_restart_and_is_effect_
         assert cold_processes == restarted_processes
     finally:
         await cold.aclose()
-
-
 @pytest.mark.asyncio
 async def test_public_host_post_silent_reconsideration_is_effect_once(
     tmp_path: Path, request: pytest.FixtureRequest
@@ -422,7 +378,6 @@ async def test_public_host_post_silent_reconsideration_is_effect_once(
     delivery = _DeliveredQQ()
     first_due = NOW + timedelta(hours=12, seconds=1)
     second_due = first_due + timedelta(hours=8, seconds=1)
-
     def build(bootstrap_at: datetime):
         return build_qq_c2c_host(
             settings=settings,
@@ -433,7 +388,6 @@ async def test_public_host_post_silent_reconsideration_is_effect_once(
             delivery=delivery,
             use_configured_recall_embedding=False,
         )
-
     host = build(NOW)
     try:
         await host.inbound_text(
@@ -461,10 +415,6 @@ async def test_public_host_post_silent_reconsideration_is_effect_once(
         )
         assert len(first_processes) == 1
         assert first_processes[0].runtime_outcome_ref == "proactive:silent"
-
-        # Rebuild after the first role-owned silence, before its next draw is
-        # due. Recovery must retain the post-silent marker rather than opening
-        # an ambient sibling from the same Clock event.
         await host.aclose()
         host = build(first_due)
         await host.drain(max_action_units=0, max_background_units=0)
@@ -476,7 +426,6 @@ async def test_public_host_post_silent_reconsideration_is_effect_once(
         )
         assert before_processes == first_processes
         assert model.proactive_calls == 1
-
         await host.tick(
             tick_id="tick:public-host-post-silent:second",
             logical_time_from=first_due,
@@ -522,7 +471,6 @@ async def test_public_host_post_silent_reconsideration_is_effect_once(
             completion_by_trigger[item.trigger_id].causation_id == item.source_evidence_ref
             for item in second_processes
         )
-
         await host.tick(
             tick_id="tick:public-host-post-silent:second",
             logical_time_from=first_due,
@@ -536,7 +484,6 @@ async def test_public_host_post_silent_reconsideration_is_effect_once(
         assert model.proactive_calls == 2
         assert repeated.cursor == second.cursor
         assert repeated.projection.semantic_hash == second.projection.semantic_hash
-
         await host.aclose()
         host = build(second_due)
         await host.drain(max_action_units=0, max_background_units=0)
@@ -547,8 +494,6 @@ async def test_public_host_post_silent_reconsideration_is_effect_once(
         assert cold.replay.semantic_hash == repeated.replay.semantic_hash
     finally:
         await host.aclose()
-
-
 @pytest.mark.asyncio
 async def test_public_host_post_silent_failure_retry_preserves_identity(
     tmp_path: Path, request: pytest.FixtureRequest
@@ -559,9 +504,6 @@ async def test_public_host_post_silent_failure_retry_preserves_identity(
         mechanism_ids=("proactive.post_silent", "proactive.technical_retry"),
         qualification_scope="public_host_post_silent_technical_retry_lifecycle",
     )
-    # The post-silent attempt receives a provider timeout. Only the later
-    # retry receives a valid silent decision; no local fallback is allowed
-    # to speak for the role.
     model = _ProactiveRoleScript((_silent(), "timeout", _silent()))
     settings = Settings(
         _env_file=None,
@@ -574,7 +516,6 @@ async def test_public_host_post_silent_failure_retry_preserves_identity(
     first_due = NOW + timedelta(hours=12, seconds=1)
     post_silent_due = first_due + timedelta(hours=8, seconds=1)
     retry_due = post_silent_due + timedelta(minutes=10)
-
     def build(bootstrap_at: datetime):
         return build_qq_c2c_host(
             settings=settings,
@@ -585,7 +526,6 @@ async def test_public_host_post_silent_failure_retry_preserves_identity(
             delivery=delivery,
             use_configured_recall_embedding=False,
         )
-
     host = build(NOW)
     try:
         await host.inbound_text(
@@ -613,7 +553,6 @@ async def test_public_host_post_silent_failure_retry_preserves_identity(
         )
     finally:
         await host.aclose()
-
     host = build(first_due)
     try:
         await host.drain(max_action_units=0, max_background_units=0)
@@ -647,7 +586,6 @@ async def test_public_host_post_silent_failure_retry_preserves_identity(
         assert post_silent_prior_trigger_id(
             failed_process.trigger_ref.removeprefix("proactive-consideration:")
         ) == first_process.trigger_id
-
         await host.aclose()
         host = build(post_silent_due)
         await host.tick(
@@ -675,7 +613,6 @@ async def test_public_host_post_silent_failure_retry_preserves_identity(
         assert sum(item.runtime_outcome_ref == "proactive:silent" for item in recovered_processes) == 2
         assert proactive_technical_retry_states(recovered.projection) == ()
         assert _proactive_action_count(host) == 0
-
         cursor = recovered.cursor
         await host.tick(
             tick_id="tick:public-host-post-silent-retry:retry",
@@ -691,8 +628,6 @@ async def test_public_host_post_silent_failure_retry_preserves_identity(
         assert repeated.cursor == cursor
     finally:
         await host.aclose()
-
-
 @pytest.mark.asyncio
 async def test_public_host_technical_retry_survives_restart_and_is_effect_once(
     tmp_path: Path, request: pytest.FixtureRequest
@@ -739,9 +674,6 @@ async def test_public_host_technical_retry_survives_restart_and_is_effect_once(
             run_life_ecology=False,
         )
         await host.drain(max_action_units=8, max_background_units=16)
-
-        # One semantic failure is a provider timeout. It must not masquerade
-        # as silence.
         assert model.proactive_calls == 1
         assert _proactive_action_count(host) == 0
         failed_outcomes = _proactive_terminal_outcomes(host)
@@ -763,7 +695,6 @@ async def test_public_host_technical_retry_survives_restart_and_is_effect_once(
         assert retry_state.next_retry_at == retry_due
     finally:
         await host.aclose()
-
     restarted = build_qq_c2c_host(
         settings=settings,
         recipient_id="10001",
@@ -785,7 +716,6 @@ async def test_public_host_technical_retry_survives_restart_and_is_effect_once(
         )
         await restarted.drain(max_action_units=8, max_background_units=16)
         assert model.proactive_calls == 1
-
         await restarted.tick(
             tick_id="tick:public-host-retry:ordinal-1",
             logical_time_from=before_retry,
@@ -820,7 +750,6 @@ async def test_public_host_technical_retry_survives_restart_and_is_effect_once(
             retry_state.source_evidence_ref
         }
         assert proactive_technical_retry_states(recovered_projection) == ()
-
         await restarted.tick(
             tick_id="tick:public-host-retry:ordinal-1",
             logical_time_from=before_retry,
@@ -835,30 +764,21 @@ async def test_public_host_technical_retry_survives_restart_and_is_effect_once(
         assert _proactive_terminal_outcomes(restarted) == recovered_outcomes
     finally:
         await restarted.aclose()
-
-
 class _ActionTimerClock:
-    """Public timer injection: release one real callback without sleeping."""
-
     def __init__(self) -> None:
         self.current = NOW
         self.armed: asyncio.Queue[
             tuple[float, asyncio.Future[None], asyncio.Task[None]]
         ] = asyncio.Queue()
-
     def now(self) -> datetime:
         return self.current
-
     async def sleep(self, seconds: float) -> None:
         release = asyncio.get_running_loop().create_future()
         owner = asyncio.current_task()
         assert owner is not None
         self.armed.put_nowait((seconds, release, owner))
         await release
-
     async def fire_pending(self) -> float:
-        # Refresh may cancel an obsolete timer. Join the live callback task
-        # captured at the public sleep seam, rather than polling private state.
         async with asyncio.timeout(5):
             while True:
                 seconds, release, owner = await self.armed.get()
@@ -867,8 +787,6 @@ class _ActionTimerClock:
                 release.set_result(None)
                 await asyncio.shield(owner)
                 return seconds
-
-
 async def _assert_new_inbound_supersedes_old_technical_retry(
     tmp_path: Path, *, timer_first: bool,
 ) -> None:
@@ -932,7 +850,6 @@ async def _assert_new_inbound_supersedes_old_technical_retry(
         )
         assert failed_process.source_evidence_ref == source_event.event_id
         assert proactive_technical_retry_states(failed_projection)[0].retry_ordinal == 1
-
         scheduler_clock.current = superseded_at
         await host.inbound_text(
             message_id="message:public-host-new-context",
@@ -950,9 +867,6 @@ async def _assert_new_inbound_supersedes_old_technical_retry(
         remaining_lease_seconds = (lease_due - superseded_at).total_seconds()
         assert remaining_lease_seconds > 0
         wakes_before = host.action_due_wake_diagnostics()["wake_count"]
-        # Release a stale wake before the lease is due. With the fixture's
-        # virtual wall clock it must not advance Logical Time. A real-date
-        # default would incorrectly consider this August lease overdue.
         timer_delay = await scheduler_clock.fire_pending()
         time_after_timer = host.export_replay_evidence().projection.logical_time
         assert host.action_due_wake_diagnostics()["wake_count"] == wakes_before + 1
@@ -968,7 +882,6 @@ async def _assert_new_inbound_supersedes_old_technical_retry(
             run_life_ecology=False,
         )
         await host.drain(max_action_units=8, max_background_units=16)
-
         assert time_after_timer == superseded_at
         assert timer_delay >= remaining_lease_seconds
         assert model.proactive_calls == 1
@@ -991,16 +904,10 @@ async def _assert_new_inbound_supersedes_old_technical_retry(
             for item in projection.model_result_audits
             if item.model_result_ref == failed_result_ref
         )
-        # Retry authority is derived from immutable public evidence: a newer
-        # inbound Observation revision invalidates the older failed attempt.
-        # No synthetic "superseded" business event is needed merely to cancel
-        # a timer that had not opened its next TriggerProcess yet.
         assert latest_observation.world_revision > failed_audit.evaluated_world_revision
         assert proactive_technical_retry_states(projection) == ()
     finally:
         await host.aclose()
-
-
 @pytest.mark.asyncio
 async def test_public_host_new_inbound_supersedes_old_technical_retry(
     tmp_path: Path, request: pytest.FixtureRequest,
@@ -1012,8 +919,6 @@ async def test_public_host_new_inbound_supersedes_old_technical_retry(
         qualification_scope="public_host_proactive_retry_supersession",
     )
     await _assert_new_inbound_supersedes_old_technical_retry(tmp_path, timer_first=False)
-
-
 @pytest.mark.asyncio
 async def test_public_host_due_timer_before_drain_keeps_new_inbound_supersession(
     tmp_path: Path,

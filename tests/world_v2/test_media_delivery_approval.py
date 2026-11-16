@@ -1,9 +1,6 @@
 from __future__ import annotations
-
 from datetime import UTC, datetime, timedelta
-
 import pytest
-
 from companion_daemon.world_v2.media_delivery_runtime import (
     MediaDeliveryReceiptLifecycle,
     MediaDeliveryRuntime,
@@ -36,13 +33,9 @@ from companion_daemon.world_v2.schemas import (
     TriggerProcess,
     WorldEvent,
 )
-
-
 NOW = datetime(2026, 7, 16, 12, 0, tzinfo=UTC)
 WORLD = "world:media-delivery"
 ARTIFACT_HASH = "sha256:" + "a" * 64
-
-
 def _event(event_type: str, payload: dict[str, object], suffix: str, *, at: datetime = NOW) -> WorldEvent:
     return WorldEvent.from_payload(
         schema_version="world-v2.1", event_id=f"event:media-delivery-test:{suffix}",
@@ -51,8 +44,6 @@ def _event(event_type: str, payload: dict[str, object], suffix: str, *, at: date
         causation_id="cause:delivery", correlation_id="correlation:delivery",
         idempotency_key=f"test:{suffix}", payload=payload,
     )
-
-
 def _approval(*, revision: int = 1, at: datetime = NOW) -> MediaAutomaticDeliveryApproval:
     return MediaAutomaticDeliveryApproval(
         approval_id="approval:media:1", entity_revision=revision, plan_id="plan:1",
@@ -60,8 +51,6 @@ def _approval(*, revision: int = 1, at: datetime = NOW) -> MediaAutomaticDeliver
         sample_hash=ARTIFACT_HASH, recipient_ref="user:1", operator_ref="operator:alice",
         family="life_share", approved_at=at, expires_at=at + timedelta(minutes=10),
     )
-
-
 def _state() -> ReducerState:
     opportunity = MediaOpportunity(
         opportunity_id="opportunity:1", candidate_id="candidate:1", family="life_share",
@@ -89,8 +78,6 @@ def _state() -> ReducerState:
         media_opportunities=(opportunity,), media_plans=(plan,), media_artifacts=(artifact,),
         media_inspections=(inspection,),
     )
-
-
 def _action(*, approval: MediaAutomaticDeliveryApproval, state: str = "delivered") -> Action:
     action_id = media_delivery_action_id(
         world_id=WORLD, approval_id=approval.approval_id, approval_revision=approval.entity_revision,
@@ -112,8 +99,6 @@ def _action(*, approval: MediaAutomaticDeliveryApproval, state: str = "delivered
             if state in {"dispatch_started", "delivered", "failed", "unknown"} else None
         ), state=state, recovery_policy="effect_once",
     )
-
-
 def test_operator_approval_is_revisioned_and_invalidates_not_dispatched_action() -> None:
     approval_1 = _approval()
     state = reduce_event(
@@ -121,15 +106,12 @@ def test_operator_approval_is_revisioned_and_invalidates_not_dispatched_action()
     )
     action = _action(approval=approval_1, state="authorized")
     assert require_current_media_delivery_approval(action=action, projection=_projection(state), logical_time=NOW) == approval_1
-
     approval_2 = _approval(revision=2, at=NOW + timedelta(minutes=1))
     state = reduce_event(
         state, _event("MediaAutomaticDeliveryApproved", MediaAutomaticDeliveryApprovedPayload(approval=approval_2).model_dump(mode="json"), "approved-2", at=approval_2.approved_at),
     )
     with pytest.raises(ValueError, match="stale"):
         require_current_media_delivery_approval(action=action, projection=_projection(state), logical_time=approval_2.approved_at)
-
-
 def test_authorization_rejects_a_provider_target_not_bound_by_the_operator() -> None:
     approval = _approval().model_copy(update={"delivery_target_ref": "platform:user:1"})
     state = reduce_event(
@@ -139,16 +121,12 @@ def test_authorization_rejects_a_provider_target_not_bound_by_the_operator() -> 
             "approved-target",
         ),
     )
-
     class _Ledger:
         world_id = WORLD
-
         def project(self):  # type: ignore[no-untyped-def]
             return _projection(state)
-
         def commit_at_cursor(self, *_args, **_kwargs):  # type: ignore[no-untyped-def]
             return None
-
     runtime = MediaDeliveryRuntime(ledger=_Ledger())
     with pytest.raises(ValueError, match="target"):
         runtime.authorize_delivery(
@@ -162,8 +140,6 @@ def test_authorization_rejects_a_provider_target_not_bound_by_the_operator() -> 
             trace_id="trace:target-mismatch",
             correlation_id="correlation:target-mismatch",
         )
-
-
 def test_share_materializes_only_after_delivered_receipt() -> None:
     approval = _approval()
     state = reduce_event(
@@ -196,19 +172,15 @@ def test_share_materializes_only_after_delivered_receipt() -> None:
     shared_event = _event(events[0][0], events[0][2], "shared")
     state = reduce_event(state, shared_event)
     assert state.media_deliveries[0].recipient_ref == "user:1"
-
     trigger_event = media_delivery_interaction_trigger_event(source_event=shared_event)
     state = reduce_event(state, trigger_event)
     assert state.trigger_processes[-1].trigger_id == media_delivery_interaction_trigger_id(
         world_id=WORLD, delivery_id=state.media_deliveries[0].delivery_id
     )
-
     failed = receipt.model_copy(update={"receipt_id": "receipt:delivery:failed", "observed_state": "failed"})
     assert MediaDeliveryReceiptLifecycle().events_for_terminal_receipt(
         projection=_projection(state), action=action.model_copy(update={"state": "failed"}), receipt=failed,
     ) == ()
-
-
 def test_media_delivery_interaction_trigger_rejects_preview_or_unrelated_source() -> None:
     approval = _approval()
     state = reduce_event(
@@ -225,13 +197,9 @@ def test_media_delivery_interaction_trigger_rejects_preview_or_unrelated_source(
     share_type, _, share_payload = MediaDeliveryReceiptLifecycle().events_for_terminal_receipt(
         projection=_projection(state), action=action, receipt=receipt,
     )[0]
-    # A preview cannot impersonate the durable share authority even if it has
-    # the same delivery-shaped payload.
     preview_source = _event("MediaPreviewGenerated", share_payload, "preview-source")
     with pytest.raises(ValueError, match="MediaDeliveryShared"):
         media_delivery_interaction_trigger_event(source_event=preview_source)
-
-
 @pytest.mark.parametrize("status, shared", [("delivered", True), ("failed", False), ("unknown", False)])
 def test_settlement_uow_only_derives_media_share_from_delivered_receipt(status: str, shared: bool) -> None:
     approval = _approval()
@@ -262,22 +230,14 @@ def test_settlement_uow_only_derives_media_share_from_delivered_receipt(status: 
     plan = SettlementPlanner(world_id=WORLD).plan(result, trigger_id=trigger_id, projection=_projection(state))
     event_types = tuple(event.event_type for event in plan.events)
     assert ("MediaDeliveryShared" in event_types) is shared
-    # Media planning already carries the character's source-bound interaction
-    # intent.  Settlement is a hard transport boundary and must not open the
-    # retired, independently-authored post-delivery character lane.
     assert not any(
         event.event_type == "TriggerProcessOpened"
         and event.payload().get("process", {}).get("process_kind")
         == "media_delivery_interaction"
         for event in plan.events
     )
-
-
 def _projection(state: ReducerState):
-    # The lifecycle is a pure projection reader.  Keeping this adapter local
-    # makes the test prove it never reaches a ledger/reducer writer.
     from companion_daemon.world_v2.reducers import make_projection
-
     return make_projection(
         world_id=WORLD, world_revision=1, deliberation_revision=0, ledger_sequence=1, state=state,
     )

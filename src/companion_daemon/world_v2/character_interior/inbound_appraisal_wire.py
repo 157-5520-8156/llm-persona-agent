@@ -1,22 +1,9 @@
-"""Materialize a bounded immediate-emotion draft into a DecisionProposal.
-
-The language model may express a fallible interpretation of a *verified* user
-message and explicitly decide whether its affect should persist.  It cannot
-select proposal identities, evidence bindings, episode IDs, decay policies, or
-any accepted mutation.  The resulting appraisal and optional affect remain one
-inert proposal until the same-turn acceptance lane authorizes them.
-"""
-
 from __future__ import annotations
-
 from contextvars import ContextVar
-
 import hashlib
 import json
 from typing import Literal
-
 from pydantic import Field, ValidationError, field_validator, model_validator
-
 from ..affect_target_bounds import (
     STANDARD_DECAY_OBJECT_REF,
     STANDARD_DECAY_SCHEMA_VERSION,
@@ -38,8 +25,6 @@ from ..proposal_envelope import (
 )
 from ..relationship_reducers import RELATIONSHIP_COMMITMENT_STAGE_TRANSITIONS
 from ..schema_core import FrozenModel
-
-
 _ATTRIBUTIONS = frozenset({"user", "companion", "npc", "situation", "third_party", "unknown"})
 _AFFECT_DIMENSIONS = frozenset(
     {"hurt", "anger", "sadness", "loneliness", "anxiety", "resentment", "warmth", "joy"}
@@ -77,18 +62,12 @@ _AFFECT_LIFECYCLE_REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
     "resolve": ("episode_id", "resolution_summary"),
     "supersede": ("episode_id", "components"),
 }
-
-
 class AppraisalMeaningWire(FrozenModel):
     meaning: str = Field(min_length=1, max_length=_APPRAISAL_MEANING_MAX)
     confidence: int | float
-
     @field_validator("confidence")
     @classmethod
     def normalize_probability_confidence(cls, value: int | float) -> int:
-        # Keep the long-standing [0, 1] provider spelling as a wire
-        # compatibility normalization; proposal materialization has always
-        # converted it to basis points.
         if isinstance(value, float):
             if not 0.0 <= value <= 1.0:
                 raise ValueError("AppraisalDraft meaning is invalid")
@@ -96,23 +75,18 @@ class AppraisalMeaningWire(FrozenModel):
         if not 0 <= value <= 10_000:
             raise ValueError("AppraisalDraft meaning is invalid")
         return value
-
     @field_validator("meaning")
     @classmethod
     def meaning_is_trimmed(cls, value: str) -> str:
         if value != value.strip():
             raise ValueError("AppraisalDraft meaning is invalid")
         return value
-
-
 class AppraisalAffectComponentWire(FrozenModel):
     component_id: str | None = Field(default=None, min_length=1, max_length=256)
     dimension: Literal[
         "hurt", "anger", "sadness", "loneliness", "anxiety", "resentment", "warmth", "joy"
     ]
     target_intensity_bp: int = Field(ge=1, le=10_000)
-
-
 class RelationshipSuggestedDeltasWire(FrozenModel):
     trust_bp: int = Field(ge=-10_000, le=10_000)
     closeness_bp: int = Field(ge=-10_000, le=10_000)
@@ -120,26 +94,19 @@ class RelationshipSuggestedDeltasWire(FrozenModel):
     reliability_bp: int = Field(ge=-10_000, le=10_000)
     mutuality_bp: int = Field(ge=-10_000, le=10_000)
     repair_confidence_bp: int = Field(ge=-10_000, le=10_000)
-
-
 class RelationshipSignalWire(FrozenModel):
     signal_code: str = Field(min_length=1, max_length=128)
     confidence_bp: int = Field(ge=1, le=10_000)
     persistence: Literal["session", "durable"]
     rationale_code: str = Field(min_length=1, max_length=128)
     suggested_deltas: RelationshipSuggestedDeltasWire
-
-
 class RelationshipCommitmentWire(FrozenModel):
-    """Provider-visible choice; the trusted boundary binds the counterpart."""
-
     target_stage: Literal[
         "acquaintance", "friend", "close_friend", "ambiguous", "lover"
     ]
     commitment_code: str = Field(min_length=1, max_length=128)
     persistence: Literal["durable"]
     visible_text_span: str = Field(min_length=1, max_length=512)
-
     @model_validator(mode="after")
     def free_text_is_trimmed(self) -> "RelationshipCommitmentWire":
         if (
@@ -148,16 +115,7 @@ class RelationshipCommitmentWire(FrozenModel):
         ):
             raise ValueError("relationship commitment text must be trimmed")
         return self
-
-
 class InteractionActWire(FrozenModel):
-    """Generic role-authored cross-turn act semantics.
-
-    Actor coordinates are closed aliases.  The model cannot name arbitrary
-    principals; the materializer binds these aliases to the verified current
-    counterpart and the pinned CharacterInterior actor.
-    """
-
     operation: Literal["declare", "revise"]
     status_code: str = Field(min_length=1, max_length=128)
     source_scope: Literal["current_message", "delivered_expression"]
@@ -170,7 +128,6 @@ class InteractionActWire(FrozenModel):
     )
     object_ref: str | None = Field(default=None, min_length=1, max_length=512)
     object_label: str | None = Field(default=None, min_length=1, max_length=512)
-
     @model_validator(mode="after")
     def operation_and_roles_are_closed(self) -> "InteractionActWire":
         if self.subject_role in self.counterparty_roles:
@@ -185,9 +142,6 @@ class InteractionActWire(FrozenModel):
             if self.object_ref is not None:
                 raise ValueError("interaction act declaration object ref is host-derived")
         elif self.object_label is not None:
-            # Revisions select the exact content-addressed object from
-            # the existing projection.  Repeating free text here would let a
-            # later turn silently rename it.
             raise ValueError("interaction act revision cannot reauthor object label")
         for value in (
             self.source_text_span,
@@ -198,16 +152,7 @@ class InteractionActWire(FrozenModel):
             if value is not None and value != value.strip():
                 raise ValueError("interaction act text must be trimmed")
         return self
-
-
 class AppraisalDraftWire(FrozenModel):
-    """Authoritative provider wire for one inbound private appraisal.
-
-    Context-bound checks (offered episode IDs, affect floors and verified
-    counterpart binding) remain in the materializer.  This model owns only
-    the transport-stable, role-authored vocabulary.
-    """
-
     appraise: bool
     affect: Literal["no_change", "open", "update", "resolve", "supersede"] = "no_change"
     brief_rationale: str = Field(min_length=1, max_length=_APPRAISAL_RATIONALE_MAX)
@@ -230,7 +175,6 @@ class AppraisalDraftWire(FrozenModel):
     interaction_act: InteractionActWire | None = None
     life_intent: LifeIntentDraft | None = Field(default=None, exclude_if=lambda value: value is None)
     plan_response: PlanResponseDraft | None = Field(default=None, exclude_if=lambda value: value is None)
-
     @model_validator(mode="after")
     def appraisal_fields_match_selected_lifecycle(self) -> "AppraisalDraftWire":
         if self.plan_response is not None and self.life_intent is not None:
@@ -245,11 +189,8 @@ class AppraisalDraftWire(FrozenModel):
             if not getattr(self, field):
                 raise ValueError(f"selected affect lifecycle requires {field}")
         return self
-
     @classmethod
     def provider_lifecycle_branches(cls) -> list[dict[str, object]]:
-        """Transport-visible discriminated closure for the typed lifecycle."""
-
         appraisal = ["meanings", "attribution", "severity"]
         return [
             {
@@ -278,17 +219,7 @@ class AppraisalDraftWire(FrozenModel):
                 if affect != "no_change"
             ],
         ]
-
-
 def _normalize_legacy_appraisal_wire(draft: dict[str, object]) -> dict[str, object]:
-    """Adapt ignored legacy fields before the one canonical wire validation.
-
-    The old materializer deliberately ignored appraisal-only coordinates when
-    ``appraise`` was false and ignored irrelevant affect fields for several
-    lifecycle choices.  Preserve that compatibility once here; no caller may
-    bypass the typed wire after this adapter.
-    """
-
     normalized = dict(draft)
     appraise = normalized.get("appraise")
     affect = normalized.get("affect", "no_change")
@@ -313,11 +244,7 @@ def _normalize_legacy_appraisal_wire(draft: dict[str, object]) -> dict[str, obje
     elif affect == "resolve":
         normalized.pop("components", None)
     return normalized
-
-
 def _appraisal_wire_validation_error(exc: ValidationError) -> ValueError:
-    """Keep the legacy materializer's field-level public diagnostics stable."""
-
     locations = {
         str(item)
         for error in exc.errors(include_url=False, include_context=False, include_input=False)
@@ -334,11 +261,7 @@ def _appraisal_wire_validation_error(exc: ValidationError) -> ValueError:
     if "requires appraise=true" in message:
         return ValueError("AppraisalDraft Affect lifecycle change requires appraise=true")
     return ValueError("AppraisalDraft wire is invalid")
-
-
 def canonicalize_appraisal_draft_wire(draft: object) -> dict[str, object]:
-    """Normalize legacy-compatible bytes and validate the one appraisal wire."""
-
     if not isinstance(draft, dict):
         raise ValueError("AppraisalDraft wire is invalid")
     try:
@@ -353,14 +276,10 @@ def canonicalize_appraisal_draft_wire(draft: object) -> dict[str, object]:
     except ValidationError as exc:
         raise _appraisal_wire_validation_error(exc) from exc
     return normalized_wire.model_dump(mode="json", exclude_none=True)
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
-
-
 def _parse_object(raw: str) -> dict[str, object]:
     if not isinstance(raw, str):
         raise ValueError("appraisal model did not return text")
@@ -377,8 +296,6 @@ def _parse_object(raw: str) -> dict[str, object]:
     if not isinstance(parsed, dict):
         raise ValueError("appraisal model did not return one JSON object")
     return parsed
-
-
 def _offered_affect_components_from_raw(
     components: object,
     *,
@@ -444,8 +361,6 @@ def _offered_affect_components_from_raw(
     ):
         return None
     return offered_components
-
-
 def _active_affect_heads_from_slice(
     affect_slice: object,
     *,
@@ -499,8 +414,6 @@ def _active_affect_heads_from_slice(
     if len({item["episode_id"] for item in heads}) != len(heads):
         return None
     return heads
-
-
 def _active_affect_heads_from_snapshot(
     snapshot: object,
     *,
@@ -588,18 +501,7 @@ def _active_affect_heads_from_snapshot(
     if len({item["episode_id"] for item in heads}) != len(heads):
         return None
     return heads
-
-
 def _active_affect_heads(request: ModelInput) -> list[dict[str, object]]:
-    """Derive the exact role-visible mutable Affect heads from pinned Context.
-
-    The Context resolver already proved these values at the ModelInput cursor.
-    This view removes unrelated projection bytes while retaining both the stable
-    entity/source identities and every numeric boundary needed for a legal
-    lifecycle choice. Malformed compatibility packets fail closed by offering
-    no authority rather than inventing an episode or revision.
-    """
-
     try:
         context = json.loads(request.model_content_json)
     except (TypeError, json.JSONDecodeError):
@@ -655,8 +557,6 @@ def _active_affect_heads(request: ModelInput) -> list[dict[str, object]]:
             ):
                 return []
     return list(by_episode_id.values())[:16]
-
-
 def _selected_affect_head(
     request: ModelInput,
     episode_id: object,
@@ -669,22 +569,12 @@ def _selected_affect_head(
     if len(matches) != 1:
         raise ValueError("AppraisalDraft episode_id is not an offered active Affect head")
     return matches[0]
-
-
 def _appraisal_draft_messages(
     request: ModelInput,
     *,
     correction_failure: str | None = None,
     preserve_legacy_authoring: bool = False,
 ) -> list[dict[str, str]]:
-    """Compile the AppraisalDraft prompt without owning a model invocation.
-
-    The ordinary inbound CharacterInterior author is the sole role authority.
-    This helper is deliberately inert: it can format that author's simultaneous
-    Appraisal facet, but it cannot be constructed, called as a Deliberation
-    adapter, retried, or composed as an independent character author.
-    """
-
     system = (
         "You perform the immediate inner appraisal for the person in the supplied private identity "
         "and relationship context before the visible reply. "
@@ -778,9 +668,6 @@ def _appraisal_draft_messages(
         "outcome completed. Omit interaction_act entirely when she does not choose one."
     )
     request_material = request.model_dump(mode="json")
-    # The full ModelInput remains available to proposal materialization,
-    # audit hashing and acceptance.  The provider only needs typed values
-    # plus copyable semantic source refs, not resolver proofs and hashes.
     request_material["model_content_json"] = compact_model_facing_context(
         request.model_content_json
     )
@@ -809,20 +696,8 @@ def _appraisal_draft_messages(
             }
         )
     return messages
-
-
 def _proposal_from_draft(*, raw: str, request: ModelInput) -> dict[str, object]:
-    """JSON interchange for inbound authors.
-
-    JSON arrays are Python lists.  Callers that need the typed envelope must
-    use ``_decision_proposal_from_draft`` or ``validate_proposal_envelope``;
-    ``DecisionProposal.model_validate`` is strict Python validation and will
-    reject this dump's lists even though they are the same sequences.
-    """
-
     return _decision_proposal_from_draft(raw=raw, request=request).model_dump(mode="json")
-
-
 def _decision_proposal_from_draft(*, raw: str, request: ModelInput) -> DecisionProposal:
     proposal = _base_decision_proposal_from_draft(raw=raw, request=request)
     draft = _parse_object(raw)
@@ -885,18 +760,11 @@ def _decision_proposal_from_draft(*, raw: str, request: ModelInput) -> DecisionP
         "proposed_changes": (*proposal.proposed_changes, change),
         "evidence_refs": refs,
     }).model_dump())
-
-
 def _base_decision_proposal_from_draft(*, raw: str, request: ModelInput) -> DecisionProposal:
     draft = _parse_object(raw)
-    # Some local instruction-tuned checkpoints copy the contract name as a
-    # wrapper even when asked for one object. Accept only that single, exact
-    # wrapper shape; all other extra structure still fails closed below.
     wrapped = draft.get("AppraisalDraft")
     if isinstance(wrapped, dict) and len(draft) == 1:
         draft = wrapped
-    # Every caller, including legacy/plain and forced-tool routes, now enters
-    # the same typed wire before context-bound materialization below.
     draft = canonicalize_appraisal_draft_wire(draft)
     appraise = draft.get("appraise")
     if not isinstance(appraise, bool):
@@ -950,11 +818,6 @@ def _base_decision_proposal_from_draft(*, raw: str, request: ModelInput) -> Deci
             interaction_act=interaction_act,
         )
     source_ref, _source_hash, evidence = _trigger_binding(request)
-    # Settled-world lanes may omit trigger_message; lasting Affect is still the
-    # character's choice when she authors open/update/resolve/supersede.  The
-    # host must not silently pin affect=no_change and pretend she chose it.
-    # Illegal episode refs still degrade below; relationship_* bind the
-    # verified counterpart (current message actor, or the unique pinned head).
     meanings = draft.get("meanings")
     attribution = draft.get("attribution")
     severity = draft.get("severity")
@@ -979,10 +842,6 @@ def _base_decision_proposal_from_draft(*, raw: str, request: ModelInput) -> Deci
             or meaning != meaning.strip()
         ):
             raise ValueError("AppraisalDraft meaning is invalid")
-        # The role model frequently expresses meaning confidence as a
-        # probability in [0, 1] instead of basis points; accept that natural
-        # scale and normalize deterministically so a draft never fails solely
-        # on this representation.
         if isinstance(weight, float) and 0.0 <= weight <= 1.0:
             weight = int(round(weight * 10_000))
         if (
@@ -1002,9 +861,6 @@ def _base_decision_proposal_from_draft(*, raw: str, request: ModelInput) -> Deci
         components = _affect_components(draft.get("components"))
         validate_model_authored_targets(components, request.affect_target_bounds)
     if affect in {"update", "resolve", "supersede"}:
-        # An invalid reference is a technical failure, not permission to open
-        # another episode or change the character's decision to no_change.
-        # The existing Core correction owns any subsequent semantic selection.
         selected_head = _selected_affect_head(request, draft.get("episode_id"))
         episode_id = str(selected_head["episode_id"])
     if affect == "update":
@@ -1201,8 +1057,6 @@ def _base_decision_proposal_from_draft(*, raw: str, request: ModelInput) -> Deci
         display_strategy=display,
     )
     return proposal
-
-
 def _affect_components(value: object) -> list[dict[str, object]]:
     if not isinstance(value, list) or not 1 <= len(value) <= len(_AFFECT_DIMENSIONS):
         raise ValueError("AppraisalDraft affect components are invalid")
@@ -1223,8 +1077,6 @@ def _affect_components(value: object) -> list[dict[str, object]]:
     if len({item["dimension"] for item in result}) != len(result):
         raise ValueError("AppraisalDraft affect components must be unique")
     return result
-
-
 def _existing_affect_components(
     value: object,
     *,
@@ -1325,37 +1177,19 @@ def _existing_affect_components(
     if len(set(seen_ids)) != len(seen_ids) or len({item["dimension"] for item in result}) != len(result):
         raise ValueError("AppraisalDraft Affect update component IDs must be unique")
     return result
-
-
 _VERIFIED_PROACTIVE_COUNTERPART: ContextVar[str | None] = ContextVar(
     "verified_proactive_counterpart", default=None
 )
-
-
 def use_verified_proactive_counterpart(actor_ref: str | None):
-    """Bind the host-verified counterpart for one proactive Interior call."""
-
     class _Use:
         def __enter__(self):
             self._token = _VERIFIED_PROACTIVE_COUNTERPART.set(actor_ref)
             return actor_ref
-
         def __exit__(self, exc_type, exc, tb):
             _VERIFIED_PROACTIVE_COUNTERPART.reset(self._token)
             return False
-
     return _Use()
-
-
 def _verified_counterpart_actor(request: ModelInput) -> str | None:
-    """The person this reading is about: inbound message actor, else pinned head.
-
-    Inbound turns bind the verified current message.  Proactive and other
-    settled-world lanes have no message; the unique user relationship head
-    is the same counterpart she is contacting.  The host never invents a
-    subject if that head is missing or ambiguous.
-    """
-
     proactive_counterpart = _VERIFIED_PROACTIVE_COUNTERPART.get()
     if proactive_counterpart:
         return proactive_counterpart
@@ -1388,19 +1222,11 @@ def _verified_counterpart_actor(request: ModelInput) -> str | None:
     if len(unique) == 1:
         return unique[0]
     return None
-
-
 def _relationship_signal(
     value: object,
     *,
     request: ModelInput,
 ) -> dict[str, object] | None:
-    """Validate one optional role-authored relationship interpretation.
-
-    Local code binds the verified counterpart and numeric domain only. It does
-    not infer a signal from message frequency, appraisal meaning, or deltas.
-    """
-
     if value is None:
         return None
     counterpart = _verified_counterpart_actor(request)
@@ -1444,15 +1270,11 @@ def _relationship_signal(
             field: deltas[field] for field in sorted(_RELATIONSHIP_DELTA_FIELDS)
         },
     }
-
-
 def _relationship_commitment(
     value: object,
     *,
     request: ModelInput,
 ) -> dict[str, object] | None:
-    """Bind an explicit stage commitment to the verified current counterpart."""
-
     if value is None:
         return None
     counterpart = _verified_counterpart_actor(request)
@@ -1487,15 +1309,11 @@ def _relationship_commitment(
         "subject_ref": counterpart,
         **wire.model_dump(mode="json"),
     }
-
-
 def _interaction_act(
     value: object,
     *,
     request: ModelInput,
 ) -> dict[str, object] | None:
-    """Bind generic role aliases and exact source bytes without classifying prose."""
-
     if value is None:
         return None
     trigger = request.trigger_message
@@ -1588,14 +1406,10 @@ def _interaction_act(
         "source_text_span": wire.source_text_span,
         "status_code": wire.status_code,
     }
-
-
 def _pinned_slice_values(
     request: ModelInput,
     slice_name: str,
 ) -> tuple[dict[str, object], ...]:
-    """Read one cursor-pinned typed view without interpreting role-authored text."""
-
     try:
         context = json.loads(request.model_content_json)
     except (TypeError, json.JSONDecodeError) as exc:
@@ -1646,8 +1460,6 @@ def _pinned_slice_values(
             raise ValueError("typed semantic choice pinned Context reused source_ref")
         values.append({**value, "source_ref": item_ref})
     return tuple(values)
-
-
 def _companion_actor_ref(request: ModelInput) -> str:
     try:
         context = json.loads(request.model_content_json)
@@ -1657,8 +1469,6 @@ def _companion_actor_ref(request: ModelInput) -> str:
     if not isinstance(actor_ref, str) or not actor_ref:
         raise ValueError("interaction act requires pinned companion authority")
     return actor_ref
-
-
 def _relationship_event_evidence(request: ModelInput) -> ProposalEvidenceRef:
     trigger = request.trigger_message
     if trigger is not None:
@@ -1671,19 +1481,7 @@ def _relationship_event_evidence(request: ModelInput) -> ProposalEvidenceRef:
     if request.trigger_evidence:
         return request.trigger_evidence[0]
     raise ValueError("relationship signal requires verified event evidence")
-
-
 def _trigger_binding(request: ModelInput) -> tuple[str, str, "ProposalEvidenceRef"]:
-    """Resolve the immutable source this appraisal is bound to.
-
-    A conversation turn binds the verified message observation.  A settled
-    world occurrence (activity aftermath, NPC event, silence, disruption) has
-    no message; its committed event arrives as host-supplied trigger
-    evidence.  Requiring a message here made every world-event appraisal fail
-    structurally in production, silently killing the "settled world becomes a
-    feeling" verticals.
-    """
-
     trigger = request.trigger_message
     if trigger is not None:
         return (
@@ -1700,8 +1498,6 @@ def _trigger_binding(request: ModelInput) -> tuple[str, str, "ProposalEvidenceRe
         evidence = request.trigger_evidence[0]
         return (evidence.ref_id, evidence.immutable_hash, evidence)
     raise ValueError("AppraisalDraft requires a verified message or trigger evidence")
-
-
 def _identity(
     *,
     request: ModelInput,
@@ -1745,15 +1541,11 @@ def _identity(
             "relationship_commitment": relationship_commitment,
             "interaction_act": interaction_act,
         }
-    # Preserve existing open/no-change identities across deployment while
-    # binding every newly reachable existing-episode transition completely.
     if episode_id is not None:
         material["episode_id"] = episode_id
     if resolution_summary is not None:
         material["resolution_summary"] = resolution_summary
     return _digest(material)
-
-
 def _no_change_proposal(
     *,
     request: ModelInput,
@@ -1856,6 +1648,4 @@ def _no_change_proposal(
         display_strategy=display,
     )
     return proposal
-
-
 __all__: list[str] = []

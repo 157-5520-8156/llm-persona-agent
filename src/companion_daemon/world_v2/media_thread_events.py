@@ -1,24 +1,17 @@
 """Dedicated authority records for Threads opened or updated after delivery.
-
 The generic ``ThreadProposalRecorded`` family is deliberately not used here.
 This lane has a narrower source contract: one exact committed
 ``MediaDeliveryShared`` event and its claimed interaction trigger.
 """
-
 from __future__ import annotations
-
 from collections.abc import Mapping
 import hashlib
 import json
 from typing import Any, Literal
-
 from pydantic import Field, model_validator
 from pydantic_core import to_jsonable_python
-
 from .schema_core import FrozenModel
 from .schemas import EvidenceRef, MediaDeliveryThreadProposalProjection, ThreadProjection
-
-
 class MediaDeliveryThreadProposalRecordedPayload(MediaDeliveryThreadProposalProjection):
     @model_validator(mode="after")
     def exact_hash_and_source(self) -> "MediaDeliveryThreadProposalRecordedPayload":
@@ -27,8 +20,6 @@ class MediaDeliveryThreadProposalRecordedPayload(MediaDeliveryThreadProposalProj
         if not any(item.ref_id == self.delivery_event_ref for item in self.evidence_refs):
             raise ValueError("media delivery thread evidence must bind delivery")
         return self
-
-
 class MediaDeliveryThreadChangedPayload(FrozenModel):
     change_id: str = Field(min_length=1)
     transition_id: str = Field(min_length=1)
@@ -43,7 +34,6 @@ class MediaDeliveryThreadChangedPayload(FrozenModel):
     thread_before: ThreadProjection | None
     thread_after: ThreadProjection
     compensates_transition_id: str | None = None
-
     @model_validator(mode="after")
     def accepted_payload_is_complete(self) -> "MediaDeliveryThreadChangedPayload":
         if self.accepted_change_hash != media_thread_mutation_hash(self):
@@ -70,8 +60,6 @@ class MediaDeliveryThreadChangedPayload(FrozenModel):
         ):
             raise ValueError("media delivery thread update must advance one entity revision")
         return self
-
-
 def media_thread_mutation_hash(
     payload: MediaDeliveryThreadProposalRecordedPayload
     | MediaDeliveryThreadChangedPayload
@@ -82,8 +70,6 @@ def media_thread_mutation_hash(
         if isinstance(payload, FrozenModel)
         else to_jsonable_python(dict(payload))
     )
-    # Source/decision metadata is bound separately by the manifest.  This
-    # digest binds exactly the mutation which must survive proposal→acceptance.
     raw = {
         field: raw.get(field)
         for field in (
@@ -102,15 +88,11 @@ def media_thread_mutation_hash(
         raw, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")
     ).encode()
     return hashlib.sha256(encoded).hexdigest()
-
-
 MEDIA_DELIVERY_THREAD_PAYLOAD_MODELS = {
     "MediaDeliveryThreadProposalRecorded": MediaDeliveryThreadProposalRecordedPayload,
     "MediaDeliveryThreadOpened": MediaDeliveryThreadChangedPayload,
     "MediaDeliveryThreadUpdated": MediaDeliveryThreadChangedPayload,
 }
-
-
 __all__ = [
     "MEDIA_DELIVERY_THREAD_PAYLOAD_MODELS",
     "MediaDeliveryThreadChangedPayload",

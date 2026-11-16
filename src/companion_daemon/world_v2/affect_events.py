@@ -1,21 +1,11 @@
-"""Typed event payloads for deterministic Affect transitions.
-
-Appraisal records accepted meaning; these payloads independently record the
-accepted numerical Affect change.  Keeping the two mutation families separate
-prevents an appraisal reducer from silently inventing an emotional response.
-"""
-
 from __future__ import annotations
-
 from collections.abc import Mapping
 from datetime import datetime
 import hashlib
 import json
 from typing import Any, Literal
-
 from pydantic import Field, model_validator
 from pydantic_core import to_jsonable_python
-
 from .schemas import (
     AffectCalibrationEpisodeRef,
     AffectComponentProjection,
@@ -24,8 +14,6 @@ from .schemas import (
     EvidenceRef,
     FrozenModel,
 )
-
-
 class AffectMutationPayload(FrozenModel):
     change_id: str = Field(min_length=1)
     transition_id: str = Field(min_length=1)
@@ -33,7 +21,6 @@ class AffectMutationPayload(FrozenModel):
     evidence_refs: tuple[EvidenceRef, ...] = Field(min_length=1)
     appraisal_refs: tuple[AppraisalMeaningRef, ...] = ()
     policy_refs: tuple[str, ...] = Field(min_length=1)
-
     @model_validator(mode="after")
     def transition_inputs_are_unique(self) -> AffectMutationPayload:
         if len(self.policy_refs) != len(set(self.policy_refs)):
@@ -45,18 +32,13 @@ class AffectMutationPayload(FrozenModel):
         ):
             raise ValueError("affect appraisal refs must be unique")
         return self
-
-
 class AffectAuthorizedMutationPayload(AffectMutationPayload):
     acceptance_id: str = Field(min_length=1)
     proposal_id: str = Field(min_length=1)
     evaluated_world_revision: int = Field(ge=0)
     accepted_change_hash: str = Field(min_length=64, max_length=64)
-
-
 class AffectEpisodeOpenedPayload(AffectAuthorizedMutationPayload):
     episode: AffectEpisodeProjection
-
     @model_validator(mode="after")
     def creates_active_revision_one(self) -> AffectEpisodeOpenedPayload:
         _validate_authorized_hash(self)
@@ -72,8 +54,6 @@ class AffectEpisodeOpenedPayload(AffectAuthorizedMutationPayload):
         if not self.appraisal_refs:
             raise ValueError("opening an affect episode requires an appraisal meaning")
         return self
-
-
 class AffectComponentUpdate(FrozenModel):
     component_id: str = Field(min_length=1)
     operation: Literal[
@@ -88,7 +68,6 @@ class AffectComponentUpdate(FrozenModel):
     after_intensity_bp: int = Field(ge=0, le=10_000)
     appraisal_refs: tuple[AppraisalMeaningRef, ...] = ()
     updated_component: AffectComponentProjection
-
     @model_validator(mode="after")
     def delta_matches_updated_component(self) -> AffectComponentUpdate:
         if self.operation in {"stimulus", "reinterpret", "open_component"} and not self.appraisal_refs:
@@ -117,14 +96,11 @@ class AffectComponentUpdate(FrozenModel):
         ):
             raise ValueError("updated component appraisal source cluster changed")
         return self
-
-
 class AffectEpisodeUpdatedPayload(AffectAuthorizedMutationPayload):
     expected_entity_revision: int = Field(ge=1)
     episode_id: str = Field(min_length=1)
     updated_at: datetime
     component_updates: tuple[AffectComponentUpdate, ...] = Field(min_length=1)
-
     @model_validator(mode="after")
     def update_is_complete_and_authorized(self) -> AffectEpisodeUpdatedPayload:
         _validate_authorized_hash(self)
@@ -148,8 +124,6 @@ class AffectEpisodeUpdatedPayload(AffectAuthorizedMutationPayload):
             if update.operation == "materialize" and component.last_updated_at != self.updated_at:
                 raise ValueError("materialized component time must equal updated_at")
         return self
-
-
 class AffectComponentDecay(FrozenModel):
     component_id: str = Field(min_length=1)
     before_intensity_bp: int = Field(ge=0, le=10_000)
@@ -157,15 +131,12 @@ class AffectComponentDecay(FrozenModel):
     config_version: str = Field(min_length=1)
     table_digest: str = Field(min_length=64, max_length=64)
     config_digest: str = Field(min_length=64, max_length=64)
-
-
 class AffectEpisodeDecayedPayload(AffectMutationPayload):
     expected_entity_revision: int = Field(ge=1)
     episode_id: str = Field(min_length=1)
     from_logical_time: datetime
     to_logical_time: datetime
     component_results: tuple[AffectComponentDecay, ...] = Field(min_length=1)
-
     @model_validator(mode="after")
     def decay_window_moves_forward(self) -> AffectEpisodeDecayedPayload:
         _require_aware(self.from_logical_time, "from_logical_time")
@@ -183,15 +154,12 @@ class AffectEpisodeDecayedPayload(AffectMutationPayload):
         if len(identities) != len(set(identities)):
             raise ValueError("affect decay repeats a component identity")
         return self
-
-
 class AffectEpisodeResolvedPayload(AffectAuthorizedMutationPayload):
     expected_entity_revision: int = Field(ge=1)
     episode_id: str = Field(min_length=1)
     resolved_at: datetime
     resolution_refs: tuple[EvidenceRef, ...] = Field(min_length=1)
     reason_code: str = Field(min_length=1)
-
     @model_validator(mode="after")
     def resolution_is_explicit_and_sourced(self) -> AffectEpisodeResolvedPayload:
         _validate_authorized_hash(self)
@@ -199,14 +167,11 @@ class AffectEpisodeResolvedPayload(AffectAuthorizedMutationPayload):
         if self.evidence_refs != self.resolution_refs:
             raise ValueError("resolution refs must equal transition evidence")
         return self
-
-
 class AffectEpisodeSupersededPayload(AffectAuthorizedMutationPayload):
     expected_entity_revision: int = Field(ge=1)
     episode_id: str = Field(min_length=1)
     superseded_at: datetime
     successor: AffectEpisodeProjection
-
     @model_validator(mode="after")
     def successor_is_new_linked_and_sourced(self) -> AffectEpisodeSupersededPayload:
         _validate_authorized_hash(self)
@@ -223,8 +188,6 @@ class AffectEpisodeSupersededPayload(AffectAuthorizedMutationPayload):
         if self.appraisal_refs != _episode_appraisal_refs(self.successor):
             raise ValueError("payload appraisal refs must equal successor appraisal refs")
         return self
-
-
 class AffectBaselineAdjustedPayload(AffectAuthorizedMutationPayload):
     dimension: Literal[
         "hurt",
@@ -244,7 +207,6 @@ class AffectBaselineAdjustedPayload(AffectAuthorizedMutationPayload):
     calibration_window_from: datetime
     calibration_window_to: datetime
     basis_episode_refs: tuple[AffectCalibrationEpisodeRef, ...] = Field(min_length=1)
-
     @model_validator(mode="after")
     def baseline_change_is_explicit_and_long_term(self) -> AffectBaselineAdjustedPayload:
         _validate_authorized_hash(self)
@@ -271,8 +233,6 @@ class AffectBaselineAdjustedPayload(AffectAuthorizedMutationPayload):
         if len(identities) != len(self.basis_episode_refs):
             raise ValueError("baseline calibration basis refs must be unique")
         return self
-
-
 AFFECT_PAYLOAD_MODELS = {
     "AffectEpisodeOpened": AffectEpisodeOpenedPayload,
     "AffectEpisodeUpdated": AffectEpisodeUpdatedPayload,
@@ -281,13 +241,9 @@ AFFECT_PAYLOAD_MODELS = {
     "AffectEpisodeSuperseded": AffectEpisodeSupersededPayload,
     "AffectBaselineAdjusted": AffectBaselineAdjustedPayload,
 }
-
-
 def affect_mutation_hash(
     payload: AffectAuthorizedMutationPayload | Mapping[str, Any],
 ) -> str:
-    """Hash the complete proposed mutation without its later authorization IDs."""
-
     material = (
         payload.model_dump(mode="json")
         if isinstance(payload, AffectAuthorizedMutationPayload)
@@ -299,13 +255,9 @@ def affect_mutation_hash(
         material, ensure_ascii=False, sort_keys=True, separators=(",", ":")
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
-
-
 def _validate_authorized_hash(payload: AffectAuthorizedMutationPayload) -> None:
     if payload.accepted_change_hash != affect_mutation_hash(payload):
         raise ValueError("accepted change hash does not match affect transition")
-
-
 def _validate_episode_origin(
     payload: AffectAuthorizedMutationPayload, episode: AffectEpisodeProjection
 ) -> None:
@@ -315,22 +267,16 @@ def _validate_episode_origin(
         or episode.origin.policy_refs != payload.policy_refs
     ):
         raise ValueError("affect episode origin does not match its transition")
-
-
 def _episode_appraisal_refs(
     episode: AffectEpisodeProjection,
 ) -> tuple[AppraisalMeaningRef, ...]:
     return _unique_meaning_refs(
         ref for component in episode.components for ref in component.appraisal_refs
     )
-
-
 def _update_appraisal_refs(
     updates: tuple[AffectComponentUpdate, ...],
 ) -> tuple[AppraisalMeaningRef, ...]:
     return _unique_meaning_refs(ref for update in updates for ref in update.appraisal_refs)
-
-
 def _unique_meaning_refs(values) -> tuple[AppraisalMeaningRef, ...]:
     result: list[AppraisalMeaningRef] = []
     seen: set[tuple[str, str, str, str, str]] = set()
@@ -341,8 +287,6 @@ def _unique_meaning_refs(values) -> tuple[AppraisalMeaningRef, ...]:
         seen.add(identity)
         result.append(value)
     return tuple(result)
-
-
 def _meaning_identity(value: AppraisalMeaningRef) -> tuple[str, str, str, str, str]:
     return (
         value.appraisal_id,
@@ -351,8 +295,6 @@ def _meaning_identity(value: AppraisalMeaningRef) -> tuple[str, str, str, str, s
         value.accepted_change_id,
         value.accepted_transition_id,
     )
-
-
 def _require_aware(value: datetime, field_name: str) -> None:
     if value.tzinfo is None or value.utcoffset() is None:
         raise ValueError(f"{field_name} must be timezone-aware")

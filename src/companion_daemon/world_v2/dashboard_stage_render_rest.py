@@ -1,9 +1,3 @@
-"""Browser render layer (part 2) for the owner Dashboard "stage" presentation.
-
-Week strips, relationships, mind & memory, perception/media, the interaction
-station, the operator engine room and the poll/presentation loop.
-"""
-
 STAGE_RENDER_REST_JS = r"""
   // --- 04 week -----------------------------------------------------------------------------
   const WEEK_KINDS=['planning','plan','experience','world','expectation','revisit','commitment'];
@@ -78,7 +72,6 @@ STAGE_RENDER_REST_JS = r"""
     if(w.truncated||w.pageCount>1)foot.append(h('span','','斜纹＝该时段已有记录但不在本页，点开读取；空白不代表她空闲。'));
     for(const [key,label] of [['planning_state','客观课表'],['outlook_state','未来候选']])if(w.agenda[key]==='unavailable')foot.append(h('span','warn',label+'暂不可用，本周视图不完整。'));
   }
-
   // --- 05 bonds ----------------------------------------------------------------------------
   function radar(dims,values,size=240){
     const svg=s('svg',{viewBox:'0 0 '+size+' '+size,class:'radar',role:'img','aria-label':'六维关系：'+dims.map(d=>d+' '+values[d]+'%').join('，')});
@@ -149,7 +142,6 @@ STAGE_RENDER_REST_JS = r"""
     if(open.length){const box=h('div','bond-threads');box.append(h('span','thought-label','还挂在心上的事'));for(const t of open.slice(0,3))box.append(btn('thread-item',clip(readable(t.detail)||t.title,60),()=>viewDetail(t)));you.append(box);}
     if(b.adjustments.length){const latest=b.adjustments[0];you.append(btn('adjust-line','最近一次关系微调：'+clip(readable(latest.view.title),36)+(latest.stage?' → '+latest.stage:''),()=>viewDetail(latest.view)));}
   }
-
   // --- 06 mind -----------------------------------------------------------------------------
   function renderMind(sn){
     const mood=$('moodOrb');mood.replaceChildren();
@@ -202,7 +194,6 @@ STAGE_RENDER_REST_JS = r"""
     }
     if(items.length)bio.append(tl);else bio.append(empty('暂无可展示的人生坐标。'));
   }
-
   // --- 07 seen -----------------------------------------------------------------------------
   let audio=null,audioId=null;
   function renderSeen(sn){
@@ -275,7 +266,6 @@ STAGE_RENDER_REST_JS = r"""
       host.append(row);
     }
   }
-
   // --- 08 station ------------------------------------------------------------------------------
   function renderStation(){
     const st=isRec(studio)&&isRec(studio.interaction_station)?studio.interaction_station:{};
@@ -340,7 +330,6 @@ STAGE_RENDER_REST_JS = r"""
     }catch(_e){msg.hidden=false;msg.textContent='提交没有成功，请稍后重试';}
     finally{submit.disabled=false;submit.textContent='写入世界账本';}
   });
-
   // --- 09 engine ---------------------------------------------------------------------------------
   const MECH_POS={world:[40,30],memory:[40,170],inner:[40,310],choice:[360,144],life:[700,30],expression:[700,170],feedback:[700,310],boundary:[370,316]};
   let explorerItems=[];
@@ -498,7 +487,6 @@ STAGE_RENDER_REST_JS = r"""
     catch(_e){costData=false;}
     renderCost();
   }
-
   // --- nav, presentation, pause --------------------------------------------------------------
   const scenes=()=>[...document.querySelectorAll('[data-scene]')].filter(n=>!(presenting&&n.classList.contains('operator-only')));
   let activeNav='now';
@@ -543,7 +531,6 @@ STAGE_RENDER_REST_JS = r"""
   on(window,'resize',()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{setActiveNav(activeNav);if(snap)renderFate(snap);},200);});
   setActiveNav('now');
   if(document.fonts&&document.fonts.ready)document.fonts.ready.then(()=>setActiveNav(activeNav)).catch(()=>{});
-
   // --- loading -------------------------------------------------------------------------------
   function safe(fn,label){try{fn();}catch(err){if(typeof console!=='undefined'&&console.error)console.error('dashboard '+label+' render failed',err);}}
   function renderStudioParts(){safe(renderInner,'inner');safe(renderStation,'station');if(snap)safe(()=>renderMind(snap),'mind');}

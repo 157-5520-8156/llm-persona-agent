@@ -1,18 +1,8 @@
-"""Explicit fixture composition for the unified Character Interior.
-
-This module is deliberately not a compatibility adapter.  Tests either pass a
-fully composed :class:`CharacterInterior` to the application builder or build
-one from a single inbound-cognition Faculty plus explicitly named purpose
-Faculties.  There is no translation from retired protagonist model arguments.
-"""
-
 from __future__ import annotations
-
 import hashlib
 import json
 from collections.abc import Mapping
 from typing import Any
-
 from companion_daemon.world_v2.character_interior import CharacterInterior
 from companion_daemon.world_v2.character_interior.authority import (
     _DeferredInteriorAuthority,
@@ -39,42 +29,23 @@ from companion_daemon.world_v2.production_turn_application import (
     WorldV2TurnApplication,
     build_sqlite_world_v2_turn_application,
 )
-
-
 def _hash_text(value: str) -> str:
     return "sha256:" + hashlib.sha256(value.encode("utf-8")).hexdigest()
-
-
 class _FixtureIdentityMappedInboundAuthor:
-    """Attach test-only identity evidence without weakening production checks."""
-
     def __init__(self, *, author: object, identity: dict[str, str]) -> None:
         self._author = author
         self._identity = dict(identity)
-
     @property
     def author_identity(self) -> dict[str, str]:
         return dict(self._identity)
-
     def __getattr__(self, name: str) -> object:
         return getattr(self._author, name)
-
-
 def _fixture_identity_mapped_inbound_author(author: object) -> object:
-    """Give fixture authors a stable production-shaped semantic identity.
-
-    This conversion exists only in ``tests/support``.  The production binder
-    still rejects authors that do not themselves expose verified identity
-    evidence.  Fixtures without model metadata receive an identity namespaced
-    to their test class; that mapping is never installed on a live author.
-    """
-
     supplied = getattr(author, "author_identity", None)
     if callable(supplied):
         supplied = supplied()
     if isinstance(supplied, Mapping) and supplied_semantic_author_id(supplied) is not None:
         return author
-
     nested_model = getattr(author, "_model", None)
     model_id = str(
         getattr(author, "_model_id", "")
@@ -98,13 +69,8 @@ def _fixture_identity_mapped_inbound_author(author: object) -> object:
         model_version=model_version,
     )
     return _FixtureIdentityMappedInboundAuthor(author=author, identity=identity)
-
-
 class _FixturePrimaryRoleModel:
-    """Explicit test-only terminal for unused CharacterInterior purposes."""
-
     model = "fixture-character-role"
-
     async def complete(
         self,
         messages: list[dict[str, str]],
@@ -129,18 +95,7 @@ class _FixturePrimaryRoleModel:
             },
             ensure_ascii=False,
         )
-
-
 class _FixtureStructuredCharacterRole(StructuredCharacterRoleFaculty):
-    """One production-shaped role with explicit test-only purpose delegates.
-
-    Production now registers every reviewed purpose on the sole
-    :class:`StructuredCharacterRoleFaculty`.  Test doubles therefore cannot be
-    installed as sibling purpose Faculties without recreating duplicate
-    semantic owners.  Keep them behind this one role boundary and dispatch
-    only the exact purpose each fixture declared.
-    """
-
     def __init__(
         self,
         *,
@@ -178,7 +133,6 @@ class _FixtureStructuredCharacterRole(StructuredCharacterRoleFaculty):
                 + ", ".join(sorted(unknown))
             )
         self._fixture_delegates = delegates
-
     @property
     def author_identity(self) -> object:
         return {
@@ -186,36 +140,27 @@ class _FixtureStructuredCharacterRole(StructuredCharacterRoleFaculty):
             "name": self.name,
             "version": self.VERSION,
         }
-
     async def experience(self, request: object) -> object:
         delegate = self._fixture_delegates.get(str(request.purpose))
         if delegate is not None:
             return await delegate.experience(request)  # type: ignore[attr-defined]
         return await super().experience(request)  # type: ignore[arg-type]
-
     async def consider(self, request: object) -> object:
         delegate = self._fixture_delegates.get(str(request.purpose))
         if delegate is not None:
             return await delegate.consider(request)  # type: ignore[attr-defined]
         return await super().consider(request)  # type: ignore[arg-type]
-
-
 class _MediaSelectionPurposeFixtureFaculty:
-    """Test provider hosted behind the Interior media-selection purpose."""
-
     name = "fixture-media-selection-author"
     purposes = ("media_selection",)
-
     def __init__(self, provider: object) -> None:
         self._provider = provider
-
     async def experience(self, request: object) -> dict[str, object]:
         return {
             "status": "no_change",
             "summary": "fixture media capability observed",
             "attended_source_refs": (),
         }
-
     async def consider(self, request: object) -> dict[str, object]:
         manifest = request.capability_manifest
         assert manifest is not None
@@ -276,23 +221,16 @@ class _MediaSelectionPurposeFixtureFaculty:
                 ),
             },
         }
-
-
 class _StructuredPurposeFixtureFaculty:
-    """Test provider hosted behind one explicit Interior purpose boundary."""
-
     requires_author_lineage = True
-
     def __init__(self, *, purpose: str, provider: object) -> None:
         self.name = f"fixture-character-author:{purpose}"
         self.purposes = (purpose,)
         self._purpose = purpose
         self._provider = provider
-
     async def experience(self, request: object) -> dict[str, object]:
         del request
         return {"status": "no_change", "summary": "fixture capability observed"}
-
     async def consider(self, request: object) -> dict[str, object]:
         manifest = request.capability_manifest
         assert manifest is not None
@@ -374,13 +312,8 @@ class _StructuredPurposeFixtureFaculty:
                 "parent_model_call_id": None,
             },
         }
-
-
 class _StructuredRolePurposeFixtureFaculty:
-    """Expose one production role contract without registering unrelated lanes."""
-
     requires_author_lineage = True
-
     def __init__(self, *, purpose: str, provider: object) -> None:
         self.name = f"fixture-structured-character-author:{purpose}"
         self.purposes = (purpose,)
@@ -389,25 +322,18 @@ class _StructuredRolePurposeFixtureFaculty:
             model=provider,  # type: ignore[arg-type]
             model_id=model_id,
         )
-
     @property
     def author_identity(self) -> object:
         return self._delegate.author_identity
-
     async def experience(self, request: object) -> object:
         return await self._delegate.experience(request)  # type: ignore[arg-type]
-
     async def consider(self, request: object) -> object:
         return await self._delegate.consider(request)  # type: ignore[arg-type]
-
-
 def compose_fixture_character_purpose(
     *,
     purpose: str,
     provider: object,
 ) -> object:
-    """Compose one explicitly named Character-Interior purpose Faculty."""
-
     if purpose == "media_selection":
         return _MediaSelectionPurposeFixtureFaculty(provider)
     if purpose in {
@@ -427,20 +353,11 @@ def compose_fixture_character_purpose(
     }:
         raise ValueError(f"unsupported fixture CharacterInterior purpose: {purpose}")
     return _StructuredPurposeFixtureFaculty(purpose=purpose, provider=provider)
-
-
 def compose_fixture_character_interior(
     *,
     inbound_author: object,
     purpose_faculties: tuple[object, ...] = (),
 ) -> CharacterInterior:
-    """Compose one provider-free fixture Interior around its sole inbound author.
-
-    The fixture has the same one-author topology as production.  Purpose
-    Faculties may add bounded capabilities, but cannot create another inbound
-    author.
-    """
-
     mapped_inbound_author = _fixture_identity_mapped_inbound_author(inbound_author)
     inbound = InboundTurnFaculty(author=mapped_inbound_author)
     return CharacterInterior(
@@ -452,21 +369,15 @@ def compose_fixture_character_interior(
         faculties=(inbound,),
         authority=_DeferredInteriorAuthority(),
     )
-
-
 def build_sqlite_world_v2_test_application(
     *,
     character_interior: CharacterInterior,
     **builder_kwargs: Any,
 ) -> WorldV2TurnApplication:
-    """Build a test application through the production Interior-only seam."""
-
     return build_sqlite_world_v2_turn_application(
         character_interior=character_interior,
         **builder_kwargs,
     )
-
-
 __all__ = [
     "build_sqlite_world_v2_test_application",
     "compose_fixture_character_interior",

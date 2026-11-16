@@ -1,5 +1,3 @@
-"""Durable token admission for a subscription route; never infer a CNY price."""
-
 from contextlib import closing
 from copy import deepcopy
 import json
@@ -7,19 +5,13 @@ from pathlib import Path
 import sqlite3
 import time
 import uuid
-
 import httpx
-
 from .llm import DeepSeekChatModel, ProviderCircuitBreaker, ProviderResultFormatError, exact_json_object_text, admit_turn_provider_call, complete_with_timeout
 from .llm_anthropic import AnthropicChatModel
-
-
 class SubscriptionTokenLedger:
-    # Metered pay-per-token rates for GLM-5.3-Flash (CNY per 1M tokens)
     GLM_INPUT_MISS_CNY_PER_M = 0.80
     GLM_CACHE_HIT_CNY_PER_M = 0.23
     GLM_OUTPUT_CNY_PER_M = 2.80
-
     def __init__(self, path, *, five_hour_tokens=150_000_000, weekly_tokens=500_000_000,
                  clock=time.time):
         if min(five_hour_tokens, weekly_tokens) <= 0:
@@ -52,14 +44,12 @@ class SubscriptionTokenLedger:
                     connection.execute(
                         f"ALTER TABLE subscription_requests ADD COLUMN {col_name} {col_type}"
                     )
-
     @staticmethod
     def _used(connection, since):
         return connection.execute("""SELECT COALESCE(SUM(CASE
             WHEN state='not_billed' THEN 0 WHEN state='known' THEN reported_tokens
             ELSE MAX(reserved_tokens, COALESCE(reported_tokens, 0)) END), 0)
             FROM subscription_requests WHERE created_at >= ?""", (since,)).fetchone()[0]
-
     def reserve(self, *, purpose, model, tokens):
         if not purpose or purpose in {'unclassified', 'generic'}:
             raise ValueError('subscription request requires an attributable purpose')
@@ -79,7 +69,6 @@ class SubscriptionTokenLedger:
                 (token, now, purpose, model, tokens, 'pending', '', 0),
             )
         return token
-
     def record(self, usage):
         if usage.billing_state not in {'known', 'unknown', 'not_billed'}:
             raise ValueError('invalid subscription usage state')
@@ -109,7 +98,6 @@ class SubscriptionTokenLedger:
                                      (usage.budget_reservation_id,)).fetchone()
             if row is None or row[:2] != (usage.purpose, usage.model):
                 raise ValueError('subscription usage has no matching admission')
-            # A completed reservation cannot be overwritten by a duplicate callback.
             if row[2] in {'known', 'not_billed'}:
                 raise ValueError('subscription reservation already settled')
             connection.execute(
@@ -129,7 +117,6 @@ class SubscriptionTokenLedger:
                     usage.budget_reservation_id,
                 ),
             )
-
     def snapshot(self):
         now = self.clock()
         with closing(sqlite3.connect(self.path)) as connection:
@@ -142,13 +129,8 @@ class SubscriptionTokenLedger:
                     'known_reported_tokens': known, 'unknown_or_pending_requests': unknown,
                     'reserved_or_used_tokens_5h': self._used(connection, now - 5 * 3600),
                     'reserved_or_used_tokens_7d': self._used(connection, now - 7 * 86400)}
-
-
 class _BackgroundTokenBudget:
-    """Shared durable admission and deadlines; provider adapters own their wire."""
-
     mirrors_debug_spend = False
-
     def __init__(self, *args, token_ledger, timeout_seconds=90, transport=None, **kwargs):
         self.token_ledger = token_ledger
         self.timeout_seconds = timeout_seconds
@@ -157,35 +139,21 @@ class _BackgroundTokenBudget:
         super().__init__(*args, usage_observer=token_ledger.record, transport=transport,
                          client=httpx.AsyncClient(timeout=timeout_seconds, trust_env=False,
                                                   transport=transport), **kwargs)
-
     def _admit_world_v2_model_call(self, *, purpose, call_meta, request_payload):
         admit_turn_provider_call(world_id=str(call_meta.get('world_id') or ''),
                                  turn_id=str(call_meta.get('turn_id') or ''))
-        # UTF-8 bytes plus the output ceiling and framing is a conservative text envelope.
         tokens = (len(json.dumps(request_payload, ensure_ascii=False).encode('utf-8'))
                   + self.max_completion_tokens + 1024)
         return self.token_ledger.reserve(purpose=purpose, model=self.model, tokens=tokens)
-
     async def _complete(self, *args, **kwargs):
         return await complete_with_timeout(super()._complete(*args, **kwargs),
                                            timeout_seconds=self.timeout_seconds)
-
-
 class SubscriptionAnthropicModel(_BackgroundTokenBudget, AnthropicChatModel):
     """The existing Anthropic subscription route and its original wire."""
-
-
 class BackgroundGLMModel(_BackgroundTokenBudget, DeepSeekChatModel):
-    """GLM Chat Completions using the shared transport and strict local validation.
-
-    GLM-5.3 uses enabled thinking and auto tool selection. This is not a claim
-    of provider-enforced JSON Schema or of the proxy's upstream identity.
-    """
-
     provider = "glm"
     supports_strict_tool_choice = False
     supports_single_tool_result = True
-
     def __init__(self, *args, reasoning_effort="low", tool_result_carrier="native", **kwargs):
         if reasoning_effort not in {"low", "high", "max"}:
             raise ValueError("GLM-5.3 reasoning effort must be low, high or max")
@@ -200,33 +168,25 @@ class BackgroundGLMModel(_BackgroundTokenBudget, DeepSeekChatModel):
             self.model_version = self.model + ":json-schema.2"
         elif tool_result_carrier != "native":
             self.model_version += ":json-object-carrier.1"
-
     @property
     def single_tool_selection_mode(self):
         return (self._tool_result_carrier if self._tool_result_carrier in {"json_object", "json_schema"}
                 else super().single_tool_selection_mode)
-
     @property
     def single_tool_response_carrier(self):
         return self._tool_result_carrier
-
     def _response_message(self, payload):
         message = super()._response_message(payload)
         if isinstance(message, dict):
             message = {**message, "native_stop_reason": payload["choices"][0].get("finish_reason")}
         return message
-
-
     @staticmethod
     def _root_union(tool):
         schema = tool.get("function", {}).get("parameters", {})
         return any(key in schema for key in ("anyOf", "oneOf"))
-
     def request_payload(self, messages, *, temperature, json_object=False, tools=None, tool_choice=None):
         if tools:
             if isinstance(tool_choice, dict):
-                # Reviewers also call this adapter directly. Preserve their
-                # one named result while using GLM's advertised auto carrier.
                 from .world_v2.character_interior.single_tool_transport import resolve_single_tool_transport
                 name = tools[0].get("function", {}).get("name")
                 tool_choice = resolve_single_tool_transport(
@@ -241,8 +201,6 @@ class BackgroundGLMModel(_BackgroundTokenBudget, DeepSeekChatModel):
         if tools and self._tool_result_carrier in {"json_object", "json_schema"}:
             if len(tools) != 1 or self._expected_response_tool(tools, tool_choice) is None:
                 raise ValueError("GLM JSON schema transport requires one exact declared schema")
-            # Its JSON root stays in place, so local $defs/$ref keep their
-            # meaning. Expansion is needed only when wrapping a native root.
             function = tools[0]["function"]
             rendered = messages
             if self._tool_result_carrier == "json_object":
@@ -259,10 +217,6 @@ class BackgroundGLMModel(_BackgroundTokenBudget, DeepSeekChatModel):
             )
             payload["temperature"] = min(1.0, max(0.0, float(temperature)))
             if self._tool_result_carrier == "json_schema":
-                # The named response format already supplies the exact schema;
-                # do not inject a second copy into the conversation. Retain
-                # the original root and local decoder. Never fall back or rewrite
-                # invalid results when this mode is rejected or ignored.
                 payload["response_format"] = {
                     "type": "json_schema",
                     "json_schema": {"name": function["name"], "strict": True,
@@ -272,8 +226,6 @@ class BackgroundGLMModel(_BackgroundTokenBudget, DeepSeekChatModel):
         if tools and any(self._root_union(tool) for tool in tools):
             if len(tools) != 1:
                 raise ValueError("GLM root-union transport requires one declared tool")
-            # Reuse the schema-only expander before moving its root, so local
-            # references retain their meaning. The original role schema is untouched.
             from .world_v2.character_interior.local_schema_references import expand_local_schema_references
             function = tools[0]["function"]
             function["parameters"] = {
@@ -285,7 +237,6 @@ class BackgroundGLMModel(_BackgroundTokenBudget, DeepSeekChatModel):
                                           tools=tools, tool_choice=tool_choice)
         payload["temperature"] = min(1.0, max(0.0, float(temperature)))
         return payload
-
     def _response_tool_content(self, message, *, tools, tool_choice, expected_tool_name):
         if self._tool_result_carrier in {"json_object", "json_schema"}:
             if (not isinstance(message, dict) or message.get("tool_calls")
@@ -306,8 +257,6 @@ class BackgroundGLMModel(_BackgroundTokenBudget, DeepSeekChatModel):
                         and tool_choice.get("function", {}).get("name") == expected_tool_name))
                     or message.get("native_stop_reason") != "stop"):
                 raise ValueError("GLM JSON text carrier requires one exact auto schema and stop")
-            # This is a declared text response, never a synthesized tool call.
-            # Preserve all fields for the original role/source validators.
             return exact_json_object_text(message.get("content"))
         if not any(self._root_union(tool) for tool in tools):
             return raw
@@ -322,8 +271,6 @@ class BackgroundGLMModel(_BackgroundTokenBudget, DeepSeekChatModel):
             envelope = json.loads(raw, object_pairs_hook=unique_members)
             if not isinstance(envelope, dict) or set(envelope) != {"result"} or not isinstance(envelope["result"], dict):
                 raise ValueError("GLM root-union tool needs its exact result object envelope")
-            # Remove only the declared transport wrapper. Original role/source
-            # validation still receives the complete model-authored result.
             return json.dumps(envelope["result"], ensure_ascii=False, allow_nan=False)
         except (ValueError, RecursionError) as exc:
             raise ProviderResultFormatError(raw_result=raw,

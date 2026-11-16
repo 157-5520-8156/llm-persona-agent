@@ -1,10 +1,5 @@
-"""Provider-neutral immutable payload contract for visible expression Actions."""
-
 from __future__ import annotations
-
 import json
-
-
 QQ_REACTION_OPTIONS: tuple[tuple[str, str], ...] = (
     ("heart", "heart"),
     ("haha", "laughing"),
@@ -15,7 +10,6 @@ QQ_REACTION_OPTIONS: tuple[tuple[str, str], ...] = (
     ("star", "appreciation"),
     ("bolt", "struck-or-startled"),
 )
-
 QQ_STICKER_OPTIONS: tuple[tuple[str, str], ...] = (
     ("qq-face:1", "pout"),
     ("qq-face:5", "tears"),
@@ -27,14 +21,10 @@ QQ_STICKER_OPTIONS: tuple[tuple[str, str], ...] = (
     ("qq-face:76", "thumbs-up"),
     ("qq-face:179", "doge"),
 )
-
-
 def _canonical_json(value: object) -> str:
     return json.dumps(
         value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")
     )
-
-
 def validate_materialized_expression_payload(
     *,
     action_kind: str,
@@ -42,8 +32,6 @@ def validate_materialized_expression_payload(
     body: str,
     expected_provider_message_id: str | None,
 ) -> None:
-    """Reverse-check provider-sensitive bytes at the Acceptance seam."""
-
     if action_kind in {"reply", "followup", "proactive_message"}:
         if content_type != "text/plain":
             raise ValueError("text expression content type is invalid")
@@ -66,7 +54,6 @@ def validate_materialized_expression_payload(
         return
     if action_kind == "sticker":
         from .sticker_vault import is_valid_sticker_vault_id
-
         sticker_id = value.get("sticker_id")
         valid_token = isinstance(sticker_id, str) and (
             sticker_id in {item[0] for item in QQ_STICKER_OPTIONS}
@@ -87,8 +74,6 @@ def validate_materialized_expression_payload(
             raise ValueError("typing payload is invalid")
         return
     raise ValueError("expression payload action kind is not installed")
-
-
 __all__ = [
     "QQ_REACTION_OPTIONS",
     "QQ_STICKER_OPTIONS",

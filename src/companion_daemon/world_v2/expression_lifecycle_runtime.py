@@ -1,17 +1,6 @@
-"""Deterministic receipt-to-expression lifecycle projection.
-
-This is deliberately not a policy engine.  The model has already chosen and
-Acceptance has already authorized an expression plan.  Once a provider emits a
-terminal receipt, this module can only advance the matching beat head and, for
-the currently supported single-beat plan, complete its plan head.  It never
-creates text, chooses a next beat, or performs an external effect.
-"""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 from typing import Literal
-
 from .minimal_reply_events import (
     ExpressionBeatSettledPayload,
     ExpressionPlanCompletedPayload,
@@ -24,23 +13,15 @@ from .schemas import (
     LedgerProjection,
     WorldEvent,
 )
-
-
 ExpressionLifecycleEventType = Literal[
     "ExpressionBeatSettled", "ExpressionPlanCompleted", "ExpressionPlanTerminated"
 ]
-
-
 @dataclass(frozen=True, slots=True)
 class ExpressionLifecycleEvent:
     event_type: ExpressionLifecycleEventType
     suffix: str
     payload: dict[str, object]
-
-
 class ExpressionReceiptLifecycle:
-    """Compile terminal receipt authority into closed lifecycle event payloads."""
-
     def events_for_terminal_receipt(
         self,
         *,
@@ -110,15 +91,11 @@ class ExpressionReceiptLifecycle:
                 payload=settled.model_dump(mode="json"),
             )
         ]
-        # Every beat is settled strictly by its own receipt.  Complete only
-        # when this receipt settles the final unresolved beat; dependencies are
-        # dispatch eligibility, not a reason to skip lifecycle authority.
         plan_beats = tuple(item for item in projection.expression_beats if item.plan_id == plan_id)
         actions_by_id = {
             item.action_id: item
             for item in (*projection.actions, action)
         }
-
         def beat_allows_plan_completion(item: ExpressionBeatProjection) -> bool:
             if item.beat_id == beat_id:
                 return True
@@ -140,14 +117,10 @@ class ExpressionReceiptLifecycle:
                 and bool(item.history)
                 and item.history[-1].terminal_action_state == "delivered"
             )
-
         prior_beats_satisfied = all(
             beat_allows_plan_completion(item) for item in plan_beats
         )
         if plan.state in {"terminated", "completed"}:
-            # An in-flight sibling may settle after another required beat has
-            # already closed the plan. Preserve its independent receipt
-            # without reopening or completing the terminal plan.
             return tuple(events)
         if terminal_state == "delivered" and prior_beats_satisfied:
             completed = ExpressionPlanCompletedPayload(
@@ -186,6 +159,4 @@ class ExpressionReceiptLifecycle:
                 )
             )
         return tuple(events)
-
-
 __all__ = ["ExpressionLifecycleEvent", "ExpressionReceiptLifecycle"]

@@ -1,26 +1,12 @@
-"""One explicit role reading of one settled world consequence.
-
-Null is an authored absence of response, not a missing role decision. Neither
-case performs an activity or proves new external facts. This leaf contract
-deliberately does not import World schemas, which embed the accepted body.
-"""
-
 from datetime import datetime
 from typing import Literal
-
 from pydantic import Field
-
 from .appearance_state import VisibleAppearanceAttribute
 from .schema_core import FrozenModel
 from .visible_physical_state import VisiblePhysicalCue
-
-
 CHARACTER_LIFE_RESPONSE_REGISTRY_VERSION = "world-v2-proposals.5"
 CHARACTER_LIFE_RESPONSE_POLICY_REF = "policy:character-life-response.1"
-
-
 def validate_character_life_response_coverage(responses, capability) -> None:
-    """Close explicit author entries over the offered source set, not their meaning."""
     if capability is None:
         if responses is not None:
             raise ValueError("life_responses unavailable without world_life_response capability")
@@ -53,8 +39,6 @@ def validate_character_life_response_coverage(responses, capability) -> None:
             + repr(extra)
             + "; provide one explicit text or null per offered source"
         )
-
-
 class CharacterLifeResponsePayload(FrozenModel):
     actor_ref: str = Field(min_length=1, max_length=512)
     source_event_ref: str = Field(min_length=1, max_length=512)
@@ -65,8 +49,6 @@ class CharacterLifeResponsePayload(FrozenModel):
     visible_physical_cues: tuple[VisiblePhysicalCue, ...] = Field(
         default=(), max_length=8, exclude_if=lambda value: not value
     )
-
-
 class CharacterLifeResponseOrigin(FrozenModel):
     contract: Literal["character-life-response-origin.1"] = "character-life-response-origin.1"
     source_event_ref: str = Field(min_length=1, max_length=512)
@@ -86,8 +68,6 @@ class CharacterLifeResponseOrigin(FrozenModel):
     opportunity_ref: str = Field(min_length=1, max_length=512)
     snapshot_id: str = Field(min_length=1, max_length=128)
     snapshot_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
-
 class CharacterLifeResponseRecordedPayload(FrozenModel):
     response_id: str = Field(min_length=1, max_length=256)
     actor_ref: str = Field(min_length=1, max_length=512)
@@ -99,8 +79,6 @@ class CharacterLifeResponseRecordedPayload(FrozenModel):
     visible_physical_cues: tuple[VisiblePhysicalCue, ...] = Field(
         default=(), max_length=8, exclude_if=lambda value: not value
     )
-
-
 __all__ = [
     "validate_character_life_response_coverage",
     "CHARACTER_LIFE_RESPONSE_POLICY_REF",

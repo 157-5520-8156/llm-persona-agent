@@ -1,13 +1,4 @@
-"""Pure mechanical Goal-expiry event construction for ``WorldRuntime.advance``.
-
-DORMANT in effect — this mechanical lane only fires on existing Goal heads,
-and the Goal authority has no producer, so no production world has ever built
-an expiry event.  Before wiring a Goal producer, read the Producer-First
-Authority rule in CONTEXT.md.
-"""
-
 from __future__ import annotations
-
 from .event_identity import domain_idempotency_key
 from .goal_authority_events import (
     V2GoalExpiredPayload,
@@ -27,8 +18,6 @@ from .goal_situation_schemas import (
     v2_goal_semantic_fingerprint,
 )
 from .schemas import ClockObservation, ClockTransitionProjection, WorldEvent
-
-
 def build_due_goal_expiry_events(
     *,
     world_id: str,
@@ -36,8 +25,6 @@ def build_due_goal_expiry_events(
     clock: ClockObservation,
     clock_transition: ClockTransitionProjection,
 ) -> list[WorldEvent]:
-    """Select eligible heads by installed policy and build them in stable order."""
-
     return [
         build_goal_expiry_event(
             world_id=world_id,
@@ -50,8 +37,6 @@ def build_due_goal_expiry_events(
         and goal.values.due_window is not None
         and goal.values.due_window.ends_at <= clock_transition.logical_time_to
     ]
-
-
 def build_goal_expiry_event(
     *,
     world_id: str,
@@ -59,14 +44,11 @@ def build_goal_expiry_event(
     clock: ClockObservation,
     clock_transition: ClockTransitionProjection,
 ) -> WorldEvent:
-    """Build the one canonical expiry event for a due, non-terminal Goal head."""
-
     if clock.world_id != world_id or (
         clock.logical_time_from != clock_transition.logical_time_from
         or clock.logical_time_to != clock_transition.logical_time_to
     ):
         raise ValueError("Goal expiry Clock authority does not match its observation")
-
     expiry_id = v2_goal_expiry_id(
         world_id=world_id,
         goal_id=goal.goal_id,

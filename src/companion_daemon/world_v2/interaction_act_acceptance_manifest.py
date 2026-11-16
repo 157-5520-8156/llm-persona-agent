@@ -1,24 +1,15 @@
-"""Self-hashing accepted manifest for one interaction-act status mutation."""
-
 from __future__ import annotations
-
 import hashlib
 import json
 from typing import Literal
-
 from pydantic import Field, model_validator
-
 from .interaction_act_events import (
     InteractionActAcceptedPayload,
     canonical_interaction_act_accepted_payload_hash,
 )
 from .schema_core import FrozenModel, canonicalize_json_value
-
-
 INTERACTION_ACT_ACCEPTANCE_MANIFEST_VERSION = "interaction-act-acceptance.1"
 INTERACTION_ACT_ACCEPTANCE_POLICY_VERSION = "interaction-act-acceptance-policy.2"
-
-
 def _canonical_hash(value: object) -> str:
     encoded = json.dumps(
         canonicalize_json_value(value),
@@ -28,8 +19,6 @@ def _canonical_hash(value: object) -> str:
         separators=(",", ":"),
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
-
-
 INTERACTION_ACT_ACCEPTANCE_POLICY_DIGEST = _canonical_hash(
     {
         "contract": INTERACTION_ACT_ACCEPTANCE_POLICY_VERSION,
@@ -41,8 +30,6 @@ INTERACTION_ACT_ACCEPTANCE_POLICY_DIGEST = _canonical_hash(
         "external_outcome": "not_established",
     }
 )
-
-
 def canonical_interaction_act_acceptance_manifest_hash(
     value: InteractionActAcceptanceManifest | dict[str, object],
 ) -> str:
@@ -64,8 +51,6 @@ def canonical_interaction_act_acceptance_manifest_hash(
         separators=(",", ":"),
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
-
-
 class InteractionActAcceptanceManifest(FrozenModel):
     manifest_version: Literal["interaction-act-acceptance.1"] = (
         INTERACTION_ACT_ACCEPTANCE_MANIFEST_VERSION
@@ -88,7 +73,6 @@ class InteractionActAcceptanceManifest(FrozenModel):
     effect_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     policy_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     manifest_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
     @model_validator(mode="after")
     def self_hash_is_exact(self) -> InteractionActAcceptanceManifest:
         if self.policy_digest != INTERACTION_ACT_ACCEPTANCE_POLICY_DIGEST:
@@ -96,8 +80,6 @@ class InteractionActAcceptanceManifest(FrozenModel):
         if self.manifest_hash != canonical_interaction_act_acceptance_manifest_hash(self):
             raise ValueError("interaction act acceptance manifest hash is invalid")
         return self
-
-
 def build_interaction_act_acceptance_manifest(
     *,
     accepted_payload: InteractionActAcceptedPayload,
@@ -129,8 +111,6 @@ def build_interaction_act_acceptance_manifest(
         material
     )
     return InteractionActAcceptanceManifest.model_validate(material, strict=True)
-
-
 __all__ = [
     "INTERACTION_ACT_ACCEPTANCE_MANIFEST_VERSION",
     "INTERACTION_ACT_ACCEPTANCE_POLICY_DIGEST",

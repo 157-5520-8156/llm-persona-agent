@@ -1,11 +1,7 @@
-"""Pinned atomic acceptance for the dedicated delivered-media Thread lane."""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
-
 from .accepted_ledger_batch import AcceptedLedgerBatchHandle, AcceptedLedgerBatchIssuer
 from .event_identity import domain_idempotency_key
 from .ledger import LedgerPort
@@ -15,8 +11,6 @@ from .media_thread_acceptance_manifest import (
 )
 from .media_thread_events import MediaDeliveryThreadChangedPayload
 from .schemas import CommitResult, ProjectionCursor, WorldEvent
-
-
 _POLICY_VERSION = "media-delivery-thread-acceptance-policy.1"
 _POLICY_DIGEST = hashlib.sha256(
     json.dumps(
@@ -29,23 +23,16 @@ _POLICY_DIGEST = hashlib.sha256(
         separators=(",", ":"),
     ).encode()
 ).hexdigest()
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 class MediaThreadAcceptanceError(ValueError):
     def __init__(self, code: str) -> None:
         self.code = f"media_thread_acceptance.{code}"
         super().__init__(self.code)
-
-
 class PinnedMediaThreadProposalHandle:
     __slots__ = ("__proposal", "__event", "__cursor", "__issuer")
-
     def __init__(
         self, *, proposal, event: WorldEvent, cursor: ProjectionCursor, issuer: object
     ) -> None:
@@ -55,23 +42,16 @@ class PinnedMediaThreadProposalHandle:
             cursor,
             issuer,
         )
-
     def issued_by(self, issuer: object) -> bool:
         return self.__issuer is issuer
-
     def __reduce__(self):
         raise TypeError("pinned media thread handles cannot be serialized")
-
-
 class MediaThreadProposalAuthorityReader:
     __slots__ = ("_ledger", "_issuer")
-
     def __init__(self, *, ledger: LedgerPort) -> None:
         self._ledger, self._issuer = ledger, object()
-
     def owns(self, handle: PinnedMediaThreadProposalHandle) -> bool:
         return type(handle) is PinnedMediaThreadProposalHandle and handle.issued_by(self._issuer)
-
     def pin(
         self, *, world_id: str, cursor: ProjectionCursor, proposal_id: str
     ) -> PinnedMediaThreadProposalHandle:
@@ -128,7 +108,6 @@ class MediaThreadProposalAuthorityReader:
         return PinnedMediaThreadProposalHandle(
             proposal=proposal, event=recorded[0], cursor=cursor, issuer=self._issuer
         )
-
     @staticmethod
     def _audit_ref(projection, proposal_id: str) -> str:
         audit = next(
@@ -137,14 +116,11 @@ class MediaThreadProposalAuthorityReader:
         if audit is None:
             raise MediaThreadAcceptanceError("source_audit_missing")
         return audit.event_ref
-
-
 class MediaThreadAtomicRecorder:
     def __init__(
         self, *, reader: MediaThreadProposalAuthorityReader, batch_issuer: AcceptedLedgerBatchIssuer
     ) -> None:
         self._reader, self._issuer = reader, batch_issuer
-
     def prepare_batch(
         self,
         *,
@@ -256,21 +232,17 @@ class MediaThreadAtomicRecorder:
                 {"cursor": cursor.model_dump(mode="json"), "manifest": manifest.manifest_hash}
             ),
         )
-
-
 class MediaDeliveryThreadAcceptanceRuntime:
     def __init__(self, *, ledger: LedgerPort, batch_issuer: AcceptedLedgerBatchIssuer) -> None:
         self.ledger = ledger
         self._reader = MediaThreadProposalAuthorityReader(ledger=ledger)
         self._recorder = MediaThreadAtomicRecorder(reader=self._reader, batch_issuer=batch_issuer)
-
     def pin_proposal(
         self, *, cursor: ProjectionCursor, proposal_id: str
     ) -> PinnedMediaThreadProposalHandle:
         return self._reader.pin(
             world_id=self.ledger.world_id, cursor=cursor, proposal_id=proposal_id
         )
-
     def accept(
         self,
         *,
@@ -295,7 +267,6 @@ class MediaDeliveryThreadAcceptanceRuntime:
             ),
             expected_cursor=cursor,
         )
-
     def accept_runtime_owned(
         self, *, handle: PinnedMediaThreadProposalHandle, actor: str, source: str
     ) -> CommitResult:
@@ -309,8 +280,6 @@ class MediaDeliveryThreadAcceptanceRuntime:
             trace_id=event.trace_id,
             correlation_id=event.correlation_id,
         )
-
-
 __all__ = [
     "MediaDeliveryThreadAcceptanceRuntime",
     "MediaThreadAcceptanceError",

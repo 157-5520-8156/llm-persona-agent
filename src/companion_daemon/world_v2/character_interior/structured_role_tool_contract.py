@@ -1,12 +1,4 @@
-"""Versioned provider transport for structured background character purposes.
-
-The contract compiler derives provider JSON Schema from the canonical typed
-role wire and purpose payload.  It owns transport shape and request identity
-only; it never supplies a character choice or repairs semantic output.
-"""
-
 from __future__ import annotations
-
 from collections.abc import Mapping as ABCMapping
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -14,13 +6,11 @@ from functools import lru_cache
 from hashlib import sha256
 import json
 from typing import Literal, Mapping
-
 from ..json_wire_repair import loads_one_json_object
 from ..schema_core import canonicalize_json_value
 from .inbound_tool_contract import (
     deepseek_strict_tool_schema,
 )
-
 _CONTRACT_VERSION = "1"
 _MEDIA_SELECTION_TOOL_NAME = "character_role_media_selection_v1"
 _QQ_ATTACHMENT_PERCEPTION_TOOL_NAME = "character_role_qq_attachment_perception_v1"
@@ -43,30 +33,18 @@ _EXPERIENCE_MEMORY_RETENTION_TOOL_NAME = "character_role_experience_memory_reten
 _MEMORY_WITHDRAWAL_REVIEW_TOOL_NAME = "character_role_memory_withdrawal_review_v1"
 _EXTERNAL_PERCEPTION_ATTENTION_TOOL_NAME = "character_role_external_perception_attention_v1"
 StructuredRoleToolSchemaDialect = Literal["standard", "standard-v8", "deepseek-strict", "deepseek-strict-v3", "deepseek-strict-v4", "deepseek-strict-v5", "deepseek-strict-v6", "deepseek-strict-v7", "deepseek-strict-compact"]
-
-
 _ROLE_RESULT_FEATURE_KEYS = ("status", "summary")
-
-
 def _looks_like_structured_role_result(value: object) -> bool:
-    """True when the object already is the inner role JSON, not the tool wrapper."""
-
     if not isinstance(value, dict):
         return False
     return all(
         isinstance(value.get(key), str) and bool(value.get(key))
         for key in _ROLE_RESULT_FEATURE_KEYS
     )
-
-
 def _canonical_json(value: object) -> str:
     value = _canonical_json_value(value)
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
 def _canonical_json_value(value: object) -> object:
-    """Turn frozen capability mappings into stable JSON without changing meaning."""
-
     if isinstance(value, ABCMapping):
         return {
             key: _canonical_json_value(item)
@@ -75,8 +53,6 @@ def _canonical_json_value(value: object) -> object:
     if isinstance(value, (tuple, list)):
         return [_canonical_json_value(item) for item in value]
     return canonicalize_json_value(value)
-
-
 def _inline_refs(schema: object, definitions: dict[str, object]) -> object:
     if isinstance(schema, list):
         return [_inline_refs(item, definitions) for item in schema]
@@ -93,12 +69,6 @@ def _inline_refs(schema: object, definitions: dict[str, object]) -> object:
         for key, value in schema.items()
         if key not in {"$defs", "title", "default"}
     }
-
-
-# The faculty precompiles every built-in purpose (currently more than eight
-# canonical wires).  A smaller cache evicted ExpressionDraft/_WireRoleResult
-# before the first capability-specialized proactive contract and put Pydantic
-# schema generation back on the provider-entry path.
 @lru_cache(maxsize=32)
 def _compiled_provider_schema(model_type: object) -> dict[str, object]:
     generated = getattr(model_type, "model_json_schema")(mode="validation")
@@ -112,22 +82,9 @@ def _compiled_provider_schema(model_type: object) -> dict[str, object]:
     if not isinstance(converted, dict):
         raise TypeError("provider role schema must be one object")
     return converted
-
-
 def _provider_schema(model_type: object) -> dict[str, object]:
-    # Callers specialize a private copy.  The expensive Pydantic generation
-    # and recursive ref closure happen once per canonical wire type.
     return deepcopy(_compiled_provider_schema(model_type))
-
-
 def _world_stimulus_strict_v3_schema(value: object) -> object:
-    """Preserve typed unions before the legacy strict projection drops oneOf.
-
-    Appraisal's canonical discriminated unions have disjoint literal choices.
-    Their complete alternatives survive as anyOf; a union container is not an
-    empty object. Source membership still belongs to the canonical materializer.
-    The old v2 projection remains frozen for saved request identities.
-    """
     if isinstance(value, list):
         return [_world_stimulus_strict_v3_schema(item) for item in value]
     if not isinstance(value, dict):
@@ -141,8 +98,6 @@ def _world_stimulus_strict_v3_schema(value: object) -> object:
         projected.pop("type")
     branches = projected.get("anyOf")
     if isinstance(branches, list):
-        # DeepSeek requires each alternative to carry its type directly. Only
-        # a pure union is equivalent to its alternatives in the parent union.
         projected["anyOf"] = [
             alternative
             for branch in branches
@@ -153,15 +108,11 @@ def _world_stimulus_strict_v3_schema(value: object) -> object:
             )
         ]
     return projected
-
-
 def _required_object_properties(schema: dict[str, object]) -> dict[str, object]:
     properties = schema.get("properties")
     if not isinstance(properties, dict):
         raise ValueError("canonical role schema has no properties")
     return properties
-
-
 def _constrain_option(field: object, option_ids: list[str]) -> None:
     if not isinstance(field, dict) or not option_ids:
         return
@@ -173,8 +124,6 @@ def _constrain_option(field: object, option_ids: list[str]) -> None:
                 return
     if field.get("type") == "string":
         field["enum"] = option_ids
-
-
 def _non_null_schema(field: object, *, field_name: str) -> dict[str, object]:
     if not isinstance(field, dict):
         raise ValueError(f"canonical proactive {field_name} schema is incomplete")
@@ -188,20 +137,8 @@ def _non_null_schema(field: object, *, field_name: str) -> dict[str, object]:
     if field.get("type") != "null":
         return deepcopy(field)
     raise ValueError(f"canonical proactive {field_name} has no non-null schema")
-
-
 def _nullable_provider_schema(schema: dict[str, object]) -> dict[str, object]:
-    """Optional field as ``anyOf`` of one concrete schema and JSON null.
-
-    DeepSeek strict tools accept ``anyOf: [{type: object, ...}, {type: null}]``.
-    They reject a type array that includes ``object`` (``type: ["object", "null"]``),
-    and ``_nullable_strict_schema`` would wrap that array into the exact
-    ``field anyOf type: object`` 400 the production proactive call hit.
-    """
-
     return {"anyOf": [schema, {"type": "null"}]}
-
-
 def _close_beat_value_choice(beat_schema: dict[str, object]) -> None:
     properties = _required_object_properties(beat_schema)
     branches: list[dict[str, object]] = []
@@ -241,8 +178,6 @@ def _close_beat_value_choice(beat_schema: dict[str, object]) -> None:
         }
     )
     beat_schema["anyOf"] = branches
-
-
 def _close_world_claim_sources(world_claims: object) -> None:
     if not isinstance(world_claims, dict) or not isinstance(world_claims.get("items"), dict):
         raise ValueError("canonical proactive world claim schema is incomplete")
@@ -273,22 +208,13 @@ def _close_world_claim_sources(world_claims: object) -> None:
             }
         },
     ]
-
-
 def _proactive_payload_schema(
     expression_capabilities: Mapping[str, object],
 ) -> dict[str, object]:
     from ..expression_draft import ExpressionDraft
     from .inbound_appraisal_wire import AppraisalDraftWire
-
-    # ProactiveDraft only tightens ExpressionDraft.impulse_summary from
-    # optional to required.  Deriving the common wire here avoids importing
-    # the proactive runtime back through the CharacterInterior package graph.
     schema = _provider_schema(ExpressionDraft)
     properties = _required_object_properties(schema)
-    # The same role authors the private self through the outer canonical
-    # summary/attention fields.  The trusted boundary materializes that exact
-    # value into ProactiveDraft.private_turn_state after validation.
     properties.pop("private_turn_state", None)
     required = {
         "timing_choice",
@@ -319,17 +245,8 @@ def _proactive_payload_schema(
     reordered.update({key: value for key, value in properties.items() if key not in reordered})
     properties.clear()
     properties.update(reordered)
-    # Optional lasting Affect self-select stays in appraisal_draft, whose
-    # component targets require the role-authored target_intensity_bp.  A
-    # one-word mood shortcut would force the host to invent that intensity.
-    # New requests use the canonical complete object or null. Exposing the
-    # independent aliases alongside it allowed corrections to leave orphaned
-    # strength values. Keep the keys as inert padding and keep the historical
-    # decoder intact; exact schema bytes already participate in request identity.
     for legacy_key in ("waiting_for", "wait", "pressure_bp", "importance_bp"):
         properties[legacy_key] = {"type": "null"}
-    # Same inbound hitchhike keys. Bind copies complete residue onto
-    # private_turn_state / appraisal_draft; half-written pairs fail visibly.
     properties["about_us"] = _nullable_provider_schema({"type": "string"})
     properties["why_us"] = _nullable_provider_schema({"type": "string"})
     properties["us_deltas"] = _nullable_provider_schema(
@@ -388,14 +305,11 @@ def _proactive_payload_schema(
             "enum": ["sexual_suggestive", "explicit_adult", "withdraw"],
         }
     )
-    # Keep the canonical appraisal wire, not an open object.  DeepSeek forbids
     # empty objects and ``type: ["object", "null"]``; the host materializer
-    # remains the fail-closed owner of appraisal semantics.
     properties["appraisal_draft"] = _nullable_provider_schema(
         _provider_schema(AppraisalDraftWire)
     )
     _close_world_claim_sources(properties.get("world_claims"))
-
     max_beats = expression_capabilities.get("max_beats")
     max_later_beats = expression_capabilities.get("max_later_beats")
     modalities = expression_capabilities.get("modalities")
@@ -421,7 +335,6 @@ def _proactive_payload_schema(
         raise ValueError("canonical proactive beat schema has no modality")
     modality["enum"] = list(modalities)
     _close_beat_value_choice(beats["items"])
-
     reaction_options = expression_capabilities.get("reaction_options")
     sticker_options = expression_capabilities.get("sticker_options")
     _constrain_option(
@@ -444,7 +357,6 @@ def _proactive_payload_schema(
         if isinstance(sticker_options, list | tuple)
         else [],
     )
-
     later_beats = deepcopy(beats)
     later_beats["maxItems"] = max_later_beats
     later_modality = later_beats["items"].get("properties", {}).get("modality")
@@ -452,7 +364,6 @@ def _proactive_payload_schema(
         raise ValueError("canonical proactive later beat schema has no modality")
     later_modality["enum"] = ["text"]
     later_beats["minItems"] = 1
-
     immediate_beats = deepcopy(beats)
     immediate_beats["minItems"] = 1
     item_schema = immediate_beats.get("items")
@@ -466,10 +377,6 @@ def _proactive_payload_schema(
     if not isinstance(visible_modality, dict):
         raise ValueError("canonical proactive visible modality is incomplete")
     visible_modality["enum"] = [item for item in modalities if item != "typing"]
-    # JSON Schema has no direct "last item" keyword.  The bounded canonical
-    # max lets the standard Draft 2020 prefixItems vocabulary express the
-    # terminal-visible invariant without removing legal leading/interstitial
-    # typing beats from the character's choice.
     immediate_beats["allOf"] = [
         {
             "anyOf": [
@@ -485,7 +392,6 @@ def _proactive_payload_schema(
             ]
         }
     ]
-
     no_due_window = {
         "delay_seconds": {"type": "null"},
         "expires_after_seconds": {"type": "null"},
@@ -532,19 +438,13 @@ def _proactive_payload_schema(
         },
     ]
     return schema
-
-
 def _loads_one_json_object(raw: str) -> dict[str, object]:
-    """Parse one object; Postel on fence, inner quotes, and a missing wrapper close."""
-
     return loads_one_json_object(
         raw,
         not_object_message="structured role tool result wrapper is invalid",
         invalid_message="structured role tool result must be one JSON object",
         unclosed_fence_message="structured role tool result returned an unclosed JSON fence",
     )
-
-
 @dataclass(frozen=True, slots=True)
 class StructuredRoleToolContractIdentity:
     contract_id: str
@@ -555,7 +455,6 @@ class StructuredRoleToolContractIdentity:
     capabilities_sha256: str
     contract_sha256: str
     recall_allowed: str
-
     def request_identity_material(self) -> dict[str, str]:
         return {
             "contract_id": self.contract_id,
@@ -567,8 +466,6 @@ class StructuredRoleToolContractIdentity:
             "contract_sha256": self.contract_sha256,
             "recall_allowed": self.recall_allowed,
         }
-
-
 @dataclass(frozen=True, slots=True)
 class StructuredRoleToolContract:
     purpose: str
@@ -576,17 +473,9 @@ class StructuredRoleToolContract:
     provider_tool_choice: dict[str, object]
     identity: StructuredRoleToolContractIdentity
     result_wrapper_key: str | None = None
-
     def with_source_catalog(self, catalog, *, decision_refs):
-        """Advertise the same source membership already checked by the host.
-
-        A selectable Plan/capability ID is not necessarily a citeable source.
-        This closes wire identifiers only; attention, actions and prose remain
-        the character's choices. Existing narrower decision enums stay narrow.
-        """
         tools = deepcopy(self.provider_tools)
         attention = sorted({*catalog.token_to_ref, *catalog.canonical_refs})
-
         def close(field, refs, *, preserve_enum=False):
             if not isinstance(field, dict) or not isinstance(field.get("items"), dict):
                 return
@@ -598,7 +487,6 @@ class StructuredRoleToolContract:
             field["items"] = {**field["items"], "enum": values} if values else False
             if not values:
                 field["maxItems"] = 0
-
         def decision(node):
             if not isinstance(node, dict):
                 return
@@ -606,7 +494,6 @@ class StructuredRoleToolContract:
             for key in ("anyOf", "oneOf", "allOf"):
                 for branch in node.get(key, ()):
                     decision(branch)
-
         def visit(node):
             if isinstance(node, dict):
                 properties = node.get("properties", {})
@@ -617,7 +504,6 @@ class StructuredRoleToolContract:
             elif isinstance(node, list):
                 for value in node:
                     visit(value)
-
         for tool in tools:
             visit(tool["function"]["parameters"])
         schema_hash = "sha256:" + sha256(_canonical_json(tools[0]["function"]["parameters"]).encode()).hexdigest()
@@ -630,12 +516,10 @@ class StructuredRoleToolContract:
             }).encode()).hexdigest(),
         )
         return replace(self, provider_tools=tools, identity=identity)
-
     def with_reference_bindings(self, bindings):
         if bindings is None:
             return self
         from ..reference_wire import reference_bindings_hash, reference_schema
-
         tools = deepcopy(self.provider_tools)
         for tool in tools:
             tool["function"]["parameters"] = reference_schema(tool["function"]["parameters"], bindings)
@@ -651,18 +535,7 @@ class StructuredRoleToolContract:
             }).encode()).hexdigest(),
         )
         return replace(self, provider_tools=tools, identity=identity)
-
     def unwrap(self, raw: object) -> object:
-        """Remove only the declared provider transport wrapper.
-
-        Postel on the outer envelope only: an already-unwrapped role object is
-        accepted, extra sibling keys beside ``result`` are ignored, a Markdown
-        fence is stripped, unescaped quotes inside strings are repaired, a
-        missing wrapper close is completed, Extra data keeps the first object,
-        and a string-encoded ``result`` is decoded as JSON. Inner
-        ``_WireRoleResult`` / purpose-payload validation stays strict.
-        """
-
         if self.result_wrapper_key is None:
             return raw
         if not isinstance(raw, str):
@@ -674,7 +547,6 @@ class StructuredRoleToolContract:
             _WORLD_STIMULUS_STRICT_V6_TOOL_NAME,
             _WORLD_STIMULUS_STRICT_V7_TOOL_NAME,
         }:
-            # This new strict carrier never repairs or salvages provider JSON.
             decoded = json.loads(raw)
             if (
                 not isinstance(decoded, dict)
@@ -698,8 +570,6 @@ class StructuredRoleToolContract:
             "structured role tool result wrapper is invalid: "
             f"got keys={sorted(decoded)!r}"
         )
-
-
 def _compile_generic_decision_contract(
     *,
     purpose: str,
@@ -712,22 +582,13 @@ def _compile_generic_decision_contract(
     bind_sources_in_host: bool = False,
     expanded_attention: bool = False,
 ) -> StructuredRoleToolContract:
-    """Build the shared role-result transport envelope for choice purposes.
-
-    The payload remains purpose-specific and is always derived by the caller
-    from its canonical typed model.  This helper owns only the repeated
-    decision/recall transport, source binding, and request identity plumbing.
-    """
-
     if (
         any(not isinstance(item, str) or not item for item in source_refs)
         or len(source_refs) != len(set(source_refs))
         or len(source_refs) > 64
     ):
         raise ValueError(f"{purpose} source refs are malformed")
-
     from .structured_role import _WireRoleResult, _ExpandedAttentionWireRoleResult
-
     role_schema = _provider_schema(_ExpandedAttentionWireRoleResult if expanded_attention else _WireRoleResult)
     role_properties = _required_object_properties(role_schema)
     decision_schema = role_properties.get("decision")
@@ -766,12 +627,8 @@ def _compile_generic_decision_contract(
     decision_properties["payload"] = deepcopy(payload_schema)
     decision_object["required"] = ["source_refs", "payload"]
     if bind_sources_in_host:
-        # A purpose may declare these references a fixed capability binding,
-        # rather than a model selection. The identity digest below still pins
-        # the complete list, including order, to this exact request.
         decision_properties.pop("source_refs")
         decision_object["required"] = ["payload"]
-
     common = {
         key: deepcopy(role_properties[key])
         for key in ("summary", "attended_source_refs", "recall_query", "proposals")
@@ -867,15 +724,9 @@ def _compile_generic_decision_contract(
         },
         identity=identity,
     )
-
-
 class StructuredRoleToolContracts:
-    """Compile one purpose-scoped forced function from canonical typed wires."""
-
     @staticmethod
     def precompile() -> None:
-        """Compile canonical Pydantic wires outside provider-entry budgets."""
-
         from ..expression_draft import ExpressionDraft
         from .inbound_appraisal_wire import AppraisalDraftWire
         from .structured_role import (
@@ -895,7 +746,6 @@ class StructuredRoleToolContracts:
             CharacterChoiceAcceptDraft,
             CharacterChoiceNoOpDraft,
         )
-
         _compiled_provider_schema(ExpressionDraft)
         _compiled_provider_schema(AppraisalDraftWire)
         _compiled_provider_schema(_ActivityLifecyclePayload)
@@ -911,29 +761,16 @@ class StructuredRoleToolContracts:
         _compiled_provider_schema(_WireRoleResult)
         _compiled_provider_schema(CharacterChoiceAcceptDraft)
         _compiled_provider_schema(CharacterChoiceNoOpDraft)
-
     @classmethod
     def precompile_proactive(
         cls,
         *,
         expression_capabilities: Mapping[str, object],
     ) -> None:
-        """Warm both proactive recall phases before a worker can claim work.
-
-        The capability-specialized schema is immutable for one production
-        composition, but its first construction still performs a deepcopy,
-        branch specialization, and digest calculation.  Doing that lazily
-        inside ``CharacterInterior.consider`` makes a tiny test/production
-        author budget race the schema compiler before the provider is entered.
-        Warming both legal phases here changes no role choice and preserves the
-        same LRU key used by the live call.
-        """
-
         payload = _canonical_json(expression_capabilities)
         for schema_dialect in ("standard", "deepseek-strict"):
             cls._cached_proactive_contact(payload, True, schema_dialect)
             cls._cached_proactive_contact(payload, False, schema_dialect)
-
     def proactive_contact(
         self,
         *,
@@ -949,7 +786,6 @@ class StructuredRoleToolContracts:
             recall_allowed,
             schema_dialect,
         )
-
     def media_selection(
         self,
         *,
@@ -957,14 +793,11 @@ class StructuredRoleToolContracts:
         source_refs: tuple[str, ...] = (),
         recall_allowed: bool,
     ) -> StructuredRoleToolContract:
-        """Compile the role's select/no-op choice over media candidates."""
-
         return self._cached_media_selection(
             _canonical_json(capability_payload),
             _canonical_json(source_refs),
             recall_allowed,
         )
-
     def qq_attachment_perception(
         self,
         *,
@@ -972,14 +805,11 @@ class StructuredRoleToolContracts:
         source_refs: tuple[str, ...] = (),
         recall_allowed: bool,
     ) -> StructuredRoleToolContract:
-        """Compile the role's select/no-op choice over QQ attachments."""
-
         return self._cached_qq_attachment_perception(
             _canonical_json(capability_payload),
             _canonical_json(source_refs),
             recall_allowed,
         )
-
     def world_stimulus_appraisal(
         self,
         *,
@@ -989,15 +819,6 @@ class StructuredRoleToolContracts:
         schema_dialect: StructuredRoleToolSchemaDialect = "standard",
         expanded_attention: bool = False,
     ) -> StructuredRoleToolContract:
-        """Compile the typed appraisal proposal envelope for one pinned wake.
-
-        The payload schema is derived from ``_WorldStimulusAppraisalResult``;
-        capability-dependent affect/relationship/source checks remain in the
-        CharacterInterior materializer.  The provider contract therefore
-        closes transport and typed field shape without choosing whether the
-        character activates an appraisal, changes Affect, or does nothing.
-        """
-
         return self._cached_world_stimulus_appraisal(
             _canonical_json(capability_payload),
             recall_allowed,
@@ -1005,26 +826,16 @@ class StructuredRoleToolContracts:
             schema_dialect,
             expanded_attention,
         )
-
     def private_impression_reflection(
         self,
         *,
         capability_payload: Mapping[str, object],
         recall_allowed: bool,
     ) -> StructuredRoleToolContract:
-        """Compile the source-bound private-impression proposal wire.
-
-        The capability exposes position-stable short tokens rather than long
-        source refs.  The tool constrains those tokens and the offered expiry
-        conditions, while the CharacterInterior materializer still owns the
-        anchor/source closure and the decision to form no proposal.
-        """
-
         return self._cached_private_impression_reflection(
             _canonical_json(capability_payload),
             recall_allowed,
         )
-
     def outcome_selection(
         self,
         *,
@@ -1032,20 +843,11 @@ class StructuredRoleToolContracts:
         source_refs: tuple[str, ...] = (),
         recall_allowed: bool,
     ) -> StructuredRoleToolContract:
-        """Compile one source-bound external outcome choice.
-
-        The provider sees only the exact candidates and optional direction
-        capability already admitted by the world runtime.  It cannot invent a
-        candidate, settle an occurrence, or grant a biographical transition.
-        Those remain downstream authority decisions.
-        """
-
         return self._cached_outcome_selection(
             _canonical_json(capability_payload),
             _canonical_json(source_refs),
             recall_allowed,
         )
-
     def activity_lifecycle_choice(
         self,
         *,
@@ -1053,14 +855,11 @@ class StructuredRoleToolContracts:
         source_refs: tuple[str, ...] = (),
         recall_allowed: bool,
     ) -> StructuredRoleToolContract:
-        """Compile the role's select/no-op activity opening choice."""
-
         return self._cached_activity_lifecycle_choice(
             _canonical_json(capability_payload),
             _canonical_json(source_refs),
             recall_allowed,
         )
-
     def life_development_choice(
         self,
         *,
@@ -1068,14 +867,11 @@ class StructuredRoleToolContracts:
         source_refs: tuple[str, ...] = (),
         recall_allowed: bool,
     ) -> StructuredRoleToolContract:
-        """Compile the role's accept/no-op choice over one offered life opportunity."""
-
         return self._cached_life_development_choice(
             _canonical_json(capability_payload),
             _canonical_json(source_refs),
             recall_allowed,
         )
-
     def expression_reconsideration(
         self,
         *,
@@ -1083,14 +879,11 @@ class StructuredRoleToolContracts:
         source_refs: tuple[str, ...] = (),
         recall_allowed: bool,
     ) -> StructuredRoleToolContract:
-        """Compile the source-bound disposition for an interrupted beat."""
-
         return self._cached_expression_reconsideration(
             _canonical_json(capability_payload),
             _canonical_json(source_refs),
             recall_allowed,
         )
-
     def memory_retention(
         self,
         *,
@@ -1099,8 +892,6 @@ class StructuredRoleToolContracts:
         source_refs: tuple[str, ...] = (),
         recall_allowed: bool,
     ) -> StructuredRoleToolContract:
-        """Compile the shared fact/experience retain-or-no-change wire."""
-
         if purpose not in {"fact_memory_retention", "experience_memory_retention"}:
             raise ValueError("memory retention compiler received an unsupported purpose")
         return self._cached_memory_retention(
@@ -1109,7 +900,6 @@ class StructuredRoleToolContracts:
             _canonical_json(source_refs),
             recall_allowed,
         )
-
     def external_perception_attention(
         self,
         *,
@@ -1117,14 +907,11 @@ class StructuredRoleToolContracts:
         source_refs: tuple[str, ...] = (),
         recall_allowed: bool,
     ) -> StructuredRoleToolContract:
-        """Compile the role's typed external-perception attention wire."""
-
         return self._cached_external_perception_attention(
             _canonical_json(capability_payload),
             _canonical_json(source_refs),
             recall_allowed,
         )
-
     def memory_withdrawal_review(
         self,
         *,
@@ -1132,14 +919,11 @@ class StructuredRoleToolContracts:
         source_refs: tuple[str, ...] = (),
         recall_allowed: bool,
     ) -> StructuredRoleToolContract:
-        """Compile the offered retain/forget/revise review disposition."""
-
         return self._cached_memory_withdrawal_review(
             _canonical_json(capability_payload),
             _canonical_json(source_refs),
             recall_allowed,
         )
-
     @staticmethod
     @lru_cache(maxsize=32)
     def _cached_media_selection(
@@ -1148,7 +932,6 @@ class StructuredRoleToolContracts:
         recall_allowed: bool,
     ) -> StructuredRoleToolContract:
         from .structured_role import _MediaSelectionPayload
-
         capability_payload = json.loads(capability_payload_json)
         if not isinstance(capability_payload, dict):
             raise ValueError("media selection capability must be one object")
@@ -1168,7 +951,6 @@ class StructuredRoleToolContracts:
                 )
                 and token
             ]
-
         offered_tokens = _tokens(capability_payload.get("offered_tokens"))
         candidate_tokens = _tokens(capability_payload.get("candidates"))
         if offered_tokens and candidate_tokens and set(offered_tokens) != set(candidate_tokens):
@@ -1189,9 +971,6 @@ class StructuredRoleToolContracts:
         if not isinstance(selected, dict):
             raise ValueError("media selection selected-token schema is incomplete")
         non_null_selected = _non_null_schema(selected, field_name="selected_token")
-        # Keep no_op minimal, matching the local materializer.  A provider
-        # must not send an explicit JSON null and rely on the host to decide
-        # what that means.
         payload_schema["required"] = ["decision"]
         payload_schema["anyOf"] = [
             {
@@ -1224,7 +1003,6 @@ class StructuredRoleToolContracts:
                 "shape only and does not choose for the character."
             ),
         )
-
     @staticmethod
     @lru_cache(maxsize=32)
     def _cached_qq_attachment_perception(
@@ -1233,7 +1011,6 @@ class StructuredRoleToolContracts:
         recall_allowed: bool,
     ) -> StructuredRoleToolContract:
         from .structured_role import _QQAttachmentPerceptionPayload
-
         capability_payload = json.loads(capability_payload_json)
         if not isinstance(capability_payload, dict):
             raise ValueError("QQ attachment perception capability must be one object")
@@ -1286,7 +1063,6 @@ class StructuredRoleToolContracts:
                 "shape only and does not choose for the character."
             ),
         )
-
     @staticmethod
     @lru_cache(maxsize=32)
     def _cached_proactive_contact(
@@ -1294,15 +1070,10 @@ class StructuredRoleToolContracts:
         recall_allowed: bool,
         schema_dialect: StructuredRoleToolSchemaDialect,
     ) -> StructuredRoleToolContract:
-        # Runtime invocation happens only after structured_role is fully
-        # imported, so this local reference keeps one canonical wire without
-        # creating an import cycle at module initialization.
         from .structured_role import _WireRoleResult
-
         compact = schema_dialect == "deepseek-strict-compact"
         tool_name = _PROACTIVE_COMPACT_TOOL_NAME if compact else _PROACTIVE_TOOL_NAME
         version = "2" if compact else _CONTRACT_VERSION
-
         expression_capabilities = json.loads(expression_capabilities_json)
         if not isinstance(expression_capabilities, dict):
             raise ValueError("proactive expression capabilities must be one object")
@@ -1329,7 +1100,6 @@ class StructuredRoleToolContracts:
         decision_properties = _required_object_properties(decision_object)
         decision_properties["payload"] = _proactive_payload_schema(expression_capabilities)
         decision_object["required"] = ["source_refs", "payload"]
-
         common = {
             key: deepcopy(role_properties[key])
             for key in (
@@ -1396,12 +1166,6 @@ class StructuredRoleToolContracts:
             parameters: dict[str, object] = {"anyOf": branches}
             result_wrapper_key = None
         elif schema_dialect in {"deepseek-strict", "deepseek-strict-compact"}:
-            # The canonical role wire uses ``list[dict[str, Any]]`` for the
-            # generic proposal carrier, but proactive_contact forbids that
-            # carrier semantically and requires ``proposals=[]``. DeepSeek
-            # rejects an unconstrained empty object schema and does not
-            # support maxItems=0, so expose an inert scalar item type here;
-            # any non-empty array still fails the canonical host validator.
             for branch in branches:
                 branch_properties = branch.get("properties")
                 if not isinstance(branch_properties, dict):
@@ -1426,7 +1190,6 @@ class StructuredRoleToolContracts:
             parameters = strict_parameters
             if compact:
                 from .local_schema_references import factor_local_schema_references
-
                 parameters = factor_local_schema_references(parameters)
         else:
             raise ValueError("unsupported proactive tool schema dialect")
@@ -1497,7 +1260,6 @@ class StructuredRoleToolContracts:
             identity=identity,
             result_wrapper_key=result_wrapper_key,
         )
-
     @staticmethod
     @lru_cache(maxsize=32)
     def _cached_world_stimulus_appraisal(
@@ -1507,11 +1269,7 @@ class StructuredRoleToolContracts:
         schema_dialect: StructuredRoleToolSchemaDialect = "standard",
         expanded_attention: bool = False,
     ) -> StructuredRoleToolContract:
-        # These imports are intentionally local: structured_role imports this
-        # compiler during module initialization, while the canonical payload
-        # model lives in structured_role itself.
         from .structured_role import _WorldStimulusAppraisalResult, _WireRoleResult, _ExpandedAttentionWireRoleResult
-
         capability_payload = json.loads(capability_payload_json)
         if not isinstance(capability_payload, dict):
             raise ValueError("world stimulus capability must be one object")
@@ -1527,8 +1285,6 @@ class StructuredRoleToolContracts:
             )
         }
         proposal_schema = _provider_schema(_WorldStimulusAppraisalResult)
-        # Keep frozen v1-v8 world_stimulus_appraisal schemas byte-identical while
-        # allowing Pydantic parsers to accept optional location_ref and physical cues.
         def _strip_live_optional_stimulus_fields(node: object) -> None:
             if isinstance(node, dict):
                 props = node.get("properties")
@@ -1542,7 +1298,6 @@ class StructuredRoleToolContracts:
             elif isinstance(node, list):
                 for item in node:
                     _strip_live_optional_stimulus_fields(item)
-
         _strip_live_optional_stimulus_fields(proposal_schema)
         proposal_properties = _required_object_properties(proposal_schema)
         plan_management = capability_payload.get('world_plan_management')
@@ -1558,13 +1313,11 @@ class StructuredRoleToolContracts:
             response_properties['source_event_ref'] = {'type':'string','enum':plan_management['source_event_refs']}
             proposal_properties['plan_response'] = _nullable_provider_schema(response_schema)
         if schema_dialect not in {"deepseek-strict-v6", "deepseek-strict-v7", "standard-v8"}:
-            # Historical tools still require their original explanation fields.
             proposal_properties.pop("reflection_depth", None)
             for field in ("behavior_tendency", "stance", "display_strategy"):
                 proposal_properties[field] = _non_null_schema(proposal_properties[field], field_name=field)
         if source_tokens is not None and "experience_transitions" in capability_payload:
             from .experience_transition_tool_schema import specialize_experience_transition_schema
-
             proposal_properties["experience_transition"] = specialize_experience_transition_schema(
                 proposal_properties["experience_transition"],
                 capability_payload=capability_payload["experience_transitions"],
@@ -1591,7 +1344,6 @@ class StructuredRoleToolContracts:
             }
             proposal_properties["life_intent"] = _nullable_provider_schema(intent_schema)
         else:
-            # The added capability must not widen older or unrelated stimulus tools.
             proposal_properties.pop("life_intent", None)
             if isinstance(proposal_schema.get("required"), list):
                 proposal_schema["required"] = [
@@ -1646,10 +1398,6 @@ class StructuredRoleToolContracts:
                 "items": proposal_schema,
             },
         }
-
-        # Both statuses carry exactly the same complete proposal language.
-        # One enum preserves that union without transmitting its large Affect,
-        # relationship, aspiration, and experience schemas twice per request.
         branches: list[dict[str, object]] = [
             {
                 "type": "object",
@@ -1699,14 +1447,11 @@ class StructuredRoleToolContracts:
                     "additionalProperties": False,
                 }
             )
-
         parameters = {"type": "object", "anyOf": branches}
         tool_name = _WORLD_STIMULUS_TOOL_NAME
         version = _CONTRACT_VERSION
         result_wrapper_key = None
         if schema_dialect in {"deepseek-strict", "deepseek-strict-v3", "deepseek-strict-v4", "deepseek-strict-v5", "deepseek-strict-v6", "deepseek-strict-v7"}:
-            # The recall branch permits no proposals. DeepSeek has no maxItems;
-            # the canonical validator continues to enforce the empty array.
             if recall_allowed:
                 branches[-1]["properties"]["proposals"]["items"] = {"type": "string"}
             result_wrapper_key = "result"
@@ -1725,7 +1470,6 @@ class StructuredRoleToolContracts:
                 version = "3"
             elif schema_dialect in {"deepseek-strict-v4", "deepseek-strict-v5", "deepseek-strict-v6", "deepseek-strict-v7"}:
                 from .local_schema_references import factor_local_schema_references
-
                 parameters = factor_local_schema_references(parameters)
                 tool_name = _WORLD_STIMULUS_STRICT_V5_TOOL_NAME if schema_dialect == "deepseek-strict-v5" else _WORLD_STIMULUS_STRICT_V4_TOOL_NAME
                 version = "5" if schema_dialect == "deepseek-strict-v5" else "4"
@@ -1800,7 +1544,6 @@ class StructuredRoleToolContracts:
             identity=identity,
             result_wrapper_key=result_wrapper_key,
         )
-
     @staticmethod
     @lru_cache(maxsize=32)
     def _cached_private_impression_reflection(
@@ -1808,7 +1551,6 @@ class StructuredRoleToolContracts:
         recall_allowed: bool,
     ) -> StructuredRoleToolContract:
         from .structured_role import _PrivateImpressionProposal, _WireRoleResult
-
         capability_payload = json.loads(capability_payload_json)
         if not isinstance(capability_payload, dict):
             raise ValueError("private impression capability must be one object")
@@ -1841,7 +1583,6 @@ class StructuredRoleToolContracts:
             or len(expiry_conditions) != len(set(expiry_conditions))
         ):
             raise ValueError("private impression capability token/expiry manifest is malformed")
-
         role_schema = _provider_schema(_WireRoleResult)
         role_properties = _required_object_properties(role_schema)
         proposal_schema = _provider_schema(_PrivateImpressionProposal)
@@ -1906,11 +1647,6 @@ class StructuredRoleToolContracts:
                             "enum": ["consolidate", "supersede"],
                         },
                         "predecessor_refs": {"minItems": 1},
-                        # JSON Schema cannot compare two arbitrary arrays item
-                        # by item. Requiring an existing-impression token in
-                        # both arrays closes the common one-predecessor wire;
-                        # the canonical Pydantic validator still enforces the
-                        # complete predecessor subset for every candidate.
                         "source_refs": {
                             "contains": {
                                 "enum": list(existing_impression_short_tokens),
@@ -1937,7 +1673,6 @@ class StructuredRoleToolContracts:
                 }
             )
         proposal_schema["anyOf"] = transition_shapes
-
         common = {
             key: deepcopy(role_properties[key])
             for key in ("summary", "attended_source_refs")
@@ -2050,7 +1785,6 @@ class StructuredRoleToolContracts:
             },
             identity=identity,
         )
-
     @staticmethod
     @lru_cache(maxsize=32)
     def _cached_outcome_selection(
@@ -2059,7 +1793,6 @@ class StructuredRoleToolContracts:
         recall_allowed: bool,
     ) -> StructuredRoleToolContract:
         from .structured_role import _OutcomeSelectionPayload
-
         capability_payload = json.loads(capability_payload_json)
         if not isinstance(capability_payload, dict):
             raise ValueError("outcome selection capability must be one object")
@@ -2110,7 +1843,6 @@ class StructuredRoleToolContracts:
                 "candidate, if any, matters."
             ),
         )
-
     @staticmethod
     @lru_cache(maxsize=32)
     def _cached_activity_lifecycle_choice(
@@ -2119,13 +1851,11 @@ class StructuredRoleToolContracts:
         recall_allowed: bool,
     ) -> StructuredRoleToolContract:
         from .structured_role import _ActivityLifecyclePayload, _DayOpenPayload
-
         capability_payload = json.loads(capability_payload_json)
         if not isinstance(capability_payload, dict):
             raise ValueError("activity lifecycle capability must be one object")
         if capability_payload.get("self_directed_intent") is not None:
             from ..day_open_life_intent_contract import DayOpenActivityCapability
-
             DayOpenActivityCapability.model_validate_json(capability_payload_json)
             schema = _provider_schema(_DayOpenPayload)
             schema["required"] = ["decision"]
@@ -2140,9 +1870,6 @@ class StructuredRoleToolContracts:
             reconsider = agenda or capability_payload["contract"].endswith(".5")
             if reconsider:
                 from ..day_open_life_intent_contract import DayOpenReconsiderChoice
-
-                # Full branches survive native strict projection; partial
-                # anyOf/not clauses would lose the incompatible-field rules.
                 intent = _non_null_schema(schema["properties"]["life_intent"], field_name="life_intent")
                 schema = {"anyOf": [
                     {"type": "object", "properties": {"decision": {"type": "string", "enum": ["no_op"]}},
@@ -2153,7 +1880,6 @@ class StructuredRoleToolContracts:
                 ]}
             if agenda:
                 from ..day_open_life_intent_contract import DayOpenAgendaChoice
-
                 schema["anyOf"][1] = _provider_schema(DayOpenAgendaChoice)
             if management:
                 from ..day_open_life_intent_contract import DayOpenPlanChoice
@@ -2201,10 +1927,6 @@ class StructuredRoleToolContracts:
         if not isinstance(selected, dict):
             raise ValueError("activity lifecycle selected-token schema is incomplete")
         non_null_selected = _non_null_schema(selected, field_name="selected_token")
-        # The installed downstream wire uses the minimal ``{"decision":
-        # "no_op"}`` shape.  Keep that exact shape in the provider contract;
-        # a JSON null selected_token would be semantically different from the
-        # canonical no-op and would be rejected by the materializer.
         payload_schema["required"] = ["decision"]
         payload_schema["anyOf"] = [
             {
@@ -2225,8 +1947,6 @@ class StructuredRoleToolContracts:
                 "required": ["decision", "selected_token"],
             },
         ]
-        # Mirror the existing canonical validator. An optional attention note
-        # never authorizes a user-channel completion, and the two fields are paired.
         choices = payload_schema["anyOf"]
         payload_schema["anyOf"] = [
             {**deepcopy(choice), "properties": {**choice["properties"], **pair},
@@ -2258,7 +1978,6 @@ class StructuredRoleToolContracts:
                 "The function constrains capability and transport shape only."
             ),
         )
-
     @staticmethod
     @lru_cache(maxsize=32)
     def _cached_expression_reconsideration(
@@ -2270,7 +1989,6 @@ class StructuredRoleToolContracts:
             _EXPRESSION_RECONSIDERATION_DISPOSITIONS,
             _ExpressionReconsiderationPayload,
         )
-
         capability_payload = json.loads(capability_payload_json)
         if not isinstance(capability_payload, dict):
             raise ValueError("expression reconsideration capability must be one object")
@@ -2308,7 +2026,6 @@ class StructuredRoleToolContracts:
                 "constrains transport shape only and does not choose for the character."
             ),
         )
-
     @staticmethod
     @lru_cache(maxsize=32)
     def _cached_memory_retention(
@@ -2318,7 +2035,6 @@ class StructuredRoleToolContracts:
         recall_allowed: bool,
     ) -> StructuredRoleToolContract:
         from .structured_role import _MemoryRetentionPayload
-
         tool_names = {
             "fact_memory_retention": _FACT_MEMORY_RETENTION_TOOL_NAME,
             "experience_memory_retention": _EXPERIENCE_MEMORY_RETENTION_TOOL_NAME,
@@ -2348,7 +2064,6 @@ class StructuredRoleToolContracts:
                 "choose for the character."
             ),
         )
-
     @staticmethod
     @lru_cache(maxsize=32)
     def _cached_memory_withdrawal_review(
@@ -2357,7 +2072,6 @@ class StructuredRoleToolContracts:
         recall_allowed: bool,
     ) -> StructuredRoleToolContract:
         from .structured_role import _MemoryWithdrawalReviewPayload
-
         capability_payload = json.loads(capability_payload_json)
         if not isinstance(capability_payload, dict):
             raise ValueError("memory withdrawal capability must be one object")
@@ -2396,7 +2110,6 @@ class StructuredRoleToolContracts:
                 "for the character."
             ),
         )
-
     @staticmethod
     @lru_cache(maxsize=32)
     def _cached_life_development_choice(
@@ -2409,7 +2122,6 @@ class StructuredRoleToolContracts:
             CharacterChoiceAcceptDraft,
             CharacterChoiceNoOpDraft,
         )
-
         capability_payload = json.loads(capability_payload_json)
         if not isinstance(capability_payload, dict):
             raise ValueError("life development choice capability must be one object")
@@ -2438,7 +2150,6 @@ class StructuredRoleToolContracts:
         source_refs = json.loads(source_refs_json)
         if not isinstance(source_refs, list):
             raise ValueError("life development choice source refs are malformed")
-
         no_op_schema = _provider_schema(CharacterChoiceNoOpDraft)
         management=capability_payload.get("plan_management")
         if management is None:
@@ -2449,7 +2160,6 @@ class StructuredRoleToolContracts:
                 ]
         else:
             from ..world_plan_management import validate_capability
-
             validate_capability(management)
             operation = _non_null_schema(
                 no_op_schema["properties"]["plan_response"], field_name="plan_response"
@@ -2461,7 +2171,6 @@ class StructuredRoleToolContracts:
             no_op_schema["properties"]["plan_response"] = _nullable_provider_schema(operation)
         accept_schema = _provider_schema(CharacterChoiceAcceptDraft)
         accept_properties = _required_object_properties(accept_schema)
-
         participant_schema = accept_properties.get("participant_refs")
         if not isinstance(participant_schema, dict):
             raise ValueError("life development choice participant schema is incomplete")
@@ -2478,7 +2187,6 @@ class StructuredRoleToolContracts:
                 else deepcopy(participant_items)
             ),
         }
-
         aspiration_schema = accept_properties.get("crystallized_aspiration_source_ref")
         if not isinstance(aspiration_schema, dict):
             raise ValueError("life development choice aspiration schema is incomplete")
@@ -2499,7 +2207,6 @@ class StructuredRoleToolContracts:
             }
         else:
             accept_properties["crystallized_aspiration_source_ref"] = {"type": "null"}
-
         payload_schema = {
             "type": "object",
             "properties": {
@@ -2526,7 +2233,6 @@ class StructuredRoleToolContracts:
                 "capability shape only; it does not choose for the character."
             ),
         )
-
     @staticmethod
     @lru_cache(maxsize=32)
     def _cached_external_perception_attention(
@@ -2535,7 +2241,6 @@ class StructuredRoleToolContracts:
         recall_allowed: bool,
     ) -> StructuredRoleToolContract:
         from .structured_role import _ExternalAttentionPayload
-
         capability_payload = json.loads(capability_payload_json)
         if not isinstance(capability_payload, dict):
             raise ValueError("external perception attention capability must be one object")
@@ -2581,7 +2286,6 @@ class StructuredRoleToolContracts:
             not isinstance(item, str) or not item for item in source_refs
         ):
             raise ValueError("external perception attention source refs are malformed")
-
         payload_schema = _provider_schema(_ExternalAttentionPayload)
         properties = _required_object_properties(payload_schema)
         selections_schema = properties.get("selections")
@@ -2625,7 +2329,6 @@ class StructuredRoleToolContracts:
             item_schema["required"] = required_item_fields
         else:
             item_props["privacy_class"] = {"type": "null"}
-
         return _compile_generic_decision_contract(
             purpose="external_perception_attention",
             tool_name=_EXTERNAL_PERCEPTION_ATTENTION_TOOL_NAME,
@@ -2644,8 +2347,6 @@ class StructuredRoleToolContracts:
                 "tokens only and never chooses what the character notices."
             ),
         )
-
-
 __all__ = [
     "StructuredRoleToolContract",
     "StructuredRoleToolContractIdentity",

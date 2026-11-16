@@ -1,14 +1,9 @@
-"""Executable closure gate for production ``DecisionProposal`` grammar."""
-
 from __future__ import annotations
-
 import ast
 import hashlib
 import inspect
 from types import MappingProxyType
-
 import pytest
-
 from companion_daemon.world_v2 import production_turn_application
 from companion_daemon.world_v2 import production_proposal_grammar as grammar_module
 from companion_daemon.world_v2.production_proposal_grammar import (
@@ -25,12 +20,8 @@ from companion_daemon.world_v2.proposal_envelope import (
     ProposalActionIntent,
     TypedChange,
 )
-
-
 def _hash(value: str) -> str:
     return "sha256:" + hashlib.sha256(value.encode()).hexdigest()
-
-
 def _change(
     kind: str,
     transition: str,
@@ -119,8 +110,6 @@ def _change(
         transition=transition,
         payload=CanonicalTypedPayload.from_value(payload_schema=f"{kind}.v1", value=payloads[kind]),
     )
-
-
 def _decision(
     change: TypedChange | None, *, action: bool = False, affect: bool = False
 ) -> DecisionProposal:
@@ -153,8 +142,6 @@ def _decision(
         stance="neutral",
         display_strategy="private",
     )
-
-
 def _minimal_reply() -> MinimalProposal:
     change = _change("expression_plan_transition", "accept")
     return MinimalProposal(
@@ -181,8 +168,6 @@ def _minimal_reply() -> MinimalProposal:
         response_text="hi",
         stance="acknowledge_briefly",
     )
-
-
 def _interaction_decision(
     changes: tuple[TypedChange, ...],
     *,
@@ -221,8 +206,6 @@ def _interaction_decision(
         stance="neutral",
         display_strategy="private",
     )
-
-
 def test_catalogue_is_closed_and_every_reachable_change_has_all_three_authority_descriptors() -> (
     None
 ):
@@ -244,8 +227,6 @@ def test_catalogue_is_closed_and_every_reachable_change_has_all_three_authority_
             assert capability.compiler_ref
             assert capability.manifest_ref
             assert capability.reverse_verifier_ref
-
-
 def test_catalogue_is_read_only_and_replacing_its_public_view_fails_closed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -254,8 +235,6 @@ def test_catalogue_is_read_only_and_replacing_its_public_view_fails_closed(
     monkeypatch.setattr(grammar_module, "PRODUCTION_PROPOSAL_GRAMMARS", MappingProxyType({}))
     with pytest.raises(RuntimeError, match="public view was replaced"):
         assert_production_proposal_grammar_coverage()
-
-
 @pytest.mark.parametrize("lane", tuple(PRODUCTION_PROPOSAL_GRAMMARS))
 def test_every_production_deliberation_has_typed_grammar_without_recovery_author(
     lane: str,
@@ -265,12 +244,9 @@ def test_every_production_deliberation_has_typed_grammar_without_recovery_author
         router=object(),
         main_model=object(),
     )
-
     assert deliberation._recovery_mode == "proposal_grammar"  # noqa: SLF001
     assert deliberation._quick is None  # noqa: SLF001
     assert deliberation._technical_recovery_enabled is False  # noqa: SLF001
-
-
 def test_production_deliberation_rejects_legacy_two_author_episode_on() -> None:
     with pytest.raises(
         ValueError,
@@ -282,8 +258,6 @@ def test_production_deliberation_rejects_legacy_two_author_episode_on() -> None:
             main_model=object(),
             expression_episode_mode="on",  # type: ignore[arg-type]
         )
-
-
 @pytest.mark.parametrize(
     ("lane", "change", "action", "affect"),
     [
@@ -300,8 +274,6 @@ def test_each_production_lane_accepts_only_its_specialized_change(
     lane: str, change: TypedChange, action: bool, affect: bool
 ) -> None:
     production_proposal_grammar(lane).validate(_decision(change, action=action, affect=affect))  # type: ignore[arg-type]
-
-
 @pytest.mark.parametrize("transition", ["open", "update", "resolve", "supersede"])
 def test_interaction_appraisal_accepts_one_appraisal_with_one_exactly_bound_affect(
     transition: str,
@@ -315,15 +287,11 @@ def test_interaction_appraisal_accepts_one_appraisal_with_one_exactly_bound_affe
     production_proposal_grammar("interaction_appraisal").validate(
         _interaction_decision((appraisal, affect))
     )
-
-
 def test_interaction_appraisal_preserves_appraisal_only_no_affect_decision() -> None:
     appraisal = _change("appraisal_transition", "activate")
     production_proposal_grammar("interaction_appraisal").validate(
         _interaction_decision((appraisal,))
     )
-
-
 @pytest.mark.parametrize(
     ("changes", "action", "error"),
     [
@@ -395,8 +363,6 @@ def test_interaction_appraisal_rejects_every_unbound_or_unauthorized_composite(
         production_proposal_grammar("interaction_appraisal").validate(
             _interaction_decision(changes, action=action)
         )
-
-
 def test_interaction_appraisal_rejects_affect_decision_mismatches_defensively() -> None:
     appraisal = _change("appraisal_transition", "activate")
     affect = _change("affect_transition", "open", appraisal_change_refs=[appraisal.change_id])
@@ -412,8 +378,6 @@ def test_interaction_appraisal_rejects_affect_decision_mismatches_defensively() 
             match="interaction_affect_decision_invalid",
         ):
             production_proposal_grammar("interaction_appraisal").validate(proposal)
-
-
 def test_interaction_appraisal_rejects_multiple_affects_defensively() -> None:
     appraisal = _change("appraisal_transition", "activate")
     affect = _change("affect_transition", "open", appraisal_change_refs=[appraisal.change_id])
@@ -436,8 +400,6 @@ def test_interaction_appraisal_rejects_multiple_affects_defensively() -> None:
         match="interaction_affect_count_invalid",
     ):
         production_proposal_grammar("interaction_appraisal").validate(proposal)
-
-
 def test_settled_and_silence_lanes_accept_appraisal_with_bound_affect() -> None:
     appraisal = _change("appraisal_transition", "activate")
     affect = _change(
@@ -452,8 +414,6 @@ def test_settled_and_silence_lanes_accept_appraisal_with_bound_affect() -> None:
         "plan_disruption_appraisal",
     ):
         production_proposal_grammar(lane).validate(proposal)  # type: ignore[arg-type]
-
-
 def test_proactive_lane_accepts_expression_with_bound_appraisal_affect() -> None:
     appraisal = _change("appraisal_transition", "activate")
     affect = _change(
@@ -489,8 +449,6 @@ def test_proactive_lane_accepts_expression_with_bound_appraisal_affect() -> None
         timing_choice="now",
     )
     production_proposal_grammar("proactive").validate(proposal)
-
-
 def test_every_non_inbound_lane_rejects_the_source_bound_appraisal_affect_composite() -> None:
     appraisal = _change("appraisal_transition", "activate")
     affect = _change("affect_transition", "open", appraisal_change_refs=[appraisal.change_id])
@@ -503,8 +461,6 @@ def test_every_non_inbound_lane_rejects_the_source_bound_appraisal_affect_compos
     ):
         with pytest.raises(ProductionProposalGrammarError, match="change_count_not_reachable"):
             production_proposal_grammar(lane).validate(proposal)  # type: ignore[arg-type]
-
-
 def test_grammar_rejects_valid_but_unreachable_changes_and_no_change() -> None:
     with pytest.raises(ProductionProposalGrammarError, match="change_not_reachable"):
         production_proposal_grammar("interaction_appraisal").validate(
@@ -514,11 +470,7 @@ def test_grammar_rejects_valid_but_unreachable_changes_and_no_change() -> None:
         production_proposal_grammar("outcome").validate(_decision(None))
     with pytest.raises(ProductionProposalGrammarError, match="minimal_proposal_not_reachable"):
         production_proposal_grammar("affect").validate(_minimal_reply())
-
-
 def test_production_composition_cannot_construct_an_ungrammared_deliberation() -> None:
-    """Static gate: all five production calls must go through the factory."""
-
     tree = ast.parse(inspect.getsource(production_turn_application))
     direct_deliberation_calls = [
         node
@@ -554,8 +506,6 @@ def test_production_composition_cannot_construct_an_ungrammared_deliberation() -
     assert lanes
     assert lanes <= set(PRODUCTION_PROPOSAL_GRAMMARS)
     assert "quick_reaction" not in lanes
-
-
 def test_proactive_grammar_specializes_expression_action_kinds_for_napcat_and_text_only() -> None:
     from companion_daemon.world_v2.expression_draft import (
         TEXT_ONLY_EXPRESSION_CAPABILITIES,
@@ -565,7 +515,6 @@ def test_proactive_grammar_specializes_expression_action_kinds_for_napcat_and_te
         ProductionProposalGrammarError,
         production_proposal_grammar,
     )
-
     change = _change("expression_plan_transition", "accept")
     decision = _decision(change).model_copy(
         update={
@@ -593,13 +542,11 @@ def test_proactive_grammar_specializes_expression_action_kinds_for_napcat_and_te
             )
         }
     )
-
     qq_grammar = production_proposal_grammar(
         "proactive",
         expression_action_kinds=qq_expression_capabilities("napcat").action_kinds,
     )
     qq_grammar.validate(decision)
-
     text_only_grammar = production_proposal_grammar(
         "proactive",
         expression_action_kinds=TEXT_ONLY_EXPRESSION_CAPABILITIES.action_kinds,

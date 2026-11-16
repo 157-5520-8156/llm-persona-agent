@@ -1,18 +1,8 @@
-"""Authorization fixture owned by the perception vertical tests.
-
-Keep this deliberately local to the vertical: perception needs a distinct
-capability, action, and private data scope, so it must not depend on a mutable
-generic read-only-tool helper owned by another test family.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime, timedelta
 import json
 from typing import Literal
-
 from nacl.signing import SigningKey
-
 from companion_daemon.world_v2.actor_authority_events import (
     ROOT_KEYSET_DIGEST,
     actor_authority_mutation_hash,
@@ -31,11 +21,7 @@ from companion_daemon.world_v2.authorization_events import (
 from companion_daemon.world_v2.event_identity import domain_idempotency_key
 from companion_daemon.world_v2.ledger import WorldLedger
 from companion_daemon.world_v2.schemas import WorldEvent
-
-
 _ROOT_KEY = SigningKey(bytes.fromhex("11" * 32))
-
-
 def perception_authorized_ledger(
     monkeypatch,
     *,
@@ -45,8 +31,6 @@ def perception_authorized_ledger(
     subject: str,
     analysis_kind: Literal["vision", "transcription"],
 ) -> tuple[WorldLedger, dict[str, object]]:
-    """Build exact active enforcement authority for one perception analysis."""
-
     monkeypatch.setenv("WORLD_V2_ENABLE_INSECURE_TEST_ROOT", "1")
     ledger = WorldLedger.in_memory(world_id=world_id)
     ledger.commit(
@@ -174,8 +158,6 @@ def perception_authorized_ledger(
         "privacy_policy_id": "privacy:perception",
         "privacy_policy_revision": 1,
     }
-
-
 def _actor_bootstrap(
     *,
     world_id: str,
@@ -210,8 +192,6 @@ def _actor_bootstrap(
     }
     payload["root_proof"]["signed_mutation_hash"] = actor_authority_mutation_hash(payload)  # type: ignore[index]
     return payload
-
-
 def _commit_authorization(
     ledger: WorldLedger,
     *,
@@ -278,8 +258,6 @@ def _commit_authorization(
         event_type=event_type,
         payload=payload,
     )
-
-
 def _proof(transition_id: str) -> dict[str, str]:
     return {
         "keyset_version": "deployment-root-keyset.1",
@@ -289,8 +267,6 @@ def _proof(transition_id: str) -> dict[str, str]:
         "signed_mutation_hash": "0" * 64,
         "signature_hex": "0" * 128,
     }
-
-
 def _commit(
     ledger: WorldLedger,
     *,

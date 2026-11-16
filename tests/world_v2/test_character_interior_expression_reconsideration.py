@@ -1,11 +1,8 @@
 from __future__ import annotations
-
 from datetime import UTC, datetime, timedelta
 import json
 from types import SimpleNamespace
-
 import pytest
-
 from companion_daemon.world_v2.character_interior.contracts import InnerDecision
 from companion_daemon.world_v2.character_interior.expression_reconsideration import (
     CharacterInteriorExpressionReconsiderationReviewer,
@@ -21,8 +18,6 @@ from companion_daemon.world_v2.schemas import (
     TriggerProcess,
     WorldEvent,
 )
-
-
 NOW = datetime(2026, 8, 4, 12, 0, tzinfo=UTC)
 CURSOR = ProjectionCursor(world_revision=5, deliberation_revision=4, ledger_sequence=12)
 SNAPSHOT_HASH = "a" * 64
@@ -42,8 +37,6 @@ OLD_PROPOSAL = MinimalProposal(
     response_text="旧的半句话",
     stance="defer",
 )
-
-
 def _observation() -> WorldEvent:
     return WorldEvent.from_payload(
         schema_version="world-v2.1",
@@ -60,8 +53,6 @@ def _observation() -> WorldEvent:
         idempotency_key="observation:test:1",
         payload={"observation_id": "observation:test:1", "text": "等等"},
     )
-
-
 def _process() -> TriggerProcess:
     return TriggerProcess(
         trigger_id="trigger:reconsideration:1",
@@ -85,11 +76,8 @@ def _process() -> TriggerProcess:
         ),
         attempt_ids=("attempt:reconsideration:1",),
     )
-
-
 class _Ledger:
     blocks_event_loop = False
-
     def __init__(self, *, replacement: bool = False) -> None:
         old_audit = SimpleNamespace(
             trigger_ref=OLD_PROPOSAL.trigger_ref,
@@ -121,17 +109,13 @@ class _Ledger:
             if replacement
             else (),
         )
-
     def project_at(self, cursor):  # type: ignore[no-untyped-def]
         assert cursor == CURSOR
         return self.projection
-
-
 class _Interior:
     def __init__(self, disposition: str | None = "continue") -> None:
         self.disposition = disposition
         self.opportunities = []
-
     async def consider(self, opportunity):  # type: ignore[no-untyped-def]
         self.opportunities.append(opportunity)
         if self.disposition is None:
@@ -188,8 +172,6 @@ class _Interior:
                 },
             },
         )
-
-
 @pytest.mark.asyncio
 async def test_reconsideration_is_one_character_interior_opportunity() -> None:
     interior = _Interior("continue")
@@ -198,12 +180,10 @@ async def test_reconsideration_is_one_character_interior_opportunity() -> None:
         ledger=_Ledger(),
         actor_ref="character:test",
     )
-
     observation_event = _observation()
     decision = await reviewer.review(
         process=_process(), observation_event=observation_event, cursor=CURSOR
     )
-
     assert decision.disposition == "continue"
     assert decision.rationale_ref == "character-inner-turn:test"
     assert decision.character_interior_lineage is not None
@@ -237,8 +217,6 @@ async def test_reconsideration_is_one_character_interior_opportunity() -> None:
         "authority": "turn_local_audit_only",
         "fact_authority": False,
     }
-
-
 @pytest.mark.asyncio
 async def test_replacement_needs_existing_accepted_plan_and_failure_is_not_continue() -> None:
     without_plan = CharacterInteriorExpressionReconsiderationReviewer(
@@ -251,7 +229,6 @@ async def test_replacement_needs_existing_accepted_plan_and_failure_is_not_conti
     )
     assert cancelled.disposition == "cancel"
     assert cancelled.replacement_plan_ref is None
-
     with_plan = CharacterInteriorExpressionReconsiderationReviewer(
         character_interior=_Interior("supersede"),  # type: ignore[arg-type]
         ledger=_Ledger(replacement=True),
@@ -262,7 +239,6 @@ async def test_replacement_needs_existing_accepted_plan_and_failure_is_not_conti
     )
     assert replaced.disposition == "supersede"
     assert replaced.replacement_plan_ref == "event:proposal:new"
-
     technical = CharacterInteriorExpressionReconsiderationReviewer(
         character_interior=_Interior(None),  # type: ignore[arg-type]
         ledger=_Ledger(),
@@ -270,8 +246,6 @@ async def test_replacement_needs_existing_accepted_plan_and_failure_is_not_conti
     )
     with pytest.raises(RuntimeError, match="provider_timeout"):
         await technical.review(process=_process(), observation_event=_observation(), cursor=CURSOR)
-
-
 @pytest.mark.asyncio
 async def test_already_delivered_retires_pending_beat_while_replacement_respects_interior() -> None:
     interior_for_replacement = _Interior("continue")
@@ -286,7 +260,6 @@ async def test_already_delivered_retires_pending_beat_while_replacement_respects
     assert replaced.disposition == "continue"
     assert replaced.replacement_plan_ref is None
     assert len(interior_for_replacement.opportunities) == 1
-
     superseding = CharacterInteriorExpressionReconsiderationReviewer(
         character_interior=_Interior("supersede"),  # type: ignore[arg-type]
         ledger=_Ledger(replacement=True),
@@ -297,7 +270,6 @@ async def test_already_delivered_retires_pending_beat_while_replacement_respects
     )
     assert superseded.disposition == "supersede"
     assert superseded.replacement_plan_ref == "event:proposal:new"
-
     delivered_ledger = _Ledger(replacement=False)
     delivered_ledger.projection.actions = (
         SimpleNamespace(

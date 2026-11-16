@@ -1,23 +1,11 @@
-"""Deterministic compact source-review wires for integration fixtures.
-
-These helpers exercise the production visible-Beat contract without restoring
-the retired Inventory/full-V7 chat topology. They are deliberately test-only:
-production still requires the configured DeepSeek Flash guard.
-"""
-
 from __future__ import annotations
-
 import json
 from collections.abc import Iterable
-
-
 def compact_source_review_wire(
     messages: list[dict[str, str]],
     *,
     unclosed_texts: Iterable[str] = (),
 ) -> str:
-    """Return one exhaustive compact verdict for the host-pinned Beats."""
-
     request = json.loads(messages[1]["content"])
     output_contract = request.get("output_contract", {})
     assert output_contract.get("contract") == "visible-beat-source-verdict.1"

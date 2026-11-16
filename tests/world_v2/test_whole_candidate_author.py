@@ -1,16 +1,12 @@
-"""Explicit complete-author transport through the public app and real Core."""
-
 from contextlib import asynccontextmanager
 from dataclasses import replace
 import json
-
 import httpx
 import pytest
 from world_v2_application import (
     build_sqlite_world_v2_test_application,
     compose_fixture_character_interior,
 )
-
 from companion_daemon.llm import DeepSeekChatModel
 from companion_daemon.world_v2.character_interior.inbound_author import _InboundCharacterAuthor
 from companion_daemon.world_v2.expression_draft import QQ_NAPCAT_EXPRESSION_CAPABILITIES
@@ -20,11 +16,7 @@ from companion_daemon.world_v2.world_turn_runtime import InboundTurn
 from test_character_interior_inbound_author import _request
 from test_production_turn_application import NOW, _config, _DeliveredTransport, _Identities, _Router
 from test_world_stimulus_life_intent import _http_result
-
-
 BEATS = ("我想先把自己的想法说完整。", "还有第二句，我也想一起说。")
-
-
 def _decision(*, invalid=False):
     return {
         "result_kind": "decision",
@@ -52,15 +44,12 @@ def _decision(*, invalid=False):
             "world_claims": [],
         },
     }
-
-
 class _AtomicHTTP:
     def __init__(self, *, invalid_first=False, invalid_always=False, recall_first=False):
         self.requests = []
         self.invalid_first = invalid_first
         self.invalid_always = invalid_always
         self.recall_first = recall_first
-
     async def __call__(self, request):
         body = json.loads(request.content)
         self.requests.append(body)
@@ -82,12 +71,9 @@ class _AtomicHTTP:
                     "limit": 4,
                 },
             }
-        # Supply only the forced transport's explicit null union siblings.
         fields = body["tools"][0]["function"]["parameters"]["properties"]
         authored = {key: authored.get(key) for key in fields}
         return _http_result(body, authored)
-
-
 @asynccontextmanager
 async def _application(tmp_path, monkeypatch, provider):
     monkeypatch.setenv("COMPANION_DISABLE_DEBUG_USAGE_LEDGER", "1")
@@ -123,8 +109,6 @@ async def _application(tmp_path, monkeypatch, provider):
     finally:
         app.close()
         await model.aclose()
-
-
 def _inbound():
     return InboundTurn(
         platform="test",
@@ -134,16 +118,12 @@ def _inbound():
         observed_at=NOW,
         trace_id="trace:whole-candidate",
     )
-
-
 def _model_audits(evidence):
     return tuple(
         RecordedModelResultAudit.model_validate_json(item.event.payload()["audit_json"])
         for item in evidence.events
         if item.event.event_type == "ModelResultRecorded"
     )
-
-
 def _assert_winner_binding(evidence, *, ordinal, input_tokens, output_tokens):
     (winner,) = (audit for audit in _model_audits(evidence) if audit.outcome == "winner")
     assert winner.status == "proposal_validated"
@@ -162,8 +142,6 @@ def _assert_winner_binding(evidence, *, ordinal, input_tokens, output_tokens):
         for item in evidence.projection.proposal_audits
     )
     return winner
-
-
 @pytest.mark.asyncio
 async def test_normal_core_turn_authors_all_beats_once_and_binds_original_usage(
     tmp_path, monkeypatch
@@ -171,18 +149,14 @@ async def test_normal_core_turn_authors_all_beats_once_and_binds_original_usage(
     provider = _AtomicHTTP()
     async with _application(tmp_path, monkeypatch, provider) as (app, _author):
         outcome = await app.respond(_inbound())
-        # The same public Observation cannot create another author invocation.
         repeated = await app.respond(_inbound())
         evidence = app.export_replay_evidence()
-
     assert outcome.status == repeated.status == "action_authorized"
     assert len(provider.requests) == 1
     assert provider.requests[0]["tool_choice"]["function"]["name"] == "character_inbound_initial_v1"
     assert len(evidence.projection.actions) == len(BEATS)
     assert tuple(item.text for item in evidence.projection.stored_message_payloads) == BEATS
     _assert_winner_binding(evidence, ordinal=0, input_tokens=100, output_tokens=100)
-
-
 @pytest.mark.asyncio
 async def test_stream_capable_provider_core_correction_stays_atomic_and_keeps_all_beats(
     tmp_path,
@@ -216,11 +190,7 @@ async def test_stream_capable_provider_core_correction_stays_atomic_and_keeps_al
     assert correction["task"] == "return_one_fresh_complete_role_result"
     assert correction["failure_code"] == "role_result_schema_invalid"
     assert corrected_snapshot == original["inner_life_snapshot"]
-    # This verifies the winning call only. The pre-existing conversion to a
-    # Core contract error does not retain the first invalid call's usage.
     _assert_winner_binding(evidence, ordinal=1, input_tokens=100, output_tokens=100)
-
-
 @pytest.mark.asyncio
 async def test_invalid_correction_stops_after_two_atomic_calls_without_action(
     tmp_path, monkeypatch
@@ -229,22 +199,18 @@ async def test_invalid_correction_stops_after_two_atomic_calls_without_action(
     async with _application(tmp_path, monkeypatch, provider) as (app, _author):
         outcome = await app.respond(_inbound())
         evidence = app.export_replay_evidence()
-
     assert len(provider.requests) == 2
     assert all(not body.get("stream") for body in provider.requests)
     assert outcome.status == "deferred"
     assert evidence.projection.actions == ()
     assert evidence.projection.stored_message_payloads == ()
     assert all(audit.outcome != "winner" for audit in _model_audits(evidence))
-
-
 @pytest.mark.asyncio
 async def test_core_recall_final_keeps_the_complete_atomic_contract(tmp_path, monkeypatch):
     provider = _AtomicHTTP(recall_first=True)
     async with _application(tmp_path, monkeypatch, provider) as (app, _author):
         outcome = await app.respond(_inbound())
         evidence = app.export_replay_evidence()
-
     assert outcome.status == "action_authorized", outcome
     assert [body["tool_choice"]["function"]["name"] for body in provider.requests] == [
         "character_inbound_initial_v1",
@@ -271,8 +237,6 @@ async def test_core_recall_final_keeps_the_complete_atomic_contract(tmp_path, mo
     assert recall.request_hash != winner.request_hash
     assert recall.usage is not None
     assert (recall.usage.input_tokens, recall.usage.output_tokens) == (100, 100)
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("entrypoint", ("propose", "propose_stream_head"))
 async def test_complete_and_compatibility_entrypoints_return_one_full_nonstream_output(
@@ -285,11 +249,8 @@ async def test_complete_and_compatibility_entrypoints_return_one_full_nonstream_
     async with _application(tmp_path, monkeypatch, provider) as (_app, author):
         assert not author.stream_provider_available(request)
         output = await getattr(author, entrypoint)(request)
-        # Compatibility callers cannot discover an unconsumed tail or ask a
-        # second author after receiving the complete atomic candidate.
         with pytest.raises(RuntimeError, match="stream continuation is unavailable"):
             await author.propose_stream_tail(request)
-
     assert len(provider.requests) == 1
     assert provider.requests[0]["tool_choice"]["function"]["name"] == "character_inbound_initial_v1"
     assert output.semantic_stream_part is None

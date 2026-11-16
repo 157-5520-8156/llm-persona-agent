@@ -1,22 +1,11 @@
-"""Exact active lifecycle/time coordinates for a bounded attempt consequence.
-
-These coordinates grant no successful action, perception, location or history.
-The existing execution reader must separately prove the original role intention.
-"""
-
 from __future__ import annotations
-
 import hashlib
 from datetime import datetime
 from typing import Literal
-
 from pydantic import Field, model_validator
-
 from .schema_core import FrozenModel
 from .schemas import ProjectionCursor, WorldEvent
 from .world_consequence_contract import ActivityExecutionBinding, derive_world_consequence_authority
-
-
 class ActiveAttemptConsequence(FrozenModel):
     contract: Literal["active-attempt-consequence.1"] = "active-attempt-consequence.1"
     execution_binding: ActivityExecutionBinding
@@ -29,7 +18,6 @@ class ActiveAttemptConsequence(FrozenModel):
     authority_scope: Literal["active_attempt_and_elapsed_world_time_not_execution_success"] = (
         "active_attempt_and_elapsed_world_time_not_execution_success"
     )
-
     @model_validator(mode="after")
     def current_active_interval(self):
         if (self.active_plan_revision != self.execution_binding.plan_entity_revision
@@ -38,8 +26,6 @@ class ActiveAttemptConsequence(FrozenModel):
                 or self.execution_started_at > self.current_logical_time):
             raise ValueError("active_attempt_consequence.invalid_active_interval")
         return self
-
-
 def _exact_event(ledger, state, ref):
     found = ledger.lookup_event_commit(ref.event_id)
     if found is None:
@@ -59,17 +45,13 @@ def _exact_event(ledger, state, ref):
     )):
         raise ValueError("active_attempt_consequence.event_not_exact")
     return event
-
-
 def read_active_attempt_consequence(
     *, ledger, content_store, pinned_state, actor_ref: str,
     execution_event_ref: str, clock_event_ref: str,
     intention_reader_version: Literal["2", "3"] = "2",
 ) -> ActiveAttemptConsequence | None:
-    """Read the current owned active head, never an older attempt of that Plan."""
     from .life_events import ActivityTransitionPayload
     from .world_consequence_execution_context import build_world_consequence_execution_materials
-
     cursor = ProjectionCursor(
         world_revision=pinned_state.world_revision,
         deliberation_revision=pinned_state.deliberation_revision,
@@ -121,8 +103,6 @@ def read_active_attempt_consequence(
         clock_event_ref=clock.event_id, clock_payload_hash=clock.payload_hash,
         clock_world_revision=clock_ref.world_revision, current_logical_time=clock.logical_time,
     )
-
-
 def validate_active_attempt_consequence(
     *, ledger, content_store, pinned_state, actor_ref: str, descriptor: ActiveAttemptConsequence,
     intention_reader_version: Literal["2", "3"] = "2",

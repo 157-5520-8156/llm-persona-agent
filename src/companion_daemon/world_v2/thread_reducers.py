@@ -1,14 +1,8 @@
-"""Pure reducers for conversation-thread bookkeeping; no response policy lives here."""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
-
 from .schemas import ThreadProjection, ThreadTransitionProjection
 from .thread_events import ThreadChangedPayload, ThreadExpiredPayload
-
-
 TERMINAL_THREAD_STATUSES = frozenset({"resolved", "superseded", "cancelled", "expired"})
 _EVENT_OPERATION = {
     "ThreadOpened": "open",
@@ -17,16 +11,12 @@ _EVENT_OPERATION = {
     "ThreadCancelled": "cancel",
     "ThreadSuperseded": "supersede",
     "ThreadCompensated": "compensate",
-    # Dedicated delivered-media authority lane.  It shares the pure state
-    # transition reducer, not the generic Thread proposal/acceptance path.
     "MediaDeliveryThreadOpened": "open",
     "MediaDeliveryThreadUpdated": "update",
 }
 _PRIVACY_RANK = {"public": 0, "shareable": 1, "personal": 2, "private": 3, "withhold": 4}
 THREAD_EXPIRY_POLICY_VERSION = "thread-expiry-policy.1"
 THREAD_EXPIRY_POLICY_DIGEST = hashlib.sha256(THREAD_EXPIRY_POLICY_VERSION.encode()).hexdigest()
-
-
 def reduce_thread(
     threads: tuple[ThreadProjection, ...],
     history: tuple[ThreadTransitionProjection, ...],
@@ -106,8 +96,6 @@ def reduce_thread(
     if any(item.transition_id == transition.transition_id for item in history):
         raise ValueError("thread transition identity already exists")
     return updated, (*history, transition)
-
-
 def _validate_forward_transition(
     threads: tuple[ThreadProjection, ...],
     current: ThreadProjection,
@@ -196,8 +184,6 @@ def _validate_forward_transition(
             if next_item is None:
                 break
             cursor = next_item
-
-
 def _validate_compensation(
     history: tuple[ThreadTransitionProjection, ...],
     current: ThreadProjection,
@@ -218,8 +204,6 @@ def _validate_compensation(
         raise ValueError("thread compensation cannot increase importance")
     if restored.due_window != before.due_window or restored.expires_at != before.expires_at:
         raise ValueError("thread compensation cannot expand temporal authority")
-
-
 def _validate_closure_is_narrow(before, after) -> None:
     if (
         after.importance_bp != before.importance_bp
@@ -228,11 +212,7 @@ def _validate_closure_is_narrow(before, after) -> None:
         or after.predecessor_thread_refs != before.predecessor_thread_refs
     ):
         raise ValueError("thread closure cannot alter scheduling or importance")
-
-
 def _validate_privacy(thread: ThreadProjection) -> None:
-    # This is disclosure authority only. Neither a producer-controlled purpose
-    # label nor a broad requested class may weaken the source's minimum privacy.
     source_minimum = {
         "committed_fact": 0,
         "committed_world_event": 0,
@@ -258,8 +238,6 @@ def _validate_privacy(thread: ThreadProjection) -> None:
     )
     if _PRIVACY_RANK[thread.values.privacy_class] < required:
         raise ValueError("thread evidence/privacy matrix rejects broad visibility")
-
-
 def expire_thread(
     threads: tuple[ThreadProjection, ...],
     history: tuple[ThreadTransitionProjection, ...],

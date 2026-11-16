@@ -1,12 +1,4 @@
-"""Pure, source-bound Situation compilation for the World v2 `.16` bundle.
-
-Situation is a deterministic read model.  It owns no mutable state and makes no
-behavioural or affective decisions; callers must supply an immutable authority
-snapshot pinned to one committed world revision.
-"""
-
 from __future__ import annotations
-
 from collections import OrderedDict
 from collections.abc import Mapping
 from datetime import datetime
@@ -14,9 +6,7 @@ import hashlib
 import hmac
 import json
 from typing import Annotated, Literal, Protocol
-
 from pydantic import Field, model_validator
-
 from .attention_authority_schemas import (
     V2AttentionProjection,
     v2_attention_semantic_fingerprint,
@@ -47,8 +37,6 @@ from .schemas import (
     plan_authority_binding_hash,
     plan_authority_projection_hash,
 )
-
-
 Availability = Literal["available", "unavailable", "redacted"]
 UnavailableReason = Literal[
     "no_authority", "not_applicable", "privacy_ceiling", "budget_truncated"
@@ -56,7 +44,6 @@ UnavailableReason = Literal[
 DueRelation = Literal["none", "future", "open", "overdue"]
 ResourcePressure = Literal["low", "moderate", "high", "critical"]
 TimeSegment = Literal["late_night", "morning", "afternoon", "evening", "night"]
-
 _RESOURCE_KINDS: tuple[ResourceKind, ...] = (
     "cognitive_capacity",
     "physical_energy",
@@ -69,8 +56,6 @@ _PRIVACY_RANK: dict[PrivacyClass, int] = {
     "private": 3,
     "withhold": 4,
 }
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(
@@ -80,11 +65,7 @@ def _digest(value: object) -> str:
             separators=(",", ":"),
         ).encode()
     ).hexdigest()
-
-
 def _serialized_digest(value: object) -> str:
-    """Hash an already JSON-shaped public value without changing its offsets."""
-
     return hashlib.sha256(
         json.dumps(
             value,
@@ -93,8 +74,6 @@ def _serialized_digest(value: object) -> str:
             separators=(",", ":"),
         ).encode()
     ).hexdigest()
-
-
 _TIME_SEGMENT_CATALOG = {
     "late_night": (0, 5),
     "morning": (5, 12),
@@ -134,8 +113,6 @@ _VIEWER_POLICY = {
     },
 }
 _VIEWER_POLICY_DIGEST = _digest(_VIEWER_POLICY)
-
-
 class SituationPolicy(FrozenModel):
     situation_policy_version: Literal["situation-policy.16.1"] = "situation-policy.16.1"
     time_segment_catalog_digest: str = Field(min_length=64, max_length=64)
@@ -143,17 +120,12 @@ class SituationPolicy(FrozenModel):
     privacy_policy_digest: str = Field(min_length=64, max_length=64)
     ordering_policy_digest: str = Field(min_length=64, max_length=64)
     budget_policy_digest: str = Field(min_length=64, max_length=64)
-
     @model_validator(mode="after")
     def policy_is_installed(self) -> SituationPolicy:
         if self != default_situation_policy():
             raise ValueError("Situation request does not reference the installed Situation policy")
         return self
-
-
 def default_situation_policy() -> SituationPolicy:
-    # model_construct avoids recursive validation while still returning the
-    # exact frozen installed artifact.
     return SituationPolicy.model_construct(
         situation_policy_version="situation-policy.16.1",
         time_segment_catalog_digest=_digest(_TIME_SEGMENT_CATALOG),
@@ -162,8 +134,6 @@ def default_situation_policy() -> SituationPolicy:
         ordering_policy_digest=_digest(_ORDERING_POLICY),
         budget_policy_digest=_digest(_BUDGET_POLICY),
     )
-
-
 class ViewerScope(FrozenModel):
     scope_kind: Literal["internal", "viewer"]
     viewer_ref: str = Field(min_length=1)
@@ -174,7 +144,6 @@ class ViewerScope(FrozenModel):
     )
     viewer_policy_digest: str = Field(min_length=64, max_length=64)
     viewer_scope_digest: str = Field(min_length=64, max_length=64)
-
     @model_validator(mode="after")
     def scope_is_canonical(self) -> ViewerScope:
         expected_classes = tuple(
@@ -202,8 +171,6 @@ class ViewerScope(FrozenModel):
         if self.viewer_scope_digest != _digest(material):
             raise ValueError("viewer scope digest is invalid")
         return self
-
-
 def viewer_scope(
     *,
     viewer_ref: str,
@@ -220,8 +187,6 @@ def viewer_scope(
         "viewer_policy_digest": _VIEWER_POLICY_DIGEST,
     }
     return ViewerScope(**material, viewer_scope_digest=_digest(material))
-
-
 def default_internal_viewer_scope() -> ViewerScope:
     classes = tuple(sorted(_PRIVACY_RANK, key=_PRIVACY_RANK.__getitem__))
     material = {
@@ -233,8 +198,6 @@ def default_internal_viewer_scope() -> ViewerScope:
         "viewer_policy_digest": _VIEWER_POLICY_DIGEST,
     }
     return ViewerScope(**material, viewer_scope_digest=_digest(material))
-
-
 def request_from_ledger_projection(
     projection: LedgerProjection,
     *,
@@ -243,14 +206,7 @@ def request_from_ledger_projection(
     viewer: ViewerScope | None = None,
     policy: SituationPolicy | None = None,
 ) -> SituationCompileRequest:
-    """Build the production compiler input from one validated ledger projection.
-
-    Legacy Plan heads without explicit owner authority remain absent.  Current
-    heads are included only from their exact immutable accepted-event origin.
-    """
-
     event_by_id: dict[str, CommittedWorldEventRef] = {}
-
     def source(event_ref: str) -> SourceBinding:
         event = event_by_id.get(event_ref)
         if event is None:
@@ -263,7 +219,6 @@ def request_from_ledger_projection(
             event_ref=event.event_id,
             payload_hash=event.payload_hash,
         )
-
     locations = tuple(item for item in projection.locations if item.actor_ref == actor_ref)
     attentions = tuple(item for item in projection.attentions if item.actor_ref == actor_ref)
     plans = tuple(
@@ -399,25 +354,18 @@ def request_from_ledger_projection(
         policy=policy or default_situation_policy(),
         viewer_scope=viewer or default_internal_viewer_scope(),
     )
-
-
 class SituationEventResolver(Protocol):
     def resolve_committed_event_refs(
         self, event_ids: tuple[str, ...], *, at_world_revision: int
     ) -> Mapping[str, CommittedWorldEventRef]: ...
-
     def resolve_initial_world_event_ref(
         self, *, at_world_revision: int
     ) -> CommittedWorldEventRef: ...
-
-
 class SourceBinding(FrozenModel):
     world_id: str = Field(min_length=1)
     world_revision: int = Field(ge=1)
     event_ref: str = Field(min_length=1)
     payload_hash: str = Field(min_length=64, max_length=64)
-
-
 def _require_exact_source(
     source: SourceBinding, event_by_id: dict[str, CommittedWorldEventRef]
 ) -> None:
@@ -427,47 +375,32 @@ def _require_exact_source(
         or event.payload_hash != source.payload_hash
     ):
         raise ValueError("Situation source binding does not match committed event authority")
-
-
 class BoundGoalHead(FrozenModel):
     source: SourceBinding
     head: V2GoalProjection
-
-
 class BoundLocationHead(FrozenModel):
     source: SourceBinding
     head: V2LocationProjection
-
-
 class BoundResourceHead(FrozenModel):
     source: SourceBinding
     head: V2ResourceProjection
-
-
 class BoundAttentionHead(FrozenModel):
     source: SourceBinding
     head: V2AttentionProjection
-
-
 class BoundPlanHead(FrozenModel):
     source: SourceBinding
     actor_ref: str = Field(min_length=1)
     projection_hash: str = Field(min_length=64, max_length=64)
     head: PlanStateProjection
-
     @model_validator(mode="after")
     def projection_hash_is_derived(self) -> BoundPlanHead:
         if self.projection_hash != _digest(self.head.model_dump(mode="json")):
             raise ValueError("Plan snapshot projection hash is invalid")
         return self
-
-
 class BoundCommitmentHead(FrozenModel):
     source: SourceBinding
     actor_ref: str = Field(min_length=1)
     head: CommitmentProjection
-
-
 class AttentionExpiryDueBinding(FrozenModel):
     trigger_ref: str = Field(min_length=1)
     trigger_world_revision: int = Field(ge=1)
@@ -482,14 +415,11 @@ class AttentionExpiryDueBinding(FrozenModel):
     clock_payload_hash: str = Field(min_length=64, max_length=64)
     clock_projection_hash: str = Field(min_length=64, max_length=64)
     policy_digest: str = Field(min_length=64, max_length=64)
-
     @model_validator(mode="after")
     def chronology_is_possible(self) -> AttentionExpiryDueBinding:
         if self.clock_world_revision >= self.trigger_world_revision:
             raise ValueError("Attention due trigger must follow its bound Clock event")
         return self
-
-
 class SituationAuthoritySnapshot(FrozenModel):
     world_id: str = Field(min_length=1)
     actor_ref: str = Field(min_length=1)
@@ -505,7 +435,6 @@ class SituationAuthoritySnapshot(FrozenModel):
     attention_expiry_due: tuple[AttentionExpiryDueBinding, ...] = ()
     plans: tuple[BoundPlanHead, ...] = ()
     commitments: tuple[BoundCommitmentHead, ...] = ()
-
     @model_validator(mode="after")
     def heads_share_snapshot_authority(self) -> SituationAuthoritySnapshot:
         if self.attention_expiry_due:
@@ -668,8 +597,6 @@ class SituationAuthoritySnapshot(FrozenModel):
             ):
                 raise ValueError("Resource head does not use the installed pinned band policy")
         return self
-
-
 class SituationCompileRequest(FrozenModel):
     world_id: str = Field(min_length=1)
     actor_ref: str = Field(min_length=1)
@@ -678,7 +605,6 @@ class SituationCompileRequest(FrozenModel):
     authority_snapshot: SituationAuthoritySnapshot
     policy: SituationPolicy
     viewer_scope: ViewerScope
-
     @model_validator(mode="after")
     def request_matches_snapshot(self) -> SituationCompileRequest:
         if (
@@ -689,8 +615,6 @@ class SituationCompileRequest(FrozenModel):
         ):
             raise ValueError("Situation request does not match its pinned authority snapshot")
         return self
-
-
 class SourceRevision(FrozenModel):
     identity: str = Field(min_length=1)
     domain: Literal[
@@ -710,14 +634,11 @@ class SourceRevision(FrozenModel):
     event_ref: str = Field(min_length=1)
     payload_hash: str = Field(min_length=64, max_length=64)
     semantic_fingerprint: str = Field(min_length=64, max_length=64)
-
     @model_validator(mode="after")
     def identity_is_derived(self) -> SourceRevision:
         if self.identity != f"{self.domain}:{self.entity_ref}":
             raise ValueError("Situation source identity is not canonical")
         return self
-
-
 class LocationSlice(FrozenModel):
     availability: Availability
     reason: UnavailableReason | None = None
@@ -725,8 +646,6 @@ class LocationSlice(FrozenModel):
     zone_ref: str | None = None
     scene_visibility: Literal["private", "shareable", "public"] | None = None
     privacy_class: PrivacyClass | None = None
-
-
 class GoalSlice(FrozenModel):
     availability: Availability = "available"
     reason: UnavailableReason | None = None
@@ -737,8 +656,6 @@ class GoalSlice(FrozenModel):
     due_relation: DueRelation | None = None
     blocker_count: int | None = Field(default=None, ge=0)
     privacy_class: PrivacyClass | None = None
-
-
 class ResourceSlice(FrozenModel):
     resource_kind: ResourceKind
     availability: Availability
@@ -748,14 +665,10 @@ class ResourceSlice(FrozenModel):
     band_policy_version: str | None = None
     band_policy_digest: str | None = None
     privacy_class: PrivacyClass | None = None
-
-
 class PressureSlice(FrozenModel):
     availability: Availability
     reason: UnavailableReason | None = None
     value: ResourcePressure | None = None
-
-
 class AttentionSlice(FrozenModel):
     availability: Availability
     reason: UnavailableReason | None = None
@@ -767,8 +680,6 @@ class AttentionSlice(FrozenModel):
     privacy_class: PrivacyClass | None = None
     transition_due: bool = False
     due_trigger_ref: str | None = None
-
-
 class ActivitySlice(FrozenModel):
     availability: Availability = "available"
     reason: UnavailableReason | None = None
@@ -781,8 +692,6 @@ class ActivitySlice(FrozenModel):
     window_opens_at: datetime | None = None
     window_closes_at: datetime | None = None
     privacy_class: PrivacyClass | None = None
-
-
 class CommitmentSlice(FrozenModel):
     availability: Availability = "available"
     reason: UnavailableReason | None = None
@@ -791,16 +700,12 @@ class CommitmentSlice(FrozenModel):
     importance_bp: int | None = Field(default=None, ge=0, le=10_000)
     due_relation: DueRelation | None = None
     privacy_class: PrivacyClass | None = None
-
-
 class SocialEnvironmentSlice(FrozenModel):
     availability: Availability
     reason: UnavailableReason | None = None
     relation: Literal["alone", "with_others"] | None = None
     participant_refs: tuple[str, ...] = ()
     privacy_class: PrivacyClass | None = None
-
-
 class PlanRelationSlice(FrozenModel):
     availability: Availability
     reason: UnavailableReason | None = None
@@ -809,8 +714,6 @@ class PlanRelationSlice(FrozenModel):
     ] | None = None
     plan_id: str | None = None
     privacy_class: PrivacyClass | None = None
-
-
 class SituationProjection(FrozenModel):
     world_id: str = Field(min_length=1)
     authority_snapshot_hash: str = Field(min_length=64, max_length=64)
@@ -835,8 +738,6 @@ class SituationProjection(FrozenModel):
         default=(), max_length=3, exclude_if=lambda value: not value,
     )
     internal_semantic_hash: str = Field(min_length=64, max_length=64)
-
-
 class ViewerSituationProjection(FrozenModel):
     source_internal_semantic_hash: str = Field(min_length=64, max_length=64)
     viewer_scope_digest: str = Field(min_length=64, max_length=64)
@@ -852,16 +753,10 @@ class ViewerSituationProjection(FrozenModel):
     truncation_reasons: tuple[str, ...]
     capsule_budget_policy_digest: str = Field(min_length=64, max_length=64)
     viewer_projection_hash: str = Field(min_length=64, max_length=64)
-
-
 class SituationCompileResult(FrozenModel):
     internal: SituationProjection | None
     viewer_projection: ViewerSituationProjection
-
-
 class SituationCompileCache:
-    """Disposable authenticated cache; the key is supplied by the owning runtime."""
-
     def __init__(self, *, signing_key: bytes, max_entries: int = 128) -> None:
         if len(signing_key) < 32:
             raise ValueError("Situation cache signing key must contain at least 32 bytes")
@@ -870,7 +765,6 @@ class SituationCompileCache:
         self._signing_key = signing_key
         self._max_entries = max_entries
         self._internal_values: OrderedDict[str, str] = OrderedDict()
-
     def _signature(self, *, cache_kind: str, key: str, value: object) -> str:
         material = json.dumps(
             {"cache_kind": cache_kind, "cache_key": key, "value": value},
@@ -879,7 +773,6 @@ class SituationCompileCache:
             separators=(",", ":"),
         ).encode()
         return hmac.new(self._signing_key, material, hashlib.sha256).hexdigest()
-
     def get_internal(self, key: str) -> SituationProjection | None:
         raw = self._internal_values.get(key)
         if raw is None:
@@ -907,7 +800,6 @@ class SituationCompileCache:
             return None
         self._internal_values.move_to_end(key)
         return value
-
     def put_internal(self, key: str, value: SituationProjection) -> None:
         dumped = value.model_dump(mode="json")
         self._internal_values[key] = json.dumps(
@@ -925,11 +817,7 @@ class SituationCompileCache:
         self._internal_values.move_to_end(key)
         while len(self._internal_values) > self._max_entries:
             self._internal_values.popitem(last=False)
-
-
 class SituationCompiler:
-    """Compile and redact a pinned authority snapshot without I/O or mutation."""
-
     def __init__(
         self,
         cache: SituationCompileCache | None = None,
@@ -938,9 +826,7 @@ class SituationCompiler:
     ) -> None:
         self._cache = cache
         self._local_chronology = local_chronology or LocalChronology()
-
     def compile(self, request: SituationCompileRequest) -> SituationCompileResult:
-        # Revalidate so model_copy cannot bypass the strict public seam.
         request = SituationCompileRequest.model_validate(request.model_dump(mode="python"))
         authority_snapshot_hash = _digest(_canonical_snapshot_material(request.authority_snapshot))
         situation_policy_input_hash = _digest(
@@ -971,15 +857,12 @@ class SituationCompiler:
                 self._cache.put_internal(internal_key, internal)
         else:
             internal = cached_internal
-        # Privacy projection is deliberately recomputed on every request.  A
-        # cache hit may skip internal aggregation, never viewer authorization.
         recomputed_viewer = self._project_viewer(internal, request.viewer_scope, request.policy)
         viewer = recomputed_viewer
         return SituationCompileResult(
             internal=internal if request.viewer_scope.scope_kind == "internal" else None,
             viewer_projection=viewer,
         )
-
     def _compile_internal(self, request: SituationCompileRequest) -> SituationProjection:
         snapshot = request.authority_snapshot
         sources: list[SourceRevision] = []
@@ -1032,7 +915,6 @@ class SituationCompiler:
                 )
             )
         goals.sort(key=lambda item: (-int(item.importance_bp or 0), item.due_relation or "", item.goal_id or ""))
-
         if snapshot.location is None:
             location = LocationSlice(availability="unavailable", reason="no_authority")
             scene_visibility = None
@@ -1052,7 +934,6 @@ class SituationCompiler:
                     snapshot.location.source, head.semantic_fingerprint,
                 )
             )
-
         resources_by_kind = {item.head.resource_kind: item for item in snapshot.resources}
         resource_slices: list[ResourceSlice] = []
         pressure_values: list[ResourcePressure] = []
@@ -1092,7 +973,6 @@ class SituationCompiler:
                 value=max(pressure_values, key=("low", "moderate", "high", "critical").index),
             )
         )
-
         attention = self._attention_slice(snapshot, sources)
         activities, social, plan_relation = self._activity_slices(snapshot, sources)
         commitments = self._commitment_slices(snapshot, sources)
@@ -1130,7 +1010,6 @@ class SituationCompiler:
         )
         material = draft.model_dump(mode="json", exclude={"internal_semantic_hash"})
         return draft.model_copy(update={"internal_semantic_hash": _serialized_digest(material)})
-
     def _attention_slice(
         self, snapshot: SituationAuthoritySnapshot, sources: list[SourceRevision]
     ) -> AttentionSlice:
@@ -1202,7 +1081,6 @@ class SituationCompiler:
             transition_due=bool(matching),
             due_trigger_ref=matching[0].trigger_ref if matching else None,
         )
-
     def _activity_slices(
         self, snapshot: SituationAuthoritySnapshot, sources: list[SourceRevision]
     ) -> tuple[tuple[ActivitySlice, ...], SocialEnvironmentSlice, PlanRelationSlice]:
@@ -1210,10 +1088,6 @@ class SituationCompiler:
             item
             for item in snapshot.plans
             if item.head.status in {"planned", "active", "paused"}
-            # An overdue planned item is lifecycle debt, not evidence of a
-            # current or future activity.  Keep it in the ledger/dashboard,
-            # but do not hand it to expression as something she can claim she
-            # is about to do.
             and not (
                 item.head.status == "planned"
                 and item.head.scheduled_window is not None
@@ -1259,10 +1133,6 @@ class SituationCompiler:
                     semantic_fingerprint=item.projection_hash,
                 )
             )
-        # A scheduled or paused activity keeps its participants in the Plan
-        # slice, but cannot establish who is with the actor right now.  Only
-        # an accepted, ongoing activity can supply that current authority;
-        # its scheduled end is not a substitute for an actual end transition.
         current_company = [
             item
             for item in active
@@ -1315,7 +1185,6 @@ class SituationCompiler:
                 privacy_class=primary.privacy_class,
             )
         return tuple(activities), social, relation
-
     def _commitment_slices(
         self, snapshot: SituationAuthoritySnapshot, sources: list[SourceRevision]
     ) -> tuple[CommitmentSlice, ...]:
@@ -1351,7 +1220,6 @@ class SituationCompiler:
                 )
             )
         return tuple(result)
-
     def _project_viewer(
         self, internal: SituationProjection, scope: ViewerScope, policy: SituationPolicy
     ) -> ViewerSituationProjection:
@@ -1397,8 +1265,6 @@ class SituationCompiler:
         )
         material = draft.model_dump(mode="json", exclude={"viewer_projection_hash"})
         return draft.model_copy(update={"viewer_projection_hash": _digest(material)})
-
-
 def _source_revision(
     domain: Literal["goal", "location", "resource", "attention"],
     entity_ref: str,
@@ -1416,8 +1282,6 @@ def _source_revision(
         payload_hash=source.payload_hash,
         semantic_fingerprint=semantic_fingerprint,
     )
-
-
 def _canonical_snapshot_material(snapshot: SituationAuthoritySnapshot) -> dict[str, object]:
     material = snapshot.model_dump(mode="json")
     material["goals"] = sorted(
@@ -1435,15 +1299,11 @@ def _canonical_snapshot_material(snapshot: SituationAuthoritySnapshot) -> dict[s
     material["attention_expiry_due"] = sorted(
         material["attention_expiry_due"], key=lambda item: item["trigger_ref"]
     )
-    # This is an event log, not a set: canonical world revision order is
-    # authority and must be retained independently of caller tuple order.
     material["committed_events"] = sorted(
         material["committed_events"],
         key=lambda item: (item["world_revision"], item["event_id"]),
     )
     return material
-
-
 def _due_relation(window: object | None, logical_time: datetime | None) -> DueRelation:
     if window is None:
         return "none"
@@ -1456,8 +1316,6 @@ def _due_relation(window: object | None, logical_time: datetime | None) -> DueRe
     if logical_time <= ends_at:
         return "open"
     return "overdue"
-
-
 def _time_segment(logical_time: datetime | None) -> TimeSegment | None:
     if logical_time is None:
         return None
@@ -1466,24 +1324,16 @@ def _time_segment(logical_time: datetime | None) -> TimeSegment | None:
         if start <= hour < end:
             return name
     raise ValueError("logical time is outside the installed time segment catalog")
-
-
 def _visible(privacy: PrivacyClass | None, scope: ViewerScope) -> bool:
     return privacy is None or privacy in scope.allowed_privacy_classes
-
-
 def _redact_location(value: LocationSlice, scope: ViewerScope) -> LocationSlice:
     if value.availability != "available" or _visible(value.privacy_class, scope):
         return value
     return LocationSlice(availability="redacted", reason="privacy_ceiling")
-
-
 def _redact_goal(value: GoalSlice, scope: ViewerScope) -> GoalSlice:
     if _visible(value.privacy_class, scope):
         return value
     return GoalSlice(availability="redacted", reason="privacy_ceiling")
-
-
 def _redact_resource(value: ResourceSlice, scope: ViewerScope) -> ResourceSlice:
     if value.availability != "available" or _visible(value.privacy_class, scope):
         return value
@@ -1492,34 +1342,24 @@ def _redact_resource(value: ResourceSlice, scope: ViewerScope) -> ResourceSlice:
         availability="redacted",
         reason="privacy_ceiling",
     )
-
-
 def _redact_attention(value: AttentionSlice, scope: ViewerScope) -> AttentionSlice:
     if value.availability != "available" or _visible(value.privacy_class, scope):
         return value
     return AttentionSlice(availability="redacted", reason="privacy_ceiling")
-
-
 def _redact_activity(value: ActivitySlice, scope: ViewerScope) -> ActivitySlice:
     if _visible(value.privacy_class, scope):
         return value
     return ActivitySlice(availability="redacted", reason="privacy_ceiling")
-
-
 def _redact_commitment(value: CommitmentSlice, scope: ViewerScope) -> CommitmentSlice:
     if _visible(value.privacy_class, scope):
         return value
     return CommitmentSlice(availability="redacted", reason="privacy_ceiling")
-
-
 def _redact_social(
     value: SocialEnvironmentSlice, scope: ViewerScope
 ) -> SocialEnvironmentSlice:
     if value.availability != "available" or _visible(value.privacy_class, scope):
         return value
     return SocialEnvironmentSlice(availability="redacted", reason="privacy_ceiling")
-
-
 def _redact_plan_relation(value: PlanRelationSlice, scope: ViewerScope) -> PlanRelationSlice:
     if value.availability != "available" or _visible(value.privacy_class, scope):
         return value

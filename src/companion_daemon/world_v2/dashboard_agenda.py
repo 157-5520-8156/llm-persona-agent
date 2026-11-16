@@ -1,23 +1,15 @@
-"""Bounded owner week projection. No scheduling, model calls or new authority."""
 from __future__ import annotations
-
 from datetime import date, datetime, time, timedelta
 from bisect import bisect_right
 from typing import Literal
 from zoneinfo import ZoneInfo
-
 from pydantic import Field
-
 from .dashboard_life_intention import read_dashboard_life_intention
 from .dashboard_world_occurrence import read_dashboard_world_occurrence
 from .schema_core import FrozenModel
-
 TIMEZONE = "Asia/Shanghai"
 ENTRY_LIMIT = 96
-
-
 class DashboardAgendaEntry(FrozenModel):
-    # Snapshot-local display indices, never domain identities or source refs.
     index: int = Field(ge=0)
     kind: Literal["plan", "world", "outlook", "commitment", "revisit", "expectation", "planning", "experience"]
     time_kind: Literal["timed", "window", "period"] = "timed"
@@ -29,26 +21,19 @@ class DashboardAgendaEntry(FrozenModel):
     content_state: Literal["read", "unavailable", "withheld", "not_settled"] = "read"
     truncated: bool = False
     related: tuple[int, ...] = ()
-
-
 class DashboardWorldlineThread(FrozenModel):
     title: str = Field(max_length=120)
     status: str
     situation: str = Field(max_length=600)
     open_question: str = Field(max_length=600)
     developments: tuple[str, ...] = ()
-
-
 class DashboardWorldlineStage(FrozenModel):
     title: str = Field(max_length=120)
     starts_on: date
     ends_on: date
     situation: str = Field(max_length=600)
     status: str
-
-
 class DashboardWorldlineOpportunity(FrozenModel):
-    # Display-only indices. Omission preserves the bytes of legacy snapshots.
     index: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     after_indexes: tuple[int, ...] | None = Field(default=None, exclude_if=lambda value: value is None)
     thread_indexes: tuple[int, ...] | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -59,14 +44,10 @@ class DashboardWorldlineOpportunity(FrozenModel):
     opens_at: datetime
     closes_at: datetime
     status: str
-
-
 class DashboardWorldlineConvergence(FrozenModel):
     decision_label: str
     thread_titles: tuple[str, ...] = ()
     reason: str = Field(max_length=600)
-
-
 class DashboardWorldline(FrozenModel):
     review_at: datetime
     horizon_end: datetime
@@ -74,14 +55,11 @@ class DashboardWorldline(FrozenModel):
     stages: tuple[DashboardWorldlineStage, ...] = ()
     opportunities: tuple[DashboardWorldlineOpportunity, ...] = ()
     convergences: tuple[DashboardWorldlineConvergence, ...] = ()
-
-
 _THREAD_TITLES: dict[str, str] = {
     "campus-reading-life": "校园读书与周末旧书市场",
     "dorm-quiet-life": "宿舍楼与换季日常运转",
     "jiaxing-bookstore": "嘉兴家里的小书店经营季",
 }
-
 _STAGE_TITLES: dict[str, str] = {
     "late-autumn-2026": "秋学期后半段",
     "finals-2026": "期末与考试季",
@@ -90,8 +68,6 @@ _STAGE_TITLES: dict[str, str] = {
     "early-summer-2027": "初夏至暑期",
     "autumn-2027": "新学年秋季",
 }
-
-
 def _clause_title(text: str, fallback: str) -> str:
     for sep in ("：", "；", "，", "。"):
         if sep in text:
@@ -99,11 +75,7 @@ def _clause_title(text: str, fallback: str) -> str:
             if 2 <= len(head) <= 28:
                 return head
     return text[:24].strip() or fallback
-
-
 class DashboardWeekSlot(FrozenModel):
-    """Whole-week metadata, before bounded detail pagination; no new content reads."""
-
     date: date
     hour: int = Field(ge=0, le=22, multiple_of=2)
     known_count: int = Field(ge=1)
@@ -111,8 +83,6 @@ class DashboardWeekSlot(FrozenModel):
     labels: tuple[str, ...] = ()
     first_page: int = Field(ge=0)
     last_page: int = Field(ge=0)
-
-
 class DashboardAgenda(FrozenModel):
     week_slots: tuple[DashboardWeekSlot, ...] | None = Field(default=None, exclude_if=lambda value: value is None)
     week_start: date
@@ -124,20 +94,14 @@ class DashboardAgenda(FrozenModel):
     withheld_count: int = Field(ge=0)
     truncated: bool
     entries: tuple[DashboardAgendaEntry, ...] = Field(default=(), max_length=ENTRY_LIMIT)
-    # Omit absent pagination in legacy snapshots so their visible hash is unchanged.
     page: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     page_count: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     worldline: DashboardWorldline | None = Field(default=None, exclude_if=lambda value: value is None)
-
-
 def week_start_date(value: date) -> date:
     if not isinstance(value, date) or isinstance(value, datetime) or not 2 <= value.year <= 9998:
         raise ValueError("agenda week must be a supported calendar date")
     return value - timedelta(days=value.weekday())
-
-
 def requested_week(query) -> date | None:
-    """Display filters only; no audience or pin controls."""
     requested_page(query)
     if "week" not in query:
         return None
@@ -146,8 +110,6 @@ def requested_week(query) -> date | None:
     if value.isoformat() != raw:
         raise ValueError("week must use YYYY-MM-DD")
     return week_start_date(value)
-
-
 def requested_page(query) -> int | None:
     if set(query) - {"week", "page"} or any(len(query.getlist(k)) != 1 for k in query):
         raise ValueError("only one week and page filter are accepted")
@@ -160,13 +122,10 @@ def requested_page(query) -> int | None:
     if value > 1_000_000 or str(value) != raw:
         raise ValueError("page is outside the display range")
     return value
-
-
 def compile_dashboard_agenda(*, ledger, projection, cursor, store, actor_ref,
                              week_start, outlook_head=None, outlook_state="disabled", privacy_ceiling="shareable", page=None):
     from .dashboard_home_snapshot import _activity_title, _plan_display_status, _STATUS_LABELS
     from .dashboard_expression_reading import expectation_display_status, window_display_status
-
     if not actor_ref:
         return DashboardAgenda(week_start=week_start, state="unavailable", outlook_state="unavailable",
                                known_count=0, withheld_count=0, truncated=False)
@@ -178,8 +137,6 @@ def compile_dashboard_agenda(*, ledger, projection, cursor, store, actor_ref,
     withheld = 0
     planning_state, planning_truncated = "ready", False
     limited = None
-
-
     def add(kind, identity, opens, closes, privacy, item):
         nonlocal withheld
         if opens is None:
@@ -191,7 +148,6 @@ def compile_dashboard_agenda(*, ledger, projection, cursor, store, actor_ref,
             withheld += 1
             return
         rows.append((opens, closes, kind, identity, item))
-
     for item in projection.plans:
         if item.owner_actor_ref != actor_ref or item.scheduled_window is None:
             continue
@@ -230,9 +186,6 @@ def compile_dashboard_agenda(*, ledger, projection, cursor, store, actor_ref,
                             phase_start, phase_end, publication.privacy_class, (publication, phase))
                 instances = expand_planning(p, world_id=projection.world_id, starts_at=start, ends_at=end,
                     effective_from=publication.published_at, effective_until=publication.effective_until, limit=256)
-                # 28 slots across seven days plus 32 moved exceptions fit in
-                # the existing 256-instance reader bound. Page their metadata
-                # together with the other records; only selected details read.
                 for instance in instances:
                     add("planning", instance.instance_ref, instance.starts_at, instance.ends_at,
                         publication.privacy_class, (publication, instance))
@@ -243,8 +196,6 @@ def compile_dashboard_agenda(*, ledger, projection, cursor, store, actor_ref,
             add("commitment", item.commitment_id, item.values.due_window.opens_at,
                 item.values.due_window.closes_at, item.values.privacy_class, item)
     for item in projection.expression_plan_manifests:
-        # Like the existing owner summary, these are authored intentions, not
-        # automatic contact tasks or proof that a message has been received.
         if not all(beat.action.actor == actor_ref for beat in item.beats):
             continue
         for kind, intention in (("expectation", item.response_expectation), ("revisit", item.revisit)):
@@ -350,8 +301,6 @@ def compile_dashboard_agenda(*, ledger, projection, cursor, store, actor_ref,
                     convergences=wl_convs,
                 )
     rows.sort(key=lambda row: (row[0], row[2], row[3]))
-    # Summarize authorized timed rows only. Periods/windows have a separate lane;
-    # crossing midnight is clipped to each day, never inferred as free time.
     slot_counts = {}
     for position, (opens, closes, kind, _, item) in enumerate(rows):
         if kind in {"outlook", "commitment", "revisit", "expectation"}:
@@ -403,7 +352,6 @@ def compile_dashboard_agenda(*, ledger, projection, cursor, store, actor_ref,
             )
             content_state = reading.status
             if reading.status == "withheld":
-                # Content-scoped restrictions also hide titles and associations.
                 withheld += 1
                 continue
             headline_src = (reading.attempt_text or reading.text or "").strip()

@@ -1,15 +1,10 @@
-"""Recovery-safe worker for model-reachable deferred social actions."""
-
 from __future__ import annotations
-
 import hashlib
 import json
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Literal
-
 from pydantic import Field
-
 from .accepted_ledger_batch import AcceptedLedgerBatchIssuer
 from .errors import ConcurrencyConflict
 from .event_identity import domain_idempotency_key
@@ -24,30 +19,14 @@ from .social_action_acceptance import (
 )
 from .social_action_atomic_recorder import SocialDeferredAtomicRecorder
 from .deferred_thread_proposal import DeferredThreadProposalCompiler
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, allow_nan=False,
         sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
-
-
 @dataclass(frozen=True)
 class _SocialAuditResolution:
-    """One mechanically resolved reply authority for the social-defer lane.
-
-    Expression Episode may persist more than one independently authored
-    candidate for one Observation.  A candidate set is not itself authority:
-    exact Acceptance manifests identify proposals that gained effects, while
-    the episode lifecycle identifies legitimate candidates that are still
-    pending.  Anything else remains ambiguous and must not be selected by
-    ledger order.
-    """
-
     audit: ProposalAuditProjection | None = None
     choice: Literal["no_reply", "reply_now", "defer"] | None = None
     reason_code: str | None = None
-
-
 class SocialActionRunResult(FrozenModel):
     status: Literal[
         "idle", "deferred", "no_reply", "reply_now_proposed", "budget_exhausted",
@@ -58,16 +37,7 @@ class SocialActionRunResult(FrozenModel):
     action_ids: tuple[str, ...] = ()
     commitment_id: str | None = Field(default=None, min_length=1)
     reason_code: str | None = Field(default=None, min_length=1, max_length=128)
-
-
 class SocialActionWorker:
-    """Consume the unified inbound audit and accept a source-bound defer.
-
-    This downstream authority never owns a character model or PinnedTurn.  A
-    missing audit is upstream technical state, not permission to open a second
-    semantic turn for the same Observation.
-    """
-
     def __init__(
         self,
         *,
@@ -85,13 +55,10 @@ class SocialActionWorker:
         self._policy = policy
         self._actor = actor
         self._source = source
-
     @property
     def ledger(self):
         return self._ledger
-
     async def drain_one(self) -> SocialActionRunResult:
-        """Process one durable message Observation not yet socially decided."""
         projection = self._ledger.project()
         decided_sources = {
             item.source_evidence_ref
@@ -106,8 +73,6 @@ class SocialActionWorker:
             if source.actor == self._actor:
                 continue
             if source.observation_id not in observed:
-                # Scan lazily: keep the original first-match/error boundary,
-                # and reuse the latest valid records already read this pass.
                 for item in source_events:
                     observed.setdefault(item[0].observation_id, item)
                     if item[0].observation_id == source.observation_id:
@@ -115,9 +80,6 @@ class SocialActionWorker:
             observation = observed.get(source.observation_id)
             if observation is None or observation[1].event_id in decided_sources:
                 continue
-            # Production reuses the already-audited main reply proposal.  A
-            # missing/failed main audit is not work for this lane and must not
-            # consume one background unit forever on every scheduler pass.
             resolution = self._resolve_audit(
                 projection=projection,
                 trigger_ref=observation[1].event_id,
@@ -126,7 +88,6 @@ class SocialActionWorker:
                 continue
             return await self.run_observation(source.observation_id)
         return SocialActionRunResult(status="idle")
-
     async def run_observation(self, observation_id: str) -> SocialActionRunResult:
         projection = self._ledger.project()
         source = self._source_observation(observation_id=observation_id, projection=projection)
@@ -192,8 +153,6 @@ class SocialActionWorker:
                 action_id=existing_ids[-1],
                 action_ids=existing_ids,
                 commitment_id=commitment.commitment_id if commitment is not None else None)
-        # Any intervening world change makes Acceptance stale.  In particular,
-        # a newer user message must be reconsidered rather than authorizing old prose.
         if audit.evaluated_world_revision != projection.world_revision:
             self._record_terminal_decision(
                 proposal=proposal, outcome="stale_reconsider", observation_event=observation_event
@@ -297,7 +256,6 @@ class SocialActionWorker:
             ),
             commitment_id=material.commitment_payload.commitment_after.commitment_id,
         )
-
     def _record_terminal_decision(
         self, *, proposal: MinimalProposal | DecisionProposal,
         outcome: Literal[
@@ -373,11 +331,9 @@ class SocialActionWorker:
             tuple(events), expected_cursor=cursor,
             commit_id="commit:social-action-decision:" + _digest([trigger_id, attempt_id]),
         )
-
     def _source_observation(self, *, observation_id: str, projection) -> tuple[Observation, WorldEvent] | None:
         return next((item for item in self._iter_source_observations(projection=projection)
                      if item[0].observation_id == observation_id), None)
-
     def _iter_source_observations(self, *, projection):
         for ref in reversed(projection.committed_world_event_refs):
             if ref.event_type != "ObservationRecorded":
@@ -390,7 +346,6 @@ class SocialActionWorker:
             except ValueError:
                 continue
             yield observation, located[0]
-
     @staticmethod
     def _proposal_choice(proposal: MinimalProposal | DecisionProposal) -> str:
         if isinstance(proposal, DecisionProposal):
@@ -400,7 +355,6 @@ class SocialActionWorker:
         if not proposal.proposed_changes:
             return "no_reply"
         return "defer" if proposal.action_intents[0].kind == "followup" else "reply_now"
-
     @classmethod
     def _resolve_audit(cls, *, projection, trigger_ref: str) -> _SocialAuditResolution:
         matches: list[
@@ -425,7 +379,6 @@ class SocialActionWorker:
                 matches.append((audit, proposal))
         if not matches:
             return _SocialAuditResolution()
-
         dismissed = {
             decision.proposal_id
             for decision in getattr(projection, "acceptance_decisions", ())
@@ -436,7 +389,6 @@ class SocialActionWorker:
         )
         if not candidates:
             return _SocialAuditResolution()
-
         accepted_bindings = {
             (
                 manifest.proposal_id,
@@ -469,10 +421,6 @@ class SocialActionWorker:
                     reason_code="social_action.ambiguous_proposal_authority"
                 )
             choice = accepted_choices.pop()
-            # One accepted deferred Proposal can be joined by its existing
-            # Action chain.  Multiple accepted episode messages are already
-            # governed by their exact manifests and are not new social-defer
-            # work; selecting either audit would make list order authoritative.
             if choice == "defer" and len(accepted) == 1:
                 return _SocialAuditResolution(
                     audit=accepted[0][0],
@@ -482,7 +430,6 @@ class SocialActionWorker:
                 choice=choice,
                 reason_code="social_action.accepted_expression_authority",
             )
-
         accepted_proposal_ids = {
             manifest.proposal_id
             for manifest in (
@@ -491,19 +438,15 @@ class SocialActionWorker:
             )
         }
         if any(audit.proposal_id in accepted_proposal_ids for audit, _ in candidates):
-            # A manifest naming one of these proposals without matching the
-            # exact Proposal event/hash is corrupt or ambiguous authority.
             return _SocialAuditResolution(
                 reason_code="social_action.ambiguous_proposal_authority"
             )
-
         if len(candidates) == 1:
             audit, proposal = candidates[0]
             return _SocialAuditResolution(
                 audit=audit,
                 choice=cls._proposal_choice(proposal),
             )
-
         episode_processes = tuple(
             process
             for process in getattr(projection, "trigger_processes", ())
@@ -523,6 +466,4 @@ class SocialActionWorker:
         return _SocialAuditResolution(
             reason_code="social_action.ambiguous_proposal_authority"
         )
-
-
 __all__ = ["SocialActionRunResult", "SocialActionWorker"]

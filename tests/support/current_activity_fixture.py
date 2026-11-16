@@ -1,16 +1,8 @@
-"""Offline, accepted open-life activities for Context and expression tests.
-
-The shared life-development test fixtures supply model replies only. Plans and
-transitions are committed by the real runtime, worker, and acceptance boundary.
-"""
-
 from __future__ import annotations
-
 from datetime import timedelta
 import json
 from pathlib import Path
 from typing import Literal
-
 from character_interior import canonical_inner_decision
 from companion_daemon.world_v2.accepted_ledger_batch import AcceptedLedgerBatchIssuer
 from companion_daemon.world_v2.activity_lifecycle_runtime import (
@@ -38,19 +30,12 @@ from test_life_development_runtime import (
     _seed_clock,
     _SequenceModel,
 )
-
-
 CURRENT_ACTIVITY_INTENTION = "我想去看看校园征稿启事，顺便想想那篇还没写完的随笔。"
 CURRENT_ACTIVITY_PREMISE = "校园院子里的公告栏贴出了一张面向学生的征稿启事。"
 UNSETTLED_OUTCOME_TEXT = "未结算的结果绝不能进入当前聊天"
-
-
 class _LifecycleChoice:
-    """One test-authored choice, bound to an actually offered opaque token."""
-
     def __init__(self, token: str) -> None:
         self._token = token
-
     async def consider(self, opportunity):
         manifest = opportunity.capability_manifest
         assert manifest is not None
@@ -71,8 +56,6 @@ class _LifecycleChoice:
                 },
             },
         )
-
-
 async def _accept_transition(
     *,
     ledger: WorldLedger | SQLiteWorldLedger,
@@ -116,8 +99,6 @@ async def _accept_transition(
         consideration_epoch="fixture-state:" + wake.event_id,
     )
     assert result.status == "transitioned", result
-
-
 async def accepted_current_activity(
     *,
     status: Literal["planned", "active", "paused", "resumed"] = "active",
@@ -129,20 +110,6 @@ async def accepted_current_activity(
     str,
     str,
 ]:
-    """Return ``ledger, store, plan_id, latest_activity_event_ref``.
-
-    ``planned`` remains an unstarted intention. ``active`` has an accepted
-    start; ``paused`` additionally has an accepted pause at an explicit fixture
-    opportunity. ``resumed`` has a later fixture opportunity and an accepted resume: its returned
-    Plan is active and its latest event is ActivityResumed, not a claim that
-    activity continued throughout the pause. The intention's unfinished essay
-    is subjective sidecar material, never a committed past experience.
-    Candidate outcomes remain unsettled.
-
-    A supplied SQLite path may already contain an app bootstrap before NOW.
-    The caller owns closing the returned SQLite ledger and content store.
-    """
-
     if status not in {"planned", "active", "paused", "resumed"}:
         raise ValueError("current activity fixture supports planned, active, paused, or resumed")
     issuer = AcceptedLedgerBatchIssuer()

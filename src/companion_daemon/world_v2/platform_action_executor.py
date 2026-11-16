@@ -1,17 +1,8 @@
-"""Platform-neutral Action executor for World v2.
-
-This Adapter is intentionally outside ledger authority.  It reads only a
-previously authorized payload, delegates one idempotent provider operation,
-and returns raw receipt material for :class:`ActionPump` to settle.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
 from typing import Literal, Protocol
-
 from .action_pump import ActionExecutor, TerminalPreDispatchFailure
 from .media_provider_grants import (
     ProviderMediaGrantError,
@@ -24,27 +15,14 @@ from .media_delivery_runtime import (
 from .production_latency_trace import ProductionLatencyRecorder, TurnLatencyTrace
 from .schema_core import FrozenModel
 from .schemas import Action, DispatchPending, LedgerProjection, ProviderReceipt
-
-
-# These are request shapes the neutral adapter can bind to immutable bytes and
-# receipts.  They are deliberately *not* a production availability claim:
-# production_proposal_grammar consults expression_action_capabilities, which
-# also requires a proposal materializer and a concrete platform transport.
 SUPPORTED_PLATFORM_ACTION_KINDS = frozenset(
     {"reply", "followup", "proactive_message", "reaction", "typing", "sticker", "media_delivery"}
 )
-# These effects can produce something the recipient can actually perceive.
-# ``typing`` is intentionally absent: a provider may accept that ephemeral
-# hint and then fail every substantive beat, which must remain a failed reply
-# rather than a deceptively fast success in reliability telemetry.
 USER_VISIBLE_PLATFORM_ACTION_KINDS = frozenset(
     {"reply", "followup", "proactive_message", "reaction", "sticker", "media_delivery"}
 )
 CONTENT_TYPES_BY_KIND = {
     "reply": frozenset({"text/plain"}),
-    # Expression planning distinguishes the conversational role of a text
-    # beat.  Existing platform transports expose one message primitive, so
-    # these roles are deliberately rendered as that same primitive below.
     "followup": frozenset({"text/plain"}),
     "proactive_message": frozenset({"text/plain"}),
     "reaction": frozenset({"application/vnd.world-v2.reaction+json"}),
@@ -52,21 +30,13 @@ CONTENT_TYPES_BY_KIND = {
     "sticker": frozenset({"application/vnd.world-v2.sticker+json"}),
     "media_delivery": frozenset({"application/vnd.world-v2.media-artifact+json"}),
 }
-
-
 class ResolvedActionPayload(FrozenModel):
-    """Opaque payload bytes resolved from an accepted World v2 payload ref."""
-
     payload_ref: str
     payload_hash: str
     content_type: str
     body: str
-
-
 class AuthorizedPayloadResolutionError(ValueError):
     """A declared immutable-payload proof failure, not an arbitrary reader bug."""
-
-
 class PlatformDispatchRequest(FrozenModel):
     action_id: str
     kind: Literal[
@@ -79,18 +49,13 @@ class PlatformDispatchRequest(FrozenModel):
     content_type: str
     body: str
     idempotency_key: str
-
     @property
     def fingerprint(self) -> str:
         canonical = json.dumps(
             self.model_dump(mode="json"), ensure_ascii=False, sort_keys=True, separators=(",", ":")
         )
         return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-
 class PlatformDispatchReceipt(FrozenModel):
-    """Provider result without World identity; the executor binds that identity."""
-
     provider_receipt_id: str
     provider_ref: str
     status: Literal["provider_accepted", "delivered", "failed", "unknown"]
@@ -101,33 +66,17 @@ class PlatformDispatchReceipt(FrozenModel):
     raw_payload_hash: str
     idempotency_key: str
     request_fingerprint: str | None = None
-
-
 class AuthorizedPayloadReader(Protocol):
     async def resolve(self, action: Action) -> ResolvedActionPayload: ...
-
-
 class PlatformTransport(Protocol):
     provider: str
-
     async def send(
         self, request: PlatformDispatchRequest
     ) -> PlatformDispatchReceipt | DispatchPending: ...
-
     async def lookup(
         self, *, idempotency_key: str, request_fingerprint: str
     ) -> PlatformDispatchReceipt | DispatchPending | None: ...
-
-
 class PlatformActionExecutor(ActionExecutor):
-    """Deep Adapter hiding payload verification and provider receipt binding.
-
-    Its two public methods are the exact ``ActionExecutor`` Interface used by
-    ``ActionPump``.  The executor never receives a ledger, runtime, reducer or
-    viewer projection, so a platform migration cannot create a second write
-    path.
-    """
-
     def __init__(
         self,
         *,
@@ -140,12 +89,9 @@ class PlatformActionExecutor(ActionExecutor):
         self._payloads = payloads
         self._transport = transport
         self._latency = latency_recorder
-
     async def assert_dispatch_authorized(
         self, *, action: Action, projection: LedgerProjection
     ) -> None:
-        """Fail closed for the one platform action that carries media bytes."""
-
         if action.kind == "media_delivery":
             try:
                 require_current_media_delivery_approval(
@@ -159,7 +105,6 @@ class PlatformActionExecutor(ActionExecutor):
                     error_class="local_preflight_authorization_rejected",
                     message="media delivery authorization was rejected before provider dispatch",
                 ) from exc
-
     async def dispatch(self, action: Action) -> ProviderReceipt | DispatchPending | None:
         trace = self._trace(action)
         if trace is None:
@@ -173,7 +118,6 @@ class PlatformActionExecutor(ActionExecutor):
         bound = self._bind_result(action=action, result=result, request=request)
         self._mark_visible_if_observed(trace=trace, action=action, result=bound)
         return bound
-
     async def lookup_result(self, action: Action) -> ProviderReceipt | DispatchPending | None:
         trace = self._trace(action)
         if trace is None:
@@ -192,17 +136,9 @@ class PlatformActionExecutor(ActionExecutor):
         bound = self._bind_result(action=action, result=result, request=request)
         self._mark_visible_if_observed(trace=trace, action=action, result=bound)
         return bound
-
     async def verify_delivery(
         self, action: Action, *, provider_ref: str
     ) -> ProviderReceipt | None:
-        """Ask the transport for terminal delivery evidence of an acked send.
-
-        This is a read-only provider query keyed by the durable ack reference;
-        it can never dispatch.  Transports without a verification capability
-        simply leave the caller's uncertainty policy in force.
-        """
-
         verify = getattr(self._transport, "verify_delivery", None)
         if not callable(verify):
             return None
@@ -234,10 +170,8 @@ class PlatformActionExecutor(ActionExecutor):
             trace=self._trace(action), action=action, result=bound
         )
         return bound
-
     def _trace(self, action: Action) -> TurnLatencyTrace | None:
         return self._latency.get(action.trace_id) if self._latency is not None else None
-
     @staticmethod
     def _mark_visible_if_observed(
         *,
@@ -251,18 +185,11 @@ class PlatformActionExecutor(ActionExecutor):
             and isinstance(result, ProviderReceipt)
         ):
             if result.status == "provider_accepted":
-                # An ACK alone is not visibility proof. Preserve its timing so
-                # a later strong provider lookup can retroactively confirm the
-                # user-visible boundary without charging lookup lease delay.
                 trace.mark_provider_accepted_candidate()
                 return
             if result.status != "delivered":
                 return
-            # Generic provider acceptance does not prove that a user could see
-            # the message. Pending/accepted/unknown/failure results therefore
-            # cannot close the user-visible SLO without a stronger adapter receipt.
             trace.mark_verified_visible()
-
     async def _request_for(self, action: Action) -> PlatformDispatchRequest:
         kind = self._kind(action)
         try:
@@ -284,7 +211,6 @@ class PlatformActionExecutor(ActionExecutor):
             body=payload.body,
             idempotency_key=action.idempotency_key,
         )
-
     def _kind(
         self,
         action: Action,
@@ -299,7 +225,6 @@ class PlatformActionExecutor(ActionExecutor):
                 message=f"platform executor does not support action kind {action.kind!r}",
             )
         return action.kind  # type: ignore[return-value]
-
     def _validate_payload(self, *, action: Action, payload: ResolvedActionPayload) -> None:
         if payload.payload_ref != action.payload_ref or payload.payload_hash != action.payload_hash:
             raise TerminalPreDispatchFailure(
@@ -320,7 +245,6 @@ class PlatformActionExecutor(ActionExecutor):
                 error_class="local_preflight_payload_hash_mismatch",
                 message="resolved payload hash does not match authorized payload bytes",
             )
-
     def _bind_result(
         self,
         *,
@@ -358,11 +282,7 @@ class PlatformActionExecutor(ActionExecutor):
             received_at=result.received_at,
             raw_payload_hash=result.raw_payload_hash,
         )
-
-
 class MediaProviderDispatchRequest(FrozenModel):
-    """A request which may only be built after provider-media enforcement."""
-
     action_id: str
     kind: Literal["media_planning", "media_render", "media_inspection", "media_repair"]
     provider_ref: str
@@ -373,36 +293,21 @@ class MediaProviderDispatchRequest(FrozenModel):
     idempotency_key: str
     grant_id: str
     grant_revision: int
-
     @property
     def fingerprint(self) -> str:
         canonical = json.dumps(
             self.model_dump(mode="json"), ensure_ascii=False, sort_keys=True, separators=(",", ":")
         )
         return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-
 class MediaProviderTransport(Protocol):
     provider: str
-
     async def send(
         self, request: MediaProviderDispatchRequest
     ) -> PlatformDispatchReceipt | DispatchPending: ...
-
     async def lookup(
         self, *, idempotency_key: str, request_fingerprint: str
     ) -> PlatformDispatchReceipt | DispatchPending | None: ...
-
-
 class ProviderMediaActionExecutor(ActionExecutor):
-    """Provider media executor with an enforcement-only ActionPump seam.
-
-    It deliberately does not inherit :class:`PlatformActionExecutor`: message
-    payload/content rules and media-provider grant checks are separate deep
-    modules.  ``assert_dispatch_authorized`` is invoked by ActionPump against
-    its final ledger projection immediately before the external call.
-    """
-
     def __init__(
         self, *, payloads: AuthorizedPayloadReader, transport: MediaProviderTransport
     ) -> None:
@@ -411,7 +316,6 @@ class ProviderMediaActionExecutor(ActionExecutor):
         self._payloads = payloads
         self._transport = transport
         self._dispatch_authorizations: set[tuple[str, str, int]] = set()
-
     async def assert_dispatch_authorized(
         self, *, action: Action, projection: LedgerProjection
     ) -> None:
@@ -427,19 +331,16 @@ class ProviderMediaActionExecutor(ActionExecutor):
                 message="provider media authorization was rejected before provider dispatch",
             ) from exc
         self._dispatch_authorizations.add((action.action_id, grant.grant_id, grant.entity_revision))
-
     async def dispatch(self, action: Action) -> ProviderReceipt | DispatchPending | None:
         request = await self._request_for(action)
         result = await self._transport.send(request)
         return self._bind_result(action=action, result=result, request=request)
-
     async def lookup_result(self, action: Action) -> ProviderReceipt | DispatchPending | None:
         request = await self._request_for(action)
         result = await self._transport.lookup(
             idempotency_key=action.idempotency_key, request_fingerprint=request.fingerprint
         )
         return self._bind_result(action=action, result=result, request=request)
-
     async def _request_for(self, action: Action) -> MediaProviderDispatchRequest:
         if action.kind not in {
             "media_planning",
@@ -469,9 +370,6 @@ class ProviderMediaActionExecutor(ActionExecutor):
                 error_class="local_preflight_authorization_rejected",
                 message="media provider dispatch was not authorized by ActionPump",
             )
-        # One verified permission is consumed by one provider RPC.  Recovery
-        # must therefore obtain a fresh final-projection check for lookup and
-        # again before a retry dispatch.
         self._dispatch_authorizations.remove(authority_key)
         try:
             payload = await self._payloads.resolve(action)
@@ -506,7 +404,6 @@ class ProviderMediaActionExecutor(ActionExecutor):
             grant_id=action.provider_media_grant.grant_id,
             grant_revision=action.provider_media_grant.grant_revision,
         )
-
     def _bind_result(
         self,
         *,
@@ -538,10 +435,6 @@ class ProviderMediaActionExecutor(ActionExecutor):
             provider=self._transport.provider,
             provider_ref=result.provider_ref,
             status=result.status,
-            # The generic receipt schema has no request fingerprint field.
-            # Preserve the provider's opaque artifact refs and append one
-            # reserved evidence ref so a later MediaExecutionWorker can bind
-            # an idempotency-keyed result sidecar to this exact dispatch.
             artifact_refs=tuple(
                 dict.fromkeys((*result.artifact_refs, "request:" + request.fingerprint))
             ),
@@ -550,11 +443,7 @@ class ProviderMediaActionExecutor(ActionExecutor):
             received_at=result.received_at,
             raw_payload_hash=result.raw_payload_hash,
         )
-
-
 class RoutedActionExecutor(ActionExecutor):
-    """One ActionPump-facing executor without mixing platform and media seams."""
-
     def __init__(
         self, *, platform: ActionExecutor, media: ActionExecutor | None = None,
         tool: ActionExecutor | None = None, perception: ActionExecutor | None = None,
@@ -567,7 +456,6 @@ class RoutedActionExecutor(ActionExecutor):
             tool,
             perception,
         )
-
     def _delegate(self, action: Action) -> ActionExecutor:
         if action.kind == "read_only_tool":
             if self._tool is None:
@@ -582,20 +470,16 @@ class RoutedActionExecutor(ActionExecutor):
                 raise ValueError("media provider route is not composed")
             return self._media
         return self._platform
-
     async def assert_dispatch_authorized(
         self, *, action: Action, projection: LedgerProjection
     ) -> None:
         checker = getattr(self._delegate(action), "assert_dispatch_authorized", None)
         if checker is not None:
             await checker(action=action, projection=projection)
-
     async def dispatch(self, action: Action) -> ProviderReceipt | DispatchPending | None:
         return await self._delegate(action).dispatch(action)
-
     async def lookup_result(self, action: Action) -> ProviderReceipt | DispatchPending | None:
         return await self._delegate(action).lookup_result(action)
-
     async def verify_delivery(
         self, action: Action, *, provider_ref: str
     ) -> ProviderReceipt | None:
@@ -603,8 +487,6 @@ class RoutedActionExecutor(ActionExecutor):
         if not callable(verify):
             return None
         return await verify(action, provider_ref=provider_ref)
-
-
 __all__ = [
     "AuthorizedPayloadReader",
     "AuthorizedPayloadResolutionError",

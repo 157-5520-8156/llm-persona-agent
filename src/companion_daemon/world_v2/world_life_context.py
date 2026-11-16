@@ -1,55 +1,23 @@
-"""Read-only, source-bound life context for a companion's lived world.
-
-``WorldOccurrenceProjection`` is ledger authority, but it is intentionally not
-model input on its own.  This module is the narrow read seam between the two:
-it selects settled occurrences that can be attributed to the companion and,
-when an exact Life Development proposal reader is installed, exposes the
-established premise of an active occurrence or the accepted intention of a
-started/resumed activity. Candidate outcomes stay hidden until settlement;
-an intention never proves its embedded backstory. This module never writes or
-advances life state.
-"""
-
 from __future__ import annotations
-
 from .world_consequence_contract import WORLD_CONSEQUENCE_CONTRACTS
 from .world_planning import WorldPlanningReading
-
 from datetime import datetime
 from typing import Literal, Protocol
 from zoneinfo import ZoneInfo
-
 from pydantic import Field, model_validator
-
 from .biographical_lifecycle import BiographicalLifecycleCatalog
 from .life_content import LifeContentCompiler, LifeContentExcerpt
 from .photographable_inventory import available_photo_source_refs, settlement_has_available_photo
 from .schema_core import FrozenModel, PrivacyClass
 from .schemas import DueWindow, LedgerProjection, ProjectionCursor
-
-
 class WorldLifeSourceBinding(FrozenModel):
-    """Exact committed life-event authority consumed by a Context item."""
-
     authority_event_ref: str = Field(min_length=1)
     authority_world_revision: int = Field(ge=1)
     authority_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
-
 class WorldLifeContextItem(FrozenModel):
-    """Bounded model-visible facts about one settled companion life event.
-
-    ``result_payload_ref`` is deliberately retained only as an opaque
-    authority reference.  A later content-reader vertical may supply a
-    separately hash-bound excerpt, but cannot silently promote this ref into
-    a claimed narrative.
-    """
-
     occurrence_id: str = Field(min_length=1)
     occurrence_entity_revision: int = Field(ge=1)
     participant_refs: tuple[str, ...] = Field(min_length=1)
-    # ``None`` is an authoritative absence, not an invitation to infer where
-    # the activity happened.
     location_ref: str | None = Field(default=None, min_length=1)
     result_id: str = Field(min_length=1)
     result_payload_ref: str = Field(min_length=1)
@@ -58,35 +26,21 @@ class WorldLifeContextItem(FrozenModel):
     privacy_class: PrivacyClass
     source: WorldLifeSourceBinding
     content: LifeContentExcerpt | None = None
-    # Projection fact: an available PhotoCandidate currently binds this
-    # settlement.  False is the empty-album case, not a request to create one.
     photo_in_hand: bool = False
     world_planning: WorldPlanningReading | None = Field(default=None, exclude_if=lambda value: value is None)
     participation_scope: Literal["external_event_not_character_attendance_or_presence"] | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
-
-
 class ActiveWorldOccurrencePremise(FrozenModel):
-    """Exact, source-reviewed premise bytes for one active occurrence."""
-
     content_ref: str = Field(min_length=1, max_length=512)
     content_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     text: str = Field(min_length=1, max_length=480)
     truncated: bool
-
-
 class ActiveWorldOccurrenceProposalBinding(FrozenModel):
-    """Exact deliberation-event authority for the model-authored premise."""
-
     authority_event_ref: str = Field(min_length=1)
     authority_ledger_sequence: int = Field(ge=1)
     authority_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
-
 class ActiveWorldOccurrenceContextItem(FrozenModel):
-    """Current occurrence state without any unresolved outcome material."""
-
     context_kind: Literal["active_world_occurrence"] = "active_world_occurrence"
     occurrence_id: str = Field(min_length=1)
     occurrence_entity_revision: int = Field(ge=2)
@@ -105,11 +59,7 @@ class ActiveWorldOccurrenceContextItem(FrozenModel):
         WorldLifeSourceBinding,
         WorldLifeSourceBinding,
     ]
-
-
 class ActiveWorldOccurrenceReader(Protocol):
-    """Read one cursor-pinned active premise through immutable authority."""
-
     def read_active_occurrence(
         self,
         *,
@@ -119,11 +69,7 @@ class ActiveWorldOccurrenceReader(Protocol):
         viewer_privacy_ceiling: PrivacyClass,
         max_premise_characters: int = 480,
     ) -> ActiveWorldOccurrenceContextItem | None: ...
-
-
 class AcceptedActivityIntention(FrozenModel):
-    """What she accepted as an intention, not proof of its embedded backstory."""
-
     content_ref: str = Field(min_length=1, max_length=512)
     content_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     text: str = Field(min_length=1, max_length=480)
@@ -131,11 +77,7 @@ class AcceptedActivityIntention(FrozenModel):
     epistemic_scope: Literal["accepted_intention_only_not_embedded_history_or_outcome"] = (
         "accepted_intention_only_not_embedded_history_or_outcome"
     )
-
-
 class ActiveActivityContextItem(FrozenModel):
-    """A started/resumed Plan and its accepted intention at this exact cursor."""
-
     context_kind: Literal["active_activity"] = "active_activity"
     activity_event_ref: str = Field(min_length=1)
     plan_id: str = Field(min_length=1)
@@ -153,11 +95,7 @@ class ActiveActivityContextItem(FrozenModel):
         WorldLifeSourceBinding,
         WorldLifeSourceBinding,
     ]
-
-
 class PlannedActivityContextItem(FrozenModel):
-    """An accepted future intention, without present activity or outcome authority."""
-
     context_kind: Literal["planned_activity"] = "planned_activity"
     activity_event_ref: str = Field(min_length=1)
     plan_id: str = Field(min_length=1)
@@ -173,26 +111,18 @@ class PlannedActivityContextItem(FrozenModel):
     accepted_intention: AcceptedActivityIntention
     proposal_source: ActiveWorldOccurrenceProposalBinding
     source_bindings: tuple[WorldLifeSourceBinding]
-
-
 class PlannedActivityReader(Protocol):
     def read_planned_plan(
         self, *, plan_id: str, expected_cursor: ProjectionCursor,
         actor_ref: str, viewer_privacy_ceiling: PrivacyClass,
     ) -> PlannedActivityContextItem | None: ...
-
-
 class HistoricalActivityIntentionContextItem(PlannedActivityContextItem):
-    """The original accepted choice, independently of today's lifecycle state."""
-
     context_kind: Literal['historical_activity_intention'] = 'historical_activity_intention'
     status: Literal['accepted_intention'] = 'accepted_intention'
     planning_scope: Literal['historical_intention_not_current_plan_or_execution'] = (
         'historical_intention_not_current_plan_or_execution'
     )
     selected_at: datetime
-
-
 class ActiveActivityReader(Protocol):
     def read_active_plan(
         self,
@@ -202,11 +132,7 @@ class ActiveActivityReader(Protocol):
         actor_ref: str,
         viewer_privacy_ceiling: PrivacyClass,
     ) -> ActiveActivityContextItem | None: ...
-
-
 class CompletedActivityContextItem(FrozenModel):
-    """An accepted lifecycle ending, never proof that its intention succeeded."""
-
     context_kind: Literal["completed_activity"] = "completed_activity"
     activity_event_ref: str = Field(min_length=1)
     plan_id: str = Field(min_length=1)
@@ -222,11 +148,7 @@ class CompletedActivityContextItem(FrozenModel):
     accepted_intention: AcceptedActivityIntention
     proposal_source: ActiveWorldOccurrenceProposalBinding
     source_bindings: tuple[WorldLifeSourceBinding, WorldLifeSourceBinding]
-
-
 class ActivityLifecycleStateContextItem(FrozenModel):
-    """A recorded interruption/ending of an owned Plan, never its execution result."""
-
     context_kind: Literal["activity_lifecycle_state"] = "activity_lifecycle_state"
     activity_event_ref: str = Field(min_length=1)
     plan_id: str = Field(min_length=1)
@@ -243,11 +165,9 @@ class ActivityLifecycleStateContextItem(FrozenModel):
         "recorded_plan_state_not_action_perception_or_intention_success"
     )
     source_bindings: tuple[WorldLifeSourceBinding]
-
     @model_validator(mode="after")
     def exact_lifecycle_binding(self):
         from .schemas import plan_authority_binding_hash
-
         source = self.source_bindings[0]
         if self.transitioned_at.tzinfo is None or self.transitioned_at.utcoffset() is None:
             raise ValueError("lifecycle state time must be timezone-aware")
@@ -262,8 +182,6 @@ class ActivityLifecycleStateContextItem(FrozenModel):
                 accepted_at=self.transitioned_at, projection_hash=self.plan_projection_hash)):
             raise ValueError("lifecycle state differs from its exact accepted Plan binding")
         return self
-
-
 class CompletedActivityReader(Protocol):
     def read_completed_plan(
         self,
@@ -273,11 +191,7 @@ class CompletedActivityReader(Protocol):
         actor_ref: str,
         viewer_privacy_ceiling: PrivacyClass,
     ) -> CompletedActivityContextItem | None: ...
-
-
 class ActiveLifeArcContext(FrozenModel):
-    """The model-visible, non-narrative coordinates of one active Life Arc."""
-
     arc_id: str = Field(min_length=1)
     arc_kind: Literal[
         "academic",
@@ -298,7 +212,6 @@ class ActiveLifeArcContext(FrozenModel):
         default=None, pattern=r"^[0-9a-f]{64}$"
     )
     context_summary: str | None = Field(default=None, min_length=1, max_length=480)
-
     @model_validator(mode="after")
     def dynamic_summary_binding_is_complete(self) -> "ActiveLifeArcContext":
         values = (
@@ -311,11 +224,7 @@ class ActiveLifeArcContext(FrozenModel):
         ):
             raise ValueError("active Life Arc summary binding must be complete")
         return self
-
-
 class SettledBiographicalCoordinateContext(FrozenModel):
-    """One model-visible coordinate head with its exact settlement source."""
-
     coordinate_ref: str = Field(min_length=1)
     authority_kind: Literal["character_direction", "objective_transition"]
     summary: str = Field(min_length=1, max_length=12_000)
@@ -323,17 +232,7 @@ class SettledBiographicalCoordinateContext(FrozenModel):
     replaces_context_tag_prefixes: tuple[str, ...] = Field(default=(), max_length=8)
     privacy_class: PrivacyClass
     settlement_event_ref: str = Field(min_length=1)
-
-
 class BiographicalWorldContextItem(FrozenModel):
-    """One source-bound reading of biography at the pinned Logical Time.
-
-    Reviewed chronology and accepted Life Arcs provide facts, not behavioral
-    instructions.  The item deliberately exposes context tags and Arc
-    coordinates rather than generating prose about what the companion should
-    say or do.
-    """
-
     context_kind: Literal["biographical_context"] = "biographical_context"
     biography_id: str = Field(min_length=1)
     reviewed_timeline_ref: str = Field(min_length=1)
@@ -352,8 +251,6 @@ class BiographicalWorldContextItem(FrozenModel):
     confidence_bp: Literal[10000] = 10_000
     privacy_class: PrivacyClass = "personal"
     source_bindings: tuple[WorldLifeSourceBinding, ...] = Field(min_length=1)
-
-
 WorldLifeModelContextItem = (
     WorldLifeContextItem
     | ActiveWorldOccurrenceContextItem
@@ -364,11 +261,7 @@ WorldLifeModelContextItem = (
     | ActivityLifecycleStateContextItem
     | BiographicalWorldContextItem
 )
-
-
 class WorldLifeContextCompiler:
-    """Read settled and current life without promoting proposals into history."""
-
     def __init__(
         self,
         *,
@@ -390,7 +283,6 @@ class WorldLifeContextCompiler:
         self._biography = biography
         self._biography_timezone = biography_timezone
         self._detail_origin_cache: dict[tuple[str, str], str | None] = {}
-
     def compile(
         self,
         *,
@@ -443,9 +335,6 @@ class WorldLifeContextCompiler:
                         viewer_privacy_ceiling=viewer_privacy_ceiling,
                     )
                 except Exception:
-                    # Active life is useful advisory Context, never a reason to
-                    # interrupt the foreground turn. The exact reader itself
-                    # remains fail-closed, and no fallback prose is invented.
                     active = None
                 if (
                     active is not None
@@ -472,7 +361,6 @@ class WorldLifeContextCompiler:
                 or occurrence.result_payload_hash is None
                 or occurrence.settled_at is None
             ):
-                # A partial settlement head is never useful model context.
                 continue
             settlement = committed.get(occurrence.settlement_event_ref)
             if settlement is None or (
@@ -480,9 +368,6 @@ class WorldLifeContextCompiler:
                 or settlement.world_revision != occurrence.settlement_world_revision
                 or settlement.payload_hash != occurrence.settlement_payload_hash
             ):
-                # The owning ledger/reducer normally prevents this.  The
-                # defensive read seam fails closed rather than accepting a
-                # stale or substituted occurrence head.
                 continue
             if occurrence.result_payload_ref in user_channel_limited_content_refs:
                 continue
@@ -492,8 +377,6 @@ class WorldLifeContextCompiler:
                 if item.candidate_result_ref == occurrence.settled_outcome_ref
             ), None)
             if selected is not None and selected.result_contract in WORLD_CONSEQUENCE_CONTRACTS:
-                # The selected consequence may be more private than the
-                # opportunity. Its readable outer view must retain that floor.
                 ranks = {"public": 0, "shareable": 1, "personal": 2, "private": 3, "withhold": 4}
                 excerpt = excerpts.get(occurrence.occurrence_id)
                 privacy = max(
@@ -643,7 +526,6 @@ class WorldLifeContextCompiler:
             item.activity_event_ref,
         ))
         from .activity_lifecycle_state import lifecycle_states_from_projection
-
         lifecycle_states = lifecycle_states_from_projection(
             projection=projection, actor_ref=actor_ref, cursor=cursor,
             viewer_privacy_ceiling=viewer_privacy_ceiling,
@@ -668,7 +550,6 @@ class WorldLifeContextCompiler:
             + lifecycle_states + tuple(historical_intentions) + active
             + tuple(i for i in settled if i.world_planning is None)
         )
-
     def _biographical_item(
         self,
         projection: LedgerProjection,
@@ -839,7 +720,6 @@ class WorldLifeContextCompiler:
             ),
             source_bindings=bindings,
         )
-
     def _dynamic_arc_summary(
         self,
         *,
@@ -897,8 +777,6 @@ class WorldLifeContextCompiler:
             "context_summary_payload_hash": descriptor.summary_payload_hash,
             "context_summary": text,
         }
-
-
 __all__ = [
     "ActiveLifeArcContext",
     "CompletedActivityContextItem",

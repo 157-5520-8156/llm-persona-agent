@@ -1,10 +1,7 @@
 from __future__ import annotations
-
 from datetime import UTC, datetime
 import hashlib
-
 import pytest
-
 from companion_daemon.world_v2.ledger import WorldLedger
 from companion_daemon.world_v2.event_identity import domain_idempotency_key
 from companion_daemon.world_v2.read_only_tool import (
@@ -15,16 +12,10 @@ from companion_daemon.world_v2.read_only_tool_executor import ReadOnlyToolAction
 from companion_daemon.world_v2.runtime import WorldRuntime
 from companion_daemon.world_v2.schemas import BudgetAccount, Observation, WorldEvent
 from authorization_test_support import enforcement_tool_ledger
-
-
 NOW = datetime(2026, 7, 16, 12, 0, tzinfo=UTC)
 WORLD = "world:read-only-tool"
-
-
 def _hash(body: str) -> str:
     return "sha256:" + hashlib.sha256(body.encode()).hexdigest()
-
-
 def _source(ledger: WorldLedger) -> WorldEvent:
     observation = Observation(
         schema_version="world-v2.1",
@@ -89,29 +80,20 @@ def _source(ledger: WorldLedger) -> WorldEvent:
         expected_deliberation_revision=ledger.project().deliberation_revision,
     )
     return source
-
-
 class Queries:
     async def resolve(self, action):
         return ("weather", action.payload_ref, action.payload_hash, '{"city":"Shanghai"}')
-
-
 class Provider:
     provider = "tool:test"
-
     def __init__(self) -> None:
         self.calls = 0
         self._result = ("result:weather:1", _hash('{"condition":"sunny"}'), "provider:weather:1", 3, NOW)
-
     async def execute(self, **_kwargs):
         self.calls += 1
         return self._result
-
     async def lookup(self, *, idempotency_key: str):
         assert idempotency_key
         return self._result
-
-
 @pytest.mark.asyncio
 async def test_source_bound_tool_request_settles_result_without_retired_side_trigger(
     monkeypatch,
@@ -149,9 +131,7 @@ async def test_source_bound_tool_request_settles_result_without_retired_side_tri
         action_executor=ReadOnlyToolActionExecutor(queries=Queries(), transport=provider),
         action_pump_owner="pump:tool",
     )
-
     outcome = await runtime.drain_actions_once()
-
     assert outcome is not None and outcome.status == "settled"
     assert provider.calls == 1
     projection = ledger.project()
@@ -163,14 +143,10 @@ async def test_source_bound_tool_request_settles_result_without_retired_side_tri
         for process in projection.trigger_processes
     )
     assert await runtime.drain_background_once() is None
-
-
 @pytest.mark.asyncio
 async def test_tool_executor_recovery_lookup_keeps_the_same_result_descriptor(monkeypatch) -> None:
     provider = Provider()
     executor = ReadOnlyToolActionExecutor(queries=Queries(), transport=provider)
-    # The executor's recovery contract is tested through a fully shaped
-    # Action in the acceptance path above; reuse that immutable shape here.
     ledger, authorization = enforcement_tool_ledger(
         monkeypatch, world_id=WORLD, now=NOW, actor="agent:companion", subject="user:primary"
     )
@@ -194,12 +170,9 @@ async def test_tool_executor_recovery_lookup_keeps_the_same_result_descriptor(mo
     )
     action = ledger.project().actions[0]
     recovered = await executor.lookup_result(action)
-
     assert recovered is not None
     assert recovered.result_ref == "result:weather:1"
     assert recovered.result_hash == _hash('{"condition":"sunny"}')
-
-
 @pytest.mark.asyncio
 async def test_tool_executor_rejects_a_revoked_capability_on_final_projection(monkeypatch) -> None:
     ledger, authorization = enforcement_tool_ledger(
@@ -224,7 +197,6 @@ async def test_tool_executor_rejects_a_revoked_capability_on_final_projection(mo
     )
     final_projection = projection.model_copy(update={"capability_grants": (revoked,)})
     executor = ReadOnlyToolActionExecutor(queries=Queries(), transport=Provider())
-
     with pytest.raises(ValueError, match="tool capability is not enforcement eligible and active"):
         await executor.assert_dispatch_authorized(
             action=projection.actions[0], projection=final_projection

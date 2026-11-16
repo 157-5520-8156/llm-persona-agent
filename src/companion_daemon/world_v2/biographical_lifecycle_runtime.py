@@ -1,19 +1,8 @@
-"""Reconcile settled long-lived consequences with current biography.
-
-The runtime never infers a career, residence, or relationship chapter from
-text.  It consumes only a reviewed outcome effect that the ordinary Life
-Author and aftermath model already selected and settled.  Calendar expiry is
-mechanical; starting an arc is therefore still downstream of a character
-decision, while ending its declared time window is a hard temporal boundary.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime, timedelta
 import hashlib
 import json
 from typing import Literal
-
 from .biographical_lifecycle import LifeArcChangedPayload
 from .event_identity import domain_idempotency_key
 from .life_author_seed import ReviewedLifeSeedCatalog
@@ -36,8 +25,6 @@ from .schemas import (
     open_life_arc_id,
     open_life_npc_id,
 )
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(
@@ -47,18 +34,12 @@ def _digest(value: object) -> str:
             separators=(",", ":"),
         ).encode()
     ).hexdigest()
-
-
 class BiographicalLifecycleResult(FrozenModel):
     status: Literal["transitioned", "idle", "rejected"]
     reason_code: str
     life_arc_ids: tuple[str, ...] = ()
     npc_ids: tuple[str, ...] = ()
-
-
 class BiographicalLifecycleRuntime:
-    """Apply reviewed long-lived effects and synchronize contextual NPCs."""
-
     def __init__(
         self,
         *,
@@ -75,7 +56,6 @@ class BiographicalLifecycleRuntime:
         self._owner_actor_ref = owner_actor_ref
         self._content_store = content_store
         self._actor = actor
-
     def advance_once(
         self, *, wake_event_ref: str, trace_id: str, correlation_id: str
     ) -> BiographicalLifecycleResult:
@@ -128,7 +108,6 @@ class BiographicalLifecycleRuntime:
                 reason_code="biographical_lifecycle.wake_not_committed",
             )
         logical_time = projection.logical_time
-
         due = tuple(
             sorted(
                 (
@@ -170,7 +149,6 @@ class BiographicalLifecycleRuntime:
                 reason_code="biographical_lifecycle.contextual_npcs_synchronized",
                 npc_ids=npc_ids,
             )
-
         events: list[WorldEvent] = []
         virtual_arcs = list(projection.life_arcs)
         transitioned_arc_ids: list[str] = []
@@ -187,7 +165,6 @@ class BiographicalLifecycleRuntime:
                 closed if item.arc_id == arc.arc_id else item for item in virtual_arcs
             ]
             transitioned_arc_ids.append(arc.arc_id)
-
         introduced_npc_ids: list[str] = []
         for settlement_ref, settlement in pending:
             introduced_events, introduced_ids = self._dynamic_npc_events(
@@ -231,7 +208,6 @@ class BiographicalLifecycleRuntime:
                     )
                     events.append(close_event)
                     virtual_arcs[-1] = closed
-
         npc_events, npc_ids = self._npc_sync_events(
             projection=projection,
             life_arcs=tuple(virtual_arcs),
@@ -253,7 +229,6 @@ class BiographicalLifecycleRuntime:
             life_arc_ids=tuple(transitioned_arc_ids),
             npc_ids=tuple((*introduced_npc_ids, *npc_ids)),
         )
-
     def _pending_effect_settlements(
         self, projection
     ) -> tuple[
@@ -286,7 +261,6 @@ class BiographicalLifecycleRuntime:
                 ),
             )
         )
-
     def _arc_from_effect(
         self,
         *,
@@ -338,7 +312,6 @@ class BiographicalLifecycleRuntime:
             source_event_ref=settlement_ref.event_id,
             privacy_class=effect.privacy_class,
         )
-
     def _start_arc_event(
         self,
         *,
@@ -368,7 +341,6 @@ class BiographicalLifecycleRuntime:
             trace_id=trace_id,
             correlation_id=correlation_id,
         )
-
     def _closed_arc_and_event(
         self,
         *,
@@ -422,7 +394,6 @@ class BiographicalLifecycleRuntime:
                 correlation_id=correlation_id,
             ),
         )
-
     def _pending_content_is_available(
         self,
         pending: PendingBiographicalSettlementProjection,
@@ -455,7 +426,6 @@ class BiographicalLifecycleRuntime:
             ):
                 return False
         return True
-
     def _dynamic_npc_events(
         self,
         *,
@@ -515,7 +485,6 @@ class BiographicalLifecycleRuntime:
             )
             npc_ids.append(npc_id)
         return tuple(events), tuple(npc_ids)
-
     def _npc_sync_events(
         self,
         *,
@@ -535,19 +504,12 @@ class BiographicalLifecycleRuntime:
                 ),
             )
         except TypeError as exc:
-            # Narrow compatibility for fixture/plugin catalogs implementing
-            # the pre-coordinate read protocol. The production catalog accepts
-            # the new argument and never enters this branch.
             if "biographical_coordinates" not in str(exc):
                 raise
             context = self._catalog.biographical_context_at(
                 instant=logical_time,
                 life_arcs=life_arcs,
             )
-        # Always-on reviewed people (empty context tags) plus currently
-        # eligible tagged people.  Bootstrap uses the same rule; this wake
-        # is the catch-up for worlds that started before a catalog person
-        # existed, and the retire/reactivate path when residence changes.
         desired = {
             item.npc_id: item
             for item in self._catalog.reviewed_npcs
@@ -638,7 +600,6 @@ class BiographicalLifecycleRuntime:
                 )
                 changed.append(npc_id)
         return tuple(events), tuple(changed)
-
     @staticmethod
     def _evidence(ref, *, evidence_type: str) -> EvidenceRef:
         return EvidenceRef(
@@ -648,7 +609,6 @@ class BiographicalLifecycleRuntime:
             source_world_revision=ref.world_revision,
             immutable_hash=ref.payload_hash,
         )
-
     def _event(
         self,
         *,
@@ -682,7 +642,6 @@ class BiographicalLifecycleRuntime:
             ),
             payload=payload,
         )
-
     def _commit(self, events: tuple[WorldEvent, ...]) -> None:
         if not events:
             return
@@ -699,8 +658,6 @@ class BiographicalLifecycleRuntime:
                 [item.event_id for item in events]
             ),
         )
-
-
 __all__ = [
     "BiographicalLifecycleResult",
     "BiographicalLifecycleRuntime",

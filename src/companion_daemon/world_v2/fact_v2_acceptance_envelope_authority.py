@@ -1,20 +1,8 @@
-"""Audit-pinned authority for a Fact-v2 accepted-manifest envelope.
-
-An acceptance envelope has intentionally different authority from an inert
-candidate DTO.  In particular, its causation is an exact durable proposal-audit
-event, and its world/cursor must equal the cursor pinned by the proposal
-reader.  The resulting handle is the only value a future production Fact plan
-may consume.
-"""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 from datetime import datetime
 from weakref import WeakKeyDictionary
-
 from pydantic import Field, model_validator
-
 from .fact_proposal_audit_v2 import (
     FactCommitProposalAuditProjectionV2,
     FactCommitProposalAuthorityReaderV2,
@@ -22,15 +10,9 @@ from .fact_proposal_audit_v2 import (
 )
 from .schema_core import FrozenModel
 from .schemas import ProjectionCursor
-
-
 class FactV2AcceptanceEnvelopeAuthorityError(ValueError):
     """Stable failure at the trusted Fact acceptance-envelope boundary."""
-
-
 class FactV2AcceptanceEnvelopeRequestV2(FrozenModel):
-    """Untrusted request data that an installed envelope issuer must bind."""
-
     acceptance_id: str = Field(min_length=1, max_length=256)
     acceptance_event_id: str = Field(min_length=1, max_length=512)
     acceptance_causation_id: str = Field(min_length=1, max_length=512)
@@ -42,55 +24,35 @@ class FactV2AcceptanceEnvelopeRequestV2(FrozenModel):
     source: str = Field(min_length=1, max_length=512)
     trace_id: str = Field(min_length=1, max_length=512)
     correlation_id: str = Field(min_length=1, max_length=512)
-
     @model_validator(mode="after")
     def logical_time_is_not_later_than_creation(self) -> FactV2AcceptanceEnvelopeRequestV2:
         if self.logical_time > self.created_at:
             raise ValueError("acceptance logical time cannot be later than creation")
         return self
-
-
 class FactV2AcceptanceEnvelopeAuthorityV2(FactV2AcceptanceEnvelopeRequestV2):
-    """Inspectable, audit-bound envelope value; never a write capability."""
-
     proposal_audit_event_ref: str = Field(min_length=1, max_length=512)
     proposal_audit_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     proposal_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
-
-
 class FactV2AcceptanceEnvelopeAuthorityHandle:
-    """Opaque issuer-owned reference to one accepted-envelope authority."""
-
     __slots__ = ("__weakref__",)
-
     def __reduce__(self) -> object:
         raise TypeError("Fact v2 acceptance envelope handles cannot be serialized")
-
     def __copy__(self) -> object:
         raise TypeError("Fact v2 acceptance envelope handles cannot be copied")
-
     def __deepcopy__(self, memo: object) -> object:
         del memo
         raise TypeError("Fact v2 acceptance envelope handles cannot be copied")
-
-
 @dataclass(frozen=True, slots=True)
 class _EnvelopeMaterial:
     envelope: FactV2AcceptanceEnvelopeAuthorityV2
     audit: FactCommitProposalAuditProjectionV2
-
-
 class FactV2AcceptanceEnvelopeAuthorityIssuer:
-    """Issue envelope authority only from one exact proposal-audit pin."""
-
     __slots__ = ("__handles", "__issued_acceptance_ids")
-
     def __init__(self) -> None:
         self.__handles: WeakKeyDictionary[
             FactV2AcceptanceEnvelopeAuthorityHandle, _EnvelopeMaterial
         ] = WeakKeyDictionary()
         self.__issued_acceptance_ids: set[str] = set()
-
     def issue(
         self,
         *,
@@ -135,20 +97,16 @@ class FactV2AcceptanceEnvelopeAuthorityIssuer:
         self.__handles[handle] = _EnvelopeMaterial(envelope=envelope, audit=audit)
         self.__issued_acceptance_ids.add(request.acceptance_id)
         return handle
-
     def owns(self, value: object) -> bool:
         return type(value) is FactV2AcceptanceEnvelopeAuthorityHandle and value in self.__handles
-
     def envelope(
         self, *, handle: FactV2AcceptanceEnvelopeAuthorityHandle
     ) -> FactV2AcceptanceEnvelopeAuthorityV2:
         return self.__material(handle).envelope.model_copy(deep=True)
-
     def audit(
         self, *, handle: FactV2AcceptanceEnvelopeAuthorityHandle
     ) -> FactCommitProposalAuditProjectionV2:
         return self.__material(handle).audit.model_copy(deep=True)
-
     def __material(self, handle: FactV2AcceptanceEnvelopeAuthorityHandle) -> _EnvelopeMaterial:
         if type(handle) is not FactV2AcceptanceEnvelopeAuthorityHandle:
             raise FactV2AcceptanceEnvelopeAuthorityError(
@@ -160,8 +118,6 @@ class FactV2AcceptanceEnvelopeAuthorityIssuer:
                 "Fact acceptance envelope handle belongs to another issuer"
             )
         return material
-
-
 __all__ = [
     "FactV2AcceptanceEnvelopeAuthorityError",
     "FactV2AcceptanceEnvelopeAuthorityHandle",

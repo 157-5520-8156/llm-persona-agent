@@ -1,42 +1,29 @@
-"""Atomic history admission and source-bound initial-memory installation."""
 from __future__ import annotations
-
 import json
 from dataclasses import dataclass
 from .schema_core import canonicalize_json_value
-
 from .character_prehistory import (
     IMPORT_ACTOR, SOURCE, COMPILED_SOURCE, PrehistoryArchiveAcceptedPayload, PrehistoryRecordImportedPayload,
     ReviewedPrehistoryArchive, CompiledPrehistoryArchive, digest, prehistory_event_id, validate_story_boundary,
 )
-
-
 @dataclass(frozen=True, slots=True)
 class PrehistoryInstallation:
     records: tuple
     memory_initialization: dict
-
-
 class PrehistoryArchiveRuntime:
     def __init__(self, *, ledger, owner_actor_ref):
         self.ledger = ledger
         self.owner_actor_ref = owner_actor_ref
-
     def import_reviewed(self, archive: ReviewedPrehistoryArchive, *, created_at):
         archive = ReviewedPrehistoryArchive.model_validate_json(archive.model_dump_json())
         return self._import(archive, created_at=created_at)
-
     def import_compiled(self, archive: CompiledPrehistoryArchive, *, created_at):
         archive = CompiledPrehistoryArchive.model_validate_json(archive.model_dump_json())
         return self._import(archive, created_at=created_at)
-
     def install_compiled(self, archive, *, created_at, memory_mode="direct"):
-        """User-facing installation; raw import_compiled remains archive admission."""
         return self._install(archive, created_at=created_at, memory_mode=memory_mode)
-
     def install_reviewed(self, archive, *, created_at, memory_mode="direct"):
         return self._install(archive, created_at=created_at, memory_mode=memory_mode)
-
     def _install(self, archive, *, created_at, memory_mode):
         if memory_mode not in {"direct", "archive_only"}:
             raise ValueError("installation memory_mode must be direct or archive_only")
@@ -50,16 +37,8 @@ class PrehistoryArchiveRuntime:
             if report['existing_pending']:
                 raise ValueError('initialization contains a legacy pending candidate; recover its original workflow')
         return PrehistoryInstallation(records=rows, memory_initialization=report)
-
     def _import(self, archive, *, created_at):
-        """Accept operator-authorized reviewed history or compiled native source.
-
-        Review checks happen before this interface. The importer rechecks its
-        exact content binding, World/actor, original start, identities and CAS.
-        One transaction accepts all missing records; repeated import is inert.
-        """
         from .schemas import WorldEvent
-
         archive = type(archive).model_validate_json(json.dumps(
             canonicalize_json_value(archive.model_dump(mode="json")), ensure_ascii=False,
         ))
@@ -76,7 +55,6 @@ class PrehistoryArchiveRuntime:
             if len(starts) != 1 or state.logical_time is None:
                 raise ValueError("prehistory import requires the original WorldStarted")
             start = starts[0]
-            # Validate all records before assembling or committing any event.
             for record in records:
                 validate_story_boundary(record, actor_ref=document.actor_ref, world_started_at=start.logical_time)
                 if record.occurred_until >= start.logical_time:

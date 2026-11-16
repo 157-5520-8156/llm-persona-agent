@@ -1,18 +1,7 @@
-"""Static contract for selected World v2 display consumers.
-
-The public room renderers and the authenticated owner Dashboard have different
-DTOs, but both are terminal read consumers.  They may render versioned
-projection contracts; they must not reconstruct domain state, call a health
-relay, or grow a ledger/reducer dependency.
-"""
-
 from __future__ import annotations
-
 import ast
 from dataclasses import dataclass
 from pathlib import Path
-
-
 _ADAPTER_RELATIVE_PATH = Path("src/companion_daemon/world_v2/dashboard_projection_adapter.py")
 _GODOT_PROJECT_RELATIVE_PATH = Path("godot/project.godot")
 _GODOT_CONSUMER_RELATIVE_PATHS = (
@@ -62,33 +51,22 @@ _FORBIDDEN_PIXEL_HOME_TOKENS = (
     "DEFAULT_KEYS",
     "TAKEOVER_MS",
 )
-
-
 @dataclass(frozen=True, slots=True)
 class DisplayArchitectureViolation:
-    """One display consumer that can no longer be treated as a v2 read seam."""
-
     path: Path
     rule: str
     detail: str
-
     def render(self, *, repository_root: Path) -> str:
         try:
             rendered_path = self.path.relative_to(repository_root)
         except ValueError:
             rendered_path = self.path
         return f"{rendered_path}: {self.rule}: {self.detail}"
-
-
 class DisplayArchitectureError(RuntimeError):
     """Raised when a selected v2 display consumer reaches an archived authority."""
-
-
 def scan_v2_display_architecture(
     repository_root: Path,
 ) -> tuple[DisplayArchitectureViolation, ...]:
-    """Return source-level violations for World v2's selected display seam."""
-
     repository_root = repository_root.resolve()
     violations: list[DisplayArchitectureViolation] = []
     adapter_path = repository_root / _ADAPTER_RELATIVE_PATH
@@ -113,7 +91,6 @@ def scan_v2_display_architecture(
             violations.append(
                 DisplayArchitectureViolation(adapter_path, "forbidden_adapter_dependency", token)
             )
-
     project_path = repository_root / _GODOT_PROJECT_RELATIVE_PATH
     project_source = project_path.read_text(encoding="utf-8")
     if 'daemon_room_url="http://127.0.0.1:8767/world-v2/room"' not in project_source:
@@ -132,7 +109,6 @@ def scan_v2_display_architecture(
                 "daemon_context_url is not a selected v2 display setting",
             )
         )
-
     for relative_path in _GODOT_CONSUMER_RELATIVE_PATHS:
         path = repository_root / relative_path
         source = path.read_text(encoding="utf-8")
@@ -146,7 +122,6 @@ def scan_v2_display_architecture(
                 violations.append(
                     DisplayArchitectureViolation(path, "forbidden_display_dependency", token)
                 )
-
     dashboard_path = repository_root / _DASHBOARD_UI_RELATIVE_PATH
     dashboard_source = dashboard_path.read_text(encoding="utf-8")
     if "/world-v2/dashboard/home" not in dashboard_source:
@@ -166,7 +141,6 @@ def scan_v2_display_architecture(
                     token,
                 )
             )
-
     bridge_path = repository_root / _PIXEL_HOME_BRIDGE_RELATIVE_PATH
     bridge_source = bridge_path.read_text(encoding="utf-8")
     for token in _FORBIDDEN_PIXEL_HOME_TOKENS:
@@ -179,11 +153,7 @@ def scan_v2_display_architecture(
                 )
             )
     return tuple(violations)
-
-
 def assert_v2_display_architecture(repository_root: Path) -> None:
-    """Raise one actionable error when selected readers regress to an archive path."""
-
     violations = scan_v2_display_architecture(repository_root)
     if violations:
         details = "\n".join(
@@ -192,8 +162,6 @@ def assert_v2_display_architecture(repository_root: Path) -> None:
         raise DisplayArchitectureError(
             "World v2 display architecture guard failed:\n" + details
         )
-
-
 __all__ = [
     "DisplayArchitectureError",
     "DisplayArchitectureViolation",

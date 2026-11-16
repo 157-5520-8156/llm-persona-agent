@@ -1,18 +1,13 @@
 from __future__ import annotations
-
 from .world_consequence_contract import WORLD_CONSEQUENCE_CONTRACTS
 from .projection_lookup import append_indexed, lookup_all, lookup_first, lookup_last
-
 from .character_prehistory import PrehistoryArchiveProjection, PrehistoryRecordProjection, validate_prehistory_state
 from .character_prehistory_reducers import (
     archive_accepted as _prehistory_archive_accepted, record_imported as _prehistory_record_imported,
 )
-
 from pydantic import Field
-
 from .chat_life_intent_contract import ChatLifeIntentFailure
 from .chat_life_plan_consideration_contract import ChatLifePlanConsideration
-
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -26,9 +21,7 @@ from threading import RLock
 from types import MappingProxyType
 from typing import Any
 import unicodedata
-
 from pydantic import ValidationInfo, model_validator
-
 from .action_lifecycle import TERMINAL_ACTION_STATES, transition_action
 from .audited_change_terminal import (
     AUDITED_CHANGE_TERMINAL_ADVISORY_KIND,
@@ -644,8 +637,6 @@ from .schemas import (
     validate_actor_authority_event_bindings,
     validate_plan_authority_state,
 )
-
-
 _V43_REDUCER_BUNDLE_VERSION = "world-v2-reducers.43"
 _V44_REDUCER_BUNDLE_VERSION = "world-v2-reducers.44"
 _V46_REDUCER_BUNDLE_VERSION = "world-v2-reducers.46"
@@ -673,8 +664,6 @@ _LEGACY_ACTOR_BINDING_BUNDLES = frozenset(
     f"world-v2-reducers.{version}" for version in (1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
 )
 INSTALLED_APPRAISAL_POLICY_REFS = ("policy:appraisal-v1",)
-# `.1` is retained for immutable historical Appraisal events; `.2` is the
-# free-text meaning contract used by new writes.
 INSTALLED_APPRAISAL_MATRIX_VERSIONS = frozenset(
     {"appraisal-matrix.1", "appraisal-matrix.2"}
 )
@@ -690,8 +679,6 @@ INSTALLED_THREAD_POLICY_REFS = ("policy:thread-v1",)
 INSTALLED_COMMITMENT_POLICY_REFS = ("policy:commitment-v1",)
 INSTALLED_FACT_POLICY_REFS = ("policy:fact-v1",)
 INSTALLED_EXPERIENCE_POLICY_REFS = ("policy:experience-v1",)
-
-
 def _experience_semantic_dump(
     experience: ExperienceProjection | LegacyExperienceProjection,
     *,
@@ -726,8 +713,6 @@ def _experience_semantic_dump(
         dumped.pop("authority_contract_version", None)
         dumped["status"] = "committed"
     return dumped
-
-
 def _actor_authority_transition_semantic_dump(
     transition: ActorAuthorityTransitionProjection,
     *,
@@ -759,8 +744,6 @@ def _actor_authority_transition_semantic_dump(
         dumped.pop("accepted_world_revision", None)
         dumped.pop("accepted_payload_hash", None)
     return dumped
-
-
 def _life_arc_semantic_dump(
     arc: LifeArcProjection,
     *,
@@ -768,8 +751,6 @@ def _life_arc_semantic_dump(
 ) -> dict[str, Any]:
     dumped = arc.model_dump(mode="json")
     if not arc.supersedes_context_tag_prefixes:
-        # Preserve every pre-coordinate-transition replay hash.  The field is
-        # semantically absent until an arc actually replaces a coordinate.
         dumped.pop("supersedes_context_tag_prefixes", None)
     if reducer_bundle_version not in {
         "world-v2-reducers.42",
@@ -789,21 +770,11 @@ def _life_arc_semantic_dump(
     }:
         dumped.pop("accepted_event_ref", None)
     return dumped
-
-
 def _aspiration_semantic_dump(
     aspiration: AspirationProjection,
     *,
     reducer_bundle_version: str,
 ) -> dict[str, Any]:
-    """Preserve the immutable .51 aspiration projection contract.
-
-    Reducer .52 adds character-authored origin, tension, revision and
-    abandonment coordinates.  Pydantic supplies defaults while decoding an
-    archived .51 head, so a plain ``model_dump`` would otherwise inject those
-    later fields and invalidate the already-persisted .51 semantic hash.
-    """
-
     dumped = aspiration.model_dump(mode="json")
     if reducer_bundle_version not in {
         V52_REDUCER_BUNDLE_VERSION,
@@ -825,8 +796,6 @@ def _aspiration_semantic_dump(
         ):
             dumped.pop(field, None)
     return dumped
-
-
 def _npc_semantic_dump(
     npc: NpcProjection,
     *,
@@ -834,8 +803,6 @@ def _npc_semantic_dump(
 ) -> dict[str, Any]:
     dumped = npc.model_dump(mode="json")
     if reducer_bundle_version not in {
-        # Promotion authority was introduced by .51, while .50 must retain
-        # its pre-promotion projection bytes.
         V51_REDUCER_BUNDLE_VERSION,
         V52_REDUCER_BUNDLE_VERSION,
         V53_REDUCER_BUNDLE_VERSION,
@@ -843,9 +810,6 @@ def _npc_semantic_dump(
         PREVIOUS_REDUCER_BUNDLE_VERSION,
         REDUCER_BUNDLE_VERSION,
     }:
-        # Promotion edges are a .51 projection addition.  Replaying an older
-        # bundle may derive the edge for current reads, but it must not rewrite
-        # that bundle's historical semantic hash.
         dumped.pop("promotion_edge", None)
         dumped.pop("registration_event_ref", None)
     if reducer_bundle_version not in {
@@ -867,8 +831,6 @@ def _npc_semantic_dump(
         dumped.pop("effect_descriptor_hash", None)
         dumped.pop("accepted_event_ref", None)
     return dumped
-
-
 def _action_semantic_dump(action: Action, *, reducer_bundle_version: str) -> dict[str, Any]:
     dumped = action.model_dump(mode="json")
     if reducer_bundle_version not in {
@@ -936,8 +898,6 @@ def _action_semantic_dump(action: Action, *, reducer_bundle_version: str) -> dic
     }:
         dumped.pop("media_delivery_approval", None)
     return dumped
-
-
 def _expression_plan_semantic_dump(
     plan: ExpressionPlanProjection, *, reducer_bundle_version: str
 ) -> dict[str, Any]:
@@ -969,8 +929,6 @@ def _expression_plan_semantic_dump(
         dumped.pop("state", None)
         dumped.pop("history", None)
     return dumped
-
-
 def _expression_beat_semantic_dump(
     beat: ExpressionBeatProjection, *, reducer_bundle_version: str
 ) -> dict[str, Any]:
@@ -1003,35 +961,21 @@ def _expression_beat_semantic_dump(
         dumped.pop("state", None)
         dumped.pop("history", None)
     return dumped
-
-
 def _expression_plan_manifest_semantic_dump(
     manifest: ExpressionPlanManifestRef,
 ) -> dict[str, Any]:
-    """Preserve .24 hashes for ordinary inline plans.
-
-    Descriptor authority is semantically visible only when a beat really uses
-    the sidecar; adding default-sidecar metadata to historic inline manifests
-    must not rewrite their replay hash.
-    """
     dumped = manifest.model_dump(mode="json")
     for beat in dumped["beats"]:
         if beat["storage_kind"] == "inline_text":
             beat.pop("storage_kind")
             beat.pop("sidecar_kind")
             beat.pop("privacy_class")
-    # ``revisit`` joined the projection inside .56.  Pre-existing heads omit
-    # the key entirely; dumping ``null`` would rewrite the durable hash.
     if dumped.get("revisit") is None:
         dumped.pop("revisit", None)
     return dumped
-
-
 class RevisionClass(StrEnum):
     WORLD = "world"
     DELIBERATION = "deliberation"
-
-
 class ReducerState(FrozenModel):
     actor_authorities: tuple[ActorAuthorityProjection, ...] = ()
     actor_authority_transitions: tuple[ActorAuthorityTransitionProjection, ...] = ()
@@ -1182,7 +1126,6 @@ class ReducerState(FrozenModel):
     expression_plans: tuple[ExpressionPlanProjection, ...] = ()
     expression_beats: tuple[ExpressionBeatProjection, ...] = ()
     acceptance_decisions: tuple[AcceptanceDecisionRef, ...] = ()
-
     @model_validator(mode="after")
     def pending_index_matches_actions(self, info: ValidationInfo) -> ReducerState:
         expected = tuple(
@@ -1761,10 +1704,6 @@ class ReducerState(FrozenModel):
                 if candidate is not None
                 else None
             )
-            # ``world_id`` is unavailable inside ReducerState, so the exact
-            # derived ref is rechecked by LedgerProjection below.  Here we
-            # still close every descriptor/source coordinate so a split-state
-            # fragment cannot invent a place head.
             if (
                 descriptor is None
                 or place.stable_identity_ref != descriptor.summary_content_ref
@@ -1776,7 +1715,6 @@ class ReducerState(FrozenModel):
             ):
                 raise ValueError("World place lacks its exact settled descriptor")
         return self
-
     def semantic_payload(
         self,
         *,
@@ -1784,9 +1722,6 @@ class ReducerState(FrozenModel):
         world_revision: int,
         reducer_bundle_version: str = REDUCER_BUNDLE_VERSION,
     ) -> dict[str, Any]:
-        # .25 adds executable provider-media grants.  The earlier expression
-        # manifest layouts remain byte-for-byte stable when reconstructing old
-        # heads.
         declared_reducer_bundle_version = reducer_bundle_version
         if reducer_bundle_version in {"world-v2-reducers.22", "world-v2-reducers.23"}:
             reducer_bundle_version = "world-v2-reducers.24"
@@ -1815,8 +1750,6 @@ class ReducerState(FrozenModel):
             V54_REDUCER_BUNDLE_VERSION,
             PREVIOUS_REDUCER_BUNDLE_VERSION,
         }:
-            # .33-.36 only add current-generation conditional fields. Their
-            # semantic field feature set is otherwise the current one.
             reducer_bundle_version = REDUCER_BUNDLE_VERSION
         payload = {
             "reducer_bundle_version": declared_reducer_bundle_version,
@@ -2039,8 +1972,6 @@ class ReducerState(FrozenModel):
                 if self.life_arcs
                 else {}
             ),
-            # Conditional like appearance_states: worlds without aspirations
-            # keep byte-identical semantic hashes across this bundle change.
             **(
                 {
                     "aspirations": tuple(
@@ -2218,10 +2149,6 @@ class ReducerState(FrozenModel):
             ),
             "boundaries": tuple(item.model_dump(mode="json") for item in self.boundaries),
         }
-        # This projection family was introduced after the installed .53
-        # histories.  Omitting an empty slice preserves the semantic hashes of
-        # those immutable histories while non-empty commitment state remains
-        # fully hash-bound for new events.
         if self.relationship_commitments:
             payload["relationship_commitments"] = tuple(
                 item.model_dump(mode="json") for item in self.relationship_commitments
@@ -2673,30 +2600,22 @@ class ReducerState(FrozenModel):
         if self.prehistory_records:
             payload["prehistory_records"] = [x.model_dump(mode="json") for x in self.prehistory_records]
         return payload
-
-
 Reducer = Callable[[ReducerState, WorldEvent], ReducerState]
-
-
 @dataclass(frozen=True, slots=True)
 class EventDefinition:
     event_type: str
     revision_class: RevisionClass
     reducer: Reducer
-
-
 class _LegacyAppraisalProposalStore:
     def validate_and_store(
         self, state: ReducerState, event: object, proposal: object
     ) -> ReducerState:
         raise NotImplementedError("legacy appraisal record dispatch is not registry-routed")
-
     def find(self, state: ReducerState, proposal_id: str) -> AppraisalProposalProjection | None:
         return next(
             (item for item in state.appraisal_proposals if item.proposal_id == proposal_id),
             None,
         )
-
     def discard(self, state: ReducerState, proposal_id: str) -> ReducerState:
         return state.model_copy(
             update={
@@ -2705,20 +2624,16 @@ class _LegacyAppraisalProposalStore:
                 )
             }
         )
-
-
 class _LegacyAffectProposalStore:
     def validate_and_store(
         self, state: ReducerState, event: object, proposal: object
     ) -> ReducerState:
         raise NotImplementedError("legacy affect record dispatch is not registry-routed")
-
     def find(self, state: ReducerState, proposal_id: str) -> AffectProposalProjection | None:
         return next(
             (item for item in state.affect_proposals if item.proposal_id == proposal_id),
             None,
         )
-
     def discard(self, state: ReducerState, proposal_id: str) -> ReducerState:
         return state.model_copy(
             update={
@@ -2727,34 +2642,24 @@ class _LegacyAffectProposalStore:
                 )
             }
         )
-
-
 class _LegacyOutcomeProposalStore:
     def validate_and_store(
         self, state: ReducerState, event: object, proposal: object
     ) -> ReducerState:
         raise NotImplementedError("legacy outcome record dispatch is not registry-routed")
-
     def find(self, state: ReducerState, proposal_id: str) -> OutcomeProposalProjection | None:
         return next(
             (item for item in state.outcome_proposals if item.outcome_proposal_id == proposal_id),
             None,
         )
-
     def discard(self, state: ReducerState, proposal_id: str) -> ReducerState:
-        # Outcome proposals are a durable deliberation audit used to explain a
-        # later settlement or rejection; deciding one does not erase that audit.
         return state
-
-
 class _InteractionBidProposalStore:
     """Dedicated records are reduced by their event handler, never ProposalRecorded."""
-
     def validate_and_store(
         self, state: ReducerState, event: object, proposal: object
     ) -> ReducerState:
         raise NotImplementedError("interaction bid record dispatch is not registry-routed")
-
     def find(
         self, state: ReducerState, proposal_id: str
     ) -> InteractionBidProposalProjection | None:
@@ -2766,11 +2671,8 @@ class _InteractionBidProposalStore:
             ),
             None,
         )
-
     def discard(self, state: ReducerState, proposal_id: str) -> ReducerState:
         return state
-
-
 class _RelationshipProposalStore:
     def validate_and_store(
         self, state: ReducerState, event: object, proposal: object
@@ -2780,13 +2682,11 @@ class _RelationshipProposalStore:
         ):
             raise TypeError("relationship proposal adapter received incompatible values")
         return _relationship_proposal_recorded(state, event, proposal=proposal)
-
     def find(self, state: ReducerState, proposal_id: str) -> RelationshipProposalProjection | None:
         return next(
             (item for item in state.relationship_proposals if item.proposal_id == proposal_id),
             None,
         )
-
     def discard(self, state: ReducerState, proposal_id: str) -> ReducerState:
         return state.model_copy(
             update={
@@ -2795,8 +2695,6 @@ class _RelationshipProposalStore:
                 )
             }
         )
-
-
 class _PrivateImpressionProposalStore:
     def validate_and_store(
         self, state: ReducerState, event: object, proposal: object
@@ -2806,7 +2704,6 @@ class _PrivateImpressionProposalStore:
         ):
             raise TypeError("private impression proposal adapter received incompatible values")
         return _private_impression_proposal_recorded(state, event, proposal=proposal)
-
     def find(
         self, state: ReducerState, proposal_id: str
     ) -> PrivateImpressionProposalProjection | None:
@@ -2818,7 +2715,6 @@ class _PrivateImpressionProposalStore:
             ),
             None,
         )
-
     def discard(self, state: ReducerState, proposal_id: str) -> ReducerState:
         return state.model_copy(
             update={
@@ -2829,8 +2725,6 @@ class _PrivateImpressionProposalStore:
                 )
             }
         )
-
-
 class _ThreadProposalStore:
     def validate_and_store(
         self, state: ReducerState, event: object, proposal: object
@@ -2838,13 +2732,11 @@ class _ThreadProposalStore:
         if not isinstance(event, WorldEvent) or not isinstance(proposal, ThreadProposalProjection):
             raise TypeError("thread proposal adapter received incompatible values")
         return _thread_proposal_recorded(state, event, proposal=proposal)
-
     def find(self, state: ReducerState, proposal_id: str) -> ThreadProposalProjection | None:
         return next(
             (item for item in state.thread_proposals if item.proposal_id == proposal_id),
             None,
         )
-
     def discard(self, state: ReducerState, proposal_id: str) -> ReducerState:
         return state.model_copy(
             update={
@@ -2853,8 +2745,6 @@ class _ThreadProposalStore:
                 )
             }
         )
-
-
 class _CommitmentProposalStore:
     def validate_and_store(
         self, state: ReducerState, event: object, proposal: object
@@ -2864,13 +2754,11 @@ class _CommitmentProposalStore:
         ):
             raise TypeError("commitment proposal adapter received incompatible values")
         return _commitment_proposal_recorded(state, event, proposal=proposal)
-
     def find(self, state: ReducerState, proposal_id: str) -> CommitmentProposalProjection | None:
         return next(
             (item for item in state.commitment_proposals if item.proposal_id == proposal_id),
             None,
         )
-
     def discard(self, state: ReducerState, proposal_id: str) -> ReducerState:
         return state.model_copy(
             update={
@@ -2879,8 +2767,6 @@ class _CommitmentProposalStore:
                 )
             }
         )
-
-
 class _FactProposalStore:
     def validate_and_store(
         self, state: ReducerState, event: object, proposal: object
@@ -2888,13 +2774,11 @@ class _FactProposalStore:
         if not isinstance(event, WorldEvent) or not isinstance(proposal, FactProposalProjection):
             raise TypeError("fact proposal adapter received incompatible values")
         return _fact_proposal_recorded(state, event, proposal=proposal)
-
     def find(self, state: ReducerState, proposal_id: str) -> FactProposalProjection | None:
         return next(
             (item for item in state.fact_proposals if item.proposal_id == proposal_id),
             None,
         )
-
     def discard(self, state: ReducerState, proposal_id: str) -> ReducerState:
         return state.model_copy(
             update={
@@ -2903,8 +2787,6 @@ class _FactProposalStore:
                 )
             }
         )
-
-
 class _ExperienceProposalStore:
     def validate_and_store(
         self, state: ReducerState, event: object, proposal: object
@@ -2914,13 +2796,11 @@ class _ExperienceProposalStore:
         ):
             raise TypeError("experience proposal adapter received incompatible values")
         return _experience_proposal_recorded(state, event, proposal=proposal)
-
     def find(self, state: ReducerState, proposal_id: str) -> ExperienceProposalProjection | None:
         return next(
             (item for item in state.experience_proposals if item.proposal_id == proposal_id),
             None,
         )
-
     def discard(self, state: ReducerState, proposal_id: str) -> ReducerState:
         return state.model_copy(
             update={
@@ -2929,8 +2809,6 @@ class _ExperienceProposalStore:
                 )
             }
         )
-
-
 class _MemoryCandidateProposalStore:
     def validate_and_store(
         self, state: ReducerState, event: object, proposal: object
@@ -2940,7 +2818,6 @@ class _MemoryCandidateProposalStore:
         ):
             raise TypeError("memory proposal adapter received incompatible values")
         return _memory_candidate_proposal_recorded(state, event, proposal=proposal)
-
     def find(
         self, state: ReducerState, proposal_id: str
     ) -> MemoryCandidateProposalProjection | None:
@@ -2948,7 +2825,6 @@ class _MemoryCandidateProposalStore:
             (item for item in state.memory_candidate_proposals if item.proposal_id == proposal_id),
             None,
         )
-
     def discard(self, state: ReducerState, proposal_id: str) -> ReducerState:
         return state.model_copy(
             update={
@@ -2959,8 +2835,6 @@ class _MemoryCandidateProposalStore:
                 )
             }
         )
-
-
 class _CharacterCoreProposalStore:
     def validate_and_store(
         self, state: ReducerState, event: object, proposal: object
@@ -2970,13 +2844,11 @@ class _CharacterCoreProposalStore:
         ):
             raise TypeError("character core proposal adapter received incompatible values")
         return _character_core_proposal_recorded(state, event, proposal=proposal)
-
     def find(self, state: ReducerState, proposal_id: str) -> CharacterCoreProposalProjection | None:
         return next(
             (item for item in state.character_core_proposals if item.proposal_id == proposal_id),
             None,
         )
-
     def discard(self, state: ReducerState, proposal_id: str) -> ReducerState:
         return state.model_copy(
             update={
@@ -2987,8 +2859,6 @@ class _CharacterCoreProposalStore:
                 )
             }
         )
-
-
 class _V2GoalProposalStore:
     def validate_and_store(
         self, state: ReducerState, event: object, proposal: object
@@ -2996,13 +2866,11 @@ class _V2GoalProposalStore:
         if not isinstance(event, WorldEvent) or not isinstance(proposal, V2GoalProposalProjection):
             raise TypeError("Goal proposal adapter received incompatible values")
         return _v2_goal_proposal_recorded(state, event, proposal=proposal)
-
     def find(self, state: ReducerState, proposal_id: str) -> V2GoalProposalProjection | None:
         return next(
             (item for item in state.goal_proposals if item.proposal_id == proposal_id),
             None,
         )
-
     def discard(self, state: ReducerState, proposal_id: str) -> ReducerState:
         remaining = tuple(item for item in state.goal_proposals if item.proposal_id != proposal_id)
         return state.model_copy(
@@ -3011,8 +2879,6 @@ class _V2GoalProposalStore:
                 "goal_proposal_ids": tuple(item.proposal_id for item in remaining),
             }
         )
-
-
 class _V2LocationProposalStore:
     def validate_and_store(
         self, state: ReducerState, event: object, proposal: object
@@ -3022,13 +2888,11 @@ class _V2LocationProposalStore:
         ):
             raise TypeError("Location proposal adapter received incompatible values")
         return _v2_location_proposal_recorded(state, event, proposal=proposal)
-
     def find(self, state: ReducerState, proposal_id: str) -> V2LocationProposalProjection | None:
         return next(
             (item for item in state.location_proposals if item.proposal_id == proposal_id),
             None,
         )
-
     def discard(self, state: ReducerState, proposal_id: str) -> ReducerState:
         remaining = tuple(
             item for item in state.location_proposals if item.proposal_id != proposal_id
@@ -3039,8 +2903,6 @@ class _V2LocationProposalStore:
                 "location_proposal_ids": tuple(item.proposal_id for item in remaining),
             }
         )
-
-
 class _V2ResourceProposalStore:
     def validate_and_store(
         self, state: ReducerState, event: object, proposal: object
@@ -3050,13 +2912,11 @@ class _V2ResourceProposalStore:
         ):
             raise TypeError("Resource proposal adapter received incompatible values")
         return _v2_resource_proposal_recorded(state, event, proposal=proposal)
-
     def find(self, state: ReducerState, proposal_id: str) -> V2ResourceProposalProjection | None:
         return next(
             (item for item in state.resource_proposals if item.proposal_id == proposal_id),
             None,
         )
-
     def discard(self, state: ReducerState, proposal_id: str) -> ReducerState:
         remaining = tuple(
             item for item in state.resource_proposals if item.proposal_id != proposal_id
@@ -3067,8 +2927,6 @@ class _V2ResourceProposalStore:
                 "resource_proposal_ids": tuple(item.proposal_id for item in remaining),
             }
         )
-
-
 class _V2AttentionProposalStore:
     def validate_and_store(
         self, state: ReducerState, event: object, proposal: object
@@ -3078,13 +2936,11 @@ class _V2AttentionProposalStore:
         ):
             raise TypeError("Attention proposal adapter received incompatible values")
         return _v2_attention_proposal_recorded(state, event, proposal=proposal)
-
     def find(self, state: ReducerState, proposal_id: str) -> V2AttentionProposalProjection | None:
         return next(
             (item for item in state.attention_proposals if item.proposal_id == proposal_id),
             None,
         )
-
     def discard(self, state: ReducerState, proposal_id: str) -> ReducerState:
         remaining = tuple(
             item for item in state.attention_proposals if item.proposal_id != proposal_id
@@ -3095,8 +2951,6 @@ class _V2AttentionProposalStore:
                 "attention_proposal_ids": tuple(item.proposal_id for item in remaining),
             }
         )
-
-
 _TYPED_PROPOSAL_STORES = {
     "proposal-contract:appraisal-legacy.1": _LegacyAppraisalProposalStore(),
     "proposal-contract:affect-legacy.1": _LegacyAffectProposalStore(),
@@ -3115,7 +2969,6 @@ _TYPED_PROPOSAL_STORES = {
     "proposal-contract:v2-resource.1": _V2ResourceProposalStore(),
     "proposal-contract:v2-attention.1": _V2AttentionProposalStore(),
 }
-
 _TYPED_PROPOSAL_REGISTRY = TypedProposalRegistry(
     tuple(
         TypedProposalRegistration(
@@ -3128,12 +2981,8 @@ _TYPED_PROPOSAL_REGISTRY = TypedProposalRegistry(
         for family in INSTALLED_TYPED_PROPOSAL_FAMILIES
     )
 )
-
-
 def _audit_only(state: ReducerState, _event: WorldEvent) -> ReducerState:
     return state
-
-
 def _actor_authority_changed(state: ReducerState, event: WorldEvent) -> ReducerState:
     if state.logical_time is not None and event.logical_time != state.logical_time:
         raise ValueError("actor authority transition must be pinned to current logical time")
@@ -3155,8 +3004,6 @@ def _actor_authority_changed(state: ReducerState, event: WorldEvent) -> ReducerS
             "consumed_actor_root_nonces": nonces,
         }
     )
-
-
 def _authorization_changed(state: ReducerState, event: WorldEvent) -> ReducerState:
     if state.logical_time is not None and event.logical_time != state.logical_time:
         raise ValueError("authorization transition must be pinned to current logical time")
@@ -3192,8 +3039,6 @@ def _authorization_changed(state: ReducerState, event: WorldEvent) -> ReducerSta
             "consumed_authorization_source_ids": sources,
         }
     )
-
-
 @dataclass(frozen=True, slots=True)
 class _PhysicalBindingSummary:
     physical_by_call_id: MappingProxyType[str, RecordedModelResultAudit]
@@ -3206,8 +3051,6 @@ class _PhysicalBindingSummary:
     match_counts: MappingProxyType[str, int]
     independent_call_ids: frozenset[str]
     reserved_semantic_ids: frozenset[str]
-
-
 _EMPTY_PHYSICAL_BINDING_SUMMARY = _PhysicalBindingSummary(
     physical_by_call_id=MappingProxyType({}),
     embedded_by_terminal_call_id=MappingProxyType({}),
@@ -3221,8 +3064,6 @@ _PHYSICAL_BINDING_CACHE: OrderedDict[
 ] = OrderedDict()
 _PHYSICAL_BINDING_LOCK = RLock()
 _PHYSICAL_BINDING_CACHE_MAX = 8
-
-
 def _advance_physical_binding_summary(
     summary: _PhysicalBindingSummary,
     new_rows: tuple[ModelResultAuditProjection, ...],
@@ -3291,8 +3132,6 @@ def _advance_physical_binding_summary(
         independent_call_ids=frozenset(independent_call_ids),
         reserved_semantic_ids=reserved_semantic_ids,
     )
-
-
 def _physical_binding_summary(
     audits: tuple[ModelResultAuditProjection, ...],
 ) -> _PhysicalBindingSummary:
@@ -3320,29 +3159,21 @@ def _physical_binding_summary(
         while len(_PHYSICAL_BINDING_CACHE) > _PHYSICAL_BINDING_CACHE_MAX:
             _PHYSICAL_BINDING_CACHE.popitem(last=False)
     return summary
-
-
 _REDUCER_TLS_CACHE_MAX = 8
 _REDUCER_INDEX_TLS = threading.local()
 _ACCEPTANCE_DECISION_INDEX_ATTRS = ("proposal_id", "acceptance_id")
 _PROPOSAL_REVISION_INDEX_ATTRS = ("proposal_id", "proposal_event_ref")
-
-
 def _tls_ordered_cache(name: str) -> OrderedDict:
     cache = getattr(_REDUCER_INDEX_TLS, name, None)
     if cache is None:
         cache = OrderedDict()
         setattr(_REDUCER_INDEX_TLS, name, cache)
     return cache
-
-
 def _cache_put(cache: OrderedDict, key: int, value: object) -> None:
     cache[key] = value
     cache.move_to_end(key)
     while len(cache) > _REDUCER_TLS_CACHE_MAX:
         cache.popitem(last=False)
-
-
 def _trigger_index_entry(
     rows: tuple[TriggerProcess, ...],
 ) -> tuple[dict[str, int], dict[tuple[str, str], dict[str, TriggerProcess]]]:
@@ -3362,8 +3193,6 @@ def _trigger_index_entry(
             )[process.trigger_id] = process
     _cache_put(cache, key, (rows, pos_map, claimed_by_kind_source))
     return pos_map, claimed_by_kind_source
-
-
 def _find_claimed_trigger_processes(
     rows: tuple[TriggerProcess, ...],
     process_kind: str,
@@ -3374,8 +3203,6 @@ def _find_claimed_trigger_processes(
     _, claimed = _trigger_index_entry(rows)
     bucket = claimed.get((process_kind, source_evidence_ref))
     return tuple(bucket.values()) if bucket else ()
-
-
 def _find_trigger_process_index(
     rows: tuple[TriggerProcess, ...],
     trigger_id: str,
@@ -3384,16 +3211,12 @@ def _find_trigger_process_index(
         return None
     pos_map, _ = _trigger_index_entry(rows)
     return pos_map.get(trigger_id)
-
-
 def _find_trigger_process(
     rows: tuple[TriggerProcess, ...],
     trigger_id: str,
 ) -> TriggerProcess | None:
     index = _find_trigger_process_index(rows, trigger_id)
     return None if index is None else rows[index]
-
-
 def _append_trigger_process(
     rows: tuple[TriggerProcess, ...],
     process: TriggerProcess,
@@ -3410,8 +3233,6 @@ def _append_trigger_process(
             ] = process
         _cache_put(cache, id(updated), (updated, pos_map, claimed))
     return updated
-
-
 def _replace_trigger_process(
     rows: tuple[TriggerProcess, ...],
     index: int,
@@ -3439,8 +3260,6 @@ def _replace_trigger_process(
             )[replacement.trigger_id] = replacement
         _cache_put(cache, id(updated), (updated, pos_map, claimed))
     return updated
-
-
 def _remove_trigger_process(
     rows: tuple[TriggerProcess, ...],
     index: int,
@@ -3462,8 +3281,6 @@ def _remove_trigger_process(
                     claimed.pop((old_proc.process_kind, old_proc.source_evidence_ref), None)
         _cache_put(cache, id(updated), (updated, pos_map, claimed))
     return updated
-
-
 def _has_str_item(rows: tuple[str, ...], value: str) -> bool:
     if not rows:
         return False
@@ -3476,8 +3293,6 @@ def _has_str_item(rows: tuple[str, ...], value: str) -> bool:
     seen = set(rows)
     _cache_put(cache, key, (rows, seen))
     return value in seen
-
-
 def _append_str_item(rows: tuple[str, ...], value: str) -> tuple[str, ...]:
     cache = _tls_ordered_cache("str_set")
     cached = cache.pop(id(rows), None)
@@ -3487,8 +3302,6 @@ def _append_str_item(rows: tuple[str, ...], value: str) -> tuple[str, ...]:
         seen.add(value)
         _cache_put(cache, id(updated), (updated, seen))
     return updated
-
-
 def _append_acceptance_decisions(
     rows: tuple[AcceptanceDecisionRef, ...],
     *items: AcceptanceDecisionRef,
@@ -3497,8 +3310,6 @@ def _append_acceptance_decisions(
     for item in items:
         updated = append_indexed(updated, item, _ACCEPTANCE_DECISION_INDEX_ATTRS)
     return updated
-
-
 def _append_proposal_revision(
     rows: tuple[ProposalRevisionRef, ...],
     item: ProposalRevisionRef | None,
@@ -3506,8 +3317,6 @@ def _append_proposal_revision(
     if item is None:
         return rows
     return append_indexed(rows, item, _PROPOSAL_REVISION_INDEX_ATTRS)
-
-
 def _lookup_committed_event(
     rows: tuple[CommittedWorldEventRef, ...],
     event_id: str,
@@ -3517,8 +3326,6 @@ def _lookup_committed_event(
     if row is not None and event_type is not None and row.event_type != event_type:
         return None
     return row
-
-
 def _model_result_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = ModelResultRecordedPayload.model_validate(event.payload())
     recorded = RecordedModelResultAudit.model_validate_json(payload.audit_json)
@@ -3544,9 +3351,6 @@ def _model_result_recorded(state: ReducerState, event: WorldEvent) -> ReducerSta
         is not None
     ):
         raise ValueError("model result identity is already registered")
-    # Previous immutable projections were validated on acceptance. Check only
-    # indexed stream relatives and incrementally summarized physical terminals so
-    # appending N results remains O(1) amortized in conversation history length.
     physical_summary = _physical_binding_summary(state.model_result_audits)
     if recorded.route.router_version != "physical-provider-audit.1" and (
         recorded.parent_model_call_id in physical_summary.independent_call_ids
@@ -3695,8 +3499,6 @@ def _model_result_recorded(state: ReducerState, event: WorldEvent) -> ReducerSta
             )
         }
     )
-
-
 def _life_development_recall_result_recorded(
     state: ReducerState,
     event: WorldEvent,
@@ -3800,11 +3602,7 @@ def _life_development_recall_result_recorded(
             "LifeDevelopmentRecallResultRecorded is not bound to its Character request"
         )
     return state
-
-
 def _advisory_acceptance_rejected(state: ReducerState, event: WorldEvent) -> ReducerState:
-    """Validate a durable rejection audit without mutating World state."""
-
     payload = event.payload()
     required = {
         "proposal_id",
@@ -3848,14 +3646,10 @@ def _advisory_acceptance_rejected(state: ReducerState, event: WorldEvent) -> Red
         ):
             raise ValueError("audited change terminal event identity is invalid")
     return state
-
-
 def _validate_life_development_deliberation_binding(
     state: ReducerState,
     proposal: dict[str, object],
 ) -> None:
-    """Bind the admitted open-life authority to prior, validated audit state."""
-
     world = _validate_one_life_development_deliberation(
         state,
         proposal=proposal,
@@ -3883,7 +3677,6 @@ def _validate_life_development_deliberation_binding(
         or proposal.get("capability_manifest_hash") != parsed_manifest.manifest_hash
     ):
         raise ValueError("life-development Proposal changed its audited capability manifest")
-
     for field, role in (
         ("world_author_source_closure_deliberation", "world_author_source_reviewer"),
         ("world_author_novel_origin_deliberation", "world_author_novel_origin_critic"),
@@ -3892,7 +3685,6 @@ def _validate_life_development_deliberation_binding(
             _validate_one_life_development_deliberation(
                 state, proposal=proposal, field=field, expected_role=role,
             )
-
     character_interior_value = proposal.get("character_interior_decision")
     if character_interior_value is not None:
         if (
@@ -3905,9 +3697,6 @@ def _validate_life_development_deliberation_binding(
             proposal=proposal,
         )
         return
-
-    # Historical events keep their exact former contract.  This is a replay
-    # decoder only; new production never emits these fields.
     character_value = proposal.get("character_deliberation")
     has_character_result = proposal.get("character_model_role") is not None
     if (character_value is None) != (not has_character_result):
@@ -3919,8 +3708,6 @@ def _validate_life_development_deliberation_binding(
             field="character_deliberation",
             expected_role="character_model",
         )
-
-
 def _validate_life_development_character_interior_binding(
     state: ReducerState,
     *,
@@ -4043,8 +3830,6 @@ def _validate_life_development_character_interior_binding(
         or metadata.get("inner_decision_content_hash") != binding.get("inner_decision_content_hash")
     ):
         raise ValueError("life-development CharacterInterior decision bytes changed")
-
-
 def _validate_one_life_development_deliberation(
     state: ReducerState,
     *,
@@ -4119,7 +3904,6 @@ def _validate_one_life_development_deliberation(
     manifest_binding = metadata.get("capability_manifest_binding")
     if manifest_binding is not None:
         from .life_capability_manifest_audit import validate_capability_manifest_binding
-
         validate_capability_manifest_binding(manifest_binding)
     metadata_binding = {
         **({"event_detail_program_hash": metadata.get("event_detail_program_hash")} if "event_detail_program_hash" in required else {}),
@@ -4220,7 +4004,6 @@ def _validate_one_life_development_deliberation(
         raise ValueError(f"life-development {expected_role} attempt bytes changed")
     if current_author_request:
         from .world_author_request_audit import WorldAuthorRequestBinding
-
         request_bindings = binding.get("request_bindings")
         if not isinstance(request_bindings, list) or len(request_bindings) != len(recorded):
             raise ValueError("life-development author request lineage is incomplete")
@@ -4244,15 +4027,6 @@ def _validate_one_life_development_deliberation(
         if not isinstance(value, str) or len(value) != 64 or any(c not in "0123456789abcdef" for c in value) or not manifest_value.get("event_detail_capability"):
             raise ValueError("event detail programme hash lacks its original capability")
     return binding
-
-
-# Process kinds that may persist a typed Appraisal candidate.  This is a
-# source-kind boundary: an appraisal must bind a claimed trigger that is
-# actually an appraisal-authoring stimulus.  It is not a second authority
-# check — claimed trigger, source-evidence kind, evidence resolution, CAS,
-# and installed policy still apply.  ``proactive_action_deliberation`` is
-# one of those stimuli; the compiler already binds it to
-# ``committed_world_event``.
 _APPRAISAL_SOURCE_PROCESS_KINDS = frozenset(
     {
         "npc_world_appraisal",
@@ -4267,19 +4041,12 @@ _APPRAISAL_SOURCE_PROCESS_KINDS = frozenset(
 _APPRAISAL_SOURCE_EVIDENCE_KIND = {
     "npc_world_appraisal": "settled_world_event",
     "interaction_appraisal": "observed_message",
-    # The silence anchor is her own delivered-reply receipt, which is
-    # plain committed world authority rather than a settlement or an
-    # observed user message.
     "silence_appraisal": "committed_world_event",
-    # A plan abandonment is likewise her own lived-world transition:
-    # committed authority, not a settlement or a user message.
     "plan_disruption_appraisal": "committed_world_event",
     "perception_result_deliberation": "committed_world_event",
     "life_reflection": "committed_world_event",
     "proactive_action_deliberation": "committed_world_event",
 }
-
-
 def _proposal_recorded(
     state: ReducerState,
     event: WorldEvent,
@@ -4347,10 +4114,6 @@ def _proposal_recorded(
     if registration is not None:
         proposal = registration.codec.decode_record(event_type=event.event_type, payload=raw)
         if isinstance(proposal, RelationshipProposalProjection):
-            # The relationship store only forwards to
-            # ``_relationship_proposal_recorded``; call it directly so cold
-            # replay can pass the legacy policy-digest allowance without
-            # widening every store's interface.
             return _relationship_proposal_recorded(
                 state,
                 event,
@@ -4464,8 +4227,6 @@ def _proposal_recorded(
             ),
         }
     )
-
-
 def _relationship_proposal_recorded(
     state: ReducerState,
     event: WorldEvent,
@@ -4553,8 +4314,6 @@ def _relationship_proposal_recorded(
             ),
         }
     )
-
-
 def _thread_proposal_recorded(
     state: ReducerState,
     event: WorldEvent,
@@ -4607,8 +4366,6 @@ def _thread_proposal_recorded(
             ),
         }
     )
-
-
 def _private_impression_proposal_recorded(
     state: ReducerState,
     event: WorldEvent,
@@ -4708,9 +4465,6 @@ def _private_impression_proposal_recorded(
         )
     _validate_evidence_authority(state, proposal.evidence_refs, require_all=True)
     _validate_private_impression_source_events(state, payload)
-    # Dry-run the pure reducer at the pinned revision.  This prevents an LLM
-    # from persisting an arbitrary internal judgement merely because its JSON
-    # is well shaped; every readable meaning must resolve through appraisal.
     accept_private_impression(
         state.private_impressions,
         payload,
@@ -4734,16 +4488,12 @@ def _private_impression_proposal_recorded(
             ),
         }
     )
-
-
 def _validate_private_impression_reflection_sources(
     state: ReducerState,
     *,
     payload: PrivateImpressionAcceptedPayload,
     audit: ModelResultAuditProjection,
 ) -> None:
-    """Close selected capsule refs over their exact domain authorities."""
-
     anchor = next(
         (
             item
@@ -4769,7 +4519,6 @@ def _validate_private_impression_reflection_sources(
                     hypothesis.hypothesis_id,
                     item.subject_ref,
                 )
-
     selected_event_refs: list[str] = []
     selected_appraisal_refs: list[tuple[str, str]] = []
     selected_anchor = False
@@ -4797,23 +4546,10 @@ def _validate_private_impression_reflection_sources(
         selected_event_refs
     ) != tuple(item.ref_id for item in payload.evidence_refs):
         raise ValueError("private impression reflection evidence does not match selected sources")
-
-
 def _validate_commitment_proposal_evidence(
     state: ReducerState,
     payload: CommitmentChangedPayload,
 ) -> None:
-    """Validate new authority while retaining proven commitment history.
-
-    ``CommitmentChangedPayload`` carries the full append-only
-    ``source_evidence_refs`` tuple.  A mechanical due transition may have
-    appended a clock observation which was exact at that transition but is
-    necessarily historical when a provider receipt settles later.  It remains
-    authoritative only when it is inherited unchanged from the exact current
-    before-image; a newly introduced clock observation still has to identify
-    the current logical time through the ordinary validator.
-    """
-
     inherited_clock_refs: tuple[EvidenceRef, ...] = ()
     before = payload.commitment_before
     if before is not None:
@@ -4831,8 +4567,6 @@ def _validate_commitment_proposal_evidence(
         if evidence.evidence_type == "clock_observation" and evidence in inherited_clock_refs:
             continue
         _validate_evidence_authority(state, (evidence,), require_all=True)
-
-
 def _commitment_proposal_recorded(
     state: ReducerState,
     event: WorldEvent,
@@ -4895,8 +4629,6 @@ def _commitment_proposal_recorded(
             ),
         }
     )
-
-
 def _fact_proposal_recorded(
     state: ReducerState,
     event: WorldEvent,
@@ -4952,8 +4684,6 @@ def _fact_proposal_recorded(
             ),
         }
     )
-
-
 def _experience_proposal_recorded(
     state: ReducerState,
     event: WorldEvent,
@@ -4980,8 +4710,6 @@ def _experience_proposal_recorded(
     ):
         raise ValueError("persisted experience proposal body does not match its index")
     _validate_experience_policy_and_response(state, event, payload)
-    # Proposal evidence is present-tense rationale. Future settlement bindings
-    # remain only inside the accepted canonical body until mutation time.
     _validate_evidence_authority(state, proposal.evidence_refs, require_all=True)
     return state.model_copy(
         update={
@@ -5000,8 +4728,6 @@ def _experience_proposal_recorded(
             ),
         }
     )
-
-
 def _memory_candidate_proposal_recorded(
     state: ReducerState,
     event: WorldEvent,
@@ -5069,8 +4795,6 @@ def _memory_candidate_proposal_recorded(
             ),
         }
     )
-
-
 def _character_core_proposal_recorded(
     state: ReducerState,
     event: WorldEvent,
@@ -5131,8 +4855,6 @@ def _character_core_proposal_recorded(
             ),
         }
     )
-
-
 def _v2_goal_proposal_recorded(
     state: ReducerState,
     event: WorldEvent,
@@ -5189,8 +4911,6 @@ def _v2_goal_proposal_recorded(
             ),
         }
     )
-
-
 def _v2_location_proposal_recorded(
     state: ReducerState,
     event: WorldEvent,
@@ -5246,8 +4966,6 @@ def _v2_location_proposal_recorded(
             ),
         }
     )
-
-
 def _v2_resource_proposal_recorded(
     state: ReducerState,
     event: WorldEvent,
@@ -5300,8 +5018,6 @@ def _v2_resource_proposal_recorded(
             ),
         }
     )
-
-
 def _v2_attention_proposal_recorded(
     state: ReducerState,
     event: WorldEvent,
@@ -5361,8 +5077,6 @@ def _v2_attention_proposal_recorded(
             ),
         }
     )
-
-
 def _affect_proposal_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
     proposal = AffectProposalProjection.model_validate_json(event.payload_json)
     if proposal.evaluated_world_revision != len(state.committed_world_event_refs):
@@ -5428,13 +5142,9 @@ def _affect_proposal_recorded(state: ReducerState, event: WorldEvent) -> Reducer
             ),
         }
     )
-
-
 def _validate_compiled_affect_proposal_source(
     state: ReducerState, proposal: AffectProposalProjection
 ) -> None:
-    """Reprove that a production Affect candidate came from one generic decision change."""
-
     source = proposal.source_audit
     assert source is not None
     audit = lookup_first(
@@ -5456,12 +5166,6 @@ def _validate_compiled_affect_proposal_source(
     if not isinstance(generic, DecisionProposal) or generic.affect_decision != "propose":
         raise ValueError("compiled affect proposal source is not an affect decision")
     if audit.evaluated_world_revision != proposal.evaluated_world_revision:
-        # One audited immediate-emotion decision may contain both the
-        # Appraisal and its candidate Affect. Appraisal must become
-        # authoritative first, which necessarily advances World revision.
-        # Permit only that exact, forward rebase: every Affect reference must
-        # name an Appraisal change in this same generic proposal and that
-        # Appraisal must now be active under the identical accepted change id.
         affect_changes = tuple(
             item for item in generic.proposed_changes if item.kind == "affect_transition"
         )
@@ -5492,13 +5196,9 @@ def _validate_compiled_affect_proposal_source(
     )
     if len(changes) != 1 or changes[0].payload.payload_hash != source.change_payload_hash:
         raise ValueError("compiled affect proposal source change does not resolve")
-
-
 def _inbound_relationship_signal_rebase_is_live(
     state: ReducerState, audit: object
 ) -> bool:
-    """Re-prove the Observation-bound relationship trigger is still claimed."""
-
     trigger_ref = getattr(audit, "trigger_ref", None)
     if not isinstance(trigger_ref, str) or not trigger_ref:
         return False
@@ -5522,8 +5222,6 @@ def _inbound_relationship_signal_rebase_is_live(
         None,
     )
     return source_event is not None and process is not None
-
-
 _WORLD_STIMULUS_RELATIONSHIP_REBASE_PROCESS_KINDS = {
     "WorldOccurrenceSettled": "npc_world_appraisal",
     "ExecutionReceiptRecorded": "silence_appraisal",
@@ -5531,19 +5229,9 @@ _WORLD_STIMULUS_RELATIONSHIP_REBASE_PROCESS_KINDS = {
     "PerceptionResultAccepted": "perception_result_deliberation",
     "AppraisalAccepted": "life_reflection",
 }
-
-
 def _world_stimulus_relationship_signal_rebase_is_live(
     state: ReducerState, audit: object
 ) -> bool:
-    """Re-prove a claimed world-stimulus source can carry its authored signal forward.
-
-    The compiler already has ``record_world_stimulus_rebased``.  This check does
-    not trust that compiler: the source event kind, the matching claimed
-    stimulus process, and the CharacterInterior proposal identity must all
-    still hold on the current prefix.
-    """
-
     proposal_id = getattr(audit, "proposal_id", "")
     trigger_ref = getattr(audit, "trigger_ref", None)
     if (
@@ -5571,13 +5259,9 @@ def _world_stimulus_relationship_signal_rebase_is_live(
             state.trigger_processes, process_kind, trigger_ref
         )
     )
-
-
 def _proactive_relationship_signal_rebase_is_live(
     state: ReducerState, audit: object
 ) -> bool:
-    """Re-prove a claimed proactive deliberation trigger can carry its authored signal forward."""
-
     proposal_id = getattr(audit, "proposal_id", "")
     trigger_ref = getattr(audit, "trigger_ref", None)
     if (
@@ -5600,13 +5284,9 @@ def _proactive_relationship_signal_rebase_is_live(
             state.trigger_processes, "proactive_action_deliberation", trigger_ref
         )
     )
-
-
 def _validate_compiled_relationship_proposal_source(
     state: ReducerState, proposal: RelationshipProposalProjection
 ) -> None:
-    """Reprove the exact audited relationship choice behind a candidate."""
-
     source = proposal.source_audit
     assert source is not None
     audit = lookup_first(
@@ -5635,16 +5315,6 @@ def _validate_compiled_relationship_proposal_source(
             )
         _validate_relationship_commitment_delivery_rebase(state, proposal)
     elif audit.evaluated_world_revision != proposal.evaluated_world_revision:
-        # Expression and immediate inner-state effects from this same inbound
-        # decision may become authoritative before its optional relationship
-        # signal.  Permit only a forward rebase while the exact Observation-
-        # bound relationship trigger is claimed; this does not authorize a
-        # fresh interpretation or a different source.
-        #
-        # World-stimulus uses a separate rebase compiler.  Clock / Life events
-        # may advance World revision while that source trigger stays claimed;
-        # the reducer re-proves the claimed stimulus process and source kind
-        # independently of the compiler.
         if not (
             _inbound_relationship_signal_rebase_is_live(state, audit)
             or _world_stimulus_relationship_signal_rebase_is_live(state, audit)
@@ -5676,8 +5346,6 @@ def _validate_compiled_relationship_proposal_source(
             trigger_ref=audit.trigger_ref,
             source_change=changes[0],
         )
-
-
 def _validate_relationship_commitment_source_semantics(
     state: ReducerState,
     proposal: RelationshipProposalProjection,
@@ -5685,8 +5353,6 @@ def _validate_relationship_commitment_source_semantics(
     trigger_ref: str,
     source_change: object,
 ) -> None:
-    """Re-bind every host and role coordinate behind a commitment proposal."""
-
     try:
         payload = RelationshipCommitmentAcceptedPayload.model_validate_json(
             proposal.proposed_mutation.payload_json,
@@ -5740,8 +5406,6 @@ def _validate_relationship_commitment_source_semantics(
         raise ValueError(
             "relationship commitment action target is not bound to observation reply target"
         )
-
-
 def _validate_relationship_commitment_delivery_rebase(
     state: ReducerState,
     proposal: RelationshipProposalProjection,
@@ -5865,8 +5529,6 @@ def _validate_relationship_commitment_delivery_rebase(
         )
         if len(matches) != 1:
             raise ValueError("relationship commitment delivered event closure is invalid")
-
-
 def _interaction_act_role_output_hash(change: object) -> str:
     payload = change.payload.value()
     role_output = InteractionActRoleOutput(
@@ -5882,8 +5544,6 @@ def _interaction_act_role_output_hash(change: object) -> str:
         object_label=payload["object_label"],
     )
     return interaction_act_role_output_hash(role_output)
-
-
 def _validate_interaction_act_source(
     state: ReducerState,
     proposal: InteractionActProposalRecordedPayload,
@@ -6086,8 +5746,6 @@ def _validate_interaction_act_source(
         )
         if len(matches) != 1:
             raise ValueError("interaction act delivered event closure is invalid")
-
-
 def _validate_interaction_act_identities(
     state: ReducerState,
     event: WorldEvent,
@@ -6156,8 +5814,6 @@ def _validate_interaction_act_identities(
     )
     if proposal.proposal_id != expected_proposal_id:
         raise ValueError("interaction act typed proposal identity is invalid")
-
-
 def _interaction_act_proposal_recorded(
     state: ReducerState, event: WorldEvent
 ) -> ReducerState:
@@ -6265,8 +5921,6 @@ def _interaction_act_proposal_recorded(
             ),
         }
     )
-
-
 def _acceptance_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
     raw = event.payload()
     if "manifest_version" in raw and raw.get("manifest_version") not in {
@@ -6611,8 +6265,6 @@ def _acceptance_recorded(state: ReducerState, event: WorldEvent) -> ReducerState
             raise TypeError("typed proposal registry returned an incompatible state")
         return discarded
     return decided_state
-
-
 def _acceptance_manifest_v2_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
     manifest = parse_acceptance_manifest_v2(event.payload())
     current_world_revision = len(state.committed_world_event_refs)
@@ -6636,7 +6288,6 @@ def _acceptance_manifest_v2_recorded(state: ReducerState, event: WorldEvent) -> 
         is not None
     ):
         raise ValueError("acceptance identity is already registered")
-
     for binding in manifest.proposals:
         audit = lookup_first(
             state.proposal_audits,
@@ -6665,7 +6316,6 @@ def _acceptance_manifest_v2_recorded(state: ReducerState, event: WorldEvent) -> 
             binding.evaluated_world_revision != manifest.evaluated_world_revision
         ):
             raise ValueError("acceptance manifest does not exactly bind ProposalAudit")
-
     decisions = tuple(
         AcceptanceDecisionRef(
             proposal_id=binding.proposal_id,
@@ -6701,17 +6351,13 @@ def _acceptance_manifest_v2_recorded(state: ReducerState, event: WorldEvent) -> 
             raise TypeError("typed proposal registry returned an incompatible state")
         updated = discarded
     return updated
-
-
 def _fact_commit_proposal_audit_v2_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
     """Index the closed Fact-v2 audit without treating it as a legacy proposal.
-
     ``FactCommitProposalRecorded`` is a deliberation event.  Its pinned world
     revision therefore has to match the state immediately before this event;
     the later manifest-v3 reducer rebinds the complete event hash rather than
     relying on an ambient proposal cache.
     """
-
     audit = FactCommitProposalAuditRefV2.from_event(event)
     if audit.proposal_world_id != event.world_id:
         raise ValueError("Fact v2 proposal audit world identity does not match its event")
@@ -6727,11 +6373,7 @@ def _fact_commit_proposal_audit_v2_recorded(state: ReducerState, event: WorldEve
             )
         }
     )
-
-
 def _acceptance_manifest_v3_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
-    """Accept the first closed v3 authority lane: one Fact-v2 commit plan."""
-
     manifest = rehydrate_acceptance_manifest_v3(event.payload())
     current_world_revision = len(state.committed_world_event_refs)
     if manifest.status != "accepted":
@@ -6757,7 +6399,6 @@ def _acceptance_manifest_v3_recorded(state: ReducerState, event: WorldEvent) -> 
         is not None
     ):
         raise ValueError("acceptance identity is already registered")
-
     summary = manifest.proposals[0]
     if summary.audit_contract != "fact-commit-proposal-audit.2":
         raise ValueError("Fact v2 manifest uses an unsupported proposal audit")
@@ -6830,7 +6471,6 @@ def _acceptance_manifest_v3_recorded(state: ReducerState, event: WorldEvent) -> 
             change.full_change_authority_hash,
         ):
             raise ValueError("Fact v2 manifest change authority is not exact")
-
     effect = manifest.authorized_effects[0]
     if (
         effect.ordinal != 0
@@ -6850,7 +6490,6 @@ def _acceptance_manifest_v3_recorded(state: ReducerState, event: WorldEvent) -> 
         or authority.authority_hash != change.full_change_authority_hash
     ):
         raise ValueError("Fact v2 manifest effect authority is not exact")
-
     decision = AcceptanceDecisionRef(
         proposal_id=summary.proposal_id,
         evaluated_world_revision=summary.evaluated_world_revision,
@@ -6879,11 +6518,7 @@ def _acceptance_manifest_v3_recorded(state: ReducerState, event: WorldEvent) -> 
             ),
         }
     )
-
-
 def _minimal_reply_manifest_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
-    """Index one reply-only acceptance without granting Fact-v3 semantics."""
-
     manifest = MinimalReplyManifest.model_validate_json(event.payload_json)
     current_world_revision = len(state.committed_world_event_refs)
     if manifest.evaluated_world_revision != current_world_revision:
@@ -6967,8 +6602,6 @@ def _minimal_reply_manifest_recorded(state: ReducerState, event: WorldEvent) -> 
     return state.model_copy(
         update={"minimal_reply_manifests": (*state.minimal_reply_manifests, ref)}
     )
-
-
 def _expression_plan_manifest_recorded(
     state: ReducerState,
     event: WorldEvent,
@@ -6978,8 +6611,6 @@ def _expression_plan_manifest_recorded(
         LegacySocialDeferredAcceptanceManifest | SocialDeferredAcceptanceManifest | None
     ) = None,
 ) -> ReducerState:
-    """Index a normal multi-beat ExpressionPlan before any effects exist."""
-
     manifest = manifest_override or ExpressionPlanAcceptanceManifest.model_validate_json(
         event.payload_json
     )
@@ -7024,7 +6655,6 @@ def _expression_plan_manifest_recorded(
     if payload.get("visible_source_review_policy") is not None or manifest.visible_source_review_hash is not None or recorded_candidate_requires_review(audit=audit, model_result_audits=state.model_result_audits):
         if verify_recorded_candidate(audit=audit, model_result_audits=state.model_result_audits) != manifest.visible_source_review_hash:
             raise ValueError("expression manifest lacks its exact required visible review")
-
     drafts = payload.get("beat_drafts")
     if (
         change.payload.payload_hash != manifest.expression_change_hash
@@ -7191,11 +6821,7 @@ def _expression_plan_manifest_recorded(
             )
         }
     )
-
-
 def _appraisal_acceptance_manifest_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
-    """Record the decision half of the isolated Appraisal accepted batch."""
-
     manifest = AppraisalAcceptanceManifest.model_validate_json(event.payload_json)
     current_world_revision = len(state.committed_world_event_refs)
     if manifest.evaluated_world_revision != current_world_revision:
@@ -7253,11 +6879,7 @@ def _appraisal_acceptance_manifest_recorded(state: ReducerState, event: WorldEve
             )
         }
     )
-
-
 def _affect_acceptance_manifest_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
-    """Record the decision half of the isolated Affect accepted batch."""
-
     manifest = AffectAcceptanceManifest.model_validate_json(event.payload_json)
     current_world_revision = len(state.committed_world_event_refs)
     if manifest.evaluated_world_revision != current_world_revision:
@@ -7316,13 +6938,9 @@ def _affect_acceptance_manifest_recorded(state: ReducerState, event: WorldEvent)
             )
         }
     )
-
-
 def _relationship_acceptance_manifest_recorded(
     state: ReducerState, event: WorldEvent
 ) -> ReducerState:
-    """Record the decision half of one accepted relationship signal."""
-
     manifest = RelationshipAcceptanceManifest.model_validate_json(event.payload_json)
     current_world_revision = len(state.committed_world_event_refs)
     if manifest.evaluated_world_revision != current_world_revision:
@@ -7382,13 +7000,9 @@ def _relationship_acceptance_manifest_recorded(
             )
         }
     )
-
-
 def _relationship_commitment_acceptance_manifest_recorded(
     state: ReducerState, event: WorldEvent
 ) -> ReducerState:
-    """Record the decision half of one explicit relationship commitment."""
-
     manifest = RelationshipCommitmentAcceptanceManifest.model_validate_json(
         event.payload_json
     )
@@ -7465,8 +7079,6 @@ def _relationship_commitment_acceptance_manifest_recorded(
             )
         }
     )
-
-
 def _interaction_act_acceptance_manifest_recorded(
     state: ReducerState, event: WorldEvent
 ) -> ReducerState:
@@ -7533,13 +7145,9 @@ def _interaction_act_acceptance_manifest_recorded(
             )
         }
     )
-
-
 def _relationship_adjustment_acceptance_manifest_recorded(
     state: ReducerState, event: WorldEvent
 ) -> ReducerState:
-    """Record the decision half of a policy-bound relationship adjustment."""
-
     manifest = RelationshipAdjustmentAcceptanceManifest.model_validate_json(event.payload_json)
     current_world_revision = len(state.committed_world_event_refs)
     if manifest.evaluated_world_revision != current_world_revision:
@@ -7602,15 +7210,7 @@ def _relationship_adjustment_acceptance_manifest_recorded(
             )
         }
     )
-
-
 def _outcome_acceptance_manifest_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
-    """Record only a compiler-bound Outcome acceptance decision.
-
-    The batch invariant separately verifies the settlement and continuation;
-    this reducer makes direct or legacy Outcome acceptance fail closed.
-    """
-
     manifest = OutcomeAcceptanceManifest.model_validate_json(event.payload_json)
     current_world_revision = len(state.committed_world_event_refs)
     if manifest.evaluated_world_revision != current_world_revision:
@@ -7718,13 +7318,9 @@ def _outcome_acceptance_manifest_recorded(state: ReducerState, event: WorldEvent
             )
         }
     )
-
-
 def _activity_lifecycle_acceptance_manifest_recorded(
     state: ReducerState, event: WorldEvent
 ) -> ReducerState:
-    """Record the acceptance half of an activity scheduler transition."""
-
     manifest = ActivityLifecycleAcceptanceManifest.model_validate_json(event.payload_json)
     current_world_revision = len(state.committed_world_event_refs)
     revision = lookup_first(
@@ -7775,13 +7371,9 @@ def _activity_lifecycle_acceptance_manifest_recorded(
             )
         }
     )
-
-
 def _media_selection_acceptance_manifest_recorded(
     state: ReducerState, event: WorldEvent
 ) -> ReducerState:
-    """Accept a P1 choice only while its source-bound candidate remains current."""
-
     manifest = parse_media_selection_acceptance_manifest(event.payload())
     current_world_revision = len(state.committed_world_event_refs)
     revision = lookup_first(
@@ -7845,8 +7437,6 @@ def _media_selection_acceptance_manifest_recorded(
             )
         }
     )
-
-
 def _interaction_bid_acceptance_manifest_recorded(
     state: ReducerState, event: WorldEvent
 ) -> ReducerState:
@@ -7922,12 +7512,9 @@ def _interaction_bid_acceptance_manifest_recorded(
             )
         }
     )
-
-
 def _media_thread_acceptance_manifest_recorded(
     state: ReducerState, event: WorldEvent
 ) -> ReducerState:
-    """Accept only a compiled delivered-media thread proposal, never generic Thread."""
     manifest = MediaDeliveryThreadAcceptanceManifest.model_validate_json(event.payload_json)
     proposal = next(
         (
@@ -7999,8 +7586,6 @@ def _media_thread_acceptance_manifest_recorded(
             )
         }
     )
-
-
 def _message_payload_stored(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = MessagePayloadStoredPayload.model_validate_json(event.payload_json)
     generic = _expression_plan_manifest(state, payload.acceptance_id)
@@ -8100,8 +7685,6 @@ def _message_payload_stored(state: ReducerState, event: WorldEvent) -> ReducerSt
             )
         }
     )
-
-
 def _expression_payload_descriptor_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = ExpressionPayloadDescriptorRecordedPayload.model_validate_json(event.payload_json)
     generic = _expression_plan_manifest(state, payload.acceptance_id)
@@ -8151,8 +7734,6 @@ def _expression_payload_descriptor_recorded(state: ReducerState, event: WorldEve
             )
         }
     )
-
-
 def _expression_plan_accepted(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = ExpressionPlanAcceptedPayload.model_validate_json(event.payload_json)
     generic = _expression_plan_manifest(state, payload.acceptance_id)
@@ -8232,8 +7813,6 @@ def _expression_plan_accepted(state: ReducerState, event: WorldEvent) -> Reducer
             )
         }
     )
-
-
 def _expression_beat_authorized(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = ExpressionBeatAuthorizedPayload.model_validate_json(event.payload_json)
     generic = _expression_plan_manifest(state, payload.acceptance_id)
@@ -8342,11 +7921,7 @@ def _expression_beat_authorized(state: ReducerState, event: WorldEvent) -> Reduc
             )
         }
     )
-
-
 def _expression_beat_settled(state: ReducerState, event: WorldEvent) -> ReducerState:
-    """Advance the beat head only from its adjacent terminal receipt authority."""
-
     payload = ExpressionBeatSettledPayload.model_validate_json(event.payload_json)
     _require_previous_event(state, "ExecutionReceiptRecorded", payload.receipt_event_ref)
     generic = _expression_plan_manifest(state, payload.acceptance_id)
@@ -8423,11 +7998,7 @@ def _expression_beat_settled(state: ReducerState, event: WorldEvent) -> ReducerS
             )
         }
     )
-
-
 def _expression_plan_completed(state: ReducerState, event: WorldEvent) -> ReducerState:
-    """Close a plan only after every one of its durable beats has settled."""
-
     payload = ExpressionPlanCompletedPayload.model_validate_json(event.payload_json)
     _require_previous_event(state, "ExpressionBeatSettled")
     generic = _expression_plan_manifest(state, payload.acceptance_id)
@@ -8464,7 +8035,6 @@ def _expression_plan_completed(state: ReducerState, event: WorldEvent) -> Reduce
     ):
         raise ValueError("expression plan completion is not bound to settled beat authority")
     plan = state.expression_plans[plan_index]
-
     def beat_allows_completion(beat: ExpressionBeatProjection) -> bool:
         action = next(
             (item for item in state.actions if item.action_id == beat.action_id),
@@ -8483,7 +8053,6 @@ def _expression_plan_completed(state: ReducerState, event: WorldEvent) -> Reduce
             and bool(beat.history)
             and beat.history[-1].terminal_action_state == "delivered"
         )
-
     if (
         plan.state != "authorized"
         or plan.acceptance_id != payload.acceptance_id
@@ -8519,17 +8088,13 @@ def _expression_plan_completed(state: ReducerState, event: WorldEvent) -> Reduce
             )
         }
     )
-
-
 def _expression_plan_terminated(state: ReducerState, event: WorldEvent) -> ReducerState:
     """Conservatively close an expression that cannot become fully delivered.
-
     Every undispatched sibling must already have its own ActionCancelled,
     ExpressionBeatTerminated and BudgetReleased authority.  In-flight siblings
     remain authorized until their independent receipt arrives; the plan head
     is terminal and can never become falsely completed.
     """
-
     payload = ExpressionPlanTerminatedPayload.model_validate_json(event.payload_json)
     plan_index = next(
         (
@@ -8630,11 +8195,7 @@ def _expression_plan_terminated(state: ReducerState, event: WorldEvent) -> Reduc
             ),
         }
     )
-
-
 def _expression_beat_terminated(state: ReducerState, event: WorldEvent) -> ReducerState:
-    """Retire one undispatched beat only after its Action is durably cancelled."""
-
     payload = ExpressionBeatTerminatedPayload.model_validate_json(event.payload_json)
     source = _lookup_committed_event(
         state.committed_world_event_refs, payload.source_event_ref
@@ -8689,8 +8250,6 @@ def _expression_beat_terminated(state: ReducerState, event: WorldEvent) -> Reduc
             )
         }
     )
-
-
 def _minimal_reply_manifest(state: ReducerState, acceptance_id: str) -> MinimalReplyManifestRef:
     manifest = next(
         (item for item in state.minimal_reply_manifests if item.acceptance_id == acceptance_id),
@@ -8699,8 +8258,6 @@ def _minimal_reply_manifest(state: ReducerState, acceptance_id: str) -> MinimalR
     if manifest is None:
         raise ValueError("minimal reply effect has no accepted manifest")
     return manifest
-
-
 def _expression_plan_manifest(
     state: ReducerState, acceptance_id: str
 ) -> ExpressionPlanManifestRef | None:
@@ -8708,8 +8265,6 @@ def _expression_plan_manifest(
         (item for item in state.expression_plan_manifests if item.acceptance_id == acceptance_id),
         None,
     )
-
-
 def _require_previous_event(
     state: ReducerState, event_type: str, event_id: str | None = None
 ) -> None:
@@ -8720,8 +8275,6 @@ def _require_previous_event(
         event_id is not None and previous.event_id != event_id
     ):
         raise ValueError("minimal reply effect predecessor is not exact")
-
-
 def _world_started(state: ReducerState, event: WorldEvent, *, legacy_epoch_fact_binding="genesis") -> ReducerState:
     if state.logical_time is not None:
         raise ValueError("WorldStarted cannot reinitialize logical time")
@@ -8747,8 +8300,6 @@ def _world_started(state: ReducerState, event: WorldEvent, *, legacy_epoch_fact_
         legacy_fact_binding=legacy_epoch_fact_binding,
     )
     return state.model_copy(update={"logical_time": event.logical_time, **hydrated})
-
-
 def _observation_recorded(
     state: ReducerState,
     event: WorldEvent,
@@ -8849,14 +8400,10 @@ def _observation_recorded(
                 if is_message
                 else state.message_observations
             ),
-            # Arrival is retained in Observation.created_at/received_at.  It is
-            # not Clock authority and therefore cannot advance world time.
             "logical_time": state.logical_time or event.logical_time,
             "life_ecology_schedule": schedule,
         }
     )
-
-
 def _response_expectation_assessed(
     state: ReducerState,
     event: WorldEvent,
@@ -8939,8 +8486,6 @@ def _response_expectation_assessed(
             )
         }
     )
-
-
 def _clock_advanced(state: ReducerState, event: WorldEvent) -> ReducerState:
     logical_time_to = event.payload().get("logical_time_to")
     logical_time_from = event.payload().get("logical_time_from")
@@ -8968,15 +8513,9 @@ def _clock_advanced(state: ReducerState, event: WorldEvent) -> ReducerState:
         event=event,
         current_logical_time=state.logical_time,
         computed_world_revision=len(state.committed_world_event_refs) + 1,
-        # Reducer states are fully validated on construction and every append
-        # in between runs these same incremental checks, so re-walking the
-        # whole multi-thousand-entry history on each ClockAdvanced only
-        # repeated already-proven invariants on the reply-critical path.
         prefix_validated=True,
     )
     return state.model_copy(update={"logical_time": target, "clock_transition_history": history})
-
-
 def _operator_observation_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = event.payload()
     observation_id = payload.get("observation_id")
@@ -8998,8 +8537,6 @@ def _operator_observation_recorded(state: ReducerState, event: WorldEvent) -> Re
             )
         }
     )
-
-
 def _action_authorized(state: ReducerState, event: WorldEvent) -> ReducerState:
     action_payload = event.payload().get("action")
     action = Action.model_validate_json(
@@ -9026,9 +8563,6 @@ def _action_authorized(state: ReducerState, event: WorldEvent) -> ReducerState:
     if reservation.state != "reserved":
         raise ValueError("ActionAuthorized budget reservation is not active")
     if is_provider_media_action(action):
-        # A provider-side media action is executable only through the
-        # enforcement grant vertical.  Existing message/media_send Actions do
-        # not enter this branch and retain their legacy compatibility.
         require_provider_media_grant(
             action=action,
             projection=state,
@@ -9062,8 +8596,6 @@ def _action_authorized(state: ReducerState, event: WorldEvent) -> ReducerState:
         repair_event_id = "event:media-v2:MediaRepairAuthorized:" + media_digest(
             {"role": "MediaRepairAuthorized", "stable": _media_repair_stable_from_action(action)}
         )
-        # Repair authorization is an accepted, prior event in the same UoW;
-        # the action never constitutes acceptance by itself.
         if (
             plan is None
             or _lookup_committed_event(state.committed_world_event_refs, repair_event_id) is None
@@ -9223,8 +8755,6 @@ def _action_authorized(state: ReducerState, event: WorldEvent) -> ReducerState:
             "pending_actions": (*state.pending_actions, action),
         }
     )
-
-
 def _photo_candidate_opened(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = PhotoCandidateOpenedPayload.model_validate_json(event.payload_json)
     candidate = payload.candidate
@@ -9252,11 +8782,7 @@ def _photo_candidate_opened(state: ReducerState, event: WorldEvent) -> ReducerSt
             }
         )
     return state.model_copy(update={"photo_candidates": (*state.photo_candidates, candidate)})
-
-
 def _photo_candidate_unrenderable(state: ReducerState, event: WorldEvent) -> ReducerState:
-    """Record a compiler refusal against the same available P1 candidate."""
-
     payload = PhotoCandidateUnrenderablePayload.model_validate_json(event.payload_json)
     candidate = next(
         (item for item in state.photo_candidates if item.candidate_id == payload.candidate_id), None
@@ -9299,11 +8825,7 @@ def _photo_candidate_unrenderable(state: ReducerState, event: WorldEvent) -> Red
             ),
         }
     )
-
-
 def _photo_candidate_expired(state: ReducerState, event: WorldEvent) -> ReducerState:
-    """Close an available candidate after its immutable selection window."""
-
     payload = PhotoCandidateExpiredPayload.model_validate_json(event.payload_json)
     candidate = next(
         (item for item in state.photo_candidates if item.candidate_id == payload.candidate_id), None
@@ -9333,11 +8855,7 @@ def _photo_candidate_expired(state: ReducerState, event: WorldEvent) -> ReducerS
             ),
         }
     )
-
-
 def _image_evidence_declared(state: ReducerState, event: WorldEvent) -> ReducerState:
-    """Validate source lineage; declaration bytes remain in the immutable ledger."""
-
     payload = ImageEvidenceDeclaredPayload.model_validate_json(event.payload_json)
     source = _lookup_committed_event(
         state.committed_world_event_refs, payload.source_event_ref
@@ -9353,11 +8871,7 @@ def _image_evidence_declared(state: ReducerState, event: WorldEvent) -> ReducerS
     ):
         raise ValueError("image evidence declaration source is not current")
     return state
-
-
 def _visual_fact_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
-    """Keep visual content downstream of an immutable, committed life event."""
-
     payload = VisualFactRecordedPayload.model_validate_json(event.payload_json)
     source = _lookup_committed_event(
         state.committed_world_event_refs, payload.source_event_ref
@@ -9373,13 +8887,9 @@ def _visual_fact_recorded(state: ReducerState, event: WorldEvent) -> ReducerStat
     ):
         raise ValueError("visual fact source is not current")
     return state
-
-
 def _recipient_scoped_image_evidence_declared(
     state: ReducerState, event: WorldEvent
 ) -> ReducerState:
-    """Validate P3 private evidence without widening the P0/P2 declaration."""
-
     payload = RecipientScopedImageEvidenceDeclaredPayload.model_validate_json(event.payload_json)
     source = _lookup_committed_event(
         state.committed_world_event_refs, payload.source_event_ref
@@ -9396,8 +8906,6 @@ def _recipient_scoped_image_evidence_declared(
     ):
         raise ValueError("recipient-scoped image evidence declaration source is not current")
     return state
-
-
 def _declared_display_source_is_current(
     state: ReducerState, event: WorldEvent, *, source_event_ref: str,
     source_event_type: str, source_event_payload_hash: str, stamped_at: datetime,
@@ -9415,11 +8923,7 @@ def _declared_display_source_is_current(
         and source.payload_hash == source_event_payload_hash
         and source.event_type in DECLARED_DISPLAY_SOURCE_EVENT_TYPES
     )
-
-
 def _declared_display_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
-    """Accept a character-authored display intent without widening P3 evidence."""
-
     payload = DeclaredDisplayRecordedPayload.model_validate_json(event.payload_json)
     if not _declared_display_source_is_current(
         state,
@@ -9431,11 +8935,7 @@ def _declared_display_recorded(state: ReducerState, event: WorldEvent) -> Reduce
     ):
         raise ValueError("declared display source is not current")
     return state
-
-
 def _declared_display_withdrawn(state: ReducerState, event: WorldEvent) -> ReducerState:
-    """Accept a character-authored retract of a standing display intent."""
-
     payload = DeclaredDisplayWithdrawnPayload.model_validate_json(event.payload_json)
     if not _declared_display_source_is_current(
         state,
@@ -9447,11 +8947,7 @@ def _declared_display_withdrawn(state: ReducerState, event: WorldEvent) -> Reduc
     ):
         raise ValueError("declared display withdrawal source is not current")
     return state
-
-
 def _appearance_state_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
-    """Project a sparse visible state only from a prior committed source."""
-
     payload = AppearanceStateRecordedPayload.model_validate_json(event.payload_json)
     appearance = payload.state
     source = _lookup_committed_event(
@@ -9491,11 +8987,7 @@ def _appearance_state_recorded(state: ReducerState, event: WorldEvent) -> Reduce
         for item in state.appearance_states
     )
     return state.model_copy(update={"appearance_states": (*next_states, appearance)})
-
-
 def _visible_physical_state_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
-    """Project only current-clock, source-bound short-lived physical evidence."""
-
     payload = VisiblePhysicalStateRecordedPayload.model_validate_json(event.payload_json)
     physical = payload.state
     source = _lookup_committed_event(
@@ -9533,15 +9025,11 @@ def _visible_physical_state_recorded(state: ReducerState, event: WorldEvent) -> 
         for item in state.visible_physical_states
     )
     return state.model_copy(update={"visible_physical_states": (*next_states, physical)})
-
-
 def _random_draw_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
     RandomDrawRecordedPayload.model_validate_json(event.payload_json)
     if state.logical_time is None or event.logical_time != state.logical_time:
         raise ValueError("random draw requires authoritative logical time")
     return state
-
-
 def _life_author_decision_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = LifeAuthorDecisionRecordedPayload.model_validate_json(event.payload_json)
     if state.logical_time is None or event.logical_time != state.logical_time:
@@ -9568,8 +9056,6 @@ def _life_author_decision_recorded(state: ReducerState, event: WorldEvent) -> Re
     ):
         raise ValueError("life author decision does not resolve its recorded draw")
     return state
-
-
 def _life_availability_snapshot_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
     logical_time = _require_life_time(state, event)
     payload = LifeAvailabilitySnapshotRecordedPayload.model_validate_json(event.payload_json)
@@ -9604,8 +9090,6 @@ def _life_availability_snapshot_recorded(state: ReducerState, event: WorldEvent)
     ):
         raise ValueError("life availability snapshot NPC is not registered at the bound location")
     return state
-
-
 def _media_selection_attempt_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
     if state.logical_time is None or event.logical_time != state.logical_time:
         raise ValueError("media selection decline requires authoritative logical time")
@@ -9659,11 +9143,7 @@ def _media_selection_attempt_recorded(state: ReducerState, event: WorldEvent) ->
             "media_declined_candidate_revisions": tuple(declined[key] for key in sorted(declined))
         }
     )
-
-
 def _media_selection_proposal_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
-    """Persist a model's P1 candidate choice without granting media effects."""
-
     if state.logical_time is None or event.logical_time != state.logical_time:
         raise ValueError("media selection proposal requires authoritative logical time")
     payload = MediaSelectionProposalRecordedPayload.model_validate_json(event.payload_json)
@@ -9717,8 +9197,6 @@ def _media_selection_proposal_recorded(state: ReducerState, event: WorldEvent) -
             ),
         }
     )
-
-
 def _advance_media_candidate(
     candidates: tuple[PhotoCandidate, ...],
     *,
@@ -9726,21 +9204,10 @@ def _advance_media_candidate(
     expected_status: str,
     next_status: str,
 ) -> tuple[PhotoCandidate, ...]:
-    """Advance one candidate aggregate without inferring an alternate picture.
-
-    The caller has already established the specific ledger event (opportunity,
-    plan, artifact, or delivery) that justifies this transition.  A terminal
-    candidate is never reopened by a retry in another media lane.
-    """
-
     index = next(
         (i for i, item in enumerate(candidates) if item.candidate_id == candidate_id), None
     )
     if index is None:
-        # Pre-P1 snapshots persisted opportunities without a lifecycle
-        # aggregate.  They remain readable for migration/replay, but no live
-        # path can reach this branch because opportunity freezing requires the
-        # candidate above.  Do not manufacture a state record during replay.
         return candidates
     candidate = candidates[index]
     if candidate.status != expected_status:
@@ -9749,8 +9216,6 @@ def _advance_media_candidate(
         update={"entity_revision": candidate.entity_revision + 1, "status": next_status}
     )
     return (*candidates[:index], updated, *candidates[index + 1 :])
-
-
 def _without_media_decline(
     declined: tuple[MediaSelectionCandidateRevision, ...],
     *,
@@ -9762,8 +9227,6 @@ def _without_media_decline(
         if (item.candidate_id, item.entity_revision)
         != (candidate.candidate_id, candidate.entity_revision)
     )
-
-
 def _media_opportunity_frozen(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = MediaOpportunityFrozenPayload.model_validate_json(event.payload_json)
     opportunity = payload.opportunity
@@ -9841,8 +9304,6 @@ def _media_opportunity_frozen(state: ReducerState, event: WorldEvent) -> Reducer
             "media_opportunities": (*state.media_opportunities, opportunity),
         }
     )
-
-
 def _media_plan_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = MediaPlanRecordedPayload.model_validate_json(event.payload_json)
     plan = payload.plan
@@ -9885,8 +9346,6 @@ def _media_plan_recorded(state: ReducerState, event: WorldEvent) -> ReducerState
             "media_plans": (*state.media_plans, plan),
         }
     )
-
-
 def _media_not_renderable_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = MediaNotRenderableRecordedPayload.model_validate_json(event.payload_json)
     action = next((item for item in state.actions if item.action_id == payload.action_id), None)
@@ -9929,8 +9388,6 @@ def _media_not_renderable_recorded(state: ReducerState, event: WorldEvent) -> Re
             ),
         }
     )
-
-
 def _media_render_artifact_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = MediaRenderArtifactRecordedPayload.model_validate_json(event.payload_json)
     artifact = payload.artifact
@@ -9987,8 +9444,6 @@ def _media_render_artifact_recorded(state: ReducerState, event: WorldEvent) -> R
             "media_artifacts": (*state.media_artifacts, artifact),
         }
     )
-
-
 def _media_inspection_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = MediaInspectionRecordedPayload.model_validate_json(event.payload_json)
     inspection = payload.inspection
@@ -10019,13 +9474,8 @@ def _media_inspection_recorded(state: ReducerState, event: WorldEvent) -> Reduce
     ):
         raise ValueError("MediaInspectionRecorded is not bound to one delivered inspection Action")
     return state.model_copy(update={"media_inspections": (*state.media_inspections, inspection)})
-
-
 def _media_repair_stable_from_action(action: Action) -> str:
-    """The authorizer event id has the repair id as its stable component."""
     return action.idempotency_key
-
-
 def _media_repair_authorized(state: ReducerState, event: WorldEvent) -> ReducerState:
     repair = MediaRepairAuthorizedPayload.model_validate_json(event.payload_json).repair
     plan = next((item for item in state.media_plans if item.plan_id == repair.plan_id), None)
@@ -10078,8 +9528,6 @@ def _media_repair_authorized(state: ReducerState, event: WorldEvent) -> ReducerS
             "MediaRepairAuthorized is not one bounded accepted repair of a failed inspection"
         )
     return state
-
-
 def _media_preview_generated(state: ReducerState, event: WorldEvent) -> ReducerState:
     preview = MediaPreviewGeneratedPayload.model_validate_json(event.payload_json).preview
     inspection = next(
@@ -10120,8 +9568,6 @@ def _media_preview_generated(state: ReducerState, event: WorldEvent) -> ReducerS
             "MediaPreviewGenerated may only materialize an inspected preview; it is never delivery"
         )
     return state.model_copy(update={"media_previews": (*state.media_previews, preview)})
-
-
 def _media_preview_failed(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = MediaPreviewFailedPayload.model_validate_json(event.payload_json)
     if payload.plan_id in state.media_failed_plan_ids:
@@ -10142,8 +9588,6 @@ def _media_preview_failed(state: ReducerState, event: WorldEvent) -> ReducerStat
     return state.model_copy(
         update={"media_failed_plan_ids": (*state.media_failed_plan_ids, payload.plan_id)}
     )
-
-
 def _media_automatic_delivery_approved(state: ReducerState, event: WorldEvent) -> ReducerState:
     approval = MediaAutomaticDeliveryApprovedPayload.model_validate_json(
         event.payload_json
@@ -10174,11 +9618,6 @@ def _media_automatic_delivery_approved(state: ReducerState, event: WorldEvent) -
         or inspection is None
         or artifact is None
         or opportunity is None
-        # The delivery approval is issued by the deployment's composed
-        # delivery authority (the world-owned policy actor, or a human
-        # operator), so it must accept the default preview lane as well as a
-        # world-authorized automatic opportunity.  Every other mode (or an
-        # unknown future value) still fails closed.
         or opportunity.delivery_mode not in {"preview", "automatic"}
         or opportunity.family != approval.family
         or (
@@ -10201,8 +9640,6 @@ def _media_automatic_delivery_approved(state: ReducerState, event: WorldEvent) -
     return state.model_copy(
         update={"media_delivery_approvals": (*state.media_delivery_approvals, approval)}
     )
-
-
 def _media_delivery_shared(state: ReducerState, event: WorldEvent) -> ReducerState:
     delivery = MediaDeliverySharedPayload.model_validate_json(event.payload_json).delivery
     action = next((item for item in state.actions if item.action_id == delivery.action_id), None)
@@ -10280,8 +9717,6 @@ def _media_delivery_shared(state: ReducerState, event: WorldEvent) -> ReducerSta
             "media_deliveries": (*state.media_deliveries, delivery),
         }
     )
-
-
 def _interaction_bid_proposal_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = InteractionBidProposalRecordedPayload.model_validate_json(event.payload_json)
     if payload.evaluated_world_revision != len(state.committed_world_event_refs):
@@ -10332,8 +9767,6 @@ def _interaction_bid_proposal_recorded(state: ReducerState, event: WorldEvent) -
             ),
         }
     )
-
-
 def _interaction_bid_opened(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = InteractionBidOpenedPayload.model_validate_json(event.payload_json)
     proposal = next(
@@ -10366,8 +9799,6 @@ def _interaction_bid_opened(state: ReducerState, event: WorldEvent) -> ReducerSt
     ):
         raise ValueError("InteractionBidOpened does not match accepted delivered-media proposal")
     return state.model_copy(update={"interaction_bids": (*state.interaction_bids, bid)})
-
-
 def _media_thread_proposal_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = MediaDeliveryThreadProposalRecordedPayload.model_validate_json(event.payload_json)
     source = _lookup_committed_event(
@@ -10402,8 +9833,6 @@ def _media_thread_proposal_recorded(state: ReducerState, event: WorldEvent) -> R
             )
         }
     )
-
-
 def _media_thread_changed(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = MediaDeliveryThreadChangedPayload.model_validate_json(event.payload_json)
     proposal = next(
@@ -10444,9 +9873,6 @@ def _media_thread_changed(state: ReducerState, event: WorldEvent) -> ReducerStat
         raise ValueError(
             "media delivery thread transition does not match accepted dedicated proposal"
         )
-    # Delivery itself is a committed world-time authority.  Normal production
-    # heads have ``logical_time``; recovery fixtures may only retain the source
-    # event, in which case the immutable event time is the sole fallback.
     logical_time = state.logical_time or event.logical_time
     threads, transitions = reduce_thread(
         state.threads,
@@ -10464,8 +9890,6 @@ def _media_thread_changed(state: ReducerState, event: WorldEvent) -> ReducerStat
             ),
         }
     )
-
-
 def _provider_media_grant_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = ProviderMediaGrantRecordedPayload.model_validate_json(event.payload_json)
     grant = payload.grant
@@ -10477,8 +9901,6 @@ def _provider_media_grant_recorded(state: ReducerState, event: WorldEvent) -> Re
         grant=grant, projection=state, logical_time=event.logical_time
     )
     return state.model_copy(update={"provider_media_grants": (*state.provider_media_grants, grant)})
-
-
 def _budget_reserved(state: ReducerState, event: WorldEvent) -> ReducerState:
     reservation = _model_from_payload(event, "reservation", BudgetReservation)
     if any(item.reservation_id == reservation.reservation_id for item in state.budget_reservations):
@@ -10557,8 +9979,6 @@ def _budget_reserved(state: ReducerState, event: WorldEvent) -> ReducerState:
             "budget_reservations": (*state.budget_reservations, reservation),
         }
     )
-
-
 def _budget_account_configured(state: ReducerState, event: WorldEvent) -> ReducerState:
     account = _model_from_payload(event, "account", BudgetAccount)
     if any(item.account_id == account.account_id for item in state.budget_accounts):
@@ -10566,8 +9986,6 @@ def _budget_account_configured(state: ReducerState, event: WorldEvent) -> Reduce
     if account.reserved != 0 or account.spent != 0 or account.overrun != 0:
         raise ValueError("new budget account must start with zero balances")
     return state.model_copy(update={"budget_accounts": (*state.budget_accounts, account)})
-
-
 def _action_transitioned(
     state: ReducerState, event: WorldEvent, *, target: ActionState
 ) -> ReducerState:
@@ -10581,8 +9999,6 @@ def _action_transitioned(
                 transitioned = transitioned.model_copy(update={"dispatch_pending": None})
             return _replace_action(state, index=index, action=transitioned)
     raise ValueError(f"action {action_id!r} does not exist")
-
-
 def _action_claimed(state: ReducerState, event: WorldEvent) -> ReducerState:
     action_id = _required_action_id(event)
     if "claim_lease" not in event.payload():
@@ -10597,8 +10013,6 @@ def _action_claimed(state: ReducerState, event: WorldEvent) -> ReducerState:
         transitioned = transitioned.model_copy(update={"claim_lease": lease})
         return _replace_action(state, index=index, action=transitioned)
     raise ValueError(f"action {action_id!r} does not exist")
-
-
 def _action_reclaimed(state: ReducerState, event: WorldEvent) -> ReducerState:
     action_id = _required_action_id(event)
     if "claim_lease" not in event.payload():
@@ -10621,8 +10035,6 @@ def _action_reclaimed(state: ReducerState, event: WorldEvent) -> ReducerState:
             action=existing.model_copy(update={"claim_lease": lease}),
         )
     raise ValueError(f"action {action_id!r} does not exist")
-
-
 def _action_dispatch_started(state: ReducerState, event: WorldEvent) -> ReducerState:
     action_id = _required_action_id(event)
     payload = event.payload()
@@ -10656,8 +10068,6 @@ def _action_dispatch_started(state: ReducerState, event: WorldEvent) -> ReducerS
         transitioned = transition_action(existing, "dispatch_started")
         return _replace_action(state, index=index, action=transitioned)
     raise ValueError(f"action {action_id!r} does not exist")
-
-
 def _action_dispatch_pending(state: ReducerState, event: WorldEvent) -> ReducerState:
     pending = _model_from_payload(event, "pending", DispatchPending)
     for index, existing in enumerate(state.actions):
@@ -10673,15 +10083,11 @@ def _action_dispatch_pending(state: ReducerState, event: WorldEvent) -> ReducerS
             action=existing.model_copy(update={"dispatch_pending": pending}),
         )
     raise ValueError(f"action {pending.action_id!r} does not exist")
-
-
 def _required_action_id(event: WorldEvent) -> str:
     action_id = event.payload().get("action_id")
     if not isinstance(action_id, str) or not action_id:
         raise ValueError(f"{event.event_type} requires action_id")
     return action_id
-
-
 def _replace_action(state: ReducerState, *, index: int, action: Action) -> ReducerState:
     actions = (
         *state.actions[:index],
@@ -10697,15 +10103,11 @@ def _replace_action(state: ReducerState, *, index: int, action: Action) -> Reduc
             "pending_actions": pending,
         }
     )
-
-
 def _model_from_payload(event: WorldEvent, key: str, model_type: type[Any]) -> Any:
     value = event.payload().get(key)
     return model_type.model_validate_json(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     )
-
-
 def _external_observation_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
     result = _model_from_payload(event, "result", ExternalObservation)
     if any(item.result_id == result.result_id for item in state.pending_external_observations):
@@ -10718,8 +10120,6 @@ def _external_observation_recorded(state: ReducerState, event: WorldEvent) -> Re
             )
         }
     )
-
-
 def _external_observation_processed(state: ReducerState, event: WorldEvent) -> ReducerState:
     result_id = event.payload().get("result_id")
     if not isinstance(result_id, str) or not result_id:
@@ -10730,15 +10130,11 @@ def _external_observation_processed(state: ReducerState, event: WorldEvent) -> R
     if len(remaining) == len(state.pending_external_observations):
         raise ValueError(f"external result {result_id!r} is not pending")
     return state.model_copy(update={"pending_external_observations": remaining})
-
-
 def _execution_receipt_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
     receipt = _model_from_payload(event, "receipt", ExecutionReceipt)
     if any(item.receipt_id == receipt.receipt_id for item in state.execution_receipts):
         raise ValueError(f"execution receipt {receipt.receipt_id!r} already exists")
     return state.model_copy(update={"execution_receipts": (*state.execution_receipts, receipt)})
-
-
 def _tool_request_accepted(state: ReducerState, event: WorldEvent) -> ReducerState:
     request = ToolRequestAcceptedPayload.model_validate_json(event.payload_json).request
     source = _lookup_committed_event(
@@ -10755,8 +10151,6 @@ def _tool_request_accepted(state: ReducerState, event: WorldEvent) -> ReducerSta
     return state.model_copy(
         update={"read_only_tool_requests": (*state.read_only_tool_requests, request)}
     )
-
-
 def _tool_result_accepted(state: ReducerState, event: WorldEvent) -> ReducerState:
     result = ToolResultAcceptedPayload.model_validate_json(event.payload_json).result
     request = next(
@@ -10790,8 +10184,6 @@ def _tool_result_accepted(state: ReducerState, event: WorldEvent) -> ReducerStat
     ):
         raise ValueError("tool result is not bound to its delivered Action receipt")
     return state.model_copy(update={"tool_results": (*state.tool_results, result)})
-
-
 def _perception_request_accepted(state: ReducerState, event: WorldEvent) -> ReducerState:
     request = PerceptionRequestAcceptedPayload.model_validate_json(event.payload_json).request
     source = _lookup_committed_event(
@@ -10806,8 +10198,6 @@ def _perception_request_accepted(state: ReducerState, event: WorldEvent) -> Redu
     ):
         raise ValueError("perception request is not bound to committed source authority")
     return state.model_copy(update={"perception_requests": (*state.perception_requests, request)})
-
-
 def _perception_result_accepted(state: ReducerState, event: WorldEvent) -> ReducerState:
     result = PerceptionResultAcceptedPayload.model_validate_json(event.payload_json).result
     request = next(
@@ -10842,8 +10232,6 @@ def _perception_result_accepted(state: ReducerState, event: WorldEvent) -> Reduc
     ):
         raise ValueError("perception result is not bound to its delivered Action receipt")
     return state.model_copy(update={"perception_results": (*state.perception_results, result)})
-
-
 def _external_signal_snapshot_adopted(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = ExternalSignalSnapshotAdoptedPayload.model_validate_json(event.payload_json)
     manifest = next(
@@ -10904,8 +10292,6 @@ def _external_signal_snapshot_adopted(state: ReducerState, event: WorldEvent) ->
             )
         }
     )
-
-
 def _external_perception_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = ExternalPerceptionRecordedPayload.model_validate_json(event.payload_json)
     manifest = next(
@@ -10974,8 +10360,6 @@ def _external_perception_recorded(state: ReducerState, event: WorldEvent) -> Red
     return state.model_copy(
         update={"external_perceptions": (*state.external_perceptions, projected)}
     )
-
-
 def _budget_settlement_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
     settlement = _model_from_payload(event, "settlement", BudgetSettlement)
     if any(item.settlement_id == settlement.settlement_id for item in state.budget_settlements):
@@ -11042,8 +10426,6 @@ def _budget_settlement_recorded(state: ReducerState, event: WorldEvent) -> Reduc
             "budget_settlements": (*state.budget_settlements, settlement),
         }
     )
-
-
 def _reconciliation_required(state: ReducerState, event: WorldEvent) -> ReducerState:
     reconciliation = _model_from_payload(event, "reconciliation", ActionReconciliation)
     if any(
@@ -11051,8 +10433,6 @@ def _reconciliation_required(state: ReducerState, event: WorldEvent) -> ReducerS
     ):
         raise ValueError(f"reconciliation {reconciliation.result_id!r} already exists")
     return state.model_copy(update={"reconciliations": (*state.reconciliations, reconciliation)})
-
-
 def _trigger_process_completed(state: ReducerState, event: WorldEvent) -> ReducerState:
     trigger_id = event.payload().get("trigger_id")
     if not isinstance(trigger_id, str) or not trigger_id:
@@ -11271,8 +10651,6 @@ def _trigger_process_completed(state: ReducerState, event: WorldEvent) -> Reduce
             item for item in state.interaction_fact_decisions if item.trigger_id != trigger_id
         )
     return state.model_copy(update=updates)
-
-
 def _interaction_fact_technical_failure_recorded(
     state: ReducerState, event: WorldEvent
 ) -> ReducerState:
@@ -11300,25 +10678,15 @@ def _interaction_fact_technical_failure_recorded(
     if payload.next_retry_at != payload.failed_at + timedelta(seconds=expected_delay):
         raise ValueError("interaction fact technical failure retry delay is invalid")
     return state
-
-
 def _chat_life_plan_consideration_recorded(state, event):
     from .chat_life_plan_consideration import reduce_consideration
-
     return reduce_consideration(state, event)
-
-
 def _character_life_response_recorded(state, event):
     from .character_life_response_runtime import reduce_character_life_response
-
     return reduce_character_life_response(state, event)
-
-
 def _chat_life_intent_acceptance_failed(state, event):
     from .chat_life_intent_retry import reduce_acceptance_failure
     return reduce_acceptance_failure(state, event)
-
-
 def _contextual_life_technical_failure_recorded(
     state: ReducerState, event: WorldEvent
 ) -> ReducerState:
@@ -11330,7 +10698,6 @@ def _contextual_life_technical_failure_recorded(
         or payload.evaluated_world_revision != len(state.committed_world_event_refs)
     ):
         raise ValueError("contextual life failure must bind the current World cursor")
-
     prior = next(
         (
             item
@@ -11348,7 +10715,6 @@ def _contextual_life_technical_failure_recorded(
         or payload.next_retry_at != payload.failed_at + timedelta(seconds=expected_delay)
     ):
         raise ValueError("contextual life retry ordinal or delay is invalid")
-
     if payload.lane == "formation":
         source = next(
             (
@@ -11412,7 +10778,6 @@ def _contextual_life_technical_failure_recorded(
             source_hash = None
     if source_hash != payload.source_payload_hash:
         raise ValueError("contextual life failure source is not active authority")
-
     retry = ContextualLifeRetryProjection(
         lane=payload.lane,
         source_event_ref=payload.source_event_ref,
@@ -11430,8 +10795,6 @@ def _contextual_life_technical_failure_recorded(
         if (item.lane, item.source_event_ref) != (payload.lane, payload.source_event_ref)
     )
     return state.model_copy(update={"contextual_life_retries": (*retained, retry)})
-
-
 def _contextual_life_source_disposition_recorded(
     state: ReducerState, event: WorldEvent
 ) -> ReducerState:
@@ -11454,8 +10817,6 @@ def _contextual_life_source_disposition_recorded(
     ):
         raise ValueError("contextual life source disposition is not source-bound")
     return state
-
-
 def _interaction_fact_decision_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = InteractionFactDecisionRecordedPayload.model_validate_json(event.payload_json)
     process = _find_trigger_process(state.trigger_processes, payload.trigger_id)
@@ -11538,9 +10899,6 @@ def _interaction_fact_decision_recorded(state: ReducerState, event: WorldEvent) 
                 committed_world_event_refs=state.committed_world_event_refs,
                 message_observations=state.message_observations,
             )
-    # This is immutable external-result audit, not Fact authority.  Keeping a
-    # compact replay index lets a coalesced batch resume its remaining exact
-    # source decisions after an earlier member changes Fact authority.
     return state.model_copy(
         update={
             "interaction_fact_decisions": (
@@ -11549,8 +10907,6 @@ def _interaction_fact_decision_recorded(state: ReducerState, event: WorldEvent) 
             )
         }
     )
-
-
 def _fact_memory_decision_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = FactMemoryDecisionRecordedPayload.model_validate_json(event.payload_json)
     process = _find_trigger_process(state.trigger_processes, payload.trigger_id)
@@ -11592,12 +10948,7 @@ def _fact_memory_decision_recorded(state: ReducerState, event: WorldEvent) -> Re
         raise ValueError("Fact-memory decision does not bind the active attempt and Fact authority")
     if payload.decision_kind == "retain":
         FactMemoryRetentionDraft.model_validate_json(payload.decision_json)
-    # This external result is audit-only. Memory acceptance remains a
-    # separate typed authority transition and crash recovery rejoins these
-    # immutable bytes.
     return state
-
-
 def _experience_memory_decision_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = ExperienceMemoryDecisionRecordedPayload.model_validate_json(event.payload_json)
     experience = next(
@@ -11637,8 +10988,6 @@ def _experience_memory_decision_recorded(state: ReducerState, event: WorldEvent)
     if payload.decision_kind == "retain":
         FactMemoryRetentionDraft.model_validate_json(payload.decision_json)
     return state
-
-
 def _trigger_process_reclaimed(state: ReducerState, event: WorldEvent) -> ReducerState:
     replacement = _model_from_payload(event, "process", TriggerProcess)
     process_index = _find_trigger_process_index(
@@ -11666,7 +11015,6 @@ def _trigger_process_reclaimed(state: ReducerState, event: WorldEvent) -> Reduce
             expression_episode_attempt_id,
             expression_episode_retry_reclaim_is_authorized,
         )
-
         expected_attempt_id = expression_episode_attempt_id(
             trigger_id=existing.trigger_id,
             attempt_ordinal=len(existing.attempt_ids) + 1,
@@ -11707,8 +11055,6 @@ def _trigger_process_reclaimed(state: ReducerState, event: WorldEvent) -> Reduce
             )
         }
     )
-
-
 def _expression_repin_reserved(
     state: ReducerState,
     event: WorldEvent,
@@ -11757,7 +11103,6 @@ def _expression_repin_reserved(
     from .expression_episode_lifecycle import (
         expression_episode_repin_reservation_id,
     )
-
     if reservation_id != expression_episode_repin_reservation_id(
         trigger_id=existing.trigger_id,
         attempt_id=existing.claim_lease.attempt_id,
@@ -11772,8 +11117,6 @@ def _expression_repin_reserved(
             )
         }
     )
-
-
 def _trigger_process_claimed(state: ReducerState, event: WorldEvent) -> ReducerState:
     process = _model_from_payload(event, "process", TriggerProcess)
     if process.state != "claimed":
@@ -11855,8 +11198,6 @@ def _trigger_process_claimed(state: ReducerState, event: WorldEvent) -> ReducerS
             )
         }
     )
-
-
 def _trigger_process_opened(state: ReducerState, event: WorldEvent) -> ReducerState:
     process = _model_from_payload(event, "process", TriggerProcess)
     if process.state != "open":
@@ -11896,7 +11237,6 @@ def _trigger_process_opened(state: ReducerState, event: WorldEvent) -> ReducerSt
         ):
             raise ValueError("media request requires an exact accepted expression plan")
         from .media_request_runtime import media_request_trigger_id
-
         if (
             process.trigger_id
             != media_request_trigger_id(
@@ -11952,7 +11292,6 @@ def _trigger_process_opened(state: ReducerState, event: WorldEvent) -> ReducerSt
         ):
             raise ValueError("expression episode requires an observed message")
         from .expression_episode_lifecycle import expression_episode_trigger_id
-
         if (
             process.trigger_id
             != expression_episode_trigger_id(event.world_id, process.source_evidence_ref)
@@ -12083,7 +11422,6 @@ def _trigger_process_opened(state: ReducerState, event: WorldEvent) -> ReducerSt
             relationship_continuity_trigger_id,
             relationship_deliberation_trigger_id,
         )
-
         if source is None:
             raise ValueError("relationship trigger requires a committed source event")
         if source.event_type == "AppraisalAccepted":
@@ -12105,7 +11443,6 @@ def _trigger_process_opened(state: ReducerState, event: WorldEvent) -> ReducerSt
             state.committed_world_event_refs, process.source_evidence_ref
         )
         from .relationship_adjustment_trigger import relationship_adjustment_trigger_id
-
         if (
             source is None
             or source.event_type != "RelationshipSignalAccepted"
@@ -12133,7 +11470,6 @@ def _trigger_process_opened(state: ReducerState, event: WorldEvent) -> ReducerSt
         if observation is None:
             raise ValueError("outcome trigger source observation is unavailable")
         from .outcome_trigger import outcome_deliberation_trigger_id
-
         if (
             process.trigger_id
             != outcome_deliberation_trigger_id(
@@ -12212,7 +11548,6 @@ def _trigger_process_opened(state: ReducerState, event: WorldEvent) -> ReducerSt
         if delivery is None:
             raise ValueError("media delivery interaction trigger source delivery is unavailable")
         from .media_delivery_interaction import media_delivery_interaction_trigger_id
-
         if (
             process.trigger_id
             != media_delivery_interaction_trigger_id(
@@ -12248,7 +11583,6 @@ def _trigger_process_opened(state: ReducerState, event: WorldEvent) -> ReducerSt
         ):
             raise ValueError("expression reconsideration trigger ref is invalid")
         from .expression_reconsideration import expression_reconsideration_trigger_id
-
         plan = next((item for item in state.expression_plans if item.plan_id == plan_id), None)
         beat = next((item for item in state.expression_beats if item.beat_id == beat_id), None)
         action = next(
@@ -12308,18 +11642,12 @@ def _trigger_process_opened(state: ReducerState, event: WorldEvent) -> ReducerSt
             )
         }
     )
-
-
 def _life_payload(event: WorldEvent, model_type):
     return model_type.model_validate_json(event.payload_json)
-
-
 def _validated_life_payload(state: ReducerState, event: WorldEvent, model_type):
     payload = _life_payload(event, model_type)
     _validate_evidence_authority(state, payload.evidence_refs, require_all=True)
     return payload
-
-
 def _canonical_model_hash(value: FrozenModel) -> str:
     encoded = json.dumps(
         value.model_dump(mode="json"),
@@ -12328,16 +11656,12 @@ def _canonical_model_hash(value: FrozenModel) -> str:
         separators=(",", ":"),
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
-
-
 def _validate_evidence_authority(
     state: ReducerState,
     evidence_refs: tuple[EvidenceRef, ...],
     *,
     require_all: bool = False,
 ) -> None:
-    """Resolve evidence against authoritative reducer state; fail closed."""
-
     for evidence in evidence_refs:
         kind = evidence.evidence_type
         if not require_all and kind not in {
@@ -12525,16 +11849,12 @@ def _validate_evidence_authority(
                 raise ValueError("operator evidence hash does not match authority")
             continue
         raise ValueError(f"{kind} evidence has no installed authority resolver")
-
-
 def _require_life_time(state: ReducerState, event: WorldEvent) -> datetime:
     if state.logical_time is None:
         raise ValueError("lived-world mutation requires authoritative logical time")
     if event.logical_time != state.logical_time:
         raise ValueError("lived-world event must be pinned to current logical time")
     return state.logical_time
-
-
 def _npc_registered(state: ReducerState, event: WorldEvent) -> ReducerState:
     _require_life_time(state, event)
     payload = _validated_life_payload(state, event, NpcRegisteredPayload)
@@ -12623,8 +11943,6 @@ def _npc_registered(state: ReducerState, event: WorldEvent) -> ReducerState:
             "pending_biographical_settlements": pending,
         }
     )
-
-
 def _npc_status_changed(state: ReducerState, event: WorldEvent) -> ReducerState:
     _require_life_time(state, event)
     payload = _validated_life_payload(state, event, NpcStatusChangedPayload)
@@ -12641,8 +11959,6 @@ def _npc_status_changed(state: ReducerState, event: WorldEvent) -> ReducerState:
         and payload.npc_before.effect_descriptor_hash == current.effect_descriptor_hash
         and payload.npc_before.accepted_event_ref == current.accepted_event_ref
     ):
-        # Pre-.51 status events could not serialize the derived promotion edge.
-        # Carry forward the exact current edge; never infer a different merge.
         payload = payload.model_copy(
             update={
                 "npc_before": payload.npc_before.model_copy(
@@ -12670,8 +11986,6 @@ def _npc_status_changed(state: ReducerState, event: WorldEvent) -> ReducerState:
             }
         )
     return state.model_copy(update={"npcs": transition_npc_status(state.npcs, payload)})
-
-
 def _npc_state_changed(state: ReducerState, event: WorldEvent) -> ReducerState:
     _require_life_time(state, event)
     payload = _validated_life_payload(state, event, NpcStateChangedPayload)
@@ -12685,8 +11999,6 @@ def _npc_state_changed(state: ReducerState, event: WorldEvent) -> ReducerState:
     if event.actor != f"npc:{payload.npc_after.npc_id}":
         raise ValueError("NPC subjective state must be authored by that NPC actor")
     return state.model_copy(update={"npcs": transition_npc_state(state.npcs, payload)})
-
-
 def _life_arc_changed(state: ReducerState, event: WorldEvent) -> ReducerState:
     logical_time = _require_life_time(state, event)
     payload = _validated_life_payload(state, event, LifeArcChangedPayload)
@@ -12782,11 +12094,6 @@ def _life_arc_changed(state: ReducerState, event: WorldEvent) -> ReducerState:
             )
         ):
             raise ValueError("Life Arc start requires its settled WorldOccurrence as evidence")
-    # ``accepted_event_ref`` is reducer-owned authority, not an assertion made
-    # by the event payload. Older LifeArcChanged bytes therefore remain valid:
-    # replay derives the binding from the immutable event currently being
-    # accepted. For a legacy terminal payload, restore the prior derived
-    # binding on its before-image before the normal CAS comparison.
     arc_before = payload.arc_before
     if arc_before is not None and arc_before.accepted_event_ref is None:
         projected_before = next(
@@ -12833,8 +12140,6 @@ def _life_arc_changed(state: ReducerState, event: WorldEvent) -> ReducerState:
             "pending_biographical_settlements": pending,
         }
     )
-
-
 def _biographical_timeline_configured(state: ReducerState, event: WorldEvent) -> ReducerState:
     BiographicalTimelineConfiguredPayload.model_validate_json(event.payload_json)
     if (
@@ -12848,8 +12153,6 @@ def _biographical_timeline_configured(state: ReducerState, event: WorldEvent) ->
     ):
         raise ValueError("biographical timeline authority is immutable")
     return state
-
-
 def _validate_character_authored_aspiration_effect(
     state: ReducerState,
     event: WorldEvent,
@@ -12864,8 +12167,6 @@ def _validate_character_authored_aspiration_effect(
     tension_source_refs: tuple[str, ...] = (),
     reason_summary: str | None = None,
 ) -> None:
-    """Prove a new subjective effect descends from one audited InnerTurn."""
-
     audit = (
         lookup_first(
             state.proposal_audits,
@@ -12929,8 +12230,6 @@ def _validate_character_authored_aspiration_effect(
         raise ValueError("aspiration abandonment changed the character-authored reason")
     elif operation == "reinforce" and transition.aspiration_id != target_id:
         raise ValueError("aspiration reinforcement changed its character-authored target")
-
-
 def _aspiration_planted(state: ReducerState, event: WorldEvent) -> ReducerState:
     logical_time = _require_life_time(state, event)
     payload = _validated_life_payload(state, event, AspirationPlantedPayload)
@@ -12957,8 +12256,6 @@ def _aspiration_planted(state: ReducerState, event: WorldEvent) -> ReducerState:
             )
         }
     )
-
-
 def _aspiration_reinforced(state: ReducerState, event: WorldEvent) -> ReducerState:
     logical_time = _require_life_time(state, event)
     payload = _validated_life_payload(state, event, AspirationReinforcedPayload)
@@ -12986,8 +12283,6 @@ def _aspiration_reinforced(state: ReducerState, event: WorldEvent) -> ReducerSta
             )
         }
     )
-
-
 def _aspiration_revised(state: ReducerState, event: WorldEvent) -> ReducerState:
     logical_time = _require_life_time(state, event)
     payload = _validated_life_payload(state, event, AspirationRevisedPayload)
@@ -13013,8 +12308,6 @@ def _aspiration_revised(state: ReducerState, event: WorldEvent) -> ReducerState:
             )
         }
     )
-
-
 def _aspiration_abandoned(state: ReducerState, event: WorldEvent) -> ReducerState:
     logical_time = _require_life_time(state, event)
     payload = _validated_life_payload(state, event, AspirationAbandonedPayload)
@@ -13037,8 +12330,6 @@ def _aspiration_abandoned(state: ReducerState, event: WorldEvent) -> ReducerStat
             )
         }
     )
-
-
 def _aspiration_faded(state: ReducerState, event: WorldEvent) -> ReducerState:
     logical_time = _require_life_time(state, event)
     payload = _validated_life_payload(state, event, AspirationFadedPayload)
@@ -13047,8 +12338,6 @@ def _aspiration_faded(state: ReducerState, event: WorldEvent) -> ReducerState:
             "aspirations": fade_aspiration(state.aspirations, payload, logical_time=logical_time)
         }
     )
-
-
 def _aspiration_crystallized(state: ReducerState, event: WorldEvent) -> ReducerState:
     logical_time = _require_life_time(state, event)
     payload = _validated_life_payload(state, event, AspirationCrystallizedPayload)
@@ -13059,8 +12348,6 @@ def _aspiration_crystallized(state: ReducerState, event: WorldEvent) -> ReducerS
             )
         }
     )
-
-
 def _activity_planned(
     state: ReducerState,
     event: WorldEvent,
@@ -13091,8 +12378,6 @@ def _activity_planned(
             )
         }
     )
-
-
 def _world_plan_response_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
     from .world_life_intent_contract import WorldPlanResponseRecordedPayload
     from .world_plan_management import validate_receipt
@@ -13101,8 +12386,6 @@ def _world_plan_response_recorded(state: ReducerState, event: WorldEvent) -> Red
     validate_receipt(state=state, event=event, payload=payload)
     return state.model_copy(update={'pending_plan_responses':tuple(
         item for item in state.pending_plan_responses if item != (payload.plan_id, payload.proposal_id))})
-
-
 def _activity_transitioned(
     state: ReducerState,
     event: WorldEvent,
@@ -13135,18 +12418,9 @@ def _activity_transitioned(
             )
         }
     )
-
-
 def _validate_activity_lifecycle_effect(
     state: ReducerState, event: WorldEvent, payload: ActivityTransitionPayload
 ) -> None:
-    """Require an adjacent accepted manifest for scheduler-originated effects.
-
-    The legacy Activity transition vocabulary remains readable for migration
-    and explicit host operations.  An effect carrying lifecycle acceptance
-    coordinates, however, cannot bypass the proposal → acceptance batch.
-    """
-
     if payload.activity_lifecycle_proposal_id is None:
         return
     if not state.committed_world_event_refs:
@@ -13157,11 +12431,6 @@ def _validate_activity_lifecycle_effect(
         or event.causation_id != acceptance_ref.event_id
     ):
         raise ValueError("activity lifecycle effect requires adjacent acceptance")
-    # The acceptance handler has already parsed, self-hash-verified, and
-    # retained a generic decision reference.  Rehydrate the immutable event
-    # bytes here so a different accepted-manifest family cannot authorize it.
-    # Reducers receive no ledger read capability, hence the version and the
-    # retained decision jointly provide the replay-local proof.
     decision = lookup_first(
         state.acceptance_decisions,
         "proposal_id",
@@ -13185,40 +12454,24 @@ def _validate_activity_lifecycle_effect(
         or payload.reason_ref != proposal_revision.proposal_event_ref
     ):
         raise ValueError("activity lifecycle effect does not bind accepted proposal")
-
-
 @dataclass(frozen=True)
 class _ActivityCatalogState:
-    """Read the existing catalog directly from reducer-validated state.
-
-    Rebuilding a complete LedgerProjection here recursively revalidates every
-    unrelated audit for every historical activity proposal. Final projections
-    still receive their full validation. Legacy catalog hashes use the exact
-    same semantic hash, computed only when that frozen contract reads it.
-    """
-
     state: ReducerState
     world_id: str
     world_revision: int
     deliberation_revision: int
     ledger_sequence: int
-
     def __getattr__(self, name):
         return getattr(self.state, name)
-
     @property
     def semantic_hash(self):
         return semantic_hash(world_id=self.world_id, world_revision=self.world_revision, state=self.state)
-
-
 def _activity_lifecycle_proposal_recorded(
     state: ReducerState,
     event: WorldEvent,
     *,
     allow_legacy_opening: bool = False,
 ) -> ReducerState:
-    """Validate scheduler proposal authority without changing World facts."""
-
     _require_life_time(state, event)
     payload = _validated_life_payload(state, event, ActivityLifecycleProposalRecordedPayload)
     if payload.evaluated_world_revision != len(state.committed_world_event_refs):
@@ -13338,8 +12591,6 @@ def _activity_lifecycle_proposal_recorded(
             ),
         }
     )
-
-
 def _world_occurrence_committed(state: ReducerState, event: WorldEvent) -> ReducerState:
     _require_life_time(state, event)
     payload = _validated_life_payload(state, event, WorldOccurrenceCommittedPayload)
@@ -13353,8 +12604,6 @@ def _world_occurrence_committed(state: ReducerState, event: WorldEvent) -> Reduc
             )
         }
     )
-
-
 def _world_occurrence_activated(state: ReducerState, event: WorldEvent) -> ReducerState:
     _require_life_time(state, event)
     payload = _validated_life_payload(state, event, WorldOccurrenceActivatedPayload)
@@ -13366,8 +12615,6 @@ def _world_occurrence_activated(state: ReducerState, event: WorldEvent) -> Reduc
     return state.model_copy(
         update={"world_occurrences": activate_occurrence(state.world_occurrences, payload)}
     )
-
-
 def _outcome_observation_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = _validated_life_payload(state, event, OutcomeObservationRecordedPayload)
     occurrences, observations = record_outcome_observation(
@@ -13383,8 +12630,6 @@ def _outcome_observation_recorded(state: ReducerState, event: WorldEvent) -> Red
             "outcome_observations": observations,
         }
     )
-
-
 def _world_occurrence_settled(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = _validated_life_payload(state, event, WorldOccurrenceSettledPayload)
     if payload.execution_source_ref is not None:
@@ -13494,10 +12739,6 @@ def _world_occurrence_settled(state: ReducerState, event: WorldEvent) -> Reducer
                 raise ValueError(
                     "one biographical coordinate cannot be replaced under a new identity"
                 )
-            # Concurrent occurrences can freeze candidates while this
-            # namespace is still empty. The first successful settlement owns
-            # its identity; later settlements inherit only that identity and
-            # retain their own exact candidate value and provenance.
             direction = BiographicalCoordinateReplacement.create(
                 coordinate_ref=overlapping[0].coordinate_ref,
                 summary=direction.summary,
@@ -13588,13 +12829,9 @@ def _world_occurrence_settled(state: ReducerState, event: WorldEvent) -> Reducer
             "pending_biographical_settlements": pending,
         }
     )
-
-
 def _normalized_outcome_weights(
     candidates,
 ) -> tuple[tuple[str, int], ...]:
-    """Independently reconstruct RandomAuthority's one-million weight vector."""
-
     refs = tuple(sorted(item.candidate_result_ref for item in candidates))
     weights = {item.candidate_result_ref: item.relative_plausibility_weight for item in candidates}
     total = sum(weights.values())
@@ -13608,8 +12845,6 @@ def _normalized_outcome_weights(
     for ref in order[:remaining]:
         floor[ref] += 1
     return tuple((ref, floor[ref]) for ref in refs)
-
-
 def _outcome_proposal_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
     _require_life_time(state, event)
     payload = _validated_life_payload(state, event, OutcomeProposalRecordedPayload)
@@ -13824,8 +13059,6 @@ def _outcome_proposal_recorded(state: ReducerState, event: WorldEvent) -> Reduce
             ),
         }
     )
-
-
 def _validate_experience_policy_and_response(state, event, payload) -> None:
     from .character_life_experience_contract import (
         CHARACTER_LIFE_EXPERIENCE_POLICY_REFS,
@@ -13836,7 +13069,6 @@ def _validate_experience_policy_and_response(state, event, payload) -> None:
         validate_character_life_experience_binding,
     )
     from .schemas import ExperienceWorldLifeResponseBinding
-
     binding = payload.experience.values.source_bindings[0]
     if not isinstance(binding, ExperienceWorldLifeResponseBinding):
         if payload.policy_refs != INSTALLED_EXPERIENCE_POLICY_REFS:
@@ -13852,8 +13084,6 @@ def _validate_experience_policy_and_response(state, event, payload) -> None:
     summary = derive_character_life_experience_summary(binding).canonical_json()
     if hashlib.sha256(summary.encode()).hexdigest() != payload.experience.values.summary_payload_hash:
         raise ValueError("paired experience summary hash differs from its two authors")
-
-
 def _experience_committed(state: ReducerState, event: WorldEvent) -> ReducerState:
     logical_time = _require_life_time(state, event)
     payload = ExperienceCommittedPayload.model_validate_json(event.payload_json)
@@ -13903,8 +13133,6 @@ def _experience_committed(state: ReducerState, event: WorldEvent) -> ReducerStat
             ),
         }
     )
-
-
 _LIFE_CONTENT_PRIVACY_RANK = {
     "public": 0,
     "shareable": 1,
@@ -13912,11 +13140,7 @@ _LIFE_CONTENT_PRIVACY_RANK = {
     "private": 3,
     "withhold": 4,
 }
-
-
 def _life_content_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
-    """Expose sidecar bytes only after proving their exact life authority."""
-
     _require_life_time(state, event)
     payload = LifeContentRecordedPayload.model_validate_json(event.payload_json)
     if (
@@ -13944,7 +13168,6 @@ def _life_content_recorded(state: ReducerState, event: WorldEvent) -> ReducerSta
         or source_event.payload_hash != payload.source_payload_hash
     ):
         raise ValueError("life content descriptor source authority is unavailable")
-
     source_privacy: str
     if payload.source_kind == "occurrence_settlement":
         if (
@@ -14038,7 +13261,6 @@ def _life_content_recorded(state: ReducerState, event: WorldEvent) -> ReducerSta
         ):
             raise ValueError("NPC content descriptor does not match current state")
         source_privacy = npc.privacy_class
-
     if (
         _LIFE_CONTENT_PRIVACY_RANK[payload.privacy_class]
         < _LIFE_CONTENT_PRIVACY_RANK[source_privacy]
@@ -14059,13 +13281,9 @@ def _life_content_recorded(state: ReducerState, event: WorldEvent) -> ReducerSta
             )
         }
     )
-
-
 def _life_content_user_channel_authority_limited(
     state: ReducerState, event: WorldEvent
 ) -> ReducerState:
-    """Record a compensating limit without rewriting the original sidecar."""
-
     _require_life_time(state, event)
     payload = LifeContentUserChannelAuthorityLimitedPayload.model_validate_json(
         event.payload_json
@@ -14082,15 +13300,11 @@ def _life_content_user_channel_authority_limited(
     if payload.inspected_media_delivery_action_count != len(media_delivery_actions):
         raise ValueError("inspected media delivery action count does not match projection")
     return state
-
-
 def _legacy_experience_committed(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = LegacyExperienceCommittedPayload.model_validate_json(event.payload_json)
     return state.model_copy(
         update={"experiences": commit_legacy_experience(state.experiences, payload)}
     )
-
-
 def _memory_candidate_changed(state: ReducerState, event: WorldEvent) -> ReducerState:
     logical_time = _require_life_time(state, event)
     payload = MemoryCandidateChangedPayload.model_validate_json(event.payload_json)
@@ -14124,8 +13338,6 @@ def _memory_candidate_changed(state: ReducerState, event: WorldEvent) -> Reducer
             ),
         }
     )
-
-
 def _character_core_changed(state: ReducerState, event: WorldEvent) -> ReducerState:
     logical_time = _require_life_time(state, event)
     payload = CharacterCoreChangedPayload.model_validate_json(event.payload_json)
@@ -14155,8 +13367,6 @@ def _character_core_changed(state: ReducerState, event: WorldEvent) -> ReducerSt
             ),
         }
     )
-
-
 def _require_authorized_character_core(
     state: ReducerState,
     payload: CharacterCoreChangedPayload,
@@ -14201,8 +13411,6 @@ def _require_authorized_character_core(
     ):
         raise ValueError("accepted character core transition does not match proposal")
     return proposal
-
-
 def _require_authorized_memory_candidate(
     state: ReducerState,
     payload: MemoryCandidateAuthorizedMutationPayload,
@@ -14246,8 +13454,6 @@ def _require_authorized_memory_candidate(
     ):
         raise ValueError("accepted memory transition does not match its proposal")
     return proposal
-
-
 def _validate_memory_forget_decision_evidence(
     state: ReducerState,
     payload: MemoryCandidateChangedPayload,
@@ -14293,8 +13499,6 @@ def _validate_memory_forget_decision_evidence(
         or observation.observation_hash != authority.decision_content_hash
     ):
         raise ValueError("memory suppression lacks exact operator decision scope")
-
-
 def _require_authorized_experience(
     state: ReducerState,
     payload: ExperienceAuthorizedMutationPayload,
@@ -14332,8 +13536,6 @@ def _require_authorized_experience(
     ):
         raise ValueError("accepted experience commit does not match its proposal")
     return proposal
-
-
 def _world_occurrence_terminated(
     state: ReducerState, event: WorldEvent, *, target_status: str
 ) -> ReducerState:
@@ -14365,8 +13567,6 @@ def _world_occurrence_terminated(
             )
         }
     )
-
-
 def _appraisal_accepted(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = _validated_life_payload(state, event, AppraisalAcceptedPayload)
     _validate_evidence_authority(state, payload.evidence_refs, require_all=True)
@@ -14384,8 +13584,6 @@ def _appraisal_accepted(state: ReducerState, event: WorldEvent) -> ReducerState:
             ),
         }
     )
-
-
 def _appraisal_contradicted(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = _validated_life_payload(state, event, AppraisalContradictedPayload)
     _validate_evidence_authority(state, payload.evidence_refs, require_all=True)
@@ -14400,8 +13598,6 @@ def _appraisal_contradicted(state: ReducerState, event: WorldEvent) -> ReducerSt
             ),
         }
     )
-
-
 def _appraisal_expired(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = _validated_life_payload(state, event, AppraisalExpiredPayload)
     _validate_evidence_authority(state, payload.evidence_refs, require_all=True)
@@ -14412,8 +13608,6 @@ def _appraisal_expired(state: ReducerState, event: WorldEvent) -> ReducerState:
             )
         }
     )
-
-
 def _appraisal_superseded(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = _validated_life_payload(state, event, AppraisalSupersededPayload)
     _validate_evidence_authority(state, payload.evidence_refs, require_all=True)
@@ -14431,8 +13625,6 @@ def _appraisal_superseded(state: ReducerState, event: WorldEvent) -> ReducerStat
             ),
         }
     )
-
-
 def _affect_episode_opened(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = _validated_life_payload(state, event, AffectEpisodeOpenedPayload)
     if payload.episode.origin.accepted_event_ref != event.event_id:
@@ -14452,8 +13644,6 @@ def _affect_episode_opened(state: ReducerState, event: WorldEvent) -> ReducerSta
             "affect_proposals": tuple(item for item in state.affect_proposals if item != proposal),
         }
     )
-
-
 def _affect_episode_updated(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = _validated_life_payload(state, event, AffectEpisodeUpdatedPayload)
     proposal = _require_authorized_affect(state, payload, transition_kind="update")
@@ -14470,8 +13660,6 @@ def _affect_episode_updated(state: ReducerState, event: WorldEvent) -> ReducerSt
             "affect_proposals": tuple(item for item in state.affect_proposals if item != proposal),
         }
     )
-
-
 def _affect_episode_decayed(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = _validated_life_payload(state, event, AffectEpisodeDecayedPayload)
     return state.model_copy(
@@ -14484,8 +13672,6 @@ def _affect_episode_decayed(state: ReducerState, event: WorldEvent) -> ReducerSt
             )
         }
     )
-
-
 def _affect_episode_resolved(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = _validated_life_payload(state, event, AffectEpisodeResolvedPayload)
     proposal = _require_authorized_affect(state, payload, transition_kind="resolve")
@@ -14499,8 +13685,6 @@ def _affect_episode_resolved(state: ReducerState, event: WorldEvent) -> ReducerS
             "affect_proposals": tuple(item for item in state.affect_proposals if item != proposal),
         }
     )
-
-
 def _affect_episode_superseded(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = _validated_life_payload(state, event, AffectEpisodeSupersededPayload)
     if payload.successor.origin.accepted_event_ref != event.event_id:
@@ -14520,8 +13704,6 @@ def _affect_episode_superseded(state: ReducerState, event: WorldEvent) -> Reduce
             "affect_proposals": tuple(item for item in state.affect_proposals if item != proposal),
         }
     )
-
-
 def _affect_baseline_adjusted(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = _validated_life_payload(state, event, AffectBaselineAdjustedPayload)
     _require_life_time(state, event)
@@ -14539,8 +13721,6 @@ def _affect_baseline_adjusted(state: ReducerState, event: WorldEvent) -> Reducer
             "affect_proposals": tuple(item for item in state.affect_proposals if item != proposal),
         }
     )
-
-
 def _relationship_signal_accepted(state: ReducerState, event: WorldEvent) -> ReducerState:
     logical_time = _require_life_time(state, event)
     payload = RelationshipSignalAcceptedPayload.model_validate_json(event.payload_json)
@@ -14559,8 +13739,6 @@ def _relationship_signal_accepted(state: ReducerState, event: WorldEvent) -> Red
             ),
         }
     )
-
-
 def _relationship_commitment_accepted(
     state: ReducerState, event: WorldEvent
 ) -> ReducerState:
@@ -14595,8 +13773,6 @@ def _relationship_commitment_accepted(
             ),
         }
     )
-
-
 def _interaction_act_transition_accepted(
     state: ReducerState, event: WorldEvent
 ) -> ReducerState:
@@ -14658,8 +13834,6 @@ def _interaction_act_transition_accepted(
             ),
         }
     )
-
-
 def _private_impression_accepted(state: ReducerState, event: WorldEvent) -> ReducerState:
     logical_time = _require_life_time(state, event)
     payload = PrivateImpressionAcceptedPayload.model_validate_json(event.payload_json)
@@ -14684,13 +13858,9 @@ def _private_impression_accepted(state: ReducerState, event: WorldEvent) -> Redu
             ),
         }
     )
-
-
 def _private_impression_user_channel_authority_limited(
     state: ReducerState, event: WorldEvent
 ) -> ReducerState:
-    """Record a compensating impression omit without rewriting the original payload."""
-
     _require_life_time(state, event)
     payload = PrivateImpressionUserChannelAuthorityLimitedPayload.model_validate_json(
         event.payload_json
@@ -14707,8 +13877,6 @@ def _private_impression_user_channel_authority_limited(
     if payload.inspected_media_delivery_action_count != len(media_delivery_actions):
         raise ValueError("inspected media delivery action count does not match projection")
     return state
-
-
 def _relationship_slow_variable_adjusted(
     state: ReducerState,
     event: WorldEvent,
@@ -14741,8 +13909,6 @@ def _relationship_slow_variable_adjusted(
             ),
         }
     )
-
-
 def _boundary_changed(state: ReducerState, event: WorldEvent) -> ReducerState:
     logical_time = _require_life_time(state, event)
     payload = BoundaryChangedPayload.model_validate_json(event.payload_json)
@@ -14760,8 +13926,6 @@ def _boundary_changed(state: ReducerState, event: WorldEvent) -> ReducerState:
             ),
         }
     )
-
-
 def _thread_changed(state: ReducerState, event: WorldEvent) -> ReducerState:
     logical_time = _require_life_time(state, event)
     payload = ThreadChangedPayload.model_validate_json(event.payload_json)
@@ -14784,8 +13948,6 @@ def _thread_changed(state: ReducerState, event: WorldEvent) -> ReducerState:
             "thread_proposals": tuple(item for item in state.thread_proposals if item != proposal),
         }
     )
-
-
 def _thread_expired(state: ReducerState, event: WorldEvent) -> ReducerState:
     logical_time = _require_life_time(state, event)
     payload = ThreadExpiredPayload.model_validate_json(event.payload_json)
@@ -14809,8 +13971,6 @@ def _thread_expired(state: ReducerState, event: WorldEvent) -> ReducerState:
         logical_time=logical_time,
     )
     return state.model_copy(update={"threads": threads, "thread_transitions": transitions})
-
-
 def _commitment_changed(state: ReducerState, event: WorldEvent) -> ReducerState:
     logical_time = _require_life_time(state, event)
     payload = CommitmentChangedPayload.model_validate_json(event.payload_json)
@@ -14841,8 +14001,6 @@ def _commitment_changed(state: ReducerState, event: WorldEvent) -> ReducerState:
             ),
         }
     )
-
-
 def _commitment_clock_changed(
     state: ReducerState,
     event: WorldEvent,
@@ -14873,8 +14031,6 @@ def _commitment_clock_changed(
     return state.model_copy(
         update={"commitments": commitments, "commitment_transitions": transitions}
     )
-
-
 def _validate_fact_member_withdrawal_authority(state: ReducerState, payload: FactChangedPayload) -> None:
     binding = payload.member_withdrawal
     before = payload.fact_before
@@ -14903,8 +14059,6 @@ def _validate_fact_member_withdrawal_authority(state: ReducerState, payload: Fac
         committed_world_event_refs=state.committed_world_event_refs,
         message_observations=state.message_observations,
     )
-
-
 def _fact_changed(state: ReducerState, event: WorldEvent) -> ReducerState:
     logical_time = _require_life_time(state, event)
     payload = FactChangedPayload.model_validate_json(event.payload_json)
@@ -14935,11 +14089,7 @@ def _fact_changed(state: ReducerState, event: WorldEvent) -> ReducerState:
             "fact_proposals": tuple(item for item in state.fact_proposals if item != proposal),
         }
     )
-
-
 def _fact_v2_committed(state: ReducerState, event: WorldEvent) -> ReducerState:
-    """Replay the sealed Fact-v2 effect only through its adjacent v3 manifest."""
-
     if (
         not state.committed_world_event_refs
         or state.committed_world_event_refs[-1].event_type != "AcceptanceRecorded"
@@ -15011,8 +14161,6 @@ def _fact_v2_committed(state: ReducerState, event: WorldEvent) -> ReducerState:
         operator_observations=state.operator_observations,
     )
     return state.model_copy(update={"facts": facts, "fact_transitions": transitions})
-
-
 def _v2_goal_changed(state: ReducerState, event: WorldEvent) -> ReducerState:
     logical_time = _require_life_time(state, event)
     payload = V2GoalChangedPayload.model_validate_json(event.payload_json)
@@ -15041,8 +14189,6 @@ def _v2_goal_changed(state: ReducerState, event: WorldEvent) -> ReducerState:
             "goal_proposal_ids": tuple(item.proposal_id for item in remaining),
         }
     )
-
-
 def _v2_goal_expired(state: ReducerState, event: WorldEvent) -> ReducerState:
     logical_time = _require_life_time(state, event)
     payload = V2GoalExpiredPayload.model_validate_json(event.payload_json)
@@ -15058,8 +14204,6 @@ def _v2_goal_expired(state: ReducerState, event: WorldEvent) -> ReducerState:
         clock_transition_history=state.clock_transition_history,
     )
     return state.model_copy(update={"goals": goals, "goal_transitions": transitions})
-
-
 def _v2_location_changed(state: ReducerState, event: WorldEvent) -> ReducerState:
     logical_time = _require_life_time(state, event)
     payload = V2LocationChangedPayload.model_validate_json(event.payload_json)
@@ -15083,8 +14227,6 @@ def _v2_location_changed(state: ReducerState, event: WorldEvent) -> ReducerState
             "location_proposal_ids": tuple(item.proposal_id for item in remaining),
         }
     )
-
-
 def _require_authorized_v2_location(
     state: ReducerState,
     payload: V2LocationChangedPayload,
@@ -15129,8 +14271,6 @@ def _require_authorized_v2_location(
     ):
         raise ValueError("accepted Location transition does not match its proposal")
     return proposal
-
-
 def _v2_resource_changed(state: ReducerState, event: WorldEvent) -> ReducerState:
     logical_time = _require_life_time(state, event)
     payload = V2ResourceChangedPayload.model_validate_json(event.payload_json)
@@ -15154,14 +14294,10 @@ def _v2_resource_changed(state: ReducerState, event: WorldEvent) -> ReducerState
             "resource_proposal_ids": tuple(item.proposal_id for item in remaining),
         }
     )
-
-
 def _v2_resource_clock_adjusted(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = V2ResourceClockAdjustedPayload.model_validate_json(event.payload_json)
     reduce_v2_resource_clock_adjustment(state.resources, payload)
     raise AssertionError("unreachable Resource recovery capability")
-
-
 def _require_authorized_v2_resource(
     state: ReducerState,
     payload: V2ResourceChangedPayload,
@@ -15206,8 +14342,6 @@ def _require_authorized_v2_resource(
     ):
         raise ValueError("accepted Resource transition does not match its proposal")
     return proposal
-
-
 def _v2_attention_changed(state: ReducerState, event: WorldEvent) -> ReducerState:
     logical_time = _require_life_time(state, event)
     payload = V2AttentionChangedPayload.model_validate_json(event.payload_json)
@@ -15234,8 +14368,6 @@ def _v2_attention_changed(state: ReducerState, event: WorldEvent) -> ReducerStat
             "attention_proposal_ids": tuple(item.proposal_id for item in remaining),
         }
     )
-
-
 def _require_authorized_v2_attention(
     state: ReducerState,
     payload: V2AttentionChangedPayload,
@@ -15281,8 +14413,6 @@ def _require_authorized_v2_attention(
     ):
         raise ValueError("accepted Attention transition does not match its proposal")
     return proposal
-
-
 def _require_authorized_v2_goal(
     state: ReducerState,
     payload: V2GoalChangedPayload,
@@ -15326,8 +14456,6 @@ def _require_authorized_v2_goal(
     ):
         raise ValueError("accepted Goal transition does not match its proposal")
     return proposal
-
-
 def _require_authorized_fact(
     state: ReducerState,
     payload: FactAuthorizedMutationPayload,
@@ -15371,8 +14499,6 @@ def _require_authorized_fact(
     ):
         raise ValueError("accepted fact transition does not match its proposal")
     return proposal
-
-
 def _require_authorized_commitment(
     state: ReducerState,
     payload: CommitmentAuthorizedMutationPayload,
@@ -15417,8 +14543,6 @@ def _require_authorized_commitment(
             or after.values.due_window.closes_at != terminal_beat.action.expires_at
         ):
             raise ValueError("social deferred commitment does not match accepted expression")
-        # The social manifest itself is the persisted proposal authority; do
-        # not fabricate a second CommitmentProposalProjection.
         return None
     proposal = next(
         (item for item in state.commitment_proposals if item.proposal_id == payload.proposal_id),
@@ -15459,8 +14583,6 @@ def _require_authorized_commitment(
     ):
         raise ValueError("accepted commitment transition does not match its proposal")
     return proposal
-
-
 def _require_authorized_thread(
     state: ReducerState,
     payload: ThreadAuthorizedMutationPayload,
@@ -15504,8 +14626,6 @@ def _require_authorized_thread(
     ):
         raise ValueError("accepted thread transition does not match its proposal")
     return proposal
-
-
 def _require_authorized_relationship(
     state: ReducerState,
     payload: RelationshipAuthorizedMutationPayload,
@@ -15544,8 +14664,6 @@ def _require_authorized_relationship(
     ):
         raise ValueError("accepted relationship transition does not match its proposal")
     return proposal
-
-
 def _require_authorized_affect(
     state: ReducerState,
     payload: AffectAuthorizedMutationPayload,
@@ -15586,8 +14704,6 @@ def _require_authorized_affect(
     ):
         raise ValueError("accepted affect transition does not match its proposal")
     return proposal
-
-
 def _validate_appraisal_meaning_refs(
     appraisals: tuple[AppraisalProjection, ...],
     refs: tuple[AppraisalMeaningRef, ...],
@@ -15606,16 +14722,12 @@ def _validate_appraisal_meaning_refs(
             or not any(item.hypothesis_id == ref.hypothesis_id for item in appraisal.hypotheses)
         ):
             raise ValueError("affect appraisal meaning does not resolve to authority")
-
-
 def _require_installed_affect_origin(episode: AffectEpisodeProjection) -> None:
     if (
         episode.origin.matrix_catalog_version != INSTALLED_AFFECT_MATRIX_VERSION
         or episode.origin.policy_refs != INSTALLED_AFFECT_POLICY_REFS
     ):
         raise ValueError("affect origin references an uninstalled matrix policy")
-
-
 def _require_authorized_appraisal(
     state: ReducerState,
     payload: (AppraisalAcceptedPayload | AppraisalContradictedPayload | AppraisalSupersededPayload),
@@ -15650,8 +14762,6 @@ def _require_authorized_appraisal(
     ):
         raise ValueError("accepted appraisal transition does not match its proposal")
     return proposal
-
-
 def _require_authorized_private_impression(
     state: ReducerState,
     payload: PrivateImpressionAuthorizedPayload,
@@ -15695,12 +14805,9 @@ def _require_authorized_private_impression(
     ):
         raise ValueError("accepted private impression does not match its proposal")
     return proposal
-
-
 def _validate_private_impression_source_events(
     state: ReducerState, payload: PrivateImpressionAcceptedPayload
 ) -> None:
-    """Bind each stored source reference to the exact committed evidence bytes."""
     for source_ref, evidence in zip(
         payload.impression.source_refs, payload.evidence_refs, strict=True
     ):
@@ -15713,16 +14820,12 @@ def _validate_private_impression_source_events(
             or committed.payload_hash != evidence.immutable_hash
         ):
             raise ValueError("private impression source refs do not bind committed evidence")
-
-
 def _require_installed_appraisal_origin(appraisal: AppraisalProjection) -> None:
     if (
         appraisal.origin.matrix_catalog_version not in INSTALLED_APPRAISAL_MATRIX_VERSIONS
         or appraisal.origin.clustering_policy_version != INSTALLED_SOURCE_CLUSTERING_VERSION
     ):
         raise ValueError("appraisal origin references an uninstalled matrix policy")
-
-
 _EVENTS = {
     definition.event_type: definition
     for definition in (
@@ -16249,27 +15352,17 @@ _EVENTS = {
         ),
     )
 }
-
-
 def event_definition(event_type: str) -> EventDefinition:
     try:
         return _EVENTS[event_type]
     except KeyError as exc:
         raise UnknownEventType(f"event type {event_type!r} is not registered") from exc
-
-
 def event_types() -> frozenset[str]:
-    """Return reducer event types for machine contract coverage checks."""
-
     return frozenset(_EVENTS)
-
-
 def _reduce_contextual_life_work_index(
     state: ReducerState,
     event: WorldEvent,
 ) -> ReducerState:
-    """Maintain replay-derived source/retry indexes without scanning history."""
-
     pending = state.pending_contextual_life_sources
     retries = state.contextual_life_retries
     if event.event_type in _CONTEXTUAL_LIFE_SOURCE_EVENT_TYPES and not (
@@ -16362,8 +15455,6 @@ def _reduce_contextual_life_work_index(
             "contextual_life_retries": retries,
         }
     )
-
-
 def reduce_event(
     state: ReducerState,
     event: WorldEvent,
@@ -16392,8 +15483,6 @@ def reduce_event(
     finally:
         if replay_token is not None:
             REPLAY_GENESIS_FACT_HEAD.reset(replay_token)
-
-
 def _reduce_event_impl(
     state: ReducerState,
     event: WorldEvent,
@@ -16469,15 +15558,9 @@ def _reduce_event_impl(
             }
         )
     return reduced
-
-
 def require_reducer_bundle(version: str) -> None:
-    """Select an installed immutable reducer artifact or fail closed."""
-
     if version != REDUCER_BUNDLE_VERSION:
         raise ValueError(f"reducer bundle {version!r} is not installed")
-
-
 RETIRED_EXPRESSION_EPISODE_OUTCOME = (
     "retired-technical:provisional-full-expression-author-removed"
 )
@@ -16500,8 +15583,6 @@ _RETIRED_CHARACTER_PROCESS_OUTCOMES = {
     ),
     "afterthought_author": "retired-technical:independent-afterthought-author-removed",
 }
-
-
 def _derived_retirement_lease(state: ReducerState, process: TriggerProcess) -> ClaimLease:
     at = state.logical_time or (
         state.committed_world_event_refs[-1].logical_time
@@ -16521,8 +15602,6 @@ def _derived_retirement_lease(state: ReducerState, process: TriggerProcess) -> C
         acquired_at=at,
         expires_at=at + timedelta(minutes=1),
     )
-
-
 def _source_event_ref_for_expression_episode(
     state: ReducerState, process: TriggerProcess
 ) -> str | None:
@@ -16544,8 +15623,6 @@ def _source_event_ref_for_expression_episode(
     ):
         return None
     return authority.event_id
-
-
 def _has_character_interior_inbound_authority(
     state: ReducerState,
     *,
@@ -16567,8 +15644,6 @@ def _has_character_interior_inbound_authority(
         )
         for process in state.trigger_processes
     )
-
-
 def _retired_character_process_outcome(
     state: ReducerState,
     process: TriggerProcess,
@@ -16598,8 +15673,6 @@ def _retired_character_process_outcome(
         ):
             return None
     return outcome
-
-
 def _recorded_expression_episode_disposition(
     state: ReducerState, *, source_event_ref: str | None
 ) -> str | None:
@@ -16615,8 +15688,6 @@ def _recorded_expression_episode_disposition(
         if isinstance(proposal, DecisionProposal) and proposal.episode_disposition is not None:
             return proposal.episode_disposition
     return None
-
-
 def _derive_cancelled_expression_episode_state(
     state: ReducerState, *, source_event_ref: str
 ) -> ReducerState:
@@ -16708,18 +15779,7 @@ def _derive_cancelled_expression_episode_state(
             "expression_plans": plans,
         }
     )
-
-
 def fold_retired_character_author_state(state: ReducerState) -> ReducerState:
-    """Derive the .52 cutover head without changing immutable history.
-
-    Current CharacterInterior ingress is identified by its source-bound
-    attempt namespace.  Every other physically removed character-author
-    process is terminalized in the derived head.  A historical two-author
-    expression disposition may additionally suppress only work that never
-    crossed dispatch; in-flight/provider-accepted Actions retain effect-once.
-    """
-
     processes = list(state.trigger_processes)
     completed = list(state.completed_trigger_ids)
     completed_set = set(completed)
@@ -16804,8 +15864,6 @@ def fold_retired_character_author_state(state: ReducerState) -> ReducerState:
             "completed_trigger_ids": tuple(completed),
         }
     )
-
-
 def semantic_hash(
     *,
     world_id: str,
@@ -16827,8 +15885,6 @@ def semantic_hash(
         separators=(",", ":"),
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
-
-
 def make_projection(
     *,
     world_id: str,

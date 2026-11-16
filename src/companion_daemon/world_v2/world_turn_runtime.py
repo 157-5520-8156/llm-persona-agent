@@ -1,13 +1,9 @@
-"""Platform-neutral ingress seam for the first World v2 chat path."""
-
 from __future__ import annotations
-
 from dataclasses import dataclass, field
 from datetime import datetime
 import hashlib
 import json
 from typing import Protocol
-
 from .runtime import WorldRuntime
 from .interactive_turn_budget import InteractiveTurnBudgetPolicy
 from .production_latency_trace import ProductionLatencyRecorder
@@ -32,12 +28,8 @@ from .schemas import (
     RuntimeOutcome,
     WorldProjection,
 )
-
-
 class InboundIdentityResolver(Protocol):
     def resolve(self, *, platform: str, platform_user_id: str) -> tuple[str, str]: ...
-
-
 @dataclass(frozen=True, slots=True)
 class InboundTurn:
     platform: str
@@ -48,11 +40,7 @@ class InboundTurn:
     trace_id: str
     attachment_refs: tuple[str, ...] = ()
     coalescing_metadata: dict[str, object] = field(default_factory=dict)
-
-
 class WorldTurnRuntime:
-    """Turn ingress with no Engine, WorldKernel, or platform delivery writes."""
-
     def __init__(
         self,
         *,
@@ -65,20 +53,16 @@ class WorldTurnRuntime:
         self._identities = identities
         self._interactive_turn_budget_policy = interactive_turn_budget_policy
         self._latency_recorder = latency_recorder
-
     def expression_episode_diagnostics(self) -> dict[str, object]:
         return self._runtime.expression_episode_diagnostics()
-
     def set_fact_background_commit_gate(self, gate) -> None:
         self._runtime.set_fact_background_commit_gate(gate)
-
     async def cancel_superseded_expression_streams(
         self, current_trigger_ref: str
     ) -> None:
         await self._runtime.cancel_superseded_expression_streams(
             current_trigger_ref
         )
-
     def interrupt_inflight_expression_generation(
         self,
         *,
@@ -89,10 +73,8 @@ class WorldTurnRuntime:
             reason_ref=reason_ref,
             exclude_trigger_ref=exclude_trigger_ref,
         )
-
     async def reconcile_response_expectation_assessment(self) -> bool:
         return await self._runtime.reconcile_response_expectation_assessment()
-
     async def respond(self, turn: InboundTurn) -> RuntimeOutcome:
         actor, target = self._identities.resolve(
             platform=turn.platform, platform_user_id=turn.platform_user_id
@@ -133,10 +115,6 @@ class WorldTurnRuntime:
                     schema_version="world-v2.1",
                     observation_id=f"observation:{source_event_id}",
                     world_id=self._runtime.world_id,
-                    # Provider arrival time is evidence, not World Clock authority.
-                    # A production world is initialized by WorldStarted and moves
-                    # only through ClockAdvanced; unbootstrapped in-memory fixtures
-                    # retain the historical first-observation fallback.
                     logical_time=logical_time or turn.observed_at,
                     created_at=turn.observed_at,
                     trace_id=turn.trace_id,
@@ -150,9 +128,6 @@ class WorldTurnRuntime:
                     payload_hash=payload_hash,
                     text=turn.text,
                     received_at=turn.observed_at,
-                    # Provider identity is committed with the Observation so a
-                    # later reaction can bind the exact inbound message without
-                    # trusting a model-supplied target.
                     reply_context={
                         "target": target,
                         "platform_message_id": platform_message_id,
@@ -164,43 +139,17 @@ class WorldTurnRuntime:
             )
         finally:
             if self._latency_recorder is not None:
-                # Cognition owns the protected active lease.  Action dispatch
-                # and provider visibility remain joinable through the bounded
-                # post-cognition window, so an exception or caller cancellation
-                # cannot leak an active trace for the rest of the process.
                 self._latency_recorder.finish_cognition(turn.trace_id)
-
     async def settle(self, result: ExternalObservation) -> RuntimeOutcome:
-        """Settle an asynchronous provider receipt through the same v2 seam."""
-
         return await self._runtime.settle(result)
-
     async def advance(self, clock: ClockObservation) -> RuntimeOutcome:
-        """Advance the durable world clock without exposing a ledger writer.
-
-        Platform hosts and schedulers use the same runtime seam for message
-        ingress and time progression.  They cannot manufacture lifecycle
-        events, run reducers, or access the legacy engine directly.
-        """
-
         return await self._runtime.advance(clock)
-
     async def record_outcome_observation(
         self, observation: OutcomeObservation
     ) -> RuntimeOutcome:
-        """Record a platform-neutral, source-bound world observation.
-
-        The host supplies no evidence or ledger access; the runtime resolves
-        every source reference before it records the lifecycle event.
-        """
-
         return await self._runtime.record_outcome_observation(observation)
-
     def project(self, viewer: ProjectionRequest) -> WorldProjection:
-        """Read a capability-authorized viewer projection through the app seam."""
-
         return self._runtime.project(viewer)
-
     async def drain_actions_once(
         self,
         *,
@@ -208,31 +157,15 @@ class WorldTurnRuntime:
             ProviderAcceptedReconciliationGate | None
         ) = None,
     ) -> ActionPumpResult | None:
-        """Advance one already-authorized delivery without exposing the ledger.
-
-        A platform host normally invokes this from its durable delivery worker
-        immediately after :meth:`respond` and again during recovery.  Keeping
-        that call on the same platform-neutral seam prevents a host from
-        reaching into the legacy Engine or a ``WorldLedger`` to deliver text.
-        It intentionally does not invent a second dispatch loop: scheduling,
-        claiming, receipt settlement, and recovery remain ``WorldRuntime``
-        responsibilities.
-        """
-
         return await self._runtime.drain_actions_once(
             provider_accepted_reconciliation_gate=(
                 provider_accepted_reconciliation_gate
             )
         )
-
     async def drain_action(self, action_id: str) -> ActionPumpResult | None:
-        """Advance only the Action that an ingress response is allowed to expose."""
-
         return await self._runtime.drain_action(action_id)
-
     async def memory_consolidation_next_due(self):
         return await self._runtime.memory_consolidation_next_due()
-
     async def drain_background_once(
         self,
     ) -> (
@@ -246,19 +179,8 @@ class WorldTurnRuntime:
         | SocialActionRunResult
         | None
     ):
-        """Advance one durable low-priority affect job, if this host configured one.
-
-        This remains explicitly separate from ``respond``: a host scheduler can
-        keep the visible reply lane latency-bounded while still allowing a
-        persistent appraisal/affect worker to finish after the interaction.
-        """
-
         return await self._runtime.drain_background_once()
-
-
 def _inbound_payload_hash(turn: InboundTurn) -> str:
-    """Bind every non-text ingress field without invalidating legacy text retries."""
-
     if turn.text is not None and not turn.attachment_refs and not turn.coalescing_metadata:
         return hashlib.sha256(turn.text.encode("utf-8")).hexdigest()
     payload = {
@@ -268,8 +190,6 @@ def _inbound_payload_hash(turn: InboundTurn) -> str:
     }
     canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-
 def _processing_started_at(metadata: dict[str, object]) -> datetime | None:
     raw = metadata.get("processing_started_at")
     if not isinstance(raw, str):
@@ -279,8 +199,6 @@ def _processing_started_at(metadata: dict[str, object]) -> datetime | None:
     except ValueError:
         return None
     return value if value.tzinfo is not None and value.utcoffset() is not None else None
-
-
 def _ingress_started_at(metadata: dict[str, object]) -> datetime | None:
     raw = metadata.get("window_opened_at")
     if not isinstance(raw, str):
@@ -290,6 +208,4 @@ def _ingress_started_at(metadata: dict[str, object]) -> datetime | None:
     except ValueError:
         return None
     return value if value.tzinfo is not None and value.utcoffset() is not None else None
-
-
 __all__ = ["InboundIdentityResolver", "InboundTurn", "WorldTurnRuntime"]

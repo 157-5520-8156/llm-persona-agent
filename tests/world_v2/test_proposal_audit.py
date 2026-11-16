@@ -1,14 +1,10 @@
 from __future__ import annotations
-
 from datetime import UTC, datetime
 import hashlib
 import json
 import sqlite3
-
 from legacy_migration_support import read_head_state_json
-
 import pytest
-
 from companion_daemon.world_v2.deliberation import (
     AuthoredCandidateInvocationAudit,
     DeliberationResult,
@@ -55,20 +51,12 @@ from companion_daemon.world_v2.test_economy import (
     TEST_ECONOMY_V1,
     model_traces_from_replay,
 )
-
-
 NOW = datetime(2026, 7, 15, 12, 0, tzinfo=UTC)
 WORLD = "world:audit"
-
-
 def _hash(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
-
-
 def _digest(value: object) -> str:
     return _hash(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
-
-
 def _recorded_standalone_physical(
     failure_code: str,
     *,
@@ -97,22 +85,17 @@ def _recorded_standalone_physical(
         usage_status=outcome,
         semantic_model_call_ids=("model-call:recorded-head",),
     )
-
-
 def test_old_audit_header_decodes_once_without_changing_payload_or_copied_values(monkeypatch):
     from companion_daemon.world_v2.proposal_audit_schemas import ModelResultAuditProjection
-    # Read-only metadata fixture, never passed to a reducer or accepted as authority.
     raw = json.dumps({"route": {"router_version": "ordinary.1"}})
     value = ModelResultAuditProjection.model_construct(audit_json=raw)
     before = value.model_dump(mode="json")
     original = json.loads
     calls = []
-
     def counted(text, *args, **kwargs):
         if text is raw:
             calls.append(text)
         return original(text, *args, **kwargs)
-
     monkeypatch.setattr(json, "loads", counted)
     assert not any(value.has_physical_provider_binding for _ in range(1000))
     assert len(calls) == 1
@@ -120,8 +103,6 @@ def test_old_audit_header_decodes_once_without_changing_payload_or_copied_values
     changed = value.model_copy(update={"audit_json": json.dumps({"physical_provider_audits": [{}]})})
     assert changed.has_physical_provider_binding
     assert not value.has_physical_provider_binding
-
-
 @pytest.mark.parametrize(
     "failure_code",
     [
@@ -136,8 +117,6 @@ def test_recorded_physical_provider_rejects_unbounded_failure_codes(
 ) -> None:
     with pytest.raises(ValueError, match="failure code is not content-free"):
         _recorded_standalone_physical(failure_code)
-
-
 @pytest.mark.parametrize(
     ("failure_code", "outcome"),
     [
@@ -162,10 +141,7 @@ def test_recorded_standalone_physical_accepts_bounded_v55_failure_code(
     outcome: str,
 ) -> None:
     recorded = _recorded_standalone_physical(failure_code, outcome=outcome)
-
     assert recorded.failure_code == failure_code
-
-
 @pytest.mark.parametrize(
     "failure_code",
     [
@@ -187,10 +163,7 @@ def test_recorded_standalone_physical_accepts_fixed_validation_failure_code(
     failure_code: str,
 ) -> None:
     recorded = _recorded_standalone_physical(failure_code)
-
     assert recorded.failure_code == failure_code
-
-
 @pytest.mark.parametrize(
     ("failure_code", "outcome"),
     [
@@ -206,13 +179,9 @@ def test_recorded_physical_rejects_v55_token_with_wrong_outcome(
 ) -> None:
     with pytest.raises(ValueError, match="failure code is not content-free"):
         _recorded_standalone_physical(failure_code, outcome=outcome)
-
-
 def test_recorded_physical_rejects_post_v55_validation_failure_code() -> None:
     with pytest.raises(ValueError, match="failure code is not content-free"):
         _recorded_standalone_physical("appraisal_result_missing")
-
-
 def test_recorded_embedded_physical_rejects_legacy_standalone_token() -> None:
     with pytest.raises(ValueError, match="failure code is not content-free"):
         RecordedPhysicalProviderInvocationAudit(
@@ -225,8 +194,6 @@ def test_recorded_embedded_physical_rejects_legacy_standalone_token() -> None:
             usage_status="unresolved",
             semantic_model_call_ids=("model-call:embedded-legacy-head",),
         )
-
-
 @pytest.mark.parametrize(
     "failure_code",
     ["cancelled", "missing_output", "source_review_timeout", "stream_author_identity_changed"],
@@ -244,12 +211,8 @@ def test_physical_provider_writer_normalizes_bounded_legacy_failure_code(
         usage_status="unresolved",
         semantic_model_call_ids=("model-call:legacy-writer-head",),
     )
-
     recorded = recorded_physical_provider_audit(physical)
-
     assert recorded.failure_code == "stream_provider_unresolved"
-
-
 def _attempt_identity_material(audit: ModelResultAudit) -> dict[str, object]:
     material = audit.model_dump(mode="json")
     if (
@@ -261,8 +224,6 @@ def _attempt_identity_material(audit: ModelResultAudit) -> dict[str, object]:
             item.model_dump(mode="json") for item in audit.physical_provider_audits
         ]
     return material
-
-
 def _event(event_id: str, event_type: str, payload: dict[str, object]) -> WorldEvent:
     return WorldEvent.from_payload(
         schema_version="world-v2.1",
@@ -279,11 +240,7 @@ def _event(event_id: str, event_type: str, payload: dict[str, object]) -> WorldE
         idempotency_key=f"key:{event_id}",
         payload=payload,
     )
-
-
 def _world_change(event_id: str) -> WorldEvent:
-    """Advance world revision without reinitializing the authoritative clock."""
-
     observation_id = f"observation:{event_id}"
     payload = {
         "schema_version": "world-v2.1",
@@ -322,8 +279,6 @@ def _world_change(event_id: str) -> WorldEvent:
         idempotency_key=identity,
         payload=payload,
     )
-
-
 def _result(*, metered: bool = False) -> DeliberationResult:
     proposal = DecisionProposal(
         proposal_id="proposal:audit:1",
@@ -391,8 +346,6 @@ def _result(*, metered: bool = False) -> DeliberationResult:
         audit=audit,
         attempt_audits=attempt_audits,
     )
-
-
 def _context(
     *, deliberation_revision: int = 0, commit_world_revision: int = 1
 ) -> ProposalAuditContext:
@@ -411,8 +364,6 @@ def _context(
         expected_deliberation_revision=deliberation_revision,
         expected_ledger_sequence=commit_world_revision + deliberation_revision,
     )
-
-
 def _recovered_result() -> DeliberationResult:
     base = _result()
     attempt_id = "attempt:audit:recovery"
@@ -452,8 +403,6 @@ def _recovered_result() -> DeliberationResult:
         audit=quick,
         attempt_audits=audits,
     )
-
-
 def _failed_result() -> DeliberationResult:
     recovered = _recovered_result()
     main = recovered.attempt_audits[0]
@@ -476,8 +425,6 @@ def _failed_result() -> DeliberationResult:
         audit=quick,
         attempt_audits=audits,
     )
-
-
 def _independent_physical_failure_result(
     *,
     attempt_id: str = "attempt:audit:independent-physical",
@@ -537,8 +484,6 @@ def _independent_physical_failure_result(
         ),
         physical,
     )
-
-
 def _second_result() -> DeliberationResult:
     base = _result()
     proposal = base.proposal.model_copy(update={"proposal_id": "proposal:audit:2"})
@@ -565,16 +510,12 @@ def _second_result() -> DeliberationResult:
         audit=audit,
         attempt_audits=(audit,),
     )
-
-
 def _started(ledger: WorldLedger | SQLiteWorldLedger) -> None:
     ledger.commit(
         [_event("event:world:start", "WorldStarted", {})],
         expected_world_revision=0,
         expected_deliberation_revision=0,
     )
-
-
 def _acceptance_event(
     ledger: WorldLedger | SQLiteWorldLedger,
     *,
@@ -620,8 +561,6 @@ def _acceptance_event(
         idempotency_key=identity,
         payload=raw,
     )
-
-
 @pytest.mark.parametrize("sqlite", [False, True])
 def test_audit_transaction_is_atomic_deliberation_only_and_exactly_readable(
     tmp_path, sqlite: bool
@@ -633,14 +572,12 @@ def test_audit_transaction_is_atomic_deliberation_only_and_exactly_readable(
     )
     _started(ledger)
     result = ProposalAuditRecorder(ledger=ledger).record(_result(), _context())
-
     assert result.world_revision == 1
     assert result.deliberation_revision == 2
     assert len(result.event_ids) == 2
     projection = ledger.project()
     assert projection.world_revision == 1
     assert projection.deliberation_revision == 2
-
     reader = InternalAuthorityReader(ledger=ledger)
     model = reader.model_result_audit_by_ref(
         world_id=WORLD, cursor=result.cursor, model_result_ref=_result().audit.model_result_ref
@@ -653,8 +590,6 @@ def test_audit_transaction_is_atomic_deliberation_only_and_exactly_readable(
     assert proposal.proposal_json == _result().proposal.model_dump_json(
         exclude_none=False, by_alias=True
     ) or json.loads(proposal.proposal_json) == _result().proposal.model_dump(mode="json")
-
-
 def test_audit_record_is_commit_idempotent_and_replays_after_sqlite_reopen(tmp_path) -> None:
     path = tmp_path / "audit-reopen.sqlite3"
     ledger = SQLiteWorldLedger(path=path, world_id=WORLD)
@@ -664,15 +599,12 @@ def test_audit_record_is_commit_idempotent_and_replays_after_sqlite_reopen(tmp_p
     repeated = recorder.record(_result(), _context())
     assert repeated == first
     ledger.close()
-
     reopened = SQLiteWorldLedger(path=path, world_id=WORLD)
     assert reopened.rebuild().semantic_hash == reopened.project().semantic_hash
     reader = InternalAuthorityReader(ledger=reopened)
     assert reader.proposal_audit_by_id(
         world_id=WORLD, cursor=first.cursor, proposal_id="proposal:audit:1"
     ) is not None
-
-
 def test_metered_model_usage_is_bound_through_sqlite_replay_and_cost_gate(tmp_path) -> None:
     path = tmp_path / "audit-metered.sqlite3"
     ledger = SQLiteWorldLedger(path=path, world_id=WORLD)
@@ -682,7 +614,6 @@ def test_metered_model_usage_is_bound_through_sqlite_replay_and_cost_gate(tmp_pa
     assert projection.model_result_audits[0].audit_contract == "model-result-audit.2"
     assert '"route_class":"chat"' in projection.model_result_audits[0].audit_json
     ledger.close()
-
     reopened = SQLiteWorldLedger(path=path, world_id=WORLD)
     evidence = reopened.export_replay_evidence(at_cursor=committed.cursor)
     traces = model_traces_from_replay(evidence=evidence)
@@ -692,8 +623,6 @@ def test_metered_model_usage_is_bound_through_sqlite_replay_and_cost_gate(tmp_pa
     assert traces[0].thinking_tokens == 0
     assert CostProfileGate().evaluate(profile=TEST_ECONOMY_V1, traces=traces).passed
     assert reopened.rebuild().semantic_hash == reopened.project().semantic_hash
-
-
 def test_nested_source_review_provider_invocations_are_individually_immutable(
     tmp_path,
 ) -> None:
@@ -732,7 +661,6 @@ def test_nested_source_review_provider_invocations_are_individually_immutable(
     result = base.model_copy(
         update={"audit": audited, "attempt_audits": (audited,)}
     )
-
     committed = ProposalAuditRecorder(ledger=ledger).record(result, _context())
     projection = ledger.project()
     assert len(committed.event_ids) == 4
@@ -760,7 +688,6 @@ def test_nested_source_review_provider_invocations_are_individually_immutable(
     assert secondary.outcome == "winner"
     assert projection.model_result_audits[1].deliberation_result_id != result.result_id
     assert projection.model_result_audits[2].deliberation_result_id != result.result_id
-
     ledger.close()
     reopened = SQLiteWorldLedger(path=path, world_id=WORLD)
     assert reopened.rebuild().semantic_hash == reopened.project().semantic_hash
@@ -775,8 +702,6 @@ def test_nested_source_review_provider_invocations_are_individually_immutable(
         reopened.project().model_result_audits[1].parent_model_call_id
         == parent_call_id
     )
-
-
 def test_recorder_collapses_untrusted_nested_provider_failure_codes() -> None:
     base = _result()
     untrusted = ProviderSubcallAudit(
@@ -798,11 +723,8 @@ def test_recorder_collapses_untrusted_nested_provider_failure_codes() -> None:
         ledger=WorldLedger.in_memory(world_id=WORLD)
     ).build_events(result, _context())
     encoded = "\n".join(event.payload_json for event in events)
-
     assert "SECRET" not in encoded
     assert "provider_exception" in encoded
-
-
 def test_recorder_rejects_untrusted_embedded_physical_failure_codes() -> None:
     base, physical = _independent_physical_failure_result()
     untrusted = physical.model_copy(
@@ -829,8 +751,6 @@ def test_recorder_rejects_untrusted_embedded_physical_failure_codes() -> None:
         ProposalAuditRecorder(
             ledger=WorldLedger.in_memory(world_id=WORLD)
         ).build_events(result, _context())
-
-
 def test_reviewer_technical_failure_is_durable_under_the_authored_candidate(
     tmp_path,
 ) -> None:
@@ -914,9 +834,7 @@ def test_reviewer_technical_failure_is_durable_under_the_authored_candidate(
         audit=audit,
         attempt_audits=(audit,),
     )
-
     committed = ProposalAuditRecorder(ledger=ledger).record(result, _context())
-
     assert len(committed.event_ids) == 4
     projection = ledger.project()
     assert [
@@ -949,13 +867,10 @@ def test_reviewer_technical_failure_is_durable_under_the_authored_candidate(
     )
     assert recorded_reviewer.status == "proposal_validated"
     assert recorded_reviewer.usage is not None
-
     ledger.close()
     reopened = SQLiteWorldLedger(path=path, world_id=WORLD)
     assert reopened.rebuild().semantic_hash == reopened.project().semantic_hash
     assert len(reopened.project().model_result_audits) == 4
-
-
 def test_recall_control_transfer_is_its_own_model_result_not_a_provider_subcall(
     tmp_path,
 ) -> None:
@@ -980,9 +895,7 @@ def test_recall_control_transfer_is_its_own_model_result_not_a_provider_subcall(
     result = base.model_copy(
         update={"audit": audit, "attempt_audits": (audit,)}
     )
-
     committed = ProposalAuditRecorder(ledger=ledger).record(result, _context())
-
     assert len(committed.event_ids) == 3
     projection = ledger.project()
     assert [item.model_call_id for item in projection.model_result_audits] == [
@@ -1000,8 +913,6 @@ def test_recall_control_transfer_is_its_own_model_result_not_a_provider_subcall(
     assert recorded.response_hash == recall.response_hash
     assert recorded.usage is not None
     ledger.close()
-
-
 def test_provider_subcall_parent_must_match_its_owning_author_attempt() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD)
     _started(ledger)
@@ -1023,11 +934,8 @@ def test_provider_subcall_parent_must_match_its_owning_author_attempt() -> None:
     result = base.model_copy(
         update={"audit": audited, "attempt_audits": (audited,)}
     )
-
     with pytest.raises(ValueError, match="strict revalidation"):
         ProposalAuditRecorder(ledger=ledger).build_events(result, _context())
-
-
 def test_reviewers_may_reference_a_batch_persisted_nonfinal_author_candidate(
     tmp_path,
 ) -> None:
@@ -1077,9 +985,7 @@ def test_reviewers_may_reference_a_batch_persisted_nonfinal_author_candidate(
     result = base.model_copy(
         update={"audit": audited, "attempt_audits": (audited,)}
     )
-
     committed = ProposalAuditRecorder(ledger=ledger).record(result, _context())
-
     assert len(committed.event_ids) == 5
     projection = ledger.project()
     assert [
@@ -1103,7 +1009,6 @@ def test_reviewers_may_reference_a_batch_persisted_nonfinal_author_candidate(
     assert projection.model_result_audits[3].parent_model_call_id == (
         base.audit.model_call_id
     )
-
     ledger.close()
     reopened = SQLiteWorldLedger(path=path, world_id=WORLD)
     assert reopened.rebuild().semantic_hash == reopened.project().semantic_hash
@@ -1115,8 +1020,6 @@ def test_reviewers_may_reference_a_batch_persisted_nonfinal_author_candidate(
         "model-call:review:initial",
         "model-call:review:corrective",
     ]
-
-
 def test_provider_subcalls_follow_the_complete_main_recovery_lineage() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD)
     _started(ledger)
@@ -1141,7 +1044,6 @@ def test_provider_subcalls_follow_the_complete_main_recovery_lineage() -> None:
     result = recovered.model_copy(
         update={"attempt_audits": (main, quick)}
     )
-
     events = ProposalAuditRecorder(ledger=ledger).build_events(result, _context())
     assert [event.event_type for event in events] == [
         "ModelResultRecorded",
@@ -1159,11 +1061,7 @@ def test_provider_subcalls_follow_the_complete_main_recovery_lineage() -> None:
     committed = ProposalAuditRecorder(ledger=ledger).record(result, _context())
     assert len(committed.event_ids) == 4
     assert ledger.rebuild().semantic_hash == ledger.project().semantic_hash
-
-
 def test_stream_unit_can_record_physical_lineage_when_sibling_is_not_persisted() -> None:
-    """A terminal may bind both units even when only one is in this transaction."""
-
     ledger = WorldLedger.in_memory(world_id=WORLD)
     _started(ledger)
     base = _result()
@@ -1208,20 +1106,14 @@ def test_stream_unit_can_record_physical_lineage_when_sibling_is_not_persisted()
             ),
         }
     )
-
     committed = ProposalAuditRecorder(ledger=ledger).record(result, _context())
-
     assert len(committed.event_ids) == 3
     projection = ledger.project()
     assert [item.model_call_id for item in projection.model_result_audits] == [
         head_call_id,
         parent_call_id,
     ]
-
-
 def test_failed_main_audit_records_its_independent_physical_terminal(tmp_path) -> None:
-    """A pre-authorization stream terminal is evidence, not a fake tail result."""
-
     path = tmp_path / "audit-failed-main-physical.sqlite3"
     ledger = SQLiteWorldLedger(path=path, world_id=WORLD)
     _started(ledger)
@@ -1299,9 +1191,7 @@ def test_failed_main_audit_records_its_independent_physical_terminal(tmp_path) -
         audit=audit,
         attempt_audits=(audit,),
     )
-
     committed = ProposalAuditRecorder(ledger=ledger).record(result, _context())
-
     assert len(committed.event_ids) == 4
     projection = ledger.project()
     assert [item.model_call_id for item in projection.model_result_audits] == [
@@ -1330,7 +1220,6 @@ def test_failed_main_audit_records_its_independent_physical_terminal(tmp_path) -
     assert terminal.model_call_id == physical.model_call_id
     assert terminal.request_hash == physical.request_hash
     assert terminal.semantic_model_call_ids == (head_call_id, tail_call_id)
-
     ledger.close()
     reopened = SQLiteWorldLedger(path=path, world_id=WORLD)
     assert reopened.rebuild().semantic_hash == reopened.project().semantic_hash
@@ -1340,8 +1229,6 @@ def test_failed_main_audit_records_its_independent_physical_terminal(tmp_path) -
         reviewer.model_call_id,
         physical.model_call_id,
     ]
-
-
 def test_successful_nonstream_audit_cannot_claim_an_independent_physical_terminal() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD)
     _started(ledger)
@@ -1361,11 +1248,8 @@ def test_successful_nonstream_audit_cannot_claim_an_independent_physical_termina
     )
     audit = base.audit.model_copy(update={"physical_provider_audits": (physical,)})
     result = base.model_copy(update={"audit": audit, "attempt_audits": (audit,)})
-
     with pytest.raises(ValueError, match="strict revalidation"):
         ProposalAuditRecorder(ledger=ledger).build_events(result, _context())
-
-
 def test_independent_physical_terminal_rejects_a_cross_attempt_splice() -> None:
     source = WorldLedger.in_memory(world_id=WORLD)
     _started(source)
@@ -1379,17 +1263,13 @@ def test_independent_physical_terminal_rejects_a_cross_attempt_splice() -> None:
     first_events = recorder.build_events(first, _context())
     second_events = recorder.build_events(second, _context())
     assert len(first_events) == len(second_events) == 2
-
     with pytest.raises(ValueError, match="physical provider terminal"):
         source.commit(
             (first_events[0], second_events[1]),
             expected_world_revision=1,
             expected_deliberation_revision=0,
         )
-
     assert source.project().model_result_audits == ()
-
-
 def test_independent_physical_terminal_must_exactly_match_its_failed_root_binding() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD)
     _started(ledger)
@@ -1401,25 +1281,16 @@ def test_independent_physical_terminal_must_exactly_match_its_failed_root_bindin
     legitimate_events = recorder.build_events(legitimate, _context())
     forged_events = recorder.build_events(forged, _context())
     assert len(legitimate_events) == len(forged_events) == 2
-    # The attacker recomputed both payload identities.  The owning root event
-    # identity is intentionally stable because its call/result refs are the
-    # same, so ordinary causation adjacency alone cannot detect the splice.
     assert legitimate_events[0].event_id == forged_events[0].event_id
     assert forged_events[1].causation_id == legitimate_events[0].event_id
     assert legitimate_events[1].payload_hash != forged_events[1].payload_hash
-
     with pytest.raises(ValueError, match="physical provider terminal"):
         ledger.commit(
             (legitimate_events[0], forged_events[1]),
             expected_world_revision=1,
             expected_deliberation_revision=0,
         )
-
     assert ledger.project().model_result_audits == ()
-
-    # Replay applies one event at a time inside the already-authenticated
-    # transaction.  Its reducer must independently reject the same forged
-    # terminal instead of relying on the live batch guard.
     replay_state = reduce_event(
         ReducerState(),
         _event("event:replay:start", "WorldStarted", {}),
@@ -1427,8 +1298,6 @@ def test_independent_physical_terminal_must_exactly_match_its_failed_root_bindin
     replay_state = reduce_event(replay_state, legitimate_events[0])
     with pytest.raises(ValueError, match="physical provider terminal changed"):
         reduce_event(replay_state, forged_events[1])
-
-
 def test_independent_physical_terminal_cannot_reserve_another_attempt_call_id() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD)
     _started(ledger)
@@ -1466,13 +1335,9 @@ def test_independent_physical_terminal_cannot_reserve_another_attempt_call_id() 
         audit=recovery,
         attempt_audits=attempts,
     )
-
     with pytest.raises(ValueError, match="physical provider semantic identities"):
         ProposalAuditRecorder(ledger=ledger).record(result, _context())
-
     assert ledger.project().model_result_audits == ()
-
-
 def test_failed_root_cannot_promise_a_physical_terminal_outside_its_commit() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD)
     _started(ledger)
@@ -1481,17 +1346,13 @@ def test_failed_root_cannot_promise_a_physical_terminal_outside_its_commit() -> 
         result,
         _context(),
     )
-
     with pytest.raises(ValueError, match="embedded physical provider terminal must be adjacent"):
         ledger.commit(
             (root_event,),
             expected_world_revision=1,
             expected_deliberation_revision=0,
         )
-
     assert ledger.project().model_result_audits == ()
-
-
 def test_physical_terminal_cannot_borrow_a_failed_root_from_an_older_commit() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD)
     _started(ledger)
@@ -1524,17 +1385,13 @@ def test_physical_terminal_cannot_borrow_a_failed_root_from_an_older_commit() ->
         full_result,
         _context(deliberation_revision=before.deliberation_revision),
     )
-
     with pytest.raises(ValueError, match="must be adjacent to its owning model attempt"):
         ledger.commit(
             (standalone_physical,),
             expected_world_revision=before.world_revision,
             expected_deliberation_revision=before.deliberation_revision,
         )
-
     assert ledger.project().semantic_hash == before.semantic_hash
-
-
 def test_each_failed_main_binds_its_own_physical_terminal_across_commits() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD)
     _started(ledger)
@@ -1547,7 +1404,6 @@ def test_each_failed_main_binds_its_own_physical_terminal_across_commits() -> No
         physical_variant="second-valid",
         root_variant="second-valid",
     )
-
     recorder.record(
         second,
         _context(
@@ -1555,7 +1411,6 @@ def test_each_failed_main_binds_its_own_physical_terminal_across_commits() -> No
             commit_world_revision=after_first.world_revision,
         ),
     )
-
     assert [
         item.model_call_id for item in ledger.project().model_result_audits
     ] == [
@@ -1564,8 +1419,6 @@ def test_each_failed_main_binds_its_own_physical_terminal_across_commits() -> No
         second.audit.model_call_id,
         second_physical.model_call_id,
     ]
-
-
 def test_independent_terminal_rejects_later_children_and_keeps_semantic_ids_reserved(
 ) -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD)
@@ -1615,7 +1468,6 @@ def test_independent_terminal_rejects_later_children_and_keeps_semantic_ids_rese
             ),
         )
     assert ledger.project().semantic_hash == before.semantic_hash
-
     reserved_call_id = physical.semantic_model_call_ids[0]
     forged = ModelResultAudit(
         model_call_id=reserved_call_id,
@@ -1647,7 +1499,6 @@ def test_independent_terminal_rejects_later_children_and_keeps_semantic_ids_rese
         audit=forged,
         attempt_audits=(forged,),
     )
-
     with pytest.raises(ValueError, match="reserved semantic identity"):
         recorder.record(
             forged_result,
@@ -1656,10 +1507,7 @@ def test_independent_terminal_rejects_later_children_and_keeps_semantic_ids_rese
                 commit_world_revision=before.world_revision,
             ),
         )
-
     assert ledger.project().semantic_hash == before.semantic_hash
-
-
 def test_audit_v8_keeps_recall_and_prefetch_evidence_with_its_physical_binding() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD)
     _started(ledger)
@@ -1776,17 +1624,13 @@ def test_audit_v8_keeps_recall_and_prefetch_evidence_with_its_physical_binding()
         audit=audit,
         attempt_audits=(audit,),
     )
-
     ProposalAuditRecorder(ledger=ledger).record(result, _context())
-
     root_projection = ledger.project().model_result_audits[0]
     root = RecordedModelResultAudit.model_validate_json(root_projection.audit_json)
     assert root_projection.audit_contract == "model-result-audit.8"
     assert root.recall_trace == recall_trace
     assert root.presented_prefetch_traces[0].trace == prefetch_trace
     assert root.physical_provider_audits[0].model_call_id == physical.model_call_id
-
-
 def test_independent_physical_terminal_cannot_gain_a_later_semantic_child() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD)
     _started(ledger)
@@ -1842,17 +1686,13 @@ def test_independent_physical_terminal_cannot_gain_a_later_semantic_child() -> N
         child_result,
         _context(deliberation_revision=before.deliberation_revision),
     )[0]
-
     with pytest.raises(ValueError, match="cannot gain a child"):
         ledger.commit(
             (forged_child_event,),
             expected_world_revision=before.world_revision,
             expected_deliberation_revision=before.deliberation_revision,
         )
-
     assert ledger.project().semantic_hash == before.semantic_hash
-
-
 def test_recall_query_and_results_are_pinned_through_cold_replay(tmp_path) -> None:
     path = tmp_path / "audit-recall.sqlite3"
     ledger = SQLiteWorldLedger(path=path, world_id=WORLD)
@@ -1907,12 +1747,10 @@ def test_recall_query_and_results_are_pinned_through_cold_replay(tmp_path) -> No
         }
     )
     ProposalAuditRecorder(ledger=ledger).record(result, _context())
-
     projection = ledger.project()
     assert projection.model_result_audits[0].audit_contract == "model-result-audit.4"
     assert '"query_text":"tea from last week"' in projection.model_result_audits[0].audit_json
     ledger.close()
-
     reopened = SQLiteWorldLedger(path=path, world_id=WORLD)
     assert reopened.rebuild().semantic_hash == reopened.project().semantic_hash
     replayed = reopened.project().model_result_audits[0]
@@ -1921,8 +1759,6 @@ def test_recall_query_and_results_are_pinned_through_cold_replay(tmp_path) -> No
     assert recorded.recall_trace is not None
     assert recorded.recall_trace.result_hash == trace.result_hash
     assert recorded.recall_trace.query.accessibility_seed == "draw:audit:recall"
-
-
 def test_life_character_recall_trace_cannot_change_outer_trigger_or_cursor() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD)
     _started(ledger)
@@ -1991,11 +1827,8 @@ def test_life_character_recall_trace_cannot_change_outer_trigger_or_cursor() -> 
         separators=(",", ":"),
     )
     payload["audit_hash"] = _hash(payload["audit_json"])
-
     with pytest.raises(ValueError, match="life recall trace.*outer"):
         ModelResultRecordedPayload.model_validate(payload)
-
-
 def test_ordered_prefetch_presentations_survive_cold_replay(tmp_path) -> None:
     path = tmp_path / "ordered-prefetch-audit.sqlite"
     ledger = SQLiteWorldLedger(path=path, world_id=WORLD)
@@ -2048,8 +1881,6 @@ def test_ordered_prefetch_presentations_survive_cold_replay(tmp_path) -> None:
     )
     audit = base.audit.model_copy(
         update={
-            # audit.5 uses the ordered presentation sequence as its source of
-            # truth; the legacy singular field must not duplicate the trace.
             "prefetch_trace": None,
             "presented_prefetch_traces": presentations,
         }
@@ -2068,11 +1899,9 @@ def test_ordered_prefetch_presentations_survive_cold_replay(tmp_path) -> None:
     )
     ProposalAuditRecorder(ledger=ledger).record(result, _context())
     ledger.close()
-
     reopened = SQLiteWorldLedger(path=path, world_id=WORLD)
     replayed = reopened.rebuild().model_result_audits[0]
     recorded = RecordedModelResultAudit.model_validate_json(replayed.audit_json)
-
     assert replayed.audit_contract == "model-result-audit.5"
     assert tuple(
         item.model_call_id for item in recorded.presented_prefetch_traces
@@ -2082,8 +1911,6 @@ def test_ordered_prefetch_presentations_survive_cold_replay(tmp_path) -> None:
     )
     assert recorded.prefetch_trace is None
     assert "prefetch_trace" not in json.loads(replayed.audit_json)
-
-
 def test_recovery_records_every_provider_call_then_final_proposal() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD)
     _started(ledger)
@@ -2092,8 +1919,6 @@ def test_recovery_records_every_provider_call_then_final_proposal() -> None:
     projection = ledger.project()
     assert [value.attempt_index for value in projection.model_result_audits] == [0, 1]
     assert projection.proposal_audits[0].model_result_ref == _recovered_result().audit.model_result_ref
-
-
 def test_failed_recovery_is_still_audited_without_a_proposal() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD)
     _started(ledger)
@@ -2102,8 +1927,6 @@ def test_failed_recovery_is_still_audited_without_a_proposal() -> None:
     assert len(committed.event_ids) == 2
     assert len(ledger.project().model_result_audits) == 2
     assert ledger.project().proposal_audits == ()
-
-
 def test_reducer_rejects_impossible_attempt_sequence_and_forged_result_id() -> None:
     source = WorldLedger.in_memory(world_id=WORLD)
     _started(source)
@@ -2127,7 +1950,6 @@ def test_reducer_rejects_impossible_attempt_sequence_and_forged_result_id() -> N
             expected_deliberation_revision=0,
         )
     assert source.project().model_result_audits == ()
-
     single = ProposalAuditRecorder(ledger=source).build_events(_result(), _context())[0]
     raw = single.payload()
     raw["deliberation_result_id"] = "deliberation:" + "0" * 64
@@ -2143,8 +1965,6 @@ def test_reducer_rejects_impossible_attempt_sequence_and_forged_result_id() -> N
             expected_world_revision=1,
             expected_deliberation_revision=0,
         )
-
-
 def test_stale_followup_cannot_roll_back_committed_audit() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD)
     _started(ledger)
@@ -2156,8 +1976,6 @@ def test_stale_followup_cannot_roll_back_committed_audit() -> None:
             expected_deliberation_revision=0,
         )
     assert ledger.project().proposal_audits[0].proposal_id == "proposal:audit:1"
-
-
 def test_audit_preserves_stale_proposal_after_world_advances() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD)
     _started(ledger)
@@ -2171,8 +1989,6 @@ def test_audit_preserves_stale_proposal_after_world_advances() -> None:
     )
     assert committed.world_revision == 2
     assert ledger.project().proposal_audits[0].evaluated_world_revision == 1
-
-
 @pytest.mark.parametrize("sqlite", [False, True])
 def test_acceptance_manifest_v2_rejected_closes_exact_proposal_audit(
     tmp_path, sqlite: bool
@@ -2207,8 +2023,6 @@ def test_acceptance_manifest_v2_rejected_closes_exact_proposal_audit(
             path=tmp_path / "acceptance-v2.sqlite3", world_id=WORLD
         )
         assert reopened.rebuild().acceptance_manifests_v2 == projection.acceptance_manifests_v2
-
-
 def test_acceptance_manifest_v2_stale_closes_old_proposal_and_accepted_fails_closed() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD)
     _started(ledger)
@@ -2227,9 +2041,6 @@ def test_acceptance_manifest_v2_stale_closes_old_proposal_and_accepted_fails_clo
         expected_deliberation_revision=audited.deliberation_revision,
     )
     assert ledger.project().acceptance_decisions[0].status == "stale"
-
-
-
 def test_acceptance_manifest_v2_rejects_unknown_version_and_forged_audit_binding() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD)
     _started(ledger)
@@ -2252,7 +2063,6 @@ def test_acceptance_manifest_v2_rejects_unknown_version_and_forged_audit_binding
             expected_world_revision=1,
             expected_deliberation_revision=audited.deliberation_revision,
         )
-
     raw["manifest_version"] = "acceptance-manifest.999"
     raw["manifest_hash"] = canonical_acceptance_manifest_hash(raw)
     encoded = json.dumps(raw, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -2266,8 +2076,6 @@ def test_acceptance_manifest_v2_rejects_unknown_version_and_forged_audit_binding
             expected_deliberation_revision=audited.deliberation_revision,
         )
     assert ledger.project().acceptance_decisions == ()
-
-
 @pytest.mark.parametrize("sqlite", [False, True])
 def test_v2_proposal_cannot_be_closed_by_legacy_acceptance(
     tmp_path, sqlite: bool
@@ -2311,8 +2119,6 @@ def test_v2_proposal_cannot_be_closed_by_legacy_acceptance(
             expected_deliberation_revision=audited.deliberation_revision,
         )
     assert ledger.project().acceptance_decisions == ()
-
-
 def test_v2_rejected_closure_preserves_source_event_refs_longer_than_256() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD)
     _started(ledger)
@@ -2336,8 +2142,6 @@ def test_v2_rejected_closure_preserves_source_event_refs_longer_than_256() -> No
     retained = ledger.project().acceptance_manifests_v2[0]
     assert retained.proposals[0].proposal_event_ref == long_proposal_ref
     assert len(retained.acceptance_event_ref) > 256
-
-
 def test_acceptance_manifest_v2_multi_proposal_is_atomic_on_second_binding_tamper() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD)
     _started(ledger)
@@ -2364,7 +2168,6 @@ def test_acceptance_manifest_v2_multi_proposal_is_atomic_on_second_binding_tampe
             expected_deliberation_revision=4,
         )
     assert ledger.project().acceptance_decisions == ()
-
     ledger.commit(
         [valid], expected_world_revision=1, expected_deliberation_revision=4
     )
@@ -2372,8 +2175,6 @@ def test_acceptance_manifest_v2_multi_proposal_is_atomic_on_second_binding_tampe
         "proposal:audit:1",
         "proposal:audit:2",
     )
-
-
 @pytest.mark.parametrize("sqlite", [False, True])
 def test_audit_transaction_rejects_split_half_extra_wrong_order_and_mixed_lineage(
     tmp_path, sqlite: bool
@@ -2405,8 +2206,6 @@ def test_audit_transaction_rejects_split_half_extra_wrong_order_and_mixed_lineag
             )
         assert ledger.project().model_result_audits == ()
         assert ledger.project().proposal_audits == ()
-
-
 def test_v16_sqlite_head_migrates_to_v18_without_forged_audit_indexes(tmp_path) -> None:
     path = tmp_path / "audit-migration.sqlite3"
     ledger = SQLiteWorldLedger(path=path, world_id=WORLD)
@@ -2442,13 +2241,10 @@ def test_v16_sqlite_head_migrates_to_v18_without_forged_audit_indexes(tmp_path) 
     )
     connection.commit()
     connection.close()
-
     migrated = SQLiteWorldLedger(path=path, world_id=WORLD)
     assert migrated.project().reducer_bundle_version == "world-v2-reducers.56"
     assert migrated.project().semantic_hash == before.semantic_hash
     assert migrated.project().model_result_audits == ()
-
-
 def test_v17_sqlite_head_migrates_to_v18_preserving_proposal_audit(tmp_path) -> None:
     path = tmp_path / "manifest-v18-migration.sqlite3"
     ledger = SQLiteWorldLedger(path=path, world_id=WORLD)
@@ -2488,8 +2284,6 @@ def test_v17_sqlite_head_migrates_to_v18_preserving_proposal_audit(tmp_path) -> 
     assert migrated.project().reducer_bundle_version == "world-v2-reducers.56"
     assert migrated.project().proposal_audits == before.proposal_audits
     assert migrated.project().acceptance_manifests_v2 == ()
-
-
 def test_sqlite_v2_acceptance_replay_never_downgrades_invalid_manifest_to_legacy(
     tmp_path,
 ) -> None:
@@ -2527,8 +2321,6 @@ def test_sqlite_v2_acceptance_replay_never_downgrades_invalid_manifest_to_legacy
         )
     with pytest.raises(LedgerIntegrityError):
         SQLiteWorldLedger(path=path, world_id=WORLD)
-
-
 def test_v17_head_cannot_claim_v18_acceptance_manifest_projection(tmp_path) -> None:
     path = tmp_path / "forged-v17-manifest.sqlite3"
     ledger = SQLiteWorldLedger(path=path, world_id=WORLD)
@@ -2550,8 +2342,6 @@ def test_v17_head_cannot_claim_v18_acceptance_manifest_projection(tmp_path) -> N
         )
     with pytest.raises(LedgerIntegrityError):
         SQLiteWorldLedger(path=path, world_id=WORLD)
-
-
 def test_audit_revalidates_constructed_and_rejects_oversize_or_tampered_bytes() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD)
     _started(ledger)
@@ -2562,7 +2352,6 @@ def test_audit_revalidates_constructed_and_rejects_oversize_or_tampered_bytes() 
     bypassed = valid.model_copy(update={"proposal": constructed})
     with pytest.raises(ValueError):
         ProposalAuditRecorder(ledger=ledger).record(bypassed, _context())
-
     huge = valid.model_copy(
         update={
             "proposal": valid.proposal.model_copy(
@@ -2572,7 +2361,6 @@ def test_audit_revalidates_constructed_and_rejects_oversize_or_tampered_bytes() 
     )
     with pytest.raises(ValueError):
         ProposalAuditRecorder(ledger=ledger).record(huge, _context())
-
     many_attempts = DeliberationResult.model_construct(
         **{
             **valid.model_dump(mode="python"),
@@ -2581,7 +2369,6 @@ def test_audit_revalidates_constructed_and_rejects_oversize_or_tampered_bytes() 
     )
     with pytest.raises(ValueError):
         ProposalAuditRecorder(ledger=ledger).record(many_attempts, _context())
-
     events = ProposalAuditRecorder(ledger=ledger).build_events(valid, _context())
     payload = events[1].payload()
     payload["proposal_hash"] = "sha256:" + "0" * 64

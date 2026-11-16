@@ -1,16 +1,11 @@
-"""Typed, behavior-neutral relationship authority events."""
-
 from __future__ import annotations
-
 from collections.abc import Mapping
 from datetime import datetime
 import hashlib
 import json
 from typing import Any, Literal
-
 from pydantic import Field, model_validator
 from pydantic_core import to_jsonable_python
-
 from .schemas import (
     BoundaryProjection,
     EvidenceRef,
@@ -22,8 +17,6 @@ from .schemas import (
     RelationshipVariableDeltas,
     RelationshipVariablesProjection,
 )
-
-
 class RelationshipAuthorizedMutationPayload(FrozenModel):
     change_id: str = Field(min_length=1)
     transition_id: str = Field(min_length=1)
@@ -34,7 +27,6 @@ class RelationshipAuthorizedMutationPayload(FrozenModel):
     proposal_id: str = Field(min_length=1)
     evaluated_world_revision: int = Field(ge=0)
     accepted_change_hash: str = Field(min_length=64, max_length=64)
-
     @model_validator(mode="after")
     def authority_inputs_are_unique(self) -> RelationshipAuthorizedMutationPayload:
         if len(self.policy_refs) != len(set(self.policy_refs)):
@@ -42,11 +34,8 @@ class RelationshipAuthorizedMutationPayload(FrozenModel):
         if len(self.evidence_refs) != len({item.ref_id for item in self.evidence_refs}):
             raise ValueError("relationship evidence refs must be unique")
         return self
-
-
 class RelationshipSignalAcceptedPayload(RelationshipAuthorizedMutationPayload):
     signal: RelationshipSignalProjection
-
     @model_validator(mode="after")
     def signal_matches_authority(self) -> RelationshipSignalAcceptedPayload:
         _validate_hash(self)
@@ -61,11 +50,7 @@ class RelationshipSignalAcceptedPayload(RelationshipAuthorizedMutationPayload):
         ):
             raise ValueError("relationship signal origin does not match payload")
         return self
-
-
 class RelationshipCommitmentAcceptedPayload(RelationshipAuthorizedMutationPayload):
-    """One explicit character-authored relationship-stage commitment."""
-
     relationship_id: str = Field(min_length=1)
     subject_ref: str = Field(min_length=1)
     stage_before: RelationshipStage
@@ -76,7 +61,6 @@ class RelationshipCommitmentAcceptedPayload(RelationshipAuthorizedMutationPayloa
     commitment: RelationshipCommitmentProjection
     policy_version: str = Field(min_length=1)
     policy_digest: str = Field(min_length=64, max_length=64)
-
     @model_validator(mode="after")
     def commitment_matches_authority(self) -> RelationshipCommitmentAcceptedPayload:
         _validate_hash(self)
@@ -102,8 +86,6 @@ class RelationshipCommitmentAcceptedPayload(RelationshipAuthorizedMutationPayloa
         if self.hysteresis_after != RelationshipHysteresisProjection():
             raise ValueError("relationship commitment must settle stage hysteresis")
         return self
-
-
 class RelationshipSlowVariableAdjustedPayload(RelationshipAuthorizedMutationPayload):
     relationship_id: str = Field(min_length=1)
     subject_ref: str = Field(min_length=1)
@@ -127,7 +109,6 @@ class RelationshipSlowVariableAdjustedPayload(RelationshipAuthorizedMutationPayl
     policy_digest: str = Field(min_length=64, max_length=64)
     adjusted_at: datetime
     compensates_adjustment_id: str | None = None
-
     @model_validator(mode="after")
     def adjustment_is_explicit(self) -> RelationshipSlowVariableAdjustedPayload:
         _validate_hash(self)
@@ -140,12 +121,9 @@ class RelationshipSlowVariableAdjustedPayload(RelationshipAuthorizedMutationPayl
         if not any(self.accepted_deltas.model_dump().values()):
             raise ValueError("relationship adjustment cannot be a no-op")
         return self
-
-
 class BoundaryChangedPayload(RelationshipAuthorizedMutationPayload):
     operation: Literal["open", "revise", "close"]
     boundary: BoundaryProjection
-
     @model_validator(mode="after")
     def boundary_matches_authority(self) -> BoundaryChangedPayload:
         _validate_hash(self)
@@ -170,16 +148,12 @@ class BoundaryChangedPayload(RelationshipAuthorizedMutationPayload):
         if self.operation == "close" and self.boundary.status != "closed":
             raise ValueError("boundary close requires closed projection")
         return self
-
-
 RELATIONSHIP_PAYLOAD_MODELS = {
     "RelationshipSignalAccepted": RelationshipSignalAcceptedPayload,
     "RelationshipCommitmentAccepted": RelationshipCommitmentAcceptedPayload,
     "RelationshipSlowVariableAdjusted": RelationshipSlowVariableAdjustedPayload,
     "BoundaryChanged": BoundaryChangedPayload,
 }
-
-
 def relationship_mutation_hash(
     payload: RelationshipAuthorizedMutationPayload | Mapping[str, Any],
 ) -> str:
@@ -192,8 +166,6 @@ def relationship_mutation_hash(
         material.pop(field, None)
     encoded = json.dumps(material, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-
-
 def _validate_hash(payload: RelationshipAuthorizedMutationPayload) -> None:
     if payload.accepted_change_hash != relationship_mutation_hash(payload):
         raise ValueError("accepted change hash does not match relationship transition")

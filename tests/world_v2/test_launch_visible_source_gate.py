@@ -1,14 +1,10 @@
-"""Installed whole-candidate source review before public Action authorization."""
-
 import asyncio
 import json
 from dataclasses import replace
 from contextlib import asynccontextmanager
 import sqlite3
-
 import httpx
 import pytest
-
 from companion_daemon.llm import DeepSeekChatModel, provider_invocation_request_hash
 from companion_daemon.world_v2.proposal_audit_schemas import RecordedModelResultAudit
 from companion_daemon.world_v2.character_interior.inbound_author import _InboundCharacterAuthor
@@ -22,8 +18,6 @@ from world_v2_application import (
 from test_whole_candidate_author import BEATS, _decision, _inbound
 from test_world_stimulus_life_intent import _http_result
 from test_production_turn_application import _config, _Identities, _Router, _DeliveredTransport, NOW
-
-
 @pytest.mark.asyncio
 async def test_complete_candidate_with_empty_claims_is_reviewed_before_any_action(
     tmp_path, monkeypatch
@@ -32,7 +26,6 @@ async def test_complete_candidate_with_empty_claims_is_reviewed_before_any_actio
     requests = []
     review_started = asyncio.Event()
     release = asyncio.Event()
-
     async def respond(request):
         body = json.loads(request.content)
         requests.append(body)
@@ -65,7 +58,6 @@ async def test_complete_candidate_with_empty_claims_is_reviewed_before_any_actio
                 ],
             },
         )
-
     model = DeepSeekChatModel(
         "offline-fixture",
         "https://fixture.invalid",
@@ -106,8 +98,6 @@ async def test_complete_candidate_with_empty_claims_is_reviewed_before_any_actio
         await asyncio.gather(task, return_exceptions=True)
         app.close()
         await model.aclose()
-
-
 class _ReviewHTTP:
     def __init__(self, verdicts, *, tool_version="1"):
         self.verdicts = iter(verdicts)
@@ -115,7 +105,6 @@ class _ReviewHTTP:
         self.requests = []
         self.authors = 0
         self.reviews = 0
-
     async def __call__(self, request):
         body = json.loads(request.content)
         self.requests.append(body)
@@ -164,12 +153,9 @@ class _ReviewHTTP:
         return _http_result(
             body, {"contract": "visible-beat-source-verdict.1", "decisions": decisions}
         )
-
-
 @asynccontextmanager
 async def _app(path, handler):
     from companion_daemon.world_v2.model_usage_budget import WorldV2UsageStore
-
     usage = WorldV2UsageStore(path=str(path.with_name("usage.sqlite")))
     model = DeepSeekChatModel(
         "offline-fixture",
@@ -198,20 +184,15 @@ async def _app(path, handler):
     finally:
         app.close()
         await model.aclose()
-
-
 def _audits(app):
     return [
         RecordedModelResultAudit.model_validate_json(row.audit_json)
         for row in app.export_replay_evidence().projection.model_result_audits
     ]
-
-
 @pytest.mark.asyncio
 async def test_current_receipt_verification_does_not_parse_unrelated_model_history(tmp_path, monkeypatch):
     from datetime import timedelta
     from companion_daemon.world_v2.visible_source_runtime import verify_recorded_candidate
-
     http = _ReviewHTTP(["pass", "pass"])
     async with _app(tmp_path / "history.sqlite", http) as app:
         assert (await app.respond(_inbound())).status == "action_authorized"
@@ -227,17 +208,13 @@ async def test_current_receipt_verification_does_not_parse_unrelated_model_histo
         expected = verify_recorded_candidate(audit=audit, model_result_audits=rows)
         original = RecordedModelResultAudit.model_validate_json
         parsed = []
-
         def counted(raw, *args, **kwargs):
             parsed.append(raw)
             return original(raw, *args, **kwargs)
-
         monkeypatch.setattr(RecordedModelResultAudit, "model_validate_json", counted)
         assert verify_recorded_candidate(audit=audit, model_result_audits=rows) == expected
         assert unrelated.audit_json not in parsed
         assert len(parsed) < 10
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tool_version", ["1", "3"])
 async def test_unclosed_allows_one_same_role_reselection_and_reviews_whole_replacement(tmp_path, tool_version):
@@ -303,8 +280,6 @@ async def test_unclosed_allows_one_same_role_reselection_and_reviews_whole_repla
         assert verify_visible_source_author_request(
             review_evidence["author_request_json"], expected_request_hash=winner.request_hash
         ) == correction_context["expression_hard_boundaries"]["source_ref_aliases"]
-        # The cold verifier must bind the actual correction message, not merely
-        # the unchanged source pin or a stale initial-author identity.
         feedback_message = 1 if tool_version == "3" else 0
         carrier["messages"][feedback_message]["content"] = (
             first_author["messages"][feedback_message]["content"]
@@ -318,7 +293,6 @@ async def test_unclosed_allows_one_same_role_reselection_and_reviews_whole_repla
         assert len(reviews) == 2
         assert len({row.model_call_id for row in reviews}) == 2
         assert all(row.usage is not None for row in reviews)
-        # Each actual provider invocation contributes its own usage once.
         assert len([row for row in audits if row.usage is not None]) == 4
         assert len({row.model_call_id for row in audits if row.usage is not None}) == 4
         with sqlite3.connect(tmp_path / "usage.sqlite") as connection:
@@ -333,8 +307,6 @@ async def test_unclosed_allows_one_same_role_reselection_and_reviews_whole_repla
         assert all(row[1:4] == (100, 100, "known") for row in rows)
         assert len({row[4] for row in rows}) == 4
         assert len(reservations) == 4 and all(row[1] == "settled" for row in reservations)
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tool_version", ["1", "3"])
 @pytest.mark.parametrize(
@@ -358,8 +330,6 @@ async def test_semantic_exhaustion_and_technical_review_failure_authorize_no_act
             len([row for row in audits if row.route.reason_code == "validation.source_review"])
             == counts[1]
         )
-
-
 @pytest.mark.asyncio
 async def test_cold_proposal_recovery_rechecks_receipt_before_effect_once_without_new_calls(
     tmp_path, monkeypatch
@@ -368,16 +338,12 @@ async def test_cold_proposal_recovery_rechecks_receipt_before_effect_once_withou
         ExpressionPlanAtomicRecorder,
     )
     from companion_daemon.world_v2.visible_source_runtime import verify_recorded_candidate
-
     path = tmp_path / "world.sqlite"
     http = _ReviewHTTP(["pass"])
-
     class CrashAfterAudit(BaseException):
         pass
-
     def crash(*args, **kwargs):
         raise CrashAfterAudit()
-
     async with _app(path, http) as app:
         with monkeypatch.context() as patch:
             patch.setattr(ExpressionPlanAtomicRecorder, "prepare_batch", crash)
@@ -415,8 +381,6 @@ async def test_cold_proposal_recovery_rechecks_receipt_before_effect_once_withou
         ]
         assert len(manifest) == 1
         assert manifest[0]["visible_source_review_hash"] == receipt_hash
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mutation", ["table", "aliases", "missing", "old_contract", "subcall"])
 async def test_cold_verifier_rejects_rehashed_receipt_against_original_host_and_provider_anchors(
@@ -434,7 +398,6 @@ async def test_cold_verifier_rejects_rehashed_receipt_against_original_host_and_
         VisibleSourceReviewReceipt,
     )
     from companion_daemon.world_v2.proposal_envelope import DecisionProposal
-
     http = _ReviewHTTP(["pass"])
     async with _app(tmp_path / "world.sqlite", http) as app:
         assert (await app.respond(_inbound())).status == "action_authorized"
@@ -465,8 +428,6 @@ async def test_cold_verifier_rejects_rehashed_receipt_against_original_host_and_
             source_table=VisibleSourceTable(payload_json=canonical(table)),
             source_ref_aliases=aliases,
         )
-        # Even a self-consistent passing replacement receipt cannot replace the
-        # original Core capability or the actual author's immutable request hash.
         review = receipt.review.model_copy(
             update={"request_hash": replacement.as_dict()["request_hash"]}
         )
@@ -512,13 +473,10 @@ async def test_cold_verifier_rejects_rehashed_receipt_against_original_host_and_
             )
     with pytest.raises(ValueError):
         verify_recorded_candidate(audit=audit, model_result_audits=tuple(rows))
-
-
 @pytest.mark.asyncio
 async def test_original_required_capability_rejects_model_audit_downgrade_during_replay(tmp_path):
     from companion_daemon.world_v2.visible_source_runtime import canonical, digest
     from companion_daemon.world_v2.reducers import ReducerState, reduce_event
-
     http = _ReviewHTTP(["pass"])
     async with _app(tmp_path / "world.sqlite", http) as app:
         assert (await app.respond(_inbound())).status == "action_authorized"
@@ -551,8 +509,6 @@ async def test_original_required_capability_rejects_model_audit_downgrade_during
             return
         state = reduce_event(state, event)
     pytest.fail("public chain did not record the required audit")
-
-
 def test_required_deployment_does_not_upgrade_legacy_pending_minimal_reply():
     from test_minimal_reply_acceptance import _audit, _account, _policy
     from companion_daemon.world_v2.minimal_reply_acceptance import (
@@ -560,7 +516,6 @@ def test_required_deployment_does_not_upgrade_legacy_pending_minimal_reply():
         MinimalReplyAcceptanceError,
     )
     from companion_daemon.world_v2.schemas import ProjectionCursor
-
     audit = _audit()
     with pytest.raises(MinimalReplyAcceptanceError, match="required_whole_review_unavailable"):
         derive_minimal_reply_material(
@@ -578,8 +533,6 @@ def test_required_deployment_does_not_upgrade_legacy_pending_minimal_reply():
             trace_id="trace:required",
             correlation_id="correlation:required",
         )
-
-
 @pytest.mark.asyncio
 async def test_core_recall_keeps_original_requirement_and_reviews_only_complete_final(tmp_path):
     class RecallHTTP(_ReviewHTTP):
@@ -621,7 +574,6 @@ async def test_core_recall_keeps_original_requirement_and_reviews_only_complete_
                     },
                 )
             return await super().__call__(request)
-
     http = RecallHTTP(["pass"])
     async with _app(tmp_path / "world.sqlite", http) as app:
         outcome = await app.respond(_inbound())
@@ -635,8 +587,6 @@ async def test_core_recall_keeps_original_requirement_and_reviews_only_complete_
         final = json.loads(http.requests[1]["messages"][-1]["content"])
         assert table["pin"]["capsule_id"] == final["request"]["capsule_id"]
         assert final["request"]["evaluated_world_revision"] == table["pin"]["world_revision"]
-        # The additional Recall remains a separate role-owned retrieval record;
-        # the original selected source table does not gain new source members.
         assert winner.recall_trace.mode == "character_pull"
         with sqlite3.connect(tmp_path / "usage.sqlite") as connection:
             rows = connection.execute(

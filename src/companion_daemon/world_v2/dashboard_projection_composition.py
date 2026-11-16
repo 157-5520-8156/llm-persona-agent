@@ -1,20 +1,7 @@
-"""Composition-owned issuers for the public room and Dashboard projection DTOs.
-
-HTTP operator authentication stays at the ASGI boundary.  These smaller
-credentials only prevent a platform adapter from minting a signed projection
-request after it has received the host object.  The caller cannot choose
-world, cursor, viewer kind, permission, or redaction policy.
-
-The grant authority must be supplied to the World application at construction
-time; adapters bind later onto that already-open source.
-"""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 import secrets
 from typing import Final
-
 from .dashboard_home_snapshot import _ROOM_ROUTES
 from .dashboard_projection_adapter import (
     DashboardProjectionAdapter,
@@ -30,17 +17,11 @@ from .projection import (
     ProjectionGrant,
 )
 from .schemas import ProjectionRequest
-
-
 _PUBLIC_ACTIVITY_LABELS: Final = {
     "focused_work": "在看资料",
     "relax": "放松一下",
 }
-
-
 class CompositionDashboardPrincipalVerifier:
-    """Authenticate the composition-only reader, never an HTTP caller."""
-
     def __init__(
         self,
         *,
@@ -52,11 +33,9 @@ class CompositionDashboardPrincipalVerifier:
         self._principal_id = principal_id
         self._authentication_context = authentication_context
         self._credential = object()
-
     @property
     def credential(self) -> object:
         return self._credential
-
     def authenticate(self, credential: object) -> AuthenticatedProjectionPrincipal:
         if credential is not self._credential:
             raise PermissionError("dashboard projection credential is not composition-owned")
@@ -65,11 +44,7 @@ class CompositionDashboardPrincipalVerifier:
             world_id=self._world_id,
             authentication_context=self._authentication_context,
         )
-
-
 class CompositionDashboardRequestIssuer:
-    """Mint exactly one fixed viewer capability owned by this composition."""
-
     def __init__(
         self,
         *,
@@ -88,7 +63,6 @@ class CompositionDashboardRequestIssuer:
         self._viewer_kind = viewer_kind
         self._redaction_policy = redaction_policy
         self._request_prefix = request_prefix
-
     def issue(self) -> ProjectionRequest:
         nonce = secrets.token_hex(16)
         request = ProjectionRequest(
@@ -102,36 +76,24 @@ class CompositionDashboardRequestIssuer:
             redaction_policy=self._redaction_policy,
         )
         return self._issuer.bind(request, credential=self._credential)
-
-
 @dataclass(frozen=True, slots=True)
 class DashboardProjectionPlan:
-    """Grants and issuers that must exist before the World application opens."""
-
     authority: ProjectionAuthority
     room_issuer: CompositionDashboardRequestIssuer
     public_issuer: CompositionDashboardRequestIssuer
     room_routes: DashboardRoomRouteCatalog
-
-
 @dataclass(frozen=True, slots=True)
 class DashboardProjectionComposition:
-    """Adapters plus the issuers that mint their one allowed projection request."""
-
     capture: DashboardProjectionAdapter
     public_capture: DashboardPublicProjectionAdapter
     room_issuer: CompositionDashboardRequestIssuer
     public_issuer: CompositionDashboardRequestIssuer
-
-
 def plan_dashboard_projection_lane(
     *,
     world_id: str,
     lane: str,
     room_routes: DashboardRoomRouteCatalog | None = None,
 ) -> DashboardProjectionPlan:
-    """Create the composition-owned grants before the SQLite application opens."""
-
     if not world_id:
         raise ValueError("dashboard projection composition requires a world id")
     if not lane:
@@ -196,15 +158,11 @@ def plan_dashboard_projection_lane(
         ),
         room_routes=routes,
     )
-
-
 def bind_dashboard_projection_lane(
     *,
     plan: DashboardProjectionPlan,
     source: RoomProjectionSource,
 ) -> DashboardProjectionComposition:
-    """Attach read-only DTO adapters to an already-open World application."""
-
     return DashboardProjectionComposition(
         capture=DashboardProjectionAdapter(source=source, routes=plan.room_routes),
         public_capture=DashboardPublicProjectionAdapter(
@@ -217,8 +175,6 @@ def bind_dashboard_projection_lane(
         room_issuer=plan.room_issuer,
         public_issuer=plan.public_issuer,
     )
-
-
 __all__ = [
     "CompositionDashboardPrincipalVerifier",
     "CompositionDashboardRequestIssuer",

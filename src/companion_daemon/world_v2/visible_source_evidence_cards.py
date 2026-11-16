@@ -1,18 +1,8 @@
-"""A lossless semantic view of already privacy-projected source material.
-
-This compiler only removes repeated reference keys and explicitly identified
-opaque hashes. It never sees candidate prose, selects a source, or changes
-support eligibility. The original source table remains the audit authority.
-"""
-
 from __future__ import annotations
-
 from collections.abc import Sequence
 from copy import deepcopy
 import json
-
 from pydantic import BaseModel
-
 from .context_capsule import ResolvedSourceBinding
 from .recent_dialogue import RecentDialogueItem
 from .situation_compiler import SituationProjection
@@ -22,8 +12,6 @@ from .world_life_context import (
     PlannedActivityContextItem,
     HistoricalActivityIntentionContextItem,
 )
-
-
 _ACTIVITY_TYPES = {
     "active_activity": ActiveActivityContextItem,
     "completed_activity": CompletedActivityContextItem,
@@ -38,22 +26,14 @@ _ACTIVITY_SCOPE_BOUNDARY = (
     "need separate evidence. Each reference retains its own eligibility and actor "
     "binding in source_reference_tables; sharing this card does not share authority."
 )
-
-
 def _opaque_hash(value: object) -> bool:
     if not isinstance(value, str):
         return False
     digest = value.removeprefix("sha256:")
     return len(digest) == 64 and all(char in "0123456789abcdef" for char in digest)
-
-
 def _drop_hash(value: dict[str, object], field: str) -> None:
-    # A prose value or explicit null in an unfamiliar shape is not an opaque
-    # digest. In particular, never delete arbitrary nested keys named "hash".
     if _opaque_hash(value.get(field)):
         del value[field]
-
-
 def _valid_value(value: object, model: type[BaseModel]) -> bool:
     if not isinstance(value, dict):
         return False
@@ -62,8 +42,6 @@ def _valid_value(value: object, model: type[BaseModel]) -> bool:
     except (TypeError, ValueError):
         return False
     return True
-
-
 def _compact_item(material: dict[str, object]) -> dict[str, object] | None:
     if material.get("kind") != "pinned_context_item":
         return None
@@ -77,7 +55,6 @@ def _compact_item(material: dict[str, object]) -> dict[str, object] | None:
         for binding in bindings:
             if _valid_value(binding, ResolvedSourceBinding):
                 _drop_hash(binding, "immutable_hash")
-
     value = item.get("value")
     lane = material.get("lane")
     if lane == "recent_dialogue" and _valid_value(value, RecentDialogueItem):
@@ -94,7 +71,6 @@ def _compact_item(material: dict[str, object]) -> dict[str, object] | None:
         activity_type = _ACTIVITY_TYPES.get(context_kind) if isinstance(context_kind, str) else None
         if activity_type is not None and _valid_value(value, activity_type):
             intention = value["accepted_intention"]
-            # Preserve omission instead of filling the schema's default.
             scope = {
                 field: deepcopy(intention[field])
                 for field in ("epistemic_scope",) if field in intention
@@ -107,22 +83,11 @@ def _compact_item(material: dict[str, object]) -> dict[str, object] | None:
                 _drop_hash(binding, "authority_payload_hash")
             return scope
     return None
-
-
 def compile_visible_evidence_cards(
     *,
     references: Sequence[dict[str, object]],
     materials: Sequence[dict[str, object]],
 ) -> dict[str, object]:
-    """Render preprojected refs/materials without altering their source indexes.
-
-    Each table groups references with exactly the same field set, preserving
-    absence versus explicit null. Every cell is the original value. Material
-    order and full prose remain unchanged; unknown typed bodies stay verbatim.
-    This is not a privacy projector: callers must first apply _packet_materials
-    to the canonical, privacy-projected source table.
-    """
-
     tables: list[dict[str, object]] = []
     table_by_columns: dict[tuple[str, ...], dict[str, object]] = {}
     for original in references:
@@ -135,7 +100,6 @@ def compile_visible_evidence_cards(
             table_by_columns[columns] = table
             tables.append(table)
         table["rows"].append([reference[column] for column in columns])
-
     cards = deepcopy(list(materials))
     for material_index, card in enumerate(cards):
         intention_scope = _compact_item(card)
@@ -165,7 +129,6 @@ def compile_visible_evidence_cards(
                 ),
                 "boundary": _ACTIVITY_SCOPE_BOUNDARY,
             }
-
     return {
         "source_material_contract": "visible-source-evidence-cards.1",
         "source_reference_tables": tables,

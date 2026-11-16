@@ -1,30 +1,16 @@
-"""Read-only dashboard DTOs compiled exclusively from a Room projection.
-
-The dashboard is a viewer, not a second state owner.  In particular this
-adapter deliberately cannot see a ledger, an internal snapshot, an operator
-projection, or the legacy dashboard state.  It accepts an already-authorized
-``room_renderer`` request and maps the small public Room view onto stable UI
-route identifiers.  Public authority refs are never forwarded to a browser as
-an accidental rendering contract.
-"""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 import datetime as dt
 import hashlib
 import json
 import re
 from typing import Mapping, Protocol
-
 from .schemas import (
     DashboardPublicProjectionView,
     ProjectionRequest,
     RoomProjectionView,
     WorldProjection,
 )
-
-
 _ROUTE_IDENTIFIER = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 _ROOM_POLICY = "room-public-v1"
 _DASHBOARD_PUBLIC_POLICY = "dashboard-public-v1"
@@ -32,22 +18,13 @@ _EMPTY_WORLD_OBSERVED_AT = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
 _PUBLIC_AVAILABILITY = frozenset(
     {"available", "busy", "do_not_disturb", "recovering", "active", "paused", "scheduled"}
 )
-
-
 class RoomProjectionSource(Protocol):
-    """The sole query capability required by the dashboard adapter."""
-
     def project(self, viewer: ProjectionRequest) -> WorldProjection: ...
-
-
 @dataclass(frozen=True, slots=True)
 class DashboardSceneRoute:
-    """A renderer-safe route, intentionally not a serialized world fact."""
-
     scene_id: str
     action_id: str
     availability: str
-
     def __post_init__(self) -> None:
         for name, value in (
             ("scene_id", self.scene_id),
@@ -56,31 +33,19 @@ class DashboardSceneRoute:
         ):
             if not _ROUTE_IDENTIFIER.fullmatch(value):
                 raise ValueError(f"dashboard {name} must be a safe route identifier")
-
     def to_payload(self) -> dict[str, str]:
         return {
             "scene_id": self.scene_id,
             "action_id": self.action_id,
             "availability": self.availability,
         }
-
-
 @dataclass(frozen=True, slots=True)
 class DashboardRoomProjectionDTO:
-    """Minimal cacheable room input for dashboard/Godot-style viewers.
-
-    The cursor and projection hash let a transport cache and compare snapshots
-    without seeing the internal semantic hash.  There is deliberately no
-    affect, participant, media-preview, private location, or raw activity ref
-    in this type.
-    """
-
     schema_version: str
     world_revision: int
     ledger_sequence: int
     projection_hash: str
     route: DashboardSceneRoute
-
     def __post_init__(self) -> None:
         if self.schema_version != "world-v2-dashboard-room.1":
             raise ValueError("unsupported dashboard room DTO schema version")
@@ -88,10 +53,7 @@ class DashboardRoomProjectionDTO:
             raise ValueError("dashboard cursor values must not be negative")
         if not re.fullmatch(r"[0-9a-f]{64}", self.projection_hash):
             raise ValueError("dashboard projection hash must be a sha256 hex digest")
-
     def to_payload(self) -> dict[str, object]:
-        """Return the exact HTTP/WebSocket-independent viewer wire shape."""
-
         return {
             "schema_version": self.schema_version,
             "cursor": {
@@ -101,16 +63,7 @@ class DashboardRoomProjectionDTO:
             "projection_hash": self.projection_hash,
             "route": self.route.to_payload(),
         }
-
-
 class DashboardRoomRouteCatalog:
-    """Maps explicit public world labels to predeclared renderer routes.
-
-    Missing routes are normal during migration.  They become the fixed
-    ``unavailable``/``idle`` route instead of leaking an authority ref or
-    inventing a scene.  The catalog is composition data, not a world writer.
-    """
-
     def __init__(
         self,
         *,
@@ -130,7 +83,6 @@ class DashboardRoomRouteCatalog:
             action_id=idle_action_id,
             availability="unavailable",
         )
-
     def route(self, view: RoomProjectionView) -> DashboardSceneRoute:
         situation = view.situation
         scene_id = (
@@ -160,7 +112,6 @@ class DashboardRoomRouteCatalog:
             action_id=action_id or self._idle_action_id,
             availability=situation.visible_status,
         )
-
     @staticmethod
     def _validate_mapping(name: str, routes: Mapping[str, str]) -> None:
         for authority_ref, route in routes.items():
@@ -168,11 +119,7 @@ class DashboardRoomRouteCatalog:
                 raise ValueError(f"dashboard {name} must not contain an empty authority ref")
             if not _ROUTE_IDENTIFIER.fullmatch(route):
                 raise ValueError(f"dashboard {name} route must be a safe route identifier")
-
-
 class DashboardProjectionAdapter:
-    """Compile an authorized public room projection into a dashboard DTO."""
-
     def __init__(
         self,
         *,
@@ -181,10 +128,7 @@ class DashboardProjectionAdapter:
     ) -> None:
         self._source = source
         self._routes = routes
-
     def capture(self, request: ProjectionRequest) -> DashboardRoomProjectionDTO:
-        """Read one public room snapshot without any transport dependency."""
-
         self._validate_request(request)
         projection = self._source.project(request)
         if projection.world_id != request.world_id:
@@ -200,7 +144,6 @@ class DashboardProjectionAdapter:
             projection_hash=projection.projection_hash,
             route=self._routes.route(projection.view),
         )
-
     @staticmethod
     def _validate_request(request: ProjectionRequest) -> None:
         if request.viewer_kind != "room_renderer":
@@ -209,16 +152,11 @@ class DashboardProjectionAdapter:
             raise PermissionError("dashboard adapter requires room-public-v1 redaction")
         if request.permissions or request.include_debug_refs:
             raise PermissionError("dashboard adapter does not accept elevated projection permissions")
-
-
 @dataclass(frozen=True, slots=True)
 class DashboardNow:
-    """One catalog-backed public present-tense display fact."""
-
     activity_id: str
     activity_label: str
     availability: str
-
     def __post_init__(self) -> None:
         if not _ROUTE_IDENTIFIER.fullmatch(self.activity_id):
             raise ValueError("dashboard activity_id must be a safe route identifier")
@@ -226,25 +164,19 @@ class DashboardNow:
             raise ValueError("dashboard activity_label must be a short public display label")
         if not _ROUTE_IDENTIFIER.fullmatch(self.availability):
             raise ValueError("dashboard availability must be a safe route identifier")
-
     def to_payload(self) -> dict[str, str]:
         return {
             "activity_id": self.activity_id,
             "activity_label": self.activity_label,
             "availability": self.availability,
         }
-
-
 @dataclass(frozen=True, slots=True)
 class DashboardAgendaItem:
-    """A display catalog projection, never a plan or calendar record."""
-
     slot_id: str
     starts_at: dt.datetime
     status: str
     activity_id: str
     activity_label: str
-
     def __post_init__(self) -> None:
         if not _ROUTE_IDENTIFIER.fullmatch(self.slot_id):
             raise ValueError("dashboard agenda slot_id must be a safe route identifier")
@@ -256,7 +188,6 @@ class DashboardAgendaItem:
             raise ValueError("dashboard agenda label must be a short public display label")
         if self.starts_at.tzinfo is None or self.starts_at.utcoffset() is None:
             raise ValueError("dashboard agenda starts_at must be timezone-aware")
-
     def to_payload(self) -> dict[str, str]:
         return {
             "slot_id": self.slot_id,
@@ -265,16 +196,11 @@ class DashboardAgendaItem:
             "activity_id": self.activity_id,
             "activity_label": self.activity_label,
         }
-
-
 @dataclass(frozen=True, slots=True)
 class DashboardNotice:
-    """An intentionally content-free public notice."""
-
     notice_id: str
     kind: str
     label: str
-
     def __post_init__(self) -> None:
         if not _ROUTE_IDENTIFIER.fullmatch(self.notice_id):
             raise ValueError("dashboard notice_id must be a safe route identifier")
@@ -282,37 +208,24 @@ class DashboardNotice:
             raise ValueError("dashboard notice kind must be a safe route identifier")
         if not self.label or len(self.label) > 80:
             raise ValueError("dashboard notice label must be a short public display label")
-
     def to_payload(self) -> dict[str, str]:
         return {"notice_id": self.notice_id, "kind": self.kind, "label": self.label}
-
-
 @dataclass(frozen=True, slots=True)
 class DashboardFreshness:
     observed_at: dt.datetime
     stale_after_seconds: int = 30
-
     def __post_init__(self) -> None:
         if self.observed_at.tzinfo is None or self.observed_at.utcoffset() is None:
             raise ValueError("dashboard freshness observed_at must be timezone-aware")
         if not 1 <= self.stale_after_seconds <= 300:
             raise ValueError("dashboard stale_after_seconds must be between 1 and 300")
-
     def to_payload(self) -> dict[str, object]:
         return {
             "observed_at": self.observed_at.isoformat(),
             "stale_after_seconds": self.stale_after_seconds,
         }
-
-
 @dataclass(frozen=True, slots=True)
 class DashboardPublicProjectionDTO:
-    """The browser wire contract for the default public Dashboard read path.
-
-    ``projection_hash`` hashes this DTO's canonical, already-redacted payload;
-    it is intentionally not the inner WorldProjection semantic/projection hash.
-    """
-
     schema_version: str
     world_revision: int
     ledger_sequence: int
@@ -322,7 +235,6 @@ class DashboardPublicProjectionDTO:
     agenda: tuple[DashboardAgendaItem, ...]
     notices: tuple[DashboardNotice, ...]
     freshness: DashboardFreshness
-
     def __post_init__(self) -> None:
         if self.schema_version != "world-v2-dashboard.1":
             raise ValueError("unsupported dashboard public DTO schema version")
@@ -330,7 +242,6 @@ class DashboardPublicProjectionDTO:
             raise ValueError("dashboard cursor values must not be negative")
         if not re.fullmatch(r"[0-9a-f]{64}", self.projection_hash):
             raise ValueError("dashboard projection hash must be a sha256 hex digest")
-
     def _payload_without_hash(self) -> dict[str, object]:
         return {
             "schema_version": self.schema_version,
@@ -344,10 +255,8 @@ class DashboardPublicProjectionDTO:
             "notices": [item.to_payload() for item in self.notices],
             "freshness": self.freshness.to_payload(),
         }
-
     def to_payload(self) -> dict[str, object]:
         return {**self._payload_without_hash(), "projection_hash": self.projection_hash}
-
     @classmethod
     def create(
         cls,
@@ -383,11 +292,7 @@ class DashboardPublicProjectionDTO:
             notices=notices,
             freshness=freshness,
         )
-
-
 class DashboardPublicRouteCatalog:
-    """Versioned mapping from finite public activity facts to browser labels."""
-
     def __init__(
         self,
         *,
@@ -405,12 +310,8 @@ class DashboardPublicRouteCatalog:
         self._room_routes = room_routes
         self._activity_labels = dict(activity_labels)
         self._unavailable_label = unavailable_label
-
     def route(self, view: DashboardPublicProjectionView) -> DashboardSceneRoute:
-        # Reuse the room catalog only for route compilation, not its DTO or
-        # authorization policy.  Both derive from the same situation facts.
         return self._room_routes.route(RoomProjectionView(situation=view.situation))
-
     def now(self, view: DashboardPublicProjectionView, room: DashboardSceneRoute) -> DashboardNow:
         activity = view.situation.activity
         if (
@@ -426,7 +327,6 @@ class DashboardPublicRouteCatalog:
             activity_label=self._activity_labels[activity],
             availability=room.availability,
         )
-
     def agenda(self, view: DashboardPublicProjectionView) -> tuple[DashboardAgendaItem, ...]:
         items: list[DashboardAgendaItem] = []
         for item in view.agenda:
@@ -445,22 +345,14 @@ class DashboardPublicRouteCatalog:
                 )
             )
         return tuple(items)
-
     def notices(self, view: DashboardPublicProjectionView) -> tuple[DashboardNotice, ...]:
-        # No current World v2 public notice authority exists.  Keep this
-        # closed until a typed, accepted notice projection is added.
         if view.notice_kinds:
             raise PermissionError("dashboard source exposed unsupported public notice kinds")
         return ()
-
-
 class DashboardPublicProjectionAdapter:
-    """Compile one fixed dashboard_public projection into its public DTO."""
-
     def __init__(self, *, source: RoomProjectionSource, routes: DashboardPublicRouteCatalog) -> None:
         self._source = source
         self._routes = routes
-
     def capture(self, request: ProjectionRequest) -> DashboardPublicProjectionDTO:
         self._validate_request(request)
         projection = self._source.project(request)
@@ -480,15 +372,10 @@ class DashboardPublicProjectionAdapter:
             now=self._routes.now(projection.view, room),
             agenda=self._routes.agenda(projection.view),
             notices=self._routes.notices(projection.view),
-            # A newly composed but not-yet-started world has no logical clock.
-            # Do not sample wall time on GET (that would make a read non-
-            # deterministic); the epoch makes this explicitly stale until an
-            # accepted clock/world event establishes authoritative time.
             freshness=DashboardFreshness(
                 observed_at=projection.logical_time or _EMPTY_WORLD_OBSERVED_AT
             ),
         )
-
     @staticmethod
     def _validate_request(request: ProjectionRequest) -> None:
         if request.viewer_kind != "dashboard_public":
@@ -497,8 +384,6 @@ class DashboardPublicProjectionAdapter:
             raise PermissionError("dashboard public adapter requires dashboard-public-v1 redaction")
         if request.permissions or request.include_debug_refs:
             raise PermissionError("dashboard public adapter does not accept elevated projection permissions")
-
-
 __all__ = [
     "DashboardProjectionAdapter",
     "DashboardPublicProjectionAdapter",

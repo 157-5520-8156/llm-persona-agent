@@ -1,12 +1,8 @@
-"""Pinned, non-message deliberation over one observed active world outcome."""
-
 from __future__ import annotations
-
 import asyncio
 import hashlib
 import json
 from dataclasses import dataclass
-
 from .context_capsule import (
     ContextCapsuleCompiler, InnerAdvisoryCandidate, InnerAdvisoryProjection,
     WorldConsequenceAdvisoryCandidate,
@@ -19,8 +15,6 @@ from .outcome_candidate_reader import OutcomeCandidateReader
 from .proposal_audit import ProposalAuditCommit, ProposalAuditContext, ProposalAuditRecorder
 from .proposal_envelope import ProposalEvidenceRef
 from .schemas import OutcomeObservationProjection, ProjectionCursor, WorldEvent
-
-
 def _attempt_id(*, trigger_ref: str, cursor: ProjectionCursor) -> str:
     material = json.dumps(
         {"contract": "outcome-deliberation-turn.1", "trigger_ref": trigger_ref,
@@ -28,26 +22,11 @@ def _attempt_id(*, trigger_ref: str, cursor: ProjectionCursor) -> str:
         ensure_ascii=False, sort_keys=True, separators=(",", ":"),
     ).encode()
     return "attempt:outcome-deliberation:" + hashlib.sha256(material).hexdigest()
-
-
 @dataclass(frozen=True, slots=True)
 class OutcomeDeliberationAudit:
-    """Either one durable generic Decision audit or an explicit no-model disposition."""
-
     commit: ProposalAuditCommit | None
     disposition: str | None = None
-
-
 class OutcomeDeliberationTurn:
-    """Expose only verified candidate excerpts as a source-bound advisory matrix.
-
-    Outcome observations are not messages.  Candidate prose is read from the
-    immutable sidecar and added as an advisory overlay bound to the committed
-    observation that names the active occurrence.  If no candidate can be read
-    this lane returns an explicit fail-closed disposition and makes no model
-    call, rather than asking a model to invent a result from opaque references.
-    """
-
     def __init__(
         self,
         *,
@@ -65,7 +44,6 @@ class OutcomeDeliberationTurn:
         self._candidates = candidate_reader
         self._recorder = ProposalAuditRecorder(ledger=ledger)
         self._companion_actor_ref = companion_actor_ref
-
     async def audit_observation(
         self, *, observation_event: WorldEvent, cursor: ProjectionCursor
     ) -> OutcomeDeliberationAudit:
@@ -142,31 +120,24 @@ class OutcomeDeliberationTurn:
             await self._raise_if_stale(cursor, exc)
             raise
         return OutcomeDeliberationAudit(commit=commit)
-
     async def _record(self, result, context):
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._recorder.record, result, context)
         return self._recorder.record(result, context)
-
     async def _project(self):
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._ledger.project)
         return self._ledger.project()
-
     async def _project_at(self, cursor):
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._ledger.project_at, cursor)
         return self._ledger.project_at(cursor)
-
     async def _lookup(self, event_id):
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._ledger.lookup_event_commit, event_id)
         return self._ledger.lookup_event_commit(event_id)
-
     async def _raise_if_stale(self, cursor, cause: Exception) -> None:
         current = await self._project()
         if (current.world_revision, current.deliberation_revision, current.ledger_sequence) != (cursor.world_revision, cursor.deliberation_revision, cursor.ledger_sequence):
             raise ConcurrencyConflict("outcome deliberation cursor became stale") from cause
-
-
 __all__ = ["OutcomeDeliberationAudit", "OutcomeDeliberationTurn"]

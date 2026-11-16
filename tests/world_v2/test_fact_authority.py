@@ -1,14 +1,10 @@
 from __future__ import annotations
-
 from datetime import UTC, datetime, timedelta
 import hashlib
 import json
 import sqlite3
-
 import pytest
-
 from legacy_migration_support import read_head_state_json, strip_v16_state_fields
-
 from companion_daemon.world_v2.errors import LedgerIntegrityError
 from companion_daemon.world_v2.event_identity import domain_idempotency_key
 from companion_daemon.world_v2.fact_events import FactChangedPayload, fact_mutation_hash
@@ -27,13 +23,9 @@ from companion_daemon.world_v2.schemas import (
     fact_semantic_fingerprint,
 )
 from companion_daemon.world_v2.sqlite_ledger import SQLiteWorldLedger
-
-
 NOW = datetime(2026, 7, 15, 12, 0, tzinfo=UTC)
 WORLD = "world-fact-authority"
 POLICY = ("policy:fact-v1",)
-
-
 def event(
     event_id: str,
     event_type: str,
@@ -50,15 +42,11 @@ def event(
             event_type=event_type, world_id=WORLD, payload=payload
         ) or f"identity:{event_id}", payload=payload,
     )
-
-
 def operator(ref_id: str = "operator:fact", digest: str = "a" * 64) -> EvidenceRef:
     return EvidenceRef(
         ref_id=ref_id, evidence_type="operator_observation",
         claim_purpose="current_fact", immutable_hash=digest,
     )
-
-
 def message_evidence(
     ref_id: str = "message:fact", *, world_revision: int, event_hash: str
 ) -> EvidenceRef:
@@ -69,8 +57,6 @@ def message_evidence(
         source_world_revision=world_revision,
         immutable_hash=event_hash,
     )
-
-
 def committed_fact_evidence(ledger, value: FactProjection) -> EvidenceRef:
     authority = next(
         item
@@ -90,8 +76,6 @@ def committed_fact_evidence(ledger, value: FactProjection) -> EvidenceRef:
         source_world_revision=authority.world_revision,
         immutable_hash=hashlib.sha256(encoded).hexdigest(),
     )
-
-
 def fact(
     *, fact_id: str = "fact:user-location", revision: int = 1,
     value_ref: str = "value:user-location:chengdu", value_hash: str = "c" * 64,
@@ -137,8 +121,6 @@ def fact(
             policy_refs=origin.policy_refs,
         ), values=values, origin=origin, committed_at=NOW, updated_at=NOW,
     )
-
-
 def mutation(
     *, operation: str, before: FactProjection | None, after: FactProjection,
     proposal_id: str, evaluated_world_revision: int,
@@ -158,8 +140,6 @@ def mutation(
     }
     raw["accepted_change_hash"] = fact_mutation_hash(raw)
     return FactChangedPayload.model_validate(raw)
-
-
 def proposal(value: FactChangedPayload) -> FactProposalProjection:
     event_type = {
         "commit": "FactCommitted", "correct": "FactCorrected",
@@ -180,8 +160,6 @@ def proposal(value: FactChangedPayload) -> FactProposalProjection:
                                     sort_keys=True, separators=(",", ":")),
         ),
     )
-
-
 def initialized(kind=WorldLedger.in_memory):
     ledger = kind(world_id=WORLD)
     origin = NOW - timedelta(minutes=1)
@@ -195,8 +173,6 @@ def initialized(kind=WorldLedger.in_memory):
         "observation_id": "operator:fact", "observation_hash": "a" * 64,
     })], expected_world_revision=2, expected_deliberation_revision=0)
     return ledger
-
-
 def record_message(
     ledger,
     *,
@@ -245,8 +221,6 @@ def record_message(
         expected_world_revision=projected.world_revision,
         expected_deliberation_revision=projected.deliberation_revision,
     )
-
-
 def record_accept_mutate(ledger, value: FactChangedPayload) -> None:
     projected = ledger.project()
     ledger.commit([event(f"event:{value.proposal_id}", "ProposalRecorded",
@@ -268,8 +242,6 @@ def record_accept_mutate(ledger, value: FactChangedPayload) -> None:
               value.model_dump(mode="json")),
     ], expected_world_revision=projected.world_revision,
        expected_deliberation_revision=projected.deliberation_revision)
-
-
 def test_fact_commit_is_typed_persistent_and_zero_cascade() -> None:
     ledger = initialized()
     value = mutation(operation="commit", before=None, after=fact(),
@@ -280,8 +252,6 @@ def test_fact_commit_is_typed_persistent_and_zero_cascade() -> None:
     assert len(projected.fact_transitions) == 1
     assert projected.actions == projected.experiences == projected.threads == ()
     assert projected.commitments == projected.affect_episodes == projected.relationship_states == ()
-
-
 def test_fact_rejects_duplicate_active_semantics_and_single_value_conflict() -> None:
     ledger = initialized()
     first = mutation(operation="commit", before=None, after=fact(),
@@ -297,8 +267,6 @@ def test_fact_rejects_duplicate_active_semantics_and_single_value_conflict() -> 
                              proposal(raw).model_dump(mode="json"))],
                       expected_world_revision=projected.world_revision,
                       expected_deliberation_revision=projected.deliberation_revision)
-
-
 def test_fact_message_authority_binds_the_whole_retained_envelope() -> None:
     ledger = initialized()
     record_message(ledger)
@@ -332,7 +300,6 @@ def test_fact_message_authority_binds_the_whole_retained_envelope() -> None:
     )
     record_accept_mutate(ledger, value)
     assert ledger.project().facts[-1] == value.fact_after
-
     wrong = binding.model_copy(update={"channel": "voice"})
     rejected = mutation(
         operation="commit",
@@ -363,8 +330,6 @@ def test_fact_message_authority_binds_the_whole_retained_envelope() -> None:
             expected_world_revision=projected.world_revision,
             expected_deliberation_revision=projected.deliberation_revision,
         )
-
-
 def test_fact_cardinality_is_installed_authority_and_set_content_is_unique() -> None:
     ledger = initialized()
     invalid = fact(
@@ -386,7 +351,6 @@ def test_fact_cardinality_is_installed_authority_and_set_content_is_unique() -> 
             expected_world_revision=projected.world_revision,
             expected_deliberation_revision=projected.deliberation_revision,
         )
-
     first = mutation(
         operation="commit",
         before=None,
@@ -423,8 +387,6 @@ def test_fact_cardinality_is_installed_authority_and_set_content_is_unique() -> 
             expected_world_revision=projected.world_revision,
             expected_deliberation_revision=projected.deliberation_revision,
         )
-
-
 def test_fact_correction_requires_current_head_and_new_bound_assertion() -> None:
     ledger = initialized()
     initial = mutation(
@@ -469,7 +431,6 @@ def test_fact_correction_requires_current_head_and_new_bound_assertion() -> None
     )
     record_accept_mutate(ledger, good)
     assert ledger.project().facts[0] == corrected
-
     stale_sources = (
         *corrected.values.source_evidence_refs,
         operator("operator:correction-2", "9" * 64),
@@ -510,8 +471,6 @@ def test_fact_correction_requires_current_head_and_new_bound_assertion() -> None
             expected_world_revision=projected.world_revision,
             expected_deliberation_revision=projected.deliberation_revision,
         )
-
-
 def test_fact_withdrawal_freezes_claim_and_closes_authority() -> None:
     ledger = initialized()
     initial = mutation(
@@ -558,7 +517,6 @@ def test_fact_withdrawal_freezes_claim_and_closes_authority() -> None:
             expected_world_revision=projected.world_revision,
             expected_deliberation_revision=projected.deliberation_revision,
         )
-
     withdrawn = fact(
         revision=2,
         status="withdrawn",
@@ -578,8 +536,6 @@ def test_fact_withdrawal_freezes_claim_and_closes_authority() -> None:
     )
     record_accept_mutate(ledger, accepted)
     assert ledger.project().facts[0].values.status == "withdrawn"
-
-
 def test_fact_correction_compensation_restores_exact_latest_before_image(tmp_path) -> None:
     path = tmp_path / "fact-compensation.sqlite3"
     ledger = initialized(
@@ -628,7 +584,6 @@ def test_fact_correction_compensation_restores_exact_latest_before_image(tmp_pat
         evaluated_world_revision=len(ledger.project().committed_world_event_refs),
     )
     record_accept_mutate(ledger, correction)
-
     restored = fact(revision=3, transition_id="transition:compensate")
     compensation = mutation(
         operation="compensate",
@@ -659,8 +614,6 @@ def test_fact_correction_compensation_restores_exact_latest_before_image(tmp_pat
         )
     with pytest.raises(LedgerIntegrityError):
         SQLiteWorldLedger(path=path, world_id=WORLD)
-
-
 def test_fact_privacy_and_cross_type_anchor_fail_closed() -> None:
     ledger = initialized()
     too_broad = mutation(
@@ -677,8 +630,6 @@ def test_fact_privacy_and_cross_type_anchor_fail_closed() -> None:
             expected_world_revision=projected.world_revision,
             expected_deliberation_revision=projected.deliberation_revision,
         )
-
-
 def test_fact_correction_rejects_another_facts_valid_head() -> None:
     ledger = initialized()
     first = mutation(
@@ -745,8 +696,6 @@ def test_fact_correction_rejects_another_facts_valid_head() -> None:
             expected_world_revision=projected.world_revision,
             expected_deliberation_revision=projected.deliberation_revision,
         )
-
-
 def test_fact_commit_rejects_same_ref_from_wrong_anchor_type() -> None:
     ledger = initialized()
     record_message(
@@ -779,8 +728,6 @@ def test_fact_commit_rejects_same_ref_from_wrong_anchor_type() -> None:
             expected_world_revision=projected.world_revision,
             expected_deliberation_revision=projected.deliberation_revision,
         )
-
-
 def test_sqlite_fact_roundtrip_rebuild_tamper_and_v11_migration(tmp_path) -> None:
     path = tmp_path / "fact.sqlite3"
     ledger = initialized(lambda *, world_id: SQLiteWorldLedger(path=path, world_id=world_id))
@@ -800,7 +747,6 @@ def test_sqlite_fact_roundtrip_rebuild_tamper_and_v11_migration(tmp_path) -> Non
                            (json.dumps(raw, separators=(",", ":")), WORLD))
     with pytest.raises(LedgerIntegrityError):
         SQLiteWorldLedger(path=path, world_id=WORLD)
-
     legacy_path = tmp_path / "fact-v11.sqlite3"
     legacy = SQLiteWorldLedger(path=legacy_path, world_id=WORLD)
     legacy.commit([event("world:legacy", "WorldStarted", {})],

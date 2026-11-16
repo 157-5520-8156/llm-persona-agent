@@ -1,19 +1,8 @@
-"""Pure reducers for relationship slow variables, signals, and boundaries.
-
-Stage from slow variables is a mean-of-six ladder (close_friend enter 7000 /
-exit 6200).  That ladder is the slow road.  The main road is her own
-``we_are`` declaration.  Do not lower the close_friend number because two
-axes were left at 0: reliability and repair have the same write path as
-trust and closeness.
-"""
-
 from __future__ import annotations
-
 from collections.abc import Mapping
 from datetime import datetime, timedelta
 import hashlib
 import json
-
 from .relationship_events import (
     BoundaryChangedPayload,
     RelationshipCommitmentAcceptedPayload,
@@ -32,8 +21,6 @@ from .schemas import (
     RelationshipVariableDeltas,
     RelationshipVariablesProjection,
 )
-
-
 _VARIABLE_NAMES = (
     "trust_bp",
     "closeness_bp",
@@ -42,9 +29,6 @@ _VARIABLE_NAMES = (
     "mutuality_bp",
     "repair_confidence_bp",
 )
-# Everyday chat moves trust/closeness/mutuality/respect.  reliability and
-# repair_confidence stay at 0 until a rupture or repair episode is written;
-# they must not drag the ordinary ladder down to stranger forever.
 _PRIMARY_LADDER_AXES = (
     "trust_bp",
     "closeness_bp",
@@ -52,10 +36,6 @@ _PRIMARY_LADDER_AXES = (
     "respect_bp",
 )
 _STAGES = ("stranger", "acquaintance", "friend", "close_friend", "ambiguous")
-# Only explicit confirmed partnership ("lover") stays commitment-only.
-# Natural affection and ambiguity ("close_friend" <-> "ambiguous") can emerge
-# and recede through slow-variable hysteresis without forcing a partner label,
-# while explicit we_are commitments remain valid across the transition graph.
 COMMITMENT_ONLY_RELATIONSHIP_STAGES = frozenset({"lover"})
 RELATIONSHIP_COMMITMENT_STAGE_TRANSITIONS = {
     "stranger": frozenset({"acquaintance", "friend"}),
@@ -69,10 +49,6 @@ _POLICY = {
     "policy_version": "relationship-policy.1",
     "delta_cap_bp": 500,
     "stage_order": _STAGES,
-    # All natural ladder stages (through close_friend and ambiguous) score the
-    # four everyday primary axes (trust, closeness, mutuality, respect).
-    # reliability and repair stay tracked in variables without starving
-    # close_friend/ambiguous at 0, while lover remains commitment-only.
     "enter_bp": {
         "acquaintance": 500,
         "friend": 1_800,
@@ -90,8 +66,6 @@ _POLICY = {
     "stage_step_limit": 1,
     "aggregation": "mean-four-primary-for-ladder-up-to-ambiguous",
 }
-
-
 def relationship_policy_digest() -> str:
     commitment_stage_transitions = {
         stage: tuple(sorted(targets))
@@ -106,48 +80,17 @@ def relationship_policy_digest() -> str:
         separators=(",", ":"),
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
-
-
 RELATIONSHIP_POLICY_DIGEST = relationship_policy_digest()
-# Digests this codebase itself installed before the digest input was widened,
-# for relationship state that is still carried in a projection.  The only entry
-# is the pre-2026-08-11 stamp: ``_POLICY`` was byte-identical (same version,
-# caps, thresholds, dwell and aggregation) and the digest changed solely because
-# ``RELATIONSHIP_COMMITMENT_STAGE_TRANSITIONS`` joined the hashed payload.  So
-# the accumulated variables were produced under numerically identical rules.
-#
-# Replay already tolerated these on stored events, but an epoch genesis carries
-# relationship *state* rather than the original events, and every live
-# adjustment re-asserted the current digest against that state.  The effect was
-# a permanent fail-closed: production held closeness 180 / trust 100 from
-# epoch 1 and could never adjust again.  Reading a retired stamp is therefore
-# allowed; the mutation being written always carries the installed digest, so
-# the first successful adjustment migrates the state forward.
 RETIRED_RELATIONSHIP_POLICY_DIGESTS = frozenset(
     {
-        # Pre-2026-08-11: commitment transitions were not yet hashed.
         "64d8b7ffc6f38f79d31bb8a83212c5668ff908ab3f6d7c924dd75ad71fb94e95",
-        # Pre-2026-08-17: the transition graph stopped at close_friend, so
-        # ambiguous and lover could not be declared.  The six numeric axes,
-        # caps, thresholds and dwell are unchanged, and no stage that existed
-        # under this digest changes meaning under the current one.
         "13bfa71dd9f8377b968714eb3d4f9a927e587832c92d2381c6ecc772071deede",
-        # 2026-08-18 same-day close_friend 6000/5400 lowering.  Restored to
-        # 7000/6200: four-axis saturation is not a reason to move the ladder.
         "374b96bb36fac6dfb607622075e40f1ae7fbb4dc30c802f6267727805f4fa912",
-        # Pre-2026-08-20: mean-of-six at 2000/4500/7000.  Ordinary ladder now
-        # uses four primary axes at 500/1800; close_friend threshold unchanged.
         "2ec7c0874f219a2fa2c7800d3679c393705905130a9007b2833148cb1df9b8de",
-        # Pre-Phase-11D: close_friend still used mean-of-six 7000/6200 while
-        # ambiguous was commitment-only.  Epoch2 carries this digest on user:geoff.
         "c0450cf80efc4964a726d64a0d2d4bb46cb3ad4f644e8a6e5a8a16becca6c9ed",
     }
 )
-
-
 def _policy_stamp(state: object) -> tuple[str | None, str | None]:
-    """Read policy version/digest from a projection or a dumped mapping."""
-
     if isinstance(state, Mapping):
         version = state.get("policy_version")
         digest = state.get("policy_digest")
@@ -158,28 +101,14 @@ def _policy_stamp(state: object) -> tuple[str | None, str | None]:
         version if isinstance(version, str) else None,
         digest if isinstance(digest, str) else None,
     )
-
-
 def relationship_state_policy_is_readable(state: object) -> bool:
-    """Whether existing state was written by an installed or retired policy."""
-
     version, digest = _policy_stamp(state)
     if version != _POLICY["policy_version"] or digest is None:
         return False
     return digest == RELATIONSHIP_POLICY_DIGEST or digest in (
         RETIRED_RELATIONSHIP_POLICY_DIGESTS
     )
-
-
 class RelationshipAdjustmentPreview(FrozenModel):
-    """Reducer-equivalent state material for one ordinary adjustment.
-
-    This is intentionally an *input-to-proposal* value, not authority.  The
-    adjustment compiler can use it to materialize an explicit typed mutation,
-    while :func:`adjust_relationship_slow_variables` remains the sole reducer
-    that accepts that mutation into relationship state.
-    """
-
     relationship_id: str
     subject_ref: str
     expected_entity_revision: int
@@ -192,11 +121,7 @@ class RelationshipAdjustmentPreview(FrozenModel):
     commitment_refs: tuple[str, ...]
     policy_version: str
     policy_digest: str
-
-
 def relationship_primary_id(*, subject_ref: str) -> str:
-    """Derive the primary World v2 relationship identity for one subject."""
-
     if not subject_ref:
         raise ValueError("relationship subject is required")
     identity = hashlib.sha256(
@@ -205,8 +130,6 @@ def relationship_primary_id(*, subject_ref: str) -> str:
         )
     ).hexdigest()
     return f"relationship:primary:{identity}"
-
-
 def preview_relationship_slow_variable_adjustment(
     *,
     states: tuple[RelationshipStateProjection, ...],
@@ -218,15 +141,6 @@ def preview_relationship_slow_variable_adjustment(
     accepted_deltas: RelationshipVariableDeltas,
     logical_time: datetime,
 ) -> RelationshipAdjustmentPreview:
-    """Preview the exact reducer material for one ordinary adjustment.
-
-    The preview deliberately owns no aggregation policy: callers must provide
-    the already-selected signals and bounded deltas.  It does own every
-    ordinary-adjustment invariant which can be decided before a typed payload
-    exists, so a payload built from this result reduces without a divergent
-    second calculation.
-    """
-
     _require_aware(logical_time)
     if not subject_ref:
         raise ValueError("relationship adjustment subject is required")
@@ -247,7 +161,6 @@ def preview_relationship_slow_variable_adjustment(
     if any(signal_ref in consumed_refs for signal_ref in signal_refs):
         raise ValueError("relationship adjustment requires all signals to be unconsumed")
     _validate_adjustment_deltas(proposed_deltas=proposed_deltas, accepted_deltas=accepted_deltas)
-
     subject_matches = tuple(item for item in states if item.subject_ref == subject_ref)
     if len(subject_matches) > 1:
         raise ValueError("duplicate relationship state authority for subject")
@@ -290,8 +203,6 @@ def preview_relationship_slow_variable_adjustment(
         policy_version=_POLICY["policy_version"],
         policy_digest=RELATIONSHIP_POLICY_DIGEST,
     )
-
-
 def accept_relationship_signal(
     signals: tuple[RelationshipSignalProjection, ...],
     payload: RelationshipSignalAcceptedPayload,
@@ -307,8 +218,6 @@ def accept_relationship_signal(
     if any(item.semantic_fingerprint == signal.semantic_fingerprint for item in signals):
         raise ValueError("relationship signal semantic evidence already exists")
     return (*signals, signal)
-
-
 def accept_relationship_commitment(
     commitments: tuple[RelationshipCommitmentProjection, ...],
     states: tuple[RelationshipStateProjection, ...],
@@ -320,13 +229,6 @@ def accept_relationship_commitment(
     tuple[RelationshipCommitmentProjection, ...],
     tuple[RelationshipStateProjection, ...],
 ]:
-    """Atomically derive commitment history and the relationship head.
-
-    The caller supplies one already-authored typed commitment.  This reducer
-    validates mechanical authority only; it never derives a commitment from
-    message text, signals, scores, or local social rules.
-    """
-
     _require_aware(logical_time)
     commitment = payload.commitment
     if commitment.committed_at != logical_time:
@@ -341,7 +243,6 @@ def accept_relationship_commitment(
         raise ValueError("relationship commitment must use the primary relationship identity")
     if any(item.commitment_id == commitment.commitment_id for item in commitments):
         raise ValueError("relationship commitment already exists")
-
     identity_matches = [
         (index, item)
         for index, item in enumerate(states)
@@ -358,7 +259,6 @@ def accept_relationship_commitment(
         raise ValueError("relationship identity changed subject")
     if subject_matches and subject_matches[0][1].relationship_id != payload.relationship_id:
         raise ValueError("relationship subject changed authority identity")
-
     if subject_matches:
         index, current = subject_matches[0]
         revision = current.entity_revision
@@ -379,7 +279,6 @@ def accept_relationship_commitment(
         variables = RelationshipVariablesProjection()
         temperature = "ordinary"
         last_adjusted_at = None
-
     if revision != payload.expected_entity_revision:
         raise ValueError("stale relationship commitment")
     if stage != payload.stage_before:
@@ -392,7 +291,6 @@ def accept_relationship_commitment(
         stage, frozenset()
     ):
         raise ValueError("relationship commitment stage transition is not installed")
-
     updated = RelationshipStateProjection(
         relationship_id=payload.relationship_id,
         subject_ref=payload.subject_ref,
@@ -414,8 +312,6 @@ def accept_relationship_commitment(
     )
     next_states = (*states, updated) if index is None else states[:index] + (updated,) + states[index + 1 :]
     return (*commitments, commitment), next_states
-
-
 def adjust_relationship_slow_variables(
     states: tuple[RelationshipStateProjection, ...],
     history: tuple[RelationshipAdjustmentProjection, ...],
@@ -553,8 +449,6 @@ def adjust_relationship_slow_variables(
     if next_stage != payload.stage_after:
         if not allow_legacy_relationship_policy_digest:
             raise ValueError("relationship stage does not match hysteresis policy")
-        # Replay of a historically accepted adjustment: the recorded stage is
-        # authority.  Live commits still re-derive against the installed ladder.
         next_stage = payload.stage_after
     if next_hysteresis != payload.hysteresis_after:
         if not allow_legacy_relationship_policy_digest:
@@ -611,8 +505,6 @@ def adjust_relationship_slow_variables(
     )
     updated_states = (*states, updated) if index is None else (*states[:index], updated, *states[index + 1 :])
     return updated_states, (*history, adjustment)
-
-
 def change_boundary(
     boundaries: tuple[BoundaryProjection, ...],
     payload: BoundaryChangedPayload,
@@ -654,8 +546,6 @@ def change_boundary(
     ):
         raise ValueError("boundary transition changed immutable identity")
     return (*boundaries[:index], candidate, *boundaries[index + 1 :])
-
-
 def _apply_deltas(
     before: RelationshipVariablesProjection,
     deltas: RelationshipVariableDeltas,
@@ -666,8 +556,6 @@ def _apply_deltas(
             for name in _VARIABLE_NAMES
         }
     )
-
-
 def _validate_adjustment_deltas(
     *,
     proposed_deltas: RelationshipVariableDeltas,
@@ -684,16 +572,12 @@ def _validate_adjustment_deltas(
             or abs(accepted) > abs(proposed)
         ):
             raise ValueError("accepted relationship delta does not refine proposal")
-
-
 def _stage_ladder_score(
     variables: RelationshipVariablesProjection,
 ) -> int:
     return sum(getattr(variables, name) for name in _PRIMARY_LADDER_AXES) // len(
         _PRIMARY_LADDER_AXES
     )
-
-
 def _derive_stage(
     current: str,
     variables: RelationshipVariablesProjection,
@@ -701,8 +585,6 @@ def _derive_stage(
     logical_time: datetime,
 ) -> tuple[str, RelationshipHysteresisProjection]:
     if current in COMMITMENT_ONLY_RELATIONSHIP_STAGES:
-        # Slow variables keep moving underneath her, but they cannot talk her
-        # out of what she declared; only another commitment changes this stage.
         return current, RelationshipHysteresisProjection()
     if current not in _STAGES:
         raise ValueError("relationship stage requires an installed commitment protocol")
@@ -739,8 +621,6 @@ def _derive_stage(
     ):
         return candidate, RelationshipHysteresisProjection()
     return current, next_hysteresis
-
-
 def _require_aware(value: datetime) -> None:
     if value.tzinfo is None or value.utcoffset() is None:
         raise ValueError("relationship logical time must be timezone-aware")

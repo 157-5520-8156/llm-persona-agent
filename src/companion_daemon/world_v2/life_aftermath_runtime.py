@@ -1,9 +1,5 @@
-"""Activity aftermath: occurrence, settlement, experience, and content."""
-
 from __future__ import annotations
-
 from .world_consequence_contract import WORLD_CONSEQUENCE_CONTRACTS
-
 import asyncio
 from collections import deque
 from datetime import datetime, timedelta
@@ -12,9 +8,7 @@ import json
 import logging
 from threading import RLock
 from typing import Literal
-
 from .projection_lookup import lookup_all
-
 from .appearance_state import AppearanceStateRecordCommand, VisibleAppearanceAttribute
 from .appearance_state_runtime import AppearanceStateRuntime
 from .batch_invariants import appraisal_trigger_identity
@@ -119,14 +113,10 @@ from .schemas import (
 )
 from .visible_physical_state import VisiblePhysicalCue, VisiblePhysicalStateRecordCommand
 from .visible_physical_state_runtime import VisiblePhysicalStateRuntime
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 def _candidate_matrix_hash(occurrence) -> str:
     return sha256(
         canonical_json(
@@ -136,16 +126,12 @@ def _candidate_matrix_hash(occurrence) -> str:
             ]
         )
     )
-
-
 def _cursor(projection) -> ProjectionCursor:
     return ProjectionCursor(
         world_revision=projection.world_revision,
         deliberation_revision=projection.deliberation_revision,
         ledger_sequence=projection.ledger_sequence,
     )
-
-
 _PRIVACY_RANK = {
     "public": 0,
     "shareable": 1,
@@ -153,50 +139,25 @@ _PRIVACY_RANK = {
     "private": 3,
     "withhold": 4,
 }
-
-
 def _experience_privacy(source_privacy: str) -> str:
-    """Keep lived history internal even when its source may be shared.
-
-    The experience authority requires ``past_experience`` evidence to be at
-    least personal.  A shareable occurrence describes what may be disclosed;
-    it must not broaden the companion's internal autobiographical record.
-    """
-
     return (
         source_privacy if _PRIVACY_RANK[source_privacy] >= _PRIVACY_RANK["personal"] else "personal"
     )
-
-
 _LOG = logging.getLogger(__name__)
 _VISIBLE_AFTERMATH_WAIT_SECONDS = 12.0
 _EXPERIENCE_MEMORY_INTERIOR_VERSION = (
     "character-interior-experience-memory-retention.1"
 )
-# Eight failed attempts exhaust this source's technical retry budget. Keep
-# its failure distinct from a character decision not to retain the memory.
 _EXPERIENCE_MEMORY_RETRY_LIMIT = 8
-
-
 class LifeAftermathForegroundConflict(ConcurrencyConflict):
     """The exact aftermath wake or occurrence moved during foreground wait."""
-
-
 class LifeAftermathModelFailure(RuntimeError):
-    """A character-owned consequential outcome could not be decided."""
-
     def __init__(self, message: str, *, failure_code: str = "unknown") -> None:
         self.failure_code = failure_code
         super().__init__(message)
-
-
 class _LifeAftermathRetryWait(RuntimeError):
     """The occurrence-owned model lane is waiting for its recorded retry due time."""
-
-
 class _CharacterOutcomeSelection(FrozenModel):
-    """Validated material returned by the one CharacterInterior InnerTurn."""
-
     candidate_result_ref: str
     adopt_proposed_life_direction: bool = False
     character_life_direction: CharacterLifeDirectionDraft | None = None
@@ -211,8 +172,6 @@ class _CharacterOutcomeSelection(FrozenModel):
     response_hash: str
     attempt_ordinal: Literal[0, 1]
     decision_payload_json: str
-
-
 def _technical_outcome_decision(
     decision: InnerDecision,
     failure_code: str,
@@ -227,8 +186,6 @@ def _technical_outcome_decision(
         status="technical_failure",
         failure_code=failure_code[:128],
     )
-
-
 class LifeAftermathResult(FrozenModel):
     status: Literal[
         "occurrence_opened",
@@ -242,19 +199,7 @@ class LifeAftermathResult(FrozenModel):
     reason_code: str
     occurrence_id: str | None = None
     experience_id: str | None = None
-
-
 class LifeAftermathRuntime:
-    """One bounded authority seam from accepted activity to lived history.
-
-    Legacy activities read their frozen candidates from the reviewed replay
-    catalog; open LifeDevelopment plans rehydrate model-authored candidates
-    from the accepted Proposal and exact sidecars. World contingencies resolve
-    through recorded weighted randomness, character-controlled consequences
-    require the Character Model, and external results require a matching
-    observation. No branch may invent identities or content during settlement.
-    """
-
     def __init__(
         self,
         *,
@@ -299,14 +244,11 @@ class LifeAftermathRuntime:
         self._life_response_payload_cache: dict[tuple[str, str], CharacterLifeResponseRecordedPayload] = {}
         self._life_response_ref_index: tuple[tuple, dict[str, str]] | None = None
         self._background_visible_gate = None
-
     def set_background_visible_gate(self, gate) -> None:
         if self._background_visible_gate is not None:
             raise RuntimeError("Life aftermath visible gate is already installed")
         self._background_visible_gate = gate
-
     async def advance_planning_once(self, *, wake_event_ref: str, trace_id: str, correlation_id: str):
-        """Settle one prepaid external publication, without a character decision."""
         state = self._ledger.project()
         wake = next((e for e in state.committed_world_event_refs if e.event_id == wake_event_ref
                      and e.event_type == "ClockAdvanced" and e.logical_time == state.logical_time), None)
@@ -322,7 +264,6 @@ class LifeAftermathRuntime:
             return None
         return await self._settle(occurrence=publication, wake=wake, logical_time=state.logical_time,
                                   trace_id=trace_id, correlation_id=correlation_id)
-
     async def advance_once(
         self, *, wake_event_ref: str, trace_id: str, correlation_id: str
     ) -> LifeAftermathResult:
@@ -344,7 +285,6 @@ class LifeAftermathRuntime:
             return LifeAftermathResult(
                 status="no_op", reason_code="life_aftermath.wake_unavailable"
             )
-
         if self._experience_memory_lifecycle is not None:
             settled_experience_ids = {
                 binding.source_id
@@ -386,7 +326,6 @@ class LifeAftermathRuntime:
                         experience_id=unremembered.experience_id,
                     )
                 projection = self._ledger.project()
-
         recoverable = next(
             (
                 item
@@ -413,7 +352,6 @@ class LifeAftermathRuntime:
                 occurrence_id=recoverable.occurrence_id,
                 experience_id=experience_id,
             )
-
         terminal_plan_ref = None
         if wake.event_type in {"ActivityCompleted", "ActivityAbandoned"}:
             located = self._ledger.lookup_event_commit(wake.event_id)
@@ -422,18 +360,12 @@ class LifeAftermathRuntime:
                     status="no_op", reason_code="life_aftermath.wake_unavailable"
                 )
             terminal_plan_ref = located[0].payload().get("plan_id")
-
         active = next(
             (
                 item
                 for item in projection.world_occurrences
                 if item.status == "active"
                 and item.activated_at is not None
-                # Frozen candidates describe complete outcomes, without a typed
-                # per-candidate duration or partial-completion boundary.  The
-                # accepted window end is therefore the earliest safe time to
-                # turn any one of them into a settled past Experience.  An
-                # earlier activity completion/abandonment does not shorten it.
                 and item.time_window.closes_at <= wake.logical_time
                 and (
                     wake.event_type == "ClockAdvanced"
@@ -465,7 +397,6 @@ class LifeAftermathRuntime:
                 occurrence_id=active.occurrence_id,
                 experience_id=experience_id,
             )
-
         existing_plan_ids = {item.trigger_ref for item in projection.world_occurrences}
         plan = next(
             (
@@ -500,7 +431,6 @@ class LifeAftermathRuntime:
             reason_code="life_aftermath.occurrence_opened",
             occurrence_id=occurrence_id,
         )
-
     def _open_occurrence(
         self, *, plan, wake, logical_time: datetime, trace_id: str, correlation_id: str
     ) -> str:
@@ -641,15 +571,7 @@ class LifeAftermathRuntime:
         )
         self._commit((event,), commit_id="commit:life-aftermath:activate:" + suffix)
         return committed.occurrence_id
-
     def _is_external_arrangement_instance(self, occurrence) -> bool:
-        """An announced schedule can happen without the companion attending.
-
-        The World Outlook executor uses the companion as a routing participant
-        for external instances. Only its exact accepted planning lineage, or a
-        timed detail derived from that lineage, closes this personal-appraisal
-        route. Ordinary World events and self-directed attempts retain it.
-        """
         programme = occurrence.event_detail_program
         if programme is not None and programme.capability.source_kind == "world_occurrence":
             source = self._ledger.lookup_event_commit(programme.capability.source_event_ref)
@@ -693,15 +615,9 @@ class LifeAftermathRuntime:
                 or programme.event_detail_program.capability.source_event_ref != detail.get("source_event_ref")):
             raise ValueError("external detail differs from its accepted programme")
         return True
-
     async def _settle(
         self, *, occurrence, wake, logical_time: datetime, trace_id: str, correlation_id: str
     ) -> str | None:
-        # Only the world-contingency prefix below has no provider await: it
-        # records the already-frozen world draw and its outcome. Give any
-        # current visible turn a bounded opportunity to finish before entering
-        # this existing synchronous sequence, but do not hold an exclusive
-        # gate across projections, disk IO, or a later memory/model call.
         if (
             self._background_visible_gate is not None
             and occurrence.candidate_outcomes
@@ -712,8 +628,6 @@ class LifeAftermathRuntime:
                     await self._background_visible_gate.wait_for_visible_turns()
             except TimeoutError:
                 _LOG.warning("life aftermath visible priority expired; retain CAS")
-            # The wait is not a pin.  Re-read the original immutable wake,
-            # exact occurrence head, and logical clock before doing any work.
             current = self._ledger.project()
             matching_wake = next((item for item in current.committed_world_event_refs
                                   if item.event_id == wake.event_id), None)
@@ -740,11 +654,6 @@ class LifeAftermathRuntime:
             return None
         wake_evidence = self._event_evidence(wake, purpose="life_transition")
         suffix = occurrence.occurrence_id.removeprefix("occurrence:life-aftermath:")
-        # Settlement observation is effect-once per occurrence.  A character
-        # model failure may leave the observation committed while the outcome
-        # remains undecided; a later clock wake must recover that same
-        # observation instead of trying to write different content through the
-        # occurrence-stable commit id.
         matrix_authority = occurrence.candidate_outcomes[0].causal_authority
         projected_before_observation = self._ledger.project()
         external_observation = (
@@ -808,7 +717,6 @@ class LifeAftermathRuntime:
                     (observation_event,),
                     commit_id="commit:life-aftermath:observation:" + suffix,
                 )
-
         projection = self._ledger.project()
         occurrence = next(
             item
@@ -924,9 +832,6 @@ class LifeAftermathRuntime:
                 candidate_refs=occurrence.candidate_outcome_refs,
                 catalog_version="open-life-outcome.1",
                 logical_time=logical_time,
-                # Outcome identity belongs to the occurrence, not to whichever
-                # scheduler wake happened to resume settlement.  A crash after
-                # RandomDrawRecorded must therefore rejoin this exact draw.
                 seed_instant=occurrence.time_window.opens_at,
                 actor=self._actor,
                 trace_id=trace_id,
@@ -940,10 +845,6 @@ class LifeAftermathRuntime:
                 for item in occurrence.candidate_outcomes
                 if item.candidate_result_ref == draw.selected_candidate_ref
             )
-            # A recorded draw decides which outcome text became true.  Whether
-            # that event enters her long-lived life direction is her decision,
-            # not the lottery's.  Character-choice settlement still copies the
-            # bool she wrote; this path must not auto-adopt.
             adopted = False
             draw_event_ref = f"event:random-draw:{draw.draw_id}"
             draw_event = self._ledger.lookup_event_commit(draw_event_ref)
@@ -1102,7 +1003,6 @@ class LifeAftermathRuntime:
                 settlement_event,
                 *((trigger_event,) if trigger_event is not None else ()),
             )
-
         if self._ledger.lookup_event_commit(settlement_event_id) is None:
             with self._ledger.serialized_commit_sequence():
                 if existing_proposal is not None:
@@ -1134,7 +1034,6 @@ class LifeAftermathRuntime:
                         proposal_commit_id = "commit:life-aftermath:proposal:" + suffix
                     adopted = decision_identity.get("adopt_proposed_life_direction")
                     from .event_detail_contract import execution_authorities
-
                     authorities = execution_authorities(
                         occurrence,
                         self._content_store,
@@ -1215,7 +1114,6 @@ class LifeAftermathRuntime:
                     settlement_batch,
                     commit_id="commit:life-aftermath:settlement:" + suffix,
                 )
-
         if chosen.result_contract in WORLD_CONSEQUENCE_CONTRACTS:
             OccurrenceResultContentRuntime(
                 ledger=self._ledger, content_store=self._content_store,
@@ -1286,7 +1184,6 @@ class LifeAftermathRuntime:
             trace_id=trace_id,
             correlation_id=correlation_id,
         )
-
     async def _commit_experience(
         self, *, occurrence, logical_time: datetime, trace_id: str, correlation_id: str
     ) -> str | None:
@@ -1545,7 +1442,6 @@ class LifeAftermathRuntime:
             correlation_id=correlation_id,
         )
         return experience_id
-
     def _outcome_decision_key(
         self,
         *,
@@ -1565,7 +1461,6 @@ class LifeAftermathRuntime:
             ),
             matrix_hash,
         )
-
     def _record_outcome_model_result(
         self,
         *,
@@ -1609,7 +1504,6 @@ class LifeAftermathRuntime:
                 text=context_text,
             )
         )
-
         self._content_store.put_if_absent(
             StoredLifeContent(
                 content_ref=(
@@ -1625,7 +1519,6 @@ class LifeAftermathRuntime:
                 text=selected.decision_payload_json,
             )
         )
-
         attempt_id = selected.inner_turn_id
         route = RecordedModelRoute(
             tier="flash",
@@ -1650,10 +1543,6 @@ class LifeAftermathRuntime:
             model_version=selected.model_version,
             request_hash=selected.request_hash.removeprefix("sha256:"),
             response_hash=selected.response_hash.removeprefix("sha256:"),
-            # CharacterInterior owns and bounds any internal schema correction.
-            # This outer audit records the one successful semantic decision it
-            # exposed; claiming a recovered outer attempt here would invent an
-            # unavailable first-attempt audit and break durable lineage rules.
             status="proposal_validated",
             failure_code=None,
             slot=("corrective" if selected.attempt_ordinal == 1 else "primary"),
@@ -1946,15 +1835,12 @@ class LifeAftermathRuntime:
                 is None
             ):
                 raise
-
     def _outcome_retry_state(
         self,
         *,
         occurrence,
         observation_id: str,
     ) -> tuple[int, datetime | None]:
-        """Derive occurrence-scoped retry state solely from terminal audit events."""
-
         decision_key, _matrix_hash = self._outcome_decision_key(
             occurrence=occurrence,
             observation_id=observation_id,
@@ -2003,7 +1889,6 @@ class LifeAftermathRuntime:
             return 0, None
         delay_seconds = TECHNICAL_RETRY_BACKOFF_SECONDS[min(ordinal - 1, 2)]
         return ordinal, failed_at + timedelta(seconds=delay_seconds)
-
     def _record_outcome_model_failure(
         self,
         *,
@@ -2153,7 +2038,6 @@ class LifeAftermathRuntime:
                 is None
             ):
                 raise
-
     async def _select_long_lived_outcome(
         self,
         *,
@@ -2164,13 +2048,8 @@ class LifeAftermathRuntime:
         cursor: ProjectionCursor,
         retry_ordinal: int,
     ):
-        """Offer one source-bound consequence decision to CharacterInterior."""
-
         structured_candidates = {}
         if any(item.result_contract in WORLD_CONSEQUENCE_CONTRACTS for item in occurrence.candidate_outcomes):
-            # Keep the existing full-text ceiling, but validate each complete
-            # carrier before exposing candidate facts to the role. A hidden or
-            # unreadable offered branch cannot become an opaque selectable token.
             readable = OutcomeCandidateReader(store=self._content_store, max_characters=12_000).read(
                 occurrence=occurrence, viewer_privacy_ceiling="private",
             )
@@ -2376,13 +2255,9 @@ class LifeAftermathRuntime:
             attempt_ordinal=lineage.attempt_ordinal,
             decision_payload_json=canonical_json(payload),
         )
-
     def _experience_memory_recovery_is_due(
         self, experience: ExperienceProjection, projection
     ) -> bool:
-        # An already authored choice (or a legacy pending candidate) needs
-        # only deterministic acceptance. Its old model retry cannot block
-        # recovering that effect or cause the character to be asked again.
         if self._experience_memory_decision(experience) is not None:
             return True
         if any(
@@ -2400,14 +2275,11 @@ class LifeAftermathRuntime:
             lane="experience_memory",
             source_event_ref=experience.origin.accepted_event_ref,
         )
-        # Leave this source's failure and retry budget intact while allowing
-        # other eligible Experiences to reach their own character decision.
         return retry is None or (
             retry.retry_ordinal < _EXPERIENCE_MEMORY_RETRY_LIMIT
             and projection.logical_time is not None
             and projection.logical_time >= retry.next_retry_at
         )
-
     async def _materialize_experience_memory(
         self,
         *,
@@ -2416,8 +2288,6 @@ class LifeAftermathRuntime:
         trace_id: str,
         correlation_id: str,
     ) -> Literal["retained", "no_change", "retry_wait"] | None:
-        """Single-flight one Experience decision inside this worker process."""
-
         lock = self._memory_decision_locks.setdefault(
             experience_id,
             asyncio.Lock(),
@@ -2429,7 +2299,6 @@ class LifeAftermathRuntime:
                 trace_id=trace_id,
                 correlation_id=correlation_id,
             )
-
     async def _materialize_experience_memory_owned(
         self,
         *,
@@ -2438,14 +2307,6 @@ class LifeAftermathRuntime:
         trace_id: str,
         correlation_id: str,
     ) -> Literal["retained", "no_change", "retry_wait"] | None:
-        """Retain settled lived history through the existing memory authority.
-
-        The semantic text remains the immutable sidecar and the candidate is
-        still source-bound, private, replayable, and subject to normal memory
-        withdrawal/decay.  An optional model may refine retention and salience
-        inside the installed matrix without changing this authority seam.
-        """
-
         lifecycle = self._experience_memory_lifecycle
         if lifecycle is None:
             return None
@@ -2461,9 +2322,6 @@ class LifeAftermathRuntime:
         if experience is None:
             return None
         if self._owner_actor_ref not in experience.values.participant_refs:
-            # This is another actor's legitimate Experience, not material the
-            # protagonist may privately consolidate. Explicit later
-            # perception would enter through its own actor-bound source.
             return None
         if any(
             item.values.status != "pending"
@@ -2516,8 +2374,6 @@ class LifeAftermathRuntime:
                 decision.decision_json
             )
         elif pending is not None:
-            # Legacy pending candidates predate the durable decision audit and
-            # could only have been opened from retain=true.
             draft = FactMemoryRetentionDraft(
                 cue_kind=pending.values.cue_kind,
                 retention_rationales=pending.values.retention_rationales,
@@ -2532,9 +2388,6 @@ class LifeAftermathRuntime:
                 source_event_ref=experience.origin.accepted_event_ref,
             )
             if retry is not None and retry.retry_ordinal >= _EXPERIENCE_MEMORY_RETRY_LIMIT:
-                # This source's technical retry budget is exhausted. Keep its
-                # recorded failure; this is not a character no-change choice.
-                # Recovery skips it so other Experiences remain eligible.
                 return None
             if (
                 retry is not None
@@ -2560,7 +2413,6 @@ class LifeAftermathRuntime:
                 )
                 if experience.authority_contract_version == "experience.2":
                     from .life_content_reading import read_character_life_experience_content
-
                     try:
                         reading = read_character_life_experience_content(
                             store=self._content_store, projection=projection, experience=experience,
@@ -2616,9 +2468,6 @@ class LifeAftermathRuntime:
                         correlation_id=correlation_id,
                     )
                 except (ConcurrencyConflict, IdempotencyConflict):
-                    # A competing worker may have recorded the exact
-                    # source-scoped failure first. Join that durable retry;
-                    # never turn one failed attempt into two ordinals.
                     joined = contextual_life_retry_for(
                         self._ledger.project(),
                         lane="experience_memory",
@@ -2666,10 +2515,6 @@ class LifeAftermathRuntime:
             experience=experience,
             transition=transition,
             experience_event=event,
-            # lookup_event_commit returns the cursor after the whole batch.
-            # ExperienceCommitted may be followed by a LifeContentRecorded
-            # event in that batch, so only its own committed-event projection
-            # carries the exact source revision required by memory authority.
             experience_world_revision=committed_experience.world_revision,
             draft=draft,
             logical_time=logical_time,
@@ -2689,13 +2534,11 @@ class LifeAftermathRuntime:
         ):
             raise RuntimeError("experience memory lifecycle returned without durable projection")
         return "retained"
-
     def _has_no_change_memory_decision(
         self, experience: ExperienceProjection
     ) -> bool:
         decision = self._experience_memory_decision(experience)
         return decision is not None and decision.decision_kind == "no_change"
-
     def _experience_memory_decision(
         self, experience: ExperienceProjection
     ) -> ExperienceMemoryDecisionRecordedPayload | None:
@@ -2724,7 +2567,6 @@ class LifeAftermathRuntime:
                 "Experience-memory decision does not bind its Experience"
             )
         return payload
-
     def _record_experience_memory_decision(
         self,
         *,
@@ -2840,7 +2682,6 @@ class LifeAftermathRuntime:
         raise ConcurrencyConflict(
             "Experience-memory decision could not join a stable ledger cursor"
         )
-
     def _candidate_text(self, content_ref: str | None, content_hash: str | None) -> str:
         if content_ref is None or content_hash is None:
             raise ValueError("aftermath candidate has no immutable content binding")
@@ -2848,7 +2689,6 @@ class LifeAftermathRuntime:
         if record is None or record.content_payload_hash != content_hash:
             raise ValueError("aftermath candidate content is unavailable")
         return record.text
-
     def _proposed_objective_direction(self, item) -> dict[str, object] | None:
         context = getattr(item, "dynamic_life_arc_context", None)
         if context is None:
@@ -2868,10 +2708,8 @@ class LifeAftermathRuntime:
         except ValueError:
             pass
         return offered
-
     _OCCURRENCE_EXP_INDEX_LOCK = RLock()
     _OCCURRENCE_EXP_INDEX: deque[tuple[tuple, frozenset[str]]] = deque(maxlen=4)
-
     @classmethod
     def _has_experience(cls, projection, occurrence_id: str) -> bool:
         exps = projection.experiences
@@ -2904,13 +2742,11 @@ class LifeAftermathRuntime:
             for item in exps
             if isinstance(item, ExperienceProjection)
         )
-
     @staticmethod
     def _is_world_consequence(occurrence) -> bool:
         return any(item.result_id == occurrence.result_id
                    and item.result_contract in WORLD_CONSEQUENCE_CONTRACTS
                    for item in occurrence.candidate_outcomes)
-
     def _response_for_occurrence(self, projection, occurrence) -> str | None:
         refs = projection.committed_world_event_refs
         if type(refs) is tuple:
@@ -2941,7 +2777,6 @@ class LifeAftermathRuntime:
         if type(refs) is tuple:
             self._life_response_ref_index = (refs, by_source)
         return by_source.get(occurrence.settlement_event_ref)
-
     def _collect_embodiment_updates(
         self,
         *,
@@ -2949,10 +2784,8 @@ class LifeAftermathRuntime:
         occurrence,
         response_ref: str | None,
     ) -> tuple[tuple[VisibleAppearanceAttribute, ...], tuple[VisiblePhysicalCue, ...]]:
-        """Gather authored/reviewed appearance & physical cues without guessing prose."""
         attrs_by_aspect: dict[str, VisibleAppearanceAttribute] = {}
         cues_by_id: dict[str, VisiblePhysicalCue] = {}
-
         def _add_sources(attrs, cues) -> None:
             for attr in attrs or ():
                 if attr.aspect not in attrs_by_aspect:
@@ -2964,13 +2797,11 @@ class LifeAftermathRuntime:
                     cues_by_id[cue.cue_id] = VisiblePhysicalCue.model_validate(
                         cue.model_dump(mode="python")
                     )
-
         if response_ref is not None:
             located = self._ledger.lookup_event_commit(response_ref)
             if located is not None:
                 resp = CharacterLifeResponseRecordedPayload.model_validate_json(located[0].payload_json)
                 _add_sources(resp.appearance_attributes, resp.visible_physical_cues)
-
         trigger_ref = getattr(occurrence, "trigger_ref", None)
         plan = (
             next(
@@ -3009,7 +2840,6 @@ class LifeAftermathRuntime:
                         getattr(visual, "appearance_attributes", ()),
                         getattr(visual, "visible_physical_cues", ()),
                     )
-
         activity_kind = getattr(occurrence, "activity_kind", None)
         if not isinstance(activity_kind, str) or not activity_kind:
             activity_kind = getattr(plan, "activity_kind", None)
@@ -3029,7 +2859,6 @@ class LifeAftermathRuntime:
                 getattr(annex, "visible_physical_cues", ()),
             )
         return tuple(attrs_by_aspect.values()), tuple(cues_by_id.values())
-
     def _record_experience_embodiment(
         self,
         *,
@@ -3056,7 +2885,6 @@ class LifeAftermathRuntime:
             trace_id=trace_id,
             correlation_id=correlation_id,
         )
-
     def _record_settled_embodiment(
         self,
         *,
@@ -3088,7 +2916,6 @@ class LifeAftermathRuntime:
             trace_id=trace_id,
             correlation_id=correlation_id,
         )
-
     def _experience_recovery_ready(self, projection, occurrence) -> bool:
         if not self._is_world_consequence(occurrence):
             return True
@@ -3097,7 +2924,6 @@ class LifeAftermathRuntime:
                    for item in projection.life_content_descriptors):
             return True
         return self._response_for_occurrence(projection, occurrence) is not None
-
     @staticmethod
     def _event_evidence(event_ref, *, purpose: str) -> EvidenceRef:
         return EvidenceRef(
@@ -3107,7 +2933,6 @@ class LifeAftermathRuntime:
             source_world_revision=event_ref.world_revision,
             immutable_hash=event_ref.payload_hash,
         )
-
     def _event(
         self,
         *,
@@ -3137,7 +2962,6 @@ class LifeAftermathRuntime:
             or f"life-aftermath:{event_type}:{_digest([self._ledger.world_id, event_id, payload])}",
             payload=payload,
         )
-
     def _commit(self, events: tuple[WorldEvent, ...], *, commit_id: str):
         projection = self._ledger.project()
         return self._ledger.commit_at_cursor(
@@ -3149,6 +2973,4 @@ class LifeAftermathRuntime:
             ),
             commit_id=commit_id,
         )
-
-
 __all__ = ["LifeAftermathResult", "LifeAftermathRuntime"]

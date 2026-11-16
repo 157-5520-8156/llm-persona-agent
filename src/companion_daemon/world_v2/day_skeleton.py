@@ -1,22 +1,11 @@
-"""Reviewed routine background at one civil day, not evidence of activity.
-
-The schedule table describes habitual windows. Character-owned Plans and
-accepted World Events determine what she chooses and what actually occurs.
-"""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
-
 from ..safe_yaml import load_yaml_text
-
 _DEFAULT_SEED = Path(__file__).resolve().parents[3] / "configs" / "world_seed.yaml"
 _DEFAULT_TIMEZONE = "Asia/Shanghai"
-
-
 @dataclass(frozen=True, slots=True)
 class DaySlot:
     slot: str
@@ -25,8 +14,6 @@ class DaySlot:
     ends_hour: int
     location: str = ""
     kind: str = ""
-
-
 @dataclass(frozen=True, slots=True)
 class WeeklyTheme:
     theme_id: str
@@ -35,22 +22,15 @@ class WeeklyTheme:
     starts_hour: int
     duration_hours: int
     location: str = ""
-
-
 @dataclass(frozen=True, slots=True)
 class WorldDaySkeleton:
     slots: tuple[DaySlot, ...]
     themes: tuple[WeeklyTheme, ...]
-
-
 def load_world_day_skeleton(path: Path | None = None) -> WorldDaySkeleton:
     seed_path = path or _DEFAULT_SEED
     raw = load_yaml_text(seed_path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         return WorldDaySkeleton(slots=(), themes=())
-    # Legacy executable templates are not the V2 character's daily agenda.
-    # An explicit advisory profile may leave weekly slots empty; never fill
-    # that intentional space back in with legacy hobby/event templates.
     if "character_routine_background" in raw:
         raw = raw["character_routine_background"]
         if not isinstance(raw, dict):
@@ -87,8 +67,6 @@ def load_world_day_skeleton(path: Path | None = None) -> WorldDaySkeleton:
             )
         )
     return WorldDaySkeleton(slots=tuple(slots), themes=tuple(themes))
-
-
 def compile_day_sheet(
     *,
     logical_at: datetime,
@@ -100,8 +78,6 @@ def compile_day_sheet(
     timezone_name: str = _DEFAULT_TIMEZONE,
     include_weekday: bool = True,
 ) -> str:
-    """Render clock, biography, and habitual windows without claiming activity."""
-
     local = logical_at.astimezone(ZoneInfo(timezone_name))
     weekday_label = "周" + "一二三四五六日"[local.weekday()]
     weekday_clause = f"（{weekday_label}）" if include_weekday else ""

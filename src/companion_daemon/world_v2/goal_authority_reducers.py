@@ -1,21 +1,7 @@
-"""Pure `.16` GoalAuthority reducer.
-
-DORMANT — no producer: no production ledger holds a committed ``V2Goal*``
-event and no runtime constructs these payloads (the tests below guard replay
-semantics only).  Before wiring a producer, read the Producer-First Authority
-rule in CONTEXT.md and record the activation verdict in
-``configs/mechanism_closure.yaml`` (``v16-situation-constituents``).
-
-The interface accepts immutable heads/history plus exact authority projections;
-all lifecycle, provenance, and replay rules stay inside this Module.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
-
 from .goal_authority_events import V2GoalChangedPayload, V2GoalExpiredPayload
 from .actor_authority_reducers import ACTOR_AUTHORITY_V2_POLICY_DIGEST
 from .clock_authority import resolve_latest_clock, validate_clock_history
@@ -50,8 +36,6 @@ from .schemas import (
     FactProjection,
     WorldOccurrenceProjection,
 )
-
-
 V2_GOAL_POLICY_REFS = ("policy:v2-goal-authority.1",)
 V2_GOAL_POLICY_VERSION = "v2-goal-authority-policy.1"
 V2_GOAL_OPERATOR_OPERATION = "v2_goal_governance"
@@ -177,11 +161,6 @@ _POLICY_ARTIFACT = {
 V2_GOAL_POLICY_DIGEST = hashlib.sha256(
     json.dumps(_POLICY_ARTIFACT, sort_keys=True, separators=(",", ":")).encode()
 ).hexdigest()
-
-# Stable fail-closed domain codes.  Keep “not installed” separate from the
-# existing “lacks exact … authority” errors: callers may retry malformed
-# evidence after correcting it, but they must not retry an uninstalled lane as
-# though another evidence reference could make it legal.
 GOAL_AUTHORITY_LANE_NOT_INSTALLED = "goal_authority_lane_not_installed"
 GOAL_SETTLEMENT_WRITE_AUTHORITY_NOT_INSTALLED = (
     "goal_settlement_write_authority_not_installed"
@@ -190,11 +169,6 @@ GOAL_CHARACTER_CORE_SOURCE_NOT_INSTALLED = (
     "goal_character_core_source_not_installed"
 )
 GOAL_CLOCK_WRITE_AUTHORITY_NOT_INSTALLED = "goal_clock_write_authority_not_installed"
-
-# This is deliberately narrower than the shared V16 authority union.  The
-# union is shared by several domains and preserves versioned wire shapes; it
-# is not itself a capability grant.  In particular a settled event can be a
-# *deliberative basis* for a Goal, but it cannot write a Goal directly.
 _INSTALLED_GOAL_LANES_BY_OPERATION: dict[str, frozenset[str]] = {
     "open": frozenset({"deliberative", "operator"}),
     "revise": frozenset({"deliberative", "operator"}),
@@ -214,18 +188,9 @@ _EXPECTED_GOAL_CAUSE_BY_LANE = {
     "clock_runtime": ClockCauseAuthority,
     "compensation": CompensationCauseAuthority,
 }
-
-
 def _require_installed_goal_transition_authority(
     payload: V2GoalChangedPayload,
 ) -> None:
-    """Defend the frozen Goal lane matrix even for bypassed Pydantic payloads.
-
-    Typed proposals are validated before they arrive here, but reducers are a
-    replay boundary too.  Do not let ``model_construct``/legacy deserializers
-    turn a wire-union member into an installed authority.
-    """
-
     installed_lanes = _INSTALLED_GOAL_LANES_BY_OPERATION.get(payload.operation)
     if installed_lanes is None:
         raise ValueError(f"unsupported GoalAuthority operation {payload.operation!r}")
@@ -237,7 +202,6 @@ def _require_installed_goal_transition_authority(
     expected_cause = _EXPECTED_GOAL_CAUSE_BY_LANE.get(payload.authority_lane)
     if expected_cause is None or not isinstance(payload.cause_authority, expected_cause):
         raise ValueError("Goal authority cause kind does not match its installed lane")
-
 def reduce_v2_goal(
     goals: tuple[V2GoalProjection, ...],
     history: tuple[V2GoalTransitionProjection, ...],
@@ -272,7 +236,6 @@ def reduce_v2_goal(
         raise ValueError("goal transition identity already exists")
     if any(item.change_id == payload.change_id for item in history):
         raise ValueError("goal change identity already exists")
-
     source_privacy = _resolve_cause(
         payload,
         actor_authorities=actor_authorities,
@@ -301,7 +264,6 @@ def reduce_v2_goal(
         committed_events=committed_events,
     )
     _validate_subjective_privacy(payload)
-
     current = next((item for item in goals if item.goal_id == after.goal_id), None)
     if payload.operation == "open":
         if current is not None:
@@ -424,12 +386,8 @@ def reduce_v2_goal(
                 logical_time=logical_time,
             )
         else:
-            # ``V2GoalChangedPayload`` is a closed operation union.  Keep a
-            # stable domain failure here for corrupt/replayed bypass payloads
-            # rather than exposing an implementation-status exception.
             raise ValueError(f"unsupported GoalAuthority operation {payload.operation!r}")
         updated = tuple(after if item.goal_id == after.goal_id else item for item in goals)
-
     transition = V2GoalTransitionProjection(
         transition_id=payload.transition_id,
         goal_id=after.goal_id,
@@ -460,8 +418,6 @@ def reduce_v2_goal(
         ),
     )
     return updated, (*history, transition)
-
-
 def reduce_v2_goal_expiry(
     goals: tuple[V2GoalProjection, ...],
     history: tuple[V2GoalTransitionProjection, ...],
@@ -500,7 +456,6 @@ def reduce_v2_goal_expiry(
         item.change_id == payload.change_id for item in history
     ):
         raise ValueError("goal expiry transition identity already exists")
-
     latest = resolve_latest_clock(
         clock_transition_history,
         current_logical_time=logical_time,
@@ -543,7 +498,6 @@ def reduce_v2_goal_expiry(
         or after.values.privacy_class != current.values.privacy_class
     ):
         raise ValueError("goal expiry after image is not the exact terminal state")
-
     updated = tuple(after if item.goal_id == after.goal_id else item for item in goals)
     transition = V2GoalTransitionProjection(
         transition_id=payload.transition_id,
@@ -564,8 +518,6 @@ def reduce_v2_goal_expiry(
         removed_blocker_fingerprints=payload.removed_blocker_fingerprints,
     )
     return updated, (*history, transition)
-
-
 def _resolve_cause(
     payload: V2GoalChangedPayload,
     *,
@@ -608,10 +560,6 @@ def _resolve_cause(
         source_privacies: list[str] = []
         for source in basis.sources:
             if source.source_kind == "character_core":
-                # CharacterCore is intentionally not an installed Goal
-                # deliberative source in this bundle.  Its shared wire shape
-                # is not a capability grant and accepting it would allow a
-                # slow identity revision to impersonate a current outcome.
                 raise ValueError(
                     f"{GOAL_CHARACTER_CORE_SOURCE_NOT_INSTALLED}: "
                     "character_core is not an installed Goal deliberative source"
@@ -748,9 +696,6 @@ def _resolve_cause(
             raise ValueError("goal operator cause lacks active exact ActorAuthority")
         return None
     if isinstance(cause, SettledEventCauseAuthority):
-        # A committed settlement remains usable through
-        # ``CommittedEvidenceBasis`` in a later accepted deliberation.  It is
-        # not a direct Goal write lane in the frozen .16 capability matrix.
         raise ValueError(
             f"{GOAL_SETTLEMENT_WRITE_AUTHORITY_NOT_INSTALLED}: "
             "goal settlement write authority is not installed; "
@@ -799,15 +744,11 @@ def _resolve_cause(
             key=_privacy_rank,
         )
     if isinstance(cause, ClockCauseAuthority):
-        # Expiry has a separate mechanical payload/reducer; it is never a
-        # V2GoalChanged mutation and cannot be smuggled through this path.
         raise ValueError(
             f"{GOAL_CLOCK_WRITE_AUTHORITY_NOT_INSTALLED}: "
             "Clock authority is only installed for mechanical Goal expiry"
         )
     raise ValueError("Goal cause authority kind is not installed")
-
-
 def _resolve_random_draw(
     payload: V2GoalChangedPayload,
     *,
@@ -819,8 +760,6 @@ def _resolve_random_draw(
         return
     del random_draws, committed_events
     raise ValueError("random_draw Goal selection is disabled until RandomAuthority is installed")
-
-
 def _resolve_compensation_correction_basis(
     payload: V2GoalChangedPayload,
     cause: CompensationCauseAuthority,
@@ -959,8 +898,6 @@ def _resolve_compensation_correction_basis(
             )
         )
     return max(privacies, key=_privacy_rank)
-
-
 def _resolve_additional_bases(
     payload: V2GoalChangedPayload,
     *,
@@ -1012,8 +949,6 @@ def _resolve_additional_bases(
                 raise ValueError("goal blocker privacy is weaker than its basis")
         privacies.append(privacy)
     return tuple(privacies)
-
-
 def _validate_progress(
     current: V2GoalProjection,
     after: V2GoalProjection,
@@ -1041,8 +976,6 @@ def _validate_progress(
         raise ValueError("goal progress cannot change lifecycle or contract fields")
     if after.closed_at is not None:
         raise ValueError("goal progress cannot close the goal")
-
-
 def _validate_installed_contract(
     contract: V2GoalCompletionContract,
     *,
@@ -1062,8 +995,6 @@ def _validate_installed_contract(
         != V2_GOAL_EVIDENCE_SCHEMA_BY_KIND[contract.completion_kind]
     ):
         raise ValueError("goal completion contract is not installed or cutoff-pinned")
-
-
 def _validate_revise(
     current: V2GoalProjection,
     after: V2GoalProjection,
@@ -1112,8 +1043,6 @@ def _validate_revise(
         )
     if after.closed_at is not None:
         raise ValueError("goal revision cannot close the goal")
-
-
 def _validate_lifecycle(
     current: V2GoalProjection,
     after: V2GoalProjection,
@@ -1155,8 +1084,6 @@ def _validate_lifecycle(
         )
         if after.values != expected_values or after.closed_at != after.updated_at:
             raise ValueError("goal abandon after image is not exact")
-
-
 def _validate_block(
     current: V2GoalProjection,
     after: V2GoalProjection,
@@ -1208,8 +1135,6 @@ def _validate_block(
         for field in frozen
     ) or after.closed_at is not None:
         raise ValueError("goal block changed fields outside blocker lifecycle")
-
-
 def _validate_unblock(
     current: V2GoalProjection,
     after: V2GoalProjection,
@@ -1251,8 +1176,6 @@ def _validate_unblock(
         for field in frozen
     ) or after.closed_at is not None:
         raise ValueError("goal unblock changed fields outside blocker lifecycle")
-
-
 def _validate_complete(
     current: V2GoalProjection,
     after: V2GoalProjection,
@@ -1357,8 +1280,6 @@ def _validate_complete(
     )
     if after.values != expected_values or after.closed_at != after.updated_at:
         raise ValueError("goal completion after image is not the exact terminal transition")
-
-
 def _validate_compensate(
     current: V2GoalProjection,
     after: V2GoalProjection,
@@ -1544,8 +1465,6 @@ def _validate_compensate(
     )
     if after.values != expected_values or after.closed_at != expected_closed_at:
         raise ValueError("goal compensation must restore exact prior values and privacy floor")
-
-
 def _effective_compensation_authority(
     target: V2GoalTransitionProjection,
     history: tuple[V2GoalTransitionProjection, ...],
@@ -1567,8 +1486,6 @@ def _effective_compensation_authority(
             raise ValueError("goal compensation authority lineage is incomplete")
         current = parent
     return current.authority_lane, current.operation, current
-
-
 def _validate_fact_completion_correction(
     target: V2GoalTransitionProjection,
     original: V2GoalTransitionProjection,
@@ -1635,8 +1552,6 @@ def _validate_fact_completion_correction(
         raise ValueError(
             "Fact completion correction does not invalidate the original contract"
         )
-
-
 def _validate_occurrence_completion_still_current(
     original: V2GoalTransitionProjection,
     *,
@@ -1676,8 +1591,6 @@ def _validate_occurrence_completion_still_current(
         or evidence.evidence_schema_ref != contract.evidence_schema_ref
     ):
         raise ValueError("occurrence completion evidence is no longer exact and current")
-
-
 def _validate_subjective_privacy(payload: V2GoalChangedPayload) -> None:
     privacy = payload.goal_after.values.privacy_class
     privacy_sources = []
@@ -1722,15 +1635,11 @@ def _validate_subjective_privacy(payload: V2GoalChangedPayload) -> None:
             privacy_sources.append(terminal.privacy_class)
     if any(_privacy_rank(privacy) < _privacy_rank(item) for item in privacy_sources):
         raise ValueError("goal privacy is weaker than its subjective rationale")
-
-
 def _canonical_hash(value: object) -> str:
     material = value.model_dump(mode="json")  # type: ignore[attr-defined]
     return hashlib.sha256(
         json.dumps(material, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 def _privacy_rank(value: str) -> int:
     return {"public": 0, "shareable": 1, "personal": 2, "private": 3, "withhold": 4}[
         value

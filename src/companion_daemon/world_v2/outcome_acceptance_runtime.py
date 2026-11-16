@@ -1,20 +1,9 @@
-"""Closed production acceptance lane for compiled lived-world outcomes.
-
-An Outcome proposal is deliberately not a host-writable settlement plan.  This
-module pins the persisted compiler record at one cursor, re-verifies its
-claimed observation trigger, and materializes the only accepted batch the
-reducer understands: acceptance, settlement, then the NPC appraisal trigger.
-"""
-
 from __future__ import annotations
-
 from .world_consequence_contract import WORLD_CONSEQUENCE_CONTRACTS
-
 from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
-
 from .accepted_ledger_batch import AcceptedLedgerBatchHandle, AcceptedLedgerBatchIssuer
 from .batch_invariants import appraisal_trigger_identity
 from .event_identity import domain_idempotency_key
@@ -29,19 +18,11 @@ from .occurrence_result_content_runtime import (
 )
 from .schemas import CommitResult, ProjectionCursor, TriggerProcess, WorldEvent
 from .sqlite_ledger import SQLiteWorldLedger
-
-
 OUTCOME_ACCEPTANCE_POLICY_VERSION = "outcome-acceptance-policy.1"
-
-
 def _canonical(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(_canonical(value).encode("utf-8")).hexdigest()
-
-
 OUTCOME_ACCEPTANCE_POLICY_DIGEST = _digest(
     {
         "contract": OUTCOME_ACCEPTANCE_POLICY_VERSION,
@@ -53,19 +34,12 @@ OUTCOME_ACCEPTANCE_POLICY_DIGEST = _digest(
         "requires_claimed_source_trigger": True,
     }
 )
-
-
 class OutcomeAcceptanceError(ValueError):
     def __init__(self, code: str) -> None:
         self.code = f"outcome_acceptance.{code}"
         super().__init__(self.code)
-
-
 class PinnedOutcomeProposalAuthorityHandle:
-    """Unserializable proof of one exact compiled Outcome proposal."""
-
     __slots__ = ("__proposal", "__proposal_event", "__trigger", "__cursor", "__issuer")
-
     def __init__(self, *, proposal: object, proposal_event: WorldEvent, trigger: TriggerProcess,
                  cursor: ProjectionCursor, issuer: object) -> None:
         self.__proposal = proposal
@@ -73,33 +47,22 @@ class PinnedOutcomeProposalAuthorityHandle:
         self.__trigger = trigger
         self.__cursor = cursor
         self.__issuer = issuer
-
     def issued_by(self, issuer: object) -> bool:
         return self.__issuer is issuer
-
     def __reduce__(self) -> object:
         raise TypeError("pinned Outcome proposal handles cannot be serialized")
-
     def __copy__(self) -> object:
         raise TypeError("pinned Outcome proposal handles cannot be copied")
-
     def __deepcopy__(self, memo: object) -> object:
         del memo
         raise TypeError("pinned Outcome proposal handles cannot be copied")
-
-
 class OutcomeProposalAuthorityReader:
-    """Deep read seam for compiler-owned, source-bound Outcome proposals."""
-
     __slots__ = ("__ledger", "__issuer")
-
     def __init__(self, *, ledger: LedgerPort) -> None:
         self.__ledger = ledger
         self.__issuer = object()
-
     def owns(self, handle: PinnedOutcomeProposalAuthorityHandle) -> bool:
         return type(handle) is PinnedOutcomeProposalAuthorityHandle and handle.issued_by(self.__issuer)
-
     def pin(self, *, world_id: str, cursor: ProjectionCursor,
             proposal_id: str) -> PinnedOutcomeProposalAuthorityHandle:
         if world_id != self.__ledger.world_id:
@@ -139,9 +102,6 @@ class OutcomeProposalAuthorityReader:
         proposal_event = self._proposal_event(proposal=proposal, projection=projection)
         if proposal_event is None or proposal_event.event_type != "OutcomeProposalRecorded":
             raise OutcomeAcceptanceError("proposal_event_missing")
-        # Event JSON preserves its original datetime spelling while a projection
-        # normalizes UTC to ``Z``.  Rehydrate the event through the exact typed
-        # contract before comparing semantic authority.
         recorded = OutcomeProposalRecordedPayload.model_validate_json(proposal_event.payload_json)
         if recorded.model_dump(mode="json") != proposal.model_dump(mode="json"):
             raise OutcomeAcceptanceError("proposal_event_mismatch")
@@ -152,10 +112,7 @@ class OutcomeProposalAuthorityReader:
             cursor=cursor,
             issuer=self.__issuer,
         )
-
     def _proposal_event(self, *, proposal, projection) -> WorldEvent | None:
-        # Compiler event identity is derived from the immutable generic audit,
-        # never from an unverified projection DTO.
         audit = next(
             (item for item in projection.proposal_audits if item.proposal_id == proposal.decision_proposal_id),
             None,
@@ -171,36 +128,24 @@ class OutcomeProposalAuthorityReader:
         )
         located = self.__ledger.lookup_event_commit(f"event:outcome-proposal-compiled:{identity}")
         return located[0] if located is not None else None
-
-
 def outcome_acceptance_event_id(*, world_id: str, proposal_id: str, change_id: str) -> str:
     return "event:outcome-acceptance:" + _digest(
         {"world_id": world_id, "proposal_id": proposal_id, "change_id": change_id}
     )
-
-
 def outcome_settlement_event_id(*, world_id: str, proposal_id: str, change_id: str) -> str:
     return "event:outcome-settlement:" + _digest(
         {"world_id": world_id, "proposal_id": proposal_id, "change_id": change_id}
     )
-
-
 def _npc_trigger_open_event_id(*, world_id: str, trigger_id: str) -> str:
     return "event:npc-world-appraisal-trigger-opened:" + _digest(
         {"world_id": world_id, "trigger_id": trigger_id}
     )
-
-
 class OutcomeAtomicRecorder:
-    """The sole materializer for accepted Outcome settlement batches."""
-
     __slots__ = ("__reader", "__batch_issuer")
-
     def __init__(self, *, proposal_reader: OutcomeProposalAuthorityReader,
                  batch_issuer: AcceptedLedgerBatchIssuer) -> None:
         self.__reader = proposal_reader
         self.__batch_issuer = batch_issuer
-
     def prepare_batch(
         self, *, handle: PinnedOutcomeProposalAuthorityHandle, actor: str, source: str,
         logical_time: datetime, created_at: datetime, trace_id: str, correlation_id: str,
@@ -315,41 +260,31 @@ class OutcomeAtomicRecorder:
                  "events": tuple(event.model_dump(mode="json") for event in events)}
             ),
         )
-
-
 class OutcomeAcceptanceRuntime:
-    """Composition root for the isolated production Outcome acceptance lane."""
-
     __slots__ = ("ledger", "_reader", "_recorder", "_content_store")
-
     def __init__(self, *, ledger: LedgerPort, batch_issuer: AcceptedLedgerBatchIssuer,
                  content_store=None) -> None:
         self.ledger = ledger
         self._content_store = content_store
         self._reader = OutcomeProposalAuthorityReader(ledger=ledger)
         self._recorder = OutcomeAtomicRecorder(proposal_reader=self._reader, batch_issuer=batch_issuer)
-
     @classmethod
     def in_memory(cls, *, world_id: str) -> "OutcomeAcceptanceRuntime":
         issuer = AcceptedLedgerBatchIssuer()
         return cls(ledger=WorldLedger.in_memory(world_id=world_id, accepted_batch_issuer=issuer),
                    batch_issuer=issuer)
-
     @classmethod
     def open(cls, *, path: Path, world_id: str) -> "OutcomeAcceptanceRuntime":
         issuer = AcceptedLedgerBatchIssuer()
         return cls(ledger=SQLiteWorldLedger(path=path, world_id=world_id,
                                             accepted_batch_issuer=issuer), batch_issuer=issuer)
-
     def close(self) -> None:
         close = getattr(self.ledger, "close", None)
         if close is not None:
             close()
-
     def pin_proposal(self, *, cursor: ProjectionCursor,
                      proposal_id: str) -> PinnedOutcomeProposalAuthorityHandle:
         return self._reader.pin(world_id=self.ledger.world_id, cursor=cursor, proposal_id=proposal_id)
-
     def accept(self, *, handle: PinnedOutcomeProposalAuthorityHandle, actor: str, source: str,
                logical_time: datetime, created_at: datetime, trace_id: str,
                correlation_id: str) -> CommitResult:
@@ -368,9 +303,7 @@ class OutcomeAcceptanceRuntime:
         accepted = self.ledger.commit_accepted(batch, expected_cursor=cursor)
         if selected.result_contract in WORLD_CONSEQUENCE_CONTRACTS:
             self.recover_result_content(occurrence_id=occurrence.occurrence_id)
-        # This is the exact accepted batch, not the later publication commit.
         return accepted
-
     def recover_result_content(self, *, occurrence_id: str) -> CommitResult | None:
         occurrence = next(
             (item for item in self.ledger.project().world_occurrences
@@ -387,7 +320,6 @@ class OutcomeAcceptanceRuntime:
         return OccurrenceResultContentRuntime(
             ledger=self.ledger, content_store=self._content_store,
         ).materialize(occurrence_id=occurrence_id)
-
     def accept_runtime_owned(self, *, handle: PinnedOutcomeProposalAuthorityHandle,
                              actor: str, source: str) -> CommitResult:
         proposal_event = object.__getattribute__(handle, "_PinnedOutcomeProposalAuthorityHandle__proposal_event")
@@ -396,8 +328,6 @@ class OutcomeAcceptanceRuntime:
                            created_at=proposal_event.created_at,
                            trace_id=proposal_event.trace_id,
                            correlation_id=proposal_event.correlation_id)
-
-
 __all__ = [
     "OUTCOME_ACCEPTANCE_POLICY_DIGEST", "OUTCOME_ACCEPTANCE_POLICY_VERSION",
     "OutcomeAcceptanceError", "OutcomeAcceptanceRuntime", "OutcomeAtomicRecorder",

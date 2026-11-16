@@ -1,9 +1,6 @@
-"""Read only a source-bound current plan state, never an accomplished action."""
 from ..context_capsule import ResolvedSourceBinding, source_bindings_hash
 from ..situation_compiler import SituationProjection
 from .life_source_origin import canonical, digest
-
-
 def situation_plan_reading(row, *, rendered, snapshot):
     material = row['review_material']
     item = material.get('item', {})
@@ -21,8 +18,6 @@ def situation_plan_reading(row, *, rendered, snapshot):
         or item.get('value_hash') != digest(canonical(value))
         or item.get('source_hash') != source_bindings_hash(bindings)):
         raise ValueError('Life situation differs from its original owner, time or source binding')
-    # Situation is a compiler-owned projection in the already verified Capsule.
-    # Require the complete source revision set, not an arbitrary matching hash.
     expected = {(s.event_ref, s.source_world_revision, s.payload_hash, 'situation_source:' + s.domain)
                 for s in state.source_revisions}
     actual = {(b.ref, b.source_world_revision, b.immutable_hash, b.authority_type)

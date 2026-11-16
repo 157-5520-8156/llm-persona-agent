@@ -1,17 +1,6 @@
-"""Deterministic clock continuation for committed lived-world occurrences.
-
-Clock continuation is deliberately narrow: it can only activate an occurrence
-whose declared preconditions resolve against the current ledger projection, or
-expire one whose committed window has closed.  It never selects an outcome or
-creates narrative content; that remains an evidence-backed deliberation and
-acceptance concern.
-"""
-
 from __future__ import annotations
-
 import hashlib
 import json
-
 from .event_identity import domain_idempotency_key
 from .plan_evidence import canonical_plan_evidence_hash
 from .schemas import (
@@ -23,11 +12,7 @@ from .schemas import (
     WorldEvent,
     WorldOccurrenceProjection,
 )
-
-
 OCCURRENCE_CLOCK_POLICY_REFS = ("policy:world-occurrence-clock.1",)
-
-
 def build_occurrence_clock_events(
     *,
     world_id: str,
@@ -35,15 +20,6 @@ def build_occurrence_clock_events(
     clock: ClockObservation,
     clock_transition: ClockTransitionProjection,
 ) -> list[WorldEvent]:
-    """Build canonical lifecycle events for one authoritative clock tick.
-
-    The returned events are intended to follow the clock event in its same
-    atomic ledger batch, so their clock evidence resolves against the reducer
-    state created by that event.  A non-plan precondition is intentionally not
-    guessed: until another bounded authority can prove it, the occurrence stays
-    committed and will eventually expire.
-    """
-
     if clock.world_id != world_id:
         raise ValueError("occurrence continuation clock belongs to another world")
     committed_occurrences = tuple(
@@ -58,7 +34,6 @@ def build_occurrence_clock_events(
         or clock.logical_time_to != clock_transition.logical_time_to
     ):
         raise ValueError("occurrence continuation clock authority does not match its observation")
-
     events: list[WorldEvent] = []
     for occurrence in sorted(committed_occurrences, key=lambda item: item.occurrence_id):
         if occurrence.time_window.closes_at <= clock.logical_time_to:
@@ -91,8 +66,6 @@ def build_occurrence_clock_events(
             )
         )
     return events
-
-
 def _activation_event(
     *,
     world_id: str,
@@ -128,8 +101,6 @@ def _activation_event(
         clock=clock,
         clock_transition=clock_transition,
     )
-
-
 def _expiry_event(
     *,
     world_id: str,
@@ -161,8 +132,6 @@ def _expiry_event(
         clock=clock,
         clock_transition=clock_transition,
     )
-
-
 def _event(
     *,
     world_id: str,
@@ -194,8 +163,6 @@ def _event(
         ),
         payload=payload,
     )
-
-
 def _satisfied_precondition_evidence(
     *,
     occurrence: WorldOccurrenceProjection,
@@ -218,8 +185,6 @@ def _satisfied_precondition_evidence(
             )
         )
     return tuple(evidence)
-
-
 def _clock_evidence(clock_transition: ClockTransitionProjection) -> EvidenceRef:
     return EvidenceRef(
         ref_id=clock_transition.clock_event_ref,
@@ -228,8 +193,6 @@ def _clock_evidence(clock_transition: ClockTransitionProjection) -> EvidenceRef:
         source_world_revision=clock_transition.computed_world_revision,
         immutable_hash=clock_transition.payload_hash,
     )
-
-
 def _continuation_id(
     *,
     operation: str,
@@ -251,4 +214,3 @@ def _continuation_id(
         separators=(",", ":"),
     ).encode("utf-8")
     return f"occurrence-clock:{operation}:{hashlib.sha256(encoded).hexdigest()}"
-

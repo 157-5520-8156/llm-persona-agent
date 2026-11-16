@@ -1,26 +1,12 @@
-"""Read-only NPC ecology observability from immutable World V2 authority.
-
-The NPC ecology intentionally has no mutable metrics side channel.  This
-compiler distinguishes model attempts from calls that formed a completed
-semantic decision. Token/cost usage remains unknown until the producer records
-provider-attested usage; health must not estimate it from response text or
-deployment configuration.
-"""
-
 from __future__ import annotations
-
 from collections import Counter
 from datetime import datetime, timedelta
 import json
 from typing import Any
-
-
 _ACTOR_PROPOSAL_KIND = "npc_ecology"
 _WORLD_PROPOSAL_KIND = "npc_ecology_world_adjudication"
 _TECHNICAL_FAILURE_PREFIX = "life-ecology:technical_failure.npc_ecology."
 _CURRENT_POLICY = "policy:npc-ecology.2"
-
-
 def _rate(*, numerator: int, denominator: int) -> dict[str, object]:
     if denominator == 0:
         return {"status": "not_measured", "sample_count": 0, "value_bp": None}
@@ -29,8 +15,6 @@ def _rate(*, numerator: int, denominator: int) -> dict[str, object]:
         "sample_count": denominator,
         "value_bp": round(numerator * 10_000 / denominator),
     }
-
-
 def _unknown_usage() -> dict[str, object]:
     return {
         "status": "unknown",
@@ -40,11 +24,7 @@ def _unknown_usage() -> dict[str, object]:
         "total_tokens": None,
         "cost": None,
     }
-
-
 def _exact_events(*, projection: object, ledger: object) -> tuple[object, ...]:
-    """Read exact interesting events and reject mismatched lookup results."""
-
     interesting = frozenset(
         {
             "ProposalRecorded",
@@ -64,7 +44,6 @@ def _exact_events(*, projection: object, ledger: object) -> tuple[object, ...]:
                 limit=16_384,
             )
         )
-
     events: list[object] = []
     for authority in getattr(projection, "committed_world_event_refs", ()):
         if authority.event_type not in interesting:
@@ -81,20 +60,14 @@ def _exact_events(*, projection: object, ledger: object) -> tuple[object, ...]:
             continue
         events.append(event)
     return tuple(events)
-
-
 def _payload(event: object) -> dict[str, Any] | None:
     try:
         value = event.payload()
     except (AttributeError, TypeError, ValueError):
         return None
     return value if isinstance(value, dict) else None
-
-
 def _in_last_day(event: object, *, logical_time: datetime | None) -> bool:
     return logical_time is not None and event.logical_time >= logical_time - timedelta(hours=24)
-
-
 def _participant_refs(*, npc_ref: str, view: object | None, npc: object) -> frozenset[str]:
     values = {npc_ref}
     provisional = getattr(view, "provisional_entity_ref", None)
@@ -104,8 +77,6 @@ def _participant_refs(*, npc_ref: str, view: object | None, npc: object) -> froz
     if isinstance(provisional, str):
         values.add(provisional)
     return frozenset(values)
-
-
 def npc_ecology_health_snapshot(
     *,
     projection: object,
@@ -113,15 +84,12 @@ def npc_ecology_health_snapshot(
     identity_views: tuple[object, ...],
     protagonist_actor_ref: str,
 ) -> dict[str, object]:
-    """Compile truthful NPC ecology identity, recurrence, call and failure health."""
-
     if not protagonist_actor_ref:
         raise ValueError("NPC ecology health requires protagonist actor identity")
     logical_time = getattr(projection, "logical_time", None)
     if not isinstance(logical_time, datetime):
         logical_time = None
     events = _exact_events(projection=projection, ledger=ledger)
-
     npc_by_ref = {f"npc:{item.npc_id}": item for item in getattr(projection, "npcs", ())}
     dynamic_refs = {
         npc_ref
@@ -131,7 +99,6 @@ def npc_ecology_health_snapshot(
     views_by_ref = {item.npc_ref: item for item in identity_views}
     closed_dynamic_refs = dynamic_refs & views_by_ref.keys()
     closure_failure_refs = tuple(sorted(dynamic_refs - closed_dynamic_refs))
-
     actor_records: list[tuple[object, dict[str, Any], str]] = []
     actor_by_event: dict[str, str] = {}
     actor_by_wake: dict[str, str] = {}
@@ -140,7 +107,6 @@ def npc_ecology_health_snapshot(
     lifecycle_events: list[object] = []
     unreadable_audit_count = 0
     raw_model_attempts: list[tuple[object, dict[str, Any]]] = []
-
     for event in events:
         payload = _payload(event)
         if payload is None:
@@ -183,8 +149,6 @@ def npc_ecology_health_snapshot(
                 actor_ref = payload.get("actor_decision_event_ref")
                 npc_ref = actor_by_event.get(actor_ref) if isinstance(actor_ref, str) else None
                 if npc_ref is None:
-                    # Actor records can appear later in a synthetic fixture;
-                    # resolve the binding in a second pass below.
                     npc_ref = ""
                 world_records.append((event, decision, npc_ref))
             continue
@@ -197,9 +161,6 @@ def npc_ecology_health_snapshot(
             wake_ref = getattr(event, "causation_id", None)
             npc_ref = actor_by_wake.get(wake_ref) if isinstance(wake_ref, str) else None
             technical_failures.append((event, outcome.removeprefix("life-ecology:"), npc_ref))
-
-    # Event order normally puts the actor decision first.  Exact event refs
-    # still make attribution order-independent for replay fixtures and imports.
     if any(not npc_ref for _, _, npc_ref in world_records):
         repaired: list[tuple[object, dict[str, Any], str]] = []
         for event, decision, npc_ref in world_records:
@@ -214,9 +175,6 @@ def npc_ecology_health_snapshot(
                 )
             )
         world_records = repaired
-
-    # Likewise, a technical completion may precede the actor record in a
-    # synthetic imported order.  The wake is an immutable causation edge.
     technical_failures = [
         (
             event,
@@ -245,7 +203,6 @@ def npc_ecology_health_snapshot(
             else None
         )
         model_attempts.append((event, role, failed, npc_ref))
-
     per_npc: list[dict[str, object]] = []
     total_scene_reappearances = 0
     total_lifecycle_reactivations = 0
@@ -319,7 +276,6 @@ def npc_ecology_health_snapshot(
                 "failed_model_attempt_count": sum(item[2] for item in npc_attempts),
             }
         )
-
     actor_no_ops = sum(item[1].get("decision") == "no_op" for item in actor_records)
     world_no_ops = sum(item[1].get("decision") == "no_op" for item in world_records)
     actor_scope_violation_count = sum(
@@ -352,7 +308,6 @@ def npc_ecology_health_snapshot(
         and item.source_evidence_ref in private_settlement_refs
         for item in getattr(projection, "trigger_processes", ())
     )
-
     def success_rates(role: str) -> tuple[dict[str, object], dict[str, object]]:
         grouped: dict[str, list[dict[str, Any]]] = {}
         for event, audit in raw_model_attempts:
@@ -382,7 +337,6 @@ def npc_ecology_health_snapshot(
             _rate(numerator=eventually_valid, denominator=len(grouped)),
             _rate(numerator=first_pass, denominator=len(grouped)),
         )
-
     actor_success_rate, actor_first_pass_rate = success_rates("actor")
     world_success_rate, world_first_pass_rate = success_rates("world")
     warning_reasons = []
@@ -456,6 +410,4 @@ def npc_ecology_health_snapshot(
         "world_usage": _unknown_usage(),
         "per_npc": per_npc,
     }
-
-
 __all__ = ["npc_ecology_health_snapshot"]

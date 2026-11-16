@@ -1,13 +1,5 @@
-"""Build the current Life review request directly from its pinned sources.
-
-The .13 wire is frozen, including property order and instruction bytes. Older
-request formats are compiled separately for receipt replay; current requests
-must not depend on editing a predecessor's prose or discarded response schema.
-"""
 from __future__ import annotations
-
 import json
-
 from ..shared_string_view import pack_shared_strings
 from .current_life_authorship import current_life_authorship_authority
 from .life_candidate_reading import _candidate, _object
@@ -15,7 +7,6 @@ from .life_claim_authority import CONTRACT as CLAIM_AUTHORITY_CONTRACT, configur
 from .life_fact_readings import fact_snapshot_display
 from .life_source_origin import canonical, digest
 from .life_source_readings import life_permission_choices, prepare_life_source_readings
-
 LEAN_REVIEW_CONTRACT = 'life-source-review.15'
 COMPACT_REVIEW_CONTRACT = 'life-source-review.16'
 INTENT_REVIEW_CONTRACT = 'life-source-review.17'
@@ -32,9 +23,6 @@ LEAN_REVIEW_CONTRACTS = frozenset({LEAN_REVIEW_CONTRACT, COMPACT_REVIEW_CONTRACT
 DIRECT_CONTRACTS = frozenset(
     ('life-source-review.13', CLAIM_AUTHORITY_CONTRACT, *sorted(LEAN_REVIEW_CONTRACTS))
 )
-
-# Complete .13 instruction, materialized from its previously verified wire.
-# Changing it is a protocol change, not an edit to a legacy template fragment.
 REVIEW_INSTRUCTIONS = (
     'Review a fictional character Life candidate for grounded factual commitments. The host supplies '
     'two distinct authorities: the character is the author of her NEW present subjective response and'
@@ -103,8 +91,6 @@ REVIEW_INSTRUCTIONS = (
     ' independent counterpart_report reading may still establish the recorded utterance under its own'
     ' report-only permission; do not promote its full report to an accepted Fact.'
 )
-
-
 def _response_schema(*, fields, actor_ref, permission_ids, compact_protocol=False):
     text = {'type': 'string', 'minLength': 1, 'maxLength': 2048}
     permission = {'type': 'string', **({'enum': permission_ids} if permission_ids else {})}
@@ -133,8 +119,6 @@ def _response_schema(*, fields, actor_ref, permission_ids, compact_protocol=Fals
         'coverage': {'type': 'string', 'enum': ['complete', 'uncertain']},
     })
     if compact_protocol:
-        # Keep factual claim explanations and every coverage obligation.
-        # A duplicate field-level explanation is needed only for uncertainty.
         field['properties']['reason'] = {'anyOf': [dict(text), {'type': 'null'}]}
         field['allOf'] = [{'if': {'properties': {'coverage': {'const': 'uncertain'}}},
                           'then': {'properties': {'reason': dict(text)}}}]
@@ -142,8 +126,6 @@ def _response_schema(*, fields, actor_ref, permission_ids, compact_protocol=Fals
         'fields': {'type': 'array', 'minItems': len(fields), 'maxItems': len(fields), 'items': field},
         'coverage': {'type': 'string', 'enum': ['complete', 'uncertain']},
     })
-
-
 LEAN_REVIEW_NOTE = (
     ' Two presentation notes apply to this request only, and neither relaxes the obligations above. '
     'text_fields is the complete field inventory: the host removed strings that are its own '
@@ -153,15 +135,12 @@ LEAN_REVIEW_NOTE = (
     'exact stand-in for the long repeated string it names. Reading such a token as the string it '
     'names changes nothing, and no token asserts anything by itself.'
 )
-
 def compact_reading_display(readings):
     aliases = {row['reading_id']: f'r{i}' for i, row in enumerate(readings['readings'])}
     proof_fields = {'material_identity', 'material_index', 'source_ref_indexes', 'value_binding', 'capability_payload_hash'}
     return {**readings, 'readings': [
         {**{k: v for k, v in row.items() if k not in proof_fields}, 'reading_id': aliases[row['reading_id']]}
         for row in readings['readings']]}
-
-
 def prepare_current_review(*, candidate_json, provider_raw, view, snapshot, contract):
     if contract not in DIRECT_CONTRACTS:
         raise ValueError('unsupported current Life source review contract')
@@ -172,8 +151,6 @@ def prepare_current_review(*, candidate_json, provider_raw, view, snapshot, cont
                         and author_payload.get('wire_contract', {}).get('source_reference_contract') == 'pinned-role-sources.1')
     checked_paths = []
     if compact_protocol:
-        # Only this exact, request-bound identity is mechanical. Unmatched
-        # strings and every new nested prose field remain in the inventory.
         expected = author_payload.get('capability_manifest', {}).get('payload_hash')
         value = candidate['proposals'][0].get('capability_payload_hash')
         if (isinstance(expected, str) and len(expected.removeprefix('sha256:')) == 64
@@ -216,9 +193,6 @@ def prepare_current_review(*, candidate_json, provider_raw, view, snapshot, cont
     if compact_protocol:
         packet['host_checked_protocol_fields'] = checked_paths
     if lean:
-        # Lossless: intern repeated long refs into a table the reviewer reads.
-        # Nothing host-side reads this display back, and the ids the reviewer
-        # must copy live in permission_choices, which stays literal.
         packed_display = pack_shared_strings(packet['author_snapshot_display'])
         if packed_display.get('strings'):
             packet['author_snapshot_display'] = packed_display
@@ -269,8 +243,6 @@ def prepare_current_review(*, candidate_json, provider_raw, view, snapshot, cont
             "不要改写角色表达或决定其情绪、行动。通过指定工具返回完整结果。"
             + LEAN_REVIEW_NOTE
         )
-        # Canonical candidate already contains every semantic field. Keep the
-        # exact original carrier in the immutable envelope, not twice on wire.
         packet.pop('original_author_output')
         request['messages'][1]['content'] = canonical(packet)
     if contract in {COMPACT_RUNTIME_CONTRACT, PLANNING_READING_CONTRACT, PINNED_CONTEXT_CONTRACT, SCOPED_INVENTORY_CONTRACT, HISTORICAL_INTENTION_CONTRACT, SUBJECT_PRESENCE_CONTRACT}:
@@ -280,8 +252,6 @@ def prepare_current_review(*, candidate_json, provider_raw, view, snapshot, cont
             "本传输的reading_id用r编号保持一一对应，permission_id和原语义权限不变。")
         packet['reading_presentation'] = 'life-reading-ordinal-display.1'
         aliases = {row['reading_id']: f'r{i}' for i, row in enumerate(readings['readings'])}
-        # Display-only proof compression. Exact source hashes, bindings and
-        # permission checks still come from the original verified view.
         packet['source_readings'] = compact_reading_display(readings)
         packet['permission_choices'] = [{**choice, 'reading_id': aliases[choice['reading_id']]}
                                         for choice in packet['permission_choices']]
@@ -315,15 +285,9 @@ def prepare_current_review(*, candidate_json, provider_raw, view, snapshot, cont
     envelope = {'candidate_json': candidate_json, 'provider_raw': provider_raw, 'request': request}
     if contract in {INTENT_REVIEW_CONTRACT, NATIVE_REPAIR_CONTRACT, STATE_ALIGNMENT_CONTRACT, RUNTIME_READING_CONTRACT, COMPACT_RUNTIME_CONTRACT, PLANNING_READING_CONTRACT, PINNED_CONTEXT_CONTRACT, SCOPED_INVENTORY_CONTRACT, HISTORICAL_INTENTION_CONTRACT, SUBJECT_PRESENCE_CONTRACT}:
         from .inbound_tool_contract import deepseek_strict_tool_schema
-
-        # Keep full local bounds while sending only the provider's documented
-        # strict subset. The native projection never becomes the validator.
         envelope['validation_schema'] = schema
         request['tools'][0]['function']['parameters'] = deepseek_strict_tool_schema(schema)
-    # Preserve evidence-before-verdict order on the actual wire and in replay.
     prepared = json.dumps(envelope, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
-    # Bound the representation actually retained and sent. The discarded .6
-    # snapshot/schema used to impose a second, sometimes larger, byte limit.
     if len(prepared.encode()) > 256_000:
         raise ValueError('Life review request exceeds its audit bound')
     return prepared, readings

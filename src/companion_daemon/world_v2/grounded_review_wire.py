@@ -1,17 +1,8 @@
-"""Ordered native carrier for v25, preserving its original validation rules.
-
-Array position supplies serialization order, never a semantic classification.
-Historical JSON responses and their immutable prepared requests remain intact.
-"""
-
 from typing import Literal
 from functools import lru_cache
 from copy import deepcopy
-
 from pydantic import Field, create_model
-
 from .schema_core import FrozenModel
-
 LEGACY_CONTRACT = "grounded-review-ordered-wire.1"
 V2_CONTRACT = "grounded-review-ordered-wire.2"
 V3_CONTRACT = "grounded-review-ordered-wire.3"
@@ -25,8 +16,6 @@ LEGACY_INSTRUCTION = (
     "例如一段同时含事实与当前回应时，在适当位置切分，不能先把整句算一次、再把其中的回应算一次。"
     "仍需完整阅读语境并核对每一项事实。通过指定工具提交一次完整结果。"
 )
-
-
 INSTRUCTION = LEGACY_INSTRUCTION + (
     "根对象只输出 beat_decisions；请求中的 wire_carrier 是宿主标签，不要把它或 contract 加进工具参数。"
     "此刻发生也不豁免外部感知、位置和身体行为。看过实际场景、走到某处、取回物品等仍是需要来源的事实；"
@@ -34,7 +23,6 @@ INSTRUCTION = LEGACY_INSTRUCTION + (
     "意愿中的目标不等于它已存在、可用或已实现：想听窗外的声音不证明已经听见某种声音。"
     "不要把未决意愿补成环境事实；独立断言的场景和已发生的感知仍要核对来源。"
 )
-
 REASONED_LEGACY_INSTRUCTION = INSTRUCTION + (
     "本版本每段先写text和rationale，忠实说明原话的意义与证据义务，再在assessment选择kind和对应字段；"
     "不要先选fact再为它找理由。text和rationale不在assessment里重复。review_complete放在全部segments之后。"
@@ -49,19 +37,15 @@ REASONED_LEGACY_INSTRUCTION = INSTRUCTION + (
     "具体过去感受、意图、已执行动作、通信以及他人行为和独立未来事件仍需相应来源；"
     "不能把已经发生的事改成打算去做，不许借作者权限证明外部事实或遗漏原文。"
 )
-
 REASONED_STICKER_INSTRUCTION = REASONED_LEGACY_INSTRUCTION + (
     "若某条Beat原文是平台表情/贴纸/反应JSON载荷（如{\"sticker_id\":...,\"version\":\"expression-sticker.1\"}），整条原文原样作为单个segment归入non_record。"
 )
-
 REASONED_VOICE_INSTRUCTION = REASONED_STICKER_INSTRUCTION + (
     "Beat开头的[CQ:reply,id=...]引用标记、[CQ:voice]/[语音]标记及其后紧跟的括号语气提示（如（轻声笑）、（打哈欠））属于平台投递与语音声线标记，归入non_record，不作为外部物理动作核验。"
 )
-
 REASONED_RECALL_INSTRUCTION = REASONED_VOICE_INSTRUCTION + (
     "若整条Beat原文为[CQ:recall,id=...]撤回指令标记，属于平台投递控制标记，整条原文原样作为单个segment归入non_record。"
 )
-
 _REASONED_CONVERSATIONAL_CORE = (
     LEGACY_INSTRUCTION
     + "根对象只输出 beat_decisions；请求中的 wire_carrier 是宿主标签，不要把它或 contract 加进工具参数。"
@@ -81,23 +65,17 @@ _REASONED_CONVERSATIONAL_CORE = (
     + "（3）隐私、同意与主体归属：严守user_channel_limited/withhold隐私边界与来源主体范围，不得泄露受限信息，也不能把他人或用户经历写成角色自己。"
     + "混合原句中即时表达归入non_record，独立的硬边界事实断言另列为fact核验，不能把已经发生的事改成打算去做，不许漏掉原文。"
 )
-
 REASONED_INSTRUCTION = (
     _REASONED_CONVERSATIONAL_CORE
     + "若某条Beat原文是平台表情/贴纸/反应JSON载荷（如{\"sticker_id\":...,\"version\":\"expression-sticker.1\"}），整条原文原样作为单个segment归入non_record。"
     + "Beat开头的[CQ:reply,id=...]引用标记、[CQ:voice]/[语音]标记及其后紧跟的括号语气提示（如（轻声笑）、（打哈欠））属于平台投递与语音声线标记，归入non_record，不作为外部物理动作核验。"
     + "若整条Beat原文为[CQ:recall,id=...]撤回指令标记或[CQ:poke]戳一戳轻互动标记，属于平台投递控制标记，整条原文原样作为单个segment归入non_record。"
 )
-
-
 def expand_response_references(value, bindings):
-    """Decode only identifier slots, never prose or an exact quoted value."""
     from copy import deepcopy
     from .reference_wire import expand_reference_values
-
     result = deepcopy(value)
     slots = []
-
     def collect(node):
         if isinstance(node, dict):
             for key, child in node.items():
@@ -108,32 +86,23 @@ def expand_response_references(value, bindings):
         elif isinstance(node, list):
             for child in node:
                 collect(child)
-
     collect(result)
-    # One validation of the original request-local dictionary for all slots.
     values = expand_reference_values([slot[2] for slot in slots], bindings)
     for (node, key, _), expanded in zip(slots, values, strict=True):
         node[key] = expanded
     return result
-
-
 @lru_cache(maxsize=5)
 def response_model(carrier=CONTRACT):
-    # Lazy import avoids coupling the frozen v24/v25 schemas to the new wire.
     from .visible_grounded_review import _Fact, _NonRecordExpression
-
     class FactSegment(_Fact):
         kind: Literal["fact"]
-
     class NonRecordSegment(_NonRecordExpression):
         kind: Literal["non_record"]
-
     class Beat(FrozenModel):
         beat_index: int = Field(ge=0, le=15)
         review_complete: bool
         segments: tuple[FactSegment | NonRecordSegment, ...] = Field(min_length=1, max_length=32)
         unresolved_details: tuple[str, ...] = Field(max_length=16)
-
     if carrier == REASONED_CONTRACT:
         FactAssessment = create_model(
             "GroundedFactAssessment", __base__=FrozenModel,
@@ -162,23 +131,16 @@ def response_model(carrier=CONTRACT):
             beat_decisions: tuple[Beat, ...] = Field(min_length=1, max_length=16)
     elif carrier in {V3_CONTRACT, CONTRACT}:
         class CompactBeat(Beat):
-            # .3 uses the explicit complete flag as its exhaustive verdict.
-            # If an older-shaped diagnostic is supplied it still fails closed.
             unresolved_details: tuple[str, ...] = Field(default=(), max_length=16)
         class Response(FrozenModel):
             beat_decisions: tuple[CompactBeat, ...] = Field(min_length=1, max_length=16)
     else:
         raise ValueError("unsupported grounded review wire carrier")
     return Response
-
-
 def tool_request(carrier=CONTRACT):
     from .character_interior.inbound_tool_contract import _inline_refs, deepseek_strict_tool_schema
-
     schema = response_model(carrier).model_json_schema()
     schema = _inline_refs(schema, schema.get("$defs", {}))
-    # Choose the union branch before generating its fields, rather than asking
-    # an autoregressive provider to decide the branch after the fact payload.
     segment_schema = schema["properties"]["beat_decisions"]["items"]["properties"]["segments"]["items"]
     choices = segment_schema["properties"]["assessment"] if carrier == REASONED_CONTRACT else segment_schema
     for branch in choices["anyOf"]:
@@ -198,10 +160,7 @@ def tool_request(carrier=CONTRACT):
         }}],
         "tool_choice": {"type": "function", "function": {"name": tool_name}},
     }
-
-
 def decode(raw, *, beats=None, carrier=CONTRACT):
-    """Lossless carrier decoding; all v25 semantic/coverage checks run afterward."""
     value = response_model(carrier).model_validate_json(raw, strict=True)
     originals = {item["beat_index"]: item["text"] for item in beats} if beats is not None else None
     beats = []
@@ -219,21 +178,13 @@ def decode(raw, *, beats=None, carrier=CONTRACT):
                 kind = segment.kind
                 part = segment.model_dump(mode="json", exclude={"kind"})
             if carrier in {CONTRACT, REASONED_CONTRACT} and kind == "fact":
-                # A full value selection already names this reading. Repeating
-                # its ID in the generic list adds no evidence. Keep the full
-                # selection so exact quote/owner/scope validation still runs;
-                # never turn a plain ID into a value selection or collapse
-                # conflicting/duplicate full selections. Raw bytes stay audited.
                 value_ids = {selection["reading_id"] for selection in part["fact_value_selections"]}
                 part["reading_ids"] = [ref for ref in part["reading_ids"] if ref not in value_ids]
             part["segment_index"] = index
             if original is not None:
                 start = cursor
-                # Source-bound lossless whitespace carrier, not a fuzzy match:
-                # no word, punctuation, reordering or overlap may be repaired.
                 if cursor == 0 and not original.startswith(part["text"], cursor):
                     import re as _re
-
                     _tag_m = _re.match(
                         r"^\s*(?:(?:\[CQ:recall,id=[^\]]+\]|\[CQ:poke\])\s*)?(?:\[CQ:reply,id=[^\]]+\]\s*)?(?:(?:\[CQ:voice\]|\[voice\]|\[语音\])\s*(?:[\(（【][^\)）】]{1,80}[\)）】]\s*)*)?",
                         original,

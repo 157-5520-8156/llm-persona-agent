@@ -4,11 +4,8 @@ from collections.abc import Iterable
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-
 from companion_daemon.models import IncomingMessage, LifeRuntimeState, MoodState, Platform
 from companion_daemon.time import utc_now
-
-
 USAGE_EVENTS_DDL = """
 create table if not exists usage_events (
   id integer primary key autoincrement,
@@ -18,11 +15,7 @@ create table if not exists usage_events (
   created_at text not null
 );
 """
-
-
 def ensure_usage_events_schema(path: Path | str) -> None:
-    """Create usage_events on a World V2 ledger without CompanionStore's full schema."""
-
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(target)
@@ -31,8 +24,6 @@ def ensure_usage_events_schema(path: Path | str) -> None:
         connection.commit()
     finally:
         connection.close()
-
-
 def insert_usage_event(
     conn: sqlite3.Connection,
     *,
@@ -41,8 +32,6 @@ def insert_usage_event(
     note: str = "",
     created_at: str | None = None,
 ) -> None:
-    """Insert one usage row, creating the table if this ledger never saw CompanionStore."""
-
     payload = (kind, float(estimated_cny), note, created_at or utc_now().isoformat())
     insert_sql = """
         insert into usage_events (kind, estimated_cny, note, created_at)
@@ -56,15 +45,10 @@ def insert_usage_event(
         conn.rollback()
         conn.execute(USAGE_EVENTS_DDL)
         conn.execute(insert_sql, payload)
-
-
 class UsageEventsLedger:
-    """Narrow spend ledger for image CNY. Does not create the legacy CompanionStore schema."""
-
     def __init__(self, path: Path | str):
         self.path = Path(path)
         ensure_usage_events_schema(self.path)
-
     @contextmanager
     def connect(self) -> Iterable[sqlite3.Connection]:
         conn = sqlite3.connect(self.path)
@@ -74,11 +58,9 @@ class UsageEventsLedger:
             conn.commit()
         finally:
             conn.close()
-
     def record_usage(self, kind: str, estimated_cny: float, *, note: str = "") -> None:
         with self.connect() as conn:
             insert_usage_event(conn, kind=kind, estimated_cny=estimated_cny, note=note)
-
     def usage_total(self, window: str, now: datetime) -> float:
         prefix, where = _usage_window(window, now)
         with self.connect() as conn:
@@ -87,7 +69,6 @@ class UsageEventsLedger:
                 (prefix,),
             ).fetchone()
         return float(row["total"])
-
     def usage_count(self, kind: str, window: str, now: datetime) -> int:
         prefix, where = _usage_window(window, now)
         with self.connect() as conn:
@@ -96,16 +77,12 @@ class UsageEventsLedger:
                 (kind, prefix),
             ).fetchone()
         return int(row["count"])
-
-
 def _usage_window(window: str, now: datetime) -> tuple[str, str]:
     if window == "day":
         return now.date().isoformat(), "substr(created_at, 1, 10) = ?"
     if window == "month":
         return now.strftime("%Y-%m"), "substr(created_at, 1, 7) = ?"
     raise ValueError(f"Unsupported usage window: {window}")
-
-
 class CompanionStore:
     def __init__(self, path: Path, *, primary_user_id: str | None = "geoff"):
         self.path = path
@@ -114,19 +91,15 @@ class CompanionStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.init()
         self.world_mode_enabled = self._world_mode_is_persisted()
-
-
     def _world_mode_is_persisted(self) -> bool:
         with self.connect() as conn:
             row = conn.execute(
                 "select value from runtime_flags where key = 'world_mode_enabled'"
             ).fetchone()
         return bool(row and row["value"] == "1")
-
     def _assert_legacy_behavior_write_allowed(self, operation: str) -> None:
         if self.world_mode_enabled or self._world_mode_is_persisted():
             raise RuntimeError(f"world mode forbids legacy behaviour write: {operation}")
-
     @contextmanager
     def connect(self) -> Iterable[sqlite3.Connection]:
         conn = sqlite3.connect(self.path)
@@ -136,7 +109,6 @@ class CompanionStore:
             conn.commit()
         finally:
             conn.close()
-
     def init(self) -> None:
         with self.connect() as conn:
             conn.executescript(
@@ -150,7 +122,6 @@ class CompanionStore:
                   key text primary key,
                   value text not null
                 );
-
                 create table if not exists platform_accounts (
                   platform text not null,
                   platform_user_id text not null,
@@ -158,7 +129,6 @@ class CompanionStore:
                   created_at text not null,
                   primary key (platform, platform_user_id)
                 );
-
                 create table if not exists memories (
                   id integer primary key autoincrement,
                   canonical_user_id text not null references users(id),
@@ -170,7 +140,6 @@ class CompanionStore:
                   updated_at text not null,
                   unique (canonical_user_id, kind, content)
                 );
-
                 create table if not exists usage_events (
                   id integer primary key autoincrement,
                   kind text not null,
@@ -178,7 +147,6 @@ class CompanionStore:
                   note text not null,
                   created_at text not null
                 );
-
                 create table if not exists model_usage_events (
                   id integer primary key autoincrement,
                   purpose text not null,
@@ -209,7 +177,6 @@ class CompanionStore:
                 );
                 create index if not exists idx_model_usage_created
                   on model_usage_events (created_at, purpose);
-
                 create table if not exists model_budget_reservations (
                   reservation_id text primary key,
                   estimated_cny real not null,
@@ -223,7 +190,6 @@ class CompanionStore:
                 );
                 create index if not exists idx_model_budget_reservations_active
                   on model_budget_reservations (status, created_at);
-
                 create table if not exists tool_proposals (
                   id integer primary key autoincrement,
                   canonical_user_id text not null references users(id),
@@ -269,13 +235,7 @@ class CompanionStore:
             self._ensure_column(
                 conn, "model_budget_reservations", "lease_expires_at", "text"
             )
-            # Pre-lease rows may have crossed a process boundary after their
-            # provider call was emitted.  The old schema cannot prove that they
-            # were unstarted, so migrate them conservatively rather than making
-            # them silently free on startup.
             self._recover_expired_model_budget_reservations(conn, utc_now())
-
-
     def _ensure_column(
         self,
         conn: sqlite3.Connection,
@@ -286,7 +246,6 @@ class CompanionStore:
         columns = {row["name"] for row in conn.execute(f"pragma table_info({table})").fetchall()}
         if column not in columns:
             conn.execute(f"alter table {table} add column {column} {definition}")
-
     def resolve_user(self, platform: Platform, platform_user_id: str) -> str:
         with self.connect() as conn:
             existing = conn.execute(
@@ -299,7 +258,6 @@ class CompanionStore:
             ).fetchone()
             if existing:
                 return str(existing["canonical_user_id"])
-
             canonical_user_id = self.primary_user_id or (
                 "geoff" if platform_user_id in {"geoff", "self", "me"} else platform_user_id
             )
@@ -325,7 +283,6 @@ class CompanionStore:
                 (platform, platform_user_id),
             ).fetchone()
             return str(row["canonical_user_id"]) if row else canonical_user_id
-
     def map_account(
         self, platform: Platform, platform_user_id: str, canonical_user_id: str
     ) -> None:
@@ -343,72 +300,6 @@ class CompanionStore:
                 """,
                 (platform, platform_user_id, canonical_user_id, now),
             )
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
     def record_tool_proposal(
         self,
         canonical_user_id: str,
@@ -427,7 +318,6 @@ class CompanionStore:
                 """,
                 (canonical_user_id, kind, risk, summary, status, utc_now().isoformat()),
             )
-
     def recent_tool_proposals(self, canonical_user_id: str, limit: int = 8) -> list[sqlite3.Row]:
         with self.connect() as conn:
             rows = conn.execute(
@@ -441,12 +331,6 @@ class CompanionStore:
                 (canonical_user_id, limit),
             ).fetchall()
         return list(reversed(rows))
-
-
-
-
-
-
     def platform_user_id(self, canonical_user_id: str, platform: Platform) -> str | None:
         with self.connect() as conn:
             row = conn.execute(
@@ -460,7 +344,6 @@ class CompanionStore:
                 (canonical_user_id, platform),
             ).fetchone()
         return str(row["platform_user_id"]) if row else None
-
     def upsert_memory(
         self,
         canonical_user_id: str,
@@ -508,10 +391,6 @@ class CompanionStore:
                 """,
                 (canonical_user_id, kind, content, source, confidence, now, now),
             )
-
-
-
-
     def memories(self, canonical_user_id: str, limit: int = 12) -> list[sqlite3.Row]:
         with self.connect() as conn:
             rows = conn.execute(
@@ -525,21 +404,9 @@ class CompanionStore:
                 (canonical_user_id, limit),
             ).fetchall()
         return list(rows)
-
-
-
-
-
-
-
-
-
-
-
     def record_usage(self, kind: str, estimated_cny: float, *, note: str = "") -> None:
         with self.connect() as conn:
             insert_usage_event(conn, kind=kind, estimated_cny=estimated_cny, note=note)
-
     def usage_total(self, window: str, now: datetime) -> float:
         prefix, where = _usage_window(window, now)
         with self.connect() as conn:
@@ -548,7 +415,6 @@ class CompanionStore:
                 (prefix,),
             ).fetchone()
         return float(row["total"])
-
     def usage_count(self, kind: str, window: str, now: datetime) -> int:
         prefix, where = _usage_window(window, now)
         with self.connect() as conn:
@@ -557,7 +423,6 @@ class CompanionStore:
                 (kind, prefix),
             ).fetchone()
         return int(row["count"])
-
     def record_model_usage(
         self,
         *,
@@ -585,7 +450,6 @@ class CompanionStore:
     ) -> None:
         from companion_daemon.spend_account import classify_spend_account
         from companion_daemon.usage_metrics import estimate_model_cost
-
         created_at = utc_now().isoformat()
         priced = estimate_model_cost(
             model=model,
@@ -603,9 +467,6 @@ class CompanionStore:
             database_path=self.path, world_id=world_id
         )
         with self.connect() as conn:
-            # Usage persistence and a matching preflight reservation must move
-            # together. Otherwise a parallel reserve can briefly see both the
-            # pending envelope and its just-completed real charge, or neither.
             conn.execute("begin immediate")
             conn.execute(
                 """
@@ -671,10 +532,6 @@ class CompanionStore:
                         (utc_now().isoformat(), budget_reservation_id),
                     )
                 else:
-                    # A timeout, malformed response, caller cancellation, or
-                    # a failed usage write cannot prove that the provider did
-                    # not charge. Keep the envelope as a conservative charge
-                    # until a later usage record settles it.
                     conn.execute(
                         """
                         update model_budget_reservations
@@ -683,7 +540,6 @@ class CompanionStore:
                         """,
                         (utc_now().isoformat(), budget_reservation_id),
                     )
-
     def reserve_model_budget(
         self,
         *,
@@ -696,13 +552,6 @@ class CompanionStore:
         now: datetime,
         lease_seconds: int = 300,
     ) -> tuple[bool, str]:
-        """Atomically reserve a provider-call envelope against shared spend.
-
-        SQLite's immediate write transaction serializes the balance check with
-        reservation insertion across workers and processes sharing this store.
-        Completed provider usage is charged at its recorded real price; only
-        still-reserved envelopes are added as provisional spend.
-        """
         amount = max(0.0, float(estimated_cny))
         if not reservation_id or amount <= 0:
             return False, "invalid_model_reservation"
@@ -723,10 +572,8 @@ class CompanionStore:
             if existing is not None:
                 status = str(existing["status"])
                 return (status in {"reserved", "settled"}, "reservation_reused")
-
             def spend(prefix: str) -> tuple[float, float]:
                 from companion_daemon.usage_metrics import CNY_PER_USD, price_usage_row
-
                 fixed = conn.execute(
                     """
                     select coalesce(sum(estimated_cny), 0) as total
@@ -757,7 +604,6 @@ class CompanionStore:
                 for row in model_rows:
                     model_total += price_usage_row(row, cny_per_usd=CNY_PER_USD).cny
                 return fixed_total + model_total + float(pending["total"] or 0.0), fixed_total + model_total
-
             daily, _ = spend(day_prefix)
             monthly, _ = spend(month_prefix)
             if monthly + amount > max(0.0, float(monthly_budget_cny)):
@@ -782,7 +628,6 @@ class CompanionStore:
                 ),
             )
         return True, "reserved"
-
     def start_model_budget_reservation(
         self,
         reservation_id: str,
@@ -790,11 +635,6 @@ class CompanionStore:
         now: datetime,
         lease_seconds: int = 300,
     ) -> bool:
-        """Record that a provider request is about to be emitted.
-
-        A process crash after this transition is not safe to release: expiry
-        recovers it as ``unknown`` and keeps its full envelope charged.
-        """
         if not reservation_id:
             return False
         observed_at = now.astimezone(UTC)
@@ -816,7 +656,6 @@ class CompanionStore:
                 ),
             )
         return result.rowcount == 1
-
     def finalize_model_budget_reservation(
         self,
         reservation_id: str,
@@ -824,7 +663,6 @@ class CompanionStore:
         request_emitted: bool,
         usage_persisted: bool,
     ) -> None:
-        """Close a reservation after a model scope without inventing billing facts."""
         if not reservation_id or usage_persisted:
             return
         with self.connect() as conn:
@@ -847,9 +685,7 @@ class CompanionStore:
                     """,
                     (utc_now().isoformat(), reservation_id),
                 )
-
     def release_model_budget_reservation(self, reservation_id: str) -> None:
-        """Idempotently return a preflight envelope when no provider usage exists."""
         if not reservation_id:
             return
         with self.connect() as conn:
@@ -862,7 +698,6 @@ class CompanionStore:
                 """,
                 (utc_now().isoformat(), reservation_id),
             )
-
     def pending_model_budget_reservation_total(self, window: str, now: datetime) -> float:
         if window == "day":
             prefix = now.date().isoformat()
@@ -883,17 +718,10 @@ class CompanionStore:
                 (len(prefix), prefix),
             ).fetchone()
         return float(row["total"] or 0.0)
-
     @staticmethod
     def _recover_expired_model_budget_reservations(
         conn: sqlite3.Connection, observed_at: datetime
     ) -> None:
-        """Recover only preflight work that is provably unstarted.
-
-        ``in_flight`` and legacy rows lack a durable provider result, so they
-        become conservative unknown charges rather than becoming available
-        budget after a restart.
-        """
         now_iso = observed_at.astimezone(UTC).isoformat()
         conn.execute(
             """
@@ -921,7 +749,6 @@ class CompanionStore:
             """,
             (now_iso,),
         )
-
     def recent_model_usage_samples(
         self,
         *,
@@ -930,11 +757,6 @@ class CompanionStore:
         cadence: str | None = None,
         limit: int = 64,
     ) -> list[dict[str, int]]:
-        """Return successful recent calls for a route-specific preflight reserve.
-
-        The values are deliberately small and content-free: callers need only
-        observed token envelopes, never prompt or reply text.
-        """
         clauses = ["status = 'succeeded'", "model = ?"]
         args: list[object] = [model]
         if purpose is not None:
@@ -962,7 +784,6 @@ class CompanionStore:
             }
             for row in rows
         ]
-
     def model_usage_summary(self, window: str, now: datetime) -> dict[str, dict[str, int]]:
         if window == "day":
             prefix = now.date().isoformat()
@@ -1001,7 +822,6 @@ class CompanionStore:
         summary = {str(row["purpose"]): {key: int(row[key] or 0) for key in keys} for row in rows}
         summary["_total"] = {key: sum(item[key] for item in summary.values()) for key in keys}
         return summary
-
     def model_usage_report(
         self,
         window: str,
@@ -1009,9 +829,7 @@ class CompanionStore:
         *,
         cny_per_usd: float = 7.2,
     ) -> dict[str, object]:
-        """Aggregate persisted provider usage by purpose/cadence/model and turn."""
         from companion_daemon.usage_metrics import aggregate_usage_rows
-
         if window == "day":
             prefix = now.date().isoformat()
         elif window == "month":
@@ -1070,19 +888,12 @@ class CompanionStore:
                 for turn_id, routes in turn_routes.items()
             },
         }
-
-
-
-
-
 def _text_similarity(left: str, right: str) -> float:
     left = left.lower().strip()[:80]
     right = right.lower().strip()[:80]
     if not left or not right:
         return 0.0
     return _longest_common_substring(left, right) / max(len(left), len(right))
-
-
 def _longest_common_substring(left: str, right: str) -> int:
     previous = [0] * (len(right) + 1)
     best = 0

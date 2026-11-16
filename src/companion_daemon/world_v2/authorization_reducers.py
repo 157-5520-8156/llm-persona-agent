@@ -1,10 +1,6 @@
-"""Pure shadow-domain reducers for capability, consent, and privacy grants."""
-
 from __future__ import annotations
-
 from datetime import datetime
 from typing import Any, Literal
-
 from .actor_authority_events import verify_deployment_root_attestation
 from .authorization_events import (
     AuthorizationPayload,
@@ -26,8 +22,6 @@ from .schemas import (
     PrivacyTransitionProjection,
     WorldEvent,
 )
-
-
 AuthorizationProjection = (
     CapabilityStateProjection | ConsentStateProjection | PrivacyPolicyProjection
 )
@@ -36,14 +30,11 @@ AuthorizationTransition = (
     | ConsentTransitionProjection
     | PrivacyTransitionProjection
 )
-
 _REQUIRED_AUTHORITY_OPERATION = {
     "capability": "capability_grant",
     "consent": "consent_grant",
     "privacy": "privacy_policy",
 }
-
-
 def reduce_authorization(
     projections: tuple[AuthorizationProjection, ...],
     history: tuple[AuthorizationTransition, ...],
@@ -92,7 +83,6 @@ def reduce_authorization(
         raise ValueError("authorization principal action challenge is already consumed")
     if source_identity in consumed_sources:
         raise ValueError("authorization principal action source is already consumed")
-
     authority = _resolve_authority(actor_authorities, payload, domain, logical_time)
     _validate_domain_principal(domain, payload, authority)
     origin = AuthorizationOrigin(
@@ -113,7 +103,6 @@ def reduce_authorization(
         root_nonce_hash=nonce_hash,
         root_proof_hash=proof_hash,
     )
-
     matches = [
         (index, item)
         for index, item in enumerate(projections)
@@ -138,7 +127,6 @@ def reduce_authorization(
             raise ValueError("inactive authorization cannot transition")
         revision = current.entity_revision + 1
         _validate_lifecycle(domain, payload, current, history, logical_time)
-
     projection = _make_projection(
         domain=domain,
         entity_id=payload.entity_id,
@@ -167,8 +155,6 @@ def reduce_authorization(
         (*consumed_challenges, challenge_identity),
         (*consumed_sources, source_identity),
     )
-
-
 def _resolve_authority(
     authorities: tuple[ActorAuthorityProjection, ...],
     payload: AuthorizationPayload,
@@ -194,8 +180,6 @@ def _resolve_authority(
     if payload.attested_principal_ref != values.principal_ref:
         raise ValueError("attested principal does not match actor authority")
     return authority
-
-
 def _validate_domain_principal(
     domain: str,
     payload: AuthorizationPayload,
@@ -217,12 +201,8 @@ def _validate_domain_principal(
             raise ValueError("privacy policy requires a user consent principal")
         if values.subject_ref != authority.values.principal_ref:
             raise ValueError("privacy subject does not match attested principal")
-
-
 def _status(values: object, domain: str) -> str:
     return values.state if domain == "capability" else values.status
-
-
 def _require_active_values(values: object, logical_time: datetime) -> None:
     if _status(values, "capability" if hasattr(values, "state") else "other") != "active":
         raise ValueError("authorization creation or revision must be active")
@@ -231,8 +211,6 @@ def _require_active_values(values: object, logical_time: datetime) -> None:
         raise ValueError("authorization is not valid yet")
     if values.expires_at is not None and logical_time >= values.expires_at:
         raise ValueError("authorization is expired")
-
-
 def _validate_lifecycle(
     domain: str,
     payload: AuthorizationPayload,
@@ -276,8 +254,6 @@ def _validate_lifecycle(
     _require_active_values(payload.values_after, logical_time)
     if any(item.compensates_transition_id == target.transition_id for item in history):
         raise ValueError("authorization transition is already compensated")
-
-
 def _is_narrower_or_equal(domain: str, restored: object, current: object) -> bool:
     if domain == "capability":
         return (
@@ -304,32 +280,24 @@ def _is_narrower_or_equal(domain: str, restored: object, current: object) -> boo
         and set(restored.retention_rule_refs) <= set(current.retention_rule_refs)
         and _window_no_broader(restored, current, "effective_at")
     )
-
-
 def _window_no_broader(restored: object, current: object, start_field: str) -> bool:
     if getattr(restored, start_field) < getattr(current, start_field):
         return False
     if current.expires_at is None:
         return True
     return restored.expires_at is not None and restored.expires_at <= current.expires_at
-
-
 def _entity_id(item: AuthorizationProjection) -> str:
     if isinstance(item, CapabilityStateProjection):
         return item.grant_id
     if isinstance(item, ConsentStateProjection):
         return item.consent_id
     return item.policy_id
-
-
 def _transition_entity_id(item: AuthorizationTransition) -> str:
     if isinstance(item, CapabilityTransitionProjection):
         return item.grant_id
     if isinstance(item, ConsentTransitionProjection):
         return item.consent_id
     return item.policy_id
-
-
 def _make_projection(
     *,
     domain: Literal["capability", "consent", "privacy"],
@@ -352,8 +320,6 @@ def _make_projection(
     if domain == "consent":
         return ConsentStateProjection(consent_id=entity_id, **common)
     return PrivacyPolicyProjection(policy_id=entity_id, **common)
-
-
 def _make_transition(
     *,
     domain: Literal["capability", "consent", "privacy"],

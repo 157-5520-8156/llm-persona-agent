@@ -1,10 +1,3 @@
-"""Browser render layer (part 1) for the owner Dashboard "stage" presentation.
-
-Shared helpers, detail dialog, hero, inner voice and the fate route map.  All
-rendering goes through DOM nodes and ``textContent``; no fetched string is ever
-parsed as HTML.  The layer reads the same authorized endpoints as before.
-"""
-
 STAGE_RENDER_CORE_JS = r"""
   const C=DashboardHomeClient,S=DashboardStage,X=DashboardExplorer;
   const $=id=>document.getElementById(id);
@@ -26,7 +19,6 @@ STAGE_RENDER_CORE_JS = r"""
   const raf=fn=>typeof window.requestAnimationFrame==='function'?window.requestAnimationFrame(fn):fn();
   function empty(text){return h('p','empty',text);}
   function chip(text,cls=''){return h('span','chip '+cls,text);}
-
   // --- state ---------------------------------------------------------------
   let snap=null,etag=null,loading=false,paused=false,resumePending=false,presenting=false;
   let studio=null,costData=null,voiceData=null,lastSync=null,costLoadedAt=0,engineSeen=false;
@@ -36,7 +28,6 @@ STAGE_RENDER_CORE_JS = r"""
   let routeSel=null,routeZoom='fit',routeScroll=null,routeModel=null;
   let costDay=null,mechSel='choice',evidencePage=0;
   const counted=new Set();
-
   // --- reveal & motion ---------------------------------------------------------
   const io=typeof IntersectionObserver==='function'?new IntersectionObserver(entries=>{
     for(const e of entries){if(e.isIntersecting){e.target.classList.add('in');io.unobserve(e.target);if(e.target.id==='engine'){engineSeen=true;loadCost();}}}
@@ -67,7 +58,6 @@ STAGE_RENDER_CORE_JS = r"""
     const r=card.getBoundingClientRect();
     card.style.setProperty('--mx',(e.clientX-r.left)+'px');card.style.setProperty('--my',(e.clientY-r.top)+'px');
   });
-
   // --- detail dialog & lightbox -------------------------------------------------
   let drawerOrigin=null;
   function closeDetail(){const d=$('detailDrawer');if(!d)return;if(d.close)d.close();else d.open=false;drawerOrigin&&drawerOrigin.focus&&drawerOrigin.focus({preventScroll:true});drawerOrigin=null;}
@@ -131,7 +121,6 @@ STAGE_RENDER_CORE_JS = r"""
     lightboxClose=done;on(back,'click',done);on(fig,'click',e=>e.stopPropagation&&e.stopPropagation());
     document.body.appendChild(back);document.body.style.overflow='hidden';close.focus&&close.focus();
   }
-
   // --- capture state ------------------------------------------------------------
   function setCaptureState(state){
     const pill=$('syncPill');if(pill)pill.dataset.state=state;
@@ -146,7 +135,6 @@ STAGE_RENDER_CORE_JS = r"""
     const sec=Math.max(0,Math.round((Date.now()-lastSync)/1000));
     node.textContent=paused?'已暂停':sec<5?'刚刚':sec<60?sec+' 秒前':Math.floor(sec/60)+' 分钟前';
   }
-
   // --- 01 hero ----------------------------------------------------------------------
   const HERO_STATS=[
     ['ledger_qualification','committed_world_event_refs','世界事件','她的世界已经推进的步数'],
@@ -248,7 +236,6 @@ STAGE_RENDER_CORE_JS = r"""
     for(const [k,label] of [['planning','课表'],['plan','计划'],['experience','经历'],['expectation','期待'],['world','世界']])legend.append(h('span','lg k-'+k,label));
     host.append(legend);
   }
-
   // --- 02 inner voice ------------------------------------------------------------------
   const EMOTION_HUE={warmth:'#ffb46e',joy:'#ffd86e',happiness:'#ffd86e',calm:'#7fe0c4',relief:'#8fe6c8',sadness:'#7ea9ff',loneliness:'#8f9cff',anxiety:'#b892ff',fear:'#a98cff',anger:'#ff7f6e',irritation:'#ff9a6e',shame:'#f5a0bb',embarrassment:'#f5a0bb',affection:'#ff9fc0',longing:'#e7a6ff'};
   function renderInner(){
@@ -323,7 +310,6 @@ STAGE_RENDER_CORE_JS = r"""
     if(stuck.length){const row=h('div','thought-row');row.append(h('span','thought-label','放不下的事'));for(const n of stuck)row.append(h('span','thought-chip warm',n));box.append(row);}
     box.append(h('footer','thought-foot','Turn #'+t.turn_index+(t.evaluated_world_revision?' · 世界版本 r'+t.evaluated_world_revision:'')+' · 内心摘要由角色自己写下'));
   }
-
   // --- 03 fate route -----------------------------------------------------------------------
   function worldline(sn){const sec=sn&&sn.sections&&sn.sections.overview_life;return sec&&sec.state!=='unavailable'&&isRec(sec.data)&&isRec(sec.data.agenda)?sec.data.agenda.worldline:null;}
   const TONE_LABEL={realized:'已落实',candidate:'未来机缘',ended:'窗口已过'};

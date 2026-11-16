@@ -1,32 +1,15 @@
-"""Immutable evidence bundle for one reproducible companion evaluation run.
-
-This module is deliberately independent of ledger and model adapters.  Those
-adapters export hashes and immutable captures; this deep module verifies that
-they belong to one protocol/corpus/output/blinding experiment before a judge
-or evaluator can use them.
-"""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 import hashlib
 import json
-
-
 class EvaluationArtifactError(ValueError):
     """Artifact inputs cannot establish a reproducible experiment."""
-
-
 def _hash(value: object) -> str:
     canonical = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-
 def _require_hash(name: str, value: str) -> None:
     if len(value) != 64 or any(character not in "0123456789abcdef" for character in value):
         raise EvaluationArtifactError(f"{name} must be a lowercase sha256 digest")
-
-
 def corpus_digest(entries: tuple[ScenarioCorpusEntry, ...]) -> str:
     return _hash(
         [
@@ -42,14 +25,8 @@ def corpus_digest(entries: tuple[ScenarioCorpusEntry, ...]) -> str:
             for item in sorted(entries, key=lambda item: item.scenario_turn_id)
         ]
     )
-
-
 def evaluation_contract_digest(contract: object) -> str:
-    """Hash every policy choice that changes what an evaluation means."""
-
     return _hash(contract)
-
-
 @dataclass(frozen=True, slots=True)
 class ProtocolIdentity:
     protocol_version: str
@@ -57,7 +34,6 @@ class ProtocolIdentity:
     rubric_version: str
     statistics_version: str
     evaluation_contract_hash: str
-
     def __post_init__(self) -> None:
         if not all(
             value.strip()
@@ -70,7 +46,6 @@ class ProtocolIdentity:
         ):
             raise EvaluationArtifactError("protocol identity requires every version")
         _require_hash("evaluation contract hash", self.evaluation_contract_hash)
-
     @property
     def digest(self) -> str:
         return _hash(
@@ -82,8 +57,6 @@ class ProtocolIdentity:
                 "evaluation_contract_hash": self.evaluation_contract_hash,
             }
         )
-
-
 @dataclass(frozen=True, slots=True)
 class ScenarioCorpusEntry:
     scenario_turn_id: str
@@ -93,7 +66,6 @@ class ScenarioCorpusEntry:
     acceptable_response_tags: tuple[str, ...]
     input_hash: str
     fact_set_hash: str
-
     def __post_init__(self) -> None:
         if not self.scenario_turn_id.strip() or not self.scenario_id.strip():
             raise EvaluationArtifactError("scenario and scenario-turn ids are required")
@@ -103,8 +75,6 @@ class ScenarioCorpusEntry:
             raise EvaluationArtifactError("acceptable response tags must be unique")
         _require_hash("scenario input hash", self.input_hash)
         _require_hash("scenario fact-set hash", self.fact_set_hash)
-
-
 @dataclass(frozen=True, slots=True)
 class CapturedScenarioOutput:
     variant_id: str
@@ -113,7 +83,6 @@ class CapturedScenarioOutput:
     scenario_input_hash: str
     scenario_fact_set_hash: str
     output_hash: str
-
     @classmethod
     def from_text(
         cls,
@@ -133,19 +102,15 @@ class CapturedScenarioOutput:
             scenario_fact_set_hash=scenario_fact_set_hash,
             output_hash=hashlib.sha256(text.encode("utf-8")).hexdigest(),
         )
-
     def __post_init__(self) -> None:
         if not self.variant_id.strip() or not self.scenario_turn_id.strip() or not self.seed.strip():
             raise EvaluationArtifactError("captured output identity is required")
         _require_hash("captured input hash", self.scenario_input_hash)
         _require_hash("captured fact-set hash", self.scenario_fact_set_hash)
         _require_hash("captured output hash", self.output_hash)
-
     @property
     def unit_key(self) -> tuple[str, str, str]:
         return (self.variant_id, self.scenario_turn_id, self.seed)
-
-
 @dataclass(frozen=True, slots=True)
 class BlindPresentation:
     variant_id: str
@@ -154,7 +119,6 @@ class BlindPresentation:
     blind_output_id: str
     output_hash: str
     presentation_position: int
-
     def __post_init__(self) -> None:
         if (
             not self.variant_id.strip()
@@ -165,16 +129,11 @@ class BlindPresentation:
         ):
             raise EvaluationArtifactError("blind presentation identity is invalid")
         _require_hash("blind presentation output hash", self.output_hash)
-
     @property
     def unit_key(self) -> tuple[str, str, str]:
         return (self.variant_id, self.scenario_turn_id, self.seed)
-
-
 @dataclass(frozen=True, slots=True)
 class EvidenceArtifactCapture:
-    """One hash-addressed output, proposal, or affect trace used in review."""
-
     source: str
     reference_id: str
     variant_id: str
@@ -182,7 +141,6 @@ class EvidenceArtifactCapture:
     seed: str
     output_hash: str
     artifact_hash: str
-
     def __post_init__(self) -> None:
         if self.source not in {"output", "proposal", "affect_episode"}:
             raise EvaluationArtifactError("evidence artifact source is invalid")
@@ -195,12 +153,9 @@ class EvidenceArtifactCapture:
             raise EvaluationArtifactError("evidence artifact identity is required")
         _require_hash("evidence artifact output hash", self.output_hash)
         _require_hash("evidence artifact hash", self.artifact_hash)
-
     @property
     def unit_key(self) -> tuple[str, str, str]:
         return (self.variant_id, self.scenario_turn_id, self.seed)
-
-
 @dataclass(frozen=True, slots=True)
 class MechanicalTraceEvidence:
     fixture_manifest_hash: str
@@ -216,7 +171,6 @@ class MechanicalTraceEvidence:
     random_draw_replay_consistency: float
     hot_visible_action_p95_ms: float
     random_draw_status: str = "not_applicable"
-
     def __post_init__(self) -> None:
         for name, value in self._values.items():
             _require_hash(name.replace("_", " "), value)
@@ -236,11 +190,9 @@ class MechanicalTraceEvidence:
             raise EvaluationArtifactError("random draw status is invalid")
         if self.hot_visible_action_p95_ms < 0:
             raise EvaluationArtifactError("hot visible action p95 must be non-negative")
-
     @property
     def digest(self) -> str:
         return _hash({"evidence": self._values, "measurements": self.measurements})
-
     @property
     def _values(self) -> dict[str, str]:
         return {
@@ -251,7 +203,6 @@ class MechanicalTraceEvidence:
             "random_draw_evidence_hash": self.random_draw_evidence_hash,
             "performance_trace_hash": self.performance_trace_hash,
         }
-
     @property
     def measurements(self) -> dict[str, int | float]:
         return {
@@ -263,8 +214,6 @@ class MechanicalTraceEvidence:
             "random_draw_status": self.random_draw_status,
             "hot_visible_action_p95_ms": self.hot_visible_action_p95_ms,
         }
-
-
 @dataclass(frozen=True, slots=True)
 class VerifiedEvaluationArtifacts:
     protocol_digest: str
@@ -278,14 +227,11 @@ class VerifiedEvaluationArtifacts:
     presentations: tuple[BlindPresentation, ...]
     evidence_artifacts: tuple[EvidenceArtifactCapture, ...]
     mechanical_trace: MechanicalTraceEvidence
-
     def presentation_for(self, *, unit_key: tuple[str, str, str]) -> BlindPresentation:
         for item in self.presentations:
             if item.unit_key == unit_key:
                 return item
         raise EvaluationArtifactError("captured output instance has no verified blind presentation")
-
-
 @dataclass(frozen=True, slots=True)
 class EvaluationArtifactBundle:
     protocol: ProtocolIdentity
@@ -294,11 +240,9 @@ class EvaluationArtifactBundle:
     presentations: tuple[BlindPresentation, ...]
     mechanical_trace: MechanicalTraceEvidence
     evidence_artifacts: tuple[EvidenceArtifactCapture, ...] = ()
-
     @property
     def corpus_hash(self) -> str:
         return corpus_digest(self.corpus)
-
     @property
     def blinding_hash(self) -> str:
         return _hash(
@@ -314,7 +258,6 @@ class EvaluationArtifactBundle:
                 for item in sorted(self.presentations, key=lambda item: item.presentation_position)
             ]
         )
-
     @property
     def blinded_order_hash(self) -> str:
         return _hash(
@@ -323,7 +266,6 @@ class EvaluationArtifactBundle:
                 for item in sorted(self.presentations, key=lambda item: item.presentation_position)
             ]
         )
-
     @property
     def unblinding_map_hash(self) -> str:
         return _hash(
@@ -338,7 +280,6 @@ class EvaluationArtifactBundle:
                 for item in sorted(self.presentations, key=lambda item: item.blind_output_id)
             ]
         )
-
     def verify(self) -> VerifiedEvaluationArtifacts:
         corpus_by_turn = {item.scenario_turn_id: item for item in self.corpus}
         if not corpus_by_turn or len(corpus_by_turn) != len(self.corpus):
@@ -434,8 +375,6 @@ class EvaluationArtifactBundle:
             ),
             mechanical_trace=self.mechanical_trace,
         )
-
-
 __all__ = [
     "BlindPresentation",
     "CapturedScenarioOutput",

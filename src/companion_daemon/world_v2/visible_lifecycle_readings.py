@@ -1,11 +1,4 @@
-"""Narrow lifecycle evidence for factual readings, without outcome authority.
-
-Only the explicit lifecycle source contract enables this permission. No prose
-classification or conclusion is made here; the reviewer must still establish
-that the complete proposition describes the selected lifecycle field.
-"""
 from .visible_meaning_source_review import _eligible_readings as legacy_eligible_readings
-
 CONTRACT = "visible-lifecycle-field-permission.1"
 LIFECYCLE_FIELDS = frozenset({
     "/item/value/status", "/item/value/started_at", "/item/value/ended_at",
@@ -20,8 +13,6 @@ INSTRUCTION = (
     '不得把多个 lifecycle 字段组合成更广的执行结果，或把 accepted_intention 的正文当作结果。'
     '仍按完整原句审查所有嵌入事实与遗漏；权限合格不等于完整命题被支持。'
 )
-
-
 def eligible_readings(fact, catalog, *, lifecycle_scope=False):
     if type(lifecycle_scope) is not bool:
         raise TypeError("lifecycle scope must be boolean")

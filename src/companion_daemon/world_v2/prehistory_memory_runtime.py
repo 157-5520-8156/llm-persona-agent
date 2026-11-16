@@ -1,9 +1,6 @@
-"""Bounded, recoverable CharacterInterior initialization of imported memory."""
 from __future__ import annotations
-
 import asyncio
 from datetime import UTC, datetime, timedelta
-
 from .character_prehistory import digest
 from .event_identity import domain_idempotency_key
 from .fact_memory_candidate_lifecycle import FactMemoryCandidateLifecycle
@@ -14,18 +11,13 @@ from .prehistory_memory_decision import (
 )
 from .prehistory_memory_source import prehistory_memory_binding, resolve_prehistory_memory_source
 from .schemas import ProjectionCursor, WorldEvent
-
-
 class PrehistoryMemoryRuntime:
-    """Consider at most one source per call; completed choices need no model."""
-
     def __init__(self, *, ledger, owner_actor_ref, character_interior):
         self.ledger = ledger
         self.actor_ref = owner_actor_ref
         self.interior = character_interior
         self._lock = asyncio.Lock()
         self._lifecycle = FactMemoryCandidateLifecycle(ledger=ledger, actor=ACTOR, source=SOURCE)
-
     def _recorded(self, source, failure_ordinal=None):
         found = self.ledger.lookup_event_commit(decision_event_id(
             self.ledger.world_id, source, failure_ordinal=failure_ordinal,
@@ -39,7 +31,6 @@ class PrehistoryMemoryRuntime:
         if payload.opportunity != self._expected_opportunity(source, payload.opportunity):
             raise ValueError("prehistory retention no longer binds its exact import commit cursor")
         return payload
-
     def _expected_opportunity(self, source, opportunity):
         if opportunity.purpose == "prehistory_memory_batch":
             from .prehistory_memory_batch import batch_opportunity_from_refs
@@ -55,13 +46,10 @@ class PrehistoryMemoryRuntime:
                 projection=self.ledger.project_at(cursor), source_refs=opportunity.source_refs, cursor=cursor,
                 attempt_ordinal=opportunity.capability_manifest.payload["attempt_ordinal"])
         return self._opportunity(source)
-
     async def advance_batch_once(self, *, allow_model_call=False, batch_size=6):
-        """One bounded role call, independent item decisions, same durable source effects."""
         from .prehistory_memory_batch_runtime import advance_batch
         async with self._lock:
             return await advance_batch(self, allow_model_call=allow_model_call, batch_size=batch_size)
-
     def _opportunity(self, source):
         found = self.ledger.lookup_event_commit(source.authority_event_ref)
         if found is None:
@@ -75,7 +63,6 @@ class PrehistoryMemoryRuntime:
         if row.actor_ref != self.actor_ref:
             raise ValueError("prehistory retention belongs to another character")
         return initialization_opportunity(world_id=self.ledger.world_id, row=row, archive=archive, cursor=cursor)
-
     def _recovered(self, source, opportunity):
         values = self.interior.completed_considerations_for_source(
             world_id=self.ledger.world_id, actor_ref=self.actor_ref,
@@ -86,13 +73,7 @@ class PrehistoryMemoryRuntime:
         if len(matches) > 1:
             raise ValueError("prehistory retention has multiple terminal choices")
         return matches[0] if matches else None
-
     async def advance_once(self, *, allow_model_call: bool = False):
-        """The caller opens paid initialization explicitly, using the same model budget.
-
-        Default calls recover recorded/paid choices only. They never interpret
-        a paused budget, provider failure or missing choice as role no_change.
-        """
         async with self._lock:
             projection = self.ledger.project()
             pending_status = "idle"
@@ -126,7 +107,6 @@ class PrehistoryMemoryRuntime:
                         pending_status = "retry_wait"
                         continue
                     result = await self.interior.consider(opportunity)
-                # A paid terminal can still be materialized after retry exhaustion.
                 ordinal = min(ordinal, 3)
                 try:
                     draft = retention_draft(result, opportunity, source.source_id)
@@ -140,7 +120,6 @@ class PrehistoryMemoryRuntime:
                 self._apply(payload)
                 return {"status": "retained" if payload.status == "retain" else "no_change", "record_id": source.source_id}
             return {"status": pending_status}
-
     def _record(self, source, opportunity, ordinal, *, status, result=None, audit=None, failure_code=None):
         if opportunity != self._expected_opportunity(source, opportunity):
             raise ValueError("prehistory retention must use its exact import commit snapshot")
@@ -170,7 +149,6 @@ class PrehistoryMemoryRuntime:
             self.ledger.commit((event,), expected_world_revision=projection.world_revision,
                                expected_deliberation_revision=projection.deliberation_revision)
             return payload
-
     def _apply(self, payload):
         if payload.status != "retain":
             return None

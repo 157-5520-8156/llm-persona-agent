@@ -1,20 +1,10 @@
-"""Commit character-authored display intent through the existing declaration seam.
-
-Mirrors ``RecipientScopedImageEvidenceDeclarationRuntime``: the caller names a
-committed inbound observation; the runtime re-reads that event's actor as the
-recipient so a model-authored ref cannot enter the ledger.
-"""
-
 from __future__ import annotations
-
 import hashlib
 import json
 import logging
 from datetime import datetime
 from typing import Literal
-
 from pydantic import Field, model_validator
-
 from .declared_display_contract import (
     DECLARED_DISPLAY_HITCH_ADVISORY_KIND,
     DECLARED_DISPLAY_HITCH_CAS_ATTEMPTS,
@@ -32,21 +22,14 @@ from .event_identity import domain_idempotency_key
 from .relationship_media_context import DeclaredMediaIntentV1
 from .schema_core import FrozenModel
 from .schemas import CommitResult, ProjectionCursor, WorldEvent
-
 _LOG = logging.getLogger(__name__)
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(
             value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")
         ).encode()
     ).hexdigest()
-
-
 class DeclaredDisplayHitchResult(FrozenModel):
-    """Visible outcome of one paid inbound display hitch. Never silent."""
-
     outcome: Literal[
         "omitted",
         "not_delivered",
@@ -58,16 +41,7 @@ class DeclaredDisplayHitchResult(FrozenModel):
     reason_code: str | None = Field(default=None, exclude_if=lambda value: value is None)
     event_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     attempts: int = Field(default=0, ge=0)
-
-
 def classify_declared_display_hitch_failure(exc: BaseException) -> tuple[str, bool]:
-    """Map a hitch exception to a reason code and whether another attempt is legal.
-
-    Independent of the hitch loop: tests and a later reducer re-proof can call
-    this without trusting the worker's own label. Exhausted retryable reasons
-    stay retryable; they are not rewritten as terminals.
-    """
-
     if isinstance(exc, ConcurrencyConflict):
         return "concurrency_conflict", True
     if isinstance(exc, IdempotencyConflict):
@@ -84,8 +58,6 @@ def classify_declared_display_hitch_failure(exc: BaseException) -> tuple[str, bo
     if "recipient must be bound" in message:
         return "recipient_not_user_bound", False
     return "host_failure", False
-
-
 def validate_declared_display_hitch_terminal(
     *,
     reason_code: str,
@@ -94,12 +66,10 @@ def validate_declared_display_hitch_terminal(
     observation_actor: str,
 ) -> None:
     """Re-prove a named hitch terminal from current ledger bytes.
-
     Mirrors the typed-change terminal: the allowlist is closed, and a retryable
     conflict cannot be recorded as rejected. The reducer is not extended here;
     hitch and tests call this before writing ``AdvisoryAcceptanceRejected``.
     """
-
     if reason_code in DECLARED_DISPLAY_HITCH_RETRYABLE_REASONS:
         raise ValueError("declared display hitch retryable reason is not a terminal")
     if reason_code not in DECLARED_DISPLAY_HITCH_TERMINAL_REASONS:
@@ -131,8 +101,6 @@ def validate_declared_display_hitch_terminal(
         and event.payload_hash == source_ref.payload_hash
     ):
         raise ValueError("declared display hitch source bytes are available")
-
-
 def declared_display_hitch_terminal_payload(
     *,
     proposal_id: str,
@@ -150,17 +118,12 @@ def declared_display_hitch_terminal_payload(
         "reason_code": reason_code,
         "failure_fingerprint": failure_fingerprint,
     }
-
-
 class DeclaredDisplayCommand(FrozenModel):
-    """Request one declare or withdraw from an already committed observation."""
-
     command_id: str = Field(min_length=1, max_length=256)
     source_event_ref: str = Field(min_length=1, max_length=512)
     media_intent: DeclaredMediaIntentV1 | None = None
     withdraw: bool = False
     expires_at: datetime | None = None
-
     @model_validator(mode="after")
     def intent_and_withdraw_are_exclusive(self) -> "DeclaredDisplayCommand":
         if self.withdraw:
@@ -170,14 +133,9 @@ class DeclaredDisplayCommand(FrozenModel):
         if self.media_intent is None:
             raise ValueError("declared display requires media_intent or withdraw")
         return self
-
-
 class DeclaredDisplayRuntime:
-    """Resolve recipient from the observation actor, then commit the declaration."""
-
     def __init__(self, *, ledger, source: str = "world-v2:declared-display") -> None:  # type: ignore[no-untyped-def]
         self._ledger, self._source = ledger, source
-
     def declare(
         self,
         command: DeclaredDisplayCommand,
@@ -270,10 +228,7 @@ class DeclaredDisplayRuntime:
                 {"cursor": cursor.model_dump(mode="json"), "event_id": event.event_id}
             ),
         )
-
-
 def source_recipient_ref_from_event(source_event: WorldEvent) -> str:
-    """Resolve the immutable user recipient ref from an authorized source event."""
     payload = source_event.payload()
     if source_event.event_type == "ObservationRecorded":
         actor = payload.get("actor") if isinstance(payload, dict) else None
@@ -291,8 +246,6 @@ def source_recipient_ref_from_event(source_event: WorldEvent) -> str:
             raise ValueError("declared display recipient must be bound from the action target")
         return target
     raise ValueError(f"unsupported declared display source event type: {source_event.event_type}")
-
-
 def _reject_declared_display_hitch(
     *,
     ledger,
@@ -305,8 +258,6 @@ def _reject_declared_display_hitch(
     channel_label: str,
     log: logging.Logger,
 ) -> DeclaredDisplayHitchResult:
-    """Record a re-proved hitch terminal. Never used for CAS exhaustion."""
-
     validate_declared_display_hitch_terminal(
         reason_code=reason_code,
         ledger=ledger,
@@ -414,8 +365,6 @@ def _reject_declared_display_hitch(
         reason_code=reason_code,
         attempts=attempts,
     )
-
-
 def hitch_declared_display(
     *,
     ledger,
@@ -428,8 +377,6 @@ def hitch_declared_display(
     channel_label: str = "paid inbound",
     log: logging.Logger | None = None,
 ) -> DeclaredDisplayHitchResult:
-    """Land her paid display intent from an authorized inbound/proactive source."""
-
     active_log = log or _LOG
     intent = getattr(state, "declared_display", None)
     if intent not in {"sexual_suggestive", "explicit_adult", "withdraw"}:
@@ -580,8 +527,6 @@ def hitch_declared_display(
         reason_code=last_reason,
         attempts=DECLARED_DISPLAY_HITCH_CAS_ATTEMPTS,
     )
-
-
 __all__ = [
     "DeclaredDisplayCommand",
     "DeclaredDisplayHitchResult",

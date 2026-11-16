@@ -1,12 +1,8 @@
-"""Controlled recording seam for sparse visible appearance state."""
-
 from __future__ import annotations
-
 import hashlib
 import json
 from datetime import datetime
 from typing import Any
-
 from .appearance_state import (
     AppearanceStateProjection,
     AppearanceStateRecordCommand,
@@ -16,22 +12,15 @@ from .appearance_state import (
 from .event_identity import domain_idempotency_key
 from .schema_core import PrivacyClass
 from .schemas import CommitResult, ProjectionCursor, WorldEvent
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(
             value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")
         ).encode()
     ).hexdigest()
-
-
 class AppearanceStateRuntime:
-    """Resolve all source coordinates from committed authority before writing."""
-
     def __init__(self, *, ledger: Any, source: str = "world-v2:appearance-state") -> None:
         self._ledger, self._source = ledger, source
-
     def record(
         self,
         command: AppearanceStateRecordCommand,
@@ -125,7 +114,6 @@ class AppearanceStateRuntime:
             commit_id="commit:appearance-state:"
             + _digest({"cursor": cursor.model_dump(mode="json"), "event_id": event.event_id}),
         )
-
     @staticmethod
     def _source_visibility(projection: Any, source_event_ref: str) -> PrivacyClass:
         for plan in projection.plans:
@@ -153,6 +141,4 @@ class AppearanceStateRuntime:
             ):
                 return getattr(values, "privacy_class")
         raise ValueError("appearance state source has no visibility authority")
-
-
 __all__ = ["AppearanceStateRuntime"]

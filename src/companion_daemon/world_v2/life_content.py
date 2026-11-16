@@ -1,11 +1,6 @@
-"""Pinned, source-bound excerpts for settled lived-world content."""
-
 from __future__ import annotations
-
 from .world_consequence_contract import WORLD_CONSEQUENCE_CONTRACTS
-
 from pydantic import Field, model_validator
-
 from .context_read_scope import memoized_context_read
 from .life_content_store import ImmutableLifeContentStore
 from .life_content_reading import (
@@ -20,15 +15,9 @@ from .life_content_events import (
 from .projection_lookup import lookup_all, lookup_last
 from .schema_core import FrozenModel, PrivacyClass
 from .schemas import ExperienceProjection, LedgerProjection, ProjectionCursor
-
-
 _PRIVACY_RANK = {"public": 0, "shareable": 1, "personal": 2, "private": 3, "withhold": 4}
 USER_CHANNEL_AUTHORITY_LIMIT_REASON = "user_channel_authority_limited"
-
-
 def collect_user_channel_limited_content_refs(*, ledger, projection) -> frozenset[str]:
-    """Read compensating limit events from the ledger, never from prose."""
-
     refs: set[str] = set()
     for item in lookup_all(
         projection.committed_world_event_refs,
@@ -46,13 +35,9 @@ def collect_user_channel_limited_content_refs(*, ledger, projection) -> frozense
         payload = LifeContentUserChannelAuthorityLimitedPayload.model_validate(event.payload())
         refs.update(payload.content_refs)
     return frozenset(refs)
-
-
 class LifeContentBudget(FrozenModel):
     max_item_characters: int = Field(default=480, ge=1, le=12_000)
     max_total_characters: int = Field(default=1_440, ge=1, le=24_000)
-
-
 class LifeContentExcerpt(FrozenModel):
     content_id: str = Field(min_length=1)
     content_kind: str = Field(min_length=1)
@@ -75,7 +60,6 @@ class LifeContentExcerpt(FrozenModel):
     character_response: CharacterResponseReading | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
-
     @model_validator(mode="after")
     def one_content_carrier(self):
         if (self.text is None) == (self.world_consequence is None):
@@ -83,7 +67,6 @@ class LifeContentExcerpt(FrozenModel):
         if self.character_response is not None and self.world_consequence is None:
             raise ValueError("character reading requires its separate World content")
         return self
-
     def bounded(self, max_characters: int) -> LifeContentExcerpt:
         if self.world_consequence is None:
             assert self.text is not None
@@ -106,27 +89,14 @@ class LifeContentExcerpt(FrozenModel):
             "character_response": reading.character_response,
             "truncated": self.truncated or reading.truncated,
         })
-
     def text_characters(self) -> int:
         if self.world_consequence is None:
             return len(self.text or "")
         return LifeContentReading(
             world_consequence=self.world_consequence, character_response=self.character_response,
         ).text_characters()
-
-
 class RecentExperienceContextItem(ExperienceProjection):
-    """A committed Experience whose exact prose is safe for model input.
-
-    An ``ExperienceProjection`` proves the structured lived event, while the
-    separately committed ``LifeContentRecorded`` descriptor permits reading
-    the immutable sidecar bytes.  Keeping both in one typed read model prevents
-    callers from accidentally treating an opaque ``summary_ref`` as prose or
-    displaying sidecar text without the Experience authority that owns it.
-    """
-
     content: LifeContentExcerpt
-
     @model_validator(mode="after")
     def content_is_exactly_bound_to_experience(
         self,
@@ -144,28 +114,18 @@ class RecentExperienceContextItem(ExperienceProjection):
         ):
             raise ValueError("recent Experience content does not match its authority")
         return self
-
-
 class LifeContentSuppression(FrozenModel):
     content_id: str | None = Field(default=None, min_length=1)
     source_entity_id: str = Field(min_length=1)
     reason: str = Field(min_length=1)
-
-
 class LifeContentResult(FrozenModel):
     settled_items: tuple[LifeContentExcerpt, ...]
     experience_items: tuple[RecentExperienceContextItem, ...]
     suppressions: tuple[LifeContentSuppression, ...]
-
-
 class LifeContentCompiler:
-    """The sole Context read interface for sidecar-backed lived-world prose."""
-
     def __init__(self, *, store: ImmutableLifeContentStore | None) -> None:
         self._store = store
-
     def current_planning(self, *, projection, actor_ref, viewer_privacy_ceiling, user_channel_limited_content_refs):
-        """Current arrangements and near-term instances from exact published sources."""
         from datetime import datetime, time, timedelta
         from zoneinfo import ZoneInfo
         from .world_planning import planning_publications, expand_planning, WorldPlanningReading
@@ -212,7 +172,6 @@ class LifeContentCompiler:
                     effective_from=publication.published_at, effective_until=publication.effective_until, limit=12),
             ), excerpt)
         return result
-
     def read_exact_bound_text(
         self,
         *,
@@ -221,8 +180,6 @@ class LifeContentCompiler:
         content_kind: str,
         max_characters: int = 480,
     ) -> str | None:
-        """Read sidecar prose only when its frozen ref, kind and bytes agree."""
-
         if self._store is None:
             return None
         stored = self._store.read_exact(content_ref=content_ref)
@@ -233,7 +190,6 @@ class LifeContentCompiler:
         ):
             return None
         return stored.text[:max_characters]
-
     def compile(
         self,
         *,
@@ -258,7 +214,6 @@ class LifeContentCompiler:
                 include_suppressions=include_suppressions,
             ),
         )
-
     def _compile(self, *, cursor, actor_ref, viewer_privacy_ceiling, budget, projection,
                  user_channel_limited_content_refs, include_suppressions=True):
         rows = memoized_context_read(
@@ -273,12 +228,8 @@ class LifeContentCompiler:
             ),
         )
         return self._present_materials(rows, budget)
-
     def _collect_materials(self, *, cursor, actor_ref, viewer_privacy_ceiling, projection,
                            user_channel_limited_content_refs, include_suppressions=True):
-        # None is for local recall-corpus construction only. Presentation
-        # truncation must not delete older source documents before retrieval.
-        # All source, participant, privacy and hash checks below still apply.
         item_characters = None
         if (
             projection.world_revision != cursor.world_revision
@@ -584,7 +535,6 @@ class LifeContentCompiler:
                     )
                 )
         return tuple(candidate_rows)
-
     @staticmethod
     def _present_materials(candidate_rows, budget):
         remaining = budget.max_total_characters if budget is not None else None
@@ -611,8 +561,6 @@ class LifeContentCompiler:
                     try:
                         bounded = original.bounded(budget.max_item_characters)
                     except ValueError:
-                        # Item clipping precedes the shared total budget, as
-                        # it did when each view reread its sources separately.
                         suppressions.append(LifeContentSuppression(
                             content_id=original.content_id,
                             source_entity_id=original.source_entity_id,
@@ -666,8 +614,6 @@ class LifeContentCompiler:
             experience_items=tuple(experiences_out),
             suppressions=tuple(suppressions),
         )
-
-
 __all__ = [
     "LifeContentBudget",
     "LifeContentCompiler",

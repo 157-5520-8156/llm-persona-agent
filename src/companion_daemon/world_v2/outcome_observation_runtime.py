@@ -1,15 +1,11 @@
 """Source resolution and event construction for observed world outcomes.
-
 The platform or a sensor may report a typed observation, but never supplies
 ledger evidence.  This module binds its source references to the current
 authoritative projection before a runtime can append ``OutcomeObservationRecorded``.
 """
-
 from __future__ import annotations
-
 import hashlib
 import json
-
 from .event_identity import domain_idempotency_key
 from .plan_evidence import canonical_plan_evidence_hash
 from .schemas import (
@@ -18,19 +14,13 @@ from .schemas import (
     OutcomeObservation,
     WorldEvent,
 )
-
-
 OUTCOME_OBSERVATION_POLICY_REFS = ("policy:outcome-observation.1",)
-
-
 def build_outcome_observation_event(
     *,
     world_id: str,
     projection: LedgerProjection,
     observation: OutcomeObservation,
 ) -> WorldEvent:
-    """Build one source-bound lifecycle event from a host observation."""
-
     if observation.world_id != world_id:
         raise ValueError("outcome observation belongs to another world")
     if projection.logical_time != observation.logical_time:
@@ -84,8 +74,6 @@ def build_outcome_observation_event(
         ),
         payload=payload,
     )
-
-
 def _source_evidence(
     *,
     projection: LedgerProjection,
@@ -171,15 +159,11 @@ def _source_evidence(
             )
         )
     return tuple(result)
-
-
 def _canonical_source_refs(source_refs: tuple[str, ...]) -> tuple[str, ...]:
     canonical = tuple(sorted(set(source_refs)))
     if source_refs != canonical:
         raise ValueError("outcome observation source references must be sorted and unique")
     return canonical
-
-
 def _canonical_model_hash(value: object, *, exclude: set[str] | None = None) -> str:
     model_dump = getattr(value, "model_dump")
     encoded = json.dumps(
@@ -189,6 +173,4 @@ def _canonical_model_hash(value: object, *, exclude: set[str] | None = None) -> 
         separators=(",", ":"),
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
-
-
 __all__ = ["OUTCOME_OBSERVATION_POLICY_REFS", "build_outcome_observation_event"]

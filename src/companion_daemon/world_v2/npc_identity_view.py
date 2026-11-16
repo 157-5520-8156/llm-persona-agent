@@ -1,17 +1,6 @@
-"""Source-closed NPC identity and social-history read model.
-
-The registration reducer materializes an exact immutable promotion edge.  This
-module turns that edge into model-visible identity without inventing a second
-database or using opaque content references as names.  Missing or ambiguous
-promotion closure and missing descriptor bytes fail closed.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime
-
 from pydantic import Field
-
 from .life_content_store import ImmutableLifeContentStore
 from .life_content import LifeContentCompiler, LifeContentBudget
 from .npc_relationship_view import (
@@ -21,8 +10,6 @@ from .npc_relationship_view import (
 )
 from .schema_core import FrozenModel
 from .schemas import NpcSocialVariables, ProjectionCursor
-
-
 class NpcIdentityView(FrozenModel):
     npc_ref: str = Field(pattern=r"^npc:")
     lifecycle_state: str = Field(min_length=1)
@@ -47,8 +34,6 @@ class NpcIdentityView(FrozenModel):
     private_source_refs: tuple[str, ...] = ()
     last_shared_at: datetime | None = None
     shared_history_with_protagonist: SharedHistoryEvidence | None = None
-
-
 def npc_identity_views(
     projection: object,
     *,
@@ -58,8 +43,6 @@ def npc_identity_views(
     reviewed_identity_summaries: dict[str, str] | None = None,
     npc_refs: tuple[str, ...] | None = None,
 ) -> tuple[NpcIdentityView, ...]:
-    """Resolve stable NPC identities from exact content and ledger sources."""
-
     relationship_by_ref = npc_relationship_by_ref(
         relationships if relationships is not None else ()
     )
@@ -211,9 +194,6 @@ def npc_identity_views(
         )
         sourced_worlds = ()
         if structured:
-            # Participation in an occurrence does not grant this NPC the
-            # companion's private reading. Read only independently published
-            # World content through the NPC's own participant/privacy gate.
             worlds = tuple(
                 item
                 for participant in (npc_ref, provisional_entity_ref)
@@ -352,6 +332,4 @@ def npc_identity_views(
             )
         )
     return tuple(sorted(result, key=lambda item: item.npc_ref))
-
-
 __all__ = ["NpcIdentityView", "npc_identity_views"]

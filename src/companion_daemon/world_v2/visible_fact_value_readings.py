@@ -1,35 +1,16 @@
-"""Exact accepted-Fact value selection for a pinned visible source row.
-
-The enclosing Observation remains audit context. A model must select the original
-accepted value bytes, and the host verifies their binding and typed scope. This
-does not decide whether a visible claim follows from the Fact's predicate, or
-replace the caller's verification of the original source table and full prose.
-"""
 from copy import deepcopy
 import hashlib
 import json
-
 from .context_capsule import FactRecallItem, HistoricalFactRecallItem
 from .fact_observation_value import FactObservationValueBinding
 from .fact_observation_value_lookup import resolve_observation_fact_value
 from .visible_source_closure_protocol import _eligible_reference
 from .visible_fact_value_display import fact_display_pointer
-
 CONTRACT = "visible-fact-value-reading.1"
 AUTHORITY = "accepted_fact_with_observation_source"
-
-
 def _canonical(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
-
-
 def compile_fact_value_reading(row: dict) -> dict | None:
-    """Compile one qualified Fact alias; reject invalid known-family rows.
-
-    None denotes a different source family. A known Fact without a complete
-    value binding is not eligible for the ordinary scalar fallback. Original
-    source identity and material are retained for exact re-verification.
-    """
     material = row.get("review_material") if isinstance(row, dict) else None
     if not isinstance(material, dict) or material.get("authority") != AUTHORITY:
         return None
@@ -59,8 +40,6 @@ def compile_fact_value_reading(row: dict) -> dict | None:
         or fact.privacy_class == "withhold"
         or fact.accepted_value_binding is None):
         raise ValueError("visible Fact value lacks its exact source/subject binding")
-    # _eligible_reference verifies the complete value/source hashes. Also tie
-    # the typed Fact and Observation coordinates to those exact bound events.
     expected = {
         (fact.accepted_fact_event_ref, fact.accepted_fact_world_revision, fact.accepted_fact_payload_hash),
         (fact.observation_event_ref, fact.observation_world_revision, fact.observation_event_payload_hash),
@@ -90,16 +69,8 @@ def compile_fact_value_reading(row: dict) -> dict | None:
         "source_row": source_row,
         "source_row_sha256": hashlib.sha256(_canonical(source_row).encode()).hexdigest(),
     }
-
-
 def require_fact_value_selection(*, reading: dict, quoted_value: str, claim_scope: str,
                                  subject_ref: str, subject_role: str | None = None) -> dict:
-    """Verify a model-selected exact value; never infer one from the excerpt.
-
-    The caller may add a catalog reading ID, but cannot alter helper-owned
-    fields. The original source table must independently remain pinned and
-    recompiled by that caller; a self-contained descriptor is not provenance.
-    """
     if not isinstance(reading, dict) or reading.get("contract") != CONTRACT:
         raise ValueError("visible Fact reading contract is invalid")
     expected = compile_fact_value_reading(reading.get("source_row"))

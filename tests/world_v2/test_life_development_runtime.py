@@ -1,14 +1,11 @@
 from __future__ import annotations
-
 from datetime import UTC, datetime, timedelta
 import hashlib
 import json
 import logging
 from types import SimpleNamespace
-
 import httpx
 import pytest
-
 import companion_daemon.world_v2.life_development_runtime as life_runtime_module
 from companion_daemon.world_v2.aspiration_events import AspirationPlantedPayload
 from companion_daemon.world_v2.errors import ConcurrencyConflict
@@ -57,13 +54,9 @@ from companion_daemon.world_v2.schemas import (
     WorldEvent,
     WorldOccurrenceProjection,
 )
-
-
 WORLD_ID = "world:life-development"
 OWNER = "actor:companion"
 NOW = datetime(2026, 7, 29, 2, 0, tzinfo=UTC)
-
-
 class _SequenceModel:
     def __init__(self, *, model: str, outputs: tuple[object, ...]) -> None:
         self.model = model
@@ -72,7 +65,6 @@ class _SequenceModel:
         self.calls = 0
         self.consider_calls = 0
         self.messages: list[list[dict[str, str]]] = []
-
     async def complete(
         self,
         messages: list[dict[str, str]],
@@ -87,7 +79,6 @@ class _SequenceModel:
             raise output
         assert isinstance(output, str)
         return output
-
     async def consider(self, opportunity):
         self.consider_calls += 1
         manifest = opportunity.capability_manifest
@@ -198,8 +189,6 @@ class _SequenceModel:
             status="technical_failure",
             failure_code="invalid_role_result_after_correction",
         )
-
-
 class _PinnedCapsuleCompiler:
     def __init__(
         self,
@@ -209,7 +198,6 @@ class _PinnedCapsuleCompiler:
     ) -> None:
         self._ledger = ledger
         self._context = context
-
     def compile_for_deliberation(self, _query):  # type: ignore[no-untyped-def]
         projection = (
             self._ledger.project_at(_query.cursor) if _query is not None else self._ledger.project()
@@ -232,8 +220,6 @@ class _PinnedCapsuleCompiler:
             model_content_json=json.dumps(context, ensure_ascii=False),
         )
         return SimpleNamespace(capsule=capsule)
-
-
 @pytest.mark.asyncio
 async def test_world_author_receives_recent_life_texture_as_non_directive_history() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
@@ -271,13 +257,11 @@ async def test_world_author_receives_recent_life_texture_as_non_directive_histor
         capability_manifest_compiler=_StaticManifestCompiler(wake=wake),
         owner_actor_ref=OWNER,
     )
-
     result = await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:recent-life-texture",
         correlation_id="correlation:life-development",
     )
-
     assert result.status == "no_op"
     supplied = json.loads(world_author.messages[0][1]["content"])
     texture = supplied["recent_life_texture"]
@@ -290,8 +274,6 @@ async def test_world_author_receives_recent_life_texture_as_non_directive_histor
     system = world_author.messages[0][0]["content"]
     assert "It is not a novelty target or a repetition veto." in system
     assert "avoid repeating" not in system.lower()
-
-
 def _commit_at_head(ledger: WorldLedger, event: WorldEvent) -> None:
     projection = ledger.project()
     ledger.commit_at_cursor(
@@ -302,8 +284,6 @@ def _commit_at_head(ledger: WorldLedger, event: WorldEvent) -> None:
             ledger_sequence=projection.ledger_sequence,
         ),
     )
-
-
 def _replace_event_payload(
     event: WorldEvent,
     *,
@@ -331,8 +311,6 @@ def _replace_event_payload(
         ),
         payload=payload,
     )
-
-
 def _seed_clock(
     ledger: WorldLedger,
     *,
@@ -371,8 +349,6 @@ def _seed_clock(
     )
     _commit_at_head(ledger, event)
     return event
-
-
 def _projection_cursor(ledger: WorldLedger) -> ProjectionCursor:
     projection = ledger.project()
     return ProjectionCursor(
@@ -380,8 +356,6 @@ def _projection_cursor(ledger: WorldLedger) -> ProjectionCursor:
         deliberation_revision=projection.deliberation_revision,
         ledger_sequence=projection.ledger_sequence,
     )
-
-
 def _seed_contextual_aspiration(
     ledger: WorldLedger,
     *,
@@ -445,8 +419,6 @@ def _seed_contextual_aspiration(
     )
     _commit_at_head(ledger, event)
     return event
-
-
 def _hash_json(value: object) -> str:
     return hashlib.sha256(
         json.dumps(
@@ -456,8 +428,6 @@ def _hash_json(value: object) -> str:
             separators=(",", ":"),
         ).encode("utf-8")
     ).hexdigest()
-
-
 def _location_capability(
     *,
     authority_refs: tuple[str, ...] = ("policy:test-location",),
@@ -474,8 +444,6 @@ def _location_capability(
         weekdays=(0, 1, 2, 3, 4, 5, 6),
         authority_refs=authority_refs,
     )
-
-
 def _ordinary_visual_evidence(
     *,
     capability: LifeDevelopmentLocationCapability,
@@ -495,8 +463,6 @@ def _ordinary_visual_evidence(
         },
         "environment": {"structure": "authorized location"},
     }
-
-
 def _location_bound_world_draft(
     *,
     wake: WorldEvent,
@@ -570,8 +536,6 @@ def _location_bound_world_draft(
         },
         ensure_ascii=False,
     )
-
-
 @pytest.mark.asyncio
 async def test_world_author_can_attach_an_open_objective_transition_to_one_outcome() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
@@ -590,13 +554,11 @@ async def test_world_author_can_attach_an_open_objective_transition_to_one_outco
             "privacy_class": "personal",
         },
     )
-
     draft = parse_world_author_draft(
         raw=raw,
         manifest=_manifest(wake, pinned_cursor=_projection_cursor(ledger)),
         logical_time=NOW,
     )
-
     transition = draft.outcomes[0].objective_biographical_transition
     assert transition is not None
     assert transition.coordinate_ref == "biography:education"
@@ -611,19 +573,15 @@ async def test_world_author_can_attach_an_open_objective_transition_to_one_outco
         character_interior=_SequenceModel(model="character", outputs=()),
         location_capability=capability,
     )
-
     result = await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:objective-transition",
         correlation_id="correlation:objective-transition",
     )
-
     assert result.status == "occurrence_committed"
     candidate = ledger.project().world_occurrences[0].candidate_outcomes[0]
     assert candidate.objective_biographical_transition is not None
     assert candidate.objective_biographical_transition.coordinate_ref == ("biography:education")
-
-
 def test_world_author_objective_transition_cannot_claim_character_direction_coordinate() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
@@ -641,7 +599,6 @@ def test_world_author_objective_transition_cannot_claim_character_direction_coor
             "privacy_class": "personal",
         },
     )
-
     with pytest.raises(
         LifeDevelopmentDraftError,
         match="character direction namespace",
@@ -651,8 +608,6 @@ def test_world_author_objective_transition_cannot_claim_character_direction_coor
             manifest=_manifest(wake, pinned_cursor=_projection_cursor(ledger)),
             logical_time=NOW,
         )
-
-
 def test_objective_transition_reuses_current_coordinate_identity() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
@@ -685,14 +640,11 @@ def test_objective_transition_reuses_current_coordinate_identity() -> None:
             )
         }
     )
-
     with pytest.raises(
         LifeDevelopmentDraftError,
         match="must reuse.*biography:education",
     ):
         parse_world_author_draft(raw=raw, manifest=manifest, logical_time=NOW)
-
-
 def test_world_author_effect_privacy_is_rejected_before_materialization() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
@@ -712,7 +664,6 @@ def test_world_author_effect_privacy_is_rejected_before_materialization() -> Non
             },
         ),
     )
-
     with pytest.raises(
         LifeDevelopmentDraftError,
         match="outcome effect cannot weaken outcome privacy",
@@ -722,8 +673,6 @@ def test_world_author_effect_privacy_is_rejected_before_materialization() -> Non
             manifest=_manifest(wake, pinned_cursor=_projection_cursor(ledger)),
             logical_time=NOW,
         )
-
-
 @pytest.mark.asyncio
 async def test_pre_v7_possibility_cannot_carry_objective_transition() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
@@ -749,7 +698,6 @@ async def test_pre_v7_possibility_cannot_carry_objective_transition() -> None:
         character_interior=_SequenceModel(model="character", outputs=()),
         location_capability=capability,
     )
-
     result = await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:objective-transition-version",
@@ -773,7 +721,6 @@ async def test_pre_v7_possibility_cannot_carry_objective_transition() -> None:
             proposal_event,
             payload=downgraded_payload,
         )
-
         with pytest.raises(
             ValueError,
             match="objective transition requires possibility authority version .7",
@@ -783,7 +730,6 @@ async def test_pre_v7_possibility_cannot_carry_objective_transition() -> None:
                 expected_world_revision=0,
                 accepted_manifest_v3_authorized=True,
             )
-
     rejected_payload = proposal_event.payload()
     rejected_review = rejected_payload["world_author_novel_origin_review"]
     rejected_review["unsupported_objective_transitions"] = [
@@ -800,8 +746,6 @@ async def test_pre_v7_possibility_cannot_carry_objective_transition() -> None:
             expected_world_revision=0,
             accepted_manifest_v3_authorized=True,
         )
-
-
 @pytest.mark.asyncio
 async def test_world_author_optional_visual_evidence_is_claim_closed_and_persisted() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
@@ -834,13 +778,11 @@ async def test_world_author_optional_visual_evidence_is_claim_closed_and_persist
         world_author=_SequenceModel(model="world-author", outputs=(raw,)),
         character_interior=_SequenceModel(model="character", outputs=()),
     )
-
     result = await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:visual",
         correlation_id="correlation:visual",
     )
-
     assert result.status == "occurrence_committed"
     proposal = ledger.lookup_event_commit(result.proposal_event_ref)[0]
     visual = proposal.payload()["possibility_authority"]["outcomes"][0]["visual_evidence"]
@@ -863,8 +805,6 @@ async def test_world_author_optional_visual_evidence_is_claim_closed_and_persist
         material.outcomes[0].visual_evidence.location.location_ref
         == capability.location_ref
     )
-
-
 def test_private_home_outcome_may_carry_ordinary_visual_evidence() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
@@ -893,7 +833,6 @@ def test_private_home_outcome_may_carry_ordinary_visual_evidence() -> None:
             "objects": [],
         },
     )
-
     draft = parse_world_author_draft(
         raw=raw,
         manifest=_manifest(
@@ -903,13 +842,10 @@ def test_private_home_outcome_may_carry_ordinary_visual_evidence() -> None:
         ),
         logical_time=NOW,
     )
-
     assert draft.privacy_class == "private"
     assert draft.outcomes[0].visual_evidence is not None
     assert draft.outcomes[0].visual_evidence.location is not None
     assert draft.outcomes[0].visual_evidence.location.location_ref == home.location_ref
-
-
 def test_location_bound_ordinary_outcome_must_carry_visual_evidence() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
@@ -924,7 +860,6 @@ def test_location_bound_ordinary_outcome_must_carry_visual_evidence() -> None:
         privacy_class="private",
         include_default_visual=False,
     )
-
     with pytest.raises(
         LifeDevelopmentDraftError,
         match="location-bound ordinary-privacy outcomes must carry visual_evidence",
@@ -938,8 +873,6 @@ def test_location_bound_ordinary_outcome_must_carry_visual_evidence() -> None:
             ),
             logical_time=NOW,
         )
-
-
 def test_withheld_outcome_cannot_carry_visual_evidence() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
@@ -956,7 +889,6 @@ def test_withheld_outcome_cannot_carry_visual_evidence() -> None:
             "objects": [],
         },
     )
-
     with pytest.raises(LifeDevelopmentDraftError, match="ordinary life privacy, not withhold"):
         parse_world_author_draft(
             raw=raw,
@@ -967,8 +899,6 @@ def test_withheld_outcome_cannot_carry_visual_evidence() -> None:
             ),
             logical_time=NOW,
         )
-
-
 def test_location_independent_ordinary_outcome_may_omit_visual_evidence() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
@@ -984,7 +914,6 @@ def test_location_independent_ordinary_outcome_may_omit_visual_evidence() -> Non
     )
     raw["location_ref"] = None
     raw["location_capability_ref"] = None
-
     draft = parse_world_author_draft(
         raw=json.dumps(raw, ensure_ascii=False),
         manifest=_manifest(
@@ -994,11 +923,8 @@ def test_location_independent_ordinary_outcome_may_omit_visual_evidence() -> Non
         ),
         logical_time=NOW,
     )
-
     assert draft.location_ref is None
     assert all(outcome.visual_evidence is None for outcome in draft.outcomes)
-
-
 @pytest.mark.asyncio
 async def test_location_bound_missing_visual_triggers_reselection_coordinate() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
@@ -1037,13 +963,11 @@ async def test_location_bound_missing_visual_triggers_reselection_coordinate() -
         ),
         location_capability=home,
     )
-
     result = await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:located-visual-required",
         correlation_id="correlation:life-development",
     )
-
     assert result.status in {"no_op", "occurrence_committed", "plan_committed"}
     assert world_author.calls >= 2
     repair = json.loads(world_author.messages[1][-1]["content"])
@@ -1055,8 +979,6 @@ async def test_location_bound_missing_visual_triggers_reselection_coordinate() -
         repair.get("repair_coordinates", []),
         ensure_ascii=False,
     )
-
-
 @pytest.mark.asyncio
 async def test_world_author_can_introduce_a_place_without_a_destination_catalogue() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
@@ -1084,13 +1006,11 @@ async def test_world_author_can_introduce_a_place_without_a_destination_catalogu
         character_interior=_SequenceModel(model="character", outputs=()),
         location_capability=capability,
     )
-
     result = await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:provisional-place",
         correlation_id="correlation:provisional-place",
     )
-
     assert result.status == "occurrence_committed"
     occurrence = ledger.project().world_occurrences[0]
     introduced = occurrence.candidate_outcomes[0].provisional_place_introductions[0]
@@ -1100,8 +1020,6 @@ async def test_world_author_can_introduce_a_place_without_a_destination_catalogu
     assert stored is not None
     assert stored.content_kind == "provisional_place_introduction"
     assert "旧书摊" in stored.text
-
-
 @pytest.mark.parametrize(
     ("field", "value"),
     [
@@ -1140,7 +1058,6 @@ def test_world_author_visual_evidence_cannot_escape_claim_or_location_authority(
         )
     )
     raw["outcomes"][0]["visual_evidence"][field] = value
-
     with pytest.raises(LifeDevelopmentDraftError, match="invalid_shape"):
         parse_world_author_draft(
             raw=json.dumps(raw, ensure_ascii=False),
@@ -1151,8 +1068,6 @@ def test_world_author_visual_evidence_cannot_escape_claim_or_location_authority(
             ),
             logical_time=NOW,
         )
-
-
 def test_visual_location_mismatch_reports_exact_machine_paths() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
@@ -1176,7 +1091,6 @@ def test_visual_location_mismatch_reports_exact_machine_paths() -> None:
     )
     raw["location_ref"] = None
     raw["location_capability_ref"] = None
-
     with pytest.raises(LifeDevelopmentDraftError) as raised:
         parse_world_author_draft(
             raw=json.dumps(raw, ensure_ascii=False),
@@ -1187,14 +1101,11 @@ def test_visual_location_mismatch_reports_exact_machine_paths() -> None:
             ),
             logical_time=NOW,
         )
-
     assert raised.value.code == "invalid_shape"
     assert {item["path"] for item in raised.value.violations} >= {
         "location_ref",
         "outcomes.0.visual_evidence.location.location_ref",
     }
-
-
 @pytest.mark.asyncio
 async def test_world_author_receives_machine_visible_visual_location_pairing() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
@@ -1212,13 +1123,11 @@ async def test_world_author_receives_machine_visible_visual_location_pairing() -
             outputs=(AssertionError("no-op does not call the character"),),
         ),
     )
-
     result = await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:visual-location-contract",
         correlation_id="correlation:life-development",
     )
-
     assert result.status == "no_op"
     request = json.loads(world_author.messages[0][-1]["content"])
     assert request["cross_field_authority"]["visual_evidence"]["location_binding"] == {
@@ -1233,8 +1142,6 @@ async def test_world_author_receives_machine_visible_visual_location_pairing() -
             "must_describe_the_same_execution_coordinate_not_an_origin_or_background_place"
         ),
     }
-
-
 @pytest.mark.asyncio
 async def test_world_author_receives_copyable_pinned_time_and_location_window() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
@@ -1254,13 +1161,11 @@ async def test_world_author_receives_copyable_pinned_time_and_location_window() 
         ),
         location_capability=capability,
     )
-
     result = await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:timing-coordinate-contract",
         correlation_id="correlation:life-development",
     )
-
     assert result.status == "no_op"
     request = json.loads(world_author.messages[0][-1]["content"])
     timing = request["timing_coordinates"]
@@ -1301,8 +1206,6 @@ async def test_world_author_receives_copyable_pinned_time_and_location_window() 
             "maximum_now_duration_minutes": 600,
         }
     ]
-
-
 def test_later_window_in_past_reports_pinned_time_and_exact_path() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
@@ -1317,7 +1220,6 @@ def test_later_window_in_past_reports_pinned_time_and_exact_path() -> None:
         },
         privacy_class="shareable",
     )
-
     with pytest.raises(LifeDevelopmentDraftError) as raised:
         parse_world_author_draft(
             raw=raw,
@@ -1328,7 +1230,6 @@ def test_later_window_in_past_reports_pinned_time_and_exact_path() -> None:
             ),
             logical_time=NOW,
         )
-
     assert raised.value.code == "window_in_past"
     assert raised.value.violations == (
         {
@@ -1342,11 +1243,7 @@ def test_later_window_in_past_reports_pinned_time_and_exact_path() -> None:
         "selected_opens_at": (NOW - timedelta(hours=1)).isoformat(),
         "selected_closes_at": (NOW + timedelta(hours=1)).isoformat(),
     }
-
-
 def test_legacy_world_author_shape_reports_actionable_schema_paths() -> None:
-    """A production-shaped stale response must tell the corrective model what changed."""
-
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
     raw = json.dumps(
@@ -1367,20 +1264,16 @@ def test_legacy_world_author_shape_reports_actionable_schema_paths() -> None:
         },
         ensure_ascii=False,
     )
-
     with pytest.raises(LifeDevelopmentDraftError) as raised:
         parse_world_author_draft(
             raw=raw,
             manifest=_manifest(wake, pinned_cursor=_projection_cursor(ledger)),
             logical_time=NOW,
         )
-
     assert raised.value.code == "invalid_shape"
     assert "decision" in raised.value.detail
     assert "claim_declarations" in raised.value.detail
     assert "outcomes.0.outcome_id" in raised.value.detail
-
-
 def test_world_author_invalid_shape_exposes_machine_readable_authority_violations() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
@@ -1435,22 +1328,18 @@ def test_world_author_invalid_shape_exposes_machine_readable_authority_violation
             },
         ],
     }
-
     with pytest.raises(LifeDevelopmentDraftError) as raised:
         parse_world_author_draft(
             raw=json.dumps(raw, ensure_ascii=False),
             manifest=_manifest(wake, pinned_cursor=_projection_cursor(ledger)),
             logical_time=NOW,
         )
-
     assert raised.value.code == "invalid_shape"
     assert {
         "claim_declarations.0",
         "outcomes.0",
     } <= {item["path"] for item in raised.value.violations}
     assert all(set(item) == {"message", "path", "type"} for item in raised.value.violations)
-
-
 def test_world_author_canonicalizes_set_valued_refs_without_weakening_authority() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
@@ -1496,13 +1385,11 @@ def test_world_author_canonicalizes_set_valued_refs_without_weakening_authority(
             "entity_refs": ("npc:a", "npc:b"),
         }
     )
-
     parsed = parse_world_author_draft(
         raw=json.dumps(raw, ensure_ascii=False),
         manifest=manifest,
         logical_time=NOW,
     )
-
     assert parsed.decision == "propose"
     assert parsed.anchor_refs == (wake.event_id,)
     assert parsed.entity_refs == ("npc:a", "npc:b")
@@ -1513,8 +1400,6 @@ def test_world_author_canonicalizes_set_valued_refs_without_weakening_authority(
     assert parsed.outcomes[0].claim_refs == ("local:claim:location-change",)
     assert parsed.outcomes[0].visual_evidence is not None
     assert parsed.outcomes[0].visual_evidence.claim_refs == ("local:claim:location-change",)
-
-
 def test_world_author_drops_unused_claim_declarations_before_closure_validation() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
@@ -1541,19 +1426,15 @@ def test_world_author_drops_unused_claim_declarations_before_closure_validation(
         pinned_cursor=_projection_cursor(ledger),
         location_capability=capability,
     )
-
     parsed = parse_world_author_draft(
         raw=json.dumps(raw, ensure_ascii=False),
         manifest=manifest,
         logical_time=NOW,
     )
-
     assert parsed.decision == "propose"
     assert tuple(item.claim_id for item in parsed.claim_declarations) == (
         "local:claim:location-change",
     )
-
-
 def test_source_closure_cited_sources_resolves_pinned_non_event_refs() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
@@ -1594,13 +1475,11 @@ def test_source_closure_cited_sources_resolves_pinned_non_event_refs() -> None:
         character_interior=_SequenceModel(model="unused", outputs=()),
         location_capability=capability,
     )
-
     events, materials = runtime._source_closure_cited_sources(
         draft=draft,
         context=context,
         manifest=manifest,
     )
-
     assert events == ()
     assert materials == (
         {
@@ -1609,8 +1488,6 @@ def test_source_closure_cited_sources_resolves_pinned_non_event_refs() -> None:
             "materials": [{"slice": "world_life", "item": item}],
         },
     )
-
-
 def test_world_author_keeps_declarations_when_a_referenced_id_is_undeclared() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
@@ -1635,20 +1512,14 @@ def test_world_author_keeps_declarations_when_a_referenced_id_is_undeclared() ->
         pinned_cursor=_projection_cursor(ledger),
         location_capability=capability,
     )
-
     with pytest.raises(LifeDevelopmentDraftError) as raised:
         parse_world_author_draft(
             raw=json.dumps(raw, ensure_ascii=False),
             manifest=manifest,
             logical_time=NOW,
         )
-
-    # The unreferenced-declaration transport repair must not erase the only
-    # declaration and misreport the failure as too few declarations.
     assert "close over claim declarations" in raised.value.detail
     assert "too_short" not in raised.value.detail
-
-
 def test_world_author_drops_unanchored_extra_refs_before_validation() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
@@ -1667,16 +1538,12 @@ def test_world_author_drops_unanchored_extra_refs_before_validation() -> None:
         pinned_cursor=_projection_cursor(ledger),
         location_capability=capability,
     )
-
     parsed = parse_world_author_draft(
         raw=json.dumps(raw, ensure_ascii=False),
         manifest=manifest,
         logical_time=NOW,
     )
-
     assert parsed.anchor_refs == (wake.event_id,)
-
-
 def test_world_author_normalizes_local_claim_identifiers_before_validation() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
@@ -1707,40 +1574,29 @@ def test_world_author_normalizes_local_claim_identifiers_before_validation() -> 
         pinned_cursor=_projection_cursor(ledger),
         location_capability=capability,
     )
-
     parsed = parse_world_author_draft(
         raw=json.dumps(raw, ensure_ascii=False),
         manifest=manifest,
         logical_time=NOW,
     )
-
     assert parsed.decision == "propose"
     assert tuple(item.claim_id for item in parsed.claim_declarations) == (
         "local:claim:location-change",
     )
     assert parsed.premise_claim_refs == ("local:claim:location-change",)
     assert parsed.outcomes[0].claim_refs == ("local:claim:location-change",)
-
-
 def test_world_author_accepts_one_pure_json_markdown_transport_envelope() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
-
     parsed = parse_world_author_draft(
         raw='```json\n{"decision":"no_op"}\n```',
         manifest=_manifest(wake, pinned_cursor=_projection_cursor(ledger)),
         logical_time=NOW,
     )
-
     assert parsed.decision == "no_op"
-
-
 def test_world_author_no_op_discards_matching_non_authorizing_subject_metadata() -> None:
-    """A harmless owner echo cannot turn an explicit no-op into a technical failure."""
-
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
-
     parsed = parse_world_author_draft(
         raw=json.dumps(
             {
@@ -1751,10 +1607,7 @@ def test_world_author_no_op_discards_matching_non_authorizing_subject_metadata()
         manifest=_manifest(wake, pinned_cursor=_projection_cursor(ledger)),
         logical_time=NOW,
     )
-
     assert parsed.model_dump(mode="json") == {"decision": "no_op"}
-
-
 @pytest.mark.parametrize(
     "metadata",
     (
@@ -1767,15 +1620,12 @@ def test_world_author_no_op_keeps_all_authorizing_or_ambiguous_metadata_strict(
 ) -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
-
     with pytest.raises(LifeDevelopmentDraftError, match="invalid_shape"):
         parse_world_author_draft(
             raw=json.dumps({"decision": "no_op", **metadata}),
             manifest=_manifest(wake, pinned_cursor=_projection_cursor(ledger)),
             logical_time=NOW,
         )
-
-
 def test_world_author_cannot_bind_character_life_outcomes_to_the_user() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
@@ -1791,7 +1641,6 @@ def test_world_author_cannot_bind_character_life_outcomes_to_the_user() -> None:
     raw["authored_subject_ref"] = "user:geoff"
     for outcome in raw["outcomes"]:
         outcome["experienced_by_ref"] = "user:geoff"
-
     with pytest.raises(
         LifeDevelopmentDraftError,
         match="unauthorized_authored_subject",
@@ -1801,8 +1650,6 @@ def test_world_author_cannot_bind_character_life_outcomes_to_the_user() -> None:
             manifest=_manifest(wake, pinned_cursor=_projection_cursor(ledger)),
             logical_time=NOW,
         )
-
-
 def _manifest(
     wake: WorldEvent,
     *,
@@ -1822,8 +1669,6 @@ def _manifest(
         max_future_days=30,
         max_window_minutes=12 * 60,
     )
-
-
 def test_world_author_rejects_weaker_npc_privacy_before_review_or_character_choice() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
@@ -1846,17 +1691,13 @@ def test_world_author_rejects_weaker_npc_privacy_before_review_or_character_choi
         )
     )
     raw["entity_refs"] = ["npc:friend"]
-
     with pytest.raises(LifeDevelopmentDraftError) as raised:
         parse_world_author_draft(raw=json.dumps(raw), manifest=manifest, logical_time=NOW)
-
     assert raised.value.code == "npc_privacy_weakened"
     assert raised.value.failure_context["npc_privacy_floors"] == [
         {"npc_ref": "npc:friend", "privacy_class": "personal"}
     ]
     assert raised.value.violations[0]["path"] == "privacy_class"
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("replacement", ["private", "no_op", "shareable"])
 async def test_npc_privacy_failure_gets_one_author_reselection_with_visible_floors(
@@ -1865,14 +1706,12 @@ async def test_npc_privacy_failure_gets_one_author_reselection_with_visible_floo
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
     floors = (LifeDevelopmentNpcPrivacyFloor(npc_ref="npc:friend", privacy_class="personal"),)
-
     class Compiler(_StaticManifestCompiler):
         def compile(self, **kwargs):
             manifest = super().compile(**kwargs)
             return manifest.model_copy(
                 update={"entity_refs": ("npc:friend",), "npc_privacy_floors": floors}
             )
-
     def draft(privacy):
         raw = json.loads(
             _location_bound_world_draft(
@@ -1886,7 +1725,6 @@ async def test_npc_privacy_failure_gets_one_author_reselection_with_visible_floo
         )
         raw["entity_refs"] = ["npc:friend"]
         return json.dumps(raw)
-
     world_author = _SequenceModel(
         model="world-author",
         outputs=(
@@ -1909,13 +1747,11 @@ async def test_npc_privacy_failure_gets_one_author_reselection_with_visible_floo
         capability_manifest_compiler=Compiler(wake=wake),
         owner_actor_ref=OWNER,
     )
-
     result = await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:npc-privacy",
         correlation_id="correlation:npc-privacy",
     )
-
     assert result.status == ("technical_failure" if replacement == "shareable" else "no_op")
     assert world_author.calls == 2
     assert character.consider_calls == int(replacement == "private")
@@ -1933,19 +1769,15 @@ async def test_npc_privacy_failure_gets_one_author_reselection_with_visible_floo
         ]
         assert choice["external_opportunity"]["privacy_class"] == "private"
     assert ledger.project().plans == ()
-
-
 def test_world_author_parser_accepts_only_the_strict_provider_rewrite_envelope() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
     manifest = _manifest(wake, pinned_cursor=_projection_cursor(ledger))
-
     parsed = parse_world_author_draft(
         raw='{"replacement":{"decision":"no_op"}}',
         manifest=manifest,
         logical_time=NOW,
     )
-
     assert parsed.decision == "no_op"
     with pytest.raises(LifeDevelopmentDraftError, match="invalid_shape"):
         parse_world_author_draft(
@@ -1953,8 +1785,6 @@ def test_world_author_parser_accepts_only_the_strict_provider_rewrite_envelope()
             manifest=manifest,
             logical_time=NOW,
         )
-
-
 def test_world_author_outcome_defaults_user_channel_completion_none_for_replay() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
@@ -1969,10 +1799,7 @@ def test_world_author_outcome_defaults_user_channel_completion_none_for_replay()
         manifest=_manifest(wake, pinned_cursor=_projection_cursor(ledger)),
         logical_time=NOW,
     )
-
     assert {outcome.user_channel_completion for outcome in draft.outcomes} == {"none"}
-
-
 def test_world_author_rejects_non_none_user_channel_completion_as_schema() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
@@ -1986,21 +1813,17 @@ def test_world_author_rejects_non_none_user_channel_completion_as_schema() -> No
         )
     )
     raw["outcomes"][0]["user_channel_completion"] = "sent"
-
     with pytest.raises(LifeDevelopmentDraftError) as raised:
         parse_world_author_draft(
             raw=json.dumps(raw, ensure_ascii=False),
             manifest=_manifest(wake, pinned_cursor=_projection_cursor(ledger)),
             logical_time=NOW,
         )
-
     assert raised.value.code == "invalid_shape"
     assert any(
         item["path"].endswith("user_channel_completion")
         for item in raised.value.violations
     )
-
-
 def test_legacy_capability_manifest_hash_excludes_decoded_owner_sentinel() -> None:
     manifest = LifeDevelopmentCapabilityManifest(
         version="life-development-capability.production.1",
@@ -2014,15 +1837,12 @@ def test_legacy_capability_manifest_hash_excludes_decoded_owner_sentinel() -> No
         max_future_days=30,
         max_window_minutes=720,
     )
-
     assert manifest.owner_actor_ref == "legacy:unknown-owner"
     assert "npc_privacy_floors" not in manifest.model_dump(mode="json")
     assert manifest.manifest_hash == "5efedbf6f99070a79ebd0149c30eacb41cfedae475041bf9fc7ffcca7bbe2eef"
     assert manifest.manifest_hash == _hash_json(
         manifest.model_dump(mode="json", exclude={"owner_actor_ref"})
     )
-
-
 class _StaticManifestCompiler:
     def __init__(
         self,
@@ -2032,7 +1852,6 @@ class _StaticManifestCompiler:
     ) -> None:
         self._wake = wake
         self._location_capability = location_capability
-
     def compile(self, *, projection, wake, capsule):  # type: ignore[no-untyped-def]
         del wake, capsule
         manifest = _manifest(
@@ -2055,14 +1874,9 @@ class _StaticManifestCompiler:
                 )
             }
         )
-
-
 class _NoLocationManifestCompiler:
-    """Production-shaped manifest compiler for a world with no location authority."""
-
     def __init__(self, *, wake: WorldEvent) -> None:
         self._wake = wake
-
     def compile(self, *, projection, wake, capsule):  # type: ignore[no-untyped-def]
         del wake, capsule
         return LifeDevelopmentCapabilityManifest(
@@ -2080,8 +1894,6 @@ class _NoLocationManifestCompiler:
             max_future_days=30,
             max_window_minutes=12 * 60,
         )
-
-
 def test_location_capability_enforces_privacy_and_complete_local_window() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
@@ -2097,7 +1909,6 @@ def test_location_capability_enforces_privacy_and_complete_local_window() -> Non
             available_from=NOW,
             authority_refs=("event:location:unbounded-presence",),
         )
-
     private_presence = LifeDevelopmentLocationCapability(
         location_ref="location:private-room",
         privacy_class="private",
@@ -2117,7 +1928,6 @@ def test_location_capability_enforces_privacy_and_complete_local_window() -> Non
         max_future_days=30,
         max_window_minutes=12 * 60,
     )
-
     with pytest.raises(
         LifeDevelopmentDraftError,
         match="location_privacy_weakened",
@@ -2132,7 +1942,6 @@ def test_location_capability_enforces_privacy_and_complete_local_window() -> Non
             manifest=private_manifest,
             logical_time=NOW,
         )
-
     with pytest.raises(
         LifeDevelopmentDraftError,
         match="unsupported_location_window",
@@ -2147,7 +1956,6 @@ def test_location_capability_enforces_privacy_and_complete_local_window() -> Non
             manifest=private_manifest,
             logical_time=NOW,
         )
-
     scheduled = LifeDevelopmentLocationCapability(
         location_ref="location:library",
         privacy_class="shareable",
@@ -2176,20 +1984,15 @@ def test_location_capability_enforces_privacy_and_complete_local_window() -> Non
             manifest=scheduled_manifest,
             logical_time=NOW,
         )
-
-
 def test_world_author_compliant_example_is_location_bound_not_weather() -> None:
     example = life_runtime_module._WORLD_AUTHOR_COMPLIANT_PROPOSE_EXAMPLE
     dumped = json.dumps(example)
-
     assert "thunderstorm" not in dumped.casefold()
     assert "storm" not in dumped.casefold()
     assert example["causal_authority"] == "character_choice"
     assert example["location_ref"]
     assert str(example["location_capability_ref"]).startswith("location-capability:")
     assert example["timing"]["mode"] == "later"
-
-
 def test_closed_hours_location_draft_cannot_drop_coordinates_without_reauthoring() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
@@ -2230,7 +2033,6 @@ def test_closed_hours_location_draft_cannot_drop_coordinates_without_reauthoring
         causal_authority="character_choice",
         outcome_resolution_authority="character_choice",
     )
-
     with pytest.raises(
         LifeDevelopmentDraftError,
         match="unsupported_location_window",
@@ -2240,13 +2042,11 @@ def test_closed_hours_location_draft_cannot_drop_coordinates_without_reauthoring
             manifest=manifest,
             logical_time=closed_hours,
         )
-
     instruction = life_runtime_module._world_author_reselection_instruction(
         failure_code=raised.value.code,
     )
     assert "omit both location fields and freely author a location-independent possibility" not in instruction
     assert "dropping coordinates alone does not authorize unsupported place assertions" in instruction
-
     coordinates = life_runtime_module._world_author_repair_coordinates(
         raw=now_draft,
         error=raised.value,
@@ -2269,7 +2069,6 @@ def test_closed_hours_location_draft_cannot_drop_coordinates_without_reauthoring
     covering_refs = {item["location_ref"] for item in repair["covering_now"]}
     assert home.location_ref in covering_refs
     assert bookstore.location_ref not in covering_refs
-
     parsed = parse_world_author_draft(
         raw=_location_bound_world_draft(
             wake=wake,
@@ -2288,14 +2087,11 @@ def test_closed_hours_location_draft_cannot_drop_coordinates_without_reauthoring
     )
     assert parsed.location_ref == bookstore.location_ref
     assert parsed.timing.mode == "later"
-
-
 def test_world_author_cannot_install_a_subjective_character_direction() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
     capability = _location_capability()
     manifest = _manifest(wake, pinned_cursor=_projection_cursor(ledger))
-
     with pytest.raises(LifeDevelopmentDraftError, match="invalid_shape"):
         parse_world_author_draft(
             raw=_location_bound_world_draft(
@@ -2315,14 +2111,11 @@ def test_world_author_cannot_install_a_subjective_character_direction() -> None:
             manifest=manifest,
             logical_time=NOW,
         )
-
-
 def test_world_contingency_cannot_delegate_its_outcome_to_the_character() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
     capability = _location_capability()
     manifest = _manifest(wake, pinned_cursor=_projection_cursor(ledger))
-
     with pytest.raises(LifeDevelopmentDraftError, match="invalid_shape"):
         parse_world_author_draft(
             raw=_location_bound_world_draft(
@@ -2335,8 +2128,6 @@ def test_world_contingency_cannot_delegate_its_outcome_to_the_character() -> Non
             manifest=manifest,
             logical_time=NOW,
         )
-
-
 def _runtime(
     *,
     ledger: WorldLedger,
@@ -2383,8 +2174,6 @@ def _runtime(
         ),
         content_store,
     )
-
-
 def _source_closure_review(
     *,
     decision: str,
@@ -2405,8 +2194,6 @@ def _source_closure_review(
         },
         ensure_ascii=False,
     )
-
-
 @pytest.mark.asyncio
 async def test_factful_world_author_draft_fails_without_source_reviewer() -> (
     None
@@ -2430,19 +2217,15 @@ async def test_factful_world_author_draft_fails_without_source_reviewer() -> (
         capability_manifest_compiler=_StaticManifestCompiler(wake=wake),
         owner_actor_ref=OWNER,
     )
-
     result = await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:life-source-reviewer-absent",
         correlation_id="correlation:life-development",
     )
-
     assert result.status == "technical_failure"
     assert result.reason_code == "life_development.source_closure_reviewer_not_configured"
     assert world_author.calls == 1
     assert character.calls == 0
-
-
 @pytest.mark.asyncio
 async def test_world_author_no_op_remains_valid_without_source_reviewer() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
@@ -2463,18 +2246,14 @@ async def test_world_author_no_op_remains_valid_without_source_reviewer() -> Non
         capability_manifest_compiler=_StaticManifestCompiler(wake=wake),
         owner_actor_ref=OWNER,
     )
-
     result = await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:life-no-op-reviewer-absent",
         correlation_id="correlation:life-development",
     )
-
     assert result.status == "no_op"
     assert result.reason_code == "life_development.world_author_no_op"
     assert character.calls == 0
-
-
 @pytest.mark.asyncio
 async def test_unsupported_source_closure_rejects_without_a_rewrite_call(
 ) -> None:
@@ -2502,13 +2281,11 @@ async def test_unsupported_source_closure_rejects_without_a_rewrite_call(
         character_interior=character,
         source_closure_reviewer=reviewer,
     )
-
     result = await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:life-source-closure-rejected",
         correlation_id="correlation:life-source-closure-rejected",
     )
-
     assert result.status == "technical_failure"
     assert result.reason_code == "life_development.source_closure_rejected"
     assert reviewer.calls == 1
@@ -2516,8 +2293,6 @@ async def test_unsupported_source_closure_rejects_without_a_rewrite_call(
     assert rewriter.calls == 0
     assert character.calls == 0
     assert character.consider_calls == 0
-
-
 def _novel_origin_review(
     *,
     decision: str,
@@ -2542,8 +2317,6 @@ def _novel_origin_review(
         },
         ensure_ascii=False,
     )
-
-
 def test_focused_critic_closes_objective_transition_prior_history() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
@@ -2565,7 +2338,6 @@ def test_focused_critic_closes_objective_transition_prior_history() -> None:
         manifest=_manifest(wake, pinned_cursor=_projection_cursor(ledger)),
         logical_time=NOW,
     )
-
     review = parse_life_development_novel_origin_review(
         raw=_novel_origin_review(
             decision="unsupported",
@@ -2579,10 +2351,7 @@ def test_focused_critic_closes_objective_transition_prior_history() -> None:
         ),
         draft=draft,
     )
-
     assert review.unsupported_objective_transitions[0].exact_fragments == ("上个月已经秘密退学",)
-
-
 def _clock_only_old_friend_draft(*, wake: WorldEvent) -> dict[str, object]:
     opens_at = NOW + timedelta(hours=2)
     closes_at = NOW + timedelta(hours=4)
@@ -2623,7 +2392,6 @@ def _clock_only_old_friend_draft(*, wake: WorldEvent) -> dict[str, object]:
             "closes_at": closes_at.isoformat(),
         },
         "anchor_refs": [wake.event_id],
-        # This typed coordinate contradicts the semantic dinner destination.
         "location_ref": capability.location_ref,
         "location_capability_ref": capability.capability_ref,
         "entity_refs": [],
@@ -2669,8 +2437,6 @@ def _clock_only_old_friend_draft(*, wake: WorldEvent) -> dict[str, object]:
             },
         ],
     }
-
-
 def _novel_book_exchange_draft(*, wake: WorldEvent) -> dict[str, object]:
     claim_id = "local:claim:book-exchange"
     return {
@@ -2730,31 +2496,20 @@ def _novel_book_exchange_draft(*, wake: WorldEvent) -> dict[str, object]:
             },
         ],
     }
-
-
 def test_world_author_provisional_npc_schema_exposes_executable_local_ref_format() -> None:
-    """The model-visible contract must state the same NPC identity boundary as acceptance."""
-
     schema = LifeDevelopmentPossibilityDraft.model_json_schema(mode="validation")
-
     local_ref = schema["$defs"]["ProvisionalNpcDraft"]["properties"]["local_ref"]
     assert local_ref["pattern"] == r"^local:npc:[a-z0-9][a-z0-9._-]{0,63}$"
-
-
 def test_world_author_accepts_schema_conforming_provisional_npc_ref() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
-
     parsed = parse_world_author_draft(
         raw=json.dumps(_novel_book_exchange_draft(wake=wake), ensure_ascii=False),
         manifest=_manifest(wake, pinned_cursor=_projection_cursor(ledger)),
         logical_time=NOW,
     )
-
     assert parsed.decision == "propose"
     assert parsed.outcomes[0].provisional_npcs[0].local_ref == ("local:npc:book-stall-volunteer")
-
-
 @pytest.mark.asyncio
 async def test_world_author_can_attach_dynamic_life_direction_to_one_outcome() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
@@ -2791,13 +2546,11 @@ async def test_world_author_can_attach_dynamic_life_direction_to_one_outcome() -
         character_interior=_SequenceModel(model="character", outputs=()),
         location_capability=capability,
     )
-
     result = await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:dynamic-life-direction",
         correlation_id="correlation:dynamic-life-direction",
     )
-
     assert result.status == "occurrence_committed"
     candidate = ledger.project().world_occurrences[0].candidate_outcomes[0]
     assert candidate.dynamic_life_arc_context is not None
@@ -2811,22 +2564,17 @@ async def test_world_author_can_attach_dynamic_life_direction_to_one_outcome() -
     )
     assert stored is not None
     assert "出版社实习" in stored.text
-
-
 def test_world_author_still_rejects_unscoped_provisional_npc_ref() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
     draft = _novel_book_exchange_draft(wake=wake)
     draft["outcomes"][0]["provisional_npcs"][0]["local_ref"] = "lin-wei"  # type: ignore[index]
-
     with pytest.raises(LifeDevelopmentDraftError, match="invalid_shape"):
         parse_world_author_draft(
             raw=json.dumps(draft, ensure_ascii=False),
             manifest=_manifest(wake, pinned_cursor=_projection_cursor(ledger)),
             logical_time=NOW,
         )
-
-
 @pytest.mark.parametrize(
     ("review_value", "expected_code"),
     (
@@ -2909,14 +2657,11 @@ def test_source_closure_rejects_hallucinated_or_instruction_bearing_coordinates(
         logical_time=NOW,
     )
     assert isinstance(draft, LifeDevelopmentPossibilityDraft)
-
     with pytest.raises(LifeDevelopmentSourceClosureError, match=expected_code):
         parse_life_development_source_closure_review(
             raw=json.dumps(review_value, ensure_ascii=False),
             draft=draft,
         )
-
-
 def test_source_closure_retains_valid_rejection_when_an_extra_fragment_is_not_verbatim() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
@@ -2927,7 +2672,6 @@ def test_source_closure_retains_valid_rejection_when_an_extra_fragment_is_not_ve
         logical_time=NOW,
     )
     assert isinstance(draft, LifeDevelopmentPossibilityDraft)
-
     review = parse_life_development_source_closure_review(
         raw=_source_closure_review(
             decision="unsupported",
@@ -2940,12 +2684,9 @@ def test_source_closure_retains_valid_rejection_when_an_extra_fragment_is_not_ve
         ),
         draft=draft,
     )
-
     assert review.decision == "unsupported"
     assert review.unsupported_claim_ids == ("local:claim:old-friend-message",)
     assert review.undeclared_fact_fragments == ()
-
-
 def test_source_closure_parser_accepts_strict_transport_envelope_and_legacy_flat_wire() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
@@ -2957,7 +2698,6 @@ def test_source_closure_parser_accepts_strict_transport_envelope_and_legacy_flat
     )
     assert isinstance(draft, LifeDevelopmentPossibilityDraft)
     flat = json.loads(_source_closure_review(decision="supported"))
-
     enveloped = parse_life_development_source_closure_review(
         raw=json.dumps({"review": flat}, ensure_ascii=False),
         draft=draft,
@@ -2966,11 +2706,8 @@ def test_source_closure_parser_accepts_strict_transport_envelope_and_legacy_flat
         raw=json.dumps(flat, ensure_ascii=False),
         draft=draft,
     )
-
     assert enveloped == legacy
     assert enveloped.decision == "supported"
-
-
 def test_source_closure_accepts_more_than_sixteen_exact_prose_coordinates() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
@@ -2984,7 +2721,6 @@ def test_source_closure_accepts_more_than_sixteen_exact_prose_coordinates() -> N
         logical_time=NOW,
     )
     assert isinstance(draft, LifeDevelopmentPossibilityDraft)
-
     review = parse_life_development_source_closure_review(
         raw=_source_closure_review(
             decision="unsupported",
@@ -2993,10 +2729,7 @@ def test_source_closure_accepts_more_than_sixteen_exact_prose_coordinates() -> N
         ),
         draft=draft,
     )
-
     assert review.undeclared_fact_fragments == tuple(sorted(fragments))
-
-
 def test_general_source_closure_cannot_use_outcome_text_as_a_rejection_coordinate() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
@@ -3007,7 +2740,6 @@ def test_general_source_closure_cannot_use_outcome_text_as_a_rejection_coordinat
         logical_time=NOW,
     )
     assert isinstance(draft, LifeDevelopmentPossibilityDraft)
-
     with pytest.raises(
         LifeDevelopmentSourceClosureError,
         match="unknown_source_closure_path",
@@ -3023,7 +2755,6 @@ def test_general_source_closure_cannot_use_outcome_text_as_a_rejection_coordinat
             ),
             draft=draft,
         )
-
     review = parse_life_development_source_closure_review(
         raw=_source_closure_review(
             decision="unsupported",
@@ -3034,9 +2765,7 @@ def test_general_source_closure_cannot_use_outcome_text_as_a_rejection_coordinat
         ),
         draft=draft,
     )
-
     assert review.undeclared_fact_paths == ("premise",)
-
     outcome_only_fragment = draft.outcomes[0].text
     with pytest.raises(
         LifeDevelopmentSourceClosureError,
@@ -3050,7 +2779,6 @@ def test_general_source_closure_cannot_use_outcome_text_as_a_rejection_coordinat
             ),
             draft=draft,
         )
-
     with pytest.raises(
         LifeDevelopmentSourceClosureError,
         match="unknown_source_closure_path",
@@ -3063,8 +2791,6 @@ def test_general_source_closure_cannot_use_outcome_text_as_a_rejection_coordinat
             ),
             draft=draft,
         )
-
-
 def test_general_source_closure_cannot_reject_a_novel_generation_claim_id() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
@@ -3078,7 +2804,6 @@ def test_general_source_closure_cannot_reject_a_novel_generation_claim_id() -> N
         logical_time=NOW,
     )
     assert isinstance(draft, LifeDevelopmentPossibilityDraft)
-
     with pytest.raises(
         LifeDevelopmentSourceClosureError,
         match="unknown_source_closure_claim",
@@ -3094,8 +2819,6 @@ def test_general_source_closure_cannot_reject_a_novel_generation_claim_id() -> N
             ),
             draft=draft,
         )
-
-
 def test_focused_critic_accepts_only_exact_imported_outcome_prerequisite_coordinates() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
@@ -3108,7 +2831,6 @@ def test_focused_critic_accepts_only_exact_imported_outcome_prerequisite_coordin
         logical_time=NOW,
     )
     assert isinstance(draft, LifeDevelopmentPossibilityDraft)
-
     review = parse_life_development_novel_origin_review(
         raw=_novel_origin_review(
             decision="unsupported",
@@ -3129,13 +2851,11 @@ def test_focused_critic_accepts_only_exact_imported_outcome_prerequisite_coordin
         ),
         draft=draft,
     )
-
     assert review.unsupported_outcome_prerequisites[0].prose_path == ("outcomes.0.text")
     assert review.unsupported_outcome_prerequisites[0].exact_fragments == (
         "上个月已经约好",
         "摊主认出她",
     )
-
     with pytest.raises(
         LifeDevelopmentSourceClosureError,
         match="unknown_novel_origin_outcome_fragment",
@@ -3153,8 +2873,6 @@ def test_focused_critic_accepts_only_exact_imported_outcome_prerequisite_coordin
             ),
             draft=draft,
         )
-
-
 def test_focused_critic_accepts_completed_user_channel_act_outcome_finding() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
@@ -3173,7 +2891,6 @@ def test_focused_critic_accepts_completed_user_channel_act_outcome_finding() -> 
         manifest=_manifest(wake, pinned_cursor=_projection_cursor(ledger)),
         logical_time=NOW,
     )
-
     review = parse_life_development_novel_origin_review(
         raw=_novel_origin_review(
             decision="unsupported",
@@ -3188,12 +2905,9 @@ def test_focused_critic_accepts_completed_user_channel_act_outcome_finding() -> 
         ),
         draft=draft,
     )
-
     assert review.unsupported_outcome_prerequisites[0].violation_kinds == (
         "completed_user_channel_act",
     )
-
-
 def test_focused_critic_rejects_completed_user_channel_act_on_claims() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
@@ -3212,7 +2926,6 @@ def test_focused_critic_rejects_completed_user_channel_act_on_claims() -> None:
         manifest=_manifest(wake, pinned_cursor=_projection_cursor(ledger)),
         logical_time=NOW,
     )
-
     with pytest.raises(LifeDevelopmentSourceClosureError) as raised:
         parse_life_development_novel_origin_review(
             raw=_novel_origin_review(
@@ -3228,10 +2941,7 @@ def test_focused_critic_rejects_completed_user_channel_act_on_claims() -> None:
             ),
             draft=draft,
         )
-
     assert raised.value.code == "invalid_novel_origin_shape"
-
-
 def test_novel_origin_parser_accepts_strict_transport_envelope_and_legacy_flat_wire() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
@@ -3243,7 +2953,6 @@ def test_novel_origin_parser_accepts_strict_transport_envelope_and_legacy_flat_w
     )
     assert isinstance(draft, LifeDevelopmentPossibilityDraft)
     flat = json.loads(_novel_origin_review(decision="supported"))
-
     enveloped = parse_life_development_novel_origin_review(
         raw=json.dumps({"review": flat}, ensure_ascii=False),
         draft=draft,
@@ -3252,11 +2961,8 @@ def test_novel_origin_parser_accepts_strict_transport_envelope_and_legacy_flat_w
         raw=json.dumps(flat, ensure_ascii=False),
         draft=draft,
     )
-
     assert enveloped == legacy
     assert enveloped.decision == "supported"
-
-
 def test_focused_critic_closes_provisional_place_prior_history() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
@@ -3277,7 +2983,6 @@ def test_focused_critic_closes_provisional_place_prior_history() -> None:
         logical_time=NOW,
     )
     assert isinstance(draft, LifeDevelopmentPossibilityDraft)
-
     review = parse_life_development_novel_origin_review(
         raw=_novel_origin_review(
             decision="unsupported",
@@ -3291,10 +2996,7 @@ def test_focused_critic_closes_provisional_place_prior_history() -> None:
         ),
         draft=draft,
     )
-
     assert review.unsupported_provisional_places[0].local_ref == ("local:place:old-stall")
-
-
 @pytest.mark.asyncio
 async def test_character_can_crystallize_active_aspiration_into_open_plan_atomically() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
@@ -3327,13 +3029,11 @@ async def test_character_can_crystallize_active_aspiration_into_open_plan_atomic
         world_author=world_author,
         character_interior=character,
     )
-
     result = await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:open-aspiration-crystallization",
         correlation_id="correlation:open-aspiration-crystallization",
     )
-
     assert result.status == "plan_committed"
     projection = ledger.project()
     aspiration = projection.aspirations[0]
@@ -3357,8 +3057,6 @@ async def test_character_can_crystallize_active_aspiration_into_open_plan_atomic
             expected_world_revision=2,
             accepted_manifest_v3_authorized=True,
         )
-
-
 @pytest.mark.asyncio
 async def test_current_reader_and_batch_bind_every_review_request_hash() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
@@ -3387,13 +3085,11 @@ async def test_current_reader_and_batch_bind_every_review_request_hash() -> None
             ),
         ),
     )
-
     result = await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:complete-review-lineage-boundaries",
         correlation_id="correlation:life-development",
     )
-
     assert result.status == "plan_committed"
     assert result.plan_id is not None
     proposal_event, _ = ledger.lookup_event_commit(result.proposal_event_ref or "")
@@ -3409,7 +3105,6 @@ async def test_current_reader_and_batch_bind_every_review_request_hash() -> None
         ).read_for_plan(plan_id=result.plan_id)
         is not None
     )
-
     reader_tamper = json.loads(json.dumps(proposal))
     reader_source = reader_tamper["world_author_source_closure_deliberation"]
     reader_source["request_hashes"][0] = "e" * 64
@@ -3423,7 +3118,6 @@ async def test_current_reader_and_batch_bind_every_review_request_hash() -> None
             possibility_version="life-development-possibility.7",
             proposal_event=proposal_event,
         )
-
     batch_tamper = json.loads(json.dumps(proposal))
     batch_novel = batch_tamper["world_author_novel_origin_deliberation"]
     batch_novel["request_hashes"][0] = "f" * 64
@@ -3449,8 +3143,6 @@ async def test_current_reader_and_batch_bind_every_review_request_hash() -> None
             expected_world_revision=0,
             accepted_manifest_v3_authorized=True,
         )
-
-
 @pytest.mark.asyncio
 async def test_source_closed_world_author_restarts_without_reauthoring_or_rereviewing(
     monkeypatch: pytest.MonkeyPatch,
@@ -3490,14 +3182,12 @@ async def test_source_closed_world_author_restarts_without_reauthoring_or_rerevi
     )
     original = runtime._commit_character_plan  # noqa: SLF001
     crashed = False
-
     def crash_once(**kwargs):  # type: ignore[no-untyped-def]
         nonlocal crashed
         if not crashed:
             crashed = True
             raise RuntimeError("simulated crash after source-closed deliberation")
         return original(**kwargs)
-
     monkeypatch.setattr(runtime, "_commit_character_plan", crash_once)
     with pytest.raises(RuntimeError, match="source-closed deliberation"):
         await runtime.advance_once(
@@ -3505,20 +3195,16 @@ async def test_source_closed_world_author_restarts_without_reauthoring_or_rerevi
             trace_id="trace:source-closure-crash",
             correlation_id="correlation:life-development",
         )
-
     result = await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:source-closure-restart",
         correlation_id="correlation:life-development",
     )
-
     assert result.status == "plan_committed"
     assert world_author.calls == 1
     assert reviewer.calls == 1
     assert character.calls == 1
     assert len(ledger.project().plans) == 1
-
-
 def _location_bound_occurrence_batch(
     *,
     capability: LifeDevelopmentLocationCapability,
@@ -3639,8 +3325,6 @@ def _location_bound_occurrence_batch(
         payload=payload,
     )
     return proposal, effect
-
-
 def test_batch_rejects_location_effect_without_its_capability_authority() -> None:
     capability = _location_capability()
     events = _location_bound_occurrence_batch(
@@ -3650,11 +3334,8 @@ def test_batch_rejects_location_effect_without_its_capability_authority() -> Non
             closes_at=NOW + timedelta(hours=4),
         ),
     )
-
     with pytest.raises(ValueError, match="location capability authority"):
         validate_commit_batch(events, expected_world_revision=1)
-
-
 def test_batch_rejects_a_bare_location_effect_without_frozen_capability() -> None:
     capability = _location_capability()
     events = _location_bound_occurrence_batch(
@@ -3665,11 +3346,8 @@ def test_batch_rejects_a_bare_location_effect_without_frozen_capability() -> Non
         ),
         omit_proposal_location=True,
     )
-
     with pytest.raises(ValueError, match="bare location effect"):
         validate_commit_batch(events, expected_world_revision=1)
-
-
 def test_batch_rejects_location_capability_snapshot_with_a_different_ref() -> None:
     capability = _location_capability()
     events = _location_bound_occurrence_batch(
@@ -3684,11 +3362,8 @@ def test_batch_rejects_location_capability_snapshot_with_a_different_ref() -> No
         ),
         proposal_capability_ref="location-capability:" + "f" * 64,
     )
-
     with pytest.raises(ValueError, match="snapshot does not match its ref"):
         validate_commit_batch(events, expected_world_revision=1)
-
-
 def test_batch_rejects_location_capability_absent_from_pinned_manifest() -> None:
     capability = _location_capability()
     events = _location_bound_occurrence_batch(
@@ -3705,11 +3380,8 @@ def test_batch_rejects_location_capability_absent_from_pinned_manifest() -> None
             "policy:test-location",
         ),
     )
-
     with pytest.raises(ValueError, match="absent from its pinned manifest"):
         validate_commit_batch(events, expected_world_revision=1)
-
-
 def test_batch_rejects_location_proposal_outside_its_capability_window() -> None:
     capability = LifeDevelopmentLocationCapability(
         location_ref="location:campus-courtyard",
@@ -3732,11 +3404,8 @@ def test_batch_rejects_location_proposal_outside_its_capability_window() -> None
             "policy:test-location",
         ),
     )
-
     with pytest.raises(ValueError, match="does not authorize the proposed window"):
         validate_commit_batch(events, expected_world_revision=1)
-
-
 def test_batch_rejects_location_effect_that_weakens_privacy() -> None:
     capability = _location_capability()
     events = _location_bound_occurrence_batch(
@@ -3751,11 +3420,8 @@ def test_batch_rejects_location_effect_that_weakens_privacy() -> None:
             "policy:test-location",
         ),
     )
-
     with pytest.raises(ValueError, match="weakened its authorized privacy"):
         validate_commit_batch(events, expected_world_revision=1)
-
-
 @pytest.mark.asyncio
 async def test_no_op_is_pinned_audited_and_effect_once() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
@@ -3784,7 +3450,6 @@ async def test_no_op_is_pinned_audited_and_effect_once() -> None:
         trace_id="trace:replay",
         correlation_id="correlation:life-development",
     )
-
     assert first.status == "no_op"
     assert second.status == "no_op"
     assert first.proposal_event_ref == second.proposal_event_ref
@@ -3809,8 +3474,6 @@ async def test_no_op_is_pinned_audited_and_effect_once() -> None:
             pinned_cursor=ProjectionCursor.model_validate(proposal["context_cursor"]),
         ).manifest_hash
     )
-
-
 @pytest.mark.asyncio
 async def test_stale_model_result_cas_does_not_poison_a_different_retry(
     monkeypatch: pytest.MonkeyPatch,
@@ -3835,16 +3498,13 @@ async def test_stale_model_result_cas_does_not_poison_a_different_retry(
     )
     original_commit = ledger.commit_at_cursor
     failed_once = False
-
     def fail_first_model_result_commit(events, **kwargs):  # type: ignore[no-untyped-def]
         nonlocal failed_once
         if not failed_once and any(event.event_type == "ModelResultRecorded" for event in events):
             failed_once = True
             raise ConcurrencyConflict("simulated stale model-result prefix")
         return original_commit(events, **kwargs)
-
     monkeypatch.setattr(ledger, "commit_at_cursor", fail_first_model_result_commit)
-
     first = await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:model-result-stale",
@@ -3855,15 +3515,10 @@ async def test_stale_model_result_cas_does_not_poison_a_different_retry(
         trace_id="trace:model-result-retry",
         correlation_id="correlation:life-development",
     )
-
     assert first.status == "stale_prefix"
     assert second.status == "no_op"
     assert world_author.calls == 2
-    # Two distinct provider byte sequences plus one shared, immutable
-    # capability-manifest sidecar.
     assert len(store._records) == 3  # noqa: SLF001
-
-
 @pytest.mark.asyncio
 async def test_world_author_can_commit_a_free_adverse_world_contingency() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
@@ -3963,7 +3618,6 @@ async def test_world_author_can_commit_a_free_adverse_world_contingency() -> Non
         world_author=world_author,
         character_interior=character_model,
     )
-
     first = await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:adverse",
@@ -3974,7 +3628,6 @@ async def test_world_author_can_commit_a_free_adverse_world_contingency() -> Non
         trace_id="trace:adverse-replay",
         correlation_id="correlation:life-development",
     )
-
     assert first.status == "occurrence_committed"
     assert second.status == "occurrence_committed"
     assert second.proposal_event_ref == first.proposal_event_ref
@@ -4010,7 +3663,6 @@ async def test_world_author_can_commit_a_free_adverse_world_contingency() -> Non
         assert stored is not None
         assert stored.text == text
         assert stored.content_payload_hash == life_content_payload_hash(text)
-
     proposal_event, proposal_commit = ledger.lookup_event_commit(first.proposal_event_ref or "")
     occurrence_event, occurrence_commit = next(
         ledger.lookup_event_commit(item.event_id)
@@ -4112,8 +3764,6 @@ async def test_world_author_can_commit_a_free_adverse_world_contingency() -> Non
             if item.event_type == "WorldOccurrenceActivated"
         ),
     )
-
-
 @pytest.mark.asyncio
 async def test_ledger_rejects_a_self_authorized_manifest_not_bound_to_model_audit() -> None:
     source = WorldLedger.in_memory(world_id=WORLD_ID)
@@ -4156,7 +3806,6 @@ async def test_ledger_rejects_a_self_authorized_manifest_not_bound_to_model_audi
     domain_events = tuple(
         source.lookup_event_commit(event_id)[0] for event_id in domain_commit.event_ids
     )
-
     replay = WorldLedger.in_memory(world_id=WORLD_ID)
     _seed_clock(replay)
     replay.commit_at_cursor(
@@ -4164,7 +3813,6 @@ async def test_ledger_rejects_a_self_authorized_manifest_not_bound_to_model_audi
         expected_cursor=_projection_cursor(replay),
         commit_id="commit:test:replay-life-development-audit",
     )
-
     forged = json.loads(json.dumps(proposal_payload, ensure_ascii=False))
     forged_deliberation = forged["world_author_deliberation"]
     forged_manifest = forged_deliberation["capability_manifest"]
@@ -4178,7 +3826,6 @@ async def test_ledger_rejects_a_self_authorized_manifest_not_bound_to_model_audi
         proposal_event,
         payload=forged,
     )
-
     with pytest.raises(
         ValueError,
         match="source-closure authority binding is invalid",
@@ -4188,8 +3835,6 @@ async def test_ledger_rejects_a_self_authorized_manifest_not_bound_to_model_audi
             expected_cursor=_projection_cursor(replay),
             commit_id="commit:test:forged-life-development-authority",
         )
-
-
 @pytest.mark.asyncio
 async def test_location_capability_authority_is_carried_into_the_world_effect() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
@@ -4232,13 +3877,11 @@ async def test_location_capability_authority_is_carried_into_the_world_effect() 
         ),
         location_capability=capability,
     )
-
     result = await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:location-authority",
         correlation_id="correlation:life-development",
     )
-
     assert result.status == "occurrence_committed"
     occurrence_event = next(
         ledger.lookup_event_commit(item.event_id)[0]
@@ -4254,8 +3897,6 @@ async def test_location_capability_authority_is_carried_into_the_world_effect() 
         "policy:life-development-v1",
         "policy:test-location",
     }
-
-
 @pytest.mark.asyncio
 async def test_character_model_freely_accepts_an_external_opportunity_into_a_plan(
     monkeypatch: pytest.MonkeyPatch,
@@ -4371,20 +4012,17 @@ async def test_character_model_freely_accepts_an_external_opportunity_into_a_pla
     )
     commit_character_plan = runtime._commit_character_plan  # noqa: SLF001
     commit_attempts = 0
-
     def crash_once_after_model_results(**kwargs):  # type: ignore[no-untyped-def]
         nonlocal commit_attempts
         commit_attempts += 1
         if commit_attempts == 1:
             raise RuntimeError("simulated crash after durable model results")
         return commit_character_plan(**kwargs)
-
     monkeypatch.setattr(
         runtime,
         "_commit_character_plan",
         crash_once_after_model_results,
     )
-
     with pytest.raises(RuntimeError, match="after durable model results"):
         await runtime.advance_once(
             wake_event_ref=wake.event_id,
@@ -4404,13 +4042,11 @@ async def test_character_model_freely_accepts_an_external_opportunity_into_a_pla
         != "life_development.character_model"
         for item in ledger.project().model_result_audits
     )
-
     result = await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:character-choice-replay",
         correlation_id="correlation:life-development",
     )
-
     assert result.status == "plan_committed"
     assert world_author.calls == 1
     assert character_model.calls == 1
@@ -4421,7 +4057,6 @@ async def test_character_model_freely_accepts_an_external_opportunity_into_a_pla
     assert plan.scheduled_window.closes_at == chosen_closes
     assert plan.importance_bp == 4300
     assert not plan.activity_kind.startswith("social.")
-
     proposal_event, proposal_commit = ledger.lookup_event_commit(result.proposal_event_ref or "")
     proposal = proposal_event.payload()
     assert proposal["causal_authority"] == "character_choice"
@@ -4459,7 +4094,6 @@ async def test_character_model_freely_accepts_an_external_opportunity_into_a_pla
     assert material.outcomes[1].visual_evidence.activity_description == "中途下雨，露天放映提前结束"
     assert {item.descriptor.causal_authority for item in material.outcomes} == {"character_choice"}
     assert all(item.descriptor.dynamic_life_arc_context is None for item in material.outcomes)
-
     plan_event, plan_commit = next(
         ledger.lookup_event_commit(item.event_id)
         for item in ledger.project().committed_world_event_refs
@@ -4543,8 +4177,6 @@ async def test_character_model_freely_accepts_an_external_opportunity_into_a_pla
         proposal_event.event_id,
         plan_event.event_id,
     )
-
-
 @pytest.mark.asyncio
 async def test_historical_character_model_deliberation_still_cold_replays() -> None:
     source = WorldLedger.in_memory(world_id=WORLD_ID)
@@ -4588,7 +4220,6 @@ async def test_historical_character_model_deliberation_still_cold_replays() -> N
     )
     assert not isinstance(pinned, life_runtime_module.LifeDevelopmentResult)
     capsule, context_cursor, _context, manifest = pinned
-
     result = await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:historical-character-source",
@@ -4596,7 +4227,6 @@ async def test_historical_character_model_deliberation_still_cold_replays() -> N
     )
     assert result.status == "plan_committed"
     proposal_event, domain_commit = source.lookup_event_commit(result.proposal_event_ref or "")
-
     offered = parse_world_author_draft(
         raw=world_raw,
         manifest=manifest,
@@ -4633,7 +4263,6 @@ async def test_historical_character_model_deliberation_still_cold_replays() -> N
         trace_id="trace:historical-character-audit",
         correlation_id="correlation:life-development",
     )
-
     historical_payload = proposal_event.payload()
     historical_payload.pop("character_interior_decision")
     historical_payload.pop("character_interior_decision_hash")
@@ -4654,7 +4283,6 @@ async def test_historical_character_model_deliberation_still_cold_replays() -> N
     domain_events = tuple(
         source.lookup_event_commit(event_id)[0] for event_id in domain_commit.event_ids
     )
-
     replay = WorldLedger.in_memory(world_id=WORLD_ID)
     _seed_clock(replay)
     replayed_commits: set[tuple[str, ...]] = set()
@@ -4676,23 +4304,17 @@ async def test_historical_character_model_deliberation_still_cold_replays() -> N
             expected_cursor=_projection_cursor(replay),
             commit_id=f"commit:test:historical-audit:{len(replayed_commits)}",
         )
-
     replay.commit_at_cursor(
         (historical_proposal, *domain_events[1:]),
         expected_cursor=_projection_cursor(replay),
         commit_id="commit:test:historical-life-development-domain",
     )
-
     assert replay.project().plans == source.project().plans
     replayed_proposal = replay.lookup_event_commit(historical_proposal.event_id)[0].payload()
     assert replayed_proposal["character_model_role"] == "character_model"
     assert "character_interior_decision" not in replayed_proposal
-
-
 @pytest.mark.asyncio
 async def test_character_choice_reselection_receives_exact_phase_and_shape_contract() -> None:
-    """A wrong multi-decision shape must be repairable without choosing for the character."""
-
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
     capability = _location_capability()
@@ -4756,13 +4378,11 @@ async def test_character_choice_reselection_receives_exact_phase_and_shape_contr
         world_author=world_author,
         character_interior=character_model,
     )
-
     result = await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:character-choice-contract",
         correlation_id="correlation:life-development",
     )
-
     assert result.status == "plan_committed"
     assert character_model.consider_calls == 1
     assert character_model.calls == 2
@@ -4800,8 +4420,6 @@ async def test_character_choice_reselection_receives_exact_phase_and_shape_contr
     assert repair == initial
     assert "completion_validation_failure" not in repair
     assert "replacement_contract" not in repair
-
-
 @pytest.mark.asyncio
 async def test_world_author_reselection_does_not_anchor_invalid_dynamic_draft() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
@@ -4840,13 +4458,11 @@ async def test_world_author_reselection_does_not_anchor_invalid_dynamic_draft() 
         ),
         location_capability=capability,
     )
-
     result = await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:dynamic-direction-reselection",
         correlation_id="correlation:life-development",
     )
-
     assert result.status == "no_op"
     assert world_author.calls == 2
     correction_messages = world_author.messages[1]
@@ -4873,8 +4489,6 @@ async def test_world_author_reselection_does_not_anchor_invalid_dynamic_draft() 
         "no_op",
         "propose",
     ]
-
-
 @pytest.mark.asyncio
 async def test_invalid_world_draft_gets_one_source_bound_reselection() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
@@ -4960,15 +4574,11 @@ async def test_invalid_world_draft_gets_one_source_bound_reselection() -> None:
         world_author=world_author,
         character_interior=character_model,
     )
-
     result = await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:repair",
         correlation_id="correlation:life-development",
     )
-
-    # The host must not rewrite the role-authored location choice. The exact
-    # capability failure is returned to the same model for one bounded choice.
     assert result.status == "no_op"
     assert world_author.calls == 2
     primary_request = json.loads(world_author.messages[0][-1]["content"])
@@ -5296,19 +4906,13 @@ async def test_invalid_world_draft_gets_one_source_bound_reselection() -> None:
         RecordedModelResultAudit.model_validate_json(item.audit_json)
         for item in ledger.project().model_result_audits
     ]
-    # The invalid location remains part of the rejected attempt; the host does
-    # not mutate it into a different proposal.
     assert len(audits) == 2
     assert [item.status for item in audits] == [
         "main_invalid",
         "main_invalid_recovered",
     ]
-
-
 @pytest.mark.asyncio
 async def test_world_author_location_reselection_exposes_empty_capability_space() -> None:
-    """A location-free world must remain open to model-authored life development."""
-
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
     fabricated_capability = _location_capability()
@@ -5426,13 +5030,11 @@ async def test_world_author_location_reselection_exposes_empty_capability_space(
         capability_manifest_compiler=manifest_compiler,
         owner_actor_ref=OWNER,
     )
-
     result = await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:no-location-reselection",
         correlation_id="correlation:life-development",
     )
-
     assert result.status == "plan_committed"
     assert world_author.calls == 2
     initial = json.loads(world_author.messages[0][-1]["content"])
@@ -5459,7 +5061,6 @@ async def test_world_author_location_reselection_exposes_empty_capability_space(
             "no_op": "allowed",
         },
     }
-
     proposal = ledger.lookup_event_commit(result.proposal_event_ref or "")[0].payload()
     assert proposal["possibility_authority"]["location_ref"] is None
     corrected_draft = parse_world_author_draft(
@@ -5470,12 +5071,8 @@ async def test_world_author_location_reselection_exposes_empty_capability_space(
     assert isinstance(corrected_draft, LifeDevelopmentPossibilityDraft)
     assert corrected_draft.outcomes[0].provisional_npcs[0].local_ref == "local:npc:acheng"
     assert corrected_draft.outcomes[0].dynamic_life_direction is None
-
-
 @pytest.mark.asyncio
 async def test_world_author_reselection_receives_exact_optional_annex_capabilities() -> None:
-    """Production-shaped custom-validator failures must be repairable without a script."""
-
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
     capability = _location_capability()
@@ -5518,13 +5115,11 @@ async def test_world_author_reselection_receives_exact_optional_annex_capabiliti
             outputs=(AssertionError("corrected World Author no-op ends the turn"),),
         ),
     )
-
     result = await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:optional-annex-repair",
         correlation_id="correlation:life-development",
     )
-
     assert result.status == "no_op"
     initial = json.loads(world_author.messages[0][-1]["content"])
     boundaries = initial["cross_field_authority"]
@@ -5669,12 +5264,8 @@ async def test_world_author_reselection_receives_exact_optional_annex_capabiliti
         "user_channel_completion=none and must not narrate a completed send or "
         "reply through the user channel."
     )
-
-
 @pytest.mark.asyncio
 async def test_world_author_privacy_reselection_receives_the_coupled_lattice() -> None:
-    """A visual-privacy failure must expose every related floor, not only the last error."""
-
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
     capability = _location_capability()
@@ -5709,13 +5300,11 @@ async def test_world_author_privacy_reselection_receives_the_coupled_lattice() -
             outputs=(AssertionError("corrected World Author no-op ends the turn"),),
         ),
     )
-
     result = await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:privacy-repair",
         correlation_id="correlation:life-development",
     )
-
     assert result.status == "no_op"
     initial = json.loads(world_author.messages[0][-1]["content"])
     repair = json.loads(world_author.messages[1][-1]["content"])
@@ -5731,14 +5320,10 @@ async def test_world_author_privacy_reselection_receives_the_coupled_lattice() -
     )
     assert "do not repair one privacy field in isolation" in repair["instruction"]
     assert "Privacy is one coupled hard boundary" in world_author.messages[0][0]["content"]
-
-
 @pytest.mark.asyncio
 async def test_world_author_visual_privacy_reselection_preserves_privacy_and_accepts_model_replacement() -> (
     None
 ):
-    """The host exposes a narrow repair coordinate; the author owns the replacement."""
-
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
     capability = _location_capability()
@@ -5787,13 +5372,11 @@ async def test_world_author_visual_privacy_reselection_preserves_privacy_and_acc
         character_interior=character,
         location_capability=capability,
     )
-
     result = await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:visual-privacy-complete-replacement",
         correlation_id="correlation:life-development",
     )
-
     assert result.status == "plan_committed"
     assert world_author.calls == 2
     assert character.calls == 1
@@ -5812,8 +5395,6 @@ async def test_world_author_visual_privacy_reselection_preserves_privacy_and_acc
             },
         }
     ]
-
-
 @pytest.mark.asyncio
 async def test_world_author_authority_pair_reselection_exposes_only_legal_pairs() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
@@ -5840,13 +5421,11 @@ async def test_world_author_authority_pair_reselection_exposes_only_legal_pairs(
         character_interior=_SequenceModel(model="character", outputs=()),
         location_capability=capability,
     )
-
     result = await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:authority-pair-complete-replacement",
         correlation_id="correlation:life-development",
     )
-
     assert result.status == "occurrence_committed"
     repair = json.loads(world_author.messages[1][-1]["content"])
     assert repair["repair_coordinates"] == [
@@ -5862,8 +5441,6 @@ async def test_world_author_authority_pair_reselection_exposes_only_legal_pairs(
             },
         }
     ]
-
-
 def test_source_closure_contract_delegates_outcome_semantics_to_focused_critic() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
@@ -5882,7 +5459,6 @@ def test_source_closure_contract_delegates_outcome_semantics_to_focused_critic()
         logical_time=NOW,
     )
     assert isinstance(draft, LifeDevelopmentPossibilityDraft)
-
     messages = life_development_source_closure_messages(
         context={},
         manifest=_manifest(
@@ -5891,7 +5467,6 @@ def test_source_closure_contract_delegates_outcome_semantics_to_focused_critic()
         draft=draft,
         cited_events=(),
     )
-
     request = json.loads(messages[-1]["content"])
     assert request["output_contract"]["transport_envelope"] == {
         "required_root_key": "review",
@@ -5919,7 +5494,6 @@ def test_source_closure_contract_delegates_outcome_semantics_to_focused_critic()
         "Outcome text has no negative coordinate in this general review lane"
         in messages[0]["content"]
     )
-
     focused_messages = life_development_novel_origin_messages(
         context={},
         manifest=_manifest(
@@ -5949,11 +5523,7 @@ def test_source_closure_contract_delegates_outcome_semantics_to_focused_critic()
         "historical_interior": "exact_source_bound_context_only_not_new_reaction",
         "reject_unbound": "completed_user_channel_act_message_or_media_delivered_to_him",
     }
-
-
 def test_general_source_review_packet_excludes_unrelated_capsule_bulk() -> None:
-    """The hard-boundary reviewer receives evidence, not the whole chat capsule."""
-
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
     capability = _location_capability()
@@ -6013,7 +5583,6 @@ def test_general_source_review_packet_excludes_unrelated_capsule_bulk() -> None:
             },
         },
     }
-
     first = life_development_source_closure_messages(
         context=context,
         manifest=manifest,
@@ -6028,7 +5597,6 @@ def test_general_source_review_packet_excludes_unrelated_capsule_bulk() -> None:
         draft=draft,
         cited_events=(),
     )
-
     assert first == second
     request = json.loads(first[-1]["content"])
     assert "pinned_world_context" not in request["pinned_source_evidence"]
@@ -6057,15 +5625,8 @@ def test_general_source_review_packet_excludes_unrelated_capsule_bulk() -> None:
         "an existing_world claim or, by itself, justify an unsupported verdict"
         in first[0]["content"]
     )
-    # The reconstructed production packet contained 60 KiB of deliberately
-    # irrelevant Context above. The review request stays bounded by the exact
-    # draft, cited immutable sources, selected capability and parser contract.
     assert len(first[-1]["content"].encode("utf-8")) < 20_000
-
-
 def test_general_review_omits_outcome_text_without_typed_location() -> None:
-    """General review has no authority over no-location outcome prose."""
-
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
     manifest = _manifest(wake, pinned_cursor=_projection_cursor(ledger))
@@ -6079,20 +5640,16 @@ def test_general_review_omits_outcome_text_without_typed_location() -> None:
         logical_time=NOW,
     )
     assert isinstance(draft, LifeDevelopmentPossibilityDraft)
-
     messages = life_development_source_closure_messages(
         context={},
         manifest=manifest,
         draft=draft,
         cited_events=(),
     )
-
     request = json.loads(messages[-1]["content"])
     assert all("text" not in outcome for outcome in request["reviewed_surface"]["outcomes"])
     assert marker not in messages[-1]["content"]
     assert len(messages[-1]["content"].encode("utf-8")) < 20_000
-
-
 def test_location_descriptor_requires_exact_source_bound_capsule_item() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
@@ -6135,7 +5692,6 @@ def test_location_descriptor_requires_exact_source_bound_capsule_item() -> None:
             }
         }
     }
-
     baseline_messages = life_development_source_closure_messages(
         context=baseline_context,
         manifest=manifest,
@@ -6148,7 +5704,6 @@ def test_location_descriptor_requires_exact_source_bound_capsule_item() -> None:
     assert baseline_descriptor["scope"] == "ref_level_only"
     assert baseline_descriptor["descriptor"] == {"location_ref": capability.location_ref}
     assert baseline_descriptor["source_bindings"] == []
-
     binding = {
         "source_kind": "projection_snapshot",
         "authority_type": "CurrentSituationProjection",
@@ -6173,7 +5728,6 @@ def test_location_descriptor_requires_exact_source_bound_capsule_item() -> None:
     assert exact_descriptor["scope"] == "canonical_descriptor"
     assert exact_descriptor["descriptor"]["canonical_name"] == "校园院子"
     assert exact_descriptor["descriptor"]["city"] == "深圳"
-
     invalid_context = json.loads(json.dumps(exact_context))
     invalid_context["slices"]["current_situation"]["items"][0]["value_hash"] = "0" * 64
     with pytest.raises(ValueError, match="value_hash does not bind its value"):
@@ -6183,11 +5737,7 @@ def test_location_descriptor_requires_exact_source_bound_capsule_item() -> None:
             draft=draft,
             cited_events=(),
         )
-
-
 def test_manifest_entity_descriptors_use_only_exact_source_bound_ref_joins() -> None:
-    """Entity evidence is structural source evidence, never guessed from prose."""
-
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
     base_manifest = _manifest(wake, pinned_cursor=_projection_cursor(ledger))
@@ -6262,14 +5812,12 @@ def test_manifest_entity_descriptors_use_only_exact_source_bound_ref_joins() -> 
             }
         }
     }
-
     messages = life_development_source_closure_messages(
         context=context,
         manifest=manifest,
         draft=draft,
         cited_events=(),
     )
-
     request = json.loads(messages[-1]["content"])
     index = {
         item["entity_ref"]: item
@@ -6289,7 +5837,6 @@ def test_manifest_entity_descriptors_use_only_exact_source_bound_ref_joins() -> 
         "descriptor_evidence": [],
         "absence_is_not_evidence": True,
     }
-
     focused_messages = life_development_novel_origin_messages(
         context=context,
         manifest=manifest,
@@ -6313,8 +5860,6 @@ def test_manifest_entity_descriptors_use_only_exact_source_bound_ref_joins() -> 
     }
     assert "item" not in exact_pointer
     assert focused_messages[-1]["content"].count("林遥") == 1
-
-
 def test_novel_origin_packet_keeps_source_bound_truth_but_ignores_budget_noise() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
@@ -6375,7 +5920,6 @@ def test_novel_origin_packet_keeps_source_bound_truth_but_ignores_budget_noise()
             },
         },
     }
-
     first = life_development_novel_origin_messages(
         context=context,
         manifest=manifest,
@@ -6400,7 +5944,6 @@ def test_novel_origin_packet_keeps_source_bound_truth_but_ignores_budget_noise()
         manifest=manifest,
         draft=draft,
     )
-
     assert first == same_evidence
     assert first != different_evidence
     request = json.loads(first[-1]["content"])
@@ -6428,9 +5971,6 @@ def test_novel_origin_packet_keeps_source_bound_truth_but_ignores_budget_noise()
         in first[0]["content"]
     )
     assert len(first[-1]["content"].encode("utf-8")) < 25_000
-
-    # Context Capsule, not this transport adapter, owns the item budget.  The
-    # last source-bound fact must not disappear behind a second 8-item cap.
     many_facts = json.loads(json.dumps(context))
     many_facts["slices"]["relevant_facts"]["items"] = [
         {
@@ -6468,7 +6008,6 @@ def test_novel_origin_packet_keeps_source_bound_truth_but_ignores_budget_noise()
         manifest=manifest,
         draft=draft,
     )
-
     mismatched_source_item = json.loads(json.dumps(context))
     mismatched_source_item["slices"]["relevant_facts"]["items"][0]["value_hash"] = "0" * 64
     with pytest.raises(ValueError, match="value_hash does not bind its value"):
@@ -6503,7 +6042,6 @@ def test_novel_origin_packet_keeps_source_bound_truth_but_ignores_budget_noise()
             manifest=manifest,
             draft=draft,
         )
-
     baseline_context = {
         "slices": {
             "recent_dialogue": {
@@ -6533,8 +6071,6 @@ def test_novel_origin_packet_keeps_source_bound_truth_but_ignores_budget_noise()
     assert "value_hash" not in baseline_item
     assert "source_hash" not in baseline_item
     assert baseline_item["authority_scope"] == ("capsule_bound_reviewer_baseline_only")
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("corrective", "expected_code", "has_second_output"),
@@ -6564,13 +6100,11 @@ async def test_failed_correction_retains_both_exact_attempts_without_world_effec
             outputs=(AssertionError("failed World Author must not reach Character"),),
         ),
     )
-
     result = await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:failed-correction",
         correlation_id="correlation:life-development",
     )
-
     assert result.status == "technical_failure"
     assert result.reason_code == "life_development.world_author_unavailable"
     audits = [
@@ -6587,8 +6121,6 @@ async def test_failed_correction_retains_both_exact_attempts_without_world_effec
     assert ledger.project().plans == ()
     assert ledger.project().world_occurrences == ()
     assert ledger.project().proposal_audits == ()
-
-
 @pytest.mark.asyncio
 async def test_oversized_invalid_diagnostics_are_audited_without_interrupting_the_run(
     caplog: pytest.LogCaptureFixture,
@@ -6612,13 +6144,11 @@ async def test_oversized_invalid_diagnostics_are_audited_without_interrupting_th
         ),
     )
     caplog.set_level(logging.WARNING)
-
     result = await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:oversized-failed-correction",
         correlation_id="correlation:life-development",
     )
-
     assert result.status == "technical_failure"
     assert result.reason_code == "life_development.world_author_unavailable"
     audits = tuple(
@@ -6647,8 +6177,6 @@ async def test_oversized_invalid_diagnostics_are_audited_without_interrupting_th
     assert "PRIVATE-CORRECTIVE" not in caplog.text
     assert ledger.project().plans == ()
     assert ledger.project().world_occurrences == ()
-
-
 @pytest.mark.asyncio
 async def test_model_diagnostics_above_the_absolute_cap_keep_hash_and_size_only(
     caplog: pytest.LogCaptureFixture,
@@ -6672,13 +6200,11 @@ async def test_model_diagnostics_above_the_absolute_cap_keep_hash_and_size_only(
         ),
     )
     caplog.set_level(logging.WARNING)
-
     result = await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:over-cap-failed-correction",
         correlation_id="correlation:life-development",
     )
-
     assert result.status == "technical_failure"
     audits = tuple(
         RecordedModelResultAudit.model_validate_json(item.audit_json)
@@ -6699,8 +6225,6 @@ async def test_model_diagnostics_above_the_absolute_cap_keep_hash_and_size_only(
     assert "PRIVATE-OVER-CAP-CORRECTIVE" not in caplog.text
     assert ledger.project().plans == ()
     assert ledger.project().world_occurrences == ()
-
-
 @pytest.mark.asyncio
 async def test_diagnostic_sidecar_failure_is_audited_without_interrupting_the_run(
     caplog: pytest.LogCaptureFixture,
@@ -6710,7 +6234,6 @@ async def test_diagnostic_sidecar_failure_is_audited_without_interrupting_the_ru
             if record.content_kind == "raw_model_result":
                 raise OSError("PRIVATE-STORAGE-DETAIL")
             super().put_if_absent(record)
-
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
     store = _UnavailableDiagnosticStore()
@@ -6728,13 +6251,11 @@ async def test_diagnostic_sidecar_failure_is_audited_without_interrupting_the_ru
         store=store,
     )
     caplog.set_level(logging.WARNING)
-
     result = await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:diagnostic-store-unavailable",
         correlation_id="correlation:life-development",
     )
-
     assert result.status == "technical_failure"
     audits = tuple(
         RecordedModelResultAudit.model_validate_json(item.audit_json)
@@ -6753,8 +6274,6 @@ async def test_diagnostic_sidecar_failure_is_audited_without_interrupting_the_ru
     assert "PRIVATE-STORAGE-DETAIL" not in caplog.text
     assert ledger.project().plans == ()
     assert ledger.project().world_occurrences == ()
-
-
 @pytest.mark.asyncio
 async def test_terminal_world_author_failure_replays_without_recalling_the_model() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
@@ -6772,7 +6291,6 @@ async def test_terminal_world_author_failure_replays_without_recalling_the_model
             outputs=(AssertionError("failed World Author must not reach Character"),),
         ),
     )
-
     first = await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:terminal-failure-first",
@@ -6793,13 +6311,11 @@ async def test_terminal_world_author_failure_replays_without_recalling_the_model
         ),
         store=store,
     )
-
     recovered = await restarted.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:terminal-failure-recovered",
         correlation_id="correlation:life-development",
     )
-
     assert first.status == recovered.status == "technical_failure"
     assert (
         first.reason_code == recovered.reason_code == ("life_development.world_author_unavailable")
@@ -6808,8 +6324,6 @@ async def test_terminal_world_author_failure_replays_without_recalling_the_model
     assert tuple(item.event_ref for item in ledger.project().model_result_audits) == (audit_refs)
     assert ledger.project().plans == ()
     assert ledger.project().world_occurrences == ()
-
-
 @pytest.mark.asyncio
 async def test_character_interior_technical_failure_retries_without_recalling_world_author() -> (
     None
@@ -6839,7 +6353,6 @@ async def test_character_interior_technical_failure_retries_without_recalling_wo
         ),
         location_capability=capability,
     )
-
     first = await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:terminal-character-first",
@@ -6861,13 +6374,11 @@ async def test_character_interior_technical_failure_retries_without_recalling_wo
         store=store,
         location_capability=capability,
     )
-
     recovered = await restarted.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:terminal-character-recovered",
         correlation_id="correlation:life-development",
     )
-
     assert first.status == recovered.status == "technical_failure"
     assert (
         first.reason_code
@@ -6880,8 +6391,6 @@ async def test_character_interior_technical_failure_retries_without_recalling_wo
     assert len(ledger.project().model_result_audits) == 3
     assert ledger.project().plans == ()
     assert ledger.project().world_occurrences == ()
-
-
 @pytest.mark.asyncio
 async def test_new_clock_after_terminal_failure_starts_a_new_model_attempt_chain() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
@@ -6923,13 +6432,11 @@ async def test_new_clock_after_terminal_failure_starts_a_new_model_attempt_chain
         ),
         store=store,
     )
-
     retry = await retry_runtime.advance_once(
         wake_event_ref=retry_wake.event_id,
         trace_id="trace:terminal-failure-retry-clock",
         correlation_id="correlation:life-development",
     )
-
     assert first.status == retry.status == "technical_failure"
     assert retry_model.calls == 2
     assert len(ledger.project().model_result_audits) == 4
@@ -6939,8 +6446,6 @@ async def test_new_clock_after_terminal_failure_starts_a_new_model_attempt_chain
     }
     assert ledger.project().plans == ()
     assert ledger.project().world_occurrences == ()
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "failure",
@@ -6970,13 +6475,11 @@ async def test_provider_failure_is_technical_and_writes_no_world_effect(
         world_author=world_author,
         character_interior=character_model,
     )
-
     result = await runtime.advance_once(
         wake_event_ref=wake.event_id,
         trace_id="trace:provider-failure",
         correlation_id="correlation:life-development",
     )
-
     assert result.status == "technical_failure"
     assert result.reason_code == "life_development.world_author_unavailable"
     assert ledger.project().plans == ()
@@ -7008,8 +6511,6 @@ async def test_provider_failure_is_technical_and_writes_no_world_effect(
         for item in ledger.project().committed_world_event_refs
         if item.event_type == "ProposalRecorded"
     ] == []
-
-
 @pytest.mark.asyncio
 async def test_programming_error_is_not_disguised_as_provider_failure() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
@@ -7026,19 +6527,15 @@ async def test_programming_error_is_not_disguised_as_provider_failure() -> None:
             outputs=(),
         ),
     )
-
     with pytest.raises(RuntimeError, match="adapter invariant broke"):
         await runtime.advance_once(
             wake_event_ref=wake.event_id,
             trace_id="trace:programming-error",
             correlation_id="correlation:life-development",
         )
-
     assert ledger.project().model_result_audits == ()
     assert ledger.project().plans == ()
     assert ledger.project().world_occurrences == ()
-
-
 @pytest.mark.asyncio
 async def test_character_programming_error_also_propagates() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
@@ -7069,21 +6566,16 @@ async def test_character_programming_error_also_propagates() -> None:
             outputs=(RuntimeError("character adapter invariant broke"),),
         ),
     )
-
     with pytest.raises(RuntimeError, match="character adapter invariant broke"):
         await runtime.advance_once(
             wake_event_ref=wake.event_id,
             trace_id="trace:character-programming-error",
             correlation_id="correlation:life-development",
         )
-
     assert len(ledger.project().model_result_audits) == 3
     assert ledger.project().plans == ()
     assert ledger.project().world_occurrences == ()
-
-
 def test_focused_review_transports_complete_premise_and_binds_its_identity() -> None:
-    """The existing paid critic must see prose omitted from claim summaries."""
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
     manifest = _manifest(wake, pinned_cursor=_projection_cursor(ledger))
@@ -7109,11 +6601,8 @@ def test_focused_review_transports_complete_premise_and_binds_its_identity() -> 
     assert life_development_review_packet_identity(messages) != (
         life_development_review_packet_identity(changed_messages)
     )
-
-
 @pytest.mark.asyncio
 async def test_focused_premise_rejection_stops_before_character_and_is_reused() -> None:
-    """A supplied semantic verdict rejects; the test does not simulate model judgement."""
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
     value = _novel_book_exchange_draft(wake=wake)
@@ -7152,8 +6641,6 @@ async def test_focused_premise_rejection_stops_before_character_and_is_reused() 
     assert character.consider_calls == character.calls == 0
     assert not ledger.project().plans
     assert not ledger.project().world_occurrences
-
-
 @pytest.mark.parametrize(
     "fragment",
     ["她现在非常紧张", "她在摊位前翻到一本有前任主人批注的旧诗集。"],
@@ -7176,8 +6663,6 @@ def test_focused_premise_finding_must_copy_premise_not_outcome(fragment: str) ->
             ),
             draft=draft,
         )
-
-
 @pytest.mark.asyncio
 async def test_bad_premise_coordinate_gets_only_existing_wire_correction() -> None:
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
@@ -7221,10 +6706,7 @@ async def test_bad_premise_coordinate_gets_only_existing_wire_correction() -> No
     }
     assert not ledger.project().plans
     assert not ledger.project().world_occurrences
-
-
 def test_existing_supported_origin_review_retains_its_canonical_payload() -> None:
-    """Activating the old empty slot must not change accepted review hashes."""
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
     draft = parse_world_author_draft(
@@ -7246,27 +6728,21 @@ def test_existing_supported_origin_review_retains_its_canonical_payload() -> Non
         raw=json.dumps(old_payload), draft=draft
     )
     assert parsed.model_dump(mode="json") == old_payload
-
-
 @pytest.mark.asyncio
 async def test_provider_result_format_error_gets_corrective_retry() -> None:
     from companion_daemon.llm import ProviderResultFormatError
-
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
-
     class FlakyAuthor:
         model = "fixture:flaky-format-author"
         calls = 0
         messages: list = []
-
         async def complete(self, messages, **kwargs):
             self.messages.append(messages)
             self.calls += 1
             if self.calls == 1:
                 raise ProviderResultFormatError(raw_result="not-json", detail="invalid JSON carrier")
             return json.dumps({"decision": "no_op"})
-
     author = FlakyAuthor()
     character = _SequenceModel(model="character-idle", outputs=())
     runtime, _store = _runtime(
@@ -7285,12 +6761,9 @@ async def test_provider_result_format_error_gets_corrective_retry() -> None:
     correction = json.loads(author.messages[1][-1]["content"])
     assert correction["validation_failure"]["code"] == "invalid_json"
     assert correction["repair_coordinates"][0]["rule"] == "bounded_json_object_transport"
-
-
 def test_stale_biographical_coordinate_identity_and_event_details_expose_repair_coordinates() -> None:
     from companion_daemon.world_v2.life_development_draft import LifeDevelopmentDraftError
     from companion_daemon.world_v2 import life_development_runtime as life_runtime_module
-
     ledger = WorldLedger.in_memory(world_id=WORLD_ID)
     wake = _seed_clock(ledger)
     manifest = _manifest(wake, pinned_cursor=_projection_cursor(ledger))
@@ -7298,7 +6771,6 @@ def test_stale_biographical_coordinate_identity_and_event_details_expose_repair_
         manifest=manifest,
         owner_actor_ref=OWNER,
     )
-
     stale_err = LifeDevelopmentDraftError(
         "stale_biographical_coordinate_identity",
         "must reuse existing ref",
@@ -7313,7 +6785,6 @@ def test_stale_biographical_coordinate_identity_and_event_details_expose_repair_
     )
     assert stale_repairs[0]["rule"] == "reuse_existing_biographical_coordinate_ref"
     assert stale_repairs[0]["expected_coordinate_refs"] == ["biography:study"]
-
     detail_err = LifeDevelopmentDraftError(
         "event_details_invalid",
         "bad step",
@@ -7328,7 +6799,6 @@ def test_stale_biographical_coordinate_identity_and_event_details_expose_repair_
     )
     assert detail_repairs[0]["rule"] == "event_detail_external_environment_only"
     assert detail_repairs[0]["world_environment_claim_ids"] == ["local:claim:env"]
-
     nested_too_short = LifeDevelopmentDraftError(
         "invalid_shape",
         "bad prefix len",

@@ -1,18 +1,14 @@
 """Derive private Plans from the exact audited day-open role decision.
-
 Neither the bridge nor the accepting runtime authors an intention. The bridge
 is inert; acceptance and replay re-prove its complete original role/model,
 capability, Clock and local-day bindings before permitting ActivityPlanned.
 """
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 from datetime import timedelta
 from functools import lru_cache
 import json
 from zoneinfo import ZoneInfo
-
 from .day_open_life_intent_contract import (
     DAY_OPEN_CHOICE_CONTRACT,
     AGENDA_CHOICE_CONTRACT,
@@ -35,31 +31,22 @@ from .life_events import ActivityPlannedPayload
 from .projection_lookup import lookup_first
 from .role_life_intent_reader import RoleLifeIntentActivityReader
 from .schemas import DueWindow, EvidenceRef, PlanStateProjection, ProjectionCursor, WorldEvent
-
 SOURCE = "world-v2:day-open-life-intent"
 PLAN_PREFIX = "plan:day-open-life-intent:"
 EVENT_PREFIX = "event:day-open-life-intent:"
 PURPOSE = "activity_lifecycle_choice"
-
-
 class DayOpenLifeIntentError(ValueError):
     def __init__(self, code: str):
         self.code = "day_open_life_intent." + code
         super().__init__(self.code)
-
-
 def day_open_life_plan_id(*, world_id: str, actor_ref: str, day_key: str, completion_source=None, reconsideration_ref=None) -> str:
-    """One effect per daily opening or completion, independent of retry Clock."""
     if reconsideration_ref is not None:
         return PLAN_PREFIX + digest([world_id, actor_ref, reconsideration_ref])
     if completion_source is not None:
         return PLAN_PREFIX + digest([world_id, actor_ref, "activity-completed", completion_source.event_ref])
     return PLAN_PREFIX + digest([world_id, actor_ref, day_key])
-
-
 def _role_material(result, capability_payload, *, world_id):
     from .character_interior.contracts import InnerDecision
-
     result = InnerDecision.model_validate_json(result.model_dump_json())
     capability = DayOpenActivityCapability.model_validate_json(canonical_json(capability_payload))
     supplied = capability.self_directed_intent
@@ -86,7 +73,6 @@ def _role_material(result, capability_payload, *, world_id):
         raise DayOpenLifeIntentError("role_capability_binding_invalid")
     payload = decision.get("payload")
     from .day_open_life_intent_contract import RECONSIDER_CHOICE_CONTRACT, DayOpenReconsiderChoice
-
     management = capability.contract.endswith(".9")
     continuity = capability.contract.endswith(".8")
     agenda = capability.contract.endswith((".6", ".7", ".8", ".9"))
@@ -129,14 +115,10 @@ def _role_material(result, capability_payload, *, world_id):
         raise DayOpenLifeIntentError("explicit_intent_missing")
     intent = LifeIntentDraft.model_validate_json(canonical_json(payload["life_intent"]))
     return result, capability, (intent,)
-
-
 def materialize_day_open_proposal(result, capability_payload, *, world_id: str):
-    """Return only the exact derived proposal; no_op has no domain proposal."""
     from .proposal_envelope import (
         CanonicalTypedPayload, DecisionProposal, ProposalEvidenceRef, TypedChange,
     )
-
     result, capability, intents = _role_material(result, capability_payload, world_id=world_id)
     if intents is None:
         return None
@@ -191,13 +173,10 @@ def materialize_day_open_proposal(result, capability_payload, *, world_id: str):
         behavior_tendency="self_directed_intent", stance="role_authored",
         display_strategy="withhold", timing_choice="silent",
     )
-
-
 @lru_cache(maxsize=1024)
 def _parsed_day_open_proposal(world_id: str, owner_actor_ref: str, proposal_json: str, proposal_hash: str):
     from .character_interior.contracts import InnerDecision
     from .proposal_envelope import DecisionProposal, validate_proposal_envelope
-
     proposal = validate_proposal_envelope(json.loads(proposal_json))
     if not isinstance(proposal, DecisionProposal) or any((
         proposal.schema_registry_version not in {DAY_OPEN_LIFE_INTENT_REGISTRY_VERSION, DAY_OPEN_LIFE_AGENDA_REGISTRY_VERSION},
@@ -217,8 +196,6 @@ def _parsed_day_open_proposal(world_id: str, owner_actor_ref: str, proposal_json
     if proposal != materialize_day_open_proposal(result, capability_payload, world_id=world_id):
         raise DayOpenLifeIntentError("derived_proposal_mismatch")
     return proposal, change, agenda, payload, result, capability, intents
-
-
 @lru_cache(maxsize=1024)
 def _verified_day_open_audit_pair(
     world_id: str,
@@ -232,7 +209,6 @@ def _verified_day_open_audit_pair(
     from .character_interior.audit import recorded_character_interior_lineage
     from .character_interior.run_result import CausalOpportunityRuntime
     from .proposal_audit_schemas import RecordedModelResultAudit
-
     proposal, change, agenda, payload, result, capability, intents = _parsed_day_open_proposal(
         world_id, owner_actor_ref, proposal_json, proposal_hash
     )
@@ -269,10 +245,7 @@ def _verified_day_open_audit_pair(
         ):
             raise DayOpenLifeIntentError("audit_event_hash_invalid")
     return proposal, change, agenda, payload, result, capability, intents
-
-
 def _derive_day_open_life_plans(*, state, world_id: str, proposal_id: str, owner_actor_ref: str):
-    """The same original proof is checked by live acceptance and reducer replay."""
     audit = lookup_first(state.proposal_audits, "proposal_id", proposal_id)
     if audit is None:
         raise DayOpenLifeIntentError("proposal_missing")
@@ -303,7 +276,6 @@ def _derive_day_open_life_plans(*, state, world_id: str, proposal_id: str, owner
     completion = supplied.completion_source
     if completion is not None:
         from .activity_continuation_source import validate_completion_source
-
         validate_completion_source(
             state, completion, actor_ref=owner_actor_ref, cursor_revision=result.cursor.world_revision,
         )
@@ -340,8 +312,6 @@ def _derive_day_open_life_plans(*, state, world_id: str, proposal_id: str, owner
         model,
         selected,
     )
-
-
 @lru_cache(maxsize=1024)
 def _built_day_open_life_plans(world_id: str, owner_actor_ref: str, audit, model, selected):
     proposal, change, agenda, payload, result, capability, intents = _parsed_day_open_proposal(
@@ -382,8 +352,6 @@ def _built_day_open_life_plans(world_id: str, owner_actor_ref: str, audit, model
     ) for item in proposal.evidence_refs)
     plans = []
     for index, intent in enumerate(intents):
-        # Item zero retains the daily effect identity, including across legacy
-        # upgrades. Further items are bound to that identity and their ordinal.
         plan_id = change.target_id if index == 0 else PLAN_PREFIX + digest([change.target_id, index])
         suffix = plan_id.removeprefix(PLAN_PREFIX)
         item_origin = origin.model_copy(update={"agenda_index": index}) if agenda else origin
@@ -404,8 +372,6 @@ def _built_day_open_life_plans(world_id: str, owner_actor_ref: str, audit, model
             ),
         ), intent))
     return tuple(plans)
-
-
 def derive_day_open_life_plan(*, state, world_id: str, proposal_id: str,
                              owner_actor_ref: str, plan_id: str | None = None):
     plans = _derive_day_open_life_plans(
@@ -417,8 +383,6 @@ def derive_day_open_life_plan(*, state, world_id: str, proposal_id: str,
     if len(matches) != 1:
         raise DayOpenLifeIntentError("agenda_item_missing")
     return matches[0]
-
-
 def validate_day_open_life_plan_event(*, state, event: WorldEvent, payload: ActivityPlannedPayload):
     if not (
         event.source == SOURCE or event.event_id.startswith(EVENT_PREFIX)
@@ -438,26 +402,19 @@ def validate_day_open_life_plan_event(*, state, event: WorldEvent, payload: Acti
         event.causation_id != origin.proposal_event_ref,
     )):
         raise DayOpenLifeIntentError("plan_authority_mismatch")
-
-
 @dataclass(frozen=True)
 class DayOpenLifePlanMaterial:
     character_intention: str
     origin: DayOpenLifeIntentOrigin
-
-
 class DayOpenLifeIntentRuntime:
     def __init__(self, *, ledger, owner_actor_ref: str):
         if not owner_actor_ref:
             raise ValueError("day-open life intent needs an owner")
         self.ledger = ledger
         self._owner = owner_actor_ref
-
     def accept(self, *, world_id: str, audit_cursor: ProjectionCursor, proposal_id: str):
         if world_id != self.ledger.world_id:
             raise DayOpenLifeIntentError("world_mismatch")
-        # The original paid audit may have been durably recorded at a later
-        # Clock. Read its actual commit prefix, without changing its evaluated pin.
         pinned = self.ledger.project_at(audit_cursor)
         plans = _derive_day_open_life_plans(
             state=pinned, world_id=world_id, proposal_id=proposal_id, owner_actor_ref=self._owner,
@@ -514,10 +471,8 @@ class DayOpenLifeIntentRuntime:
                 ledger_sequence=projection.ledger_sequence,
             ), commit_id="commit:day-open-life-intent:" + suffix,
         )
-
     def _validate_original_catalog(self, state, origin):
         from .life_ecology_activity import ActivityOpeningCatalog
-
         audit = next(x for x in state.proposal_audits if x.proposal_id == origin.proposal_id)
         change = json.loads(audit.proposal_json)["proposed_changes"][0]
         declared = json.loads(json.loads(change["payload"]["canonical_json"])["capability_payload_json"])
@@ -527,16 +482,11 @@ class DayOpenLifeIntentRuntime:
         ).openings_for(projection=original, wake_event_ref=origin.source_event_ref)
         permitted = {"no_openings"}
         if origin.contract in {"day-open-life-intent-origin.3", "day-open-life-intent-origin.4"} and origin.reconsideration_ref is not None:
-            # The current capability permits future planning alongside an
-            # existing activity. It grants no start/pause/complete effect.
             permitted.add("openings_available")
         if origin.contract == "day-open-life-intent-origin.5":
-            # This version is an intent-only grant, not an execution catalog.
-            # Its exact original clock/catalog/model bindings still apply.
             permitted.update({"openings_available", "blocked_by_missing_capability"})
         if catalog.status not in permitted or catalog.catalog_hash != declared["catalog_hash"]:
             raise DayOpenLifeIntentError("original_catalog_invalid")
-
     def read_for_plan(self, *, plan_id: str):
         if not plan_id.startswith(PLAN_PREFIX):
             return None
@@ -553,8 +503,6 @@ class DayOpenLifeIntentRuntime:
             proposal_id=payload.day_open_intent_origin.proposal_id, owner_actor_ref=self._owner, plan_id=plan_id,
         )
         return DayOpenLifePlanMaterial(intent.intention, payload.day_open_intent_origin)
-
-
 class _DayOpenLifeIntentReader(RoleLifeIntentActivityReader):
     def __init__(self, *, ledger):
         super().__init__(
@@ -562,18 +510,12 @@ class _DayOpenLifeIntentReader(RoleLifeIntentActivityReader):
             origin_field="day_open_intent_origin", derive=derive_day_open_life_plan,
             validate=validate_day_open_life_plan_event,
         )
-
-
 class DayOpenLifeIntentPlannedReader(_DayOpenLifeIntentReader):
     def read_planned_plan(self, **kwargs):
         return self._read(**kwargs, status="planned")
-
-
 class DayOpenLifeIntentActiveReader(_DayOpenLifeIntentReader):
     def read_active_plan(self, **kwargs):
         return self._read(**kwargs, status="active")
-
-
 class DayOpenLifeIntentCompletedReader(_DayOpenLifeIntentReader):
     def read_completed_plan(self, **kwargs):
         return self._read(**kwargs, status="completed")

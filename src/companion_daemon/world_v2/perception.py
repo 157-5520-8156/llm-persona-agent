@@ -1,20 +1,9 @@
-"""Source-bound vision/transcription request and immutable result authority.
-
-Perception is deliberately not a generic tool alias.  The accepted request
-names the media class and privacy class that may leave the world, while the
-provider result stays an opaque descriptor until a separate deliberation lane
-chooses what (if anything) to do with it.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
 from typing import Literal
-
 from pydantic import Field
-
 from .event_identity import domain_idempotency_key
 from .schema_core import FrozenModel
 from .schemas import (
@@ -29,18 +18,12 @@ from .schemas import (
     WorldEvent,
 )
 from .perception_authorization import require_perception_authorization
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 def perception_result_trigger_id(*, world_id: str, result_id: str) -> str:
     return "trigger:perception-result:" + _digest({"world_id": world_id, "result_id": result_id})
-
-
 class PerceptionProposal(FrozenModel):
     proposal_id: str = Field(min_length=1)
     source_event_ref: str = Field(min_length=1)
@@ -53,11 +36,9 @@ class PerceptionProposal(FrozenModel):
     budget_account_id: str = Field(min_length=1)
     budget_limit: int = Field(ge=0)
     authorization: PerceptionAuthorizationBinding
-
     @property
     def target(self) -> Literal["perception:vision", "perception:transcription"]:
         return f"perception:{self.analysis_kind}"  # type: ignore[return-value]
-
     @property
     def request_id(self) -> str:
         return "perception-request:" + _digest(
@@ -68,26 +49,16 @@ class PerceptionProposal(FrozenModel):
                 "input_hash": self.input_hash,
             }
         )
-
     @property
     def action_id(self) -> str:
         return "action:perception:" + _digest({"request": self.request_id})
-
-
 class PerceptionRequestAcceptedPayload(FrozenModel):
     request: PerceptionRequestProjection
-
-
 class PerceptionResultAcceptedPayload(FrozenModel):
     result: PerceptionResultProjection
-
-
 class PerceptionAcceptanceRuntime:
-    """Atomically accept exactly one audited perception request and its budget."""
-
     def __init__(self, *, ledger) -> None:
         self._ledger = ledger
-
     def accept(
         self,
         *,
@@ -187,8 +158,6 @@ class PerceptionAcceptanceRuntime:
             expected_deliberation_revision=projection.deliberation_revision,
             commit_id="commit:perception-accept:" + _digest({"request": request.request_id}),
         )
-
-
 def accepted_perception_result_events(
     *,
     world_id: str,
@@ -230,8 +199,6 @@ def accepted_perception_result_events(
         ),
         ("TriggerProcessOpened", "result-trigger", {"process": process.model_dump(mode="json")}),
     )
-
-
 __all__ = [
     "PerceptionAcceptanceRuntime",
     "PerceptionProposal",

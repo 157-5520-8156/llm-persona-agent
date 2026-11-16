@@ -1,26 +1,10 @@
-"""Durably consume role-owned requests to consider an available media candidate.
-
-The accepted expression is the only source of the request.  This runtime does
-not infer intent from text.  It opens a restart-safe ``TriggerProcess`` after a
-reply Action is provider accepted and delegates the bounded candidate choice
-to the existing CharacterInterior media conductor.  When the accepted role
-proposal carries exact attended life evidence, an optional supplier may
-compile one source-closed candidate before selection.  When the role chose
-``consider_available_candidate`` without naming a source and the pool is
-empty, the same supplier may starvation-fill from eligible settled life
-evidence; it never guesses a scene or treats the counterpart's request as
-visual proof.
-"""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 import asyncio
 import hashlib
 import json
 from typing import Literal, Protocol
-
 from .errors import ConcurrencyConflict
 from .event_identity import domain_idempotency_key
 from .media_preview_conductor import MediaPreviewConductor, MediaPreviewConductorResult
@@ -28,8 +12,6 @@ from .minimal_reply_events import ExpressionPlanAcceptedPayload
 from .proposal_envelope import DecisionProposal, validate_proposal_envelope
 from .schema_core import FrozenModel
 from .schemas import ClaimLease, ProjectionCursor, TriggerProcess, WorldEvent
-
-
 _OWNER_ID = "worker:media-request"
 _LEASE_SECONDS = 30
 _TERMINAL_MEDIA_EVENTS = frozenset(
@@ -40,8 +22,6 @@ _TERMINAL_MEDIA_EVENTS = frozenset(
         "PhotoCandidateUnrenderable",
     }
 )
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(
@@ -52,8 +32,6 @@ def _digest(value: object) -> str:
             separators=(",", ":"),
         ).encode("utf-8")
     ).hexdigest()
-
-
 def media_request_trigger_id(
     *, world_id: str, source_event_ref: str, source_event_payload_hash: str
 ) -> str:
@@ -65,12 +43,9 @@ def media_request_trigger_id(
             "source_event_payload_hash": source_event_payload_hash,
         }
     )
-
-
 class _Ledger(Protocol):
     world_id: str
     blocks_event_loop: bool
-
     def project(self): ...  # type: ignore[no-untyped-def]
     def lookup_event_commit(self, event_id: str): ...  # type: ignore[no-untyped-def]
     def commit_at_cursor(
@@ -83,8 +58,6 @@ class _Ledger(Protocol):
     def recent_events_by_type(
         self, *, event_types: frozenset[str], since: datetime, limit: int
     ) -> tuple[WorldEvent, ...]: ...
-
-
 class _CandidateSupplier(Protocol):
     def request_once(
         self,
@@ -93,24 +66,16 @@ class _CandidateSupplier(Protocol):
         trace_id: str,
         correlation_id: str,
     ) -> object: ...
-
-
 @dataclass(frozen=True, slots=True)
 class _AcceptedMediaRequest:
     event: WorldEvent
     source_refs: tuple[str, ...]
-
-
 class MediaRequestAdvanceResult(FrozenModel):
     handled: bool
     status: Literal["idle", "owned", "completed", "blocked"]
     preview: MediaPreviewConductorResult | None = None
     reason_code: str | None = None
-
-
 class MediaRequestRuntime:
-    """Claim and settle each accepted media wake at most once across restart."""
-
     def __init__(
         self,
         *,
@@ -127,10 +92,7 @@ class MediaRequestRuntime:
         self._owner_id = owner_id
         self._lock = asyncio.Lock()
         self._owned_attempt_ids: set[str] = set()
-
     async def request_for_actions(self, action_ids: tuple[str, ...]) -> bool:
-        """Resolve only the accepted request bound to these visible Actions."""
-
         if not action_ids:
             return False
         projection = await self._project()
@@ -152,7 +114,6 @@ class MediaRequestRuntime:
             if await self._accepted_request(plan, projection=projection) is not None:
                 return True
         return False
-
     async def advance_once(
         self, *, logical_time: datetime, trace_id: str, correlation_id: str
     ) -> MediaRequestAdvanceResult:
@@ -171,7 +132,6 @@ class MediaRequestRuntime:
                         reason_code="media_request.open_cursor_stale",
                     )
                 projection = await self._project()
-
             claimed = await self._claim_or_resume(
                 process=process,
                 projection=projection,
@@ -183,7 +143,6 @@ class MediaRequestRuntime:
                     status="owned",
                     reason_code="media_request.claim_owned_elsewhere",
                 )
-
             request_correlation = "correlation:media-request:" + claimed.trigger_id
             recovered = await self._recovered_terminal(
                 process=claimed,
@@ -202,7 +161,6 @@ class MediaRequestRuntime:
                     status="completed" if completed else "blocked",
                     reason_code=(recovered if completed else "media_request.complete_cursor_stale"),
                 )
-
             accepted_request = await self._accepted_request_for_process(
                 process=claimed,
                 projection=await self._project(),
@@ -224,7 +182,6 @@ class MediaRequestRuntime:
                     await asyncio.to_thread(supply, **supply_kwargs)
                 else:
                     supply(**supply_kwargs)
-
             current_projection = await self._project()
             current_logical_time = current_projection.logical_time or logical_time
             preview = await self._conductor.advance_once(
@@ -284,12 +241,10 @@ class MediaRequestRuntime:
                 preview=preview,
                 reason_code=(outcome if completed else "media_request.complete_cursor_stale"),
             )
-
     async def _project(self):  # type: ignore[no-untyped-def]
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._ledger.project)
         return self._ledger.project()
-
     def _next_process(self, projection) -> TriggerProcess | None:  # type: ignore[no-untyped-def]
         active = tuple(
             item
@@ -297,7 +252,6 @@ class MediaRequestRuntime:
             if item.process_kind == "media_request" and item.state != "terminal"
         )
         return sorted(active, key=lambda item: item.trigger_id)[0] if active else None
-
     async def _next_request_source(self, projection) -> WorldEvent | None:  # type: ignore[no-untyped-def]
         existing = {item.trigger_id for item in projection.trigger_processes}
         completed = set(projection.completed_trigger_ids)
@@ -321,7 +275,6 @@ class MediaRequestRuntime:
             if trigger_id not in existing and trigger_id not in completed:
                 return request.event
         return None
-
     async def _accepted_request(
         self, plan, *, projection
     ) -> _AcceptedMediaRequest | None:  # type: ignore[no-untyped-def]
@@ -350,9 +303,6 @@ class MediaRequestRuntime:
             if item.proposal_id == plan.proposal_id
         )
         if not audits:
-            # Historical accepted plans predate the source-carrying request
-            # bridge. They may still consume an already-open candidate, but
-            # cannot authorize compilation of a new one.
             return _AcceptedMediaRequest(event=event, source_refs=())
         if len(audits) != 1:
             return None
@@ -385,7 +335,6 @@ class MediaRequestRuntime:
             event=event,
             source_refs=tuple(media_refs),
         )
-
     async def _accepted_request_for_process(
         self, *, process: TriggerProcess, projection
     ) -> _AcceptedMediaRequest | None:  # type: ignore[no-untyped-def]
@@ -402,7 +351,6 @@ class MediaRequestRuntime:
         if plan is None:
             return None
         return await self._accepted_request(plan, projection=projection)
-
     async def _open(self, *, source: WorldEvent, projection) -> TriggerProcess | None:  # type: ignore[no-untyped-def]
         trigger_id = media_request_trigger_id(
             world_id=self._ledger.world_id,
@@ -431,7 +379,6 @@ class MediaRequestRuntime:
         except ConcurrencyConflict:
             return None
         return process
-
     async def _claim_or_resume(
         self, *, process: TriggerProcess, projection, logical_time: datetime
     ) -> TriggerProcess | None:  # type: ignore[no-untyped-def]
@@ -480,7 +427,6 @@ class MediaRequestRuntime:
             return None
         self._owned_attempt_ids.add(attempt_id)
         return claimed
-
     async def _recovered_terminal(
         self, *, process: TriggerProcess, correlation_id: str
     ) -> str | None:
@@ -527,7 +473,6 @@ class MediaRequestRuntime:
             if payload.get("outcome") == "declined":
                 return "media-request:role_no_op"
         return None
-
     @staticmethod
     def _terminal_outcome(preview: MediaPreviewConductorResult) -> str | None:
         if preview.status == "planned":
@@ -540,7 +485,6 @@ class MediaRequestRuntime:
                 "role_no_op" if "declin" in reason else "no_candidate"
             )
         return None
-
     async def _complete(
         self,
         *,
@@ -583,7 +527,6 @@ class MediaRequestRuntime:
             return False
         self._owned_attempt_ids.discard(current.claim_lease.attempt_id)
         return True
-
     async def _commit(self, events: tuple[WorldEvent, ...], *, projection, label: str):  # type: ignore[no-untyped-def]
         cursor = ProjectionCursor(
             world_revision=projection.world_revision,
@@ -602,7 +545,6 @@ class MediaRequestRuntime:
             expected_cursor=cursor,
             commit_id="commit:media-request:" + _digest(label),
         )
-
     def _event(
         self,
         *,
@@ -634,8 +576,6 @@ class MediaRequestRuntime:
             or "media-request:" + _digest([event_type, stable_id]),
             payload=payload,
         )
-
-
 __all__ = [
     "MediaRequestAdvanceResult",
     "MediaRequestRuntime",

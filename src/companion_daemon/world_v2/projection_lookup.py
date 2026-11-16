@@ -1,14 +1,9 @@
-"""Address immutable projected rows without caching any authority decision."""
-
 from collections import OrderedDict
 from contextlib import contextmanager
 from contextvars import ContextVar
 from threading import RLock
 from operator import attrgetter
-
 from .schema_core import FrozenModel
-
-
 _INDEXES = OrderedDict()
 _LOCK = RLock()
 _MAX_INDEXES = 64
@@ -18,8 +13,6 @@ _RETAINED_ROWS = 0
 _BUILD_AFTER_LOOKUPS = 4
 _BLOCK_SIZE = 1024
 _REPLAY_INDEXES = ContextVar("projection_replay_indexes", default=None)
-
-
 class _ChunkedIndex:
     __slots__ = (
         "attribute",
@@ -31,7 +24,6 @@ class _ChunkedIndex:
         "tail_last",
         "tail_groups",
     )
-
     def __init__(
         self,
         attribute: str,
@@ -51,23 +43,18 @@ class _ChunkedIndex:
         self.tail_first = tail_first
         self.tail_last = tail_last
         self.tail_groups = tail_groups
-
     def get_first(self, value):
         row = self.sealed_first.get(value)
         return row if row is not None else self.tail_first.get(value)
-
     def get_last(self, value):
         row = self.tail_last.get(value)
         return row if row is not None else self.sealed_last.get(value)
-
     def get_all(self, value) -> tuple:
         head = self.sealed_groups.get(value, ()) if self.sealed_groups is not None else ()
         tail = self.tail_groups.get(value, ()) if self.tail_groups is not None else ()
         if head and tail:
             return head + tail
         return head or tail
-
-
 def _extract_pairs(rows, attribute: str):
     pairs = []
     path = attribute.split(".")
@@ -113,8 +100,6 @@ def _extract_pairs(rows, attribute: str):
             return False
         pairs.append((key, row))
     return pairs
-
-
 def _group_map_from_pairs(pairs) -> dict:
     groups: dict = {}
     for key, row in pairs:
@@ -129,8 +114,6 @@ def _group_map_from_pairs(pairs) -> dict:
         if type(val) is list:
             groups[key] = tuple(val)
     return groups
-
-
 def _maps_from_pairs(pairs, *, include_groups: bool = False) -> tuple[dict, dict, dict | None]:
     first: dict = {}
     last: dict = {}
@@ -154,8 +137,6 @@ def _maps_from_pairs(pairs, *, include_groups: bool = False) -> tuple[dict, dict
         if type(val) is list:
             groups[key] = tuple(val)
     return first, last, groups
-
-
 def _build_or_extend_chunked(
     rows: tuple, attribute: str, *, force_full: bool, need_groups: bool = False
 ):
@@ -225,8 +206,6 @@ def _build_or_extend_chunked(
     sf, sl, sg = _maps_from_pairs(sealed_pairs, include_groups=need_groups)
     tf, tl, tg = _maps_from_pairs(tail_pairs, include_groups=need_groups)
     return _ChunkedIndex(attribute, sealed_len, sf, sl, sg, tf, tl, tg)
-
-
 def _acquire_chunked_index(
     rows: tuple,
     attribute: str,
@@ -262,18 +241,13 @@ def _acquire_chunked_index(
             _, evicted = _INDEXES.popitem(last=False)
             _RETAINED_ROWS -= len(evicted[0])
     return index
-
-
 @contextmanager
 def replay_lookup_indexes():
-    """Temporary indexes for tuples constructed by this one replay only."""
     token = _REPLAY_INDEXES.set({})
     try:
         yield
     finally:
         _REPLAY_INDEXES.reset(token)
-
-
 def _group_lists_from_pairs(pairs) -> dict:
     groups: dict = {}
     for key, row in pairs:
@@ -283,8 +257,6 @@ def _group_lists_from_pairs(pairs) -> dict:
         else:
             bucket.append(row)
     return groups
-
-
 def _scoped_index(indexes, key, rows):
     entry = indexes.get(key)
     if entry is None:
@@ -321,23 +293,13 @@ def _scoped_index(indexes, key, rows):
         entry = (*entry[:5], position, groups)
         indexes[key] = entry
     return entry
-
-
 def append_indexed(rows, item, attribute: str | tuple[str, ...]):
-    """Construct the exact append, retaining first-match addresses in replay.
-
-    No prefix is guessed from length/cursor. This function creates the new tuple
-    itself; only that exact tuple may read its index. Old/changed snapshots use
-    their own lookup path. The scope releases all auxiliary memory on exit.
-    """
     appended = (*rows, item)
     indexes = _REPLAY_INDEXES.get()
     if indexes is not None and type(rows) is tuple:
         attrs = (attribute,) if isinstance(attribute, str) else attribute
         for attr in attrs:
             key = (type(item), attr)
-            # Legacy Acceptance validation trial-reduces and discards an append.
-            # Retain exactly one reversible delta, never a chain of old snapshots.
             prior = _scoped_index(indexes, key, rows)
             index = prior[1] if prior is not None else _build_index(rows, attr)
             last = prior[2] if prior is not None else _build_index(tuple(reversed(rows)), attr)
@@ -360,10 +322,7 @@ def append_indexed(rows, item, attribute: str | tuple[str, ...]):
                 groups = False
             indexes[key] = (appended, index, last, rows, delta, True, groups)
     return appended
-
-
 def lookup_last(rows, attribute, value, *, predicate=None, build_immediately: bool = False):
-    """Preserve last-row semantics of existing authority dictionaries."""
     global _RETAINED_ROWS
     get_key = attrgetter(attribute)
     if predicate is not None:
@@ -382,7 +341,6 @@ def lookup_last(rows, attribute, value, *, predicate=None, build_immediately: bo
         )
     def scan():
         return next((row for row in reversed(rows) if get_key(row) == value), None)
-
     replay = _REPLAY_INDEXES.get()
     scoped = _scoped_index(replay, (type(rows[0]), attribute), rows) if replay is not None and type(rows) is tuple and rows else None
     if scoped is not None and scoped[2] is not False:
@@ -423,8 +381,6 @@ def lookup_last(rows, attribute, value, *, predicate=None, build_immediately: bo
         return index.get(value)
     except TypeError:
         return scan()
-
-
 def _build_index(rows, attribute):
     index = {}
     path = attribute.split(".")
@@ -470,22 +426,12 @@ def _build_index(rows, attribute):
             return False
         index.setdefault(key, row)
     return index
-
-
 def lookup_first(rows, attribute: str, value, *, predicate=None, build_immediately: bool = False):
-    """Equivalent to the first matching row in this exact current collection.
-
-    Strongly retaining the tuple prevents object-id reuse. Different snapshots
-    or collections never share an index, even if their cursors are equal.
-    Mutable collections/rows and non-scalar keys use the ordinary scan. The
-    caller must still verify the returned row's current provenance and access.
-    """
     global _RETAINED_ROWS
     get_key = attrgetter(attribute)
     def scan():
         return next((row for row in rows if get_key(row) == value
                      and (predicate is None or predicate(row))), None)
-
     replay = _REPLAY_INDEXES.get()
     scoped = _scoped_index(replay, (type(rows[0]), attribute), rows) if replay is not None and type(rows) is tuple and rows else None
     if scoped is not None and scoped[1] is not False:
@@ -494,7 +440,6 @@ def lookup_first(rows, attribute: str, value, *, predicate=None, build_immediate
         except TypeError:
             return scan()
         return row if row is None or predicate is None or predicate(row) else scan()
-
     if type(rows) is not tuple or not 8 <= len(rows) <= _MAX_INDEX_ROWS:
         return scan()
     if len(rows) >= _BLOCK_SIZE:
@@ -517,8 +462,6 @@ def lookup_first(rows, attribute: str, value, *, predicate=None, build_immediate
             uses = cached[2] + 1
         else:
             index, uses = None, 1
-        # Single-use commit projections should not pay for a whole-history
-        # index. Build only when this same collection is repeatedly addressed.
         if index is None and uses >= _BUILD_AFTER_LOOKUPS:
             index = _build_index(rows, attribute)
         if cached is None or cached[0] is not rows:
@@ -527,8 +470,6 @@ def lookup_first(rows, attribute: str, value, *, predicate=None, build_immediate
         while len(_INDEXES) > _MAX_INDEXES or _RETAINED_ROWS > _MAX_RETAINED_ROWS:
             _, evicted = _INDEXES.popitem(last=False)
             _RETAINED_ROWS -= len(evicted[0])
-    # Never hold the cache mutex while executing a caller's predicate or a
-    # mutable-row fallback scan. Index dictionaries are immutable after build.
     if index is None or index is False:
         return scan()
     try:
@@ -537,18 +478,11 @@ def lookup_first(rows, attribute: str, value, *, predicate=None, build_immediate
         return scan()
     if row is None or predicate is None or predicate(row):
         return row
-    # A further current-state predicate is never cached. Preserve the old
-    # first-match semantics even for a collection with duplicate addresses.
     return scan()
-
-
 def lookup_all(rows, attribute: str, value) -> tuple:
-    """Return all matching rows in exact collection order without authority caching."""
     get_key = attrgetter(attribute)
-
     def scan() -> tuple:
         return tuple(row for row in rows if get_key(row) == value)
-
     replay = _REPLAY_INDEXES.get()
     if replay is not None and type(rows) is tuple and rows:
         key = (type(rows[0]), attribute)
@@ -564,7 +498,6 @@ def lookup_all(rows, attribute: str, value) -> tuple:
                     return tuple(groups.get(value, ()))
                 except TypeError:
                     return scan()
-
     if type(rows) is not tuple or not _BLOCK_SIZE <= len(rows) <= _MAX_INDEX_ROWS:
         return scan()
     chunked = _acquire_chunked_index(

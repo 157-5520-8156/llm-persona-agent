@@ -1,17 +1,7 @@
-"""Materialize typed role output into source-bound interaction-act mutations.
-
-This module contains no dialogue classifier.  It only checks that exact text
-spans selected by the role occur unambiguously in verified source bytes, then
-binds the structured output to those source coordinates.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime
 from typing import Literal
-
 from pydantic import Field, model_validator
-
 from .interaction_act_identity import (
     interaction_act_conversation_ref,
     interaction_act_id,
@@ -33,8 +23,6 @@ from .interaction_act_schemas import (
     InteractionActTransitionProjection,
 )
 from .schema_core import FrozenModel
-
-
 class ObservedInteractionActSource(FrozenModel):
     world_id: str = Field(min_length=1)
     conversation_ref: str = Field(min_length=1)
@@ -43,7 +31,6 @@ class ObservedInteractionActSource(FrozenModel):
     source_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     source_actor_ref: str = Field(min_length=1)
     source_text: str = Field(min_length=1, max_length=12_000, exclude=True)
-
     def as_source_ref(self) -> InteractionActSourceRef:
         return InteractionActSourceRef(
             authority_kind="observed_message",
@@ -52,11 +39,7 @@ class ObservedInteractionActSource(FrozenModel):
             source_payload_hash=self.source_payload_hash,
             source_actor_ref=self.source_actor_ref,
         )
-
-
 class DeliveredExpressionInteractionActSource(FrozenModel):
-    """A companion expression joined to its exact delivered receipt."""
-
     world_id: str = Field(min_length=1)
     conversation_ref: str = Field(min_length=1)
     source_event_ref: str = Field(min_length=1)
@@ -82,7 +65,6 @@ class DeliveredExpressionInteractionActSource(FrozenModel):
     receipt_world_revision: int = Field(ge=1)
     receipt_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     receipt_status: Literal["delivered"]
-
     @model_validator(mode="after")
     def receipt_is_exact_delivered_proof(self) -> DeliveredExpressionInteractionActSource:
         if self.receipt_status != "delivered":
@@ -97,7 +79,6 @@ class DeliveredExpressionInteractionActSource(FrozenModel):
         ):
             raise ValueError("interaction act stored payload proof must be its source")
         return self
-
     def as_source_ref(self) -> InteractionActSourceRef:
         return InteractionActSourceRef(
             authority_kind="delivered_expression",
@@ -132,13 +113,9 @@ class DeliveredExpressionInteractionActSource(FrozenModel):
                 receipt_status="delivered",
             ),
         )
-
-
 InteractionActMaterializationSource = (
     ObservedInteractionActSource | DeliveredExpressionInteractionActSource
 )
-
-
 def interaction_act_context_items(
     current: tuple[InteractionActProjection, ...],
     *,
@@ -147,8 +124,6 @@ def interaction_act_context_items(
     participant_ref: str,
     limit: int = 8,
 ) -> tuple[InteractionActContextItem, ...]:
-    """Return recent exact coordinates without deriving a semantic outcome."""
-
     if not conversation_ref or not participant_ref or limit <= 0:
         raise ValueError("interaction act context query is incomplete")
     matches = sorted(
@@ -253,8 +228,6 @@ def interaction_act_context_items(
             )
         )
     return tuple(result)
-
-
 def _object_descriptor(
     *, authored: InteractionActRoleOutput, source: InteractionActMaterializationSource
 ) -> InteractionActObjectDescriptor | None:
@@ -278,8 +251,6 @@ def _object_descriptor(
         ),
         object_label=authored.object_label,
     )
-
-
 def materialize_interaction_act_mutation(
     *,
     authored: InteractionActRoleOutput,
@@ -287,8 +258,6 @@ def materialize_interaction_act_mutation(
     current: tuple[InteractionActProjection, ...],
     logical_time: datetime,
 ) -> InteractionActMutation:
-    """Bind one already-authored semantic choice to exact source authority."""
-
     normalized_source_text = normalize_interaction_act_source_text(source.source_text)
     if (
         interaction_act_overlapping_occurrence_count(
@@ -355,8 +324,6 @@ def materialize_interaction_act_mutation(
         source_text_span=authored.source_text_span,
         role_output_hash=role_output_hash,
     )
-
-
 def _materialize_existing_transition(
     *,
     authored: InteractionActRoleOutput,
@@ -446,8 +413,6 @@ def _materialize_existing_transition(
         source_text_span=authored.source_text_span,
         role_output_hash=role_output_hash,
     )
-
-
 __all__ = [
     "DeliveredExpressionInteractionActSource",
     "InteractionActRoleOutput",

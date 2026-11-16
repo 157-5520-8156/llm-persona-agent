@@ -1,6 +1,4 @@
-"""Persistent sampled post-dispatch observation; never a World writer or gate."""
 from __future__ import annotations
-
 import asyncio
 import contextvars
 import hashlib
@@ -10,13 +8,9 @@ from pathlib import Path
 import sqlite3
 import time
 from datetime import datetime, UTC
-
 from .ordinary_text_observation import EVIDENCE, canonical, eligible_text
 from .shared_string_view import pack_shared_strings
-
 _LOG = logging.getLogger(__name__)
-
-
 class TextShadowObserver:
     def __init__(self, *, database, world_id, model, sample_every=10, daily_limit=12,
                  timeout_seconds=30):
@@ -40,7 +34,6 @@ class TextShadowObserver:
         self._task = None
         self._closed = False
         self.offer_errors = 0
-
     def offer(self, *, proposal, evidence):
         if self._closed or evidence.get('contract') != EVIDENCE or not eligible_text(proposal):
             return
@@ -54,10 +47,7 @@ class TextShadowObserver:
         ))
         self._connection.commit()
         if self._task is None or self._task.done():
-            # Do not inherit the foreground author's budget, invocation ID or
-            # deadline context into a later observational provider call.
             self._task = asyncio.create_task(self._run(), context=contextvars.Context(), name='text-shadow-observer')
-
     def _submitted(self, plan_id, count):
         with sqlite3.connect(self.database.as_uri() + '?mode=ro', uri=True) as source:
             actions = source.execute('''SELECT json_extract(json_extract(event_json,'$.payload_json'),'$.action.action_id')
@@ -73,7 +63,6 @@ class TextShadowObserver:
                 AND json_extract(json_extract(event_json,'$.payload_json'),'$.action_id') IN ({placeholders})''',
                 (self.world_id, *sorted(ids))).fetchall()
             return {row[0] for row in delivered} == ids
-
     async def observe_once(self):
         if self._closed:
             return False
@@ -89,8 +78,6 @@ class TextShadowObserver:
             beats = json.loads(beats_json)
             if not await asyncio.to_thread(self._submitted, plan_id, len(beats)):
                 continue
-            # One process wins observation admission; restart cannot pretend
-            # an interrupted external call never happened and blindly repeat it.
             if not self._claim(identity, today):
                 continue
             try:
@@ -107,7 +94,6 @@ class TextShadowObserver:
             self._connection.commit()
             return True
         return False
-
     def _claim(self, identity, today):
         self._connection.execute('BEGIN IMMEDIATE')
         try:
@@ -127,19 +113,14 @@ class TextShadowObserver:
         except BaseException:
             self._connection.rollback()
             raise
-
     async def _evaluate(self, evidence, beats):
         from companion_daemon.llm import model_call_scope, model_turn_scope
         from .recall_audit import RecallAuditTrace
         from .visible_source_runtime import requirement_table
         from .visible_recall_sources import supplement_recalled_sources
-
         table, _ = supplement_recalled_sources(table=requirement_table(evidence['requirement_json']),
             audits=tuple(RecallAuditTrace.model_validate_json(canonical(x)) for x in evidence['recall_audits']),
             author_request_json=evidence['author_request_json'])
-        # Intern repeated source bytes, never select sources or shorten prose.
-        # The saved evidence remains the original full table and author pin;
-        # the codec independently proves exact reconstruction on every call.
         source_view = pack_shared_strings(table.as_dict()['source_materials'])
         schema = {'type':'object','properties':{
             'severity':{'type':'string','enum':['none','minor','major','uncertain']},
@@ -168,7 +149,6 @@ class TextShadowObserver:
             raise ValueError('invalid observational verdict')
         return {**value, 'evaluation_policy': 'ordinary-chinese-material-factuality.2',
                 'source_presentation': 'shared-string-view.1'}
-
     async def _run(self):
         while not self._closed:
             await asyncio.sleep(5)
@@ -178,7 +158,6 @@ class TextShadowObserver:
                 raise
             except Exception:
                 _LOG.exception('text shadow observation failed; foreground unaffected')
-
     def health_snapshot(self):
         with sqlite3.connect(self.path, timeout=0.05) as conn:
             counts = dict(conn.execute('SELECT state,count(*) FROM text_observations WHERE world_id=? GROUP BY state', (self.world_id,)))
@@ -190,7 +169,6 @@ class TextShadowObserver:
                 'counts':counts,'offer_errors':self.offer_errors,'semantic_gate':False,
                 'observed_severities':severities,
                 'observation_trigger':'provider_ack_or_delivery_not_read_receipt'}
-
     async def aclose(self):
         self._closed = True
         if self._task is not None:

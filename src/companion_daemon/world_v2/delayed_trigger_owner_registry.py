@@ -1,14 +1,5 @@
-"""Traceable runtime names used to check delayed-trigger declarations.
-
-These references prove that declared callables, model contracts and Pydantic
-fields exist.  They do not prove reachability through a public host and are not
-production qualification evidence.  This module contains no execution code.
-"""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
-
 from .action_pump import ActionPump
 from .activity_lifecycle_worker import ActivityLifecycleWorker
 from .chat_life_intent_contract import ChatLifeIntentFailure
@@ -66,15 +57,11 @@ from .schemas import (
 )
 from .silence_appraisal_trigger import SilenceOpportunity
 from .character_interior import structured_role as _structured_role
-
-
 def _public_seam(owner: type, method: str) -> str:
     surface = getattr(owner, method, None)
     if method.startswith("_") or not callable(surface):
         raise RuntimeError(f"delayed trigger declared seam is not public: {owner}.{method}")
     return f"{owner.__name__}.{method}"
-
-
 PUBLIC_QUALIFICATION_SEAMS = frozenset(
     {
         _public_seam(QQC2CHost, "inbound_text"),
@@ -84,7 +71,6 @@ PUBLIC_QUALIFICATION_SEAMS = frozenset(
         _public_seam(WorldV2PlatformHost, "receipt"),
     }
 )
-
 _INBOUND_CLOCK_SEAMS = (
     _public_seam(QQC2CHost, "inbound_text"),
     _public_seam(QQC2CHost, "inbound_fragment"),
@@ -103,14 +89,10 @@ _CLOCK_RECEIPT_SEAMS = (
     *_CLOCK_SEAMS,
     _public_seam(WorldV2PlatformHost, "receipt"),
 )
-
-
 def _field(model: type, name: str) -> str:
     if name not in model.model_fields:
         raise RuntimeError(f"delayed trigger owner registry references {model.__name__}.{name}")
     return f"{model.__name__}.{name}"
-
-
 INSTALLED_PROJECTION_DUE_FIELDS = frozenset(
     {
         _field(Action, "not_before"),
@@ -137,7 +119,6 @@ INSTALLED_PROJECTION_DUE_FIELDS = frozenset(
         _field(MediaOpportunity, "expires_at"),
     }
 )
-
 INSTALLED_DELAYED_ACTION_KINDS = frozenset(
     {
         *production_expression_action_kinds(),
@@ -145,29 +126,20 @@ INSTALLED_DELAYED_ACTION_KINDS = frozenset(
         MEDIA_DELIVERY_ACTION_KIND,
     }
 )
-
-
 def _installed_contract(purpose: str) -> tuple[str, str]:
-    """Resolve the actual installed StructuredRole purpose registry."""
-
     matches = tuple(
         item for item in _structured_role._BUILTIN_CONTRACTS if item.purpose == purpose
     )
     if len(matches) != 1:
         raise RuntimeError(f"delayed trigger owner has no unique role contract for {purpose}")
     return purpose, matches[0].payload_contract
-
-
 def life_ecology_clock_wake_kinds() -> frozenset[str]:
-    """Expose registered clock ownership without importing a domain into QQ."""
     return frozenset(
         owner.mechanism_id
         for owner in DELAYED_TRIGGER_OWNERS
         if owner.runtime_owner is LifeEcologyRuntime.advance_once
         and owner.trigger_mode == "clock_due"
     )
-
-
 @dataclass(frozen=True, slots=True)
 class DelayedTriggerOwner:
     mechanism_id: str
@@ -181,12 +153,10 @@ class DelayedTriggerOwner:
     action_owner_bindings: tuple[tuple[str, object], ...] = ()
     model_contract: tuple[str, str] | None = None
     retry_policy: tuple[str, tuple[int, ...]] | None = None
-
     @property
     def runtime_owners(self) -> tuple[object, ...]:
         primary = () if self.runtime_owner is None else (self.runtime_owner,)
         return (*primary, *self.supporting_runtime_owners)
-
     @property
     def action_kind_owners(self) -> tuple[tuple[str, object], ...]:
         if self.action_owner_bindings:
@@ -194,15 +164,11 @@ class DelayedTriggerOwner:
         if self.runtime_owner is None:
             return ()
         return tuple((kind, self.runtime_owner) for kind in self.action_kinds)
-
-
 _PROACTIVE_CONTRACT = _installed_contract("proactive_contact")
 _TECHNICAL_RETRY = (
     TECHNICAL_RETRY_POLICY_VERSION,
     TECHNICAL_RETRY_BACKOFF_SECONDS,
 )
-
-
 DELAYED_TRIGGER_OWNERS: tuple[DelayedTriggerOwner, ...] = (
     *(
         DelayedTriggerOwner(
@@ -465,8 +431,6 @@ DELAYED_TRIGGER_OWNERS: tuple[DelayedTriggerOwner, ...] = (
         action_kinds=(MEDIA_DELIVERY_ACTION_KIND,),
     ),
 )
-
-
 __all__ = [
     "DELAYED_TRIGGER_OWNERS",
     "INSTALLED_DELAYED_ACTION_KINDS",

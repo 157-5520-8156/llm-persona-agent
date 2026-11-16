@@ -1,64 +1,26 @@
-"""Freshness of a delayed (``timing_choice=later``) expression before dispatch.
-
-She may write a message now and ask the host to send it later.  That decision
-is frozen into an Action ``kind=followup`` with ``not_before``.  The host must
-not then fire the frozen payload after the world has moved: she spoke from
-another plan, he spoke, or the conversational sitting after the due instant
-has closed.  The host does not judge whether two texts "repeat".  It refuses
-to auto-send the frozen payload and offers her one more consider.
-
-This is the same disease as ``media_conversation_window``: a decision made in
-one sitting must not execute unchanged in a later one.  Media measures thirty
-minutes from *selection*.  Text sits in a faster conversation clock, so this
-module measures TTL from *due* (``not_before``), not from write.  Her chosen
-delay is honoured; the sitting clock starts when the message becomes due.
-
-TTL follows ``conversation_cadence.DEFAULT_RHYTHM_PROFILE`` exit bands, the
-same heat table wake-truth already uses for short hope wakes:
-
-- hot (exit 120s): back-and-forth; a minute-old later is a different beat.
-- warm (exit 720s): recent conversation; twelve minutes after due is a new
-  chapter of the same sitting.
-- cold (1800s): no live exchange; thirty minutes after due matches the media
-  send window so an overnight later still has a same-morning chance.
-
-Cadence ``now`` beats stay ``kind=reply`` even when they carry a 0.35–7s
-``not_before``.  This module never treats those as later followups, so 2/3/4
-consecutive bubbles are not stalled by sibling dispatch.
-"""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 import hashlib
 import json
 from typing import Literal
 from zoneinfo import ZoneInfo
-
 from companion_daemon.conversation_cadence import (
     DEFAULT_RHYTHM_PROFILE,
     derive_conversation_cadence,
 )
-
-
 LaterStaleReason = Literal["companion_spoke", "counterpart_spoke", "ttl_elapsed"]
-
 LATER_FOLLOWUP_STATES = frozenset(
     {"authorized", "scheduled", "claimed", "dispatch_started"}
 )
 _VISIBLE_SPEECH_STATES = frozenset({"provider_accepted", "delivered"})
 _VISIBLE_SPEECH_KINDS = frozenset({"reply", "proactive_message", "followup"})
 _CONTACT_SKIP_STATES = frozenset({"failed", "cancelled", "expired"})
-
-# Seconds after due.  Hot/warm copy rhythm *exit* so a sitting that is still
-# classified that heat may still send; cold uses the media 30-minute band.
 LATER_TTL_SECONDS = {
     "hot": int(DEFAULT_RHYTHM_PROFILE.hot_exit_seconds),
     "warm": int(DEFAULT_RHYTHM_PROFILE.warm_exit_seconds),
     "cold": 1_800,
 }
-
 LATER_REFRESH_CONSIDERATION_PREFIX = (
     "consideration:social-initiative:later-refresh:"
 )
@@ -67,13 +29,8 @@ LATER_REFRESH_OPPORTUNITY_CONTEXT = (
     "since she wrote it. Timing evidence only; she still decides whether "
     "to send it, change it, or stay silent."
 )
-
-
 def later_refresh_opportunity_context(projection: object | None = None) -> str:
-    """Context for a stale later followup refresh consider."""
-
     from .media_conversation_window import media_cross_lane_timing_clause
-
     base = LATER_REFRESH_OPPORTUNITY_CONTEXT
     if projection is None:
         return base
@@ -81,15 +38,10 @@ def later_refresh_opportunity_context(projection: object | None = None) -> str:
     if not clause:
         return base
     return f"{base} {clause}"[:512]
-
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 _HASH = 64
-
-
 @dataclass(frozen=True, slots=True)
 class QueuedLaterExpressionFact:
-    """Source-closed fact that a later followup is still waiting to send."""
-
     action_id: str
     plan_id: str
     beat_id: str
@@ -101,26 +53,16 @@ class QueuedLaterExpressionFact:
     authority_event_ref: str
     authority_world_revision: int
     authority_payload_hash: str
-
-
 def is_later_followup(action: object) -> bool:
-    """True for a deferred text Action, never a cadence ``now`` reply."""
-
     return (
         getattr(action, "kind", None) == "followup"
         and getattr(action, "not_before", None) is not None
         and getattr(action, "expression_plan_id", None) is not None
         and getattr(action, "expression_beat_id", None) is not None
     )
-
-
 def later_ttl_seconds(heat: str) -> int:
     return LATER_TTL_SECONDS.get(heat, LATER_TTL_SECONDS["cold"])
-
-
 def later_refresh_consideration_id(action_id: str) -> str:
-    """Return one effect-once consideration identity for a stale later Action."""
-
     return LATER_REFRESH_CONSIDERATION_PREFIX + hashlib.sha256(
         json.dumps(
             {"action_id": action_id},
@@ -128,8 +70,6 @@ def later_refresh_consideration_id(action_id: str) -> str:
             separators=(",", ":"),
         ).encode()
     ).hexdigest()
-
-
 def later_refresh_process(projection: object, *, action_id: str):
     actions = getattr(projection, "actions", ()) or ()
     target = next(
@@ -158,13 +98,9 @@ def later_refresh_process(projection: object, *, action_id: str):
         ):
             return process
     return None
-
-
 def later_refresh_is_terminal(projection: object, action_id: str) -> bool:
     process = later_refresh_process(projection, action_id=action_id)
     return process is not None and getattr(process, "state", None) == "terminal"
-
-
 def later_refresh_action_id_matching(projection: object, consideration_id: str) -> str | None:
     if not isinstance(consideration_id, str) or not consideration_id.startswith(
         LATER_REFRESH_CONSIDERATION_PREFIX
@@ -175,11 +111,7 @@ def later_refresh_action_id_matching(projection: object, consideration_id: str) 
         if isinstance(action_id, str) and later_refresh_consideration_id(action_id) == consideration_id:
             return action_id
     return None
-
-
 def conversation_heat_at(projection: object, logical_time: datetime) -> str:
-    """Classify sitting heat at dispatch from in/out lines up to ``logical_time``."""
-
     recent: list[dict[str, str]] = []
     for ref in getattr(projection, "committed_world_event_refs", ()) or ():
         if getattr(ref, "event_type", None) != "ObservationRecorded":
@@ -221,8 +153,6 @@ def conversation_heat_at(projection: object, logical_time: datetime) -> str:
         observed_at=logical_time,
         previous_heat=previous_heat,
     ).heat
-
-
 def counterpart_spoke_after(projection: object, *, written_at: datetime) -> bool:
     return any(
         getattr(ref, "event_type", None) == "ObservationRecorded"
@@ -230,17 +160,9 @@ def counterpart_spoke_after(projection: object, *, written_at: datetime) -> bool
         and ref.logical_time > written_at
         for ref in getattr(projection, "committed_world_event_refs", ()) or ()
     )
-
-
 def companion_spoke_after(
     projection: object, *, written_at: datetime, plan_id: str | None
 ) -> bool:
-    """True when a *different* plan became provider-visible after this write.
-
-    Same-plan cadence siblings do not count.  Another queued later does not
-    count until it is actually accepted or delivered.
-    """
-
     for action in getattr(projection, "actions", ()) or ():
         if (
             getattr(action, "kind", None) not in _VISIBLE_SPEECH_KINDS
@@ -254,19 +176,9 @@ def companion_spoke_after(
         if isinstance(at, datetime) and at > written_at:
             return True
     return False
-
-
 def later_stale_reason(
     projection: object, action: object, logical_time: datetime
 ) -> LaterStaleReason | None:
-    """Why a due later followup must not be dispatched as the frozen payload.
-
-    Order is ownership, then world-changed, then sitting TTL: if he spoke,
-    inbound reconsideration owns the beat; if she spoke from another plan,
-    this later is stale; if neither happened, the due sitting may still
-    lapse.
-    """
-
     if not is_later_followup(action):
         return None
     written_at = getattr(action, "logical_time", None)
@@ -283,13 +195,9 @@ def later_stale_reason(
     if logical_time >= not_before + ttl:
         return "ttl_elapsed"
     return None
-
-
 def later_dispatch_allowed(
     projection: object, action: object, logical_time: datetime | None
 ) -> bool:
-    """Fail closed for a later followup whose sitting is no longer current."""
-
     if not is_later_followup(action):
         return True
     if logical_time is None:
@@ -298,16 +206,12 @@ def later_dispatch_allowed(
     if state in _CONTACT_SKIP_STATES:
         return False
     return later_stale_reason(projection, action, logical_time) is None
-
-
 def _beat_for_action(projection: object, action: object):
     beat_id = getattr(action, "expression_beat_id", None)
     for beat in getattr(projection, "expression_beats", ()) or ():
         if getattr(beat, "beat_id", None) == beat_id:
             return beat
     return None
-
-
 def _payload_text(projection: object, *, payload_ref: str | None) -> str | None:
     if not isinstance(payload_ref, str) or not payload_ref:
         return None
@@ -317,8 +221,6 @@ def _payload_text(projection: object, *, payload_ref: str | None) -> str | None:
             if isinstance(text, str) and text.strip():
                 return text
     return None
-
-
 def _authority_for_beat(projection: object, beat: object):
     event_ref = getattr(beat, "event_ref", None)
     if not isinstance(event_ref, str) or not event_ref:
@@ -336,15 +238,7 @@ def _authority_for_beat(projection: object, beat: object):
         ):
             return ref
     return None
-
-
 def iter_queued_later_followups(projection: object) -> tuple[object, ...]:
-    """Authorized later Actions still waiting, including ones not yet due.
-
-    After she has already re-decided (terminal later-refresh), the zombie
-    frozen Action is hidden so it does not keep looking like a live queue.
-    """
-
     items = []
     for action in getattr(projection, "actions", ()) or ():
         if not is_later_followup(action):
@@ -364,13 +258,8 @@ def iter_queued_later_followups(projection: object) -> tuple[object, ...]:
         )
     )
     return tuple(items)
-
-
 def _iter_pending_outbound_actions(projection: object) -> tuple[object, ...]:
-    """Authorized later followups plus unsent beats of partially-sent or gated plans."""
-
     from .expression_reconsideration import expression_beat_is_gated
-
     actions = getattr(projection, "actions", ()) or ()
     partially_visible_plans = {
         getattr(item, "expression_plan_id", None)
@@ -423,13 +312,9 @@ def _iter_pending_outbound_actions(projection: object) -> tuple[object, ...]:
         )
     )
     return tuple(items)
-
-
 def queued_later_facts(
     projection: object, *, logical_time: datetime | None
 ) -> tuple[QueuedLaterExpressionFact, ...]:
-    """Compile queued later followups and unsent sibling beats as facts."""
-
     del logical_time
     facts: list[QueuedLaterExpressionFact] = []
     for action in _iter_pending_outbound_actions(projection):
@@ -477,13 +362,9 @@ def queued_later_facts(
             )
         )
     return tuple(facts)
-
-
 def due_stale_later_actions(
     projection: object, logical_time: datetime
 ) -> tuple[object, ...]:
-    """Later followups that are due, still live, and no longer current."""
-
     found = []
     for action in iter_queued_later_followups(projection):
         not_before = getattr(action, "not_before", None)
@@ -496,15 +377,10 @@ def due_stale_later_actions(
             continue
         found.append(action)
     return tuple(found)
-
-
 def later_refresh_source_binds_head(
     *, projection, event, opportunity
 ) -> bool:
-    """True when this consider still names the due stale later Action."""
-
     from .expression_reconsideration import expression_beat_is_gated
-
     if getattr(event, "event_type", None) != "ExpressionBeatAuthorized":
         return False
     action_id = getattr(opportunity, "source_id", None)
@@ -537,12 +413,6 @@ def later_refresh_source_binds_head(
     if expression_beat_is_gated(projection=projection, plan_id=plan_id, beat_id=beat_id):
         return False
     return later_stale_reason(projection, action, logical_time) is not None
-
-
-def local_clock_hhmm(instant: datetime) -> str:
-    return instant.astimezone(_SHANGHAI).strftime("%H:%M")
-
-
 __all__ = [
     "LATER_FOLLOWUP_STATES",
     "LATER_REFRESH_CONSIDERATION_PREFIX",
@@ -563,6 +433,5 @@ __all__ = [
     "later_refresh_source_binds_head",
     "later_stale_reason",
     "later_ttl_seconds",
-    "local_clock_hhmm",
     "queued_later_facts",
 ]

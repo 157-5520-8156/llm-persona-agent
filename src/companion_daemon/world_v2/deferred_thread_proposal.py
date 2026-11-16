@@ -1,10 +1,6 @@
-"""Compile one model-chosen deferred reply into a typed unfinished Thread proposal."""
-
 from __future__ import annotations
-
 import hashlib
 import json
-
 from .event_identity import domain_idempotency_key
 from .proposal_audit_schemas import ProposalAuditProjection
 from .proposal_envelope import validate_proposal_envelope
@@ -21,24 +17,14 @@ from .schemas import (
     thread_semantic_fingerprint,
 )
 from .thread_events import ThreadChangedPayload, thread_mutation_hash
-
-
 def _canonical(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(_canonical(value).encode()).hexdigest()
-
-
 class DeferredThreadProposalCompiler:
-    """Create a typed proposal, never a Thread, from the shared main audit."""
-
     POLICY_REFS = ("policy:thread-v1",)
-
     def __init__(self, *, ledger) -> None:
         self.ledger = ledger
-
     def record(
         self,
         *,
@@ -193,6 +179,4 @@ class DeferredThreadProposalCompiler:
             deliberation_revision=commit.deliberation_revision,
             ledger_sequence=commit.ledger_sequence,
         )
-
-
 __all__ = ["DeferredThreadProposalCompiler"]

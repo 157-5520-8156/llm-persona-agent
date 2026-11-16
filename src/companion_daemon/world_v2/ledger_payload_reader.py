@@ -1,17 +1,7 @@
-"""Read-only resolver for payloads that were durably authorized by World v2.
-
-The platform executor deliberately has no ledger access.  This adapter is the
-narrow capability it needs: it can resolve one text payload only after tying
-the Action to the immutable minimal-reply acceptance manifest and the stored
-payload projection.  It cannot commit, settle, or create any external Action.
-"""
-
 from __future__ import annotations
-
 import asyncio
 import hashlib
 from typing import Protocol
-
 from .ledger import LedgerPort
 from .expression_payload_store import ImmutableExpressionPayloadStore, expression_payload_hash
 from .platform_action_executor import (
@@ -19,34 +9,18 @@ from .platform_action_executor import (
     ResolvedActionPayload,
 )
 from .schemas import Action, LedgerProjection
-
-
 class _ProjectionReader(Protocol):
     @property
     def world_id(self) -> str: ...
-
     @property
     def blocks_event_loop(self) -> bool: ...
-
     def project(self) -> LedgerProjection: ...
-
-
 class LedgerAuthorizedPayloadReader:
-    """Resolve exactly one accepted text payload from a read-only projection.
-
-    ``LedgerPort`` is accepted only at construction so composition roots can
-    use their existing durable ledger.  The stored value is held as the much
-    narrower projection-reader protocol and this class exposes no write
-    methods.  A missing, ambiguous, or mismatched manifest is a hard failure;
-    a platform adapter must never guess a payload from an Action alone.
-    """
-
     def __init__(
         self, *, ledger: LedgerPort, expression_payload_store: ImmutableExpressionPayloadStore | None = None
     ) -> None:
         self._reader: _ProjectionReader = ledger
         self._expression_payload_store = expression_payload_store
-
     async def resolve(self, action: Action) -> ResolvedActionPayload:
         if action.world_id != self._reader.world_id:
             raise AuthorizedPayloadResolutionError(
@@ -107,11 +81,7 @@ class LedgerAuthorizedPayloadReader:
             content_type=payload.content_type,
             body=payload.text,
         )
-
     def _resolve_generic(self, *, action: Action, projection: LedgerProjection, manifest: object, beat: object) -> ResolvedActionPayload:
-        # Keep this intentionally structural: projection values are frozen
-        # pydantic models, but narrowing through their immutable fields avoids
-        # giving a platform adapter any ledger mutation capability.
         if (
             action.intent_ref != f"{manifest.proposal_id}:{beat.intent_id}"
             or action.payload_ref != beat.payload_ref
@@ -157,27 +127,13 @@ class LedgerAuthorizedPayloadReader:
             )
         return ResolvedActionPayload(payload_ref=record.payload_ref, payload_hash=record.payload_hash,
                                      content_type=record.content_type, body=record.encoded_payload)
-
     async def _project(self) -> LedgerProjection:
         if self._reader.blocks_event_loop:
             return await asyncio.to_thread(self._reader.project)
         return self._reader.project()
-
-
 def _authorization_image(action: Action) -> dict[str, object]:
-    """Return the immutable authority image of an Action.
-
-    ``ActionScheduled``/claim/dispatch/receipt reducers intentionally change
-    lifecycle fields on the live projection.  Those fields must not make a
-    valid, already-authorized payload unreadable.  Every remaining field is
-    compared exactly, so a live action still cannot redirect its target,
-    payload, budget, timing, dependencies or expression lineage.
-    """
-
     value = action.model_dump(mode="json")
     for field in ("state", "claim_lease", "dispatch_pending"):
         value.pop(field, None)
     return value
-
-
 __all__ = ["LedgerAuthorizedPayloadReader"]

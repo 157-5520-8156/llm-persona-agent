@@ -1,17 +1,10 @@
-"""Cycle-free persisted contract for an activity-lifecycle proposal."""
-
 from __future__ import annotations
-
 import hashlib
 import json
 from typing import Literal
-
 from pydantic import Field, model_validator
-
 from .proposal_audit_schemas import ModelResultRecordedPayload
 from .schema_core import EvidenceRef, FrozenModel
-
-
 ActivityLifecycleOperation = Literal["start", "pause", "resume", "complete", "abandon"]
 ActivityLifecycleOpeningKind = Literal[
     "ordinary", "user_influence", "interruption", "change_plan", "repair",
@@ -23,7 +16,6 @@ ActivityLifecycleOpeningCauseKind = Literal[
 ActivityLifecycleEffectEventType = Literal[
     "ActivityStarted", "ActivityPaused", "ActivityResumed", "ActivityCompleted", "ActivityAbandoned"
 ]
-
 EFFECT_BY_ACTIVITY_OPERATION: dict[ActivityLifecycleOperation, ActivityLifecycleEffectEventType] = {
     "start": "ActivityStarted",
     "pause": "ActivityPaused",
@@ -31,12 +23,8 @@ EFFECT_BY_ACTIVITY_OPERATION: dict[ActivityLifecycleOperation, ActivityLifecycle
     "complete": "ActivityCompleted",
     "abandon": "ActivityAbandoned",
 }
-
-
 def _canonical(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
-
-
 def activity_lifecycle_mutation_hash(
     *,
     change_id: str,
@@ -74,8 +62,6 @@ def activity_lifecycle_mutation_hash(
             }
         ).encode("utf-8")
     ).hexdigest()
-
-
 class ActivityLifecycleProposalRecordedPayload(FrozenModel):
     proposal_id: str = Field(min_length=1, max_length=256)
     change_id: str = Field(min_length=1, max_length=256)
@@ -102,7 +88,6 @@ class ActivityLifecycleProposalRecordedPayload(FrozenModel):
     raw_output_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     normalized_output_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     character_interior_model_result: ModelResultRecordedPayload | None = None
-
     @model_validator(mode="after")
     def fields_are_closed(self) -> "ActivityLifecycleProposalRecordedPayload":
         if self.effect_event_type != EFFECT_BY_ACTIVITY_OPERATION[self.operation]:
@@ -146,8 +131,6 @@ class ActivityLifecycleProposalRecordedPayload(FrozenModel):
         if self.cause_kind not in allowed_causes[self.opening_kind]:
             raise ValueError("activity lifecycle opening cause does not match its authority shape")
         return self
-
-
 __all__ = [
     "ActivityLifecycleEffectEventType",
     "ActivityLifecycleOperation",

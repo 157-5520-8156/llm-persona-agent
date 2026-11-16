@@ -1,33 +1,17 @@
-"""Versioned Fact presentation; complete original evidence stays in the pin.
-
-An accepted Fact exposes its exact accepted value and typed qualifications.
-Its enclosing Observation is retained for hash verification, not displayed as
-additional Fact authority. Independently qualified dialogue is untouched.
-"""
-
 from copy import deepcopy
 import hashlib
 import json
-
-
 CONTRACT = "visible-accepted-fact-display.1"
 MARKER = "accepted_fact_display_contract"
 VALUE_POINTER = "/accepted_fact/accepted_value"
-
-
 def _fact_material(material):
     return (material.get("kind") == "pinned_context_item"
             and material.get("lane") == "relevant_facts"
             and material.get("authority") == "accepted_fact_with_observation_source")
-
-
 def _hash(value):
     raw = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
-
-
 def with_fact_value_display(payload: dict) -> dict:
-    """Mark only newly compiled tables; do not rewrite saved preparations."""
     if MARKER in payload or any(MARKER in item["material"] for item in payload["source_materials"]):
         raise ValueError("Fact display requires an unmarked source table")
     result = deepcopy(payload)
@@ -41,8 +25,6 @@ def with_fact_value_display(payload: dict) -> dict:
     result["table_hash"] = _hash(result["source_references"])
     result["materials_hash"] = _hash(result["source_materials"])
     return result
-
-
 def verify_fact_value_display(payload: dict) -> None:
     version = payload.get(MARKER)
     if MARKER in payload and version != CONTRACT:
@@ -52,22 +34,16 @@ def verify_fact_value_display(payload: dict) -> None:
         expected = version is not None and _fact_material(material)
         if (MARKER in material) != expected or (expected and material[MARKER] != CONTRACT):
             raise ValueError("accepted Fact display marker differs from its source table")
-
-
 def fact_display_pointer(material: dict) -> str | None:
     if MARKER not in material:
         return None
     if material[MARKER] != CONTRACT or not _fact_material(material):
         raise ValueError("invalid accepted Fact display source")
     return VALUE_POINTER
-
-
 def display_fact_material(*, material: dict, rows: tuple[dict, ...]) -> dict:
-    """Derive the display from qualified original rows, never from model text."""
     if fact_display_pointer(material) is None:
         return material
     from .visible_fact_value_readings import compile_fact_value_reading
-
     accepted = []
     for row in rows:
         try:

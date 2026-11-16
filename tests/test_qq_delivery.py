@@ -1,13 +1,9 @@
 import json
 from types import SimpleNamespace
-
 import httpx
 import pytest
-
 import companion_daemon.onebot_adapter as onebot_adapter
 from companion_daemon.qq_delivery import QQDelivery
-
-
 def test_receipt_candidate_supports_official_objects_and_onebot_data_envelopes() -> None:
     assert QQDelivery.receipt_candidate(SimpleNamespace(id="official-81")) == (
         "platform:id:official-81"
@@ -15,22 +11,16 @@ def test_receipt_candidate_supports_official_objects_and_onebot_data_envelopes()
     assert QQDelivery.receipt_candidate(
         {"status": "ok", "data": {"message_id": 82}}
     ) == "platform:message_id:82"
-
-
 @pytest.mark.asyncio
 async def test_napcat_delivery_sends_background_text_to_configured_qq(monkeypatch: pytest.MonkeyPatch) -> None:
     requests: list[httpx.Request] = []
-
     async def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
         return httpx.Response(200, json={"status": "ok"})
-
     original_client = httpx.AsyncClient
-
     def fake_client(*args, **kwargs):
         kwargs["transport"] = httpx.MockTransport(handler)
         return original_client(*args, **kwargs)
-
     monkeypatch.setattr(onebot_adapter.httpx, "AsyncClient", fake_client)
     settings = SimpleNamespace(
         qq_adapter="napcat",
@@ -40,36 +30,28 @@ async def test_napcat_delivery_sends_background_text_to_configured_qq(monkeypatc
         qq_bot_app_id=None,
         qq_bot_secret=None,
     )
-
     delivery = QQDelivery(settings)
     assert delivery.proactive_recipient_id() == "2759284998"
     response = await delivery.send_text("2759284998", "隔一会儿想补一句。")
     assert response == {"status": "ok"}
-
     assert requests[0].url.path == "/send_private_msg"
     assert requests[0].headers["Authorization"] == "Bearer token"
     assert json.loads(requests[0].content) == {
         "message": "隔一会儿想补一句。",
         "user_id": 2759284998,
     }
-
-
 @pytest.mark.asyncio
 async def test_napcat_delivery_maps_authorized_expression_tokens_to_exact_endpoints(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     requests: list[httpx.Request] = []
-
     async def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
         return httpx.Response(200, json={"status": "ok", "data": {"message_id": 91}})
-
     original_client = httpx.AsyncClient
-
     def fake_client(*args, **kwargs):
         kwargs["transport"] = httpx.MockTransport(handler)
         return original_client(*args, **kwargs)
-
     monkeypatch.setattr(onebot_adapter.httpx, "AsyncClient", fake_client)
     settings = SimpleNamespace(
         qq_adapter="napcat",
@@ -80,13 +62,11 @@ async def test_napcat_delivery_maps_authorized_expression_tokens_to_exact_endpoi
         qq_bot_secret=None,
     )
     delivery = QQDelivery(settings)
-
     await delivery.send_reaction(
         "2759284998", message_id="incoming-77", reaction_id="like"
     )
     await delivery.send_sticker("2759284998", sticker_id="qq-face:14")
     await delivery.send_typing("2759284998", state="composing")
-
     assert [request.url.path for request in requests] == [
         "/set_msg_emoji_like",
         "/send_private_msg",
@@ -105,24 +85,18 @@ async def test_napcat_delivery_maps_authorized_expression_tokens_to_exact_endpoi
         {"user_id": "2759284998", "event_type": 1},
     ]
     assert all(request.headers["Authorization"] == "Bearer token" for request in requests)
-
-
 @pytest.mark.asyncio
 async def test_generic_onebot_delivery_uses_its_own_endpoint_and_proactive_target(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     requests: list[httpx.Request] = []
-
     async def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
         return httpx.Response(200, json={"status": "ok"})
-
     original_client = httpx.AsyncClient
-
     def fake_client(*args, **kwargs):
         kwargs["transport"] = httpx.MockTransport(handler)
         return original_client(*args, **kwargs)
-
     monkeypatch.setattr(onebot_adapter.httpx, "AsyncClient", fake_client)
     settings = SimpleNamespace(
         qq_adapter="onebot",
@@ -135,18 +109,13 @@ async def test_generic_onebot_delivery_uses_its_own_endpoint_and_proactive_targe
         qq_bot_app_id=None,
         qq_bot_secret=None,
     )
-
     delivery = QQDelivery(settings)
-
     assert delivery.proactive_recipient_id() == "123456789"
     response = await delivery.send_text("123456789", "这句应走通用 OneBot。")
     assert response == {"status": "ok"}
-
     assert str(requests[0].url).startswith("http://127.0.0.1:5700/")
     assert requests[0].headers["Authorization"] == "Bearer onebot-token"
     assert json.loads(requests[0].content)["user_id"] == 123456789
-
-
 @pytest.mark.asyncio
 async def test_bilibili_delivery_never_sends_unsigned_ark_json_when_packet_backend_unavailable(
     monkeypatch: pytest.MonkeyPatch,
@@ -158,7 +127,6 @@ async def test_bilibili_delivery_never_sends_unsigned_ark_json_when_packet_backe
         "https://i2.hdslb.com/bfs/archive/test.jpg",
     )
     requests: list[httpx.Request] = []
-
     async def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
         if request.url.path == "/get_mini_app_ark":
@@ -172,13 +140,10 @@ async def test_bilibili_delivery_never_sends_unsigned_ark_json_when_packet_backe
                 },
             )
         return httpx.Response(200, json={"status": "ok", "retcode": 0, "data": {"message_id": 101}})
-
     original_client = httpx.AsyncClient
-
     def fake_client(*args, **kwargs):
         kwargs["transport"] = httpx.MockTransport(handler)
         return original_client(*args, **kwargs)
-
     monkeypatch.setattr(onebot_adapter.httpx, "AsyncClient", fake_client)
     settings = SimpleNamespace(
         qq_adapter="napcat",
@@ -190,14 +155,11 @@ async def test_bilibili_delivery_never_sends_unsigned_ark_json_when_packet_backe
     )
     delivery = QQDelivery(settings)
     await delivery.send_text("2759284998", "https://www.bilibili.com/video/BV1Zcnd6rEpn")
-
     assert [req.url.path for req in requests] == ["/get_mini_app_ark", "/send_private_msg"]
     assert json.loads(requests[1].content) == {
         "message": "https://www.bilibili.com/video/BV1Zcnd6rEpn",
         "user_id": 2759284998,
     }
-
-
 @pytest.mark.asyncio
 async def test_bilibili_delivery_sends_official_signed_miniapp_ark_when_available(
     monkeypatch: pytest.MonkeyPatch,
@@ -235,7 +197,6 @@ async def test_bilibili_delivery_sends_official_signed_miniapp_ark_when_availabl
         "miniappShareOrigin": 3,
         "miniappOpenRefer": "10002",
     }
-
     async def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
         if request.url.path == "/get_mini_app_ark":
@@ -249,13 +210,10 @@ async def test_bilibili_delivery_sends_official_signed_miniapp_ark_when_availabl
                 },
             )
         return httpx.Response(200, json={"status": "ok", "retcode": 0, "data": {"message_id": 102}})
-
     original_client = httpx.AsyncClient
-
     def fake_client(*args, **kwargs):
         kwargs["transport"] = httpx.MockTransport(handler)
         return original_client(*args, **kwargs)
-
     monkeypatch.setattr(onebot_adapter.httpx, "AsyncClient", fake_client)
     settings = SimpleNamespace(
         qq_adapter="napcat",
@@ -267,7 +225,6 @@ async def test_bilibili_delivery_sends_official_signed_miniapp_ark_when_availabl
     )
     delivery = QQDelivery(settings)
     await delivery.send_text("2759284998", "给你看这个 https://www.bilibili.com/video/BV1GJ411x7h7")
-
     assert [req.url.path for req in requests] == [
         "/get_mini_app_ark",
         "/send_private_msg",
@@ -287,5 +244,3 @@ async def test_bilibili_delivery_sends_official_signed_miniapp_ark_when_availabl
         "message": "给你看这个",
         "user_id": 2759284998,
     }
-
-

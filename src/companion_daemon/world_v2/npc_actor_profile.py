@@ -1,11 +1,6 @@
-"""Minimal source-bound capsule for one NPC actor decision."""
-
 from __future__ import annotations
-
 from .npc_identity_view import NpcIdentityView
 from .npc_civil_time import NpcCivilTime
-
-
 def compile_npc_actor_profile(
     *,
     identity: NpcIdentityView,
@@ -13,8 +8,6 @@ def compile_npc_actor_profile(
     pending_impulse_summary: str | None = None,
     civil_time: NpcCivilTime | None = None,
 ) -> dict[str, object]:
-    """Compile the NPC Actor Profile: one actor, no protagonist interior."""
-
     logical_time_text = (
         logical_time.isoformat()
         if hasattr(logical_time, "isoformat")
@@ -47,6 +40,4 @@ def compile_npc_actor_profile(
         },
         "private_source_refs": list(identity.private_source_refs),
     }
-
-
 __all__ = ["compile_npc_actor_profile"]

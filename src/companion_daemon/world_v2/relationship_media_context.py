@@ -1,42 +1,20 @@
-"""Frozen P3 relationship context for private-media qualification.
-
-This is intentionally a *read-only* domain seam.  It does not open a media
-candidate, select a lane, or authorize generation.  Given a pinned projection
-it can expose the relationship stage for the intended recipient, one
-currently-positive ``VisiblePhysicalStateProjection`` or private-transition
-basis, and an optional character-authored ``DeclaredDisplayV1``.  Conversation
-turns and shared rituals still have no source-bound World v2 authority and
-therefore fail closed here.  Adult consent stays on the ledger grant pair;
-``declared_display`` is only *her* display intent, never a deployment switch.
-Adult private media is eligible from ``close_friend`` upward; that stage is a
-floor.  Intensity remains her live declaration, not a planner matrix.
-"""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 from datetime import datetime
 import hashlib
 import json
 from typing import Literal
-
 from pydantic import Field, model_validator
-
 from .schema_core import FrozenModel, PrivacyClass, canonicalize_json_value
 from .visible_physical_state import visible_physical_state_at
-
-
 RelationshipStageV1 = Literal[
     "stranger", "acquaintance", "friend", "close_friend", "ambiguous", "lover"
 ]
 PrivateExpressionBasisKindV1 = Literal["embodied_state", "private_transition"]
 PrivateExpressionChargeV1 = Literal["subtle", "charged", "veiled"]
 DeclaredMediaIntentV1 = Literal["sexual_suggestive", "explicit_adult"]
-
 _EMBODIED_STATE_POINTER = "/character/visible_physical_state"
 _PRIVATE_TRANSITION_POINTER = "/activity/private_transition"
-
-
 def _canonical_digest(value: object) -> str:
     payload = json.dumps(
         canonicalize_json_value(value),
@@ -46,11 +24,7 @@ def _canonical_digest(value: object) -> str:
         separators=(",", ":"),
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
-
-
 class AudienceContextV1(FrozenModel):
-    """The narrow relationship fact an image planner may eventually receive."""
-
     schema_version: Literal["relationship-media-audience-v1"] = "relationship-media-audience-v1"
     relationship_id: str = Field(min_length=1, max_length=256)
     relationship_revision: int = Field(ge=1)
@@ -59,37 +33,19 @@ class AudienceContextV1(FrozenModel):
     relationship_stage: RelationshipStageV1
     relationship_policy_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     relationship_origin_event_ref: str | None = Field(default=None, min_length=1, max_length=512)
-
     @model_validator(mode="after")
     def recipient_is_not_the_character(self) -> "AudienceContextV1":
         if self.recipient_ref == self.character_ref:
             raise ValueError("relationship media recipient must not equal character subject")
         return self
-
-
 class PrivateTransitionEvidenceV1(FrozenModel):
-    """One recipient-scoped, already-declared private activity transition.
-
-    The resolver receives this typed value from the P3 snapshot compiler or
-    selection derivation; it never accepts a free activity label or text.
-    """
-
     declaration_event_ref: str = Field(min_length=1, max_length=512)
     declaration_event_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     recipient_ref: str = Field(min_length=1, max_length=256)
     activity_id: str = Field(min_length=1, max_length=256)
     activity_kind: str = Field(min_length=1, max_length=128)
     valid_until: datetime
-
-
 class PrivateExpressionBasisV1(FrozenModel):
-    """One source-bound, positive embodied-state basis.
-
-    ``evidence_ref`` is deliberately a fixed pointer instead of a caller
-    supplied path.  This prevents the basis from being reinterpreted as an
-    arbitrary relationship fact before those facts have their own authority.
-    """
-
     schema_version: Literal["private-expression-basis-v1"] = "private-expression-basis-v1"
     basis_id: str = Field(min_length=1, max_length=256)
     basis_revision: int = Field(ge=1)
@@ -105,7 +61,6 @@ class PrivateExpressionBasisV1(FrozenModel):
     source_visibility: PrivacyClass
     valid_until: datetime
     basis_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
-
     @model_validator(mode="after")
     def basis_is_recipient_specific_and_hashed(self) -> "PrivateExpressionBasisV1":
         if self.subject_ref == self.recipient_ref:
@@ -128,26 +83,13 @@ class PrivateExpressionBasisV1(FrozenModel):
         if self.basis_digest != expected:
             raise ValueError("private expression basis digest does not bind its contents")
         return self
-
-
 class DeclaredDisplayV1(FrozenModel):
-    """One character-authored, recipient-scoped display intent.
-
-    ``event_id`` is the declaration's source event.  ``media_intent`` is a
-    content-routing fact for high-private lanes, not adult authorization.
-    A refusal is represented by omitting this object, not by a config flag.
-    """
-
     schema_version: Literal["declared-display-v1"] = "declared-display-v1"
     event_id: str = Field(min_length=1, max_length=512)
     recipient_ref: str = Field(min_length=1, max_length=256)
     media_intent: DeclaredMediaIntentV1
     kind: Literal["recipient_directed"] = "recipient_directed"
-
-
 class RelationshipMediaContextV1(FrozenModel):
-    """Complete P3 context slice, frozen independently of any image prompt."""
-
     schema_version: Literal["relationship-media-context-v1"] = "relationship-media-context-v1"
     audience: AudienceContextV1
     private_expression_basis: PrivateExpressionBasisV1
@@ -157,7 +99,6 @@ class RelationshipMediaContextV1(FrozenModel):
     resolved_at: datetime
     expires_at: datetime
     authority_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
-
     @model_validator(mode="after")
     def context_is_consistent_and_hashed(self) -> "RelationshipMediaContextV1":
         if self.audience.character_ref != self.private_expression_basis.subject_ref:
@@ -179,28 +120,14 @@ class RelationshipMediaContextV1(FrozenModel):
         if self.authority_digest != expected:
             raise ValueError("relationship media context digest does not bind its contents")
         return self
-
-
 @dataclass(frozen=True)
 class RelationshipMediaContextResolution:
-    """Fail-closed result of resolving a P3 context from a pinned projection."""
-
     context: RelationshipMediaContextV1 | None
     reason_code: str | None = None
-
     @property
     def accepted(self) -> bool:
         return self.context is not None
-
-
 class RelationshipMediaContextResolver:
-    """Compile the currently-supported, source-bound P3 context.
-
-    The resolver accepts an object with ``relationship_states`` and
-    ``visible_physical_states`` attributes so it can operate on either a full
-    projection or a pinned projection slice without importing ``schemas``.
-    """
-
     def resolve(
         self,
         *,
@@ -221,7 +148,6 @@ class RelationshipMediaContextResolver:
             return RelationshipMediaContextResolution(None, "logical_time_not_timezone_aware")
         if declared_display is not None and declared_display.recipient_ref != recipient_ref:
             return RelationshipMediaContextResolution(None, "declared_display_recipient_mismatch")
-
         states = tuple(getattr(projection, "relationship_states", ()))
         recipient_states = tuple(state for state in states if getattr(state, "subject_ref", None) == recipient_ref)
         if not recipient_states:
@@ -230,7 +156,6 @@ class RelationshipMediaContextResolver:
         if len(recipient_states) != 1:
             return RelationshipMediaContextResolution(None, "relationship_ambiguous")
         relationship = recipient_states[0]
-
         audience = AudienceContextV1(
             relationship_id=relationship.relationship_id,
             relationship_revision=relationship.entity_revision,
@@ -303,7 +228,6 @@ class RelationshipMediaContextResolver:
                 authority_digest=_canonical_digest(context_body),
             )
         )
-
     @staticmethod
     def _resolve_private_transition(
         *, audience: AudienceContextV1, character_ref: str, recipient_ref: str,
@@ -353,8 +277,6 @@ class RelationshipMediaContextResolver:
                 authority_digest=_canonical_digest(context_body),
             )
         )
-
-
 __all__ = [
     "AudienceContextV1",
     "DeclaredDisplayV1",

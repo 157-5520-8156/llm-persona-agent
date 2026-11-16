@@ -1,11 +1,7 @@
-"""Materialize an external outcome through the sole CharacterInterior author."""
-
 from __future__ import annotations
-
 import asyncio
 import hashlib
 import json
-
 from ..deliberation import ModelInput, ModelOutput
 from ..ledger import LedgerPort
 from ..outcome_candidate_reader import OutcomeCandidateReader
@@ -15,11 +11,7 @@ from .contracts import InteriorOpportunity, _InteriorCapabilityManifest
 from .core import CharacterInterior
 from .audit import recorded_character_interior_lineage
 from .run_result import CausalOpportunityRuntime
-
-
 _CONTRACT = "character-interior-outcome-materialization.1"
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(
@@ -29,13 +21,8 @@ def _digest(value: object) -> str:
             separators=(",", ":"),
         ).encode()
     ).hexdigest()
-
-
 class _CharacterInteriorOutcomeMaterializer:
-    """One external-observation choice; settlement bytes remain deterministic."""
-
     VERSION = _CONTRACT
-
     def __init__(
         self,
         *,
@@ -48,7 +35,6 @@ class _CharacterInteriorOutcomeMaterializer:
         self._reader = candidate_reader
         self._interior = character_interior
         self._actor_ref = actor_ref
-
     async def propose(self, request: ModelInput) -> ModelOutput:
         occurrence, source, projection = await self._authority(request)
         readable = self._reader.read(
@@ -175,11 +161,9 @@ class _CharacterInteriorOutcomeMaterializer:
                 causal_opportunity=opportunity_identity,
             ),
         )
-
     async def recover(self, request: ModelInput, failure_code: str) -> ModelOutput:
         del request, failure_code
         raise ValueError("outcome materialization has no second character author")
-
     async def _authority(self, request: ModelInput):
         if len(request.trigger_evidence) != 1:
             raise ValueError("outcome materialization requires one trigger binding")
@@ -222,17 +206,14 @@ class _CharacterInteriorOutcomeMaterializer:
         ):
             raise ValueError("outcome materialization occurrence is no longer active")
         return occurrence, source, projection
-
     async def _lookup(self, event_id: str):
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._ledger.lookup_event_commit, event_id)
         return self._ledger.lookup_event_commit(event_id)
-
     async def _project_at(self, cursor: ProjectionCursor):
         if self._ledger.blocks_event_loop:
             return await asyncio.to_thread(self._ledger.project_at, cursor)
         return self._ledger.project_at(cursor)
-
     async def _observation_bindings(self, *, occurrence) -> tuple[dict[str, object], ...]:
         bindings: list[dict[str, object]] = []
         for observation_id in occurrence.observation_refs:
@@ -250,8 +231,6 @@ class _CharacterInteriorOutcomeMaterializer:
         if not bindings:
             raise ValueError("outcome occurrence has no observation")
         return tuple(bindings)
-
-
 def _proposal(*, request, occurrence, source, candidate, observations) -> DecisionProposal:
     identity = _digest(
         {
@@ -305,6 +284,4 @@ def _proposal(*, request, occurrence, source, candidate, observations) -> Decisi
         stance="settle_source_bound_candidate",
         display_strategy="withhold",
     )
-
-
 __all__: list[str] = []

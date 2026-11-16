@@ -1,14 +1,7 @@
-"""Context-preserving semantic adjudication; no authoring or World authority.
-
-The model can dispute an extracted proposition's asserted scope, never silently
-change a factual claim's actor, time, mode or permissions. Whole-Beat coverage
-also runs when both evidence-blind readers reported no record-bound claims.
-"""
 from dataclasses import dataclass
 from functools import lru_cache
 import hashlib
 import json
-
 from .shared_string_view import pack_shared_strings
 from .visible_candidate_meaning import PreparedCandidateMeaning
 from .visible_meaning_source_review import _validation
@@ -16,7 +9,6 @@ from .visible_lifecycle_readings import eligible_readings as _eligible_readings
 from .visible_prehistory_readings import INSTRUCTION as PREHISTORY_INSTRUCTION
 from .visible_source_reading_experiment import _catalog
 from .visible_source_witness_experiment import _json, _unique, prepare_witness_experiment
-
 CONTRACT = 'visible-contextual-source-review.1'
 SCOPED_COVERAGE_CONTRACT = 'visible-contextual-source-review.2'
 FACT_VALUE_CONTRACT = 'visible-contextual-source-review.3'
@@ -29,7 +21,6 @@ RECORD_DEPENDENCY_CONTRACTS = {RECORD_DEPENDENCY_CONTRACT, *LIFECYCLE_FIELD_CONT
 PRIVATE_COGNITION_CONTRACTS = {PRIVATE_COGNITION_CONTRACT, *RECORD_DEPENDENCY_CONTRACTS}
 FACT_VALUE_CONTRACTS = {FACT_VALUE_CONTRACT, *PRIVATE_COGNITION_CONTRACTS}
 SCOPED_CONTRACTS = {SCOPED_COVERAGE_CONTRACT, *FACT_VALUE_CONTRACTS}
-
 INSTRUCTION = (
     '你审核完整候选发言在原语境中实际断言的事实与来源。visible_beats 是完整原句；'
     'independent_readings 是两份互不参考、不读证据的语义读法，不是权威事实。'
@@ -60,32 +51,21 @@ INSTRUCTION = (
     '事件 ID、hash、版本、权限标签及执行绑定不补充事件内容。'
     '本审核只给出可审计的语义判断；不能改写角色表达，也不授予 World 写入或 Action 权限。'
 ) + PREHISTORY_INSTRUCTION
-
-
 def _object(properties):
     return {'type': 'object', 'additionalProperties': False, 'properties': properties, 'required': list(properties)}
-
-
 def _strings():
     return {'type': 'array', 'items': {'type': 'string'}}
-
-
 def _selection(ids):
     return {'type': 'array', 'items': {'type': 'string', **({'enum': ids} if ids else {})},
             **({'maxItems': 0} if not ids else {})}
-
-
 @dataclass(frozen=True)
 class PreparedContextualSourceReview:
     payload_json: str
-
     @property
     def sha256(self):
         return hashlib.sha256(self.payload_json.encode()).hexdigest()
-
     def request(self):
         return json.loads(self.payload_json)['request']
-
     def inspect_response(self, raw):
         from .visible_independent_meanings import IndependentMeaning
         pin = json.loads(self.payload_json, object_pairs_hook=_unique)
@@ -176,8 +156,6 @@ class PreparedContextualSourceReview:
                 'fact_decisions': decisions, 'beat_outcomes': outcomes, 'unaccounted_assertions': omissions,
                 'inconclusive': uncertain, 'reviewer_response': value, 'receipt_authority': False,
                 'semantic_qualification': 'unproven'}
-
-
 def _validate_compiler_options(*, scoped_coverage, tool_selection_mode,
                                scope_subjective_history, response_mode,
                                scope_permission_context, fact_value_authority,
@@ -202,14 +180,7 @@ def _validate_compiler_options(*, scoped_coverage, tool_selection_mode,
         raise ValueError("automatic selection requires scoped coverage")
     if type(scoped_coverage) is not bool:
         raise TypeError('scoped coverage must be boolean')
-
-
-# Process-local pure compilation only. Bump this identity when changing compiler
-# semantics without changing a wire contract. A restarted/reloaded compiler has
-# an empty cache; neither preparations nor verdicts are persisted by this cache.
 _COMPILER_CACHE_VERSION = 'contextual-source-preparation-compiler.4'
-
-
 def _compiler_contract_digest():
     from .private_cognition_scope import (
         CONTRACT as cognition_contract, INSTRUCTION as cognition_instruction,
@@ -232,16 +203,12 @@ def _compiler_contract_digest():
         'source_use_display': [SOURCE_USE_DISPLAY_CONTRACT, display_contract, SCOPE_MEANINGS, SUPPORT_DESCRIPTION],
         'lifecycle': [lifecycle_contract, lifecycle_instruction, sorted(LIFECYCLE_FIELDS)],
     }).encode()).hexdigest()
-
-
 def prepare_contextual_source_review(*, meanings, sources, scoped_coverage=False, tool_selection_mode="forced", scope_subjective_history=False, response_mode="tool", scope_permission_context=False, fact_value_authority=False, private_cognition_scope=False, record_dependency_scope=False, lifecycle_scope=False, source_use_display=False):
     options = dict(scoped_coverage=scoped_coverage, tool_selection_mode=tool_selection_mode,
                    scope_subjective_history=scope_subjective_history, response_mode=response_mode,
                    scope_permission_context=scope_permission_context, fact_value_authority=fact_value_authority,
                    private_cognition_scope=private_cognition_scope, record_dependency_scope=record_dependency_scope,
                    lifecycle_scope=lifecycle_scope, source_use_display=source_use_display)
-    # Validate before lookup: Python's True/1 equality must not turn an invalid
-    # option into a hit for an earlier valid compilation.
     _validate_compiler_options(**options)
     if not isinstance(meanings, (tuple, list)) or len(meanings) != 2:
         raise ValueError('independent meaning probe requires exactly two readings')
@@ -251,25 +218,16 @@ def prepare_contextual_source_review(*, meanings, sources, scoped_coverage=False
            for m in meanings):
         raise TypeError('contextual compilation requires immutable meaning bytes')
     meaning_bytes = _json([(m.preparation.payload_json, m.raw_response) for m in meanings])
-    # Complete canonical bytes, including source bodies, permissions and order,
-    # are the key. No mutable dict or shortened identity enters the cache.
     payload = _cached_contextual_preparation(
         _compiler_contract_digest(), meaning_bytes, _json(sources), _json(options))
     return PreparedContextualSourceReview(payload)
-
-
 @lru_cache(maxsize=8)
 def _cached_contextual_preparation(compiler_digest, meaning_bytes, source_bytes, option_bytes):
     from .visible_independent_meanings import IndependentMeaning
     meanings = tuple(IndependentMeaning(PreparedCandidateMeaning(preparation), raw)
                      for preparation, raw in json.loads(meaning_bytes))
-    # The original compiler still validates meanings and source permissions on
-    # every miss. Exceptions are not cached. Return only immutable wire bytes;
-    # inspect_response and receipt verification continue their original checks.
     return _compile_contextual_source_review(
         meanings=meanings, sources=json.loads(source_bytes), **json.loads(option_bytes)).payload_json
-
-
 def _compile_contextual_source_review(*, meanings, sources, scoped_coverage=False, tool_selection_mode="forced", scope_subjective_history=False, response_mode="tool", scope_permission_context=False, fact_value_authority=False, private_cognition_scope=False, record_dependency_scope=False, lifecycle_scope=False, source_use_display=False):
     contract = SOURCE_USE_DISPLAY_CONTRACT if source_use_display else LIFECYCLE_FIELD_CONTRACT if lifecycle_scope else RECORD_DEPENDENCY_CONTRACT if record_dependency_scope else PRIVATE_COGNITION_CONTRACT if private_cognition_scope else FACT_VALUE_CONTRACT if fact_value_authority else SCOPED_COVERAGE_CONTRACT if scoped_coverage else CONTRACT
     from .visible_independent_meanings import _readings

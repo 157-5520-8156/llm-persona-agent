@@ -1,57 +1,33 @@
-"""Resolve epoch-migrated Fact sources when live observation projection is empty."""
-
 from __future__ import annotations
-
 import sqlite3
 from pathlib import Path
 from typing import Mapping
-
 from .schemas import FactProjection, Observation, WorldEvent
-
-
 EPOCH_GENESIS_TRANSITION_PREFIX = "transition:epoch-genesis:fact:"
-
-
 def is_epoch_genesis_fact(fact: FactProjection) -> bool:
     return fact.origin.transition_id.startswith(EPOCH_GENESIS_TRANSITION_PREFIX)
-
-
 def default_epoch_archive_path(*, live_database: Path) -> Path | None:
-    """Best-effort sibling archive for ``companion.epoch2.sqlite`` clones."""
-
     live = live_database.expanduser().resolve()
     if live.name == "companion.epoch2.sqlite":
         candidate = live.with_name("companion.epoch1.sqlite")
         if candidate.is_file():
             return candidate
     return None
-
-
 def lookup_archive_observation(
     archive_ledger: object,
     *,
     observation_id: str,
 ) -> tuple[Observation, WorldEvent, int] | None:
     """Return observation, its ObservationRecorded event, and world revision."""
-
     return lookup_archive_observations(
         archive_ledger,
         observation_ids=(observation_id,),
     ).get(observation_id)
-
-
 def lookup_archive_observations(
     archive_ledger: object,
     *,
     observation_ids: tuple[str, ...],
 ) -> dict[str, tuple[Observation, WorldEvent, int]]:
-    """Resolve archive observations with one locator-backed read.
-
-    The locator rows are immutable consequences of the archived accepted
-    events.  We still validate each complete WorldEvent and Observation below,
-    so batching changes only access cost, not source-closure authority.
-    """
-
     database_path = getattr(archive_ledger, "_database_path", None)
     world_id = getattr(archive_ledger, "_world_id", None)
     ordered_ids = tuple(dict.fromkeys(item for item in observation_ids if item))
@@ -100,8 +76,6 @@ def lookup_archive_observations(
             continue
         resolved[observation_id] = (observation, event, int(item["world_revision"]))
     return resolved
-
-
 def archive_observation_ids(fact: FactProjection) -> tuple[str, ...]:
     binding = fact.values.assertion_binding
     candidates: list[str] = []
@@ -118,16 +92,12 @@ def archive_observation_ids(fact: FactProjection) -> tuple[str, ...]:
         seen.add(item)
         ordered.append(item)
     return tuple(ordered)
-
-
 def epoch_migration_source_excerpt(
     fact: FactProjection,
     *,
     archive_ledger: object | None,
     archive_observations: Mapping[str, tuple[Observation, WorldEvent, int]] | None = None,
 ) -> tuple[str, Observation, WorldEvent, int] | None:
-    """Close a genesis-carried Fact over its archive observation when possible."""
-
     if not is_epoch_genesis_fact(fact) or archive_ledger is None:
         return None
     for observation_id in archive_observation_ids(fact):
@@ -144,8 +114,6 @@ def epoch_migration_source_excerpt(
         observation, event, world_revision = resolved
         return observation.text, observation, event, world_revision
     return None
-
-
 __all__ = [
     "EPOCH_GENESIS_TRANSITION_PREFIX",
     "archive_observation_ids",

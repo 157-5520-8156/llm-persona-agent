@@ -1,9 +1,3 @@
-"""Model-owned record dependency, separate from grammatical assertion.
-
-Only the new contextual contract uses this vocabulary. No local inspection of
-the character's words or reviewer explanation assigns the dependency class.
-"""
-
 INSTRUCTION = (
     '对每个 fact_id 判断 record_dependency：record_bound 表示完整语境实际断言或预设了'
     '需要既有 World、记忆或通信记录支持的命题，包括外部事件、实际行为、独立先前的内心、'
@@ -17,10 +11,7 @@ INSTRUCTION = (
     '单独列出未覆盖前提。记录要求和引用权限是两个问题：not_record_bound 不产生'
     '新的 World 事实、记忆或引用权限。'
 )
-
-
 def configure_record_dependency(*, instruction, fact_item):
-    """Compile a new wire contract; old assertion contracts remain unchanged."""
     old_scope = (
         '对每个 fact_id 判断 assertion_status：asserted 表示原句确实断言或预设这个命题；'
         'not_asserted 表示整条命题只在假设、可能性、未知问题答案或当下自主感受/意愿中出现，原句没有断言其发生；'

@@ -1,12 +1,4 @@
-"""Non-authoritative segmented latency evidence for production World-v2 turns.
-
-The ledger remains the source of domain truth.  This module records monotonic
-process timings only, so a missing segment stays missing instead of being
-fabricated from a model completion or a delivery timestamp.
-"""
-
 from __future__ import annotations
-
 from collections import OrderedDict
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
@@ -14,8 +6,6 @@ import math
 from threading import Lock
 import time
 from typing import AsyncIterator, Callable, Iterator, Literal
-
-
 StartupClass = Literal["hot", "cold"]
 TraceEnvironment = Literal["offline_in_process", "real_transport"]
 ProviderKind = Literal["role", "auxiliary"]
@@ -53,7 +43,6 @@ TraceSegment = Literal[
     "ingress_to_first_candidate_validated",
     "ingress_to_visible",
 ]
-
 TRACE_SEGMENTS: frozenset[str] = frozenset(
     {
         "coalescing",
@@ -90,15 +79,8 @@ TRACE_SEGMENTS: frozenset[str] = frozenset(
         "ingress_to_visible",
     }
 )
-
-# A trace remains joinable across the context, model, multi-beat dispatch and
-# receipt phases.  Keeping the most recently touched 1,024 traces comfortably
-# exceeds the process concurrency ceilings while making health work and memory
-# independent of daemon uptime.
 DEFAULT_MAX_RETAINED_TRACES = 1_024
 DEFAULT_MAX_ACTIVE_TRACES = 128
-
-
 @dataclass(frozen=True, slots=True)
 class ProductionLatencySample:
     trace_id: str
@@ -106,7 +88,6 @@ class ProductionLatencySample:
     segment: TraceSegment
     duration_ms: float
     environment: TraceEnvironment
-
     def __post_init__(self) -> None:
         if not self.trace_id:
             raise ValueError("latency sample trace id is required")
@@ -114,11 +95,7 @@ class ProductionLatencySample:
             raise ValueError("latency sample segment is unsupported")
         if self.duration_ms < 0:
             raise ValueError("latency sample duration cannot be negative")
-
-
 class TurnLatencyTrace:
-    """One concurrency-safe process trace with additive repeated segments."""
-
     def __init__(
         self,
         *,
@@ -154,11 +131,9 @@ class TurnLatencyTrace:
         self._first_candidate_validated_ns: int | None = None
         self._visible_ns: int | None = None
         self._lock = Lock()
-
     @property
     def trace_id(self) -> str:
         return self._trace_id
-
     def matches_registration(
         self,
         *,
@@ -171,10 +146,8 @@ class TurnLatencyTrace:
             and self._environment == environment
             and self._ingress_started_ns == ingress_started_ns
         )
-
     def matches_environment(self, environment: TraceEnvironment) -> bool:
         return self._environment == environment
-
     def record_span(self, segment: TraceSegment, *, started_ns: int, ended_ns: int) -> None:
         if segment not in TRACE_SEGMENTS or segment in {
             "ingress_to_first_role_provider",
@@ -195,17 +168,7 @@ class TurnLatencyTrace:
             self._durations_ns[segment] = self._durations_ns.get(segment, 0) + (
                 ended_ns - started_ns
             )
-
     def record_duration(self, segment: TraceSegment, *, duration_ms: float) -> None:
-        """Record a provider/adapter duration whose endpoints are already frozen.
-
-        QQ coalescing timestamps survive a process restart as wall-clock evidence,
-        while this process recorder uses a monotonic clock.  Accepting the exact
-        duration keeps that evidence usable without pretending those clocks share
-        an epoch.  It may not be used to synthesize visibility, first role-provider
-        entry, or model TTFT.
-        """
-
         if segment not in TRACE_SEGMENTS or segment in {
             "ingress_to_first_role_provider",
             "ingress_to_first_expression_frame",
@@ -224,7 +187,6 @@ class TurnLatencyTrace:
         duration_ns = round(duration_ms * 1_000_000)
         with self._lock:
             self._durations_ns[segment] = self._durations_ns.get(segment, 0) + duration_ns
-
     @asynccontextmanager
     async def measure(self, segment: TraceSegment) -> AsyncIterator[None]:
         started = self._clock_ns()
@@ -232,7 +194,6 @@ class TurnLatencyTrace:
             yield
         finally:
             self.record_span(segment, started_ns=started, ended_ns=self._clock_ns())
-
     @contextmanager
     def measure_sync(self, segment: TraceSegment) -> Iterator[None]:
         started = self._clock_ns()
@@ -240,33 +201,23 @@ class TurnLatencyTrace:
             yield
         finally:
             self.record_span(segment, started_ns=started, ended_ns=self._clock_ns())
-
     def mark_visible(self, *, visible_ns: int | None = None) -> None:
         observed = self._clock_ns() if visible_ns is None else visible_ns
         if observed < self._ingress_started_ns:
             raise ValueError("visible timestamp precedes ingress")
         with self._lock:
-            # One expression may contain multiple beats/Actions.  The SLO is
-            # defined by the first provider-visible receipt, so later receipts
-            # join the trace without rebinding or crashing the ActionPump.
             if self._visible_ns is None:
                 self._visible_ns = observed
-
     def mark_provider_accepted_candidate(self, *, observed_ns: int | None = None) -> None:
-        """Remember an ACK boundary without claiming that it proves visibility."""
-
         observed = self._clock_ns() if observed_ns is None else observed_ns
         if observed < self._ingress_started_ns:
             raise ValueError("provider acceptance timestamp precedes ingress")
         with self._lock:
             if self._provider_accepted_candidate_ns is None:
                 self._provider_accepted_candidate_ns = observed
-
     def mark_interactive_milestone(
         self, event: str, *, observed_ns: int | None = None
     ) -> None:
-        """Record the first completed frame and its first full validation boundary."""
-
         observed = self._clock_ns() if observed_ns is None else observed_ns
         if observed < self._ingress_started_ns:
             raise ValueError("interactive milestone timestamp precedes ingress")
@@ -283,54 +234,37 @@ class TurnLatencyTrace:
                 if self._first_source_closure_completed_ns is None:
                     self._first_source_closure_completed_ns = observed
                 return
-
     def mark_verified_visible(self) -> None:
-        """Confirm visibility at the earlier ACK boundary after strong lookup proof."""
-
         with self._lock:
             observed = self._provider_accepted_candidate_ns
         self.mark_visible(visible_ns=observed)
-
     def mark_first_role_provider(self, *, observed_ns: int | None = None) -> None:
-        """Backward-compatible marker for an unattributed provider entry."""
-
         self.mark_role_provider_entry(
             "model-call:unattributed-first-role-provider",
             observed_ns=observed_ns,
         )
-
     def mark_role_provider_entry(
         self,
         provider_call_id: str,
         *,
         observed_ns: int | None = None,
     ) -> None:
-        """Record an actual role-provider request boundary.
-
-        The transport is currently a non-streaming completion API.  Entry is
-        therefore observable, but it is not time-to-first-token evidence.
-        """
-
         self._mark_provider_entry(
             provider_call_id,
             provider_kind="role",
             observed_ns=observed_ns,
         )
-
     def mark_auxiliary_provider_entry(
         self,
         provider_call_id: str,
         *,
         observed_ns: int | None = None,
     ) -> None:
-        """Record a foreground embedding/advisory provider request boundary."""
-
         self._mark_provider_entry(
             provider_call_id,
             provider_kind="auxiliary",
             observed_ns=observed_ns,
         )
-
     def _mark_provider_entry(
         self,
         provider_call_id: str,
@@ -340,7 +274,6 @@ class TurnLatencyTrace:
     ) -> None:
         if not provider_call_id:
             raise ValueError("provider call id is required")
-
         observed = self._clock_ns() if observed_ns is None else observed_ns
         if observed < self._ingress_started_ns:
             raise ValueError("provider timestamp precedes ingress")
@@ -355,29 +288,23 @@ class TurnLatencyTrace:
             if provider_kind == "role" and self._first_role_provider_ns is None:
                 self._first_role_provider_ns = observed
                 self._first_role_provider_call_id = provider_call_id
-
     def mark_role_provider_completion(
         self,
         provider_call_id: str,
         *,
         observed_ns: int | None = None,
     ) -> None:
-        """Record the first complete non-streaming role-provider response."""
-
         self._mark_provider_completion(
             provider_call_id,
             provider_kind="role",
             observed_ns=observed_ns,
         )
-
     def mark_role_provider_first_token(
         self,
         provider_call_id: str,
         *,
         observed_ns: int | None = None,
     ) -> None:
-        """Record actual first streamed content, never infer it from completion."""
-
         if not provider_call_id:
             raise ValueError("provider call id is required")
         observed = self._clock_ns() if observed_ns is None else observed_ns
@@ -394,21 +321,17 @@ class TurnLatencyTrace:
             self._provider_first_tokens_ns.setdefault(provider_call_id, observed)
             if "model_ttft" not in self._durations_ns:
                 self._durations_ns["model_ttft"] = observed - started
-
     def mark_auxiliary_provider_completion(
         self,
         provider_call_id: str,
         *,
         observed_ns: int | None = None,
     ) -> None:
-        """Record completion of a foreground embedding/advisory request."""
-
         self._mark_provider_completion(
             provider_call_id,
             provider_kind="auxiliary",
             observed_ns=observed_ns,
         )
-
     def _mark_provider_completion(
         self,
         provider_call_id: str,
@@ -436,16 +359,10 @@ class TurnLatencyTrace:
             ):
                 self._first_role_provider_completion_call_id = provider_call_id
                 self._durations_ns["model_completion"] = observed - started
-
     def finish_cognition_timing(self) -> None:
-        """Freeze role-provider markers while leaving Action evidence joinable."""
-
         with self._lock:
             self._cognition_finished = True
-
     def role_provider_timing_evidence(self) -> dict[str, object]:
-        """Return explicit entry/completion evidence and TTFT availability."""
-
         with self._lock:
             entry_ns = self._first_role_provider_ns
             entry_call_id = self._first_role_provider_call_id
@@ -512,7 +429,6 @@ class TurnLatencyTrace:
                 )
             ],
         }
-
     def samples(self) -> tuple[ProductionLatencySample, ...]:
         with self._lock:
             durations = dict(self._durations_ns)
@@ -584,11 +500,7 @@ class TurnLatencyTrace:
             )
             for segment, duration_ns in sorted(durations.items())
         )
-
-
 def _merged_interval_duration_ns(intervals: tuple[tuple[int, int], ...]) -> int:
-    """Return union duration so concurrent hedges are subtracted only once."""
-
     ordered = sorted(
         (started, ended)
         for started, ended in intervals
@@ -605,18 +517,7 @@ def _merged_interval_duration_ns(intervals: tuple[tuple[int, int], ...]) -> int:
         total += current_end - current_start
         current_start, current_end = started, ended
     return total + current_end - current_start
-
-
 class ProductionLatencyRecorder:
-    """Bounded active and post-cognition trace windows.
-
-    Active cognition traces are protected from completed-turn churn.  Once
-    cognition ends, :meth:`finish_cognition` moves the trace into a bounded
-    recently-touched window so immediate or recovering Action dispatch can
-    still append receipt/visibility evidence.  Exceeding the separate active
-    ceiling drops monitoring evidence instead of delaying a user turn.
-    """
-
     def __init__(
         self,
         *,
@@ -636,10 +537,8 @@ class ProductionLatencyRecorder:
         self._dropped_active_trace_count = 0
         self._has_started_trace = False
         self._lock = Lock()
-
     def _existing_locked(self, trace_id: str) -> TurnLatencyTrace | None:
         return self._active_traces.get(trace_id) or self._completed_traces.get(trace_id)
-
     def _activate_locked(self, trace: TurnLatencyTrace) -> bool:
         if trace.trace_id in self._active_traces:
             return True
@@ -649,13 +548,11 @@ class ProductionLatencyRecorder:
         self._completed_traces.pop(trace.trace_id, None)
         self._active_traces[trace.trace_id] = trace
         return True
-
     def _retain_completed_locked(self, trace: TurnLatencyTrace) -> None:
         self._completed_traces[trace.trace_id] = trace
         self._completed_traces.move_to_end(trace.trace_id)
         while len(self._completed_traces) > self._max_retained_traces:
             self._completed_traces.popitem(last=False)
-
     def start(
         self,
         *,
@@ -686,7 +583,6 @@ class ProductionLatencyRecorder:
             self._has_started_trace = True
             self._activate_locked(trace)
         return trace
-
     def start_ingress(
         self,
         *,
@@ -694,15 +590,6 @@ class ProductionLatencyRecorder:
         environment: TraceEnvironment,
         elapsed_before_registration_ms: float = 0.0,
     ) -> TurnLatencyTrace:
-        """Atomically classify and register one ingress as cold or hot.
-
-        The first unique ingress handled by a recorder instance is cold; every
-        later unique ingress is hot.  Duplicate registration joins the original
-        trace and cannot consume or change startup classification.  A host may
-        supply already elapsed, persisted coalescing/queue time so the monotonic
-        ingress origin still covers the full user-visible interval.
-        """
-
         if not trace_id:
             raise ValueError("latency trace id is required")
         if environment not in {"offline_in_process", "real_transport"}:
@@ -730,15 +617,7 @@ class ProductionLatencyRecorder:
             self._has_started_trace = True
             self._activate_locked(trace)
             return trace
-
     def finish_cognition(self, trace_id: str) -> bool:
-        """Move one trace into the bounded Action/visibility join window.
-
-        This is not a claim that an external Action is terminal.  A later
-        :meth:`get` still finds and renews the trace until newer completed
-        turns displace it from the fixed-size window.
-        """
-
         if not trace_id:
             raise ValueError("latency trace id is required")
         with self._lock:
@@ -750,7 +629,6 @@ class ProductionLatencyRecorder:
             trace.finish_cognition_timing()
             self._retain_completed_locked(trace)
             return True
-
     def samples(self) -> tuple[ProductionLatencySample, ...]:
         with self._lock:
             traces = (
@@ -758,10 +636,7 @@ class ProductionLatencyRecorder:
                 *self._completed_traces.values(),
             )
         return tuple(sample for trace in traces for sample in trace.samples())
-
     def get(self, trace_id: str) -> TurnLatencyTrace | None:
-        """Return an existing process trace without implicitly creating evidence."""
-
         if not trace_id:
             raise ValueError("latency trace id is required")
         with self._lock:
@@ -770,48 +645,35 @@ class ProductionLatencyRecorder:
                 return trace
             trace = self._completed_traces.get(trace_id)
             if trace is not None:
-                # Later Action/receipt phases renew the bounded post-cognition
-                # join lease without changing any timing evidence.
                 self._completed_traces.move_to_end(trace_id)
             return trace
-
     def get_active(self, trace_id: str) -> TurnLatencyTrace | None:
-        """Return a trace only while foreground cognition still owns it."""
-
         if not trace_id:
             raise ValueError("latency trace id is required")
         with self._lock:
             return self._active_traces.get(trace_id)
-
     @property
     def retained_trace_count(self) -> int:
         with self._lock:
             return len(self._active_traces) + len(self._completed_traces)
-
     @property
     def active_trace_count(self) -> int:
         with self._lock:
             return len(self._active_traces)
-
     @property
     def completed_trace_count(self) -> int:
         with self._lock:
             return len(self._completed_traces)
-
     @property
     def dropped_active_trace_count(self) -> int:
         with self._lock:
             return self._dropped_active_trace_count
-
     @property
     def max_retained_traces(self) -> int:
         return self._max_retained_traces
-
     @property
     def max_active_traces(self) -> int:
         return self._max_active_traces
-
-
 __all__ = [
     "DEFAULT_MAX_ACTIVE_TRACES",
     "DEFAULT_MAX_RETAINED_TRACES",

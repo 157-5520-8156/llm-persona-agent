@@ -1,16 +1,8 @@
-"""Source-backed initial memory installation, without a fictional character choice.
-
-Every seed has the same declared, unassessed retrieval defaults. Source validity
-and later forgetting still apply; initialization is not a salience judgement.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime, UTC
 from functools import lru_cache
 from typing import Literal
 from pydantic import Field
-
 from .schema_core import FrozenModel
 from .schemas import (
     MemorySourceBinding,
@@ -21,18 +13,14 @@ from .schemas import (
 from .character_prehistory import digest
 from .immutable_value_cache import immutable_value_cache
 from .prehistory_memory_source import prehistory_memory_binding, resolve_prehistory_memory_source
-
 EVENT_TYPE = "PrehistoryMemoryInitializationRecorded"
 ACTOR = "system:prehistory-memory-initialization"
 SOURCE = "world-v2:prehistory-memory-initialization-direct"
 POLICY = "policy:prehistory-initial-memory.1"
 ASSESSMENT = "initialization_defaults_not_character_judgment"
-
-
 @lru_cache(maxsize=1)
 def initial_retrieval_defaults():
     from .fact_memory_draft import FactMemoryRetentionDraft
-
     return FactMemoryRetentionDraft(
         cue_kind="world_continuity",
         retention_rationales=("world_continuity",),
@@ -48,19 +36,13 @@ def initial_retrieval_defaults():
             matrix_digest=MEMORY_SALIENCE_MATRIX_DIGEST,
         ),
     )
-
-
 @immutable_value_cache(maxsize=1024)
 def initialization_event_id(world_id, source):
     return "event:prehistory-memory:initialization:" + digest(
         [world_id, source.model_dump(mode="json")]
     )
-
-
 def candidate_event_id(source, operation):
     return f"event:memory:prehistory:{digest(source)}:initialization:{operation}"
-
-
 class PrehistoryMemoryInitializationRecorded(FrozenModel):
     contract: Literal["prehistory-memory-initialization.1"] = "prehistory-memory-initialization.1"
     policy_ref: Literal["policy:prehistory-initial-memory.1"] = POLICY
@@ -69,18 +51,12 @@ class PrehistoryMemoryInitializationRecorded(FrozenModel):
     actor_ref: str
     source_binding: MemorySourceBinding
     recorded_at: datetime
-
-
 @lru_cache(maxsize=2048)
 def _decoded_initialization(payload_json: str):
     return PrehistoryMemoryInitializationRecorded.model_validate_json(payload_json)
-
-
 @lru_cache(maxsize=1)
 def _initial_policy_hash():
     return digest(initial_retrieval_defaults())
-
-
 def reduce_initialization(state, event):
     payload = PrehistoryMemoryInitializationRecorded.model_validate_json(event.payload_json)
     row, _ = resolve_prehistory_memory_source(
@@ -106,14 +82,7 @@ def reduce_initialization(state, event):
             "initial memory grant differs from its actor, source or initialization policy"
         )
     return state
-
-
 def is_unassessed_initial_memory(candidate, *, ledger):
-    """Do not attribute unchanged initialization salience to a character choice.
-
-    Reinforcement and decay alone do not become a subjective assessment.
-    The exact source grant must exist; a suggestive event name is insufficient.
-    """
     bindings = candidate.values.source_bindings
     if (
         len(bindings) != 1
@@ -130,15 +99,11 @@ def is_unassessed_initial_memory(candidate, *, ledger):
         return False
     payload = _decoded_initialization(event.payload_json)
     return payload.source_binding == bindings[0] and payload.policy_hash == _initial_policy_hash()
-
-
 class PrehistoryMemoryInitializer:
     def __init__(self, *, ledger, owner_actor_ref):
         from .fact_memory_candidate_lifecycle import FactMemoryCandidateLifecycle
-
         self.ledger, self.actor_ref = ledger, owner_actor_ref
         self.lifecycle = FactMemoryCandidateLifecycle(ledger=ledger, actor=ACTOR, source=SOURCE)
-
     def advance_once(self, *, limit=64, record_refs=None):
         if type(limit) is not int or not 1 <= limit <= 256:
             raise ValueError("initial memory limit must be between 1 and 256")
@@ -149,7 +114,6 @@ class PrehistoryMemoryInitializer:
                 decision_event_id,
                 PrehistoryMemoryDecisionRecordedPayload,
             )
-
             completed = read_completed_considerations(
                 path=self.ledger.database_path,
                 world_id=self.ledger.world_id,

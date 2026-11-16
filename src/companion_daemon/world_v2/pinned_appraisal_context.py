@@ -1,28 +1,14 @@
-"""One accepted private-history inventory for author and source consumers.
-
-This is a context read, never an appraisal producer or semantic reviewer. The
-ledger adapter joins exact native acceptances; consumers receive immutable
-values at the same cursor, independently of the short working Capsule budget.
-"""
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
 from typing import Literal
-
 from pydantic import Field, model_validator
-
 from .appraisal_events import AppraisalAcceptedPayload, AppraisalSupersededPayload
 from .schemas import AppraisalProjection, CommittedWorldEventRef, FrozenModel, ProjectionCursor
-
 MAX_PRESENT_APPRAISALS = 128
-
-
 def appraisal_context_envelopes(context: PinnedAppraisalContext) -> tuple[dict, ...]:
-    """Present the same complete native values to either context consumer."""
     from .context_capsule import ResolvedSourceBinding, source_bindings_hash
-
     result = []
     for record in context.records:
         value = record.value.model_dump(mode="json")
@@ -40,12 +26,9 @@ def appraisal_context_envelopes(context: PinnedAppraisalContext) -> tuple[dict, 
             "source_bindings": [binding.model_dump(mode="json")], "value": value,
         })
     return tuple(result)
-
-
 class PinnedAppraisalRecord(FrozenModel):
     value: AppraisalProjection
     source: CommittedWorldEventRef
-
     @model_validator(mode="after")
     def acceptance_matches(self):
         if (self.value.origin.accepted_event_ref != self.source.event_id
@@ -53,8 +36,6 @@ class PinnedAppraisalRecord(FrozenModel):
                 or self.value.status != "active"):
             raise ValueError("appraisal inventory requires its active native acceptance")
         return self
-
-
 class PinnedAppraisalContext(FrozenModel):
     contract: Literal["pinned-appraisal-context.1"] = "pinned-appraisal-context.1"
     world_id: str
@@ -64,7 +45,6 @@ class PinnedAppraisalContext(FrozenModel):
     logical_at: datetime
     records: tuple[PinnedAppraisalRecord, ...] = Field(max_length=MAX_PRESENT_APPRAISALS)
     omitted_count: int = Field(ge=0)
-
     @model_validator(mode="after")
     def records_match_pin(self):
         if self.logical_at.tzinfo is None:
@@ -78,10 +58,7 @@ class PinnedAppraisalContext(FrozenModel):
                     or not record.value.accepted_at <= self.logical_at < record.value.expires_at):
                 raise ValueError("appraisal inventory record lies outside its pinned time")
         return self
-
-
 def compile_pinned_appraisals(*, projection, query, ledger) -> PinnedAppraisalContext:
-    """Read native values at the caller's already validated World/actor cursor."""
     if query.logical_time is None:
         raise ValueError("appraisal inventory needs logical time")
     candidates = sorted(

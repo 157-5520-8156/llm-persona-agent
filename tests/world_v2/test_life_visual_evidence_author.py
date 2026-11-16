@@ -1,12 +1,9 @@
 from __future__ import annotations
-
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from textwrap import dedent
 from types import SimpleNamespace
-
 import pytest
-
 from companion_daemon.world_v2.life_author_seed import ReviewedLifeSeedCatalog
 from companion_daemon.world_v2.life_content_store import life_content_payload_hash
 from companion_daemon.world_v2.life_development_draft import (
@@ -33,13 +30,10 @@ from companion_daemon.world_v2.schemas import (
     ProjectionCursor,
     WorldEvent,
 )
-
-
 NOW = datetime(2026, 7, 20, 10, 0, tzinfo=UTC)
 WORLD = "world:visual-evidence-author"
 CHARACTER = "agent:companion"
 RECIPIENT = "user:geoff"
-
 _SEED = dedent(
     """
     biographical_lifecycle:
@@ -142,16 +136,12 @@ _SEED = dedent(
             self_capture: [character_front_camera]
     """
 ).strip()
-
-
 def _catalog(tmp_path: Path) -> ReviewedLifeSeedCatalog:
     seed = tmp_path / "seed.yaml"
     seed.write_text(_SEED, encoding="utf-8")
     return ReviewedLifeSeedCatalog.from_yaml(
         path=seed, chronology=LocalChronology("Asia/Shanghai")
     )
-
-
 def _event(
     *,
     event_id: str,
@@ -166,20 +156,15 @@ def _event(
         correlation_id="correlation:visual", idempotency_key=event_id,
         payload=payload or {},
     )
-
-
 def _timeline_event() -> WorldEvent:
     return _event(
         event_id="event:biographical-timeline:test",
         event_type="BiographicalTimelineConfigured",
         at=NOW - timedelta(days=100),
     )
-
-
 class _Ledger:
     world_id = WORLD
     blocks_event_loop = False
-
     def __init__(
         self, *events: WorldEvent, plans=(), occurrences=(), affect_episodes=(),
         relationship_states=(), life_arcs=(), experiences=(), life_content_descriptors=(),
@@ -198,7 +183,6 @@ class _Ledger:
         self.photo_candidates = tuple(photo_candidates)
         for event in events:
             self._append(event)
-
     def _append(self, event: WorldEvent) -> None:
         self._revision += 1
         self._events[event.event_id] = event
@@ -207,7 +191,6 @@ class _Ledger:
             world_revision=self._revision, payload_hash=event.payload_hash,
             logical_time=event.logical_time,
         ))
-
     def _projection(self) -> SimpleNamespace:
         return SimpleNamespace(
             world_revision=self._revision, deliberation_revision=0,
@@ -220,13 +203,10 @@ class _Ledger:
             photo_candidates=self.photo_candidates, experiences=self.experiences, facts=(),
             life_content_descriptors=self.life_content_descriptors,
         )
-
     def project(self) -> SimpleNamespace:
         return self._projection()
-
     def project_at(self, cursor) -> SimpleNamespace:  # type: ignore[no-untyped-def]
         return self._projection()
-
     def lookup_event_commit(self, event_id: str):  # type: ignore[no-untyped-def]
         event = self._events.get(event_id)
         if event is None:
@@ -234,7 +214,6 @@ class _Ledger:
         return event, SimpleNamespace(
             world_revision=self._revision, event_ids=(event_id,),
         )
-
     def commit_at_cursor(self, events, *, expected_cursor, commit_id):  # type: ignore[no-untyped-def]
         for event in events:
             self._append(event)
@@ -242,23 +221,17 @@ class _Ledger:
             event_ids=tuple(event.event_id for event in events),
             world_revision=self._revision,
         )
-
     def events_of_type(self, event_type: str) -> tuple[WorldEvent, ...]:
         return tuple(
             event for event in self._events.values() if event.event_type == event_type
         )
-
-
 class _ContentStore:
     def __init__(self, text: str = "沿校园走了一圈，光线很好。") -> None:
         self._text = text
-
     def read_exact(self, *, content_ref: str):  # type: ignore[no-untyped-def]
         return SimpleNamespace(
             content_payload_hash=life_content_payload_hash(self._text), text=self._text
         )
-
-
 def _walk_world(**overrides):  # type: ignore[no-untyped-def]
     settlement = _event(
         event_id="event:settlement:walk", event_type="WorldOccurrenceSettled",
@@ -289,8 +262,6 @@ def _walk_world(**overrides):  # type: ignore[no-untyped-def]
         **overrides,
     )
     return ledger, settlement
-
-
 def _bed_world(*, relationship_states=()):  # type: ignore[no-untyped-def]
     settlement = _event(
         event_id="event:settlement:bed", event_type="WorldOccurrenceSettled",
@@ -311,8 +282,6 @@ def _bed_world(*, relationship_states=()):  # type: ignore[no-untyped-def]
         relationship_states=relationship_states,
     )
     return ledger, settlement, text
-
-
 def _home_reading_world() -> tuple[_Ledger, WorldEvent, str]:
     settlement = _event(
         event_id="event:settlement:home-reading", event_type="WorldOccurrenceSettled",
@@ -332,8 +301,6 @@ def _home_reading_world() -> tuple[_Ledger, WorldEvent, str]:
         _timeline_event(), settlement, plans=(plan,), occurrences=(occurrence,),
     )
     return ledger, settlement, text
-
-
 def _author(
     ledger: _Ledger,
     tmp_path: Path,
@@ -351,21 +318,16 @@ def _author(
     if policy is not None:
         kwargs["policy"] = policy
     return LifeVisualEvidenceAuthor(**kwargs)  # type: ignore[arg-type]
-
-
 def _force_bucket(monkeypatch: pytest.MonkeyPatch, bucket: int) -> None:
     monkeypatch.setattr(
         LifeVisualEvidenceAuthor, "_chance_bucket",
         lambda self, **kwargs: bucket,
     )
-
-
 class _OpenLifeProposalReader:
     def __init__(
         self, visual_evidence: LifeDevelopmentVisualEvidenceDraft | None
     ) -> None:
         self._visual_evidence = visual_evidence
-
     def read_for_plan(self, *, plan_id: str) -> LifeDevelopmentPlanMaterial:
         descriptor = OutcomeCandidateDescriptor(
             candidate_result_ref="candidate:open-life:1",
@@ -401,14 +363,11 @@ class _OpenLifeProposalReader:
             ),
             character_intention="下班以后想换换空气。",
         )
-
-
 class _OpenLifeOccurrenceReader:
     def __init__(
         self, visual_evidence: LifeDevelopmentVisualEvidenceDraft | None
     ) -> None:
         self._visual_evidence = visual_evidence
-
     def read_for_occurrence(self, *, occurrence: object) -> LifeDevelopmentOccurrenceMaterial:
         del occurrence
         descriptor = OutcomeCandidateDescriptor(
@@ -441,8 +400,6 @@ class _OpenLifeOccurrenceReader:
                 ),
             ),
         )
-
-
 def _open_life_production_world(*, visibility: str = "private") -> tuple[_Ledger, WorldEvent]:
     proposal = _event(
         event_id="event:life-development:proposal:home-storm",
@@ -477,8 +434,6 @@ def _open_life_production_world(*, visibility: str = "private") -> tuple[_Ledger
         ),
         settlement,
     )
-
-
 def _open_life_world(*, visibility: str = "shareable") -> tuple[_Ledger, WorldEvent]:
     settlement = _event(
         event_id="event:settlement:open-life",
@@ -511,8 +466,6 @@ def _open_life_world(*, visibility: str = "shareable") -> tuple[_Ledger, WorldEv
         ),
         settlement,
     )
-
-
 def test_open_life_world_author_visual_claim_enters_the_existing_media_declaration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -547,13 +500,11 @@ def test_open_life_world_author_visual_claim_enters_the_existing_media_declarati
         recipient_ref=RECIPIENT,
         life_development_proposals=_OpenLifeProposalReader(visual),
     )
-
     result = author.advance_once(
         wake_event_ref=settlement.event_id,
         trace_id="trace",
         correlation_id="corr",
     )
-
     assert result.status == "declared"
     evidence = ledger.events_of_type("ImageEvidenceDeclared")[0].payload()[
         "image_evidence"
@@ -597,8 +548,6 @@ def test_open_life_world_author_visual_claim_enters_the_existing_media_declarati
     assert snapshot.location["id"] == "location:off-campus-riverside-market"
     assert snapshot.situational_context is not None
     assert snapshot.situational_context["season"] == "summer"
-
-
 def test_private_home_open_life_declares_ordinary_evidence_not_p3(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -626,13 +575,11 @@ def test_private_home_open_life_declares_ordinary_evidence_not_p3(
         recipient_ref=RECIPIENT,
         life_development_proposals=_OpenLifeProposalReader(visual),
     )
-
     result = author.advance_once(
         wake_event_ref=settlement.event_id,
         trace_id="trace",
         correlation_id="corr",
     )
-
     assert result.status == "declared"
     assert result.lane == "public"
     assert ledger.events_of_type("RecipientScopedImageEvidenceDeclared") == ()
@@ -666,8 +613,6 @@ def test_private_home_open_life_declares_ordinary_evidence_not_p3(
     snapshot = compiled.snapshot.image_event_snapshot
     assert snapshot is not None
     assert snapshot.location["id"] == "location:jiaxing-family-home"
-
-
 def test_production_open_life_proposal_trigger_declares_home_private_selfie(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -696,13 +641,11 @@ def test_production_open_life_proposal_trigger_declares_home_private_selfie(
         recipient_ref=RECIPIENT,
         life_development_proposals=_OpenLifeOccurrenceReader(visual),
     )
-
     result = author.advance_once(
         wake_event_ref=settlement.event_id,
         trace_id="trace",
         correlation_id="corr",
     )
-
     assert result.status == "declared"
     assert result.lane == "public"
     assert ledger.events_of_type("RecipientScopedImageEvidenceDeclared") == ()
@@ -719,8 +662,6 @@ def test_production_open_life_proposal_trigger_declares_home_private_selfie(
     assert candidate["family"] == "character_media"
     assert candidate["privacy_ceiling"] == "private"
     assert candidate["character_media_contract"]["kind"] == "selfie"
-
-
 def _active_walk_world() -> tuple[_Ledger, WorldEvent]:
     started = _event(event_id="event:started:walk", event_type="ActivityStarted")
     plan = SimpleNamespace(
@@ -734,18 +675,14 @@ def _active_walk_world() -> tuple[_Ledger, WorldEvent]:
     )
     ledger = _Ledger(_timeline_event(), started, plans=(plan,))
     return ledger, started
-
-
 def test_present_moment_declares_annex_onto_active_activity(tmp_path: Path) -> None:
     ledger, started = _active_walk_world()
     author = _author(ledger, tmp_path)
-
     result = author.request_once(
         source_refs=(),
         trace_id="trace",
         correlation_id="corr",
     )
-
     assert result.status == "declared"
     assert result.reason_code == "visual_evidence.present_moment_declared"
     assert result.declared_source_ref == started.event_id
@@ -755,8 +692,6 @@ def test_present_moment_declares_annex_onto_active_activity(tmp_path: Path) -> N
     assert payload["source_event_ref"] == started.event_id
     assert payload["source_event_type"] == "ActivityStarted"
     assert payload["image_evidence"]["activity"]["description"] == "傍晚沿校园林荫道散步"
-
-
 def test_present_moment_sleep_does_not_invent_a_scene(tmp_path: Path) -> None:
     started = _event(event_id="event:started:bed", event_type="ActivityStarted")
     plan = SimpleNamespace(
@@ -770,34 +705,26 @@ def test_present_moment_sleep_does_not_invent_a_scene(tmp_path: Path) -> None:
     )
     ledger = _Ledger(_timeline_event(), started, plans=(plan,))
     author = _author(ledger, tmp_path)
-
     result = author.request_once(
         source_refs=(),
         trace_id="trace",
         correlation_id="corr",
     )
-
     assert result.status == "idle"
     assert ledger.events_of_type("ImageEvidenceDeclared") == ()
-
-
 def test_present_moment_without_active_plan_is_idle(tmp_path: Path) -> None:
     ledger, _settlement = _walk_world()
     author = _author(ledger, tmp_path)
-
     result = author.request_once(
         source_refs=("event:unrelated",),
         trace_id="trace",
         correlation_id="corr",
     )
-
     assert result.declared_source_ref != "event:started:walk"
     assert all(
         event.payload().get("source_event_type") != "ActivityStarted"
         for event in ledger.events_of_type("ImageEvidenceDeclared")
     )
-
-
 def test_production_open_life_without_annex_does_not_invent_visual_evidence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -811,19 +738,15 @@ def test_production_open_life_without_annex_does_not_invent_visual_evidence(
         recipient_ref=RECIPIENT,
         life_development_proposals=_OpenLifeOccurrenceReader(None),
     )
-
     result = author.advance_once(
         wake_event_ref=settlement.event_id,
         trace_id="trace",
         correlation_id="corr",
     )
-
     assert result.status == "idle"
     assert result.reason_code == "visual_evidence.no_eligible_settled_occurrence"
     assert ledger.events_of_type("ImageEvidenceDeclared") == ()
     assert ledger.events_of_type("PhotoCandidateOpened") == ()
-
-
 def test_open_life_outcome_may_choose_to_supply_no_visual_evidence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -837,27 +760,21 @@ def test_open_life_outcome_may_choose_to_supply_no_visual_evidence(
         recipient_ref=RECIPIENT,
         life_development_proposals=_OpenLifeProposalReader(None),
     )
-
     result = author.advance_once(
         wake_event_ref=settlement.event_id,
         trace_id="trace",
         correlation_id="corr",
     )
-
     assert result.status == "idle"
     assert ledger.events_of_type("ImageEvidenceDeclared") == ()
-
-
 def test_author_declares_public_evidence_and_opens_character_candidates(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ledger, settlement = _walk_world()
     _force_bucket(monkeypatch, 0)
-
     result = _author(ledger, tmp_path).advance_once(
         wake_event_ref=settlement.event_id, trace_id="trace", correlation_id="corr",
     )
-
     assert result.status == "declared"
     assert result.lane == "public"
     assert result.declared_source_ref == settlement.event_id
@@ -871,51 +788,40 @@ def test_author_declares_public_evidence_and_opens_character_candidates(
     assert evidence["activity"]["description"] == "傍晚沿校园林荫道散步"
     assert evidence["location"]["publicness"] == "public"
     assert evidence["character_media"]["capture_capabilities"] == ["character_front_camera"]
-    # The declaration wake immediately opened the fact-bound selfie candidate.
     opened = ledger.events_of_type("PhotoCandidateOpened")
     assert len(opened) == 1
     candidate = opened[0].payload()["candidate"]
     assert candidate["family"] == "character_media"
     assert candidate["character_media_contract"]["kind"] == "selfie"
     assert result.opened_candidate_ids == (candidate["candidate_id"],)
-
-
 def test_role_requested_visual_source_opens_candidate_without_a_second_random_choice(
     tmp_path: Path,
 ) -> None:
     ledger, settlement = _walk_world()
-
     result = _author(ledger, tmp_path).request_once(
         source_refs=(settlement.event_id,),
         trace_id="trace:role-request",
         correlation_id="correlation:role-request",
     )
-
     assert result.status == "declared"
     assert result.reason_code == "visual_evidence.role_requested_candidate_declared"
     assert result.declared_source_ref == settlement.event_id
     assert len(ledger.events_of_type("ImageEvidenceDeclared")) == 1
     assert len(ledger.events_of_type("PhotoCandidateOpened")) == 1
     assert len(result.opened_candidate_ids) == 1
-
-
 def test_role_requested_visual_source_never_substitutes_a_different_recent_event(
     tmp_path: Path,
 ) -> None:
     ledger, _settlement = _walk_world()
-
     result = _author(ledger, tmp_path).request_once(
         source_refs=("event:not-attended",),
         trace_id="trace:role-request",
         correlation_id="correlation:role-request",
     )
-
     assert result.status == "idle"
     assert result.reason_code == "visual_evidence.no_requested_capture_source"
     assert ledger.events_of_type("ImageEvidenceDeclared") == ()
     assert ledger.events_of_type("PhotoCandidateOpened") == ()
-
-
 def test_role_requested_experience_authority_resolves_to_its_exact_settlement(
     tmp_path: Path,
 ) -> None:
@@ -939,19 +845,15 @@ def test_role_requested_experience_authority_resolves_to_its_exact_settlement(
     )
     ledger, _settlement = _walk_world(experiences=(experience,))
     ledger._append(experience_event)  # noqa: SLF001 - source-bound ledger fixture
-
     result = _author(ledger, tmp_path).request_once(
         source_refs=(experience_event.event_id,),
         trace_id="trace:experience-request",
         correlation_id="correlation:experience-request",
     )
-
     assert result.status == "declared"
     assert result.reason_code == "visual_evidence.role_requested_candidate_declared"
     assert result.declared_source_ref == "event:settlement:walk"
     assert len(ledger.events_of_type("PhotoCandidateOpened")) == 1
-
-
 def test_author_copies_current_season_calendar_residence_and_life_arc_context(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -969,13 +871,11 @@ def test_author_copies_current_season_calendar_residence_and_life_arc_context(
     )
     ledger, settlement = _walk_world(life_arcs=(active_arc,))
     _force_bucket(monkeypatch, 0)
-
     result = _author(ledger, tmp_path).advance_once(
         wake_event_ref=settlement.event_id,
         trace_id="trace",
         correlation_id="corr",
     )
-
     assert result.status == "declared"
     evidence = ledger.events_of_type("ImageEvidenceDeclared")[0].payload()[
         "image_evidence"
@@ -995,8 +895,6 @@ def test_author_copies_current_season_calendar_residence_and_life_arc_context(
             "event:life-arc:summer-internship",
         ],
     }
-
-
 def test_public_visual_context_does_not_leak_a_private_active_life_arc(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1014,20 +912,16 @@ def test_public_visual_context_does_not_leak_a_private_active_life_arc(
     )
     ledger, settlement = _walk_world(life_arcs=(private_arc,))
     _force_bucket(monkeypatch, 0)
-
     result = _author(ledger, tmp_path).advance_once(
         wake_event_ref=settlement.event_id,
         trace_id="trace",
         correlation_id="corr",
     )
-
     assert result.status == "declared"
     evidence = ledger.events_of_type("ImageEvidenceDeclared")[0].payload()[
         "image_evidence"
     ]
     assert evidence["situational_context"] is None
-
-
 def test_author_keeps_the_moment_quiet_when_the_ticket_sits_above_the_threshold(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1041,37 +935,27 @@ def test_author_keeps_the_moment_quiet_when_the_ticket_sits_above_the_threshold(
         )
     )
     _force_bucket(monkeypatch, 39)
-
     result = _author(ledger, tmp_path).advance_once(
         wake_event_ref=settlement.event_id, trace_id="trace", correlation_id="corr",
     )
-
     assert result.status == "idle"
     assert result.reason_code == "visual_evidence.nothing_selected"
     assert ledger.events_of_type("ImageEvidenceDeclared") == ()
-
-
 def test_empty_pool_starvation_fill_declares_a_recent_lottery_miss(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ledger, settlement = _walk_world()
     _force_bucket(monkeypatch, 39)
-
     result = _author(ledger, tmp_path).advance_once(
         wake_event_ref=settlement.event_id, trace_id="trace", correlation_id="corr",
     )
-
     assert result.status == "declared"
     assert result.reason_code == "visual_evidence.starvation_fill_declared"
     assert ledger.events_of_type("ImageEvidenceDeclared")
     assert ledger.events_of_type("PhotoCandidateOpened")
-
-
 def test_a_heavy_mood_holds_the_same_ticket_back_and_a_brighter_wake_releases_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Bucket 14 sits at 3_625bp: below the neutral place threshold (4_500bp)
-    # but above the heavily-sad threshold (4_500 * 0.5 = 2_250bp).
     heavy = SimpleNamespace(
         status="active",
         components=(SimpleNamespace(dimension="sadness", intensity_bp=10_000),),
@@ -1087,21 +971,17 @@ def test_a_heavy_mood_holds_the_same_ticket_back_and_a_brighter_wake_releases_it
         affect_episodes=(heavy,), photo_candidates=already_available,
     )
     _force_bucket(monkeypatch, 14)
-
     held = _author(ledger, tmp_path).advance_once(
         wake_event_ref=settlement.event_id, trace_id="trace", correlation_id="corr",
     )
     assert held.status == "idle"
     assert ledger.events_of_type("ImageEvidenceDeclared") == ()
-
     ledger.affect_episodes = ()
     released = _author(ledger, tmp_path).advance_once(
         wake_event_ref=settlement.event_id, trace_id="trace", correlation_id="corr",
     )
     assert released.status == "declared"
     assert len(ledger.events_of_type("ImageEvidenceDeclared")) == 1
-
-
 def test_daily_budget_and_minimum_gap_suppress_further_declarations(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1112,13 +992,11 @@ def test_daily_budget_and_minimum_gap_suppress_further_declarations(
         at=NOW - timedelta(minutes=30),
     )
     ledger._append(recent)
-
     gapped = _author(ledger, tmp_path).advance_once(
         wake_event_ref=settlement.event_id, trace_id="trace", correlation_id="corr",
     )
     assert gapped.status == "idle"
     assert gapped.reason_code == "visual_evidence.min_gap_not_elapsed"
-
     for index in range(3):
         ledger._append(_event(
             event_id=f"event:existing-declaration:{index}",
@@ -1130,18 +1008,14 @@ def test_daily_budget_and_minimum_gap_suppress_further_declarations(
     )
     assert budgeted.status == "idle"
     assert budgeted.reason_code == "visual_evidence.daily_budget_exhausted"
-
-
 def test_catalog_private_home_life_declares_ordinary_selfie_not_p3(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ledger, settlement, text = _home_reading_world()
     _force_bucket(monkeypatch, 0)
-
     result = _author(ledger, tmp_path, content_text=text).advance_once(
         wake_event_ref=settlement.event_id, trace_id="trace", correlation_id="corr",
     )
-
     assert result.status == "declared"
     assert result.lane == "public"
     assert ledger.events_of_type("RecipientScopedImageEvidenceDeclared") == ()
@@ -1153,13 +1027,10 @@ def test_catalog_private_home_life_declares_ordinary_selfie_not_p3(
     assert len(opened) == 1
     assert opened[0].payload()["candidate"]["character_media_contract"]["kind"] == "selfie"
     assert opened[0].payload()["candidate"]["privacy_ceiling"] == "private"
-
-
 def test_private_transition_declares_recipient_scoped_only_at_close_friend(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _force_bucket(monkeypatch, 0)
-
     stranger_ledger, settlement, _text = _bed_world(
         relationship_states=(SimpleNamespace(subject_ref=RECIPIENT, stage="stranger"),),
     )
@@ -1168,14 +1039,12 @@ def test_private_transition_declares_recipient_scoped_only_at_close_friend(
     )
     assert held.status == "idle"
     assert stranger_ledger.events_of_type("RecipientScopedImageEvidenceDeclared") == ()
-
     close_ledger, settlement, text = _bed_world(
         relationship_states=(SimpleNamespace(subject_ref=RECIPIENT, stage="close_friend"),),
     )
     declared = _author(close_ledger, tmp_path, content_text=text).advance_once(
         wake_event_ref=settlement.event_id, trace_id="trace", correlation_id="corr",
     )
-
     assert declared.status == "declared"
     assert declared.lane == "private"
     declarations = close_ledger.events_of_type("RecipientScopedImageEvidenceDeclared")
@@ -1191,22 +1060,16 @@ def test_private_transition_declares_recipient_scoped_only_at_close_friend(
         for opened in close_ledger.events_of_type("PhotoCandidateOpened")
     }
     assert kinds == {"selfie", "mirror"}
-
-
 def test_a_declared_source_is_never_redeclared(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ledger, settlement = _walk_world()
     _force_bucket(monkeypatch, 0)
     author = _author(ledger, tmp_path)
-
     first = author.advance_once(
         wake_event_ref=settlement.event_id, trace_id="trace", correlation_id="corr",
     )
     assert first.status == "declared"
-
-    # The follow-up wake sees the source already declared and, with the daily
-    # rhythm caps relaxed, still finds nothing new to declare.
     relaxed = LifeVisualEvidenceAuthor(
         ledger=ledger, catalog=_catalog(tmp_path), content_store=_ContentStore(),
         character_ref=CHARACTER, recipient_ref=RECIPIENT,
@@ -1218,30 +1081,23 @@ def test_a_declared_source_is_never_redeclared(
     assert second.status == "idle"
     assert second.reason_code == "visual_evidence.no_eligible_settled_occurrence"
     assert len(ledger.events_of_type("ImageEvidenceDeclared")) == 1
-
-
 def test_the_chance_ticket_is_recorded_once_and_stays_stable(tmp_path: Path) -> None:
     ledger, _settlement = _walk_world()
     author = _author(ledger, tmp_path)
     occurrence = ledger.occurrences[0]
-
     first = author._chance_bucket(
         occurrence=occurrence, logical_time=NOW, trace_id="trace", correlation_id="corr",
     )
     second = author._chance_bucket(
         occurrence=occurrence, logical_time=NOW, trace_id="trace", correlation_id="corr",
     )
-
     assert first == second
     assert 0 <= first < 40
     assert len(ledger.events_of_type("RandomDrawRecorded")) == 1
-
-
 def test_role_media_request_without_source_refs_starvation_fills_from_eligible_life(
     tmp_path: Path,
 ) -> None:
     ledger, settlement = _walk_world()
-    # Push the settled moment outside ordinary lookback but inside starvation lookback.
     for occurrence in ledger.occurrences:
         occurrence.settled_at = NOW - timedelta(days=2)
     result = _author(ledger, tmp_path).request_once(
@@ -1254,8 +1110,6 @@ def test_role_media_request_without_source_refs_starvation_fills_from_eligible_l
     assert result.opened_candidate_ids
     assert ledger.events_of_type("ImageEvidenceDeclared")
     assert ledger.events_of_type("PhotoCandidateOpened")
-
-
 def test_scheduler_starvation_fill_only_catches_older_than_ordinary_lookback(
     tmp_path: Path,
 ) -> None:
@@ -1271,8 +1125,6 @@ def test_scheduler_starvation_fill_only_catches_older_than_ordinary_lookback(
     assert result.reason_code == "visual_evidence.starvation_fill_declared"
     assert result.opened_candidate_ids
     assert ledger.events_of_type("PhotoCandidateOpened")
-
-
 def test_catalog_rejects_visual_evidence_on_a_visually_silent_opening(tmp_path: Path) -> None:
     bad = _SEED.replace("visual_potential: place", "visual_potential: none")
     seed = tmp_path / "bad-seed.yaml"
@@ -1281,8 +1133,6 @@ def test_catalog_rejects_visual_evidence_on_a_visually_silent_opening(tmp_path: 
         ReviewedLifeSeedCatalog.from_yaml(
             path=seed, chronology=LocalChronology("Asia/Shanghai")
         )
-
-
 def test_self_directed_active_plan_declares_present_moment_on_the_spot(
     tmp_path: Path,
 ) -> None:
@@ -1315,13 +1165,11 @@ def test_self_directed_active_plan_declares_present_moment_on_the_spot(
             read_for_occurrence=lambda *, occurrence: None,
         ),
     )
-
     result = author.request_once(
         source_refs=("event:day-open-life-intent:75d03f75",),
         trace_id="trace:self-directed",
         correlation_id="corr:self-directed",
     )
-
     assert result.status == "declared"
     assert result.reason_code == "visual_evidence.present_moment_declared"
     assert result.declared_source_ref == started.event_id
@@ -1334,13 +1182,10 @@ def test_self_directed_active_plan_declares_present_moment_on_the_spot(
     opened = ledger.events_of_type("PhotoCandidateOpened")
     assert len(opened) == 1
     assert opened[0].payload()["candidate"]["character_media_contract"]["kind"] == "selfie"
-
-
 def test_settled_world_consequence_occurrence_declares_visual_evidence(
     tmp_path: Path,
 ) -> None:
     import json
-
     settlement = _event(
         event_id="event:settlement:world-consequence",
         event_type="WorldOccurrenceSettled",
@@ -1369,13 +1214,11 @@ def test_settled_world_consequence_occurrence_declares_visual_evidence(
     )
     ledger = _Ledger(_timeline_event(), settlement, occurrences=(occurrence,))
     author = _author(ledger, tmp_path, content_text=consequence_json)
-
     result = author.request_once(
         source_refs=(),
         trace_id="trace:outlook-consequence",
         correlation_id="corr:outlook-consequence",
     )
-
     assert result.status == "declared"
     assert result.declared_source_ref == settlement.event_id
     evidence = ledger.events_of_type("ImageEvidenceDeclared")[0].payload()["image_evidence"]
@@ -1385,8 +1228,6 @@ def test_settled_world_consequence_occurrence_declares_visual_evidence(
         == "上午九点半后，教务楼补核窗口外排队的消息陆续更新进群，队尾排到了走廊拐角。"
     )
     assert len(ledger.events_of_type("PhotoCandidateOpened")) == 1
-
-
 def test_self_directed_private_moment_with_live_declared_display_opens_p3_candidates(
     tmp_path: Path,
 ) -> None:
@@ -1442,13 +1283,11 @@ def test_self_directed_private_moment_with_live_declared_display_opens_p3_candid
             read_for_occurrence=lambda *, occurrence: None,
         ),
     )
-
     result = author.advance_once(
         wake_event_ref=display.event_id,
         trace_id="trace:flirt-mirror",
         correlation_id="corr:flirt-mirror",
     )
-
     assert result.status == "declared"
     assert result.lane == "private"
     declarations = ledger.events_of_type("RecipientScopedImageEvidenceDeclared")
@@ -1467,8 +1306,6 @@ def test_self_directed_private_moment_with_live_declared_display_opens_p3_candid
         for opened in ledger.events_of_type("PhotoCandidateOpened")
     }
     assert kinds == {"selfie", "mirror"}
-
-
 def test_open_life_private_object_visibility_does_not_unlock_rear_camera_or_body_detail(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1500,13 +1337,11 @@ def test_open_life_private_object_visibility_does_not_unlock_rear_camera_or_body
         recipient_ref=RECIPIENT,
         life_development_proposals=_OpenLifeProposalReader(visual),
     )
-
     result = author.advance_once(
         wake_event_ref=settlement.event_id,
         trace_id="trace",
         correlation_id="corr",
     )
-
     assert result.status == "declared"
     evidence = ledger.events_of_type("ImageEvidenceDeclared")[0].payload()["image_evidence"]
     assert evidence["objects"][0]["visibility"] == "private"
@@ -1516,8 +1351,6 @@ def test_open_life_private_object_visibility_does_not_unlock_rear_camera_or_body
         item.payload()["candidate"]["character_media_contract"]["kind"]
         for item in ledger.events_of_type("PhotoCandidateOpened")
     ] == ["selfie"]
-
-
 def test_seed_opening_propagates_reviewed_object_visibility_and_unlocks_rear_camera(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1567,13 +1400,11 @@ def test_seed_opening_propagates_reviewed_object_visibility_and_unlocks_rear_cam
         character_ref=CHARACTER,
         recipient_ref=RECIPIENT,
     )
-
     result = author.advance_once(
         wake_event_ref=settlement.event_id,
         trace_id="trace:seed-object",
         correlation_id="corr:seed-object",
     )
-
     assert result.status == "declared"
     evidence = ledger.events_of_type("ImageEvidenceDeclared")[0].payload()["image_evidence"]
     assert evidence["objects"][0]["visibility"] == "shareable"
@@ -1585,8 +1416,6 @@ def test_seed_opening_propagates_reviewed_object_visibility_and_unlocks_rear_cam
         item.payload()["candidate"]["character_media_contract"]["kind"]
         for item in ledger.events_of_type("PhotoCandidateOpened")
     } == {"selfie", "body_detail"}
-
-
 def test_self_directed_ecnu_dorm_room_resolves_location_and_mirror_capability(
     tmp_path: Path,
 ) -> None:
@@ -1620,13 +1449,11 @@ def test_self_directed_ecnu_dorm_room_resolves_location_and_mirror_capability(
             read_for_occurrence=lambda *, occurrence: None,
         ),
     )
-
     result = author.request_once(
         source_refs=("event:day-open-life-intent:dorm-tidy",),
         trace_id="trace:dorm-self-directed",
         correlation_id="corr:dorm-self-directed",
     )
-
     assert result.status == "declared"
     evidence = ledger.events_of_type("ImageEvidenceDeclared")[0].payload()["image_evidence"]
     assert evidence["location"]["id"] == "location:ecnu-dorm-room"
@@ -1640,5 +1467,3 @@ def test_self_directed_ecnu_dorm_room_resolves_location_and_mirror_capability(
         item.payload()["candidate"]["character_media_contract"]["kind"]
         for item in ledger.events_of_type("PhotoCandidateOpened")
     } == {"selfie", "mirror"}
-
-

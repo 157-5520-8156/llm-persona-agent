@@ -1,14 +1,5 @@
-"""Bounded, readable execution context from an already-pinned author manifest.
-
-This module does not expand the manifest, choose an activity, or decide what
-its consequence should be. Original model/request audit proof belongs to the
-caller; replay validation here proves the exact same pinned readable inputs.
-"""
-
 from __future__ import annotations
-
 from pydantic import Field, model_validator
-
 from .schema_core import FrozenModel
 from .world_consequence_contract import (
     WORLD_CONSEQUENCE_CONTRACT,
@@ -20,12 +11,9 @@ from .world_consequence_execution_context import (
     WorldConsequenceExecutionMaterial,
     build_world_consequence_execution_materials,
 )
-
-
 class WorldConsequenceAuthoringContext(FrozenModel):
     authority: WorldConsequenceAuthority
     execution_materials: tuple[WorldConsequenceExecutionMaterial, ...] = Field(max_length=4)
-
     @model_validator(mode="after")
     def authority_matches_only_readable_materials(self):
         if any(item.status != "available" for item in self.execution_materials):
@@ -35,20 +23,10 @@ class WorldConsequenceAuthoringContext(FrozenModel):
         ):
             raise ValueError("authoring context authority differs from its readable materials")
         return self
-
-
 def build_world_consequence_authoring_context(
     *, ledger, content_store, manifest, actor_ref: str,
 ) -> WorldConsequenceAuthoringContext:
-    """Offer at most four available sources, newest first, from anchor_refs only.
-
-    A missing anchor is unavailable to this request even if another accepted
-    Plan exists in the ledger. Non-execution, private-to-another-actor, withheld,
-    unreadable and uncertain sources provide no execution permission. Empty
-    authority remains valid for a purely environmental consequence.
-    """
     from .life_development_draft import LifeDevelopmentCapabilityManifest
-
     manifest = LifeDevelopmentCapabilityManifest.model_validate_json(
         manifest.model_dump_json(exclude_computed_fields=True)
     )
@@ -67,9 +45,6 @@ def build_world_consequence_authoring_context(
             and manifest.active_attempt_consequence is None
             and manifest.completed_activity_consequence is None
             and manifest.event_detail_capability is None):
-        # Independent World generation has no selected protagonist attempt.
-        # Exact active/completed consequences retain their own original route;
-        # historical anchors are facts, not an invitation to repeat an action.
         return WorldConsequenceAuthoringContext(
             authority=derive_world_consequence_authority(
                 pinned_state=pinned, actor_ref=actor_ref, source_events=(),
@@ -80,17 +55,13 @@ def build_world_consequence_authoring_context(
     completion = manifest.completed_activity_consequence
     if completion is not None:
         from .completed_activity_consequence import validate_completed_activity_consequence
-
         validate_completed_activity_consequence(
             ledger=ledger, pinned_state=pinned, actor_ref=actor_ref, descriptor=completion,
         )
-        # Other current activities can remain readable context, but they have
-        # no execution authority in this request for one completed attempt.
         anchors = {completion.execution_binding.source_event_ref}
     active = manifest.active_attempt_consequence
     if active is not None:
         from .active_attempt_consequence import validate_active_attempt_consequence
-
         validate_active_attempt_consequence(
             ledger=ledger, content_store=content_store,
             pinned_state=pinned, actor_ref=actor_ref, descriptor=active,
@@ -131,8 +102,6 @@ def build_world_consequence_authoring_context(
                 intention_reader_version=manifest.execution_intention_sources_version or "1",
             )[0]
         except WorldConsequenceAuthorityError as exc:
-            # These are typed domain exclusions, not judgments about prose.
-            # Integrity/request errors continue to fail closed to the caller.
             if exc.code not in {
                 "world_consequence.activity_actor_or_plan",
                 "world_consequence.receipt_action_binding",
@@ -156,16 +125,12 @@ def build_world_consequence_authoring_context(
     return WorldConsequenceAuthoringContext(
         authority=authority, execution_materials=tuple(available),
     )
-
-
 def read_registered_npc_identity_sources(*, ledger, content_store, manifest):
-    """Read exact registered/epoch-carried identity, never a locator as a fact."""
     import json
     from .epoch_continuity import ContinuitySnapshot
     from .life_content_store import life_content_payload_hash
     from .life_development_source_closure import REGISTERED_NPC_IDENTITY_CONTRACT
     from .schemas import NpcProjection
-
     if manifest.execution_intention_sources_version != "4" or not manifest.npc_capabilities:
         return None
     pinned = ledger.project_at(manifest.pinned_cursor)
@@ -176,7 +141,6 @@ def read_registered_npc_identity_sources(*, ledger, content_store, manifest):
     by_ref = {"npc:" + npc.npc_id: npc for npc in pinned.npcs}
     recorded_refs = {r.event_id: r for r in pinned.committed_world_event_refs}
     citable = set(manifest.anchor_refs) | set(manifest.grounding_refs)
-
     def exact_source(ref, event_type):
         found = ledger.lookup_event_commit(ref)
         if found is None:
@@ -194,7 +158,6 @@ def read_registered_npc_identity_sources(*, ledger, content_store, manifest):
                 or commit.ledger_sequence > pinned.ledger_sequence):
             raise ValueError("NPC identity differs from its exact pinned source")
         return event, recorded
-
     epoch_sources = None
     items = []
     for cap in manifest.npc_capabilities:
@@ -216,9 +179,6 @@ def read_registered_npc_identity_sources(*, ledger, content_store, manifest):
                         or source.get("stable_identity_ref") != cap.identity_content_ref):
                     raise ValueError("NPC identity differs from its exact pinned registration")
         if origin is None:
-            # Epoch continuity carries canonical NPC definitions, not their
-            # archive event rows. Prove the exact entry in a citable current
-            # WorldStarted; never synthesize the absent old registration.
             if epoch_sources is None:
                 epoch_sources = []
                 for ref in recorded_refs.values():
@@ -276,16 +236,9 @@ def read_registered_npc_identity_sources(*, ledger, content_store, manifest):
              "owner_actor_ref": manifest.owner_actor_ref,
              "pinned_cursor": manifest.pinned_cursor.model_dump(mode="json"),
              "items": sorted(items, key=lambda row: row["npc_ref"])} if items else None)
-
-
 def validate_world_consequence_authoring_context(
     *, ledger, content_store, manifest, actor_ref: str, authority, execution_materials,
 ) -> None:
-    """Re-read the original prefix and require exact full material equality.
-
-    Never replace a missing original source or sidecar with the current head,
-    abbreviated text, another actor's activity, or a differently ranked subset.
-    """
     supplied = WorldConsequenceAuthoringContext(
         authority=WorldConsequenceAuthority.model_validate_json(authority.model_dump_json()),
         execution_materials=tuple(
@@ -298,8 +251,6 @@ def validate_world_consequence_authoring_context(
     )
     if supplied != expected:
         raise ValueError("world consequence authoring context differs from original pinned materials")
-
-
 __all__ = [
     "WorldConsequenceAuthoringContext", "build_world_consequence_authoring_context",
     "validate_world_consequence_authoring_context",

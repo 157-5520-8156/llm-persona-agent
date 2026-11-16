@@ -1,10 +1,8 @@
 from __future__ import annotations
-
 import pytest
 from types import SimpleNamespace
 from datetime import UTC, datetime, timedelta
 import json
-
 from companion_daemon.world_v2.media_selection_worker import MediaSelectionWorker
 from companion_daemon.world_v2.media_v2 import (
     CharacterMediaCandidateContract,
@@ -13,14 +11,11 @@ from companion_daemon.world_v2.media_v2 import (
     character_media_contract_digest,
 )
 from character_interior import canonical_inner_decision
-
 NOW = datetime(2026, 7, 16, tzinfo=UTC)
-
 class _Interior:
     def __init__(self) -> None:
         self.calls = 0
         self.opportunities = []
-
     async def consider(self, opportunity):  # type: ignore[no-untyped-def]
         self.calls += 1
         self.opportunities.append(opportunity)
@@ -41,8 +36,6 @@ class _Interior:
             },
             identity=f"media-selection:{self.calls}",
         )
-
-
 class _NullTokenNoOpInterior(_Interior):
     async def consider(self, opportunity):  # type: ignore[no-untyped-def]
         self.calls += 1
@@ -65,8 +58,6 @@ class _NullTokenNoOpInterior(_Interior):
             },
             identity=f"media-selection:{self.calls}",
         )
-
-
 class _InvalidInterior(_Interior):
     async def consider(self, opportunity):  # type: ignore[no-untyped-def]
         self.calls += 1
@@ -80,8 +71,6 @@ class _InvalidInterior(_Interior):
             author_lineage=None,
             failure_code="invalid_role_result",
         )
-
-
 class _UnavailableInterior(_Interior):
     async def consider(self, opportunity):  # type: ignore[no-untyped-def]
         self.calls += 1
@@ -95,14 +84,11 @@ class _UnavailableInterior(_Interior):
             author_lineage=None,
             failure_code="role_unavailable",
         )
-
 class _Ledger:
     def project(self):
         return SimpleNamespace(logical_time=NOW, photo_candidates=())
-
 class _Recorder:
     pass
-
 @pytest.mark.asyncio
 async def test_worker_does_not_call_the_model_or_write_when_no_candidate_exists() -> None:
     interior = _Interior()
@@ -116,8 +102,6 @@ async def test_worker_does_not_call_the_model_or_write_when_no_candidate_exists(
     assert result.status == "no_op"
     assert result.reason_code == "media_selection.no_available_candidates"
     assert interior.calls == 0
-
-
 @pytest.mark.asyncio
 async def test_worker_recovers_the_current_head_proposal_without_repeating_the_model_call(
     monkeypatch: pytest.MonkeyPatch,
@@ -170,15 +154,11 @@ async def test_worker_recovers_the_current_head_proposal_without_repeating_the_m
         proposal_recorder=_Recorder(), catalog_version="test.1",
         require_conversation_occasion=False,
     )
-
     result = await worker.select_once(logical_time=NOW, actor="worker", trace_id="trace", correlation_id="correlation")
-
     assert result.status == "proposed"
     assert result.proposal_event_ref == "event:proposal:pending"
     assert result.reason_code == "media_selection.recovered_pending_proposal"
     assert interior.calls == 0
-
-
 @pytest.mark.asyncio
 async def test_worker_re_deliberates_when_a_valid_pending_proposal_is_no_longer_at_head(
     monkeypatch: pytest.MonkeyPatch,
@@ -226,7 +206,6 @@ async def test_worker_re_deliberates_when_a_valid_pending_proposal_is_no_longer_
             ),
             SimpleNamespace(world_revision=3, deliberation_revision=5, ledger_sequence=8),
         )
-
     ledger = SimpleNamespace(
         world_id="world:test",
         project=lambda: projection,
@@ -245,19 +224,15 @@ async def test_worker_re_deliberates_when_a_valid_pending_proposal_is_no_longer_
             sampler_version="test.1",
         )
     )
-
     result = await worker.select_once(
         logical_time=NOW, actor="worker", trace_id="trace", correlation_id="correlation"
     )
-
     assert result.status == "no_op"
     assert result.reason_code == "media_selection.model_declined"
     assert interior.calls == 1
     manifest = interior.opportunities[0].capability_manifest
     assert manifest is not None
     assert "draw_suggestion" not in manifest.payload
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("model_type", "first_reason", "second_reason", "expected_status"),
@@ -289,10 +264,8 @@ async def test_worker_persists_and_recovers_terminal_attempt_at_same_logical_tim
         media_declined_candidate_revisions=(),
     )
     events = {}
-
     def lookup(event_id):  # type: ignore[no-untyped-def]
         return events.get(event_id)
-
     def commit_at_cursor(new_events, *, expected_cursor, commit_id):  # type: ignore[no-untyped-def]
         del commit_id
         assert (
@@ -322,7 +295,6 @@ async def test_worker_persists_and_recovers_terminal_attempt_at_same_logical_tim
         )
         events[event.event_id] = (event, commit)
         return commit
-
     ledger = SimpleNamespace(
         world_id="world:test", project=lambda: projection,
         lookup_event_commit=lookup, commit_at_cursor=commit_at_cursor,
@@ -334,14 +306,12 @@ async def test_worker_persists_and_recovers_terminal_attempt_at_same_logical_tim
         proposal_recorder=_Recorder(), catalog_version="test.1",
         require_conversation_occasion=False,
     )
-
     first = await worker.select_once(
         logical_time=NOW, actor="worker", trace_id="trace", correlation_id="correlation"
     )
     second = await worker.select_once(
         logical_time=NOW, actor="worker", trace_id="trace", correlation_id="correlation"
     )
-
     assert first.status == expected_status
     assert second.status == expected_status
     assert first.reason_code == first_reason
@@ -379,8 +349,6 @@ async def test_worker_persists_and_recovers_terminal_attempt_at_same_logical_tim
             event.event_type == "MediaSelectionAttemptRecorded"
             for event, _commit in events.values()
         )
-
-
 @pytest.mark.asyncio
 async def test_worker_persists_no_op_with_null_token_and_does_not_reask() -> None:
     candidate = PhotoCandidate(
@@ -397,10 +365,8 @@ async def test_worker_persists_no_op_with_null_token_and_does_not_reask() -> Non
         media_declined_candidate_revisions=(),
     )
     events = {}
-
     def lookup(event_id):  # type: ignore[no-untyped-def]
         return events.get(event_id)
-
     def commit_at_cursor(new_events, *, expected_cursor, commit_id):  # type: ignore[no-untyped-def]
         del expected_cursor, commit_id
         event = new_events[0]
@@ -421,7 +387,6 @@ async def test_worker_persists_no_op_with_null_token_and_does_not_reask() -> Non
         )
         events[event.event_id] = (event, commit)
         return commit
-
     ledger = SimpleNamespace(
         world_id="world:test", project=lambda: projection,
         lookup_event_commit=lookup, commit_at_cursor=commit_at_cursor,
@@ -433,7 +398,6 @@ async def test_worker_persists_no_op_with_null_token_and_does_not_reask() -> Non
         proposal_recorder=_Recorder(), catalog_version="test.1",
         require_conversation_occasion=False,
     )
-
     first = await worker.select_once(
         logical_time=NOW, actor="worker", trace_id="trace", correlation_id="correlation"
     )
@@ -444,7 +408,6 @@ async def test_worker_persists_no_op_with_null_token_and_does_not_reask() -> Non
         trace_id="trace:later",
         correlation_id="correlation:later",
     )
-
     assert first.status == "no_op"
     assert first.reason_code == "media_selection.model_declined"
     assert later.status == "no_op"
@@ -454,8 +417,6 @@ async def test_worker_persists_no_op_with_null_token_and_does_not_reask() -> Non
         event.event_type == "MediaSelectionAttemptRecorded"
         for event, _commit in events.values()
     )
-
-
 @pytest.mark.asyncio
 async def test_worker_structures_invalid_model_output_without_writing_a_proposal() -> None:
     candidate = PhotoCandidate(
@@ -478,16 +439,12 @@ async def test_worker_structures_invalid_model_output_without_writing_a_proposal
         proposal_recorder=_Recorder(), catalog_version="test.1",
         require_conversation_occasion=False,
     )
-
     result = await worker.select_once(
         logical_time=NOW, actor="worker", trace_id="trace", correlation_id="correlation"
     )
-
     assert result.status == "blocked"
     assert result.reason_code == "media_selection.character_interior.invalid_role_result"
     assert interior.calls == 1
-
-
 @pytest.mark.asyncio
 async def test_worker_structures_retryable_model_outage_for_scheduler_isolation() -> None:
     candidate = PhotoCandidate(
@@ -508,16 +465,12 @@ async def test_worker_structures_retryable_model_outage_for_scheduler_isolation(
         proposal_recorder=_Recorder(), catalog_version="test.1",
         require_conversation_occasion=False,
     )
-
     result = await worker.select_once(
         logical_time=NOW, actor="worker", trace_id="trace", correlation_id="correlation"
     )
-
     assert result.status == "blocked"
     assert result.reason_code == "media_selection.character_interior.role_unavailable"
     assert interior.calls == 1
-
-
 @pytest.mark.asyncio
 async def test_worker_blocks_instead_of_deliberating_around_missing_pending_authority() -> None:
     candidate = PhotoCandidate(
@@ -545,16 +498,12 @@ async def test_worker_blocks_instead_of_deliberating_around_missing_pending_auth
         proposal_recorder=_Recorder(), catalog_version="test.1",
         require_conversation_occasion=False,
     )
-
     result = await worker.select_once(
         logical_time=NOW, actor="worker", trace_id="trace", correlation_id="correlation"
     )
-
     assert result.status == "blocked"
     assert result.reason_code == "media_selection.pending_proposal_invalid"
     assert interior.calls == 0
-
-
 @pytest.mark.asyncio
 async def test_worker_asks_the_model_about_an_ordinary_character_candidate() -> None:
     source = MediaEvidenceSource(event_ref="event:declaration", payload_hash="a" * 64)
@@ -585,13 +534,9 @@ async def test_worker_asks_the_model_about_an_ordinary_character_candidate() -> 
         proposal_recorder=_Recorder(), catalog_version="test.1",
         require_conversation_occasion=False,
     )
-
     result = await worker.select_once(logical_time=NOW, actor="worker", trace_id="trace", correlation_id="correlation")
-
     assert result.reason_code == "media_selection.model_declined"
     assert interior.calls == 1
-
-
 @pytest.mark.asyncio
 async def test_worker_gives_the_model_deterministic_non_authoritative_candidate_advisory() -> None:
     candidate = PhotoCandidate(
@@ -616,9 +561,7 @@ async def test_worker_gives_the_model_deterministic_non_authoritative_candidate_
         proposal_recorder=_Recorder(), catalog_version="test.1",
         require_conversation_occasion=False,
     )
-
     result = await worker.select_once(logical_time=NOW, actor="worker", trace_id="trace", correlation_id="correlation")
-
     assert result.reason_code == "media_selection.model_declined"
     opportunity = interior.opportunities[0]
     assert opportunity.purpose == "media_selection"
@@ -639,8 +582,6 @@ async def test_worker_gives_the_model_deterministic_non_authoritative_candidate_
     assert choice["lived_facts"] == []
     assert "reason_to_share" not in choice
     assert "occasion" not in choice
-
-
 @pytest.mark.asyncio
 async def test_worker_does_not_call_the_model_when_a_generation_slot_is_closed() -> None:
     candidate = PhotoCandidate(
@@ -668,16 +609,12 @@ async def test_worker_does_not_call_the_model_when_a_generation_slot_is_closed()
         proposal_recorder=_Recorder(), catalog_version="test.1",
         require_conversation_occasion=False,
     )
-
     result = await worker.select_once(
         logical_time=NOW, actor="worker", trace_id="trace", correlation_id="correlation"
     )
-
     assert result.status == "blocked"
     assert result.reason_code == "media_selection.generation_spend_cap:undelivered_preview"
     assert interior.calls == 0
-
-
 def _life_candidate(*, candidate_id: str = "candidate:book") -> PhotoCandidate:
     return PhotoCandidate(
         candidate_id=candidate_id,
@@ -690,8 +627,6 @@ def _life_candidate(*, candidate_id: str = "candidate:book") -> PhotoCandidate:
         ecology_observed_at=NOW,
         source_events=(MediaEvidenceSource(event_ref="event:source", payload_hash="a" * 64),),
     )
-
-
 def _base_projection(candidate: PhotoCandidate, **extra):  # type: ignore[no-untyped-def]
     projection = dict(
         logical_time=NOW,
@@ -713,8 +648,6 @@ def _base_projection(candidate: PhotoCandidate, **extra):  # type: ignore[no-unt
     )
     projection.update(extra)
     return SimpleNamespace(**projection)
-
-
 @pytest.mark.asyncio
 async def test_worker_does_not_ask_when_conversation_is_not_adjacent() -> None:
     candidate = _life_candidate()
@@ -726,16 +659,12 @@ async def test_worker_does_not_ask_when_conversation_is_not_adjacent() -> None:
         proposal_recorder=_Recorder(),
         catalog_version="test.1",
     )
-
     result = await worker.select_once(
         logical_time=NOW, actor="worker", trace_id="trace", correlation_id="correlation"
     )
-
     assert result.status == "no_op"
     assert result.reason_code == "media_selection.no_conversation_occasion"
     assert interior.calls == 0
-
-
 @pytest.mark.asyncio
 async def test_spend_cap_still_blocks_before_a_live_conversation_occasion() -> None:
     candidate = _life_candidate()
@@ -768,16 +697,12 @@ async def test_spend_cap_still_blocks_before_a_live_conversation_occasion() -> N
         proposal_recorder=_Recorder(),
         catalog_version="test.1",
     )
-
     result = await worker.select_once(
         logical_time=NOW, actor="worker", trace_id="trace", correlation_id="correlation"
     )
-
     assert result.status == "blocked"
     assert result.reason_code == "media_selection.generation_spend_cap:undelivered_preview"
     assert interior.calls == 0
-
-
 @pytest.mark.asyncio
 async def test_worker_asks_when_conversation_is_live_and_the_candidate_is_fresh() -> None:
     candidate = _life_candidate()
@@ -805,19 +730,15 @@ async def test_worker_asks_when_conversation_is_live_and_the_candidate_is_fresh(
         proposal_recorder=_Recorder(),
         catalog_version="test.1",
     )
-
     result = await worker.select_once(
         logical_time=NOW, actor="worker", trace_id="trace", correlation_id="correlation"
     )
-
     assert result.reason_code == "media_selection.model_declined"
     assert interior.calls == 1
     payload = interior.opportunities[0].capability_manifest.payload
     assert "occasion" not in payload
     assert "occasion" not in payload["candidates"][0]
     assert payload["candidates"][0]["lived_facts"] == []
-
-
 @pytest.mark.asyncio
 async def test_worker_asks_on_qq_coalesced_observation_ids() -> None:
     candidate = _life_candidate()
@@ -852,15 +773,11 @@ async def test_worker_asks_on_qq_coalesced_observation_ids() -> None:
         proposal_recorder=_Recorder(),
         catalog_version="test.1",
     )
-
     result = await worker.select_once(
         logical_time=NOW, actor="worker", trace_id="trace", correlation_id="correlation"
     )
-
     assert result.reason_code == "media_selection.model_declined"
     assert interior.calls == 1
-
-
 @pytest.mark.asyncio
 async def test_worker_asks_when_she_already_wrote_media_request() -> None:
     candidate = _life_candidate()
@@ -883,17 +800,13 @@ async def test_worker_asks_when_she_already_wrote_media_request() -> None:
         proposal_recorder=_Recorder(),
         catalog_version="test.1",
     )
-
     result = await worker.select_once(
         logical_time=NOW, actor="worker", trace_id="trace", correlation_id="correlation"
     )
-
     assert result.reason_code == "media_selection.model_declined"
     assert interior.calls == 1
     facts = interior.opportunities[0].capability_manifest.payload["candidates"][0]["lived_facts"]
     assert any(item.get("kind") == "her_media_request" for item in facts)
-
-
 @pytest.mark.asyncio
 async def test_worker_asks_when_an_open_thread_shares_candidate_sources() -> None:
     candidate = _life_candidate()
@@ -917,18 +830,14 @@ async def test_worker_asks_when_an_open_thread_shares_candidate_sources() -> Non
         proposal_recorder=_Recorder(),
         catalog_version="test.1",
     )
-
     result = await worker.select_once(
         logical_time=NOW, actor="worker", trace_id="trace", correlation_id="correlation"
     )
-
     assert result.reason_code == "media_selection.model_declined"
     assert interior.calls == 1
     facts = interior.opportunities[0].capability_manifest.payload["candidates"][0]["lived_facts"]
     assert any(item.get("kind") == "open_thread" for item in facts)
     assert all(isinstance(item.get("source_ref"), str) and item["source_ref"] for item in facts)
-
-
 @pytest.mark.asyncio
 async def test_worker_does_not_reask_a_declined_revision_just_because_conversation_is_live() -> None:
     candidate = _life_candidate(candidate_id="candidate:declined-live")
@@ -962,16 +871,12 @@ async def test_worker_does_not_reask_a_declined_revision_just_because_conversati
         proposal_recorder=_Recorder(),
         catalog_version="test.1",
     )
-
     result = await worker.select_once(
         logical_time=NOW, actor="worker", trace_id="trace", correlation_id="correlation"
     )
-
     assert result.status == "no_op"
     assert result.reason_code == "media_selection.recovered_decline"
     assert interior.calls == 0
-
-
 @pytest.mark.asyncio
 async def test_declined_candidate_reopens_after_cooldown_or_her_media_request() -> None:
     declined_at = NOW
@@ -987,10 +892,8 @@ async def test_declined_candidate_reopens_after_cooldown_or_her_media_request() 
         ecology_observed_at=NOW,
         source_events=(MediaEvidenceSource(event_ref="event:source", payload_hash="a" * 64),),
     )
-
     class _CooldownedWorker(_Interior):
         pass
-
     declined_entry = (
         SimpleNamespace(
             candidate_id=candidate.candidate_id,
@@ -1035,7 +938,6 @@ async def test_declined_candidate_reopens_after_cooldown_or_her_media_request() 
     assert res_cooldown.status == "no_op"
     assert res_cooldown.reason_code == "media_selection.model_declined"
     assert interior_after_cooldown.calls == 1
-
     interior_her_request = _CooldownedWorker()
     worker_her_request = MediaSelectionWorker(
         ledger=SimpleNamespace(
@@ -1067,8 +969,6 @@ async def test_declined_candidate_reopens_after_cooldown_or_her_media_request() 
     assert res_req.status == "no_op"
     assert res_req.reason_code == "media_selection.model_declined"
     assert interior_her_request.calls == 1
-
-
 @pytest.mark.asyncio
 async def test_live_declared_display_does_not_hide_p1_life_share_candidates() -> None:
     import hashlib
@@ -1077,7 +977,6 @@ async def test_live_declared_display_does_not_hide_p1_life_share_candidates() ->
         RecipientScopedImageEvidenceDeclaredPayload,
         RecipientScopedImageEvidenceV1,
     )
-
     p1 = _life_candidate(candidate_id="candidate:p1-market")
     src_payload_json = json.dumps({"activity": "wind_down"})
     src_hash = hashlib.sha256(src_payload_json.encode("utf-8")).hexdigest()
@@ -1181,10 +1080,8 @@ async def test_live_declared_display_does_not_hide_p1_life_share_candidates() ->
         p3_decl.event_id: (p3_decl, SimpleNamespace()),
         display_event.event_id: (display_event, SimpleNamespace()),
     }
-
     def lookup(event_id: str):  # type: ignore[no-untyped-def]
         return events_by_id.get(event_id)
-
     interior = _Interior()
     projection = SimpleNamespace(
         logical_time=NOW,
@@ -1228,16 +1125,12 @@ async def test_live_declared_display_does_not_hide_p1_life_share_candidates() ->
             ),
         ),
     )
-
     class _FakeLedger:
         world_id = "world:test"
-
         def project(self):  # type: ignore[no-untyped-def]
             return projection
-
         def lookup_event_commit(self, event_id: str):  # type: ignore[no-untyped-def]
             return lookup(event_id)
-
         def commit_at_cursor(self, new_events, *, expected_cursor, commit_id):  # type: ignore[no-untyped-def]
             del expected_cursor, commit_id
             event = new_events[0]
@@ -1253,7 +1146,6 @@ async def test_live_declared_display_does_not_hide_p1_life_share_candidates() ->
             )
             events_by_id[event.event_id] = (event, commit)
             return commit
-
     worker = MediaSelectionWorker(
         ledger=_FakeLedger(),
         character_interior=interior,
@@ -1272,4 +1164,3 @@ async def test_live_declared_display_does_not_hide_p1_life_share_candidates() ->
     }
     assert "event:source" in presented_sources
     assert p3_decl.event_id in presented_sources
-

@@ -1,12 +1,3 @@
-"""Source-bounded external signals and role-authored World perception.
-
-This package is deliberately separate from ``world_v2.perception_*``, which
-describes provider analysis of user-supplied media. Acquisition stays in a
-disposable sidecar. Only the live acceptance seam can adopt exact licensed
-snapshots into World V2 after the role model selects them at a pinned cursor;
-the Hub itself never decides that the companion noticed or acted on anything.
-"""
-
 from .contracts import (
     AuditedLiveCharacterAttentionResult,
     CharacterAttentionContext,
@@ -81,7 +72,6 @@ from .registry import (
 )
 from .rss import RssAtomSourceAdapter, RssHubPullAdapter
 from .usgs import UsgsEarthquakeGeoJsonAdapter
-
 __all__ = [
     "AuditedLiveCharacterAttentionResult",
     "AcceptedWebSearchResultAdapter",

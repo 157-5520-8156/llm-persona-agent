@@ -1,40 +1,23 @@
-"""Clock-bound maintenance for source-bound media candidates.
-
-This module owns only terminal expiry.  It neither scores nor selects a
-candidate, and it cannot create an opportunity or a provider Action.
-"""
-
 from __future__ import annotations
-
 import hashlib
 import json
 from datetime import datetime
 from typing import Literal
-
 from .event_identity import domain_idempotency_key
 from .media_v2 import PhotoCandidateExpiredPayload
 from .schema_core import FrozenModel
 from .schemas import ProjectionCursor, WorldEvent
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 class MediaCandidateMaintenanceResult(FrozenModel):
     status: Literal["expired", "idle", "blocked"]
     event_refs: tuple[str, ...] = ()
     reason_code: str | None = None
-
-
 class MediaCandidateMaintenanceRuntime:
-    """Expire only currently available P1 candidates at an exact clock tick."""
-
     def __init__(self, *, ledger, source: str = "world-v2:media-candidate-maintenance") -> None:  # type: ignore[no-untyped-def]
         self._ledger, self._source = ledger, source
-
     def expire_once(
         self, *, logical_time: datetime, actor: str, trace_id: str, correlation_id: str,
     ) -> MediaCandidateMaintenanceResult:
@@ -102,6 +85,4 @@ class MediaCandidateMaintenanceRuntime:
         return MediaCandidateMaintenanceResult(
             status="expired", event_refs=tuple(event.event_id for event in events)
         )
-
-
 __all__ = ["MediaCandidateMaintenanceResult", "MediaCandidateMaintenanceRuntime"]

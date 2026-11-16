@@ -1,29 +1,4 @@
-"""Author source-bound visual declarations from settled reviewed life.
-
-This is the missing supply seam between the life ecology and the image
-machine: committed occurrences alone are envelopes, and the production media
-ecology deliberately refuses to photograph an envelope without a separate
-accepted visual declaration.  The author closes that gap without becoming a
-second world writer:
-
-- it only reads occurrences that already settled through the aftermath lane;
-- every visible fact it declares is copied verbatim from the reviewed
-  ``visual_evidence`` annex of the opening that produced the occurrence, plus
-  the settled outcome text that is already immutable sidecar content;
-- whether she "bothers to keep this moment photographable" is one recorded
-  uniform draw per occurrence (stable across retries), compared against a
-  deterministic threshold modulated by the reviewed visual class, accepted
-  Affect and the day's declaration rhythm;
-- the write itself goes through the existing declaration runtimes, so source
-  privacy, hash binding and idempotent identity stay owned by those seams.
-
-The author never opens an opportunity, never renders, and never sends.  A
-declared occurrence still has to survive candidate discovery, bounded
-selection, Acceptance, planning and inspection downstream.
-"""
-
 from __future__ import annotations
-
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 import hashlib
@@ -31,7 +6,6 @@ import json
 import logging
 from types import MappingProxyType, SimpleNamespace
 from typing import Literal, Mapping, Protocol
-
 from .character_media_fact_binder import CharacterMediaCandidateRuntime
 from .declared_display_contract import live_declared_display
 from .image_evidence_contract import (
@@ -60,10 +34,7 @@ from .private_image_evidence_runtime import (
 )
 from .random_authority import RandomAuthority
 from .schema_core import FrozenModel
-
-
 _LOG = logging.getLogger(__name__)
-
 _DECLARATION_EVENT_TYPES = frozenset({
     "ImageEvidenceDeclared", "RecipientScopedImageEvidenceDeclared",
 })
@@ -77,21 +48,15 @@ _PRIVACY_RANK = {
 }
 _POSITIVE_MOODS = ("warmth", "joy")
 _NEGATIVE_MOODS = ("hurt", "anger", "sadness", "loneliness", "anxiety", "resentment")
-# 40 recorded buckets of 250bp keep the whole chance draw inside one stable
-# RandomDrawRecorded event while still allowing mood to move the threshold.
 _BUCKET_COUNT = 40
 _BUCKET_WIDTH_BP = 10_000 // _BUCKET_COUNT
 _PRIVATE_ELIGIBLE_STAGES = frozenset(
     {"acquaintance", "friend", "close_friend", "ambiguous", "lover"}
 )
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 _SEED_LOCATION_VISUAL_FACTS: Mapping[str, Mapping[str, object]] = MappingProxyType({
     "location:ecnu-dorm-room": MappingProxyType({
         "location_ref": "location:ecnu-dorm-room",
@@ -175,23 +140,10 @@ _SEED_LOCATION_VISUAL_FACTS: Mapping[str, Mapping[str, object]] = MappingProxyTy
         "mirror_available": True,
     }),
 })
-
-
 @dataclass(frozen=True, slots=True)
 class VisualEvidenceAuthorPolicy:
-    """Rhythm and chance policy, versioned independently of the seed catalog.
-
-    The policy suppresses and weights; it never invents an occurrence or a
-    visible fact.  ``base_share_chance_bp`` is the per-visual-class mass an
-    eligible settled occurrence has of being kept photographable at a neutral
-    mood; the reviewed annex may override it per opening.
-    """
-
     catalog_version: str = "life-visual-evidence.1"
     lookback: timedelta = timedelta(hours=12)
-    # When the photo-candidate pool is empty, ecology may still look farther
-    # back for one annex-backed settled moment so a role media_request is not
-    # doomed to no_candidate.  This never invents a scene.
     starvation_lookback: timedelta = timedelta(days=7)
     min_gap: timedelta = timedelta(hours=2)
     max_declarations_per_day: int = 3
@@ -208,16 +160,11 @@ class VisualEvidenceAuthorPolicy:
             "ambient": 2_200,
         })
     )
-    # Accepted Affect modulates the threshold, not the recorded draw: a warm
-    # day makes the same ticket cross the line, a heavy day holds it back,
-    # and an undeclared moment may still be picked up by a later, brighter
-    # wake while its lookback lasts.
     mood_positive_gain_bp: int = 4_000
     mood_negative_drop_bp: int = 5_000
     multiplier_floor_bp: int = 5_000
     multiplier_cap_bp: int = 14_000
     threshold_cap_bp: int = 9_500
-
     def __post_init__(self) -> None:
         if self.max_declarations_per_day < 1 or self.max_private_declarations_per_day < 0:
             raise ValueError("visual evidence policy caps are invalid")
@@ -225,8 +172,6 @@ class VisualEvidenceAuthorPolicy:
             raise ValueError("visual evidence policy windows are invalid")
         if self.starvation_lookback < self.lookback:
             raise ValueError("visual evidence starvation lookback must cover ordinary lookback")
-
-
 class VisualEvidenceAuthorResult(FrozenModel):
     status: Literal["declared", "idle", "unavailable"]
     reason_code: str
@@ -234,8 +179,6 @@ class VisualEvidenceAuthorResult(FrozenModel):
     declared_source_ref: str | None = None
     lane: Literal["public", "private"] | None = None
     opened_candidate_ids: tuple[str, ...] = ()
-
-
 class _ProjectionLike(Protocol):
     logical_time: datetime | None
     committed_world_event_refs: tuple[object, ...]
@@ -243,11 +186,7 @@ class _ProjectionLike(Protocol):
     world_occurrences: tuple[object, ...]
     affect_episodes: tuple[object, ...]
     photo_candidates: tuple[object, ...]
-
-
 class LifeVisualEvidenceAuthor:
-    """Turn one settled, annex-backed occurrence into one visual declaration."""
-
     def __init__(
         self,
         *,
@@ -292,7 +231,6 @@ class LifeVisualEvidenceAuthor:
         )
         self._random = RandomAuthority(ledger=ledger, source="world-v2:life-visual-evidence-random")
         self._actor = actor
-
     def advance_once(
         self, *, wake_event_ref: str, trace_id: str, correlation_id: str
     ) -> VisualEvidenceAuthorResult:
@@ -430,11 +368,6 @@ class LifeVisualEvidenceAuthor:
                 trace_id=trace_id, correlation_id=correlation_id,
             )
         if pool_empty:
-            # Empty pool is the starvation condition.  Lottery still ran and
-            # remains on the ledger; fill may now use the same recent
-            # eligibles the lottery just missed.  Excluding them left a
-            # settled life with no photographable candidate until the 12h
-            # ordinary window aged out — and a stable miss never retries.
             fill = self._declare_first_eligible(
                 open_life=starvation_open or open_life,
                 eligible=starvation_eligible or eligible,
@@ -462,7 +395,6 @@ class LifeVisualEvidenceAuthor:
         return VisualEvidenceAuthorResult(
             status="idle", reason_code="visual_evidence.nothing_selected"
         )
-
     def request_once(
         self,
         *,
@@ -470,24 +402,8 @@ class LifeVisualEvidenceAuthor:
         trace_id: str,
         correlation_id: str,
     ) -> VisualEvidenceAuthorResult:
-        """Compile one role-requested candidate from exact attended life evidence.
-
-        The ordinary ecology uses a recorded chance draw to decide whether an
-        already-settled moment becomes photographable.  An accepted
-        CharacterInterior media request is itself the missing selection
-        authority, so this entry point does not draw again.  It still cannot
-        invent a scene or a camera: the selected source must be one of the
-        exact refs attended by the role and must carry an already-reviewed
-        visual annex with a self-capture capability.  Daily rhythm, privacy,
-        relationship and source-closure boundaries remain unchanged.
-        """
-
         requested = tuple(dict.fromkeys(source_refs))
         if not requested:
-            # Role chose consider_available_candidate without naming a source.
-            # Compile the active present moment if photographable, or at most
-            # one eligible settled moment so selection is not an empty-pool
-            # instant failure.  Still cannot invent a scene.
             return self._starvation_fill_for_role_request(
                 trace_id=trace_id,
                 correlation_id=correlation_id,
@@ -586,21 +502,10 @@ class LifeVisualEvidenceAuthor:
             status="idle",
             reason_code="visual_evidence.no_requested_capture_source",
         )
-
     @staticmethod
     def _requested_source_aliases(
         *, projection: _ProjectionLike, occurrence: object
     ) -> frozenset[str]:
-        """Resolve only ledger-proven aliases for one settled lived moment.
-
-        Chat snapshots commonly present the committed Experience authority and
-        its LifeContent descriptor rather than the underlying settlement event.
-        Those are not guesses: the Experience carries a typed
-        ``occurrence_settlement`` binding, and each descriptor is pinned to the
-        same occurrence or Experience.  No free text participates in this
-        mapping.
-        """
-
         occurrence_id = getattr(occurrence, "occurrence_id", None)
         settlement_ref = getattr(occurrence, "settlement_event_ref", None)
         aliases = {settlement_ref} if isinstance(settlement_ref, str) else set()
@@ -643,9 +548,6 @@ class LifeVisualEvidenceAuthor:
                     if isinstance(ref, str) and ref:
                         aliases.add(ref)
         return frozenset(aliases)
-
-    # -- discovery -------------------------------------------------------
-
     def _declare_present_moment_if_ready(
         self,
         *,
@@ -657,8 +559,6 @@ class LifeVisualEvidenceAuthor:
         trace_id: str,
         correlation_id: str,
     ) -> VisualEvidenceAuthorResult | None:
-        """Open one annex-backed active plan.  Does not invent a scene."""
-
         if not isinstance(logical_time, datetime):
             return None
         if not declared_sources:
@@ -722,7 +622,6 @@ class LifeVisualEvidenceAuthor:
         return result.model_copy(
             update={"reason_code": "visual_evidence.present_moment_declared"}
         )
-
     @staticmethod
     def _active_plan_aliases(plan: object) -> frozenset[str]:
         aliases: set[str] = set()
@@ -745,7 +644,6 @@ class LifeVisualEvidenceAuthor:
             if isinstance(ref_id, str) and ref_id:
                 aliases.add(ref_id)
         return frozenset(aliases)
-
     def _self_directed_plan_intention(self, *, plan_id: object) -> str | None:
         if not isinstance(plan_id, str) or not plan_id:
             return None
@@ -760,7 +658,6 @@ class LifeVisualEvidenceAuthor:
                 return " ".join(intention.split()).strip()
         try:
             from .world_plan_management import reader_for
-
             composite = reader_for(
                 self._ledger, self._character_ref, content_store=self._content_store
             )
@@ -771,7 +668,6 @@ class LifeVisualEvidenceAuthor:
         if isinstance(intention, str) and intention.strip():
             return " ".join(intention.split()).strip()
         return None
-
     def _declare_open_life_present_moment(
         self,
         *,
@@ -781,8 +677,6 @@ class LifeVisualEvidenceAuthor:
         trace_id: str,
         correlation_id: str,
     ) -> VisualEvidenceAuthorResult | None:
-        """Declare an in-progress open-life or self-directed plan from its verified material."""
-
         for plan in getattr(projection, "plans", ()) or ():
             origin = getattr(plan, "authority_origin", None)
             if getattr(origin, "accepted_event_ref", None) != source_ref:
@@ -856,7 +750,6 @@ class LifeVisualEvidenceAuthor:
                 update={"reason_code": "visual_evidence.present_moment_declared"}
             )
         return None
-
     def _active_plan_declaration_row(
         self,
         *,
@@ -911,7 +804,6 @@ class LifeVisualEvidenceAuthor:
             )
             return occurrence, opening, annex, lane
         return None
-
     @staticmethod
     def _available_photo_candidate_count(
         projection: _ProjectionLike,
@@ -920,7 +812,6 @@ class LifeVisualEvidenceAuthor:
         ledger: object | None = None,
     ) -> int:
         from .media_conversation_window import active_declined_candidate_revisions
-
         logical_time = getattr(projection, "logical_time", None)
         declined = active_declined_candidate_revisions(
             projection,
@@ -948,7 +839,6 @@ class LifeVisualEvidenceAuthor:
                 continue
             count += 1
         return count
-
     @staticmethod
     def _newest_available_photo_candidate_time(
         projection: _ProjectionLike,
@@ -957,7 +847,6 @@ class LifeVisualEvidenceAuthor:
         ledger: object | None = None,
     ) -> datetime | None:
         from .media_conversation_window import active_declined_candidate_revisions
-
         logical_time = getattr(projection, "logical_time", None)
         declined = active_declined_candidate_revisions(
             projection,
@@ -991,7 +880,6 @@ class LifeVisualEvidenceAuthor:
             ):
                 newest = candidate_at
         return newest
-
     def _declare_first_eligible(
         self,
         *,
@@ -1069,7 +957,6 @@ class LifeVisualEvidenceAuthor:
                 correlation_id=correlation_id,
             )
         return None
-
     def _starvation_fill_for_role_request(
         self,
         *,
@@ -1168,7 +1055,6 @@ class LifeVisualEvidenceAuthor:
         return fill.model_copy(
             update={"reason_code": "visual_evidence.role_requested_starvation_fill"}
         )
-
     def _eligible_occurrences(
         self, *, projection: _ProjectionLike, logical_time: datetime,
         declared_sources: frozenset[str],
@@ -1224,7 +1110,6 @@ class LifeVisualEvidenceAuthor:
                 rows.append((occurrence, opening, annex, "private"))
         rows.sort(key=lambda row: (getattr(row[0], "settled_at"), getattr(row[0], "occurrence_id", "")), reverse=True)
         return tuple(rows)
-
     def _eligible_open_life_occurrences(
         self,
         *,
@@ -1318,7 +1203,6 @@ class LifeVisualEvidenceAuthor:
             reverse=True,
         )
         return tuple(rows)
-
     def _declaration_ledger_view(
         self,
         *,
@@ -1326,8 +1210,6 @@ class LifeVisualEvidenceAuthor:
         logical_time: datetime,
         private_only: bool = False,
     ) -> tuple[frozenset[str], tuple[tuple[str, datetime], ...]]:
-        """Collect already-declared source refs and recent declaration beats."""
-
         lookup = getattr(self._ledger, "lookup_event_commit", None)
         declared: set[str] = set()
         recent: list[tuple[str, datetime]] = []
@@ -1359,9 +1241,6 @@ class LifeVisualEvidenceAuthor:
             if isinstance(source_ref, str):
                 declared.add(source_ref)
         return frozenset(declared), tuple(recent)
-
-    # -- controlled chance -------------------------------------------------
-
     def _mood_multiplier_bp(self, projection: _ProjectionLike) -> int:
         intensities = active_mood_intensities(getattr(projection, "affect_episodes", ()))
         positive = max((intensities.get(name, 0) for name in _POSITIVE_MOODS), default=0)
@@ -1372,7 +1251,6 @@ class LifeVisualEvidenceAuthor:
             - negative * self._policy.mood_negative_drop_bp // 10_000
         )
         return max(self._policy.multiplier_floor_bp, min(self._policy.multiplier_cap_bp, multiplier))
-
     def _threshold_bp(
         self, *, opening: ReviewedLifeSeedOpening,
         annex: ReviewedOpeningVisualEvidence, mood_multiplier_bp: int,
@@ -1383,12 +1261,9 @@ class LifeVisualEvidenceAuthor:
             else self._policy.base_share_chance_bp.get(opening.visual_potential, 2_500)
         )
         return min(self._policy.threshold_cap_bp, base * mood_multiplier_bp // 10_000)
-
     def _chance_bucket(
         self, *, occurrence, logical_time: datetime, trace_id: str, correlation_id: str,
     ) -> int:
-        """One stable recorded uniform ticket per settled occurrence."""
-
         settlement_ref = getattr(occurrence, "settlement_event_ref")
         buckets = tuple(f"chance-bucket:{index:02d}" for index in range(_BUCKET_COUNT))
         draw = self._random.draw(
@@ -1402,9 +1277,6 @@ class LifeVisualEvidenceAuthor:
             correlation_id=correlation_id,
         )
         return int(draw.selected_candidate_ref.rsplit(":", 1)[1])
-
-    # -- declaration -------------------------------------------------------
-
     def _declare(
         self, *, occurrence, opening: ReviewedLifeSeedOpening,
         annex: ReviewedOpeningVisualEvidence, lane: str, trace_id: str, correlation_id: str,
@@ -1532,9 +1404,6 @@ class LifeVisualEvidenceAuthor:
                     correlation_id=correlation_id,
                 )
             except ValueError:
-                # The declaration itself is durable; candidate opening can be
-                # retried by any later declaration-aware pass without losing
-                # or duplicating the declared evidence.
                 _LOG.warning("character media candidates could not open for %s", declared_ref)
         if declared_ref is not None and lane == "public" and self._media_ecology is not None:
             try:
@@ -1557,7 +1426,6 @@ class LifeVisualEvidenceAuthor:
             lane=lane,  # type: ignore[arg-type]
             opened_candidate_ids=opened,
         )
-
     def _declare_open_life(
         self,
         *,
@@ -1568,8 +1436,6 @@ class LifeVisualEvidenceAuthor:
         trace_id: str,
         correlation_id: str,
     ) -> VisualEvidenceAuthorResult:
-        """Declare only the World Author's accepted, claim-closed visual bytes."""
-
         settlement_ref = getattr(occurrence, "settlement_event_ref")
         projection = self._ledger.project()
         logical_time = projection.logical_time
@@ -1763,7 +1629,6 @@ class LifeVisualEvidenceAuthor:
             lane="public",
             opened_candidate_ids=opened,
         )
-
     def _open_life_character_media(
         self,
         occurrence,
@@ -1807,7 +1672,6 @@ class LifeVisualEvidenceAuthor:
                 else None
             ),
         )
-
     def _location_draft_from_ref(
         self, *, location_ref: object, fallback_private: bool = False
     ) -> dict[str, object] | None:
@@ -1871,7 +1735,6 @@ class LifeVisualEvidenceAuthor:
                 "mirror_available": True,
             }
         return None
-
     def _world_consequence_visual_draft(
         self, *, occurrence: object, plans: Mapping[str, object]
     ) -> tuple[str, LifeDevelopmentVisualEvidenceDraft] | None:
@@ -1947,7 +1810,6 @@ class LifeVisualEvidenceAuthor:
                 **({"location": location_draft} if location_draft is not None else {}),
             ),
         )
-
     def _settled_summary(self, occurrence) -> str | None:  # type: ignore[no-untyped-def]
         content_ref = getattr(occurrence, "result_payload_ref", None)
         content_hash = getattr(occurrence, "result_payload_hash", None)
@@ -1987,7 +1849,6 @@ class LifeVisualEvidenceAuthor:
                 if combined:
                     return combined[:480]
         return text[:480]
-
     @staticmethod
     def _location_facts(annex: ReviewedOpeningVisualEvidence) -> dict[str, object] | None:
         if annex.location is None:
@@ -2003,7 +1864,6 @@ class LifeVisualEvidenceAuthor:
             }.items()
             if value is not None
         }
-
     @staticmethod
     def _environment_facts(annex: ReviewedOpeningVisualEvidence) -> dict[str, object] | None:
         if annex.environment is None:
@@ -2017,7 +1877,6 @@ class LifeVisualEvidenceAuthor:
             if value is not None
         }
         return facts or None
-
     def _situational_context(
         self,
         *,
@@ -2102,7 +1961,6 @@ class LifeVisualEvidenceAuthor:
             active_life_arc_ids=biography.active_life_arc_ids,
             source_event_refs=source_event_refs,
         )
-
     def _has_live_declared_display(self, projection: _ProjectionLike) -> bool:
         logical_time = getattr(projection, "logical_time", None)
         if self._recipient_ref is None or not isinstance(logical_time, datetime):
@@ -2118,10 +1976,7 @@ class LifeVisualEvidenceAuthor:
             )
             is not None
         )
-
     def _recipient_relationship_ready(self, projection: _ProjectionLike) -> bool:
-        """Check whether recipient-scoped P3 declarations are eligible."""
-
         if self._recipient_ref is None:
             return False
         states = tuple(
@@ -2134,8 +1989,6 @@ class LifeVisualEvidenceAuthor:
         if self._has_live_declared_display(projection):
             return True
         return getattr(states[0], "stage", None) in _PRIVATE_ELIGIBLE_STAGES
-
-
 __all__ = [
     "LifeVisualEvidenceAuthor",
     "VisualEvidenceAuthorPolicy",

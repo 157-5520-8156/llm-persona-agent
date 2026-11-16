@@ -1,10 +1,4 @@
-"""Expose existing evidence uses without selecting evidence or judging prose.
-
-Permissions and facts come from the unchanged compiler. These descriptions are
-only a model-facing explanation of that contract, never source material.
-"""
 from .shared_string_view import pack_shared_strings, unpack_shared_strings
-
 CONTRACT = 'visible-source-use-display.1'
 SCOPE_MEANINGS = {
     'utterance_record': '仅支持该主体此前说过所记内容；不证明话中经历实际发生。',
@@ -24,14 +18,7 @@ SUPPORT_DESCRIPTION = (
     'report_uptake 核对是否忠实承接用户报告，无需独立证明报告的事情客观发生；'
     'utterance_record 只证明说过，不能证明实际经历。用途合格不等于语义匹配；'
     '仍须逐项核对主体、受事、时间、肯否、状态与细节，不改写 fixed_fact 取得支持。')
-
-
 def configure_source_use_display(*, body, fact_item, eligible_uses):
-    """Add descriptions of exactly the already-compiled permissions.
-
-    The original pinned catalog is unchanged. Unknown scopes fail compilation
-    instead of receiving a generic explanation that might broaden authority.
-    """
     materials = unpack_shared_strings(body['source_materials'])
     for material in materials:
         for reading in material['readings']:

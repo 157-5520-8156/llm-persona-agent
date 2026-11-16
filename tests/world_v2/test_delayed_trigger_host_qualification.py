@@ -1,19 +1,14 @@
 from __future__ import annotations
-
 import asyncio
 from datetime import UTC, datetime, timedelta
 import json
 from pathlib import Path
 from typing import Any
-
 import pytest
-
 from companion_daemon.config import Settings
 from companion_daemon.delayed_trigger_catalog import load_delayed_trigger_catalog
 from companion_daemon.llm import FakeCompanionModel
 from companion_daemon.world_v2.qq_c2c_host import build_qq_c2c_host
-
-
 HOST_QUALIFICATION_DECLARATION = {
     "qualification_layer": "public_host_scenario",
     "scenario_id": "qq-later-text-restart-effect-once.1",
@@ -32,10 +27,7 @@ HOST_QUALIFICATION_DECLARATION = {
     "receipt_scope": "qq_transport_terminal",
     "excluded_scope": "WorldV2PlatformHost.receipt",
 }
-
 _CATALOG = Path("configs/delayed_trigger_qualification.v1.yaml")
-
-
 def _host_scenario(nodeid: str):
     evidence = load_delayed_trigger_catalog(_CATALOG).host_scenario(
         "qq-later-text-restart-effect-once.1"
@@ -49,8 +41,6 @@ def _host_scenario(nodeid: str):
     assert evidence.qualification_scope == HOST_QUALIFICATION_DECLARATION["receipt_scope"]
     assert "WorldV2PlatformHost.receipt" in evidence.excluded_scope
     return evidence
-
-
 def _observation_ref(messages: list[dict[str, str]]) -> str:
     for message in messages:
         try:
@@ -63,8 +53,6 @@ def _observation_ref(messages: list[dict[str, str]]) -> str:
         if isinstance(trigger, dict) and isinstance(trigger.get("observation_ref"), str):
             return trigger["observation_ref"]
     raise AssertionError("same-role fixture did not receive a pinned observation")
-
-
 def _expression_response(
     messages: list[dict[str, str]], expression: dict[str, object]
 ) -> str:
@@ -86,11 +74,8 @@ def _expression_response(
         },
         ensure_ascii=False,
     )
-
-
 class _SameRoleLaterModel:
     model = "fixture:host-qualification-same-role-later"
-
     async def complete(
         self,
         messages: list[dict[str, str]],
@@ -118,39 +103,30 @@ class _SameRoleLaterModel:
                 "world_claims": [],
             },
         )
-
-
 class _ProductionDeliveryInterceptor:
-    """Intercept the real QQ delivery adapter boundary and expose transport effects."""
-
     def __init__(self) -> None:
         self.texts: list[str] = []
         self.messages: dict[str, str] = {}
-
     async def send_text(self, _recipient_id: str, text: str) -> dict[str, object]:
         message_id = f"message:qualified:{len(self.texts) + 1}"
         self.texts.append(text)
         self.messages[message_id] = text
         return {"status": "ok", "data": {"message_id": message_id}}
-
     async def send_reaction(
         self, _recipient_id: str, *, message_id: str, reaction_id: str
     ) -> dict[str, object]:
         del message_id, reaction_id
         return {"status": "failed"}
-
     async def send_sticker(
         self, _recipient_id: str, *, sticker_id: str
     ) -> dict[str, object]:
         del sticker_id
         return {"status": "failed"}
-
     async def send_typing(
         self, _recipient_id: str, *, state: str
     ) -> dict[str, object]:
         del state
         return {"status": "ok", "data": {"message_id": "typing"}}
-
     async def get_message(
         self, _recipient_id: str, *, message_id: str
     ) -> dict[str, object]:
@@ -159,8 +135,6 @@ class _ProductionDeliveryInterceptor:
             "retcode": 0,
             "data": {"message_id": message_id, "message": self.messages[message_id]},
         }
-
-
 async def _run_public_host_qualification(tmp_path: Path) -> dict[str, Any]:
     started_at = datetime.now(UTC).replace(microsecond=0)
     scheduler_clock = {"now": started_at}
@@ -171,11 +145,9 @@ async def _run_public_host_qualification(tmp_path: Path) -> dict[str, Any]:
         PRIMARY_USER_ID="geoff",
         WORLD_V2_EXPRESSION_EPISODE_MODE="off",
     )
-
     async def skip_pacing(seconds: float) -> None:
         pacing_clock["now"] += timedelta(seconds=max(0.0, seconds))
         await asyncio.sleep(0)
-
     def build():
         return build_qq_c2c_host(
             settings=settings,
@@ -188,7 +160,6 @@ async def _run_public_host_qualification(tmp_path: Path) -> dict[str, Any]:
             ingress_sleep=skip_pacing,
             action_due_now=lambda: scheduler_clock["now"],
         )
-
     first = build()
     try:
         outcome = await first.inbound_text(
@@ -221,7 +192,6 @@ async def _run_public_host_qualification(tmp_path: Path) -> dict[str, Any]:
         assert delivery.texts == []
     finally:
         await first.aclose()
-
     second = build()
     try:
         rebuilt = second.export_replay_evidence()
@@ -237,7 +207,6 @@ async def _run_public_host_qualification(tmp_path: Path) -> dict[str, Any]:
         )
         await second.drain(max_action_units=8, max_background_units=0)
         assert delivery.texts == []
-
         await second.tick(
             tick_id="host-qualification-at-due",
             logical_time_from=before_due,
@@ -255,7 +224,6 @@ async def _run_public_host_qualification(tmp_path: Path) -> dict[str, Any]:
         reconciliation_at = sent_action.claim_lease.expires_at
     finally:
         await second.aclose()
-
     third = build()
     try:
         restarted = third.export_replay_evidence()
@@ -273,13 +241,11 @@ async def _run_public_host_qualification(tmp_path: Path) -> dict[str, Any]:
         assert delivery.texts == ["我忙完来找你。"]
     finally:
         await third.aclose()
-
     cold = build()
     try:
         replayed = cold.export_replay_evidence()
     finally:
         await cold.aclose()
-
     final_action = next(item for item in replayed.projection.actions if item.action_id == action_id)
     terminal_receipt = next(
         item
@@ -308,15 +274,12 @@ async def _run_public_host_qualification(tmp_path: Path) -> dict[str, Any]:
             == replayed.replay.semantic_hash
         ),
     }
-
-
 @pytest.mark.asyncio
 async def test_public_host_later_text_survives_restart_and_settles_effect_once(
     tmp_path: Path, request: pytest.FixtureRequest
 ) -> None:
     _host_scenario(request.node.nodeid)
     evidence = await _run_public_host_qualification(tmp_path)
-
     assert evidence["qualification"] == HOST_QUALIFICATION_DECLARATION
     assert evidence["send_count"] == 1
     assert evidence["action_state"] == "delivered"

@@ -1,13 +1,4 @@
-"""Whether an authored Affect lost its accepted Appraisal authority over time."""
-
-
 def source_appraisal_closed(*, proposal, projection) -> bool:
-    """Recognize only complete, same-proposal, durably closed Appraisal refs.
-
-    Missing or malformed sources are still errors, not expiry. This guard is
-    shared by recovery selection and compilation so an impossible old effect
-    is neither retried forever nor applied to a newer emotional state.
-    """
     changes = [c for c in proposal.proposed_changes if c.kind == "affect_transition"]
     if len(changes) != 1:
         return False

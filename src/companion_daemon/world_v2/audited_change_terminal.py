@@ -1,11 +1,7 @@
-"""Exact authority coordinates for one effect-free audited change terminal."""
-
 from __future__ import annotations
-
 import hashlib
 import json
 from typing import Literal
-
 from .proposal_audit_schemas import ProposalAuditProjection
 from .proposal_envelope import (
     DecisionProposal,
@@ -25,8 +21,6 @@ from .schemas import (
     RelationshipStateProjection,
     StoredMessagePayloadProjection,
 )
-
-
 AUDITED_CHANGE_TERMINAL_ADVISORY_KIND = "typed_change_terminal"
 RELATIONSHIP_COMMITMENT_TERMINAL_REASON = (
     "relationship_proposal_compiler.commitment_stage_transition_not_installed"
@@ -49,8 +43,6 @@ RELATIONSHIP_COMMITMENT_TERMINAL_REASONS = frozenset(
     }
 )
 AuditedChangeTerminalStatus = Literal["rejected", "stale"]
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(
@@ -60,13 +52,9 @@ def _digest(value: object) -> str:
             separators=(",", ":"),
         ).encode("utf-8")
     ).hexdigest()
-
-
 def terminal_relationship_commitment_payload(
     change: TypedChange,
 ) -> RelationshipCommitmentPayload:
-    """Resolve the sole typed-change family owned by this terminal contract."""
-
     if (
         change.kind != "relationship_commitment"
         or change.transition != "commit"
@@ -79,12 +67,8 @@ def terminal_relationship_commitment_payload(
         change.payload.value(),
         strict=True,
     )
-
-
 def _payload_text_hash(text: str) -> str:
     return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
 def _commitment_visible_span_exact_matches(
     *,
     visible_text_span: str,
@@ -93,15 +77,6 @@ def _commitment_visible_span_exact_matches(
     expression_beats: tuple[ExpressionBeatProjection, ...],
     stored_message_payloads: tuple[StoredMessagePayloadProjection, ...],
 ) -> tuple[int, int]:
-    """Count delivered expression payloads and how many copy the span exactly once.
-
-    Independently reproduces the compiler's span gate: a completed plan, a
-    settled beat, and one stored payload whose text hash matches and whose
-    exact overlapping occurrence count is 1.  The first return is the number
-    of such delivered payloads that can be inspected; the second is how many
-    of them carry the authored span exactly once.
-    """
-
     inspectable = 0
     exact = 0
     for plan in expression_plans:
@@ -138,8 +113,6 @@ def _commitment_visible_span_exact_matches(
             ):
                 exact += 1
     return inspectable, exact
-
-
 def validate_relationship_commitment_terminal_state(
     *,
     change: TypedChange,
@@ -150,8 +123,6 @@ def validate_relationship_commitment_terminal_state(
     expression_beats: tuple[ExpressionBeatProjection, ...] = (),
     stored_message_payloads: tuple[StoredMessagePayloadProjection, ...] = (),
 ) -> None:
-    """Re-prove the named compiler failure from current projection slices."""
-
     authored = terminal_relationship_commitment_payload(change)
     if reason_code == RELATIONSHIP_COMMITMENT_VISIBLE_SPAN_REASON:
         if not source_proposal_id:
@@ -172,7 +143,6 @@ def validate_relationship_commitment_terminal_state(
         if exact != 0:
             raise ValueError("audited change terminal visible span is exact")
         return
-
     matches = tuple(
         item
         for item in relationship_states
@@ -218,15 +188,11 @@ def validate_relationship_commitment_terminal_state(
         )
     if reason_code != RELATIONSHIP_COMMITMENT_TERMINAL_REASON:
         raise ValueError("audited change terminal reason is not installed")
-
-
 def audited_change_authority_fingerprint(
     *,
     audit: ProposalAuditProjection,
     change: TypedChange,
 ) -> str:
-    """Bind a source audit and one complete typed change, not its envelope peers."""
-
     terminal_relationship_commitment_payload(change)
     return _digest(
         {
@@ -236,8 +202,6 @@ def audited_change_authority_fingerprint(
             "change": change.model_dump(mode="json"),
         }
     )
-
-
 def audited_change_terminal_proposal_id(
     *,
     audit: ProposalAuditProjection,
@@ -247,8 +211,6 @@ def audited_change_terminal_proposal_id(
         audit=audit,
         change=change,
     )
-
-
 def audited_change_terminal_event_id(
     *,
     audit: ProposalAuditProjection,
@@ -264,8 +226,6 @@ def audited_change_terminal_event_id(
             ),
         }
     )
-
-
 def audited_change_terminal_payload(
     *,
     audit: ProposalAuditProjection,
@@ -289,16 +249,12 @@ def audited_change_terminal_payload(
             change=change,
         ),
     }
-
-
 def validate_audited_change_terminal_payload(
     *,
     payload: dict[str, object],
     audit: ProposalAuditProjection,
     current_world_revision: int,
 ) -> TypedChange:
-    """Re-resolve exactly one typed change from immutable ProposalAudit bytes."""
-
     if payload.get("reason_code") not in RELATIONSHIP_COMMITMENT_TERMINAL_REASONS:
         raise ValueError("audited change terminal reason is not installed")
     if (
@@ -331,8 +287,6 @@ def validate_audited_change_terminal_payload(
     if status == "stale" and audit.evaluated_world_revision >= current_world_revision:
         raise ValueError("stale audited change must evaluate an older world revision")
     return matches[0]
-
-
 __all__ = [
     "AUDITED_CHANGE_TERMINAL_ADVISORY_KIND",
     "AuditedChangeTerminalStatus",

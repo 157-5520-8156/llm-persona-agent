@@ -1,11 +1,7 @@
-"""Pure deterministic reducers for Affect episode authority."""
-
 from __future__ import annotations
-
 from datetime import datetime, timedelta
 import hashlib
 import json
-
 from .affect_events import (
     AffectBaselineAdjustedPayload,
     AffectEpisodeDecayedPayload,
@@ -28,8 +24,6 @@ from .schemas import (
     AppraisalMeaningRef,
     AppraisalProjection,
 )
-
-
 def adjust_affect_baseline(
     baselines: tuple[AffectBaselineProjection, ...],
     episodes: tuple[AffectEpisodeProjection, ...],
@@ -37,8 +31,6 @@ def adjust_affect_baseline(
     *,
     logical_time: datetime,
 ) -> tuple[AffectBaselineProjection, ...]:
-    """Apply only an explicitly accepted cross-scene baseline calibration."""
-
     matches = [
         (index, item) for index, item in enumerate(baselines) if item.dimension == payload.dimension
     ]
@@ -130,8 +122,6 @@ def adjust_affect_baseline(
     values = list(baselines)
     values[index] = adjusted
     return tuple(values)
-
-
 def open_affect_episode(
     episodes: tuple[AffectEpisodeProjection, ...],
     payload: AffectEpisodeOpenedPayload,
@@ -141,8 +131,6 @@ def open_affect_episode(
     merge_window_seconds: int,
     baselines: tuple[AffectBaselineProjection, ...] = (),
 ) -> tuple[AffectEpisodeProjection, ...]:
-    """Open one independently accepted, appraisal-sourced Affect episode."""
-
     _aware_logical_time(logical_time)
     _valid_merge_window(merge_window_seconds)
     candidate = payload.episode
@@ -177,8 +165,6 @@ def open_affect_episode(
     )
     _require_novel_causal_meaning(episodes, payload.appraisal_refs)
     return (*episodes, candidate)
-
-
 def update_affect_episode(
     episodes: tuple[AffectEpisodeProjection, ...],
     payload: AffectEpisodeUpdatedPayload,
@@ -188,8 +174,6 @@ def update_affect_episode(
     merge_window_seconds: int,
     baselines: tuple[AffectBaselineProjection, ...] = (),
 ) -> tuple[AffectEpisodeProjection, ...]:
-    """Merge an accepted stimulus without silently resetting decay delay."""
-
     _aware_logical_time(logical_time)
     _valid_merge_window(merge_window_seconds)
     index, current = _active_episode(episodes, payload.episode_id, payload.expected_entity_revision)
@@ -197,7 +181,6 @@ def update_affect_episode(
         raise ValueError("affect update must equal authoritative logical time")
     _resolve_appraisal_refs(appraisals, payload.appraisal_refs)
     _require_novel_causal_meaning(episodes, payload.appraisal_refs)
-
     components = list(current.components)
     component_index = {item.component_id: offset for offset, item in enumerate(components)}
     existing_updates = {
@@ -291,7 +274,6 @@ def update_affect_episode(
         if after.appraisal_refs != expected_refs:
             raise ValueError("updated component must retain its appraisal lineage")
         components[offset] = _validated_component(after)
-
     updated = _validated_episode(
         current,
         entity_revision=current.entity_revision + 1,
@@ -300,8 +282,6 @@ def update_affect_episode(
     )
     _validate_baseline_bounds(updated, baselines)
     return _replace(episodes, index, updated)
-
-
 def decay_affect_episode(
     episodes: tuple[AffectEpisodeProjection, ...],
     payload: AffectEpisodeDecayedPayload,
@@ -309,8 +289,6 @@ def decay_affect_episode(
     logical_time: datetime,
     baselines: tuple[AffectBaselineProjection, ...] = (),
 ) -> tuple[AffectEpisodeProjection, ...]:
-    """Materialize fixed-point decay while preserving the stable decay anchor."""
-
     _aware_logical_time(logical_time)
     index, current = _active_episode(episodes, payload.episode_id, payload.expected_entity_revision)
     if payload.to_logical_time != logical_time:
@@ -320,16 +298,11 @@ def decay_affect_episode(
     results = {item.component_id: item for item in payload.component_results}
     if set(results) != {item.component_id for item in current.components}:
         raise ValueError("affect decay must materialize every episode component")
-
     components: list[AffectComponentProjection] = []
     changed = False
     at_floor = True
     for component in current.components:
         result = results[component.component_id]
-        # H10 keeps the authored decay anchor on the component. The public
-        # projection materializes live intensity, and some persisted heads
-        # already store that live floor. Either figure is a legal "before"
-        # for residue close; a true mid-curve decay still has to match.
         if result.before_intensity_bp not in {
             component.intensity_bp,
             component.decay_anchor_intensity_bp,
@@ -378,29 +351,22 @@ def decay_affect_episode(
         )
     if not changed and not at_floor:
         raise ValueError("AffectEpisodeDecayed requires a materialized intensity change")
-
     updates: dict[str, object] = {
         "entity_revision": current.entity_revision + 1,
         "components": tuple(components),
         "updated_at": logical_time,
     }
     if at_floor:
-        # Natural close of the decay curve.  Distinct from resolve: she did
-        # not decide to let this go; the recorded residue/floor was reached.
         updates["status"] = "decayed"
         updates["closed_at"] = logical_time
     updated = _validated_episode(current, **updates)
     return _replace(episodes, index, updated)
-
-
 def resolve_affect_episode(
     episodes: tuple[AffectEpisodeProjection, ...],
     payload: AffectEpisodeResolvedPayload,
     *,
     logical_time: datetime,
 ) -> tuple[AffectEpisodeProjection, ...]:
-    """Explicitly close an episode; visible expression never calls this implicitly."""
-
     _aware_logical_time(logical_time)
     index, current = _active_episode(episodes, payload.episode_id, payload.expected_entity_revision)
     if payload.resolved_at != logical_time:
@@ -416,8 +382,6 @@ def resolve_affect_episode(
         resolution_refs=payload.resolution_refs,
     )
     return _replace(episodes, index, resolved)
-
-
 def supersede_affect_episode(
     episodes: tuple[AffectEpisodeProjection, ...],
     payload: AffectEpisodeSupersededPayload,
@@ -427,8 +391,6 @@ def supersede_affect_episode(
     merge_window_seconds: int,
     baselines: tuple[AffectBaselineProjection, ...] = (),
 ) -> tuple[AffectEpisodeProjection, ...]:
-    """Atomically close one episode and install its explicitly linked successor."""
-
     _aware_logical_time(logical_time)
     _valid_merge_window(merge_window_seconds)
     index, current = _active_episode(episodes, payload.episode_id, payload.expected_entity_revision)
@@ -474,8 +436,6 @@ def supersede_affect_episode(
         superseded_by_episode_id=successor.episode_id,
     )
     return (*_replace(episodes, index, closed), successor)
-
-
 def _resolve_appraisal_refs(
     appraisals: tuple[AppraisalProjection, ...],
     refs: tuple[AppraisalMeaningRef, ...],
@@ -495,8 +455,6 @@ def _resolve_appraisal_refs(
             raise ValueError("affect appraisal meaning reference does not match authority")
         if not any(item.hypothesis_id == ref.hypothesis_id for item in appraisal.hypotheses):
             raise ValueError(f"unknown appraisal hypothesis {ref.hypothesis_id!r}")
-
-
 def _reject_merge_eligible_open(
     episodes: tuple[AffectEpisodeProjection, ...],
     candidate: AffectEpisodeProjection,
@@ -522,8 +480,6 @@ def _reject_merge_eligible_open(
         ]
         if eligible:
             raise ValueError("merge-eligible affect component requires an update")
-
-
 def _active_episode(
     episodes: tuple[AffectEpisodeProjection, ...], episode_id: str, expected_revision: int
 ) -> tuple[int, AffectEpisodeProjection]:
@@ -542,8 +498,6 @@ def _active_episode(
     if episode.status != "active":
         raise ValueError("only an active affect episode can transition")
     return index, episode
-
-
 def _require_novel_causal_meaning(
     episodes: tuple[AffectEpisodeProjection, ...],
     proposed_refs: tuple[AppraisalMeaningRef, ...],
@@ -556,8 +510,6 @@ def _require_novel_causal_meaning(
     }
     if not set(proposed_refs) - consumed:
         raise ValueError("affect transition requires a novel appraisal cause")
-
-
 def _validate_baseline_bounds(
     episode: AffectEpisodeProjection,
     baselines: tuple[AffectBaselineProjection, ...],
@@ -569,8 +521,6 @@ def _validate_baseline_bounds(
         )
         if min(component.intensity_bp, component.decay_anchor_intensity_bp) < baseline:
             raise ValueError("affect component cannot be below its baseline")
-
-
 def _append_meaning_refs(
     existing: tuple[AppraisalMeaningRef, ...],
     additions: tuple[AppraisalMeaningRef, ...],
@@ -580,24 +530,18 @@ def _append_meaning_refs(
         if addition not in result:
             result.append(addition)
     return tuple(result)
-
-
 def _validated_component(
     component: AffectComponentProjection, **updates: object
 ) -> AffectComponentProjection:
     values = component.model_dump()
     values.update(updates)
     return AffectComponentProjection.model_validate(values)
-
-
 def _validated_episode(
     episode: AffectEpisodeProjection, **updates: object
 ) -> AffectEpisodeProjection:
     values = episode.model_dump()
     values.update(updates)
     return AffectEpisodeProjection.model_validate(values)
-
-
 def _replace(
     episodes: tuple[AffectEpisodeProjection, ...],
     index: int,
@@ -606,22 +550,14 @@ def _replace(
     values = list(episodes)
     values[index] = episode
     return tuple(values)
-
-
 def _aware_logical_time(logical_time: datetime) -> None:
     if logical_time.tzinfo is None or logical_time.utcoffset() is None:
         raise ValueError("authoritative logical time must be timezone-aware")
-
-
 def _valid_merge_window(merge_window_seconds: int) -> None:
     if merge_window_seconds < 0:
         raise ValueError("affect merge window cannot be negative")
-
-
 def _seconds(value: int) -> timedelta:
     return timedelta(seconds=value)
-
-
 def _materialized_intensity(
     component: AffectComponentProjection,
     *,

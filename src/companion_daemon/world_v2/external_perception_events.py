@@ -1,29 +1,14 @@
-"""Frozen V2 contracts for reality the companion actually encountered.
-
-External signals remain sidecar claims.  These contracts begin only after a
-live Character-attention result selected an exact revision through an offered
-channel.  They preserve evidence and the companion's own fallible reading;
-they contain no downstream behaviour or Affect instruction.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
 from typing import Literal, Protocol
-
 from pydantic import Field, model_validator
 from pydantic_core import to_jsonable_python
-
 from .proposal_audit_schemas import ModelResultRecordedPayload
 from .schema_core import FrozenModel
 from .schemas import ProjectionCursor
-
-
 _HASH = r"^[0-9a-f]{64}$"
-
-
 def canonical_external_perception_json(value: object) -> str:
     return json.dumps(
         to_jsonable_python(value),
@@ -32,15 +17,9 @@ def canonical_external_perception_json(value: object) -> str:
         sort_keys=True,
         separators=(",", ":"),
     )
-
-
 def external_perception_value_hash(value: object) -> str:
     return hashlib.sha256(canonical_external_perception_json(value).encode()).hexdigest()
-
-
 class FrozenExternalSignalSnapshot(FrozenModel):
-    """The complete licensed evidence bytes exposed to one attention turn."""
-
     snapshot_ref: str = Field(min_length=1, max_length=512)
     signal_revision_ref: str = Field(min_length=1, max_length=512)
     source_id: str = Field(min_length=1, max_length=512)
@@ -62,7 +41,6 @@ class FrozenExternalSignalSnapshot(FrozenModel):
     may_expose_to_character_model: bool
     may_quote: bool
     may_freeze_durable_snapshot: bool
-
     @model_validator(mode="after")
     def exact_material_and_time_are_closed(self) -> FrozenExternalSignalSnapshot:
         for value in (
@@ -81,8 +59,6 @@ class FrozenExternalSignalSnapshot(FrozenModel):
             raise ValueError("model-visible external material must be a JSON object")
         if canonical_external_perception_json(decoded) != self.model_visible_material_json:
             raise ValueError("model-visible external material must be canonical JSON")
-        # Bind the exact licensed bytes shown to the model, not a decoded
-        # structure that another encoder could serialize differently.
         actual = hashlib.sha256(self.model_visible_material_json.encode()).hexdigest()
         if actual != self.model_visible_material_hash:
             raise ValueError("model-visible external material hash is invalid")
@@ -91,27 +67,18 @@ class FrozenExternalSignalSnapshot(FrozenModel):
         if len(self.correction_lineage_refs) != len(set(self.correction_lineage_refs)):
             raise ValueError("external signal correction lineage must be unique")
         return self
-
-
 class ExternalPerceptionChannelProof(FrozenModel):
-    """A frozen access proof selected by the companion, not proof of belief."""
-
     channel_ref: str = Field(min_length=1, max_length=512)
     channel_kind: str = Field(min_length=1, max_length=128)
     proof_refs: tuple[str, ...] = Field(min_length=1, max_length=32)
     proof_hash: str = Field(pattern=_HASH)
     access_summary: str = Field(min_length=1, max_length=1_000)
-
     @model_validator(mode="after")
     def proof_refs_are_unique(self) -> ExternalPerceptionChannelProof:
         if len(self.proof_refs) != len(set(self.proof_refs)):
             raise ValueError("external perception channel proof refs must be unique")
         return self
-
-
 class ExternalPerceptionSelection(FrozenModel):
-    """One role-authored selection from a frozen live attention window."""
-
     perception_id: str = Field(min_length=1, max_length=512)
     candidate_ref: str = Field(min_length=1, max_length=512)
     snapshot: FrozenExternalSignalSnapshot
@@ -120,21 +87,12 @@ class ExternalPerceptionSelection(FrozenModel):
     epistemic_notes: str = Field(default="", max_length=2_000)
     attended_context_refs: tuple[str, ...] = Field(default=(), max_length=64)
     privacy_class: Literal["public", "shareable", "personal", "private", "withhold"]
-
     @model_validator(mode="after")
     def refs_are_unique(self) -> ExternalPerceptionSelection:
         if len(self.attended_context_refs) != len(set(self.attended_context_refs)):
             raise ValueError("attended Context refs must be unique")
         return self
-
-
 class ExternalPerceptionLiveDelivery(FrozenModel):
-    """Producer input for one fresh live attention result.
-
-    Shadow attempts cannot be upgraded into this value.  A future live Hub
-    creates a fresh attempt at the then-current World cursor.
-    """
-
     world_id: str = Field(min_length=1, max_length=512)
     deployment_mode_revision: str = Field(min_length=1, max_length=256)
     attention_attempt_id: str = Field(min_length=1, max_length=512)
@@ -146,7 +104,6 @@ class ExternalPerceptionLiveDelivery(FrozenModel):
     observed_wall_time: datetime
     attention_model_result: ModelResultRecordedPayload
     selections: tuple[ExternalPerceptionSelection, ...] = Field(min_length=1, max_length=12)
-
     @model_validator(mode="after")
     def result_is_bound_to_this_attempt(self) -> ExternalPerceptionLiveDelivery:
         for value in (self.encountered_world_time, self.observed_wall_time):
@@ -173,16 +130,12 @@ class ExternalPerceptionLiveDelivery(FrozenModel):
         if any(item.snapshot.expires_at <= self.observed_wall_time for item in self.selections):
             raise ValueError("external perception delivery contains expired evidence")
         return self
-
-
 class ExternalSignalSnapshotAdoptedPayload(FrozenModel):
     acceptance_id: str = Field(min_length=1, max_length=512)
     attention_attempt_id: str = Field(min_length=1, max_length=512)
     model_result_event_ref: str = Field(min_length=1, max_length=512)
     model_result_event_payload_hash: str = Field(pattern=_HASH)
     snapshot: FrozenExternalSignalSnapshot
-
-
 class ExternalPerceptionRecordedPayload(FrozenModel):
     acceptance_id: str = Field(min_length=1, max_length=512)
     perception_id: str = Field(min_length=1, max_length=512)
@@ -205,8 +158,6 @@ class ExternalPerceptionRecordedPayload(FrozenModel):
     attention_model_event_ref: str = Field(min_length=1, max_length=512)
     attention_model_event_payload_hash: str = Field(pattern=_HASH)
     privacy_class: Literal["public", "shareable", "personal", "private", "withhold"]
-
-
 class ExternalSignalSnapshotProjection(FrozenExternalSignalSnapshot):
     acceptance_id: str = Field(min_length=1, max_length=512)
     attention_attempt_id: str = Field(min_length=1, max_length=512)
@@ -215,14 +166,10 @@ class ExternalSignalSnapshotProjection(FrozenExternalSignalSnapshot):
     accepted_event_ref: str = Field(min_length=1, max_length=512)
     accepted_event_payload_hash: str = Field(pattern=_HASH)
     accepted_world_revision: int = Field(ge=1)
-
-
 class ExternalPerceptionProjection(ExternalPerceptionRecordedPayload):
     accepted_event_ref: str = Field(min_length=1, max_length=512)
     accepted_event_payload_hash: str = Field(pattern=_HASH)
     accepted_world_revision: int = Field(ge=1)
-
-
 class ExternalPerceptionLifeInfluenceView(FrozenModel):
     influence_id: str = Field(min_length=1, max_length=512)
     source_event_ref: str = Field(min_length=1, max_length=512)
@@ -241,13 +188,9 @@ class ExternalPerceptionLifeInfluenceView(FrozenModel):
     subjective_summary: str = Field(min_length=1, max_length=2_000)
     attended_context_refs: tuple[str, ...]
     behavior_suggestion: None = None
-
-
 class _ExternalPerceptionProjectionView(Protocol):
     external_signal_snapshots: tuple[ExternalSignalSnapshotProjection, ...]
     external_perceptions: tuple[ExternalPerceptionProjection, ...]
-
-
 def _has_deep_bilibili_inspection(summary: str) -> bool:
     return any(
         marker in (summary or "")
@@ -260,13 +203,9 @@ def _has_deep_bilibili_inspection(summary: str) -> bool:
             "高赞神评：",
         )
     )
-
-
 def compile_external_perception_life_influences(
     projection: _ExternalPerceptionProjectionView,
 ) -> tuple[ExternalPerceptionLifeInfluenceView, ...]:
-    """Expose sourced perceptions as neutral Context, never as a behavior proposal."""
-
     snapshots = {item.snapshot_ref: item for item in projection.external_signal_snapshots}
     influences: list[ExternalPerceptionLifeInfluenceView] = []
     index_by_upstream_key: dict[tuple[str, str], int] = {}
@@ -300,10 +239,6 @@ def compile_external_perception_life_influences(
             continue
         existing = influences[existing_idx]
         if snapshot.source_id == "cn.social.bilibili.popular.v1" and not snapshot.correction_lineage_refs:
-            # For fixed Bilibili videos that were redundantly re-committed on stat ticks,
-            # upgrade only if the later snapshot acquired deep multimodal inspection while
-            # the earlier one did not; otherwise keep the earlier commit so duplicate
-            # stat-tick commits do not crowd out genuinely newer videos.
             if _has_deep_bilibili_inspection(view.licensed_summary) and not _has_deep_bilibili_inspection(
                 existing.licensed_summary
             ):
@@ -311,14 +246,10 @@ def compile_external_perception_life_influences(
         else:
             influences[existing_idx] = view
     return tuple(influences)
-
-
 EXTERNAL_PERCEPTION_PAYLOAD_MODELS = {
     "ExternalSignalSnapshotAdopted": ExternalSignalSnapshotAdoptedPayload,
     "ExternalPerceptionRecorded": ExternalPerceptionRecordedPayload,
 }
-
-
 __all__ = [
     "EXTERNAL_PERCEPTION_PAYLOAD_MODELS",
     "ExternalPerceptionChannelProof",

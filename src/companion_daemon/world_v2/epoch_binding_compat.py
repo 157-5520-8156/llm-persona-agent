@@ -1,20 +1,8 @@
-"""Recover an unversioned epoch.1 serialization choice from immutable history.
-
-An August change reused epoch-continuity.1 while replacing archive Observation
-bindings with the genesis operator binding. The first exact committed before-
-image can identify which representation originally ran. It supplies no new
-Fact values; both candidates derive only from the original genesis payload.
-Full event/transition/context validation still runs after this selection.
-"""
 from __future__ import annotations
-
 import json
-
-
 def legacy_epoch_fact_binding(genesis, witnesses):
     from .epoch_continuity import ContinuitySnapshot, _genesis_evidence, _rebind_fact
     from .schemas import FactProjection
-
     if genesis is None or genesis.event_type != 'WorldStarted':
         return 'genesis'
     raw = genesis.payload().get('continuity')
@@ -45,6 +33,4 @@ def legacy_epoch_fact_binding(genesis, witnesses):
             return 'archive'
         if before == rebound:
             return 'genesis'
-    # No evidence of the older representation: retain the previously
-    # installed replay behavior, never infer a mode from a mutable head cache.
     return 'genesis'

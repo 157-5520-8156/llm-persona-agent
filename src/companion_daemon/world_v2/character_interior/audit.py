@@ -1,10 +1,6 @@
-"""Durable audit material for one completed CharacterInterior turn."""
-
 from __future__ import annotations
-
 import hashlib
 import json
-
 from ..proposal_audit_schemas import (
     ModelResultRecordedPayload,
     RecordedCausalOpportunityIdentity,
@@ -19,8 +15,6 @@ from ..proposal_audit_schemas import (
 from ..schema_core import canonicalize_json_value
 from .contracts import InnerDecision, InnerTransition
 from .run_result import CausalOpportunityIdentity
-
-
 def _canonical(value: object) -> str:
     return json.dumps(
         canonicalize_json_value(value),
@@ -29,19 +23,13 @@ def _canonical(value: object) -> str:
         separators=(",", ":"),
         allow_nan=False,
     )
-
-
 def _sha256(value: object) -> str:
     return "sha256:" + hashlib.sha256(_canonical(value).encode("utf-8")).hexdigest()
-
-
 def causal_opportunity_lineage_fields(
     identity: CausalOpportunityIdentity,
     *,
     subject_ref: str,
 ) -> dict[str, object]:
-    """Return the durable identity fields for a CharacterInterior audit."""
-
     if subject_ref != identity.opportunity_ref:
         raise ValueError("CharacterInterior subject is not the causal opportunity")
     return {
@@ -53,8 +41,6 @@ def causal_opportunity_lineage_fields(
         "causal_policy_version": identity.policy_version,
         "causal_policy_ref": identity.policy_ref,
     }
-
-
 def recorded_character_interior_lineage(
     result: InnerDecision | InnerTransition,
     *,
@@ -63,12 +49,6 @@ def recorded_character_interior_lineage(
     capability_ref: str,
     causal_opportunity: CausalOpportunityIdentity | None = None,
 ) -> RecordedCharacterInteriorTurnLineage:
-    """Close a successful turn over its snapshot, author and private state.
-
-    The returned record is inert audit evidence.  Domain authority continues
-    to come only from the typed proposal and its Acceptance runtime.
-    """
-
     author = result.author_lineage
     private = result.private_self_lineage
     if (
@@ -102,8 +82,6 @@ def recorded_character_interior_lineage(
         private_self_lineage_hash=_sha256(private.model_dump(mode="json")),
         decision_hash=_sha256(result.model_dump(mode="json")),
     )
-
-
 def recorded_character_interior_model_result(
     result: InnerDecision | InnerTransition,
     *,
@@ -118,14 +96,12 @@ def recorded_character_interior_model_result(
     causal_opportunity: CausalOpportunityIdentity | None = None,
 ) -> ModelResultRecordedPayload:
     """Materialize the canonical durable audit for one completed inner turn.
-
     Callers may embed this immutable payload in their own typed decision event
     when emitting a second ``ModelResultRecorded`` event would split one
     effect-once/CAS boundary.  Historical domain codecs keep this field
     optional, while every new CharacterInterior call site is expected to
     persist the returned ``model-result-audit.7`` bytes.
     """
-
     lineage = recorded_character_interior_lineage(
         result,
         purpose=purpose,
@@ -189,16 +165,11 @@ def recorded_character_interior_model_result(
         capsule_id=result.snapshot_hash,
         trigger_ref=trigger_ref,
         evaluated_world_revision=result.cursor.world_revision,
-        # CharacterInterior returns the final same-author result as one
-        # durable unit. Correction ordinal/parent remain in the nested
-        # lineage; the outer payload must not claim an unpersisted attempt.
         attempt_index=0,
         attempt_count=1,
         audit_json=audit_json,
         audit_hash=sha256(audit_json),
     )
-
-
 def technical_character_interior_model_result(
     *,
     purpose: str,
@@ -208,8 +179,6 @@ def technical_character_interior_model_result(
     failure_code: str,
     causal_opportunity: CausalOpportunityIdentity | None = None,
 ) -> ModelResultRecordedPayload:
-    """Create content-free durable evidence for a retryable technical failure."""
-
     identity_material = {
         "purpose": purpose,
         "trigger_ref": trigger_ref,
@@ -265,8 +234,6 @@ def technical_character_interior_model_result(
         audit_json=audit_json,
         audit_hash=sha256(audit_json),
     )
-
-
 __all__ = [
     "causal_opportunity_lineage_fields",
     "recorded_character_interior_lineage",

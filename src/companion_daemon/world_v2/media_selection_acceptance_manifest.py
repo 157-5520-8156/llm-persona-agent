@@ -1,56 +1,34 @@
-"""Self-hashing acceptance records for source-bound media selections.
-
-The manifest names every materialized effect but intentionally excludes its
-own ``manifest_hash`` from the digest.  This keeps the ledger event hash and
-the manifest's proof non-circular while binding the opportunity, reservation,
-and planning Action to one persisted deliberation proposal.
-"""
-
 from __future__ import annotations
-
 import hashlib
 import json
 from typing import Literal
-
 from pydantic import Field, model_validator
-
 from .schema_core import FrozenModel
-
-
 MEDIA_SELECTION_ACCEPTANCE_MANIFEST_VERSION = "media-selection-acceptance.1"
 """The closed, byte-compatible P1 public-media acceptance contract."""
-
 MEDIA_SELECTION_ACCEPTANCE_MANIFEST_V2_VERSION = "media-selection-acceptance.2"
 """The P3 recipient-scoped acceptance contract.
-
 This is deliberately a separate wire version rather than optional fields on
 ``.1``.  Existing P1 manifest JSON (and therefore its self-hash) must remain
 exactly stable while P3 binds the private authorization material.
 """
-
 MEDIA_SELECTION_ACCEPTANCE_MANIFEST_VERSIONS = frozenset(
     {
         MEDIA_SELECTION_ACCEPTANCE_MANIFEST_VERSION,
         MEDIA_SELECTION_ACCEPTANCE_MANIFEST_V2_VERSION,
     }
 )
-
-
 def canonical_media_selection_value_hash(value: object) -> str:
     return hashlib.sha256(
         json.dumps(
             value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")
         ).encode("utf-8")
     ).hexdigest()
-
-
 def canonical_media_selection_manifest_hash(value: dict[str, object]) -> str:
     material = dict(value)
     material.pop("manifest_hash", None)
     material.setdefault("manifest_version", MEDIA_SELECTION_ACCEPTANCE_MANIFEST_VERSION)
     return canonical_media_selection_value_hash(material)
-
-
 class MediaSelectionAcceptanceManifest(FrozenModel):
     manifest_version: Literal["media-selection-acceptance.1"] = (
         MEDIA_SELECTION_ACCEPTANCE_MANIFEST_VERSION
@@ -79,14 +57,11 @@ class MediaSelectionAcceptanceManifest(FrozenModel):
     action_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     policy_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     manifest_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
     @model_validator(mode="after")
     def exact_self_hash(self) -> "MediaSelectionAcceptanceManifest":
         if self.manifest_hash != canonical_media_selection_manifest_hash(self.model_dump(mode="json")):
             raise ValueError("media selection acceptance manifest hash is invalid")
         return self
-
-
 def build_media_selection_acceptance_manifest(
     **values: object,
 ) -> MediaSelectionAcceptanceManifest:
@@ -97,17 +72,7 @@ def build_media_selection_acceptance_manifest(
     }
     material["manifest_hash"] = canonical_media_selection_manifest_hash(material)
     return MediaSelectionAcceptanceManifest.model_validate(material, strict=True)
-
-
 class MediaSelectionAcceptanceManifestV2(FrozenModel):
-    """P3 acceptance proof for one recipient-scoped media selection.
-
-    The ordinary selection/effect coordinates intentionally match ``.1``.
-    P3 adds the three independently derived authority digests and the exact
-    V3 image snapshot schema.  They are mandatory, self-hashed wire material
-    rather than advisory metadata.
-    """
-
     manifest_version: Literal["media-selection-acceptance.2"] = (
         MEDIA_SELECTION_ACCEPTANCE_MANIFEST_V2_VERSION
     )
@@ -139,36 +104,23 @@ class MediaSelectionAcceptanceManifestV2(FrozenModel):
     private_basis_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     snapshot_schema_version: Literal["world-image-event-snapshot-v3"]
     manifest_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
     @model_validator(mode="after")
     def exact_self_hash(self) -> "MediaSelectionAcceptanceManifestV2":
         if self.manifest_hash != canonical_media_selection_manifest_hash(self.model_dump(mode="json")):
             raise ValueError("media selection acceptance manifest hash is invalid")
         return self
-
-
 MediaSelectionAcceptanceManifestAny = (
     MediaSelectionAcceptanceManifest | MediaSelectionAcceptanceManifestV2
 )
-
-
 def parse_media_selection_acceptance_manifest(
     value: dict[str, object],
 ) -> MediaSelectionAcceptanceManifestAny:
-    """Decode one installed media-selection acceptance wire contract.
-
-    The ``.1`` branch continues to call its original model directly.  This
-    avoids silently accepting P3 fields in historical public-media manifests.
-    """
-
     version = value.get("manifest_version", MEDIA_SELECTION_ACCEPTANCE_MANIFEST_VERSION)
     if version == MEDIA_SELECTION_ACCEPTANCE_MANIFEST_VERSION:
         return MediaSelectionAcceptanceManifest.model_validate(value, strict=True)
     if version == MEDIA_SELECTION_ACCEPTANCE_MANIFEST_V2_VERSION:
         return MediaSelectionAcceptanceManifestV2.model_validate(value, strict=True)
     raise ValueError("media selection acceptance manifest version is unsupported")
-
-
 def build_media_selection_acceptance_manifest_v2(
     **values: object,
 ) -> MediaSelectionAcceptanceManifestV2:
@@ -179,8 +131,6 @@ def build_media_selection_acceptance_manifest_v2(
     }
     material["manifest_hash"] = canonical_media_selection_manifest_hash(material)
     return MediaSelectionAcceptanceManifestV2.model_validate(material, strict=True)
-
-
 __all__ = [
     "MEDIA_SELECTION_ACCEPTANCE_MANIFEST_VERSION",
     "MEDIA_SELECTION_ACCEPTANCE_MANIFEST_V2_VERSION",

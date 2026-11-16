@@ -1,16 +1,11 @@
-"""NOAA/NWS alerts GeoJSON and CAP 1.2 source adapter."""
-
 from __future__ import annotations
-
 from datetime import UTC, datetime
 import hashlib
 import json
 from typing import Any
 from urllib.parse import urlsplit
 import xml.etree.ElementTree as ET
-
 import httpx
-
 from ._source_http import fetch_source_bytes
 from .contracts import (
     ExternalSignalPlace,
@@ -19,8 +14,6 @@ from .contracts import (
     ExternalSignalSourcePage,
     SourceCursor,
 )
-
-
 NWS_ACTIVE_ALERTS_URL = "https://api.weather.gov/alerts/active"
 _NWS_HOST = "api.weather.gov"
 _UNSAFE_XML_MARKERS = (b"<!doctype", b"<!entity")
@@ -31,13 +24,8 @@ _MESSAGE_KINDS = {
     "error": "public_alert_correction",
     "ack": "public_alert_acknowledgement",
 }
-
-
 class NwsAlertsAdapter:
-    """Acquire one fixed NWS alert index or alert resource."""
-
     source_id = "noaa.nws.alerts.us.cap.v1"
-
     def __init__(
         self,
         *,
@@ -51,7 +39,6 @@ class NwsAlertsAdapter:
         self._http_client = http_client
         self._feed_url = feed_url
         self._user_agent = user_agent
-
     async def fetch(
         self,
         *,
@@ -93,8 +80,6 @@ class NwsAlertsAdapter:
             parser_rejected_item_count=rejected,
             parser_failure_codes=failure_codes,
         )
-
-
 def _parse_geojson(
     evidence: bytes, *, limit: int, feed_url: str
 ) -> tuple[tuple[ExternalSignalSourceItem, ...], int, tuple[str, ...]]:
@@ -119,8 +104,6 @@ def _parse_geojson(
         rejected,
         ("nws_feature_malformed",) if rejected else (),
     )
-
-
 def _geojson_item(value: Any, *, feed_url: str) -> ExternalSignalSourceItem:
     if not isinstance(value, dict) or value.get("type") != "Feature":
         raise ValueError("NWS feature is invalid")
@@ -173,8 +156,6 @@ def _geojson_item(value: Any, *, feed_url: str) -> ExternalSignalSourceItem:
         source_provided_certainty=certainty,
         place_scope=place_scope,
     )
-
-
 def _parse_cap(
     evidence: bytes, *, limit: int, feed_url: str
 ) -> tuple[tuple[ExternalSignalSourceItem, ...], int, tuple[str, ...]]:
@@ -237,8 +218,6 @@ def _parse_cap(
         rejected_areas,
         ("nws_area_malformed",) if rejected_areas else (),
     )
-
-
 def _geojson_place(
     *,
     geometry: object,
@@ -286,8 +265,6 @@ def _geojson_place(
         label=area,
         source_provided_certainty=certainty,
     )
-
-
 def _cap_place(*, info: ET.Element, certainty: str) -> tuple[ExternalSignalPlace, int]:
     rejected = 0
     for area_element in (child for child in info if _local_name(child.tag) == "area"):
@@ -327,8 +304,6 @@ def _cap_place(*, info: ET.Element, certainty: str) -> tuple[ExternalSignalPlace
         except (KeyError, TypeError, ValueError):
             rejected += 1
     raise ExternalSignalSourceFailure("nws_cap_area_missing")
-
-
 def _correction_ref(message_type: str, references: object) -> str | None:
     if message_type.casefold() not in {"update", "cancel", "error"}:
         return None
@@ -342,47 +317,31 @@ def _correction_ref(message_type: str, references: object) -> str | None:
         parts = candidate.split(",")
         return parts[1].strip() if len(parts) >= 3 and parts[1].strip() else candidate
     raise ValueError("NWS correcting alert has no source reference")
-
-
 def _signal_kind(message_type: str) -> str:
     try:
         return _MESSAGE_KINDS[message_type.casefold()]
     except KeyError as exc:
         raise ValueError("NWS CAP message type is unsupported") from exc
-
-
 def _entities(**values: str) -> tuple[str, ...]:
     return tuple(f"{key}:{value}"[:256] for key, value in values.items() if value)
-
-
 def _summary(description: str, instruction: str) -> str:
     return "\n\n".join(value for value in (description, instruction) if value)[:8_000]
-
-
 def _source_datetime(value: object) -> datetime:
     text = _required_text(value)
     parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         raise ValueError("NWS timestamp must include an offset")
     return parsed.astimezone(UTC)
-
-
 def _optional_datetime(value: object) -> datetime | None:
     if value is None or value == "":
         return None
     return _source_datetime(value)
-
-
 def _required_text(value: object) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError("NWS text field is missing")
     return value.strip()
-
-
 def _optional_text(value: object) -> str:
     return value.strip() if isinstance(value, str) else ""
-
-
 def _coordinate(value: object, *, minimum: float, maximum: float) -> float:
     if not isinstance(value, int | float) or isinstance(value, bool):
         raise ValueError("NWS coordinate is invalid")
@@ -390,8 +349,6 @@ def _coordinate(value: object, *, minimum: float, maximum: float) -> float:
     if coordinate < minimum or coordinate > maximum:
         raise ValueError("NWS coordinate is out of range")
     return coordinate
-
-
 def _canonical_url(value: object) -> str | None:
     if not isinstance(value, str) or not value.strip():
         return None
@@ -404,19 +361,13 @@ def _canonical_url(value: object) -> str | None:
     ):
         return None
     return value.strip()[:4_096]
-
-
 def _child_text(element: ET.Element, wanted: str) -> str:
     for child in element:
         if _local_name(child.tag) == wanted.casefold():
             return "".join(child.itertext()).strip()
     return ""
-
-
 def _local_name(tag: str) -> str:
     return tag.rsplit("}", 1)[-1].casefold()
-
-
 def _validate_endpoint(value: str) -> None:
     parsed = urlsplit(value)
     path_parts = parsed.path.split("/")
@@ -434,6 +385,4 @@ def _validate_endpoint(value: str) -> None:
         or not valid_path
     ):
         raise ValueError("NWS feed URL is not in the exact endpoint allowlist")
-
-
 __all__ = ["NWS_ACTIVE_ALERTS_URL", "NwsAlertsAdapter"]

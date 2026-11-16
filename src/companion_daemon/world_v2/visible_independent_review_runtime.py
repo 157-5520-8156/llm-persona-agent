@@ -1,7 +1,5 @@
-"""Metered independent review calls; character authoring stays in its owner."""
 import asyncio
 from typing import Literal
-
 from .visible_independent_review_configuration import (
     IndependentVisibleReviewer as IndependentVisibleReviewer,
     validate_independent_reviewer_configuration as validate_independent_reviewer_configuration,
@@ -15,8 +13,6 @@ from .visible_independent_review_receipt import (
 from .visible_source_runtime import canonical, digest, INDEPENDENT_EVIDENCE_CONTRACT, MAX_EVIDENCE_BYTES
 from .visible_rejection_context import rejected_expression_from_review
 from .visible_review_evidence_storage import store_review_evidence
-
-
 def rejection_feedback(prepared, rejected, bindings):
     pin = prepared.as_dict()
     from .visible_review_protocols import CONDITION_WIRE_PROTOCOLS, PRIVATE_COGNITION_PROTOCOLS
@@ -75,8 +71,6 @@ def rejection_feedback(prepared, rejected, bindings):
         if len(detail) <= 3900:
             return detail
     raise ValueError("independent rejection feedback exceeds its complete diagnostic bound")
-
-
 async def review_independent_candidate(
     *, request, output, proposal, source_table, aliases, author_request_json, reviewer, recall_audits=(), review_version="9",
     usage_purpose: Literal["source_review", "inbound_source_review"] = "source_review",
@@ -88,7 +82,6 @@ async def review_independent_candidate(
     )
     from .model_usage_budget import ModelUsageAdmissionError
     from .visible_source_review_receipt import VisibleReviewAuthorBinding, VisibleReviewInvocationBinding
-
     if not isinstance(reviewer, IndependentVisibleReviewer):
         raise ValidationTechnicalFailure("source_review_exception", failure_detail="independent visible reviewer is not configured")
     prepared = prepare_independent_visible_review(candidate=proposal, source_table=source_table, source_ref_aliases=aliases, review_protocol=independent_review_protocol(review_version),
@@ -97,7 +90,6 @@ async def review_independent_candidate(
     author = VisibleReviewAuthorBinding(model_call_id=output.winning_model_call_id, request_hash=output.winning_request_hash,
                                        proposal_material_hash=digest(prepared.as_dict()["candidate_json"]))
     audits = {}
-
     async def invoke(call, model, index):
         call_id = "model-call:" + digest(canonical({"parent": author.model_call_id, "stage": call.stage, "request_hash": call.request_hash}))
         raw = None
@@ -131,13 +123,10 @@ async def review_independent_candidate(
                     failure_code="source_review_timeout" if timeout else "source_review_exception",
                 )
             raise
-
     def subcalls():
         return (*output.provider_subcall_audits, *(audits[i] for i in sorted(audits)))
-
     from .visible_review_protocols import RESELECTING_PROTOCOLS
     rejected_meanings = [None, None] if independent_review_protocol(review_version) in RESELECTING_PROTOCOLS else None
-
     async def read_meaning(call, model, index):
         raw, binding = await invoke(call, model, index)
         if rejected_meanings is not None:
@@ -148,9 +137,7 @@ async def review_independent_candidate(
                 rejected_meanings[index] = RejectedMeaningAttempt(review=binding, raw_response=raw)
                 return await invoke(correction, model, index + 2)
         return raw, binding
-
     failure_stage = "meaning_prepare"
-
     async def complete_review():
         nonlocal failure_stage
         calls = [prepare_meaning_call(prepared=prepared, meaning_index=i) for i in range(2)]
@@ -182,12 +169,9 @@ async def review_independent_candidate(
         if len(evidence.encode()) > MAX_EVIDENCE_BYTES:
             raise ValueError("independent visible evidence size exceeded")
         return evidence
-
     try:
         evidence = await run_validation_review_once(complete_review, timeout_seconds=46.0)
     except asyncio.CancelledError as exc:
-        # Honor cancellation. The outer owner may record these settled/failed
-        # subcalls; cancellation never becomes a new author correction here.
         exc.world_v2_validation_technical_failure = ValidationTechnicalFailure(
             "source_review_timeout", model_call_id=author.model_call_id, request_hash=author.request_hash,
             attempted_model_id=output.model_id, attempted_model_version=output.model_version,

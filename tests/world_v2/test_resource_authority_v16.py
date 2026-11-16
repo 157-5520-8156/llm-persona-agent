@@ -1,12 +1,9 @@
 from __future__ import annotations
-
 from datetime import UTC, datetime, timedelta
 import hashlib
 import json
-
 import pytest
 from pydantic import ValidationError
-
 from companion_daemon.world_v2.actor_authority_reducers import (
     ACTOR_AUTHORITY_V2_POLICY_DIGEST,
 )
@@ -62,17 +59,11 @@ from companion_daemon.world_v2.schemas import (
     ActorAuthorityValues,
     CommittedWorldEventRef,
 )
-
-
 NOW = datetime(2026, 7, 15, 10, 0, tzinfo=UTC)
-
-
 def canonical_hash(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 def operator_authority() -> tuple[
     ActorAuthorityProjection,
     CommittedWorldEventRef,
@@ -124,8 +115,6 @@ def operator_authority() -> tuple[
         required_operation="v2_resource_governance",
     )
     return authority, event, binding
-
-
 def internal_cause(
     *,
     privacy: PrivacyClass = "private",
@@ -159,8 +148,6 @@ def internal_cause(
         }
     )
     return DeliberativeCauseAuthority(basis=basis)
-
-
 def resource_projection(
     *,
     revision: int,
@@ -208,11 +195,7 @@ def resource_projection(
         origin=origin,
         updated_at=updated_at,
     )
-
-
 def initialized_history(head: V2ResourceProjection) -> tuple[V2ResourceTransitionProjection, ...]:
-    """Independent committed revision-one fixture for pure reducer entry tests."""
-
     _, _, operator = operator_authority()
     return (
         V2ResourceTransitionProjection(
@@ -235,8 +218,6 @@ def initialized_history(head: V2ResourceProjection) -> tuple[V2ResourceTransitio
             cause_authority=operator,
         ),
     )
-
-
 def payload(
     after: V2ResourceProjection,
     *,
@@ -282,8 +263,6 @@ def payload(
     raw["evidence_refs"] = v2_resource_evidence_refs(raw)
     raw["accepted_change_hash"] = v2_resource_mutation_hash(raw)
     return V2ResourceChangedPayload.model_validate(raw)
-
-
 def apply(
     heads: tuple[V2ResourceProjection, ...],
     history: tuple,
@@ -321,8 +300,6 @@ def apply(
         actor_authorities=authorities,
         committed_events=(*synthetic, *committed),
     )
-
-
 @pytest.mark.parametrize(
     ("kind", "value", "band"),
     (
@@ -358,14 +335,10 @@ def test_operator_initializes_each_closed_resource_with_frozen_band(
     assert heads == (after,)
     assert history[0].band_after == band
     assert history[0].delta_bp is None
-
-
 def test_band_policy_digest_is_a_fixed_cross_replay_contract() -> None:
     assert RESOURCE_BAND_POLICY_DIGEST == (
         "fca79bf8359b73c5e52cfd1c0c0d429511a39ce40210b121f52b9a531a87f06d"
     )
-
-
 def test_deliberative_self_regulation_adjusts_by_exact_nonzero_integer_delta() -> None:
     before = resource_projection(revision=1, value_bp=7000, event_ref="event:resource:1")
     after = resource_projection(
@@ -396,8 +369,6 @@ def test_deliberative_self_regulation_adjusts_by_exact_nonzero_integer_delta() -
     assert history[-1].delta_bp == -800
     assert history[-1].value_after == 6200
     assert history[-1].band_after == "moderate"
-
-
 @pytest.mark.parametrize(
     ("delta", "after_value"), ((0, 7000), (-800, 6300), (4000, 11000))
 )
@@ -428,8 +399,6 @@ def test_adjustment_rejects_zero_nonconserving_and_out_of_range_values(
             event_id="event:resource:2",
             logical_time=NOW,
         )
-
-
 def test_derived_band_is_recomputed_and_reclassify_has_no_installed_new_policy() -> None:
     before = resource_projection(revision=1, value_bp=7000, event_ref="event:resource:1")
     forged_values = before.values.model_copy(update={"value_bp": 3000})
@@ -452,7 +421,6 @@ def test_derived_band_is_recomputed_and_reclassify_has_no_installed_new_policy()
             event_id="event:resource:2",
             logical_time=NOW,
         )
-
     reclassified = resource_projection(revision=2, value_bp=7000, event_ref="event:resource:2")
     with pytest.raises(ValueError, match="reclassification_policy_not_installed"):
         apply(
@@ -470,8 +438,6 @@ def test_derived_band_is_recomputed_and_reclassify_has_no_installed_new_policy()
             event_id="event:resource:2",
             logical_time=NOW,
         )
-
-
 def test_settlement_random_and_clock_recovery_are_all_fail_closed_without_change() -> None:
     before = resource_projection(revision=1, value_bp=7000, event_ref="event:resource:1")
     after = resource_projection(revision=2, value_bp=7100, event_ref="event:resource:2")
@@ -495,7 +461,6 @@ def test_settlement_random_and_clock_recovery_are_all_fail_closed_without_change
             (before,), initialized_history(before), settlement_payload,
             event_type="V2ResourceStateAdjusted", event_id="event:resource:2", logical_time=NOW,
         )
-
     draw = RandomDrawBinding(
         draw_event_ref="event:draw:1",
         draw_world_revision=6,
@@ -548,7 +513,6 @@ def test_settlement_random_and_clock_recovery_are_all_fail_closed_without_change
                 event_type="V2ResourceStateAdjusted", payload_json=random_json
             ),
         )
-
     direct_payload = payload(
         after,
         before=before,
@@ -572,8 +536,6 @@ def test_settlement_random_and_clock_recovery_are_all_fail_closed_without_change
     assert V2_RESOURCE_MECHANICAL_EVENT_BY_OPERATION == {
         "clock_adjust": "V2ResourceClockAdjusted"
     }
-
-
 def test_mechanical_clock_wire_validates_exact_inputs_but_registry_is_empty() -> None:
     before = resource_projection(revision=1, value_bp=7000, event_ref="event:resource:1")
     after = resource_projection(revision=2, value_bp=7100, event_ref="event:resource:clock")
@@ -641,8 +603,6 @@ def test_mechanical_clock_wire_validates_exact_inputs_but_registry_is_empty() ->
     nonconserving["input_digest"] = canonical_hash(nonconserving_material)
     with pytest.raises(ValidationError, match="mechanical recovery envelope"):
         V2ResourceClockAdjustedPayload.model_validate(nonconserving)
-
-
 def test_compensation_uses_exact_latest_recursive_lane_and_lifetime_privacy() -> None:
     before = resource_projection(
         revision=1, value_bp=7000, privacy="personal", event_ref="event:resource:1"
@@ -718,7 +678,6 @@ def test_compensation_uses_exact_latest_recursive_lane_and_lifetime_privacy() ->
     assert heads[0].values.value_bp == 7000
     assert heads[0].values.privacy_class == "withhold"
     assert compensated[-1].compensates_transition_id == history[-1].transition_id
-
     compensation_event = CommittedWorldEventRef(
         event_id="event:resource:3",
         event_type="V2ResourceTransitionCompensated",
@@ -771,7 +730,6 @@ def test_compensation_uses_exact_latest_recursive_lane_and_lifetime_privacy() ->
     )
     assert recursive_heads == (recursive_after,)
     assert recursive_history[-1].compensates_transition_id == compensated[-1].transition_id
-
     forged_lane = recursive_cause.model_copy(update={"expected_target_lane": "operator"})
     with pytest.raises(ValueError, match="expected lane"):
         apply(
@@ -790,7 +748,6 @@ def test_compensation_uses_exact_latest_recursive_lane_and_lifetime_privacy() ->
             logical_time=NOW,
             committed=(target_event, compensation_event),
         )
-
     with pytest.raises(ValueError, match="exact latest|canonical committed"):
         apply(
             (heads[0],),
@@ -810,8 +767,6 @@ def test_compensation_uses_exact_latest_recursive_lane_and_lifetime_privacy() ->
             logical_time=NOW,
             committed=(target_event,),
         )
-
-
 def test_operator_origin_compensation_requires_typed_operator_reauthorization() -> None:
     authority, authority_event, operator = operator_authority()
     before = resource_projection(revision=1, value_bp=7000, event_ref="event:resource:1")
@@ -857,7 +812,6 @@ def test_operator_origin_compensation_requires_typed_operator_reauthorization() 
         logical_time=NOW, authorities=(authority,), committed=(authority_event, target_event),
     )
     assert heads == (after,)
-
     without_reauth = cause.model_copy(update={"operator_authority": None})
     with pytest.raises(ValueError, match="operator"):
         apply(
@@ -869,8 +823,6 @@ def test_operator_origin_compensation_requires_typed_operator_reauthorization() 
             event_type="V2ResourceTransitionCompensated", event_id="event:resource:3",
             logical_time=NOW, committed=(target_event,),
         )
-
-
 def test_same_tick_is_allowed_but_stale_before_and_privacy_weakening_are_rejected() -> None:
     before = resource_projection(
         revision=1, value_bp=7000, privacy="private", event_ref="event:resource:1"
@@ -887,7 +839,6 @@ def test_same_tick_is_allowed_but_stale_before_and_privacy_weakening_are_rejecte
         event_id="event:resource:2", logical_time=NOW,
     )
     assert heads == (after,)
-
     attacked = before.model_copy(update={"entity_revision": 2})
     with pytest.raises(ValueError, match="latest canonical|stale"):
         apply(
@@ -906,8 +857,6 @@ def test_same_tick_is_allowed_but_stale_before_and_privacy_weakening_are_rejecte
             ),
             event_type="V2ResourceStateAdjusted", event_id="event:resource:2", logical_time=NOW,
         )
-
-
 def test_codec_enforces_event_routing_and_canonical_json() -> None:
     _, _, operator = operator_authority()
     after = resource_projection(revision=1, value_bp=7000, event_ref="event:resource:1")
@@ -954,8 +903,6 @@ def test_codec_enforces_event_routing_and_canonical_json() -> None:
         V2_RESOURCE_CODEC.decode_payload(
             "V2ResourceStateInitialized", json.dumps(mutation.model_dump(mode="json"), indent=2)
         )
-
-
 def test_reducer_is_zero_cascade_and_rejects_duplicate_transition_identity() -> None:
     authority, authority_event, operator = operator_authority()
     after = resource_projection(revision=1, value_bp=7000, event_ref="event:resource:1")
@@ -971,8 +918,6 @@ def test_reducer_is_zero_cascade_and_rejects_duplicate_transition_identity() -> 
             event_type="V2ResourceStateInitialized", event_id="event:resource:1",
             logical_time=NOW, authorities=(authority,), committed=(authority_event,),
         )
-
-
 def test_resource_state_validator_rejects_ghost_heads_history_and_missing_commit() -> None:
     head = resource_projection(revision=1, value_bp=7000, event_ref="event:resource:1")
     history = initialized_history(head)
@@ -1007,8 +952,6 @@ def test_resource_state_validator_rejects_ghost_heads_history_and_missing_commit
         validate_v2_resource_authority_state(
             (head,), history, (), (), global_proposal_ids=(), logical_time=NOW,
         )
-
-
 def test_unknown_resource_kind_and_non_integer_value_are_schema_errors() -> None:
     with pytest.raises(ValidationError):
         resource_projection(

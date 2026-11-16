@@ -2,10 +2,8 @@ import asyncio
 import json
 import multiprocessing
 from pathlib import Path
-
 import httpx
 import pytest
-
 from companion_daemon.llm import (
     DeepSeekChatModel,
     FailoverChatModel,
@@ -29,8 +27,6 @@ from companion_daemon.world_v2.character_interior.inbound_tool_contract import (
     InboundToolContracts,
 )
 from companion_daemon.world_v2.expression_draft import QQ_NAPCAT_EXPRESSION_CAPABILITIES
-
-
 def _claim_stale_capacity_marker_in_process(
     marker_path: str,
     token: str,
@@ -44,8 +40,6 @@ def _claim_stale_capacity_marker_in_process(
     barrier.wait()  # type: ignore[attr-defined]
     status = gate._claim_marker(token)  # noqa: SLF001
     results.put((token, status))  # type: ignore[attr-defined]
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", [402, 429, 500, 503])
 async def test_provider_failure_falls_back_and_preserves_provider_attribution(
@@ -78,7 +72,6 @@ async def test_provider_failure_falls_back_and_preserves_provider_attribution(
         usage_observer=captured.append,
     )
     model = FailoverChatModel(primary=primary, fallback=fallback)
-
     assert await model.complete([{"role": "user", "content": "你好"}]) == "备用回复"
     assert [(item.provider, item.model, item.status) for item in captured] == [
         ("deepseek", "deepseek-v4-flash", "failed"),
@@ -88,8 +81,6 @@ async def test_provider_failure_falls_back_and_preserves_provider_attribution(
     assert model.last_model == "gpt-5.6-luna"
     assert model.last_attempt_used_fallback is True
     await model.aclose()
-
-
 @pytest.mark.asyncio
 async def test_metered_failover_returns_usage_from_the_provider_that_answered() -> None:
     primary = DeepSeekChatModel(
@@ -121,12 +112,10 @@ async def test_metered_failover_returns_usage_from_the_provider_that_answered() 
         ),
     )
     model = FailoverChatModel(primary=primary, fallback=fallback)
-
     text, usage_raw = await model.complete_with_usage(
         [{"role": "user", "content": "你好"}]
     )
     usage = ModelUsageProvenance.model_validate(usage_raw)
-
     assert text == "备用回复"
     assert usage.provider == "openai"
     assert usage.input_tokens == 9
@@ -135,17 +124,13 @@ async def test_metered_failover_returns_usage_from_the_provider_that_answered() 
     assert model.last_model == "gpt-5.6-luna"
     assert model.last_attempt_used_fallback is True
     await model.aclose()
-
-
 @pytest.mark.asyncio
 async def test_network_failure_falls_back_but_content_validation_failure_does_not() -> None:
     fallback_calls = 0
-
     def fallback_handler(_request: httpx.Request) -> httpx.Response:
         nonlocal fallback_calls
         fallback_calls += 1
         return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
-
     fallback = OpenAICompatibleChatModel(
         "openai-key",
         "https://api.openai.com/v1",
@@ -163,7 +148,6 @@ async def test_network_failure_falls_back_but_content_validation_failure_does_no
     assert await FailoverChatModel(primary=offline, fallback=fallback).complete(
         [{"role": "user", "content": "network"}]
     ) == "ok"
-
     malformed = DeepSeekChatModel(
         "deepseek-key",
         "https://api.deepseek.com",
@@ -182,17 +166,13 @@ async def test_network_failure_falls_back_but_content_validation_failure_does_no
     await offline.aclose()
     await malformed.aclose()
     await fallback.aclose()
-
-
 def test_openai_compatible_payload_does_not_send_deepseek_controls() -> None:
     model = OpenAICompatibleChatModel(
         "openai-key", "https://api.openai.com/v1", "gpt-5.6-luna"
     )
-
     payload = model.request_payload(
         [{"role": "user", "content": "hi"}], temperature=0.7, json_object=True
     )
-
     assert payload == {
         "model": "gpt-5.6-luna",
         "messages": [{"role": "user", "content": "hi"}],
@@ -200,8 +180,6 @@ def test_openai_compatible_payload_does_not_send_deepseek_controls() -> None:
         "max_completion_tokens": 900,
         "response_format": {"type": "json_object"},
     }
-
-
 @pytest.mark.asyncio
 async def test_openai_compatible_metered_completion_reports_openai_provenance() -> None:
     model = OpenAICompatibleChatModel(
@@ -223,24 +201,19 @@ async def test_openai_compatible_metered_completion_reports_openai_provenance() 
             )
         ),
     )
-
     _text, usage_raw = await model.complete_json_with_usage(
         [{"role": "user", "content": "JSON"}]
     )
     usage = ModelUsageProvenance.model_validate(usage_raw)
-
     assert usage.provider == "openai"
     assert usage.route_class == "chat"
     assert usage.input_tokens == 11
     assert usage.output_tokens == 2
     assert usage.thinking_tokens == 0
     await model.aclose()
-
-
 @pytest.mark.asyncio
 async def test_deepseek_json_stream_exposes_deltas_and_one_metered_result() -> None:
     requests: list[dict[str, object]] = []
-
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append(json.loads(request.content))
         body = b"".join(
@@ -256,7 +229,6 @@ async def test_deepseek_json_stream_exposes_deltas_and_one_metered_result() -> N
             headers={"content-type": "text/event-stream"},
             content=body,
         )
-
     model = DeepSeekChatModel(
         "deepseek-key",
         "https://api.deepseek.com",
@@ -265,12 +237,10 @@ async def test_deepseek_json_stream_exposes_deltas_and_one_metered_result() -> N
         transport=httpx.MockTransport(handler),
     )
     deltas: list[str] = []
-
     text, usage_raw = await model.complete_json_stream_with_usage(
         [{"role": "user", "content": "JSON"}], on_text_delta=deltas.append
     )
     usage = ModelUsageProvenance.model_validate(usage_raw)
-
     assert text == '{"a":1}'
     assert deltas == ['{"a":', "1}"]
     assert requests[0]["stream"] is True
@@ -279,8 +249,6 @@ async def test_deepseek_json_stream_exposes_deltas_and_one_metered_result() -> N
     assert usage.input_tokens == 7
     assert usage.output_tokens == 3
     await model.aclose()
-
-
 @pytest.mark.asyncio
 async def test_deepseek_json_stream_keeps_completed_text_when_usage_is_missing() -> None:
     def handler(_request: httpx.Request) -> httpx.Response:
@@ -292,7 +260,6 @@ async def test_deepseek_json_stream_keeps_completed_text_when_usage_is_missing()
                 b"data: [DONE]\n\n"
             ),
         )
-
     model = DeepSeekChatModel(
         "deepseek-key",
         "https://api.deepseek.com",
@@ -306,22 +273,15 @@ async def test_deepseek_json_stream_keeps_completed_text_when_usage_is_missing()
         )
     finally:
         await model.aclose()
-
     assert text == "{}"
     assert usage_raw is None
-
-
 def test_deepseek_thinking_payload_uses_v4_controls_without_temperature() -> None:
     model = DeepSeekChatModel("key", "https://api.deepseek.com", "deepseek-v4-flash")
-
     payload = model.request_payload([{"role": "user", "content": "hi"}], temperature=0.75)
-
     assert payload["model"] == "deepseek-v4-flash"
     assert payload["thinking"] == {"type": "enabled"}
     assert payload["reasoning_effort"] == "high"
     assert "temperature" not in payload
-
-
 def test_deepseek_nonthinking_payload_keeps_temperature() -> None:
     model = DeepSeekChatModel(
         "key",
@@ -329,14 +289,10 @@ def test_deepseek_nonthinking_payload_keeps_temperature() -> None:
         "deepseek-v4-flash",
         thinking_enabled=False,
     )
-
     payload = model.request_payload([{"role": "user", "content": "hi"}], temperature=0.55)
-
     assert payload["thinking"] == {"type": "disabled"}
     assert payload["temperature"] == 0.55
     assert "top_p" not in payload
-
-
 def test_deepseek_high_temperature_nonthinking_applies_nucleus_cutoff() -> None:
     model = DeepSeekChatModel(
         "key",
@@ -344,14 +300,10 @@ def test_deepseek_high_temperature_nonthinking_applies_nucleus_cutoff() -> None:
         "deepseek-v4-flash",
         thinking_enabled=False,
     )
-
     payload = model.request_payload([{"role": "user", "content": "hi"}], temperature=1.3)
-
     assert payload["thinking"] == {"type": "disabled"}
     assert payload["temperature"] == 1.3
     assert payload["top_p"] == 0.92
-
-
 def test_deepseek_json_payload_requests_one_object() -> None:
     model = DeepSeekChatModel(
         "key",
@@ -359,16 +311,12 @@ def test_deepseek_json_payload_requests_one_object() -> None:
         "deepseek-v4-flash",
         thinking_enabled=False,
     )
-
     payload = model.request_payload(
         [{"role": "user", "content": "hi"}],
         temperature=0.55,
         json_object=True,
     )
-
     assert payload["response_format"] == {"type": "json_object"}
-
-
 def test_deepseek_strict_tool_uses_beta_completion_endpoint() -> None:
     model = DeepSeekChatModel("key", "https://api.deepseek.com", "deepseek-v4-flash")
     strict_tools = [
@@ -388,8 +336,6 @@ def test_deepseek_strict_tool_uses_beta_completion_endpoint() -> None:
     ]
     assert model._completion_base_url(strict_tools) == "https://api.deepseek.com/beta"  # noqa: SLF001
     assert model._completion_base_url(None) == "https://api.deepseek.com"  # noqa: SLF001
-
-
 @pytest.mark.asyncio
 async def test_deepseek_http_request_preserves_inbound_forced_tool_contract() -> None:
     captured: dict[str, object] = {}
@@ -398,7 +344,6 @@ async def test_deepseek_http_request_preserves_inbound_forced_tool_contract() ->
         capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES,
         recall_allowed=True,
     )
-
     def handler(request: httpx.Request) -> httpx.Response:
         captured.update(json.loads(request.content))
         return httpx.Response(
@@ -422,7 +367,6 @@ async def test_deepseek_http_request_preserves_inbound_forced_tool_contract() ->
                 "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
             },
         )
-
     model = DeepSeekChatModel(
         "key",
         "https://api.deepseek.com",
@@ -438,14 +382,11 @@ async def test_deepseek_http_request_preserves_inbound_forced_tool_contract() ->
         )
     finally:
         await model.aclose()
-
     assert raw == '{"result_kind":"recall","recall_request":{"query_text":"x"}}'
     assert captured["tools"] == list(contract.provider_tools)
     assert captured["tool_choice"] == contract.provider_tool_choice
     parameters = captured["tools"][0]["function"]["parameters"]
     assert parameters["anyOf"]
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "tool_calls,error",
@@ -500,7 +441,6 @@ async def test_forced_tool_completion_rejects_wrong_or_multiple_tool_calls(
         }
     ]
     choice = {"type": "function", "function": {"name": "combined_cognition"}}
-
     try:
         with pytest.raises(ValueError, match=error):
             await model.complete_json_with_usage(
@@ -510,8 +450,6 @@ async def test_forced_tool_completion_rejects_wrong_or_multiple_tool_calls(
             )
     finally:
         await model.aclose()
-
-
 @pytest.mark.asyncio
 async def test_forced_tool_stream_validates_identity_and_exposes_argument_deltas() -> None:
     body = b"".join(
@@ -546,7 +484,6 @@ async def test_forced_tool_stream_validates_identity_and_exposes_argument_deltas
         }
     ]
     choice = {"type": "function", "function": {"name": "combined_cognition"}}
-
     try:
         text, _usage = await model.complete_json_stream_with_usage(
             [{"role": "user", "content": "choose"}],
@@ -556,11 +493,8 @@ async def test_forced_tool_stream_validates_identity_and_exposes_argument_deltas
         )
     finally:
         await model.aclose()
-
     assert text == '{"a":1}'
     assert deltas == ['{"a":', "1}"]
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "frames,error,expected_deltas",
@@ -612,7 +546,6 @@ async def test_forced_tool_stream_never_exposes_unvalidated_tool_arguments(
         }
     ]
     choice = {"type": "function", "function": {"name": "combined_cognition"}}
-
     try:
         with pytest.raises(ValueError, match=error):
             await model.complete_json_stream_with_usage(
@@ -623,10 +556,7 @@ async def test_forced_tool_stream_never_exposes_unvalidated_tool_arguments(
             )
     finally:
         await model.aclose()
-
     assert deltas == expected_deltas
-
-
 @pytest.mark.asyncio
 async def test_forced_tool_stream_rejects_name_only_extra_tool_after_valid_head() -> None:
     body = b"".join(
@@ -650,11 +580,9 @@ async def test_forced_tool_stream_rejects_name_only_extra_tool_after_valid_head(
         ),
     )
     deltas: list[str] = []
-
     def release_head(delta: str) -> bool:
         deltas.append(delta)
         return True
-
     tools = [
         {
             "type": "function",
@@ -662,7 +590,6 @@ async def test_forced_tool_stream_rejects_name_only_extra_tool_after_valid_head(
         }
     ]
     choice = {"type": "function", "function": {"name": "combined_cognition"}}
-
     try:
         with pytest.raises(ValueError, match="exactly one tool call"):
             await model.complete_json_stream_with_usage(
@@ -673,10 +600,7 @@ async def test_forced_tool_stream_rejects_name_only_extra_tool_after_valid_head(
             )
     finally:
         await model.aclose()
-
     assert deltas == ['{"a":1}']
-
-
 @pytest.mark.asyncio
 async def test_forced_tool_stream_never_exposes_plain_content_lane() -> None:
     body = b"".join(
@@ -706,7 +630,6 @@ async def test_forced_tool_stream_never_exposes_plain_content_lane() -> None:
         }
     ]
     choice = {"type": "function", "function": {"name": "combined_cognition"}}
-
     try:
         with pytest.raises(ValueError, match="non-empty"):
             await model.complete_json_stream_with_usage(
@@ -717,26 +640,20 @@ async def test_forced_tool_stream_never_exposes_plain_content_lane() -> None:
             )
     finally:
         await model.aclose()
-
     assert deltas == []
-
-
 @pytest.mark.asyncio
 async def test_request_emission_marker_runs_after_payload_build_at_transport_boundary() -> None:
     events: list[str] = []
-
     class _ObservedPayloadModel(DeepSeekChatModel):
         def request_payload(self, *args, **kwargs):  # type: ignore[no-untyped-def]
             events.append("payload_built")
             return super().request_payload(*args, **kwargs)
-
     def handler(_request: httpx.Request) -> httpx.Response:
         events.append("transport_entered")
         return httpx.Response(
             200,
             json={"choices": [{"message": {"content": "ok"}}]},
         )
-
     model = _ObservedPayloadModel(
         "key",
         "https://api.deepseek.com",
@@ -744,14 +661,12 @@ async def test_request_emission_marker_runs_after_payload_build_at_transport_bou
         thinking_enabled=False,
         transport=httpx.MockTransport(handler),
     )
-
     with model_request_emission_scope(
         provider_call_id="model-call:test-emission",
         entry_marker=lambda _call_id: events.append("request_emitted"),
         completion_marker=lambda _call_id: events.append("request_completed"),
     ):
         assert await model.complete([{"role": "user", "content": "hi"}]) == "ok"
-
     assert events == [
         "payload_built",
         "request_emitted",
@@ -759,8 +674,6 @@ async def test_request_emission_marker_runs_after_payload_build_at_transport_bou
         "request_completed",
     ]
     await model.aclose()
-
-
 @pytest.mark.asyncio
 async def test_loopback_capture_receives_only_adapter_verified_request_identity() -> None:
     captured_headers: dict[str, str] = {}
@@ -769,14 +682,12 @@ async def test_loopback_capture_receives_only_adapter_verified_request_identity(
         messages=messages,
         temperature=0.8,
     )
-
     def handler(request: httpx.Request) -> httpx.Response:
         captured_headers.update(request.headers)
         return httpx.Response(
             200,
             json={"choices": [{"message": {"content": "ok"}}]},
         )
-
     model = DeepSeekChatModel(
         "key",
         "http://127.0.0.1:32124",
@@ -785,7 +696,6 @@ async def test_loopback_capture_receives_only_adapter_verified_request_identity(
         transport=httpx.MockTransport(handler),
     )
     object.__setattr__(model, "_test_only_capture_exact_request_identity", True)
-
     try:
         with model_request_emission_scope(
             provider_call_id="model-call:test-exact-identity",
@@ -797,10 +707,7 @@ async def test_loopback_capture_receives_only_adapter_verified_request_identity(
             assert await model.complete(messages) == "ok"
     finally:
         await model.aclose()
-
     assert captured_headers["x-girl-agent-request-identity"] == request_hash
-
-
 @pytest.mark.asyncio
 async def test_loopback_capture_rejects_a_stale_local_request_identity() -> None:
     model = DeepSeekChatModel(
@@ -813,7 +720,6 @@ async def test_loopback_capture_rejects_a_stale_local_request_identity() -> None
         ),
     )
     object.__setattr__(model, "_test_only_capture_exact_request_identity", True)
-
     try:
         with model_request_emission_scope(
             provider_call_id="model-call:test-stale-identity",
@@ -826,8 +732,6 @@ async def test_loopback_capture_rejects_a_stale_local_request_identity() -> None
                 await model.complete([{"role": "user", "content": "hi"}])
     finally:
         await model.aclose()
-
-
 @pytest.mark.asyncio
 async def test_local_capacity_rejection_does_not_fabricate_transport_entry() -> None:
     gate = ProviderCapacityGate()
@@ -843,7 +747,6 @@ async def test_local_capacity_rejection_does_not_fabricate_transport_entry() -> 
             lambda _request: pytest.fail("capacity rejection must precede transport")
         ),
     )
-
     try:
         with model_request_emission_scope(
             provider_call_id="model-call:test-capacity",
@@ -855,10 +758,7 @@ async def test_local_capacity_rejection_does_not_fabricate_transport_entry() -> 
     finally:
         gate.release(lease)
         await model.aclose()
-
     assert marks == []
-
-
 @pytest.mark.asyncio
 async def test_failover_transport_requests_receive_distinct_closed_span_identities() -> None:
     events: list[tuple[str, str]] = []
@@ -883,7 +783,6 @@ async def test_failover_transport_requests_receive_distinct_closed_span_identiti
         ),
     )
     route = FailoverChatModel(primary=primary, fallback=fallback)
-
     try:
         with model_request_emission_scope(
             provider_call_id="model-call:failover",
@@ -893,18 +792,14 @@ async def test_failover_transport_requests_receive_distinct_closed_span_identiti
             assert await route.complete([{"role": "user", "content": "hi"}]) == "fallback"
     finally:
         await route.aclose()
-
     entries = [call_id for kind, call_id in events if kind == "entry"]
     completions = [call_id for kind, call_id in events if kind == "completion"]
     assert len(entries) == 2
     assert len(set(entries)) == 2
     assert completions == entries
-
-
 @pytest.mark.asyncio
 async def test_deepseek_completion_reports_real_usage_with_call_purpose() -> None:
     captured = []
-
     def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             200,
@@ -920,7 +815,6 @@ async def test_deepseek_completion_reports_real_usage_with_call_purpose() -> Non
                 },
             },
         )
-
     model = DeepSeekChatModel(
         "key",
         "https://api.deepseek.com",
@@ -929,10 +823,8 @@ async def test_deepseek_completion_reports_real_usage_with_call_purpose() -> Non
         transport=httpx.MockTransport(handler),
         usage_observer=captured.append,
     )
-
     with model_call_scope("reply_audit"):
         text = await model.complete([{"role": "user", "content": "你好"}])
-
     assert text == "你好。"
     assert len(captured) == 1
     usage = captured[0]
@@ -948,8 +840,6 @@ async def test_deepseek_completion_reports_real_usage_with_call_purpose() -> Non
     assert usage.thinking_enabled is False
     assert usage.reasoning_effort == ""
     assert usage.latency_ms >= 0
-
-
 @pytest.mark.asyncio
 async def test_deepseek_metered_completion_returns_provider_bound_usage() -> None:
     model = DeepSeekChatModel(
@@ -973,12 +863,10 @@ async def test_deepseek_metered_completion_returns_provider_bound_usage() -> Non
             )
         ),
     )
-
     text, usage_raw = await model.complete_with_usage(
         [{"role": "user", "content": "你好"}]
     )
     usage = ModelUsageProvenance.model_validate(usage_raw)
-
     assert text == "你好。"
     assert usage.route_class == "chat"
     assert usage.input_tokens == 120
@@ -989,8 +877,6 @@ async def test_deepseek_metered_completion_returns_provider_bound_usage() -> Non
     assert usage.provider == "deepseek"
     assert usage.provider_usage_ref.startswith("provider-usage:deepseek:")
     await model.aclose()
-
-
 @pytest.mark.asyncio
 async def test_metered_completion_rejects_missing_provider_token_counts() -> None:
     model = DeepSeekChatModel(
@@ -1008,17 +894,12 @@ async def test_metered_completion_rejects_missing_provider_token_counts() -> Non
             )
         ),
     )
-
     with pytest.raises(ValueError, match="prompt_tokens"):
         await model.complete_with_usage([{"role": "user", "content": "你好"}])
-
     await model.aclose()
-
-
 @pytest.mark.asyncio
 async def test_metered_json_completion_preserves_the_json_request_mode() -> None:
     captured_payload: dict[str, object] = {}
-
     def handler(request: httpx.Request) -> httpx.Response:
         captured_payload.update(json.loads(request.content))
         return httpx.Response(
@@ -1033,7 +914,6 @@ async def test_metered_json_completion_preserves_the_json_request_mode() -> None
                 },
             },
         )
-
     model = DeepSeekChatModel(
         "key",
         "https://api.deepseek.com",
@@ -1041,17 +921,13 @@ async def test_metered_json_completion_preserves_the_json_request_mode() -> None
         thinking_enabled=False,
         transport=httpx.MockTransport(handler),
     )
-
     text, usage_raw = await model.complete_json_with_usage(
         [{"role": "user", "content": "JSON"}]
     )
-
     assert text == '{"ok":true}'
     assert captured_payload["response_format"] == {"type": "json_object"}
     assert ModelUsageProvenance.model_validate(usage_raw).input_tokens == 8
     await model.aclose()
-
-
 @pytest.mark.asyncio
 async def test_model_usage_is_correlated_to_the_frozen_world_turn() -> None:
     captured = []
@@ -1066,7 +942,6 @@ async def test_model_usage_is_correlated_to_the_frozen_world_turn() -> None:
         ),
         usage_observer=captured.append,
     )
-
     with model_turn_scope(
         world_id="world-1", turn_id="turn-1", cadence="hot"
     ), model_call_scope(
@@ -1076,7 +951,6 @@ async def test_model_usage_is_correlated_to_the_frozen_world_turn() -> None:
         budget_reservation_id="reservation-1",
     ):
         await model.complete([{"role": "user", "content": "hi"}])
-
     usage = captured[0]
     assert usage.world_id == "world-1"
     assert usage.turn_id == "turn-1"
@@ -1086,15 +960,10 @@ async def test_model_usage_is_correlated_to_the_frozen_world_turn() -> None:
     assert usage.budget_reservation_id == "reservation-1"
     assert usage.thinking_enabled is True
     assert usage.reasoning_effort == "high"
-
-
 @pytest.mark.asyncio
 async def test_emitted_request_reports_unpersisted_usage_to_its_call_scope() -> None:
-    """A DB/observer outage cannot make an emitted provider request look free."""
-
     def unavailable_observer(_usage: object) -> None:
         raise OSError("usage database unavailable")
-
     model = DeepSeekChatModel(
         "key",
         "https://api.deepseek.com",
@@ -1106,14 +975,10 @@ async def test_emitted_request_reports_unpersisted_usage_to_its_call_scope() -> 
         ),
         usage_observer=unavailable_observer,
     )
-
     with model_call_scope("reply", budget_reservation_id="reservation-1") as scope:
         assert await model.complete([{"role": "user", "content": "hi"}]) == "ok"
-
     assert scope.request_emitted is True
     assert scope.usage_persisted is False
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("content", [None, 123, {"text": "hi"}, ""])
 async def test_malformed_success_response_content_is_recorded_as_failed(
@@ -1135,15 +1000,11 @@ async def test_malformed_success_response_content_is_recorded_as_failed(
         ),
         usage_observer=captured.append,
     )
-
     with pytest.raises(ValueError), model_call_scope("reply"):
         await model.complete([{"role": "user", "content": "hi"}])
-
     assert len(captured) == 1
     assert captured[0].status == "failed"
     assert captured[0].purpose == "reply"
-
-
 @pytest.mark.asyncio
 async def test_missing_choices_is_recorded_as_failed() -> None:
     captured = []
@@ -1156,18 +1017,13 @@ async def test_missing_choices_is_recorded_as_failed() -> None:
         ),
         usage_observer=captured.append,
     )
-
     with pytest.raises(ValueError), model_call_scope("reply"):
         await model.complete([{"role": "user", "content": "hi"}])
-
     assert [item.status for item in captured] == ["failed"]
-
-
 @pytest.mark.asyncio
 async def test_provider_circuit_breaker_skips_repeated_wait_and_recovers() -> None:
     now = [0.0]
     requests = 0
-
     def handler(_request: httpx.Request) -> httpx.Response:
         nonlocal requests
         requests += 1
@@ -1176,7 +1032,6 @@ async def test_provider_circuit_breaker_skips_repeated_wait_and_recovers() -> No
         return httpx.Response(
             200, json={"choices": [{"message": {"content": "恢复了"}}]}
         )
-
     breaker = ProviderCircuitBreaker(
         failure_threshold=1,
         cooldown_seconds=30,
@@ -1189,24 +1044,19 @@ async def test_provider_circuit_breaker_skips_repeated_wait_and_recovers() -> No
         transport=httpx.MockTransport(handler),
         circuit_breaker=breaker,
     )
-
     with pytest.raises(httpx.ReadTimeout):
         await model.complete([{"role": "user", "content": "第一次"}])
     with pytest.raises(ModelCircuitOpenError):
         await model.complete([{"role": "user", "content": "第二次"}])
     assert requests == 1
-
     now[0] = 31.0
     assert await model.complete([{"role": "user", "content": "探测"}]) == "恢复了"
     assert requests == 2
-
-
 @pytest.mark.asyncio
 async def test_shared_single_worker_capacity_rejects_a_second_call_without_queueing() -> None:
     entered = asyncio.Event()
     release = asyncio.Event()
     requests = 0
-
     async def handler(_request: httpx.Request) -> httpx.Response:
         nonlocal requests
         requests += 1
@@ -1216,7 +1066,6 @@ async def test_shared_single_worker_capacity_rejects_a_second_call_without_queue
             200,
             json={"choices": [{"message": {"content": "本地结果"}}]},
         )
-
     capacity = ProviderCapacityGate(cooldown_seconds=30)
     transport = httpx.MockTransport(handler)
     first = OpenAICompatibleChatModel(
@@ -1233,27 +1082,22 @@ async def test_shared_single_worker_capacity_rejects_a_second_call_without_queue
         transport=transport,
         capacity_gate=capacity,
     )
-
     in_flight = asyncio.create_task(
         first.complete([{"role": "user", "content": "first"}])
     )
     await entered.wait()
     with pytest.raises(ModelCapacityBusyError, match="in flight"):
         await second.complete([{"role": "user", "content": "must not queue"}])
-
     snapshot = capacity.snapshot()
     assert snapshot.status == "active"
     assert snapshot.admitted_calls == 1
     assert snapshot.rejected_active_calls == 1
     assert requests == 1
-
     release.set()
     assert await in_flight == "本地结果"
     assert capacity.snapshot().status == "idle"
     await first.aclose()
     await second.aclose()
-
-
 @pytest.mark.asyncio
 async def test_cancelled_local_call_arms_conservative_cooldown_and_busy_marker(
     tmp_path,
@@ -1262,7 +1106,6 @@ async def test_cancelled_local_call_arms_conservative_cooldown_and_busy_marker(
     wall_now = [1_000.0]
     entered = asyncio.Event()
     calls = 0
-
     async def handler(_request: httpx.Request) -> httpx.Response:
         nonlocal calls
         calls += 1
@@ -1273,7 +1116,6 @@ async def test_cancelled_local_call_arms_conservative_cooldown_and_busy_marker(
             200,
             json={"choices": [{"message": {"content": "恢复"}}]},
         )
-
     marker = tmp_path / "local-provider.capacity"
     capacity = ProviderCapacityGate(
         cooldown_seconds=120,
@@ -1289,7 +1131,6 @@ async def test_cancelled_local_call_arms_conservative_cooldown_and_busy_marker(
         transport=httpx.MockTransport(handler),
         capacity_gate=capacity,
     )
-
     timed = asyncio.create_task(
         model.complete([{"role": "user", "content": "slow"}])
     )
@@ -1297,7 +1138,6 @@ async def test_cancelled_local_call_arms_conservative_cooldown_and_busy_marker(
     timed.cancel()
     with pytest.raises(asyncio.CancelledError):
         await timed
-
     snapshot = capacity.snapshot()
     assert snapshot.status == "cooldown"
     assert snapshot.ambiguous_cancellations == 1
@@ -1305,7 +1145,6 @@ async def test_cancelled_local_call_arms_conservative_cooldown_and_busy_marker(
     with pytest.raises(ModelCapacityBusyError, match="cooldown"):
         await model.complete([{"role": "user", "content": "do not queue"}])
     assert calls == 1
-
     monotonic_now[0] = 121.0
     wall_now[0] = 1_121.0
     assert await model.complete([{"role": "user", "content": "recovery probe"}]) == "恢复"
@@ -1313,8 +1152,6 @@ async def test_cancelled_local_call_arms_conservative_cooldown_and_busy_marker(
     assert capacity.snapshot().status == "idle"
     assert not marker.exists()
     await model.aclose()
-
-
 def test_capacity_gate_observes_the_watchdog_cross_process_lease(tmp_path) -> None:
     marker = tmp_path / "local-provider.capacity"
     marker.mkdir()
@@ -1328,39 +1165,29 @@ def test_capacity_gate_observes_the_watchdog_cross_process_lease(tmp_path) -> No
         wall_clock=lambda: 1_000.0,
         marker_path=marker,
     )
-
     with pytest.raises(ModelCapacityBusyError, match="externally busy"):
         capacity.acquire()
-
     snapshot = capacity.snapshot()
     assert snapshot.status == "external_busy"
     assert snapshot.rejected_external_calls == 1
     assert snapshot.last_rejection_reason == "active"
-
-
 def test_capacity_marker_write_failure_cleans_the_new_marker_directory(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     marker = tmp_path / "local-provider.capacity"
     original_write_text = Path.write_text
-
     def fail_capacity_state_write(path: Path, *args: object, **kwargs: object) -> int:
         if path.parent == marker and path.name.startswith(".state."):
             original_write_text(path, "partial", encoding="utf-8")
             raise OSError("simulated capacity state write failure")
         return original_write_text(path, *args, **kwargs)
-
     monkeypatch.setattr(Path, "write_text", fail_capacity_state_write)
     capacity = ProviderCapacityGate(marker_path=marker)
-
     with pytest.raises(ModelCapacityBusyError, match="marker_unavailable"):
         capacity.acquire()
-
     assert not marker.exists()
     assert capacity.snapshot().status == "idle"
-
-
 @pytest.mark.parametrize(
     "partial_state",
     (None, "not-a-deadline\npartial-owner\n"),
@@ -1382,19 +1209,14 @@ def test_capacity_gate_reclaims_unreadable_marker_only_after_the_active_lease(
         wall_clock=lambda: wall_now[0],
         marker_path=marker,
     )
-
     with pytest.raises(ModelCapacityBusyError, match="marker_unreadable"):
         capacity.acquire()
     assert marker.is_dir()
-
     wall_now[0] = marker_mtime + 301.0
     token = capacity.acquire()
-
     assert (marker / "state").read_text(encoding="utf-8").splitlines()[1] == token
     capacity.release(token)
     assert not marker.exists()
-
-
 def test_capacity_health_reports_an_unreadable_marker_as_degraded(
     tmp_path: Path,
 ) -> None:
@@ -1406,16 +1228,12 @@ def test_capacity_health_reports_an_unreadable_marker_as_degraded(
         wall_clock=lambda: wall_now,
         marker_path=marker,
     )
-
     snapshot = capacity.snapshot()
     health = capacity.health_snapshot()
-
     assert snapshot.status == "degraded"
     assert snapshot.last_rejection_reason == "marker_unreadable"
     assert health["status"] == "degraded"
     assert health["last_rejection_reason"] == "marker_unreadable"
-
-
 def test_capacity_marker_clear_requires_the_observed_owner(tmp_path) -> None:
     marker = tmp_path / "local-provider.capacity"
     marker.mkdir()
@@ -1427,15 +1245,11 @@ def test_capacity_marker_clear_requires_the_observed_owner(tmp_path) -> None:
         wall_clock=lambda: 1_000.0,
         marker_path=marker,
     )
-
     stale_reader._clear_marker(expected_token="different-owner")  # noqa: SLF001
     assert marker.is_dir()
     assert (marker / "state").read_text(encoding="utf-8").splitlines()[1] == "stale-owner"
-
     stale_reader._clear_marker(expected_token="stale-owner")  # noqa: SLF001
     assert not marker.exists()
-
-
 def test_only_one_process_can_atomically_take_over_the_same_stale_capacity_lease(
     tmp_path,
 ) -> None:
@@ -1456,12 +1270,10 @@ def test_only_one_process_can_atomically_take_over_the_same_stale_capacity_lease
         )
         for token in tokens
     )
-
     for process in processes:
         process.start()
     for process in processes:
         process.join(timeout=10)
-
     assert all(process.exitcode == 0 for process in processes)
     outcomes = tuple(results.get(timeout=1) for _ in processes)
     winners = [token for token, status in outcomes if status is None]
@@ -1469,8 +1281,6 @@ def test_only_one_process_can_atomically_take_over_the_same_stale_capacity_lease
     assert len(winners) == 1
     assert losers == ["active"]
     assert (marker / "state").read_text(encoding="utf-8").splitlines()[1] == winners[0]
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "error_type",
@@ -1480,10 +1290,8 @@ async def test_ambiguous_transport_failure_keeps_capacity_in_cooldown(
     error_type: type[httpx.TransportError],
 ) -> None:
     monotonic_now = [0.0]
-
     def handler(request: httpx.Request) -> httpx.Response:
         raise error_type("ambiguous provider transport", request=request)
-
     capacity = ProviderCapacityGate(
         cooldown_seconds=120,
         active_lease_seconds=300,
@@ -1496,29 +1304,23 @@ async def test_ambiguous_transport_failure_keeps_capacity_in_cooldown(
         transport=httpx.MockTransport(handler),
         capacity_gate=capacity,
     )
-
     with pytest.raises(error_type):
         await model.complete([{"role": "user", "content": "ambiguous"}])
-
     snapshot = capacity.snapshot()
     assert snapshot.status == "cooldown"
     assert snapshot.ambiguous_cancellations == 1
     with pytest.raises(ModelCapacityBusyError, match="cooldown"):
         await model.complete([{"role": "user", "content": "must not overlap"}])
     await model.aclose()
-
-
 @pytest.mark.asyncio
 async def test_deepseek_model_reuses_injected_http_client_until_closed() -> None:
     requests = 0
-
     def handler(_request: httpx.Request) -> httpx.Response:
         nonlocal requests
         requests += 1
         return httpx.Response(
             200, json={"choices": [{"message": {"content": f"reply-{requests}"}}]}
         )
-
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     model = DeepSeekChatModel(
         "key",
@@ -1526,24 +1328,18 @@ async def test_deepseek_model_reuses_injected_http_client_until_closed() -> None
         "deepseek-v4-flash",
         client=client,
     )
-
     assert await model.complete([{"role": "user", "content": "one"}]) == "reply-1"
     assert await model.complete([{"role": "user", "content": "two"}]) == "reply-2"
     assert requests == 2
-
     await model.aclose()
     assert client.is_closed is True
-
-
 @pytest.mark.asyncio
 async def test_model_timeout_opens_provider_circuit_but_caller_cancellation_does_not() -> None:
     blocker = asyncio.Event()
     captured = []
-
     async def handler(_request: httpx.Request) -> httpx.Response:
         await blocker.wait()
         return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
-
     breaker = ProviderCircuitBreaker(failure_threshold=1, cooldown_seconds=30)
     model = DeepSeekChatModel(
         "key",
@@ -1553,7 +1349,6 @@ async def test_model_timeout_opens_provider_circuit_but_caller_cancellation_does
         usage_observer=captured.append,
         circuit_breaker=breaker,
     )
-
     with pytest.raises(TimeoutError):
         await complete_with_timeout(
             model.complete([{"role": "user", "content": "timeout"}]),
@@ -1561,7 +1356,6 @@ async def test_model_timeout_opens_provider_circuit_but_caller_cancellation_does
         )
     assert breaker.snapshot().status == "open"
     assert captured[-1].error == "provider_timeout"
-
     caller_breaker = ProviderCircuitBreaker(failure_threshold=1, cooldown_seconds=0)
     caller_breaker.record_failure()
     caller_model = DeepSeekChatModel(
@@ -1587,11 +1381,8 @@ async def test_model_timeout_opens_provider_circuit_but_caller_cancellation_does
     blocker.set()
     assert await caller_model.complete([{"role": "user", "content": "probe"}]) == "ok"
     assert caller_breaker.snapshot().status == "closed"
-
     await model.aclose()
     await caller_model.aclose()
-
-
 def test_provider_circuit_snapshot_exposes_open_and_half_open_policy_states() -> None:
     now = [0.0]
     breaker = ProviderCircuitBreaker(
@@ -1599,13 +1390,10 @@ def test_provider_circuit_snapshot_exposes_open_and_half_open_policy_states() ->
         cooldown_seconds=30,
         clock=lambda: now[0],
     )
-
     breaker.record_failure()
     assert breaker.snapshot().status == "open"
     now[0] = 31.0
     assert breaker.snapshot().status == "half_open"
-
-
 @pytest.mark.asyncio
 async def test_schema_and_client_rejections_do_not_trip_provider_outage_circuit() -> None:
     breaker = ProviderCircuitBreaker(failure_threshold=1, cooldown_seconds=30)
@@ -1618,12 +1406,10 @@ async def test_schema_and_client_rejections_do_not_trip_provider_outage_circuit(
         ),
         circuit_breaker=breaker,
     )
-
     with pytest.raises(ValueError):
         await malformed.complete([{"role": "user", "content": "schema"}])
     assert breaker.snapshot().status == "closed"
     await malformed.aclose()
-
     rejected = DeepSeekChatModel(
         "key",
         "https://api.deepseek.com",
@@ -1637,8 +1423,6 @@ async def test_schema_and_client_rejections_do_not_trip_provider_outage_circuit(
         await rejected.complete([{"role": "user", "content": "bad request"}])
     assert breaker.snapshot().status == "closed"
     await rejected.aclose()
-
-
 @pytest.mark.asyncio
 async def test_non_2xx_records_truncated_response_body_without_secrets(
     caplog: pytest.LogCaptureFixture,
@@ -1647,11 +1431,9 @@ async def test_non_2xx_records_truncated_response_body_without_secrets(
     secret = "sk-LIVESECRETVALUE"
     diagnostic = "Invalid schema: additionalProperties at $.decision.payload"
     oversized = diagnostic + ("x" * 3_000)
-
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.headers["Authorization"] == f"Bearer {secret}"
         return httpx.Response(400, text=oversized)
-
     model = DeepSeekChatModel(
         secret,
         "https://api.deepseek.com",
@@ -1679,7 +1461,6 @@ async def test_non_2xx_records_truncated_response_body_without_secrets(
                 ],
                 tool_choice={"type": "function", "function": {"name": "character_decision"}},
             )
-
     await model.aclose()
     message = str(raised.value)
     usage_error = captured[-1].error
@@ -1693,13 +1474,10 @@ async def test_non_2xx_records_truncated_response_body_without_secrets(
     assert secret not in combined
     assert "Authorization" not in combined
     assert "Bearer " not in combined
-
-
 @pytest.mark.asyncio
 async def test_payment_required_trips_outage_circuit_with_long_cooldown() -> None:
     now = [0.0]
     requests = 0
-
     def handler(_request: httpx.Request) -> httpx.Response:
         nonlocal requests
         requests += 1
@@ -1707,7 +1485,6 @@ async def test_payment_required_trips_outage_circuit_with_long_cooldown() -> Non
             402,
             json={"error": {"message": "Insufficient Balance", "code": "invalid_request_error"}},
         )
-
     breaker = ProviderCircuitBreaker(failure_threshold=2, cooldown_seconds=30, clock=lambda: now[0])
     model = DeepSeekChatModel(
         "key",
@@ -1716,35 +1493,28 @@ async def test_payment_required_trips_outage_circuit_with_long_cooldown() -> Non
         transport=httpx.MockTransport(handler),
         circuit_breaker=breaker,
     )
-
     for _ in range(2):
         with pytest.raises(httpx.HTTPStatusError):
             await model.complete([{"role": "user", "content": "pay"}])
     assert breaker.snapshot().status == "open"
     assert requests == 2
-
     now[0] = 31.0
     with pytest.raises(ModelCircuitOpenError):
         await model.complete([{"role": "user", "content": "still blocked"}])
     assert requests == 2
-
     now[0] = 3601.0
     with pytest.raises(httpx.HTTPStatusError):
         await model.complete([{"role": "user", "content": "probe after hour"}])
     assert requests == 3
     await model.aclose()
-
-
 @pytest.mark.asyncio
 async def test_shared_deepseek_circuit_breaker_blocks_all_models() -> None:
     now = [0.0]
     requests = 0
-
     def handler(_request: httpx.Request) -> httpx.Response:
         nonlocal requests
         requests += 1
         return httpx.Response(402, json={"error": {"message": "Insufficient Balance"}})
-
     breaker = ProviderCircuitBreaker(failure_threshold=1, cooldown_seconds=3600, clock=lambda: now[0])
     first = DeepSeekChatModel(
         "key",
@@ -1760,7 +1530,6 @@ async def test_shared_deepseek_circuit_breaker_blocks_all_models() -> None:
         transport=httpx.MockTransport(handler),
         circuit_breaker=breaker,
     )
-
     with pytest.raises(httpx.HTTPStatusError):
         await first.complete([{"role": "user", "content": "once"}])
     with pytest.raises(ModelCircuitOpenError):
@@ -1768,8 +1537,6 @@ async def test_shared_deepseek_circuit_breaker_blocks_all_models() -> None:
     assert requests == 1
     await first.aclose()
     await second.aclose()
-
-
 def test_provider_circuit_exponential_backoff_on_repeated_opens() -> None:
     now = [0.0]
     breaker = ProviderCircuitBreaker(
@@ -1778,16 +1545,12 @@ def test_provider_circuit_exponential_backoff_on_repeated_opens() -> None:
         max_cooldown_seconds=3600.0,
         clock=lambda: now[0],
     )
-
     breaker.record_failure()
     assert breaker._effective_cooldown_seconds() == pytest.approx(30.0)
-
     now[0] = 31.0
     breaker.before_call()
     breaker.record_failure()
     assert breaker._effective_cooldown_seconds() == pytest.approx(60.0)
-
-
 @pytest.mark.asyncio
 async def test_provider_server_error_trips_outage_circuit() -> None:
     breaker = ProviderCircuitBreaker(failure_threshold=1, cooldown_seconds=30)
@@ -1800,24 +1563,19 @@ async def test_provider_server_error_trips_outage_circuit() -> None:
         ),
         circuit_breaker=breaker,
     )
-
     with pytest.raises(httpx.HTTPStatusError):
         await model.complete([{"role": "user", "content": "outage"}])
     assert breaker.snapshot().status == "open"
     await model.aclose()
-
-
 @pytest.mark.asyncio
 async def test_timeout_remains_hard_when_child_ignores_cancellation() -> None:
     release = asyncio.Event()
-
     async def stubborn() -> str:
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:
             await release.wait()
         return "late"
-
     started = asyncio.get_running_loop().time()
     with pytest.raises(TimeoutError):
         await complete_with_timeout(
@@ -1826,18 +1584,14 @@ async def test_timeout_remains_hard_when_child_ignores_cancellation() -> None:
     assert asyncio.get_running_loop().time() - started < 0.2
     release.set()
     await asyncio.sleep(0)
-
-
 @pytest.mark.asyncio
 async def test_caller_cancellation_is_not_swallowed_by_stubborn_child() -> None:
     release = asyncio.Event()
-
     async def stubborn() -> None:
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:
             await release.wait()
-
     wrapper = asyncio.create_task(
         complete_with_timeout(
             stubborn(), timeout_seconds=30, cancellation_grace_seconds=0.01
@@ -1849,8 +1603,6 @@ async def test_caller_cancellation_is_not_swallowed_by_stubborn_child() -> None:
         await asyncio.wait_for(wrapper, timeout=0.2)
     release.set()
     await asyncio.sleep(0)
-
-
 def _ok_deepseek() -> DeepSeekChatModel:
     return DeepSeekChatModel(
         "key",
@@ -1863,8 +1615,6 @@ def _ok_deepseek() -> DeepSeekChatModel:
             )
         ),
     )
-
-
 @pytest.mark.asyncio
 async def test_named_turn_is_capped_at_eight_provider_calls() -> None:
     reset_turn_provider_call_budget()
@@ -1874,8 +1624,6 @@ async def test_named_turn_is_capped_at_eight_provider_calls() -> None:
             assert await model.complete([{"role": "user", "content": "hi"}]) == "ok"
         with pytest.raises(ModelTurnBudgetExceeded, match="already spent 8 provider calls"):
             await model.complete([{"role": "user", "content": "hi"}])
-
-
 @pytest.mark.asyncio
 async def test_two_consecutive_turn_failures_open_a_thirty_second_cooldown() -> None:
     reset_turn_provider_call_budget()
@@ -1894,28 +1642,22 @@ async def test_two_consecutive_turn_failures_open_a_thirty_second_cooldown() -> 
                 await model.complete([{"role": "user", "content": "hi"}])
         with pytest.raises(ModelTurnBudgetExceeded, match="failure cooldown"):
             await model.complete([{"role": "user", "content": "hi"}])
-
-
 @pytest.mark.asyncio
 async def test_unscoped_calls_are_not_turn_capped() -> None:
     reset_turn_provider_call_budget()
     model = _ok_deepseek()
     for _ in range(MAX_PROVIDER_CALLS_PER_TURN + 2):
         assert await model.complete([{"role": "user", "content": "hi"}]) == "ok"
-
-
 @pytest.mark.asyncio
 async def test_qwen_lora_model_uses_single_schema_json_object_carrier_for_sync_and_stream() -> None:
     from companion_daemon.llm import QwenChatModel, is_qwen_lora_model_id
     from companion_daemon.world_v2.character_interior.single_tool_transport import (
         resolve_single_tool_transport,
     )
-
     assert is_qwen_lora_model_id("qwen3-14b-4218d91a6b3e") is True
     assert is_qwen_lora_model_id("qwen3.5-27b-9a8b7c6d5e4f") is True
     assert is_qwen_lora_model_id("qwen3-14b") is False
     assert is_qwen_lora_model_id("qwen3.6-plus-2026-04-02") is False
-
     contract = InboundToolContracts().contract_for(
         phase="initial",
         transport="atomic",
@@ -1937,7 +1679,6 @@ async def test_qwen_lora_model_uses_single_schema_json_object_carrier_for_sync_a
         ensure_ascii=False,
         separators=(",", ":"),
     )
-
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content.decode("utf-8"))
         sent_payloads.append(body)
@@ -1978,7 +1719,6 @@ async def test_qwen_lora_model_uses_single_schema_json_object_carrier_for_sync_a
                 "usage": {"prompt_tokens": 120, "completion_tokens": 24, "total_tokens": 144},
             },
         )
-
     model = QwenChatModel(
         "dashscope-key",
         "https://dashscope.aliyuncs.com/compatible-mode/v1",
@@ -1993,7 +1733,6 @@ async def test_qwen_lora_model_uses_single_schema_json_object_carrier_for_sync_a
         tool_choice=contract.provider_tool_choice,
         identity=contract.identity.request_identity_material(),
     )
-
     base_messages = [
         {"role": "system", "content": "你是沈知栀"},
         {"role": "user", "content": "{\"turn\":1}"},
@@ -2013,7 +1752,6 @@ async def test_qwen_lora_model_uses_single_schema_json_object_carrier_for_sync_a
         tool_choice=transport.tool_choice,
     )
     await model.aclose()
-
     assert sync_raw == authored_json
     assert stream_raw == authored_json
     assert deltas == [authored_json]
@@ -2031,12 +1769,9 @@ async def test_qwen_lora_model_uses_single_schema_json_object_carrier_for_sync_a
         assert "single-schema-json-object-request.1" in msgs[0]["content"]
         assert contract.identity.tool_name in msgs[0]["content"]
     assert base_messages[0]["content"] == "你是沈知栀"
-
-
 @pytest.mark.asyncio
 async def test_dashscope_400_arrearage_is_treated_as_payment_provider_outage() -> None:
     from companion_daemon.llm import QwenChatModel
-
     observed: list[ModelCallUsage] = []
     now = [0.0]
     breaker = ProviderCircuitBreaker(
@@ -2044,7 +1779,6 @@ async def test_dashscope_400_arrearage_is_treated_as_payment_provider_outage() -
         cooldown_seconds=30.0,
         clock=lambda: now[0],
     )
-
     def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             400,
@@ -2056,7 +1790,6 @@ async def test_dashscope_400_arrearage_is_treated_as_payment_provider_outage() -
                 }
             },
         )
-
     model = QwenChatModel(
         "dashscope-key",
         "https://dashscope.aliyuncs.com/compatible-mode/v1",
@@ -2068,22 +1801,17 @@ async def test_dashscope_400_arrearage_is_treated_as_payment_provider_outage() -
     with pytest.raises(httpx.HTTPStatusError):
         await model.complete_json([{"role": "user", "content": "hi"}])
     await model.aclose()
-
     assert len(observed) == 1
     assert observed[0].error.startswith("provider_error:")
     now[0] = 1800.0  # well past 30s default cooldown, still inside 3600s payment cooldown
     assert breaker.snapshot().status == "open"
-
-
 def test_qwen_base_model_applies_explicit_ephemeral_cache_breakpoints_losslessly() -> None:
     from companion_daemon.llm import QwenChatModel, apply_qwen_explicit_cache_breakpoints
     from companion_daemon.usage_metrics import estimate_model_cost
-
     sys_prompt = "系统规则：" + ("沈知栀日常认知边界。" * 500)
     stable_prefix = '{"stable_memory":"' + ("连续记忆与日常经历" * 900) + '"'
     volatile_tail = ',"since_he_last_spoke":{"seconds":3600},"current_trigger_message":{"text":"在吗"}}'
     user_json = stable_prefix + volatile_tail
-
     rendered = apply_qwen_explicit_cache_breakpoints(
         [
             {"role": "system", "content": sys_prompt},
@@ -2098,15 +1826,12 @@ def test_qwen_base_model_applies_explicit_ephemeral_cache_breakpoints_losslessly
     assert isinstance(sys_blocks, list) and len(sys_blocks) == 1
     assert sys_blocks[0]["cache_control"] == {"type": "ephemeral"}
     assert sys_blocks[0]["text"] == sys_prompt
-
     assert isinstance(usr_prefix_blocks, list) and len(usr_prefix_blocks) == 1
     assert usr_prefix_blocks[0]["cache_control"] == {"type": "ephemeral"}
     assert usr_prefix_blocks[0]["text"].endswith(",")
     assert isinstance(usr_tail_text, str) and usr_tail_text.startswith('"since_he_last_spoke":')
-    # Byte-for-byte lossless reconstruction across the message boundary
     assert usr_prefix_blocks[0]["text"] + usr_tail_text == user_json
     assert json.loads(usr_prefix_blocks[0]["text"] + "\n" + usr_tail_text) == json.loads(user_json)
-
     plus_model = QwenChatModel(
         "dashscope-key",
         "https://dashscope.aliyuncs.com/compatible-mode/v1",
@@ -2125,7 +1850,6 @@ def test_qwen_base_model_applies_explicit_ephemeral_cache_breakpoints_losslessly
     assert plus_payload["temperature"] == pytest.approx(1.3)
     assert "top_p" not in plus_payload
     assert "presence_penalty" not in plus_payload
-
     penalized_model = QwenChatModel(
         "dashscope-key",
         "https://dashscope.aliyuncs.com/compatible-mode/v1",
@@ -2137,9 +1861,6 @@ def test_qwen_base_model_applies_explicit_ephemeral_cache_breakpoints_losslessly
         temperature=1.3,
     )
     assert penalized_payload["presence_penalty"] == pytest.approx(0.35)
-
-    # Non-cached open-source checkpoints (e.g. 27b) leave messages untouched to avoid unredeemed cache writes
-    # and retain the <=1.0 + top_p=0.85 anti-kana-drift guard
     dense_model = QwenChatModel(
         "dashscope-key",
         "https://dashscope.aliyuncs.com/compatible-mode/v1",
@@ -2157,7 +1878,6 @@ def test_qwen_base_model_applies_explicit_ephemeral_cache_breakpoints_losslessly
     assert isinstance(dense_payload["messages"][1]["content"], str)
     assert dense_payload["temperature"] == pytest.approx(1.0)
     assert dense_payload["top_p"] == pytest.approx(0.85)
-
     cached_cost = estimate_model_cost(
         model="qwen3.5-plus",
         prompt_tokens=1_000_000,
@@ -2166,4 +1886,3 @@ def test_qwen_base_model_applies_explicit_ephemeral_cache_breakpoints_losslessly
         cache_miss_tokens=0,
     )
     assert cached_cost.cny == pytest.approx(0.08)
-

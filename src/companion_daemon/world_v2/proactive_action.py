@@ -1,23 +1,11 @@
-"""Source-bound proactive and pulse deliberation with durable terminal outcomes.
-
-This lane turns an *opportunity* into a model decision; it never turns a timer
-into prose.  The eligible sources are accepted world settlements and explicitly
-due conversation Threads/Commitments.  The model may choose an immediate
-proactive message, a delayed follow-up, or silence.  Acceptance remains the
-normal ExpressionPlan -> Budget -> Action chain.
-"""
-
 from __future__ import annotations
-
 import asyncio
 from datetime import UTC, datetime, timedelta
 import hashlib
 import json
 import logging
 from typing import Literal
-
 from pydantic import Field
-
 from .accepted_ledger_batch import AcceptedLedgerBatchIssuer
 from .character_interior import CharacterInterior, InteriorOpportunity
 from .character_interior.audit import recorded_character_interior_lineage
@@ -112,25 +100,16 @@ from .later_expression_freshness import (
     later_refresh_opportunity_context,
     later_refresh_source_binds_head,
 )
-
 _LOG = logging.getLogger(__name__)
-
-
 def _canonical(value: object) -> str:
     return json.dumps(
         value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")
     )
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(_canonical(value).encode()).hexdigest()
-
-
 _EXPIRED_EXPECTATION_CONSIDERATION_PREFIX = (
     "consideration:social-initiative:expectation-expiry:"
 )
-
-
 def _latest_inbound_logical_time(projection: object) -> datetime | None:
     observations = getattr(projection, "message_observations", ())
     if not observations:
@@ -152,11 +131,7 @@ def _latest_inbound_logical_time(projection: object) -> datetime | None:
                 return ref.logical_time
     logical_time = getattr(projection, "logical_time", None)
     return logical_time if isinstance(logical_time, datetime) else None
-
-
 def consecutive_unanswered_expired_chase_count(projection: object) -> int:
-    """Count consecutive expired-hope outbound chases since the last inbound."""
-
     latest_inbound_at = _latest_inbound_logical_time(projection)
     if latest_inbound_at is None:
         return 0
@@ -194,8 +169,6 @@ def consecutive_unanswered_expired_chase_count(projection: object) -> int:
         }:
             streak += 1
     return streak
-
-
 _ADVISORY_VALUE_MAX = 256
 _ADVISORY_CHOICE_PREFIX = " Choose freely: now, later, or silent; kind="
 _SELF_HISTORY_CANDIDATE_MAX = 256
@@ -203,17 +176,7 @@ _SELF_HISTORY_OUTBOUND_MIN = 2
 _SELF_HISTORY_TEXTS_SHOWN = 4
 _SELF_HISTORY_HOPES_SHOWN = 3
 _SELF_HISTORY_ADVISORY_VERSION = "proactive-self-history.3"
-
-
 def _unanswered_outbound_message_facts(projection: object, *, action_ids=None) -> tuple[tuple[str, str], ...]:
-    """Her delivered text beats since his last inbound, oldest first.
-
-    Each entry pairs the payload's committed event ref with its exact text.
-    First visible delivery per action decides membership, so a late terminal
-    receipt never rewrites what she has already sent.  Pure projection facts:
-    no behavioural verdict lives here.
-    """
-
     try:
         observations = getattr(projection, "message_observations", ())
         latest_inbound_revision = (
@@ -255,13 +218,9 @@ def _unanswered_outbound_message_facts(projection: object, *, action_ids=None) -
         return tuple(facts)
     except (TypeError, ValueError, AttributeError):
         return ()
-
-
 def _living_hope_facts(
     projection: object, *, action_ids=None,
 ) -> tuple[tuple[str, str, datetime, datetime, str | None, str | None, str | None], ...]:
-    """Living declared hopes without a terminal assessment, soonest wake first."""
-
     try:
         logical_time = projection.logical_time
         if logical_time is None:
@@ -311,11 +270,7 @@ def _living_hope_facts(
         return tuple(facts)
     except (TypeError, ValueError, AttributeError):
         return ()
-
-
 def _photos_delivered_since_last_inbound(projection: object) -> int:
-    """Count of confirmed photo deliveries since the latest counterpart inbound."""
-
     try:
         observations = getattr(projection, "message_observations", ()) or ()
         latest_inbound_at = (
@@ -334,21 +289,9 @@ def _photos_delivered_since_last_inbound(projection: object) -> int:
         )
     except (TypeError, ValueError, AttributeError):
         return 0
-
-
 def compile_proactive_self_history_advisories(
     projection: object, *, actor_ref=None, target=None,
 ) -> tuple[InnerAdvisoryProjection, ...]:
-    """Fact-only view of her own unanswered outreach and living hopes.
-
-    A flash-tier model can sit inside a long dialogue slice without
-    aggregating it: near-identical greetings went out for a whole day while
-    every single deliberation believed itself the first.  This compiles the
-    aggregate as source-bound facts — count, exact texts, repeat count,
-    living wake timers — so her own trajectory stays legible without the
-    host deciding anything about what she should do with it.
-    """
-
     logical_time = getattr(projection, "logical_time", None)
     if not isinstance(logical_time, datetime):
         return ()
@@ -361,11 +304,8 @@ def compile_proactive_self_history_advisories(
     candidates: list[InnerAdvisoryCandidate] = []
     candidate_refs: list[str] = []
     source_refs: list[str] = []
-    # Even one unanswered expression can be days old after its declared hope
-    # expires. Preserve that chronology without inventing read status or motive.
     from .silence_appraisal_trigger import answerable_expression_anchors
     from .silence_observation import silence_observation
-
     if action_ids:
         anchors = answerable_expression_anchors(projection, actor_ref=actor_ref, target=target)
         anchor = max(anchors.values(), key=lambda e: e.world_revision, default=None)
@@ -460,10 +400,6 @@ def compile_proactive_self_history_advisories(
         )
     if not candidates:
         return ()
-    # Totals are computed over the complete actor/target-scoped pinned view.
-    # Bind the displayed examples and chronological boundaries, not every
-    # archived row: 4 gap refs + 4 texts + 3 hopes + 1 clock stays below 32.
-    # The clock anchors the query time; it is not evidence of the total itself.
     clock = next((e for e in reversed(projection.committed_world_event_refs)
                   if e.event_type == "ClockAdvanced"), None)
     if clock is not None:
@@ -485,16 +421,10 @@ def compile_proactive_self_history_advisories(
             producer_version=_SELF_HISTORY_ADVISORY_VERSION,
         ),
     )
-
-
 _CARE_FACT_PREDICATES = frozenset(
     {"schedule.commitment", "health.condition", "situation.recent"}
 )
-
-
 def _counterpart_recent_care_clause(projection: object) -> str:
-    """Non-directive metadata note when recent counterpart care/commitment facts exist."""
-
     logical_time = getattr(projection, "logical_time", None)
     if not isinstance(logical_time, datetime):
         return ""
@@ -526,11 +456,7 @@ def _counterpart_recent_care_clause(projection: object) -> str:
         f" Active counterpart {preds} fact(s) on record "
         f"(updated ~{hours_ago}h ago; see citeable facts)."
     )
-
-
 def _hitch_living_hope(text: str, projection: object) -> str:
-    """Prepend a living unanswered hope so the 256-char advisory keeps the fact."""
-
     hope = living_unanswered_hope(projection)
     if hope is None:
         return text
@@ -545,8 +471,6 @@ def _hitch_living_hope(text: str, projection: object) -> str:
         projection=projection,
     )
     return clause + " " + text
-
-
 def _proactive_opportunity_context(
     *,
     opportunity: "ProactiveOpportunity",
@@ -716,66 +640,27 @@ def _proactive_opportunity_context(
     if kind == "later_expression_refresh":
         return later_refresh_opportunity_context(projection)
     return "A verified proactive opportunity exists."
-
-
 def _proactive_expression_plan_change(proposal: DecisionProposal) -> TypedChange:
-    """The visible expression plan, even when she also left appraisal/affect."""
-
     changes = [
         item for item in proposal.proposed_changes if item.kind == "expression_plan_transition"
     ]
     if len(changes) != 1:
         raise ValueError("visible proactive choice requires one source-bound expression plan")
     return changes[0]
-
-
 def _proactive_advisory_value(*, opportunity_context: str, source_kind: str) -> str:
     suffix = _ADVISORY_CHOICE_PREFIX + source_kind + "."
     budget = max(1, _ADVISORY_VALUE_MAX - len(suffix))
     return opportunity_context[:budget] + suffix
-
-
 class ProactiveDraft(ExpressionDraft):
-    """The ordinary ExpressionDraft grammar, with proactive impulse audit.
-
-    This intentionally does not have a one-message ``response_text`` escape
-    hatch.  A proactive turn chooses the same zero/one/many beat plan as an
-    inbound turn; only the causal source binding differs.
-
-    Optional appraisal_draft lets her open or update lasting Affect on the
-    same turn as the expression, including her own component target intensity.
-    Omitting it is her no_change choice; the host never invents affect or fills
-    a default intensity for a proactive contact.
-    """
-
     impulse_summary: str = Field(min_length=1, max_length=240)
     appraisal_draft: dict[str, object] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-
-
 class _ProactiveGroundingViolation(ValueError):
-    """Stable hard-boundary coordinate without rejected candidate prose."""
-
     def __init__(self, *, code: str, path: str) -> None:
         super().__init__(code)
         self.code = code
         self.path = path
-
-
-
-
-
-
-def _caused_by(exc: BaseException, error_type: type[BaseException]) -> bool:
-    current: BaseException | None = exc
-    while current is not None:
-        if isinstance(current, error_type):
-            return True
-        current = current.__cause__ or current.__context__
-    return False
-
-
 def _validate_proactive_grounding(
     *, draft: ProactiveDraft, request: ModelInput
 ) -> ProactiveDraft:
@@ -807,11 +692,7 @@ def _validate_proactive_grounding(
             code="proactive_world_claim_source_lane_mismatch",
             path="world_claims[].source_refs",
         ) from exc
-
-
 def _proactive_source_review_raw(draft: ProactiveDraft) -> str:
-    """Adapt one factual proactive draft to the shared effect-review seam."""
-
     if not draft.beats:
         raise ValueError("proactive source review requires visible beats")
     value: dict[str, object] = {
@@ -831,12 +712,8 @@ def _proactive_source_review_raw(draft: ProactiveDraft) -> str:
             }
         )
     return _canonical(value)
-
-
 class _ProactiveSourceBindingError(ValueError):
     """A claimed proactive opportunity no longer binds committed authority."""
-
-
 _PROACTIVE_INTERIOR_PASSTHROUGH_FAILURES = frozenset(
     {
         "role_faculty_unavailable",
@@ -859,11 +736,7 @@ _PROACTIVE_INTERIOR_RESELECTION_FAILURES = frozenset(
         "invalid_role_result_after_correction",
     }
 )
-
-
 def map_character_interior_proactive_failure(failure: str) -> str:
-    """Keep exact Interior terminals; do not treat every 'invalid' as reselection."""
-
     if failure in _PROACTIVE_INTERIOR_PASSTHROUGH_FAILURES:
         return failure
     if failure in _PROACTIVE_INTERIOR_RESELECTION_FAILURES:
@@ -871,19 +744,8 @@ def map_character_interior_proactive_failure(failure: str) -> str:
     if "timeout" in failure:
         return "authored_subcall_timeout"
     return "authored_subcall_exception"
-
-
 class _CharacterInteriorProactiveTransport:
-    """Translate one pinned proactive capability through CharacterInterior.
-
-    The existing durable proactive worker still owns source eligibility,
-    claims, Proposal audit, budget and Action acceptance.  This transport owns no
-    role prompt or provider: its only semantic crossing is
-    :meth:`CharacterInterior.consider`.
-    """
-
     VERSION = "character-interior-proactive.1"
-
     def __init__(
         self,
         *,
@@ -913,18 +775,11 @@ class _CharacterInteriorProactiveTransport:
         self._report_relative_reviewer = report_relative_reviewer
         self._inventory_model = None
         self._visible_source_review_required = visible_source_review_required
-        # The role contract is capability-specialized.  Warm both legal
-        # proactive phases before any claimed opportunity starts its bounded
-        # author budget; the live CharacterInterior call then only performs
-        # an LRU lookup and never races schema construction with provider
-        # entry.  This is transport preparation, not a semantic decision.
         StructuredRoleToolContracts.precompile_proactive(
             expression_capabilities=expression_capabilities.prompt_value(),
         )
-
     def has_hedge_provider(self, _request: ModelInput) -> bool:
         return False
-
     async def prepare(
         self,
         *,
@@ -934,16 +789,6 @@ class _CharacterInteriorProactiveTransport:
         cursor: ProjectionCursor,
         model_content_json: str,
     ) -> None:
-        """Warm the pinned Interior snapshot before the author budget starts.
-
-        ``ProactiveDeliberationTurn`` already compiled the ledger Capsule for
-        this exact cursor.  CharacterInterior still has to materialize its
-        source-bound snapshot before it can invoke the role.  Warming that
-        deterministic projection here keeps a very small role budget from
-        expiring while local projection work is still running; no Recall,
-        model, proposal, or Action is touched.
-        """
-
         try:
             context = json.loads(model_content_json)
             logical_time = datetime.fromisoformat(context["logical_time"])
@@ -969,28 +814,19 @@ class _CharacterInteriorProactiveTransport:
                 capability=capability,
             )
         )
-
     def visible_review_protocol(self):
         faculty = self._interior._registry.for_purpose("proactive_contact")  # noqa: SLF001
         operation = getattr(faculty, "visible_review_protocol", None)
         return operation() if callable(operation) else None
-
     def ordinary_text_review_mode(self):
         faculty = self._interior._registry.for_purpose("proactive_contact")  # noqa: SLF001
         operation = getattr(faculty, "ordinary_text_review_mode", None)
         return operation() if callable(operation) else "blocking"
-
     def source_closure_review_enabled(self) -> bool:
         return self._visible_source_review_required or self._source_closure_reviewer is not None or self._inventory_model is not None
-
     async def recover(self, request: ModelInput, failure_code: str) -> ModelOutput:
-        # Deliberation may invoke this only as the same-author bounded
-        # correction. CharacterInterior owns that correction internally and
-        # caches the terminal InnerTurn, so a second semantic author call is
-        # never made here.
         del failure_code
         return await self.propose(request)
-
     async def propose(self, request: ModelInput) -> ModelOutput:
         try:
             context = json.loads(request.model_content_json)
@@ -1010,20 +846,10 @@ class _CharacterInteriorProactiveTransport:
         from .character_interior.inbound_appraisal_wire import (
             use_verified_proactive_counterpart,
         )
-
-        # The host itself synthesizes the relationship_signal from her authored
-        # about_us/why_us while the proactive wire is bound, and binding that
-        # signal needs this same verified counterpart.  Materialization is part
-        # of this one semantic crossing, so it stays inside the binding;
-        # otherwise her already-terminal decision dies on
-        # ``relationship_signal requires a verified counterpart`` and nothing
-        # can ever be delivered.  The manager only supplies a subject the host
-        # already holds and trusts: no episode, display, or source lane moves.
         from .character_interior.contracts import (
             chat_disclosure_ledger_scope,
             lookup_chat_disclosure_ledger,
         )
-
         proactive_cursor = ProjectionCursor(
             world_revision=request.evaluated_world_revision,
             deliberation_revision=request.evaluated_deliberation_revision,
@@ -1084,14 +910,11 @@ class _CharacterInteriorProactiveTransport:
                     rejected_raw_excerpt=evidence.rejected_raw_excerpt,
                 ) from cause
             if decision.status != "decided" or decision.decision is None:
-                # Proactive silence is the explicit timing_choice=silent payload;
-                # generic model_silent would discard the capability binding.
                 raise ValueError(
                     "proactive Interior result lacks an explicit decision payload"
                 )
             if self._visible_source_review_required:
                 from .visible_source_proactive import restore_output
-
                 output = restore_output(decision=decision, request=request)
                 return output.model_copy(update={
                     "character_interior_lineage": recorded_character_interior_lineage(
@@ -1107,9 +930,6 @@ class _CharacterInteriorProactiveTransport:
             except _ProactiveGroundingViolation as violation:
                 if violation.code == "proactive_grounding_context_invalid":
                     raise
-                # The character completed her one semantic choice.  A false or
-                # lane-mismatched factual declaration is an authority rejection,
-                # not a second author path and not provider downtime.
                 grounding = "rejected"
             else:
                 grounding = await self._grounding_outcome(draft=draft, request=request)
@@ -1137,7 +957,6 @@ class _CharacterInteriorProactiveTransport:
                     causal_opportunity=opportunity_identity,
                 ),
             )
-
     def _capability(
         self,
         *,
@@ -1154,7 +973,6 @@ class _CharacterInteriorProactiveTransport:
         if not self._visible_source_review_required:
             return manifest
         from .visible_source_proactive import CAPABILITY_PREFIX, qualify_capability
-
         payload = qualify_capability(
             payload=manifest.payload, request=request,
             world_id=self._world_id, actor_ref=self._actor_ref,
@@ -1166,7 +984,6 @@ class _CharacterInteriorProactiveTransport:
             capability_kind="proactive_contact", payload_json=raw,
             payload_hash="sha256:" + hashed, source_refs=source_refs,
         )
-
     def _capability_from_parts(
         self,
         *,
@@ -1196,7 +1013,6 @@ class _CharacterInteriorProactiveTransport:
             payload_hash="sha256:" + hashlib.sha256(payload_json.encode()).hexdigest(),
             source_refs=source_refs,
         )
-
     def _opportunity(
         self,
         *,
@@ -1230,16 +1046,9 @@ class _CharacterInteriorProactiveTransport:
             occasion=mint_quiet_gap(
                 source_event_ref=trigger_ref,
                 created_at=logical_time,
-                # The trigger alone is the wrong grain: one user message
-                # legitimately opens a fresh quiet gap in every later cadence
-                # epoch, and she must be free to reconsider after choosing
-                # silence.  ``attempt_id`` is derived from consideration plus
-                # retry ordinal, so it stays stable across a restart while
-                # still separating those epochs.
                 merge_key=attempt_id,
             ),
         )
-
     def _opportunity_identity(
         self,
         *,
@@ -1251,12 +1060,10 @@ class _CharacterInteriorProactiveTransport:
             actor_ref=self._actor_ref,
             purpose="proactive_contact",
         ).identity_for_refs(source_refs, epoch=trigger_ref)
-
     def _draft(self, *, decision) -> ProactiveDraft:
         return proactive_draft_from_role_result(
             decision=decision, expression_capabilities=self._capabilities
         )
-
     async def _grounding_outcome(
         self,
         *,
@@ -1280,8 +1087,6 @@ class _CharacterInteriorProactiveTransport:
         if result.review is None:
             return "not_required"
         return "accepted" if result.review.decision == "supported" else "rejected"
-
-
 def proactive_draft_from_role_result(*, decision, expression_capabilities) -> ProactiveDraft:
     outer = decision.decision
     if (
@@ -1297,9 +1102,6 @@ def proactive_draft_from_role_result(*, decision, expression_capabilities) -> Pr
         raise ValueError("proactive Interior decision payload is invalid")
     if not decision.summary:
         raise ValueError("proactive Interior private turn state is out of bounds")
-    # PrivateTurnState.attended_source_refs max_length is 8.  Overflow is a
-    # typed field bound, not a reason to discard her already-authored
-    # expression or appraisal.  Keep the first 8 in listed order.
     attended = tuple(decision.attended_source_refs[:8])
     value = dict(raw)
     value.pop("contract")
@@ -1315,16 +1117,10 @@ def proactive_draft_from_role_result(*, decision, expression_capabilities) -> Pr
         provider_message_id=None,
     )
     return draft
-
-
 def _proactive_appraisal_raw(*, draft: ProactiveDraft) -> str | None:
-    """Build character-chosen appraisal/affect JSON, or None for her no_change."""
-
     if draft.appraisal_draft is not None:
         return json.dumps(draft.appraisal_draft, ensure_ascii=False, separators=(",", ":"))
     return None
-
-
 def _materialize_interior_proactive_draft(
     *,
     draft: ProactiveDraft,
@@ -1333,8 +1129,6 @@ def _materialize_interior_proactive_draft(
     expression_capabilities: ExpressionDraftCapabilities,
     grounding_outcome: Literal["not_required", "accepted", "rejected"],
 ) -> DecisionProposal:
-    """Compile an already-authored Interior expression into typed authority."""
-
     try:
         validate_expression_private_turn_state(
             value=draft.model_dump(mode="json"),
@@ -1344,8 +1138,6 @@ def _materialize_interior_proactive_draft(
     except PrivateTurnStateValidationError as exc:
         if exc.code != "private_turn_state.unpinned_source" or draft.private_turn_state is None:
             raise
-        # Attended refs are attention provenance, not wording. Drop unrestorable
-        # pins and keep the beats and summary she already wrote.
         draft = draft.model_copy(
             update={
                 "private_turn_state": draft.private_turn_state.model_copy(
@@ -1445,11 +1237,6 @@ def _materialize_interior_proactive_draft(
         from .character_interior.inbound_appraisal_wire import (
             _decision_proposal_from_draft as materialize_appraisal_proposal,
         )
-
-        # The appraisal compiler already built a valid DecisionProposal.
-        # Its JSON dump turns tuples into lists; FrozenModel is strict, so
-        # model_validate() would reject that equivalent shape. Keep the
-        # typed object instead of round-tripping through JSON.
         try:
             appraisal_proposal = materialize_appraisal_proposal(
                 raw=appraisal_raw, request=request
@@ -1563,23 +1350,11 @@ def _materialize_interior_proactive_draft(
         proposed_changes=(*state_changes, change),
         action_intents=tuple(intents),
     )
-
-
-
-
-
-
 def _proactive_source_kind(model_content_json: str) -> str | None:
-    """Read the compiler-owned opportunity kind from its verified advisory."""
-
     frame = _proactive_source_frame(model_content_json)
     kind = frame.get("source_kind") if frame is not None else None
     return kind if isinstance(kind, str) else None
-
-
 def _proactive_source_frame(model_content_json: str) -> dict[str, object] | None:
-    """Promote one verified opportunity above the larger capsule for attention."""
-
     try:
         context = json.loads(model_content_json)
         items = context["slices"]["advisories"]["items"]
@@ -1631,10 +1406,6 @@ def _proactive_source_frame(model_content_json: str) -> dict[str, object] | None
                 }
             )
     return frames[0] if len(frames) == 1 else None
-
-
-
-
 class ProactiveOpportunity(FrozenModel):
     source_kind: Literal[
         "settled_world_event",
@@ -1663,28 +1434,11 @@ class ProactiveOpportunity(FrozenModel):
     cadence_reason_codes: tuple[str, ...] = ()
     retry_ordinal: int = Field(default=0, ge=0)
     stimulus_event_refs: tuple[str, ...] = ()
-
-
 def _unique_committed_stimulus_refs(
     projection: object,
     stimulus_event_refs: tuple[str, ...],
 ) -> tuple[object, ...]:
-    """Resolve a stimulus list into stable, unique committed authorities.
-
-    A situation window is assembled from durable projection rows, and older
-    projections can contain the same event authority more than once after a
-    recovery or migration.  Deliberation's evidence contract is intentionally
-    strict about uniqueness; normalizing the already-declared event ids here
-    is structural hygiene, not a semantic choice about what the character
-    should say.
-    """
-
     unique_ids = tuple(dict.fromkeys(stimulus_event_refs))
-    # Deliberation deliberately accepts at most eight trigger authorities.
-    # Keep the window's anchor (the source trigger) and the newest seven
-    # authorities when a busy ten-minute window contains more rows.  The
-    # complete pinned projection remains available to the role/context
-    # resolver; this is only the bounded causal-evidence transport.
     wanted = unique_ids if len(unique_ids) <= 8 else (unique_ids[0], *unique_ids[-7:])
     by_event_id: dict[str, object] = {}
     for ref in getattr(projection, "committed_world_event_refs", ()):
@@ -1692,11 +1446,7 @@ def _unique_committed_stimulus_refs(
         if isinstance(event_id, str) and event_id in wanted:
             by_event_id.setdefault(event_id, ref)
     return tuple(by_event_id[event_id] for event_id in wanted if event_id in by_event_id)
-
-
 class ProactiveDeliberationTurn:
-    """Compile one non-message proactive opportunity at an exact cursor."""
-
     def __init__(
         self,
         *,
@@ -1744,7 +1494,6 @@ class ProactiveDeliberationTurn:
         self._budget_policy = budget_policy
         self._recorder = ProposalAuditRecorder(ledger=ledger)
         self._review_counterpart_actor_ref = counterpart_actor_ref if visible_source_review_required else None
-
     async def audit(
         self,
         *,
@@ -1808,9 +1557,6 @@ class ProactiveDeliberationTurn:
                 and head is not None
                 and head.values.status == "open"
                 and transition is not None
-                # A pending consideration keeps its original source while
-                # same-schedule material updates enter the current snapshot.
-                # An accepted reschedule starts a different source lineage.
                 and event.event_id in thread_due_schedule_sources(projection, thread=head)
             )
         elif opportunity.source_kind == "commitment":
@@ -1835,9 +1581,6 @@ class ProactiveDeliberationTurn:
                 ),
                 None,
             )
-            # The immutable commitment is the same intention after the clock
-            # marks it due. Its opening still anchors an unfinished process;
-            # terminal commitments remain ineligible at the current head.
             valid_source = (
                 event.event_type in {"PrivateCommitmentOpened", "PrivateCommitmentDue"}
                 and head is not None
@@ -1861,12 +1604,6 @@ class ProactiveDeliberationTurn:
                 and projection.message_observations[-1] == message
             )
         elif opportunity.source_kind == "expired_expectation":
-            # The source is her own delivered message, so the binding is the
-            # receipt of that message rather than an inbound observation.
-            # Re-deriving the expiry from the pinned projection also means a
-            # reply that arrived in the meantime silently retires the
-            # opportunity instead of prompting her to chase an answer she
-            # already has.
             expired = expired_unanswered_expectation(
                 projection, source_plan_id=opportunity.source_id
             )
@@ -1985,10 +1722,6 @@ class ProactiveDeliberationTurn:
             head=head,
             projection=projection,
         )
-        # The immutable Clock event remains the source authority for a
-        # post-silent opportunity.  Its source kind is carried by the verified
-        # opportunity advisory; a synthetic context key would not resolve to a
-        # committed event and would therefore fail the Interior source gate.
         context_trigger_ref = opportunity.source_event_ref
         query = query_from_projection(
             projection, actor_ref=self._actor, trigger_ref=context_trigger_ref
@@ -2036,15 +1769,10 @@ class ProactiveDeliberationTurn:
             expiry=(projection.logical_time or stored[0].logical_time) + timedelta(days=1),
             producer_version="proactive-opportunity-matrix.1",
         )
-        # A pending shared_private invitation plan rides along as read-only
-        # texture: the proactive expression is exactly where "问出口" happens.
         try:
             invitation_advisories = pending_shared_private_invitation_advisories(projection)
         except (TypeError, ValueError):
             invitation_advisories = ()
-        # Self-history is compiled by the canonical Interior projection at
-        # this same pin. An overlay here was discarded when Interior rebuilt
-        # its own snapshot, so do not prepare a second unused copy.
         capsule = await asyncio.to_thread(
             self._capsules.compile_for_deliberation_with_advisories,
             query,
@@ -2066,10 +1794,6 @@ class ProactiveDeliberationTurn:
             )
             for ref in evidence_refs
         )
-        # This is deterministic projection preparation only.  A failure is
-        # deliberately left for the normal Interior/Deliberation path to
-        # classify as a technical failure; it must never become a local
-        # silence or a fabricated role result.
         try:
             await self._transport.prepare(
                 attempt_id=resolved_attempt_id,
@@ -2116,14 +1840,12 @@ class ProactiveDeliberationTurn:
             return self._recorder.record(result, context)
         except (ConcurrencyConflict, IdempotencyConflict):
             raise
-
     async def _lookup(self, event_id: str):
         return (
             await asyncio.to_thread(self._ledger.lookup_event_commit, event_id)
             if self._ledger.blocks_event_loop
             else self._ledger.lookup_event_commit(event_id)
         )
-
     async def _find_trigger_completion(self, trigger_id: str):
         finder = getattr(self._ledger, "find_trigger_completion", None)
         if not callable(finder):
@@ -2133,14 +1855,12 @@ class ProactiveDeliberationTurn:
             if self._ledger.blocks_event_loop
             else finder(trigger_id)
         )
-
     async def _project_at(self, cursor: ProjectionCursor):
         return (
             await asyncio.to_thread(self._ledger.project_at, cursor)
             if self._ledger.blocks_event_loop
             else self._ledger.project_at(cursor)
         )
-
     async def _resolve_source_ref(self, *, event_id: str, at_world_revision: int):
         if self._ledger.blocks_event_loop:
             resolved = await asyncio.to_thread(
@@ -2153,8 +1873,6 @@ class ProactiveDeliberationTurn:
                 (event_id,), at_world_revision=at_world_revision
             )
         return resolved.get(event_id)
-
-
 class ProactiveActionRunResult(FrozenModel):
     status: Literal[
         "idle",
@@ -2176,11 +1894,7 @@ class ProactiveActionRunResult(FrozenModel):
     reason_code: str | None = None
     next_retry_at: datetime | None = None
     retry_ordinal: int = Field(default=0, ge=0)
-
-
 class ProactiveTechnicalRetryState(FrozenModel):
-    """Read-only retry authority derived from committed proactive attempts."""
-
     consideration_id: str
     trigger_ref: str
     source_evidence_ref: str
@@ -2191,18 +1905,9 @@ class ProactiveTechnicalRetryState(FrozenModel):
     last_failure_code: str | None = None
     last_failure_world_revision: int = Field(ge=1)
     retry_process_state: Literal["pending", "open", "claimed"] = "pending"
-
-
 class ProactiveActionRuntime:
-    """Recovery-safe opportunity -> deliberation -> accepted Action worker."""
-
     PROCESS_KIND = "proactive_action_deliberation"
     FAILURE_BACKOFF_SECONDS = TECHNICAL_RETRY_BACKOFF_SECONDS
-    # Adapter-v1 instances emitted these codes through the retired production
-    # post-authorship binder. Keeping their old 10/30/120 delay after the
-    # dependency is removed would leave the exact outage waiting for hours.
-    # Only the exact retired v1 audit receives one immediately due attempt;
-    # compatibility injection under later adapters uses ordinary backoff.
     _RETIRED_BINDER_FAILURE_CODES = frozenset(
         {
             "proactive_claim_binding_invalid",
@@ -2236,9 +1941,6 @@ class ProactiveActionRuntime:
             "inventory_invalid",
             "coverage_invalid",
             "required_tool_choice_unsupported",
-            # role_faculty_unavailable stays retryable: host bugs (NameError)
-            # and brief faculty outages must not permanently kill a recorded
-            # post-silent consider. Backoff still applies.
         }
     )
     _SEMANTIC_TERMINAL_OUTCOMES = frozenset(
@@ -2247,7 +1949,6 @@ class ProactiveActionRuntime:
             "proactive:grounding-rejected",
         }
     )
-
     def __init__(
         self,
         *,
@@ -2272,14 +1973,11 @@ class ProactiveActionRuntime:
         self._social_initiative = social_initiative
         self._emotion_worker = immediate_emotion_worker
         self._relationship_worker = inbound_relationship_worker
-
     async def advance_due_once(self) -> ProactiveActionRunResult:
         projection = await self._project()
         opportunity = await self._next_opportunity(projection)
         if opportunity is None:
             return ProactiveActionRunResult(status="idle")
-        # Social eligibility may record a replayable RandomAuthority decision.
-        # Re-pin the cursor before opening the lifecycle against that new head.
         projection = await self._project()
         checked_considerations: set[str] = set()
         while True:
@@ -2544,12 +2242,6 @@ class ProactiveActionRuntime:
                     reason_code=exc.code,
                 )
             if exc.code == "expression_plan_acceptance.stale_revision":
-                # Close this consideration before returning. Leaving the claim
-                # open strands the slot: the next due can never mint another
-                # proactive opportunity, and the lane goes silent forever. The
-                # sibling budget-exhausted branch above already closes its own
-                # process; a superseded consideration is over for the same
-                # reason.
                 await self._complete(
                     process=active, opportunity=opportunity, outcome="stale-superseded"
                 )
@@ -2594,8 +2286,6 @@ class ProactiveActionRuntime:
         action_id = (
             existing.action_id if existing is not None else material.beats[0].action.action_id
         )
-        # Expression acceptance is pinned to the audited revision.  Appraisal
-        # and Affect rebase onto the new head, then this shared trigger closes.
         await self._settle_authored_emotion(
             proposal=proposal, audit=audit, opportunity=opportunity
         )
@@ -2621,12 +2311,8 @@ class ProactiveActionRuntime:
             action_id=action_id,
             authorized_action_ids=authorized_action_ids,
         )
-
     async def drain_one(self) -> ProactiveActionRunResult:
-        """Compatibility entry point for replay and legacy direct callers."""
-
         return await self.advance_due_once()
-
     async def _resolve_proactive_display_source_event(
         self,
         *,
@@ -2668,7 +2354,6 @@ class ProactiveActionRuntime:
             ):
                 return located[0]
         return None
-
     async def _hitch_paid_proactive_side_effects(
         self,
         *,
@@ -2679,12 +2364,10 @@ class ProactiveActionRuntime:
         external_effect_landed: bool = False,
     ) -> None:
         """Land keep_impression and declared_display after same-turn appraisal.
-
         noticed stays on private_turn_state because world moment witnessing
         belongs to ObservationRecorded, while proactive declared_display is
         bound to the committed non-typing ActionAuthorized event.
         """
-
         state = proposal.private_turn_state
         if state is None:
             return
@@ -2714,7 +2397,6 @@ class ProactiveActionRuntime:
             await asyncio.to_thread(hitch_declared_display, **hitch_kwargs)
         else:
             hitch_declared_display(**hitch_kwargs)
-
     async def _hitch_proactive_impression(
         self,
         *,
@@ -2749,18 +2431,9 @@ class ProactiveActionRuntime:
                 opportunity.source_event_ref,
                 exc_info=True,
             )
-
     async def _settle_authored_emotion(
         self, *, proposal: DecisionProposal, audit, opportunity=None
     ) -> None:
-        """Accept the same-turn appraisal/affect she already authored.
-
-        Expression-plan acceptance is pinned to the audited world revision, so
-        this runs after the visible plan (or instead of it on silent paths).
-        Appraisal acceptance retains the shared proactive trigger; Affect has
-        no trigger.  The owning runtime then completes the trigger.
-        """
-
         worker = self._emotion_worker
         if worker is None:
             if opportunity is not None:
@@ -2784,7 +2457,6 @@ class ProactiveActionRuntime:
         )
         current = await self._project()
         current_cursor = self._cursor(current)
-
         def run():
             return worker.process(
                 world_id=self.ledger.world_id,
@@ -2792,17 +2464,12 @@ class ProactiveActionRuntime:
                 proposal_id=proposal.proposal_id,
                 current_cursor=(current_cursor if current_cursor != audit_cursor else None),
             )
-
         try:
             if self.ledger.blocks_event_loop:
                 await asyncio.to_thread(run)
             else:
                 run()
         except ValueError as exc:
-            # Emotion settlement is a separate authority chain from the
-            # visible expression.  Appraisal acceptance retains this
-            # shared proactive trigger so the message can still authorize;
-            # keep the message if a later compiler/reducer failure occurs.
             _LOG.warning(
                 "proactive authored appraisal could not settle proposal=%s error=%s",
                 proposal.proposal_id,
@@ -2812,17 +2479,14 @@ class ProactiveActionRuntime:
             await self._settle_authored_relationship(
                 proposal=proposal, audit=audit, opportunity=opportunity
             )
-
     async def _settle_authored_relationship(
         self, *, proposal: DecisionProposal, audit, opportunity
     ) -> None:
         """Land hitchhiked us_deltas through the inbound relationship worker.
-
         Continuity settlement still requires an ObservationRecorded trigger,
         which spontaneous_contact has. Other source kinds keep the authored
         signal on the proposal and skip settlement.
         """
-
         worker = self._relationship_worker
         if worker is None or not any(
             item.kind == "relationship_signal" for item in proposal.proposed_changes
@@ -2858,15 +2522,12 @@ class ProactiveActionRuntime:
                 getattr(source_event, "event_type", None),
                 exc_info=True,
             )
-
     def _validate_event_share_acceptance(
         self,
         *,
         opportunity: ProactiveOpportunity,
         proposal: DecisionProposal,
     ) -> None:
-        """Fail closed unless the whole event-share prose binds source and recipient."""
-
         if opportunity.source_kind != "settled_world_event":
             return
         if proposal.timing_choice == "silent" or not proposal.action_intents:
@@ -2927,15 +2588,12 @@ class ProactiveActionRuntime:
             or claim.recipient_ref not in self._policy.allowed_targets
         ):
             raise ValueError("proactive event share claim does not match source and recipient")
-
     def _validate_source_acceptance(
         self,
         *,
         opportunity: ProactiveOpportunity,
         proposal: DecisionProposal,
     ) -> None:
-        """Every visible proactive expression binds its source, bytes, and target."""
-
         if proposal.timing_choice == "silent" or not proposal.action_intents:
             return
         change = _proactive_expression_plan_change(proposal)
@@ -2981,7 +2639,6 @@ class ProactiveActionRuntime:
             or binding.target_ref not in self._policy.allowed_targets
         ):
             raise ValueError("proactive expression binding does not match source and recipient")
-
     @staticmethod
     def _validate_opportunity_decision(
         *, opportunity: ProactiveOpportunity, proposal: DecisionProposal
@@ -3005,7 +2662,6 @@ class ProactiveActionRuntime:
             or decision.disposition != expected_disposition
         ):
             raise ValueError("proactive decision does not bind the considered opportunity")
-
     @classmethod
     def _durable_failure_ref(cls, *, projection, attempt_id: str) -> str | None:  # type: ignore[no-untyped-def]
         for item in reversed(projection.model_result_audits):
@@ -3014,13 +2670,8 @@ class ProactiveActionRuntime:
             if cls._is_durable_technical_failure(item):
                 return item.model_result_ref
         return None
-
     @classmethod
     def _is_durable_technical_failure(cls, item) -> bool:  # type: ignore[no-untyped-def]
-        # Nested reviewer calls are evidence for their parent validation lane,
-        # not independent retry boundaries.  The parent terminal audit either
-        # records exhausted provider recovery or one of Deliberation's bounded
-        # validation failures.
         if item.parent_model_call_id is not None:
             return False
         try:
@@ -3035,7 +2686,6 @@ class ProactiveActionRuntime:
                 and audit.get("model_id") is None
             )
         )
-
     @staticmethod
     def _consideration_id(opportunity: ProactiveOpportunity) -> str:
         return opportunity.consideration_id or "consideration:proactive:" + _digest(
@@ -3044,7 +2694,6 @@ class ProactiveActionRuntime:
                 "kind": opportunity.source_kind,
             }
         )
-
     @staticmethod
     def _model_attempt_id(*, consideration_id: str, retry_ordinal: int) -> str:
         return "attempt:proactive:" + _digest(
@@ -3053,14 +2702,12 @@ class ProactiveActionRuntime:
                 "retry_ordinal": retry_ordinal,
             }
         )
-
     def _trigger_id(self, *, consideration_id: str, retry_ordinal: int) -> str:
         return self._trigger_id_for_world(
             world_id=self.ledger.world_id,
             consideration_id=consideration_id,
             retry_ordinal=retry_ordinal,
         )
-
     @staticmethod
     def _trigger_id_for_world(*, world_id: str, consideration_id: str, retry_ordinal: int) -> str:
         return "trigger:proactive:" + _digest(
@@ -3070,11 +2717,8 @@ class ProactiveActionRuntime:
                 "retry_ordinal": retry_ordinal,
             }
         )
-
     @classmethod
     def _technical_retry_evidence(cls, projection):  # type: ignore[no-untyped-def]
-        """Index only this projection, for reuse within one retry-state read."""
-
         refs = {item.event_id: item for item in projection.committed_world_event_refs}
         processes_by_id = {item.trigger_id: item for item in projection.trigger_processes}
         completion_positions = {
@@ -3086,7 +2730,6 @@ class ProactiveActionRuntime:
             if item.proposal_hash is None and cls._is_durable_technical_failure(item)
         }
         return refs, processes_by_id, completion_positions, durable_failures
-
     @classmethod
     def _technical_retry_state(
         cls,
@@ -3096,15 +2739,6 @@ class ProactiveActionRuntime:
         fallback_failed_at: datetime | None = None,
         retry_evidence=None,
     ) -> ProactiveTechnicalRetryState | None:  # type: ignore[no-untyped-def]
-        """Validate one contiguous, stable proactive retry lineage.
-
-        A terminal process alone is not retry authority.  Every ordinal must
-        bind the deterministic trigger and model-attempt identities to the
-        exact top-level durable technical-failure audit. New user context may
-        supersede contextual retries, but accepted domain intentions survive
-        until their own schedule changes or the domain settles them.
-        """
-
         trigger_ref = "proactive-consideration:" + consideration_id
         refs, processes_by_id, completion_positions, durable_failures = (
             cls._technical_retry_evidence(projection)
@@ -3137,8 +2771,6 @@ class ProactiveActionRuntime:
                 or process.state != "terminal"
                 or not str(process.runtime_outcome_ref).startswith("proactive:deliberation-failed:")
             ):
-                # The next stable attempt is already in flight or settled by
-                # a model decision/effect; neither state owns another timer.
                 return None
             attempt_id = cls._model_attempt_id(
                 consideration_id=consideration_id,
@@ -3195,17 +2827,10 @@ class ProactiveActionRuntime:
             if source_ref is not None
             else None
         )
-        # A later completed role decision proves that the proactive model lane
-        # recovered. Technical failures belong to attempts, not permanently
-        # to the social scheduler: carrying an older retry past a newer
-        # now/later/silent/grounding decision would misreport recovery as
-        # continued outage and could replay stale context hours later.
         for process in projection.trigger_processes:
             outcome = str(process.runtime_outcome_ref)
             completion_position = completion_positions.get(process.trigger_id)
             if (
-                # Completing another consideration cannot settle this
-                # independently accepted, still-unfinished intention.
                 domain_kind is None
                 and last_failure_completion_position is not None
                 and completion_position is not None
@@ -3260,7 +2885,6 @@ class ProactiveActionRuntime:
             last_failure_world_revision=last_failure_revision,
             retry_process_state=retry_process_state,
         )
-
     def _retry_state(
         self,
         *,
@@ -3276,7 +2900,6 @@ class ProactiveActionRuntime:
         if state is None:
             return 0, None
         return state.retry_ordinal, state.next_retry_at
-
     @classmethod
     def _is_retired_binder_failure(
         cls,
@@ -3288,7 +2911,6 @@ class ProactiveActionRuntime:
             failure_code in cls._RETIRED_BINDER_FAILURE_CODES
             and attempted_model_version in cls._RETIRED_BINDER_MODEL_VERSIONS
         )
-
     @staticmethod
     def _audit_status(audit_json: str) -> str | None:
         try:
@@ -3297,7 +2919,6 @@ class ProactiveActionRuntime:
             return None
         status = value.get("status")
         return status if isinstance(status, str) else None
-
     async def _next_opportunity(
         self,
         projection,
@@ -3336,21 +2957,10 @@ class ProactiveActionRuntime:
                     )
                     is None
                 ):
-                    # The social compiler can reconstruct an old failed
-                    # stimulus from immutable history after a later semantic
-                    # decision has already proven the lane recovered. The
-                    # retry projection is the authority for whether that
-                    # consideration still owns work; skip stale reconstructions
-                    # instead of returning ``completed_existing`` forever.
                     social_exclusions.add(consideration_id)
                     continue
                 return opportunity
         candidates: list[tuple[datetime, str, str, str]] = []
-        # ``settled_world_event`` was the pre-V3 direct production interface.
-        # Keep enough reconstruction authority to finish a process that was
-        # already open when V3 was deployed, but never derive a fresh legacy
-        # opportunity. New settlements are considered only by
-        # SocialInitiative as coalesced, jittered ``situation_change`` stimuli.
         legacy_settlement_recovery_refs = {
             item.source_evidence_ref
             for item in projection.trigger_processes
@@ -3374,9 +2984,6 @@ class ProactiveActionRuntime:
                         occurrence.settlement_event_ref,
                     )
                 )
-        # Once installed, SocialInitiative owns Thread/Commitment opportunity
-        # identity and consumption. Its no-op cannot fall through to a second
-        # producer keyed by the latest entity update instead of the schedule.
         if logical_time is not None and self._social_initiative is None:
             for thread in projection.threads:
                 values = thread.values
@@ -3385,9 +2992,6 @@ class ProactiveActionRuntime:
                     and values.due_window is not None
                     and values.due_window.opens_at <= logical_time < values.due_window.closes_at
                 ):
-                    # A shared main-turn defer already owns one Commitment and
-                    # one scheduled followup Action.  Its Thread is continuity
-                    # evidence, not permission for a second proactive send.
                     already_materialized = any(
                         commitment.values.status in {"open", "due"}
                         and commitment.values.subject_ref == values.subject_ref
@@ -3541,14 +3145,11 @@ class ProactiveActionRuntime:
                 and latest_message_revision > failed_source_revisions[event_ref]
                 and scheduled_domain_consideration_kind(event.event_type, consideration_id) is None
             ):
-                # Fresh conversation supersedes a contextual retry, while an
-                # accepted domain intention retains its own recovery authority.
                 continue
             if consideration_id in excluded_consideration_ids:
                 continue
             return opportunity
         return None
-
     async def _open(
         self, *, opportunity: ProactiveOpportunity, trigger_id: str, cursor: ProjectionCursor
     ) -> None:
@@ -3571,7 +3172,6 @@ class ProactiveActionRuntime:
             cursor=cursor,
             commit_id="commit:proactive:opened:" + _digest(payload),
         )
-
     async def _claim(
         self, *, process: TriggerProcess, opportunity: ProactiveOpportunity, projection
     ) -> TriggerProcess | None:
@@ -3625,7 +3225,6 @@ class ProactiveActionRuntime:
         except ConcurrencyConflict:
             return None
         return claimed
-
     async def _complete(
         self, *, process: TriggerProcess, opportunity: ProactiveOpportunity, outcome: str
     ) -> None:
@@ -3659,7 +3258,6 @@ class ProactiveActionRuntime:
             cursor=self._cursor(projection),
             commit_id="commit:proactive:completed:" + _digest(payload),
         )
-
     async def _commit_event(
         self,
         *,
@@ -3694,21 +3292,18 @@ class ProactiveActionRuntime:
             await asyncio.to_thread(self.ledger.commit_at_cursor, **kwargs)
         else:
             self.ledger.commit_at_cursor(**kwargs)
-
     async def _project(self):
         return (
             await asyncio.to_thread(self.ledger.project)
             if self.ledger.blocks_event_loop
             else self.ledger.project()
         )
-
     async def _lookup(self, event_id: str):
         return (
             await asyncio.to_thread(self.ledger.lookup_event_commit, event_id)
             if self.ledger.blocks_event_loop
             else self.ledger.lookup_event_commit(event_id)
         )
-
     @staticmethod
     def _cursor(projection) -> ProjectionCursor:
         return ProjectionCursor(
@@ -3716,11 +3311,7 @@ class ProactiveActionRuntime:
             deliberation_revision=projection.deliberation_revision,
             ledger_sequence=projection.ledger_sequence,
         )
-
-
 def proactive_technical_retry_states(projection) -> tuple[ProactiveTechnicalRetryState, ...]:  # type: ignore[no-untyped-def]
-    """Return active durable proactive retries in committed failure order."""
-
     process_order = {
         item.trigger_ref: index
         for index, item in enumerate(projection.trigger_processes)
@@ -3760,16 +3351,7 @@ def proactive_technical_retry_states(projection) -> tuple[ProactiveTechnicalRetr
             ),
         )
     )
-
-
 def next_proactive_retry_due(projection) -> datetime | None:  # type: ignore[no-untyped-def]
-    """Wake for the earliest valid domain retry or latest contextual retry.
-
-    Independent accepted intentions retain separate deadlines. Historical
-    situation failures still follow their newest unresolved context instead
-    of reviving every old cadence attempt.
-    """
-
     states = proactive_technical_retry_states(projection)
     current = states[-1] if states else None
     return min(
@@ -3787,8 +3369,6 @@ def next_proactive_retry_due(projection) -> datetime | None:  # type: ignore[no-
         ),
         default=None,
     )
-
-
 __all__ = [
     "ProactiveActionRunResult",
     "ProactiveActionRuntime",

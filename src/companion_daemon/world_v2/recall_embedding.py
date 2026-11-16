@@ -1,7 +1,4 @@
-"""Optional OpenAI-compatible semantic vectors for the rebuildable Recall Index."""
-
 from __future__ import annotations
-
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from functools import lru_cache
@@ -12,60 +9,27 @@ import sqlite3
 from threading import RLock
 from time import monotonic
 from uuid import uuid4
-
 import httpx
-
 from companion_daemon.config import Settings
 from companion_daemon.llm import (
     mark_model_request_completed,
     mark_model_request_emitted,
 )
-
 from .recall_index import RecallEmbedding, RecallEmbeddingUnavailable
 from .sqlite_coordination import configure_shared_sqlite_connection, sqlite_write_lock
-
-
 _MAX_CACHED_VECTORS_TOTAL = 8_192
-
-
 @lru_cache(maxsize=4096)
 def _decoded_vector(vector_json: str, dimensions: int) -> tuple[float, ...]:
-    """Reuse immutable vector decoding, never source or row eligibility.
-
-    The caller still reads the current row in its World/version namespace.
-    Changed or corrupted bytes cannot hit a previous successful decode.
-    """
     value = json.loads(vector_json)
     if not _is_numeric_vector(value) or len(value) != dimensions:
         raise ValueError("cached semantic recall vector is invalid")
     return tuple(float(item) for item in value)
-# The current 1,613-document BGE-M3 corpus alone needs ~34 MiB of JSON
-# vectors. Keep it resident across restarts instead of evicting/re-embedding
-# part of the active corpus; retain finite byte and row bounds.
 _MAX_CACHED_VECTOR_BYTES_TOTAL = 64 * 1024 * 1024
 _TRANSIENT_FAILURE_CODE = "semantic recall provider unavailable"
-
-
 class _RecallEmbeddingCooldown(RecallEmbeddingUnavailable):
     """Fast local rejection proving no provider request was started."""
-
-
 class OpenAICompatibleRecallEmbedding:
-    """Small synchronous adapter used by the synchronous Context compiler.
-
-    Dense recall is optional and disposable.  Transport/provider outages use
-    ``RecallEmbeddingUnavailable`` so the index can continue with its exact
-    lexical, temporal and structured channels instead of failing a chat turn.
-    Invalid response schemas remain hard configuration errors.
-    """
-
-    # OpenAI-compatible semantic vectors have a materially lower useful
-    # cosine range than the lexical feature-hash fallback. Production-trace
-    # probes put true Chinese paraphrases around 0.42-0.49 while unrelated
-    # controls stayed below 0.40. This threshold only admits a candidate to
-    # bounded attention; source closure and model choice remain unchanged.
     dense_match_threshold_bp = 4_200
-
     def __init__(
         self,
         *,
@@ -133,13 +97,11 @@ class OpenAICompatibleRecallEmbedding:
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
         }
-
     def embed(self, texts: tuple[str, ...]) -> tuple[tuple[float, ...], ...]:
         if not texts:
             return ()
         with self._availability_lock:
             return self._embed_serialized(texts)
-
     def _embed_serialized(
         self,
         texts: tuple[str, ...],
@@ -201,27 +163,17 @@ class OpenAICompatibleRecallEmbedding:
                 total = usage.get("total_tokens", usage.get("prompt_tokens"))
                 if isinstance(total, int) and not isinstance(total, bool) and total > 0:
                     reported_tokens = total
-            # Provider metering is useful evidence, but an absent, malformed,
-            # or implausibly small value may never lower the hard local
-            # reservation.  Otherwise a compatible endpoint returning
-            # ``{"usage": {}}`` could make unlimited paid calls look free.
             usage_tokens += max(estimate, reported_tokens or 0)
             output.extend(item for item in ordered if item is not None)
         self.last_usage_tokens = usage_tokens
         self._cooldown_until = 0.0
         return tuple(output)
-
     def _open_failure_cooldown(self) -> None:
         self._cooldown_until = self._monotonic_clock() + self.failure_cooldown_seconds
-
     def close(self) -> None:
         with self._availability_lock:
             self._client.close()
-
-
 class SQLiteCachedRecallEmbedding:
-    """Persistent, rebuildable vector cache keyed by provider identity and text hash."""
-
     def __init__(
         self,
         *,
@@ -299,9 +251,6 @@ class SQLiteCachedRecallEmbedding:
                 """
             )
             self._connection.commit()
-            # The legacy SELECT/fold/DELETE must be one cross-process write
-            # transaction.  A process-local lock alone cannot stop two daemon
-            # processes from reading and double-counting the same old rows.
             self._connection.execute("BEGIN IMMEDIATE")
             try:
                 self._migrate_request_usage_to_daily()
@@ -309,12 +258,7 @@ class SQLiteCachedRecallEmbedding:
             except Exception:
                 self._connection.rollback()
                 raise
-        # Reservations are charged into the daily aggregate before the
-        # provider call.  This process-local map is needed only to add a
-        # positive actual-usage delta; a crash deliberately leaves the
-        # conservative reservation charged.
         self._reservations: dict[str, tuple[str, int, float]] = {}
-
     def embed(self, texts: tuple[str, ...]) -> tuple[tuple[float, ...], ...]:
         if not texts:
             return ()
@@ -323,8 +267,6 @@ class SQLiteCachedRecallEmbedding:
             try:
                 cached = self._read_vectors(hashes)
             except (sqlite3.Error, TypeError, ValueError):
-                # The vector cache is disposable, but cache corruption must
-                # not bypass the durable provider budget.
                 cached = {}
             missing_by_hash: dict[str, str] = {}
             for text_hash, text in zip(hashes, texts, strict=True):
@@ -372,9 +314,6 @@ class SQLiteCachedRecallEmbedding:
                 try:
                     self._write_vectors(additions)
                 except sqlite3.Error:
-                    # The cache is disposable.  Fresh provider vectors remain
-                    # usable for this pull even when its SQLite sidecar is
-                    # locked or damaged.
                     try:
                         self._connection.rollback()
                     except sqlite3.Error:
@@ -383,7 +322,6 @@ class SQLiteCachedRecallEmbedding:
             result = tuple(cached[item] for item in hashes)
             self._validate_vectors(result)
             return result
-
     def _reserve_usage(self, texts: tuple[str, ...]) -> str:
         token_estimate = _conservative_token_estimate(texts)
         price = float(getattr(self._delegate, "usd_per_million_tokens", 0.0))
@@ -475,15 +413,12 @@ class SQLiteCachedRecallEmbedding:
                 raise
         self._reservations[request_id] = (day, token_estimate, estimated_cost)
         return request_id
-
     def _reject_reserved_usage(
         self,
         request_id: str,
         *,
         failure_code: str,
     ) -> None:
-        """Undo a reservation when the delegate proves no request was sent."""
-
         reservation = self._reservations.pop(request_id, None)
         if reservation is None:
             return
@@ -509,7 +444,6 @@ class SQLiteCachedRecallEmbedding:
                 ),
             )
             self._connection.commit()
-
     def _usage_totals(self, field: str, value: str) -> tuple[int, float]:
         row = self._connection.execute(
             f"""
@@ -522,7 +456,6 @@ class SQLiteCachedRecallEmbedding:
             (self._world_id, value),
         ).fetchone()
         return int(row[0]), float(row[1])
-
     def _finalize_usage(
         self,
         request_id: str,
@@ -533,8 +466,6 @@ class SQLiteCachedRecallEmbedding:
     ) -> None:
         reservation = self._reservations.pop(request_id, None)
         if reservation is None:
-            # A process crash keeps the already charged reservation.  A
-            # duplicate/lost finalizer must never subtract it.
             return
         day, reserved_tokens, reserved_cost = reservation
         charged_tokens = max(reserved_tokens, actual_tokens or 0)
@@ -564,10 +495,7 @@ class SQLiteCachedRecallEmbedding:
                 ),
             )
             self._connection.commit()
-
     def health_snapshot(self) -> dict[str, object]:
-        # Dashboard reads must not wait behind a write-time embedding batch.
-        # A busy report may be stale, explicitly marked; never guess zero usage.
         if not self._lock.acquire(blocking=False):
             return {**self._last_health, "provider_busy": True, "usage_snapshot_stale": True}
         try:
@@ -576,7 +504,6 @@ class SQLiteCachedRecallEmbedding:
             return result
         finally:
             self._lock.release()
-
     def _health_snapshot_locked(self) -> dict[str, object]:
         now = datetime.now(UTC)
         day = now.date().isoformat()
@@ -635,10 +562,7 @@ class SQLiteCachedRecallEmbedding:
             ),
             "last_requested_at": (str(latest[2]) if latest is not None else None),
         }
-
     def _migrate_request_usage_to_daily(self) -> None:
-        """Fold the old unbounded request log into one durable row per day."""
-
         rows = tuple(
             self._connection.execute(
                 """
@@ -759,7 +683,6 @@ class SQLiteCachedRecallEmbedding:
             "DELETE FROM world_recall_embedding_usage WHERE world_id = ?",
             (self._world_id,),
         )
-
     def _read_vectors(
         self,
         hashes: tuple[str, ...],
@@ -780,7 +703,6 @@ class SQLiteCachedRecallEmbedding:
             for text_hash, vector_json in rows:
                 values[str(text_hash)] = _decoded_vector(str(vector_json), self.dimensions)
         return values
-
     def _write_vectors(self, values: dict[str, tuple[float, ...]]) -> None:
         with self._write_lock:
             self._connection.executemany(
@@ -832,32 +754,24 @@ class SQLiteCachedRecallEmbedding:
                     (minimum_retained_order,),
                 )
             self._connection.commit()
-
     def _validate_vectors(self, values: Sequence[Sequence[float]]) -> None:
         if any(not _is_numeric_vector(value) or len(value) != self.dimensions for value in values):
             raise ValueError("semantic recall cache vector dimensions are invalid")
-
     def close(self) -> None:
         with self._lock:
             self._connection.close()
             close_delegate = getattr(self._delegate, "close", None)
             if callable(close_delegate):
                 close_delegate()
-
-
 def _is_numeric_vector(value: object) -> bool:
     return (
         isinstance(value, Sequence)
         and not isinstance(value, (str, bytes, bytearray))
         and all(isinstance(item, (int, float)) for item in value)
     )
-
-
 def configured_recall_embedding(
     settings: Settings,
 ) -> OpenAICompatibleRecallEmbedding | None:
-    """Enable semantic recall when deployment credentials are actually present."""
-
     if not settings.world_v2_recall_semantic_enabled or not settings.openai_api_key:
         return None
     return OpenAICompatibleRecallEmbedding(
@@ -872,8 +786,6 @@ def configured_recall_embedding(
         failure_cooldown_seconds=(
             settings.world_v2_recall_embedding_failure_cooldown_seconds
         ),
-        # Local endpoints are reached directly; the OpenAI proxy is only used
-        # when the endpoint still points at the remote OpenAI lane.
         proxy_url=(
             settings.openai_proxy_url
             if settings.world_v2_recall_embedding_base_url is None
@@ -885,16 +797,7 @@ def configured_recall_embedding(
         monthly_budget_cny=settings.world_v2_recall_embedding_monthly_budget_cny,
         usd_per_million_tokens=(settings.world_v2_recall_embedding_usd_per_million_tokens),
     )
-
-
 def warm_semantic_recall_embedding(embedding: RecallEmbedding | None) -> bool:
-    """Best-effort one-shot warmup so first-turn prefetch join can succeed.
-
-    Cold local embedding servers often need ~1.7s on the first request.  Paying
-    that once at host bootstrap keeps the bounded first-pass join usable without
-    adding the same latency to every inbound turn.
-    """
-
     if embedding is None:
         return False
     embed = getattr(embedding, "embed", None)
@@ -905,14 +808,8 @@ def warm_semantic_recall_embedding(embedding: RecallEmbedding | None) -> bool:
     except RecallEmbeddingUnavailable:
         return False
     return True
-
-
 def _conservative_token_estimate(texts: tuple[str, ...]) -> int:
-    # UTF-8 bytes are a safe upper planning bound for the languages used in
-    # the project. Provider-reported usage replaces it after the call.
     return sum(max(1, len(text.encode("utf-8"))) for text in texts)
-
-
 __all__ = [
     "OpenAICompatibleRecallEmbedding",
     "SQLiteCachedRecallEmbedding",

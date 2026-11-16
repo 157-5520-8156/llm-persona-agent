@@ -1,12 +1,8 @@
-"""Atomic accepted-effect capability for delivered-media InteractionBid proposals."""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
-
 from .accepted_ledger_batch import AcceptedLedgerBatchHandle, AcceptedLedgerBatchIssuer
 from .event_identity import domain_idempotency_key
 from .interaction_bid_acceptance_manifest import (
@@ -23,25 +19,17 @@ from .schemas import (
     WorldEvent,
 )
 from .sqlite_ledger import SQLiteWorldLedger
-
-
 INTERACTION_BID_ACCEPTANCE_POLICY_VERSION = "interaction-bid-acceptance-policy.1"
 INTERACTION_BID_ACCEPTANCE_POLICY_DIGEST = hashlib.sha256(json.dumps({
     "contract": INTERACTION_BID_ACCEPTANCE_POLICY_VERSION,
     "source": "MediaDeliveryShared", "effect": "InteractionBidOpened",
 }, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
 class InteractionBidAcceptanceError(ValueError):
     def __init__(self, code: str) -> None:
         self.code = f"interaction_bid_acceptance.{code}"
         super().__init__(self.code)
-
-
 class PinnedInteractionBidProposalHandle:
     __slots__ = ("__proposal", "__proposal_event", "__cursor", "__issuer")
     def __init__(self, *, proposal: object, proposal_event: WorldEvent, cursor: ProjectionCursor, issuer: object) -> None:
@@ -49,15 +37,11 @@ class PinnedInteractionBidProposalHandle:
     def issued_by(self, issuer: object) -> bool: return self.__issuer is issuer
     def __reduce__(self):
         raise TypeError("pinned interaction bid handles cannot be serialized")
-
     def __copy__(self):
         raise TypeError("pinned interaction bid handles cannot be copied")
-
     def __deepcopy__(self, memo):
         del memo
         raise TypeError("pinned interaction bid handles cannot be copied")
-
-
 class InteractionBidProposalAuthorityReader:
     __slots__ = ("__ledger", "__issuer")
     def __init__(self, *, ledger: LedgerPort) -> None:
@@ -93,8 +77,6 @@ class InteractionBidProposalAuthorityReader:
         if audit is None:
             raise InteractionBidAcceptanceError("source_audit_missing")
         return audit.event_ref
-
-
 class InteractionBidAtomicRecorder:
     __slots__ = ("__reader", "__batch_issuer")
     def __init__(self, *, proposal_reader: InteractionBidProposalAuthorityReader, batch_issuer: AcceptedLedgerBatchIssuer) -> None:
@@ -146,8 +128,6 @@ class InteractionBidAtomicRecorder:
             WorldEvent.from_payload(**common, event_id=bid_event_id, event_type="InteractionBidOpened", causation_id=acceptance_event_id, idempotency_key=keys[1], payload=opened_payload),
         )
         return self.__batch_issuer.issue(world_id=proposal_event.world_id, expected_cursor=cursor, events=events, manifest_hash=manifest.manifest_hash, registry_digest=INTERACTION_BID_ACCEPTANCE_POLICY_DIGEST, commit_id="commit:interaction-bid-acceptance:" + _digest({"cursor": cursor.model_dump(mode="json"), "manifest": manifest.manifest_hash}))
-
-
 class InteractionBidAcceptanceRuntime:
     __slots__ = ("ledger", "_reader", "_recorder")
     def __init__(self, *, ledger: LedgerPort, batch_issuer: AcceptedLedgerBatchIssuer) -> None:
@@ -178,6 +158,4 @@ class InteractionBidAcceptanceRuntime:
     def accept_runtime_owned(self, *, handle: PinnedInteractionBidProposalHandle, actor: str, source: str) -> CommitResult:
         event = object.__getattribute__(handle, "_PinnedInteractionBidProposalHandle__proposal_event")
         return self.accept(handle=handle, actor=actor, source=source, logical_time=event.logical_time, created_at=event.created_at, trace_id=event.trace_id, correlation_id=event.correlation_id)
-
-
 __all__ = ["INTERACTION_BID_ACCEPTANCE_POLICY_DIGEST", "InteractionBidAcceptanceError", "InteractionBidAcceptanceRuntime", "InteractionBidAtomicRecorder", "InteractionBidProposalAuthorityReader", "PinnedInteractionBidProposalHandle"]

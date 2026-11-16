@@ -1,11 +1,6 @@
-"""Pure lifecycle reducers for plans, NPCs, occurrences, and lived experience."""
-
 from __future__ import annotations
-
 from .world_consequence_contract import WORLD_CONSEQUENCE_CONTRACTS
-
 from datetime import datetime
-
 from .life_events import (
     ActivityPlannedPayload,
     ActivityTransitionPayload,
@@ -42,8 +37,6 @@ from .schemas import (
     plan_authority_binding_hash,
     plan_authority_projection_hash,
 )
-
-
 _PRIVACY_RANK = {
     "public": 0,
     "shareable": 1,
@@ -51,8 +44,6 @@ _PRIVACY_RANK = {
     "private": 3,
     "withhold": 4,
 }
-
-
 def register_npc(
     npcs: tuple[NpcProjection, ...], payload: NpcRegisteredPayload
 ) -> tuple[NpcProjection, ...]:
@@ -76,8 +67,6 @@ def register_npc(
     ):
         raise ValueError("provisional NPC identity is already promoted")
     return (*npcs, payload.npc)
-
-
 def transition_npc_status(
     npcs: tuple[NpcProjection, ...], payload: NpcStatusChangedPayload
 ) -> tuple[NpcProjection, ...]:
@@ -87,8 +76,6 @@ def transition_npc_status(
     return tuple(
         payload.npc_after if npc.npc_id == current.npc_id else npc for npc in npcs
     )
-
-
 def transition_npc_state(
     npcs: tuple[NpcProjection, ...], payload: NpcStateChangedPayload
 ) -> tuple[NpcProjection, ...]:
@@ -98,8 +85,6 @@ def transition_npc_state(
     return tuple(
         payload.npc_after if npc.npc_id == current.npc_id else npc for npc in npcs
     )
-
-
 def plan_activity(
     plans: tuple[PlanStateProjection, ...],
     npcs: tuple[NpcProjection, ...],
@@ -166,8 +151,6 @@ def plan_activity(
         ),
     )
     return (*plans, payload.plan.model_copy(update={"authority_origin": origin}))
-
-
 def transition_activity(
     plans: tuple[PlanStateProjection, ...],
     payload: ActivityTransitionPayload,
@@ -195,12 +178,6 @@ def transition_activity(
         raise ValueError("activity transition is ahead of logical time")
     if payload.transitioned_at != logical_time:
         raise ValueError("activity transition must be pinned to authoritative logical time")
-    # Proposal-bound transitions have already been resolved against the
-    # versioned, source-bound activity catalog by
-    # ``_activity_lifecycle_proposal_recorded``.  Repeating the current timing
-    # policy here would reinterpret immutable catalog-v2 proposals during
-    # replay; explicit host transitions remain governed by their own reason
-    # and evidence authority below.
     if payload.transitioned_at.tzinfo is None or payload.transitioned_at.utcoffset() is None:
         raise ValueError("activity transition time must be timezone-aware")
     if (
@@ -261,8 +238,6 @@ def transition_activity(
     )
     updated = updated.model_copy(update={"authority_origin": origin})
     return (*plans[:index], updated, *plans[index + 1 :])
-
-
 def commit_occurrence(
     occurrences: tuple[WorldOccurrenceProjection, ...],
     npcs: tuple[NpcProjection, ...],
@@ -295,8 +270,6 @@ def commit_occurrence(
     ):
         raise ValueError("occurrence references an unknown plan precondition")
     return (*occurrences, occurrence)
-
-
 def activate_occurrence(
     occurrences: tuple[WorldOccurrenceProjection, ...],
     payload: WorldOccurrenceActivatedPayload,
@@ -320,8 +293,6 @@ def activate_occurrence(
         }
     )
     return _replace(occurrences, index, updated)
-
-
 def record_outcome_observation(
     occurrences: tuple[WorldOccurrenceProjection, ...],
     observations: tuple[OutcomeObservationProjection, ...],
@@ -384,8 +355,6 @@ def record_outcome_observation(
         }
     )
     return _replace(occurrences, index, updated), (*observations, observation)
-
-
 def settle_occurrence(
     occurrences: tuple[WorldOccurrenceProjection, ...],
     observations: tuple[OutcomeObservationProjection, ...],
@@ -485,8 +454,6 @@ def settle_occurrence(
         }
     )
     return _replace(occurrences, index, updated)
-
-
 def terminate_occurrence(
     occurrences: tuple[WorldOccurrenceProjection, ...],
     payload: WorldOccurrenceTerminalPayload,
@@ -513,8 +480,6 @@ def terminate_occurrence(
         }
     )
     return _replace(occurrences, index, updated)
-
-
 def record_outcome_proposal(
     outcome_proposals: tuple[OutcomeProposalProjection, ...],
     payload: OutcomeProposalRecordedPayload,
@@ -523,8 +488,6 @@ def record_outcome_proposal(
         raise ValueError("outcome proposal already exists")
     proposal = OutcomeProposalProjection.model_validate(payload.model_dump())
     return (*outcome_proposals, proposal)
-
-
 def commit_experience(
     experiences: tuple[ExperienceAuthorityProjection, ...],
     occurrences: tuple[WorldOccurrenceProjection, ...],
@@ -661,8 +624,6 @@ def commit_experience(
     if set(experience.values.participant_refs) != participants:
         raise ValueError("experience participants must exactly match source authority actors")
     return append_indexed(experiences, experience, "experience_id")
-
-
 def _validate_experience_evidence_privacy(
     payload: ExperienceCommittedPayload,
     experiences: tuple[ExperienceAuthorityProjection, ...],
@@ -751,8 +712,6 @@ def _validate_experience_evidence_privacy(
     required = max(requirements)
     if _PRIVACY_RANK[payload.experience.values.privacy_class] < required:
         raise ValueError("experience evidence/privacy matrix rejects broad visibility")
-
-
 def commit_legacy_experience(
     experiences: tuple[ExperienceAuthorityProjection, ...],
     payload: LegacyExperienceCommittedPayload,
@@ -769,12 +728,9 @@ def commit_legacy_experience(
     ):
         raise ValueError("legacy experience identity already exists")
     return append_indexed(experiences, experience, "experience_id")
-
-
 def _canonical_model_hash(value: ExecutionReceipt) -> str:
     import hashlib
     import json
-
     encoded = json.dumps(
         value.model_dump(mode="json"),
         ensure_ascii=False,
@@ -782,13 +738,9 @@ def _canonical_model_hash(value: ExecutionReceipt) -> str:
         separators=(",", ":"),
     ).encode()
     return hashlib.sha256(encoded).hexdigest()
-
-
 def _expect_revision(actual: int, expected: int) -> None:
     if actual != expected:
         raise ValueError(f"stale entity revision: expected {expected}, current {actual}")
-
-
 def _occurrence(
     occurrences: tuple[WorldOccurrenceProjection, ...], occurrence_id: str
 ) -> tuple[int, WorldOccurrenceProjection]:
@@ -796,8 +748,6 @@ def _occurrence(
         if occurrence.occurrence_id == occurrence_id:
             return index, occurrence
     raise ValueError(f"occurrence {occurrence_id!r} does not exist")
-
-
 def _replace(
     values: tuple[WorldOccurrenceProjection, ...],
     index: int,

@@ -1,22 +1,10 @@
-"""Typed proposal and mechanical event contracts for `.16` GoalAuthority.
-
-DORMANT — no producer: no production ledger holds a committed ``V2Goal*``
-event and no runtime constructs these payloads.  Before wiring a producer,
-read the Producer-First Authority rule in CONTEXT.md and record the
-activation verdict in ``configs/mechanism_closure.yaml``
-(``v16-situation-constituents``).
-"""
-
 from __future__ import annotations
-
 from collections.abc import Mapping
 import hashlib
 import json
 from typing import Any, Literal
-
 from pydantic import Field, model_validator
 from pydantic_core import to_jsonable_python
-
 from .goal_authority_contract import V2_GOAL_EVENT_TYPES, V2GoalOperation
 from .goal_situation_schemas import (
     CompensationCauseAuthority,
@@ -39,8 +27,6 @@ from .goal_situation_schemas import (
     V2GoalProjection,
 )
 from .schema_core import EvidenceRef, FrozenModel, canonicalize_json_value
-
-
 class V2GoalChangedPayload(V16AuthorizedMutationEnvelope):
     operation: V2GoalOperation
     authority_lane: V16AuthorityLane
@@ -60,7 +46,6 @@ class V2GoalChangedPayload(V16AuthorizedMutationEnvelope):
     compensation_target: CompensationCauseAuthority | None = None
     policy_version: str
     policy_digest: str
-
     @model_validator(mode="after")
     def mutation_is_canonical(self) -> V2GoalChangedPayload:
         if self.accepted_change_hash != v2_goal_mutation_hash(self):
@@ -85,11 +70,6 @@ class V2GoalChangedPayload(V16AuthorizedMutationEnvelope):
             "resume": {"deliberative"},
             "block": {"deliberative"},
             "unblock": {"deliberative"},
-            # Settlement is evidence, not a Goal write authority.  A
-            # completion is either an accepted deliberative recognition of
-            # that evidence, or an operator re-authorised strict completion.
-            # Keeping the settlement wire shape in the shared cause union
-            # must not accidentally install a direct Goal mutation lane.
             "complete": {"deliberative", "operator"},
             "abandon": {"deliberative"},
             "compensate": {"compensation"},
@@ -224,13 +204,9 @@ class V2GoalChangedPayload(V16AuthorizedMutationEnvelope):
         if self.evidence_refs != v2_goal_evidence_refs(self):
             raise ValueError("goal EvidenceRefs are not exact cause authority")
         return self
-
-
 V2_GOAL_PAYLOAD_MODELS = {
     event_type: V2GoalChangedPayload for event_type in V2_GOAL_EVENT_TYPES
 }
-
-
 def v2_goal_expiry_hash(value: object) -> str:
     if hasattr(value, "model_dump"):
         material = value.model_dump(mode="json")  # type: ignore[attr-defined]
@@ -248,8 +224,6 @@ def v2_goal_expiry_hash(value: object) -> str:
             separators=(",", ":"),
         ).encode()
     ).hexdigest()
-
-
 def v2_goal_expiry_id(
     *,
     world_id: str,
@@ -272,8 +246,6 @@ def v2_goal_expiry_id(
         ).encode()
     ).hexdigest()
     return f"v2-goal-expiry:{digest}"
-
-
 class V2GoalExpiredPayload(FrozenModel):
     operation: Literal["expire"] = "expire"
     authority_lane: Literal["clock_runtime"] = "clock_runtime"
@@ -292,7 +264,6 @@ class V2GoalExpiredPayload(FrozenModel):
     policy_version: str = Field(min_length=1)
     policy_digest: str = Field(min_length=64, max_length=64)
     mechanical_change_hash: str = Field(min_length=64, max_length=64)
-
     @model_validator(mode="after")
     def mechanical_expiry_is_exact(self) -> V2GoalExpiredPayload:
         after = self.goal_after
@@ -323,11 +294,7 @@ class V2GoalExpiredPayload(FrozenModel):
         if self.mechanical_change_hash != v2_goal_expiry_hash(self):
             raise ValueError("goal expiry mechanical change hash is invalid")
         return self
-
-
 V2_GOAL_MECHANICAL_PAYLOAD_MODELS = {"V2GoalExpired": V2GoalExpiredPayload}
-
-
 def v2_goal_evidence_refs(
     payload: V2GoalChangedPayload | Mapping[str, Any],
 ) -> tuple[EvidenceRef, ...]:
@@ -477,8 +444,6 @@ def v2_goal_evidence_refs(
             )
         return _canonical_evidence_refs(refs)
     raise TypeError("clock authority is not a typed Goal proposal cause")
-
-
 def _basis_evidence_refs(basis: CommittedEvidenceBasis) -> tuple[EvidenceRef, ...]:
     refs = []
     for item in basis.sources:
@@ -497,8 +462,6 @@ def _basis_evidence_refs(basis: CommittedEvidenceBasis) -> tuple[EvidenceRef, ..
             )
         )
     return _canonical_evidence_refs(refs)
-
-
 def _canonical_evidence_refs(refs: list[EvidenceRef] | tuple[EvidenceRef, ...]) -> tuple[EvidenceRef, ...]:
     unique = {item.model_dump_json(): item for item in refs}
     return tuple(
@@ -513,16 +476,12 @@ def _canonical_evidence_refs(refs: list[EvidenceRef] | tuple[EvidenceRef, ...]) 
             ),
         )
     )
-
-
 def _deliberative_basis_evidence_refs(
     basis: object,
 ) -> tuple[EvidenceRef, ...]:
     if isinstance(basis, GoalExpiryCorrectionBasis):
         basis = basis.sources
     return _basis_evidence_refs(basis) if isinstance(basis, CommittedEvidenceBasis) else ()
-
-
 def _supersedes_evidence_ref(authority: object) -> EvidenceRef:
     return EvidenceRef(
         ref_id=authority.accepted_event_ref,  # type: ignore[attr-defined]
@@ -531,8 +490,6 @@ def _supersedes_evidence_ref(authority: object) -> EvidenceRef:
         source_world_revision=authority.accepted_world_revision,  # type: ignore[attr-defined]
         immutable_hash=authority.accepted_payload_hash,  # type: ignore[attr-defined]
     )
-
-
 def _completion_evidence_ref(evidence: object) -> EvidenceRef:
     return EvidenceRef(
         ref_id=evidence.evidence_ref,  # type: ignore[attr-defined]
@@ -549,8 +506,6 @@ def _completion_evidence_ref(evidence: object) -> EvidenceRef:
         source_world_revision=evidence.evidence_world_revision,  # type: ignore[attr-defined]
         immutable_hash=evidence.evidence_payload_hash,  # type: ignore[attr-defined]
     )
-
-
 def v2_goal_mutation_hash(
     payload: V2GoalChangedPayload | Mapping[str, Any],
 ) -> str:

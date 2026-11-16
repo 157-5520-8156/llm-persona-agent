@@ -1,17 +1,7 @@
-"""Source-bound single-slot correction and explicitly chosen Fact-v2 member withdrawal.
-
-The member policy requires a .4 durable decision. The former adapter and
-lifecycle could not produce a set withdrawal; hand-built unbound .2 set
-withdrawals are rejected rather than granted the new model-selected authority.
-Historical single-slot and .1 policies keep their original encodings.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
-
 from .event_identity import domain_idempotency_key
 from .fact_accepted_contracts import FactCommitIntentV2
 from .fact_events import FactChangedPayload, fact_mutation_hash
@@ -36,24 +26,15 @@ from .schemas import (
     fact_semantic_fingerprint,
 )
 from .sqlite_ledger import SQLiteWorldLedger
-
-
 def _canonical(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(_canonical(value).encode()).hexdigest()
-
-
 class FactCorrectionLifecycle:
-    """Apply the model-selected current assertion as a typed Fact correction."""
-
     def __init__(self, *, ledger: SQLiteWorldLedger, actor: str, source: str) -> None:
         self._ledger = ledger
         self._actor = actor
         self._source = source
-
     def correct(
         self,
         *,
@@ -75,7 +56,6 @@ class FactCorrectionLifecycle:
             logical_time=logical_time,
             created_at=created_at,
         )
-
     def withdraw(
         self,
         *,
@@ -114,7 +94,6 @@ class FactCorrectionLifecycle:
             created_at=created_at,
             member_decision=member_decision,
         )
-
     def _transition(
         self,
         *,
@@ -173,7 +152,6 @@ class FactCorrectionLifecycle:
             or observation_world_revision < 1
         ):
             raise ValueError("Fact correction requires one exact committed observation")
-
         base_identity = _digest(
             {
                 "fact_id": before.fact_id,
@@ -308,7 +286,6 @@ class FactCorrectionLifecycle:
                     or proposal_event is None
                 ):
                     raise ValueError("durable Fact correction proposal does not match retry source")
-
             latest = self._ledger.project()
             cursor = ProjectionCursor(
                 world_revision=latest.world_revision,
@@ -351,7 +328,6 @@ class FactCorrectionLifecycle:
                 expected_cursor=cursor,
             )
             return mutation.fact_after
-
     def _mutation(
         self,
         *,
@@ -485,7 +461,6 @@ class FactCorrectionLifecycle:
             )
         raw["accepted_change_hash"] = fact_mutation_hash(raw)
         return FactChangedPayload.model_validate(raw)
-
     def _event(
         self,
         *,
@@ -520,6 +495,4 @@ class FactCorrectionLifecycle:
             idempotency_key=identity,
             payload=payload,
         )
-
-
 __all__ = ["FactCorrectionLifecycle"]

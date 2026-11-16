@@ -1,17 +1,8 @@
-"""Production acceptance vertical for persisted, typed Affect proposals.
-
-This narrow Module consumes only a reader-issued handle pinned to one ledger
-cursor.  It owns the accepted manifest, event identities and opaque atomic
-batch; it is not a general event-writing adapter.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
-
 from .accepted_ledger_batch import AcceptedLedgerBatchHandle, AcceptedLedgerBatchIssuer
 from .affect_acceptance_manifest import (
     build_affect_acceptance_manifest,
@@ -22,21 +13,13 @@ from .event_identity import domain_idempotency_key
 from .ledger import LedgerPort, WorldLedger
 from .schemas import CommitResult, ProjectionCursor, WorldEvent
 from .sqlite_ledger import SQLiteWorldLedger
-
-
 AFFECT_ACCEPTANCE_POLICY_VERSION = "affect-acceptance-policy.1"
-
-
 def _canonical_json(value: object) -> str:
     return json.dumps(
         value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")
     )
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(_canonical_json(value).encode("utf-8")).hexdigest()
-
-
 AFFECT_ACCEPTANCE_POLICY_DIGEST = _digest(
     {
         "contract": AFFECT_ACCEPTANCE_POLICY_VERSION,
@@ -50,21 +33,12 @@ AFFECT_ACCEPTANCE_POLICY_DIGEST = _digest(
         "requires_trigger_completion": False,
     }
 )
-
-
 class AffectAcceptanceError(ValueError):
-    """Stable failure at the Affect acceptance seam."""
-
     def __init__(self, code: str) -> None:
         self.code = f"affect_acceptance.{code}"
         super().__init__(self.code)
-
-
 class PinnedAffectProposalAuthorityHandle:
-    """Reader-owned proof of one current, persisted Affect proposal."""
-
     __slots__ = ("__proposal", "__proposal_event", "__cursor", "__issuer")
-
     def __init__(
         self,
         *,
@@ -77,30 +51,20 @@ class PinnedAffectProposalAuthorityHandle:
         self.__proposal_event = proposal_event
         self.__cursor = cursor
         self.__issuer = issuer
-
     def issued_by(self, issuer: object) -> bool:
         return self.__issuer is issuer
-
     def __reduce__(self) -> object:
         raise TypeError("pinned Affect proposal handles cannot be serialized")
-
     def __copy__(self) -> object:
         raise TypeError("pinned Affect proposal handles cannot be copied")
-
     def __deepcopy__(self, memo: object) -> object:
         del memo
         raise TypeError("pinned Affect proposal handles cannot be copied")
-
-
 class AffectProposalAuthorityReader:
-    """Deep read seam: pin and verify one typed Affect proposal at one cursor."""
-
     __slots__ = ("__ledger", "__issuer")
-
     def __init__(self, *, ledger: LedgerPort) -> None:
         self.__ledger = ledger
         self.__issuer = object()
-
     def pin(
         self, *, world_id: str, cursor: ProjectionCursor, proposal_id: str
     ) -> PinnedAffectProposalAuthorityHandle:
@@ -132,13 +96,10 @@ class AffectProposalAuthorityReader:
             cursor=cursor,
             issuer=self.__issuer,
         )
-
     def owns(self, handle: PinnedAffectProposalAuthorityHandle) -> bool:
         return type(handle) is PinnedAffectProposalAuthorityHandle and handle.issued_by(
             self.__issuer
         )
-
-
 def _find_affect_proposal_event(
     ledger: LedgerPort, proposal_id: str, *, cursor: ProjectionCursor
 ) -> WorldEvent | None:
@@ -149,14 +110,10 @@ def _find_affect_proposal_event(
     if event is not None and type(event) is not WorldEvent:
         raise AffectAcceptanceError("proposal_event_invalid")
     return event
-
-
 def affect_acceptance_event_id(*, world_id: str, proposal_id: str, change_id: str) -> str:
     return "event:affect-acceptance:" + _digest(
         {"world_id": world_id, "proposal_id": proposal_id, "change_id": change_id}
     )
-
-
 def affect_mutation_event_id(
     *, world_id: str, proposal_id: str, transition_id: str, event_type: str
 ) -> str:
@@ -168,25 +125,17 @@ def affect_mutation_event_id(
             "event_type": event_type,
         }
     )
-
-
 def _private_idempotency_key(*, world_id: str, manifest_hash: str, role: str) -> str:
     return f"world-v2:affect-acceptance:{role}:" + _digest(
         {"world_id": world_id, "manifest_hash": manifest_hash, "role": role}
     )
-
-
 class AffectAtomicRecorder:
-    """Sole event materializer for the Affect accepted-manifest lane."""
-
     __slots__ = ("__reader", "__batch_issuer")
-
     def __init__(
         self, *, proposal_reader: AffectProposalAuthorityReader, batch_issuer: AcceptedLedgerBatchIssuer
     ) -> None:
         self.__reader = proposal_reader
         self.__batch_issuer = batch_issuer
-
     def prepare_batch(
         self,
         *,
@@ -309,20 +258,14 @@ class AffectAtomicRecorder:
             registry_digest=AFFECT_ACCEPTANCE_POLICY_DIGEST,
             commit_id=commit_id,
         )
-
-
 class AffectAcceptanceRuntime:
-    """Composition root for the isolated production Affect acceptance lane."""
-
     __slots__ = ("ledger", "_reader", "_recorder")
-
     def __init__(self, *, ledger: LedgerPort, batch_issuer: AcceptedLedgerBatchIssuer) -> None:
         self.ledger = ledger
         self._reader = AffectProposalAuthorityReader(ledger=ledger)
         self._recorder = AffectAtomicRecorder(
             proposal_reader=self._reader, batch_issuer=batch_issuer
         )
-
     @classmethod
     def in_memory(cls, *, world_id: str) -> AffectAcceptanceRuntime:
         issuer = AcceptedLedgerBatchIssuer()
@@ -330,7 +273,6 @@ class AffectAcceptanceRuntime:
             ledger=WorldLedger.in_memory(world_id=world_id, accepted_batch_issuer=issuer),
             batch_issuer=issuer,
         )
-
     @classmethod
     def open(cls, *, path: Path, world_id: str) -> AffectAcceptanceRuntime:
         issuer = AcceptedLedgerBatchIssuer()
@@ -338,17 +280,14 @@ class AffectAcceptanceRuntime:
             ledger=SQLiteWorldLedger(path=path, world_id=world_id, accepted_batch_issuer=issuer),
             batch_issuer=issuer,
         )
-
     def close(self) -> None:
         close = getattr(self.ledger, "close", None)
         if close is not None:
             close()
-
     def pin_proposal(
         self, *, cursor: ProjectionCursor, proposal_id: str
     ) -> PinnedAffectProposalAuthorityHandle:
         return self._reader.pin(world_id=self.ledger.world_id, cursor=cursor, proposal_id=proposal_id)
-
     def accept(
         self,
         *,
@@ -371,7 +310,6 @@ class AffectAcceptanceRuntime:
             correlation_id=correlation_id,
         )
         return self.ledger.commit_accepted(batch, expected_cursor=cursor)
-
     def accept_runtime_owned(
         self, *, handle: PinnedAffectProposalAuthorityHandle, actor: str, source: str
     ) -> CommitResult:
@@ -387,8 +325,6 @@ class AffectAcceptanceRuntime:
             trace_id=proposal_event.trace_id,
             correlation_id=proposal_event.correlation_id,
         )
-
-
 __all__ = [
     "AFFECT_ACCEPTANCE_POLICY_DIGEST",
     "AFFECT_ACCEPTANCE_POLICY_VERSION",

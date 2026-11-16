@@ -1,13 +1,4 @@
-"""Production composition for CharacterInterior and compute routing.
-
-The Module keeps one small Interface for platform composition roots while it
-owns model selection, Flash / Thinking routing, endpoint timing, source review,
-and model lifecycle. CharacterInterior is the only protagonist semantic author;
-the text endpoint predicts only whether another user bubble is likely.
-"""
-
 from __future__ import annotations
-
 from companion_daemon.world_v2.visible_review_protocols import SUPPORTED_REVIEW_VERSIONS
 import asyncio
 from collections.abc import Awaitable
@@ -16,10 +7,8 @@ import logging
 from types import SimpleNamespace
 from typing import Literal, TYPE_CHECKING
 from urllib.parse import urlsplit
-
 if TYPE_CHECKING:
     from .character_interior.life_source_review import LifeSourceReviewer
-
 from companion_daemon.character import load_character
 from companion_daemon.config import Settings
 from companion_daemon.llm import (
@@ -30,7 +19,6 @@ from companion_daemon.llm import (
     text_endpoint_capacity_marker_path,
 )
 from companion_daemon.spend_account import resolve_deepseek_api_key
-
 from .character_interior import CharacterInterior
 from .character_interior.production import compose_production_character_interior
 from .character_interior.turn_store import _CharacterInteriorTurnStore
@@ -52,8 +40,6 @@ from .text_turn_endpoint import (
     ChatSemanticEndpointModel,
     TextTurnEndpointController,
 )
-
-
 _LOG = logging.getLogger(__name__)
 _FAILED_BUILD_CLEANUPS: set[asyncio.Task[None]] = set()
 _CANDIDATE_INVENTORY_CONTRACT = "candidate-external-proposition-inventory.5"
@@ -73,14 +59,8 @@ _GROUNDED_REVIEW_PROFILES = {
     "grounded_review_v24": "24",
     "grounded_review_v25": "25",
 }
-# Whole-candidate author carriers that keep the one curated call and its single
-# contextual reviewer. The slim carrier changes only the transport envelope, so it
-# cannot quietly become a second author topology or a differently-reviewed candidate.
 _INDEPENDENT_WHOLE_AUTHOR_VERSIONS = frozenset({"3", "slim", "slim2", "slim3", "slim4"})
-
-
 def configured_visible_review_version(settings: Settings) -> str | None:
-    """One fixed deployment selection, not a release qualification decision."""
     return {
         "whole_v3_review_v6": "6",
         "whole_v3_review_v7": "7",
@@ -88,16 +68,12 @@ def configured_visible_review_version(settings: Settings) -> str | None:
         **_INDEPENDENT_REVIEW_PROFILES,
         **_GROUNDED_REVIEW_PROFILES,
     }.get(settings.world_v2_visible_expression_profile)
-
-
 def _close_failed_construction_resources(models: list[object], finalizers: list[object]) -> None:
-    """No work was admitted yet; close stores now and retain async cleanup ownership."""
     for resource in finalizers:
         try:
             resource.close()
         except Exception:
             _LOG.error("failed composition could not close an evidence store")
-
     async def close_models() -> None:
         for model in models:
             if callable(close := getattr(model, "aclose", None)):
@@ -105,7 +81,6 @@ def _close_failed_construction_resources(models: list[object], finalizers: list[
                     await close()
                 except Exception:
                     _LOG.error("failed composition could not close an owned provider")
-
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
@@ -114,15 +89,7 @@ def _close_failed_construction_resources(models: list[object], finalizers: list[
         task = loop.create_task(close_models(), name="world-v2-failed-composition-close")
         _FAILED_BUILD_CLEANUPS.add(task)
         task.add_done_callback(_FAILED_BUILD_CLEANUPS.discard)
-
-
 def unavailable_life_source_authority_health() -> dict[str, object]:
-    """Return a fresh backward-compatible snapshot for missing composition.
-
-    Hosts expose this shape before semantic composition is available. Returning
-    new containers prevents one health consumer from mutating a later response.
-    """
-
     return {
         "status": "unavailable",
         "warning": True,
@@ -142,23 +109,11 @@ def unavailable_life_source_authority_health() -> dict[str, object]:
         "route_suppression": {},
         "transport_runtime": None,
     }
-
-
 def _validated_test_only_provider_capture_authority(
     *,
     settings: Settings,
     authority_id: str | None,
 ) -> str | None:
-    """Validate the identity hand-off used by the isolated provider harness.
-
-    The real author route is identified by its provider endpoint and checkpoint.
-    A loopback hash capture necessarily changes that endpoint, so the acceptance
-    process may carry the already-derived identity explicitly.  This seam is
-    deliberately restricted to an IPv4 loopback endpoint and to the exact
-    release-pinned DeepSeek checkpoint; production configuration cannot use it
-    to claim an arbitrary authority.
-    """
-
     if authority_id is None:
         return None
     try:
@@ -193,21 +148,12 @@ def _validated_test_only_provider_capture_authority(
             "test-only provider capture authority does not match the configured DeepSeek checkpoint"
         )
     return authority_id
-
-
 def _apply_test_only_provider_capture_authority(
     model: object | None,
     authority_id: str | None,
     *,
     settings: Settings,
 ) -> None:
-    """Attach the validated capture identity before independence checks.
-
-    Only auto-created models reach this helper.  Rechecking their route and
-    checkpoint here prevents a future provider-construction change from
-    accidentally inheriting the primary model's authority label.
-    """
-
     if authority_id is None or model is None:
         return
     if (
@@ -219,53 +165,13 @@ def _apply_test_only_provider_capture_authority(
     ):
         raise ValueError("test-only provider capture authority requires a DeepSeek model")
     object.__setattr__(model, "semantic_authority_id", authority_id)
-    # The exact loopback capture is also allowed to receive a SHA-256 of the
-    # adapter-verified logical request identity.  The capture proxy strips the
-    # header before forwarding upstream; ordinary production models never set
-    # this private flag and therefore never emit local audit metadata.
     object.__setattr__(model, "_test_only_capture_exact_request_identity", True)
-
-
 def _model_identity(model: object | None) -> str | None:
-    """Return the smallest deployment-visible model identity.
-
-    This is an audit label, not a security principal.  Explicit provider
-    dependencies remain the authority; the label only lets composition reject
-    an obvious author-as-reviewer route and explain the deployed state.
-    """
-
     if model is None:
         return None
     value = str(getattr(model, "model", "")).strip()
     return value[:256] if value else type(model).__name__[:256]
-
-
-
-
-def _provider_lane_sets_are_independent(
-    left: object | None,
-    right: object | None,
-) -> bool:
-    """Prove that two roles have no shared possible provider authority."""
-
-    return provider_lane_sets_are_independent(left, right)
-
-
-def _reviewer_is_independent(*, author: object, reviewer: object | None) -> bool:
-    """Reject self-review across every possible author and reviewer lane.
-
-    A production ``FailoverChatModel`` has implicit failover disabled: its
-    primary remains the role author and its separately exposed fallback can be
-    the review authority.  If implicit failover is enabled, either branch may
-    have authored the candidate and neither branch is an independent reviewer.
-    """
-
-    return _provider_lane_sets_are_independent(author, reviewer)
-
-
 def _uses_implicit_character_failover(model: object | None) -> bool:
-    """Whether one author port can silently switch to a second provider."""
-
     if model is None:
         return False
     origin = getattr(model, "authority_origin", model)
@@ -274,31 +180,21 @@ def _uses_implicit_character_failover(model: object | None) -> bool:
         and getattr(origin, "fallback", None) is not None
         and bool(getattr(origin, "implicit_failover", True))
     )
-
-
 def _supports_strict_output_contract(
     model: object | None,
     contract: str,
 ) -> bool:
-    """Query an explicit transport capability without guessing from identity."""
-
     if model is None:
         return False
     try:
         checker = getattr(model, "supports_strict_output_contract", None)
         return callable(checker) and checker(contract) is True
     except Exception:
-        # A malformed capability declaration proves nothing. The caller keeps
-        # its existing fallback instead of risking an unsupported strict wire.
         return False
-
-
 def _installs_strict_output_contract(
     model: object | None,
     contract: str,
 ) -> bool:
-    """Prove that every possible transport lane installs the exact schema."""
-
     if model is None:
         return False
     checker = getattr(model, "installs_strict_output_contract", None)
@@ -315,65 +211,8 @@ def _installs_strict_output_contract(
     except Exception:
         return False
     return False
-
-
-
-
-def _provider_roles_are_pairwise_independent(
-    *,
-    author: object,
-    inventory: object | None,
-    reviewer: object | None,
-) -> bool:
-    """Require three distinct semantic authorities before enabling Inventory V5."""
-
-    return (
-        inventory is not None
-        and _provider_lane_sets_are_independent(author, inventory)
-        and _provider_lane_sets_are_independent(author, reviewer)
-        and _provider_lane_sets_are_independent(inventory, reviewer)
-    )
-
-
-def _candidate_review_capability(
-    *,
-    authors: tuple[object, ...],
-    inventory: object | None,
-    reviewer: object | None,
-) -> tuple[bool, bool, bool]:
-    """Describe one candidate lane without invoking any provider."""
-
-    return (
-        _supports_strict_output_contract(
-            inventory,
-            _CANDIDATE_INVENTORY_CONTRACT,
-        ),
-        _supports_strict_output_contract(
-            reviewer,
-            _CANDIDATE_COVERAGE_CONTRACT,
-        ),
-        bool(authors)
-        and all(
-            _provider_roles_are_pairwise_independent(
-                author=author,
-                inventory=inventory,
-                reviewer=reviewer,
-            )
-            for author in authors
-        ),
-    )
-
-
 @dataclass(frozen=True, slots=True)
 class ProactiveSourceAuthorityDeployment:
-    """Auditable deployment state for proactive visible-fact closure.
-
-    Missing source authority does not decide that the character must stay
-    silent. Source-free subjective expression remains available; visible
-    external propositions fail closed when the compact guard is unavailable.
-    No legacy Inventory/full-review shape is reported as an active chat route.
-    """
-
     status: Literal["ready", "correlated_guard", "fact_effects_fail_closed"]
     author_model: str
     reviewer_model: str | None
@@ -402,14 +241,12 @@ class ProactiveSourceAuthorityDeployment:
         False,
     )
     inventory_transport_routes: tuple[str, ...] = ()
-
     @property
     def independent_reviewer(self) -> bool:
         return self.status == "ready" and _supports_strict_output_contract(
             self.visible_source_review_runtime_model,
             "visible-beat-source-verdict.1",
         )
-
     def health_snapshot(self) -> dict[str, object]:
         def capability_snapshot(
             value: tuple[bool, bool, bool],
@@ -420,7 +257,6 @@ class ProactiveSourceAuthorityDeployment:
                 "coverage_v5": coverage_v5,
                 "roles_independent": roles_independent,
             }
-
         runtime_reader = getattr(
             self.inventory_runtime_model,
             "strict_output_runtime_snapshot",
@@ -493,9 +329,6 @@ class ProactiveSourceAuthorityDeployment:
             visible_review_strategy = "visible_beat_verdict"
             active_source_review_protocol = "visible_beat_source_verdict.1"
             if relation == "correlated_same_checkpoint":
-                # Legacy V7 objects may still exist for non-chat/life paths,
-                # but the compact chat guard cannot fail over to them.  Do not
-                # misreport inactive objects as redundancy for this lane.
                 redundancy_state = "single_active_correlated_lane"
                 warning_reasons.append(
                     "source_review_authority.correlated_same_checkpoint"
@@ -579,15 +412,8 @@ class ProactiveSourceAuthorityDeployment:
                 else None
             ),
         }
-
-
 @dataclass(slots=True)
 class SemanticChatComposition:
-    """The complete capability-free semantic/model side of one chat host."""
-
-    # Objective extraction/World-author lanes may reuse this provider, but no
-    # host receives the protagonist author itself.  Every protagonist decision
-    # is reachable only through ``character_interior``.
     world_support_model: ChatCompletionModel
     character_author_model_id: str
     expression_episode_observer_model: ChatCompletionModel | None
@@ -606,25 +432,15 @@ class SemanticChatComposition:
     text_endpoint_controller: TextTurnEndpointController | None
     text_shadow_observer: object | None = None
     _owned_models: tuple[object, ...] = ()
-    # Close-only resources promise that ``aclose`` itself reaches quiescence.
-    # Task owners may return from bounded close while retaining provider
-    # leases, so they are tracked separately and expose an explicit waiter.
     _owned_closeables: tuple[object, ...] = ()
     _owned_task_owners: tuple[object, ...] = ()
     _close_task: asyncio.Task[None] | None = None
     _deferred_model_close_task: asyncio.Task[None] | None = None
     _models_closed: bool = False
-    # Synchronous evidence stores must outlive all tasks that can record results.
     _owned_finalizers: tuple[object, ...] = ()
-
     def proactive_source_authority_health(self) -> dict[str, object]:
-        """Return read-only deployment evidence without invoking a model."""
-
         return self.proactive_source_authority.health_snapshot()
-
     def character_interior_health(self) -> dict[str, object]:
-        """Expose the sole protagonist-author topology without private state."""
-
         value = self.character_interior.runtime_health()
         ledger = getattr(self.world_support_model, 'token_ledger', None)
         if ledger is not None:
@@ -636,10 +452,7 @@ class SemanticChatComposition:
         if self.text_shadow_observer is not None:
             value = {**value, "ordinary_text_review": self.text_shadow_observer.health_snapshot()}
         return value
-
     def life_source_authority_health(self) -> dict[str, object]:
-        """Report Life reviewer transport state without overstating qualification."""
-
         reviewer = self.life_source_closure_model
         contracts = {
             contract: {
@@ -669,7 +482,6 @@ class SemanticChatComposition:
                     transport_runtime = dict(raw_health)
             except Exception:
                 _LOG.warning("Life source-review health snapshot failed", exc_info=True)
-
         route_suppression: object = {}
         last_transport_winner: dict[str, object] | None = None
         if transport_runtime is not None:
@@ -691,7 +503,6 @@ class SemanticChatComposition:
                         else None
                     ),
                 }
-
         all_qualified = all(
             bool(contract_health["release_qualified"]) for contract_health in contracts.values()
         )
@@ -700,7 +511,6 @@ class SemanticChatComposition:
             status = "unavailable"
             warning_reasons.append("life_source_authority.reviewer_unavailable")
         elif runtime_isolation == "structural":
-            # Operator-chosen: no semantic Life review, nothing to isolate.
             status = "structural"
         elif runtime_isolation == "caller_provided_distinct_unverified":
             status = (
@@ -729,7 +539,6 @@ class SemanticChatComposition:
             "route_suppression": route_suppression,
             "transport_runtime": transport_runtime,
         }
-
     async def aclose(self) -> None:
         close_task = self._close_task
         if close_task is None:
@@ -739,7 +548,6 @@ class SemanticChatComposition:
             )
             self._close_task = close_task
         await asyncio.shield(close_task)
-
     async def _aclose_owned(self) -> None:
         close_results = await asyncio.gather(
             *(
@@ -770,14 +578,12 @@ class SemanticChatComposition:
         for result in close_results:
             if isinstance(result, BaseException):
                 raise result
-
     async def _close_models_after_quiescence(
         self,
         waiters: tuple[Awaitable[None], ...],
     ) -> None:
         await asyncio.gather(*waiters)
         await self._close_owned_models()
-
     async def _close_owned_models(self) -> None:
         if self._models_closed:
             return
@@ -799,16 +605,12 @@ class SemanticChatComposition:
             self._models_closed = True
         if failures:
             raise failures[0]
-
     @staticmethod
     def _observe_deferred_model_close(task: asyncio.Task[None]) -> None:
         if not task.cancelled():
             task.exception()
-
     @property
     def shutdown_pending_task_count(self) -> int:
-        """Dependencies retained by advisory or reviewer tasks after bounded close."""
-
         deferred = self._deferred_model_close_task
         if deferred is None or deferred.done():
             return 0
@@ -817,18 +619,13 @@ class SemanticChatComposition:
             for owner in self._owned_task_owners
         )
         return max(1, owner_count)
-
     async def wait_for_shutdown_quiescence(self) -> None:
-        """Wait until reviewer leases end and their clients have closed."""
-
         close_task = self._close_task
         if close_task is not None:
             await asyncio.shield(close_task)
         deferred = self._deferred_model_close_task
         if deferred is not None:
             await asyncio.shield(deferred)
-
-
 def build_semantic_chat_composition(
     *,
     settings: Settings,
@@ -855,15 +652,6 @@ def build_semantic_chat_composition(
     test_only_provider_capture_authority_id: str | None = None,
     **_unused: object,
 ) -> SemanticChatComposition:
-    """Build one explicitly supplied or provider-backed Character author.
-
-    Explicitly supplied models are caller-owned.  With provider settings, the
-    Module owns a Flash client and, when enabled, a separate bounded Thinking
-    client. Invalid output may receive the same CharacterInterior author's one
-    constrained reselection; terminal technical failure leaves through the
-    normal retry lifecycle and cannot become a second semantic role path.
-    """
-
     if not model_id_prefix:
         raise ValueError("semantic chat composition requires a model id prefix")
     separate_background = settings.world_v2_background_provider != 'deepseek'
@@ -993,17 +781,12 @@ def build_semantic_chat_composition(
             "test-only provider capture authority requires the thinking character route "
             "to use the configured DeepSeek checkpoint"
         )
-    # Source review is an explicit deployment capability. It is a hard
-    # boundary for visible World-bound expression facts; the redundant-route
-    # switch must not silently turn that boundary off. An explicitly injected
-    # reviewer still must be independent of every author.
     owned: list[object] = []
     owned_finalizers: list[object] = []
     owned_closeables: list[object] = []
     owned_task_owners: list[object] = []
     if character_interior_turn_store is not None:
         owned_closeables.append(character_interior_turn_store)
-
     auto_flash = flash_model is None
     if flash_model is None:
         if use_qwen_character:
@@ -1057,13 +840,9 @@ def build_semantic_chat_composition(
         test_only_provider_capture_authority_id,
         settings=settings,
     )
-
     local_endpoint_model: ChatCompletionModel | None = None
     local_provider_capacity: ProviderCapacityGate | None = None
     if settings.world_v2_text_endpoint_enabled:
-        # The endpoint deployment is a serial inference worker. Its sole role
-        # is turn-boundary likelihood; it never enters CharacterInterior or
-        # compiles Appraisal/Affect/Relationship semantics.
         local_provider_capacity = ProviderCapacityGate(
             marker_path=text_endpoint_capacity_marker_path(),
         )
@@ -1076,7 +855,6 @@ def build_semantic_chat_composition(
             capacity_gate=local_provider_capacity,
         )
         owned.append(local_endpoint_model)
-
     character = load_character(str(settings.character_path))
     aliases_raw = character.identity.get("nicknames", ())
     aliases = (
@@ -1128,7 +906,6 @@ def build_semantic_chat_composition(
                 )
                 owned.append(provider)
                 return provider
-
             source_closure_model = IndependentVisibleReviewer(
                 meaning_models=(review_provider("deepseek-v4-pro"), review_provider("deepseek-v4-flash")),
                 source_model=review_provider(settings.world_v2_visible_source_review_model),
@@ -1141,8 +918,6 @@ def build_semantic_chat_composition(
             and auto_flash
             and source_closure_model is None
         ):
-            # The same production usage ledger reserves and settles this separate
-            # reviewer client. The composition's shutdown lease owns its lifetime.
             source_closure_model = DeepSeekChatModel(
                 api_key=effective_deepseek_key,
                 base_url=settings.deepseek_base_url,
@@ -1169,7 +944,6 @@ def build_semantic_chat_composition(
                 five_hour_tokens=settings.world_v2_background_tokens_5h,
                 weekly_tokens=settings.world_v2_background_tokens_7d,
             )
-
             def new_background_model():
                 is_glm = settings.world_v2_background_provider == 'glm'
                 adapter = BackgroundGLMModel if is_glm else SubscriptionAnthropicModel
@@ -1187,7 +961,6 @@ def build_semantic_chat_composition(
                 )
                 owned.append(provider)
                 return provider
-
             configured_background_model = new_background_model()
             background_model = configured_background_model
         except BaseException:
@@ -1204,8 +977,6 @@ def build_semantic_chat_composition(
             base_url=settings.deepseek_base_url,
             model=settings.deepseek_model,
             thinking_enabled=False,
-            # A World proposal can carry four claim-bound visual outcomes.
-            # Its output ceiling is separate from the interactive author.
             max_completion_tokens=8_192,
             usage_observer=usage_observer,
         )
@@ -1228,7 +999,6 @@ def build_semantic_chat_composition(
         if settings.world_v2_life_candidate_review_enabled and life_source_reviewer is None:
             from .character_interior.life_source_review import LifeSourceReviewer
             from .life_content_store import SQLiteImmutableLifeContentStore
-
             life_review_model = new_background_model() if separate_background else DeepSeekChatModel(
                 api_key=effective_deepseek_key,
                 base_url=settings.deepseek_base_url,
@@ -1277,8 +1047,6 @@ def build_semantic_chat_composition(
             life_source_reviewer=life_source_reviewer,
             background_character_model=configured_background_model,
             background_turn_lease_seconds=(
-                # Initial + one correction + Recall follow-up; each can include
-                # one Life review budget (including its wire repair).
                 max(120, int(6 * settings.world_v2_background_timeout_seconds + 120))
                 if separate_background else 120
             ),
@@ -1304,20 +1072,13 @@ def build_semantic_chat_composition(
     except BaseException:
         _close_failed_construction_resources(owned, owned_finalizers)
         raise
-    # Life Development fails closed without a source reviewer, so leaving this
-    # lane unbuilt keeps the whole event machine dark.  An independent reviewer
-    # stays the default; letting the world author audit its own draft is a
-    # deliberate operator trade (2026-08-14) and must be switched on explicitly
-    # so the weaker boundary is visible in config and in health.
     resolved_life_source_closure_model = life_source_closure_model
     if (
         resolved_life_source_closure_model is None
         and settings.world_v2_life_source_review_enabled
         and settings.world_v2_life_review_mode == "structural"
     ):
-        # Keep the review lifecycle; retire the semantic judge (no provider call).
         from .life_structural_review import StructuralLifeReviewModel
-
         resolved_life_source_closure_model = StructuralLifeReviewModel()
     if (
         resolved_life_source_closure_model is None
@@ -1366,10 +1127,6 @@ def build_semantic_chat_composition(
         _owned_closeables=tuple(owned_closeables),
         _owned_task_owners=tuple(owned_task_owners),
     )
-
-
-
-
 __all__ = [
     "ProactiveSourceAuthorityDeployment",
     "SemanticChatComposition",

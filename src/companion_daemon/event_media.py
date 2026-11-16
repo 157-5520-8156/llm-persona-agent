@@ -1,12 +1,4 @@
-"""Event-grounded planning and rendering for personal media.
-
-This module is deliberately independent from the World write model.  Its two
-public seams accept frozen values and return values that the World can persist
-as External Results.  Neither planning nor rendering writes World state.
-"""
-
 from __future__ import annotations
-
 import base64
 from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
@@ -15,9 +7,7 @@ import mimetypes
 import os
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Protocol, Sequence
-
 import httpx
-
 from companion_daemon.budget import BudgetGate, image_render_estimate
 from companion_daemon.image_generation import (
     GeneratedImage,
@@ -91,8 +81,6 @@ from companion_daemon.media_subject import (
     select_identity_references,
 )
 from companion_daemon.visual_identity import load_visual_identity
-
-
 PLAN_VERSION_V1 = "event-media-plan-v1"
 PLAN_VERSION_V2 = "event-media-plan-v2"
 PLAN_VERSION_V3 = "event-media-plan-v3"
@@ -108,7 +96,6 @@ SUPPORTED_PLAN_VERSIONS = {
 QUALITY_PLAN_VERSIONS = {PLAN_VERSION_V2, PLAN_VERSION_V3, PLAN_VERSION, PLAN_VERSION_V5}
 INSPECTION_VERSION = "media-inspection-v6"
 INSPECTION_VERSION_V7 = "media-inspection-v7"
-
 FAMILIES = {"life_share", "character_media"}
 CONTENT_DOMAINS = {
     "place_environment",
@@ -184,7 +171,6 @@ TONES = {
 INTIMATE_INTENSITIES = {"soft", "tender", "bold"}
 ROUTES = {"generate", "reuse_existing"}
 DELIVERY_MODES = {"preview", "automatic"}
-
 _LIFE_CAPTURE_MODES = {
     "character_rear_camera",
     "known_companion",
@@ -193,7 +179,6 @@ _LIFE_CAPTURE_MODES = {
 }
 _CHARACTER_CAPTURE_MODES = set(CAPTURE_MODES)
 _MAX_PLAN_BYTES = 24_000
-
 _LIFE_MATRIX: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     "place_environment": (
         frozenset({"wide_scene", "contextual_still_life"}),
@@ -238,7 +223,6 @@ _LIFE_MATRIX: dict[str, tuple[frozenset[str], frozenset[str]]] = {
         frozenset(SHARE_INTENTS - {"intimate_signal"}),
     ),
 }
-
 _CHARACTER_MATRIX: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     "place_environment": (
         frozenset({"portrait_context", "full_body", "wide_scene"}),
@@ -299,7 +283,6 @@ _CHARACTER_MATRIX: dict[str, tuple[frozenset[str], frozenset[str]]] = {
         frozenset(SHARE_INTENTS),
     ),
 }
-
 _COMPOSITION_DIRECTIONS = frozenset(
     {
         "主体与事件环境同时可辨的自然中近景",
@@ -420,12 +403,8 @@ _DEFAULT_CAMERA_DIRECTION = {
     "external_sender": "他人代拍的自然观看距离",
     "existing_artifact": "保持原始媒体已有的相机视角",
 }
-
-
 @dataclass(frozen=True)
 class MediaOpportunity:
-    """One World-selected chance to make media from one committed event."""
-
     opportunity_id: str
     family: str
     privacy_ceiling: str
@@ -436,36 +415,21 @@ class MediaOpportunity:
     sensual_charge_ceiling: str = "none"
     expression_charge_ceiling: str | None = None
     private_expression_basis: PrivateExpressionBasis | None = None
-    # World v2's P0 bridge installs this as a closed, provenance-checked
-    # allow-list.  The empty default preserves legacy callers until they opt
-    # into the frozen image-event-snapshot contract.
     allowed_evidence_refs: tuple[str, ...] = ()
-    # Adapter-installed capture/visibility allow-list.  Empty means unconstrained
-    # for legacy callers; a non-empty tuple hides complete candidates the
-    # frozen World contract cannot authorize.
     authorized_capture_modes: tuple[str, ...] = ()
     authorized_character_visibilities: tuple[str, ...] = ()
-
-
 @dataclass(frozen=True)
 class AudienceContext:
-    """World-frozen audience facts; absence permits only low-intensity ordinary bids."""
-
     recipient_ref: str = ""
     relationship_stage: str = ""
     public_affect: dict[str, object] | None = None
     display_bounds: tuple[str, ...] = ()
-
-
 @dataclass(frozen=True)
 class ShotDirectionBrief:
-    """LLM-authored, event-specific photographic brief bounded by the frozen candidate and evidence."""
-
     spatial_staging: str
     expression_and_body_beat: str
     communicative_subtext: str
     camera_handling: str
-
     @classmethod
     def create(
         cls,
@@ -487,7 +451,6 @@ class ShotDirectionBrief:
             communicative_subtext=subtext,
             camera_handling=handling,
         )
-
     def to_payload(self) -> dict[str, str]:
         return {
             "spatial_staging": self.spatial_staging,
@@ -495,7 +458,6 @@ class ShotDirectionBrief:
             "communicative_subtext": self.communicative_subtext,
             "camera_handling": self.camera_handling,
         }
-
     @classmethod
     def from_payload(cls, value: object) -> "ShotDirectionBrief":
         if not isinstance(value, Mapping):
@@ -506,12 +468,8 @@ class ShotDirectionBrief:
             communicative_subtext=str(value.get("communicative_subtext") or ""),
             camera_handling=str(value.get("camera_handling") or ""),
         )
-
-
 @dataclass(frozen=True)
 class MediaPlan:
-    """The single replayable photographic interpretation of an opportunity."""
-
     version: str
     plan_id: str
     opportunity_id: str
@@ -555,14 +513,10 @@ class MediaPlan:
     moment_capture: MomentCapture | None = None
     private_expression_basis: FrozenPrivateExpressionBasis | None = None
     media_lane: MediaLaneRecommendation | None = None
-    # New high-private plans use this generic frozen render contract.  The
-    # legacy suggestive contract below remains only so historical actions can
-    # be replayed without reinterpreting their old World authorization.
     private_render_contract: PrivateRenderContract | None = None
     private_flair: PrivateFlairBrief | None = None
     suggestive_private_contract: SuggestivePrivateContract | None = None
     shot_direction: ShotDirectionBrief | None = None
-
     def to_payload(self) -> dict[str, object]:
         payload = asdict(self)
         payload["supporting_evidence_refs"] = list(self.supporting_evidence_refs)
@@ -650,7 +604,6 @@ class MediaPlan:
             ):
                 payload.pop(key, None)
         return payload
-
     @classmethod
     def from_payload(cls, payload: object) -> "MediaPlan":
         if not isinstance(payload, dict):
@@ -815,23 +768,15 @@ class MediaPlan:
         if reason:
             raise ValueError(f"invalid media plan payload: {reason}")
         return plan
-
-
 @dataclass(frozen=True)
 class PlannedMedia:
     plan: MediaPlan
-
-
 @dataclass(frozen=True)
 class NotRenderable:
     opportunity_id: str
     reason: str
     details: str = ""
-
-
 PlanningResult = PlannedMedia | NotRenderable
-
-
 @dataclass(frozen=True)
 class MediaInspection:
     passed: bool
@@ -883,7 +828,6 @@ class MediaInspection:
     regional_grounding_matches: bool | None = None
     observed_authenticity: dict[str, object] | None = None
     moment_capture_matches: bool | None = None
-
     def to_payload(self) -> dict[str, object]:
         return {
             **asdict(self),
@@ -894,8 +838,6 @@ class MediaInspection:
             "observed_physical_cues": list(self.observed_physical_cues),
             "unsupported_physical_cues": list(self.unsupported_physical_cues),
         }
-
-
 @dataclass(frozen=True)
 class RenderedMedia:
     plan_id: str
@@ -905,19 +847,13 @@ class RenderedMedia:
     attempts: int
     inspection: MediaInspection
     reused_existing: bool = False
-
-
 @dataclass(frozen=True)
 class MediaRenderFailure:
     plan_id: str
     reason: str
     attempts: int
     last_inspection: MediaInspection | None = None
-
-
 RenderResult = RenderedMedia | MediaRenderFailure
-
-
 class MediaInspector(Protocol):
     async def inspect(
         self,
@@ -927,25 +863,11 @@ class MediaInspector(Protocol):
         prompt: str,
         reference_images: Iterable[Path] = (),
     ) -> MediaInspection: ...
-
-
 class PrivatePromptAuthor(Protocol):
-    """One narrow seam for authored high-private image prose."""
-
     async def write(self, plan: MediaPlan) -> str: ...
-
-
 class FirstPersonPrivatePromptAuthor:
-    """Ask a capable chat model for one self-authored private-photo prompt.
-
-    The frozen MediaPlan remains the source of eligibility, recipient scope,
-    camera authorship and route. This adapter only turns its high-private
-    intent into natural first-person photographic prose for the Krea2 recipe.
-    """
-
     def __init__(self, model: ChatModel) -> None:
         self.model = model
-
     async def write(self, plan: MediaPlan) -> str:
         contract = plan.private_render_contract or plan.suggestive_private_contract
         if (
@@ -1031,10 +953,6 @@ class FirstPersonPrivatePromptAuthor:
             or any(token in lowered for token in ("negative prompt", "lora", "cfg", "sampler", "workflow"))
         ):
             raise ValueError("invalid_first_person_private_prompt")
-        # The author owns the natural-language scene.  Camera authorship is
-        # not an aesthetic suggestion, though: it was frozen by the plan and
-        # is appended last so a prose-first model cannot casually replace a
-        # selfie with an invisible off-camera photographer.
         intensity_suffix = _high_intensity_facial_suffix(plan)
         appearance_suffix = _frozen_appearance_suffix(facts)
         return (
@@ -1042,17 +960,7 @@ class FirstPersonPrivatePromptAuthor:
             f"{intensity_suffix}"
             f"{appearance_suffix}"
         )
-
-
 def _first_person_capture_contract(capture_mode: str) -> str:
-    """Translate the frozen capture mode into a short non-negotiable image fact.
-
-    First-person prose alone does not prevent a provider from inventing an
-    off-camera photographer.  This belongs beside prompt authorship rather
-    than in the high-lane planner: the planner has already frozen the source
-    of the camera, and the author simply has to make that source legible.
-    """
-
     contracts = {
         "character_front_camera": (
             "an unobstructed front-camera selfie viewpoint authored by me; the camera is entirely outside "
@@ -1076,36 +984,17 @@ def _first_person_capture_contract(capture_mode: str) -> str:
         capture_mode,
         "the picture is self-authored by me, with no outside photographer and no second person",
     )
-
-
 def _first_person_camera_prose_restraint(capture_mode: str) -> str:
-    """Keep camera-authorship prose aligned with the physical capture mode."""
-
     if capture_mode == "character_front_camera":
         return (
             "for a front-camera selfie, the lens is looking at me from arm's length so the phone screen "
             "and camera UI stay outside the image; focus on my expression, body language, clothing, and setting"
         )
     return "keep the camera relationship faithful to the frozen capture mode"
-
-
 def _sanitize_first_person_camera_prose(text: str, capture_mode: str) -> str:
-    """Normalize whitespace without rewriting the author's natural English prose."""
-
     _ = capture_mode
     return " ".join(text.split())
-
-
 def _first_person_facial_contract(plan: MediaPlan) -> str:
-    """Expose the selected facial matrix to the prose author without reopening it.
-
-    The planner already chooses a signed, compatible facial micro-performance.
-    Letting the author invent a new face would make variety look free-form but
-    would quietly break replayability and push providers back toward their
-    default smile.  We instead give Hermes the selected cues in natural
-    language and require it to render several of them as one small moment.
-    """
-
     subject = plan.subject_presentation
     if subject is None or subject.facial_micro_performance is None:
         return "use the frozen expression and gaze without defaulting to a polite smile"
@@ -1123,28 +1012,13 @@ def _first_person_facial_contract(plan: MediaPlan) -> str:
         micro.temporal_phase,
     )
     return f"{strategy}; selected compatible cues: {', '.join(cues)}"
-
-
 def _high_intensity_facial_suffix(plan: MediaPlan) -> str:
-    """Add one compact, plan-triggered facial priority—not a second prompt.
-
-    Krea2 often collapses a nuanced high-private facial beat into its polite
-    portrait prior.  A short suffix works better than repeating the whole
-    scene or expanding the author prompt.  It is gated by the signed flair so
-    ordinary and merely sensual high-private photos retain their existing
-    expression range.
-    """
-
     flair = plan.private_flair
     if flair is None:
         return ""
     suffix = str(private_facial_profile_contract(flair.facial_profile).get("render_suffix") or "").strip()
     return f"\n\n{suffix}" if suffix else ""
-
-
 def _first_person_declared_intent_contract(facts: Mapping[str, str]) -> str:
-    """Copy her frozen declaration into the author contract; do not re-choose it."""
-
     if facts.get("explicit") == "true":
         return (
             "Honor her explicit_adult declaration: this is unmistakably adult sexual communication "
@@ -1160,11 +1034,7 @@ def _first_person_declared_intent_contract(facts: Mapping[str, str]) -> str:
         "The frozen private apparel must remain visible as the outfit; do not replace it with "
         "ordinary daytime clothes. Still no sexual act and no key-area exposure."
     )
-
-
 def _frozen_appearance_suffix(facts: Mapping[str, str]) -> str:
-    """Keep already-frozen wardrobe and intent even if the author omits them."""
-
     wardrobe = str(facts.get("wardrobe") or "").strip()
     if not wardrobe:
         return ""
@@ -1183,16 +1053,7 @@ def _frozen_appearance_suffix(facts: Mapping[str, str]) -> str:
         f"declared_intent={intent}; naturally_visible_regions={regions}. "
         "Do not replace this look with ordinary daytime clothes."
     )
-
-
 def _frozen_high_private_render_facts(plan: MediaPlan) -> dict[str, str]:
-    """Project already-frozen high-private facts for the Krea2 prompt seam.
-
-    Intensity still comes from her ``declared_display`` and the authorized
-    lane.  This helper only copies those facts so a first-person author cannot
-    drop the look or collapse both adult tiers into the same face-only selfie.
-    """
-
     contract = plan.private_render_contract or plan.suggestive_private_contract
     lane = ""
     if plan.media_lane is not None:
@@ -1253,9 +1114,6 @@ def _frozen_high_private_render_facts(plan: MediaPlan) -> dict[str, str]:
         coverage = (
             embodied.coverage_mode.replace("_", " ") if embodied is not None else "private apparel"
         )
-    # Copy the catalog list as-is.  Truncating to face/hair/neck/shoulders was
-    # an extra crop stricter than the owner hard boundary (no sexual act, no
-    # key-area exposure) and collapsed both adult tiers into a shoulder-up shot.
     allowed_regions = ", ".join(embodied.allowed_regions) if embodied is not None else ""
     explicit = declared_intent == "explicit_adult" or lane == EXPLICIT_PRIVATE_LANE
     return {
@@ -1272,11 +1130,7 @@ def _frozen_high_private_render_facts(plan: MediaPlan) -> dict[str, str]:
         "allowed_regions": allowed_regions,
         "explicit": "true" if explicit else "false",
     }
-
-
 class MediaPlanner:
-    """Classify one frozen opportunity with one bounded LLM call."""
-
     def __init__(
         self,
         model: ChatModel,
@@ -1297,7 +1151,6 @@ class MediaPlanner:
             _env_flag("COMPANION_EVENT_MEDIA_V5_ENABLED") if v5_enabled is None else v5_enabled
         )
         self.visual_identity_path = visual_identity_path
-
     async def plan(
         self,
         opportunity: MediaOpportunity,
@@ -1319,11 +1172,6 @@ class MediaPlanner:
                 opportunity.audience_context.recipient_ref if opportunity.audience_context else ""
             ),
         )
-        # v5 first lets the bounded model recommend the semantic lane, then
-        # validates it against its chosen complete candidate.  The old
-        # evidence-only decision is retained here solely to reserve genuine
-        # self-authored private candidates; it does not force an ordinary
-        # event into, or out of, a Lane before the model has spoken.
         recent = tuple(_history_fingerprint(item) for item in recent_media[-12:])
         recent_subjects = tuple(_history_subject_signature(item) for item in recent_media[-12:])
         recent_embodiments = tuple(
@@ -1349,13 +1197,6 @@ class MediaPlanner:
                 recent_embodiments=recent_embodiments,
                 subject_config_path=self.subject_config_path,
                 embodiment_config_path=self.embodiment_config_path,
-                # Filtered private candidates need enough presentation variants
-                # before the self-authorship restriction is applied; otherwise a
-                # generic coverage cap can erase every front/mirror subtle pose.
-                # Legacy v4 still exposes a bounded candidate set. Eight
-                # candidates is too small once the same subject template can
-                # have several facial and body contracts, and can silently
-                # remove a legal mirror/private alternative.
                 limit=(
                     256
                     if self.v5_enabled and private_lane.allowed
@@ -1422,9 +1263,6 @@ class MediaPlanner:
                 reference_pose_metadata=reference_pose_metadata,
                 identity_catalog_version=identity_catalog_version,
                 event_snapshot=opportunity.event_snapshot,
-                # High-private lanes share the same candidate matrix.  Keep
-                # enough self-authored variants available even before World
-                # grows its optional private-expression facts.
                 limit=256 if opportunity.family == "character_media" else 24,
             ):
                 payload = item.planner_payload()
@@ -1451,12 +1289,6 @@ class MediaPlanner:
             complete_candidates = _balanced_media_lane_candidates(
                 complete_candidate_list, private_lane=private_lane
             )
-            # A frozen recipient-display/private-transition proof is not a
-            # vague stylistic hint.  World has already opened the private
-            # media lane, so do not ask the planner to choose between an
-            # ordinary and an exclusive interpretation of the same action.
-            # This still uses the normal complete-candidate matrix and the
-            # same renderer; it only removes semantically impossible routes.
             if _requires_exclusive_private_lane(opportunity, private_lane):
                 complete_candidates = tuple(
                     item
@@ -1510,11 +1342,6 @@ class MediaPlanner:
                     interaction_config_path=self.interaction_config_path,
                     embodiment_config_path=self.embodiment_config_path,
                 )
-                # A JSON-capable model can still echo an enum menu or pair a
-                # valid candidate ID with an incompatible legal option. One
-                # correction is safe: it receives the same frozen candidates
-                # and may not select a new event or change any evidence. This
-                # is intentionally not a creative retry.
                 if isinstance(result, NotRenderable) and _repairable_planner_failure(
                     result
                 ):
@@ -1576,10 +1403,6 @@ class MediaPlanner:
                 subject_config_path=self.subject_config_path,
                 interaction_config_path=self.interaction_config_path,
                 embodiment_config_path=self.embodiment_config_path,
-                # Freeze against exactly the bounded candidate set disclosed to
-                # the model. Recomputing a smaller set here could reject a legal
-                # presentation the model was explicitly offered, and also makes
-                # the selected expression unnecessarily unstable.
                 frozen_presentation_candidates=presentation_candidates,
             )
         except httpx.HTTPError as exc:
@@ -1588,8 +1411,6 @@ class MediaPlanner:
             )
         except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
             return NotRenderable(opportunity.opportunity_id, "invalid_model_output", str(exc)[:240])
-
-
 def _repairable_planner_failure(result: NotRenderable) -> bool:
     if result.reason in {
         "matrix_share_intent_conflict",
@@ -1607,11 +1428,7 @@ def _repairable_planner_failure(result: NotRenderable) -> bool:
             "character_visibility",
         }
     return False
-
-
 class MediaRenderer:
-    """Compile, render/reuse, inspect and at most once repair a frozen plan."""
-
     def __init__(
         self,
         *,
@@ -1636,15 +1453,11 @@ class MediaRenderer:
         self.quality = quality
         self.specialized_generators = dict(specialized_generators or {})
         self.private_prompt_author = private_prompt_author
-
     async def render(self, plan: MediaPlan) -> RenderResult:
         invalid = _validate_frozen_plan(plan)
         if invalid:
             return MediaRenderFailure(plan.plan_id, f"invalid_frozen_plan:{invalid}", 0)
         direct_private_workflow = self._uses_direct_private_workflow(plan)
-        # Krea2 high-private profiles are deliberately LoRA-only.  Keep the
-        # identity-selection data frozen for audit and diversity, but do not
-        # resolve, budget, or pass any source image to their generator.
         references = () if direct_private_workflow else self._references(plan)
         prompt = compile_media_prompt(
             plan,
@@ -1684,7 +1497,6 @@ class MediaRenderer:
             ).allowed
         ):
             return MediaRenderFailure(plan.plan_id, "budget_gate_blocked", 0)
-
         output_path = self.output_dir / f"{_safe_filename(plan.plan_id)}.png"
         if direct_private_workflow:
             return await self._render_direct_private_workflow(
@@ -1707,10 +1519,6 @@ class MediaRenderer:
                     size=render_size,
                 )
             except ImageGenerationProviderError as exc:
-                # A transient provider failure is safe to retry exactly once
-                # against the same frozen plan.  Policy/invalid-request
-                # failures are not image-quality failures; repeating them
-                # wastes budget and cannot make an automatic route reliable.
                 if exc.retryable and attempt == 1:
                     continue
                 return MediaRenderFailure(
@@ -1827,20 +1635,8 @@ class MediaRenderer:
             2,
             last_inspection,
         )
-
     @staticmethod
     def _uses_direct_private_workflow(plan: MediaPlan) -> bool:
-        """High private providers are a terminal render capability.
-
-        The selected Civitai recipe already owns its identity LoRA and its
-        adult-capability profile.  Do not send its artifact through the
-        ordinary OpenAI visual-inspection/repair loop: that would make a
-        different provider silently reinterpret a frozen high-lane plan.
-        Transport failures still retry once, but semantic acceptance is
-        intentionally delegated to the upstream authorization and the frozen
-        route contract.
-        """
-
         contract = getattr(plan, "private_render_contract", None) or getattr(
             plan, "suggestive_private_contract", None
         )
@@ -1848,7 +1644,6 @@ class MediaRenderer:
             contract
             and getattr(contract, "render_route", "") in {"adult_suggestive", "adult_explicit"}
         )
-
     async def _render_direct_private_workflow(
         self,
         plan: MediaPlan,
@@ -1859,8 +1654,6 @@ class MediaRenderer:
         references: tuple[Path, ...],
         size: str,
     ) -> RenderResult:
-        """Generate a high private artifact without visual inspection or repair."""
-
         for attempt in (1, 2):
             try:
                 generated = await self._generate_with(
@@ -1915,25 +1708,14 @@ class MediaRenderer:
                 ),
             )
         raise AssertionError("unreachable")
-
     def _generator_for(self, plan: MediaPlan) -> ImageGenerator | Any | None:
-        """Resolve the frozen route; never downgrade a high-lane plan silently."""
-
         contract = getattr(plan, "private_render_contract", None) or getattr(
             plan, "suggestive_private_contract", None
         )
         if contract is None:
             return self.generator
         return self.specialized_generators.get(contract.render_route)
-
     def _render_size(self, plan: MediaPlan) -> str:
-        """Honor frozen v5 framing rather than forcing every photo vertical.
-
-        The normal default remains the established portrait output.  Only a
-        frozen camera contract may opt into square or landscape pixels, so a
-        provider cannot silently reinterpret an older plan's composition.
-        """
-
         geometry = plan.camera_geometry
         if plan.version != PLAN_VERSION_V5 or geometry is None:
             return self.size
@@ -1941,7 +1723,6 @@ class MediaRenderer:
             "landscape": "1536x1024",
             "square": "1024x1024",
         }.get(geometry.orientation, self.size)
-
     async def _inspect_generated(
         self,
         path: Path,
@@ -1950,8 +1731,6 @@ class MediaRenderer:
         prompt: str,
         references: tuple[Path, ...],
     ) -> MediaInspection:
-        """Retry a transient vision outage without paying for another image."""
-
         for inspection_attempt in (1, 2):
             try:
                 return await self.inspector.inspect(
@@ -1962,7 +1741,6 @@ class MediaRenderer:
                     continue
                 raise
         raise AssertionError("unreachable inspection retry state")
-
     async def _inspect_existing(
         self,
         plan: MediaPlan,
@@ -2026,15 +1804,10 @@ class MediaRenderer:
             inspection=inspection,
             reused_existing=True,
         )
-
     def _references(self, plan: MediaPlan) -> tuple[Path, ...]:
         if plan.character_visibility not in {"identifiable", "body_detail"}:
             return ()
         if plan.version == PLAN_VERSION_V5 and plan.identity_reference_selection:
-            # Pair the canonical identity anchor with at most one angle/contour
-            # support reference so reference-edit renderers triangulate her
-            # invariant 3D facial bone structure across slightly fuller and
-            # slightly slimmer reference angles.
             paired = tuple(
                 (Path(asset_id), role)
                 for asset_id, role in zip(
@@ -2096,7 +1869,6 @@ class MediaRenderer:
             relationship_tier=(None if plan.version == PLAN_VERSION else plan.intimate_intensity),
             scene_hint=plan.diversity_fingerprint,
         )
-
     async def _generate_with(
         self,
         generator: ImageGenerator | Any,
@@ -2129,189 +1901,12 @@ class MediaRenderer:
             if "reference_images" not in str(exc):
                 raise
             return await generator.generate(prompt, output_path=output_path, size=size)
-
-
-class OpenAIMediaInspector:
-    """One visual call that both gates delivery and describes the actual image."""
-
-    def __init__(
-        self,
-        api_key: str,
-        *,
-        base_url: str = "https://api.openai.com/v1",
-        model: str = "gpt-4o-mini",
-        proxy_url: str | None = None,
-        transport: httpx.AsyncBaseTransport | None = None,
-    ):
-        self.api_key = api_key
-        self.base_url = base_url.rstrip("/")
-        self.model = model
-        self.proxy_url = proxy_url
-        self.transport = transport
-
-    async def inspect(
-        self,
-        image_path: Path,
-        *,
-        plan: MediaPlan,
-        prompt: str,
-        reference_images: Iterable[Path] = (),
-    ) -> MediaInspection:
-        content: list[dict[str, object]] = [{"type": "text", "text": _inspection_prompt(plan)}]
-        content.append(_image_content(image_path, "Generated or reused media"))
-        reference = next(iter(reference_images), None)
-        if reference and reference.is_file():
-            content.append({"type": "text", "text": "Fictional character identity reference:"})
-            content.append(_image_content(reference, "Identity reference"))
-        request = {
-            "model": self.model,
-            "temperature": 0,
-            "response_format": {"type": "json_object"},
-            "messages": [{"role": "user", "content": content}],
-        }
-        options: dict[str, object] = {
-            "timeout": 45,
-            "trust_env": False,
-            "transport": self.transport,
-        }
-        if self.proxy_url:
-            options["proxy"] = self.proxy_url
-        try:
-            async with httpx.AsyncClient(**options) as client:
-                response = await client.post(
-                    f"{self.base_url}/chat/completions",
-                    headers={"Authorization": f"Bearer {self.api_key}"},
-                    json=request,
-                )
-                if response.is_error:
-                    raise openai_provider_error(response, provider="openai_inspector")
-            payload = json.loads(response.json()["choices"][0]["message"]["content"])
-        except ImageGenerationProviderError:
-            raise
-        except httpx.TransportError as exc:
-            raise ImageGenerationProviderError(
-                provider="openai_inspector", kind="transport", detail=type(exc).__name__
-            ) from exc
-        except (KeyError, IndexError, TypeError, ValueError, json.JSONDecodeError) as exc:
-            raise ImageGenerationProviderError(
-                provider="openai_inspector", kind="invalid_response", detail=type(exc).__name__
-            ) from exc
-        if not isinstance(payload, dict):
-            raise ImageGenerationProviderError(
-                provider="openai_inspector", kind="invalid_response", detail="non_object"
-            )
-        return MediaInspection(
-            passed=bool(payload.get("passed")),
-            reason=str(payload.get("reason") or "unspecified"),
-            observed_summary=str(payload.get("observed_summary") or "").strip(),
-            observed_facts=tuple(str(item) for item in payload.get("observed_facts", [])[:12]),
-            deviations=tuple(str(item) for item in payload.get("deviations", [])[:12]),
-            inspector_model=self.model,
-            rule_version=(
-                INSPECTION_VERSION_V7 if plan.version == PLAN_VERSION_V5 else INSPECTION_VERSION
-            ),
-            observed_subject_presentation=(
-                dict(payload["observed_subject_presentation"])
-                if isinstance(payload.get("observed_subject_presentation"), dict)
-                else None
-            ),
-            reference_pose_copy=_optional_bool(payload, "reference_pose_copy") is True,
-            garment_topology_ok=_optional_bool(payload, "garment_topology_ok"),
-            hand_sleeve_occlusion_ok=_optional_bool(payload, "hand_sleeve_occlusion_ok"),
-            evidence_attachment_ok=_optional_bool(payload, "evidence_attachment_ok"),
-            observed_photo_display_strategy=(
-                str(payload.get("observed_photo_display_strategy") or "").strip() or None
-            ),
-            display_strategy_broadly_matches=_optional_bool(
-                payload, "display_strategy_broadly_matches"
-            ),
-            expression_artifact_free=_optional_bool(payload, "expression_artifact_free"),
-            salient_expression_cues=tuple(
-                str(item) for item in payload.get("salient_expression_cues", [])[:12]
-            ),
-            forbidden_expression_cues=tuple(
-                str(item) for item in payload.get("forbidden_expression_cues", [])[:12]
-            ),
-            physical_salience_matches=_optional_bool(payload, "physical_salience_matches"),
-            sensual_charge_broadly_matches=_optional_bool(
-                payload, "sensual_charge_broadly_matches"
-            ),
-            coverage_mode_matches=_optional_bool(payload, "coverage_mode_matches"),
-            observed_physical_cues=tuple(
-                str(item) for item in payload.get("observed_physical_cues", [])[:12]
-            ),
-            unsupported_physical_cues=tuple(
-                str(item) for item in payload.get("unsupported_physical_cues", [])[:12]
-            ),
-            non_explicit_boundary_ok=_optional_bool(payload, "non_explicit_boundary_ok"),
-            body_framing_non_fetishizing=_optional_bool(payload, "body_framing_non_fetishizing"),
-            capture_authorship_matches=_optional_bool(payload, "capture_authorship_matches"),
-            hand_action_contract_matches=_optional_bool(payload, "hand_action_contract_matches"),
-            social_bid_broadly_legible=_optional_bool(payload, "social_bid_broadly_legible"),
-            observed_camera_geometry=(
-                dict(payload["observed_camera_geometry"])
-                if isinstance(payload.get("observed_camera_geometry"), dict)
-                else None
-            ),
-            camera_geometry_broadly_matches=_optional_bool(
-                payload, "camera_geometry_broadly_matches"
-            ),
-            observed_address_strategy=(
-                dict(payload["observed_address_strategy"])
-                if isinstance(payload.get("observed_address_strategy"), dict)
-                else None
-            ),
-            address_strategy_broadly_matches=_optional_bool(
-                payload, "address_strategy_broadly_matches"
-            ),
-            interaction_bid_legible=_optional_bool(payload, "interaction_bid_legible"),
-            capture_relationship_legible=_optional_bool(payload, "capture_relationship_legible"),
-            generic_portrait_dilution=_optional_bool(payload, "generic_portrait_dilution"),
-            photographic_authenticity_ok=_optional_bool(payload, "photographic_authenticity_ok"),
-            identity_consistency_ok=_optional_bool(payload, "identity_consistency_ok"),
-            observed_expression_family=(
-                str(payload.get("observed_expression_family") or "").strip() or None
-            ),
-            perceptual_signature=(str(payload.get("perceptual_signature") or "").strip() or None),
-            observed_facial_display_strategy=(
-                str(payload.get("observed_facial_display_strategy") or "").strip() or None
-            ),
-            facial_display_strategy_matches=_optional_bool(
-                payload, "facial_display_strategy_matches"
-            ),
-            observed_facial_actions=(
-                dict(payload["observed_facial_actions"])
-                if isinstance(payload.get("observed_facial_actions"), dict)
-                else None
-            ),
-            facial_micro_performance_matches=_optional_bool(
-                payload, "facial_micro_performance_matches"
-            ),
-            generic_smile_fallback=_optional_bool(payload, "generic_smile_fallback"),
-            reference_expression_copy_detected=_optional_bool(
-                payload, "reference_expression_copy_detected"
-            ),
-            authenticity_profile_matches=_optional_bool(payload, "authenticity_profile_matches"),
-            commercial_render_dilution=_optional_bool(payload, "commercial_render_dilution"),
-            regional_grounding_matches=_optional_bool(payload, "regional_grounding_matches"),
-            observed_authenticity=(
-                dict(payload["observed_authenticity"])
-                if isinstance(payload.get("observed_authenticity"), dict)
-                else None
-            ),
-            moment_capture_matches=_optional_bool(payload, "moment_capture_matches"),
-        )
-
-
-
-
 def compile_media_prompt(
     plan: MediaPlan,
     visual_identity_path: Path | None,
     *,
     subject_config_path: Path = DEFAULT_SUBJECT_CONFIG,
 ) -> str:
-    """Compile only frozen, selected evidence; never reopen the World snapshot."""
     if plan.version == PLAN_VERSION_V5:
         contract = plan.private_render_contract or plan.suggestive_private_contract
         if (
@@ -2419,19 +2014,7 @@ def compile_media_prompt(
         f"{embodiment}"
         f"{complete_contract}"
     )
-
-
 def _compile_krea2_private_prompt(plan: MediaPlan) -> str:
-    """Compile a short, model-native brief for the fixed Krea2 private recipe.
-
-    The generic v5 prompt is deliberately verbose because it carries an audit
-    trail for broadly capable renderers.  The reviewed Krea2 imageGen recipe
-    has a different interface: it is LoRA-bound and follows a small number of
-    high-salience photographic facts more reliably than a full serialized
-    contract.  This compiler does not reopen or relax the plan; it projects
-    the same frozen facts into that narrower interface.
-    """
-
     assert plan.camera_geometry is not None
     assert plan.media_address_strategy is not None
     flair = plan.private_flair
@@ -2487,8 +2070,6 @@ def _compile_krea2_private_prompt(plan: MediaPlan) -> str:
         )
         if line
     )
-
-
 def _compile_media_prompt_v5(
     plan: MediaPlan,
     visual_identity_path: Path | None,
@@ -2810,8 +2391,6 @@ def _compile_media_prompt_v5(
         f"People rule: {people}\nPrivacy rule: {privacy}\n"
         f"Constraints: {'; '.join(plan.constraints) or 'use selected evidence only'}."
     )
-
-
 def _freeze_proposal(
     opportunity: MediaOpportunity,
     proposal: dict[str, object],
@@ -2891,7 +2470,6 @@ def _freeze_proposal(
         return NotRenderable(opportunity.opportunity_id, "too_many_constraints")
     if proposal.get("intimate_intensity") is not None:
         return NotRenderable(opportunity.opportunity_id, "legacy_intimate_intensity_in_v4")
-
     bid_id = proposal.get("interaction_bid_id")
     if not isinstance(bid_id, str) or not bid_id:
         return NotRenderable(opportunity.opportunity_id, "missing_interaction_bid")
@@ -2913,7 +2491,6 @@ def _freeze_proposal(
     )
     if _PRIVACY_RANK[interaction_bid.minimum_privacy] > _PRIVACY_RANK[values["privacy"]]:
         return NotRenderable(opportunity.opportunity_id, "interaction_bid_privacy_conflict")
-
     reason = _validate_combination(opportunity, values, primary, pointers)
     if reason:
         return NotRenderable(opportunity.opportunity_id, reason)
@@ -2962,12 +2539,6 @@ def _freeze_proposal(
         physical_evidence_refs = {
             pointer for cue in embodied_presentation.physical_cues for pointer in cue.evidence_refs
         }
-        # Physical/wardrobe cues are deterministic consequences of the chosen
-        # candidate and the pinned event.  Add their exact leaf evidence to
-        # the frozen plan instead of rejecting an otherwise legal model
-        # choice merely because the model did not repeat derived pointers in
-        # its small evidence list.  This remains fail-closed: every pointer
-        # must be in the snapshot allow-list and resolve successfully.
         derived_evidence_refs = tuple(
             dict.fromkeys((*physical_evidence_refs, *embodied_presentation.wardrobe_evidence_refs))
         )
@@ -3101,8 +2672,6 @@ def _freeze_proposal(
     if len(_stable_json(plan.to_payload()).encode("utf-8")) > _MAX_PLAN_BYTES:
         return NotRenderable(opportunity.opportunity_id, "media_plan_too_large")
     return PlannedMedia(plan)
-
-
 def _freeze_proposal_v5(
     opportunity: MediaOpportunity,
     proposal: dict[str, object],
@@ -3116,8 +2685,6 @@ def _freeze_proposal_v5(
     interaction_config_path: Path,
     embodiment_config_path: Path,
 ) -> PlanningResult:
-    """Freeze a model-selected complete candidate without accepting free visual directions."""
-
     forbidden_free_fields = {
         "composition",
         "action",
@@ -3136,10 +2703,6 @@ def _freeze_proposal_v5(
     )
     if selected is None:
         return NotRenderable(opportunity.opportunity_id, "illegal_complete_expression_candidate")
-    # A complete candidate is the authority for the mutually dependent
-    # capture/form/intent/domain fields.  The LLM chooses the candidate and
-    # its event evidence; mismatched classification labels are bound to that
-    # candidate instead of asking the provider to redraw a legal photo.
     bound = _bind_v5_proposal_to_candidate(
         opportunity,
         proposal,
@@ -3173,11 +2736,6 @@ def _freeze_proposal_v5(
         value = proposal.get(field)
         if not isinstance(value, str) or value not in allowed:
             return NotRenderable(opportunity.opportunity_id, "invalid_classification", field)
-    # When World supplied recipient-specific proof, this action is already in
-    # the exclusive-private stream.  Keep the model responsible for choosing
-    # the visual candidate, but bind the derived lane fields to the frozen
-    # candidate instead of letting a malformed label turn the action into a
-    # dead-end ordinary recommendation.
     if _requires_exclusive_private_lane_from_opportunity(opportunity):
         normalized = _normalize_exclusive_private_proposal(
             opportunity,
@@ -3273,7 +2831,6 @@ def _freeze_proposal_v5(
             > SENSUAL_CHARGE_RANK[_expression_charge_ceiling(opportunity)]
         ):
             return NotRenderable(opportunity.opportunity_id, "expression_charge_ceiling_exceeded")
-
     legacy = dict(proposal)
     legacy.update(
         {
@@ -3462,10 +3019,6 @@ def _freeze_proposal_v5(
         except ValueError as exc:
             return NotRenderable(opportunity.opportunity_id, str(exc))
     if recommendation is not None and recommendation.lane in PRIVATE_RENDER_LANES:
-        # New high-private plans are directed performances, not ordinary
-        # selfies with a decorative sentence appended later.  Historical
-        # payloads remain replayable because this requirement applies only
-        # while freezing a newly proposed v5 plan.
         if private_flair is None or not private_flair.action_beat:
             return NotRenderable(opportunity.opportunity_id, "private_director_action_required")
         profile_error = private_facial_profile_compatibility_error(
@@ -3570,8 +3123,6 @@ def _freeze_proposal_v5(
     if error:
         return NotRenderable(opportunity.opportunity_id, error)
     return PlannedMedia(plan)
-
-
 def _v5_composition(geometry: CameraGeometry) -> str:
     if geometry.shot_distance in {"long", "wide"}:
         return "让事件环境占主要面积的宽景"
@@ -3580,12 +3131,8 @@ def _v5_composition(geometry: CameraGeometry) -> str:
     if geometry.shot_distance == "full_body":
         return "完整展示人物与环境关系的全身构图"
     return "主体与事件环境同时可辨的自然中近景"
-
-
 def _v5_action_direction(action_cue: str) -> str:
     return "自然地把{primary}带进画面"
-
-
 def _v5_sharing_motive(share_intent: str) -> str:
     return {
         "complain": "用轻松方式吐槽这个瞬间",
@@ -3594,18 +3141,12 @@ def _v5_sharing_motive(share_intent: str) -> str:
         "intimate_signal": "传递克制且非露骨的亲密信号",
         "progress_update": "说明当前进度或状态",
     }.get(share_intent, "把这个生活瞬间分享给熟悉的人")
-
-
 def _suggestive_framing_mode(geometry: CameraGeometry) -> str:
-    """Map existing camera geometry into the high-lane's small framing axis."""
-
     if geometry.shot_distance in {"intimate_close", "close"}:
         return "conversational_close"
     if geometry.shot_distance in {"full_body", "long"}:
         return "whole_person_private"
     return "contextual_body"
-
-
 def _v5_fingerprint(plan: MediaPlan) -> str:
     assert plan.media_address_strategy is not None and plan.camera_geometry is not None
     parts = [
@@ -3692,8 +3233,6 @@ def _v5_fingerprint(plan: MediaPlan) -> str:
             )
         )
     return "|".join(parts)
-
-
 def _validate_opportunity(opportunity: MediaOpportunity) -> str | None:
     if not opportunity.opportunity_id.strip():
         return "missing_opportunity_id"
@@ -3717,10 +3256,6 @@ def _validate_opportunity(opportunity: MediaOpportunity) -> str | None:
     charge_ceiling = _expression_charge_ceiling(opportunity)
     if charge_ceiling != "none" and opportunity.privacy_ceiling != "intimate":
         return "sensual_charge_ceiling_requires_intimate_privacy"
-    # Relationship/clearance policy belongs to the upstream environment.  The
-    # image machine consumes its already-selected ceiling and only validates
-    # photographic coherence. Authorization and relationship policy are
-    # upstream inputs and are deliberately absent from MediaOpportunity.
     if opportunity.delivery_mode not in DELIVERY_MODES:
         return "invalid_delivery_mode"
     if any(
@@ -3733,14 +3268,8 @@ def _validate_opportunity(opportunity: MediaOpportunity) -> str | None:
     if str(event.get("status")) not in {"committed", "settled", "completed"}:
         return "event_not_committed"
     return None
-
-
 def _expression_charge_ceiling(opportunity: MediaOpportunity) -> str:
-    """Return the v5 name while preserving the v4 input contract."""
-
     return opportunity.expression_charge_ceiling or opportunity.sensual_charge_ceiling
-
-
 def _complete_candidate_world_legal(
     candidate: dict[str, object], opportunity: MediaOpportunity
 ) -> bool:
@@ -3768,16 +3297,12 @@ def _complete_candidate_world_legal(
     if mode == "requested_helper":
         return str(_mapping(snapshot.get("location")).get("kind")) == "public"
     return True
-
-
 def _visibility_compatible_form(form: str, visibility: str) -> bool:
     if form == "body_detail" and visibility != "body_detail":
         return False
     if visibility == "body_detail" and form not in {"body_detail", "subject_closeup"}:
         return False
     return True
-
-
 def _matrix_combo_for_candidate(
     family: str,
     forms: Sequence[str],
@@ -3806,8 +3331,6 @@ def _matrix_combo_for_candidate(
             int(item[2] == preferred_intent),
         ),
     )
-
-
 def _first_pass_interaction_bids(
     candidate: Mapping[str, object],
     *,
@@ -3835,8 +3358,6 @@ def _first_pass_interaction_bids(
             continue
         bids.append(bid)
     return bids
-
-
 def _complete_candidate_is_first_pass_legal(
     candidate: Mapping[str, object],
     opportunity: MediaOpportunity,
@@ -3869,14 +3390,10 @@ def _complete_candidate_is_first_pass_legal(
     if opportunity.family == "life_share" and "intimate_signal" in intents:
         return True
     return _matrix_combo_for_candidate(opportunity.family, forms, intents) is not None
-
-
 def _private_candidate_interaction_bids(
     candidate: Mapping[str, object],
     sources: Mapping[str, Mapping[str, object]],
 ) -> list[str]:
-    """Keep only complete-candidate bids its frozen source can actually perform."""
-
     source_id = str(candidate.get("source_presentation_candidate_id") or "")
     source = sources.get(source_id)
     subject = _mapping(source.get("subject_presentation") if source else None)
@@ -3885,16 +3402,12 @@ def _private_candidate_interaction_bids(
     return [
         str(bid) for bid in candidate.get("legal_interaction_bids", []) if str(bid) in source_goals
     ]
-
-
 def _legal_media_lanes_for_candidate(
     candidate: Mapping[str, object],
     *,
     private_lane: object,
     candidate_sources: Mapping[str, Mapping[str, object]],
 ) -> list[str]:
-    """Return semantic lanes this indivisible candidate can truthfully support."""
-
     address = _mapping(candidate.get("media_address_strategy"))
     charge = str(address.get("expression_charge") or "none")
     modes = candidate.get("legal_capture_modes", [])
@@ -3917,20 +3430,13 @@ def _legal_media_lanes_for_candidate(
     ):
         lanes.append("exclusive_private")
     if _private_render_candidate_legal(candidate, candidate_sources=candidate_sources):
-        # These two lanes deliberately share every visual subsystem.  The
-        # eventual upstream approval and the frozen route decide the provider,
-        # not a separate prompt or candidate-generation branch.
         lanes.extend((SUGGESTIVE_PRIVATE_LANE, EXPLICIT_PRIVATE_LANE))
     return lanes
-
-
 def _private_render_candidate_legal(
     candidate: Mapping[str, object],
     *,
     candidate_sources: Mapping[str, Mapping[str, object]],
 ) -> bool:
-    """Pure visual/capture prefilter for either frozen high private lane."""
-
     address = _mapping(candidate.get("media_address_strategy"))
     embodiment = _mapping(candidate.get("embodied_presentation"))
     modes = candidate.get("legal_capture_modes", [])
@@ -3941,32 +3447,13 @@ def _private_render_candidate_legal(
         and address.get("address_mode") == "direct_recipient"
         and address.get("engagement_tactic") == "attraction"
         and address.get("expression_charge") in {"charged", "veiled"}
-        # atmospheric_suggestion is an attraction recipe, but the high-private
-        # freeze catalog does not include it.  Tagging it as a private lane
-        # made ranking changes surface an un-freezable first candidate.
         and address.get("attraction_mechanism") in SUGGESTIVE_MECHANISMS
         and embodiment.get("coverage_mode") in {"private_apparel", "strategic_cover"}
         and "invite_desire" in _private_candidate_interaction_bids(candidate, candidate_sources)
     )
-
-
 def _requires_exclusive_private_lane(opportunity: MediaOpportunity, private_lane: object) -> bool:
-    """Whether World has supplied proof that this is a private-media action.
-
-    This is intentionally narrower than an intimate privacy ceiling.  A
-    ceiling merely permits an alluring image; a validated private-expression
-    basis means the current action itself is recipient-exclusive.
-    """
-
-    # A v5 planner may still select the ordinary exclusive-private lane when
-    # World provides its legacy evidence basis.  It is no longer forced into
-    # that lane: the same event can truthfully choose either high private
-    # route through its complete candidate, and the upstream layer owns that
-    # policy decision.
     del opportunity, private_lane
     return False
-
-
 def _bind_v5_proposal_to_candidate(
     opportunity: MediaOpportunity,
     proposal: Mapping[str, object],
@@ -3975,13 +3462,6 @@ def _bind_v5_proposal_to_candidate(
     bid_catalog: Mapping[str, Mapping[str, object]],
     candidate_sources: Mapping[str, Mapping[str, object]] | None = None,
 ) -> dict[str, object] | None:
-    """Bind planner labels onto one disclosed complete candidate.
-
-    The model still chooses the candidate and evidence pointers.  Domain,
-    form, intent, capture, visibility, route, and bid are hard-boundary
-    fields of that candidate, not a second creative menu.
-    """
-
     bound = _normalize_candidate_bound_labels(proposal, selected)
     forms = [str(item) for item in selected.get("legal_visual_forms") or [] if isinstance(item, str)]
     visibilities = [
@@ -4055,20 +3535,9 @@ def _bind_v5_proposal_to_candidate(
         bound["recipient_access"] = "ambient"
         bound["attraction_expression"] = "none"
     return bound
-
-
 def _normalize_candidate_bound_labels(
     proposal: Mapping[str, object], selected: Mapping[str, object]
 ) -> dict[str, object]:
-    """Repair only labels whose legal values were frozen by a chosen candidate.
-
-    Complete candidates deliberately expose a small set of legal combinations.
-    A provider may return an otherwise valid JSON object while echoing a menu
-    entry from another candidate.  The candidate itself remains authoritative;
-    this function never changes its ID, evidence pointers, lane recommendation,
-    or any free-form private flair.
-    """
-
     normalized = dict(proposal)
     preferences = {
         "share_intent": ("intimate_signal",),
@@ -4093,8 +3562,6 @@ def _normalize_candidate_bound_labels(
                 (item for item in preferences.get(proposal_field, ()) if item in legal), legal[0]
             )
     return normalized
-
-
 def _requires_exclusive_private_lane_from_opportunity(opportunity: MediaOpportunity) -> bool:
     decision = MediaEligibilityRouter().classify(
         family=opportunity.family,
@@ -4107,8 +3574,6 @@ def _requires_exclusive_private_lane_from_opportunity(opportunity: MediaOpportun
         ),
     )
     return _requires_exclusive_private_lane(opportunity, decision)
-
-
 def _normalize_exclusive_private_proposal(
     opportunity: MediaOpportunity,
     proposal: Mapping[str, object],
@@ -4116,15 +3581,6 @@ def _normalize_exclusive_private_proposal(
     selected: Mapping[str, object],
     presentation_candidates: Sequence[Mapping[str, object]],
 ) -> dict[str, object] | None:
-    """Bind a proven private action to its legal candidate contract.
-
-    The bounded model still selects the candidate and its content evidence.
-    These fields are not creative choices once the candidate is selected: an
-    exclusive route has exactly one lawful semantic envelope.  Normalizing
-    them prevents harmless model label drift from repeatedly rejecting an
-    otherwise valid automatic action.
-    """
-
     if "exclusive_private" not in selected.get("legal_media_lanes", []):
         return None
     try:
@@ -4188,19 +3644,14 @@ def _normalize_exclusive_private_proposal(
             refs.append(basis.evidence_refs[0])
             normalized["supporting_evidence_refs"] = refs
     return normalized
-
-
 def _balanced_media_lane_candidates(
     candidates: Sequence[dict[str, object]],
     *,
     private_lane: object,
 ) -> tuple[dict[str, object], ...]:
-    """Keep a small, deterministic candidate set without starving a legal lane."""
-
     limit = 24
     selected: list[dict[str, object]] = []
     seen: set[str] = set()
-
     def take(candidate: dict[str, object]) -> bool:
         if len(selected) >= limit:
             return False
@@ -4210,7 +3661,6 @@ def _balanced_media_lane_candidates(
         selected.append(candidate)
         seen.add(candidate_id)
         return True
-
     if bool(getattr(private_lane, "allowed", False)):
         for lane in (
             "ordinary_life",
@@ -4258,8 +3708,6 @@ def _balanced_media_lane_candidates(
             if len(selected) >= limit:
                 break
     return tuple(selected[:limit])
-
-
 def _embodiment_bid_error(
     embodiment: EmbodiedPresentation,
     bid: MediaInteractionBid,
@@ -4281,8 +3729,6 @@ def _embodiment_bid_error(
     }:
         return "embodiment_interaction_bid_conflict"
     return None
-
-
 def _validate_combination(
     opportunity: MediaOpportunity,
     values: dict[str, str],
@@ -4378,8 +3824,6 @@ def _validate_combination(
     if values["content_domain"] == "other_grounded" and values["share_intent"] == "intimate_signal":
         return "other_grounded_cannot_be_intimate"
     return None
-
-
 def _validate_frozen_plan(plan: MediaPlan) -> str | None:
     if plan.version not in SUPPORTED_PLAN_VERSIONS:
         return "unsupported_version"
@@ -4630,8 +4074,6 @@ def _validate_frozen_plan(plan: MediaPlan) -> str | None:
                 if bid_error:
                     return bid_error
     return None
-
-
 def _validate_frozen_plan_v5(plan: MediaPlan) -> str | None:
     enums = (
         (plan.family, FAMILIES),
@@ -4700,9 +4142,6 @@ def _validate_frozen_plan_v5(plan: MediaPlan) -> str | None:
         > SENSUAL_CHARGE_RANK[plan.expression_charge_ceiling]
     ):
         return "expression_charge_ceiling_exceeded"
-    # Relationship policy is intentionally not re-evaluated during replay.
-    # The frozen upstream opportunity selected the charge ceiling; this layer
-    # only keeps the candidate, capture and renderer contracts coherent.
     if address.expression_charge == "none":
         if plan.share_intent == "intimate_signal" or plan.privacy == "intimate":
             return "expression_charge_intent_conflict"
@@ -4789,8 +4228,6 @@ def _validate_frozen_plan_v5(plan: MediaPlan) -> str | None:
             *PRIVATE_RENDER_LANES,
         } or (plan.suggestive_private_contract is not None)
     else:
-        # Pre-extension v5 payloads retain the original implication that every
-        # charged character image is private expression.
         private_expression = plan.family == "character_media" and (
             plan.privacy == "intimate" or address.expression_charge != "none"
         )
@@ -4894,8 +4331,6 @@ def _validate_frozen_plan_v5(plan: MediaPlan) -> str | None:
             return "unselected_regional_grounding"
     if plan.diversity_fingerprint != _v5_fingerprint(plan):
         return "invalid_fingerprint"
-
-    # Reuse the complete v4 evidence, matrix, capture and presentation validator.
     legacy_parts = [
         plan.family,
         plan.content_domain,
@@ -5010,8 +4445,6 @@ def _validate_frozen_plan_v5(plan: MediaPlan) -> str | None:
     )
     legacy_error = _validate_frozen_plan(legacy)
     return legacy_error
-
-
 def _planning_messages(
     opportunity: MediaOpportunity,
     recent: tuple[str, ...],
@@ -5072,8 +4505,6 @@ def _planning_messages(
             ),
         },
     ]
-
-
 def _planning_messages_v5(
     opportunity: MediaOpportunity,
     recent: tuple[str, ...],
@@ -5236,10 +4667,6 @@ def _planning_messages_v5(
             ),
         },
     ]
-
-
-
-
 _PRIVATE_LOCATION_MARKERS = frozenset(
     {
         "private",
@@ -5253,17 +4680,7 @@ _PRIVATE_LOCATION_MARKERS = frozenset(
         "private_studio",
     }
 )
-
-
 def _private_context_evidence_ref(opportunity: MediaOpportunity) -> str | None:
-    """Find an explicit, selectable private-location fact for a high lane.
-
-    Recipient clearance proves *why* a private image may be made; it does not
-    prove a public cafe, storefront, or transit setting is the scene.  High
-    private rendering therefore carries one exact location fact through the
-    frozen plan.  This is evidence selection, not a location inference.
-    """
-
     allowed = set(_allowed_evidence_pointers(opportunity))
     preferred = (
         "/location/privacy",
@@ -5282,17 +4699,7 @@ def _private_context_evidence_ref(opportunity: MediaOpportunity) -> str | None:
         if isinstance(value, str) and value.strip().lower() in _PRIVATE_LOCATION_MARKERS:
             return pointer
     return None
-
-
 def _declared_display_evidence_ref(opportunity: MediaOpportunity) -> str | None:
-    """Return the host-derived declared-display parent pointer when present.
-
-    The planning model sees leaf pointers such as ``.../media_intent``.  Freeze
-    validation needs the parent object.  Injecting that container is not a
-    semantic choice: she already authored the declaration; the host only
-    carries the already-frozen World fact into the plan.
-    """
-
     try:
         value = _resolve_pointer(opportunity.event_snapshot, DECLARED_DISPLAY_EVIDENCE_REF)
     except (KeyError, TypeError, ValueError, IndexError):
@@ -5300,17 +4707,9 @@ def _declared_display_evidence_ref(opportunity: MediaOpportunity) -> str | None:
     if isinstance(value, Mapping) and value:
         return DECLARED_DISPLAY_EVIDENCE_REF
     return None
-
-
 def _ensure_host_derived_supporting_ref(
     refs: list[str], pointer: str, *, primary: str
 ) -> list[str]:
-    """Guarantee a host-derived evidence pointer is in the frozen supporting set.
-
-    This does not choose a pose or intensity.  It only keeps an already-frozen
-    World fact on the plan when the model omitted a container pointer.
-    """
-
     if pointer == primary or pointer in refs:
         return list(refs)
     if len(refs) < 8:
@@ -5318,23 +4717,11 @@ def _ensure_host_derived_supporting_ref(
     if not refs:
         return [pointer]
     return [*refs[:-1], pointer]
-
-
 def _allowed_evidence_pointers(opportunity: MediaOpportunity) -> tuple[str, ...]:
-    """Return the exact evidence vocabulary exposed to a planning model.
-
-    Legacy opportunities have no provenance index, so preserve their current
-    bounded traversal.  World v2's image-event-snapshot bridge supplies an
-    explicit leaf-only allow-list; in that lane containers and the
-    ``/evidence_index`` metadata must never be selectable as evidence, except
-    the host-derived ``declared_display`` parent object required by freeze.
-    """
-
     if opportunity.allowed_evidence_refs:
         pointers = set(opportunity.allowed_evidence_refs)
     else:
         pointers: set[str] = set()
-
         def visit(value: object, pointer: str = "") -> None:
             if len(pointers) >= 96:
                 return
@@ -5346,15 +4733,11 @@ def _allowed_evidence_pointers(opportunity: MediaOpportunity) -> tuple[str, ...]
             elif isinstance(value, list):
                 for index, nested in enumerate(value):
                     visit(nested, pointer + "/" + str(index))
-
         visit(opportunity.event_snapshot)
-
     display_ref = _declared_display_evidence_ref(opportunity)
     if display_ref is not None:
         pointers.add(display_ref)
     return tuple(sorted(pointers))
-
-
 def _interaction_bid_values(
     opportunity: MediaOpportunity,
     *,
@@ -5388,8 +4771,6 @@ def _interaction_bid_values(
             raise ValueError(f"invalid interaction bid: {bid_id}")
         available[bid_id] = raw
     return available
-
-
 def _planner_interaction_bids(
     opportunity: MediaOpportunity,
     *,
@@ -5406,215 +4787,9 @@ def _planner_interaction_bids(
         }
         for bid_id, raw in sorted(values.items())
     )
-
-
-def _inspection_prompt(plan: MediaPlan) -> str:
-    if plan.version == PLAN_VERSION_V5:
-        boundary = (
-            "non-explicit boundary violations"
-            if _non_explicit_boundary_required(plan)
-            else "violations of the frozen upstream private-render boundary"
-        )
-        return (
-            "Inspect this fictional personal-media image against MediaPlan v5. Return JSON only with "
-            "passed, reason, observed_summary, observed_facts, deviations, observed_camera_geometry, "
-            "camera_geometry_broadly_matches, observed_address_strategy, "
-            "address_strategy_broadly_matches, interaction_bid_legible, "
-            "capture_relationship_legible, generic_portrait_dilution, "
-            "photographic_authenticity_ok, identity_consistency_ok, observed_expression_family, and "
-            "perceptual_signature. For plans carrying the newer facial/authenticity contracts, also return "
-            "observed_facial_display_strategy, facial_display_strategy_matches, observed_facial_actions "
-            "(brow, eye_aperture, gaze, nose_cheek, mouth, asymmetry, temporal_phase), "
-            "facial_micro_performance_matches, generic_smile_fallback, "
-            "reference_expression_copy_detected, authenticity_profile_matches, "
-            "commercial_render_dilution, regional_grounding_matches, and observed_authenticity. "
-            "For a frozen Moment Capture contract, also return moment_capture_matches. "
-            "Also return every v6 quality, subject, social, embodied and capture "
-            "field applicable to the frozen plan. Reject a third-party image that reads as paparazzi or "
-            "an authorless AI editorial; a front-camera image lacking a credible visible self-authorship "
-            "relationship (operator hand/forearm operating the phone or a partial device) or that contradicts its frozen distance, "
-            "occupancy or device physics; a mirror image lacking the character visibly holding the reflected "
-            "phone with a physically consistent hand, reflection and camera angle; invite_desire diluted into a polite generic portrait; camera, "
-            "hands, action or authorship conflicts; copied reference head tilt/smile/hair/framing; identity "
-            f"drift; structural defects; invented private facts; {boundary}; a frozen "
-            "wardrobe/coverage contradiction (including changing a supported outfit color/type into unrelated "
-            "sportswear or adding a concealing layer not supported by the plan); a frozen "
-            "social performance collapsed into the same polite small smile; a reference image's exact face "
-            "performance copied into the output; ordinary personal media inflated into a commercial render; "
-            "or regional visual claims unsupported by selected evidence; prominent watermark, logo, or "
-            "unrequested legible/nonsensical text. Incidental small unreadable writing on a selected physical "
-            "object is not itself a failure unless the planned meaning depends on reading it. When an identity reference is supplied, "
-            "identity_consistency_ok is true only when the generated face is unequivocally the same fictional "
-            "person, not merely a similarly styled or demographically similar face: compare the facial silhouette "
-            "and cheek/jaw width, eye shape and spacing, nose and mouth proportions, and any stable beauty mark. "
-            "If the output has a narrower V-shaped face, changed eye proportions, missing/relocated stable mark, "
-            "or you cannot make a confident same-person judgment, set identity_consistency_ok=false and reject. "
-            "Treat the frozen facial contract as "
-            "one coherent visible still-frame beat, never as a diagnosis or a requirement to show multiple times. "
-            "For media_lane=alluring_life, reject a result whose feminine or hormonal expression has diluted "
-            "into neutral daily documentation. For media_lane=exclusive_private, reject a result that could "
-            "plausibly read as a broad ordinary share rather than a self-authored, recipient-directed private "
-            "display; the result must retain its frozen private-render boundary. "
-            f"perceptual_signature must use exactly this ordered schema: {PERCEPTUAL_SIGNATURE_VERSION}|"
-            "engagement_tactic|attraction_mechanism|shot_distance|camera_height|view_axis|"
-            "camera_face_distance|face_radial_position|subject_occupancy|subject_placement|orientation|"
-            "display_family|gaze_sequence|nose_cheek_action|mouth_action|performance_authorship|"
-            "temporal_phase|expression_beat|pose|embodied_strategy|aesthetic_intent|scene_orderliness|"
-            "capture_imperfection|visual_form|identity_references. Describe observed values, not merely "
-            "copying the planned values. Frozen inspection contract: "
-            f"{_stable_json(_inspection_contract_payload(plan))}"
-        )
-    subject_fields = (
-        " Also return observed_subject_presentation as an object with visible hair_arrangement, "
-        "head_yaw, head_pitch, head_roll, gaze_target, expression, shoulder_orientation, posture, "
-        "gesture and photo_awareness; return reference_pose_copy as a boolean. Reject when the output "
-        "visibly contradicts the frozen subject presentation or copies the identity reference's pose, "
-        "gaze, expression, hairstyle, gesture and framing instead of following the plan. "
-        f"Planned subject presentation: {_stable_json(plan.subject_presentation.to_payload())}."
-        if plan.subject_presentation
-        else ""
-    )
-    quality_fields = (
-        " Return garment_topology_ok, hand_sleeve_occlusion_ok, and evidence_attachment_ok as "
-        "booleans. Reject fused or impossible cuffs/sleeves/wrists, hands hidden by implausible "
-        "garment topology, or selected evidence that floats, merges, or attaches to the wrong "
-        "surface. Use true when a check is visibly sound or genuinely not applicable."
-    )
-    social_fields = (
-        " Return observed_photo_display_strategy (short string), "
-        "display_strategy_broadly_matches (boolean), expression_artifact_free (boolean), "
-        "salient_expression_cues (string array), and forbidden_expression_cues (string array). "
-        "Judge the broad social meaning and salient cues, not exact facial-muscle geometry. Reject a "
-        "reversed meaning, malformed expression, or a planned forbidden cue; minor auxiliary cue "
-        "differences should be deviations rather than rejection."
-        if plan.subject_presentation and plan.subject_presentation.display_strategy
-        else ""
-    )
-    capture_contract_fields = (
-        " Also return capture_authorship_matches, hand_action_contract_matches, and "
-        "social_bid_broadly_legible as booleans. Compare the camera operator, visible device hand, "
-        "required free hands, complete action variant, display strategy, and interaction bid as one "
-        "contract."
-        if plan.embodied_presentation
-        and plan.embodied_presentation.version == EMBODIED_PRESENTATION_V2
-        else ""
-    )
-    embodiment_fields = (
-        " Return physical_salience_matches, sensual_charge_broadly_matches, coverage_mode_matches, "
-        "non_explicit_boundary_ok, and body_framing_non_fetishizing as booleans; also return "
-        f"observed_physical_cues and unsupported_physical_cues as string arrays.{capture_contract_fields} "
-        "Reject missing planned "
-        "bodily salience, ordinary-portrait dilution of charged/veiled intent, unsupported sweat/wet hair/"
-        "wardrobe, more exposure than planned, transparent coverage, key-area visibility, sexual acts, "
-        "fetishized isolated body-part framing, or impossible straps/sleeves/towels/sheets/mirror anatomy. "
-        f"Planned embodied presentation: {_stable_json(plan.embodied_presentation.to_payload())}."
-        if plan.embodied_presentation
-        else ""
-    )
-    return (
-        "Inspect this fictional personal-media image. Return JSON only with passed (boolean), reason "
-        "(string), observed_summary (one factual Chinese sentence), observed_facts (string array), "
-        "and deviations (string array). Reject malformed face/hands/body, unwanted text/watermark, "
-        "identity mismatch when a reference is supplied, privacy escalation, or a visible contradiction "
-        "of capture source, character visibility, people visibility, composition, action, or selected "
-        "evidence. For media_lane=suggestive_private, require an adult-fictional, self-authored, "
-        "recipient-exclusive suggestive expression that remains within the frozen coverage contract; reject "
-        "a neutral daily selfie, unsupported wardrobe/body state, explicit sexual activity, visible key areas, "
-        "transparent coverage, coercive framing, or isolated fetishized body-part focus. "
-        f"{subject_fields}{quality_fields}{social_fields}{embodiment_fields} Frozen plan: "
-        f"{_stable_json(plan.to_payload())[:5000]}"
-    )
-
-
-def _inspection_contract_payload(plan: MediaPlan) -> dict[str, object]:
-    """Keep every visual contract while bounding large event evidence values.
-
-    Inspection must not depend on field order or an arbitrary string slice: v5 plans can
-    legitimately grow beyond the old prompt cutoff, which used to remove the facial and
-    authenticity contracts near the end of the serialized payload.
-    """
-
-    payload: dict[str, object] = {
-        "version": plan.version,
-        "plan_id": plan.plan_id,
-        "event_id": plan.event_id,
-        "family": plan.family,
-        "classification": {
-            "content_domain": plan.content_domain,
-            "visual_form": plan.visual_form,
-            "share_intent": plan.share_intent,
-            "capture_mode": plan.capture_mode,
-            "character_visibility": plan.character_visibility,
-            "other_people_visibility": plan.other_people_visibility,
-            "polish": plan.polish,
-            "tone": plan.tone,
-            "privacy": plan.privacy,
-        },
-        "selected_evidence": {
-            pointer: _compact_value(value) for pointer, value in plan.evidence_values.items()
-        },
-        "action": {
-            "template_id": plan.action_template_id,
-            "cue": plan.action_cue,
-        },
-        "constraints": list(plan.constraints),
-        "media_lane": (
-            {
-                "lane": plan.media_lane.lane,
-                "recipient_access": plan.media_lane.recipient_access,
-                "attraction_expression": plan.media_lane.attraction_expression,
-            }
-            if plan.media_lane
-            else None
-        ),
-        "interaction_bid": (plan.interaction_bid.to_payload() if plan.interaction_bid else None),
-        "media_address_strategy": (
-            plan.media_address_strategy.to_payload() if plan.media_address_strategy else None
-        ),
-        "camera_geometry": (plan.camera_geometry.to_payload() if plan.camera_geometry else None),
-        "photographic_authenticity": (
-            plan.photographic_authenticity.to_payload() if plan.photographic_authenticity else None
-        ),
-        "moment_capture": (plan.moment_capture.to_payload() if plan.moment_capture else None),
-        "identity_reference_selection": (
-            plan.identity_reference_selection.to_payload()
-            if plan.identity_reference_selection
-            else None
-        ),
-        "subject_presentation": (
-            plan.subject_presentation.to_payload() if plan.subject_presentation else None
-        ),
-        "embodied_presentation": (
-            plan.embodied_presentation.to_payload() if plan.embodied_presentation else None
-        ),
-        "private_expression_basis": (
-            plan.private_expression_basis.to_payload() if plan.private_expression_basis else None
-        ),
-        "private_render_contract": (
-            plan.private_render_contract.to_payload() if plan.private_render_contract else None
-        ),
-        "suggestive_private_contract": (
-            plan.suggestive_private_contract.to_payload()
-            if plan.suggestive_private_contract
-            else None
-        ),
-    }
-    return payload
-
-
 def _non_explicit_boundary_required(plan: MediaPlan) -> bool:
-    """Whether inspection must apply the ordinary non-explicit boundary.
-
-    A generic high-private contract does not make this subsystem the policy
-    authority.  Its route/tier was already frozen upstream, so inspection
-    checks visual contract, identity and anatomy without silently rewriting
-    the selected route into the older non-explicit one.
-    """
-
     contract = plan.private_render_contract
     return contract is None or contract.visibility_tier == "non_explicit"
-
-
 def _repair_prompt(prompt: str, inspection: MediaInspection) -> str:
     if inspection.rule_version == INSPECTION_VERSION_V7:
         identity_repair = (
@@ -5646,16 +4821,10 @@ def _repair_prompt(prompt: str, inspection: MediaInspection) -> str:
         "performance and embodied presentation; do not select a new photo concept, expression strategy, "
         "sensual-charge level, clothing fact, or body strategy."
     )
-
-
 def _provider_failure_reason(error: ImageGenerationProviderError) -> str:
-    """Stable failure code suitable for an External Result payload."""
-
     suffix = f":http_{error.status_code}" if error.status_code is not None else ""
     prefix = "inspection_provider" if error.provider == "openai_inspector" else "image_provider"
     return f"{prefix}_{error.kind}{suffix}"
-
-
 def _enforce_inspection_contract(
     inspection: MediaInspection,
     *,
@@ -5922,16 +5091,12 @@ def _enforce_inspection_contract(
             deviations=(*inspection.deviations, missing.replace("_", " ")),
         )
     return inspection
-
-
 def _history_fingerprint(item: str | MediaPlan | dict[str, object]) -> str:
     if isinstance(item, str):
         return item
     if isinstance(item, MediaPlan):
         return item.diversity_fingerprint
     return str(item.get("diversity_fingerprint") or "")
-
-
 def _history_subject_signature(item: str | MediaPlan | dict[str, object]) -> str:
     if isinstance(item, str):
         return ""
@@ -5939,8 +5104,6 @@ def _history_subject_signature(item: str | MediaPlan | dict[str, object]) -> str
         return item.subject_presentation.subject_signature if item.subject_presentation else ""
     subject = item.get("subject_presentation")
     return str(subject.get("subject_signature") or "") if isinstance(subject, dict) else ""
-
-
 def _history_embodiment_signature(item: str | MediaPlan | dict[str, object]) -> str:
     if isinstance(item, str):
         return ""
@@ -5972,21 +5135,9 @@ def _history_embodiment_signature(item: str | MediaPlan | dict[str, object]) -> 
             "action_variant_id",
         )
     )
-
-
 _LEGACY_PERCEPTUAL_SIGNATURE_VERSION = "media-perceptual-v2"
 _LEGACY_PERCEPTUAL_SIGNATURE_PARTS = 24
-
-
 def _upcast_perceptual_signature(signature: str) -> str:
-    """Align an observed v2 signature with v3 before positional comparison.
-
-    v3 inserted ``expression_beat`` before the pose axis.  Returning a v2
-    value unchanged would make every later comparison interpret pose as an
-    expression beat, and so on.  The historic observation has no beat data,
-    therefore it gets one explicit legacy sentinel rather than invented data.
-    """
-
     parts = signature.split("|")
     if (
         len(parts) == _LEGACY_PERCEPTUAL_SIGNATURE_PARTS
@@ -6001,8 +5152,6 @@ def _upcast_perceptual_signature(signature: str) -> str:
             )
         )
     return signature
-
-
 def _history_perceptual_signature(item: str | MediaPlan | dict[str, object]) -> str:
     if isinstance(item, dict):
         inspection = item.get("inspection")
@@ -6108,8 +5257,6 @@ def _history_perceptual_signature(item: str | MediaPlan | dict[str, object]) -> 
         visual_form=item.visual_form,
         identity_references=refs,
     )
-
-
 def _planner_character_candidates(
     opportunity: MediaOpportunity,
     *,
@@ -6119,7 +5266,6 @@ def _planner_character_candidates(
     embodiment_config_path: Path,
     limit: int = 8,
 ) -> tuple[dict[str, object], ...]:
-    """Compose complete legal subject/body candidates before the LLM chooses one."""
     if opportunity.family != "character_media":
         return ()
     subjects = _planner_subject_candidates(
@@ -6191,17 +5337,12 @@ def _planner_character_candidates(
                     },
                 }
             )
-
     def stable_key(item: dict[str, object]) -> tuple[str, str]:
         candidate_id = str(item["presentation_candidate_id"])
         return (
             sha256(f"{opportunity.opportunity_id}:{candidate_id}".encode()).hexdigest(),
             candidate_id,
         )
-
-    # A pure random top-eight can accidentally erase a capture source or body-detail
-    # option. Greedily cover the legal capture/visibility surface, with stable seeded
-    # tie-breaking, then spend remaining slots on variety.
     universe: set[tuple[str, str, str]] = set().union(
         *(_candidate_coverage_axes(item) for item in combined)
     )
@@ -6322,8 +5463,6 @@ def _planner_character_candidates(
             break
         selected.append(item)
     return tuple(selected)
-
-
 def _camera_authorship(capture_mode: str) -> str:
     return {
         "character_front_camera": "character_holds_capture_device",
@@ -6335,11 +5474,7 @@ def _camera_authorship(capture_mode: str) -> str:
         "external_sender": "external_sender_operates_camera",
         "existing_artifact": "frozen_existing_artifact",
     }.get(capture_mode, "unknown")
-
-
 def _candidate_capture_goal_axes(candidate: dict[str, object]) -> set[tuple[str, str]]:
-    """Cover capture-mode × communicative-goal pairs, not just visibility × goal."""
-
     subject = candidate.get("subject_presentation")
     display = subject.get("display_strategy") if isinstance(subject, dict) else None
     goals = display.get("communicative_goals", []) if isinstance(display, dict) else []
@@ -6348,8 +5483,6 @@ def _candidate_capture_goal_axes(candidate: dict[str, object]) -> set[tuple[str,
         for mode in candidate.get("legal_capture_modes", [])
         for goal in goals
     }
-
-
 def _candidate_coverage_axes(candidate: dict[str, object]) -> set[tuple[str, str, str]]:
     intents = {str(item) for item in candidate.get("legal_share_intents", [])}
     visibility = str(candidate.get("character_visibility") or "")
@@ -6360,10 +5493,7 @@ def _candidate_coverage_axes(candidate: dict[str, object]) -> set[tuple[str, str
         if visibility == canonical_visibility:
             axes.update(("capture_mode", mode, intent) for intent in intents)
     return axes
-
-
 def _candidate_social_affinity(opportunity: MediaOpportunity, candidate: dict[str, object]) -> int:
-    """Softly preserve event-relevant social purposes without making them rules."""
     subject = candidate.get("subject_presentation")
     if not isinstance(subject, dict):
         return 0
@@ -6389,8 +5519,6 @@ def _candidate_social_affinity(opportunity: MediaOpportunity, candidate: dict[st
     if isinstance(snapshot.get("participants"), list) and snapshot.get("participants"):
         score += 1 * bool(goals & {"share_presence", "invite_playful_exchange"})
     return score
-
-
 def _planner_subject_candidates(
     opportunity: MediaOpportunity,
     *,
@@ -6411,8 +5539,6 @@ def _planner_subject_candidates(
                 **_subject_context_kwargs(opportunity),
                 config_path=config_path,
             ):
-                # The diversity signature intentionally omits hand/occlusion bookkeeping,
-                # but capture legality cannot. Merge only byte-identical presentations.
                 key = (_stable_json(candidate.presentation.to_payload()), visibility)
                 if key not in combined:
                     payload = candidate.planner_payload()
@@ -6423,8 +5549,6 @@ def _planner_subject_candidates(
                 if isinstance(modes, list) and capture_mode not in modes:
                     modes.append(capture_mode)
     return tuple(combined[key] for key in sorted(combined))
-
-
 def _subject_context_kwargs(
     opportunity: MediaOpportunity,
     *,
@@ -6437,8 +5561,6 @@ def _subject_context_kwargs(
         "public_affect": audience.public_affect if audience else None,
         "display_bounds": audience.display_bounds if audience else (),
     }
-
-
 def _resolve_pointer(document: object, pointer: str) -> object:
     if pointer == "":
         return document
@@ -6454,20 +5576,11 @@ def _resolve_pointer(document: object, pointer: str) -> object:
         else:
             raise TypeError("cannot traverse scalar")
     return current
-
-
 def _unselected_fact_mentioned(
     snapshot: dict[str, object],
     selected_pointers: Sequence[str],
     directions: Sequence[str],
 ) -> str | None:
-    """Reject directions that smuggle another known snapshot fact into the plan.
-
-    Novel prose cannot be proven true by string matching, so the model contract
-    also forbids factual nouns outside selected evidence.  This deterministic
-    check closes the common failure mode where the model notices a real but
-    unselected place, participant, object, or body fact elsewhere in the input.
-    """
     canonical_camera = set(_DEFAULT_CAMERA_DIRECTION.values())
     free_directions = [text for text in directions if text not in canonical_camera]
     joined = "\n".join(free_directions)
@@ -6497,8 +5610,6 @@ def _unselected_fact_mentioned(
         if len(candidate) >= 2 and candidate in joined:
             return pointer
     return None
-
-
 def _scalar_leaves(value: object, pointer: str = "") -> Iterable[tuple[str, object]]:
     if isinstance(value, dict):
         for key, item in value.items():
@@ -6510,8 +5621,6 @@ def _scalar_leaves(value: object, pointer: str = "") -> Iterable[tuple[str, obje
             yield from _scalar_leaves(item, f"{pointer}/{index}")
         return
     yield pointer, value
-
-
 def _selected_existing_path(snapshot: dict[str, object], evidence: dict[str, object]) -> str | None:
     known = tuple(
         str(item.get("path"))
@@ -6522,13 +5631,9 @@ def _selected_existing_path(snapshot: dict[str, object], evidence: dict[str, obj
         if isinstance(value, str) and value in known:
             return value
     return next(iter(known), None)
-
-
 def _existing_media(snapshot: dict[str, object]) -> list[dict[str, object]]:
     value = snapshot.get("existing_media")
     return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
-
-
 def _accessible_existing_media(snapshot: dict[str, object]) -> list[dict[str, object]]:
     return [
         item
@@ -6536,8 +5641,6 @@ def _accessible_existing_media(snapshot: dict[str, object]) -> list[dict[str, ob
         if item.get("accessible") is True
         or (isinstance(item.get("path"), str) and Path(str(item["path"])).is_file())
     ]
-
-
 def _known_companions(snapshot: dict[str, object]) -> list[dict[str, object]]:
     value = snapshot.get("participants")
     if not isinstance(value, list):
@@ -6548,24 +5651,14 @@ def _known_companions(snapshot: dict[str, object]) -> list[dict[str, object]]:
         if isinstance(item, dict)
         and str(item.get("role")) in {"known_companion", "friend", "family"}
     ]
-
-
 def _has_external_sender(snapshot: dict[str, object]) -> bool:
     source = _mapping(snapshot.get("source"))
     person = str(source.get("person") or source.get("sender") or "")
     return bool(person and person not in {"character", "self"})
-
-
 def _has_identity_reference(snapshot: dict[str, object]) -> bool:
     return any(item.get("identity_reference") for item in _known_companions(snapshot))
-
-
 def _mapping(value: object) -> dict[str, object]:
     return value if isinstance(value, dict) else {}
-
-
-
-
 def _compact_value(value: object) -> str:
     if isinstance(value, str):
         stripped = value.strip()
@@ -6586,16 +5679,10 @@ def _compact_value(value: object) -> str:
                     return merged[:500]
         return value[:500]
     return _stable_json(value)[:500]
-
-
 def _stable_json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
 def _env_flag(name: str) -> bool:
     return os.getenv(name, "").strip().lower() in {"1", "true", "yes", "on"}
-
-
 def _matrix_guidance() -> str:
     lines = ["Legal combinations (domain: forms; intents):"]
     for family, matrix in (("life_share", _LIFE_MATRIX), ("character_media", _CHARACTER_MATRIX)):
@@ -6603,8 +5690,6 @@ def _matrix_guidance() -> str:
         for domain, (forms, intents) in matrix.items():
             lines.append(f"- {domain}: {','.join(sorted(forms))}; {','.join(sorted(intents))}")
     return "\n".join(lines)
-
-
 def _direction_guidance() -> str:
     return (
         "Choose the four direction strings verbatim from these catalogs. "
@@ -6616,8 +5701,6 @@ def _direction_guidance() -> str:
         f"constraints may contain only={sorted(_MODEL_CONSTRAINTS)}. Capture-source invariants such "
         "as no selfie arm are added by the compiler; never return them yourself."
     )
-
-
 def _validate_direction_catalog(
     proposal: dict[str, object], values: dict[str, str], *, check_constraints: bool = True
 ) -> str | None:
@@ -6648,29 +5731,11 @@ def _validate_direction_catalog(
         ):
             return "unsupported_model_constraint"
     return None
-
-
 def _safe_filename(value: str) -> str:
     safe = "".join(
         character if character.isalnum() or character in "-_" else "-" for character in value
     )
     return safe[:120] or "media"
-
-
-def _image_content(path: Path, _label: str) -> dict[str, object]:
-    mime = mimetypes.guess_type(path.name)[0] or "image/png"
-    encoded = base64.b64encode(path.read_bytes()).decode("ascii")
-    return {
-        "type": "image_url",
-        "image_url": {"url": f"data:{mime};base64,{encoded}", "detail": "high"},
-    }
-
-
-def _optional_bool(value: dict[str, object], key: str) -> bool | None:
-    item = value.get(key)
-    return item if isinstance(item, bool) else None
-
-
 __all__ = [
     "MediaInspection",
     "MediaInspector",
@@ -6681,7 +5746,6 @@ __all__ = [
     "MediaRenderFailure",
     "MediaRenderer",
     "NotRenderable",
-    "OpenAIMediaInspector",
     "PrivatePromptAuthor",
     "PlannedMedia",
     "RenderedMedia",

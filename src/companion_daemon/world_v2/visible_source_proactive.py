@@ -1,16 +1,8 @@
-"""Explicit proactive original-capability and completed-output bindings.
-
-These versioned carriers extend the whole-visible gate to one named purpose.
-They grant no authority to other StructuredRole purposes or historical turns.
-"""
-
 from __future__ import annotations
-
 import base64
 import binascii
 import json
 import zlib
-
 from .deliberation import (
     MAX_COMPLETED_INBOUND_OUTPUT_BYTES,
     MAX_MODEL_OUTPUT_BYTES,
@@ -18,7 +10,6 @@ from .deliberation import (
     ModelOutput,
 )
 from .visible_source_runtime import canonical, digest, requirement_table
-
 CAPABILITY_CONTRACT = "character-interior-proactive-capability.2"
 CAPABILITY_PREFIX = "proactive-reviewed-turn-capability:sha256:"
 DECISION_CONTRACT = "character-interior-proactive-reviewed-decision.1"
@@ -28,22 +19,12 @@ _REQUIREMENT_CODEC = "proactive-private-requirement-zlib.1"
 _MAX_REQUIREMENT_CHARACTERS = 1_048_576
 _MAX_REQUIREMENT_BYTES = 4 * _MAX_REQUIREMENT_CHARACTERS
 _MAX_CAPABILITY_CHARACTERS = 262_144
-
-
 def _requirement_carrier(*, payload, requirement):
-    """Pack only host-private evidence when its escaped copy overflows.
-
-    The role never sees this field. Preserve its exact UTF-8 bytes, rather
-    than summarizing sources or widening the shared capability envelope.
-    Existing small capabilities retain their historical representation.
-    """
     if not isinstance(requirement, str) or len(requirement) > _MAX_REQUIREMENT_CHARACTERS:
         raise ValueError("proactive requirement exceeds its original envelope")
     if len(canonical({**payload, REQUIREMENT_KEY: requirement})) <= _MAX_CAPABILITY_CHARACTERS:
         return requirement
     return _pack_requirement(requirement)
-
-
 def _pack_requirement(requirement):
     raw = requirement.encode("utf-8")
     return {
@@ -52,8 +33,6 @@ def _pack_requirement(requirement):
         "sha256": digest(requirement),
         "data": base64.b64encode(zlib.compress(raw, level=6)).decode("ascii"),
     }
-
-
 def _read_requirement(carrier):
     if isinstance(carrier, str):
         return carrier
@@ -78,8 +57,6 @@ def _read_requirement(carrier):
     if len(requirement) > _MAX_REQUIREMENT_CHARACTERS or digest(requirement) != carrier["sha256"]:
         raise ValueError("proactive private requirement content differs from its binding")
     return requirement
-
-
 def qualify_capability(*, payload, request, world_id, actor_ref):
     requirement = request.visible_source_requirement_json
     if requirement is None:
@@ -95,8 +72,6 @@ def qualify_capability(*, payload, request, world_id, actor_ref):
         "actor_ref": actor_ref,
     }
     return {**full, REQUIREMENT_KEY: _requirement_carrier(payload=full, requirement=requirement)}
-
-
 def qualified_input(manifest):
     payload = json.loads(manifest.payload_json)
     if payload.get("contract") != CAPABILITY_CONTRACT:
@@ -108,19 +83,13 @@ def qualified_input(manifest):
     original = ModelInput.model_validate_json(json.loads(requirement)["original_input_json"])
     _verify_participant_binding(request=original, payload=payload)
     return original.model_copy(update={REQUIREMENT_KEY: requirement})
-
-
 def _verify_participant_binding(*, request, payload):
     binding = request.visible_review_participants
     if binding is not None and binding.counterpart_actor_ref != payload.get("counterpart_ref"):
         raise ValueError("proactive counterpart differs from original review participant binding")
-
-
 def verify_original_capability(*, requirement, lineage, author_request_json):
-    """Join immutable Core capability and exact author body to the original pin."""
     from .proactive_action import _proactive_source_frame
     from .visible_source_author_request import verify_visible_source_author_request
-
     if lineage is None or lineage.purpose != "proactive_contact":
         raise ValueError("reviewed proactive evidence requires its original purpose")
     verify_visible_source_author_request(
@@ -131,7 +100,6 @@ def verify_original_capability(*, requirement, lineage, author_request_json):
     if carrier["contract"] != "visible-source-proactive-author-request.1":
         raise ValueError("proactive review requires the proactive author body contract")
     from .reference_wire import expand_reference_view
-
     user = expand_reference_view(
         json.loads(carrier["messages"][1]["content"]),
         (carrier["identity_extras"] or {}).get("reference_bindings"),
@@ -167,8 +135,6 @@ def verify_original_capability(*, requirement, lineage, author_request_json):
     ):
         raise ValueError("proactive visible review escaped its original capability")
     return original
-
-
 def record_output(output):
     material = output.model_dump(mode="json")
     for name in (
@@ -181,11 +147,8 @@ def record_output(output):
     if len(raw.encode()) > MAX_COMPLETED_OUTPUT_BYTES:
         raise ValueError("reviewed proactive completed output exceeds its byte bound")
     return {"output_json": raw, "output_hash": digest(raw)}
-
-
 def restore_output(*, decision, request):
     from .visible_source_runtime import verify_output
-
     value = decision.decision
     if value.get("contract") != DECISION_CONTRACT:
         raise ValueError("required proactive turn has no durable reviewed result")

@@ -1,30 +1,13 @@
-"""Typed, source-bound continuity for role-authored interaction acts.
-
-An interaction act records who performed a conversational move, which
-counterparties it addresses, and its role-authored kind.  It is not an
-external ``Action`` and never establishes that a represented World outcome
-occurred.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime
 from typing import Literal
 import unicodedata
-
 from pydantic import Field, field_validator, model_validator
-
 from .schema_core import FrozenModel, PrivacyClass
-
-
 InteractionActOperation = Literal["declare", "revise"]
 InteractionActSourceKind = Literal["observed_message", "delivered_expression"]
-
-
 def _normalize_role_text(value: str) -> str:
     return unicodedata.normalize("NFC", value).strip()
-
-
 class DeliveredExpressionProof(FrozenModel):
     expression_plan_id: str = Field(min_length=1)
     expression_plan_event_ref: str = Field(min_length=1)
@@ -44,8 +27,6 @@ class DeliveredExpressionProof(FrozenModel):
     receipt_world_revision: int = Field(ge=1)
     receipt_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     receipt_status: Literal["delivered"]
-
-
 class InteractionActSourceRef(FrozenModel):
     authority_kind: InteractionActSourceKind
     source_event_ref: str = Field(min_length=1)
@@ -56,7 +37,6 @@ class InteractionActSourceRef(FrozenModel):
         default=None,
         exclude_if=lambda value: value is None,
     )
-
     @model_validator(mode="after")
     def delivery_proof_matches_source_kind(self) -> InteractionActSourceRef:
         if (self.authority_kind == "delivered_expression") != (
@@ -70,22 +50,16 @@ class InteractionActSourceRef(FrozenModel):
         ):
             raise ValueError("interaction act stored payload proof must be its source")
         return self
-
-
 class InteractionActParticipantStatus(FrozenModel):
-    """Latest source-bound status authored by one participant."""
-
     actor_ref: str = Field(min_length=1)
     status_code: str = Field(min_length=1, max_length=128)
     source_ref: InteractionActSourceRef
     source_text_span: str = Field(min_length=1, max_length=4_096)
     updated_at: datetime
-
     @field_validator("status_code", mode="before")
     @classmethod
     def normalize_status_code(cls, value: object) -> object:
         return _normalize_role_text(value) if isinstance(value, str) else value
-
     @field_validator("source_text_span", mode="before")
     @classmethod
     def normalize_source_text_span(cls, value: object) -> object:
@@ -97,27 +71,19 @@ class InteractionActParticipantStatus(FrozenModel):
                 "interaction act source text span must contain visible text"
             )
         return normalized
-
     @model_validator(mode="after")
     def source_actor_is_status_actor(self) -> InteractionActParticipantStatus:
         if self.source_ref.source_actor_ref != self.actor_ref:
             raise ValueError("interaction act status actor must match its source actor")
         return self
-
-
 class InteractionActObjectDescriptor(FrozenModel):
-    """Conversation-scoped described object; never a committed World entity."""
-
     object_ref: str = Field(pattern=r"^interaction-object:sha256:[0-9a-f]{64}$")
     object_label: str = Field(min_length=1, max_length=512)
     epistemic_scope: Literal["report_only"] = "report_only"
-
     @field_validator("object_label", mode="before")
     @classmethod
     def normalize_object_label(cls, value: object) -> object:
         return _normalize_role_text(value) if isinstance(value, str) else value
-
-
 class InteractionActProjection(FrozenModel):
     interaction_act_id: str = Field(pattern=r"^interaction-act:sha256:[0-9a-f]{64}$")
     entity_revision: int = Field(ge=1)
@@ -136,19 +102,15 @@ class InteractionActProjection(FrozenModel):
     opened_at: datetime
     updated_at: datetime
     origin_transition_id: str = Field(min_length=1)
-    # Pre-acceptance mutations leave this unset.  The reducer installs the
-    # committed mutation event ref supplied by the ledger handler.
     origin_accepted_event_ref: str | None = Field(
         default=None,
         min_length=1,
         exclude_if=lambda value: value is None,
     )
-
     @field_validator("act_kind", mode="before")
     @classmethod
     def normalize_act_kind(cls, value: object) -> object:
         return _normalize_role_text(value) if isinstance(value, str) else value
-
     @model_validator(mode="after")
     def participants_and_sources_are_stable(self) -> InteractionActProjection:
         if len(self.counterparty_refs) != len(set(self.counterparty_refs)):
@@ -176,11 +138,7 @@ class InteractionActProjection(FrozenModel):
         ):
             raise ValueError("interaction act participant status is not source-bound")
         return self
-
-
 class InteractionActRoleOutput(FrozenModel):
-    """One semantic choice authored by the role model, not by host text rules."""
-
     contract: Literal["interaction-act-role-output.2"]
     source_text_span: str = Field(min_length=1, max_length=4_096)
     operation: InteractionActOperation
@@ -194,24 +152,19 @@ class InteractionActRoleOutput(FrozenModel):
         pattern=r"^interaction-object:sha256:[0-9a-f]{64}$",
     )
     object_label: str | None = Field(default=None, min_length=1, max_length=512)
-
     @field_validator("act_kind", "object_label", "status_code", mode="before")
     @classmethod
     def normalize_authored_text(cls, value: object) -> object:
         return _normalize_role_text(value) if isinstance(value, str) else value
-
     @field_validator("source_text_span", mode="before")
     @classmethod
     def normalize_source_text_span(cls, value: object) -> object:
-        # Preserve the selected span boundary.  Only Unicode representation is
-        # normalized; unlike authored labels/kinds, whitespace is not trimmed.
         if not isinstance(value, str):
             return value
         normalized = unicodedata.normalize("NFC", value)
         if not normalized.strip():
             raise ValueError("interaction act source text span must contain visible text")
         return normalized
-
     @model_validator(mode="after")
     def declared_operation_is_exact(self) -> InteractionActRoleOutput:
         if len(self.counterparty_refs) != len(set(self.counterparty_refs)):
@@ -224,8 +177,6 @@ class InteractionActRoleOutput(FrozenModel):
         elif self.interaction_act_ref is None or self.object_label is not None:
             raise ValueError("interaction act revision must select existing authority")
         return self
-
-
 class InteractionActMutation(FrozenModel):
     transition_id: str = Field(pattern=r"^interaction-act-transition:sha256:[0-9a-f]{64}$")
     operation: InteractionActOperation
@@ -235,7 +186,6 @@ class InteractionActMutation(FrozenModel):
     source_ref: InteractionActSourceRef
     source_text_span: str = Field(min_length=1, max_length=4_096)
     role_output_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-
     @model_validator(mode="after")
     def images_match_operation(self) -> InteractionActMutation:
         source_actor = self.source_ref.source_actor_ref
@@ -304,8 +254,6 @@ class InteractionActMutation(FrozenModel):
             if immutable_after != immutable_before:
                 raise ValueError("interaction act semantic coordinates are immutable")
         return self
-
-
 class InteractionActTransitionProjection(FrozenModel):
     transition_id: str = Field(pattern=r"^interaction-act-transition:sha256:[0-9a-f]{64}$")
     interaction_act_id: str = Field(pattern=r"^interaction-act:sha256:[0-9a-f]{64}$")
@@ -318,22 +266,16 @@ class InteractionActTransitionProjection(FrozenModel):
     source_text_span: str = Field(min_length=1, max_length=4_096)
     accepted_event_ref: str = Field(min_length=1)
     accepted_at: datetime
-
     @field_validator("status_before", "status_after", mode="before")
     @classmethod
     def normalize_status_codes(cls, value: object) -> object:
         return _normalize_role_text(value) if isinstance(value, str) else value
-
     @model_validator(mode="after")
     def performed_actor_matches_source(self) -> InteractionActTransitionProjection:
         if self.performed_by_ref != self.source_ref.source_actor_ref:
             raise ValueError("interaction act history actor must match its source actor")
         return self
-
-
 class InteractionActContextItem(FrozenModel):
-    """Compact public query contract for CharacterInterior continuity."""
-
     interaction_act_ref: str = Field(pattern=r"^interaction-act:sha256:[0-9a-f]{64}$")
     conversation_ref: str = Field(min_length=1)
     act_kind: str = Field(min_length=1, max_length=128)
@@ -350,8 +292,6 @@ class InteractionActContextItem(FrozenModel):
     accepted_event_ref: str = Field(min_length=1)
     privacy_class: PrivacyClass
     updated_at: datetime
-
-
 __all__ = [
     "DeliveredExpressionProof",
     "InteractionActContextItem",

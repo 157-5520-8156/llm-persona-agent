@@ -1,29 +1,19 @@
-"""Worker that turns one accepted signal into one accepted slow adjustment."""
-
 from __future__ import annotations
-
 import json
 from typing import Literal
-
 from .relationship_adjustment_acceptance_runtime import (
     RelationshipAdjustmentAcceptanceRuntime,
 )
 from .relationship_adjustment_compiler import RelationshipAdjustmentCompiler
 from .schema_core import FrozenModel
 from .schemas import CommitResult, ProjectionCursor, WorldEvent
-
-
 class RelationshipAdjustmentWorkResult(FrozenModel):
     status: Literal["accepted", "no_change"]
     signal_event_ref: str
     typed_proposal_id: str | None = None
     compile_commit: CommitResult | None = None
     acceptance_commit: CommitResult | None = None
-
-
 class RelationshipAdjustmentWorker:
-    """Idempotent worker for the deterministic post-signal vertical."""
-
     def __init__(
         self,
         *,
@@ -42,11 +32,9 @@ class RelationshipAdjustmentWorker:
         self._acceptance = acceptance
         self._actor = actor
         self._source = source
-
     @property
     def ledger(self):
         return self._ledger
-
     async def process(
         self, *, world_id: str, cursor: ProjectionCursor, signal_event: WorldEvent
     ) -> RelationshipAdjustmentWorkResult:
@@ -100,18 +88,14 @@ class RelationshipAdjustmentWorker:
             compile_commit=compiled.commit,
             acceptance_commit=accepted,
         )
-
     def _accept(self, *, cursor: ProjectionCursor, proposal_id: str) -> CommitResult:
         return self._acceptance.accept_runtime_owned(
             handle=self._acceptance.pin_proposal(cursor=cursor, proposal_id=proposal_id),
             actor=self._actor,
             source=self._source,
         )
-
     @staticmethod
     def _pending_proposal(*, projection, signal_id: str):
-        """Locate an exact typed adjustment, never a JSON substring match."""
-
         for proposal in projection.relationship_proposals:
             if proposal.transition_kind != "adjust":
                 continue
@@ -122,6 +106,4 @@ class RelationshipAdjustmentWorker:
             if payload.get("signal_refs") == [signal_id]:
                 return proposal
         return None
-
-
 __all__ = ["RelationshipAdjustmentWorker", "RelationshipAdjustmentWorkResult"]

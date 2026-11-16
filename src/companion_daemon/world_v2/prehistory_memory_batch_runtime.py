@@ -1,12 +1,9 @@
-"""Internal batch orchestration of the existing per-source durable Memory workflow."""
 from .prehistory_memory_batch import (PURPOSE, MAX_BATCH_SIZE, MAX_BATCH_TEXT_CHARACTERS,
     batch_opportunity, batch_opportunity_from_refs, batch_drafts)
 from .prehistory_memory_source import prehistory_memory_binding
 from .prehistory_memory_decision import retention_model_result
 from .fact_memory_draft import FactMemoryDraftTechnicalFailure
 from .schemas import ProjectionCursor
-
-
 def recovered_batch(runtime, source):
     results = runtime.interior.completed_considerations_for_source(world_id=runtime.ledger.world_id,
         actor_ref=runtime.actor_ref, purpose=PURPOSE, source_ref=source.authority_event_ref)
@@ -26,15 +23,11 @@ def recovered_batch(runtime, source):
     if len(found) > 1:
         raise ValueError('historical source has multiple completed batch choices')
     return found[0] if found else None
-
-
 def _source_failures(runtime, source):
     failures = tuple(value for i in range(1, 4) if (value := runtime._recorded(source, i)) is not None)
     if tuple(p.attempt_ordinal for p in failures) != tuple(range(1, len(failures)+1)):
         raise ValueError('historical retry audit has a missing predecessor')
     return failures
-
-
 async def advance_batch(runtime, *, allow_model_call, batch_size):
     if not isinstance(batch_size, int) or isinstance(batch_size, bool) or not 1 <= batch_size <= MAX_BATCH_SIZE:
         raise ValueError('historical batch_size must be between 1 and 8')
@@ -61,7 +54,6 @@ async def advance_batch(runtime, *, allow_model_call, batch_size):
             runtime._apply(payload)
             recovery_count += 1
             continue
-        # A setup caller may switch batching on after a paid single-source turn.
         old_opportunity = runtime._opportunity(source)
         old = runtime._recovered(source, old_opportunity)
         if old is not None:

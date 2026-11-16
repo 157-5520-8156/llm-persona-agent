@@ -1,24 +1,16 @@
-"""Durable private outlook revisions and operations, separate from World facts."""
-
 from __future__ import annotations
-
 import json
 from contextlib import closing
 from copy import deepcopy
 from pathlib import Path
 import sqlite3
-
 from .sqlite_coordination import configure_shared_sqlite_connection, sqlite_write_lock
 from .world_outlook import WorldOutlookDraft, digest
-
-
 _INVALID_OFFER_SHAPE = """(json_type(payload,'$.node.thread_refs') IS NOT 'array'
     OR json_array_length(payload,'$.node.thread_refs') NOT BETWEEN 1 AND 6
     OR (json_type(payload,'$.effect_refs') IS NOT NULL
         AND json_type(payload,'$.effect_refs') IS NOT 'array')
     OR json_array_length(payload,'$.effect_refs')>3)"""
-
-
 class SQLiteWorldOutlookStore:
     def __init__(self, *, path: str | Path, world_id: str, actor_ref: str):
         self.world_id, self.actor_ref = world_id, actor_ref
@@ -96,18 +88,11 @@ class SQLiteWorldOutlookStore:
                     self._db.execute(f"""CREATE INDEX IF NOT EXISTS world_outlook_offer_{group}_{slot}
                         ON world_outlook_operations(world_id,actor_ref,json_extract(payload,'$.{path}[{slot}]'))
                         WHERE kind='offer' AND state='considered'""")  # noqa: S608 - fixed schema slots
-
             for slot in range(6):
                 self._db.execute(f"""CREATE INDEX IF NOT EXISTS world_outlook_navigation_{slot}
                     ON world_outlook_operations(world_id,actor_ref,json_extract(payload,'$.node.thread_refs[{slot}]'))
                     WHERE kind='offer'""")  # noqa: S608 - fixed slots
-
     def navigation_offer_page(self, thread_refs, *, before=None, limit=32):
-        """Global reverse offer order for these threads, with bounded pages.
-
-        Include failed receipts too: an actual effect can precede a technical
-        failure, and only the caller's exact anchor reader decides visibility.
-        """
         refs = tuple(set(thread_refs))
         if not refs or len(refs) > 6 or not 1 <= limit <= 256:
             raise ValueError("invalid outlook navigation page")
@@ -134,10 +119,8 @@ class SQLiteWorldOutlookStore:
                     self._db.execute("ROLLBACK")
         return tuple((row[0], {"state": row[1], "payload": json.loads(row[2]), "operation_ref": row[3]})
                      for row in sorted(rows.values(), reverse=True)[:limit])
-
     def _scope(self):
         return self.world_id, self.actor_ref
-
     def head(self, *, as_of=None):
         with self._lock, closing(
             self._db.execute(
@@ -166,9 +149,7 @@ class SQLiteWorldOutlookStore:
                     continue
                 return row[0], draft, evidence
         return None
-
     def running_refresh(self, *, cursor):
-        """Locate already paid/unknown work before a new compiler derives a key."""
         with self._lock:
             rows = self._db.execute("""SELECT operation_id,payload FROM world_outlook_operations
                 WHERE world_id=? AND actor_ref=? AND kind='refresh' AND state='running'
@@ -180,9 +161,7 @@ class SQLiteWorldOutlookStore:
         if len(rows) > 1:
             raise ValueError("multiple running outlook refreshes share one pinned cursor")
         return {"operation_ref": rows[0][0], "payload": json.loads(rows[0][1])} if rows else None
-
     def recent_threads(self, *, as_of):
-        """The exact latest twelve distinct thread heads, with bounded hot storage."""
         with self._lock:
             owns_transaction = not self._db.in_transaction
             try:
@@ -213,7 +192,6 @@ class SQLiteWorldOutlookStore:
                         ids = {thread["thread_id"] for thread in draft["threads"]}
                         self._thread_heads = ([{"thread": thread, "revision": revision} for thread in draft["threads"]]
                             + [head for head in self._thread_heads if head["thread"]["thread_id"] not in ids])[:12]
-                # Stored source revisions, not the cache, remain the authority.
                 for head in self._thread_heads:
                     row = self._db.execute("SELECT payload,evidence FROM world_outlook_revisions WHERE revision=? AND world_id=? AND actor_ref=?",
                                            (head["revision"], *self._scope())).fetchone()
@@ -232,7 +210,6 @@ class SQLiteWorldOutlookStore:
             finally:
                 if owns_transaction:
                     self._db.execute("ROLLBACK")
-
     def install(self, draft: WorldOutlookDraft, *, evidence: dict):
         revision = digest({"draft": draft.model_dump(mode="json"), "evidence": evidence})
         with self._lock:
@@ -261,7 +238,6 @@ class SQLiteWorldOutlookStore:
                 self._db.execute("ROLLBACK")
                 raise
         return revision
-
     def claim(self, operation_id: str, *, kind: str, payload: dict) -> bool:
         with self._lock:
             if self.operation(operation_id) is not None:
@@ -277,7 +253,6 @@ class SQLiteWorldOutlookStore:
                 ),
             )
             return cur.rowcount == 1
-
     def operation(self, operation_id: str):
         with self._lock:
             row = self._db.execute(
@@ -285,7 +260,6 @@ class SQLiteWorldOutlookStore:
                 (*self._scope(), operation_id),
             ).fetchone()
         return {"state": row[0], "payload": json.loads(row[1])} if row else None
-
     def finish(self, operation_id: str, *, state: str, payload: dict):
         with self._lock:
             cur = self._db.execute(
@@ -302,7 +276,6 @@ class SQLiteWorldOutlookStore:
                 existing = self.operation(operation_id)
                 if existing != {"state": state, "payload": payload}:
                     raise ValueError("outlook operation terminal conflict")
-
     def attempt(self, operation_id: str, *, ordinal: int, payload: dict):
         encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True)
         with self._lock:
@@ -316,7 +289,6 @@ class SQLiteWorldOutlookStore:
             ).fetchone()
             if row[0] != encoded:
                 raise ValueError("outlook attempt identity conflict")
-
     def offers(self, *, node_ids=None, states=None):
         if node_ids is not None and not node_ids:
             return ()
@@ -337,7 +309,6 @@ class SQLiteWorldOutlookStore:
         return tuple(
             {"state": s, "payload": json.loads(p), "operation_ref": op} for s, p, op in rows
         )
-
     def pending_event_details(self, *, due_at=None, limit=64):
         if not 1 <= limit <= 128:
             raise ValueError("event detail queue read must be bounded")
@@ -350,7 +321,6 @@ class SQLiteWorldOutlookStore:
                 (*self._scope(), due_at, due_at, limit),
             ).fetchall()
         return tuple({"operation_ref": op, "payload": json.loads(payload)} for op, payload in rows)
-
     def next_event_detail_due(self):
         with self._lock:
             row = self._db.execute(
@@ -362,7 +332,6 @@ class SQLiteWorldOutlookStore:
             from datetime import datetime
             return datetime.fromisoformat(row[0])
         return None
-
     def update_running_operation(self, operation_id, *, kind, previous, payload):
         if kind not in {"event_detail", "required_detail_retry"}:
             raise ValueError("unsupported running outlook operation kind")
@@ -375,9 +344,7 @@ class SQLiteWorldOutlookStore:
             ).rowcount
         if changed != 1:
             raise ValueError("running outlook operation progress changed concurrently")
-
     def wake_event_details(self, *, entity_ref, at):
-        # Source transitions wake existing preparations; they do not write facts.
         with self._lock:
             self._db.execute(
                 "UPDATE world_outlook_operations SET payload=json_set(payload,'$.next_due_at',?) "
@@ -386,11 +353,9 @@ class SQLiteWorldOutlookStore:
                 "OR json_extract(payload,'$.occurrence_ref')=?)",
                 (at, *self._scope(), entity_ref, entity_ref),
             )
-
     def operation_generation(self):
         with self._lock:
             return self._db.execute("SELECT operation_epoch FROM world_outlook_rewrite_epoch WHERE singleton=1").fetchone()[0]
-
     def offer_page(self, *, after=0, limit=256):
         if after < 0 or not 1 <= limit <= 512:
             raise ValueError("invalid outlook offer page")
@@ -401,7 +366,6 @@ class SQLiteWorldOutlookStore:
                 (*self._scope(), after, limit)).fetchall()
         return tuple((position, {"state": state, "payload": json.loads(payload), "operation_ref": op})
                      for position, state, payload, op in rows)
-
     def _offers_by_slot(self, refs, *, group, path, slots, limit, as_of=None):
         refs = tuple(set(refs))
         if not refs:
@@ -435,12 +399,10 @@ class SQLiteWorldOutlookStore:
                     self._db.execute("ROLLBACK")
         return tuple({"state": row[1], "payload": json.loads(row[2]), "operation_ref": row[3]}
                      for row in sorted(rows_by_position.values(), reverse=True)[:limit])
-
     def offers_for_thread(self, thread_ref, *, as_of, limit=12):
         if not 1 <= limit <= 144:
             raise ValueError("invalid story offer limit")
         return self._offers_by_slot((thread_ref,), group="thread", path="node.thread_refs", slots=6, limit=limit, as_of=as_of)
-
     def offers_for_effects(self, refs, *, as_of=None):
         offers = self._offers_by_slot(refs, group="effect", path="effect_refs", slots=3, limit=2049, as_of=as_of)
         if as_of is not None:
@@ -450,7 +412,6 @@ class SQLiteWorldOutlookStore:
         if len(offers) > 2048:
             raise ValueError("outlook effect working set exceeds its bound")
         return tuple(reversed(offers))
-
     def attempts(self, operation_id: str):
         with self._lock:
             rows = self._db.execute(
@@ -465,9 +426,7 @@ class SQLiteWorldOutlookStore:
                 raise ValueError("outlook attempt content binding mismatch")
             result[ordinal] = payload
         return result
-
     def planning_offers(self, instance_refs):
-        """Indexed exact-instance reads; completed years do not enter clock work."""
         refs = sorted(set(instance_refs))
         result = []
         with self._lock:
@@ -479,7 +438,6 @@ class SQLiteWorldOutlookStore:
                     + ",".join("?" for _ in batch) + ")", (*self._scope(), *batch)).fetchall()
                 result.extend({"operation_ref": key, "state": state, "payload": json.loads(payload)} for key, state, payload in rows)
         return tuple(result)
-
     def revisions(self):
         with self._lock:
             rows = self._db.execute(
@@ -489,7 +447,6 @@ class SQLiteWorldOutlookStore:
         return tuple(
             {"revision": r, "draft": json.loads(p), "evidence": json.loads(e)} for r, p, e in rows
         )
-
     def close(self):
         with self._lock:
             self._db.close()

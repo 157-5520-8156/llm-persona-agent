@@ -1,18 +1,8 @@
-"""Recovery-safe executor for relationship deliberation triggers.
-
-The runner owns only the trigger lease and completion record.  The injected
-worker owns the source-bound audit/proposal/acceptance details, which keeps
-this module independent of a particular relationship proposal schema while
-retaining the same durable scheduling semantics as the Affect lane.
-"""
-
 from __future__ import annotations
-
 from datetime import timedelta
 import hashlib
 import json
 from typing import Literal, Protocol
-
 from .event_identity import domain_idempotency_key
 from .ledger import LedgerPort
 from .relationship_trigger import (
@@ -21,28 +11,12 @@ from .relationship_trigger import (
 )
 from .schema_core import FrozenModel
 from .schemas import ClaimLease, ProjectionCursor, TriggerProcess, WorldEvent
-
-
 def _digest(value: object) -> str:
     encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(encoded.encode()).hexdigest()
-
-
 class RelationshipDeliberationWorkResult(Protocol):
-    """The minimal durable-worker result contract.
-
-    A worker may expose richer commit/proposal details.  The trigger runtime
-    intentionally records only its stable disposition string in the process
-    outcome, preventing this scheduling seam from becoming a second authority
-    for relationship mutations.
-    """
-
     status: str
-
-
 class RelationshipDeliberationWorker(Protocol):
-    """Duck-typed source-bound relationship work seam."""
-
     async def process(
         self,
         *,
@@ -50,17 +24,11 @@ class RelationshipDeliberationWorker(Protocol):
         cursor: ProjectionCursor,
         source_event: WorldEvent,
     ) -> RelationshipDeliberationWorkResult: ...
-
-
 class RelationshipTriggerRunResult(FrozenModel):
     trigger_id: str
     status: Literal["idle", "owned_elsewhere", "processed"]
     work_status: str | None = None
-
-
 class RelationshipTriggerRuntime:
-    """Drain one source-bound relationship trigger with lease recovery."""
-
     def __init__(
         self,
         *,
@@ -77,10 +45,7 @@ class RelationshipTriggerRuntime:
         self._owner_id = owner_id
         self._lease_seconds = lease_seconds
         self._source = source
-
     async def drain_one(self) -> RelationshipTriggerRunResult:
-        """Finish at most one relationship trigger from the current head."""
-
         projection = self._ledger.project()
         process = next(
             (
@@ -93,16 +58,7 @@ class RelationshipTriggerRuntime:
         if process is None:
             return RelationshipTriggerRunResult(trigger_id="", status="idle")
         return await self._drain(process=process, projection=projection)
-
     async def drain_trigger(self, trigger_id: str) -> RelationshipTriggerRunResult:
-        """Finish one exact source-bound trigger without draining another lane item.
-
-        Unified CharacterInterior settlement already owns the audited inbound
-        source.  Selecting by deterministic trigger identity prevents an old
-        unrelated relationship opportunity from consuming that same-call
-        signal worker.
-        """
-
         if not trigger_id:
             raise ValueError("relationship trigger id is required")
         projection = self._ledger.project()
@@ -119,7 +75,6 @@ class RelationshipTriggerRuntime:
         if process is None:
             return RelationshipTriggerRunResult(trigger_id=trigger_id, status="idle")
         return await self._drain(process=process, projection=projection)
-
     async def _drain(self, *, process: TriggerProcess, projection) -> RelationshipTriggerRunResult:
         source_event = self._source_event(process)
         active = self._claim_or_reclaim(
@@ -146,7 +101,6 @@ class RelationshipTriggerRuntime:
         return RelationshipTriggerRunResult(
             trigger_id=process.trigger_id, status="processed", work_status=work_status
         )
-
     def _source_event(self, process: TriggerProcess) -> WorldEvent:
         event_id = process.source_evidence_ref
         located = self._ledger.lookup_event_commit(event_id) if event_id is not None else None
@@ -168,7 +122,6 @@ class RelationshipTriggerRuntime:
         if expected_id != process.trigger_id or process.trigger_ref != expected_ref:
             raise ValueError("relationship trigger identity does not bind its source")
         return event
-
     def _claim_or_reclaim(
         self, *, process: TriggerProcess, source_event: WorldEvent, projection
     ) -> TriggerProcess | None:
@@ -233,7 +186,6 @@ class RelationshipTriggerRuntime:
             ),
         )
         return claimed
-
     def _complete(
         self,
         *,
@@ -286,7 +238,6 @@ class RelationshipTriggerRuntime:
                 + _digest([process.trigger_id, process.claim_lease.attempt_id, outcome_ref])
             ),
         )
-
     def _cursor(self) -> ProjectionCursor:
         projection = self._ledger.project()
         return ProjectionCursor(
@@ -294,8 +245,6 @@ class RelationshipTriggerRuntime:
             deliberation_revision=projection.deliberation_revision,
             ledger_sequence=projection.ledger_sequence,
         )
-
-
 __all__ = [
     "RelationshipDeliberationWorker",
     "RelationshipDeliberationWorkResult",

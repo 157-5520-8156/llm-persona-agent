@@ -1,31 +1,16 @@
-"""Prepare original selected Fact/Dialogue proof, independently of claims.
-
-This pure producer is not an exhaustive visible-source composer, a semantic
-review, or a release guard. It has no ledger, retrieval, provider or Action port.
-"""
-
 from __future__ import annotations
-
 import hashlib
 import json
-
 from .context_capsule import ContextCapsule
 from .deliberation import ModelInput
 from .recent_dialogue import trigger_dialogue_text
 from .selected_source_context import compile_selected_fact_dialogue_context
-
-
 VISIBLE_SELECTED_SOURCE_PROOF_CONTRACT = "visible-review-selected-source-proof.1"
-
-
 def _hash(value: object) -> str:
     return hashlib.sha256(json.dumps(
         value, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
     ).encode()).hexdigest()
-
-
 def _counterpart_actor(request: ModelInput, entries: list[dict]) -> str | None:
-    """Use only a selected Observation dialogue to bind the current actor."""
     trigger = request.trigger_message
     if trigger is None:
         return None
@@ -55,18 +40,9 @@ def _counterpart_actor(request: ModelInput, entries: list[dict]) -> str | None:
             raise ValueError("visible selected proof trigger differs from its selected source")
         return trigger.actor
     return None
-
-
 def compile_visible_selected_source_context(
     *, request: ModelInput, capsule: ContextCapsule,
 ) -> dict[str, object]:
-    """Return selected Fact/Dialogue entries bound to the exact original input.
-
-    No claim list is accepted: empty declarations cannot suppress selected
-    proof and invented declarations cannot add members. Re-presented/aliased
-    ModelInput bytes are not an original pin. Other source lanes and alias
-    composition remain the responsibility of a future explicit composer.
-    """
     original, selected = compile_selected_fact_dialogue_context(capsule)
     if not isinstance(request, ModelInput):
         raise ValueError("visible selected proof requires a typed original ModelInput")
@@ -80,7 +56,6 @@ def compile_visible_selected_source_context(
         or request.model_content_json != original.model_content_json
     ):
         raise ValueError("visible selected proof ModelInput does not bind the original Capsule")
-
     entries = selected["entries"]
     subjects = {"companion_actor_ref": original.actor_ref}
     counterpart = _counterpart_actor(request, entries)

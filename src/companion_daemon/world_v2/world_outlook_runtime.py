@@ -1,7 +1,4 @@
-"""World-author planning and current-condition delivery through existing lanes."""
-
 from __future__ import annotations
-
 import asyncio
 import json
 import logging
@@ -18,7 +15,6 @@ from .world_outlook_request import (
     ROLLING_REFERENCE_CONTRACT, ROLLING_PRESENTATION_GUIDE,
     AUTHOR_VIEW_CONTRACT, AUTHOR_VIEW_GUIDE,
 )
-
 from companion_daemon.llm import model_call_scope
 from .structured_completion import complete_json_object
 from .world_outlook_history import OutlookHistoryOffer, history_query_text, prepare_history_offer
@@ -31,14 +27,8 @@ from .world_outlook import (
     opportunity_states,
     dependency_state,
 )
-
-
 _LOG = logging.getLogger(__name__)
-
-
 _OUTLOOK_REQUEST_BYTE_LIMIT = 240_000
-
-
 _WORKING_SOURCES = "outlook-working-sources.4"
 _CURSOR_SOURCE_SCOPES = frozenset({"outlook-working-sources.3", _WORKING_SOURCES})
 _WORKING_SOURCE_SCOPES = frozenset({"outlook-working-sources.1", "outlook-working-sources.2", *_CURSOR_SOURCE_SCOPES})
@@ -56,14 +46,7 @@ _TERMINAL_SOURCE_EVENTS = frozenset({
     "WorldOccurrenceCancelled", "WorldOccurrenceExpired", "FactCommitted",
     "FactCorrected", "FactWithdrawn", "FactCorrectionCompensated", "FactCommittedV2",
 })
-
-
 def _outlook_reference_errors(candidate, pinned):
-    """Diagnose independent reference errors even when the outer shape failed.
-
-    This never repairs, accepts or drops fields. Only the original pinned
-    request supplies the expected IDs/tokens; all canonical validators still run.
-    """
     draft = candidate.get("draft") if isinstance(candidate, dict) else None
     if not isinstance(draft, dict):
         return []
@@ -82,8 +65,6 @@ def _outlook_reference_errors(candidate, pinned):
             base = f"draft.{field}[{i}]"
             refs = node.get("basis_refs")
             identity = node.get("opportunity_id")
-            # Canonical validation owns whether a prior node is unchanged;
-            # raw equality would misclassify legal omitted default fields.
             prior_identity = isinstance(identity, str) and identity in prior
             if field == "opportunities" and not prior_identity and isinstance(refs, list):
                 for j, ref in enumerate(refs):
@@ -106,10 +87,7 @@ def _outlook_reference_errors(candidate, pinned):
             if len(errors) >= 4:
                 return errors[:4]
     return errors[:4]
-
-
 def _planning_source_refs(view, context, history_offer, story, *, projection=None, manifest=None):
-    """Exact displayed references, not a relevance or character-choice heuristic."""
     refs = {c["source_ref"] for n in view["opportunities"] for c in n["conditions"]}
     refs.update(c["source_ref"] for stage in view.get("long_term", ()) for c in stage.get("conditions", ()))
     refs.update(n["execution"]["target_plan_ref"] for n in view["opportunities"]
@@ -130,16 +108,11 @@ def _planning_source_refs(view, context, history_offer, story, *, projection=Non
     refs.update(view.get("changed_source_refs", ()))
     refs.update(p["occurrence_ref"] for p in view.get("rolling_preparation", {}).get("known_publications", ()))
     if projection is not None and manifest is not None:
-        # Current NPC schedules remain execution evidence. A protagonist Plan
-        # proof in the broad manifest is not itself this task's presented Plan.
         npcs = {c.npc_ref for c in manifest.npc_capabilities}
         refs.update(p.plan_id for p in projection.plans
                     if p.owner_actor_ref in npcs and p.status == "active")
     return frozenset(refs)
-
-
 def _planning_basis_refs(projection, context, manifest, required_refs, history_offer, story, trigger_ref=None):
-    """This task's original authority, without unrelated Plan proof closure."""
     refs = set()
     for lane in context.get("slices", {}).values():
         if lane.get("availability") == "available":
@@ -156,17 +129,8 @@ def _planning_basis_refs(projection, context, manifest, required_refs, history_o
             if e.event_type == "ClockAdvanced" and e.logical_time == projection.logical_time), None)
     if trigger_ref is not None:
         refs.add(trigger_ref)
-    # Never grant a basis that the trusted original manifest did not authorize.
     return tuple(ref for ref in manifest.anchor_refs if ref in refs)
-
-
 def _outlook_presentation_context(context):
-    """Omit duplicate proof envelopes after complete source admission.
-
-    Every life item's ref and semantic value remain visible. Its authority is
-    pinned in the original Context and the exact condition-source catalog;
-    source selection must read the original before this presentation is made.
-    """
     slices = context.get("slices", {})
     if not isinstance(slices, dict):
         return context
@@ -178,9 +142,6 @@ def _outlook_presentation_context(context):
         shown_lane = {key: value for key, value in lane.items() if key != "source_hash"}
         proof = lane.get("resolver_proof")
         if isinstance(proof, dict):
-            # Full resolver proofs stay in the pinned Context. Availability,
-            # privacy/completeness and all offered source refs stay visible;
-            # repeated cursor hashes and resolver audit lists are not evidence.
             shown_lane["resolver_proof"] = {key: value for key, value in proof.items()
                                             if key in {"completeness", "privacy_floor"}}
         items = lane.get("items")
@@ -214,8 +175,6 @@ def _outlook_presentation_context(context):
             presented.append(shown)
         presented_slices[name] = {**shown_lane, "items": presented}
     return {**context, "slices": presented_slices}
-
-
 _SYSTEM = """You are the World Author maintaining a PRIVATE, NON-FACTUAL rolling outlook.
 Organize persistent, intersecting life storylines and high-stakes external opportunities that emerge organically from objective conditions, Fate, and previous choices.
 生成机制与叙事质量硬要求（不设固定剧本库，完全由客观条件、命运与选择自然涌现）：
@@ -322,7 +281,6 @@ exact past text is supplied separately by history_material and World Context.
 unrealized possibilities remain private and must never be described as history.
 Return a JSON object, exactly {"decision":"keep","review_at":"future ISO timestamp","reason":"why keep"} or {"decision":"revise","draft":<schema>}. No other fields.
 """
-
 _ROLLING_GUIDE = """rolling_preparation is background work, not a character behavior policy.
 Maintain long_term stages covering at least one year (365..730 days ahead),
 while ordinary opportunities retain the 30-day horizon. Stages are PRIVATE possibilities, not
@@ -394,14 +352,7 @@ back to a planned ending. Permit novel lawful choices, abandoned threads and irr
 when grounded in actual World consequences. Never punish refusal, script protagonist feelings,
 require user rescue or promise affection. Private developments are possibilities, not facts.
 """
-
-
 def _encode_story_request(packet, *, byte_limit=100_000):
-    """Fit change excerpts to actual remaining wire space; retain source tokens.
-
-    This is presentation only. The full accepted descriptors stay in the ledger
-    and sidecar. No subset of a clipped record is represented as complete.
-    """
     encoded = encode_outlook_request(packet, byte_limit=byte_limit)
     if len(encoded.encode()) <= byte_limit:
         return encoded
@@ -476,13 +427,8 @@ def _encode_story_request(packet, *, byte_limit=100_000):
             slices[name] = compact_lane
         working = {**working, "world_context": {**working["world_context"], "slices": slices}}
         encoded = encode_outlook_request(working, byte_limit=byte_limit)
-    # Never offer empty/opaque evidence merely to advance the change cursor.
-    # The existing hard guard keeps the source pending if 512 characters cannot fit.
     return encoded
-
-
 def _future_structure(obj, *, routing=False):
-    """Ignore audit/association/wording when proving a declared future edit."""
     if "execution" in obj:
         execution = {k: v for k, v in obj["execution"].items() if k != "text"}
         if "planning" in execution:
@@ -501,10 +447,7 @@ def _future_structure(obj, *, routing=False):
             result.update(lane=obj.get("lane"), npc_ref=obj.get("npc_ref"))
         return result
     return {key: obj.get(key) for key in ("starts_on", "ends_on", "planning_key")}
-
-
 def _future_retired(candidate, pinned, response):
-    """Prove a declared end/removal, never choose one or erase actual history."""
     previous = pinned['current_outlook']
     old_threads = {t['thread_id']: t for t in previous.get('threads', ())}
     current_threads = {t.thread_id: t for t in candidate.threads}
@@ -516,8 +459,6 @@ def _future_retired(candidate, pinned, response):
            for ref in response.thread_refs):
         return True
     now = datetime.fromisoformat(pinned['logical_time'])
-    # An executed/pending effect or expiry cleanup is not a newly retired
-    # possibility. Its original offers, effects and failures remain durable.
     prior = [n for n in previous.get('opportunities', ())
              if datetime.fromisoformat(n['closes_at']) > now
              and n.get('state') not in {'considered', 'delivery_pending', 'retry_wait'}]
@@ -532,18 +473,12 @@ def _future_retired(candidate, pinned, response):
     ids = {n.opportunity_id for n in candidate.opportunities}
     return any(n['opportunity_id'] not in ids and set(n['thread_refs']) & set(response.thread_refs)
                and before[signature(n)] > after[signature(n)] for n in prior)
-
-
 def _outlook_request_hash(messages, tools):
     return digest({"messages": messages, "tools": tools, "tool_choice": {"type": "function", "function": {"name": "world_outlook_v6"}}}) if tools else digest(messages)
-
-
 def cursor_of(state):
     return {
         k: getattr(state, k) for k in ("world_revision", "deliberation_revision", "ledger_sequence")
     }
-
-
 class WorldOutlookRuntime:
     def __init__(
         self,
@@ -589,17 +524,13 @@ class WorldOutlookRuntime:
         self._source_change_key = None
         self._source_change_sequence = 0
         self._source_change_lock = RLock()
-        # A verified local append cannot change the already pinned outlook
-        # prefix. External history rewrites increment the ledger generation.
         self._verified_head_source = None
         self._offer_frontier_generation = None
         self._offer_frontier = 0
         self._offer_frontier_sequence = 0
         self._unsettled_offers = {}
-
     def health(self):
         return dict(self._health)
-
     def _planning_publications(self, state):
         if self._content_store is None:
             return ()
@@ -611,7 +542,6 @@ class WorldOutlookRuntime:
         if len(values) > 128:
             raise ValueError("planning domains exceed the supported bound; no partial scheduling is allowed")
         return values
-
     def _preparation(self, state, draft, states=None):
         publications = self._planning_publications(state)
         today = state.logical_time.astimezone(ZoneInfo("Asia/Shanghai")).date()
@@ -658,7 +588,6 @@ class WorldOutlookRuntime:
                                        for p in publications],
                 "outline_due": not draft or not draft.long_term
                     or max(s.ends_on for s in draft.long_term) < today + timedelta(days=330)}
-
     def _validate_preparation(self, candidate, pinned, projection, *, kept_current=False):
         contract = pinned.get("draft_schema_contract")
         if contract not in {"world-outlook-author-schema.8", "world-outlook-author-schema.9"} and (candidate.change_responses
@@ -723,7 +652,6 @@ class WorldOutlookRuntime:
                 raise ValueError(f"due planning {key!r} must have a publication window open at {now.isoformat()}, not only from {node.opens_at.isoformat()}")
         if not required <= publications.keys():
             raise ValueError("rolling preparation requires a publication for due domains: " + ", ".join(sorted(required - publications.keys())) + " (do not put a thread_id into long_term[*].planning_key; use an existing planning_key from rolling_preparation.known_publications or null)")
-
     def _validate_story_revision(self, candidate, pinned, *, kept_current=False):
         ongoing = {t.thread_id for t in candidate.threads if t.status != "closed"}
         if len(ongoing) < 2 or any(len(set(t.developments)) < 2 for t in candidate.threads if t.thread_id in ongoing):
@@ -821,16 +749,13 @@ class WorldOutlookRuntime:
                         or replacements[0].execution.planning.supersedes_occurrence_ref != published[key]
                         or replacements[0].opens_at.isoformat() != pinned["logical_time"]):
                     raise ValueError(f"changed planning {key!r} requires its exact current publication replacement now")
-
     def _origin_head_is_current(self, head):
         if head is None:
             return False
         evidence = head[2]
         return ((self._source_critic is None or evidence.get("execution_source_review", {}).get("contract") == _EXECUTION_ORIGIN_REVIEW)
                 and (self._identity_source is None or evidence.get("configured_identity_source_ref") == self._identity_source["source_ref"]))
-
     def _keep_is_offered(self, *, packet, projection, manifest, prior_head, npc_refs, sources, history_offer):
-        """Offer a structurally legal command, never decide whether to retain a story."""
         if not self._origin_head_is_current(prior_head):
             return False
         previous = prior_head[1]
@@ -850,8 +775,6 @@ class WorldOutlookRuntime:
             for n in previous.opportunities
         ):
             return False
-        # Same future, no synthetic role rationale or change response. The
-        # model still chooses compatibility and authors every actual response.
         candidate = previous.model_copy(update={'parent_revision': prior_head[0],
             'review_at': min(previous.horizon_end, now + timedelta(days=7))})
         try:
@@ -867,10 +790,8 @@ class WorldOutlookRuntime:
         except (ValueError, TypeError):
             return False
         return True
-
     def record_failure(self, exc):
         self._health = {"status": "technical_failure", "failure_code": type(exc).__name__}
-
     def advisory(self, *, projection):
         try:
             return self.view(projection=projection)
@@ -881,7 +802,6 @@ class WorldOutlookRuntime:
                 "status": "technical_failure",
                 "opportunities": [],
             }
-
     def _catalog(self, state, npc_refs, *, evidence=None, required_refs=None, legacy_fact_status=None,
                  only_referenced=False):
         if legacy_fact_status is None:
@@ -894,13 +814,11 @@ class WorldOutlookRuntime:
         if required_refs is not None and callable(indexed) and state is self.ledger.project():
             from types import SimpleNamespace
             from .schemas import ProjectionCursor
-
             state = SimpleNamespace(**indexed(required_refs, cursor=ProjectionCursor(**cursor_of(state)),
                                              actor_ref=self.actor_ref, npc_refs=tuple(npc_refs)))
         return source_catalog(state, actor_ref=self.actor_ref, npc_refs=tuple(npc_refs),
                               required_refs=required_refs, legacy_fact_status=legacy_fact_status,
                               only_referenced=only_referenced)
-
     def _entities(self, state, refs, *, include_live=False):
         indexed = getattr(self.ledger, "outlook_entities_at", None)
         if callable(indexed):
@@ -911,12 +829,9 @@ class WorldOutlookRuntime:
                 "world_occurrences": tuple(o for o in state.world_occurrences if o.occurrence_id in refs or
                                            (include_live and o.status in {"committed", "active"})),
                 "facts": tuple(f for f in state.facts if f.fact_id in refs), "npcs": state.npcs}
-
     def _anchors(self, state, refs):
-        """Prove only requested anchors against the current pinned sources."""
         from types import SimpleNamespace
         from .schemas import ProjectionCursor
-
         refs = frozenset(refs)
         if not refs:
             return {}
@@ -929,19 +844,11 @@ class WorldOutlookRuntime:
                         "world_occurrences": tuple(o for o in state.world_occurrences if o.occurrence_id in refs)}
         return anchor_catalog(SimpleNamespace(**entities,
             memory_candidates=state.memory_candidates if entities["prehistory_records"] else ()), actor_ref=self.actor_ref)
-
     def _relevant_offers(self, node_ids, source_refs):
         selected = {o["operation_ref"]: o for o in self.store.offers(node_ids=node_ids)}
         selected.update((o["operation_ref"], o) for o in self.store.offers_for_effects(source_refs))
         return tuple(selected.values())
-
     def _new_terminal_source(self, state, revision, evidence, npc_refs, current):
-        """Notice new closed entities without putting the entire archive in input.
-
-        A positive source remains at the frontier until the private draft is
-        refreshed or its existing offer receipt proves ordinary own progress.
-        Irrelevant/settled own changes are consumed once, not once per heartbeat.
-        """
         generation = getattr(self.ledger, "verified_history_generation", lambda: None)()
         key = (revision, tuple(npc_refs), generation, self.store.operation_generation(), _WORKING_SOURCES)
         locked = self._source_change_lock.acquire(blocking=False)
@@ -956,11 +863,9 @@ class WorldOutlookRuntime:
         finally:
             if locked:
                 self._source_change_lock.release()
-
     def _scan_terminal_sources(self, state, evidence, npc_refs, current, after):
         from .schemas import ProjectionCursor
         from types import SimpleNamespace
-
         changed, safe_after = [], after
         while after < state.ledger_sequence:
             event_types = _TERMINAL_SOURCE_EVENTS | (
@@ -972,8 +877,6 @@ class WorldOutlookRuntime:
             for sequence, event in page:
                 from .event_detail_contract import execution_revocation_ref
                 if execution_revocation_ref(event) is not None:
-                    # The original role transition remains a semantic source.
-                    # This derived cleanup only withdraws an unrealized attempt.
                     after = sequence
                     if not changed:
                         safe_after = after
@@ -994,9 +897,6 @@ class WorldOutlookRuntime:
                     if (_WORKING_SOURCES in _CURSOR_SOURCE_SCOPES and origin is not None
                             and origin.accepted_event_type in event_types
                             and origin.accepted_event_ref != event.event_id):
-                        # State notifications use this source's proven current
-                        # head, not the same latest state once per older event.
-                        # All transitions remain in World and execute normally.
                         after = sequence
                         if not changed:
                             safe_after = after
@@ -1004,9 +904,6 @@ class WorldOutlookRuntime:
                     if (ref.startswith(("plan:day-open-life-intent:", "plan:role-life-intent:", "plan:life-development:"))
                             and ref not in evidence.get("source_tokens", {})
                             and event.event_type in {"ActivityPlanned", "ActivityStarted", "ActivityPaused", "ActivityResumed", "ActivityCompleted", "ActivityAbandoned"}):
-                        # Routine progress or abandonment of unreferenced self-directed daily
-                        # intentions is ordinary life execution, not an external
-                        # world change that requires replanning the 14-day outlook.
                         after = sequence
                         if not changed:
                             safe_after = after
@@ -1015,8 +912,6 @@ class WorldOutlookRuntime:
                             and ref.startswith("plan:world-life-intent:")
                             and ref not in evidence.get("source_tokens", {})
                             and event.event_type in {"ActivityStarted", "ActivityPaused", "ActivityResumed", "ActivityCompleted"}):
-                        # Routine execution of an already-planned unreferenced world-life-intent
-                        # plan does not require re-authoring the 14-day outlook on every step.
                         after = sequence
                         if not changed:
                             safe_after = after
@@ -1028,9 +923,6 @@ class WorldOutlookRuntime:
                             and ref not in evidence.get("source_tokens", {})
                             and ref not in material
                             and event.event_type == "WorldOccurrenceSettled"):
-                        # Ordinary non-material daily activity settlements are routine
-                        # life execution, not biographical or external world changes
-                        # that require replanning the 14-day outlook.
                         after = sequence
                         if not changed:
                             safe_after = after
@@ -1039,8 +931,6 @@ class WorldOutlookRuntime:
                     if source is None:
                         source = source_catalog(SimpleNamespace(**entities), actor_ref=self.actor_ref,
                                                 npc_refs=tuple(npc_refs), required_refs=frozenset({ref}), legacy_fact_status=False).get(ref)
-                    # .3's cursor owns notification acknowledgment. Merely
-                    # seeing a source in Context is not an explicit change reply.
                     previous = ({ref: evidence["source_tokens"][ref]}
                                 if _WORKING_SOURCES not in _CURSOR_SOURCE_SCOPES
                                 and ref in evidence["source_tokens"] else {})
@@ -1054,7 +944,6 @@ class WorldOutlookRuntime:
                 if len(changed) == (3 if self._rolling_planning else 32):
                     return tuple(changed), safe_after, after
         return tuple(changed), safe_after if changed else after, after
-
     @staticmethod
     def _material_consequence(occurrence):
         if occurrence.status != "settled":
@@ -1064,26 +953,16 @@ class WorldOutlookRuntime:
         return bool(selected and occurrence.visibility != "withhold" and selected.privacy_class != "withhold"
                     and selected.objective_biographical_transition is not None
                     and selected.objective_biographical_transition.privacy_class != "withhold")
-
     def _prepaid_detail_refs(self, state, refs):
         refs = frozenset(refs)
         if self._content_store is None or not refs:
             return frozenset()
         from .event_detail_runtime import is_prepaid_detail_progress
-
         return frozenset(o.occurrence_id for o in self._entities(state, refs)["world_occurrences"]
             if not self._material_consequence(o) and is_prepaid_detail_progress(ledger=self.ledger,
                 content_store=self._content_store, projection=state, occurrence=o, actor_ref=self.actor_ref))
-
     def _technical_execution_refs(self, state, refs):
-        """Prove withdrawals only for the current bounded read/dependency set.
-
-        No new persistent cursor/cache or semantic summary is needed. A cold
-        reader checks the same committed event; an ordinary cancellation is
-        never hidden merely because its status also says cancelled.
-        """
         from .event_detail_contract import execution_revocation_event_id, execution_revocation_ref
-
         lookup = getattr(self.ledger, "lookup_event_commit", None)
         if not callable(lookup) or not refs:
             return frozenset()
@@ -1093,7 +972,6 @@ class WorldOutlookRuntime:
             identity = execution_revocation_event_id(occurrence.occurrence_id)
             located = lookup(identity)
             if located is None:
-                # No exact authority means no exemption from story refresh.
                 continue
             if execution_revocation_ref(located[0]) != occurrence.occurrence_id:
                 continue
@@ -1107,17 +985,10 @@ class WorldOutlookRuntime:
                 raise ValueError("execution withdrawal is not exact at the pinned source prefix")
             found.add(occurrence.occurrence_id)
         return frozenset(found)
-
     def _world_changes(self, state, refs):
-        """Pinned accepted descriptors and bounded exact excerpts, not summaries.
-
-        Rolling scans offer at most three changed entities per call. Large prose stays in
-        immutable storage; explicit excerpt flags never assert its absence.
-        """
         from .life_content import collect_user_channel_limited_content_refs
         from .life_content_reading import selected_world_consequence, world_consequence_reading, LifeContentReading
         from .world_consequence_contract import WORLD_CONSEQUENCE_CONTRACTS
-
         limited = collect_user_channel_limited_content_refs(ledger=self.ledger, projection=state)
         entities = self._entities(state, refs)
         changes = []
@@ -1159,12 +1030,9 @@ class WorldOutlookRuntime:
                         "authority_scope": "recorded_plan_status_not_performance_or_external_cancellation",
                         "execution_event_ref": item.authority_origin.accepted_event_ref if item.authority_origin else None})
             elif item.values.privacy_class != "withhold":
-                # Facts already have their source-bound presentation in Context;
-                # this signal reports its identity/change, not a second full copy.
                 changes.append({"source_ref": ref, "token": digest(item), "status": item.values.status,
                     "fact": item.values.model_dump(mode="json")})
         return changes
-
     def _effect_states(self, state, refs):
         entities = self._entities(state, refs)
         statuses = {item.occurrence_id: item.status for item in entities["world_occurrences"]}
@@ -1175,7 +1043,6 @@ class WorldOutlookRuntime:
                     and located[0].event_type in {"ActivityAbandoned", "NpcStatusChanged"}):
                 statuses[ref] = located[0].event_type
         return statuses
-
     def view(self, *, projection=None, npc_refs=None):
         state = projection or self.ledger.project()
         npc_refs = tuple(self._npc_refs_reader(state)) if npc_refs is None else npc_refs
@@ -1192,7 +1059,6 @@ class WorldOutlookRuntime:
             }
         revision, draft, evidence = head
         from .schemas import ProjectionCursor
-
         generation_reader = getattr(self.ledger, "verified_history_generation", None)
         generation = generation_reader() if callable(generation_reader) else None
         verification_key = (revision, evidence["snapshot_hash"], generation)
@@ -1217,7 +1083,6 @@ class WorldOutlookRuntime:
             if generation is not None:
                 self._verified_head_source = verification_key
         from .world_outlook_execution import occurrence_ref
-
         relevant = self._relevant_offers({n.opportunity_id for n in draft.opportunities}, evidence["source_tokens"])
         offers = tuple(
             o
@@ -1238,7 +1103,6 @@ class WorldOutlookRuntime:
         effect_states = self._effect_states(state, effects | occurrence_refs)
         valid_effects = {ref for ref, status in effect_states.items()
                          if status in {"active", "settled", "completed", "ActivityAbandoned", "NpcStatusChanged"}}
-        # Active occurrences are produced effects; active plans still await completion.
         plan_refs = {p.plan_id for p in self._entities(state, effects)["plans"]}
         valid_effects.difference_update(ref for ref in plan_refs if effect_states[ref] != "completed")
         pending_plans = {ref for ref in plan_refs if effect_states[ref] in {"active", "planned", "paused"}}
@@ -1322,10 +1186,6 @@ class WorldOutlookRuntime:
         changed_sources, source_change_cursor = self._new_terminal_source(state, revision, evidence, npc_refs, sources)
         preparation = self._preparation(state, draft, states) if self._rolling_planning else None
         stage_states = {s.stage_id: dependency_state(s.conditions, sources) for s in draft.long_term}
-        # Counterfactual cause check for buying a revision only. Never expose,
-        # install, authorize or execute these nodes: `states` above retains all
-        # original conditions. Reuse the same dependency propagation so an
-        # unrelated declined/expired parent still requests semantic authoring.
         refresh_states = states
         if technical:
             refresh_only = draft.model_copy(update={"opportunities": tuple(
@@ -1368,12 +1228,8 @@ class WorldOutlookRuntime:
                 or bool(changed_sources)
             ),
         }
-
     @staticmethod
     def _ordinary_effect_refs(sources, offers, *, material_refs=frozenset()):
-        # Executing a batch is expected progress, not a reason to buy another
-        # complete planning pass. Cancellation/expiry and any other source
-        # changes remain visible; explicit node conditions are checked above.
         own_effects = {
             ref
             for o in offers
@@ -1394,32 +1250,22 @@ class WorldOutlookRuntime:
                     )
                 )
         }
-
     @classmethod
     def _sources_changed(cls, previous, sources, offers, *, material_refs=frozenset(), ordinary_refs=frozenset(), technical_refs=frozenset()):
         ordinary = cls._ordinary_effect_refs(sources, offers, material_refs=material_refs) | (ordinary_refs - material_refs)
         current = {k: v.token for k, v in sources.items()}
         return any(previous.get(key) != current.get(key) and key not in ordinary and key not in technical_refs
                    for key in previous.keys() | current.keys())
-
     def _refresh_identity(self, projection, view, npc_refs, prior_head):
-        """One retry identity for authoring and read-only deadline selection."""
         previous_tokens = prior_head[2]["source_tokens"] if prior_head else {}
         sources = self._catalog(projection, npc_refs, required_refs=frozenset(previous_tokens) | frozenset(view.get("changed_source_refs", ())))
         now = projection.logical_time
         native_result = self._rolling_planning and callable(getattr(self.author, "complete_json", None))
-        # Bounded retry epochs affect technical work only; a failed author is
-        # never recorded as an actor's refusal or a completed opportunity.
         retry_epoch = int(now.timestamp()) // 3600
         running = self.store.running_refresh(cursor=cursor_of(projection))
         if running:
-            # Already paid work owns its original identity and wire; a fresh
-            # trigger classifier must not reinterpret its captured request.
             return sources, running, running["payload"]["input_key"]
         offers = self._relevant_offers({n["opportunity_id"] for n in view["opportunities"]}, sources)
-        # Already-paid execution is not a fresh revision trigger. Keep the
-        # failed author's retry identity through that progress, just as view()
-        # does. Explicit dependencies and material consequences still wake it.
         protected = {c["source_ref"] for obj in (*view["opportunities"], *view.get("long_term", ()))
                      for c in obj.get("conditions", ())}
         own = {ref for offer in offers if offer["state"] == "considered"
@@ -1427,9 +1273,6 @@ class WorldOutlookRuntime:
         own_entities = self._entities(projection, own)
         protected.update(o.occurrence_id for o in own_entities["world_occurrences"]
                          if self._material_consequence(o))
-        # A settled own event may leave the live catalog before a new head
-        # tracks it. Its exact terminal state still proves ordinary execution;
-        # absence from the input catalog must not turn its receipt into a retry.
         from types import SimpleNamespace
         effect_sources = source_catalog(SimpleNamespace(**own_entities), actor_ref=self.actor_ref,
             npc_refs=tuple(npc_refs), required_refs=own, legacy_fact_status=False, only_referenced=True)
@@ -1465,7 +1308,6 @@ class WorldOutlookRuntime:
             }
         )
         return sources, running, input_key
-
     def _min_refresh_interval_due(self, state, view, prior_head):
         raw = os.environ.get("WORLD_V2_OUTLOOK_MIN_REFRESH_INTERVAL_SECONDS", "").strip()
         if not raw:
@@ -1489,9 +1331,7 @@ class WorldOutlookRuntime:
         if last_accepted_at is None:
             return None
         return last_accepted_at + timedelta(seconds=min_interval)
-
     def next_preparation_due(self, *, projection=None, view=None):
-        """Coverage maintenance has its own deadline, never a role-life cadence."""
         if not self._rolling_planning:
             return None
         state = projection or self.ledger.project()
@@ -1507,9 +1347,6 @@ class WorldOutlookRuntime:
             p = WorldPlanningDraft.model_validate_json(json.dumps(item["planning"]))
             if (deadline := p.preparation_due()) is not None and deadline > now:
                 dates.append(deadline)
-            # Expired deadlines are represented by preparation.due. A pending
-            # replacement suppresses that work until its publication window;
-            # its old deadline must not manufacture a one-second clock loop.
         if view.get("needs_revision") or preparation["due"] or preparation["outline_due"]:
             dates.append(max(now, cooldown_due) if cooldown_due is not None else now)
         due = min(dates, default=None)
@@ -1522,13 +1359,9 @@ class WorldOutlookRuntime:
         prior = self.store.operation(op)
         if prior and (prior["state"] != "running" or not self.store.attempts(op)
                       or any((call := self.store.operation(f"{op}:author:{i}")) and call["state"] == "running" for i in range(2))):
-            # Failed/unknown paid work retains its exact receipt. A different
-            # source identity or the existing next retry epoch may try again.
             return datetime.fromtimestamp((int(now.timestamp()) // 3600 + 1) * 3600, tz=now.tzinfo)
         return now
-
     def record_preparation_failure(self, *, projection, code):
-        """Preflight failures use the same retry receipt, without inventing a call."""
         refs = tuple(self._npc_refs_reader(projection))
         view = self.view(projection=projection, npc_refs=refs)
         _, running, key = self._refresh_identity(projection, view, refs, self.store.head(as_of=cursor_of(projection)))
@@ -1540,11 +1373,9 @@ class WorldOutlookRuntime:
         if prior is None or prior["state"] == "running" and not any(self.store.operation(f"{op}:author:{i}") for i in range(2)):
             self.store.finish(op, state="technical_failure", payload={"code": code})
         self._health = {"status": "technical_failure", "failure_code": code}
-
     def _prepare_author_request(self, *, projection, context, manifest, view, prior_head,
                                 npc_refs, input_key, history_trigger_ref, native_result,
                                 history_query_context=None):
-        """Compile the exact fresh request; local source reads only, no model or acceptance."""
         now = projection.logical_time
         response_tools = None
         history = self._history_material(
@@ -1693,8 +1524,6 @@ class WorldOutlookRuntime:
                 **({"json_object": True} if packet["response_tool_contract"] in {"world-outlook-native.9", "world-outlook-native.10"}
                    and packet.get("response_carrier") in {"json_object", "json_schema"} else {}))]
             if packet["response_tool_contract"] in {"world-outlook-native.7", "world-outlook-native.8", "world-outlook-native.9", "world-outlook-native.10"}:
-                # The exact schema is already pinned in response_tools and supplied
-                # by the provider carrier. Do not duplicate it in the evidence body.
                 packet.pop("draft_schema")
                 packet["draft_schema_carrier"] = "response_tools.world_outlook_v6"
         system = _ROLLING_SYSTEM if self._rolling_planning else _SYSTEM
@@ -1768,7 +1597,6 @@ class WorldOutlookRuntime:
                                          encode_outlook_request(packet, byte_limit=_OUTLOOK_REQUEST_BYTE_LIMIT))},
         ]
         return messages, response_tools, history
-
     async def refresh(self, *, projection, context, manifest, history_trigger_ref=None,
                       history_query_context=None):
         generation_reader = getattr(self.ledger, "verified_history_generation", None)
@@ -1778,12 +1606,9 @@ class WorldOutlookRuntime:
             c.npc_ref for c in manifest.npc_capabilities if c.lifecycle_state == "active"
         )
         configured_model = str(getattr(self.author, "model", type(self.author).__name__))
-
         def _prepare_refresh_state():
             view = self.view(projection=projection, npc_refs=npc_refs)
             prior_head = self.store.head(as_of=cursor_of(projection))
-            # Installation is the durable acceptance proof even when another batch
-            # is already due. Finish its receipt before selecting running work.
             if prior_head is not None and prior_head[0] == view["revision"]:
                 operation = self.store.operation(prior_head[2]["operation_ref"])
                 if operation and operation["state"] == "running":
@@ -1827,7 +1652,6 @@ class WorldOutlookRuntime:
                     return ("stale", view, prior_head, sources, input_key, op, None, {"status": "stale", "operation_ref": op}, {})
                 cached_attempts = self.store.attempts(op)
                 if not cached_attempts:
-                    # Unknown/in-flight provider outcome must not be billed twice.
                     return ("running", view, prior_head, sources, input_key, op, None, {"status": "running", "operation_ref": op}, {})
             original_model = self.store.operation(op)["payload"]["model"]
             observed_sources = sources
@@ -1845,7 +1669,6 @@ class WorldOutlookRuntime:
                     not in _WORKING_SOURCE_SCOPES,
                 )
             return ("ready", view, prior_head, (sources, observed_sources), input_key, op, original_model, None, cached_attempts)
-
         (
             prep_status,
             view,
@@ -1868,9 +1691,6 @@ class WorldOutlookRuntime:
         sources, observed_sources = source_pair
         response_tools = None
         if cached_attempts:
-            # Recovery owns the original complete request, including its
-            # history and reference offer. A changed query/compiler or an
-            # unavailable lookup cannot invalidate already paid work.
             messages = cached_attempts[min(cached_attempts)]["messages"]
         else:
             try:
@@ -1881,16 +1701,10 @@ class WorldOutlookRuntime:
                     native_result=native_result, history_query_context=history_query_context,
                 )
             except asyncio.CancelledError:
-                # The shared reader has joined before returning cancellation.
-                # No author call exists yet, so this is a technical preparation
-                # failure, not an unknown paid outcome or a character refusal.
                 self.store.finish(op, state="technical_failure",
                                   payload={"code": "outlook_preparation_cancelled"})
                 self._health = {"status": "technical_failure", "failure_code": "outlook_preparation_cancelled"}
                 raise
-            # Preparation now yields to the foreground. Do not buy an author
-            # call when that foreground has already invalidated the pinned
-            # request. The original post-model acceptance checks remain below.
             def _check_cursor_before_author():
                 with self.ledger.serialized_commit_sequence():
                     current = self.ledger.project()
@@ -1901,7 +1715,6 @@ class WorldOutlookRuntime:
                         self.store.finish(op, state="technical_failure", payload={"code": "ValueError"})
                         return {"status": "technical_failure", "failure_code": "outlook_admission_failed"}
                 return None
-
             pre_call_health = await read_life_source(self.ledger, _check_cursor_before_author)
             if pre_call_health is not None:
                 self._health = pre_call_health
@@ -2100,9 +1913,6 @@ class WorldOutlookRuntime:
                 candidate = WorldOutlookDraft.model_validate_json(
                     json.dumps(obj["draft"], ensure_ascii=False)
                 )
-                # The exact persisted request is the authority for what was
-                # offered, also on correction/restart. Legacy requests retain
-                # their original history-material-only interpretation.
                 pinned_packet = decode_outlook_request(messages[1]["content"])
                 if pinned_packet.get("draft_schema_contract") not in {"world-outlook-author-schema.5", "world-outlook-author-schema.6", "world-outlook-author-schema.7", "world-outlook-author-schema.8", "world-outlook-author-schema.9"} and any(n.execution.kind == "planning" or n.execution.prepare_details for n in candidate.opportunities):
                     raise ValueError("the original outlook request did not offer planning or prepared details")
@@ -2219,7 +2029,6 @@ class WorldOutlookRuntime:
                         history_offer.validate_privacy(candidate)
                     self._validate_offered_nodes(candidate, projection=projection)
                     return basis
-
                 accepted_basis = await read_life_source(self.ledger, _validate_candidate_sync)
                 execution_source_review = (await self._review_executable_sources(
                     candidate=candidate, context=context, manifest=manifest, projection=projection,
@@ -2255,9 +2064,6 @@ class WorldOutlookRuntime:
                             error += " Independent reference errors (do not confuse authority_hash with a state token): " + json.dumps(reference_errors, ensure_ascii=False)
                     if (pinned_request.get("response_tool_contract") in _NATIVE_RESULTS - {"world-outlook-native.1", "world-outlook-native.2"}
                             and pinned_request.get("response_carrier") not in {"json_object", "json_schema"}):
-                        # These are the real, identity-checked native arguments.
-                        # The local call id only pairs the validation feedback;
-                        # no World effect or successful submission is invented.
                         call_id = f"call_world_outlook_validation_{ordinal}"
                         messages = [*messages,
                             {"role": "assistant", "content": None, "tool_calls": [{"id": call_id, "type": "function",
@@ -2305,7 +2111,6 @@ class WorldOutlookRuntime:
             )
             self._health = {"status": "technical_failure", "failure_code": failure_code}
             return self.health()
-
         def _install_refresh_result():
             try:
                 with self.ledger.serialized_commit_sequence():
@@ -2315,9 +2120,6 @@ class WorldOutlookRuntime:
                         return "stale", None
                     if current.semantic_hash != projection.semantic_hash:
                         raise ValueError("outlook belongs to a different source history")
-                    # .3 records the offered read set; the accepted-event cursor
-                    # separately owns change notification. Paid .2 keeps its
-                    # original full-live tracking for exact recovery.
                     tracked_sources = (observed_sources
                         if pinned_packet.get("condition_source_scope") == "outlook-working-sources.2" else sources)
                     revision = self.store.install(
@@ -2367,7 +2169,6 @@ class WorldOutlookRuntime:
             except Exception as exc:
                 self.store.finish(op, state="technical_failure", payload={"code": type(exc).__name__})
                 return "failed", None
-
         install_outcome, revision = await read_life_source(self.ledger, _install_refresh_result)
         if install_outcome == "stale":
             self._health = {"status": "stale"}
@@ -2380,17 +2181,14 @@ class WorldOutlookRuntime:
             return self.health()
         self._health = {"status": "ready", "revision": revision}
         return self.health()
-
     def _record_attempt(self, operation_ref, *, ordinal, payload):
         payload = {**payload, "model": self.store.operation(operation_ref)["payload"]["model"]}
         self.store.attempt(operation_ref, ordinal=ordinal, payload=payload)
         call_ref = f"{operation_ref}:author:{ordinal}"
         if self.store.operation(call_ref) is not None:
             self.store.finish(call_ref, state="captured", payload={"attempt_hash": digest(payload)})
-
     def _history_material(self, projection, context, view, trigger_ref, *, history_query_context=None):
         from .recall_index import RecallCursor
-
         catalog = anchor_catalog(projection, actor_ref=self.actor_ref)
         old = self.store.head(as_of=cursor_of(projection))
         old_refs = (
@@ -2429,8 +2227,6 @@ class WorldOutlookRuntime:
             if doc.settled_life is not None and not doc.source_item_ref.endswith(":environment"):
                 continue
             result.setdefault(ref, {"anchor": anchor.model_dump(mode="json"), "text": doc.text})
-        # Carry an already chosen exact historical source without another
-        # search/provider call; withdrawal still removes it from the catalog.
         for row in projection.prehistory_records:
             ref = row.record.record_id
             if ref in old_refs and ref in catalog and ref not in result:
@@ -2439,7 +2235,6 @@ class WorldOutlookRuntime:
                     "text": row.record.statement,
                 }
         return list(result.values())[:8]
-
     def story_history(self, *, projection=None, planning=False):
         state = projection or self.ledger.project()
         latest = {thread["thread_id"]: {"thread": thread, "realized_sources": []}
@@ -2503,7 +2298,6 @@ class WorldOutlookRuntime:
                             }
                         )
         return tuple(latest.values())[:12]
-
     def _validate_offered_nodes(self, draft, *, projection):
         previous = {
             r["payload"]["node"]["opportunity_id"]: r["payload"]["node"]
@@ -2524,7 +2318,6 @@ class WorldOutlookRuntime:
             if n.opportunity_id not in previous and n.execution.planning is not None:
                 from .world_planning import validate_planning_publication
                 from .world_outlook_execution import occurrence_ref
-
                 try:
                     validate_planning_publication(n.execution.planning, projection=projection,
                         actor_ref=self.actor_ref,
@@ -2532,23 +2325,13 @@ class WorldOutlookRuntime:
                         store=self._content_store, ledger=self.ledger)
                 except ValueError as exc:
                     raise ValueError(f"outlook opportunity {n.opportunity_id!r}: {exc}") from exc
-
     @staticmethod
     def _execution_origin_key(execution):
-        # Timing, source tokens, privacy and CAS retain their own full checks.
-        # This identity covers exactly the prose/structured document judged here.
         return digest({"kind": execution["kind"], "text": execution.get("text"),
                        **({"planning": execution["planning"]} if execution.get("planning") else {})})
-
     async def _review_executable_sources(self, *, candidate, context, manifest, projection, identity_source=None,
                                          publication_contract="world-outlook-script-publication.1",
                                          npc_capabilities=None, prior_head=None):
-        """Reuse the original origin critic before private prose gains fact authority.
-
-        A batch is an adapter to that critic, never a new World proposal or role
-        choice. Immutable attempts close unknown billing/restart gaps. No keyword
-        classifier, local prose rewrite or story-quality verdict is involved.
-        """
         from .life_development_source_closure import (
             possibility_draft_from_outcome_texts, life_development_novel_origin_messages,
             parse_life_development_novel_origin_review, novel_origin_review_tool_contract,
@@ -2584,8 +2367,6 @@ class WorldOutlookRuntime:
                         add({"kind": "environment", "text": slot.event_text},
                             path=base + f".planning.slots[{slot_index}].event_text",
                             privacy_class=node.execution.privacy_class)
-            # A legacy publication may still spawn future appointments after upgrade.
-            # Review those original slot bytes too; never grandfather an unreviewed script.
             replaced_now = {n.execution.planning.supersedes_occurrence_ref for n in draft_obj.opportunities
                             if n.execution.planning is not None and n.opens_at <= projection.logical_time}
             for publication in self._planning_publications(projection) if self._rolling_planning else ():
@@ -2648,7 +2429,6 @@ class WorldOutlookRuntime:
                         local_records.append(record)
                         local_reused.update(record_keys)
             return local_records, local_reused
-
         records, reused_keys = await read_life_source(self.ledger, _reuse_prior_origin_reviews)
         items = tuple((k, v) for k, v in scripts.items() if k not in reused_keys)
         for offset in range(0, len(items), 4):
@@ -2678,7 +2458,6 @@ class WorldOutlookRuntime:
                 "outcome_contract": "world-consequence.2"})
             if npc_capabilities is not None:
                 from .life_development_draft import LifeDevelopmentNpcCapability
-
                 try:
                     captured_npcs = tuple(LifeDevelopmentNpcCapability.model_validate_json(json.dumps(item))
                                           for item in npc_capabilities)
@@ -2698,8 +2477,6 @@ class WorldOutlookRuntime:
                         content_store=self._content_store, manifest=adapted_manifest,
                     )
             except (TypeError, ValueError) as exc:
-                # Captured capability/source corruption is a technical failure;
-                # an author cannot repair readonly evidence by rewording a plot.
                 raise RuntimeError("outlook_npc_identity_evidence_unavailable") from exc
             messages = life_development_novel_origin_messages(context=context, manifest=adapted_manifest,
                 registered_npc_identities=npc_identities,
@@ -2817,7 +2594,6 @@ class WorldOutlookRuntime:
                         "reason": review.reason}, ensure_ascii=False))
             records.append(record)
         return {"contract": _EXECUTION_ORIGIN_REVIEW, "records": records}
-
     def _execution_origin_approved(self, execution):
         if self._source_critic is None or execution["kind"] not in {"environment", "planning"}:
             return True
@@ -2836,13 +2612,11 @@ class WorldOutlookRuntime:
                 raise ValueError("outlook script origin review receipt is unavailable")
             return True
         return False
-
     def ready(self, *, npc_refs=None):
         return tuple(
             n for n in (*self.view(npc_refs=npc_refs)["opportunities"], *self.scheduled())
             if n["state"] == "ready" and self._execution_origin_approved(n["execution"])
         )
-
     def _scheduled_offers(self):
         if not self._rolling_planning:
             return {}
@@ -2850,13 +2624,10 @@ class WorldOutlookRuntime:
         state = self.ledger.project()
         return planning_event_offers(projection=state, publications=self._planning_publications(state),
                                      ledger=self.ledger, actor_ref=self.actor_ref)
-
     def scheduled(self):
         values = self._scheduled_offers()
         instances = {origin["planning_instance_origin"]["instance_ref"] for _, origin in values.values()}
         operations = self.store.planning_offers(instances) if instances else ()
-        # A replaced publication gets a new execution generation, but an actual
-        # activation consumes the stable original instance across all generations.
         consumed = set()
         for row in operations:
             recovered = self._executor.recover(node=row["payload"]["node"]) if self._executor is not None else None
@@ -2871,7 +2642,6 @@ class WorldOutlookRuntime:
                       else "retry_wait" if key in waiting_retry
                       else "ready" if datetime.fromisoformat(node["opens_at"]) <= now else "waiting"}
                      for key, (node, origin) in values.items())
-
     def begin_offer(self, node, *, wake_event_ref):
         with self.ledger.serialized_commit_sequence():
             current = next(
@@ -2884,7 +2654,6 @@ class WorldOutlookRuntime:
             scheduled = self._scheduled_offers().get(node["opportunity_id"])
             return self._claim_offer(node, wake_event_ref=wake_event_ref,
                                      prepared_origin=scheduled[1] if scheduled else None)
-
     def _claim_offer(self, node, *, wake_event_ref, prepared_origin=None):
         clean = {k: v for k, v in node.items() if k != "state"}
         terminal = {
@@ -2913,23 +2682,16 @@ class WorldOutlookRuntime:
             origin["location_refs"] = head[2].get("location_refs", [])
             origin["location_capabilities"] = head[2].get("location_capabilities", [])
             from .lived_story import LivedStoryNavigation
-
             anchors = {
                 a.source_ref: a
                 for t in head[1].threads
                 if t.thread_id in clean["thread_refs"]
                 for a in t.history_anchors
             }
-            # Authored anchors retain their original validation and privacy.
-            # Extra navigation is optional host indexing: it may not attach a
-            # more private past event to an otherwise valid public arrangement.
             floors = navigation_privacy_floors(state)
             ranks = ("public", "shareable", "personal", "private", "withhold")
             publication_rank = ranks.index(clean["execution"]["privacy_class"])
             if len(anchors) < 24:
-                # Bound optional navigation work, including when every recent
-                # source is private, duplicated or unavailable. Explicit author
-                # anchors above and all actual events remain intact.
                 page = self.store.navigation_offer_page(clean["thread_refs"], limit=32)
                 catalog = self._anchors(state, (ref for _, offer in page for ref in offer["payload"].get("effect_refs", ())))
                 for _, offer in page:
@@ -2958,16 +2720,12 @@ class WorldOutlookRuntime:
             },
         )
         return op if claimed else None
-
     def delivery_cursor(self, operation_ref):
         from .schemas import ProjectionCursor
-
         return ProjectionCursor(**self.store.operation(operation_ref)["payload"]["claim_cursor"])
-
     def execute_offer(self, node, *, wake_event_ref):
         with self.ledger.serialized_commit_sequence():
             return self._execute_offer(node, wake_event_ref=wake_event_ref)
-
     def _execute_offer(self, node, *, wake_event_ref):
         if self._executor is None:
             raise ValueError("central outlook executor is not installed")
@@ -2986,22 +2744,14 @@ class WorldOutlookRuntime:
                            node["opportunity_id"], wake_event_ref)
             self.record_failure(exc)
             from types import SimpleNamespace
-
             result = SimpleNamespace(
                 status="technical_failure", reason_code="outlook_execution_failed"
             )
         self.finish_offer(operation, node=node, result=result, wake_event_ref=wake_event_ref)
         return result
-
     def _offers_needing_reconciliation(self, state):
-        """Re-read running operations and actual intermediate effects, not settled history.
-
-        Called inside the ledger's serialized sequence. This derived frontier
-        never consumes a running row: its receipt may be updated in place.
-        """
         from .sqlite_ledger import SQLiteWorldLedger
         from .world_outlook_execution import occurrence_ref
-
         if type(self.ledger) is not SQLiteWorldLedger or state is not self.ledger.project():
             return self.store.offers()
         generation = (self.ledger.verified_history_generation(), self.store.operation_generation())
@@ -3010,7 +2760,6 @@ class WorldOutlookRuntime:
         if previous_generation != generation or state.ledger_sequence < self._offer_frontier_sequence:
             self._offer_frontier = 0
             self._unsettled_offers = {}
-        # Existing rows can finish without a new rowid.
         for ref in tuple(self._unsettled_offers):
             operation = self.store.operation(ref)
             if operation is None:
@@ -3022,13 +2771,11 @@ class WorldOutlookRuntime:
                 break
             self._unsettled_offers.update((offer["operation_ref"], offer) for _, offer in page)
             self._offer_frontier = page[-1][0]
-            # Bound each cold scan page too; only actual open work stays in RAM.
             self._retain_unsettled_offers(state, occurrence_ref)
         self._retain_unsettled_offers(state, occurrence_ref)
         self._offer_frontier_sequence = state.ledger_sequence
         self._offer_frontier_generation = generation
         return tuple(self._unsettled_offers.values())
-
     def _retain_unsettled_offers(self, state, occurrence_ref):
         rows = tuple(self._unsettled_offers.items())
         for start in range(0, len(rows), 256):
@@ -3039,9 +2786,7 @@ class WorldOutlookRuntime:
             for key, offer in batch:
                 if offer["state"] != "running" and statuses.get(refs[key]) != "committed":
                     del self._unsettled_offers[key]
-
     def reconcile_accepted_offers(self, *, wake_event_ref):
-        """Finish interrupted delivery against current conditions, without models."""
         if self._executor is None:
             return 0
         self._executor.advance_npcs(wake_event_ref=wake_event_ref)
@@ -3072,11 +2817,8 @@ class WorldOutlookRuntime:
                     if (current is not None and current["state"] == "delivery_pending"
                             and {k: v for k, v in current.items() if k != "state"} == payload["node"]):
                         if not self._execution_origin_approved(payload["node"]["execution"]):
-                            # Keep the original unfinished offer and every paid
-                            # receipt. Migration must prove its script first.
                             continue
                         from .schemas import ProjectionCursor
-
                         result = self._executor.execute(
                             node=payload["node"],
                             wake_event_ref=wake_event_ref,
@@ -3085,7 +2827,6 @@ class WorldOutlookRuntime:
                         )
                     else:
                         from types import SimpleNamespace
-
                         result = SimpleNamespace(
                             status="rejected",
                             reason_code="outlook_interrupted_delivery_conditions_changed",
@@ -3098,12 +2839,9 @@ class WorldOutlookRuntime:
                 )
                 recovered += 1
         return recovered
-
     def advance_prepaid_npcs(self, *, wake_event_ref):
         if self._rolling_planning and self._executor is not None:
             self.reconcile_accepted_offers(wake_event_ref=wake_event_ref)
-            # Publication is execution of an already paid external document.
-            # It must not wait for unrelated character outcomes or new authoring.
             for node in [n for n in self.view()["opportunities"]
                          if n["state"] == "ready" and n["execution"]["kind"] == "planning"][:4]:
                 self.execute_offer(node, wake_event_ref=wake_event_ref)
@@ -3111,13 +2849,10 @@ class WorldOutlookRuntime:
             self.event_details.advance(wake_event_ref=wake_event_ref)
         if self._executor is not None:
             self._executor.advance_npcs(wake_event_ref=wake_event_ref)
-            # Authored external appointments use the existing prepaid clock
-            # lane. A slow author/detail task cannot block all due appointments.
             due = sorted((n for n in self.scheduled() if n["state"] == "ready"),
                          key=lambda n: (n["opens_at"], n["opportunity_id"]))
             for node in due[:8]:
                 self.execute_offer(node, wake_event_ref=wake_event_ref)
-
     def finish_offer(self, op, *, node, result, wake_event_ref):
         state = self.ledger.project()
         status = getattr(result, "status", "technical_failure")
@@ -3166,22 +2901,16 @@ class WorldOutlookRuntime:
                 "effect_refs": effects,
             },
         )
-
     def prepare_source_history(self, *, projection):
-        """Verify restored source history outside the ingress/clock mutex."""
         self.view(projection=projection)
-
     def next_due(self, *, npc_refs=None, include_preparation=True):
         from datetime import datetime
-
         state = self.ledger.project()
         head = self.store.head(as_of=cursor_of(state))
         generation = getattr(self.ledger, "verified_history_generation", lambda: None)()
         if head is not None and generation is not None:
             revision, _draft, evidence = head
             if self._verified_head_source != (revision, evidence["snapshot_hash"], generation):
-                # This is a wake hint, not a source/permission verdict. The
-                # installed background lane must validate before using the draft.
                 dates = [state.logical_time + timedelta(seconds=1)]
                 for reader in (getattr(self._executor, "next_npc_due", None),
                                getattr(self.event_details, "next_due", None)):
@@ -3219,6 +2948,5 @@ class WorldOutlookRuntime:
         if self.event_details is not None and (due := self.event_details.next_due()) is not None:
             dates.append(due)
         return min((d for d in dates if d > state.logical_time), default=None)
-
     def close(self):
         self.store.close()

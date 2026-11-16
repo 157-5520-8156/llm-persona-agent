@@ -1,15 +1,5 @@
-"""P3 compiler for recipient-scoped character-media evidence.
-
-This is deliberately separate from ``MediaEvidenceSnapshotCompiler``.  The
-P0/P2 compiler reads ordinary life photos, including private home life;
-this seam reads intimate P3 facts only after a pinned relationship context
-has bound one recipient.
-"""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
-
 from .appearance_state import AppearanceStateRecordedPayload, appearance_state_at
 from .image_evidence_contract import CharacterMediaEvidenceV1
 from .media_evidence_snapshot import (
@@ -35,11 +25,7 @@ from .visible_physical_state import (
     VisiblePhysicalStateRecordedPayload,
     visible_physical_state_at,
 )
-
-
 _RECIPIENT_SCOPED_VISIBILITIES = frozenset({"personal", "private"})
-
-
 @dataclass(frozen=True, slots=True)
 class PrivateMediaEvidenceCompileRequest:
     candidate: PhotoCandidate
@@ -48,15 +34,10 @@ class PrivateMediaEvidenceCompileRequest:
     relationship_context: RelationshipMediaContextV1
     media_lane: str
     expression_charge_ceiling: str
-
-
 class PrivateMediaEvidenceSnapshotCompiler:
-    """Freeze the narrow P3 read capability at one exact projection cursor."""
-
     def __init__(self, *, ledger) -> None:  # ledger has the existing LedgerPort shape.
         self._ledger = ledger
         self._public_helpers = MediaEvidenceSnapshotCompiler(ledger=ledger)
-
     def compile(self, request: PrivateMediaEvidenceCompileRequest) -> CompiledMediaEvidence:
         candidate, context = request.candidate, request.relationship_context
         contract = candidate.character_media_contract
@@ -85,7 +66,6 @@ class PrivateMediaEvidenceSnapshotCompiler:
         relation_event = self._relationship_origin(
             projection=projection, context=context, recipient_ref=context.audience.recipient_ref
         )
-
         body: dict[str, object] = {
             "schema_version": "world-image-event-snapshot-v3",
             "event": {
@@ -131,7 +111,6 @@ class PrivateMediaEvidenceSnapshotCompiler:
         )
         if not any(body[name] for name in ("location", "activity", "participants", "objects", "environment", "existing_media")):
             raise MediaEvidenceNotRenderable("p3_no_visual_evidence")
-
         evidence_index = self._public_helpers._build_index(body=body, origins=origins)
         snapshot = ImageEventSnapshotV3(
             event=body["event"], source=body["source"], location=body["location"],
@@ -186,7 +165,6 @@ class PrivateMediaEvidenceSnapshotCompiler:
                 pointer: entry.model_dump(mode="json") for pointer, entry in snapshot.evidence_index.items()
             }),
         )
-
     def _load_candidate_sources(self, *, candidate: PhotoCandidate, projection, cursor: ProjectionCursor) -> tuple[WorldEvent, ...]:
         refs = {item.event_id: item for item in projection.committed_world_event_refs}
         events: list[WorldEvent] = []
@@ -208,7 +186,6 @@ class PrivateMediaEvidenceSnapshotCompiler:
             cursor=cursor,
             reason="p3_situational_context_source_unavailable",
         )
-
     @staticmethod
     def _recipient_declaration(*, events: tuple[WorldEvent, ...], candidate: PhotoCandidate, recipient_ref: str):
         matches: list[tuple[WorldEvent, RecipientScopedImageEvidenceDeclaredPayload, WorldEvent]] = []
@@ -234,7 +211,6 @@ class PrivateMediaEvidenceSnapshotCompiler:
         if len(matches) != 1:
             raise MediaEvidenceNotRenderable("p3_recipient_evidence_not_exactly_one")
         return matches[0]
-
     def _relationship_origin(self, *, projection, context: RelationshipMediaContextV1, recipient_ref: str) -> WorldEvent:
         relationship = next(
             (item for item in projection.relationship_states if item.relationship_id == context.audience.relationship_id),
@@ -253,7 +229,6 @@ class PrivateMediaEvidenceSnapshotCompiler:
         if committed is None or located is None or located[0].payload_hash != committed.payload_hash:
             raise MediaEvidenceNotRenderable("p3_relationship_origin_unavailable")
         return located[0]
-
     def _freeze_historical_character_state(self, *, projection, candidate: PhotoCandidate,
                                            context: RelationshipMediaContextV1, declaration_event: WorldEvent,
                                            declaration: RecipientScopedImageEvidenceDeclaredPayload, at_logical_time,
@@ -315,7 +290,6 @@ class PrivateMediaEvidenceSnapshotCompiler:
             )
         )
         return tuple(extras)
-
     def _freeze_appearance_state(
         self,
         *,
@@ -325,13 +299,6 @@ class PrivateMediaEvidenceSnapshotCompiler:
         character: object,
         origins: dict[str, tuple[WorldEvent, str]],
     ) -> tuple[WorldEvent, ...]:
-        """Copy recipient-scoped wardrobe facts onto a private-transition snapshot.
-
-        Private-transition basis proves *why* the moment is private; it does not
-        replace the currently valid appearance state.  Without this freeze the
-        embodiment catalog cannot ground ``private_apparel``.
-        """
-
         if not isinstance(character, dict):
             return ()
         appearance = appearance_state_at(
@@ -348,6 +315,4 @@ class PrivateMediaEvidenceSnapshotCompiler:
         character["appearance_state"] = appearance.model_dump(mode="json")
         origins["/character/appearance_state"] = (appearance_record, appearance.visibility)
         return (appearance_record, appearance_anchor)
-
-
 __all__ = ["PrivateMediaEvidenceCompileRequest", "PrivateMediaEvidenceSnapshotCompiler"]

@@ -1,15 +1,10 @@
-"""Lossless outlook request transport; no evidence selection or source authority."""
-
 from copy import deepcopy
 import json
-
 from .shared_string_view import (
     CONTRACT as SHARED_STRINGS,
     pack_shared_strings,
     unpack_shared_strings,
 )
-
-
 _COLUMNS = ("source_ref", "source_kind", "status", "allowed_statuses", "token")
 _TABLE = "outlook-condition-sources-table.1"
 _RECORDS_TABLE = "outlook-records-table.1"
@@ -50,7 +45,6 @@ undergo the same complete authority, privacy, expiry and planning validation.
 When StoryAnchor offers history_anchor_ref, select {"history_anchor_ref":"offered source_ref"}
 instead of copying its hash/revision/event fields. The host restores that exact offered anchor;
 you still decide which sources to link. Unknown references and override fields are rejected."""
-
 _REFERENCE_FIELDS = frozenset({
     "world_id", "actor_ref", "parent_revision", "thread_id", "opportunity_id",
     "thread_refs", "after_opportunities", "source_ref", "authority_ref", "authority_hash", "basis_refs",
@@ -59,19 +53,9 @@ _REFERENCE_FIELDS = frozenset({
     "history_anchor_ref",
     "planning_key", "planning_keys",
 })
-
-
 def _wire(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
 def outlook_author_view(view):
-    """Keep scheduling diagnostics out of the prior objects offered for authorship.
-
-    The public runtime view and every source/status value stay unchanged. Only
-    fresh author requests use this presentation; saved paid requests are read
-    as recorded, and output validation continues to reject authored ``state``.
-    """
     presented = deepcopy(view)
     presented.pop("rolling_preparation", None)  # Already a separate request field.
     if "needs_revision" in presented:
@@ -81,10 +65,7 @@ def outlook_author_view(view):
         for node in presented.get("opportunities", ()) if "state" in node
     }
     return presented
-
-
 def _runtime_outlook_view(shown):
-    """Decode the presentation back to the one shape all host guards consume."""
     view = deepcopy(shown)
     if ("needs_revision" in view or not isinstance(view.get("review_required"), bool)
             or not isinstance(view.get("opportunity_states"), dict)):
@@ -100,8 +81,6 @@ def _runtime_outlook_view(shown):
     for node in nodes:
         node["state"] = states[node["opportunity_id"]]
     return view
-
-
 def decode_outlook_request(raw):
     packet = json.loads(raw)
     if packet.get("contract") == SHARED_STRINGS:
@@ -144,24 +123,15 @@ def decode_outlook_request(raw):
     elif presentation is not None:
         raise ValueError("unsupported outlook author view presentation")
     return packet
-
-
 def decode_outlook_response(raw, *, request_raw, response_tools=None):
-    """Expand only explicit reference fields; never edit authored prose/choices.
-
-    The marker is pinned in the stored request. Old requests keep their original
-    interpretation, including failed attempts; this is not retrospective repair.
-    """
     response = json.loads(raw)
     request = json.loads(request_raw)
     expanded = decode_outlook_request(request_raw)
     feedback = expanded.get("error_feedback_contract")
     if feedback not in {None, ERROR_FEEDBACK_CONTRACT}:
         raise ValueError("unsupported outlook error feedback contract")
-
     def child_path(path, key):
         return path + "/" + str(key).replace("~", "~0").replace("/", "~1")
-
     def fail(message, path, code):
         if feedback == ERROR_FEEDBACK_CONTRACT:
             raise ValueError(_wire({
@@ -169,13 +139,11 @@ def decode_outlook_response(raw, *, request_raw, response_tools=None):
                 "instruction": "Repair the indicated wire field and return a complete result for the same pinned request. All originally offered semantic decisions remain available.",
             }))
         raise ValueError(message)
-
     contract = expanded.get("response_reference_contract")
     if contract not in {RESPONSE_REFERENCE_CONTRACT, _PRIOR_ROLLING_CONTRACT, ROLLING_REFERENCE_CONTRACT}:
         return response
     strings = request.get("strings", {}) if request.get("contract") == SHARED_STRINGS else {}
     prefix = request.get("prefix") if strings else None
-
     def reference(value, path):
         if isinstance(value, str) and prefix and value.startswith(prefix):
             if value not in strings:
@@ -184,7 +152,6 @@ def decode_outlook_response(raw, *, request_raw, response_tools=None):
         if isinstance(value, list):
             return [reference(item, child_path(path, index)) for index, item in enumerate(value)]
         return value
-
     def visit(value, path=""):
         if isinstance(value, dict):
             return {key: reference(child, child_path(path, key)) if key in _REFERENCE_FIELDS else visit(child, child_path(path, key))
@@ -192,7 +159,6 @@ def decode_outlook_response(raw, *, request_raw, response_tools=None):
         if isinstance(value, list):
             return [visit(item, child_path(path, index)) for index, item in enumerate(value)]
         return value
-
     response = visit(response)
     if contract in {_PRIOR_ROLLING_CONTRACT, ROLLING_REFERENCE_CONTRACT}:
         def reject_alias(value, path=""):
@@ -222,8 +188,6 @@ def decode_outlook_response(raw, *, request_raw, response_tools=None):
                 if field in response["draft"]:
                     response["draft"][field] = restored
             if expanded.get("response_tool_contract") in {"world-outlook-native.7", "world-outlook-native.8", "world-outlook-native.9", "world-outlook-native.10"}:
-                # Only the separately pinned provider schema grants selectors. A
-                # marker in model text is never a replacement for that contract.
                 if (not isinstance(response_tools, list) or len(response_tools) != 1
                         or response_tools[0].get("function", {}).get("name") != "world_outlook_v6"):
                     raise ValueError("missing exact pinned outlook response schema")
@@ -249,11 +213,7 @@ def decode_outlook_response(raw, *, request_raw, response_tools=None):
                 if "history_anchors" in thread:
                     thread["history_anchors"] = restored
     return response
-
-
 def encode_outlook_request(packet, *, byte_limit):
-    # Presentation changes live only at this existing codec boundary. Host
-    # validators, including retirement/expiry guards, retain their full view.
     plain = _wire(packet)
     canonical_packet = json.loads(plain)
     packet = dict(canonical_packet)
@@ -268,7 +228,6 @@ def encode_outlook_request(packet, *, byte_limit):
         if presentation is not None and decode_outlook_request(plain) != canonical_packet:
             raise ValueError("outlook presentation changed the request")
         return plain
-    # The canonical JSON conversion above also retains the original tuple-to-array wire.
     tabular = dict(packet)
     sources = packet["condition_sources"]
     if sources and all(set(s) == set(_COLUMNS) for s in sources):
@@ -291,14 +250,10 @@ def encode_outlook_request(packet, *, byte_limit):
             {**row, "thread": {"retain_thread_id": row["thread"]["thread_id"]}}
             if isinstance(row, dict) and isinstance(row.get("thread"), dict) and row["thread"] == threads.get(row["thread"].get("thread_id"))
             else row for row in packet.get("realized_story_history", ())]
-    # The explicit history offer repeats exact 64-byte authority hashes already
-    # shown in Context. Intern these as well; never trim sources to fit the cap.
     candidates = (plain, _wire(tabular), _wire(pack_shared_strings(tabular)),
                   _wire(pack_shared_strings(tabular, min_value_bytes=64)))
     encoded = min(candidates, key=lambda raw: len(raw.encode()))
     if len(encoded.encode()) > byte_limit:
-        # Short repeated IDs/values also have the existing dictionary meaning.
-        # Preserve every already-fitting wire and all original evidence.
         shorter = _wire(pack_shared_strings(tabular, min_value_bytes=8))
         encoded = min((encoded, shorter), key=lambda raw: len(raw.encode()))
     if decode_outlook_request(encoded) != canonical_packet:

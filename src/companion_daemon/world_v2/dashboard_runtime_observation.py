@@ -1,36 +1,20 @@
-"""Sanitize process-local health probes into the owner Dashboard contract.
-
-The sampler is the only translation seam between broad operational health
-payloads and :class:`DashboardRuntimeObservation`.  It runs synchronous probes
-off the event loop and retains only fixed states, modes, flags, and reason
-codes; diagnostic payloads themselves never cross the boundary.
-"""
-
 from __future__ import annotations
-
 import asyncio
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from threading import Lock
-
 from .dashboard_home_snapshot import (
     DashboardRuntimeObservation,
     DashboardRuntimeReason,
     DashboardRuntimeSignalKey,
     DashboardRuntimeState,
 )
-
-
 RuntimeProbe = Callable[[], Mapping[str, object]]
-
-
 @dataclass(frozen=True, slots=True)
 class _NormalizedSignal:
     state: DashboardRuntimeState
     reason_code: str | None = None
-
-
 def _state(
     value: str,
     *,
@@ -49,8 +33,6 @@ def _state(
     if value in disabled:
         return _NormalizedSignal("disabled", "not_configured")
     return _NormalizedSignal("unavailable", "source_unavailable")
-
-
 def _scheduler(payload: Mapping[str, object]) -> _NormalizedSignal:
     return _state(
         str(payload.get("status") or ""),
@@ -58,8 +40,6 @@ def _scheduler(payload: Mapping[str, object]) -> _NormalizedSignal:
         warming=frozenset({"starting"}),
         degraded=frozenset({"stale", "failing"}),
     )
-
-
 def _character_interior(payload: Mapping[str, object]) -> _NormalizedSignal:
     status = str(payload.get("status") or "")
     if status == "unavailable" or payload.get("installed") is False:
@@ -70,8 +50,6 @@ def _character_interior(payload: Mapping[str, object]) -> _NormalizedSignal:
         warming=frozenset({"starting"}),
         degraded=frozenset({"degraded", "not_ready"}),
     )
-
-
 def _local_provider_capacity(payload: Mapping[str, object]) -> _NormalizedSignal:
     status = str(payload.get("status") or "")
     if status in {"active", "busy", "cooldown", "external_busy"}:
@@ -82,8 +60,6 @@ def _local_provider_capacity(payload: Mapping[str, object]) -> _NormalizedSignal
         degraded=frozenset({"degraded", "marker_unavailable", "marker_unreadable"}),
         disabled=frozenset({"disabled"}),
     )
-
-
 def _text_endpoint(payload: Mapping[str, object]) -> _NormalizedSignal:
     status = str(payload.get("status") or "")
     if status in {"busy", "in_flight"} or payload.get("prediction_in_flight") is True:
@@ -95,8 +71,6 @@ def _text_endpoint(payload: Mapping[str, object]) -> _NormalizedSignal:
         degraded=frozenset({"degraded"}),
         disabled=frozenset({"disabled"}),
     )
-
-
 def _proactive_source_authority(payload: Mapping[str, object]) -> _NormalizedSignal:
     status = str(payload.get("status") or "")
     if status == "unavailable":
@@ -106,8 +80,6 @@ def _proactive_source_authority(payload: Mapping[str, object]) -> _NormalizedSig
         ready=frozenset({"ready"}),
         degraded=frozenset({"correlated_guard", "fact_effects_fail_closed"}),
     )
-
-
 def _life_source_authority(payload: Mapping[str, object]) -> _NormalizedSignal:
     status = str(payload.get("status") or "")
     if status == "unavailable":
@@ -123,8 +95,6 @@ def _life_source_authority(payload: Mapping[str, object]) -> _NormalizedSignal:
             }
         ),
     )
-
-
 def _external_perception_upstream(payload: Mapping[str, object]) -> _NormalizedSignal:
     if payload.get("enabled") is False:
         return _NormalizedSignal("disabled", "not_configured")
@@ -135,8 +105,6 @@ def _external_perception_upstream(payload: Mapping[str, object]) -> _NormalizedS
         degraded=frozenset({"degraded"}),
         disabled=frozenset({"disabled"}),
     )
-
-
 def _model_usage_budget(payload: Mapping[str, object]) -> _NormalizedSignal:
     if str(payload.get("status") or "") == "disabled":
         return _NormalizedSignal("disabled", "not_configured")
@@ -149,8 +117,6 @@ def _model_usage_budget(payload: Mapping[str, object]) -> _NormalizedSignal:
     if "monthly_exhausted" in payload and "daily_exhausted" in payload:
         return _NormalizedSignal("ready")
     return _NormalizedSignal("unavailable", "source_unavailable")
-
-
 def _process_latency(payload: Mapping[str, object]) -> _NormalizedSignal:
     return _state(
         str(payload.get("status") or ""),
@@ -159,16 +125,12 @@ def _process_latency(payload: Mapping[str, object]) -> _NormalizedSignal:
         degraded=frozenset({"warning"}),
         degraded_reason="latency_gate_exceeded",
     )
-
-
 def _storage(payload: Mapping[str, object]) -> _NormalizedSignal:
     return _state(
         str(payload.get("status") or ""),
         ready=frozenset({"ok"}),
         degraded=frozenset({"warning"}),
     )
-
-
 def _semantic_recall(payload: Mapping[str, object]) -> _NormalizedSignal:
     if payload.get("enabled") is not True:
         return _NormalizedSignal("disabled", "not_configured")
@@ -181,11 +143,7 @@ def _semantic_recall(payload: Mapping[str, object]) -> _NormalizedSignal:
     if prefetch_status == "unknown" or embedding_status == "unknown":
         return _NormalizedSignal("warming")
     return _NormalizedSignal("ready")
-
-
 class DashboardRuntimeObservationSampler:
-    """Capture the fixed twelve runtime signals without retaining raw health."""
-
     def __init__(
         self,
         *,
@@ -221,12 +179,8 @@ class DashboardRuntimeObservationSampler:
         self._observation_lock = Lock()
         self._last_visible: DashboardRuntimeObservation | None = None
         self._last_observation: DashboardRuntimeObservation | None = None
-
     async def capture(self) -> DashboardRuntimeObservation:
-        """Run every synchronous probe on a worker thread and sanitize it."""
-
         return await asyncio.to_thread(self._capture_sync)
-
     def _capture_sync(self) -> DashboardRuntimeObservation:
         payloads: dict[str, Mapping[str, object] | None] = {}
         for name, probe in self._probes.items():
@@ -235,7 +189,6 @@ class DashboardRuntimeObservationSampler:
             except Exception:
                 payload = None
             payloads[name] = payload if isinstance(payload, Mapping) else None
-
         def normalize(
             name: str,
             translator: Callable[[Mapping[str, object]], _NormalizedSignal],
@@ -244,7 +197,6 @@ class DashboardRuntimeObservationSampler:
             if payload is None:
                 return _NormalizedSignal("unavailable", "source_unavailable")
             return translator(payload)
-
         semantic_payload = payloads["semantic_recall"]
         normalized: dict[DashboardRuntimeSignalKey, _NormalizedSignal] = {
             "scheduler": normalize("scheduler", _scheduler),
@@ -314,6 +266,4 @@ class DashboardRuntimeObservationSampler:
             self._last_visible = visible
             self._last_observation = observation
             return observation
-
-
 __all__ = ["DashboardRuntimeObservationSampler", "RuntimeProbe"]

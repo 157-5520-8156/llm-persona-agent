@@ -1,16 +1,7 @@
-"""Shared proof of an exact world-stimulus role choice, not a write grant.
-
-Response and Plan compilers retain their own payload and effect boundaries.
-This module only proves their common immutable proposal, final role audit,
-settled source and original selection time.
-"""
-
 from .world_consequence_contract import WORLD_CONSEQUENCE_CONTRACTS
-
 from dataclasses import dataclass
 from functools import lru_cache
 import json
-
 from .proposal_audit_schemas import (
     RecordedModelResultAudit,
     decode_recorded_model_result_audit,
@@ -21,18 +12,12 @@ from .world_life_intent_contract import (
     world_life_intent_capability,
     world_life_intent_source_authority,
 )
-
-
 @lru_cache(maxsize=4096)
 def _parsed_proposal(text):
     return validate_proposal_envelope(json.loads(text))
-
-
 @lru_cache(maxsize=4096)
 def _parsed_model_audit(text):
     return RecordedModelResultAudit.model_validate_json(text)
-
-
 @lru_cache(maxsize=4096)
 def _proposal_change_actor_refs(text: str) -> tuple[str | None, ...]:
     proposal = _parsed_proposal(text)
@@ -43,17 +28,9 @@ def _proposal_change_actor_refs(text: str) -> tuple[str | None, ...]:
         for change in proposal.proposed_changes
         if change.kind in {"world_life_intent", "world_life_response", "world_plan_response"}
     )
-
-
 def world_life_response_source_refs(
     *, state, source_refs, owner_actor_ref: str, evaluated_world_revision: int
 ) -> tuple[str, ...]:
-    """Only the originally selected, explicitly versioned consequences need a response.
-
-    A settled occurrence's candidate matrix is immutable. The source revision
-    cutoff prevents recovery from borrowing a settlement newer than the role's
-    original pin, even if the current projection contains it.
-    """
     allowed = []
     for ref in source_refs:
         source = world_life_intent_source_authority(
@@ -85,12 +62,7 @@ def world_life_response_source_refs(
         ):
             allowed.append(ref)
     return tuple(sorted(set(allowed)))
-
-
 def world_life_response_capability(*, state, source_events, owner_actor_ref: str) -> dict | None:
-    # Reuse exact event/world/hash/participation checks. The narrower .2
-    # response selector also enforces occurrence and selected-result privacy;
-    # the older Plan source reader does not provide that privacy check.
     life = world_life_intent_capability(
         state=state, source_events=source_events, owner_actor_ref=owner_actor_ref
     )
@@ -105,16 +77,12 @@ def world_life_response_capability(*, state, source_events, owner_actor_ref: str
     if not refs:
         return None
     return {"contract": "world-life-response-capability.1", "source_event_refs": list(refs)}
-
-
 @dataclass(frozen=True)
 class WorldStimulusChoiceAuthority:
     proposal: DecisionProposal
     audit: object
     model: object
     lineage: object
-
-
 def read_world_stimulus_choice_authority(
     *,
     state,
@@ -136,8 +104,6 @@ def read_world_stimulus_choice_authority(
         or proposal.schema_registry_version not in registry_versions
     ):
         raise error_type("proposal_binding_invalid")
-    # Keep the domain's existing actor mismatch diagnostic before checking
-    # the model lineage. These are typed actor fields, never prose inference.
     if any(
         actor != owner_actor_ref
         for actor in _proposal_change_actor_refs(audit.proposal_json)
@@ -177,8 +143,6 @@ def read_world_stimulus_choice_authority(
     ):
         raise error_type("inner_turn_authority_invalid")
     return WorldStimulusChoiceAuthority(proposal, audit, model, lineage)
-
-
 def world_stimulus_source_origin(
     *,
     state,
@@ -187,7 +151,6 @@ def world_stimulus_source_origin(
     change_id: str,
     error_type: type[ValueError],
 ) -> tuple[object, dict[str, object]]:
-    """Prove one supplied settlement and return its original audit coordinates."""
     audit, model, lineage = authority.audit, authority.model, authority.lineage
     if source_event_ref not in lineage.causal_source_refs:
         raise error_type("inner_turn_authority_invalid")
@@ -219,10 +182,6 @@ def world_stimulus_source_origin(
         )
     )
     if selected_clock is not None and selected_clock.logical_time < source.logical_time:
-        # A delayed transport/accounting event can occupy the pinned revision
-        # without advancing the world's logical clock. Recover that clock from
-        # its actual authority, bounded by the original pin (never today's
-        # clock). Keep all previously valid origin bytes unchanged on replay.
         if (
             len(refs) > 128
             and 1 <= target_rev <= len(refs)
@@ -265,8 +224,6 @@ def world_stimulus_source_origin(
         "snapshot_id": lineage.snapshot_id,
         "snapshot_hash": lineage.snapshot_hash,
     }
-
-
 __all__ = [
     "WorldStimulusChoiceAuthority",
     "world_life_response_source_refs",

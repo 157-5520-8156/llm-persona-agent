@@ -1,26 +1,13 @@
-"""Source-bound P1 deliberation record for choosing one media candidate.
-
-This contract deliberately stops before image planning.  A model may select a
-candidate label, but it cannot freeze an opportunity, allocate image budget,
-or reinterpret the candidate's source event.  Those effects belong to the
-separate accepted batch that pins this record.
-"""
-
 from __future__ import annotations
-
 import hashlib
 import json
-
 from pydantic import Field, model_validator
-
 from .media_conversation_window import is_reask_eligible
 from .media_selection import MediaSelection, media_selection_hash
 from .media_v2 import PhotoCandidate, media_digest
 from .proposal_audit_schemas import ModelResultRecordedPayload
 from .schema_core import FrozenModel
 from .schemas import LedgerProjection
-
-
 MEDIA_SELECTION_PROPOSAL_POLICY_VERSION = "media-selection-proposal.1"
 MEDIA_SELECTION_PROPOSAL_POLICY_DIGEST = hashlib.sha256(
     json.dumps(
@@ -36,10 +23,6 @@ MEDIA_SELECTION_PROPOSAL_POLICY_DIGEST = hashlib.sha256(
         separators=(",", ":"),
     ).encode("utf-8")
 ).hexdigest()
-
-# Keep the installed P1 digest readable for persisted proposals.  P2 is an
-# additive, independently named ordinary-character lane; its digest makes a
-# replayed acceptance prove which selection surface was in force.
 MEDIA_SELECTION_P2_PROPOSAL_POLICY_VERSION = "media-selection-proposal.2"
 MEDIA_SELECTION_P2_PROPOSAL_POLICY_DIGEST = hashlib.sha256(
     json.dumps(
@@ -58,10 +41,6 @@ MEDIA_SELECTION_P2_PROPOSAL_POLICY_DIGEST = hashlib.sha256(
         separators=(",", ":"),
     ).encode("utf-8")
 ).hexdigest()
-
-# P3 is still selection-only. The proposer can name an already-issued
-# recipient/basis token, but cannot choose a lane, capture authority, or any
-# visual instruction; those are re-derived at accepted cursor time.
 MEDIA_SELECTION_P3_PROPOSAL_POLICY_VERSION = "media-selection-proposal.3"
 MEDIA_SELECTION_P3_PROPOSAL_POLICY_DIGEST = hashlib.sha256(
     json.dumps(
@@ -80,12 +59,8 @@ MEDIA_SELECTION_P3_PROPOSAL_POLICY_DIGEST = hashlib.sha256(
         separators=(",", ":"),
     ).encode("utf-8")
 ).hexdigest()
-
-
 def _canonical(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
-
-
 def _selection_policy_digest(selection: MediaSelection) -> str:
     if selection.family == "life_share":
         return MEDIA_SELECTION_PROPOSAL_POLICY_DIGEST
@@ -98,8 +73,6 @@ def _selection_policy_digest(selection: MediaSelection) -> str:
     ):
         return MEDIA_SELECTION_P2_PROPOSAL_POLICY_DIGEST
     return MEDIA_SELECTION_P3_PROPOSAL_POLICY_DIGEST
-
-
 def _is_p3_selection(selection: MediaSelection) -> bool:
     return (
         selection.family == "character_media"
@@ -109,14 +82,8 @@ def _is_p3_selection(selection: MediaSelection) -> bool:
         and selection.recipient_ref is not None
         and selection.private_expression_basis_ref is not None
     )
-
-
 def media_candidate_authority_hash(candidate: PhotoCandidate) -> str:
-    """Hash every persisted candidate coordinate an acceptance must preserve."""
-
     return media_digest(candidate.model_dump(mode="json"))
-
-
 def media_selection_proposed_change_hash(
     *,
     change_id: str,
@@ -144,8 +111,6 @@ def media_selection_proposed_change_hash(
             }
         ).encode("utf-8")
     ).hexdigest()
-
-
 class MediaSelectionProposalRecordedPayload(FrozenModel):
     proposal_id: str = Field(min_length=1, max_length=256)
     change_id: str = Field(min_length=1, max_length=256)
@@ -164,7 +129,6 @@ class MediaSelectionProposalRecordedPayload(FrozenModel):
     raw_output_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     normalized_output_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     character_interior_model_result: ModelResultRecordedPayload | None = None
-
     @model_validator(mode="after")
     def proposal_is_closed(self) -> "MediaSelectionProposalRecordedPayload":
         if self.selection.candidate_id != self.candidate_id:
@@ -192,27 +156,15 @@ class MediaSelectionProposalRecordedPayload(FrozenModel):
         ):
             raise ValueError("media selection proposal change hash is invalid")
         return self
-
-
 class MediaSelectionProposalError(ValueError):
     def __init__(self, code: str) -> None:
         self.code = f"media_selection_proposal.{code}"
         super().__init__(self.code)
-
-
 class MediaSelectionProposalCompiler:
-    """Re-derive a model's selection at one pinned projection.
-
-    The compiler deliberately accepts neither a candidate revision nor any
-    source evidence from its caller.  It selects the already persisted
-    aggregate by ID, then derives every authority-bearing field itself.
-    """
-
     def __init__(self, *, catalog_version: str) -> None:
         if not catalog_version:
             raise ValueError("media selection proposal requires a catalog version")
         self._catalog_version = catalog_version
-
     def compile(
         self,
         *,
@@ -317,8 +269,6 @@ class MediaSelectionProposalCompiler:
             normalized_output_hash=normalized_output_hash,
             character_interior_model_result=character_interior_model_result,
         )
-
-
 __all__ = [
     "MEDIA_SELECTION_PROPOSAL_POLICY_DIGEST", "MEDIA_SELECTION_P2_PROPOSAL_POLICY_DIGEST",
     "MEDIA_SELECTION_P3_PROPOSAL_POLICY_DIGEST", "MEDIA_SELECTION_PROPOSAL_POLICY_VERSION",

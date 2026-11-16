@@ -1,12 +1,4 @@
-"""Durable shadow character-attention coordination for external signals.
-
-This module owns only disposable sidecar state.  It has no World ledger writer,
-Life Ecology dependency, or message transport and therefore cannot turn a
-shadow selection into a character fact or visible behaviour.
-"""
-
 from __future__ import annotations
-
 import asyncio
 from datetime import UTC, datetime, timedelta
 import hashlib
@@ -14,11 +6,8 @@ import json
 import sqlite3
 from threading import RLock
 from typing import Any, Literal
-
 from pydantic import ValidationError
-
 from ..delayed_trigger_policies import TECHNICAL_RETRY_BACKOFF_SECONDS
-
 from .contracts import (
     CharacterAttentionContext,
     CharacterAttentionRequest,
@@ -34,39 +23,22 @@ from .contracts import (
     ShadowAttentionRuntime,
     SourceDisagreement,
 )
-
-
 _FAILURE_BACKOFF_SECONDS = TECHNICAL_RETRY_BACKOFF_SECONDS
 _MAX_RECORDED_RESULT_BYTES = 65_536
-
-
 def _canonical_json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
 def _sha256_bytes(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
-
-
 def _stable_ref(prefix: str, value: object) -> str:
     return f"{prefix}:" + _sha256_bytes(_canonical_json(value).encode("utf-8"))
-
-
 def _iso_utc(value: datetime) -> str:
     if value.tzinfo is None or value.utcoffset() is None:
         raise ValueError("shadow attention timestamps must be timezone-aware")
     return value.astimezone(UTC).isoformat()
-
-
 def _parse_datetime(value: object) -> datetime:
     return datetime.fromisoformat(str(value))
-
-
 class SQLiteShadowAttentionCoordinator:
-    """Internal durable coordinator observed only through the Hub seam."""
-
     _requires_durable_snapshot: bool = False
-
     def __init__(
         self,
         *,
@@ -85,7 +57,6 @@ class SQLiteShadowAttentionCoordinator:
         self._wall_clock = wall_clock
         with self._database_write_lock, self._lock:
             self._create_schema()
-
     def _create_schema(self) -> None:
         self._connection.executescript(
             """
@@ -102,19 +73,16 @@ class SQLiteShadowAttentionCoordinator:
                 terminal_at TEXT,
                 terminal_result TEXT
             );
-
             CREATE TABLE IF NOT EXISTS external_perception_attention_policies (
                 attention_policy_revision TEXT PRIMARY KEY,
                 policy_json TEXT NOT NULL,
                 registered_at TEXT NOT NULL
             );
-
             CREATE TABLE IF NOT EXISTS external_perception_opportunity_membership (
                 opportunity_id TEXT NOT NULL,
                 signal_revision_ref TEXT NOT NULL,
                 PRIMARY KEY (opportunity_id, signal_revision_ref)
             );
-
             CREATE TABLE IF NOT EXISTS external_perception_attention_windows (
                 window_id TEXT PRIMARY KEY,
                 opportunity_id TEXT NOT NULL UNIQUE,
@@ -124,7 +92,6 @@ class SQLiteShadowAttentionCoordinator:
                 window_json TEXT NOT NULL,
                 context_json TEXT NOT NULL
             );
-
             CREATE TABLE IF NOT EXISTS external_perception_attention_attempts (
                 attention_attempt_id TEXT PRIMARY KEY,
                 window_id TEXT NOT NULL,
@@ -144,7 +111,6 @@ class SQLiteShadowAttentionCoordinator:
                 last_attempt_at TEXT,
                 terminal_at TEXT
             );
-
             CREATE TABLE IF NOT EXISTS external_perception_attention_model_audits (
                 attention_attempt_id TEXT NOT NULL,
                 retry_ordinal INTEGER NOT NULL,
@@ -158,7 +124,6 @@ class SQLiteShadowAttentionCoordinator:
                 completed_at TEXT NOT NULL,
                 PRIMARY KEY (attention_attempt_id, retry_ordinal, selection_ordinal)
             );
-
             CREATE TABLE IF NOT EXISTS external_perception_attention_exposures (
                 signal_revision_ref TEXT NOT NULL,
                 attention_policy_revision TEXT NOT NULL,
@@ -172,13 +137,10 @@ class SQLiteShadowAttentionCoordinator:
                     deployment_mode_revision
                 )
             );
-
             CREATE INDEX IF NOT EXISTS external_perception_opportunities_due
             ON external_perception_attention_opportunities (status, ready_at, next_attempt_at);
-
             CREATE INDEX IF NOT EXISTS external_perception_attention_attempts_due
             ON external_perception_attention_attempts (state, next_attempt_at, lease_expires_at);
-
             CREATE INDEX IF NOT EXISTS external_perception_attention_audits_recent
             ON external_perception_attention_model_audits (completed_at);
             """
@@ -217,13 +179,11 @@ class SQLiteShadowAttentionCoordinator:
                 _iso_utc(self._wall_clock()),
             ),
         )
-
     async def advance_once(self, *, observed_at: datetime) -> PerceptionAdvanceResult | None:
         self._delete_expired_attempts(observed_at)
         existing = self._recoverable_attempt(observed_at)
         if existing is not None:
             return await self._advance_attempt(row=existing, observed_at=observed_at)
-
         opportunity = self._sync_pending_opportunity(observed_at)
         if opportunity is None:
             return None
@@ -240,7 +200,6 @@ class SQLiteShadowAttentionCoordinator:
                 next_wake_at=retry_at,
                 more_due=False,
             )
-
         try:
             context = await self._runtime.context_port.freeze_attention_context(
                 world_id=self._runtime.world_id,
@@ -281,7 +240,6 @@ class SQLiteShadowAttentionCoordinator:
         if attempt is None:
             raise RuntimeError("shadow attention window was frozen without its attempt")
         return await self._advance_attempt(row=attempt, observed_at=observed_at)
-
     def _delete_expired_attempts(self, observed_at: datetime) -> None:
         cutoff = observed_at - timedelta(seconds=self._runtime.attempt_retention_seconds)
         with self._database_write_lock, self._lock:
@@ -312,7 +270,6 @@ class SQLiteShadowAttentionCoordinator:
             except Exception:
                 self._connection.execute("ROLLBACK")
                 raise
-
     def _recoverable_attempt(self, observed_at: datetime) -> sqlite3.Row | None:
         with self._lock:
             return self._connection.execute(
@@ -325,7 +282,6 @@ class SQLiteShadowAttentionCoordinator:
                 """,
                 (_iso_utc(observed_at),),
             ).fetchone()
-
     def _sync_pending_opportunity(self, observed_at: datetime) -> sqlite3.Row | None:
         with self._database_write_lock, self._lock:
             self._connection.execute("BEGIN IMMEDIATE")
@@ -392,7 +348,6 @@ class SQLiteShadowAttentionCoordinator:
             except Exception:
                 self._connection.execute("ROLLBACK")
                 raise
-
     def _eligible_signal_rows(self, *, observed_at: datetime) -> tuple[sqlite3.Row, ...]:
         if not self._exposable_source_ids:
             return ()
@@ -460,13 +415,10 @@ class SQLiteShadowAttentionCoordinator:
             ),
         ).fetchall()
         return tuple(rows)
-
     @staticmethod
     def _validate_context(*, context: CharacterAttentionContext, observed_at: datetime) -> None:
-        # World/actor equality is checked by the caller against its runtime below.
         if any(channel.valid_until <= observed_at for channel in context.available_channels):
             raise ValueError("attention_context_contains_expired_channel")
-
     def _freeze_window(
         self,
         *,
@@ -564,7 +516,6 @@ class SQLiteShadowAttentionCoordinator:
                 self._connection.execute("ROLLBACK")
                 raise
         return window
-
     def _compile_dossiers(
         self,
         *,
@@ -701,7 +652,6 @@ class SQLiteShadowAttentionCoordinator:
                 )
             )
         return tuple(dossiers)
-
     @staticmethod
     def _disagreements(
         material: tuple[LicensedEvidenceView, ...],
@@ -723,7 +673,6 @@ class SQLiteShadowAttentionCoordinator:
                 differing_fields=tuple(differing),
             ),
         )
-
     def _terminal_opportunity_without_candidate(
         self, *, opportunity_id: str, observed_at: datetime
     ) -> None:
@@ -750,7 +699,6 @@ class SQLiteShadowAttentionCoordinator:
                     result="no_candidate",
                     observed_at=observed_at,
                 )
-
     def _record_opportunity_failure(
         self, *, opportunity_id: str, observed_at: datetime, failure_code: str
     ) -> None:
@@ -777,14 +725,12 @@ class SQLiteShadowAttentionCoordinator:
                     opportunity_id,
                 ),
             )
-
     def _attempt_row(self, attention_attempt_id: str) -> sqlite3.Row | None:
         with self._lock:
             return self._connection.execute(
                 "SELECT * FROM external_perception_attention_attempts WHERE attention_attempt_id = ?",
                 (attention_attempt_id,),
             ).fetchone()
-
     async def _advance_attempt(
         self, *, row: sqlite3.Row, observed_at: datetime
     ) -> PerceptionAdvanceResult:
@@ -830,7 +776,6 @@ class SQLiteShadowAttentionCoordinator:
             context=context,
             observed_at=observed_at,
         )
-
     def _claim_attempt(
         self, *, attention_attempt_id: str, observed_at: datetime
     ) -> sqlite3.Row | None:
@@ -885,7 +830,6 @@ class SQLiteShadowAttentionCoordinator:
             except Exception:
                 self._connection.execute("ROLLBACK")
                 raise
-
     def _load_frozen_request(
         self, window_id: str
     ) -> tuple[PerceptionWindow, CharacterAttentionContext]:
@@ -903,7 +847,6 @@ class SQLiteShadowAttentionCoordinator:
             PerceptionWindow.model_validate_json(str(row["window_json"])),
             CharacterAttentionContext.model_validate_json(str(row["context_json"])),
         )
-
     async def _call_model(
         self,
         *,
@@ -1019,7 +962,6 @@ class SQLiteShadowAttentionCoordinator:
                 failure_code="model:invalid_selection_after_reselection",
             )
         raise AssertionError("shadow attention reselection loop fell through")
-
     @staticmethod
     def _serialize_raw_result(raw_result: object) -> tuple[str, str]:
         if isinstance(raw_result, CharacterAttentionResult):
@@ -1030,7 +972,6 @@ class SQLiteShadowAttentionCoordinator:
         if len(encoded) > _MAX_RECORDED_RESULT_BYTES:
             raise ValueError("attention_result_too_large")
         return encoded.decode("utf-8"), _sha256_bytes(encoded)
-
     @staticmethod
     def _safe_invalid_result(raw_result: object) -> tuple[str, str]:
         try:
@@ -1045,7 +986,6 @@ class SQLiteShadowAttentionCoordinator:
                 {"oversized_result_sha256": digest, "byte_count": len(encoded)}
             ).encode("utf-8")
         return encoded.decode("utf-8"), digest
-
     @staticmethod
     def _result_shape_failure(exc: Exception) -> str:
         if isinstance(exc, ValidationError):
@@ -1053,7 +993,6 @@ class SQLiteShadowAttentionCoordinator:
             field = ".".join(str(item) for item in first.get("loc", ())) or "root"
             return f"result_shape_invalid:{field}"[:256]
         return f"result_shape_invalid:{exc}"[:256]
-
     @staticmethod
     def _validate_result(
         *,
@@ -1126,7 +1065,6 @@ class SQLiteShadowAttentionCoordinator:
                 if item not in context_refs
             )
         return tuple(dict.fromkeys(failures))
-
     def _record_model_audit(
         self,
         *,
@@ -1167,7 +1105,6 @@ class SQLiteShadowAttentionCoordinator:
                 """,
                 (bool(validation_failure_codes), request.attention_attempt_id),
             )
-
     def _record_model_call(self, *, attention_attempt_id: str) -> None:
         with self._database_write_lock, self._lock:
             self._connection.execute(
@@ -1178,7 +1115,6 @@ class SQLiteShadowAttentionCoordinator:
                 """,
                 (attention_attempt_id, self._runtime.worker_id),
             )
-
     def _record_model_failure_audit(
         self,
         *,
@@ -1209,7 +1145,6 @@ class SQLiteShadowAttentionCoordinator:
                     _iso_utc(completed_at),
                 ),
             )
-
     def _terminal_attempt(
         self,
         *,
@@ -1285,7 +1220,6 @@ class SQLiteShadowAttentionCoordinator:
             except Exception:
                 self._connection.execute("ROLLBACK")
                 raise
-
     def _record_exposure(
         self,
         *,
@@ -1310,7 +1244,6 @@ class SQLiteShadowAttentionCoordinator:
                 _iso_utc(observed_at),
             ),
         )
-
     def _record_attempt_failure_result(
         self, *, attempt_id: str, observed_at: datetime, failure_code: str
     ) -> PerceptionAdvanceResult:
@@ -1354,13 +1287,11 @@ class SQLiteShadowAttentionCoordinator:
             next_wake_at=self.next_wake_at(),
             more_due=self.has_due_work(observed_at),
         )
-
     @staticmethod
     def _technical_failure_code(stage: str, exc: Exception) -> str:
         if isinstance(exc, CharacterAttentionTechnicalFailure):
             return f"{stage}:{exc.failure_code}"[:128]
         return f"{stage}:{type(exc).__name__}"[:128]
-
     def has_due_work(self, observed_at: datetime) -> bool:
         with self._lock:
             eligible_signal = bool(self._eligible_signal_rows(observed_at=observed_at))
@@ -1383,7 +1314,6 @@ class SQLiteShadowAttentionCoordinator:
                 (_iso_utc(observed_at),),
             ).fetchone()
         return eligible_signal or due_attempt is not None or due_opportunity is not None
-
     def next_wake_at(self) -> datetime | None:
         with self._lock:
             row = self._connection.execute(
@@ -1403,7 +1333,6 @@ class SQLiteShadowAttentionCoordinator:
                 """
             ).fetchone()
         return _parse_datetime(row["wake_at"]) if row is not None and row["wake_at"] else None
-
     def health_snapshot(self, *, as_of: datetime) -> ShadowAttentionHealthSnapshot:
         with self._lock:
             eligible_count = len(self._eligible_signal_rows(observed_at=as_of))
@@ -1524,6 +1453,4 @@ class SQLiteShadowAttentionCoordinator:
             last_failure_code=last_failure,
             next_attention_at=self.next_wake_at(),
         )
-
-
 __all__ = ["SQLiteShadowAttentionCoordinator"]

@@ -1,26 +1,13 @@
-"""Compact whole-Beat verdict protocol for correlated factual source review.
-
-The host supplies exact, indexed visible Beats and a pinned source table. The
-reviewer returns one verdict per whole Beat. Version 2 also locates a rejected
-span for diagnostic feedback; it never authors replacement dialogue. Readable,
-eligible sources do not establish exhaustive semantic classification.
-"""
-
 from __future__ import annotations
-
 from copy import deepcopy
 import hashlib
 import json
 from typing import Literal
-
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
-
 from .context_capsule import ResolvedSourceBinding, source_bindings_hash
 from .visible_subjective_source import subjective_source_support
 from .visible_life_source import settled_life_source_support
 from .world_life_context import ActiveActivityContextItem, CompletedActivityContextItem, PlannedActivityContextItem, HistoricalActivityIntentionContextItem
-
-
 VISIBLE_SOURCE_CLOSURE_CONTRACT = "visible-beat-source-verdict.1"
 VISIBLE_SOURCE_VERDICT_V2_CONTRACT = "visible-beat-source-verdict.2"
 VISIBLE_SOURCE_VERDICT_V3_CONTRACT = "visible-beat-source-verdict.3"
@@ -32,7 +19,6 @@ VISIBLE_SOURCE_VERDICT_V8_CONTRACT = "visible-beat-source-verdict.8"
 MAX_VISIBLE_SOURCE_PROBLEM_CHARS = 64
 MAX_VISIBLE_SOURCE_PROBLEM_JSON_CHARS = 96
 MAX_VISIBLE_SOURCE_VERDICT_V2_BYTES = 32_768
-
 VisibleSemanticRole = Literal[
     "immediate_private_state",
     "source_bearing_private_episode",
@@ -63,7 +49,6 @@ VisibleSourceClosureWireFailureCode = Literal[
     "diagnostic_locator_invalid",
     "diagnostic_ref_invalid",
 ]
-
 _ProviderSemanticRole = Literal[
     "private_state",
     "commitment",
@@ -79,63 +64,42 @@ _ProviderSubjectRole = Literal[
     "none",
     "mixed",
 ]
-
-
 class VisibleSourceClosureLocator(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-
     beat_index: int
     char_start: int
     char_end: int
     text: str
-
-
 class _ProviderVisibleBeatVerdict(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-
     beat_index: int
     verdict: VisibleClosureDecision
     semantic_role: _ProviderSemanticRole
     subject_role: _ProviderSubjectRole
     source_ref_indexes: tuple[int, ...]
-
-
 class _ProviderVisibleBeatVerdictWire(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-
     contract: Literal["visible-beat-source-verdict.1"]
     decisions: tuple[_ProviderVisibleBeatVerdict, ...]
-
-
 class VisibleSourceClosureSegment(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-
     locator: VisibleSourceClosureLocator
     semantic_role: VisibleSemanticRole
     subject_role: VisibleSubjectRole
     decision: VisibleClosureDecision
     source_relation: VisibleSourceRelation
     source_ref_indexes: tuple[int, ...] = ()
-
-
 class VisibleSourceClosureWire(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-
     contract: Literal["visible-beat-source-verdict.1"]
     segments: tuple[VisibleSourceClosureSegment, ...]
-
-
 class VisibleSourceRejectionDiagnostic(BaseModel):
-    """Reviewer explanation only; these references confer no source authority."""
-
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-
     beat_index: int = Field(ge=0, le=15)
     char_start: int = Field(ge=0)
     char_end: int = Field(ge=1)
     related_source_ref_indexes: tuple[int, ...] = Field(max_length=8)
     source_problem: str = Field(min_length=1, max_length=MAX_VISIBLE_SOURCE_PROBLEM_CHARS)
-
     @field_validator("source_problem")
     @classmethod
     def problem_is_bounded(cls, value: str) -> str:
@@ -145,80 +109,51 @@ class VisibleSourceRejectionDiagnostic(BaseModel):
         ):
             raise ValueError("source problem must be nonblank and JSON-bounded")
         return value
-
-
 class ParsedVisibleSourceVerdict(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-
     verdict: VisibleSourceClosureWire
     rejections: tuple[VisibleSourceRejectionDiagnostic, ...]
-
-
 class _ProviderVisibleBeatVerdictV2(_ProviderVisibleBeatVerdict):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-
-
 class _ProviderVisibleBeatVerdictWireV2(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-
     contract: Literal["visible-beat-source-verdict.2"]
     decisions: tuple[_ProviderVisibleBeatVerdictV2, ...] = Field(max_length=16)
     rejections: tuple[VisibleSourceRejectionDiagnostic, ...] = Field(max_length=16)
-
-
 class _ProviderVisibleBeatBranchV3(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-
     beat_index: int
     subject_role: _ProviderSubjectRole
-
-
 class _ProviderVisibleBeatClosedV3(_ProviderVisibleBeatBranchV3):
     verdict: Literal["closed"]
     semantic_role: Literal["external_proposition", "mixed"]
     first_source_ref_index: int
     additional_source_ref_indexes: tuple[int, ...]
-
-
 class _ProviderVisibleBeatSourceFreeV3(_ProviderVisibleBeatBranchV3):
     verdict: Literal["source_free"]
     semantic_role: Literal["private_state", "commitment", "generalization", "question"]
-
-
 class _ProviderVisibleBeatUnclosedV3(_ProviderVisibleBeatBranchV3):
     verdict: Literal["unclosed"]
     semantic_role: Literal["external_proposition", "mixed"]
-
-
 class _ProviderVisibleBeatVerdictWireV3(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-
     contract: Literal["visible-beat-source-verdict.3"]
     decisions: tuple[
         _ProviderVisibleBeatClosedV3 | _ProviderVisibleBeatSourceFreeV3 | _ProviderVisibleBeatUnclosedV3,
         ...,
     ] = Field(max_length=16)
     rejections: tuple[VisibleSourceRejectionDiagnostic, ...] = Field(max_length=16)
-
-
 class _ProviderVisibleBeatVerdictWireV4(_ProviderVisibleBeatVerdictWireV3):
     contract: Literal["visible-beat-source-verdict.4"]
-
-
 class _ProviderVisibleBeatVerdictWireV5(_ProviderVisibleBeatVerdictWireV3):
     contract: Literal["visible-beat-source-verdict.5"]
-
-
 _SOURCE_PROBLEM_CODES = (
     "support_missing", "subject_mismatch", "time_mismatch", "status_mismatch",
     "polarity_mismatch", "disclosure_not_authorized", "support_not_eligible",
     "other_source_problem",
 )
-
-
 class _ProviderRejectionV6(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-
     beat_index: int
     related_source_ref_indexes: tuple[int, ...]
     source_problem: Literal[
@@ -226,16 +161,10 @@ class _ProviderRejectionV6(BaseModel):
         "polarity_mismatch", "disclosure_not_authorized", "support_not_eligible",
         "other_source_problem",
     ]
-
-
 class _ProviderVisibleBeatVerdictWireV6(_ProviderVisibleBeatVerdictWireV3):
     contract: Literal["visible-beat-source-verdict.6"]
     rejections: tuple[_ProviderRejectionV6, ...] = Field(max_length=16)
-
-
 class VisibleSourceClosureWireFailure(ValueError):
-    """Content-free structural coordinate for one invalid reviewer wire."""
-
     def __init__(
         self,
         code: VisibleSourceClosureWireFailureCode,
@@ -248,7 +177,6 @@ class VisibleSourceClosureWireFailure(ValueError):
         self.code = code
         self.beat_index = beat_index
         self.field = field
-
     def correction_coordinate(self) -> dict[str, object]:
         coordinate: dict[str, object] = {"code": self.code}
         if self.beat_index is not None:
@@ -256,11 +184,6 @@ class VisibleSourceClosureWireFailure(ValueError):
         if self.field is not None:
             coordinate["field"] = self.field
         return coordinate
-
-
-# DeepSeek strict tools support a deliberate JSON-Schema subset.  Keep this
-# provider schema hand-authored and immutable: no Pydantic titles,
-# minLength/maxLength/maxItems, or dialect-specific root unions.
 _VISIBLE_BEAT_VERDICT_SCHEMA: dict[str, object] = {
     "type": "object",
     "properties": {
@@ -318,16 +241,10 @@ _VISIBLE_BEAT_VERDICT_SCHEMA: dict[str, object] = {
     "required": ["contract", "decisions"],
     "additionalProperties": False,
 }
-
-
 class _ProviderVisibleBeatVerdictWireV7(_ProviderVisibleBeatVerdictWireV6):
     contract: Literal["visible-beat-source-verdict.7"]
-
-
 class _ProviderVisibleBeatVerdictWireV8(_ProviderVisibleBeatVerdictWireV6):
     contract: Literal["visible-beat-source-verdict.8"]
-
-
 def _versioned_contract(version: Literal["1", "2", "3", "4", "5", "6", "7", "8"]) -> str:
     if version == "1":
         return VISIBLE_SOURCE_CLOSURE_CONTRACT
@@ -346,11 +263,7 @@ def _versioned_contract(version: Literal["1", "2", "3", "4", "5", "6", "7", "8"]
     if version == "8":
         return VISIBLE_SOURCE_VERDICT_V8_CONTRACT
     raise ValueError("visible source verdict version must be 1, 2, 3, 4, 5, 6, 7 or 8")
-
-
 def visible_source_closure_schema(*, version: Literal["1", "2", "3", "4", "5", "6", "7", "8"] = "1") -> dict[str, object]:
-    """Return an isolated provider schema for the exact strict-tool wire."""
-
     contract = _versioned_contract(version)
     if version in {"3", "4", "5", "6", "7", "8"}:
         schema = visible_source_closure_schema(version="2")
@@ -406,8 +319,6 @@ def visible_source_closure_schema(*, version: Literal["1", "2", "3", "4", "5", "
         }
         schema["required"].append("rejections")
     return schema
-
-
 _MATERIAL_CONTRACT = "visible-source-materials.1"
 _ENTRY_FIELDS = (
     "kind",
@@ -467,23 +378,16 @@ _NON_SUPPORT_AUTHORITIES = frozenset(
         "use_exact_biographical_coordinate_authority",
     }
 )
-
-
 def _selected_fields(value: object, fields: tuple[str, ...]) -> dict[str, object]:
     return (
         {key: deepcopy(value[key]) for key in fields if key in value}
         if isinstance(value, dict)
         else {}
     )
-
-
 def _readable(value: object) -> bool:
-    """Presence only: this never classifies the meaning or truth of prose."""
     if isinstance(value, str):
         return bool(value.strip())
     return value is not None and value != {} and value != []
-
-
 def _material_hash(value: object) -> str:
     return hashlib.sha256(
         json.dumps(
@@ -493,11 +397,8 @@ def _material_hash(value: object) -> str:
             separators=(",", ":"),
         ).encode("utf-8")
     ).hexdigest()
-
-
 def _historical_memory(value: object):
     from .memory_retrieval import MemoryRetrievalItem
-
     if not isinstance(value, dict) or "source_excerpts" not in value:
         return None
     try:
@@ -509,11 +410,8 @@ def _historical_memory(value: object):
     ):
         return None
     return memory
-
-
 def _historical_recall(value: object):
     from .recall_index import RecallDocument
-
     if not isinstance(value, dict) or value.get("prehistory") is None:
         return None
     try:
@@ -521,8 +419,6 @@ def _historical_recall(value: object):
     except (TypeError, ValueError):
         return None
     return document if document.status == "active" and document.privacy_class != "withhold" else None
-
-
 def _review_item(raw: object) -> tuple[dict[str, object], bool]:
     item = _selected_fields(raw, _ITEM_FIELDS)
     value = item.get("value")
@@ -536,8 +432,6 @@ def _review_item(raw: object) -> tuple[dict[str, object], bool]:
         return item, False
     exact_value = item.get("value_hash") == _material_hash(value)
     if not exact_value and "value_hash" in item:
-        # Ordinary chat may carry a slim value beside the original full hash.
-        # Retain that metadata without presenting it as a hash of this value.
         item["unverified_value_hash"] = item.pop("value_hash")
     try:
         bindings = tuple(
@@ -547,8 +441,6 @@ def _review_item(raw: object) -> tuple[dict[str, object], bool]:
         exact_sources = bool(bindings) and source_bindings_hash(bindings) == item.get("source_hash")
     except (TypeError, ValueError):
         exact_sources = False
-    # These explicit payload fields have readable-body contracts. Unknown
-    # shapes remain baseline material until their producer is qualified here.
     has_body = isinstance(value, dict) and any(
         _readable(value.get(field)) for field in ("text", "summary", "source_excerpt")
     )
@@ -568,8 +460,6 @@ def _review_item(raw: object) -> tuple[dict[str, object], bool]:
                   for binding in bindings} if exact_sources else set()
         has_body = expected == actual
     return item, bool(exact_value and exact_sources and has_body)
-
-
 def _review_material(entry: dict[str, object]) -> tuple[dict[str, object], bool]:
     material = _selected_fields(entry, _ENTRY_FIELDS)
     eligible = False
@@ -639,18 +529,10 @@ def _review_material(entry: dict[str, object]) -> tuple[dict[str, object], bool]
     if isinstance(entry.get("authority"), str) and entry["authority"] in _NON_SUPPORT_AUTHORITIES:
         eligible = False
     return material, eligible
-
-
 def _activity_support(
     material: dict[str, object],
     source_ref: str,
 ) -> tuple[str, dict[str, object]] | None:
-    """Qualify one exact lifecycle ref in the reader's already selected body.
-
-    The public activity reader owns original role/Plan audit validation. This
-    projection checks the typed value and its internal event bindings; it never
-    reads another source or promotes the intention's embedded prose to fact.
-    """
     if (
         material.get("lane") != "world_life"
         or source_ref not in material.get("source_refs", ())
@@ -766,8 +648,6 @@ def _activity_support(
             else activity.completion_scope
         ),
     }
-
-
 def _eligible_reference(row: dict[str, object]) -> bool:
     if row.get("support_eligibility") != "eligible":
         return False
@@ -793,12 +673,9 @@ def _eligible_reference(row: dict[str, object]) -> bool:
             and support[1] == row["activity_support"]
         )
     return _review_material(material)[1]
-
-
 def _packet_materials(
     rows: tuple[dict[str, object], ...],
 ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
-    """Material occurs once in the packet, even when an entry has many refs."""
     materials: list[dict[str, object]] = []
     material_rows: list[list[dict]] = []
     references: list[dict[str, object]] = []
@@ -807,8 +684,6 @@ def _packet_materials(
         reference = {key: value for key, value in row.items() if key != "review_material"}
         material = row.get("review_material")
         if isinstance(material, dict):
-            # New packets expose prose only through the privacy-projected
-            # material. The historical text field must not bypass that filter.
             reference.pop("evidence_text", None)
             identity = json.dumps(
                 material, ensure_ascii=False, sort_keys=True, separators=(",", ":")
@@ -821,17 +696,13 @@ def _packet_materials(
             material_rows[indexes[identity]].append(row)
         references.append(reference)
     from .visible_fact_value_display import display_fact_material
-
     materials = [display_fact_material(material=material, rows=tuple(rows))
                  for material, rows in zip(materials, material_rows, strict=True)]
     return references, materials
-
-
 def _material_subject(
     material: dict[str, object],
     subjects: dict[str, object],
 ) -> tuple[str | None, str | None]:
-    """Bind explicit source actors to this packet's participants, never names."""
     if material.get("kind") == "biographical_coordinate":
         actor = subjects.get("companion_actor_ref")
     elif material.get("kind") == "current_counterpart_report":
@@ -872,13 +743,9 @@ def _material_subject(
         else None
     )
     return actor, role
-
-
 def compact_source_reference_table(
     source_evidence: dict[str, object],
 ) -> tuple[dict[str, object], ...]:
-    """Keep historical refs and attach one shared projection per selected entry."""
-
     rows: list[dict[str, object]] = []
     seen: set[str] = set()
     subjects = source_evidence.get("subjects", {})
@@ -961,8 +828,6 @@ def compact_source_reference_table(
                 }
             )
     return tuple(rows)
-
-
 _SYSTEM_CONTRACT = """You are a factual source-boundary classifier. Return the forced tool only.
 For every complete visible Beat, return exactly one decision with its host-provided beat_index:
 - source_free only for immediate first-person private state, a genuine question without a factual presupposition, or a world-unbound generalization;
@@ -980,12 +845,10 @@ Critical examples:
 - "我今天在公园摔了一跤。" with no evidence is unclosed: a completed first-person episode is an external proposition, not immediate private state.
 - "你今天没有出门。" plus pinned evidence "我今天出门了。" is unclosed: positive evidence does not support the opposite polarity.
 - "你今天很忙吗？" is source_free when it is a genuine question without a factual presupposition."""
-
 _DIAGNOSTICS_SYSTEM_CONTRACT = """
 Version 2 keeps every complete Beat verdict and adds rejections. Return exactly one rejection for each unclosed Beat and none for closed or source_free Beats. Each rejection has beat_index, char_start, char_end, related_source_ref_indexes, and source_problem.
 Locate a nonempty disputed span in the original Beat using zero-based Unicode code point offsets [char_start, char_end); count neither UTF-8 bytes nor UTF-16 code units. Do not copy or rewrite the span. The host derives its quotation from the pinned original Beat.
 related_source_ref_indexes are at most eight unique indexes into the supplied source table, or empty. They explain a source problem; they never supply authority, close a Beat, or change source_ref_indexes. source_problem explains the missing or mismatched source support in at most 64 Unicode characters and 96 JSON-encoded characters including quotes, using unescaped Unicode. Do not author replacement dialogue or instruct the character's choices. Review every full Beat even when only part is disputed."""
-
 _SYSTEM_CONTRACT_V3 = (
     _SYSTEM_CONTRACT.replace(
         "source_ref_indexes must be empty unless verdict is closed.",
@@ -1006,30 +869,20 @@ HARD CLASSIFICATION MATRIX (any violation makes the whole verdict wire invalid):
 - A diagnostic span must satisfy char_start >= 0 and char_start < char_end <= the supplied text_length of its Beat.
 Do not choose a verdict first and a role second: read the text, then apply this matrix exactly."""
 )
-
-
 _SYSTEM_CONTRACT_V4 = """EVIDENCE CARDS V4:
 Each source_reference_tables entry supplies columns and rows. Read a row by pairing its values with those columns. source_ref_index is the original selectable index; material_index selects source_materials. Groups preserve different field sets: a missing column is absent, not a null value. Group/card position is never a source index. Each reference retains its OWN support_eligibility and actor; sharing a material grants no shared authority. Host-only integrity hashes were omitted from this view, but the host retains and revalidates the exact original table.
 Judge what each material establishes, not whether candidate wording resembles it. An accepted intention proves only that the companion intends a task in its scheduled window. Objects and past events named inside that intention have NOT thereby been independently observed. Reporting a future intention is allowed; asserting an object's present condition or a prior episode needs separate eligible evidence. This distinction does not deny that the object or episode exists.
 If a Beat combines a supported future intention with an unsupported present/past fact, mark the WHOLE Beat unclosed and locate the disputed factual clause. A matching phrase inside an intention is insufficient support for that clause. For example, an intention to repair something does not prove it was previously repaired or is currently broken. Conversely a pure statement of a future intention need not invent an execution source. Active/completed lifecycle states likewise do not prove the intention's embedded history or successful outcome.
 Do not classify a statement about the counterpart as the companion's immediate private state. Natural uptake of an exact current counterpart report is allowed, using that report's index and counterpart subject; it need not quote or formally attribute the user.
-
 ACTIVITY SOURCE READING: An active activity source proves that its lifecycle is in progress. Its accepted_intention.text may support a first-person statement that she is currently working on the exact intended thing, but only when the wording adds no place, object, duration, completion, result, or third-party fact absent from that exact text. A generic activity name or a different activity is not entailed; an intention is still not completion.
 """ + _SYSTEM_CONTRACT_V3.replace("Version 3", "Version 4").replace("TRANSPORT V3", "TRANSPORT V4")
-
-
-# Version 4 is a historical receipt compiler. New semantic instructions must
-# have a new request/tool identity so old preparations remain reproducible.
 _SYSTEM_CONTRACT_V5 = """IMMEDIATE EXPERIENCE AND SELF-HISTORY V5:
 Read what the complete utterance asserts, including presupposed causes and transitions. First-person wording and recent timing do not make an event private_state. A report of having slept, woken, left, arrived, eaten, checked something or met someone asserts an episode or transition even when casual, bodily, or only moments old. Classify it as external_proposition (mixed if combined with private state); require eligible pinned evidence for the same actor, time and event status. Without it the whole Beat is unclosed. This is an entailment distinction, not a word or tense blacklist.
 A present sensation, feeling, preference or self-assessment alone can be source_free/private_state. For example, "还有点困" or "脑子有点懵" alone reports current experience; "早 才醒没多久" additionally asserts a recent waking episode and needs evidence. "刚醒，脑子有点懵" still needs evidence for waking. A habitual sleep schedule, day sheet, routine, persona, current clock time, or newly authored private appraisal cannot independently prove that this episode occurred today. Absence of evidence does not prove that it did not occur.
 Keep the companion's present conversational agency: "刚才我听偏了" may acknowledge her interpretation in the ongoing conversation as private_state, without claiming an offscreen event. "我去查过了才发现听偏了" additionally claims a completed check and needs its source. A pure intention such as "等会儿想睡一会儿" remains source_free/commitment. An eligible record of the exact episode can close self-history; do not reject it merely for being personal. Use the full pinned context and preserve every source's authority limits.
-
 """ + _SYSTEM_CONTRACT_V4.replace("EVIDENCE CARDS V4", "EVIDENCE CARDS V5").replace(
     "Version 4", "Version 5"
 ).replace("TRANSPORT V4", "TRANSPORT V5")
-
-
 _SYSTEM_CONTRACT_V6 = _SYSTEM_CONTRACT_V5.replace(
     _DIAGNOSTICS_SYSTEM_CONTRACT.replace("Version 2", "Version 5").replace(
         "change source_ref_indexes", "change the selected source authority"
@@ -1045,28 +898,20 @@ REJECTION TRANSPORT V6:
 Return exactly one rejection for each unclosed Beat and none for other Beats. Its only fields are beat_index, related_source_ref_indexes and source_problem. Select source_problem from the exact short codes in the tool schema; never write prose or replacement dialogue. Use other_source_problem when no more specific code fits. These codes describe evidence boundaries, not character motivation or behavior. related_source_ref_indexes are up to eight unique original indexes explaining the problem, or empty; they cannot close a Beat.
 Do not count characters or output char_start/char_end. The host binds your selected beat_index to that entire original Beat for feedback, without selecting a clause or changing your verdict. Review the whole Beat and preserve every factual and disclosure boundary above.
 """
-
-
-# Separate request identity preserves all earlier semantic contracts and receipts.
 _SYSTEM_CONTRACT_V8 = """EVIDENCE COMPOSITION BOUNDARY V8:
 Before marking a complete Beat closed, identify each external occurrence or action it asserts and which source actually establishes that occurrence, its actor and time. Selecting several eligible references does not grant a new combined authority.
 An accepted intention records an intention. A started/completed activity lifecycle records that lifecycle status. A settlement containing only environmental text records that environment. Combining these three cannot prove an unrecorded action, arrival, position, accomplished task or past personal episode. Participant/location metadata situates an environmental occurrence; it does not independently record an action by that participant. An exact authorized_attempt_result can establish only the action/result it actually records.
 For example, a plan to visit a market, an ended activity lifecycle, and a later report that stalls closed do not establish that she stood at a particular stall that morning. They can separately support the recorded plan, lifecycle status and environmental closure. An independent record that she actually arrived or acted at that time can support that exact action; do not reject supported action records by category.
 Sources may jointly support different clauses only when each asserted factual link already has its own support. Temporal proximity, plausibility, matching location or intention wording cannot supply a missing link. If an action or time link is missing, mark the whole Beat unclosed and identify the related refs as diagnostics. Absence of support is not evidence that the action never happened. Preserve source-free current feelings, conversational acts and pure future intentions.
-
 """ + _SYSTEM_CONTRACT_V6.replace("V6", "V8").replace(
     "Version 6", "Version 8"
 )
-
-
 def _evidence_first_packet(packet: dict[str, object]) -> dict[str, object]:
     candidate_keys = ("visible_beats", "world_claims")
     return {
         **{key: value for key, value in packet.items() if key not in candidate_keys},
         **{key: packet[key] for key in candidate_keys},
     }
-
-
 def visible_source_closure_messages(
     *,
     visible_beats: tuple[str, ...],
@@ -1075,8 +920,6 @@ def visible_source_closure_messages(
     invalid_reason: VisibleSourceClosureWireFailure | None = None,
     version: Literal["1", "2", "3", "4", "5", "6", "7", "8"] = "1",
 ) -> list[dict[str, str]]:
-    """Compile one compact request; correction never echoes invalid bytes."""
-
     contract = _versioned_contract(version)
     if len(visible_beats) > 16:
         raise ValueError("visible source verdict supports at most sixteen Beats")
@@ -1163,14 +1006,10 @@ def visible_source_closure_messages(
             }
     if version in {"4", "5", "6", "7", "8"}:
         from .visible_source_evidence_cards import compile_visible_evidence_cards
-
         references, materials = _packet_materials(source_references)
         packet.pop("source_references")
         packet.update(compile_visible_evidence_cards(references=references, materials=materials))
     if version in {"7", "8"}:
-        # Preserve every evidence value and original index. Only candidate-specific
-        # fields move behind the stable evidence, allowing correction reviews to
-        # reuse a provider prefix. Earlier request bytes remain replayable.
         packet = _evidence_first_packet(packet)
     messages = [
         {
@@ -1274,8 +1113,6 @@ def visible_source_closure_messages(
                 constraints["source_fields"] = "absent_including_null_and_empty_padding"
         messages[-1]["content"] = json.dumps(repair, ensure_ascii=False, separators=(",", ":"))
     return messages
-
-
 def parse_visible_source_closure(
     raw: str,
     *,
@@ -1284,8 +1121,6 @@ def parse_visible_source_closure(
     source_ref_subject_roles: tuple[str | None, ...] = (),
     source_references: tuple[dict[str, object], ...] | None = None,
 ) -> VisibleSourceClosureWire:
-    """Validate exhaustive whole-Beat decisions and pinned source bindings."""
-
     try:
         provider_wire = _ProviderVisibleBeatVerdictWire.model_validate_json(raw)
     except ValidationError as exc:
@@ -1357,12 +1192,7 @@ def parse_visible_source_closure(
             "source verdicts must cover each visible Beat exactly once",
             field="decisions",
         )
-    # Array order carries no semantic authority when the indexes form one
-    # complete unique cover. Canonicalize that transport-only variation before
-    # validating each indexed verdict; missing or duplicate coverage still
-    # fails closed above.
     decisions = tuple(sorted(decisions, key=lambda decision: decision.beat_index))
-
     normalized: list[VisibleSourceClosureSegment] = []
     for decision, text in zip(decisions, visible_beats, strict=True):
         beat_index = decision.beat_index
@@ -1470,7 +1300,6 @@ def parse_visible_source_closure(
                     beat_index=beat_index,
                     field=f"decisions.{beat_index}.source_ref_indexes",
                 )
-
         subject_role: VisibleSubjectRole = (
             "other" if decision.subject_role == "mixed" else decision.subject_role
         )
@@ -1494,7 +1323,6 @@ def parse_visible_source_closure(
                     beat_index=beat_index,
                     field=f"decisions.{beat_index}.subject_role",
                 )
-
         role: VisibleSemanticRole = {
             "private_state": "immediate_private_state",
             "commitment": "nonassertive_content",
@@ -1531,8 +1359,6 @@ def parse_visible_source_closure(
         contract=VISIBLE_SOURCE_CLOSURE_CONTRACT,
         segments=tuple(normalized),
     )
-
-
 def _relation_for_source_kinds(kinds: tuple[str | None, ...]) -> VisibleSourceRelation:
     if not kinds:
         return "unclosed"
@@ -1542,8 +1368,6 @@ def _relation_for_source_kinds(kinds: tuple[str | None, ...]) -> VisibleSourceRe
     if normalized and normalized <= {"recent_dialogue", "dialogue_record"}:
         return "exact_dialogue_record_coverage"
     return "pinned_context_authority_coverage"
-
-
 def _unique_verdict_members(pairs: list[tuple[str, object]]) -> dict[str, object]:
     value = {}
     for key, item in pairs:
@@ -1551,10 +1375,7 @@ def _unique_verdict_members(pairs: list[tuple[str, object]]) -> dict[str, object
             raise ValueError("duplicate verdict member")
         value[key] = item
     return value
-
-
 def _normalize_verdict_v3_transport(raw: str, *, version: Literal["3", "4", "5", "6", "7", "8"] = "3", visible_beats: tuple[str, ...] = ()) -> str:
-    """Merge explicit fields only; the unchanged v2 chain decides all authority."""
     try:
         if not isinstance(raw, str) or len(raw.encode("utf-8")) > MAX_VISIBLE_SOURCE_VERDICT_V2_BYTES:
             raise ValueError("verdict branch transport is not bounded JSON")
@@ -1598,8 +1419,6 @@ def _normalize_verdict_v3_transport(raw: str, *, version: Literal["3", "4", "5",
         "decisions": decisions,
         "rejections": rejections,
     }, ensure_ascii=False, separators=(",", ":"))
-
-
 def parse_visible_source_verdict(
     raw: str,
     *,
@@ -1609,8 +1428,6 @@ def parse_visible_source_verdict(
     source_ref_subject_roles: tuple[str | None, ...] = (),
     source_references: tuple[dict[str, object], ...] | None = None,
 ) -> ParsedVisibleSourceVerdict:
-    """Keep original whole-Beat closure authoritative; diagnostics only explain rejection."""
-
     _versioned_contract(version)
     if version in {"3", "4", "5", "6", "7", "8"}:
         return parse_visible_source_verdict(
@@ -1629,8 +1446,6 @@ def parse_visible_source_verdict(
     try:
         if not isinstance(raw, str) or len(raw.encode("utf-8")) > MAX_VISIBLE_SOURCE_VERDICT_V2_BYTES:
             raise ValueError("diagnostic verdict is not bounded JSON")
-        # Pydantic's JSON parser otherwise accepts duplicate keys by keeping the
-        # last value. Version 2 gives conflicting coordinates no such authority.
         json.loads(raw, object_pairs_hook=_unique_verdict_members)
         provider_wire = _ProviderVisibleBeatVerdictWireV2.model_validate_json(raw)
     except (ValueError, TypeError, RecursionError):
@@ -1671,8 +1486,6 @@ def parse_visible_source_verdict(
     return ParsedVisibleSourceVerdict(
         verdict=verdict, rejections=tuple(sorted(rejections, key=lambda item: item.beat_index)),
     )
-
-
 def visible_source_verdict_schema_digest(*, version: Literal["1", "2", "3", "4", "5", "6", "7", "8"] = "1") -> str:
     encoded = json.dumps(
         visible_source_closure_schema(version=version),
@@ -1681,13 +1494,9 @@ def visible_source_verdict_schema_digest(*, version: Literal["1", "2", "3", "4",
         separators=(",", ":"),
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
-
-
 def visible_source_verdict_provider_request_contract(
     *, version: Literal["1", "2", "3", "4", "5", "6", "7", "8"] = "1",
 ) -> dict[str, object]:
-    """Compile the one canonical strict-tool request contract for this protocol."""
-
     contract = _versioned_contract(version)
     tool_name = f"visible_beat_source_verdict_v{version}"
     return {
@@ -1709,8 +1518,6 @@ def visible_source_verdict_provider_request_contract(
         "contract": contract,
         "schema_digest": visible_source_verdict_schema_digest(version=version),
     }
-
-
 __all__ = [
     "VISIBLE_SOURCE_CLOSURE_CONTRACT",
     "VISIBLE_SOURCE_VERDICT_V2_CONTRACT",

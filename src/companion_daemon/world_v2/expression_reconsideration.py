@@ -1,25 +1,10 @@
-"""Source-bound reconsideration gates for un-dispatched expression beats.
-
-The event is deliberately a *gate*, not a hidden policy decision.  A new user
-observation makes an old, not-yet-dispatched beat ineligible for dispatch until
-the dedicated worker has recorded an explicit continuation decision.  The
-worker may later continue, cancel, merge or supersede, but this first vertical
-does not silently reuse the old payload while that decision is absent.
-"""
-
 from __future__ import annotations
-
 import hashlib
 import json
-
 from .event_identity import domain_idempotency_key
 from .schemas import LedgerProjection, Observation, TriggerProcess, WorldEvent
-
-
 def _canonical_json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
 def expression_reconsideration_trigger_id(
     *, world_id: str, plan_id: str, beat_id: str, observation_id: str
 ) -> str:
@@ -35,18 +20,12 @@ def expression_reconsideration_trigger_id(
         ).encode("utf-8")
     ).hexdigest()
     return f"trigger:expression-reconsideration:{digest}"
-
-
 def expression_reconsideration_trigger_ref(
     *, plan_id: str, beat_id: str, observation_id: str
 ) -> str:
-    """Opaque, displayable lineage; identity itself remains the digest above."""
-
     return "expression-reconsideration:" + _canonical_json(
         {"plan_id": plan_id, "beat_id": beat_id, "observation_id": observation_id}
     )
-
-
 def expression_reconsideration_trigger_event(
     *,
     world_id: str,
@@ -55,13 +34,6 @@ def expression_reconsideration_trigger_event(
     plan_id: str,
     beat_id: str,
 ) -> WorldEvent:
-    """Open one exact gate for an old beat after a user observation.
-
-    The caller must place this event immediately after ``source_event`` in the
-    same CAS commit.  Reducers verify both source event and current beat/action
-    eligibility; this factory never grants dispatch authority.
-    """
-
     if source_event.event_type != "ObservationRecorded":
         raise ValueError("expression reconsideration requires an observation event")
     if source_event.world_id != world_id or observation.world_id != world_id:
@@ -105,18 +77,9 @@ def expression_reconsideration_trigger_event(
         idempotency_key=identity,
         payload=payload,
     )
-
-
 def expression_reconsideration_events_for_observation(
     *, projection: LedgerProjection, observation: Observation, source_event: WorldEvent
 ) -> tuple[WorldEvent, ...]:
-    """Return gates only for currently un-dispatched, interruptible beats.
-
-    Events are ordered by beat ID to make a same-observation multi-beat batch
-    stable across replay.  Beats already handed to a provider are deliberately
-    omitted: their payload is immutable and they settle through receipts.
-    """
-
     active_plans = {item.plan_id for item in projection.expression_plans if item.state == "authorized"}
     by_action = {item.action_id: item for item in projection.actions}
     candidates = sorted(
@@ -142,11 +105,7 @@ def expression_reconsideration_events_for_observation(
         )
         for beat in candidates
     )
-
-
 def expression_beat_is_gated(*, projection: LedgerProjection, plan_id: str, beat_id: str) -> bool:
-    """Whether an open/claimed interjection gate prevents old-payload dispatch."""
-
     for process in projection.trigger_processes:
         if process.process_kind != "expression_reconsideration":
             continue
@@ -163,11 +122,6 @@ def expression_beat_is_gated(*, projection: LedgerProjection, plan_id: str, beat
             continue
         if process.state != "terminal":
             return True
-        # A recorded defer is a decision, not an accidental unlock.  It holds
-        # the frozen payload until later user/world evidence opens a *new*
-        # source-bound gate.  Other terminal decisions deliberately release
-        # this gate: continue permits the old immutable payload; replacement
-        # dispositions have cancelled the old Action atomically.
         outcome = process.runtime_outcome_ref or ""
         prefix = "expression-reconsideration-decision:"
         if not outcome.startswith(prefix):
@@ -181,8 +135,6 @@ def expression_beat_is_gated(*, projection: LedgerProjection, plan_id: str, beat
         if decision.get("disposition") == "defer":
             return True
     return False
-
-
 __all__ = [
     "expression_beat_is_gated",
     "expression_reconsideration_events_for_observation",

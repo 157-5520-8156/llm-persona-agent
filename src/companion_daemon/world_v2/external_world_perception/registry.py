@@ -1,12 +1,4 @@
-"""Fail-closed deployment registry for authoritative external-signal sources.
-
-Loading this registry creates adapters; it never performs network I/O.  The
-registry is deployment authority, not evidence that the character noticed a
-signal and not permission to use private user location.
-"""
-
 from __future__ import annotations
-
 from collections.abc import Mapping
 from dataclasses import dataclass
 import hashlib
@@ -14,44 +6,29 @@ import json
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
-
 import httpx
 from pydantic import Field, model_validator
-
 from ..schema_core import FrozenModel
 from .bilibili import BilibiliPopularAdapter
 from .contracts import SourcePolicyRevision, SourceProfile
 from .nws import NwsAlertsAdapter
 from .rss import RssAtomSourceAdapter, RssHubPullAdapter
 from .usgs import UsgsEarthquakeGeoJsonAdapter
-
-
 DeploymentMode = Literal["off", "shadow", "live"]
 AdapterKind = Literal["usgs_geojson", "nws_alerts", "rss_atom", "rsshub", "bilibili_popular"]
 FactoryStatus = Literal["disabled", "ready"]
 FactoryReason = Literal["mode_off", "registry_not_configured", "no_enabled_sources", "ready"]
-
 _MAX_REGISTRY_BYTES = 1_000_000
 _EXPECTED_SOURCE_IDS: dict[str, str] = {
     "usgs_geojson": "usgs.earthquake.global.v1",
     "nws_alerts": "noaa.nws.alerts.us.cap.v1",
 }
-
-
 def _canonical_json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
 def canonical_source_registry_content_hash(value: Mapping[str, object]) -> str:
-    """Hash the semantic JSON registry, excluding its self-describing hash."""
-
     material = {key: item for key, item in value.items() if key != "content_hash"}
     return "sha256:" + hashlib.sha256(_canonical_json(material).encode("utf-8")).hexdigest()
-
-
 class ExternalPerceptionSourceRegistration(FrozenModel):
-    """One explicit adapter, endpoint, audited rights basis, and resource budget."""
-
     enabled: bool
     adapter_kind: AdapterKind
     source_id: str = Field(min_length=1, max_length=512)
@@ -70,7 +47,6 @@ class ExternalPerceptionSourceRegistration(FrozenModel):
     normalized_retention_seconds: int = Field(gt=0, le=31_536_000)
     fetch_deadline_seconds: int = Field(gt=0, le=120)
     page_limit: int = Field(gt=0, le=500)
-
     @model_validator(mode="after")
     def authority_is_exact_and_auditable(self) -> ExternalPerceptionSourceRegistration:
         if self.adapter_kind in _EXPECTED_SOURCE_IDS:
@@ -158,40 +134,26 @@ class ExternalPerceptionSourceRegistration(FrozenModel):
             ):
                 raise ValueError("registry license evidence must be an exact HTTPS reference")
         return self
-
-
 class UnsupportedExternalPerceptionChannel(FrozenModel):
-    """One explicitly absent channel, kept visible to operators without polling it."""
-
     source_id: str = Field(pattern=r"^cn\.[a-z0-9_.-]+\.v1$")
     reason_code: str = Field(min_length=1, max_length=256)
-
-
 class ExternalPerceptionRegistryCoverageState(FrozenModel):
-    """Static registry coverage; this is configuration state, not a network probe."""
-
     source_id: str = Field(min_length=1, max_length=512)
     route_registered: bool
     acquisition_state: Literal["enabled", "disabled_unlicensed", "disabled_operator", "unsupported"]
     character_visibility: bool
     reason_code: str = Field(min_length=1, max_length=256)
-
-
 class ExternalPerceptionRegistryHealth(FrozenModel):
     registry_revision: str = Field(min_length=1, max_length=256)
     registry_content_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     registered_source_count: int = Field(ge=0)
     enabled_source_count: int = Field(ge=0)
     coverage_states: tuple[ExternalPerceptionRegistryCoverageState, ...]
-
-
 def _is_loopback_host(hostname: str | None) -> bool:
     if hostname is None:
         return False
     normalized = hostname.casefold().rstrip(".")
     return normalized == "localhost" or normalized == "127.0.0.1" or normalized == "::1"
-
-
 def _is_plain_hostname(value: str) -> bool:
     parsed = urlsplit(f"//{value}")
     return (
@@ -202,11 +164,7 @@ def _is_plain_hostname(value: str) -> bool:
         and parsed.password is None
         and "/" not in value
     )
-
-
 class ExternalPerceptionSourceRegistry(FrozenModel):
-    """Immutable, revisioned deployment authority loaded from one JSON file."""
-
     schema_version: Literal[1]
     registry_revision: str = Field(min_length=1, max_length=256)
     content_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
@@ -215,11 +173,8 @@ class ExternalPerceptionSourceRegistry(FrozenModel):
     unsupported_channels: tuple[UnsupportedExternalPerceptionChannel, ...] = Field(
         default=(), max_length=64
     )
-
     @model_validator(mode="after")
     def identity_and_sources_are_closed(self) -> ExternalPerceptionSourceRegistry:
-        # Optional adapter-specific fields must not retroactively change the
-        # semantic hash of registries created before that adapter existed.
         material = self.model_dump(
             mode="json",
             exclude={"content_hash"},
@@ -239,13 +194,9 @@ class ExternalPerceptionSourceRegistry(FrozenModel):
         if len(policy_revisions) != len(set(policy_revisions)):
             raise ValueError("registry policy revisions must be unique")
         return self
-
-
 def external_perception_registry_health(
     registry: ExternalPerceptionSourceRegistry,
 ) -> ExternalPerceptionRegistryHealth:
-    """Project audited static coverage without touching an endpoint."""
-
     states: list[ExternalPerceptionRegistryCoverageState] = []
     for source in registry.sources:
         if source.enabled:
@@ -287,25 +238,17 @@ def external_perception_registry_health(
         enabled_source_count=sum(source.enabled for source in registry.sources),
         coverage_states=tuple(sorted(states, key=lambda item: item.source_id)),
     )
-
-
 @dataclass(frozen=True, slots=True)
 class ProductionSourceFactoryResult:
-    """Explicit ready/disabled result; absence can never become implicit acquisition."""
-
     deployment_mode: DeploymentMode
     status: FactoryStatus
     reason: FactoryReason
     source_profiles: tuple[SourceProfile, ...] = ()
     registry_revision: str | None = None
     registry_content_hash: str | None = None
-
-
 def load_external_perception_source_registry(
     path: str | Path,
 ) -> ExternalPerceptionSourceRegistry:
-    """Read and validate one bounded JSON registry without acquiring any source."""
-
     registry_path = Path(path)
     try:
         with registry_path.open("rb") as stream:
@@ -321,8 +264,6 @@ def load_external_perception_source_registry(
     if not isinstance(value, dict):
         raise ValueError("external perception source registry must be an object")
     return ExternalPerceptionSourceRegistry.model_validate_json(raw)
-
-
 def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
     value: dict[str, object] = {}
     for key, item in pairs:
@@ -330,23 +271,12 @@ def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
             raise ValueError("external perception source registry contains duplicate JSON keys")
         value[key] = item
     return value
-
-
 def build_production_source_profiles(
     *,
     deployment_mode: DeploymentMode,
     registry_path: str | Path | None,
     http_client: httpx.AsyncClient,
 ) -> ProductionSourceFactoryResult:
-    """Build configured source adapters without polling them or reading location.
-
-    ``live`` permits only sources carrying both exposure rights to cross into
-    character attention and immutable World evidence. Fetch-only sources may
-    share the Hub but remain structurally absent from the attention coordinator.
-    ``shadow`` can use a narrower policy but still requires explicit fetch/cache
-    authority and review evidence.
-    """
-
     if deployment_mode == "off":
         return ProductionSourceFactoryResult(
             deployment_mode=deployment_mode,
@@ -361,7 +291,6 @@ def build_production_source_profiles(
             status="disabled",
             reason="registry_not_configured",
         )
-
     registry = load_external_perception_source_registry(registry_path)
     enabled = tuple(item for item in registry.sources if item.enabled)
     if not enabled:
@@ -372,7 +301,6 @@ def build_production_source_profiles(
             registry_revision=registry.registry_revision,
             registry_content_hash=registry.content_hash,
         )
-
     profiles: list[SourceProfile] = []
     for item in enabled:
         if deployment_mode == "live" and (
@@ -400,8 +328,6 @@ def build_production_source_profiles(
         registry_revision=registry.registry_revision,
         registry_content_hash=registry.content_hash,
     )
-
-
 def _build_adapter(
     registration: ExternalPerceptionSourceRegistration,
     *,
@@ -463,8 +389,6 @@ def _build_adapter(
             http_client=http_client,
         )
     raise AssertionError("closed adapter kind was not handled")
-
-
 __all__ = [
     "ExternalPerceptionRegistryCoverageState",
     "ExternalPerceptionRegistryHealth",

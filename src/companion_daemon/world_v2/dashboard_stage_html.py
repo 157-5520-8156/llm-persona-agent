@@ -1,10 +1,3 @@
-"""Static shell for the owner Dashboard "stage" presentation.
-
-The shell carries no World data.  Every dynamic field is filled by the
-browser script through ``textContent``/DOM nodes from the authorized owner
-snapshot, so the markup itself can be cached or previewed safely.
-"""
-
 GARDENIA_MARK = (
     '<svg viewBox="0 0 40 40" aria-hidden="true" class="gardenia">'
     '<g transform="translate(20 20)">'
@@ -14,10 +7,7 @@ GARDENIA_MARK = (
     )
     + '<circle r="3.4"/></g></svg>'
 )
-
 PETALS = "".join(f'<i style="--i:{i}"></i>' for i in range(9))
-
-
 def _scene_head(index: str, eyebrow: str, title: str, lede: str, tools: str = "") -> str:
     return (
         '<header class="scene-head">'
@@ -25,8 +15,6 @@ def _scene_head(index: str, eyebrow: str, title: str, lede: str, tools: str = ""
         f"<h2>{title}</h2><p class=\"lede\">{lede}</p></div>"
         f'<div class="scene-tools">{tools}</div></header>'
     )
-
-
 STAGE_BODY_HTML = (
     '<div class="backdrop" aria-hidden="true"><div class="aurora a1"></div><div class="aurora a2"></div>'
     '<div class="aurora a3"></div><div class="grain"></div></div>'
@@ -53,7 +41,6 @@ STAGE_BODY_HTML = (
     '<p id="captureNotice" class="capture-notice" role="status" hidden></p>'
     '<p id="pauseLabel" class="pause-label" hidden>画面已暂停 · 不暂停角色进程</p>'
     '<main class="wrap">'
-    # 01 · Hero ---------------------------------------------------------------
     '<section id="now" class="scene hero reveal" data-scene="now" aria-labelledby="nowTitle">'
     f'<div class="sky" aria-hidden="true"><div class="sky-stars"></div><div class="sky-sun"></div>'
     f'<div class="sky-haze"></div><div class="petals">{PETALS}</div></div>'
@@ -67,7 +54,6 @@ STAGE_BODY_HTML = (
     '</div><div class="hero-dial"><div id="dayDial" class="day-dial"></div></div></div>'
     '<div class="odometer" id="heroStats"></div>'
     "</section>"
-    # 02 · Inner voice ----------------------------------------------------------
     '<section id="inner" class="scene reveal" data-scene="inner">'
     + _scene_head(
         "02",
@@ -88,7 +74,6 @@ STAGE_BODY_HTML = (
     '<section class="card mini-panel"><h3>写给自己的手记 <small>私人印象</small></h3>'
     '<div id="innerImpressions" class="impression-list"></div></section></div>'
     "</section>"
-    # 03 · Fate route -------------------------------------------------------------
     '<section id="fate" class="scene fate reveal" data-scene="fate">'
     + _scene_head(
         "03",
@@ -112,7 +97,6 @@ STAGE_BODY_HTML = (
     '<span class="galbox-caret" aria-hidden="true">▼</span></div>'
     '<div id="routeLegend" class="route-legend"></div>'
     "</section>"
-    # 04 · Week -------------------------------------------------------------------
     '<section id="week" class="scene reveal" data-scene="week">'
     + _scene_head(
         "04",
@@ -126,7 +110,6 @@ STAGE_BODY_HTML = (
     '<div class="card week-card"><div id="weekGrid" class="week-grid"></div></div>'
     '<div id="weekFoot" class="week-foot"></div>'
     "</section>"
-    # 05 + 06 · Bonds & Mind -------------------------------------------------------
     '<div class="duo">'
     '<section id="bonds" class="scene reveal" data-scene="bonds">'
     + _scene_head("05", "BONDS", "羁绊", "她身边的人，以及她和你之间已经记录下来的关系。")
@@ -139,7 +122,6 @@ STAGE_BODY_HTML = (
     '<div class="card memory" id="memoryField"></div>'
     '<div class="card biography" id="biography"></div></div>'
     "</section></div>"
-    # 07 · Seen ---------------------------------------------------------------------
     '<section id="seen" class="scene reveal" data-scene="seen">'
     + _scene_head("07", "WHAT SHE SAW", "她看见的世界", "她自己刷到的视频与热点、随手拍下的照片，和发给你的语音。")
     + '<div id="signalTicker" class="ticker" aria-label="外部热点"></div>'
@@ -147,7 +129,6 @@ STAGE_BODY_HTML = (
     '<div class="seen-side"><div class="card"><h3 class="card-title">留住的瞬间</h3><div id="photoWall" class="photo-wall"></div></div>'
     '<div class="card"><h3 class="card-title">她的声音</h3><div id="voiceList" class="voice-list"></div></div></div></div>'
     "</section>"
-    # 08 · Interaction station -----------------------------------------------------------
     '<section id="station" class="scene reveal" data-scene="station">'
     + _scene_head(
         "08",
@@ -172,7 +153,6 @@ STAGE_BODY_HTML = (
     '<button id="ixSubmitBtn" type="submit" class="tool primary wide">写入世界账本</button>'
     '<p id="ixFeedbackMsg" class="ix-feedback" hidden></p></form>'
     "</div></section>"
-    # 09 · Engine (operator) -------------------------------------------------------------
     '<section id="engine" class="scene reveal operator-only" data-scene="engine">'
     + _scene_head(
         "09",

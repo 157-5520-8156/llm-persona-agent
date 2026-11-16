@@ -1,20 +1,9 @@
-"""Small typed semantic core, with the existing optional-capability dialect.
-
-The host decodes representation only; it never supplies an omitted feeling,
-interpretation, message, claim or capability choice.
-"""
-
 import json
-
 CORE_FIELDS = ("meaning_of_this", "my_state", "world_claims", "messages")
 CORE_KEYS = frozenset(CORE_FIELDS)
-
-
 def _object(properties):
     return {"type": "object", "properties": properties,
             "required": list(properties), "additionalProperties": False}
-
-
 def parameters(*, recall_allowed):
     text = {"type": "string"}
     claim = _object({"claim_text": text, "scope": {"type": "string", "enum": [
@@ -32,12 +21,7 @@ def parameters(*, recall_allowed):
         branches.append(_object({"result_kind": {"type": "string", "enum": ["recall"]},
                                 "payload_json": text}))
     return _object({"result": {"anyOf": branches} if recall_allowed else decision})
-
-
 def decode(value, *, recall_allowed):
-    # Observed provider bug: authored fields appear beside result instead of
-    # inside it. Move only explicit, non-overlapping core/optional-container
-    # fields; never manufacture a missing semantic value or accept unknowns.
     if isinstance(value, dict) and isinstance(value.get("result"), dict):
         outer = set(value) - {"result"}
         if outer and outer <= (CORE_KEYS | {"extras_json"}) and not outer.intersection(value["result"]):
@@ -58,13 +42,10 @@ def decode(value, *, recall_allowed):
         or not isinstance(result["meaning_of_this"], str)
         or not isinstance(result["my_state"], str) or not result["my_state"].strip()):
         raise ValueError("native slim authored semantic core is invalid")
-    # No optional fields were selected in a complete bare core. This is the
-    # same legal omission as the original slim dialect, not a role fallback.
     extras_json = result.get("extras_json", "{}")
     if not isinstance(extras_json, str):
         raise ValueError("native slim extras must be one JSON object string")
     from .inbound_tool_contract import _loads_compact_gate_payload_object
-
     extras = _loads_compact_gate_payload_object(extras_json)
     if not isinstance(extras, dict) or (CORE_KEYS | {"result", "result_kind", "payload_json", "extras_json"}) & set(extras):
         raise ValueError("native slim extras cannot replace core fields or transport authority")
@@ -76,11 +57,8 @@ def decode(value, *, recall_allowed):
     }
     payload = {**core_payload, **extras}
     return {"result_kind": "decision", "payload_json": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}
-
-
 def prompt(original):
     from .inbound_prompt import _SLIM_TRANSPORT
-
     if "本轮使用 native slim core：" in original:
         return original
     updated = original.replace(_SLIM_TRANSPORT, "")

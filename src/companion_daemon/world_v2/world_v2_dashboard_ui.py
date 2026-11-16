@@ -1,35 +1,19 @@
-"""Authenticated, read-only browser shell for the owner World v2 Dashboard.
-
-The browser reads one versioned owner snapshot and renders only fields already
-authorized by that contract.  It never reads process health, raw World domain
-refs, or a second World host, and it does not infer a room scene when the owner
-reports stale or unavailable state.
-"""
-
 from __future__ import annotations
-
 import base64
 import hashlib
 import hmac
 import secrets
 import time
 from urllib.parse import urlsplit
-
 from .dashboard_explorer_ui import EXPLORER_JS
 from .dashboard_stage_css import STAGE_CSS
 from .dashboard_stage_html import STAGE_BODY_HTML
 from .dashboard_stage_model import STAGE_MODEL_JS
 from .dashboard_stage_render_core import STAGE_RENDER_CORE_JS
 from .dashboard_stage_render_rest import STAGE_RENDER_REST_JS
-
-
 DASHBOARD_SESSION_COOKIE = "girl_agent_v2_dashboard_session"
 DASHBOARD_SESSION_TTL_SECONDS = 8 * 60 * 60
-
-
 def dashboard_http_origin(value: str) -> tuple[str, str, int] | None:
-    """Parse the exact origin accepted by both dashboard HTTP hosts."""
-
     try:
         parsed = urlsplit(value)
         port = parsed.port
@@ -48,15 +32,9 @@ def dashboard_http_origin(value: str) -> tuple[str, str, int] | None:
     ):
         return None
     return scheme, host, port or (443 if scheme == "https" else 80)
-
-
 def _b64(value: bytes) -> str:
     return base64.urlsafe_b64encode(value).decode("ascii").rstrip("=")
-
-
 class DashboardSessionCodec:
-    """Issue instance-bound sessions without placing the operator token in a cookie."""
-
     def __init__(self, *, operator_token: str, instance_secret: bytes) -> None:
         if not operator_token.strip():
             raise ValueError("dashboard session requires a configured operator token")
@@ -67,7 +45,6 @@ class DashboardSessionCodec:
             b"world-v2-dashboard-session\0" + operator_token.encode("utf-8"),
             hashlib.sha256,
         ).digest()
-
     def issue(self, *, now: int | None = None) -> str:
         issued_at = int(time.time()) if now is None else now
         expires_at = issued_at + DASHBOARD_SESSION_TTL_SECONDS
@@ -75,7 +52,6 @@ class DashboardSessionCodec:
         body = f"v1.{expires_at}.{nonce}"
         signature = _b64(hmac.new(self._key, body.encode("ascii"), hashlib.sha256).digest())
         return f"{body}.{signature}"
-
     def verify(self, value: str | None, *, now: int | None = None) -> bool:
         if not value or len(value) > 512:
             return False
@@ -92,8 +68,6 @@ class DashboardSessionCodec:
         body = ".".join(parts[:3])
         expected = _b64(hmac.new(self._key, body.encode("ascii"), hashlib.sha256).digest())
         return hmac.compare_digest(expected, parts[3])
-
-
 LOGIN_HTML = """<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>知栀看板登录</title><style>
@@ -105,15 +79,11 @@ h1{font-size:21px;font-weight:600;margin:0 0 8px;letter-spacing:.03em}label,inpu
 <form method="post" action="/world-v2/dashboard/session" autocomplete="off">
 <label for="operator-token">Operator token</label><input id="operator-token" name="operator_token" type="password" required autocomplete="current-password">
 <button type="submit">打开看板</button></form></main></body></html>"""
-
-
 UNAVAILABLE_HTML = """<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>知栀看板还没准备好</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f4f4ed;color:#263d36;font-family:"PingFang SC",system-ui,sans-serif}main{max-width:420px;padding:28px 32px;background:#fffef9;border:1px solid #dce2d7;border-radius:18px;box-shadow:0 8px 28px rgba(38,61,54,.05)}h1{font-size:19px;margin:0 0 8px}p{margin:0;font-size:13px;line-height:1.7;color:#687970}</style></head><body>
 <main><h1>看板还没准备好</h1><p>只读 World v2 host 尚未初始化。不会回退到旧运行时。</p></main>
 </body></html>"""
-
-
 DASHBOARD_APP_JS = """'use strict';
 const DashboardHomeClient=(()=>{
   const DATA_URL='/world-v2/dashboard/home';
@@ -626,10 +596,6 @@ const DashboardHomeClient=(()=>{
 if(typeof module!=='undefined'&&module.exports)module.exports=DashboardHomeClient;
 if(typeof window!=='undefined')window.DashboardHomeClient=DashboardHomeClient;
 """
-
-# The stage presentation reads the same authorized owner endpoints as before.
-# Pure view models stay importable by tests; DOM rendering only runs in a
-# browser document.
 DASHBOARD_HTML = (
     '<!doctype html>\n<html lang="zh-CN"><head><meta charset="utf-8">'
     '<meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -648,7 +614,6 @@ DASHBOARD_APP_JS = DASHBOARD_APP_JS.replace(
     + STAGE_RENDER_REST_JS
     + "}\n"
 )
-
 __all__ = [
     "DASHBOARD_APP_JS",
     "DASHBOARD_HTML",

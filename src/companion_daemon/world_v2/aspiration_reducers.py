@@ -1,17 +1,5 @@
-"""Pure lifecycle reducers for the aspiration authority.
-
-Structural law only lives here: identity, revision compare-and-swap, and the
-legal status graph (active → reinforced* → faded | crystallized).  *When* a
-wish historically faded or how likely planting was belonged to the retired
-Aspiration Runtime and its recorded RandomAuthority draws.  Those policies
-stay out of the reducer so replay never re-litigates probability; new
-subjective changes enter through CharacterInterior authority.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime
-
 from .aspiration_events import (
     AspirationAbandonedPayload,
     AspirationCrystallizedPayload,
@@ -21,8 +9,6 @@ from .aspiration_events import (
     AspirationRevisedPayload,
 )
 from .schemas import AspirationProjection, PlanStateProjection
-
-
 def plant_aspiration(
     aspirations: tuple[AspirationProjection, ...],
     payload: AspirationPlantedPayload,
@@ -33,8 +19,6 @@ def plant_aspiration(
     aspiration = payload.aspiration
     if any(item.aspiration_id == aspiration.aspiration_id for item in aspirations):
         raise ValueError(f"aspiration {aspiration.aspiration_id!r} already exists")
-    # One reviewed seed grows at most one wish per owner, ever (phase one):
-    # a faded wish stays quietly faded instead of respawning every check.
     if any(
         item.seed_id == aspiration.seed_id
         and item.owner_actor_ref == aspiration.owner_actor_ref
@@ -46,8 +30,6 @@ def plant_aspiration(
     if aspiration.planted_event_ref != event_ref:
         raise ValueError("aspiration planted event ref does not identify its mutation event")
     return (*aspirations, aspiration)
-
-
 def reinforce_aspiration(
     aspirations: tuple[AspirationProjection, ...],
     payload: AspirationReinforcedPayload,
@@ -68,8 +50,6 @@ def reinforce_aspiration(
         }
     )
     return _replace(aspirations, index, updated)
-
-
 def revise_aspiration(
     aspirations: tuple[AspirationProjection, ...],
     payload: AspirationRevisedPayload,
@@ -89,8 +69,6 @@ def revise_aspiration(
     if after.revision_event_ref != event_ref:
         raise ValueError("aspiration revision event ref does not identify its mutation event")
     return _replace(aspirations, index, after)
-
-
 def abandon_aspiration(
     aspirations: tuple[AspirationProjection, ...],
     payload: AspirationAbandonedPayload,
@@ -110,8 +88,6 @@ def abandon_aspiration(
     if after.abandonment_event_ref != event_ref:
         raise ValueError("aspiration abandonment event ref does not identify its mutation event")
     return _replace(aspirations, index, after)
-
-
 def fade_aspiration(
     aspirations: tuple[AspirationProjection, ...],
     payload: AspirationFadedPayload,
@@ -132,8 +108,6 @@ def fade_aspiration(
         }
     )
     return _replace(aspirations, index, updated)
-
-
 def crystallize_aspiration(
     aspirations: tuple[AspirationProjection, ...],
     plans: tuple[PlanStateProjection, ...],
@@ -164,8 +138,6 @@ def crystallize_aspiration(
         }
     )
     return _replace(aspirations, index, updated)
-
-
 def _aspiration(
     aspirations: tuple[AspirationProjection, ...], aspiration_id: str
 ) -> tuple[int, AspirationProjection]:
@@ -173,13 +145,9 @@ def _aspiration(
         if item.aspiration_id == aspiration_id:
             return index, item
     raise ValueError(f"aspiration {aspiration_id!r} does not exist")
-
-
 def _expect_revision(actual: int, expected: int) -> None:
     if actual != expected:
         raise ValueError(f"stale aspiration revision: expected {expected}, current {actual}")
-
-
 def _replace(
     values: tuple[AspirationProjection, ...],
     index: int,

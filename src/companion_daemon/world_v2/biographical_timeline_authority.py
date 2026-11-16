@@ -1,19 +1,12 @@
-"""Immutable ledger authority for one reviewed biographical timeline."""
-
 from __future__ import annotations
-
 import hashlib
 import json
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-
 from ..safe_yaml import load_yaml_text
 from pydantic import Field, model_validator
-
 from .biographical_lifecycle import BiographicalLifecycleDocument
 from .schema_core import FrozenModel
-
-
 def _document_hash(document: BiographicalLifecycleDocument) -> str:
     return hashlib.sha256(
         json.dumps(
@@ -23,16 +16,11 @@ def _document_hash(document: BiographicalLifecycleDocument) -> str:
             separators=(",", ":"),
         ).encode()
     ).hexdigest()
-
-
 class BiographicalTimelineConfiguredPayload(FrozenModel):
-    """The complete reviewed chronology accepted for one World epoch."""
-
     timeline_id: str = Field(default="biography:primary", min_length=1, max_length=128)
     timezone_name: str = Field(min_length=1, max_length=128)
     document_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     document: BiographicalLifecycleDocument
-
     @model_validator(mode="after")
     def timeline_is_canonical(self) -> "BiographicalTimelineConfiguredPayload":
         try:
@@ -44,7 +32,6 @@ class BiographicalTimelineConfiguredPayload(FrozenModel):
                 "biographical timeline document hash does not match its content"
             )
         return self
-
     @classmethod
     def from_yaml(
         cls, *, path: Path, timezone_name: str
@@ -82,13 +69,9 @@ class BiographicalTimelineConfiguredPayload(FrozenModel):
             document_hash=_document_hash(parsed),
             document=parsed,
         )
-
-
 BIOGRAPHICAL_TIMELINE_PAYLOAD_MODELS = {
     "BiographicalTimelineConfigured": BiographicalTimelineConfiguredPayload,
 }
-
-
 __all__ = [
     "BIOGRAPHICAL_TIMELINE_PAYLOAD_MODELS",
     "BiographicalTimelineConfiguredPayload",

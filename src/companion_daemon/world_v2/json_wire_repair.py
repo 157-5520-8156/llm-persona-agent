@@ -1,27 +1,10 @@
-"""Deterministic transport-shape repair for model JSON.
-
-This module never invents a role decision. It only recovers the four
-observed provider-envelope failures: a Markdown fence, an unescaped
-ASCII quote inside a JSON string, a missing wrapper ``}`` / ``]`` after
-the last complete field, and trailing Extra data after one complete
-object. Truncation inside a string, a non-object root, or a structurally
-unrecoverable fragment stay fail-closed.
-"""
-
 from __future__ import annotations
-
 from collections.abc import Callable
 import json
 from typing import Any
-
-
 _ObjectPairsHook = Callable[[list[tuple[str, object]]], Any]
 _ParseConstant = Callable[[str], Any]
-
-
 def strip_json_fence(raw: str, *, unclosed_message: str = "JSON fence is unclosed") -> str:
-    """Drop a provider's accidental Markdown fence around one JSON value."""
-
     candidate = raw.strip()
     if candidate.startswith("```"):
         lines = candidate.splitlines()
@@ -29,8 +12,6 @@ def strip_json_fence(raw: str, *, unclosed_message: str = "JSON fence is unclose
             raise ValueError(unclosed_message)
         candidate = "\n".join(lines[1:-1]).strip()
     return candidate
-
-
 _VALID_JSON_VALUE_STARTERS = (
     '"',
     "{",
@@ -51,8 +32,6 @@ _VALID_JSON_VALUE_STARTERS = (
     "n",
     "]",
 )
-
-
 def _starts_with_object_key(after_comma: str) -> bool:
     if not after_comma.startswith('"'):
         return False
@@ -68,17 +47,7 @@ def _starts_with_object_key(after_comma: str) -> bool:
         if ch == '"':
             return after_comma[idx + 1 :].lstrip().startswith(":")
     return False
-
-
 def escape_unescaped_quotes_in_json_strings(text: str) -> str:
-    """Escape ASCII quotes and raw control characters that cannot close a JSON string.
-
-    An object-key string closes only before ``:`` (or end of text). A value
-    string closes only before its enclosing container closer (``}`` or ``]``),
-    end of text, or ``,`` followed by a valid next member/element token.
-    Every other quote is inner speech and can be escaped losslessly.
-    """
-
     repaired: list[str] = []
     in_string = False
     in_key_string = False
@@ -185,20 +154,7 @@ def escape_unescaped_quotes_in_json_strings(text: str) -> str:
             last_nonspace_outside = character
         index += 1
     return "".join(repaired)
-
-
 def merge_split_object_arrays(text: str) -> str:
-    """Merge adjacent ``["a"], ["b"]`` array fragments on an object property.
-
-    DeepSeek occasionally serializes a multi-bubble ``messages`` array inside
-    ``payload_json`` as ``"messages":["a"],["b"]``—closing the array after the
-    first item and writing the next item as a bare ``[...]`` after a comma at
-    object depth.  In JSON grammar an object member after ``,`` at
-    ``depth_array == 0`` must begin with a quoted key, never ``[``, so merging
-    ``], [`` at ``depth_object > 0`` and ``depth_array == 0`` is lossless and
-    never alters nested arrays or string contents.
-    """
-
     repaired: list[str] = []
     depth_object = 0
     depth_array = 0
@@ -250,18 +206,7 @@ def merge_split_object_arrays(text: str) -> str:
         repaired.append(character)
         index += 1
     return "".join(repaired)
-
-
 def close_unclosed_json_containers(text: str) -> str:
-    """Append missing ``}`` / ``]`` after a complete last field.
-
-    DeepSeek often finishes a tool call (``finish_reason=tool_calls``) one
-    closing brace short of the forced wrapper. Inner fields are intact; only
-    the transport envelope is unclosed. A cut inside a string, an unmatched
-    closer, or a already-balanced document is left unchanged so the caller
-    stays fail-closed.
-    """
-
     open_stack: list[str] = []
     in_string = False
     escaped = False
@@ -290,11 +235,7 @@ def close_unclosed_json_containers(text: str) -> str:
     if in_string or escaped or not open_stack:
         return text
     return text + "".join(reversed(open_stack))
-
-
 def repair_commas_outside_strings(text: str) -> str:
-    """Remove trailing commas before ``}``/``]`` and insert missing commas before ``"``."""
-
     repaired: list[str] = []
     in_string = False
     escaped = False
@@ -330,8 +271,6 @@ def repair_commas_outside_strings(text: str) -> str:
         if not character.isspace():
             last_nonspace_outside = character
     return "".join(repaired)
-
-
 def loads_one_json_object(
     raw: str,
     *,
@@ -341,13 +280,6 @@ def loads_one_json_object(
     invalid_message: str = "did not return one JSON object",
     unclosed_fence_message: str = "JSON fence is unclosed",
 ) -> dict[str, object]:
-    """Parse one object after the shared transport-shape repairs.
-
-    Order is fence strip, inner-quote escape, wrapper close, then Extra
-    data takes the first complete object. Semantic validation stays with
-    the caller.
-    """
-
     candidate = strip_json_fence(raw, unclosed_message=unclosed_fence_message)
     texts = [candidate]
     repaired = escape_unescaped_quotes_in_json_strings(candidate)
@@ -387,8 +319,6 @@ def loads_one_json_object(
             return value
         raise ValueError(f"{not_object_message}: got type={type(value).__name__}")
     raise ValueError(invalid_message) from last_error
-
-
 __all__ = [
     "close_unclosed_json_containers",
     "escape_unescaped_quotes_in_json_strings",

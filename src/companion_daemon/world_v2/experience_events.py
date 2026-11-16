@@ -1,17 +1,11 @@
-"""Typed, immutable Experience authority events."""
-
 from __future__ import annotations
-
 from collections.abc import Mapping
 import hashlib
 import json
 from typing import Any
-
 from pydantic import Field, model_validator
 from pydantic_core import to_jsonable_python
-
 from .schema_core import canonicalize_utc_json_value
-
 from .life_events import DomainMutationPayload
 from .schemas import (
     EvidenceRef,
@@ -21,37 +15,13 @@ from .schemas import (
     LegacyExperienceEvidenceRef,
     LegacyExperienceProjection,
 )
-
-
-def experience_binding_evidence(
-    binding: ExperienceOccurrenceSettlementBinding | ExperienceExecutionReceiptBinding,
-) -> EvidenceRef:
-    if isinstance(binding, ExperienceOccurrenceSettlementBinding):
-        return EvidenceRef(
-            ref_id=binding.authority_event_ref,
-            evidence_type="settled_world_event",
-            claim_purpose="past_experience",
-            source_world_revision=binding.authority_world_revision,
-            immutable_hash=binding.authority_payload_hash,
-        )
-    return EvidenceRef(
-        ref_id=binding.receipt_id,
-        evidence_type="settled_external_result",
-        claim_purpose="past_experience",
-        immutable_hash=binding.receipt_hash,
-    )
-
-
 class ExperienceAuthorizedMutationPayload(DomainMutationPayload):
     acceptance_id: str = Field(min_length=1)
     proposal_id: str = Field(min_length=1)
     evaluated_world_revision: int = Field(ge=0)
     accepted_change_hash: str = Field(min_length=64, max_length=64)
-
-
 class ExperienceCommittedPayload(ExperienceAuthorizedMutationPayload):
     experience: ExperienceProjection
-
     @model_validator(mode="after")
     def creates_exact_revision_one_authority(self) -> ExperienceCommittedPayload:
         if self.expected_entity_revision != 0 or self.experience.entity_revision != 1:
@@ -65,18 +35,10 @@ class ExperienceCommittedPayload(ExperienceAuthorizedMutationPayload):
         if self.accepted_change_hash != experience_mutation_hash(self):
             raise ValueError("accepted change hash does not match experience mutation")
         return self
-
-
 class LegacyExperienceCommittedPayload(DomainMutationPayload):
-    """Migration-only payload; never accepted by a live ledger append."""
-
     evidence_refs: tuple[LegacyExperienceEvidenceRef, ...] = Field(min_length=1)
     experience: LegacyExperienceProjection
-
-
 EXPERIENCE_PAYLOAD_MODELS = {"ExperienceCommitted": ExperienceCommittedPayload}
-
-
 def experience_mutation_hash(
     payload: ExperienceAuthorizedMutationPayload | Mapping[str, Any],
 ) -> str:

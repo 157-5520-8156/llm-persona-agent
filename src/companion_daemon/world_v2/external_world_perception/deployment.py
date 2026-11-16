@@ -1,18 +1,12 @@
-"""Fail-closed production composition for the external perception Hub."""
-
 from __future__ import annotations
-
 from dataclasses import dataclass
 from datetime import UTC, datetime
 import hashlib
 import json
 from pathlib import Path
 from typing import Callable, Literal
-
 import httpx
-
 from companion_daemon.config import Settings
-
 from ..character_interior import CharacterInterior
 from ..character_interior.external_perception import (
     character_interior_live_attention_port,
@@ -48,8 +42,6 @@ from .registry import (
     external_perception_registry_health,
     load_external_perception_source_registry,
 )
-
-
 DeploymentStatus = Literal["disabled", "ready"]
 DeploymentReason = Literal[
     "mode_off",
@@ -58,12 +50,8 @@ DeploymentReason = Literal[
     "channel_not_configured",
     "ready",
 ]
-
-
 def _utc_now() -> datetime:
     return datetime.now(UTC)
-
-
 def _policy_revision_suffix(
     *,
     mode: str,
@@ -77,19 +65,6 @@ def _policy_revision_suffix(
     max_candidate_dossiers: int,
     attempt_retention_seconds: int,
 ) -> str:
-    """Derive the attention policy identity from every field that can change
-    the policy content, not just the source registry.
-
-    The policy row (``external_perception_attention_policies``) stores one
-    ``policy_json`` per ``attention_policy_revision`` and fails startup when the
-    same revision maps to different content.  If the revision only hashes the
-    source registry, a legitimate change to any runtime parameter (model id,
-    merge wait, lease, retention, ...) keeps the old revision while changing
-    the content, which collides with the previously stored row on the next
-    restart.  Hashing the full content-relevant state makes the revision move
-    with the policy, so a real change registers a fresh row instead of a
-    shadow-policy conflict.
-    """
     material = {
         "mode": mode,
         "registry_content_hash": registry_content_hash or "internal-search",
@@ -109,11 +84,7 @@ def _policy_revision_suffix(
         separators=(",", ":"),
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()[:16]
-
-
 class _OwnedWorldPerceptionHub:
-    """Delegate the deep Hub seam while closing all deployment-owned resources."""
-
     def __init__(
         self,
         *,
@@ -125,13 +96,10 @@ class _OwnedWorldPerceptionHub:
         self._http_client = http_client
         self._world_ledger = world_ledger
         self._closed = False
-
     async def advance_once(self, *, observed_at: datetime):
         return await self._hub.advance_once(observed_at=observed_at)
-
     def health_snapshot(self):
         return self._hub.health_snapshot()
-
     async def aclose(self) -> None:
         if self._closed:
             return
@@ -145,8 +113,6 @@ class _OwnedWorldPerceptionHub:
             finally:
                 if self._http_client is not None:
                     await self._http_client.aclose()
-
-
 @dataclass(frozen=True, slots=True)
 class ExternalPerceptionDeployment:
     status: DeploymentStatus
@@ -155,8 +121,6 @@ class ExternalPerceptionDeployment:
     registry_revision: str | None = None
     registry_content_hash: str | None = None
     registry_health: dict[str, object] | None = None
-
-
 def build_external_world_perception_deployment(
     *,
     settings: Settings,
@@ -169,8 +133,6 @@ def build_external_world_perception_deployment(
     scheduler_interval_seconds: float | None = None,
     wall_clock: Callable[[], datetime] = _utc_now,
 ) -> ExternalPerceptionDeployment:
-    """Build no network/model authority unless every required input is explicit."""
-
     mode = settings.world_v2_external_perception_mode
     actual_scheduler_interval = (
         settings.qq_c2c_scheduler_interval_seconds
@@ -194,10 +156,6 @@ def build_external_world_perception_deployment(
         and authorized_search_profile.adapter.world_id != world_id
     ):
         raise ValueError("authorized search profile belongs to another World")
-
-    # Preflight before allocating an async HTTP client. A registry with no
-    # enabled sources is a normal fail-closed state unless the independently
-    # authorized, already-settled search-result source is present.
     registry = (
         load_external_perception_source_registry(registry_path)
         if registry_path is not None
@@ -240,7 +198,6 @@ def build_external_world_perception_deployment(
             registry_content_hash=registry.content_hash,
             registry_health=registry_health,
         )
-
     candidate_ledger = getattr(life, "_ledger", None)
     shared_ledger = (
         candidate_ledger
@@ -285,7 +242,6 @@ def build_external_world_perception_deployment(
                 registry_health=registry_health,
             )
         channel_port = automatic_channel
-
     http_client = (
         httpx.AsyncClient(follow_redirects=False, trust_env=False)
         if registry_sources_enabled
@@ -313,7 +269,6 @@ def build_external_world_perception_deployment(
             != profile.policy.may_freeze_durable_snapshot
         ):
             raise ValueError("live source policy exposure and durable snapshot rights must match")
-
     shadow_runtime: ShadowAttentionRuntime | None = None
     live_runtime: LiveAttentionRuntime | None = None
     registry_hash = registry.content_hash if registry is not None else None
@@ -340,10 +295,6 @@ def build_external_world_perception_deployment(
         shadow_runtime = ShadowAttentionRuntime(
             world_id=world_id,
             actor_ref=actor_ref,
-            # Deployment mode changes the policy content (and authority), so
-            # it must also change the immutable policy identity. A shared
-            # revision made a legitimate shadow -> live rollout collide with
-            # the old sidecar row and fail every daemon restart.
             attention_policy_revision=f"external-attention:shadow:{shadow_revision}",
             deployment_mode_revision=f"shadow:{registry_revision}",
             worker_id="worker:external-perception:shadow",
@@ -376,8 +327,6 @@ def build_external_world_perception_deployment(
         if world_ledger is None:
             world_ledger = acceptance.ledger
         elif acceptance.ledger is not world_ledger:
-            # The acceptance runtime owns a second handle to the same file;
-            # use its handle consistently and close the preflight handle.
             if owns_world_ledger:
                 world_ledger.close()
             world_ledger = acceptance.ledger
@@ -430,7 +379,6 @@ def build_external_world_perception_deployment(
                 settings.world_v2_external_perception_attempt_retention_seconds
             ),
         )
-
     hub = SQLiteWorldPerceptionHub(
         path=settings.world_v2_external_perception_sidecar_path,
         sources=source_profiles,
@@ -450,8 +398,6 @@ def build_external_world_perception_deployment(
         registry_content_hash=(registry.content_hash if registry is not None else None),
         registry_health=registry_health,
     )
-
-
 __all__ = [
     "ExternalPerceptionDeployment",
     "build_external_world_perception_deployment",

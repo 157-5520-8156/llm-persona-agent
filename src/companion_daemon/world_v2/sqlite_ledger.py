@@ -1,5 +1,4 @@
 from __future__ import annotations
-
 from collections.abc import Iterator, Sequence
 from collections import OrderedDict
 from contextlib import contextmanager, nullcontext
@@ -16,9 +15,7 @@ from threading import RLock
 from typing import Literal
 from weakref import WeakKeyDictionary
 import zlib
-
 from pydantic import BaseModel
-
 from .accepted_ledger_batch import (
     AcceptedLedgerBatchHandle,
     AcceptedLedgerBatchIssuer,
@@ -93,11 +90,7 @@ from .schemas import (
 )
 from .sqlite_coordination import sqlite_write_lock
 from .upcasting import CURRENT_SCHEMA_VERSION, require_target_schema, upcast_event
-
-
 _LOG = logging.getLogger(__name__)
-
-
 _V16_ONLY_STATE_KEYS = frozenset(
     {
         "clock_transition_history",
@@ -142,21 +135,8 @@ _PREFIX_PROOF_VERSION = "world-v2-prefix-proof.2"
 _PREVIOUS_PREFIX_PROOF_VERSION = "world-v2-prefix-proof.1"
 _PREFIX_BITS_BYTES = 32
 _MAX_PINNED_OBSERVATION_HISTORY_HANDLES = 1_024
-# ``world_v2_heads.state_json`` holding this sentinel means the head state
-# lives in ``world_v2_head_state_items`` as per-field/per-item canonical JSON
-# fragments.  The sentinel is deliberately not valid state JSON so an older
-# reader fails closed instead of silently projecting an empty world.
 _HEAD_STATE_SENTINEL = "world-v2-head-state-items.1"
 _HEAD_STATE_SCALAR_IDX = -1
-# Incremental semantic-hash support.  For the current reducer bundle almost
-# every ``semantic_payload`` field is the plain ``model_dump(mode="json")`` of
-# the same-named state field, so its canonical JSON fragment is byte-identical
-# to the split-storage state fragment and can be reused without re-dumping.
-# The exceptions are pinned here; ``_warm_semantic_fragment_cache_locked``
-# byte-verifies every field (and the assembled hash) against a full
-# ``semantic_payload`` before the incremental path is allowed to run, so a
-# future divergence in reducers.py disables the fast path instead of ever
-# producing different bytes.
 _SEMANTIC_HEADER_FIELDS = frozenset(
     {"schema_version", "world_id", "world_revision", "reducer_bundle_version"}
 )
@@ -168,7 +148,6 @@ _SEMANTIC_CUSTOM_FIELDS = frozenset(
         "expression_plan_manifests",
     }
 )
-# Semantic-payload keys whose presence toggles with field emptiness.
 _SEMANTIC_CONDITIONAL_FIELDS = frozenset(
     {
         "prehistory_archives",
@@ -189,45 +168,18 @@ _SEMANTIC_CONDITIONAL_FIELDS = frozenset(
         "interaction_act_transitions",
     }
 )
-
-
 def _canonical_fragment(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
 def _json_ready_item(item: object) -> object:
-    """JSON-mode value of one tuple element, matching a whole-state dump.
-
-    Reducer-state tuples hold either frozen Pydantic models or plain JSON
-    scalars, and a direct ``model_dump`` of an element is byte-identical to
-    the same element inside ``state.model_dump(mode="json")``.  Anything else
-    fails closed rather than risking a fragment that diverges from the
-    canonical whole-document encoding.
-    """
-
     if isinstance(item, BaseModel):
         return item.model_dump(mode="json")
     if item is None or isinstance(item, (str, int, float, bool)):
         return item
     raise LedgerIntegrityError("state tuple element cannot be serialized incrementally")
-
-
-# Nested item fields that joined their model after heads were already
-# written.  A null leftover stays out of the durable bytes so those heads
-# keep reproducing their persisted state hash.
 _LATE_OPTIONAL_ITEM_FIELDS: dict[str, frozenset[str]] = {
     "proposal_revisions": frozenset({"decided_at"}),
 }
-
-
 def _durable_item_json(field_name: str, dumped: object) -> object:
-    """Apply one tuple field's late-optional omissions to a dumped element.
-
-    The whole-state dump and the incremental per-item fragment path both go
-    through here, because a restart rehashes the reassembled fragments and
-    compares them against the hash the other path wrote.
-    """
-
     optional = _LATE_OPTIONAL_ITEM_FIELDS.get(field_name)
     if not optional or not isinstance(dumped, dict):
         return dumped
@@ -238,20 +190,12 @@ def _durable_item_json(field_name: str, dumped: object) -> object:
         for key, value in dumped.items()
         if key not in optional or value is not None
     }
-
-
 def _split_array_fragment_items(fragment: str) -> tuple[str, ...]:
-    """Split one canonical JSON array fragment into canonical item fragments."""
-
     parsed = json.loads(fragment)
     if not isinstance(parsed, list):
         raise LedgerIntegrityError("head state array fragment is not a JSON array")
     return tuple(_canonical_fragment(item) for item in parsed)
-
-
 def _assemble_state_json_from_fragments(fragments: dict[str, str]) -> str:
-    """Rebuild the exact canonical (sorted-key) state JSON from field fragments."""
-
     return (
         "{"
         + ",".join(
@@ -260,13 +204,9 @@ def _assemble_state_json_from_fragments(fragments: dict[str, str]) -> str:
         )
         + "}"
     )
-
-
 def _canonical_state_json_bytes_from_fragment_bytes(
     fragment_bytes: dict[str, bytes | bytearray],
 ) -> bytes:
-    """Assemble exact canonical state JSON bytes directly from cached field chunks."""
-
     return (
         b"{"
         + b",".join(
@@ -277,19 +217,9 @@ def _canonical_state_json_bytes_from_fragment_bytes(
         )
         + b"}"
     )
-
-
 def _head_state_item_rows_from_fragments(
     fragments: dict[str, str],
 ) -> list[tuple[str, int, str]]:
-    """Expand field fragments into their per-item storage rows.
-
-    Non-empty JSON arrays are stored one row per element (``idx`` = position)
-    so a commit that appends or replaces single elements rewrites only those
-    rows.  Every other fragment (objects, scalars, ``null`` and the empty
-    array) is stored whole under ``idx`` = -1.
-    """
-
     rows: list[tuple[str, int, str]] = []
     for field_name, fragment in fragments.items():
         if fragment.startswith("[") and fragment != "[]":
@@ -298,13 +228,9 @@ def _head_state_item_rows_from_fragments(
         else:
             rows.append((field_name, _HEAD_STATE_SCALAR_IDX, fragment))
     return rows
-
-
 def _head_state_fragments_from_item_rows(
     rows: Sequence[tuple[str, int, str]],
 ) -> tuple[dict[str, str], dict[str, tuple[str, ...]]]:
-    """Reassemble field fragments (and per-item fragments) from storage rows."""
-
     grouped: dict[str, list[tuple[int, str]]] = {}
     for field_name, index, item_json in rows:
         grouped.setdefault(field_name, []).append((int(index), item_json))
@@ -324,16 +250,7 @@ def _head_state_fragments_from_item_rows(
         fragments[field_name] = "[" + ",".join(items) + "]"
         item_fragments[field_name] = items
     return fragments, item_fragments
-
-
 def load_head_state_json(connection: sqlite3.Connection, world_id: str) -> str:
-    """Return one world head's full state JSON regardless of storage format.
-
-    This is the shared read seam for diagnostics and tests: it understands
-    both the legacy single-column format and the split per-item format, and
-    always returns the complete state document as one JSON object string.
-    """
-
     row = connection.execute(
         "SELECT state_json FROM world_v2_heads WHERE world_id = ?", (world_id,)
     ).fetchone()
@@ -356,83 +273,42 @@ def load_head_state_json(connection: sqlite3.Connection, world_id: str) -> str:
         raise LedgerIntegrityError("split head state has no stored fields")
     fragments, _ = _head_state_fragments_from_item_rows(item_rows)
     return _assemble_state_json_from_fragments(fragments)
-
-
 @dataclass(frozen=True, slots=True)
 class _HeadStateWriteOps:
-    """The exact per-item SQL mutations that persist one commit's state delta.
-
-    ``full_rewrite`` replaces every stored row (legacy-format heads and
-    non-incremental encodes).  Otherwise ``field_deletes`` drops fields whose
-    representation changed or that left the canonical dump, ``tail_deletes``
-    trims shrunken arrays, and ``upserts`` writes only changed rows.
-    """
-
     full_rewrite: bool
     field_deletes: tuple[str, ...]
     tail_deletes: tuple[tuple[str, int], ...]
     upserts: tuple[tuple[str, int, str], ...]
-
-
 @dataclass(frozen=True, slots=True)
 class ProofBackedObservationLookup:
-    """One exact locator result with an authenticated, non-ambiguous status."""
-
     locator: ObservationEventLocator
     status: Literal["found", "locator_missing"]
     event: HistoricalLedgerEvent | None
-
-
 @dataclass(frozen=True, slots=True)
 class _PinnedObservationHistoryProof:
-    """Reader-private metadata for one verified historical prefix."""
-
     world_id: str
     cursor: ProjectionCursor
     anchor_leaf_count: int
     anchor_mmr_root: bytes
     checkpoint: PrefixCheckpointLeafV1 | None
     proof_version: str
-
-
 class PinnedObservationHistoryHandle:
-    """Opaque, non-serializable identity for one reader-issued pin.
-
-    The associated cursor, roots, and checkpoint deliberately live only in the
-    issuing reader's private registry.  Constructing another instance cannot
-    produce a usable capability because it has no registry entry.
-    """
-
     __slots__ = ("__weakref__",)
-
     def __reduce__(self) -> object:
         raise TypeError("pinned observation history handles cannot be serialized")
-
     def __copy__(self) -> object:
         raise TypeError("pinned observation history handles cannot be copied")
-
     def __deepcopy__(self, memo: object) -> object:
         del memo
         raise TypeError("pinned observation history handles cannot be copied")
-
-
 class SQLiteProofBackedObservationReader:
-    """Narrow SQLite-only reader for exact historical observation evidence.
-
-    A caller receives one lookup per requested locator.  It must decide whether
-    an authenticated absence is acceptable; this reader never aliases a locator
-    or falls back to an unpinned event family.
-    """
-
     __slots__ = ("__ledger", "__pins", "__pins_lock")
-
     def __init__(self, *, ledger: "SQLiteWorldLedger") -> None:
         self.__ledger = ledger
         self.__pins: WeakKeyDictionary[
             PinnedObservationHistoryHandle, _PinnedObservationHistoryProof
         ] = WeakKeyDictionary()
         self.__pins_lock = RLock()
-
     def pin(self, *, world_id: str, cursor: ProjectionCursor) -> PinnedObservationHistoryHandle:
         if world_id != self.__ledger.world_id:
             raise ValueError("proof reader belongs to another world")
@@ -443,7 +319,6 @@ class SQLiteProofBackedObservationReader:
                 raise ValueError("observation proof reader has too many live pins")
             self.__pins[handle] = pin
         return handle
-
     def read(
         self,
         *,
@@ -459,28 +334,20 @@ class SQLiteProofBackedObservationReader:
         if pin.proof_version != _PREFIX_PROOF_VERSION:
             raise LedgerIntegrityError("pinned observation history proof version is stale")
         return self.__ledger._read_observation_history_proof(pin=pin, locators=locators)
-
-
 def _prefix_bits_blob(prefix: int) -> bytes:
     if type(prefix) is not int or prefix < 0 or prefix.bit_length() > 256:
         raise LedgerIntegrityError("persisted locator-node prefix is invalid")
     return prefix.to_bytes(_PREFIX_BITS_BYTES, "big")
-
-
 def _prefix_bits_int(value: object) -> int:
     if type(value) is not bytes or len(value) != _PREFIX_BITS_BYTES:
         raise LedgerIntegrityError("persisted locator-node prefix is invalid")
     return int.from_bytes(value, "big")
-
-
 def _upcast_legacy_appraisal_trigger(
     raw_event: dict[str, object],
     *,
     settlement_sources: dict[str, str],
     trigger_sources: dict[str, str],
 ) -> dict[str, object]:
-    """Add provenance introduced after the v3 LIFE bundle to replay bytes."""
-
     event_type = raw_event.get("event_type")
     payload_json = raw_event.get("payload_json")
     if not isinstance(payload_json, str):
@@ -526,11 +393,7 @@ def _upcast_legacy_appraisal_trigger(
         "payload_json": encoded,
         "payload_hash": hashlib.sha256(encoded.encode("utf-8")).hexdigest(),
     }
-
-
 def _upcast_legacy_experience(raw_event: dict[str, object]) -> dict[str, object]:
-    """Mark pre-A2 Experience bytes as migration-only, unverified authority."""
-
     if raw_event.get("event_type") != "ExperienceCommitted":
         return raw_event
     payload_json = raw_event.get("payload_json")
@@ -559,17 +422,8 @@ def _upcast_legacy_experience(raw_event: dict[str, object]) -> dict[str, object]
         "payload_json": encoded,
         "payload_hash": hashlib.sha256(encoded.encode()).hexdigest(),
     }
-
-
 @dataclass(frozen=True, slots=True)
 class SQLiteProjectionPerformanceCounters:
-    """Non-authoritative evidence about projection access shape.
-
-    The counters never affect reads or writes.  Phase-8 performance tests use
-    them to distinguish one-row persisted-head projection from historical
-    event replay instead of inferring incrementality from wall-clock speed.
-    """
-
     head_projection_reads: int
     head_projection_cache_hits: int
     project_at_head_hits: int
@@ -579,24 +433,16 @@ class SQLiteProjectionPerformanceCounters:
     historical_prefix_hits: int = 0
     replayed_events: int = 0
     cold_history_replayed: bool = True
-
-
 @dataclass(frozen=True, slots=True)
 class _HistoricalReplayPrefix:
-    """Reducer state and migration context at one immutable ledger cursor."""
-
     cursor: ProjectionCursor
     state: ReducerState
     legacy_trigger_sources: dict[str, str]
     legacy_settlement_sources: dict[str, str]
     earlier_floor: bool = False
-
-
 _HISTORICAL_REPLAY_FLOOR_GAP = 8192
 _REPLAY_CHECKPOINT_INTERVAL = 8192
 _REPLAY_CHECKPOINT_ZLIB_LEVEL = 1
-
-
 def _canonical_checkpoint_sources_json(mapping: dict[str, str]) -> str:
     return json.dumps(
         {str(key): str(value) for key, value in mapping.items()},
@@ -604,8 +450,6 @@ def _canonical_checkpoint_sources_json(mapping: dict[str, str]) -> str:
         sort_keys=True,
         separators=(",", ":"),
     )
-
-
 def _checkpoint_row_sha256(
     *,
     world_id: str,
@@ -641,10 +485,7 @@ def _checkpoint_row_sha256(
         separators=(",", ":"),
     ).encode("utf-8")
     return hashlib.sha256(material).hexdigest()
-
-
 def _trim_historical_prefixes(cache):
-    """Keep one earlier verified floor and three recent pins in the same budget."""
     floors = [key for key, value in cache.items() if value.earlier_floor]
     if len(floors) > 1:
         retained = min(floors, key=lambda key: cache[key].cursor.ledger_sequence)
@@ -653,27 +494,14 @@ def _trim_historical_prefixes(cache):
                 del cache[key]
     while len(cache) > 4:
         del cache[next(key for key, value in cache.items() if not value.earlier_floor)]
-
-
 @dataclass(frozen=True, slots=True)
 class SQLiteWalMaintenanceResult:
-    """One bounded, non-authoritative WAL maintenance attempt.
-
-    SQLite's ``wal_checkpoint(PASSIVE)`` never waits for readers.  It may
-    still find an active writer and leave frames in the WAL; callers should
-    treat ``busy`` as a retry signal, not as a failed ledger operation.
-    ``skipped`` means the WAL was below the threshold or the maintenance
-    interval had not elapsed.  No result here changes World authority.
-    """
-
     status: Literal["skipped", "checkpointed", "busy"]
     wal_bytes_before: int
     wal_bytes_after: int
     log_frames: int = 0
     checkpointed_frames: int = 0
     busy: bool = False
-
-
 _OUTLOOK_ENTITY_FIELDS = (
     ("plans", "plan_id", ("planned", "active", "paused")),
     ("world_occurrences", "occurrence_id", ("committed", "active")),
@@ -681,19 +509,9 @@ _OUTLOOK_ENTITY_FIELDS = (
     ("npcs", "npc_id", ("active",)),
     ("prehistory_records", "record.record_id", ()),
 )
-
-
 def _guard_qq_expression_dispatch_against_pending_ingress(
     connection: sqlite3.Connection, state: ReducerState, events: Sequence[WorldEvent],
 ) -> None:
-    """Fence unsent interruptible QQ expression beats behind persisted input.
-
-    Called after BEGIN IMMEDIATE and the ledger CAS, before reducer effects.
-    An exact coalesced batch is excluded by its persisted recipient and
-    platform-message identity; other queued non-control inputs are not. The
-    already-started provider effects and every receipt/recovery are left
-    untouched. No content is interpreted and no choice is made for the role.
-    """
     action_ids = {
         event.payload().get("action_id")
         for event in events
@@ -744,14 +562,8 @@ def _guard_qq_expression_dispatch_against_pending_ingress(
         ).fetchone()
         if pending is not None:
             raise QQIngressAwaitingObservation("QQ input must become an Observation before old expression dispatch")
-
-
 _STATE_HASH_FIELD_HEADERS: tuple[dict[str, bytes], dict[str, bytes]] = ({}, {})
-
-
 class SQLiteWorldLedger:
-    """Independent crash-consistent persistence adapter for a single World v2 world."""
-
     def __init__(
         self,
         *,
@@ -787,87 +599,34 @@ class SQLiteWorldLedger:
         self._cold_history_replayed = True
         self._head_projection_cache: LedgerProjection | None = None
         self._head_projection_cache_row_identity: tuple[object, ...] | None = None
-        # A same-turn advisory may authenticate a proposal at the immediately
-        # preceding cursor, then rebase it after Appraisal acceptance.  Those
-        # two reads are immutable historical snapshots; retain a small bounded
-        # cache so the second authority pass does not replay the full ledger.
-        # Every commit also remembers the head projection it displaces here,
-        # because "the head from a few commits ago" is exactly the audit
-        # cursor same-turn appraisal/affect workers re-read.
         self._historical_projection_cache: dict[tuple[int, int, int], LedgerProjection] = {}
-        # The bound must cover the largest working set that re-reads in one
-        # order, or the cache thrashes instead of helping.  The largest is the
-        # crash-recovery scan in world_stimulus._next_process: it asks about
-        # every terminal _PROCESS_PRIORITY process and queried 60 distinct audit
-        # cursors on the production ledger.  Against the previous bound of 32
-        # the second scan began at a cursor that had already been evicted, so
-        # every pass replayed the whole working set cold - about 1.7 seconds per
-        # candidate, 102 seconds per pass, on passes that committed nothing.
-        # 96 covers the measured working set with headroom and stays a small
-        # multiple of the memory the previous bound already retained.
         self._historical_projection_cache_bound = 96
-        # Historical projection objects do not expose their reducer state, so
-        # they cannot by themselves accelerate a nearby cache miss.  Retain a
-        # much smaller set of immutable reducer prefixes: after the first
-        # uncached cursor, later ascending cursors replay only their delta.
-        # Migration maps are part of the prefix because legacy event upcasts
-        # must remain byte-for-byte equivalent to an independent cold replay.
         self._historical_replay_prefix_cache: dict[
             tuple[str, str, int, int, int], _HistoricalReplayPrefix
         ] = {}
         self._head_state_cache: ReducerState | None = None
         self._head_state_cache_identity: tuple[int, int, int, str, str] | None = None
-        # Canonical JSON fragments of the last committed state, keyed by its
-        # state hash: per-field fragments plus per-item fragments for fields
-        # stored as arrays.  They let the next commit re-serialize only the
-        # items it changed instead of re-dumping the whole growing state.
         self._state_fragment_cache: (
             tuple[str, dict[str, str], dict[str, tuple[str, ...]]] | None
         ) = None
-        # UTF-8 encodings of the state fragments above, keyed by the same
-        # state hash.  The historical state-hash material is a 13MB+ byte
-        # string; keeping per-field bytes lets a commit hash it by joining
-        # unchanged chunks instead of re-encoding the whole document.
         self._state_fragment_bytes: tuple[str, dict[str, bytes]] | None = None
-        # Canonical fragments of the current-bundle semantic payload keyed by
-        # the head's semantic hash, plus the open-time proof that every plain
-        # field is byte-identical to its state fragment.  Populated only after
-        # ``_warm_semantic_fragment_cache_locked`` verified the assembly
-        # against the persisted semantic hash.
         self._semantic_fragment_cache: tuple[str, dict[str, bytes]] | None = None
         self._semantic_prefix_digests: tuple[tuple[str, bytes, object], ...] | None = None
         self._semantic_sharing_verified = False
-        # Encode-path diagnostics: regression tests pin that consecutive
-        # commits never fall back to whole-state re-serialization.
         self._full_state_encode_count = 0
         self._incremental_state_encode_count = 0
         self._semantic_full_count = 0
         self._semantic_incremental_count = 0
-        # Commit-scoped seam between ``_encode_state_and_hash`` and the
-        # durable write: the previous state with its verified fragments, and
-        # the per-item mutations the encode derived from the delta.
         self._incremental_state_base: (
             tuple[ReducerState, dict[str, str], dict[str, tuple[str, ...]]] | None
         ) = None
         self._pending_head_state_ops: _HeadStateWriteOps | None = None
-        # Event envelopes and their owning CommitResult are immutable.  Keep
-        # verified values process-local so overlapping Context slices/turns do
-        # not re-query, re-project and re-hash the same commit hundreds of
-        # times.  ``lookup_event_commit`` still checks SQLite data_version
-        # before consulting this cache, so an unsupported cross-connection
-        # mutation is rejected by the full-history verifier rather than hidden.
         self._verified_event_commit_cache: dict[str, tuple[WorldEvent, CommitResult]] = {}
-        # Parsed bytes only. Every source read still verifies the freshly read
-        # row hash, identity, World and requested revision before returning it.
         self._source_event_parse_cache: OrderedDict[str, tuple[str, WorldEvent, int]] = OrderedDict()
         self._source_event_parse_cache_bytes = 0
         self._verified_observation_event_cache: dict[
             tuple[str, str, str], HistoricalLedgerEvent
         ] = {}
-        # The cold replay already parses every current event envelope.  Keep
-        # only a small tail so the hot-lookup cache can reuse those exact
-        # model objects instead of reparsing the tail a second time during
-        # startup.
         self._recent_replay_event_cache: dict[str, WorldEvent] = {}
         self._verified_history_generation = 0
         self._database_write_lock.acquire()
@@ -882,12 +641,6 @@ class SQLiteWorldLedger:
             connection.row_factory = sqlite3.Row
             connection.execute("PRAGMA foreign_keys = ON")
             connection.execute("PRAGMA journal_mode = WAL")
-            # A full reducer snapshot is intentionally written in the same
-            # transaction as its events.  SQLite's default 1,000-page WAL
-            # auto-checkpoint can therefore run a multi-megabyte checkpoint
-            # synchronously on the user's reply path.  WAL frames remain
-            # crash-recoverable without a checkpoint; compaction is handled by
-            # the bounded maintenance seam instead of this commit.
             connection.execute("PRAGMA wal_autocheckpoint = 0")
             self._connection = connection
             self._create_schema()
@@ -898,10 +651,6 @@ class SQLiteWorldLedger:
                     (self._world_id,),
                 ).fetchone()[0]
             )
-            # A short-lived v30 HTTP fixture wrote observations with the wall
-            # clock instead of the then-current World Clock.  Keep those
-            # immutable envelopes readable during the one-way migration, but
-            # never permit the exception for newly appended events.
             self._legacy_clock_compat_event_ids = (
                 self._legacy_clock_compatibility_event_ids(source_bundle)
                 if source_bundle == "world-v2-reducers.30"
@@ -912,15 +661,8 @@ class SQLiteWorldLedger:
             self._migrate_head_state_storage()
             if legacy_prefix_rebuild:
                 self._discard_legacy_prefix_proof_cache()
-            # The derived prefix tables live in the same SQLite file as the
-            # ledger.  They are therefore only an acceleration cache: before
-            # they can anchor a process-local historical reader, independently
-            # stream-verify immutable events, commits, revisions and head.
             self._verify_cold_ledger_history()
             self._ensure_or_restore_prefix_proof_state()
-            # Cold start otherwise pays one whole-state re-serialization on
-            # the first commit: pre-warm the per-field fragment caches from
-            # the state the cold verification just validated.
             self._warm_encode_caches_locked()
             self._verified_data_version = self._sqlite_data_version_locked()
             self._verified_ledger_epoch = self._ledger_mutation_epoch_locked()
@@ -930,13 +672,11 @@ class SQLiteWorldLedger:
             raise
         finally:
             self._database_write_lock.release()
-
     def close(self) -> None:
         with self._historical_replay_lock, self._database_write_lock, self._thread_lock:
             self._source_event_parse_cache.clear()
             self._source_event_parse_cache_bytes = 0
             self._connection.close()
-
     def maintain_wal_if_needed(
         self,
         *,
@@ -944,21 +684,6 @@ class SQLiteWorldLedger:
         min_interval_seconds: float = 5.0,
         blocking: bool = False,
     ) -> SQLiteWalMaintenanceResult:
-        """Run at most one passive WAL checkpoint when maintenance is due.
-
-        This method is intentionally synchronous because it owns a SQLite
-        connection.  Production callers must invoke it from a scheduler
-        worker (normally via ``asyncio.to_thread``), never while awaiting a
-        visible reply.  A process-local writer lock serializes it with ledger
-        and sidecar commits; SQLite remains the authority across processes.
-
-        ``PASSIVE`` does not wait for readers and returns immediately when a
-        competing writer prevents progress.  By default the process-local
-        locks are also acquired non-blocking: a visible commit wins over
-        maintenance and the next scheduler wake retries.  A blocking call is
-        available for explicit offline maintenance only.
-        """
-
         if threshold_bytes <= 0:
             raise ValueError("WAL maintenance threshold must be positive")
         if min_interval_seconds < 0:
@@ -1005,17 +730,8 @@ class SQLiteWorldLedger:
                 and checkpointed_frames >= log_frames
                 and wal_bytes_before >= threshold_bytes
             ):
-                # Every frame is already backfilled, yet the file itself only
-                # shrinks via TRUNCATE, which needs a reader-free instant.  A
-                # brief bounded attempt on the scheduler lane opportunistically
-                # reclaims a thresholded WAL during quiet gaps; when a reader
-                # is present it gives up within the timeout and the passive
-                # result above still stands.
                 self._connection.execute("PRAGMA busy_timeout = 300")
                 try:
-                    # The passive counters above remain the reported work;
-                    # truncation only reclaims the file, and a busy result
-                    # simply leaves the fully-checkpointed WAL for later.
                     self._connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
                 finally:
                     self._connection.execute("PRAGMA busy_timeout = 0")
@@ -1029,11 +745,6 @@ class SQLiteWorldLedger:
                 )
             else:
                 self._wal_noop_backoff_until_monotonic = 0.0
-            # SQLite normally reports ``busy=1`` when a reader prevents a
-            # passive checkpoint, but a concurrent writer may also append
-            # frames between the checkpoint snapshot and its result.  Treat
-            # any uncheckpointed frame count as a retry signal so maintenance
-            # never claims the WAL is fully compacted when it is not.
             is_busy = busy != 0 or checkpointed_frames < log_frames
             return SQLiteWalMaintenanceResult(
                 status="busy" if is_busy else "checkpointed",
@@ -1047,23 +758,16 @@ class SQLiteWorldLedger:
             if acquired_thread_lock:
                 self._thread_lock.release()
             self._database_write_lock.release()
-
     @property
     def database_path(self) -> Path:
-        """Location shared with independently owned technical sidecars."""
         return self._database_path
-
     @property
     def world_id(self) -> str:
         return self._world_id
-
     @property
     def blocks_event_loop(self) -> bool:
         return True
-
     def performance_counters(self) -> SQLiteProjectionPerformanceCounters:
-        """Return a concurrency-consistent diagnostic snapshot."""
-
         with self._thread_lock:
             return SQLiteProjectionPerformanceCounters(
                 head_projection_reads=self._head_projection_reads,
@@ -1076,23 +780,15 @@ class SQLiteWorldLedger:
                 replayed_events=self._replayed_events,
                 cold_history_replayed=self._cold_history_replayed,
             )
-
     def verified_history_generation(self) -> int:
-        """Invalidate derived work indexes after external history verification.
-
-        Local verified appends preserve the immutable prefix. External writes
-        and explicit rebuilds require their readers to reconstruct derived work.
-        """
         with self._thread_lock:
             self._refresh_verified_external_history_locked()
             return self._verified_history_generation
-
     def _sqlite_data_version_locked(self) -> int:
         row = self._connection.execute("PRAGMA data_version").fetchone()
         if row is None or type(row[0]) is not int:
             raise LedgerIntegrityError("SQLite data version is unavailable")
         return int(row[0])
-
     def _ledger_mutation_epoch_locked(self) -> int:
         row = self._connection.execute(
             "SELECT mutation_epoch FROM world_v2_ledger_mutation_epochs WHERE world_id = ?",
@@ -1101,35 +797,15 @@ class SQLiteWorldLedger:
         if row is None or type(row[0]) is not int:
             raise LedgerIntegrityError("SQLite ledger mutation epoch is unavailable")
         return int(row[0])
-
     def _refresh_verified_external_history_locked(self) -> None:
-        """Reverify if another SQLite connection changed this database.
-
-        ``PRAGMA data_version`` is connection-local and changes only for writes
-        committed by a *different* connection. Normal single-writer hot reads
-        remain addressed. A cross-process append or unsupported direct mutation
-        pays one genesis verification before its rows join this process's
-        trusted immutable prefix.
-        """
-
         current = self._sqlite_data_version_locked()
         if current == self._verified_data_version:
             return
-        # Life-content, expression-payload and other immutable sidecars share
-        # the SQLite file but are not ledger authority.  Their commits advance
-        # PRAGMA data_version as well; replaying all ledger history for such a
-        # write caused a multi-second pause immediately before dispatch.  Core
-        # ledger tables maintain a separate mutation epoch, so sidecar-only
-        # changes can be acknowledged without weakening event/commit checks.
         if self._ledger_mutation_epoch_locked() == self._verified_ledger_epoch:
             self._verified_data_version = current
             return
         started = time.perf_counter()
         self._verified_observation_event_cache.clear()
-        # A cross-connection ledger write may have replaced split state item
-        # rows without touching the head row itself; re-derive the head from
-        # durable bytes so the cold verification below cannot vouch for a
-        # stale process-local projection.
         self._head_projection_cache = None
         self._head_projection_cache_row_identity = None
         self._head_state_cache = None
@@ -1148,13 +824,10 @@ class SQLiteWorldLedger:
         self._ensure_or_restore_prefix_proof_state()
         self._verified_data_version = self._sqlite_data_version_locked()
         self._verified_ledger_epoch = self._ledger_mutation_epoch_locked()
-
     def __enter__(self) -> SQLiteWorldLedger:
         return self
-
     def __exit__(self, *_args: object) -> None:
         self.close()
-
     def _create_schema(self) -> None:
         self._connection.executescript(
             """
@@ -1475,10 +1148,6 @@ class SQLiteWorldLedger:
         if "state_hash" not in columns:
             self._connection.execute("ALTER TABLE world_v2_heads ADD COLUMN state_hash TEXT")
         if "storage_epoch" not in columns:
-            # Monotonic per-row write counter.  With split state storage the
-            # head row no longer embodies the state bytes, so this column is
-            # the cheap row identity that invalidates process-local caches
-            # without re-reading (or re-hashing) the multi-megabyte state.
             self._connection.execute(
                 "ALTER TABLE world_v2_heads ADD COLUMN storage_epoch INTEGER NOT NULL DEFAULT 0"
             )
@@ -1494,16 +1163,7 @@ class SQLiteWorldLedger:
                         ON world_v2_head_state_items(world_id,json_extract(item_json,'$.status'),idx)
                         WHERE field='{field}'"""  # noqa: S608 - fixed internal field catalog
                 )
-
     def _legacy_clock_compatibility_event_ids(self, source_bundle: str) -> frozenset[str]:
-        """Find the bounded v30 observation envelopes with stale wall time.
-
-        This is migration discovery only.  It does not rewrite event bytes or
-        alter the current reducer's clock invariant; the resulting IDs are
-        accepted solely while replaying this pre-v31 history into the current
-        reducer bundle.
-        """
-
         persisted = {
             str(row["event_id"])
             for row in self._connection.execute(
@@ -1538,25 +1198,8 @@ class SQLiteWorldLedger:
             ):
                 drifted.add(str(row["event_id"]))
         return frozenset(persisted | drifted)
-
     @staticmethod
     def _state_dump(state: ReducerState) -> dict[str, object]:
-        """Dump reducer state for durable bytes and hashes.
-
-        ``aspirations`` was added to ``ReducerState`` within one bundle
-        version.  Mirroring the semantic payload's conditionality, an empty
-        tuple stays out of the dump entirely so every pre-existing head's
-        persisted state hash remains byte-identical; the key appears only
-        once a world actually plants an aspiration.
-
-        Nested ``expression_plan_manifests[].revisit`` joined the same way
-        inside ``world-v2-reducers.56``: a missing or null leftover is omitted
-        so heads persisted before the field existed keep their state hash.
-        ``proposal_revisions[].decided_at`` joined on the same terms: only a
-        media-selection proposal ever carries it, so every other revision --
-        and every head written before the field existed -- stays byte-stable.
-        """
-
         dumped = state.model_dump(mode="json")
         for field_name in _LATE_OPTIONAL_ITEM_FIELDS:
             items = dumped.get(field_name)
@@ -1604,11 +1247,9 @@ class SQLiteWorldLedger:
         if not state.external_perception_acceptance_manifests:
             dumped.pop("external_perception_acceptance_manifests", None)
         return dumped
-
     @classmethod
     def _encode_state(cls, state: ReducerState) -> str:
         return json.dumps(cls._state_dump(state), ensure_ascii=False, separators=(",", ":"))
-
     def _state_hash(self, state: ReducerState, cursor: ProjectionCursor) -> str:
         encoded = json.dumps(
             {
@@ -1622,7 +1263,6 @@ class SQLiteWorldLedger:
             separators=(",", ":"),
         ).encode("utf-8")
         return hashlib.sha256(encoded).hexdigest()
-
     def _state_hash_material(
         self,
         *,
@@ -1631,8 +1271,6 @@ class SQLiteWorldLedger:
         reducer_bundle_version: str = REDUCER_BUNDLE_VERSION,
         world_id: str | None = None,
     ) -> bytes:
-        """Assemble the exact byte material the historical state hash covers."""
-
         cursor_json = json.dumps(
             cursor.model_dump(mode="json"),
             ensure_ascii=False,
@@ -1650,20 +1288,9 @@ class SQLiteWorldLedger:
             + json.dumps(world_id if world_id is not None else self._world_id, ensure_ascii=False)
             + "}"
         ).encode("utf-8")
-
     def _encode_state_and_hash(
         self, state: ReducerState, cursor: ProjectionCursor
     ) -> tuple[str, str]:
-        """Serialize the large reducer state once for both durable artifacts.
-
-        The byte construction is exactly the existing sorted-key state-hash
-        contract; only redundant Pydantic traversals are removed.  When
-        ``_incremental_state_base`` carries the immediately preceding state
-        with its verified canonical fragments, only changed fields — and for
-        tuple fields only changed elements — are re-serialized, and the exact
-        per-item storage mutations are left in ``_pending_head_state_ops``.
-        """
-
         base = self._incremental_state_base
         self._incremental_state_base = None
         if base is None:
@@ -1704,15 +1331,12 @@ class SQLiteWorldLedger:
         )
         self._pending_head_state_ops = ops
         return canonical_state, state_hash
-
     def _state_bytes_map_for(
         self,
         state_hash: str,
         fragments: dict[str, str],
         item_fragments: dict[str, tuple[str, ...]] | None = None,
     ) -> dict[str, bytes | bytearray]:
-        """Return (building lazily) the UTF-8 chunks of one fragment set."""
-
         cached = self._state_fragment_bytes
         if cached is not None and cached[0] == state_hash:
             return cached[1]
@@ -1730,17 +1354,9 @@ class SQLiteWorldLedger:
             bytes_map[name] = bytearray(fragment.encode("utf-8"))
         self._state_fragment_bytes = (state_hash, bytes_map)
         return bytes_map
-
     def _state_hash_from_fragment_bytes(
         self, *, fragment_bytes: dict[str, bytes | bytearray], cursor: ProjectionCursor
     ) -> str:
-        """Hash the exact ``_state_hash_material`` bytes from per-field chunks.
-
-        Feed the same canonical bytes incrementally, without assembling a
-        second full state document. Only changed fields were re-encoded;
-        every field still participates in this commit's integrity hash.
-        """
-
         cursor_json = json.dumps(
             cursor.model_dump(mode="json"),
             ensure_ascii=False,
@@ -1772,19 +1388,9 @@ class SQLiteWorldLedger:
             + b"}"
         )
         return digest.hexdigest()
-
     def _encode_state_delta(
         self, state: ReducerState, cursor: ProjectionCursor
     ) -> tuple[str, tuple[str, ...]]:
-        """Incremental commit encode: patch fragments, hash without reassembly.
-
-        Unlike ``_encode_state_and_hash`` this never materializes the
-        multi-megabyte canonical state string: unchanged fields contribute
-        their cached UTF-8 chunks directly to the hash material.  Returns the
-        state hash and the exact top-level fields this commit changed (the
-        driver for the incremental semantic hash and projection reuse).
-        """
-
         base = self._incremental_state_base
         self._incremental_state_base = None
         cache = self._state_fragment_cache
@@ -1814,11 +1420,8 @@ class SQLiteWorldLedger:
         self._pending_head_state_ops = ops
         self._incremental_state_encode_count += 1
         return state_hash, changed_fields
-
     @staticmethod
     def _assemble_semantic_material(fragments: dict[str, bytes]) -> bytes:
-        """Reassemble the exact sorted-key semantic JSON from field chunks."""
-
         return (
             b"{"
             + b",".join(
@@ -1826,10 +1429,8 @@ class SQLiteWorldLedger:
             )
             + b"}"
         )
-
     @staticmethod
     def _semantic_fragment_hash(fragments: dict[str, bytes]) -> str:
-        """Hash the same sorted canonical bytes without whole-state copies."""
         digest = hashlib.sha256()
         digest.update(b"{")
         for index, key in enumerate(sorted(fragments)):
@@ -1839,7 +1440,6 @@ class SQLiteWorldLedger:
             digest.update(fragments[key])
         digest.update(b"}")
         return digest.hexdigest()
-
     @staticmethod
     def _semantic_fragment_hash_incremental(
         fragments: dict[str, bytes],
@@ -1874,10 +1474,7 @@ class SQLiteWorldLedger:
         final_digest = digest.copy()
         final_digest.update(b"}")
         return final_digest.hexdigest(), tuple(checkpoints)
-
     def _semantic_custom_fragment(self, field_name: str, state: ReducerState) -> bytes:
-        """Canonical bytes of the semantic fields that are not plain dumps."""
-
         if field_name == "logical_time":
             value: object = state.logical_time.isoformat() if state.logical_time else None
         elif field_name == "expression_plans":
@@ -1898,16 +1495,7 @@ class SQLiteWorldLedger:
         else:
             raise LedgerIntegrityError(f"semantic field {field_name!r} has no incremental rule")
         return _canonical_fragment(value).encode("utf-8")
-
     def _warm_encode_caches_locked(self) -> None:
-        """Pre-warm per-field encode caches from the verified head state.
-
-        Runs after cold verification (open and cross-connection reverify) so
-        the first commit is already incremental instead of paying one
-        whole-state re-serialization.  Only split heads at the current bundle
-        qualify; every other shape keeps the fail-closed full path.
-        """
-
         head = self._connection.execute(
             "SELECT * FROM world_v2_heads WHERE world_id = ?", (self._world_id,)
         ).fetchone()
@@ -1937,20 +1525,9 @@ class SQLiteWorldLedger:
             self._head_state_cache_identity = head_state_identity
         self._state_bytes_map_for(fragment_cache[0], fragment_cache[1])
         self._warm_semantic_fragment_cache_locked(head=head, state=state)
-
     def _warm_semantic_fragment_cache_locked(
         self, *, head: sqlite3.Row, state: ReducerState
     ) -> None:
-        """Byte-verify and install per-field semantic fragments for the head.
-
-        One full ``semantic_payload`` proves, field by field, that the plain
-        fields reuse the exact state-fragment bytes and the pinned custom
-        fields reproduce their canonical dumps, then proves the assembled
-        document hashes to the persisted semantic hash.  Any mismatch leaves
-        incremental semantic hashing disabled rather than ever risking
-        different bytes.
-        """
-
         self._semantic_fragment_cache = None
         self._semantic_prefix_digests = None
         self._semantic_sharing_verified = False
@@ -1999,7 +1576,6 @@ class SQLiteWorldLedger:
         self._semantic_fragment_cache = (digest, fragments)
         self._semantic_prefix_digests = checkpoints
         self._semantic_sharing_verified = True
-
     def _incremental_semantic_hash(
         self,
         *,
@@ -2008,14 +1584,6 @@ class SQLiteWorldLedger:
         world_revision: int,
         changed_fields: tuple[str, ...],
     ) -> str | None:
-        """Patch the verified semantic fragments with one commit's delta.
-
-        Requires the cached fragments to be exactly the pre-commit head's
-        semantic document and the freshly encoded state fragments to belong to
-        the state being committed; otherwise the caller falls back to the full
-        ``make_projection`` computation.
-        """
-
         cache = self._semantic_fragment_cache
         if cache is None or not self._semantic_sharing_verified:
             return None
@@ -2052,8 +1620,6 @@ class SQLiteWorldLedger:
                 fragments[field_name] = (
                     bytes(new_bytes) if isinstance(new_bytes, bytearray) else new_bytes
                 )
-            # Fields outside the semantic payload (trigger bookkeeping,
-            # proposal audit lanes, ...) do not affect the semantic hash.
         fragments["world_revision"] = str(int(world_revision)).encode("ascii")
         digest, checkpoints = self._semantic_fragment_hash_incremental(
             fragments,
@@ -2063,7 +1629,6 @@ class SQLiteWorldLedger:
         self._semantic_prefix_digests = checkpoints
         self._semantic_incremental_count += 1
         return digest
-
     def _projection_for_commit(
         self,
         *,
@@ -2074,23 +1639,6 @@ class SQLiteWorldLedger:
         ledger_sequence: int,
         changed_fields: tuple[str, ...] | None,
     ) -> LedgerProjection:
-        """Build the post-commit projection, reusing the previous head's work.
-
-        When this commit was encoded incrementally and the process-local head
-        projection matches the row this transaction verified, the projection
-        is a bounded ``model_copy`` of the previous one plus an incremental
-        semantic hash.  The projection's own integrity validators still run
-        explicitly.  Every other shape falls back to ``make_projection``.
-        """
-
-        # Reducer .52 retirement is a projection-only cutover: immutable
-        # events and the just-reduced raw state remain untouched.  When the
-        # fold only terminalizes retired ``trigger_processes`` and
-        # ``completed_trigger_ids`` (neither of which is in ``semantic_payload``),
-        # the incremental semantic hash and projection copier remain exact as
-        # long as both folded bookkeeping fields are copied onto the projection.
-        # Fall back to ``make_projection`` only when the fold cancels actions/
-        # beats/plans/reservations in the semantic payload.
         folded = fold_retired_character_author_state(state)
         if any(
             getattr(folded, field_name) != getattr(state, field_name)
@@ -2111,7 +1659,6 @@ class SQLiteWorldLedger:
                 ledger_sequence=ledger_sequence,
                 state=state,
             )
-
         if changed_fields is not None:
             semantic_hash_value = self._incremental_semantic_hash(
                 head=head,
@@ -2138,9 +1685,6 @@ class SQLiteWorldLedger:
                 and base is not None
                 and self._head_projection_cache_row_identity == expected_identity
             ):
-                # Re-derive the fold-sensitive projection fields from the
-                # folded state so the incremental head always equals
-                # ``make_projection``.
                 update: dict[str, object] = {
                     name: getattr(folded, name)
                     for name in changed_fields
@@ -2158,9 +1702,6 @@ class SQLiteWorldLedger:
                     baselines=folded.affect_baselines,
                 )
                 projection = base.model_copy(update=update)
-                # ``model_copy`` skips validation; replay the projection's own
-                # integrity validators so a reducer bug still fails the commit
-                # exactly like a full construction would.
                 projection.datetimes_are_timezone_aware()
                 projection.pending_index_matches_actions()
                 return projection
@@ -2173,8 +1714,6 @@ class SQLiteWorldLedger:
             state=state,
         )
         if self._semantic_sharing_verified:
-            # Re-anchor the fragment cache on the full computation so one
-            # fallback commit does not disable the incremental path forever.
             payload = state.semantic_payload(world_id=self._world_id, world_revision=world_revision)
             fragments = {
                 key: _canonical_fragment(value).encode("utf-8") for key, value in payload.items()
@@ -2192,7 +1731,6 @@ class SQLiteWorldLedger:
                     "make_projection; incremental semantic hashing disabled"
                 )
         return projection
-
     def _apply_state_delta_to_fragments(
         self,
         *,
@@ -2202,17 +1740,6 @@ class SQLiteWorldLedger:
         item_fragments: dict[str, tuple[str, ...]],
         fragment_bytes: dict[str, bytes | bytearray] | None = None,
     ) -> tuple[dict[str, str], dict[str, tuple[str, ...]], _HeadStateWriteOps, tuple[str, ...]]:
-        """Patch verified previous-state fragments with one commit's delta.
-
-        Reducers use immutable top-level tuples and typically append or
-        replace single elements, so unchanged fields — and unchanged elements
-        inside a changed tuple — retain object identity across
-        ``model_copy(update=...)``.  The identity/equality prefix comparison
-        finds the exact changed elements; only those values are re-serialized.
-        The final element of the return tuple lists the top-level fields whose
-        canonical fragment actually changed.
-        """
-
         field_deletes: list[str] = []
         tail_deletes: list[tuple[str, int]] = []
         upserts: list[tuple[str, int, str]] = []
@@ -2238,8 +1765,6 @@ class SQLiteWorldLedger:
                 "world_places",
                 "biographical_coordinates",
             } and not getattr(state, field_name):
-                # `_state_dump` keeps current-generation empty tuple fields
-                # out of durable bytes for old-head hash compatibility.
                 if fragments.pop(field_name, None) is not None:
                     field_deletes.append(field_name)
                     changed_fields.append(field_name)
@@ -2269,10 +1794,6 @@ class SQLiteWorldLedger:
                 if old_value == new_value:
                     continue
                 include_map[field_name] = True
-        # A whole-state ``model_dump`` walks every element of every tuple even
-        # under an ``include`` filter, which grows with world age.  Changed
-        # tuple elements are therefore dumped directly; the bounded include
-        # dump remains only for whole-field (non-tuple-delta) changes.
         dumped: dict[str, object] = (
             state.model_dump(mode="json", include=include_map) if include_map else {}
         )
@@ -2337,8 +1858,6 @@ class SQLiteWorldLedger:
                 fragment = _canonical_fragment(dumped_value)
                 if fragments.get(field_name) == fragment:
                     continue
-                # The representation may flip between per-item rows and one
-                # whole-fragment row; drop the old rows and rewrite the field.
                 field_deletes.append(field_name)
                 changed_fields.append(field_name)
                 fragments[field_name] = fragment
@@ -2358,19 +1877,9 @@ class SQLiteWorldLedger:
             upserts=tuple(upserts),
         )
         return fragments, item_fragments, ops, tuple(changed_fields)
-
     def _load_split_head_fragments_locked(
         self, head: sqlite3.Row
     ) -> tuple[dict[str, str], dict[str, tuple[str, ...]]]:
-        """Load the per-item fragments of one split head row.
-
-        A current-bundle head must reproduce the durable ``state_hash`` from
-        its reassembled canonical bytes, or the read fails closed.  A head
-        that claims an older reducer bundle cannot be byte-verified here (its
-        hash contract used another bundle string); the bundle migration's
-        semantic-hash check and full replay remain its authority.
-        """
-
         item_rows = tuple(
             (str(row["field"]), int(row["idx"]), str(row["item_json"]))
             for row in self._connection.execute(
@@ -2404,10 +1913,7 @@ class SQLiteWorldLedger:
             item_fragments,
         )
         return fragments, item_fragments
-
     def _head_state_json_locked(self, head: sqlite3.Row) -> str:
-        """Return the head's full state JSON for either storage format."""
-
         raw_state = head["state_json"]
         if not isinstance(raw_state, str):
             raise LedgerIntegrityError("head state is invalid")
@@ -2415,7 +1921,6 @@ class SQLiteWorldLedger:
             return raw_state
         fragments, _ = self._load_split_head_fragments_locked(head)
         return _assemble_state_json_from_fragments(fragments)
-
     @staticmethod
     def _decode_state(value: str) -> ReducerState:
         try:
@@ -2424,7 +1929,6 @@ class SQLiteWorldLedger:
             raise
         except Exception as exc:
             raise LedgerIntegrityError("head state is invalid") from exc
-
     def _ensure_head(self) -> None:
         initial = make_projection(
             world_id=self._world_id,
@@ -2455,16 +1959,7 @@ class SQLiteWorldLedger:
                 ),
             ),
         )
-
     def _verify_cold_ledger_history(self) -> None:
-        """Verify immutable history before trusting proof caches.
-
-        When the prefix proof is complete and matches the current reducer
-        bundle, cold start skips genesis reducer replay. Envelope hashes and
-        commit bindings are still checked. Missing or partial prefix tables
-        still take the full replay path.
-        """
-
         with self._thread_lock:
             connection = self._connection
             owns_transaction = not connection.in_transaction
@@ -2525,10 +2020,7 @@ class SQLiteWorldLedger:
                     except sqlite3.DatabaseError:
                         pass
                 raise
-
     def _verify_cold_event_envelopes_locked(self, head: LedgerProjection) -> None:
-        """Bind stored event bytes to commit records without reducing them."""
-
         connection = self._connection
         head_cursor = ProjectionCursor(
             world_revision=head.world_revision,
@@ -2601,7 +2093,6 @@ class SQLiteWorldLedger:
             raise LedgerIntegrityError(
                 "prefix proof rebuild found an empty or orphaned commit"
             )
-
     def _prefix_proof_allows_incremental_cold_verify_locked(
         self,
         *,
@@ -2610,12 +2101,6 @@ class SQLiteWorldLedger:
         commit_count: int,
         prefix_head: sqlite3.Row | None,
     ) -> bool:
-        """Skip genesis replay when the prefix proof already binds this head.
-
-        Missing prefix tables still take the O(N) replay path. A present but
-        partial or mismatched proof remains fail-closed.
-        """
-
         if event_count == 0 and commit_count == 0:
             return True
         if prefix_head is None:
@@ -2628,7 +2113,6 @@ class SQLiteWorldLedger:
             commit_count=commit_count,
         )
         return True
-
     def _cache_verified_commit_rows_locked(
         self,
         commit_id: str,
@@ -2637,16 +2121,6 @@ class SQLiteWorldLedger:
         event_rows: tuple[sqlite3.Row, ...],
         minimum_sequence: int = 0,
     ) -> None:
-        """Install current-format cold-verified rows for exact hot lookups.
-
-        Context compilation repeatedly asks for the same recent observation,
-        expression, and source events.  Cold verification has already checked
-        every envelope and commit/result binding, so reparsing the owning
-        commit once per source during a hot turn adds no authority.  Legacy
-        envelopes deliberately stay uncached and continue through the normal
-        migration-aware lookup path.
-        """
-
         if commit_row is None or not event_rows:
             return
         event_rows = tuple(
@@ -2664,13 +2138,9 @@ class SQLiteWorldLedger:
                 return
             result = CommitResult.model_validate_json(str(commit_row["result_json"]))
         except Exception:
-            # The preceding cold verifier is authoritative.  This cache is
-            # merely an optimization and must never turn a verified reopen
-            # into a startup failure.
             return
         for event in events:
             self._verified_event_commit_cache[event.event_id] = (event, result)
-
     def _verify_cold_commit_locked(
         self,
         commit_id: str,
@@ -2680,15 +2150,6 @@ class SQLiteWorldLedger:
         event_rows: tuple[sqlite3.Row, ...] | None = None,
         legacy_plan_event_ids: set[str] | None = None,
     ) -> None:
-        """Verify a persisted commit without reinterpreting legacy event bytes.
-
-        Current identity and reducer semantics are already checked by the
-        genesis replay.  This companion check binds the exact stored envelope
-        bytes to its original request/result record.  It intentionally avoids
-        applying the *current* event-identity rule to legacy rows whose replay
-        path performs a documented upcast before validation.
-        """
-
         if commit_row is None:
             commit_row = self._connection.execute(
                 """SELECT request_hash, result_json FROM world_v2_commits
@@ -2739,9 +2200,6 @@ class SQLiteWorldLedger:
                 if raw_event.get("schema_version") == CURRENT_SCHEMA_VERSION:
                     events.append(WorldEvent.model_validate_json(event_json))
                 else:
-                    # Legacy envelopes are accepted only through the replay
-                    # upcast policy above.  Their historical request hash was
-                    # not defined over the current canonical event contract.
                     legacy_bytes_present = True
                 if raw_event.get("event_type") == "AcceptanceRecorded":
                     payload_json = raw_event.get("payload_json")
@@ -2752,9 +2210,6 @@ class SQLiteWorldLedger:
                     except (TypeError, json.JSONDecodeError):
                         raw_payload = None
                     if not isinstance(raw_payload, dict) or "manifest_version" not in raw_payload:
-                        # The replay path explicitly converts these pre-v18
-                        # audit records to inert legacy events.  Their old
-                        # request hash cannot be checked using v18 bytes.
                         legacy_bytes_present = True
                 is_legacy_plan_event = (
                     str(event_id) in legacy_plan_event_ids
@@ -2767,9 +2222,6 @@ class SQLiteWorldLedger:
                     is not None
                 )
                 if is_legacy_plan_event:
-                    # v15 ownerless plan lifecycle rows are rewritten only by
-                    # the documented migration replay policy.  Their source
-                    # request hash binds pre-migration event bytes.
                     legacy_bytes_present = True
                 event_ids.append(str(event_id))
             if not legacy_bytes_present and not hmac.compare_digest(
@@ -2789,16 +2241,7 @@ class SQLiteWorldLedger:
             raise
         except Exception as exc:
             raise LedgerIntegrityError("persisted commit is invalid") from exc
-
     def _ensure_or_restore_prefix_proof_state(self) -> None:
-        """Restore derived proof state, or atomically derive it for a legacy ledger.
-
-        The event/commit tables remain the only authority.  The proof tables are
-        a mechanically checked, append-only acceleration structure; a partially
-        written structure is therefore an integrity failure rather than a cue to
-        silently replace evidence.
-        """
-
         connection = self._connection
         connection.execute("BEGIN IMMEDIATE")
         try:
@@ -2810,11 +2253,6 @@ class SQLiteWorldLedger:
                 prefix_head is not None
                 and str(prefix_head["proof_version"]) == _PREVIOUS_PREFIX_PROOF_VERSION
             ):
-                # v1 retained only the current locator map, which cannot prove
-                # an older checkpoint's root.  The immutable ledger is still
-                # authoritative, so atomically rederive the cache with v2's
-                # changed-node history instead of accepting an unverifiable
-                # historical read path.
                 self._discard_prefix_proof_cache_locked()
                 prefix_head = None
             elif (
@@ -2849,9 +2287,6 @@ class SQLiteWorldLedger:
                 )
             )
             if prefix_head is None and derived_count == 0:
-                # A pre-v2 cleanup can leave the newly introduced history table
-                # behind while removing all v1 cache tables.  It has no root to
-                # authenticate it, so discard and derive it again from events.
                 connection.execute(
                     "DELETE FROM world_v2_prefix_locator_node_history WHERE world_id = ?",
                     (self._world_id,),
@@ -2860,10 +2295,6 @@ class SQLiteWorldLedger:
                 "SELECT reducer_bundle_version FROM world_v2_heads WHERE world_id = ?",
                 (self._world_id,),
             ).fetchone()
-            # A database created before prefix proofs has a zero/genesis proof
-            # head if a test or migration seeded legacy rows after construction.
-            # Only that demonstrably pristine cache may be rebuilt; any nonempty
-            # mismatch remains fail-closed.
             if (
                 prefix_head is not None
                 and event_count
@@ -2903,7 +2334,6 @@ class SQLiteWorldLedger:
         except Exception:
             connection.rollback()
             raise
-
     def _head_bundle_requires_prefix_rebuild(self) -> bool:
         row = self._connection.execute(
             "SELECT reducer_bundle_version FROM world_v2_heads WHERE world_id = ?",
@@ -2912,10 +2342,7 @@ class SQLiteWorldLedger:
         if row is None:
             raise LedgerIntegrityError("world head disappeared before prefix migration")
         return str(row["reducer_bundle_version"]) != REDUCER_BUNDLE_VERSION
-
     def _discard_legacy_prefix_proof_cache(self) -> None:
-        """A reducer-bundle migration invalidates any previously derived cache."""
-
         connection = self._connection
         connection.execute("BEGIN IMMEDIATE")
         try:
@@ -2924,7 +2351,6 @@ class SQLiteWorldLedger:
         except Exception:
             connection.rollback()
             raise
-
     def _discard_prefix_proof_cache_locked(self) -> None:
         for table in (
             "world_v2_prefix_mmr_nodes",
@@ -2935,7 +2361,6 @@ class SQLiteWorldLedger:
             "world_v2_prefix_heads",
         ):
             self._connection.execute(f"DELETE FROM {table} WHERE world_id = ?", (self._world_id,))
-
     def _write_prefix_head_locked(
         self,
         *,
@@ -2970,7 +2395,6 @@ class SQLiteWorldLedger:
                 checkpoint_count,
             ),
         )
-
     def _verify_prefix_proof_state_locked(
         self,
         *,
@@ -2978,15 +2402,6 @@ class SQLiteWorldLedger:
         event_count: int,
         commit_count: int,
     ) -> None:
-        """Validate durable prefix metadata without restoring all proof nodes.
-
-        Normal process startup deliberately verifies only the addressed peaks,
-        current sparse root, and checkpoint leaves required to bind the cache to
-        the immutable ledger.  Proof consumers read the remaining paths on
-        demand and verify them against these roots.  Full mutable builders are
-        reserved for one-time legacy cache reconstruction.
-        """
-
         try:
             if prefix_head["proof_version"] != _PREFIX_PROOF_VERSION:
                 raise LedgerIntegrityError("prefix proof version is unsupported")
@@ -3062,7 +2477,6 @@ class SQLiteWorldLedger:
             raise
         except Exception as exc:
             raise LedgerIntegrityError("persisted prefix proof state is invalid") from exc
-
     def _load_prefix_proof_state_locked(
         self,
         *,
@@ -3150,7 +2564,6 @@ class SQLiteWorldLedger:
             raise
         except Exception as exc:
             raise LedgerIntegrityError("persisted prefix proof state is invalid") from exc
-
     def _prefix_checkpoint_from_row(self, row: sqlite3.Row) -> PrefixCheckpointLeafV1:
         return PrefixCheckpointLeafV1(
             world_id=self._world_id,
@@ -3165,7 +2578,6 @@ class SQLiteWorldLedger:
             locator_root=bytes(row["locator_root"]).hex(),
             mmr_leaf_count=int(row["mmr_leaf_count"]),
         )
-
     def _persist_prefix_mmr_append_locked(self, mmr: IncrementalMmrV1, leaf_hash: bytes) -> int:
         leaf_index = mmr.leaf_count
         addresses = [(0, leaf_index)]
@@ -3185,7 +2597,6 @@ class SQLiteWorldLedger:
             ),
         )
         return leaf_index
-
     def _persist_prefix_locator_put_locked(
         self,
         locator_map: IncrementalSparseMerkleMapV1,
@@ -3206,12 +2617,9 @@ class SQLiteWorldLedger:
                 for depth, prefix in addresses
             ),
         )
-
     def _rebuild_prefix_proof_state_locked(
         self, *, mmr: IncrementalMmrV1, locator_map: IncrementalSparseMerkleMapV1
     ) -> None:
-        """One-time legacy migration from immutable commits/events, inside a transaction."""
-
         rows = tuple(
             self._connection.execute(
                 """SELECT e.*, c.request_hash, c.result_json
@@ -3291,7 +2699,6 @@ class SQLiteWorldLedger:
         )
         if len(completed) != durable_commit_count:
             raise LedgerIntegrityError("legacy ledger contains an empty or orphaned commit")
-
     def _persist_prefix_commit_locked(
         self,
         *,
@@ -3314,8 +2721,6 @@ class SQLiteWorldLedger:
             if result != rebuilt_result or request_hash != commit_request_hash(events):
                 raise LedgerIntegrityError("prefix commit metadata does not match event rows")
         else:
-            # Bundle migration has already accepted/upcast these immutable rows.
-            # Older commit records may not use the current canonical shape.
             result = rebuilt_result
             request_hash = commit_request_hash(events)
         changed_locator_addresses: set[tuple[int, int]] = set()
@@ -3354,9 +2759,6 @@ class SQLiteWorldLedger:
                     ((256, key_int),)
                     + tuple((depth, key_int >> (256 - depth)) for depth in range(255, -1, -1))
                 )
-        # Store the *final* value of every changed address once for this commit.
-        # Multiple observation events in a batch therefore authenticate exactly
-        # the locator root carried by its checkpoint.
         if changed_locator_addresses:
             checkpoint_sequence = int(staged[-1][0]["ledger_sequence"])
             self._connection.executemany(
@@ -3414,10 +2816,7 @@ class SQLiteWorldLedger:
                 checkpoint.mmr_leaf_count,
             ),
         )
-
     def _migrate_head_bundle(self) -> None:
-        """Atomically rebuild a verified legacy checkpoint from immutable events."""
-
         connection = self._connection
         connection.execute("BEGIN IMMEDIATE")
         try:
@@ -3473,11 +2872,6 @@ class SQLiteWorldLedger:
                         raise LedgerIntegrityError(
                             "head semantic hash does not match persisted state"
                         )
-                    # Reducer .47 was briefly deployed with a projection-to-
-                    # state adapter that omitted this already-authoritative
-                    # assessment projection during bundle migration.  Repair
-                    # only that exact derived-cache loss from immutable replay;
-                    # every other semantic mismatch remains a hard failure.
                     connection.execute(
                         "DELETE FROM world_v2_head_state_items WHERE world_id = ?",
                         (self._world_id,),
@@ -3497,9 +2891,6 @@ class SQLiteWorldLedger:
                 connection.commit()
                 return
             if installed not in {
-                # .4 was an uncommitted development bundle.  It never had a
-                # durable event protocol, so treating it as migratable would
-                # silently reinterpret old projection-only appraisal hashes.
                 "world-v2-reducers.1",
                 "world-v2-reducers.2",
                 "world-v2-reducers.3",
@@ -3610,13 +3001,6 @@ class SQLiteWorldLedger:
                 if not hmac.compare_digest(legacy_hash, str(head["semantic_hash"])):
                     if installed != "world-v2-reducers.30":
                         raise LedgerIntegrityError("legacy head semantic hash is invalid")
-                    # v30's HTTP fixture persisted a derived head hash from a
-                    # pre-release semantic payload.  Do not trust or repair
-                    # that cache in place: replay the immutable event history
-                    # first, with only the discovered stale-clock envelopes
-                    # admitted by the bounded compatibility seam below.  If
-                    # replay fails, the old head remains a hard integrity
-                    # failure just like every other bundle.
                     try:
                         rebuilt = self._replay_locked(
                             target_cursor=cursor,
@@ -3632,20 +3016,6 @@ class SQLiteWorldLedger:
                     "world-v2-reducers.39",
                     V48_REDUCER_BUNDLE_VERSION,
                 }:
-                    # .37 added optional non-factual reflection prose and .38
-                    # adds optional reflection/audit lineage to the pending
-                    # proposal projection. The exact legacy state bytes and
-                    # semantic projection were independently hashed
-                    # above, so deterministically decoding that verified head
-                    # is equivalent to replay for this additive upcast.  The
-                    # ordinary cold-history verifier still streams every
-                    # immutable event immediately after migration; this only
-                    # avoids reducing the same 52k-event production ledger
-                    # twice during one startup. Reducer .50 is deliberately
-                    # excluded: .51 derives immutable NPC registration and
-                    # provisional-promotion edges from their original events,
-                    # so merely decoding the .50 head would omit authority
-                    # that cold replay must reproduce.
                     legacy_state = ReducerState.model_validate_json(
                         legacy_state_json,
                         context={"source_reducer_bundle": installed},
@@ -3676,10 +3046,6 @@ class SQLiteWorldLedger:
                     ),
                 )
             rebuilt_state = self._state_from_projection(rebuilt)
-            # The bundle migration writes one legacy full-text head; stale
-            # split rows from the previous bundle must not survive next to
-            # it.  The storage migration re-splits this row immediately after
-            # inside its own transaction.
             connection.execute(
                 "DELETE FROM world_v2_head_state_items WHERE world_id = ?",
                 (self._world_id,),
@@ -3709,19 +3075,7 @@ class SQLiteWorldLedger:
         except Exception:
             connection.rollback()
             raise
-
     def _migrate_head_state_storage(self) -> None:
-        """Split legacy full-row head states into per-item rows, atomically.
-
-        The split representation re-canonicalizes each top-level field with
-        the exact sorted-key contract the state hash covers, so a row is only
-        converted when its reassembled bytes reproduce the durable
-        ``state_hash`` under that row's own reducer bundle version.  This
-        ledger's world fails closed on a mismatch; other worlds sharing the
-        file are converted opportunistically and left legacy when they cannot
-        be verified (their own ledger migrates or rejects them on open).
-        """
-
         connection = self._connection
         candidates = [
             str(row[0])
@@ -3758,7 +3112,6 @@ class SQLiteWorldLedger:
                     deliberation_revision=int(head["deliberation_revision"]),
                     ledger_sequence=int(head["ledger_sequence"]),
                 )
-
                 def _verified_fragments(fragments: dict[str, str]) -> bool:
                     material = self._state_hash_material(
                         canonical_state=_assemble_state_json_from_fragments(fragments),
@@ -3769,7 +3122,6 @@ class SQLiteWorldLedger:
                     return hmac.compare_digest(
                         hashlib.sha256(material).hexdigest(), str(persisted_state_hash)
                     )
-
                 fragments: dict[str, str] | None = None
                 try:
                     parsed = json.loads(raw_state)
@@ -3783,10 +3135,6 @@ class SQLiteWorldLedger:
                 except Exception:
                     fragments = None
                 if fragments is None and own_world:
-                    # The raw bytes could not be re-canonicalized to the exact
-                    # hash contract (they may predate canonical persistence).
-                    # This world is already at the current bundle, so derive
-                    # the fragments from the validated model instead.
                     state = self._decode_state(raw_state)
                     candidate = {
                         field_name: _canonical_fragment(value)
@@ -3829,7 +3177,6 @@ class SQLiteWorldLedger:
         except Exception:
             connection.rollback()
             raise
-
     def _mark_legacy_ownerless_plan_events_locked(self, source_bundle: str) -> None:
         rows = tuple(
             self._connection.execute(
@@ -3881,7 +3228,6 @@ class SQLiteWorldLedger:
                        (world_id, event_id, source_reducer_bundle) VALUES (?, ?, ?)""",
                     (self._world_id, event_id, source_bundle),
                 )
-
     def _legacy_semantic_hash(
         self,
         *,
@@ -4299,16 +3645,11 @@ class SQLiteWorldLedger:
             separators=(",", ":"),
         ).encode("utf-8")
         return hashlib.sha256(encoded).hexdigest()
-
     @staticmethod
     def _state_from_projection(projection: LedgerProjection) -> ReducerState:
-        # ReducerState owns the durable state vocabulary. Projection metadata
-        # (world/cursor/hash) is deliberately excluded; normal model validation
-        # still checks every copied value. A missing field fails, not defaults.
         return ReducerState(**{
             name: getattr(projection, name) for name in ReducerState.model_fields
         })
-
     def commit(
         self,
         events: Sequence[WorldEvent],
@@ -4335,22 +3676,10 @@ class SQLiteWorldLedger:
                         ",".join(event.event_type for event in events),
                     )
         return result
-
     @contextmanager
     def serialized_commit_sequence(self) -> Iterator[None]:
-        """Keep a required multi-commit protocol adjacent inside this process.
-
-        Some typed proposal families intentionally require the deliberation
-        proposal and its revision-pinned acceptance to be separate commits,
-        while also requiring that no sibling World commit intervene. The
-        individual ``commit`` calls remain independently crash-consistent;
-        this narrow coordinator only prevents another local worker from
-        winning the gap between them.
-        """
-
         with self._database_write_lock, self._thread_lock:
             yield
-
     def commit_at_cursor(
         self,
         events: Sequence[WorldEvent],
@@ -4377,7 +3706,6 @@ class SQLiteWorldLedger:
                         ",".join(event.event_type for event in events),
                     )
                 return result
-
     def commit_accepted(
         self,
         batch: AcceptedLedgerBatchHandle,
@@ -4401,14 +3729,12 @@ class SQLiteWorldLedger:
                     accepted_manifest_v3_authorized=True,
                     commit_id=commit_id,
                 )
-
     def _measure_commit(self, events: Sequence[WorldEvent]):
         get = getattr(self._latency_recorder, "get", None)
         trace_ids = {event.trace_id for event in events}
         trace = get(next(iter(trace_ids))) if callable(get) and len(trace_ids) == 1 else None
         measure = getattr(trace, "measure_sync", None)
         return measure("ledger_commit") if callable(measure) else nullcontext()
-
     def _commit_locked(
         self,
         events: Sequence[WorldEvent],
@@ -4437,13 +3763,8 @@ class SQLiteWorldLedger:
             if event.world_id != self._world_id:
                 raise ValueError("event belongs to another world")
             validate_event_identity(event)
-
         connection = self._connection
         phase_started = time.perf_counter()
-        # A different connection may have advanced or mutated the file since
-        # this process installed its state cache.  Verify that change before
-        # the write transaction; same-connection commits leave data_version
-        # unchanged and retain their already-verified head state.
         self._refresh_verified_external_history_locked()
         refresh_ms = (time.perf_counter() - phase_started) * 1000
         phase_started = time.perf_counter()
@@ -4455,11 +3776,6 @@ class SQLiteWorldLedger:
                 (self._world_id, commit_id),
             ).fetchone()
             if existing is not None:
-                # ``_refresh_verified_external_history_locked`` above already
-                # bound this process to the current durable history, so the
-                # persisted head row is a verified prefix bound.  Replaying
-                # genesis-to-predecessor here made an idempotent retry of an
-                # old commit O(full history).
                 verified_head = connection.execute(
                     """SELECT world_revision, deliberation_revision, ledger_sequence
                        FROM world_v2_heads WHERE world_id = ?""",
@@ -4481,7 +3797,6 @@ class SQLiteWorldLedger:
                     raise IdempotencyConflict(f"commit_id {commit_id!r} has different content")
                 connection.commit()
                 return result
-
             validate_commit_batch(
                 events,
                 expected_world_revision=expected_world_revision,
@@ -4489,11 +3804,6 @@ class SQLiteWorldLedger:
             )
             validate_ms = (time.perf_counter() - phase_started) * 1000
             phase_started = time.perf_counter()
-
-            # Two separate probes let SQLite answer each from its covering
-            # unique index.  The combined ``OR`` form degraded to a full scan
-            # of every event row (including multi-KB envelopes), which grew
-            # linearly with ledger history on the reply-critical path.
             placeholders = ",".join("?" for _ in events)
             duplicate = (
                 connection.execute(
@@ -4511,7 +3821,6 @@ class SQLiteWorldLedger:
             )
             if duplicate is not None:
                 raise IdempotencyConflict("event identity already exists under another commit")
-
             head = connection.execute(
                 "SELECT * FROM world_v2_heads WHERE world_id = ?", (self._world_id,)
             ).fetchone()
@@ -4535,7 +3844,6 @@ class SQLiteWorldLedger:
                 or expected_ledger_sequence != head["ledger_sequence"]
             ):
                 raise ConcurrencyConflict("stale projection cursor")
-
             world_revision = int(head["world_revision"])
             deliberation_revision = int(head["deliberation_revision"])
             ledger_sequence = int(head["ledger_sequence"])
@@ -4554,11 +3862,6 @@ class SQLiteWorldLedger:
                 state = self._head_state_cache
             else:
                 state = self._decode_state(self._head_state_json_locked(head))
-            # An ingress fragment and ActionDispatchStarted can be written by
-            # different connections.  Decide their order inside this same
-            # BEGIN IMMEDIATE transaction, before committing the external
-            # handoff.  The queued QQ fragment is not yet a World fact and
-            # must first reach the normal Observation/reconsideration path.
             _guard_qq_expression_dispatch_against_pending_ingress(connection, state, events)
             previous_state = state
             staged: list[tuple[WorldEvent, int, int, int, str, str]] = []
@@ -4600,7 +3903,6 @@ class SQLiteWorldLedger:
                     )
             reduce_ms = (time.perf_counter() - phase_started) * 1000
             phase_started = time.perf_counter()
-
             result = CommitResult(
                 world_revision=world_revision,
                 deliberation_revision=deliberation_revision,
@@ -4635,9 +3937,6 @@ class SQLiteWorldLedger:
                         event_hash,
                     ),
                 )
-            # Derived proof tables are updated in this same transaction using
-            # addressed SQLite reads/writes.  No mutable prefix builder is
-            # retained by the normal write or rollback path.
             self._persist_prefix_new_commit_locked(
                 events=events,
                 commit_id=commit_id,
@@ -4655,9 +3954,6 @@ class SQLiteWorldLedger:
             if head_is_split and (
                 fragment_cache is None or fragment_cache[0] != str(head["state_hash"])
             ):
-                # The process-local base is stale or absent: rebuild it from
-                # the durable item rows inside this same transaction instead
-                # of re-dumping the whole model graph.
                 self._load_split_head_fragments_locked(head)
                 fragment_cache = self._state_fragment_cache
             changed_fields: tuple[str, ...] | None = None
@@ -4683,8 +3979,6 @@ class SQLiteWorldLedger:
             if state_ops is None:
                 raise LedgerIntegrityError("state encode produced no storage operations")
             if not head_is_split:
-                # A legacy full-row head has no item rows to patch; splitting
-                # it is part of this same crash-consistent transaction.
                 _, new_fragments, _ = self._state_fragment_cache
                 state_ops = _HeadStateWriteOps(
                     full_rewrite=True,
@@ -4810,12 +4104,6 @@ class SQLiteWorldLedger:
             self._verified_data_version = self._sqlite_data_version_locked()
             for event in events:
                 self._verified_event_commit_cache[event.event_id] = (event, result)
-            # The pre-commit head is the historical cursor same-turn workers
-            # re-read most (an audit cursor is typically the head from a few
-            # commits ago).  It was verified while it *was* the head — the
-            # row identity below proves the cached value belongs to exactly
-            # the head row this transaction CAS-checked — so remembering it
-            # avoids a full-history replay on the next ``project_at``.
             previous_head_projection = self._head_projection_cache
             if previous_head_projection is not None and (
                 self._head_projection_cache_row_identity
@@ -4833,13 +4121,6 @@ class SQLiteWorldLedger:
                 )
             ):
                 self._remember_historical_projection(previous_head_projection)
-            # This exact projection produced the state bytes and hashes that
-            # were atomically committed above.  Seed the process-local head so
-            # the next Context build does not decode and revalidate the entire
-            # growing state.  Every read still compares the durable row
-            # identity (cursor, hashes and the monotonic storage epoch), so an
-            # external append or mutation cannot reuse it as authority for a
-            # different head.
             self._head_projection_cache = projection
             self._head_projection_cache_row_identity = (
                 world_revision,
@@ -4864,7 +4145,6 @@ class SQLiteWorldLedger:
         except Exception:
             connection.rollback()
             raise
-
     def _persist_prefix_new_commit_locked(
         self,
         *,
@@ -4873,14 +4153,6 @@ class SQLiteWorldLedger:
         request_hash: str,
         result: CommitResult,
     ) -> None:
-        """Persist one current commit through durable, addressed proof updates.
-
-        Unlike legacy cache reconstruction this method intentionally does not
-        instantiate ``IncrementalMmrV1`` or ``IncrementalSparseMerkleMapV1``.
-        Every MMR append reads only its carry chain; every locator update reads
-        only its 256 sibling nodes.  SQLite rolls all derived rows back with
-        the immutable commit if a later write fails.
-        """
         rows = tuple(
             self._connection.execute(
                 """SELECT * FROM world_v2_events WHERE world_id = ? AND commit_id = ?
@@ -4932,7 +4204,6 @@ class SQLiteWorldLedger:
             self._persist_mmr_append_plan_locked(plan)
             staged.append((row, event, leaf_hash, plan.leaf_index))
             leaf_count = plan.leaf_count
-
         changed_locator_nodes: dict[tuple[int, int], bytes] = {}
         for row, event, leaf_hash, leaf_index in staged:
             observation_id = _observation_id(event)
@@ -4977,7 +4248,6 @@ class SQLiteWorldLedger:
                 {(depth, prefix): node_hash for depth, prefix, node_hash in plan.node_updates}
             )
             locator_root = plan.root
-
         if changed_locator_nodes:
             checkpoint_sequence = int(staged[-1][0]["ledger_sequence"])
             self._connection.executemany(
@@ -4995,7 +4265,6 @@ class SQLiteWorldLedger:
                     for (depth, prefix), node_hash in sorted(changed_locator_nodes.items())
                 ),
             )
-
         checkpoint = PrefixCheckpointLeafV1(
             world_id=self._world_id,
             commit_id=commit_id,
@@ -5047,10 +4316,7 @@ class SQLiteWorldLedger:
             locator_root=locator_root,
             checkpoint_count=checkpoint_count + 1,
         )
-
     def _persist_mmr_append_plan_locked(self, plan: MmrAppendPlanV1) -> None:
-        """Persist a validated pure-core MMR append plan in the active transaction."""
-
         self._connection.executemany(
             """INSERT INTO world_v2_prefix_mmr_nodes
                  (world_id, height, node_index, node_hash) VALUES (?, ?, ?, ?)""",
@@ -5059,7 +4325,6 @@ class SQLiteWorldLedger:
                 for height, node_index, node_hash in plan.node_writes
             ),
         )
-
     def _persist_locator_put_plan_locked(
         self,
         *,
@@ -5097,19 +4362,10 @@ class SQLiteWorldLedger:
                 value.event_leaf_hash,
             ),
         )
-
     def project(self) -> LedgerProjection:
         with self._thread_lock:
             return self._project_locked()
-
     def _remember_historical_projection(self, projection: LedgerProjection) -> None:
-        """Retain one immutable-by-cursor projection for bounded reuse.
-
-        Consecutive head projections share almost all tuple elements through
-        the incremental commit path, so the marginal memory per entry is the
-        changed fields only.  Insertion order doubles as the eviction order.
-        """
-
         cache_key = (
             projection.world_revision,
             projection.deliberation_revision,
@@ -5117,13 +4373,8 @@ class SQLiteWorldLedger:
         )
         self._historical_projection_cache.pop(cache_key, None)
         self._historical_projection_cache[cache_key] = projection
-        # Keep memory bounded even during long-running multi-turn audits.  The
-        # bound leaves room for an audit cursor to survive the handful of
-        # same-turn commits (compile, acceptance, downstream triggers) plus
-        # interleaved background lanes that land before the rebase re-read.
         while len(self._historical_projection_cache) > self._historical_projection_cache_bound:
             self._historical_projection_cache.pop(next(iter(self._historical_projection_cache)))
-
     def _cached_projection_at_locked(self, cursor: ProjectionCursor) -> LedgerProjection | None:
         head = self._project_locked()
         head_cursor = ProjectionCursor(
@@ -5144,17 +4395,11 @@ class SQLiteWorldLedger:
         cached = self._historical_projection_cache.get(cache_key)
         if cached is not None:
             self._historical_projection_hits += 1
-            # Plain dict insertion order is the eviction order. Refresh a
-            # genuine hit so a frequently re-read turn cursor is not
-            # evicted merely because it was first inserted long ago.
             self._historical_projection_cache.pop(cache_key)
             self._historical_projection_cache[cache_key] = cached
             return cached
         return None
-
     def project_at(self, cursor: ProjectionCursor) -> LedgerProjection:
-        # Nested reducer/commit validation must retain its existing atomic lock.
-        # Unknown RLock implementations conservatively keep that serial path.
         nested = getattr(self._thread_lock, "_is_owned", lambda: True)()
         with self._thread_lock:
             self._refresh_verified_external_history_locked()
@@ -5168,8 +4413,6 @@ class SQLiteWorldLedger:
                     reducer_bundle_version=REDUCER_BUNDLE_VERSION)
                 self._remember_historical_projection(projection)
                 return projection
-        # Serialize only cold readers. Live head reads and appends do not take
-        # this mutex; close waits here before releasing the owning connection.
         with self._historical_replay_lock:
             with self._thread_lock:
                 cached = self._cached_projection_at_locked(cursor)
@@ -5179,7 +4422,6 @@ class SQLiteWorldLedger:
                 view, generation = self._historical_snapshot_locked()
                 counters = (view._total_replay_calls, view._replayed_events, view._historical_prefix_hits)
             try:
-                # Bind the reducer to its read view, never to the live writer.
                 projection = type(self)._replay_locked(view, target_cursor=cursor,
                     target_schema_version=CURRENT_SCHEMA_VERSION,
                     reducer_bundle_version=REDUCER_BUNDLE_VERSION)
@@ -5206,13 +4448,7 @@ class SQLiteWorldLedger:
                 _trim_historical_prefixes(self._historical_replay_prefix_cache)
                 self._remember_historical_projection(projection)
             return projection
-
     def _historical_snapshot_locked(self):
-        """Pin a read-only WAL snapshot to the already verified parent history.
-
-        Every original event hash, upcast and reducer still runs. This is
-        connection/cache isolation, not a persisted snapshot trust shortcut.
-        """
         connection = sqlite3.connect(self._database_path.as_uri() + "?mode=ro",
                                      uri=True, isolation_level=None, timeout=10)
         try:
@@ -5225,8 +4461,6 @@ class SQLiteWorldLedger:
             ).fetchone()
             if row is None or row[0] != self._verified_ledger_epoch:
                 raise ConcurrencyConflict("history changed while pinning historical snapshot")
-            # This private view exposes only the fields consumed by the exact
-            # replay reducer. It carries no writer/issuer or live encode cache.
             view = object.__new__(type(self))
             view._connection = connection
             view._world_id = self._world_id
@@ -5243,30 +4477,17 @@ class SQLiteWorldLedger:
         except BaseException:
             connection.close()
             raise
-
     def _proposal_audit_at(
         self, *, proposal_id: str, cursor: ProjectionCursor
     ) -> ProposalAuditProjection | None:
         return self._immutable_audit_at(identity=proposal_id, cursor=cursor, proposal=True)
-
     def _model_result_audit_at(
         self, *, model_result_ref: str, cursor: ProjectionCursor
     ) -> ModelResultAuditProjection | None:
         return self._immutable_audit_at(identity=model_result_ref, cursor=cursor, proposal=False)
-
     def _immutable_audit_at(self, *, identity: str, cursor: ProjectionCursor, proposal: bool):
-        """Read an immutable role audit from the verified prefix without replay.
-
-        Startup/refresh verifies reducer history, including the final model-result
-        binding and uniqueness of each audit. Audits are append-only. Only their
-        exact event membership needs checking here; mutable historical state must
-        still use project_at. One SQLite snapshot covers head, boundary and audit.
-        """
-
         with self._thread_lock:
             connection = self._connection
-            # External refresh may rebuild derived prefix proofs in its own
-            # transaction. Then pin the read snapshot and reject a racing write.
             self._refresh_verified_external_history_locked()
             owns_transaction = not connection.in_transaction
             try:
@@ -5294,8 +4515,6 @@ class SQLiteWorldLedger:
                 ).fetchone()
                 if boundary is None:
                     raise LedgerIntegrityError("proposal history boundary is missing")
-                # Unlike observation proof pins, project_at permits mid-batch
-                # cursors. Verify the owning batch, then compare the exact row.
                 self._verify_cold_commit_locked(str(boundary["commit_id"]), expected_cursor=head_cursor)
                 if (int(boundary["world_revision"]), int(boundary["deliberation_revision"])) != (
                     cursor.world_revision, cursor.deliberation_revision,
@@ -5314,9 +4533,6 @@ class SQLiteWorldLedger:
                     raise LedgerIntegrityError("proposal audit event is missing")
                 if int(row["ledger_sequence"]) > cursor.ledger_sequence:
                     return None
-                # The verified prefix may include migration-only carriers.
-                # Reuse startup's exact-byte verification/upcast policy; applying
-                # today's request hash to a legacy batch would reject valid history.
                 self._verify_cold_commit_locked(str(row["commit_id"]), expected_cursor=head_cursor)
                 event = WorldEvent.model_validate_json(row["event_json"])
                 _verify_immutable_audit_event(audit, event)
@@ -5324,12 +4540,9 @@ class SQLiteWorldLedger:
             finally:
                 if owns_transaction:
                     connection.rollback()
-
     def _pin_observation_history_proof(
         self, *, cursor: ProjectionCursor
     ) -> _PinnedObservationHistoryProof:
-        """Freeze a verified-prefix anchor without exposing proof internals."""
-
         if type(cursor) is not ProjectionCursor:
             raise ValueError("cursor must be an exact ProjectionCursor")
         with self._thread_lock:
@@ -5393,8 +4606,6 @@ class SQLiteWorldLedger:
                     checkpoint=checkpoint,
                     proof_version=_PREFIX_PROOF_VERSION,
                 )
-                # Checking the root while the snapshot is open makes an empty
-                # cursor just as explicit as a checkpoint cursor.
                 if not isinstance(locator_root, bytes) or len(locator_root) != 32:
                     raise LedgerIntegrityError("pinned locator root is invalid")
                 connection.commit()
@@ -5411,7 +4622,6 @@ class SQLiteWorldLedger:
                 except sqlite3.DatabaseError:
                     pass
                 raise
-
     def _read_observation_history_proof(
         self,
         *,
@@ -5495,10 +4705,7 @@ class SQLiteWorldLedger:
                 except sqlite3.DatabaseError:
                     pass
                 raise
-
     def _prefix_mmr_node_lookup_locked(self, height: int, node_index: int) -> bytes | None:
-        """Read one persisted MMR node at its stable logical address."""
-
         if type(height) is not int or type(node_index) is not int or height < 0 or node_index < 0:
             raise LedgerIntegrityError("persisted MMR node address is invalid")
         row = self._connection.execute(
@@ -5512,10 +4719,7 @@ class SQLiteWorldLedger:
         if len(node_hash) != 32:
             raise LedgerIntegrityError("persisted MMR node hash is invalid")
         return node_hash
-
     def _prefix_locator_node_lookup_locked(self, depth: int, prefix: int) -> bytes | None:
-        """Read one current sparse-map node for a durable put path."""
-
         if type(depth) is not int or not 0 <= depth <= 256:
             raise LedgerIntegrityError("persisted locator-node depth is invalid")
         if type(prefix) is not int or prefix < 0 or prefix.bit_length() > depth:
@@ -5531,7 +4735,6 @@ class SQLiteWorldLedger:
         if len(node_hash) != 32:
             raise LedgerIntegrityError("persisted locator-node hash is invalid")
         return node_hash
-
     def _prefix_mmr_root_at_leaf_count_locked(self, leaf_count: int) -> bytes:
         if type(leaf_count) is not int or leaf_count < 0:
             raise LedgerIntegrityError("pinned MMR leaf count is invalid")
@@ -5542,7 +4745,6 @@ class SQLiteWorldLedger:
             )
         except Exception as exc:
             raise LedgerIntegrityError("pinned MMR state is invalid") from exc
-
     def _prefix_mmr_proof_at_leaf_count_locked(self, *, leaf_index: int, leaf_count: int):
         if type(leaf_count) is not int or leaf_count < 0:
             raise LedgerIntegrityError("pinned MMR leaf count is invalid")
@@ -5554,7 +4756,6 @@ class SQLiteWorldLedger:
             )
         except Exception as exc:
             raise LedgerIntegrityError("pinned MMR proof state is invalid") from exc
-
     def _proof_lookup_observation_locator_locked(
         self,
         *,
@@ -5618,7 +4819,6 @@ class SQLiteWorldLedger:
             cursor=cursor,
         )
         return ProofBackedObservationLookup(locator=locator, status="found", event=event)
-
     def _historical_locator_sibling_nodes_locked(
         self, *, key: bytes, ledger_sequence: int
     ) -> dict[tuple[int, int], bytes]:
@@ -5659,7 +4859,6 @@ class SQLiteWorldLedger:
                     node_hash
                 )
         return nodes
-
     def _proof_backed_event_locked(
         self,
         *,
@@ -5733,7 +4932,6 @@ class SQLiteWorldLedger:
             ),
             event_envelope_hash=envelope_hash,
         )
-
     def observation_events_at(
         self, locators: Sequence[ObservationEventLocator], *, cursor: ProjectionCursor
     ) -> tuple[HistoricalLedgerEvent, ...]:
@@ -5742,9 +4940,6 @@ class SQLiteWorldLedger:
             connection = self._connection
             try:
                 connection.execute("BEGIN")
-                # Keep the history read one explicit snapshot.  The refresh
-                # runs after BEGIN so tracing/observability still sees the
-                # transaction boundary as the first statement.
                 self._refresh_verified_external_history_locked()
                 result = self._observation_events_at_locked(validated, cursor=cursor)
                 connection.commit()
@@ -5761,7 +4956,6 @@ class SQLiteWorldLedger:
                 except sqlite3.DatabaseError:
                     pass
                 raise
-
     def _observation_events_at_locked(
         self,
         validated: tuple[ObservationEventLocator, ...],
@@ -5781,14 +4975,6 @@ class SQLiteWorldLedger:
                     raise ValueError("requested cursor is not a committed batch boundary")
                 boundary_commit_id = str(boundary_row["commit_id"])
                 self._require_observation_commit_budget_locked((boundary_commit_id,))
-                # ``observation_events_at`` re-verified external history at its
-                # entry, so every persisted row at-or-before this cursor is
-                # already inside the process-verified prefix.  Without that
-                # bound the boundary check silently replayed genesis-to-
-                # predecessor on every same-turn appraisal read, which grew
-                # into minutes on a 30k-event production ledger.  The commit's
-                # own envelope hashes, request hash and result bytes are still
-                # fully checked below.
                 boundary_events, boundary_result, _ = self._verified_commit_locked(
                     boundary_commit_id, verified_prefix_cursor=cursor
                 )
@@ -5821,9 +5007,6 @@ class SQLiteWorldLedger:
                     key=lambda item: (item.event.event_id, item.event.event_type),
                 )
                 return tuple(cached)
-            # The immutable prefix cache is intentionally partial: a new Fact
-            # source should cost one proof lookup, not re-open every older
-            # message retained in the same Context slice.
             validated = tuple(uncached)
             placeholders = ",".join("?" for _ in validated)
             rows = tuple(
@@ -5916,7 +5099,6 @@ class SQLiteWorldLedger:
                 for key in tuple(self._verified_observation_event_cache)[:128]:
                     self._verified_observation_event_cache.pop(key, None)
             return result
-
     def _require_observation_commit_budget_locked(self, commit_ids: Sequence[str]) -> None:
         identities = tuple(sorted(set(commit_ids)))
         if not identities:
@@ -5939,10 +5121,7 @@ class SQLiteWorldLedger:
                 raise LedgerIntegrityError("observation history commit event budget exceeded")
             if int(row["byte_count"]) > OBSERVATION_HISTORY_MAX_BYTES:
                 raise LedgerIntegrityError("observation history byte budget exceeded")
-
     def lookup_event_commit(self, event_id: str) -> tuple[WorldEvent, CommitResult] | None:
-        """Return verified persisted bytes and the result of their original commit."""
-
         with self._thread_lock:
             self._refresh_verified_external_history_locked()
             cached = self._verified_event_commit_cache.get(event_id)
@@ -5955,21 +5134,6 @@ class SQLiteWorldLedger:
             ).fetchone()
             if row is None:
                 return None
-            # Startup verifies the immutable event/commit history from genesis,
-            # and every later append updates the authenticated prefix in the
-            # same SQLite transaction.  Bind this addressed lookup to that
-            # already-verified process prefix.  Replaying genesis-to-predecessor
-            # for every source ref made Context compilation O(commits * history)
-            # while adding no new evidence: the event rows below are still
-            # independently envelope-hashed and checked against their owning
-            # commit/result bytes by ``_verified_commit_locked``.
-            # ``_refresh_verified_external_history_locked`` above has already
-            # bound this process to the current SQLite data_version.  Startup,
-            # external refresh, and same-connection commit all install the
-            # exact verified head projection.  Re-reading and hashing the
-            # multi-megabyte state_json once per source ref made a cold Context
-            # build O(required refs * full head size), despite every read being
-            # reported as a cache hit.
             head = self._head_projection_cache
             if head is None:
                 head = self._project_locked()
@@ -5991,16 +5155,9 @@ class SQLiteWorldLedger:
             if event is None:
                 raise LedgerIntegrityError("event is absent from its owning commit")
             return event, result
-
     def execution_receipt_events_for_actions(
         self, *, action_ids: frozenset[str], cursor: ProjectionCursor,
     ) -> tuple[WorldEvent, ...]:
-        """Select recent-dialogue receipt candidates before proving their bytes.
-
-        The JSON predicate is a read optimization, not authority. Every match
-        still passes the ordinary immutable owning-commit verification and
-        complete cursor check. No time window or receipt state is discarded.
-        """
         if not action_ids:
             return ()
         if len(action_ids) > 2048:
@@ -6028,7 +5185,6 @@ class SQLiteWorldLedger:
                     raise LedgerIntegrityError("selected receipt exceeds its pinned cursor")
                 events.append(event)
             return tuple(events)
-
     def recent_events_by_type(
         self,
         *,
@@ -6036,8 +5192,6 @@ class SQLiteWorldLedger:
         since: datetime,
         limit: int,
     ) -> tuple[WorldEvent, ...]:
-        """Return verified recent events without depending on compact head refs."""
-
         if not event_types or not 1 <= limit <= 65_536:
             return ()
         ordered_types = tuple(sorted(event_types))
@@ -6090,14 +5244,8 @@ class SQLiteWorldLedger:
             for event_id in event_ids
             if verified.get(event_id) is not None
         )
-
     def events_after(self, *, cursor: ProjectionCursor, after_sequence: int,
                      event_types: frozenset[str], limit: int = 256):
-        """One verified event page in ledger order, pinned to a committed cursor.
-
-        Return event sequence, not batch-end sequence: a page may split a
-        multi-event commit and must not skip the remaining events in that batch.
-        """
         if not 0 <= after_sequence <= cursor.ledger_sequence or not 1 <= limit <= 512:
             raise ValueError("invalid event page bounds")
         if not event_types:
@@ -6120,9 +5268,7 @@ class SQLiteWorldLedger:
                     raise LedgerIntegrityError("event page lost its pinned commit")
                 result.append((row["ledger_sequence"], located[0]))
             return tuple(result)
-
     def trigger_processes_at(self, identities: Sequence[str], *, cursor: ProjectionCursor):
-        """Read requested stable trigger identities; array positions are not cursors."""
         identities = tuple(set(identities))
         if len(identities) > 512:
             raise ValueError("trigger page exceeds its bound")
@@ -6157,16 +5303,9 @@ class SQLiteWorldLedger:
             finally:
                 if owns_transaction:
                     self._connection.execute("ROLLBACK")
-
     def outlook_entities_at(self, required_refs, *, cursor: ProjectionCursor, include_live=True,
                             actor_ref=None, npc_refs=(), fields=("plans", "world_occurrences", "facts", "npcs")):
-        """Indexed current planning entities plus explicitly referenced archive.
-
-        This is data lookup, not permission or a relevance decision. The caller
-        still applies actor/NPC scope and derives fresh exact entity tokens.
-        """
         from operator import attrgetter
-
         if set(fields) - {field for field, _, _ in _OUTLOOK_ENTITY_FIELDS}:
             raise ValueError("unknown outlook entity field")
         required_refs = frozenset(required_refs)
@@ -6191,7 +5330,6 @@ class SQLiteWorldLedger:
                             if field == "npcs" else tuple(required_refs))
                     states = active if include_live and not (actor_ref and field == "npcs") else ()
                     items = getattr(projection, field)
-
                     def in_scope(item):
                         if actor_ref is None:
                             return True
@@ -6204,7 +5342,6 @@ class SQLiteWorldLedger:
                         if field == "prehistory_records":
                             return item.actor_ref == actor_ref
                         return f"npc:{item.npc_id}" in npc_refs
-
                     if projection is not self._head_projection_cache:
                         selected = tuple(item for item in items if in_scope(item) and (
                             identify(item) in refs or getattr(item, "status", None) in states))
@@ -6227,7 +5364,6 @@ class SQLiteWorldLedger:
                             else:
                                 scope = " AND json_extract(item_json,'$.npc_id') IN (" + ",".join("?" for _ in npc_refs) + ")"
                                 scope_values = tuple(ref.removeprefix("npc:") for ref in npc_refs)
-                        # Separate key and live-state reads avoid scanning archived rows.
                         for suffix, key, values in (("identity", identity, refs), ("status", "status", states)):
                             if not values:
                                 continue
@@ -6250,7 +5386,6 @@ class SQLiteWorldLedger:
             finally:
                 if owns_transaction:
                     self._connection.execute("ROLLBACK")
-
     def recent_fact_transition_events(
         self,
         *,
@@ -6258,18 +5393,11 @@ class SQLiteWorldLedger:
         cursor: ProjectionCursor,
         limit: int,
     ) -> tuple[WorldEvent, ...]:
-        """Read only the newest bounded Fact history through its SQLite index."""
-
         if not subject_refs or not 1 <= limit <= 4096:
             return ()
         ordered_subjects = tuple(sorted(subject_refs))
         with self._thread_lock:
             self._refresh_verified_external_history_locked()
-            # Query each subject separately so the composite
-            # (world_id, subject_ref, ledger_sequence DESC) index satisfies
-            # both filtering and order.  An IN query across subjects makes
-            # SQLite build a temp B-tree and can scan the full matching
-            # history before applying LIMIT.
             bounded_rows: dict[str, int] = {}
             for subject_ref in ordered_subjects:
                 rows = self._connection.execute(
@@ -6311,10 +5439,7 @@ class SQLiteWorldLedger:
                 raise LedgerIntegrityError("indexed historical Fact event is unavailable")
             output.append(located[0])
         return tuple(output)
-
     def find_trigger_completion(self, trigger_id: str) -> WorldEvent | None:
-        """Find and verify the immutable terminal audit for a compacted trigger."""
-
         with self._thread_lock:
             self._refresh_verified_external_history_locked()
             row = self._connection.execute(
@@ -6337,12 +5462,9 @@ class SQLiteWorldLedger:
             if located is None:
                 raise LedgerIntegrityError("trigger completion lookup lost its event")
             return located[0]
-
     def _find_appraisal_proposal_event(
         self, *, proposal_id: str, cursor: ProjectionCursor
     ) -> WorldEvent | None:
-        """Internal exact lookup used by the Appraisal acceptance reader."""
-
         with self._thread_lock:
             rows = tuple(
                 self._connection.execute(
@@ -6363,12 +5485,9 @@ class SQLiteWorldLedger:
             if located is None:
                 raise LedgerIntegrityError("Appraisal proposal event disappeared")
             return located[0]
-
     def _find_affect_proposal_event(
         self, *, proposal_id: str, cursor: ProjectionCursor
     ) -> WorldEvent | None:
-        """Internal exact lookup used by the Affect acceptance reader."""
-
         with self._thread_lock:
             rows = tuple(
                 self._connection.execute(
@@ -6389,12 +5508,9 @@ class SQLiteWorldLedger:
             if located is None:
                 raise LedgerIntegrityError("Affect proposal event disappeared")
             return located[0]
-
     def resolve_committed_event_refs(
         self, event_ids: Sequence[str], *, at_world_revision: int
     ) -> dict[str, CommittedWorldEventRef]:
-        """Resolve only requested sources through the unique event-id index."""
-
         identities = tuple(sorted(set(event_ids)))
         if len(identities) != len(event_ids):
             raise ValueError("committed event source identities must be unique")
@@ -6421,12 +5537,9 @@ class SQLiteWorldLedger:
             if set(resolved) != set(identities):
                 raise LedgerIntegrityError("event source query returned the wrong identities")
             return resolved
-
     def lookup_event_commits(
         self, event_ids: Sequence[str]
     ) -> dict[str, tuple[WorldEvent, CommitResult] | None]:
-        """Batch-verify and return ``(event, commit)`` pairs for requested ids."""
-
         unique_ids = tuple(dict.fromkeys(event_ids))
         if not unique_ids:
             return {}
@@ -6474,7 +5587,6 @@ class SQLiteWorldLedger:
             for event_id in missing:
                 results[event_id] = self._verified_event_commit_cache.get(event_id)
         return results
-
     def resolve_initial_world_event_ref(self, *, at_world_revision: int) -> CommittedWorldEventRef:
         with self._thread_lock:
             row = self._connection.execute(
@@ -6490,7 +5602,6 @@ class SQLiteWorldLedger:
             if resolved.event_type != "WorldStarted":
                 raise ValueError("world has no pinned WorldStarted authority")
             return resolved
-
     def _committed_ref_from_row(
         self, row: sqlite3.Row, *, at_world_revision: int
     ) -> CommittedWorldEventRef:
@@ -6506,8 +5617,6 @@ class SQLiteWorldLedger:
         else:
             verified = self._verified_event_commit_cache.get(str(row['event_id']))
             if verified is not None and canonical_event_json(verified[0]) == event_json:
-                # The cold verifier/committer already validated these exact
-                # current-format bytes. Fresh row and cursor checks follow.
                 event = verified[0]
             else:
                 event = WorldEvent.model_validate_json(event_json)
@@ -6520,8 +5629,6 @@ class SQLiteWorldLedger:
         if event_definition(event.event_type).revision_class is not RevisionClass.WORLD:
             raise ValueError("Situation source is not a committed world event")
         if cached is None:
-            # Conservative allowance for both source/model strings and Python
-            # object overhead; oversized envelopes use the uncached path.
             size = 8 * len(event_json.encode()) + 4096
             if size <= 16 * 1024 * 1024:
                 self._source_event_parse_cache[str(row['event_hash'])] = (event_json, event, size)
@@ -6543,15 +5650,12 @@ class SQLiteWorldLedger:
                 else ()
             ),
         )
-
     def _verified_commit_locked(
         self,
         commit_id: str,
         *,
         verified_prefix_cursor: ProjectionCursor | None = None,
     ) -> tuple[tuple[WorldEvent, ...], CommitResult, str]:
-        """Rebuild a commit, optionally trusting a caller-verified history prefix."""
-
         commit_row = self._connection.execute(
             """SELECT request_hash, result_json FROM world_v2_commits
                WHERE world_id = ? AND commit_id = ?""",
@@ -6672,7 +5776,6 @@ class SQLiteWorldLedger:
         except Exception as exc:
             raise LedgerIntegrityError("persisted commit is invalid") from exc
         return tuple(events), rebuilt_result, persisted_request_hash
-
     def _project_locked(self) -> LedgerProjection:
         self._head_projection_reads += 1
         try:
@@ -6739,7 +5842,6 @@ class SQLiteWorldLedger:
             raise
         except Exception as exc:
             raise LedgerIntegrityError("persisted world head is invalid") from exc
-
     def rebuild(
         self,
         *,
@@ -6751,18 +5853,9 @@ class SQLiteWorldLedger:
                 target_schema_version=target_schema_version,
                 reducer_bundle_version=reducer_bundle_version,
             )
-
     def export_replay_evidence(
         self, *, at_cursor: ProjectionCursor | None = None
     ) -> ReplayEvidence:
-        """Export one transactionally consistent replay-evaluation snapshot.
-
-        The read transaction binds persisted head state, independent reducer
-        replay, immutable event envelopes and their commit records to one
-        cursor.  The evaluator need not make further adapter calls, so a
-        writer cannot produce a mixed-head diagnostic.
-        """
-
         with self._thread_lock:
             connection = self._connection
             try:
@@ -6795,7 +5888,6 @@ class SQLiteWorldLedger:
                     raise ValueError("replay evidence cursor is not a committed batch boundary")
                 if cursor.ledger_sequence > head_cursor.ledger_sequence:
                     raise ValueError("replay evidence cursor is outside the ledger range")
-
                 projection = (
                     head
                     if cursor == head_cursor
@@ -6835,12 +5927,9 @@ class SQLiteWorldLedger:
                 except sqlite3.DatabaseError:
                     pass
                 raise
-
     def _replay_evidence_rows_locked(
         self, *, cursor: ProjectionCursor
     ) -> tuple[tuple[ReplayEventEvidence, ...], tuple[ReplayCommitEvidence, ...]]:
-        """Materialize current-format event/commit evidence inside an open read transaction."""
-
         commit_count = int(
             self._connection.execute(
                 "SELECT COUNT(*) FROM world_v2_commits WHERE world_id = ?", (self._world_id,)
@@ -6870,7 +5959,6 @@ class SQLiteWorldLedger:
         current_commit_id: str | None = None
         current_rows: list[sqlite3.Row] = []
         completed_commits: set[str] = set()
-
         def finish_commit() -> None:
             nonlocal current_commit_id, current_rows
             if current_commit_id is None:
@@ -6907,7 +5995,6 @@ class SQLiteWorldLedger:
             )
             current_commit_id = None
             current_rows = []
-
         expected_sequence = 0
         for row in rows:
             sequence = int(row["ledger_sequence"])
@@ -6951,7 +6038,6 @@ class SQLiteWorldLedger:
         if expected_sequence != cursor.ledger_sequence:
             raise LedgerIntegrityError("replay evidence event tail does not match cursor")
         return tuple(event_evidence), tuple(commit_evidence)
-
     def _rebuild_locked(
         self,
         *,
@@ -6967,10 +6053,8 @@ class SQLiteWorldLedger:
             raise LedgerIntegrityError("rebuilt projection does not match persisted head")
         self._verified_history_generation += 1
         return rebuilt
-
     def _epoch_binding_replay_mode(self):
         from .epoch_binding_compat import legacy_epoch_fact_binding
-
         head = self._connection.execute(
             "SELECT max(ledger_sequence) FROM world_v2_events WHERE world_id=?", (self._world_id,),
         ).fetchone()[0]
@@ -6997,7 +6081,6 @@ class SQLiteWorldLedger:
             mode = legacy_epoch_fact_binding(genesis, (checked(row) for row in rows))
         self._epoch_binding_mode_cache = (head, mode)
         return mode
-
     def _build_replay_checkpoint_record(
         self,
         *,
@@ -7053,7 +6136,6 @@ class SQLiteWorldLedger:
             checkpoint_sha256,
             sqlite3.Binary(state_compressed),
         )
-
     @staticmethod
     def _write_replay_checkpoint_rows_locked(
         connection: sqlite3.Connection,
@@ -7071,7 +6153,6 @@ class SQLiteWorldLedger:
                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             records,
         )
-
     def _persist_replay_checkpoints_best_effort_locked(
         self,
         records: Sequence[tuple[object, ...]],
@@ -7102,7 +6183,6 @@ class SQLiteWorldLedger:
             except sqlite3.Error:
                 pass
             raise
-
     def _existing_replay_checkpoint_sequences_locked(
         self,
         *,
@@ -7126,7 +6206,6 @@ class SQLiteWorldLedger:
             return {int(row["ledger_sequence"]) for row in rows}
         except sqlite3.OperationalError:
             return set()
-
     def _load_verified_replay_checkpoint_locked(
         self,
         *,
@@ -7238,7 +6317,6 @@ class SQLiteWorldLedger:
             ledger_sequence=ckpt_seq,
         )
         return cursor, state, trigger_sources, settlement_sources
-
     @replay_lookup_indexes()
     def _replay_locked(
         self,
@@ -7289,8 +6367,6 @@ class SQLiteWorldLedger:
             if (use_checkpoint or prefix is None)
             else "genesis"
         )
-        # Only a necessary genesis replay creates a floor. Keep it locally until
-        # that entire requested prefix and projection have passed every old check.
         floor_sequence = (
             target_cursor.ledger_sequence - _HISTORICAL_REPLAY_FLOOR_GAP
             if target_cursor is not None and prefix is None and not use_checkpoint
@@ -7361,11 +6437,6 @@ class SQLiteWorldLedger:
                 if event.event_type == "AcceptanceRecorded":
                     has_manifest_version = "manifest_version" in event.payload()
                     try:
-                        # Old bundles allowed arbitrary audit extensions on an
-                        # Acceptance.  Keep it authoritative only when the
-                        # already-replayed proposal state proves every current
-                        # reducer precondition; otherwise preserve it as a
-                        # revision-bearing, migration-only audit fact.
                         reduce_event(state, event)
                     except Exception:
                         if has_manifest_version:
@@ -7420,17 +6491,7 @@ class SQLiteWorldLedger:
                     allow_legacy_clock_drift=(
                         event.event_id in self._legacy_clock_compat_event_ids
                     ),
-                    # The opening catalogue is executable policy and has
-                    # evolved since these immutable proposals were accepted.
-                    # Cold replay still validates their envelopes, hashes,
-                    # evidence and claimed-trigger binding; only the
-                    # time-sensitive "is current" catalogue check is skipped.
-                    # Live commits never enable this compatibility path.
                     allow_legacy_activity_opening=True,
-                    # Pre-.56 events persist the then-installed relationship
-                    # policy digest; replay accepts them without re-asserting
-                    # the current digest. Live commits always use the current
-                    # digest.
                     allow_legacy_relationship_policy_digest=True,
                 )
             except Exception as exc:

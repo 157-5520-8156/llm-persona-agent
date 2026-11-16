@@ -1,30 +1,17 @@
-"""Release privately reviewed event detail through the existing World occurrence path.
-
-No model calls, character choices or Experience writes occur here. The only
-prose this module publishes is an exact field of an accepted World Author draft.
-"""
 from __future__ import annotations
-
 from datetime import datetime, timedelta
 import json
-
 from .event_detail_contract import event_detail_index, EventDetailCapability, detail_publication_privacy
 from .life_development_draft import LifeDevelopmentCapabilityManifest, parse_world_author_draft
 from .schemas import ProjectionCursor, WorldEvent
 from .world_outlook import digest
-
-
 def detail_operation(occurrence_id):
     return "event-detail:" + digest(occurrence_id)
-
-
 def cancel_interrupted_execution(*, ledger, occurrence_id, wake_event_ref, content_store=None):
-    """Retire a revoked owned attempt, without choosing a replacement or outcome."""
     from .event_detail_contract import activity_execution_plan, activity_execution_is_current, execution_authorities, execution_revocation_event_id
     from .event_identity import domain_idempotency_key
     from .life_events import WorldOccurrenceTerminalPayload
     from .schemas import EvidenceRef
-
     with ledger.serialized_commit_sequence():
         state = ledger.project()
         occurrence = next(o for o in state.world_occurrences if o.occurrence_id == occurrence_id)
@@ -66,10 +53,7 @@ def cancel_interrupted_execution(*, ledger, occurrence_id, wake_event_ref, conte
         ledger.commit_at_cursor((event,), expected_cursor=ProjectionCursor(**{
             k: getattr(state, k) for k in ("world_revision", "deliberation_revision", "ledger_sequence")}))
         return True
-
-
 def read_accepted_detail_program(*, ledger, content_store, projection, occurrence):
-    """Verify an accepted program from World authority, independently of the queue."""
     index = occurrence.event_detail_program
     if index is None:
         raise ValueError("event detail occurrence has no accepted program")
@@ -102,16 +86,8 @@ def read_accepted_detail_program(*, ledger, content_store, projection, occurrenc
     if source is None or source.payload_hash != index.capability.source_payload_hash or source.world_revision != index.capability.source_world_revision:
         raise ValueError("prepared detail source has changed")
     return draft, index
-
-
 def is_prepaid_detail_progress(*, ledger, content_store, projection, occurrence, actor_ref):
-    """Identify exact reviewed preparation/release, never a new selected result.
-
-    This is a refresh trigger classification, not authority to release a step,
-    use its prose or decide a character response. Existing release checks remain.
-    """
     from .world_outlook_execution import occurrence_ref
-
     if actor_ref not in occurrence.participant_refs or occurrence.status not in {"committed", "active", "settled"}:
         return False
     if occurrence.event_detail_program is not None:
@@ -159,14 +135,11 @@ def is_prepaid_detail_progress(*, ledger, content_store, projection, occurrence,
             or occurrence.occurrence_id != expected_ref or not due <= event.logical_time < index.capability.ends_at):
         raise ValueError("detail release differs from its exact paid field, identity or due time")
     return True
-
-
 class EventDetailRuntime:
     def __init__(self, *, ledger, store, executor, actor_ref, content_store):
         self.ledger, self.store, self.executor, self.actor_ref = ledger, store, executor, actor_ref
         self.content_store = content_store
         self._registered_revision = 0
-
     def _capture(self, projection, *, wake_event_ref):
         if self._registered_revision > projection.world_revision:
             self._registered_revision = 0
@@ -181,10 +154,7 @@ class EventDetailRuntime:
                         entity_ref = authority.entity_ref if isinstance(authority, EventDetailCapability) else authority.plan_id
                         if occurrence not in programmes.setdefault(entity_ref, []):
                             programmes[entity_ref].append(occurrence)
-
         def retire_interrupted(entity_ref):
-            # One working set per capture, not a persistent history cache.
-            # Completed detail receipts are not completed activity attempts.
             unregistered = []
             for occurrence in programmes.pop(entity_ref, ()):
                 if occurrence.event_detail_program is None:
@@ -195,8 +165,6 @@ class EventDetailRuntime:
                 if prior is None:
                     unregistered.append(occurrence)
                 elif prior["state"] == "running":
-                    # The existing per-programme worker owns retry/failure
-                    # recording. Wake it even if its first field is not due.
                     from .event_detail_contract import activity_execution_plan, activity_execution_is_current, execution_authorities
                     for authority, proof in execution_authorities(occurrence, self.content_store):
                         plan = activity_execution_plan(projection, occurrence, authority.source_event_ref, proof)
@@ -209,8 +177,6 @@ class EventDetailRuntime:
                         occurrence_id=occurrence.occurrence_id, wake_event_ref=wake_event_ref, content_store=self.content_store)
             if unregistered:
                 programmes[entity_ref] = unregistered
-
-        # Cursor traversal, not an ever-growing in-memory set of old event IDs.
         for ref in refs:
             if ref.event_type in execution_changes | {"WorldOccurrenceSettled", "WorldOccurrenceCancelled", "WorldOccurrenceExpired"}:
                 event, _ = self.ledger.lookup_event_commit(ref.event_id)
@@ -238,7 +204,6 @@ class EventDetailRuntime:
             if capability["source_kind"] == "activity_execution":
                 retire_interrupted(capability["entity_ref"])
         self._registered_revision = projection.world_revision
-
     def _load(self, row, projection):
         pointer = row["payload"]
         occurrence = next(o for o in projection.world_occurrences if o.occurrence_id == pointer["occurrence_ref"])
@@ -249,7 +214,6 @@ class EventDetailRuntime:
         if index.model_dump(mode="json") != pointer["program_index"]:
             raise ValueError("prepared detail differs from its original author bytes")
         return occurrence, draft, index
-
     def _source_live(self, capability, projection):
         if capability.source_tokens:
             from .world_outlook import source_catalog
@@ -268,16 +232,12 @@ class EventDetailRuntime:
             return False
         if occurrence.status == "active":
             return occurrence.entity_revision == capability.entity_revision
-        # Settlement selects a previously authored branch; it does not revoke
-        # the accepted programme while the original event window remains open.
-        # Cancellation and expiry still close all unpublished phases.
         return bool(occurrence.status == "settled" and occurrence.entity_revision > capability.entity_revision
                     and occurrence.activated_at == capability.starts_at
                     and occurrence.settled_at is not None
                     and occurrence.settled_at < capability.ends_at
                     and occurrence.event_detail_program is not None
                     and occurrence.event_detail_program.capability == capability)
-
     def advance(self, *, wake_event_ref):
         with self.ledger.serialized_commit_sequence():
             state = self.ledger.project()
@@ -290,8 +250,6 @@ class EventDetailRuntime:
                 try:
                     released += self._advance_one(row, wake_event_ref=wake_event_ref)
                 except Exception as exc:
-                    # Keep the failure and retry the same program. One damaged
-                    # body must not block independent event progress.
                     current = self.store.operation(row["operation_ref"])
                     if current is None or current["state"] != "running":
                         raise
@@ -305,7 +263,6 @@ class EventDetailRuntime:
                         "next_due_at": (state.logical_time + timedelta(seconds=30)).isoformat(),
                     })
             return released
-
     def _advance_one(self, row, *, wake_event_ref):
         state = self.ledger.project()
         op = row["operation_ref"]
@@ -387,10 +344,7 @@ class EventDetailRuntime:
                 "next_due_at": (due or index.capability.ends_at).isoformat(),
             })
         return released
-
     def _close_phases(self, row, index, wake_event_ref):
-        # A crash may leave a child committed but not activated. Withdraw it
-        # before retiring the preparation; active facts remain in history.
         from .world_outlook_execution import occurrence_ref
         op = row["operation_ref"]
         for position in range(index.step_count):
@@ -406,7 +360,6 @@ class EventDetailRuntime:
             self.store.claim(phase_op, kind="event_detail_phase", payload={"parent": op, "index": position})
             self.store.finish(phase_op, state="released" if child and child.status in {"active", "settled"} else "not_released",
                               payload={"parent": op, "index": position, "occurrence_ref": ref if child else None})
-
     def _next_for(self, occurrence, index, now):
         op = detail_operation(occurrence.occurrence_id)
         dates = [index.capability.ends_at]
@@ -418,13 +371,10 @@ class EventDetailRuntime:
                 continue  # Its existing aftermath queue owns the pending draw.
             dates.append(max(now + timedelta(seconds=1), index.capability.starts_at + timedelta(seconds=seconds)))
         return min(dates)
-
     def next_due(self):
         state = self.ledger.project()
         if state.logical_time is None:
             return None
-        # Unregistered changes need a worker pass. Never query one SQL row per
-        # completed historical program on every scheduler peek.
         for ref in state.committed_world_event_refs[self._registered_revision:]:
             if ref.event_type in {"WorldOccurrenceCommitted", "ActivityPaused", "ActivityAbandoned", "ActivityCompleted",
                                   "ActivityResumed", "WorldOccurrenceSettled", "WorldOccurrenceCancelled", "WorldOccurrenceExpired"}:

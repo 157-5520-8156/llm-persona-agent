@@ -1,12 +1,8 @@
-"""Recovery-safe scheduler for post-signal relationship adjustments."""
-
 from __future__ import annotations
-
 from datetime import timedelta
 import hashlib
 import json
 from typing import Literal, Protocol
-
 from .event_identity import domain_idempotency_key
 from .ledger import LedgerPort
 from .relationship_adjustment_trigger import (
@@ -15,33 +11,21 @@ from .relationship_adjustment_trigger import (
 )
 from .schema_core import FrozenModel
 from .schemas import ClaimLease, ProjectionCursor, TriggerProcess, WorldEvent
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 class RelationshipAdjustmentWorkResult(Protocol):
     status: str
-
-
 class RelationshipAdjustmentWorker(Protocol):
     async def process(
         self, *, world_id: str, cursor: ProjectionCursor, signal_event: WorldEvent
     ) -> RelationshipAdjustmentWorkResult: ...
-
-
 class RelationshipAdjustmentTriggerRunResult(FrozenModel):
     trigger_id: str
     status: Literal["idle", "owned_elsewhere", "processed"]
     work_status: str | None = None
-
-
 class RelationshipAdjustmentTriggerRuntime:
-    """Drain one signal-bound adjustment with a durable lease."""
-
     def __init__(
         self,
         *,
@@ -58,7 +42,6 @@ class RelationshipAdjustmentTriggerRuntime:
         self._owner_id = owner_id
         self._lease_seconds = lease_seconds
         self._source = source
-
     async def drain_one(self) -> RelationshipAdjustmentTriggerRunResult:
         projection = self._ledger.project()
         process = self._find_or_open_process(projection)
@@ -89,7 +72,6 @@ class RelationshipAdjustmentTriggerRuntime:
         return RelationshipAdjustmentTriggerRunResult(
             trigger_id=process.trigger_id, status="processed", work_status=work_status
         )
-
     def _find_or_open_process(self, projection) -> TriggerProcess | None:
         active = next(
             (
@@ -141,13 +123,11 @@ class RelationshipAdjustmentTriggerRuntime:
                 state="open",
             )
         return None
-
     def _source_event_ref(self, event_id: str | None) -> WorldEvent:
         located = self._ledger.lookup_event_commit(event_id) if event_id is not None else None
         if located is None or located[0].event_type != "RelationshipSignalAccepted":
             raise ValueError("relationship adjustment source signal is unavailable")
         return located[0]
-
     def _source_event(self, process: TriggerProcess) -> WorldEvent:
         event = self._source_event_ref(process.source_evidence_ref)
         if (
@@ -159,7 +139,6 @@ class RelationshipAdjustmentTriggerRuntime:
         ):
             raise ValueError("relationship adjustment trigger identity does not bind source signal")
         return event
-
     def _claim_or_reclaim(self, *, process: TriggerProcess, source_event: WorldEvent, projection) -> TriggerProcess | None:
         current_time = projection.logical_time or source_event.logical_time
         if process.state == "claimed" and process.claim_lease is not None:
@@ -220,7 +199,6 @@ class RelationshipAdjustmentTriggerRuntime:
             + _digest([process.trigger_id, attempt_id]),
         )
         return claimed
-
     def _complete(
         self,
         *,
@@ -267,7 +245,6 @@ class RelationshipAdjustmentTriggerRuntime:
             commit_id="commit:relationship-adjustment-trigger:completed:"
             + _digest([process.trigger_id, process.claim_lease.attempt_id, outcome_ref]),
         )
-
     def _cursor(self) -> ProjectionCursor:
         projection = self._ledger.project()
         return ProjectionCursor(
@@ -275,8 +252,6 @@ class RelationshipAdjustmentTriggerRuntime:
             deliberation_revision=projection.deliberation_revision,
             ledger_sequence=projection.ledger_sequence,
         )
-
-
 __all__ = [
     "RelationshipAdjustmentTriggerRunResult",
     "RelationshipAdjustmentTriggerRuntime",

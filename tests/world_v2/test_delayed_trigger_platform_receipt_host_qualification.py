@@ -1,14 +1,11 @@
 from __future__ import annotations
-
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 import hashlib
 import json
 from pathlib import Path
 from typing import Literal
-
 import pytest
-
 from companion_daemon.config import Settings
 from companion_daemon.delayed_trigger_catalog import load_delayed_trigger_catalog
 from companion_daemon.llm import FakeCompanionModel
@@ -37,8 +34,6 @@ from companion_daemon.world_v2.replay_evidence import ReplayEvidence
 from companion_daemon.world_v2.semantic_chat_composition import (
     build_semantic_chat_composition,
 )
-
-
 RECEIPT_HOST_QUALIFICATION = {
     "qualification_layer": "public_host_scenario",
     "scenario_id": "platform-receipt-provider-accepted-terminal-restart.1",
@@ -55,10 +50,7 @@ RECEIPT_HOST_QUALIFICATION = {
     "receipt_scope": "normalized_platform_receipt_acceptance_only",
     "excluded_scope": "production_provider_callback_normalization",
 }
-
 _CATALOG = Path("configs/delayed_trigger_qualification.v1.yaml")
-
-
 def _host_scenario(
     scenario_id: str, nodeid: str, *, qualification_scope: str
 ):
@@ -79,8 +71,6 @@ def _host_scenario(
         "24_hour_soak",
     } <= set(evidence.excluded_scope)
     return evidence
-
-
 def test_receipt_host_qualification_declaration_is_narrow_and_machine_readable() -> None:
     evidence = load_delayed_trigger_catalog(_CATALOG).host_scenario(
         RECEIPT_HOST_QUALIFICATION["scenario_id"]
@@ -106,8 +96,6 @@ def test_receipt_host_qualification_declaration_is_narrow_and_machine_readable()
         "tests/world_v2/test_delayed_trigger_platform_receipt_host_qualification.py::"
         "test_public_host_receipt_settles_terminal_effect_once_and_cold_replays"
     )
-
-
 def _observation_ref(messages: list[dict[str, str]]) -> str:
     for message in messages:
         try:
@@ -120,8 +108,6 @@ def _observation_ref(messages: list[dict[str, str]]) -> str:
         if isinstance(trigger, dict) and isinstance(trigger.get("observation_ref"), str):
             return trigger["observation_ref"]
     raise AssertionError("same-role fixture did not receive a pinned observation")
-
-
 def _expression_response(
     messages: list[dict[str, str]], expression: dict[str, object]
 ) -> str:
@@ -143,11 +129,8 @@ def _expression_response(
         },
         ensure_ascii=False,
     )
-
-
 class _SameRoleLaterModel:
     model = "fixture:platform-receipt-host-qualification"
-
     async def complete(
         self,
         messages: list[dict[str, str]],
@@ -175,41 +158,32 @@ class _SameRoleLaterModel:
                 "world_claims": [],
             },
         )
-
-
 class _ProductionDeliveryInterceptor:
-    """The real QQ transport calls this provider-shaped delivery boundary."""
-
     def __init__(self) -> None:
         self.texts: list[str] = []
         self.message_ids: list[str] = []
         self.lookup_status: Literal["delivered", "missing"] = "delivered"
         self.lookup_calls: list[tuple[str, str]] = []
-
     async def send_text(self, _recipient_id: str, text: str) -> dict[str, object]:
         message_id = f"message:receipt-qualification:{len(self.texts) + 1}"
         self.texts.append(text)
         self.message_ids.append(message_id)
         return {"status": "ok", "data": {"message_id": message_id}}
-
     async def send_reaction(
         self, _recipient_id: str, *, message_id: str, reaction_id: str
     ) -> dict[str, object]:
         del message_id, reaction_id
         return {"status": "failed"}
-
     async def send_sticker(
         self, _recipient_id: str, *, sticker_id: str
     ) -> dict[str, object]:
         del sticker_id
         return {"status": "failed"}
-
     async def send_typing(
         self, _recipient_id: str, *, state: str
     ) -> dict[str, object]:
         del state
         return {"status": "ok", "data": {"message_id": "typing"}}
-
     async def get_message(
         self, recipient_id: str, *, message_id: str
     ) -> dict[str, object]:
@@ -217,8 +191,6 @@ class _ProductionDeliveryInterceptor:
         if self.lookup_status == "missing":
             return {"status": "failed", "retcode": 1404, "data": {}}
         return {"status": "ok", "retcode": 0, "data": {"message_id": message_id}}
-
-
 @dataclass(frozen=True, slots=True)
 class _DispatchedActionEvidence:
     action_id: str
@@ -228,8 +200,6 @@ class _DispatchedActionEvidence:
     expression_plan_id: str
     expression_beat_id: str
     commitment_id: str
-
-
 def _assert_unknown_deferred_reply_closed(
     evidence: ReplayEvidence,
     *,
@@ -256,8 +226,6 @@ def _assert_unknown_deferred_reply_closed(
     assert beat.history[-1].terminal_action_state == "unknown"
     assert plan.state == "terminated"
     assert plan.history[-1].terminal_disposition == "unknown"
-
-
 class _PublicReceiptHarness:
     def __init__(self, *, tmp_path: Path, database_name: str) -> None:
         self.started_at = datetime.now(UTC).replace(microsecond=0)
@@ -268,10 +236,7 @@ class _PublicReceiptHarness:
             PRIMARY_USER_ID="geoff",
             WORLD_V2_EXPRESSION_EPISODE_MODE="off",
         )
-
     def build(self) -> WorldV2PlatformHost:
-        """Compose the production application and QQ transport, then expose only its host."""
-
         capabilities = qq_expression_capabilities(self.settings.qq_adapter)
         turn_store = open_sqlite_character_interior_turn_store(
             path=self.settings.database_path,
@@ -318,7 +283,6 @@ class _PublicReceiptHarness:
             now=self.started_at,
         )
         return WorldV2PlatformHost(application=application)
-
     async def due_and_dispatch(
         self, host: WorldV2PlatformHost
     ) -> _DispatchedActionEvidence:
@@ -383,7 +347,6 @@ class _PublicReceiptHarness:
             expression_beat_id=action.expression_beat_id,
             commitment_id=commitment.commitment_id,
         )
-
     @staticmethod
     def normalized_receipt(
         *,
@@ -419,8 +382,6 @@ class _PublicReceiptHarness:
             + hashlib.sha256(callback_payload.encode()).hexdigest(),
             kind="execution_receipt",
         )
-
-
 @pytest.mark.asyncio
 async def test_public_host_receipt_settles_terminal_effect_once_and_cold_replays(
     tmp_path: Path, request: pytest.FixtureRequest
@@ -499,7 +460,6 @@ async def test_public_host_receipt_settles_terminal_effect_once_and_cold_replays
         assert harness.delivery.texts == ["我忙完来找你。"]
     finally:
         await first.aclose()
-
     cold = harness.build()
     try:
         replayed = cold.export_replay_evidence()
@@ -529,8 +489,6 @@ async def test_public_host_receipt_settles_terminal_effect_once_and_cold_replays
         assert harness.delivery.texts == ["我忙完来找你。"]
     finally:
         await cold.aclose()
-
-
 @pytest.mark.asyncio
 async def test_public_host_receipt_preserves_unknown_and_records_late_terminal_reconciliation(
     tmp_path: Path, request: pytest.FixtureRequest
@@ -546,7 +504,6 @@ async def test_public_host_receipt_preserves_unknown_and_records_late_terminal_r
         dispatched = await harness.due_and_dispatch(first)
     finally:
         await first.aclose()
-
     harness.delivery.lookup_status = "missing"
     restarted = harness.build()
     try:
@@ -586,7 +543,6 @@ async def test_public_host_receipt_preserves_unknown_and_records_late_terminal_r
             for call in harness.delivery.lookup_calls
         )
         assert harness.delivery.texts == ["我忙完来找你。"]
-
         late_at = expires_at + timedelta(seconds=1)
         await restarted.tick(
             PlatformClockTick(
@@ -620,14 +576,12 @@ async def test_public_host_receipt_preserves_unknown_and_records_late_terminal_r
         assert reconciled_action.state == "delivered"
         _assert_unknown_deferred_reply_closed(reconciled, dispatched=dispatched)
         assert harness.delivery.texts == ["我忙完来找你。"]
-
         duplicate_late = await restarted.receipt(late_receipt)
         after_duplicate = restarted.export_replay_evidence()
         assert duplicate_late.status == "action_executed"
         assert after_duplicate.cursor == reconciled.cursor
         assert after_duplicate.projection.semantic_hash == reconciled.projection.semantic_hash
         assert len(after_duplicate.events) == len(reconciled.events)
-
         await restarted.drain_scheduled_work(
             max_action_units=2,
             max_background_units=0,
@@ -640,7 +594,6 @@ async def test_public_host_receipt_preserves_unknown_and_records_late_terminal_r
         assert len(final.events) == len(reconciled.events)
     finally:
         await restarted.aclose()
-
     cold = harness.build()
     try:
         replayed = cold.export_replay_evidence()

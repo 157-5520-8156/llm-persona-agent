@@ -1,26 +1,13 @@
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-
 from companion_daemon.db import CompanionStore
 from companion_daemon.usage_metrics import (
     CNY_PER_USD,
     GPT_IMAGE_2_OUTPUT_USD,
     estimate_gpt_image_2_cost_usd,
 )
-
-
-# GPT Image 2 standard pricing as checked on 2026-08-18 against the OpenAI
-# official pricing page and image-generation calculator.  This is a local
-# planning estimate, not an invoice: the API may return a different token
-# count for a particular edit request.
-# Sources: https://developers.openai.com/api/docs/pricing
-#          https://developers.openai.com/api/docs/guides/image-generation
 _USD_TO_CNY = CNY_PER_USD
 _IMAGE_OUTPUT_USD = dict(GPT_IMAGE_2_OUTPUT_USD)
-
-# Generation-side caps.  Delivery already has max 2/day and a 2h gap; those
-# do not stop OpenAI spend.  These bounds keep paid renders aligned with a
-# slot that can actually be sent, without choosing whether she shares.
 DEFAULT_DAILY_IMAGE_LIMIT = 2
 DEFAULT_IMAGE_MIN_GAP = timedelta(hours=2)
 DEFAULT_MAX_IN_FLIGHT_RENDERS = 1
@@ -29,56 +16,36 @@ _TERMINAL_ACTION_STATES = frozenset(
 )
 _PAID_RENDER_KINDS = frozenset({"media_render", "media_repair"})
 _DELIVERY_POLICY_ACTOR = "system:world-v2:media-delivery-policy"
-
-
 @dataclass(frozen=True)
 class BudgetDecision:
     allowed: bool
     reason: str
-
-
 @dataclass(frozen=True)
 class ModelBudgetReservation:
     allowed: bool
     reason: str
     reservation_id: str
-
-
 @dataclass(frozen=True)
 class UsageEstimate:
     kind: str
     cny: float
-
-
 @dataclass(frozen=True)
 class ImageGenerationOccupancy:
-    """Ledger-visible paid-image pressure for one world at one clock."""
-
     paid_renders_today: int = 0
     in_flight_renders: int = 0
     undelivered_previews: int = 0
     deliveries_today: int = 0
     last_delivery_at: datetime | None = None
-
-
 @dataclass(frozen=True)
 class ImageGenerationAdmission:
     allowed: bool
     reason: str
-
-
 def occupancy_from_media_projection(
     projection: object,
     *,
     logical_time: datetime,
     policy_actor: str = _DELIVERY_POLICY_ACTOR,
 ) -> ImageGenerationOccupancy:
-    """Count paid renders, in-flight Actions, and delivery slots from a projection.
-
-    Missing attributes are empty: unit tests and non-media projections stay
-    admitted.  The 24h window matches media auto-delivery, not calendar UTC.
-    """
-
     window_start = logical_time - timedelta(days=1)
     actions = tuple(getattr(projection, "actions", ()) or ())
     artifacts = tuple(getattr(projection, "media_artifacts", ()) or ())
@@ -129,8 +96,6 @@ def occupancy_from_media_projection(
         ),
         last_delivery_at=last_delivery_at,
     )
-
-
 def admit_image_generation(
     *,
     occupancy: ImageGenerationOccupancy,
@@ -143,12 +108,6 @@ def admit_image_generation(
     max_deliveries_per_day: int = DEFAULT_DAILY_IMAGE_LIMIT,
     min_gap: timedelta = DEFAULT_IMAGE_MIN_GAP,
 ) -> ImageGenerationAdmission:
-    """Hard spend boundary: do not pay for a photo that cannot be delivered.
-
-    This does not choose whether she shares.  It only withholds the paid
-    provider call until a delivery slot is actually open.
-    """
-
     if occupancy.in_flight_renders >= max_in_flight_renders:
         return ImageGenerationAdmission(False, "in_flight_generation")
     if occupancy.undelivered_previews >= 1:
@@ -168,8 +127,6 @@ def admit_image_generation(
     ):
         return ImageGenerationAdmission(False, "daily_budget_exceeded")
     return ImageGenerationAdmission(True, "ok")
-
-
 def image_render_estimate(
     *,
     reference_count: int,
@@ -177,11 +134,6 @@ def image_render_estimate(
     quality: str = "medium",
     attempts: int = 1,
 ) -> UsageEstimate:
-    """Return a worst-case local estimate for one planned identity render.
-
-    The planner owns this estimate so callers cannot accidentally budget a
-    three-reference portrait as if it were a bare low-quality square render.
-    """
     if attempts < 1:
         raise ValueError("attempts must be at least one")
     if (size, quality) not in _IMAGE_OUTPUT_USD:
@@ -195,8 +147,6 @@ def image_render_estimate(
         "image_generation",
         round(usd * _USD_TO_CNY * attempts, 4),
     )
-
-
 class BudgetGate:
     def __init__(
         self,
@@ -220,13 +170,11 @@ class BudgetGate:
         self.monthly_audio_limit = monthly_audio_limit
         self.daily_image_limit = daily_image_limit
         self.image_min_gap = image_min_gap
-
     def check(self, estimate: UsageEstimate, *, automatic: bool) -> BudgetDecision:
         now = datetime.now(UTC)
         daily = self.store.usage_total("day", now)
         monthly = self.store.usage_total("month", now)
         kind_monthly = self.store.usage_count(estimate.kind, "month", now)
-
         if monthly + estimate.cny > self.monthly_budget_cny:
             return BudgetDecision(False, "monthly_budget_exceeded")
         if daily + estimate.cny > self.daily_budget_cny:
@@ -247,18 +195,11 @@ class BudgetGate:
         if estimate.kind == "transcription" and kind_monthly >= self.monthly_audio_limit:
             return BudgetDecision(False, "monthly_audio_limit_exceeded")
         return BudgetDecision(True, "ok")
-
     def record(self, estimate: UsageEstimate, *, note: str = "") -> None:
         self.store.record_usage(estimate.kind, estimate.cny, note=note)
-
     def remaining_model_budget_cny(
         self, *, automatic: bool, now: datetime | None = None
     ) -> float:
-        """Return remaining spend after actual token-priced model usage.
-
-        Legacy fixed-cost usage and provider token usage live in separate
-        ledgers, so both are included without recording a model call twice.
-        """
         observed_at = now or datetime.now(UTC)
         daily_fixed = self.store.usage_total("day", observed_at)
         monthly_fixed = self.store.usage_total("month", observed_at)
@@ -290,7 +231,6 @@ class BudgetGate:
                 - self.store.pending_model_budget_reservation_total("day", observed_at)
             )
         return max(0.0, min(limits))
-
     def reserve_model_call(
         self,
         *,
@@ -300,7 +240,6 @@ class BudgetGate:
         now: datetime | None = None,
         lease_seconds: int = 300,
     ) -> ModelBudgetReservation:
-        """Reserve a priced provider call before it reaches the network."""
         allowed, reason = self.store.reserve_model_budget(
             reservation_id=reservation_id,
             estimated_cny=estimated_cny,
@@ -312,7 +251,6 @@ class BudgetGate:
             lease_seconds=lease_seconds,
         )
         return ModelBudgetReservation(allowed, reason, reservation_id)
-
     def start_model_call(
         self,
         reservation_id: str,
@@ -320,13 +258,11 @@ class BudgetGate:
         now: datetime | None = None,
         lease_seconds: int = 300,
     ) -> bool:
-        """Durably mark a preflight reservation immediately before provider I/O."""
         return self.store.start_model_budget_reservation(
             reservation_id,
             now=now or datetime.now(UTC),
             lease_seconds=lease_seconds,
         )
-
     def finalize_model_call(
         self,
         reservation_id: str,
@@ -334,20 +270,14 @@ class BudgetGate:
         request_emitted: bool,
         usage_persisted: bool,
     ) -> None:
-        """Release only calls proven not to have reached the provider."""
         self.store.finalize_model_budget_reservation(
             reservation_id,
             request_emitted=request_emitted,
             usage_persisted=usage_persisted,
         )
-
     def release_model_call(self, reservation_id: str) -> None:
         self.store.release_model_budget_reservation(reservation_id)
-
-
 def _latest_usage_at(store: CompanionStore, kind: str) -> datetime | None:
-    """Read the newest usage_events timestamp without adding a db.py API."""
-
     with store.connect() as conn:
         row = conn.execute(
             "select created_at from usage_events where kind = ? order by id desc limit 1",
@@ -368,12 +298,9 @@ def _latest_usage_at(store: CompanionStore, kind: str) -> datetime | None:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=UTC)
     return parsed
-
-
 ESTIMATES = {
     "vision": UsageEstimate("vision", 0.03),
     "transcription": UsageEstimate("transcription", 0.05),
-    # Compatibility default for callers that have not yet built a render plan.
     "image_generation": image_render_estimate(reference_count=2),
     "memory_maintenance": UsageEstimate("memory_maintenance", 0.02),
     "proactive_decision": UsageEstimate("proactive_decision", 0.01),

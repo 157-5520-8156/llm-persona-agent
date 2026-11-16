@@ -1,17 +1,7 @@
-"""Directional relationship material for the canonical Character Interior.
-
-The protagonist's own relationship heads are private protagonist state.  The
-reverse direction is deliberately narrower: only an NPC's already-committed,
-shareable action involving the protagonist is visible.  NPC subjective state,
-goals and Affect are not inputs to this join.
-"""
-
 from __future__ import annotations
-
 import asyncio
 from dataclasses import dataclass
 from typing import Mapping
-
 from ..life_events import WorldOccurrenceSettledPayload
 from ..present_prompt import (
     PRESENT_ACCEPTED_RELATIONSHIP_COMMITMENT_LIMIT,
@@ -22,15 +12,11 @@ from ..relationship_events import (
     RelationshipSlowVariableAdjustedPayload,
 )
 from ..schemas import LedgerProjection, ProjectionCursor, validate_plan_authority_state
-
-
 @dataclass(frozen=True, slots=True)
 class RelationshipContextJoin:
     protagonist_npc_items: tuple[dict[str, object], ...]
     npc_observable_items: tuple[dict[str, object], ...]
     source_envelopes: Mapping[str, Mapping[str, object]]
-
-
 async def _lookup(ledger: object, event_ref: str):
     operation = getattr(ledger, "lookup_event_commit", None)
     if not callable(operation):
@@ -38,8 +24,6 @@ async def _lookup(ledger: object, event_ref: str):
     if bool(getattr(ledger, "blocks_event_loop", False)):
         return await asyncio.to_thread(operation, event_ref)
     return operation(event_ref)
-
-
 async def _pinned_event(
     *,
     ledger: object,
@@ -68,8 +52,6 @@ async def _pinned_event(
     ):
         raise ValueError("relationship context authority mismatches pinned prefix")
     return event, committed
-
-
 def _envelope(
     *,
     item_ref: str,
@@ -92,8 +74,6 @@ def _envelope(
             }
         ],
     }
-
-
 async def build_relationship_context_join(
     *,
     ledger: object,
@@ -101,13 +81,10 @@ async def build_relationship_context_join(
     actor_ref: str,
     cursor: ProjectionCursor,
 ) -> RelationshipContextJoin:
-    """Build exact directional relationship views at one pinned ledger prefix."""
-
     registered_npcs = {f"npc:{item.npc_id}" for item in projection.npcs}
     protagonist_items: list[dict[str, object]] = []
     observable_items: list[dict[str, object]] = []
     envelopes: dict[str, Mapping[str, object]] = {}
-
     for state in sorted(projection.relationship_states, key=lambda item: item.relationship_id):
         if state.subject_ref not in registered_npcs or state.origin is None:
             continue
@@ -193,7 +170,6 @@ async def build_relationship_context_join(
             event=event,
             committed=committed,
         )
-
     observable_plans = sorted(
         (
             item
@@ -252,14 +228,11 @@ async def build_relationship_context_join(
             event=event,
             committed=committed,
         )
-
     return RelationshipContextJoin(
         protagonist_npc_items=tuple(protagonist_items),
         npc_observable_items=tuple(observable_items),
         source_envelopes=envelopes,
     )
-
-
 def install_relationship_context(
     context: Mapping[str, object], join: RelationshipContextJoin
 ) -> dict[str, object]:
@@ -277,11 +250,7 @@ def install_relationship_context(
         }
     result["slices"] = slices
     return result
-
-
 _ORDINARY_COMMITTED_STAGES = frozenset({"acquaintance", "friend", "close_friend"})
-
-
 def _authored_signals_for_subject(
     projection: LedgerProjection, subject_ref: str
 ) -> list[dict[str, object]]:
@@ -302,8 +271,6 @@ def _authored_signals_for_subject(
         }
         for item in ranked[:PRESENT_AUTHORED_RELATIONSHIP_SIGNAL_LIMIT]
     ]
-
-
 def _accepted_commitments_for_head(
     projection: LedgerProjection, *, relationship_id: str, subject_ref: str
 ) -> list[dict[str, object]]:
@@ -327,8 +294,6 @@ def _accepted_commitments_for_head(
         }
         for item in ranked[:PRESENT_ACCEPTED_RELATIONSHIP_COMMITMENT_LIMIT]
     ]
-
-
 def install_relationship_authored_residues(
     context: Mapping[str, object], projection: LedgerProjection
 ) -> dict[str, object]:
@@ -381,18 +346,9 @@ def install_relationship_authored_residues(
     if changed:
         result["slices"] = slices
     return result
-
-
 def relationship_transition_subject_refs(
     *, projection: object, source_event: object
 ) -> tuple[str, ...]:
-    """Subjects the existing typed relationship signal seam may address.
-
-    A new NPC direction is offered only when that exact settled occurrence
-    names the registered NPC as a participant.  The helper exposes permission,
-    never a requirement or a relationship verdict.
-    """
-
     subjects = {item.subject_ref for item in projection.relationship_states}
     if source_event.event_type != "WorldOccurrenceSettled":
         return tuple(sorted(subjects))
@@ -409,8 +365,6 @@ def relationship_transition_subject_refs(
     registered = {f"npc:{item.npc_id}" for item in projection.npcs}
     subjects.update(set(occurrences[0].participant_refs) & registered)
     return tuple(sorted(subjects))
-
-
 __all__ = [
     "RelationshipContextJoin",
     "build_relationship_context_join",

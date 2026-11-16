@@ -1,32 +1,18 @@
-"""Exact model-input sidecars, never reconstructed from a later prompt.
-
-These records prove bytes only. The caller must resolve the corresponding
-committed ModelResult and Proposal before treating their request hash as
-authority. Nothing in this module grants prose or execution authority.
-"""
-
 from __future__ import annotations
-
 import json
 from typing import Literal
-
 from pydantic import Field
-
 from .life_content_store import (
     ImmutableLifeContentStore,
     StoredLifeContent,
     life_content_payload_hash,
 )
 from .schema_core import FrozenModel
-
-
 class WorldAuthorRequestBinding(FrozenModel):
     contract: Literal["world-author-request.1"] = "world-author-request.1"
     content_ref: str = Field(min_length=1, max_length=512)
     content_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     utf8_bytes: int = Field(ge=1)
-
-
 def _request_json(messages: list[dict[str, object]]) -> str:
     if not isinstance(messages, list) or not messages:
         raise ValueError("world_author_request.invalid_messages")
@@ -67,12 +53,9 @@ def _request_json(messages: list[dict[str, object]]) -> str:
     if pending is not None:
         raise ValueError("world_author_request.invalid_messages")
     return json.dumps(messages, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
 def record_world_author_request(
     *, content_store: ImmutableLifeContentStore, messages: list[dict[str, object]],
 ) -> WorldAuthorRequestBinding:
-    """Persist the complete bounded input before making a new-protocol call."""
     text = _request_json(messages)
     digest = life_content_payload_hash(text)
     binding = WorldAuthorRequestBinding(
@@ -86,14 +69,10 @@ def record_world_author_request(
         content_payload_hash=digest,
         text=text,
     ))
-    # Some adapters permit identical bytes under historical content lanes.
-    # An audit request must retain its own exact kind, including on retries.
     read_world_author_request(
         content_store=content_store, binding=binding, expected_request_hash=digest,
     )
     return binding
-
-
 def read_world_author_request(
     *, content_store: ImmutableLifeContentStore, binding: WorldAuthorRequestBinding,
     expected_request_hash: str,

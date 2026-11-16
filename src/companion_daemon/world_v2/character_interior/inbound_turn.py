@@ -1,25 +1,10 @@
-"""Ordinary inbound cognition through the sole CharacterInterior seam.
-
-The provider-facing combined cognition implementation remains an internal
-Faculty.  Application and Runtime code receive only a Deliberation-compatible
-port whose semantic operation is :meth:`CharacterInterior.consider`.
-
-One successful role result carries one unified ``DecisionProposal``.  Its
-expression, Appraisal, and immediate Affect changes therefore share the same
-cursor, provider invocation, audit, and effect-once identity.  Deterministic
-authorities may consume their own typed changes; this module performs no
-ledger write and invents no local fallback speech or emotion.
-"""
-
 from __future__ import annotations
-
 import asyncio
 from collections import OrderedDict
 from datetime import datetime
 import hashlib
 import json
 from typing import Mapping
-
 from .inbound_wire import _combine_usage
 from ..deliberation import (
     AuthoredCandidateInvocationAudit,
@@ -69,13 +54,9 @@ from .inbound_output_record import (
     stable_output_hash,
     validate_cached_output,
 )
-
-
 _CACHE_LIMIT = 128
 _PURPOSE = "inbound_turn"
 _CAPABILITY_KIND = "inbound_turn_cognition"
-
-
 def _canonical(value: object) -> str:
     return json.dumps(
         canonicalize_json_value(value),
@@ -84,21 +65,13 @@ def _canonical(value: object) -> str:
         separators=(",", ":"),
         allow_nan=False,
     )
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(_canonical(value).encode("utf-8")).hexdigest()
-
-
 def _sha256(value: str) -> str:
     return "sha256:" + hashlib.sha256(value.encode("utf-8")).hexdigest()
-
-
 def _recall_control_transfer_audit(
     request: _InteriorRoleRequest,
 ) -> tuple[AuthoredCandidateInvocationAudit | None, ModelUsageProvenance | None]:
-    """Restore one prompt/body-free initial role call from the durable turn."""
-
     lineage = request.recall_parent_author_lineage
     if lineage is None:
         if request.recall_parent_usage_json is not None:
@@ -125,14 +98,10 @@ def _recall_control_transfer_audit(
         ),
         usage,
     )
-
-
 def _merge_recall_control_transfer_audit(
     existing: tuple[AuthoredCandidateInvocationAudit, ...],
     recall_audit: AuthoredCandidateInvocationAudit | None,
 ) -> tuple[AuthoredCandidateInvocationAudit, ...]:
-    """Include one durable Recall parent without duplicating its invocation."""
-
     if recall_audit is None:
         return existing
     matches = tuple(
@@ -143,16 +112,12 @@ def _merge_recall_control_transfer_audit(
     if len(matches) != 1 or matches[0] != recall_audit:
         raise RuntimeError("inbound Recall parent audit changed identity")
     return existing
-
-
 def _sanitized_role_technical_failure(
     exc: ValidationTechnicalFailure,
     *,
     failure_code: str,
     recall_audit: AuthoredCandidateInvocationAudit | None = None,
 ) -> _RoleFacultyTechnicalFailure:
-    """Copy only typed, prompt/body-free provider evidence across the Faculty port."""
-
     try:
         model_call_id = exc.model_call_id
         request_hash = exc.request_hash
@@ -167,7 +132,6 @@ def _sanitized_role_technical_failure(
             or any(value not in "0123456789abcdef" for value in request_hash)
         ):
             raise ValueError("invalid provider identity")
-
         attempted_model_id = exc.attempted_model_id
         attempted_model_version = exc.attempted_model_version
         if (attempted_model_id is None) != (attempted_model_version is None):
@@ -181,7 +145,6 @@ def _sanitized_role_technical_failure(
             or len(attempted_model_version) > 256
         ):
             raise ValueError("invalid attempted-model identity")
-
         if exc.usage is not None and not isinstance(exc.usage, ModelUsageProvenance):
             raise ValueError("invalid usage evidence type")
         usage = (
@@ -249,10 +212,7 @@ def _sanitized_role_technical_failure(
         if len(physical_provider_audits) != len(exc.physical_provider_audits):
             raise ValueError("invalid physical-provider evidence type")
     except Exception:
-        # Do not echo a malformed provider object or validation body into the
-        # next exception. Core will classify this as a real Faculty outage.
         raise RuntimeError("inbound role technical evidence is invalid") from None
-
     return _RoleFacultyTechnicalFailure(
         failure_code,
         model_call_id=model_call_id,
@@ -268,11 +228,7 @@ def _sanitized_role_technical_failure(
         rejected_raw_hash=getattr(exc, "rejected_raw_hash", None),
         rejected_raw_excerpt=getattr(exc, "rejected_raw_excerpt", None),
     )
-
-
 def _shareable_photo_binding_slice(snapshot: InnerLifeSnapshot) -> dict[str, object] | None:
-    """Re-pin opened photo candidates into Context slices for media evidence."""
-
     items: list[dict[str, object]] = []
     for item in snapshot.source_inventory:
         if item.scope != "moments_i_can_share" or not item.authority_bindings:
@@ -303,14 +259,10 @@ def _shareable_photo_binding_slice(snapshot: InnerLifeSnapshot) -> dict[str, obj
         "source_refs": [item["source_ref"] for item in items],
         "items": items,
     }
-
-
 def _living_affect_binding_slice(
     snapshot: InnerLifeSnapshot,
     existing_slice: object,
 ) -> dict[str, object] | None:
-    """Re-pin active living affect heads omitted by the Capsule slice budget."""
-
     raw_affect = snapshot.materials.get("affect")
     if not isinstance(raw_affect, list) or not raw_affect:
         return None
@@ -370,8 +322,6 @@ def _living_affect_binding_slice(
         "availability": "available",
         "items": combined,
     }
-
-
 def _logical_time(request: ModelInput) -> datetime:
     try:
         content = json.loads(request.model_content_json)
@@ -386,20 +336,11 @@ def _logical_time(request: ModelInput) -> datetime:
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         raise ValueError("inbound CharacterInterior logical time is not timezone-aware")
     return parsed
-
-
 def _model_input_material(
     request: ModelInput,
     *,
     transport_operation: str = "complete",
 ) -> dict[str, object]:
-    """Bind the exact persisted/audited request coordinates.
-
-    ``recorded_cadence_draws`` is deliberately process-local on ``ModelInput``;
-    its immutable ``recorded_draw_refs`` remain in this material while the
-    exact object is retained in the bounded bridge cache.
-    """
-
     return {
         "contract": ("character-interior-inbound-capability.2" if request.visible_source_requirement_json is not None else "character-interior-inbound-capability.1"),
         "call_id": request.call_id,
@@ -415,8 +356,6 @@ def _model_input_material(
         "recorded_draw_refs": list(request.recorded_draw_refs),
         "transport_operation": transport_operation,
     }
-
-
 def _stream_key(request: ModelInput) -> tuple[str, str, int, int, int]:
     trigger = request.trigger_message
     source = trigger.event_payload_hash if trigger is not None else request.capsule_id
@@ -427,24 +366,11 @@ def _stream_key(request: ModelInput) -> tuple[str, str, int, int, int]:
         request.evaluated_deliberation_revision,
         request.evaluated_ledger_sequence,
     )
-
-
 class InboundTurnFaculty:
-    """Private purpose Faculty owning the sole inbound character author."""
-
     name = "inbound-turn-faculty"
     purposes = (_PURPOSE,)
     requires_author_lineage = True
-    # Infrastructure latency policy only: this makes scheduled source-bound
-    # candidates visible to the first inbound role call.  It does not decide
-    # whether the character recalls, replies, interrupts, or stays silent.
-    # Measured full-corpus semantic jobs take 0.8-1.4s and start during
-    # Context compilation. A 450ms join regularly released the lexical view
-    # just before they finished, causing an avoidable second author call.
-    # One second is the existing port's hard ceiling, not a mandatory pause;
-    # ready/empty jobs still return immediately and the role owns Recall.
     automatic_prefetch_join_seconds = 1.8
-
     def __init__(
         self,
         *,
@@ -475,11 +401,8 @@ class InboundTurnFaculty:
         self._stream_ready: dict[
             tuple[str, str, int, int, int], asyncio.Future[ModelInput | None]
         ] = {}
-
     @property
     def author_identity(self) -> Mapping[str, object]:
-        """Expose the inbound purpose's logical author to the frozen registry."""
-
         supplied = getattr(self._author, "author_identity", None)
         if callable(supplied):
             supplied = supplied()
@@ -489,29 +412,20 @@ class InboundTurnFaculty:
                 "version": str(getattr(self._author, "VERSION", "unversioned")),
             }
         return {str(key): value for key, value in supplied.items()}
-
     def internal_recall_disabled(self) -> bool:
-        """Architecture evidence: only CharacterInterior may own selective Recall."""
-
         owns_recall = getattr(self._author, "character_interior_owns_recall", None)
         if callable(owns_recall):
             return bool(owns_recall())
         return getattr(self._author, "_recall", None) is None
-
     def ordinary_text_review_mode(self):
         reader = getattr(self._author, "ordinary_text_review_mode", None)
         return reader() if callable(reader) else "blocking"
-
     def visible_review_protocol(self):
         operation = getattr(self._author, "visible_review_protocol", None)
         return operation() if callable(operation) else None
-
     def source_closure_review_enabled(self) -> bool:
-        """Expose the reviewer phase owned by this same inbound author."""
-
         operation = getattr(self._author, "source_closure_review_enabled", None)
         return bool(callable(operation) and operation())
-
     @staticmethod
     def prefetch_presentation_phase(request: _InteriorRoleRequest) -> str:
         if request.recall_completed:
@@ -522,7 +436,6 @@ class InboundTurnFaculty:
         ):
             return "recovery_initial"
         return "initial"
-
     def register_capability(
         self,
         request: object,
@@ -557,7 +470,6 @@ class InboundTurnFaculty:
         while len(self._requests) > _CACHE_LIMIT:
             self._requests.popitem(last=False)
         return manifest
-
     def transport_available(self, *, transport: str, payload: object) -> bool:
         if transport != "stream" or not isinstance(payload, ModelInput):
             return False
@@ -569,7 +481,6 @@ class InboundTurnFaculty:
         if current is None or current.done():
             self._stream_ready[key] = asyncio.get_running_loop().create_future()
         return True
-
     async def continue_transport(
         self,
         *,
@@ -584,12 +495,6 @@ class InboundTurnFaculty:
             raise RuntimeError("inbound CharacterInterior stream was not reserved")
         owned_head = await asyncio.shield(ready)
         if owned_head is None:
-            # The initial head attempt failed before publishing a usable
-            # head. CharacterInterior owns same-author correction and the
-            # corrective slot is the only production recovery port (generic
-            # Deliberation recovery is deliberately absent), so rerun a
-            # fresh full Character Decision instead of abandoning the reply
-            # to the durable 10/30/120-minute lifecycle.
             operation = getattr(self._author, "propose_stream_head", None)
             if not callable(operation):
                 raise RuntimeError(
@@ -605,7 +510,6 @@ class InboundTurnFaculty:
         self._stream_inputs.pop(key, None)
         self._stream_ready.pop(key, None)
         return output
-
     def publish_transport(
         self,
         *,
@@ -618,11 +522,6 @@ class InboundTurnFaculty:
         key = _stream_key(payload)
         ready = self._stream_ready.get(key)
         if ready is None:
-            # A superseded provider task can unwind after advance_attention()
-            # has cleared its reservation. Its failure publication is a late
-            # no-op; preserve the original cancellation rather than masking
-            # it with a second invariant error. A late usable head remains a
-            # real publication bug and must still fail closed.
             if output is None:
                 return
             raise RuntimeError("inbound CharacterInterior stream publication was not reserved")
@@ -641,7 +540,6 @@ class InboundTurnFaculty:
             return
         self._stream_inputs.pop(key, None)
         ready.set_result(None)
-
     def advance_attention(self, *, attention_ref: str) -> None:
         operation = getattr(self._author, "advance_expression_attention", None)
         if callable(operation):
@@ -651,7 +549,6 @@ class InboundTurnFaculty:
             if not ready.done():
                 ready.set_result(None)
         self._stream_ready.clear()
-
     def consume_output(
         self,
         *,
@@ -672,10 +569,8 @@ class InboundTurnFaculty:
             raise RuntimeError("inbound CharacterInterior output cache changed identity")
         self._outputs.move_to_end(output_ref)
         return output
-
     async def experience(self, _request: _InteriorRoleRequest) -> Mapping[str, object]:
         raise RuntimeError("inbound_turn_does_not_support_experience_phase")
-
     async def consider(self, request: _InteriorRoleRequest) -> Mapping[str, object]:
         manifest = request.capability_manifest
         if (
@@ -700,9 +595,6 @@ class InboundTurnFaculty:
             expected["technical_recovery_failure"] = recovery_failure
         if dict(manifest.payload) != expected:
             raise ValueError("inbound CharacterInterior capability changed its ModelInput")
-
-        # Make the canonical, source-bound eight-facet snapshot—including the
-        # subjective_relationship facet—the exact model-facing private state.
         content = json.loads(model_input.model_content_json)
         if not isinstance(content, dict):
             raise ValueError("inbound CharacterInterior Context is not an object")
@@ -723,9 +615,6 @@ class InboundTurnFaculty:
             content["slices"] = slices
         content["inner_life_snapshot"] = request.snapshot.model_view()
         if request.correction_ordinal == 1:
-            # This is a hard-wire failure coordinate, not a semantic hint. It
-            # stays inside the same InnerTurn snapshot view so the same role
-            # author can replace its malformed result once.
             content["inner_life_snapshot"]["role_result_correction"] = {
                 "contract": "character-interior-role-result-correction.1",
                 "failure_code": request.correction_failure_code,
@@ -769,7 +658,6 @@ class InboundTurnFaculty:
             self._stream_inputs.move_to_end(key)
             while len(self._stream_inputs) > 32:
                 self._stream_inputs.popitem(last=False)
-
         try:
             if request.correction_ordinal == 1:
                 correction = getattr(self._author, "correct_role_result", None)
@@ -984,9 +872,6 @@ class InboundTurnFaculty:
         if request.correction_ordinal == 1:
             parent_model_call_id = self._decision_parents.pop(request.inner_turn_id, None)
         else:
-            # Recall parentage belongs to the explicit private-self lineage.
-            # ``_InteriorAuthorLineage.parent_model_call_id`` is reserved for
-            # one bounded structural correction of this exact result.
             parent_model_call_id = None
             self._decision_parents[request.inner_turn_id] = winning_call
             self._decision_parents.move_to_end(request.inner_turn_id)
@@ -1031,11 +916,7 @@ class InboundTurnFaculty:
             "proposals": (),
             "author_lineage": lineage.model_dump(mode="python"),
         }
-
-
 class CharacterInteriorInboundDeliberationAdapter:
-    """Deliberation port whose only semantic operation is ``consider``."""
-
     def __init__(
         self,
         *,
@@ -1052,77 +933,40 @@ class CharacterInteriorInboundDeliberationAdapter:
         self._world_id = world_id
         self._actor_ref = actor_ref
         self._speculative_hedge_enabled = speculative_hedge_enabled
-
     def ordinary_text_review_mode(self):
         faculty = self._interior._registry.for_purpose(_PURPOSE)
         reader = getattr(faculty, "ordinary_text_review_mode", None)
         return reader() if callable(reader) else "blocking"
-
     def visible_review_protocol(self):
         faculty = self._interior._registry.for_purpose(_PURPOSE)  # noqa: SLF001
         operation = getattr(faculty, "visible_review_protocol", None)
         return operation() if callable(operation) else None
-
     def source_closure_review_enabled(self) -> bool:
-        # The combined internal Faculty owns the source-closure pass.  Surface
-        # that fact so Deliberation opens its existing validation budget for
-        # the same candidate; this does not create a second semantic author.
         faculty = self._interior._registry.for_purpose(_PURPOSE)  # noqa: SLF001
         operation = getattr(faculty, "source_closure_review_enabled", None)
         return bool(callable(operation) and operation())
-
     def has_hedge_provider(self, _request: ModelInput) -> bool:
-        """Advertise a second *same-author* candidate only when configured.
-
-        Deliberation owns the timing; this port owns the physical capability.
-        Off (the default) keeps the historical answer: the configured
-        fallback role model is reserved for an observed failure and no
-        speculative author exists.
-        """
-
         return self._speculative_hedge_enabled
-
     def provisional_provider_available(self, _request: ModelInput) -> bool:
         return False
-
     def shadow_observer_provider_available(self, _request: ModelInput) -> bool:
         return False
-
     def stream_provider_available(self, request: ModelInput) -> bool:
         return self._interior._purpose_transport_available(  # noqa: SLF001
             _PURPOSE,
             transport="stream",
             payload=request,
         )
-
     async def propose(self, request: ModelInput) -> ModelOutput:
         return await self._consider(request, recovery_failure=None)
-
     async def propose_hedge(self, request: ModelInput) -> ModelOutput:
-        """Author one independent speculative candidate for the same input.
-
-        This is a second *physical* invocation of the same role author over
-        the same pinned ``ModelInput`` under a distinct ``call_id``, so it is a
-        fresh Inner Turn with its own capability, output and lineage identity.
-
-        It is deliberately not ``recover``: that port is the separately
-        configured fallback role model, which must only appear after a real
-        technical failure, and it is not a second ``stream_head``: the unit
-        stream reservation and the paired candidate cache are keyed per
-        Observation, so a concurrent second head would cancel or steal the
-        primary's own session.  The complete transport authors the whole
-        decision in one call and touches neither.
-        """
-
         return await self._consider(
             request,
             recovery_failure=None,
             transport_operation="complete",
         )
-
     async def recover(self, request: ModelInput, failure_code: str) -> ModelOutput:
         return await self._consider(request, recovery_failure=failure_code)
-
     async def propose_stream_head(self, request: ModelInput) -> ModelOutput:
         try:
             return await self._consider(
@@ -1138,7 +982,6 @@ class CharacterInteriorInboundDeliberationAdapter:
                 output=None,
             )
             raise
-
     async def propose_stream_tail(self, request: ModelInput) -> ModelOutput:
         output = await self._interior._continue_purpose_transport(  # noqa: SLF001
             _PURPOSE,
@@ -1148,16 +991,13 @@ class CharacterInteriorInboundDeliberationAdapter:
         if not isinstance(output, ModelOutput):
             raise RuntimeError("character_interior_inbound_stream_tail_invalid")
         return output
-
     def advance_expression_attention(self, attention_ref: str) -> None:
         self._interior._advance_purpose_attention(  # noqa: SLF001
             _PURPOSE,
             attention_ref=attention_ref,
         )
-
     async def recover_stream_head(self, request: ModelInput, failure_code: str) -> ModelOutput:
         return await self.recover(request, failure_code)
-
     async def warm_inbound_snapshot(
         self,
         *,
@@ -1205,7 +1045,6 @@ class CharacterInteriorInboundDeliberationAdapter:
                 ),
             )
         )
-
     async def _consider(
         self,
         request: ModelInput,
@@ -1233,10 +1072,6 @@ class CharacterInteriorInboundDeliberationAdapter:
                 "cursor": cursor.model_dump(mode="json"),
             }
         )
-        # The inbound trigger is the accepted source epoch.  Keep the
-        # provider-attempt identity above separate for transport/recovery, but
-        # make every retry, recall continuation, and streamed head/tail of the
-        # same observation share one durable source→opportunity identity.
         opportunity_identity = CausalOpportunityIdentity(
             world_id=self._world_id,
             actor_ref=self._actor_ref,
@@ -1259,12 +1094,6 @@ class CharacterInteriorInboundDeliberationAdapter:
                 occasion=mint_user_message(
                     source_event_ref=request.trigger_ref,
                     created_at=_logical_time(request),
-                    # The same Observation may legally author again when the
-                    # World head advances before its previous draft is
-                    # delivered.  Occasion identity therefore follows the
-                    # exact provider attempt + cursor, not the raw
-                    # observation alone; duplicate ingress remains closed by
-                    # the event-sourced observation idempotency layer above.
                     merge_key=identity,
                 ),
             )
@@ -1331,12 +1160,6 @@ class CharacterInteriorInboundDeliberationAdapter:
             subject_ref=opportunity_identity.opportunity_ref,
             capability_ref=manifest.capability_ref,
         )
-        # The durable CharacterInterior lineage is the authoritative identity
-        # of this provider result.  Carry it back onto the Deliberation
-        # boundary as the winning invocation too; otherwise the outer audit
-        # would combine the adapter's lineage with the Deliberation wrapper's
-        # request hash and strict revalidation would (correctly) reject the
-        # record as two different authors.
         output = output.model_copy(
             update={
                 "character_interior_lineage": lineage,
@@ -1352,8 +1175,6 @@ class CharacterInteriorInboundDeliberationAdapter:
                 output=output,
             )
         return output
-
-
 def compose_character_interior_inbound_deliberation(
     *,
     interior: CharacterInterior,
@@ -1361,14 +1182,10 @@ def compose_character_interior_inbound_deliberation(
     actor_ref: str,
     speculative_hedge_enabled: bool = False,
 ) -> CharacterInteriorInboundDeliberationAdapter:
-    """Return the one ordinary-inbound port from the frozen Interior module."""
-
     return CharacterInteriorInboundDeliberationAdapter(
         interior=interior,
         world_id=world_id,
         actor_ref=actor_ref,
         speculative_hedge_enabled=speculative_hedge_enabled,
     )
-
-
 __all__: list[str] = []

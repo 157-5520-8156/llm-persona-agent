@@ -1,38 +1,22 @@
-"""Exact value selection for the installed observation-substring Fact producer.
-
-This verifies bytes chosen by a model, without searching for a value, judging a
-predicate or treating the enclosing Observation as an accepted Fact value.
-"""
 from __future__ import annotations
-
 import hashlib
 from typing import Literal
-
 from pydantic import Field, model_validator
-
 from .schema_core import FrozenModel
-
-
 import base64
 import re
 import zlib
-
 OBSERVATION_EXACT_VALUE_PREFIX = 'value:observation:'
 OBSERVATION_SUMMARY_VALUE_PREFIX = 'value:observation-summary:'
 OBSERVATION_SUMMARY_ZLIB_PREFIX = 'value:observation-summary-z:'
 MAX_OBSERVATION_VALUE_REF_LENGTH = 512
 MAX_OBSERVATION_VALUE_CODEPOINTS = 256
 _BASE64URL_RE = re.compile(r'^[A-Za-z0-9_-]+={0,2}$')
-
-
 def is_observation_summary_value_ref(value_ref: str) -> bool:
     return isinstance(value_ref, str) and value_ref.startswith(
         (OBSERVATION_SUMMARY_VALUE_PREFIX, OBSERVATION_SUMMARY_ZLIB_PREFIX)
     )
-
-
 def encode_observation_summary_value_ref(value: str) -> str:
-    """Encode a concise source-grounded Fact summary into a bounded value_ref."""
     if not isinstance(value, str) or not 1 <= len(value) <= MAX_OBSERVATION_VALUE_CODEPOINTS:
         raise ValueError('Observation Fact summary value must be 1..256 codepoints')
     raw = value.encode('utf-8')
@@ -48,10 +32,7 @@ def encode_observation_summary_value_ref(value: str) -> str:
     if len(compressed) <= MAX_OBSERVATION_VALUE_REF_LENGTH:
         return compressed
     raise ValueError('Observation Fact summary value exceeds 512-character value_ref budget')
-
-
 def decode_observation_summary_value_ref(*, value_ref: str, expected_hash: str) -> str:
-    """Decode and hash-verify an observation summary value_ref."""
     if not isinstance(value_ref, str) or len(value_ref) > MAX_OBSERVATION_VALUE_REF_LENGTH:
         raise ValueError('Fact value binding summary reference exceeds length bound')
     if value_ref.startswith(OBSERVATION_SUMMARY_VALUE_PREFIX):
@@ -86,13 +67,10 @@ def decode_observation_summary_value_ref(*, value_ref: str, expected_hash: str) 
     if hashlib.sha256(text.encode('utf-8')).hexdigest() != expected_hash:
         raise ValueError('Fact observation summary hash does not match accepted value_hash')
     return text
-
-
 class FactObservationValueBinding(FrozenModel):
     contract: Literal['fact-observation-value-binding.1'] = 'fact-observation-value-binding.1'
     value_ref: str
     value_hash: str = Field(pattern=r'^[0-9a-f]{64}$')
-
     @model_validator(mode='after')
     def reference_matches_hash(self):
         if len(self.value_ref) > MAX_OBSERVATION_VALUE_REF_LENGTH:
@@ -106,7 +84,6 @@ class FactObservationValueBinding(FrozenModel):
             )
             return self
         raise ValueError('Fact value binding is not the installed observation value reference')
-
     @classmethod
     def from_fact_values(cls, values):
         if values.assertion_binding.source_kind != 'observed_message':
@@ -119,7 +96,6 @@ class FactObservationValueBinding(FrozenModel):
             except ValueError:
                 return None
         return None
-
     def select(self, *, source_excerpt: str, quoted_value: str) -> str:
         checked = type(self).model_validate_json(self.model_dump_json())
         if (

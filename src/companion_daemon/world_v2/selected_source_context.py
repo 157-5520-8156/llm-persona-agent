@@ -1,22 +1,12 @@
-"""Compile selected Fact/Dialogue authority without a chat or candidate input.
-
-Only the trusted original Capsule supplies evidence. This is source preparation,
-not a semantic verdict, disclosure grant or proof of any author's actual view.
-"""
 from __future__ import annotations
-
 import hashlib
 import json
-
 from .context_capsule import ContextCapsule, FactRecallItem, HistoricalFactRecallItem
 from .life_context import _compile_selected_source_context
 from .recent_dialogue import RecentDialogueItem
 from .schemas import FactProjection
-
 SELECTED_SOURCE_PROOF_CONTRACT = "selected-source-proof.1"
 _SELECTED_LANES = ("relevant_facts", "recent_dialogue")
-
-
 def _source_actor_and_authority(lane: str, item: dict) -> tuple[str | None, str]:
     raw = json.dumps(item["value"], ensure_ascii=False)
     if lane == "recent_dialogue":
@@ -36,16 +26,9 @@ def _source_actor_and_authority(lane: str, item: dict) -> tuple[str | None, str]
         return fact.subject_ref, "accepted_fact_with_observation_source"
     projection = FactProjection.model_validate_json(raw, strict=True)
     return projection.values.subject_ref, "reference_metadata_only"
-
-
 def compile_selected_fact_dialogue_context(
     capsule: ContextCapsule,
 ) -> tuple[ContextCapsule, dict[str, object]]:
-    """Revalidate full compiler output and expose only its selected members.
-
-    No counterpart is inferred from old dialogue. A consumer must independently
-    bind its actual request, participant mapping and purpose-specific selection.
-    """
     original, context = _compile_selected_source_context(capsule)
     entries = []
     selections = {}

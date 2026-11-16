@@ -1,22 +1,15 @@
 from __future__ import annotations
-
 import asyncio
 from datetime import UTC, datetime, timedelta
 import json
 from pathlib import Path
 from typing import Any
-
 import pytest
-
 from companion_daemon.config import Settings
 from companion_daemon.delayed_trigger_catalog import load_delayed_trigger_catalog
 from companion_daemon.llm import FakeCompanionModel
 from companion_daemon.world_v2.qq_c2c_host import build_qq_c2c_host
-
-
 _CATALOG = Path("configs/delayed_trigger_qualification.v1.yaml")
-
-
 def _host_scenario(
     scenario_id: str,
     nodeid: str,
@@ -34,8 +27,6 @@ def _host_scenario(
         "onebot_provider_callback_normalization",
         "24_hour_soak",
     } <= set(evidence.excluded_scope)
-
-
 SCENARIO_EVIDENCE_SCOPE = {
     "qualification_layer": "public_host_scenario_evidence",
     "mechanisms": ("affect.decay", "relationship.silence_aftermath"),
@@ -49,8 +40,6 @@ SCENARIO_EVIDENCE_SCOPE = {
     "semantic_author_scope": "scripted_typed_role_contract_only",
     "excluded_scope": "real_provider_quality_and_autonomy",
 }
-
-
 def _json_objects(messages: list[dict[str, str]]) -> list[dict[str, Any]]:
     values: list[dict[str, Any]] = []
     for message in messages:
@@ -61,8 +50,6 @@ def _json_objects(messages: list[dict[str, str]]) -> list[dict[str, Any]]:
         if isinstance(value, dict):
             values.append(value)
     return values
-
-
 def _find_capability(value: object) -> dict[str, Any] | None:
     if isinstance(value, dict):
         manifest = value.get("capability_manifest")
@@ -78,26 +65,20 @@ def _find_capability(value: object) -> dict[str, Any] | None:
             if found is not None:
                 return found
     return None
-
-
 def _observation_ref(messages: list[dict[str, str]]) -> str | None:
     for value in _json_objects(messages):
         trigger = value.get("current_trigger_message")
         if isinstance(trigger, dict) and isinstance(trigger.get("observation_ref"), str):
             return trigger["observation_ref"]
     return None
-
-
 class _QualifiedRoleModel:
     model = "fixture:affect-silence-public-host"
     supports_required_tool_choice = True
-
     def __init__(self, *, inbound_affect: bool, silence_choice: str = "no_change") -> None:
         self.inbound_affect = inbound_affect
         self.silence_choice = silence_choice
         self.silence_calls = 0
         self.silence_observations = []
-
     async def complete(
         self, messages: list[dict[str, str]], *, temperature: float = 0.8
     ) -> str:
@@ -156,7 +137,6 @@ class _QualifiedRoleModel:
                 },
                 ensure_ascii=False,
             )
-
         combined = "COMBINED OUTPUT ENVELOPE" in messages[0]["content"]
         observation_ref = _observation_ref(messages) if combined else None
         expression = {
@@ -196,7 +176,6 @@ class _QualifiedRoleModel:
             {"AppraisalDraft": appraisal, "ExpressionDraft": expression},
             ensure_ascii=False,
         )
-
     async def complete_json(
         self,
         messages: list[dict[str, str]],
@@ -211,29 +190,22 @@ class _QualifiedRoleModel:
                 "function": {"name": "character_role_world_stimulus_appraisal_v8"},
             }
         return await self.complete(messages, temperature=temperature)
-
-
 class _ProductionDeliveryInterceptor:
     def __init__(self) -> None:
         self.texts: list[str] = []
         self.messages: dict[str, str] = {}
         self.lookups: list[str] = []
-
     async def send_text(self, _recipient_id: str, text: str) -> dict[str, object]:
         message_id = f"message:affect-silence:{len(self.texts) + 1}"
         self.texts.append(text)
         self.messages[message_id] = text
         return {"status": "ok", "data": {"message_id": message_id}}
-
     async def send_reaction(self, *_args: object, **_kwargs: object) -> dict[str, object]:
         return {"status": "failed"}
-
     async def send_sticker(self, *_args: object, **_kwargs: object) -> dict[str, object]:
         return {"status": "failed"}
-
     async def send_typing(self, *_args: object, **_kwargs: object) -> dict[str, object]:
         return {"status": "ok", "data": {"message_id": "typing"}}
-
     async def get_message(
         self, _recipient_id: str, *, message_id: str
     ) -> dict[str, object]:
@@ -243,12 +215,8 @@ class _ProductionDeliveryInterceptor:
             "retcode": 0,
             "data": {"message_id": message_id, "message": self.messages[message_id]},
         }
-
-
 def _event_count(evidence: object, event_type: str) -> int:
     return sum(item.event.event_type == event_type for item in evidence.events)
-
-
 def _host_builder(
     tmp_path: Path,
     *,
@@ -263,11 +231,9 @@ def _host_builder(
         PRIMARY_USER_ID="geoff",
         WORLD_V2_EXPRESSION_EPISODE_MODE="off",
     )
-
     async def skip_pacing(seconds: float) -> None:
         clock["pacing"] += timedelta(seconds=max(0.0, seconds))
         await asyncio.sleep(0)
-
     def build():
         return build_qq_c2c_host(
             settings=settings,
@@ -280,10 +246,7 @@ def _host_builder(
             ingress_sleep=skip_pacing,
             action_due_now=lambda: clock["scheduler"],
         )
-
     return build
-
-
 async def _tick(host: object, *, at: datetime, tick_id: str) -> None:
     evidence = host.export_replay_evidence()
     await host.tick(
@@ -294,8 +257,6 @@ async def _tick(host: object, *, at: datetime, tick_id: str) -> None:
         reason=f"host_qualification:{tick_id}",
         run_life_ecology=False,
     )
-
-
 async def _qualify_affect_decay(tmp_path: Path) -> dict[str, object]:
     started = datetime.now(UTC).replace(microsecond=0)
     clock = {"scheduler": started, "pacing": started}
@@ -322,7 +283,6 @@ async def _qualify_affect_decay(tmp_path: Path) -> dict[str, object]:
         original_intensity = component.intensity_bp
     finally:
         await first.aclose()
-
     second = build()
     try:
         rebuilt = second.export_replay_evidence()
@@ -354,7 +314,6 @@ async def _qualify_affect_decay(tmp_path: Path) -> dict[str, object]:
         assert duplicate.projection.semantic_hash == semantic_hash
     finally:
         await second.aclose()
-
     cold = build()
     try:
         replayed = cold.export_replay_evidence()
@@ -373,8 +332,6 @@ async def _qualify_affect_decay(tmp_path: Path) -> dict[str, object]:
         ),
         "cold_replay_hash_matches": replayed.replay.semantic_hash == semantic_hash,
     }
-
-
 async def _prepare_delivered_reply(
     *,
     build: object,
@@ -402,7 +359,6 @@ async def _prepare_delivered_reply(
                                 if r.action_id == action_id and r.observed_state == "provider_accepted")
     finally:
         await first.aclose()
-
     second = build()
     try:
         clock["scheduler"] = reconcile_at
@@ -418,7 +374,6 @@ async def _prepare_delivered_reply(
         assert delivery.texts == ["我收到啦。"]
         assert len(delivery.lookups) == 1
         assert terminal.provider_ref.endswith(f":{delivery.lookups[0]}:verified")
-        # Clear unrelated ordinary inbound jobs only through the public scheduler seam.
         await second.drain(max_action_units=0, max_background_units=32)
         settled = second.export_replay_evidence()
         appraisal_count = len(settled.projection.appraisals)
@@ -426,8 +381,6 @@ async def _prepare_delivered_reply(
     finally:
         await second.aclose()
     return settled, first_visible_at, appraisal_count, affect_count
-
-
 async def _qualify_silence_aftermath(
     tmp_path: Path, *, role_choice: str
 ) -> dict[str, object]:
@@ -447,7 +400,6 @@ async def _qualify_silence_aftermath(
         build=build, clock=clock, delivery=delivery, started=started
     )
     due = anchor + timedelta(seconds=3_600)
-
     third = build()
     try:
         rebuilt = third.export_replay_evidence()
@@ -462,7 +414,6 @@ async def _qualify_silence_aftermath(
         assert not any(
             item.process_kind == "silence_appraisal" for item in pre.projection.trigger_processes
         )
-
         clock["scheduler"] = due
         await _tick(third, at=due, tick_id=f"silence-{role_choice}-exact")
         await third.drain(max_action_units=0, max_background_units=8)
@@ -494,7 +445,6 @@ async def _qualify_silence_aftermath(
         assert role.silence_calls == 1
     finally:
         await third.aclose()
-
     cold = build()
     try:
         replayed = cold.export_replay_evidence()
@@ -511,8 +461,6 @@ async def _qualify_silence_aftermath(
         "role_calls": role.silence_calls,
         "cold_replay_hash_matches": True,
     }
-
-
 async def _qualify_silence_technical_failure(tmp_path: Path) -> dict[str, object]:
     started = datetime.now(UTC).replace(microsecond=0)
     clock = {"scheduler": started, "pacing": started}
@@ -560,7 +508,6 @@ async def _qualify_silence_technical_failure(tmp_path: Path) -> dict[str, object
     ) + timedelta(microseconds=1)
     failed_cursor = failed.cursor
     failed_hash = failed.projection.semantic_hash
-
     restarted = build()
     try:
         before_retry = restarted.export_replay_evidence()
@@ -592,7 +539,6 @@ async def _qualify_silence_technical_failure(tmp_path: Path) -> dict[str, object
         assert role.silence_calls == 2
     finally:
         await restarted.aclose()
-
     cold = build()
     try:
         replayed = cold.export_replay_evidence()
@@ -611,8 +557,6 @@ async def _qualify_silence_technical_failure(tmp_path: Path) -> dict[str, object
         "recorded_as_no_change": processes[0].state == "terminal",
         "cold_replay_hash_matches": replayed.replay.semantic_hash == recovered_hash,
     }
-
-
 @pytest.mark.asyncio
 async def test_public_host_affect_decay_obeys_boundary_restart_and_effect_once(
     tmp_path: Path,
@@ -624,7 +568,6 @@ async def test_public_host_affect_decay_obeys_boundary_restart_and_effect_once(
         mechanism_ids=("affect.decay",),
     )
     evidence = await _qualify_affect_decay(tmp_path)
-
     assert evidence["scenario_id"] == "affect.decay"
     assert evidence["decay_event_count"] == 0  # H10 made decay a pure projection
     assert evidence["intensity_decreased"] is True
@@ -635,8 +578,6 @@ async def test_public_host_affect_decay_obeys_boundary_restart_and_effect_once(
     assert evidence["qualification"]["excluded_scope"] == (
         "real_provider_quality_and_autonomy"
     )
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("role_choice", ["no_change", "open_affect"])
 async def test_public_host_silence_aftermath_is_role_owned_and_effect_once(
@@ -650,7 +591,6 @@ async def test_public_host_silence_aftermath_is_role_owned_and_effect_once(
         mechanism_ids=("relationship.silence_aftermath",),
     )
     evidence = await _qualify_silence_aftermath(tmp_path, role_choice=role_choice)
-
     assert evidence["scenario_id"] == "relationship.silence_aftermath"
     assert evidence["trigger_terminal"] is True
     assert evidence["role_choice"] == role_choice
@@ -662,8 +602,6 @@ async def test_public_host_silence_aftermath_is_role_owned_and_effect_once(
     assert evidence["qualification"]["excluded_scope"] == (
         "real_provider_quality_and_autonomy"
     )
-
-
 @pytest.mark.asyncio
 async def test_public_host_silence_technical_failure_is_not_role_no_change(
     tmp_path: Path,
@@ -675,7 +613,6 @@ async def test_public_host_silence_technical_failure_is_not_role_no_change(
         mechanism_ids=("relationship.silence_aftermath",),
     )
     evidence = await _qualify_silence_technical_failure(tmp_path)
-
     assert evidence["scenario_id"] == "relationship.silence_aftermath:technical_failure"
     assert evidence["trigger_terminal"] is True
     assert evidence["role_calls"] == 2

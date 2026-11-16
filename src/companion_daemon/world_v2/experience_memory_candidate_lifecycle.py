@@ -1,17 +1,7 @@
-"""Source-bound retrieval memory lifecycle for committed life Experiences.
-
-Facts and lived Experiences share the same MemoryCandidate authority.  This
-adapter only supplies the different source proof; proposal, acceptance,
-privacy, salience and replay semantics remain in
-``FactMemoryCandidateLifecycle``.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
-
 from .fact_memory_candidate_lifecycle import FactMemoryCandidateLifecycle
 from .fact_memory_draft import FactMemoryRetentionDraft
 from .life_content_store import ImmutableLifeContentStore
@@ -23,8 +13,6 @@ from .schemas import (
     MemorySourceBinding,
     WorldEvent,
 )
-
-
 def _canonical_hash(value: object) -> str:
     return hashlib.sha256(
         json.dumps(
@@ -34,17 +22,11 @@ def _canonical_hash(value: object) -> str:
             separators=(",", ":"),
         ).encode()
     ).hexdigest()
-
-
 def _digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 class ExperienceMemoryCandidateLifecycle(FactMemoryCandidateLifecycle):
-    """Accept one source-bound pending→active candidate for an Experience."""
-
     def __init__(
         self,
         *,
@@ -55,7 +37,6 @@ class ExperienceMemoryCandidateLifecycle(FactMemoryCandidateLifecycle):
     ) -> None:
         super().__init__(ledger=ledger, actor=actor, source=source)
         self._content_store = content_store
-
     def accept(
         self,
         *,
@@ -69,8 +50,6 @@ class ExperienceMemoryCandidateLifecycle(FactMemoryCandidateLifecycle):
         trace_id: str,
         correlation_id: str,
     ) -> MemoryCandidateProjection | None:
-        """Serialize open→accept and re-anchor it to current World time."""
-
         with self._ledger.serialized_commit_sequence():
             projection = self._ledger.project()
             current = next(
@@ -102,7 +81,6 @@ class ExperienceMemoryCandidateLifecycle(FactMemoryCandidateLifecycle):
                 trace_id=trace_id,
                 correlation_id=correlation_id,
             )
-
     def _accept_serialized(
         self,
         *,
@@ -163,8 +141,6 @@ class ExperienceMemoryCandidateLifecycle(FactMemoryCandidateLifecycle):
                 correlation_id=correlation_id,
             )
         else:
-            # Resume the exact accepted pending candidate. A fresh model
-            # classification cannot rewrite the first attempt after a crash.
             opened = existing
             draft = FactMemoryRetentionDraft(
                 cue_kind=opened.values.cue_kind,
@@ -193,7 +169,6 @@ class ExperienceMemoryCandidateLifecycle(FactMemoryCandidateLifecycle):
             correlation_id=correlation_id,
         )
         return active
-
     def _source_binding(
         self,
         *,
@@ -286,6 +261,4 @@ class ExperienceMemoryCandidateLifecycle(FactMemoryCandidateLifecycle):
             authority_payload_hash=committed.payload_hash,
             source_values_hash=_canonical_hash(transition.values_after),
         )
-
-
 __all__ = ["ExperienceMemoryCandidateLifecycle"]

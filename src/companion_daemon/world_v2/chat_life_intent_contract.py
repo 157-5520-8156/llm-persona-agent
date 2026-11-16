@@ -1,28 +1,14 @@
-"""Role-authored future activity and its immutable same-turn acceptance origin.
-
-Self-directed is an execution capability, not a motivation taxonomy. It grants
-no authority over a place, other people, generated events, or activity results.
-"""
-
 from __future__ import annotations
-
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 from datetime import datetime
-
 from pydantic import Field, model_validator
-
 from ..safe_yaml import load_yaml_text
 from .schema_core import FrozenModel
-
 _DEFAULT_WORLD_SEED_PATH = Path(__file__).resolve().parents[3] / "configs" / "world_seed.yaml"
-
-
 @lru_cache(maxsize=1)
 def known_seed_location_refs() -> frozenset[str]:
-    """Return the reviewed world-seed location_ref allowlist for chat life intents."""
-
     if not _DEFAULT_WORLD_SEED_PATH.exists():
         return frozenset()
     loaded = load_yaml_text(_DEFAULT_WORLD_SEED_PATH.read_text(encoding="utf-8"))
@@ -37,8 +23,6 @@ def known_seed_location_refs() -> frozenset[str]:
         and isinstance(item.get("location_ref"), str)
         and item["location_ref"]
     )
-
-
 class LifeIntentDraft(FrozenModel):
     execution_scope: Literal["self_directed"]
     intention: str = Field(min_length=1, max_length=480)
@@ -52,7 +36,6 @@ class LifeIntentDraft(FrozenModel):
         pattern=r"^[a-z0-9][a-z0-9:._-]{0,255}$",
         exclude_if=lambda value: value is None,
     )
-
     @model_validator(mode="after")
     def intention_is_not_empty(self) -> "LifeIntentDraft":
         if not self.intention.strip() or self.intention != self.intention.strip():
@@ -62,36 +45,25 @@ class LifeIntentDraft(FrozenModel):
             if self.location_ref not in known:
                 raise ValueError("life_intent location_ref must be a known seed location")
         return self
-
-
 class LifeIntentPayload(LifeIntentDraft):
     actor_ref: str = Field(min_length=1, max_length=512)
     source_observation_ref: str = Field(min_length=1, max_length=512)
-
-
 class PlanResponseDraft(FrozenModel):
-    """One explicit operation on an offered own Plan; never semantic matching."""
     operation: Literal["continue", "revise", "end"]
     plan_id: str = Field(min_length=1, max_length=512)
     replacement: LifeIntentDraft | None = Field(default=None, exclude_if=lambda value: value is None)
-
     @model_validator(mode="after")
     def replacement_only_for_revision(self):
         if (self.operation == "revise") != (self.replacement is not None):
             raise ValueError("revise requires a replacement; continue/end cannot create one")
         return self
-
-
 class PlanResponseInput(FrozenModel):
-    """Trusted pin-bound target images, distinct from the model's public options."""
     actor_ref: str
     world_revision: int
     deliberation_revision: int
     ledger_sequence: int
     capability_json: str
     target_jsons: tuple[str, ...] = Field(max_length=8)
-
-
 class ChatLifeIntentOrigin(FrozenModel):
     contract: Literal["chat-life-intent-origin.1"] = "chat-life-intent-origin.1"
     proposal_id: str = Field(min_length=1)
@@ -107,12 +79,8 @@ class ChatLifeIntentOrigin(FrozenModel):
     inner_turn_id: str = Field(min_length=1)
     snapshot_id: str = Field(min_length=1)
     snapshot_hash: str = Field(min_length=1)
-
-
 class RolePlanResponseOrigin(ChatLifeIntentOrigin):
     contract: Literal["role-plan-response-origin.1"] = "role-plan-response-origin.1"
-
-
 class ChatLifeIntentFailure(FrozenModel):
     failure_event_ref: str = Field(min_length=1)
     proposal_id: str = Field(min_length=1)

@@ -1,20 +1,10 @@
-"""Shared `.16` authority value objects and GoalAuthority projections.
-
-The public seams are immutable typed values plus ``reduce_v2_goal``.  Cause
-resolution, lifecycle policy, compensation lineage, and randomness stay behind
-the reducer interface.
-"""
-
 from __future__ import annotations
-
 from datetime import datetime
 import hashlib
 import json
 import unicodedata
 from typing import Annotated, Literal
-
 from pydantic import Field, field_validator, model_validator
-
 from .goal_authority_contract import (
     V2GoalEventType,
     V2GoalOperation,
@@ -27,8 +17,6 @@ from .schema_core import (
     PrivacyClass,
     canonicalize_json_value,
 )
-
-
 V16AuthorityLane = Literal[
     "deliberative",
     "operator",
@@ -36,7 +24,6 @@ V16AuthorityLane = Literal[
     "clock_runtime",
     "compensation",
 ]
-
 V2_GOAL_EVIDENCE_PARSER_BY_KIND = {
     "settled_occurrence_outcome": "goal-completion:occurrence.1",
     "active_fact_predicate": "goal-completion:active-fact.1",
@@ -49,25 +36,16 @@ V2_GOAL_EVIDENCE_SCHEMA_BY_KIND = {
     "settled_occurrence_outcome": "world-occurrence-settlement.1",
     "active_fact_predicate": "fact-authority.1",
 }
-
-
 class V16AuthorizedMutationEnvelope(FrozenModel):
-    """Common immutable proposal authority fields; domain bodies stay concrete."""
-
     change_id: str = Field(min_length=1)
     transition_id: str = Field(min_length=1)
     expected_entity_revision: int = Field(ge=0)
-    # Compatibility/audit projection only.  Deliberative authorization comes
-    # from the typed basis carried by ``cause_authority``; callers cannot add
-    # free-form evidence here.
     evidence_refs: tuple[EvidenceRef, ...] = ()
     policy_refs: tuple[str, ...] = Field(min_length=1)
     acceptance_id: str = Field(min_length=1)
     proposal_id: str = Field(min_length=1)
     evaluated_world_revision: int = Field(ge=0)
     accepted_change_hash: str = Field(min_length=64, max_length=64)
-
-
 class CommittedEvidenceSource(FrozenModel):
     source_kind: Literal[
         "settled_world_event",
@@ -82,7 +60,6 @@ class CommittedEvidenceSource(FrozenModel):
     payload_hash: str = Field(min_length=64, max_length=64)
     source_entity_ref: str | None = Field(default=None, min_length=1)
     source_entity_revision: int | None = Field(default=None, ge=1)
-
     @model_validator(mode="after")
     def entity_binding_matches_source_kind(self) -> CommittedEvidenceSource:
         needs_entity = self.source_kind in {
@@ -99,12 +76,9 @@ class CommittedEvidenceSource(FrozenModel):
         if not needs_entity and supplied:
             raise ValueError("event-only committed basis cannot claim an entity binding")
         return self
-
-
 class CommittedEvidenceBasis(FrozenModel):
     basis_kind: Literal["committed_evidence"] = "committed_evidence"
     sources: tuple[CommittedEvidenceSource, ...] = Field(min_length=1)
-
     @model_validator(mode="after")
     def sources_are_canonical(self) -> CommittedEvidenceBasis:
         identities = tuple(
@@ -119,12 +93,9 @@ class CommittedEvidenceBasis(FrozenModel):
         if identities != tuple(sorted(set(identities))):
             raise ValueError("committed deliberative sources must be sorted and unique")
         return self
-
-
 class V2GoalRationale(FrozenModel):
     text: str = Field(min_length=1, max_length=512)
     privacy_class: PrivacyClass
-
     @field_validator("text")
     @classmethod
     def text_is_canonical(cls, value: str) -> str:
@@ -135,8 +106,6 @@ class V2GoalRationale(FrozenModel):
         ):
             raise ValueError("goal rationale must be trimmed NFC text")
         return value
-
-
 class InternalIntentionBasis(FrozenModel):
     basis_kind: Literal["internal_intention"] = "internal_intention"
     actor_ref: str = Field(min_length=1)
@@ -162,14 +131,12 @@ class InternalIntentionBasis(FrozenModel):
     policy_version: str = Field(min_length=1)
     policy_digest: str = Field(min_length=64, max_length=64)
     privacy_class: Literal["private"] = "private"
-
     @field_validator("logical_time")
     @classmethod
     def logical_time_is_aware(cls, value: datetime) -> datetime:
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("internal intention logical time must be timezone-aware")
         return value
-
     @model_validator(mode="after")
     def material_hash_is_derived(self) -> InternalIntentionBasis:
         material = self.model_dump(mode="json")
@@ -184,19 +151,13 @@ class InternalIntentionBasis(FrozenModel):
         if self.intention_material_hash != expected:
             raise ValueError("internal intention material hash is invalid")
         return self
-
-
 DeliberativeBasisBinding = Annotated[
     CommittedEvidenceBasis | InternalIntentionBasis,
     Field(discriminator="basis_kind"),
 ]
-
-
 class DeliberativeCauseAuthority(FrozenModel):
     kind: Literal["accepted_deliberation"] = "accepted_deliberation"
     basis: DeliberativeBasisBinding
-
-
 class DomainOperatorAuthorityBinding(FrozenModel):
     kind: Literal["deployment_actor_authority"] = "deployment_actor_authority"
     authority_id: str = Field(min_length=1)
@@ -215,8 +176,6 @@ class DomainOperatorAuthorityBinding(FrozenModel):
         "v2_attention_governance",
     ]
     audit_observation_ref: str | None = None
-
-
 class SettledEventCauseAuthority(FrozenModel):
     kind: Literal["settled_event"] = "settled_event"
     event_ref: str = Field(min_length=1)
@@ -234,22 +193,6 @@ class SettledEventCauseAuthority(FrozenModel):
     ]
     world_revision: int = Field(ge=1)
     payload_hash: str = Field(min_length=64, max_length=64)
-
-
-class V2GoalBlockerAuthorityBinding(FrozenModel):
-    blocker_ref: str = Field(min_length=1)
-    authority_event_ref: str = Field(min_length=1)
-    authority_event_type: Literal[
-        "FactCommitted",
-        "FactCorrected",
-        "ActivityCompleted",
-        "WorldOccurrenceSettled",
-        "ActionDelivered",
-    ]
-    authority_world_revision: int = Field(ge=1)
-    authority_payload_hash: str = Field(min_length=64, max_length=64)
-
-
 class ClockCauseAuthority(FrozenModel):
     kind: Literal["clock"] = "clock"
     clock_event_ref: str = Field(min_length=1)
@@ -259,21 +202,17 @@ class ClockCauseAuthority(FrozenModel):
     logical_time_to: datetime
     policy_version: str = Field(min_length=1)
     policy_digest: str = Field(min_length=64, max_length=64)
-
     @field_validator("logical_time_from", "logical_time_to")
     @classmethod
     def times_are_aware(cls, value: datetime) -> datetime:
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("clock authority time must be timezone-aware")
         return value
-
     @model_validator(mode="after")
     def interval_is_forward(self) -> ClockCauseAuthority:
         if self.logical_time_to <= self.logical_time_from:
             raise ValueError("clock authority interval must advance")
         return self
-
-
 class GoalExpiryCorrectionBasis(FrozenModel):
     basis_kind: Literal["goal_expiry_correction"] = "goal_expiry_correction"
     target_expiry_transition_id: str = Field(min_length=1)
@@ -293,14 +232,10 @@ class GoalExpiryCorrectionBasis(FrozenModel):
     privacy_class: PrivacyClass
     policy_version: str = Field(min_length=1)
     policy_digest: str = Field(min_length=64, max_length=64)
-
-
 GoalCorrectionBasisBinding = Annotated[
     CommittedEvidenceBasis | InternalIntentionBasis | GoalExpiryCorrectionBasis,
     Field(discriminator="basis_kind"),
 ]
-
-
 class CompensationCauseAuthority(FrozenModel):
     kind: Literal["compensation"] = "compensation"
     target_transition_id: str = Field(min_length=1)
@@ -312,8 +247,6 @@ class CompensationCauseAuthority(FrozenModel):
     correction_basis: GoalCorrectionBasisBinding
     correction_rationale: V2GoalRationale
     operator_authority: DomainOperatorAuthorityBinding | None = None
-
-
 V16CauseAuthority = Annotated[
     DeliberativeCauseAuthority
     | DomainOperatorAuthorityBinding
@@ -322,8 +255,6 @@ V16CauseAuthority = Annotated[
     | CompensationCauseAuthority,
     Field(discriminator="kind"),
 ]
-
-
 class RandomDrawBinding(FrozenModel):
     draw_event_ref: str = Field(min_length=1)
     draw_world_revision: int = Field(ge=1)
@@ -334,8 +265,6 @@ class RandomDrawBinding(FrozenModel):
     catalog_version: str = Field(min_length=1)
     sampler_version: str = Field(min_length=1)
     supersedes_draw_ref: str | None = None
-
-
 class RandomDrawProjection(FrozenModel):
     draw_id: str = Field(min_length=1)
     attempt_id: str = Field(min_length=1)
@@ -348,7 +277,6 @@ class RandomDrawProjection(FrozenModel):
     origin_event_ref: str = Field(min_length=1)
     origin_world_revision: int = Field(ge=1)
     origin_payload_hash: str = Field(min_length=64, max_length=64)
-
     @model_validator(mode="after")
     def selection_is_canonical(self) -> RandomDrawProjection:
         if self.candidate_refs != tuple(sorted(set(self.candidate_refs))):
@@ -361,26 +289,20 @@ class RandomDrawProjection(FrozenModel):
         if self.selected_candidate_ref not in self.candidate_refs:
             raise ValueError("random draw selected candidate is outside candidate set")
         return self
-
-
 class V2GoalDueWindow(FrozenModel):
     starts_at: datetime
     ends_at: datetime
-
     @field_validator("starts_at", "ends_at")
     @classmethod
     def times_are_aware(cls, value: datetime) -> datetime:
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("goal due time must be timezone-aware")
         return value
-
     @model_validator(mode="after")
     def window_is_forward(self) -> V2GoalDueWindow:
         if self.ends_at <= self.starts_at:
             raise ValueError("goal due window must move forward")
         return self
-
-
 class V2GoalCompletionContract(FrozenModel):
     contract_id: str = Field(min_length=1)
     contract_version: Literal["v2-goal-completion-contract.1"] = (
@@ -413,7 +335,6 @@ class V2GoalCompletionContract(FrozenModel):
     policy_digest: str = Field(min_length=64, max_length=64)
     contract_digest: str = Field(min_length=64, max_length=64)
     privacy_class: PrivacyClass
-
     @model_validator(mode="after")
     def contract_is_canonical(self) -> V2GoalCompletionContract:
         if self.allowed_settled_event_types != tuple(
@@ -452,8 +373,6 @@ class V2GoalCompletionContract(FrozenModel):
         if self.contract_digest != v2_goal_completion_contract_digest(self):
             raise ValueError("completion contract digest is invalid")
         return self
-
-
 def v2_goal_completion_contract_digest(
     contract: V2GoalCompletionContract | dict[str, object],
 ) -> str:
@@ -470,8 +389,6 @@ def v2_goal_completion_contract_digest(
             separators=(",", ":"),
         ).encode()
     ).hexdigest()
-
-
 class V2GoalOccurrenceCompletionEvidence(FrozenModel):
     evidence_kind: Literal["occurrence_settlement"] = "occurrence_settlement"
     evidence_ref: str = Field(min_length=1)
@@ -483,8 +400,6 @@ class V2GoalOccurrenceCompletionEvidence(FrozenModel):
     resolved_actor_ref: str = Field(min_length=1)
     resolved_outcome_ref: str = Field(min_length=1)
     privacy_class: PrivacyClass
-
-
 class V2GoalFactCompletionEvidence(FrozenModel):
     evidence_kind: Literal["fact_state"] = "fact_state"
     evidence_ref: str = Field(min_length=1)
@@ -498,15 +413,11 @@ class V2GoalFactCompletionEvidence(FrozenModel):
     resolved_fact_predicate: str = Field(min_length=1)
     resolved_fact_value_hash: str = Field(min_length=64, max_length=64)
     privacy_class: PrivacyClass
-
-
 V2GoalCompletionEvidence = Annotated[
     V2GoalOccurrenceCompletionEvidence
     | V2GoalFactCompletionEvidence,
     Field(discriminator="evidence_kind"),
 ]
-
-
 class V2GoalSupersedesAuthority(FrozenModel):
     goal_id: str = Field(min_length=1)
     actor_ref: str = Field(min_length=1)
@@ -516,8 +427,6 @@ class V2GoalSupersedesAuthority(FrozenModel):
     accepted_payload_hash: str = Field(min_length=64, max_length=64)
     target_head_semantic_hash: str = Field(min_length=64, max_length=64)
     privacy_class: PrivacyClass
-
-
 class V2GoalProgressAssessment(FrozenModel):
     contribution_class: Literal[
         "direct_contribution",
@@ -527,8 +436,6 @@ class V2GoalProgressAssessment(FrozenModel):
     ]
     basis: CommittedEvidenceBasis
     rationale: V2GoalRationale
-
-
 class V2GoalLifecycleReason(FrozenModel):
     reason_kind: Literal[
         "priority_shift",
@@ -549,8 +456,6 @@ class V2GoalLifecycleReason(FrozenModel):
     rationale: V2GoalRationale
     basis: DeliberativeBasisBinding
     privacy_class: PrivacyClass
-
-
 class V2GoalBlocker(FrozenModel):
     blocker_id: str = Field(min_length=1)
     blocker_class: Literal[
@@ -565,7 +470,6 @@ class V2GoalBlocker(FrozenModel):
     rationale: V2GoalRationale
     privacy_class: PrivacyClass
     blocker_semantic_hash: str = Field(min_length=64, max_length=64)
-
     @model_validator(mode="after")
     def semantic_hash_is_derived(self) -> V2GoalBlocker:
         material = self.model_dump(mode="json")
@@ -580,8 +484,6 @@ class V2GoalBlocker(FrozenModel):
         if self.blocker_semantic_hash != expected:
             raise ValueError("goal blocker semantic hash is invalid")
         return self
-
-
 class V2GoalBlockerResolution(FrozenModel):
     blocker_id: str = Field(min_length=1)
     blocker_semantic_hash: str = Field(min_length=64, max_length=64)
@@ -593,7 +495,6 @@ class V2GoalBlockerResolution(FrozenModel):
     ]
     rationale: V2GoalRationale
     basis: DeliberativeBasisBinding
-
     @model_validator(mode="after")
     def resolution_basis_has_capability(self) -> V2GoalBlockerResolution:
         if self.resolution_class == "externally_resolved" and not isinstance(
@@ -601,37 +502,27 @@ class V2GoalBlockerResolution(FrozenModel):
         ):
             raise ValueError("external blocker resolution requires committed evidence")
         return self
-
-
 class V2GoalAbandonedTerminalReason(FrozenModel):
     terminal_kind: Literal["abandoned"] = "abandoned"
     reason: V2GoalLifecycleReason
-
-
 class V2GoalCompletedTerminalReason(FrozenModel):
     terminal_kind: Literal["completed"] = "completed"
     contract_id: str = Field(min_length=1)
     contract_digest: str = Field(min_length=64, max_length=64)
     completion_evidence_ref: str = Field(min_length=1)
     privacy_class: PrivacyClass
-
-
 class V2GoalExpiredTerminalReason(FrozenModel):
     terminal_kind: Literal["expired"] = "expired"
     due_window: V2GoalDueWindow
     clock_projection_ref: str = Field(min_length=1)
     policy_digest: str = Field(min_length=64, max_length=64)
     privacy_class: PrivacyClass
-
-
 V2GoalTerminalReason = Annotated[
     V2GoalAbandonedTerminalReason
     | V2GoalCompletedTerminalReason
     | V2GoalExpiredTerminalReason,
     Field(discriminator="terminal_kind"),
 ]
-
-
 class V2GoalValues(FrozenModel):
     outcome_ref: str = Field(min_length=1)
     importance_bp: int = Field(ge=0, le=10_000)
@@ -646,7 +537,6 @@ class V2GoalValues(FrozenModel):
     terminal_reason: V2GoalTerminalReason | None = None
     supersedes_goal_id: str | None = None
     supersedes_goal_authority: V2GoalSupersedesAuthority | None = None
-
     @model_validator(mode="after")
     def values_are_canonical(self) -> V2GoalValues:
         blocker_ids = tuple(item.blocker_id for item in self.blockers)
@@ -676,15 +566,11 @@ class V2GoalValues(FrozenModel):
         ):
             raise ValueError("goal supersession authority identifies another goal")
         return self
-
-
 class V2GoalOrigin(FrozenModel):
     change_id: str = Field(min_length=1)
     transition_id: str = Field(min_length=1)
     policy_refs: tuple[str, ...] = Field(min_length=1)
     accepted_event_ref: str = Field(min_length=1)
-
-
 def v2_goal_semantic_fingerprint(
     *,
     goal_id: str,
@@ -705,8 +591,6 @@ def v2_goal_semantic_fingerprint(
             separators=(",", ":"),
         ).encode()
     ).hexdigest()
-
-
 class V2GoalProjection(FrozenModel):
     goal_id: str = Field(min_length=1)
     actor_ref: str = Field(min_length=1)
@@ -717,14 +601,12 @@ class V2GoalProjection(FrozenModel):
     opened_at: datetime
     updated_at: datetime
     closed_at: datetime | None = None
-
     @field_validator("opened_at", "updated_at", "closed_at")
     @classmethod
     def times_are_aware(cls, value: datetime | None) -> datetime | None:
         if value is not None and (value.tzinfo is None or value.utcoffset() is None):
             raise ValueError("goal lifecycle time must be timezone-aware")
         return value
-
     @model_validator(mode="after")
     def projection_is_canonical(self) -> V2GoalProjection:
         expected = v2_goal_semantic_fingerprint(
@@ -743,8 +625,6 @@ class V2GoalProjection(FrozenModel):
         if self.closed_at is not None and self.closed_at != self.updated_at:
             raise ValueError("goal terminal close time must equal update time")
         return self
-
-
 class V2GoalTransitionProjection(FrozenModel):
     transition_id: str = Field(min_length=1)
     goal_id: str = Field(min_length=1)
@@ -769,19 +649,15 @@ class V2GoalTransitionProjection(FrozenModel):
     removed_blocker_fingerprints: tuple[str, ...] = ()
     random_draw_binding: RandomDrawBinding | None = None
     compensates_transition_id: str | None = None
-
     @field_validator("accepted_at")
     @classmethod
     def accepted_time_is_aware(cls, value: datetime) -> datetime:
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("goal accepted time must be timezone-aware")
         return value
-
-
 class V2GoalProposedMutation(FrozenModel):
     event_type: V2GoalEventType
     payload_json: str = Field(min_length=2)
-
     @model_validator(mode="after")
     def payload_is_canonical_json(self) -> V2GoalProposedMutation:
         decoded = json.loads(self.payload_json)
@@ -793,8 +669,6 @@ class V2GoalProposedMutation(FrozenModel):
         if self.payload_json != canonical:
             raise ValueError("goal proposed mutation JSON must be canonical")
         return self
-
-
 class V2GoalProposalProjection(FrozenModel):
     proposal_id: str = Field(min_length=1)
     proposal_kind: Literal["v2_goal_transition"] = "v2_goal_transition"
@@ -811,7 +685,6 @@ class V2GoalProposalProjection(FrozenModel):
     evidence_refs: tuple[EvidenceRef, ...] = ()
     policy_refs: tuple[str, ...] = Field(min_length=1)
     proposed_mutation: V2GoalProposedMutation
-
     @model_validator(mode="after")
     def transition_matches_event_and_payload(self) -> V2GoalProposalProjection:
         expected = goal_event_for_operation(self.transition_kind)
@@ -829,8 +702,6 @@ class V2GoalProposalProjection(FrozenModel):
         if any(decoded.get(key) != value for key, value in expected_fields.items()):
             raise ValueError("goal proposal envelope does not match proposed mutation")
         return self
-
-
 def validate_v2_goal_authority_state(
     goals: tuple[V2GoalProjection, ...],
     history: tuple[V2GoalTransitionProjection, ...],
@@ -839,8 +710,6 @@ def validate_v2_goal_authority_state(
     *,
     global_proposal_ids: tuple[str, ...] = (),
 ) -> None:
-    """Validate the persisted Goal head/history/proposal indexes as one authority."""
-
     goal_ids = tuple(item.goal_id for item in goals)
     if len(goal_ids) != len(set(goal_ids)):
         raise ValueError("goal ids must be unique")
@@ -850,7 +719,6 @@ def validate_v2_goal_authority_state(
         raise ValueError("goal transition ids must be globally unique")
     if len(change_ids) != len(set(change_ids)):
         raise ValueError("goal change ids must be globally unique")
-
     by_goal: dict[str, list[V2GoalTransitionProjection]] = {
         goal_id: [] for goal_id in goal_ids
     }
@@ -883,7 +751,6 @@ def validate_v2_goal_authority_state(
             or goal.updated_at != latest.accepted_at
         ):
             raise ValueError("goal head does not equal its latest transition")
-
     indexed = tuple(item.proposal_id for item in proposals)
     if proposal_ids != indexed:
         raise ValueError("goal proposal ids must exactly index goal proposals")

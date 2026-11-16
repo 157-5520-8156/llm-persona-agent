@@ -1,21 +1,14 @@
-"""Concrete camera geometry and capture-physics validation for media v5."""
-
 from __future__ import annotations
-
 from dataclasses import asdict, dataclass
 from functools import lru_cache
 from hashlib import sha256
 import json
 from pathlib import Path
-
 import yaml
-
-
 CAMERA_GEOMETRY_VERSION = "camera-geometry-v1"
 CAMERA_GEOMETRY_VERSION_V2 = "camera-geometry-v2"
 CAMERA_CATALOG_VERSION = "media-camera-catalog-v2"
 DEFAULT_CAMERA_CATALOG = Path("configs/media_camera_templates.yaml")
-
 SHOT_DISTANCES = {"detail", "intimate_close", "close", "medium", "full_body", "long", "wide"}
 CAMERA_HEIGHTS = {"floor", "low", "chest", "eye", "high", "overhead"}
 VIEW_AXES = {
@@ -81,7 +74,6 @@ FACE_RADIAL_POSITIONS = {
     "distributed",
     "artifact_inherited",
 }
-
 _CAPTURE_DISTANCES = {
     "character_front_camera": {"intimate_close", "close", "medium"},
     "character_rear_camera": SHOT_DISTANCES,
@@ -125,12 +117,8 @@ _FORM_OCCUPANCIES = {
     "portrait_context": {"balanced", "dominant"},
     "full_body": {"balanced", "dominant"},
     "body_detail": {"detail"},
-    # Multiple people are distributed by placement; occupancy remains one
-    # frame-level amount from the global subject-occupancy vocabulary.
     "social_frame": {"balanced"},
 }
-
-
 @dataclass(frozen=True)
 class CameraGeometry:
     shot_distance: str
@@ -149,7 +137,6 @@ class CameraGeometry:
     version: str = CAMERA_GEOMETRY_VERSION
     camera_face_distance: str = "not_applicable"
     face_radial_position: str = "not_applicable"
-
     @classmethod
     def create(cls, **values: str) -> "CameraGeometry":
         requested_version = str(values.get("version") or "")
@@ -166,14 +153,12 @@ class CameraGeometry:
         if not is_v2:
             payload.update(camera_face_distance="not_applicable", face_radial_position="not_applicable")
         return cls(**payload, contract_signature=signature, version=version)
-
     def to_payload(self) -> dict[str, str]:
         payload = asdict(self)
         if self.version == CAMERA_GEOMETRY_VERSION:
             payload.pop("camera_face_distance", None)
             payload.pop("face_radial_position", None)
         return payload
-
     @classmethod
     def from_payload(cls, value: object) -> "CameraGeometry":
         if not isinstance(value, dict):
@@ -198,7 +183,6 @@ class CameraGeometry:
             contract_signature=str(value["contract_signature"]),
             version=version,
         )
-
     def compatibility_error(self, *, capture_mode: str, visual_form: str) -> str | None:
         if capture_mode not in _CAPTURE_DISTANCES:
             return "unknown_capture_mode"
@@ -257,8 +241,6 @@ class CameraGeometry:
             ):
                 return "artifact_face_geometry_reinterpretation"
         return None
-
-
 _FIELDS = (
     "shot_distance",
     "camera_height",
@@ -288,8 +270,6 @@ _ENUMS = (
     IMPERFECTION_PROFILES,
     DEVICE_VISIBILITIES,
 )
-
-
 def _validate(value: dict[str, str], *, version: str) -> None:
     for name, allowed in zip(_FIELDS, _ENUMS, strict=True):
         if value[name] not in allowed:
@@ -300,14 +280,10 @@ def _validate(value: dict[str, str], *, version: str) -> None:
         ):
             if value[name] not in allowed:
                 raise ValueError(f"invalid camera geometry {name}")
-
-
 def _signature(value: dict[str, str], *, version: str) -> str:
     return sha256(
         json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
     ).hexdigest()
-
-
 @lru_cache(maxsize=4)
 def _validate_catalog(path: Path) -> None:
     if not path.is_file():

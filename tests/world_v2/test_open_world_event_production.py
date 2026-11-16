@@ -1,16 +1,13 @@
 from __future__ import annotations
-
 import json
 from datetime import UTC, datetime
 from pathlib import Path
-
 import pytest
 from world_v2_application import (
     build_sqlite_world_v2_test_application,
     compose_fixture_character_interior,
     compose_fixture_character_purpose,
 )
-
 from companion_daemon.world_v2.activity_plan_runtime import (
     ActivityPlanCommand,
     ActivityPlanTransitionCommand,
@@ -20,38 +17,24 @@ from companion_daemon.world_v2.production_turn_application import (
     WorldV2TurnApplicationConfig,
 )
 from companion_daemon.world_v2.world_turn_runtime import InboundTurn
-
 NOW = datetime(2026, 7, 19, 12, 0, tzinfo=UTC)
-
-
 class _Identities:
     def resolve(self, *, platform: str, platform_user_id: str) -> tuple[str, str]:
         return f"user:{platform_user_id}", f"user:{platform_user_id}"
-
-
 class _Router:
     async def route(self, _request):  # type: ignore[no-untyped-def]
         raise AssertionError("open-world production seam does not deliberate a reply")
-
-
 class _MainModel:
     async def propose(self, _request):  # type: ignore[no-untyped-def]
         raise AssertionError("open-world production seam does not deliberate a reply")
-
-
 class _Transport:
     provider = "platform:test"
-
     async def send(self, _request):  # type: ignore[no-untyped-def]
         raise AssertionError("the scenario never drains a chat Action")
-
     async def lookup(self, **_kwargs):  # type: ignore[no-untyped-def]
         return None
-
-
 class _OpenWorldModel:
     model = "test-open-world-model"
-
     async def complete(self, messages, *, temperature: float = 0.4):  # type: ignore[no-untyped-def]
         del temperature
         payload = json.loads(messages[-1]["content"])
@@ -66,12 +49,9 @@ class _OpenWorldModel:
             },
             ensure_ascii=False,
         )
-
-
 class _OutcomeModel:
     model = "test-open-world-outcome-model"
     supports_required_tool_choice = True
-
     async def complete_json(
         self,
         messages,
@@ -86,7 +66,6 @@ class _OutcomeModel:
             "function": {"name": "character_role_outcome_selection_v1"},
         }
         return await self.complete(messages, temperature=temperature)
-
     async def complete(self, messages, *, temperature: float = 0.8):  # type: ignore[no-untyped-def]
         assert temperature == 0.8
         request = json.loads(messages[-1]["content"])
@@ -110,8 +89,6 @@ class _OutcomeModel:
                 "proposals": [],
             }
         )
-
-
 @pytest.mark.asyncio
 async def test_production_paid_attention_does_not_bypass_world_authority(
     tmp_path: Path,
@@ -214,13 +191,11 @@ life_author_catalog:
             correlation_id="correlation:open-world",
         )
         assert hitch.status == "rejected"
-
         result = await app.advance_life_ecology_once(
             wake_event_ref=started.event_ids[-1],
             trace_id="trace:open-world-wake",
             correlation_id="correlation:open-world",
         )
-
         assert result.status == "idle"
         assert result.open_world_followup_status == "no_op"
         projection = app._ledger.project()  # noqa: SLF001

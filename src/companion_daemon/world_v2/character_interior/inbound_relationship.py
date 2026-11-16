@@ -1,17 +1,6 @@
-"""Effect-once settlement for a CharacterInterior-authored inbound relationship signal.
-
-The Character Model may include one optional ``relationship_signal`` in the
-same audited inbound decision that owns expression and immediate inner state.
-This module contains no model port and performs no relationship inference.  It
-only opens the source-bound durable trigger, compiles the already-authored
-change, accepts its typed signal, and completes that exact trigger.
-"""
-
 from __future__ import annotations
-
 import json
 from typing import Literal
-
 from ..decision_proposal_authority import DecisionProposalAuthorityReader
 from ..errors import ConcurrencyConflict
 from ..ledger import LedgerPort
@@ -25,16 +14,10 @@ from ..relationship_trigger import (
 from ..relationship_trigger_runtime import RelationshipTriggerRuntime
 from ..schema_core import FrozenModel
 from ..schemas import CommitResult, ProjectionCursor, TriggerProcess, WorldEvent
-
-
 class InboundRelationshipSignalError(ValueError):
-    """Stable technical/authority failure at the unified settlement seam."""
-
     def __init__(self, code: str) -> None:
         self.code = f"character_interior.inbound_relationship.{code}"
         super().__init__(self.code)
-
-
 class InboundRelationshipSignalWorkResult(FrozenModel):
     status: Literal["no_change", "accepted", "owned_elsewhere"]
     source_proposal_id: str
@@ -44,18 +27,12 @@ class InboundRelationshipSignalWorkResult(FrozenModel):
     compile_commit: CommitResult | None = None
     acceptance_commit: CommitResult | None = None
     replayed: bool = False
-
-
 class _AuthoredSignalWorkResult(FrozenModel):
     status: Literal["accepted"] = "accepted"
     typed_proposal_id: str
     compile_commit: CommitResult
     acceptance_commit: CommitResult
-
-
 class _AuthoredSignalCompilerWorker:
-    """Trigger worker for bytes already persisted by CharacterInterior."""
-
     def __init__(
         self,
         *,
@@ -77,7 +54,6 @@ class _AuthoredSignalCompilerWorker:
         self._actor = actor
         self._source = source
         self.result: _AuthoredSignalWorkResult | None = None
-
     async def process(
         self,
         *,
@@ -98,9 +74,6 @@ class _AuthoredSignalCompilerWorker:
             proposal_id=self._proposal_id,
         )
         if compiled.status != "candidate_recorded":
-            # The outer worker authenticated an authored signal before opening
-            # the trigger.  Reclassifying its disappearance as no_change would
-            # impersonate the character and terminally consume the work.
             raise InboundRelationshipSignalError("authored_signal_disappeared")
         if (
             compiled.typed_proposal_id is None
@@ -122,11 +95,7 @@ class _AuthoredSignalCompilerWorker:
             acceptance_commit=accepted,
         )
         return self.result
-
-
 class InboundRelationshipSignalWorker:
-    """Settle one optional same-call relationship signal without another role call."""
-
     def __init__(
         self,
         *,
@@ -150,22 +119,10 @@ class InboundRelationshipSignalWorker:
         self._owner_id = owner_id
         self._lease_seconds = lease_seconds
         self._source = source
-
     @property
     def ledger(self) -> LedgerPort:
         return self._ledger
-
     async def drain_one(self) -> InboundRelationshipSignalWorkResult | None:
-        """Recover one pending unified inbound signal from ledger authority.
-
-        The durable relationship trigger contains the source Observation while
-        the proposal audit contains the exact CharacterInterior bytes.  Joining
-        those two immutable identities is sufficient to resume after restart;
-        no caller-side cache and no historical relationship model is needed.
-        Appraisal-sourced historical triggers are deliberately ignored because
-        they were authored by the retired independent relationship lane.
-        """
-
         projection = self._ledger.project()
         process = next(
             (
@@ -226,7 +183,6 @@ class InboundRelationshipSignalWorker:
             proposal_id=proposal.proposal_id,
             source_event=source_event,
         )
-
     async def process(
         self,
         *,
@@ -308,7 +264,6 @@ class InboundRelationshipSignalWorker:
                 compile_commit=compiled.commit,
                 acceptance_commit=acceptance_commit,
             )
-
         trigger_id = relationship_continuity_trigger_id(
             world_id=world_id,
             observation_event_id=source_event.event_id,
@@ -323,7 +278,6 @@ class InboundRelationshipSignalWorker:
                 trigger_id=trigger_id,
                 replayed=True,
             )
-
         open_commit = None
         if process is None:
             opened = relationship_continuity_trigger_open_event(
@@ -337,9 +291,6 @@ class InboundRelationshipSignalWorker:
                     commit_id=f"commit:character-interior:relationship-open:{trigger_id}",
                 )
             except ConcurrencyConflict:
-                # A concurrent invocation may have won the exact same durable
-                # opening.  Joining that source-bound effect is idempotency,
-                # not suppression of an unrelated cursor failure.
                 concurrent = self._ledger.project()
                 process = self._find_process(concurrent, trigger_id=trigger_id)
                 if process is None:
@@ -352,7 +303,6 @@ class InboundRelationshipSignalWorker:
                         trigger_id=trigger_id,
                         replayed=True,
                     )
-
         worker = _AuthoredSignalCompilerWorker(
             ledger=self._ledger,
             compiler=self._compiler,
@@ -400,7 +350,6 @@ class InboundRelationshipSignalWorker:
             compile_commit=worker.result.compile_commit,
             acceptance_commit=worker.result.acceptance_commit,
         )
-
     @staticmethod
     def _find_process(projection, *, trigger_id: str) -> TriggerProcess | None:
         matches = tuple(
@@ -418,7 +367,6 @@ class InboundRelationshipSignalWorker:
         ):
             raise InboundRelationshipSignalError("trigger_binding_invalid")
         return process
-
     @staticmethod
     def _require_accepted_terminal(process: TriggerProcess) -> None:
         if (
@@ -426,8 +374,6 @@ class InboundRelationshipSignalWorker:
             or not process.runtime_outcome_ref.endswith(":accepted")
         ):
             raise InboundRelationshipSignalError("terminal_outcome_not_accepted")
-
-
 __all__ = [
     "InboundRelationshipSignalError",
     "InboundRelationshipSignalWorkResult",
