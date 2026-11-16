@@ -152,68 +152,83 @@ class OpenAIImageGenerator:
             provider_rejected = False
             usage_payload: dict[str, object] | None = None
             try:
-                async with _openai_client(
-                    timeout=180,
-                    proxy_url=self.proxy_url,
-                    transport=self.transport,
-                ) as client:
-                    if references:
-                        files = [
-                            (
-                                "image[]",
-                                (
-                                    path.name,
-                                    path.read_bytes(),
-                                    mimetypes.guess_type(path.name)[0]
-                                    or "application/octet-stream",
-                                ),
-                            )
-                            for path in references
-                        ]
-                        request = client.build_request(
-                            "POST",
-                            f"{self.base_url}/images/edits",
-                            headers={"Authorization": f"Bearer {self.api_key}"},
-                            data={
-                                "model": self.model,
-                                "prompt": prompt,
-                                "size": size,
-                                "quality": quality,
-                                "output_format": "png",
-                            },
-                            files=files,
-                        )
-                    else:
-                        request = client.build_request(
-                            "POST",
-                            f"{self.base_url}/images/generations",
-                            headers={
-                                "Authorization": f"Bearer {self.api_key}",
-                                "Content-Type": "application/json",
-                            },
-                            json={
-                                "model": self.model,
-                                "prompt": prompt,
-                                "size": size,
-                                "quality": quality,
-                                "output_format": "png",
-                            },
-                        )
-                    request_emitted = True
-                    response = await client.send(request)
-                    if response.status_code != 200:
-                        provider_rejected = (
-                            400 <= response.status_code < 500
-                            and response.status_code not in {408, 429}
-                        )
-                        raise openai_provider_error(response, provider="openai_image")
-                    http_succeeded = True
+                proxy_candidates: tuple[str | None, ...] = (
+                    (self.proxy_url, None)
+                    if (self.proxy_url and self.transport is None)
+                    else (self.proxy_url,)
+                )
+                last_transport_exc: httpx.TransportError | None = None
+                for active_proxy in proxy_candidates:
                     try:
-                        payload = response.json()
-                    except (ValueError, json.JSONDecodeError):
-                        payload = None
-                    if isinstance(payload, dict):
-                        usage_payload = payload
+                        async with _openai_client(
+                            timeout=180,
+                            proxy_url=active_proxy,
+                            transport=self.transport,
+                        ) as client:
+                            if references:
+                                files = [
+                                    (
+                                        "image[]",
+                                        (
+                                            path.name,
+                                            path.read_bytes(),
+                                            mimetypes.guess_type(path.name)[0]
+                                            or "application/octet-stream",
+                                        ),
+                                    )
+                                    for path in references
+                                ]
+                                request = client.build_request(
+                                    "POST",
+                                    f"{self.base_url}/images/edits",
+                                    headers={"Authorization": f"Bearer {self.api_key}"},
+                                    data={
+                                        "model": self.model,
+                                        "prompt": prompt,
+                                        "size": size,
+                                        "quality": quality,
+                                        "output_format": "png",
+                                    },
+                                    files=files,
+                                )
+                            else:
+                                request = client.build_request(
+                                    "POST",
+                                    f"{self.base_url}/images/generations",
+                                    headers={
+                                        "Authorization": f"Bearer {self.api_key}",
+                                        "Content-Type": "application/json",
+                                    },
+                                    json={
+                                        "model": self.model,
+                                        "prompt": prompt,
+                                        "size": size,
+                                        "quality": quality,
+                                        "output_format": "png",
+                                    },
+                                )
+                            request_emitted = True
+                            response = await client.send(request)
+                            if response.status_code != 200:
+                                provider_rejected = (
+                                    400 <= response.status_code < 500
+                                    and response.status_code not in {408, 429}
+                                )
+                                raise openai_provider_error(response, provider="openai_image")
+                            http_succeeded = True
+                            try:
+                                payload = response.json()
+                            except (ValueError, json.JSONDecodeError):
+                                payload = None
+                            if isinstance(payload, dict):
+                                usage_payload = payload
+                            last_transport_exc = None
+                            break
+                    except httpx.TransportError as exc:
+                        last_transport_exc = exc
+                        continue
+                if last_transport_exc is not None:
+                    raise last_transport_exc
             except ImageGenerationProviderError:
                 raise
             except httpx.TransportError as exc:

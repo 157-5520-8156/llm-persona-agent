@@ -383,9 +383,9 @@ def build_qq_media_preview_deployment(
             base_url=settings.ark_base_url,
             model=settings.ark_image_model,
             default_size=settings.ark_image_size,
-            fallback_delegate=(None if settings.image_backend == "ark" else openai_gen),
+            fallback_delegate=None,
         )
-        if settings.ark_api_key and settings.image_backend in {"auto", "ark"}
+        if settings.ark_api_key and settings.image_backend == "ark"
         else openai_gen
     )
     generator = _DiagnosticImageGenerator(

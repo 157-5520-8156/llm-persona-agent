@@ -2311,7 +2311,17 @@ def _compile_media_prompt_v5(
         "image: authenticity must come from optics, light, texture, and an unresolved moment—not blanket grain, "
         "blur, desaturation, clutter, or damage.\n"
         if plan.character_visibility in {"identifiable", "body_detail"}
-        else ""
+        else (
+            "Rendering priority: make the result read as a genuine, unretouched handheld smartphone rear-camera "
+            "snapshot (casual iPhone main-lens capture) rather than an AI illustration, oil painting, or commercial "
+            "HDR stock photo. Use physically motivated ambient light from the evidenced scene with authentic "
+            "smartphone ISP optics: natural low-light highlight bloom around streetlamps, realistic flat mobile tonal "
+            "roll-off, subtle shadow sensor micro-grain, wide smartphone depth of field (never fake DSLR creamy bokeh "
+            "or miniature tilt-shift blur), and true-to-life muted everyday color science—NEVER render oversaturated "
+            "teal-and-orange HDR contrast, painterly brushstrokes, oil-painting foliage or fur textures, airbrushed "
+            "surfaces, or studio rim lighting. Let framing follow the casual handheld camera geometry with ordinary "
+            "everyday ground/curb texture.\n"
+        )
     )
     rendered_radial = (
         "inner_third (keep the face well inside the central lens zone, never stretched near the frame edge)"
