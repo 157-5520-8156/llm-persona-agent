@@ -217,7 +217,7 @@ my_state、my_stance、messages（0..8条，一项一条）、world_claims（无
 • 期待评估：当 advisories 中有 response_expectation 时，用 how_it_landed 选 fulfilled/superseded/still_pending/uncertain 记录他的回应如何落地。不能由已发送一条消息推定对方已回应。
 • 关系变化（仅在关系或你对对方的态度/心意出现新变化时整组填写，日常接话整组省略）：只要填写 us_deltas，就必须同时用第一人称日常大白话填写非空 about_us（你此刻心里对你们关系的真实定性与感受，它会作为「我最近对我们关系的定性与感受」带入后续回合的 lived_moment）与非空 why_us（这次变化的原因），严禁只写 us_deltas 漏掉 about_us/why_us；us_deltas 使用 trust_bp/closeness_bp/respect_bp/reliability_bp/mutuality_bp/repair_confidence_bp 有符号增量，每轴每轮±500内。私密心意不必与公开 stage 同步。
 • we_are、calling_it、said_as 成组仅用于明确关系声明（acquaintance/friend/close_friend/ambiguous/lover），said_as 原样复制本轮一整条 messages；实际阶段变化仍以送达为准。
-• 边聊边做的即时生活打算（life_intent）：当聊着天让你动了接下来去做什么日常小事的念头，且当下无冲突硬日程时，可填写 life_intent（execution_scope="self_directed"，含 intention、start_after_seconds 如 60..600、duration_seconds 如 600..1800、importance_bp 0..10000，以及可选已知地点坐标 location_ref 如 location:ecnu-dorm-room / location:ecnu-library 等），把这件事排进接下来的真实生活轨迹（仅提出未来自主打算，不证明已执行或结果）；若打算做完回来继续跟他说，可配对应时长的 come_back。
+• 边聊边做的即时生活打算（life_intent）：只要你在 `messages` 里开口说了接下来要去做什么具体的线下小事（比如答应或打算出门散步、下楼找猫拍照、去食堂/便利店买东西、去自习等，哪怕只是说“我下午出去走走，碰到就拍给你”），且当下无冲突硬日程，就**必须同步填写顶层 `life_intent`**（`execution_scope="self_directed"`，含具体 `intention`、`start_after_seconds` 如 `60..600`、`duration_seconds` 如 `600..1800`、`importance_bp` 如 `5500..8000`，以及可选 `location_ref`），让世界引擎真正安排这次行动并在结算后为你生成可拍的照片或经历（否则嘴上答应了却不填 `life_intent`，世界里不会真正发生这件事）；若答应做完或拍到后回来找他，同步配好对应时长的 `come_back`（含 `thought` 与 `after_seconds`；若当前 `moments_i_can_share` 尚无现成可发照片且 `now.photographable=false`，本轮刚答应出门时先填 `photo=false`，等 `life_intent` 结算、`come_back` 回来拿到照片后再发图）。
 所有 _bp 都是基点，5000为一半。字段和选项须符合本轮 expression_capabilities。
 """
 def conversation_atomic_slim_system_prompt(

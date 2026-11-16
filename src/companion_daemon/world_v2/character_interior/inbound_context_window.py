@@ -1459,6 +1459,8 @@ def _annotate_unshared_materials_and_trigger(result: dict, materials: dict) -> N
     trigger_text = str(cur_msg.get("text") or "").strip()
     if not trigger_text:
         return
+    from .contracts import _STORY_STOP_CHARS
+
     companion_corpus = "\n".join(companion_texts)
     unshared_corpus = "\n".join(unshared_texts)
     matched_terms: list[str] = []
@@ -1471,6 +1473,7 @@ def _annotate_unshared_materials_and_trigger(result: dict, materials: dict) -> N
                     fg in unshared_corpus
                     and fg not in companion_corpus
                     and fg[:2] not in _GENERIC_CHAT_BIGRAMS
+                    and sum(1 for ch in fg if ch not in _STORY_STOP_CHARS) >= 2
                 ):
                     if fg not in matched_terms:
                         matched_terms.append(fg)
@@ -1483,6 +1486,7 @@ def _annotate_unshared_materials_and_trigger(result: dict, materials: dict) -> N
                     and tg not in companion_corpus
                     and tg[:2] not in _GENERIC_CHAT_BIGRAMS
                     and tg[1:] not in _GENERIC_CHAT_BIGRAMS
+                    and sum(1 for ch in tg if ch not in _STORY_STOP_CHARS) >= 2
                 ):
                     if tg not in matched_terms:
                         matched_terms.append(tg)
@@ -1492,6 +1496,7 @@ def _annotate_unshared_materials_and_trigger(result: dict, materials: dict) -> N
             if (
                 bg not in _GENERIC_CHAT_BIGRAMS
                 and not any(ch in _CJK_PARTICLES for ch in bg)
+                and not any(ch in _STORY_STOP_CHARS for ch in bg)
                 and bg in unshared_corpus
                 and bg not in companion_corpus
             ):
