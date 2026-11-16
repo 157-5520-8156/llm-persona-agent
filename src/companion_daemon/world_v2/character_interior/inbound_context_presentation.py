@@ -249,6 +249,16 @@ _WIRE_SCAFFOLDING_DROP_KEYS: frozenset[str] = frozenset(
         "authority_world_revision",
         "descriptor_world_revision",
         "settled_world_revision",
+        "authority_event_ref",
+        "descriptor_event_ref",
+        "content_id",
+        "content_kind",
+        "content_ref",
+        "source_entity_id",
+        "epistemic_scope",
+        "delivery_state",
+        "sequence",
+        "speaker_ref",
         "world_planning",
         "reading_scope",
         "episode_navigation",
@@ -271,7 +281,9 @@ def _strip_wire_scaffolding_item(item: object) -> object:
     for key, val in item.items():
         if key in _WIRE_SCAFFOLDING_DROP_KEYS:
             continue
-        if key == "source_excerpts" and isinstance(val, list):
+        if key == "content" and isinstance(val, dict):
+            cleaned[key] = _strip_wire_scaffolding_item(val)
+        elif key == "source_excerpts" and isinstance(val, list):
             cleaned[key] = [
                 {
                     ek: ev
@@ -359,28 +371,61 @@ def _compact_world_consequence_item(
                         sub_copy["text"] = "（同近期日程记录）"
                     else:
                         seen_env_texts.add(env_txt)
+                        if (
+                            wc_copy.get("contract") == "world-consequence.3"
+                            or env_txt.startswith(("华东师大校园学期日常安排", "嘉兴家里书店经营季安排"))
+                        ):
+                            env_lines = [ln.strip() for ln in env_txt.splitlines() if ln.strip()]
+                            if len(env_lines) > 5:
+                                sub_copy["text"] = "\n".join(env_lines[:2] + env_lines[4:7])
             wc_copy[sub_key] = sub_copy
     if isinstance(content, dict) and "world_consequence" in content:
         out["content"] = {**content, "world_consequence": wc_copy}
     else:
         out["world_consequence"] = wc_copy
     return out
+def _is_redundant_schedule_placeholder(item: object) -> bool:
+    if not isinstance(item, dict):
+        return False
+    wc = (
+        item.get("content", {}).get("world_consequence")
+        if isinstance(item.get("content"), dict)
+        else item.get("world_consequence")
+    )
+    if not isinstance(wc, dict):
+        return False
+    env = wc.get("environment")
+    return isinstance(env, dict) and env.get("text") == "（同近期日程记录）"
 def _deduplicate_rolling_schedule_slices(mats: dict[str, object]) -> None:
     seen_env_texts: set[str] = set()
     for slice_key in ("recent_self_experiences", "week_diary", "world_planning"):
         raw_slice = mats.get(slice_key)
         if isinstance(raw_slice, list):
-            mats[slice_key] = [
+            compacted_list = [
                 _compact_world_consequence_item(it, seen_env_texts=seen_env_texts)
                 for it in raw_slice
             ]
+            if slice_key == "week_diary":
+                non_placeholder = [
+                    it for it in compacted_list if not _is_redundant_schedule_placeholder(it)
+                ]
+                compacted_list = non_placeholder if non_placeholder else compacted_list[:1]
+            mats[slice_key] = compacted_list
         elif isinstance(raw_slice, dict) and isinstance(raw_slice.get("items"), list):
+            compacted_items = [
+                _compact_world_consequence_item(it, seen_env_texts=seen_env_texts)
+                for it in raw_slice["items"]
+            ]
+            if slice_key == "week_diary":
+                non_placeholder_items = [
+                    it for it in compacted_items if not _is_redundant_schedule_placeholder(it)
+                ]
+                compacted_items = (
+                    non_placeholder_items if non_placeholder_items else compacted_items[:1]
+                )
             mats[slice_key] = {
                 **raw_slice,
-                "items": [
-                    _compact_world_consequence_item(it, seen_env_texts=seen_env_texts)
-                    for it in raw_slice["items"]
-                ],
+                "items": compacted_items,
             }
 def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]:
     result = dict(material)
@@ -482,20 +527,142 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
                 if slice_key in mats:
                     mats[slice_key] = _strip_wire_scaffolding_slice(mats[slice_key])
             _deduplicate_rolling_schedule_slices(mats)
+            affect_val = mats.get("affect")
+            if isinstance(affect_val, list):
+                mats["affect"] = [
+                    {
+                        **{
+                            ak: av
+                            for ak, av in aep.items()
+                            if ak
+                            not in {
+                                "decay_profile",
+                                "last_updated_at",
+                                "opened_at",
+                                "components",
+                            }
+                        },
+                        **(
+                            {
+                                "components": [
+                                    {
+                                        ck: cv
+                                        for ck, cv in comp.items()
+                                        if ck
+                                        not in {
+                                            "appraisal_refs",
+                                            "decay_anchor_at",
+                                            "decay_anchor_intensity_bp",
+                                            "decay_not_before",
+                                            "decay_profile",
+                                            "last_updated_at",
+                                        }
+                                    }
+                                    if isinstance(comp, dict)
+                                    else comp
+                                    for comp in aep["components"]
+                                ]
+                            }
+                            if isinstance(aep.get("components"), list)
+                            else {}
+                        ),
+                    }
+                    if isinstance(aep, dict)
+                    else aep
+                    for aep in affect_val
+                ]
+            sit_val = mats.get("situation")
+            if isinstance(sit_val, list):
+                mats["situation"] = [
+                    {
+                        sk: (
+                            [
+                                act
+                                for act in sv
+                                if not (isinstance(act, dict) and act.get("status") == "paused")
+                            ]
+                            if sk == "activity_slices" and isinstance(sv, list)
+                            else sv
+                        )
+                        for sk, sv in sitem.items()
+                        if not (isinstance(sv, dict) and sv.get("availability") == "unavailable")
+                        and sv != []
+                    }
+                    if isinstance(sitem, dict)
+                    else sitem
+                    for sitem in sit_val
+                ]
+            moms_val = mats.get("moments_i_can_share")
+            if isinstance(moms_val, dict) and isinstance(moms_val.get("items"), list):
+                kept_moms = [
+                    mit
+                    for mit in moms_val["items"]
+                    if not (
+                        isinstance(mit, dict)
+                        and mit.get("hold_reason") == "expired"
+                        and mit.get("photo_in_hand") is False
+                    )
+                ]
+                mats["moments_i_can_share"] = {
+                    **{k: v for k, v in moms_val.items() if k != "source_refs"},
+                    "items": kept_moms,
+                }
+            bio_val = mats.get("biographical_context")
+            if isinstance(bio_val, list):
+                mats["biographical_context"] = [
+                    {
+                        **{bk: bv for bk, bv in bitem.items() if bk != "reviewed_timeline_ref"},
+                        **(
+                            {
+                                "settled_biographical_coordinates": [
+                                    {
+                                        ck: cv
+                                        for ck, cv in coord.items()
+                                        if ck
+                                        not in {
+                                            "authority_kind",
+                                            "context_tags",
+                                            "replaces_context_tag_prefixes",
+                                            "settlement_event_ref",
+                                        }
+                                    }
+                                    if isinstance(coord, dict)
+                                    else coord
+                                    for coord in bitem["settled_biographical_coordinates"]
+                                ]
+                            }
+                            if isinstance(bitem.get("settled_biographical_coordinates"), list)
+                            else {}
+                        ),
+                    }
+                    if isinstance(bitem, dict)
+                    else bitem
+                    for bitem in bio_val
+                ]
+            has_live_win = bool(
+                isinstance(result.get("current_trigger_message"), dict)
+                and result["current_trigger_message"].get("live_chat_window")
+            )
             rd = mats.get("recent_dialogue")
             if isinstance(rd, dict):
                 rd_copy = dict(rd)
                 if isinstance(rd_copy.get("stable_turns"), list):
-                    rd_copy["stable_turns"] = [
+                    st_turns = [
                         _strip_wire_scaffolding_item(t) for t in rd_copy["stable_turns"]
                     ]
+                    if has_live_win and len(st_turns) > 10:
+                        st_turns = st_turns[-10:]
+                    rd_copy["stable_turns"] = st_turns
                 if isinstance(rd_copy.get("volatile_last_turn"), dict):
                     rd_copy["volatile_last_turn"] = _strip_wire_scaffolding_item(
                         rd_copy["volatile_last_turn"]
                     )
                 mats["recent_dialogue"] = rd_copy
             elif isinstance(rd, list):
-                mats["recent_dialogue"] = [_strip_wire_scaffolding_item(t) for t in rd]
+                rd_list = [_strip_wire_scaffolding_item(t) for t in rd]
+                if has_live_win and len(rd_list) > 10:
+                    rd_list = rd_list[-10:]
+                mats["recent_dialogue"] = rd_list
             snap_copy["materials"] = mats
         result["inner_life_snapshot"] = snap_copy
     return result
