@@ -18,8 +18,10 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, ValidationError, computed_field, field_validator, model_validator
 
+from .appearance_state import VisibleAppearanceAttribute
 from .chat_life_intent_contract import PlanResponseDraft
 from .schema_core import FrozenModel, PrivacyClass
+from .visible_physical_state import VisiblePhysicalCue
 from .world_consequence_contract import WorldConsequenceV2
 from .completed_activity_consequence import CompletedActivityConsequence
 from .active_attempt_consequence import ActiveAttemptConsequence
@@ -253,7 +255,7 @@ class LifeDevelopmentBiographicalCoordinateCapability(FrozenModel):
 
     coordinate_ref: str = Field(pattern=r"^biography:[a-z][a-z0-9._-]{0,63}$")
     context_tags: tuple[str, ...] = Field(min_length=1, max_length=16)
-    replaces_context_tag_prefixes: tuple[str, ...] = Field(min_length=1, max_length=8)
+    replaces_context_tag_prefixes: tuple[str, ...] = Field(default=(), max_length=8)
     privacy_class: PrivacyClass
     entity_revision: int = Field(ge=1)
     settlement_event_ref: str = Field(min_length=1)
@@ -615,6 +617,9 @@ class LifeDevelopmentVisualObjectDraft(FrozenModel):
     local_ref: str = Field(pattern=r"^local:object:[a-z0-9][a-z0-9._-]{0,63}$")
     kind: str = Field(min_length=1, max_length=128)
     description: str = Field(min_length=1, max_length=1_000)
+    visibility: PrivacyClass | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class LifeDevelopmentVisualEvidenceDraft(FrozenModel):
@@ -630,6 +635,12 @@ class LifeDevelopmentVisualEvidenceDraft(FrozenModel):
     location: LifeDevelopmentVisualLocationDraft | None = None
     environment: LifeDevelopmentVisualEnvironmentDraft | None = None
     objects: tuple[LifeDevelopmentVisualObjectDraft, ...] = Field(default=(), max_length=16)
+    appearance_attributes: tuple[VisibleAppearanceAttribute, ...] = Field(
+        default=(), max_length=12, exclude_if=lambda value: not value
+    )
+    visible_physical_cues: tuple[VisiblePhysicalCue, ...] = Field(
+        default=(), max_length=8, exclude_if=lambda value: not value
+    )
 
     @field_validator("claim_refs", mode="before")
     @classmethod
@@ -640,11 +651,23 @@ class LifeDevelopmentVisualEvidenceDraft(FrozenModel):
     def is_claim_closed_and_concrete(self) -> "LifeDevelopmentVisualEvidenceDraft":
         if self.claim_refs != tuple(sorted(set(self.claim_refs))):
             raise ValueError("life-development visual claim refs must be sorted and unique")
-        if not any((self.activity_description, self.location, self.environment, self.objects)):
+        if not any(
+            (
+                self.activity_description,
+                self.location,
+                self.environment,
+                self.objects,
+                self.appearance_attributes,
+                self.visible_physical_cues,
+            )
+        ):
             raise ValueError("life-development visual evidence cannot be empty")
         refs = tuple(item.local_ref for item in self.objects)
         if len(refs) != len(set(refs)):
             raise ValueError("life-development visual object refs must be unique")
+        cue_ids = tuple(item.cue_id for item in self.visible_physical_cues)
+        if len(cue_ids) != len(set(cue_ids)):
+            raise ValueError("life-development visible physical cue ids must be unique")
         return self
 
 
@@ -659,7 +682,7 @@ class ObjectiveBiographicalTransitionDraft(FrozenModel):
     coordinate_ref: str = Field(pattern=r"^biography:[a-z][a-z0-9._-]{0,63}$")
     summary: str = Field(min_length=1, max_length=12_000)
     context_tags: tuple[str, ...] = Field(min_length=1, max_length=16)
-    replaces_context_tag_prefixes: tuple[str, ...] = Field(min_length=1, max_length=8)
+    replaces_context_tag_prefixes: tuple[str, ...] = Field(default=(), max_length=8)
     privacy_class: PrivacyClass = "personal"
 
     @field_validator(
@@ -1607,9 +1630,27 @@ def parse_world_author_draft(
     try:
         validate_event_details(draft, manifest.event_detail_capability, logical_time=logical_time)
     except ValueError as exc:
-        raise LifeDevelopmentDraftError("event_details_invalid", str(exc), violations=(
-            {"path": "event_details", "type": "event_detail_scope", "message": str(exc)},
-        )) from exc
+        env_claim_ids = sorted(
+            c.claim_id for c in draft.claim_declarations if c.subject_scope == "world_environment"
+        )
+        raise LifeDevelopmentDraftError(
+            "event_details_invalid",
+            str(exc),
+            violations=(
+                {"path": "event_details", "type": "event_detail_scope", "message": str(exc)},
+            ),
+            failure_context={
+                "world_environment_claim_ids": env_claim_ids,
+                "invalid_event_detail_claim_refs": sorted(
+                    {
+                        ref
+                        for step in draft.event_details
+                        for ref in step.claim_refs
+                        if ref not in env_claim_ids
+                    }
+                ),
+            },
+        ) from exc
     completion = manifest.completed_activity_consequence
     if completion is not None:
         if draft.causal_authority != "world_contingency" or draft.timing.mode != "now":
@@ -1834,6 +1875,36 @@ def parse_world_author_draft(
         transition = outcome.objective_biographical_transition
         if transition is None:
             continue
+        existing = next(
+            (
+                item
+                for item in manifest.biographical_coordinates
+                if item.coordinate_ref == transition.coordinate_ref
+            ),
+            None,
+        )
+        if existing is not None and (
+            bool(existing.replaces_context_tag_prefixes)
+            != bool(transition.replaces_context_tag_prefixes)
+            or (
+                existing.replaces_context_tag_prefixes
+                and not (
+                    set(existing.replaces_context_tag_prefixes)
+                    & set(transition.replaces_context_tag_prefixes)
+                )
+            )
+        ):
+            raise LifeDevelopmentDraftError(
+                "stale_biographical_coordinate_identity",
+                f"coordinate_ref {existing.coordinate_ref!r} must keep its existing "
+                f"replacement namespace {existing.replaces_context_tag_prefixes!r}",
+                failure_context={
+                    "attempted_coordinate_ref": transition.coordinate_ref,
+                    "existing_replaces_context_tag_prefixes": list(
+                        existing.replaces_context_tag_prefixes
+                    ),
+                },
+            )
         overlapping = tuple(
             item
             for item in manifest.biographical_coordinates
@@ -1846,6 +1917,20 @@ def parse_world_author_draft(
                 "stale_biographical_coordinate_identity",
                 "an objective transition overlaps current state and must reuse "
                 f"one of these coordinate_ref values: {expected}",
+                failure_context={
+                    "attempted_coordinate_ref": transition.coordinate_ref,
+                    "expected_coordinate_refs": list(expected),
+                    "overlapping_coordinates": [
+                        {
+                            "coordinate_ref": item.coordinate_ref,
+                            "replaces_context_tag_prefixes": list(
+                                item.replaces_context_tag_prefixes
+                            ),
+                            "context_tags": list(item.context_tags),
+                        }
+                        for item in overlapping
+                    ],
+                },
             )
     return draft
 

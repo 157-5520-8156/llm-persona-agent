@@ -63,6 +63,16 @@ from .schemas import LedgerProjection, Observation, ProjectionCursor, WorldEvent
 
 
 _LOG = logging.getLogger(__name__)
+
+
+class InflightExpressionSuperseded(Exception):
+    """Raised when pre-commit expression generation is interrupted by newer ingress."""
+
+    def __init__(self, reason_ref: str | None = None) -> None:
+        self.reason_ref = reason_ref
+        super().__init__(reason_ref or "newer_inbound")
+
+
 _RETRYABLE_CONTEXT_PREPARATION_ERRORS = (
     ConnectionError,
     OSError,
@@ -144,6 +154,70 @@ class PinnedTurnCompiler:
         if recorded_cadence_mode not in {"off", "shadow", "on"}:
             raise ValueError("recorded cadence mode must be off, shadow, or on")
         self._recorded_cadence_mode = recorded_cadence_mode
+        self._inflight_expression_tasks: dict[str, set[asyncio.Task[DeliberationResult]]] = {}
+        self._superseded_inflight_tasks: dict[asyncio.Task[DeliberationResult], str] = {}
+
+    def interrupt_inflight_expression_generation(
+        self,
+        *,
+        reason_ref: str | None = None,
+        exclude_trigger_ref: str | None = None,
+    ) -> int:
+        """Cancel active pre-commit Deliberation generation for newer ingress.
+
+        Tasks unregister before ``_record()`` begins, so committed audits and
+        post-authorization dispatch are never interrupted.
+        """
+
+        cancelled = 0
+        for trigger_ref, tasks in list(self._inflight_expression_tasks.items()):
+            if exclude_trigger_ref is not None and trigger_ref == exclude_trigger_ref:
+                continue
+            for task in list(tasks):
+                if task.done():
+                    continue
+                self._superseded_inflight_tasks[task] = reason_ref or "newer_inbound"
+                if task.cancel():
+                    cancelled += 1
+        return cancelled
+
+    async def _deliberate_interruptibly(
+        self,
+        *,
+        trigger_ref: str,
+        capsule: object,
+        deliberate_kwargs: dict[str, object],
+    ) -> DeliberationResult:
+        deliberate_task = asyncio.create_task(
+            self._deliberation.deliberate(capsule, **deliberate_kwargs)
+        )
+        bucket = self._inflight_expression_tasks.setdefault(trigger_ref, set())
+        bucket.add(deliberate_task)
+        try:
+            return await deliberate_task
+        except asyncio.CancelledError as exc:
+            superseded_reason = self._superseded_inflight_tasks.pop(
+                deliberate_task, None
+            )
+            current_task = asyncio.current_task()
+            cancelling = (
+                current_task.cancelling()
+                if current_task is not None and hasattr(current_task, "cancelling")
+                else 0
+            )
+            if superseded_reason is not None and cancelling == 0:
+                _LOG.warning(
+                    "world v2 pre-commit expression generation interrupted trigger=%s reason=%s",
+                    trigger_ref,
+                    superseded_reason,
+                )
+                raise InflightExpressionSuperseded(superseded_reason) from exc
+            raise
+        finally:
+            bucket.discard(deliberate_task)
+            if not bucket:
+                self._inflight_expression_tasks.pop(trigger_ref, None)
+            self._superseded_inflight_tasks.pop(deliberate_task, None)
 
     def expression_episode_diagnostics(self) -> dict[str, object]:
         """Expose aggregate process-local episode evidence without text."""
@@ -679,7 +753,11 @@ class PinnedTurnCompiler:
 
         model_started = time.perf_counter()
         with chat_disclosure_ledger_scope(projection, world_id=self._ledger.world_id):
-            result = await self._deliberation.deliberate(capsule, **deliberate_kwargs)
+            result = await self._deliberate_interruptibly(
+                trigger_ref=observation_event.event_id,
+                capsule=capsule,
+                deliberate_kwargs=deliberate_kwargs,
+            )
         _LOG.warning(
             "pinned turn phases trace=%s phase=model_ms value=%.1f elapsed_since_start_ms=%.1f",
             observation.trace_id,
@@ -1359,6 +1437,16 @@ class PinnedTurnCompiler:
         sticker_refs = cls._coalesced_provider_refs(observation, "sticker_refs")
         reply_refs = cls._coalesced_provider_refs(observation, "reply_refs")
         quoted_reply_texts = cls._resolve_quoted_reply_texts(reply_refs, projection)
+        raw_bubbles = observation.coalescing_metadata.get("inbound_bubbles")
+        inbound_bubbles = (
+            tuple(
+                item
+                for item in raw_bubbles[:16]
+                if isinstance(item, str) and item
+            )
+            if isinstance(raw_bubbles, (list, tuple)) and len(raw_bubbles) >= 2
+            else ()
+        )
         if (
             observation.text is None
             and not observation.attachment_refs
@@ -1417,6 +1505,7 @@ class PinnedTurnCompiler:
             sticker_refs=sticker_refs,
             reply_refs=reply_refs,
             quoted_reply_texts=quoted_reply_texts,
+            inbound_bubbles=inbound_bubbles if len(inbound_bubbles) >= 2 else (),
             inbound_surfaces=inbound_surfaces,
             observed_at=(
                 observation.received_at

@@ -49,6 +49,32 @@ class MemoryConsolidationRunResult(FrozenModel):
     work_status: Literal["reviewed", "technical_failure"] | None = None
 
 
+UNDERSTANDING_INSTRUCTION = (
+    "understandings=[]表示没有新的长期理解，完全正常。只有值得留下的才记录，整批最多3条，不设任何方向的强制配额。"
+    "理解是你在回看记忆时沉淀下的第一人称长期体会与心智印象，可随真实感触自然落在不同切面（facet 由你命名，例如但不限于）："
+    "① private_self：自身近况与阶段心气（因家里、经济、学业或亲历小事养成的阶段习惯、自我要求与日常步调）；"
+    "② counterpart_portrait：眼中的他（从他的事实与往来里看出的性格脾气、说话与作息习惯、喜好雷区、反复提过的习惯说法与最近在忙的主线）；"
+    "③ prospective_concern：心头记挂的近况安排（他提过的近期重要日程、考试、答辩、出门或还没落定的后续事项，记着以便之后自然问一句进展）；"
+    "④ open_curiosity：对他还悬着的好奇（对他日常经历、想法或生活角落还没怎么听他展开过、心里有点好奇想找机会闲聊问问的事）；"
+    "⑤ relational_habit：两人之间的相处默契与互动惯性（你们俩平时怎么接茬、打趣、关心、闹别扭或守分寸；注意把「他（聊天对象）」与室友、同学等身边人的相处体会分开单立，不要混在同一个理解里或让身边人挤掉对方的印象）；"
+    "⑥ shared_callback：共同老梗与随口约定（两人聊出来的专属玩笑、外号糗事、共同经历回调或还没说完的话题约定）；"
+    "⑦ personal_taste：个人审美与观点偏好（从读过的书、刷到的内容或日常经历里沉淀下的个人好恶、口味偏好、槽点与真实态度）。"
+    "单次事件的具体金额、具体日期或编号已保存在底层记忆并由evidence_quotes绑定；修订旧的standing_understandings时直接整句重写为当前阶段的完整理解，不在旧句末尾机械续写，也不必在长期理解里背诵单次事件数字。"
+    "已有方面若已准确表达且无实质变化就不更新；同一方面的重复记录选merge；retain仅用于此前没有的新方面；已翻篇的具体事务选release放下。"
+    "summary用自然平实的纯中文日常第一人称大白话写你自己的真实体会，不夹杂英文单词，不写成空泛格言或客服分析报告。"
+    "不要通过另起名字重复旧观点，只有有意义的差异才分别留下。"
+    "可以把新经历与旧记忆连起来、加强或修正已有理解；选择revise更新同一方面，"
+    "merge只合并你认为同一方面的重复理解，不要把不同人和不同事情压成一条总心得。"
+    "retain建立独立理解，release搁下旧理解。facet由你命名，summary可以很短。"
+    "predecessor_tokens只选择要更新的u令牌。用evidence_quotes选实际支撑这次理解的m/k记忆，"
+    "并摘原文；无需重复source_tokens列表。引文必须逐字出现在对应reading正文中，可从同一来源摘多段。"
+    "理解与信心是你的，可犹豫、偏心、保留个人好恶或改变；不代表新增外部经历或强制当前情绪。"
+    "不需要重复已有原文，更不能新增来源里没有的人物、行动、对话和结果。"
+    "事实摘录的subject_ref和speaker_ref表示主体与说话者，不要把对方的‘我’当成你自己的经历。"
+    "不要把与身边人的经历混淆成与聊天对象的事。"
+)
+
+
 def review_due(candidate):
     if candidate.values.status != "active":
         return None
@@ -300,24 +326,7 @@ class MemoryConsolidationRuntime(MemoryReviewLease):
                                         for i, value in enumerate(job["understanding_readings"])],
                 related_memories=[{"token": f"k{i}", "reading": r}
                                   for i, r in enumerate(job["context_readings"])],
-                understanding_instruction=(
-                    "understandings=[]表示没有新的长期理解，完全正常。只有值得留下的才记录，最多3条。"
-                    "理解用于从你自己的真实生活处境（家里近况与经济压力、学业与勤工助学、社团与身边人关系、与对方的相处经历）提炼出这一阶段的行为习惯、自我要求与处事心气："
-                    "写清因为自己所处的具体生活处境，所以这一阶段做事养成了什么习惯、对自己有什么要求（例如因为家里变故或经济吃紧，所以最近做事都要注意什么、要自立不给家里添麻烦）。"
-                    "单次事件的具体金额、具体日期或编号已保存在底层记忆并由evidence_quotes绑定；修订旧的standing_understandings时直接整句重写为当前阶段的完整理解，不在旧句末尾机械续写，也不必在长期理解里背诵单次事件数字。"
-                    "已有方面若已准确表达了生活处境与阶段习惯且无实质变化就不更新；同一方面的重复记录选merge；retain仅用于此前没有的新方面；已翻篇的具体事务选release放下。"
-                    "summary用自然平实的纯中文日常第一人称大白话写你自己的生活处境与阶段要求，不夹杂英文单词，不写成空泛格言或工作台账。"
-                    "不要通过另起名字重复旧观点，只有有意义的差异才分别留下。"
-                    "可以把新经历与旧记忆连起来、加强或修正已有理解；选择revise更新同一方面，"
-                    "merge只合并你认为同一方面的重复理解，不要把不同人和不同事情压成一条总心得。"
-                    "retain建立独立理解，release搁下旧理解。facet由你命名，summary可以很短。"
-                    "predecessor_tokens只选择要更新的u令牌。用evidence_quotes选实际支撑这次理解的m/k记忆，"
-                    "并摘原文；无需重复source_tokens列表。引文必须逐字出现在对应reading正文中，可从同一来源摘多段。"
-                    "理解与信心是你的，可犹豫、负面或改变；不代表新增外部经历或强制当前情绪。"
-                    "不需要重复已有原文，更不能新增来源里没有的人物、行动、对话和结果。"
-                    "事实摘录的subject_ref和speaker_ref表示主体与说话者，不要把对方的‘我’当成你自己的经历。"
-                    "不要把与身边人的经历混淆成与聊天对象的事。"
-                ),
+                understanding_instruction=UNDERSTANDING_INSTRUCTION,
             )
         opportunity = _memory_opportunity(world_id=projection.world_id, actor_ref=self._actor_ref,
                                          purpose=PURPOSE, context=context, capability_payload=capability)

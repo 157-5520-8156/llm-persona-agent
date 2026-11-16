@@ -98,7 +98,18 @@ def _static_author_tools(contract_id: str, closing_offset_seconds: int | None = 
         ordinary_course_detail=contract_id in _COURSE_EVENT_CONTRACTS,
         unconditional_course_steps=contract_id == RELEASABLE_COURSE_EVENT_CONTRACT,
         event_detail_privacy_class=event_detail_privacy_class,
-        exact_now_timing=exact_now_timing)
+        exact_now_timing=exact_now_timing,
+        frozen_wire_tier=(
+            "pre_v5"
+            if contract_id in {
+                "world-consequence-author-tool.1",
+                "world-consequence-author-tool.2",
+                "world-consequence-author-tool.3",
+                "world-consequence-author-tool.4",
+            }
+            else "pre_v10"
+        ),
+    )
     if contract_id in {"world-consequence-author-tool.3", "world-consequence-author-tool.4", CONTRACT, EVENT_CONTRACT, REQUIRED_EVENT_CONTRACT}:
         _bind_nonempty_visual_environment(propose)
     if contract_id in {"world-consequence-author-tool.4", CONTRACT, EVENT_CONTRACT, REQUIRED_EVENT_CONTRACT}:

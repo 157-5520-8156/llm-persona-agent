@@ -210,13 +210,17 @@ def _derive(*, state, world_id, proposal_id, owner_actor_ref, current=True):
     value = WorldPlanResponsePayload.model_validate_json(change.payload.canonical_json)
     expected = _expected_target(state, value)
     origin = expected.authority_origin
-    head_ref = next(
-        (
-            x
-            for x in state.committed_world_event_refs
-            if origin and x.event_id == origin.accepted_event_ref
-        ),
-        None,
+    from .projection_lookup import lookup_first
+
+    head_ref = (
+        lookup_first(
+            state.committed_world_event_refs,
+            "event_id",
+            origin.accepted_event_ref,
+            build_immediately=True,
+        )
+        if origin is not None
+        else None
     )
     if head_ref is None:
         raise ValueError("Plan response lacks its committed accepted head")

@@ -626,14 +626,20 @@ def expand_atomic_slim_payload(
     return {"result_kind": "decision", **compiled}
 
 
-def _atomic_slim_tool_description(*, recall_allowed: bool) -> str:
+def _atomic_slim_tool_description(*, recall_allowed: bool, include_stance: bool = False) -> str:
+    stance_prefix = "my_state, my_stance, " if include_stance else ""
+    message_tail = (
+        "the messages you choose to send now (or an empty array for silence), photo (when media is available), "
+        if include_stance
+        else "the messages you choose to send now (or an empty array for silence), my_state, photo (when media is available), "
+    )
     return (
         "One character decision for this pinned turn. Call the required function once. "
         "Choose result_kind and put the complete chosen object in payload_json as one "
         "JSON string. "
-        "result_kind=decision carries your slim decision object: the messages you choose to "
-        "send now (or an empty array for silence), my_state, photo (when media is available), "
-        "and any optional fields the system prompt lists (such as meaning_of_this, world_claims, affect, wait, come_back). "
+        f"result_kind=decision carries your slim decision object: {stance_prefix}"
+        + message_tail
+        + "and any optional fields the system prompt lists (such as meaning_of_this, world_claims, affect, wait, come_back). "
         + (
             "result_kind=recall is available on this turn and carries exactly "
             "private_turn_state plus recall_request; choose it only when you want one "
@@ -686,9 +692,33 @@ def _provider_schema(model_type: object) -> dict[str, object]:
         if isinstance(node,dict):
             props=node.get("properties",{})
             if "life_intent" in props:
-                props.pop("plan_response",None)
+                props.pop("plan_response", None)
                 if "required" in node:
                     node["required"] = [k for k in node["required"] if k != "plan_response"]
+            if "execution_scope" in props and "intention" in props:
+                props.pop("location_ref", None)
+                if "required" in node:
+                    node["required"] = [k for k in node["required"] if k != "location_ref"]
+            if (
+                "hoped_response" in props
+                and "wait_seconds" in props
+                and "expires_after_seconds" in props
+            ):
+                if isinstance(props["wait_seconds"], dict):
+                    props["wait_seconds"]["minimum"] = 30
+                if isinstance(props["expires_after_seconds"], dict):
+                    props["expires_after_seconds"]["minimum"] = 60
+            elif (
+                "thought" in props
+                and "wait_seconds" in props
+                and "expires_after_seconds" in props
+            ):
+                if isinstance(props["wait_seconds"], dict):
+                    props["wait_seconds"]["minimum"] = 30
+                    props["wait_seconds"]["maximum"] = 86400
+                if isinstance(props["expires_after_seconds"], dict):
+                    props["expires_after_seconds"]["minimum"] = 60
+                    props["expires_after_seconds"]["maximum"] = 172800
             for item in node.values():
                 strip_new_field(item)
         elif isinstance(node, list):
@@ -1410,7 +1440,10 @@ class InboundToolContracts:
             tool_name += "_core"
         function: dict[str, object] = {
             "name": tool_name,
-            "description": _atomic_slim_tool_description(recall_allowed=recall_allowed),
+            "description": _atomic_slim_tool_description(
+                recall_allowed=recall_allowed,
+                include_stance=(version == "slim4"),
+            ),
             "parameters": parameters,
         }
         if self._native_slim_core:

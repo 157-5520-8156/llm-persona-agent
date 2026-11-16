@@ -19,6 +19,7 @@ from .interaction_fact_decision import (
     FACT_MEMBER_WITHDRAWAL_POLICY_REFS,
     FactMemberWithdrawalBinding,
     InteractionFactDecisionRecordedPayload,
+    is_allowed_observed_fact_subject,
     require_fact_member_withdrawal_decision,
 )
 from .schema_core import EvidenceRef
@@ -150,7 +151,10 @@ class FactCorrectionLifecycle:
             projection = self._ledger.project()
             if (
                 member_decision not in projection.interaction_fact_decisions
-                or observation.actor != before.values.subject_ref
+                or not is_allowed_observed_fact_subject(
+                    before.values.subject_ref,
+                    observation_actor=observation.actor,
+                )
             ):
                 raise ValueError("Fact member withdrawal requires its recorded same-user decision")
             require_fact_member_withdrawal_decision(
@@ -408,7 +412,7 @@ class FactCorrectionLifecycle:
                 assertion_binding=FactAssertionBinding(
                     source_kind="observed_message",
                     source_ref=observation.observation_id,
-                    asserted_subject_ref=observation.actor,
+                    asserted_subject_ref=before.values.subject_ref,
                     actor_ref=observation.actor,
                     channel=observation.channel,
                     payload_ref=observation.payload_ref,

@@ -20,7 +20,7 @@ from .memory_consolidation_contract import MemoryReviewBatch, validate_payload
 from .memory_consolidation_contract import source_texts
 from .memory_retrieval import MemoryRetrievalCompiler
 from .immutable_value_cache import immutable_value_cache
-from .projection_lookup import lookup_last
+from .projection_lookup import lookup_all, lookup_first, lookup_last
 from .proposal_audit_schemas import ModelResultRecordedPayload
 from .schemas import MemoryCandidateProjection, ProjectionCursor
 
@@ -33,17 +33,17 @@ def digest(value):
     return hashlib.sha256(canonical(value).encode()).hexdigest()
 
 
-@immutable_value_cache(maxsize=1024)
+@immutable_value_cache(maxsize=4096)
 def _parse_audit(raw):
     return ModelResultRecordedPayload.model_validate_json(raw)
 
 
-@immutable_value_cache(maxsize=4096)
+@immutable_value_cache(maxsize=8192)
 def _parse_candidate(raw):
     return MemoryCandidateProjection.model_validate_json(raw)
 
 
-@immutable_value_cache(maxsize=2048)
+@immutable_value_cache(maxsize=8192)
 def _verified_content_body(content_kind: str, content_payload_hash: str, text: str):
     if (content_kind != "capability_manifest_audit"
             or hashlib.sha256(text.encode()).hexdigest() != content_payload_hash):
@@ -56,7 +56,7 @@ def _event_model_result_raw(payload_json: str) -> str:
     return canonical(json.loads(payload_json).get("character_interior_model_result"))
 
 
-@immutable_value_cache(maxsize=1024)
+@immutable_value_cache(maxsize=4096)
 def _validated_batch_material(
     world_id: str,
     actor_ref: str,
@@ -194,6 +194,124 @@ class UnderstandingVersion:
                 "predecessor_refs": list(self.predecessor_refs)}
 
 
+_CHOICE_ONLY_BATCH = object()
+_FAILED_BATCH = object()
+
+
+def _memory_review_process_signature(trigger_processes) -> tuple[tuple[object, ...], ...]:
+    """Extract the review-process identity signature read by MemoryUnderstandingReader."""
+    return tuple(
+        (p.trigger_id, p.trigger_ref, p.source_evidence_ref, p.runtime_outcome_ref, p.attempt_ids)
+        for p in trigger_processes
+        if p.process_kind == "memory_consolidation_review"
+        and p.state == "terminal"
+        and (p.runtime_outcome_ref or "").startswith("memory-consolidation:reviewed:")
+    )
+
+
+def _proven_retrieval_event_ids(projection, selected_sources) -> tuple[str, ...]:
+    """Collect every committed world event id inspected while verifying selected sources."""
+    event_ids: set[str] = set()
+    for candidate in selected_sources.values():
+        for binding in candidate.values.source_bindings:
+            event_ids.add(binding.authority_event_ref)
+            if binding.source_kind == "experience":
+                exp = lookup_first(projection.experiences, "experience_id", binding.source_id)
+                if exp is not None:
+                    event_ids.add(exp.origin.accepted_event_ref)
+                    if exp.authority_contract_version == "experience.2" and exp.values.source_bindings:
+                        exp_b = exp.values.source_bindings[0]
+                        event_ids.add(exp_b.response_event_ref)
+                        event_ids.add(exp_b.settlement.authority_event_ref)
+                        occ = lookup_first(
+                            projection.world_occurrences, "occurrence_id", exp_b.settlement.occurrence_id
+                        )
+                        if occ is not None and occ.settlement_event_ref is not None:
+                            event_ids.add(occ.settlement_event_ref)
+                for descriptor in lookup_all(
+                    projection.life_content_descriptors, "source_entity_id", binding.source_id
+                ):
+                    event_ids.add(descriptor.descriptor_event_ref)
+            elif binding.source_kind == "prehistory":
+                row = lookup_first(projection.prehistory_records, "record.record_id", binding.source_id)
+                if row is not None:
+                    event_ids.add(row.accepted_event_ref)
+                    archive = lookup_first(
+                        projection.prehistory_archives, "manifest.archive_id", row.archive_id
+                    )
+                    if archive is not None:
+                        event_ids.add(archive.accepted_event_ref)
+    return tuple(sorted(event_ids))
+
+
+def _proven_understanding_matches(reader, projection, entry: dict[str, object], *, appended_gen: int) -> bool:
+    """Return True iff every input backing a verified snapshot is provably unchanged."""
+    if (
+        entry["actor_ref"] != reader.actor_ref
+        or projection.ledger_sequence < entry["max_receipt_seq"]
+        or projection.memory_candidates is not entry["memory_candidates"]
+    ):
+        return False
+    if entry["requires_same_appended_gen"] and appended_gen != entry["appended_gen"]:
+        return False
+    committed = projection.committed_world_event_refs
+    future_min_seq = entry["future_receipt_min_seq"]
+    if future_min_seq is not None and projection.ledger_sequence >= future_min_seq:
+        return False
+    if (
+        projection.trigger_processes is not entry["trigger_processes"]
+        and _memory_review_process_signature(projection.trigger_processes) != entry["review_sig"]
+    ):
+        return False
+    absent_refs = entry["absent_receipt_refs"]
+    if absent_refs:
+        located = reader.ledger.lookup_event_commits(absent_refs)
+        if any(
+            pair is not None and pair[1].ledger_sequence <= projection.ledger_sequence
+            for pair in located.values()
+        ):
+            return False
+    if committed is not entry["committed_refs"]:
+        for ref, expected_hash in entry["effect_hashes"]:
+            eff = lookup_last(committed, "event_id", ref)
+            actual_hash = eff.payload_hash if eff is not None else None
+            if actual_hash != expected_hash:
+                return False
+    if entry["has_selected_sources"]:
+        for attr in (
+            "memory_candidate_transitions",
+            "facts",
+            "fact_transitions",
+            "experiences",
+            "experience_transitions",
+            "threads",
+            "thread_transitions",
+            "life_content_descriptors",
+            "message_observations",
+            "prehistory_records",
+            "prehistory_archives",
+            "world_occurrences",
+        ):
+            if getattr(projection, attr) is not entry[attr]:
+                return False
+        if entry["has_fact_selected"] and projection.ledger_sequence < entry["ledger_sequence"]:
+            return False
+        if entry["has_fact_suppression"] and projection.ledger_sequence != entry["ledger_sequence"]:
+            return False
+        if committed is not entry["committed_refs"]:
+            from .life_content import LIFE_CONTENT_USER_CHANNEL_AUTHORITY_LIMITED
+
+            if (
+                tuple(lookup_all(committed, "event_type", LIFE_CONTENT_USER_CHANNEL_AUTHORITY_LIMITED))
+                != entry["limited_event_refs"]
+            ):
+                return False
+            for eid, expected_ref in entry["retrieval_event_snapshots"]:
+                if lookup_first(committed, "event_id", eid) != expected_ref:
+                    return False
+    return True
+
+
 @dataclass(frozen=True)
 class UnderstandingSnapshot:
     versions: tuple[UnderstandingVersion, ...]
@@ -216,6 +334,7 @@ class MemoryUnderstandingReader:
         self._read_lock = RLock()
         self._read_cache: OrderedDict[tuple[object, ...], UnderstandingSnapshot] = OrderedDict()
         self._batch_cache: OrderedDict[tuple[object, ...], object] = OrderedDict()
+        self._proven_snapshot_cache: OrderedDict[tuple[object, ...], dict[str, object]] = OrderedDict()
         self._retrieval_compiler = (
             MemoryRetrievalCompiler(ledger=self.ledger, life_content_store=self.store)
             if self.store is not None
@@ -371,14 +490,31 @@ class MemoryUnderstandingReader:
             raise ValueError("memory understanding content proof unavailable")
         return _verified_content_body(body.content_kind, body.content_payload_hash, body.text)
 
-    def _validated_batch(self, projection, process, event, receipt_commit, *, committed=None):
+    def _validated_batch(
+        self,
+        projection,
+        process,
+        event,
+        receipt_commit,
+        *,
+        committed=None,
+        prefetched_content=None,
+        out_effect_refs=None,
+    ):
         if event.world_id != projection.world_id or event.event_type != "TriggerProcessCompleted":
             raise ValueError("completion receipt changed world or type")
-        job_body = self.store.read_exact(content_ref=process.trigger_ref)
+        job_body = (
+            prefetched_content.get(process.trigger_ref)
+            if prefetched_content is not None
+            else self.store.read_exact(content_ref=process.trigger_ref)
+        )
         if job_body is None:
             raise ValueError("memory understanding content proof unavailable")
-        decision_body = self.store.read_exact(
-            content_ref="memory-review-decision:" + digest(process.trigger_id)
+        decision_ref = "memory-review-decision:" + digest(process.trigger_id)
+        decision_body = (
+            prefetched_content.get(decision_ref)
+            if prefetched_content is not None
+            else self.store.read_exact(content_ref=decision_ref)
         )
         material = _validated_batch_material(
             projection.world_id,
@@ -400,11 +536,25 @@ class MemoryUnderstandingReader:
         if material is None:
             return None  # Choice-only historical reviews authored no understanding.
         batch, candidates, previous, audit_raw, effect_refs = material
+        if out_effect_refs is not None:
+            out_effect_refs.extend(effect_refs)
         # A saved model decision or a forged completion marker is not
         # enough. Every retention choice must have its typed effect
         # committed before this receipt under the very same author.
+        located_effects = (
+            self.ledger.lookup_event_commits(effect_refs)
+            if len(effect_refs) > 1
+            and "lookup_event_commit" not in vars(self.ledger)
+            and "lookup_event_commits" not in vars(self.ledger)
+            and hasattr(self.ledger, "lookup_event_commits")
+            else None
+        )
         for effect_ref in effect_refs:
-            located_effect = self.ledger.lookup_event_commit(effect_ref)
+            located_effect = (
+                located_effects.get(effect_ref)
+                if located_effects is not None
+                else self.ledger.lookup_event_commit(effect_ref)
+            )
             effect = (
                 committed.get(effect_ref)
                 if isinstance(committed, dict)
@@ -440,7 +590,9 @@ class MemoryUnderstandingReader:
             type(self.ledger) is SQLiteWorldLedger
             and type(self.store) is SQLiteImmutableLifeContentStore
             and "lookup_event_commit" not in vars(self.ledger)
+            and "lookup_event_commits" not in vars(self.ledger)
             and "read_exact" not in vars(self.store)
+            and "read_exact_many" not in vars(self.store)
             and (active_snapshot is None or snapshot_generations is not None)
         )
         store_generations = (
@@ -465,12 +617,36 @@ class MemoryUnderstandingReader:
             if generation_before is not None
             else None
         )
+        proven_key = (
+            (projection.world_id, generation_before[0], generation_before[2])
+            if can_cache and generation_before is not None
+            else None
+        )
         if cache_key is not None:
             with self._read_lock:
                 cached = self._read_cache.get(cache_key)
                 if cached is not None:
                     self._read_cache.move_to_end(cache_key)
                     return cached
+        if proven_key is not None and generation_before is not None:
+            with self._read_lock:
+                proven_entry = self._proven_snapshot_cache.get(proven_key)
+                if proven_entry is not None:
+                    self._proven_snapshot_cache.move_to_end(proven_key)
+            if proven_entry is not None and _proven_understanding_matches(
+                self, projection, proven_entry, appended_gen=generation_before[1]
+            ):
+                proven_snapshot = proven_entry["snapshot"]
+                if (
+                    cache_key is not None
+                    and (self.ledger.verified_history_generation(), *self.store.read_generations()) == generation_before
+                ):
+                    with self._read_lock:
+                        self._read_cache[cache_key] = proven_snapshot
+                        self._read_cache.move_to_end(cache_key)
+                        while len(self._read_cache) > 16:
+                            self._read_cache.popitem(last=False)
+                return proven_snapshot
         processes = {p.trigger_id: p for p in projection.trigger_processes
                      if p.process_kind == "memory_consolidation_review" and p.state == "terminal"
                      and (p.runtime_outcome_ref or "").startswith("memory-consolidation:reviewed:")}
@@ -478,13 +654,77 @@ class MemoryUnderstandingReader:
         committed = projection.committed_world_event_refs
         # Read only memory-batch receipts, never every completed process in a
         # months-long ledger on each chat.
-        receipts = [located for p in processes.values() if p.attempt_ids
-                    for ref in ("event:memory-review:completed:" + digest([p.trigger_id, p.attempt_ids[-1]]),)
-                    for located in (self.ledger.lookup_event_commit(ref),) if located is not None
-                    and located[1].ledger_sequence <= projection.ledger_sequence]
+        receipt_refs = tuple(
+            "event:memory-review:completed:" + digest([p.trigger_id, p.attempt_ids[-1]])
+            for p in processes.values()
+            if p.attempt_ids
+        )
+        located_receipts = (
+            self.ledger.lookup_event_commits(receipt_refs)
+            if can_cache and receipt_refs
+            else None
+        )
+        receipts = []
+        absent_receipt_refs: list[str] = []
+        future_receipt_min_seq: int | None = None
+        max_receipt_seq = 0
+        for ref in receipt_refs:
+            located = (
+                located_receipts.get(ref)
+                if located_receipts is not None
+                else self.ledger.lookup_event_commit(ref)
+            )
+            if located is None:
+                absent_receipt_refs.append(ref)
+            elif located[1].ledger_sequence > projection.ledger_sequence:
+                seq = located[1].ledger_sequence
+                if future_receipt_min_seq is None or seq < future_receipt_min_seq:
+                    future_receipt_min_seq = seq
+            else:
+                receipts.append(located)
+                if located[1].ledger_sequence > max_receipt_seq:
+                    max_receipt_seq = located[1].ledger_sequence
+        sorted_receipts = sorted(receipts, key=lambda pair: pair[1].ledger_sequence)
+        # Pre-fetch uncached batch content proofs in one SQLite round-trip.
+        prefetched_content = None
+        if can_cache and generation_before is not None and sorted_receipts:
+            cold_content_refs: list[str] = []
+            with self._read_lock:
+                for event, receipt_commit in sorted_receipts:
+                    payload = event.payload()
+                    process = processes.get(payload.get("trigger_id"))
+                    if process is None:
+                        continue
+                    bkey = (
+                        projection.world_id,
+                        self.actor_ref,
+                        process.trigger_id,
+                        process.trigger_ref,
+                        process.source_evidence_ref,
+                        process.runtime_outcome_ref,
+                        event.event_id,
+                        event.payload_hash,
+                        receipt_commit.ledger_sequence,
+                        generation_before[0],
+                        generation_before[2],
+                    )
+                    cached_entry = self._batch_cache.get(bkey)
+                    if cached_entry is None or (
+                        cached_entry[2] is not None and cached_entry[2] != generation_before[1]
+                    ):
+                        cold_content_refs.append(process.trigger_ref)
+                        cold_content_refs.append("memory-review-decision:" + digest(process.trigger_id))
+            if cold_content_refs:
+                try:
+                    prefetched_content = self.store.read_exact_many(content_refs=cold_content_refs)
+                except ValueError:
+                    # Fall back to per-batch reads so a single corrupt row only fails its own batch.
+                    prefetched_content = None
+        proven_effect_hashes: list[tuple[str, str]] = []
+        has_batch_failure = False
         # Completion is a deliberation receipt, not a committed World event.
         # Its existence proves an authored private view only, never new facts.
-        for event, receipt_commit in sorted(receipts, key=lambda pair: pair[1].ledger_sequence):
+        for event, receipt_commit in sorted_receipts:
             payload = event.payload()
             process = processes.get(payload.get("trigger_id"))
             if process is None:
@@ -508,28 +748,83 @@ class MemoryUnderstandingReader:
                     else None
                 )
                 verified = None
+                batch_effect_hashes: tuple[tuple[str, str | None], ...] = ()
                 if batch_key is not None:
                     with self._read_lock:
                         cached_batch = self._batch_cache.get(batch_key)
                         if cached_batch is not None:
                             self._batch_cache.move_to_end(batch_key)
-                            cached_verified, effect_hashes = cached_batch
-                            if all(
-                                (eff := lookup_last(committed, "event_id", ref)) is not None
-                                and eff.payload_hash == expected_hash
-                                for ref, expected_hash in effect_hashes
+                            cached_verified, effect_hashes, required_appended_gen = cached_batch
+                            if required_appended_gen is None or (
+                                generation_before is not None and generation_before[1] == required_appended_gen
                             ):
-                                verified = cached_verified
+                                if cached_verified is _CHOICE_ONLY_BATCH:
+                                    verified = _CHOICE_ONLY_BATCH
+                                elif cached_verified is _FAILED_BATCH:
+                                    if all(
+                                        (
+                                            (eff := lookup_last(committed, "event_id", ref)) is not None
+                                            and eff.payload_hash == expected_hash
+                                        )
+                                        if expected_hash is not None
+                                        else lookup_last(committed, "event_id", ref) is None
+                                        for ref, expected_hash in effect_hashes
+                                    ):
+                                        verified = _FAILED_BATCH
+                                        batch_effect_hashes = effect_hashes
+                                elif all(
+                                    (eff := lookup_last(committed, "event_id", ref)) is not None
+                                    and eff.payload_hash == expected_hash
+                                    for ref, expected_hash in effect_hashes
+                                ):
+                                    verified = cached_verified
+                                    batch_effect_hashes = effect_hashes
                 if verified is None:
-                    verified = self._validated_batch(projection, process, event, receipt_commit, committed=committed)
+                    checked_effect_refs: list[str] = []
+                    try:
+                        verified = self._validated_batch(
+                            projection,
+                            process,
+                            event,
+                            receipt_commit,
+                            committed=committed,
+                            prefetched_content=prefetched_content,
+                            out_effect_refs=checked_effect_refs,
+                        )
+                    except (ValueError, KeyError, TypeError):
+                        if (
+                            batch_key is not None
+                            and generation_before is not None
+                            and (self.ledger.verified_history_generation(), *self.store.read_generations()) == generation_before
+                        ):
+                            failed_hashes = tuple(
+                                (
+                                    ref,
+                                    eff.payload_hash
+                                    if (eff := lookup_last(committed, "event_id", ref)) is not None
+                                    else None,
+                                )
+                                for ref in checked_effect_refs
+                            )
+                            if failed_hashes:
+                                proven_effect_hashes.extend(failed_hashes)
+                            with self._read_lock:
+                                self._batch_cache[batch_key] = (_FAILED_BATCH, failed_hashes, generation_before[1])
+                                self._batch_cache.move_to_end(batch_key)
+                                while len(self._batch_cache) > 8192:
+                                    self._batch_cache.popitem(last=False)
+                        raise
                     if (
                         batch_key is not None
                         and generation_before is not None
                         and (self.ledger.verified_history_generation(), *self.store.read_generations()) == generation_before
                     ):
                         if verified is None:
+                            verified = _CHOICE_ONLY_BATCH
+                            cache_value = _CHOICE_ONLY_BATCH
                             effect_hashes = ()
                         else:
+                            cache_value = verified
                             batch_obj, cand_map, _ = verified
                             effect_hashes = tuple(
                                 (
@@ -542,12 +837,17 @@ class MemoryUnderstandingReader:
                                     + digest([process.trigger_id, cand_map[choice.candidate_token].candidate_id]),
                                 )
                             )
+                            batch_effect_hashes = effect_hashes
                         with self._read_lock:
-                            self._batch_cache[batch_key] = (verified, effect_hashes)
+                            self._batch_cache[batch_key] = (cache_value, effect_hashes, None)
                             self._batch_cache.move_to_end(batch_key)
-                            while len(self._batch_cache) > 128:
+                            while len(self._batch_cache) > 8192:
                                 self._batch_cache.popitem(last=False)
-                if verified is None:
+                if verified is _FAILED_BATCH:
+                    if batch_effect_hashes:
+                        proven_effect_hashes.extend(batch_effect_hashes)
+                    raise ValueError("receipt_or_content_proof_failed")
+                if verified is None or verified is _CHOICE_ONLY_BATCH:
                     continue
                 batch, candidates, previous = verified
                 known = {v.version_ref for v in versions if v.version_ref not in retired}
@@ -575,7 +875,10 @@ class MemoryUnderstandingReader:
                 versions.extend(additions)
                 retired.update(replacements)
                 acknowledged.update(support_fingerprint(c) for t, c in candidates.items() if t.startswith("m"))
+                if batch_effect_hashes:
+                    proven_effect_hashes.extend(batch_effect_hashes)
             except (ValueError, KeyError, TypeError):
+                has_batch_failure = True
                 failures.append((event.event_id, "receipt_or_content_proof_failed"))
         current = {c.candidate_id: c for c in projection.memory_candidates}
         possible = []
@@ -616,11 +919,78 @@ class MemoryUnderstandingReader:
             and generation_before is not None
             and (self.ledger.verified_history_generation(), *self.store.read_generations()) == generation_before
         ):
+            proven_entry = None
+            if proven_key is not None:
+                from .life_content import LIFE_CONTENT_USER_CHANNEL_AUTHORITY_LIMITED
+
+                has_selected_sources = bool(selected_sources)
+                has_selected_suppression = any(
+                    cid not in readable_ids for cid in selected_sources
+                )
+                has_fact_selected = any(
+                    b.source_kind == "fact"
+                    for c in selected_sources.values()
+                    for b in c.values.source_bindings
+                )
+                has_fact_suppression = any(
+                    cid not in readable_ids
+                    and any(b.source_kind == "fact" for b in c.values.source_bindings)
+                    for cid, c in selected_sources.items()
+                )
+                proven_entry = {
+                    "snapshot": snapshot,
+                    "actor_ref": self.actor_ref,
+                    "ledger_sequence": projection.ledger_sequence,
+                    "appended_gen": generation_before[1],
+                    "requires_same_appended_gen": has_batch_failure or has_selected_suppression,
+                    "has_batch_failure": has_batch_failure,
+                    "max_receipt_seq": max_receipt_seq,
+                    "future_receipt_min_seq": future_receipt_min_seq,
+                    "absent_receipt_refs": tuple(absent_receipt_refs),
+                    "memory_candidates": projection.memory_candidates,
+                    "trigger_processes": projection.trigger_processes,
+                    "review_sig": _memory_review_process_signature(projection.trigger_processes),
+                    "committed_refs": committed,
+                    "effect_hashes": tuple(dict(proven_effect_hashes).items()),
+                    "has_selected_sources": has_selected_sources,
+                    "has_fact_selected": has_fact_selected,
+                    "has_fact_suppression": has_fact_suppression,
+                }
+                if has_selected_sources:
+                    for attr in (
+                        "memory_candidate_transitions",
+                        "facts",
+                        "fact_transitions",
+                        "experiences",
+                        "experience_transitions",
+                        "threads",
+                        "thread_transitions",
+                        "life_content_descriptors",
+                        "message_observations",
+                        "prehistory_records",
+                        "prehistory_archives",
+                        "world_occurrences",
+                    ):
+                        proven_entry[attr] = getattr(projection, attr)
+                    proven_entry["limited_event_refs"] = tuple(
+                        lookup_all(
+                            committed, "event_type", LIFE_CONTENT_USER_CHANNEL_AUTHORITY_LIMITED
+                        )
+                    )
+                    proven_entry["retrieval_event_snapshots"] = tuple(
+                        (eid, lookup_first(committed, "event_id", eid))
+                        for eid in _proven_retrieval_event_ids(projection, selected_sources)
+                    )
             with self._read_lock:
                 self._read_cache[cache_key] = snapshot
                 self._read_cache.move_to_end(cache_key)
                 while len(self._read_cache) > 16:
                     self._read_cache.popitem(last=False)
+                if proven_key is not None and proven_entry is not None:
+                    self._proven_snapshot_cache[proven_key] = proven_entry
+                    self._proven_snapshot_cache.move_to_end(proven_key)
+                    while len(self._proven_snapshot_cache) > 4:
+                        self._proven_snapshot_cache.popitem(last=False)
         return snapshot
 
     def context_candidates(self, projection, primary, snapshot, *, limit=8, exclude_ids=frozenset()):

@@ -39,6 +39,8 @@ def test_attention_is_stable_with_permuted_inputs_and_preserves_full_authority()
     assert packet["execution_authority"]["execution_bindings"] == []
     assert focus["coordinate"]["location_ref"] in {"park", "canteen"}
     assert focus["scope"] == "candidate_environment_only_not_presence_or_execution"
+    assert focus["ambient_coordinates"]["authority"] == "advisory_physical_atmosphere_only_not_presence_or_action"
+    assert 0 <= focus["ambient_coordinates"]["atmosphere_shift_bp"] < 10000
     value["timing_coordinates"]["location_capability_coordinates"].reverse()
     value["capability_manifest"]["location_capabilities"].reverse()
     assert environment_attention(value) == focus
@@ -65,3 +67,28 @@ def test_ordinary_opportunity_does_not_forbid_story_progression():
     assert '不是推进剧情' not in ORDINARY_SCENE_LANGUAGE
     assert 'not a request to continue a plot' not in INDEPENDENT_SCENE_GUIDANCE
     assert 'Choose' in INDEPENDENT_SCENE_GUIDANCE
+
+
+def test_independent_scene_context_surfaces_embodiment_and_continuity_without_adding_slices():
+    from companion_daemon.world_v2.world_environment_attention import independent_scene_context
+
+    bundle = {
+        'environment_attention': {'available': True},
+        'slices': {
+            'world_life': {'availability': 'available', 'active_window': {'opens_at': '2026-10-19T18:00:00+08:00'}},
+            'current_situation': {'available': True},
+            'relevant_facts': {'available': True},
+            'recent_experiences': {'items': [{'experience_id': 'exp:1', 'summary_text': '刚淋雨走回宿舍'}]},
+            'open_threads': {'items': [{'thread_id': 'thread:1', 'topic': '秋招投递'}]},
+        },
+        'character_embodiment_context': {
+            'appearance_state': {'source_event_ref': 'event:app:1', 'dress_mode': 'ordinary_casual', 'visible_attributes': [{'aspect': 'hair', 'description': '发梢还湿着'}]},
+            'visible_physical_state': {'source_event_ref': 'event:phys:1', 'positive_cues': [{'cue_id': 'wet_skin', 'intensity': 'light', 'visible_regions': ['face']}]},
+        },
+    }
+    visible = independent_scene_context(bundle)
+    assert set(visible['slices']) == {'world_life'}
+    assert 'current_situation' not in visible['slices']
+    assert visible['recent_experience_continuity'] == bundle['slices']['recent_experiences']
+    assert visible['open_thread_continuity'] == bundle['slices']['open_threads']
+    assert visible['character_embodiment_context'] == bundle['character_embodiment_context']

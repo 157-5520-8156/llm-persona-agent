@@ -17,6 +17,7 @@ from .life_content_events import (
     LIFE_CONTENT_USER_CHANNEL_AUTHORITY_LIMITED,
     LifeContentUserChannelAuthorityLimitedPayload,
 )
+from .projection_lookup import lookup_all, lookup_last
 from .schema_core import FrozenModel, PrivacyClass
 from .schemas import ExperienceProjection, LedgerProjection, ProjectionCursor
 
@@ -29,9 +30,11 @@ def collect_user_channel_limited_content_refs(*, ledger, projection) -> frozense
     """Read compensating limit events from the ledger, never from prose."""
 
     refs: set[str] = set()
-    for item in projection.committed_world_event_refs:
-        if item.event_type != LIFE_CONTENT_USER_CHANNEL_AUTHORITY_LIMITED:
-            continue
+    for item in lookup_all(
+        projection.committed_world_event_refs,
+        "event_type",
+        LIFE_CONTENT_USER_CHANNEL_AUTHORITY_LIMITED,
+    ):
         located = ledger.lookup_event_commit(item.event_id)
         if located is None:
             raise ValueError("user-channel authority limit event is missing from the ledger")
@@ -240,35 +243,39 @@ class LifeContentCompiler:
         budget: LifeContentBudget | None = LifeContentBudget(),
         projection: LedgerProjection,
         user_channel_limited_content_refs: frozenset[str] = frozenset(),
+        include_suppressions: bool = True,
     ) -> LifeContentResult:
         return memoized_context_read(
             store=self._store, projection=projection, kind="life_content_view", owners=(self,),
             parameters=(cursor.world_revision, cursor.deliberation_revision, cursor.ledger_sequence,
                         actor_ref, viewer_privacy_ceiling,
                         None if budget is None else (budget.max_item_characters, budget.max_total_characters),
-                        user_channel_limited_content_refs),
+                        user_channel_limited_content_refs, include_suppressions),
             compute=lambda: self._compile(
                 cursor=cursor, actor_ref=actor_ref, viewer_privacy_ceiling=viewer_privacy_ceiling,
                 budget=budget, projection=projection,
                 user_channel_limited_content_refs=user_channel_limited_content_refs,
+                include_suppressions=include_suppressions,
             ),
         )
 
     def _compile(self, *, cursor, actor_ref, viewer_privacy_ceiling, budget, projection,
-                 user_channel_limited_content_refs):
+                 user_channel_limited_content_refs, include_suppressions=True):
         rows = memoized_context_read(
             store=self._store, projection=projection, kind="life_content_materials", owners=(self,),
             parameters=(cursor.world_revision, cursor.deliberation_revision, cursor.ledger_sequence,
-                        actor_ref, viewer_privacy_ceiling, user_channel_limited_content_refs),
+                        actor_ref, viewer_privacy_ceiling, user_channel_limited_content_refs,
+                        include_suppressions),
             compute=lambda: self._collect_materials(
                 cursor=cursor, actor_ref=actor_ref, viewer_privacy_ceiling=viewer_privacy_ceiling,
                 projection=projection, user_channel_limited_content_refs=user_channel_limited_content_refs,
+                include_suppressions=include_suppressions,
             ),
         )
         return self._present_materials(rows, budget)
 
     def _collect_materials(self, *, cursor, actor_ref, viewer_privacy_ceiling, projection,
-                           user_channel_limited_content_refs):
+                           user_channel_limited_content_refs, include_suppressions=True):
         # None is for local recall-corpus construction only. Presentation
         # truncation must not delete older source documents before retrieval.
         # All source, participant, privacy and hash checks below still apply.
@@ -279,7 +286,7 @@ class LifeContentCompiler:
             or projection.ledger_sequence != cursor.ledger_sequence
         ):
             raise ValueError("life content projection does not match its pinned cursor")
-        committed = {item.event_id: item for item in projection.committed_world_event_refs}
+        committed_refs = projection.committed_world_event_refs
         owned_plans = {
             item.plan_id
             for item in projection.plans
@@ -291,11 +298,15 @@ class LifeContentCompiler:
             for item in projection.experiences
             if isinstance(item, ExperienceProjection)
         }
-        described_experience_ids = {
-            item.source_entity_id
-            for item in projection.life_content_descriptors
-            if item.source_kind == "experience"
-        }
+        described_experience_ids = (
+            {
+                item.source_entity_id
+                for item in projection.life_content_descriptors
+                if item.source_kind == "experience"
+            }
+            if include_suppressions
+            else set()
+        )
         candidate_rows: list[
             tuple[
                 int,
@@ -305,8 +316,26 @@ class LifeContentCompiler:
             ]
         ] = []
         for descriptor in projection.life_content_descriptors:
-            source = committed.get(descriptor.source_event_ref)
-            descriptor_event = committed.get(descriptor.descriptor_event_ref)
+            if not include_suppressions:
+                if descriptor.source_kind == "occurrence_settlement":
+                    occ = occurrences.get(descriptor.source_entity_id)
+                    if occ is None or not (
+                        actor_ref in occ.participant_refs
+                        or any(
+                            ref.removeprefix("plan:") in owned_plans
+                            for ref in occ.precondition_refs
+                            if ref.startswith("plan:")
+                        )
+                    ):
+                        continue
+                else:
+                    exp = experiences.get(descriptor.source_entity_id)
+                    if exp is None or actor_ref not in exp.values.participant_refs:
+                        continue
+            source = lookup_last(committed_refs, "event_id", descriptor.source_event_ref)
+            descriptor_event = lookup_last(
+                committed_refs, "event_id", descriptor.descriptor_event_ref
+            )
             if (
                 source is None
                 or descriptor_event is None
@@ -529,30 +558,31 @@ class LifeContentCompiler:
             else:
                 compiled_item = excerpt
             candidate_rows.append((rank, descriptor.content_id, compiled_item, None))
-        for experience in experiences.values():
-            if (
-                actor_ref not in experience.values.participant_refs
-                or experience.experience_id in described_experience_ids
-            ):
-                continue
-            reason = (
-                "privacy_ceiling"
-                if experience.values.privacy_class == "withhold"
-                or _PRIVACY_RANK[experience.values.privacy_class]
-                > _PRIVACY_RANK[viewer_privacy_ceiling]
-                else "descriptor_missing"
-            )
-            candidate_rows.append(
-                (
-                    int(experience.values.occurred_to.timestamp()),
-                    f"descriptor-missing:{experience.experience_id}",
-                    None,
-                    LifeContentSuppression(
-                        source_entity_id=experience.experience_id,
-                        reason=reason,
-                    ),
+        if include_suppressions:
+            for experience in experiences.values():
+                if (
+                    actor_ref not in experience.values.participant_refs
+                    or experience.experience_id in described_experience_ids
+                ):
+                    continue
+                reason = (
+                    "privacy_ceiling"
+                    if experience.values.privacy_class == "withhold"
+                    or _PRIVACY_RANK[experience.values.privacy_class]
+                    > _PRIVACY_RANK[viewer_privacy_ceiling]
+                    else "descriptor_missing"
                 )
-            )
+                candidate_rows.append(
+                    (
+                        int(experience.values.occurred_to.timestamp()),
+                        f"descriptor-missing:{experience.experience_id}",
+                        None,
+                        LifeContentSuppression(
+                            source_entity_id=experience.experience_id,
+                            reason=reason,
+                        ),
+                    )
+                )
         return tuple(candidate_rows)
 
     @staticmethod

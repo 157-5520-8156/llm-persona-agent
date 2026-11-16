@@ -87,3 +87,42 @@ def test_cached_identity_still_runs_exact_quote_verification(monkeypatch):
     monkeypatch.setattr(module, "_lookup_exact_value", lambda source, value_hash: "wrong value")
     with pytest.raises(ValueError, match="exact accepted Fact value"):
         resolve_observation_fact_value(binding=_binding("right value"), source_excerpt="right value wrong value")
+
+
+def test_resolves_plain_and_compressed_observation_summary_bindings_and_rejects_tampering():
+    from companion_daemon.world_v2.fact_observation_value import (
+        OBSERVATION_SUMMARY_ZLIB_PREFIX,
+        FactObservationValueBinding,
+        encode_observation_summary_value_ref,
+    )
+
+    short_summary = "和林晚在徐家汇吃日料"
+    short_ref = encode_observation_summary_value_ref(short_summary)
+    short_hash = hashlib.sha256(short_summary.encode("utf-8")).hexdigest()
+    short_binding = FactObservationValueBinding(value_ref=short_ref, value_hash=short_hash)
+    assert (
+        resolve_observation_fact_value(
+            binding=short_binding,
+            source_excerpt="昨晚和室友林晚去了徐家汇那家日料店。",
+        )
+        == short_summary
+    )
+
+    long_summary = "长期安排：" + "周六上午在体育馆备战设计竞赛与代码重构" * 8
+    assert len(long_summary) <= 256
+    assert len(long_summary.encode("utf-8")) > 400
+    long_ref = encode_observation_summary_value_ref(long_summary)
+    assert long_ref.startswith(OBSERVATION_SUMMARY_ZLIB_PREFIX)
+    assert len(long_ref) <= 512
+    long_hash = hashlib.sha256(long_summary.encode("utf-8")).hexdigest()
+    long_binding = FactObservationValueBinding(value_ref=long_ref, value_hash=long_hash)
+    assert (
+        resolve_observation_fact_value(
+            binding=long_binding,
+            source_excerpt="周末都在体育馆准备比赛。",
+        )
+        == long_summary
+    )
+
+    with pytest.raises(ValueError, match="does not match"):
+        FactObservationValueBinding(value_ref=short_ref, value_hash="0" * 64)

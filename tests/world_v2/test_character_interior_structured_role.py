@@ -5556,3 +5556,248 @@ async def test_host_repairs_an_unescaped_inner_quote_instead_of_rejecting_the_tu
         text, request=request, contract=role._resolve_contract(request),
     )
     assert result.summary == '她说"算了"，就没再想'
+
+
+@pytest.mark.asyncio
+async def test_private_impression_selected_token_not_offered_includes_invalid_and_offered_detail() -> None:
+    strict = StructuredCharacterRoleFaculty(
+        model=_RequiredToolQueueModel(),
+        model_id="pi-token-detail",
+        host_clerical_binding=False,
+    )
+    manifest = _tokenized_private_impression_manifest()
+    request = await _request(
+        phase="experience",
+        purpose="private_impression_reflection",
+        capability_manifest=manifest,
+    )
+    raw = json.loads(_private_impression_result(status="transition"))
+    raw["proposals"][0]["source_refs"] = ["s9"]
+    with pytest.raises(StructuredRoleResultError) as rejected:
+        strict._parse_and_validate(
+            json.dumps(raw, ensure_ascii=False),
+            request=request,
+            contract=strict._resolve_contract(request),
+        )
+    assert rejected.value.code == "selected_token_not_offered"
+    assert "s9" in rejected.value.detail
+    assert "offered=" in rejected.value.detail
+
+
+@pytest.mark.asyncio
+async def test_external_attention_compiles_strict_tool_contract_for_required_tool_models() -> None:
+    model = _RequiredToolQueueModel(
+        _result(
+            status="decision",
+            decision={
+                "source_refs": ["source:private_self"],
+                "payload": {
+                    "selections": [
+                        {
+                            "candidate_ref": "candidate:1",
+                            "exact_signal_revision_refs": ["signal-revision:1"],
+                            "selected_channel_ref": "channel:public-feed",
+                            "subjective_summary": "刷到一条公开动态，心里留了个印象。",
+                            "epistemic_notes": "",
+                            "attended_context_refs": [],
+                            "privacy_class": "public",
+                        }
+                    ]
+                },
+            },
+        )
+    )
+    role = StructuredCharacterRoleFaculty(
+        model=model,
+        model_id="glm-5.3-flash",
+    )
+    manifest = _external_manifest(deployment_mode="live")
+    request = await _request(
+        purpose="external_perception_attention",
+        capability_manifest=manifest,
+    )
+
+    result = await role.consider(request)
+
+    assert result["decision"]["payload"]["selections"][0]["privacy_class"] == "public"
+    assert len(model.tool_calls) == 1
+    tools, tool_choice = model.tool_calls[0]
+    assert tool_choice["type"] == "function"
+    assert tool_choice["function"]["name"] == "character_role_external_perception_attention_v1"
+    decision_schema = tools[0]["function"]["parameters"]["anyOf"][0]["properties"]["decision"]
+    payload_schema = decision_schema["properties"]["payload"]
+    assert "selection_count" not in payload_schema["properties"]
+    selection_props = payload_schema["properties"]["selections"]["items"]["properties"]
+    assert set(selection_props["candidate_ref"]["enum"]) == {"candidate:1", "candidate:2"}
+    assert set(selection_props["exact_signal_revision_refs"]["items"]["enum"]) == {
+        "signal-revision:1",
+        "signal-revision:2",
+    }
+    assert set(selection_props["selected_channel_ref"]["enum"]) == {"channel:public-feed"}
+    assert set(selection_props["privacy_class"]["enum"]) == {
+        "public",
+        "shareable",
+        "personal",
+        "private",
+        "withhold",
+    }
+    user_envelope = json.loads(model.calls[0][0][-1]["content"])
+    contract_view = user_envelope["purpose_contract"]
+    assert "selection_count" not in contract_view["payload_schema"]
+    assert contract_view["payload_rules"]["selection_count"] == "zero_or_many"
+
+
+def test_world_stimulus_life_response_draft_coerces_null_tuples_and_lists() -> None:
+    from companion_daemon.world_v2.character_interior.structured_role import (
+        _WorldStimulusLifeResponseDraft,
+    )
+
+    with_nulls = _WorldStimulusLifeResponseDraft.model_validate(
+        {
+            "source_event_ref": "source:world-occurrence",
+            "response_text": None,
+            "appearance_attributes": None,
+            "visible_physical_cues": None,
+        }
+    )
+    assert with_nulls.response_text is None
+    assert with_nulls.appearance_attributes == ()
+    assert with_nulls.visible_physical_cues == ()
+
+    with_cues = _WorldStimulusLifeResponseDraft.model_validate(
+        {
+            "source_event_ref": "source:world-occurrence",
+            "response_text": "耳尖还有一点发烫。",
+            "appearance_attributes": [{"aspect": "hair", "description": "头发微乱"}],
+            "visible_physical_cues": [
+                {
+                    "cue_id": "flush",
+                    "intensity": "light",
+                    "visible_regions": ["face", "neck"],
+                }
+            ],
+        }
+    )
+    assert len(with_cues.appearance_attributes) == 1
+    assert with_cues.appearance_attributes[0].aspect == "hair"
+    assert len(with_cues.visible_physical_cues) == 1
+    assert with_cues.visible_physical_cues[0].visible_regions == ("face", "neck")
+
+
+@pytest.mark.asyncio
+async def test_host_clerical_binding_repairs_nested_stringified_json_and_strips_prose_aliases() -> None:
+    from companion_daemon.world_v2.character_interior.structured_role import (
+        _coerce_nested_stringified_dicts,
+        _strip_prose_alias_tokens,
+    )
+    from companion_daemon.world_v2.reference_wire import expand_reference_values, prepare_reference_view
+
+    # 1. Nested stringified dict with missing trailing '}' repairs only when allow_repair=True.
+    truncated_proposal = (
+        '{"proposal_type":"world_stimulus_appraisal_result",'
+        '"decision":"no_change","brief_rationale":"安静看着。"'
+    )
+    wire = {"proposals": [truncated_proposal]}
+    unrepaired = _coerce_nested_stringified_dicts(wire, allow_repair=False)
+    assert isinstance(unrepaired["proposals"][0], str)
+    repaired = _coerce_nested_stringified_dicts(wire, allow_repair=True)
+    assert isinstance(repaired["proposals"][0], dict)
+    assert repaired["proposals"][0]["decision"] == "no_change"
+
+    # 2. Accidental @r: alias tokens are stripped in prose fields, while reference slots fail closed.
+    source_refs = [f"source:item-{i}:{'a' * 64}" for i in range(20)]
+    _, bindings = prepare_reference_view({"source_refs": source_refs})
+    prefix = bindings["prefix"]
+    bad_alias = prefix + "deadbeef"
+    cleaned = _strip_prose_alias_tokens(
+        {
+            "summary": f"她心里想起了 {bad_alias} 的事情。",
+            "attended_source_refs": [source_refs[0]],
+        },
+        reference_dictionary=bindings,
+    )
+    assert prefix not in cleaned["summary"]
+    assert expand_reference_values(cleaned, bindings) == cleaned
+
+    # Reference slot containing an unresolved alias still fails closed after prose cleaning.
+    still_bad_ref = _strip_prose_alias_tokens(
+        {
+            "summary": "正常叙述。",
+            "attended_source_refs": [bad_alias],
+        },
+        reference_dictionary=bindings,
+    )
+    with pytest.raises(ValueError, match="unresolved"):
+        expand_reference_values(still_bad_ref, bindings)
+
+
+@pytest.mark.asyncio
+async def test_external_attention_normalizes_exact_signal_revisions_key() -> None:
+    model = _RequiredToolQueueModel(
+        _result(
+            status="decision",
+            decision={
+                "source_refs": ["source:private_self"],
+                "payload": {
+                    "selections": [
+                        {
+                            "candidate_ref": "candidate:1",
+                            "exact_signal_revisions": ["signal-revision:1"],
+                            "selected_channel_ref": "channel:public-feed",
+                            "subjective_summary": "刷到了一条感兴趣的消息。",
+                            "epistemic_notes": "",
+                            "attended_context_refs": [],
+                            "privacy_class": "public",
+                        }
+                    ]
+                },
+            },
+        )
+    )
+    role = StructuredCharacterRoleFaculty(
+        model=model,
+        model_id="deepseek-chat",
+        host_clerical_binding=True,
+    )
+    manifest = _external_manifest(deployment_mode="live")
+    request = await _request(
+        purpose="external_perception_attention",
+        capability_manifest=manifest,
+    )
+
+    result = await role.consider(request)
+    selection = result["decision"]["payload"]["selections"][0]
+    assert "exact_signal_revisions" not in selection
+    assert selection["exact_signal_revision_refs"] == ["signal-revision:1"]
+
+
+@pytest.mark.asyncio
+async def test_proactive_instruction_and_life_choice_include_recall_and_micro_dilemma_affordances() -> None:
+    model = _RequiredToolQueueModel(_result(status="decision", decision={"source_refs": ["source:private_self"], "payload": {"timing_choice": "silent", "cadence": "conversational", "beats": [], "stance": "private", "brief_rationale": "r", "impulse_summary": "s", "confidence": 5000, "world_claims": []}}))
+    role = StructuredCharacterRoleFaculty(
+        model=model,
+        model_id="deepseek-chat",
+        host_clerical_binding=True,
+        character_disposition={"identity": "zhizhi"},
+    )
+    proactive_req = await _request(
+        purpose="proactive_contact",
+        capability_manifest=_proactive_manifest(),
+    )
+    proactive_messages, _proactive_tool, _proactive_bindings = role._prepare_request(
+        proactive_req,
+        contract=role._resolve_contract(proactive_req),
+    )
+    payload_proactive = json.loads(proactive_messages[1]["content"])
+    assert "[CQ:recall,id=" in str(payload_proactive.get("purpose_instruction", ""))
+
+    life_req = await _request(
+        purpose="life_development_choice",
+        capability_manifest=_life_development_manifest(),
+    )
+    life_messages, _life_tool, _life_bindings = role._prepare_request(
+        life_req,
+        contract=role._resolve_contract(life_req),
+    )
+    payload_life = json.loads(life_messages[1]["content"])
+    assert "还没完全想通的生活小纠结" in str(payload_life.get("living_choice_scope", ""))

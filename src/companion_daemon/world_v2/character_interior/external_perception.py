@@ -280,6 +280,7 @@ def _live_model_result(
         deliberation_result_id=f"deliberation:{sha256(canonical_json(identity))}",
         proposal_hash=proposal_hash,
         model_call_id=lineage.model_call_id,
+        parent_model_call_id=lineage.parent_model_call_id,
         attempt_id=request.attention_attempt_id,
         capsule_id=request.window.candidate_set_hash,
         trigger_ref=request.attention_attempt_id,

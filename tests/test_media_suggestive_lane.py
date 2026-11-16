@@ -183,6 +183,33 @@ def _basis() -> PrivateExpressionBasis:
     )
 
 
+def test_suggestive_authorization_accepts_installed_p3_stages_including_close_friend_and_ambiguous() -> None:
+    from companion_daemon.media_suggestive_lane import FrozenSuggestiveMediaAuthorization
+
+    for stage in ("close_friend", "ambiguous", "lover"):
+        auth = SuggestiveMediaAuthorization(
+            authorization_id=f"auth-{stage}",
+            recipient_ref="user-1",
+            relationship_stage=stage,
+            grounding_kind="recipient_display",
+            evidence_refs=("/relationship_media_context/declared_display",),
+            allowed_mechanisms=("playful_tease",),
+        )
+        frozen = auth.freeze(_snapshot())
+        assert frozen.relationship_stage == stage
+        assert FrozenSuggestiveMediaAuthorization.from_payload(frozen.to_payload()) == frozen
+
+    invalid = SuggestiveMediaAuthorization(
+        authorization_id="auth-invalid",
+        recipient_ref="user-1",
+        relationship_stage="unknown_stage",
+        grounding_kind="recipient_display",
+        evidence_refs=("/relationship_media_context/declared_display",),
+        allowed_mechanisms=("playful_tease",),
+    )
+    assert invalid.validate(_snapshot()) == "suggestive_authorization_relationship_conflict"
+
+
 def test_suggestive_contract_is_evidence_bound_and_tamper_evident() -> None:
     authorization = _authorization()
     frozen = authorization.freeze(_snapshot())
@@ -824,3 +851,141 @@ async def test_first_person_private_prompt_author_keeps_character_authorship_in_
     ).render(planned.plan)
     assert isinstance(rendered, RenderedMedia)
     assert rendered.prompt == authored
+
+
+@pytest.mark.asyncio
+async def test_explicit_private_removes_clothes_forcing_while_suggestive_private_preserves_coverage(
+    monkeypatch,
+) -> None:
+    import json
+    from pathlib import Path
+
+    from companion_daemon.event_media import compile_media_prompt
+    from companion_daemon.media_embodiment import (
+        EmbodiedPresentation,
+        VisiblePhysicalCue,
+        embodiment_prompt_block,
+    )
+
+    monkeypatch.setenv("COMPANION_EVENT_MEDIA_ENABLED", "1")
+    monkeypatch.setenv("COMPANION_EVENT_MEDIA_V5_ENABLED", "1")
+
+    embodied = EmbodiedPresentation.create(
+        physical_salience="high",
+        sensual_charge="explicit",
+        coverage_mode="private_apparel",
+        body_strategy_id="torso_upper_chest",
+        physical_cues=(
+            VisiblePhysicalCue(
+                cue_id="perspiration",
+                intensity="moderate",
+                source="life_ecology",
+                logical_at="t1",
+                source_event_id="evt-explicit",
+                regions=("neck",),
+                evidence_refs=("/character/visible_physical_state/cues/0",),
+            ),
+        ),
+        holistic_cue="bare torso while keeping key areas covered",
+        framing_cue="upper torso while opaque clothing or covering remains securely in place",
+        action_cue="resting close by; every key area remains covered",
+        sensory_cues=("flushed skin",),
+        allowed_regions=("face", "neck", "collarbone", "torso", "chest"),
+        forbidden_cues=(),
+        relationship_stage_basis="lover",
+        sensual_charge_ceiling="explicit",
+        wardrobe_evidence_refs=("/character/appearance_state/outfit",),
+    )
+    suggestive_block = embodiment_prompt_block(embodied, explicit_adult=False)
+    explicit_block = embodiment_prompt_block(embodied, explicit_adult=True)
+    assert "while keeping key areas covered" in suggestive_block
+    assert "while keeping key areas covered" not in explicit_block
+    assert "while opaque clothing or covering remains securely in place" not in explicit_block
+    assert "every key area remains covered" not in explicit_block
+    assert "bare breasts" in explicit_block.lower() or "intimate anatomy" in explicit_block.lower()
+
+    class _ExplicitLaneModel(_HighLaneModel):
+        async def complete(self, messages, **kwargs):
+            payload = json.loads(await super().complete(messages, **kwargs))
+            payload["media_lane"] = "explicit_private"
+            payload["attraction_expression"] = "explicit_adult"
+            return json.dumps(payload, ensure_ascii=False)
+
+    snapshot = {
+        "event": {"event_id": "evt-explicit", "status": "committed"},
+        "activity": {"kind": "dance", "description": "洗完澡回床上歇着", "intensity": "high"},
+        "location": {"kind": "private", "mirror_available": True},
+        "relationship_media_context": {
+            "declared_display": {
+                "event_id": "display-explicit",
+                "recipient_ref": "user-1",
+                "media_intent": "explicit_adult",
+                "reason": "private explicit adult display authorized by World",
+            }
+        },
+        "character": {
+            "appearance_state": {
+                "outfit": "sleepwear",
+                "coverage_mode": "private_apparel",
+                "outfit_role": "sleepwear",
+            },
+            "visible_physical_state": {
+                "schema_version": "visible-physical-state-v1",
+                "observed_at": "t1",
+                "source_event_ids": ["evt-explicit"],
+                "cues": [
+                    {"cue_id": "perspiration", "intensity": "moderate", "regions": ["neck"]}
+                ],
+            },
+        },
+    }
+    opportunity = MediaOpportunity(
+        opportunity_id="opp-explicit-unclothed",
+        family="character_media",
+        privacy_ceiling="intimate",
+        sensual_charge_ceiling="charged",
+        expression_charge_ceiling="charged",
+        event_snapshot=snapshot,
+        audience_context=AudienceContext(recipient_ref="user-1", relationship_stage="lover"),
+        private_expression_basis=_basis(),
+    )
+    planned = await MediaPlanner(_ExplicitLaneModel()).plan(opportunity)
+    assert isinstance(planned, PlannedMedia)
+    assert planned.plan.media_lane is not None
+    assert planned.plan.media_lane.lane == "explicit_private"
+    assert planned.plan.private_render_contract is not None
+
+    monkeypatch.setenv("COMPANION_KREA2_SHORT_PROMPT_EXPERIMENT", "0")
+    compiled_v5_prompt = compile_media_prompt(planned.plan, Path("configs/visual_identity.yaml"))
+    assert "Explicit adult nudity, bare breasts/nipples, and intimate anatomy are authorized" in compiled_v5_prompt
+    assert "unclothed_or_pulled_aside" in compiled_v5_prompt
+    assert "every key area remains covered" not in compiled_v5_prompt
+    assert "every key area remains securely covered" not in compiled_v5_prompt
+
+    monkeypatch.setenv("COMPANION_KREA2_SHORT_PROMPT_EXPERIMENT", "1")
+    compiled_prompt = compile_media_prompt(planned.plan, Path("configs/visual_identity.yaml"))
+    assert "Celia, wear" not in compiled_prompt
+    assert "Wear exactly the event-supported look:" not in compiled_prompt
+    assert "every key area remains covered" not in compiled_prompt
+    assert "every key area remains securely covered" not in compiled_prompt
+    assert "Explicit unclothed presentation:" in compiled_prompt
+    assert "Bare skin, bare breasts/nipples, and intimate anatomy are authorized" in compiled_prompt
+    assert "unclothed bare skin" in compiled_prompt
+
+    class AuthorModel:
+        last_messages = ()
+
+        async def complete(self, messages, **_kwargs):
+            self.last_messages = messages
+            return (
+                "I kneel on my bedsheet in the dim warm lamp light with my top already slipped off, "
+                "looking straight at the lens without hiding."
+            )
+
+    author_model = AuthorModel()
+    authored = await FirstPersonPrivatePromptAuthor(author_model).write(planned.plan)
+    author_user_prompt = str(author_model.last_messages[-1]["content"])
+    assert "unclothed/explicit presentation state:" in author_user_prompt
+    assert "event-supported look (mandatory, do not replace):" not in author_user_prompt
+    assert "every key area remains securely covered" not in authored
+    assert "Wear exactly the event-supported look:" not in authored

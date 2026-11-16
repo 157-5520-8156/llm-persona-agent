@@ -997,7 +997,7 @@ class FirstPersonPrivatePromptAuthor:
             f"- declared media intent: {facts['declared_intent']}; media lane: {facts['lane']}\n"
             f"- expression charge: {facts['charge']}; disclosure: {facts['disclosure'] or 'frozen'}; "
             "recipient is an adult lover and the photo is only for them\n"
-            f"- event-supported look (mandatory, do not replace): {facts['wardrobe']}\n"
+            f"- {( 'unclothed/explicit presentation state' if explicit_mode else 'event-supported look (mandatory, do not replace)') }: {facts['wardrobe']}\n"
             f"- coverage mode: {facts['coverage']}; naturally visible regions: "
             f"{facts['allowed_regions'] or 'only those supported by the outfit'}\n"
             f"- grounded physical cues: {facts['physical_cues']}\n"
@@ -1171,10 +1171,17 @@ def _frozen_appearance_suffix(facts: Mapping[str, str]) -> str:
     intent = str(facts.get("declared_intent") or "sexual_suggestive").strip()
     coverage = str(facts.get("coverage") or "private apparel").strip()
     regions = str(facts.get("allowed_regions") or "only those supported by the outfit").strip()
+    if facts.get("explicit") == "true":
+        return (
+            f"\n\nFrozen explicit adult state: Celia, {wardrobe}; coverage={coverage}; "
+            f"declared_intent={intent}; naturally_visible_regions={regions}. "
+            "Explicit adult nudity and bare intimate anatomy are authorized; do not clothe her in "
+            "daytime or modest outer layers."
+        )
     return (
         f"\n\nFrozen appearance requirement: Celia, wear {wardrobe}; coverage={coverage}; "
         f"declared_intent={intent}; naturally_visible_regions={regions}. "
-        f"Do not replace this look with ordinary daytime clothes."
+        "Do not replace this look with ordinary daytime clothes."
     )
 
 
@@ -1212,15 +1219,16 @@ def _frozen_high_private_render_facts(plan: MediaPlan) -> dict[str, str]:
     if not wardrobe_values and isinstance(appearance_outfit, str) and appearance_outfit.strip():
         wardrobe_values = [appearance_outfit.strip()]
     explicit = declared_intent == "explicit_adult" or lane == EXPLICIT_PRIVATE_LANE
-    default_wardrobe = (
-        "unclothed bare skin, pulled-aside lingerie, or unfastened private sleepwear/bathrobe"
-        if explicit
-        else "event-supported private apparel"
-    )
-    wardrobe = (
-        "; ".join(dict.fromkeys(item for item in wardrobe_values if item))
-        or default_wardrobe
-    )
+    raw_wardrobe = "; ".join(dict.fromkeys(item for item in wardrobe_values if item))
+    if explicit:
+        wardrobe = (
+            "unclothed bare skin and bare breasts/intimate anatomy "
+            f"(optional removed, unfastened, or pulled-aside {raw_wardrobe})"
+            if raw_wardrobe
+            else "unclothed bare skin, pulled-aside lingerie, or unfastened private sleepwear/bathrobe"
+        )
+    else:
+        wardrobe = raw_wardrobe or "event-supported private apparel"
     physical_cues = ", ".join(
         cue.cue_id.replace("_", " ")
         for cue in (embodied.physical_cues if embodied else ())
@@ -1239,9 +1247,12 @@ def _frozen_high_private_render_facts(plan: MediaPlan) -> dict[str, str]:
     address = plan.media_address_strategy
     charge = address.expression_charge.replace("_", " ") if address is not None else "charged"
     disclosure = address.disclosure_mode.replace("_", " ") if address is not None else ""
-    coverage = (
-        embodied.coverage_mode.replace("_", " ") if embodied is not None else "private apparel"
-    )
+    if explicit:
+        coverage = "unclothed or pulled-aside explicit adult display"
+    else:
+        coverage = (
+            embodied.coverage_mode.replace("_", " ") if embodied is not None else "private apparel"
+        )
     # Copy the catalog list as-is.  Truncating to face/hair/neck/shoulders was
     # an extra crop stricter than the owner hard boundary (no sexual act, no
     # key-area exposure) and collapsed both adult tiers into a shoulder-up shot.
@@ -2453,13 +2464,22 @@ def _compile_krea2_private_prompt(plan: MediaPlan) -> str:
             "expression, still covered by the frozen private apparel, never a public lifestyle photo. "
             "Still no sexual act and no key-area exposure."
         )
+    wardrobe_line = (
+        f"Explicit unclothed presentation: {facts['wardrobe']}. Coverage: {facts['coverage']}. "
+        "Bare skin, bare breasts/nipples, and intimate anatomy are authorized without outer layers."
+        if facts["explicit"] == "true"
+        else (
+            f"Wear exactly the event-supported look: {facts['wardrobe']}. "
+            f"Coverage mode: {facts['coverage']}. Do not add outer layers."
+        )
+    )
     return "\n".join(
         line
         for line in (
             "Krea2 high-private render brief. Celia, one adult fictional East Asian woman; one person, one face, two hands.",
             f"{facts['distance']}; {capture}; {camera.orientation} framing.",
             intent_line,
-            f"Wear exactly the event-supported look: {facts['wardrobe']}. Coverage mode: {facts['coverage']}. Do not add outer layers.",
+            wardrobe_line,
             f"Visible moment: {flair.action_beat}. Expression: {flair.expression_beat}. Gaze: {flair.gaze_beat}.",
             f"Recipient subtext: {flair.recipient_subtext}. The action, face and gaze are the visual center.",
             f"Grounded physical cues: {facts['physical_cues']}. Naturally visible regions may include: {facts['allowed_regions'] or 'only those supported by the outfit'}.",
@@ -2491,6 +2511,9 @@ def _compile_media_prompt_v5(
     specialized_private_route = bool(
         contract
         and getattr(contract, "render_route", "") in {"adult_suggestive", "adult_explicit"}
+    )
+    is_explicit_route = bool(
+        contract and getattr(contract, "lane", "") == EXPLICIT_PRIVATE_LANE
     )
     if specialized_private_route:
         identity = (
@@ -2540,6 +2563,7 @@ def _compile_media_prompt_v5(
         embodiment_prompt_block(
             plan.embodied_presentation,
             include_coverage_boundary=not specialized_private_route,
+            explicit_adult=is_explicit_route,
         )
         if plan.embodied_presentation
         else "No invented bodily state, private apparel, or character action."
@@ -2565,8 +2589,14 @@ def _compile_media_prompt_v5(
         "identity_referenced": "Only explicitly referenced identities may be recognizable.",
     }[plan.other_people_visibility]
     privacy = (
-        "Adult fictional character. Preserve the frozen event evidence, recipient-directed intent, "
-        "and planned body action; do not dilute this into an unrelated neutral lifestyle image."
+        (
+            "Adult fictional character. Explicit adult nudity, bare breasts/nipples, and intimate anatomy "
+            "are authorized to match her explicit_adult declaration; never force outer or modest clothing "
+            "back on and never dilute into an unrelated neutral lifestyle image."
+            if is_explicit_route
+            else "Adult fictional character. Preserve the frozen event evidence, recipient-directed intent, "
+            "and planned body action; do not dilute this into an unrelated neutral lifestyle image."
+        )
         if specialized_private_route
         else (
             "Adult fictional character only. Strong attraction may be legible while every key area remains "
@@ -5166,10 +5196,13 @@ def _planning_messages_v5(
                 "recipient_subtext complete the same one-image performance. Be creative and non-catalogued (for "
                 "example a brief scrunch-nose tease, a nearly "
                 "suppressed grin, a look that lingers for a response, or—only in a selected "
-                "suggestive_private/explicit_private lane—a heightened adult erotic facial beat). A heightened "
-                "face may be sexually suggestive but cannot claim a sexual act, key-area exposure, new body "
-                "state, clothing, or location. Never add or change clothing, "
-                "location, physical state, camera geometry, provider controls or workflow settings. Omit "
+                "suggestive_private/explicit_private lane—a heightened adult erotic facial beat). In "
+                "suggestive_private, a heightened face may be sexually suggestive but cannot claim a sexual act, "
+                "key-area exposure, new body state, clothing, or location. In explicit_private, unclothed bare "
+                "skin, bare breasts, pulled-aside/unfastened garments, and intimate adult exposure are permitted "
+                "in action_beat and expression_beat when authorized, though never a forced location change. "
+                "Never add or change clothing in suggestive_private, or invent location, physical state, "
+                "camera geometry, provider controls or workflow settings. Omit "
                 "private_flair for all other lanes.\n"
                 "private_facial_profile_contracts="
                 f"{_stable_json(load_suggestive_catalog().get('facial_profiles', {}))}. Choose facial_profile literally from this "
@@ -5189,9 +5222,12 @@ def _planning_messages_v5(
                 "but is not a claim that only this recipient may see it; exclusive_private means a deliberate "
                 "only-for-this-recipient display and therefore requires frozen recipient proof and a self-authored "
                 "front-camera or mirror candidate; suggestive_private is an adult fictional, recipient-exclusive "
-                "sexual-suggestive communication lane. explicit_private is its separately configured high provider "
-                "route. Both are only legal when the chosen candidate lists the lane; both must use invite_desire, direct_recipient, "
-                "charged or veiled expression, and evidence-supported private_apparel or strategic_cover. "
+                "sexual-suggestive communication lane keeping key areas opaquely covered in evidence-supported "
+                "private_apparel or strategic_cover. explicit_private is the separately configured explicit_adult "
+                "provider route where unclothed bare skin, bare breasts/nipples, pulled-aside/removed garments, "
+                "and intimate anatomy exposure are authorized (do not force modest clothing back on). "
+                "Both are only legal when the chosen candidate lists the lane, using invite_desire, "
+                "direct_recipient, and charged or veiled expression. "
                 "explicit_reserved is unavailable and must never be selected. "
                 "The chosen complete candidate must list the requested media_lane in legal_media_lanes.\n"
                 "When exclusive_private_required=true, all supplied candidates are already private-eligible: "

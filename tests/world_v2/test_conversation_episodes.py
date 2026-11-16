@@ -113,6 +113,8 @@ def test_long_exchange_splits_before_the_final_excerpt_budget_and_keeps_tail():
 
 
 def test_split_does_not_make_the_characters_tail_replies_disappear():
+    from companion_daemon.world_v2.recall_corpus import _EPISODE_LINE_CHARACTERS
+
     lines = [_line(1, "说说你最近的安排", speaker="counterpart", minutes=0)] + [
         _line(i, str(i) + "长" * 159, speaker="companion", minutes=i) for i in range(2, 11)
     ]
@@ -120,7 +122,12 @@ def test_split_does_not_make_the_characters_tail_replies_disappear():
     assert len(episodes) > 1
     assert all("他：说说你最近的安排" in doc.text for doc in episodes)
     own_lines = [line[2:] for doc in episodes for line in doc.text.splitlines()[1:] if line.startswith("我：")]
-    assert own_lines == [line.text[:159] + "…" if len(line.text) > 160 else line.text for line in lines[1:]]
+    assert own_lines == [
+        line.text[: _EPISODE_LINE_CHARACTERS - 1] + "…"
+        if len(line.text) > _EPISODE_LINE_CHARACTERS
+        else line.text
+        for line in lines[1:]
+    ]
     assert all(len(doc.text) <= 1024 and len(doc.source_bindings) <= 16 for doc in episodes)
     assert len({doc.source_item_ref for doc in episodes}) == len(episodes)
 
@@ -217,3 +224,27 @@ def test_ledger_resolver_indexes_prior_sitting_episodes_below_240_item_cap() -> 
         assert "熬夜改那份电路实验报告" in episodes[0].text
     finally:
         recall.close()
+
+
+def test_situational_resonance_keeps_fourteen_bubble_arc_in_one_episode() -> None:
+    compiler = RecallCorpusCompiler(situational_resonance=True)
+    assert compiler.VERSION == "world-v2-recall-corpus.15-situational-resonance"
+    fourteen_bubbles = [
+        _line(
+            i + 1,
+            f"第{i + 1}条碎碎念聊周末去东郊记忆逛旧书摊",
+            speaker="counterpart" if i % 2 == 0 else "companion",
+            minutes=i * 0.5,
+        )
+        for i in range(14)
+    ]
+    docs = compiler.compile(
+        cursor=RecallCursor(world_revision=100, deliberation_revision=100, ledger_sequence=100),
+        actor_ref=ACTOR,
+        subject_refs=tuple(sorted((ACTOR, USER))),
+        sources=RecallCorpusSources(recent_dialogue=tuple(fourteen_bubbles)),
+    )
+    episodes = [doc for doc in docs if is_conversation_episode(doc)]
+    assert len(episodes) == 1
+    assert len(episodes[0].text.splitlines()) - 1 == 14
+    assert len(episodes[0].source_bindings) == 14

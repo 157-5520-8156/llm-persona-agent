@@ -118,8 +118,8 @@ def test_binder_refuses_to_infer_a_mirror_from_character_presence_alone() -> Non
     assert CharacterMediaFactBinder(ledger=ledger).discover(cursor=_cursor(ledger), logical_time=NOW) == ()
 
 
-def test_recipient_scoped_personal_never_opens_a_p3_candidate_but_private_still_does() -> None:
-    """Candidate discovery mirrors P3's private-only authorization boundary."""
+def test_recipient_scoped_personal_and_private_open_p3_candidates() -> None:
+    """P3 recipient-scoped candidates permit personal and private visibility cleanly."""
 
     personal_source = _event(event_id="event:personal-activity", event_type="ActivityCompleted", payload={})
     private_source = _event(event_id="event:private-activity", event_type="ActivityCompleted", payload={})
@@ -157,10 +157,8 @@ def test_recipient_scoped_personal_never_opens_a_p3_candidate_but_private_still_
 
     candidates = CharacterMediaFactBinder(ledger=ledger).discover(cursor=_cursor(ledger), logical_time=NOW)
 
-    assert len(candidates) == 1
-    assert candidates[0].privacy_ceiling == "private"
-    assert candidates[0].source_event_refs == tuple(sorted((private_source.event_id, private.event_id)))
-    assert personal.event_id not in candidates[0].source_event_refs
+    assert len(candidates) == 2
+    assert {item.privacy_ceiling for item in candidates} == {"personal", "private"}
 
 
 def test_ordinary_private_home_declaration_opens_a_selfie_not_a_p3_candidate() -> None:

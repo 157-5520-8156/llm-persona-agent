@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import Awaitable, Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -23,13 +23,35 @@ from companion_daemon.model_call_policy import ProviderCircuitState
 from companion_daemon.provider_request_audit import request_usage_extensions
 from companion_daemon.usage_metrics import (
     CNY_PER_USD,
+    HERMES_4_405B_PRICE,
     HERMES_4_70B_PRICE,
+    ModelPrice,
     estimate_provider_request_reserve_cny,
 )
 
 
 _T = TypeVar("_T")
 logger = logging.getLogger(__name__)
+
+
+_OPENROUTER_HERMES_PRICE_CEILINGS: Mapping[str, ModelPrice] = {
+    HERMES_4_70B_PRICE.model: HERMES_4_70B_PRICE,
+    HERMES_4_405B_PRICE.model: HERMES_4_405B_PRICE,
+}
+
+
+def _openrouter_max_price_provider(model: str) -> dict[str, object] | None:
+    price = _OPENROUTER_HERMES_PRICE_CEILINGS.get(model)
+    if price is None:
+        return None
+    return {
+        "max_price": {
+            "prompt": price.cache_miss_usd_per_million,
+            "completion": price.output_usd_per_million,
+            "request": 0,
+            "image": 0,
+        }
+    }
 
 
 _MODEL_CALL_PURPOSE: ContextVar[str] = ContextVar("model_call_purpose", default="unclassified")
@@ -946,49 +968,87 @@ async def _raise_for_provider_status_async(response: httpx.Response) -> None:
     _raise_for_provider_status(response, body=body)
 
 
+def _is_dashscope_arrearage_error(exc: Exception) -> bool:
+    """Detect Alibaba DashScope HTTP 400 overdue-payment ('Arrearage') responses."""
+
+    if not isinstance(exc, httpx.HTTPStatusError) or exc.response.status_code != 400:
+        return False
+    detail = f"{exc} {getattr(exc.response, 'text', '')}".casefold()
+    return "arrearage" in detail or "overdue-payment" in detail
+
+
 def _is_provider_outage(exc: Exception) -> bool:
     if isinstance(exc, ModelCircuitOpenError):
         return False
     if isinstance(exc, httpx.HTTPStatusError):
         status = exc.response.status_code
-        return status in {402, 408, 429} or status >= 500
+        return (
+            status in {402, 408, 429}
+            or status >= 500
+            or _is_dashscope_arrearage_error(exc)
+        )
     return isinstance(exc, (ConnectionError, httpx.TransportError))
 
 
 def _payment_required_cooldown_seconds(exc: Exception) -> float | None:
-    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 402:
+    if isinstance(exc, httpx.HTTPStatusError) and (
+        exc.response.status_code == 402 or _is_dashscope_arrearage_error(exc)
+    ):
         return 3600.0
     return None
+
+
+_CONTENT_FILTER_REJECTION_TOKENS = (
+    "content exists risk",
+    "content_filter",
+    "content filter",
+    "data_inspection_failed",
+    "input_data_inspection",
+    "output_data_inspection",
+    "inappropriate content",
+    "sensitive",
+    "moderation",
+)
+
+
+def _text_has_content_filter_token(text: str) -> bool:
+    normalized = text.casefold()
+    return any(token in normalized for token in _CONTENT_FILTER_REJECTION_TOKENS)
 
 
 def _is_deepseek_content_filter_rejection(
     exc: Exception,
     response_payload: Mapping[str, object] | None = None,
 ) -> bool:
-    """Detect DeepSeek hard content-risk / moderation rejections."""
+    """Detect DeepSeek / DashScope Qwen hard content-risk or moderation rejections."""
 
     if isinstance(exc, httpx.HTTPStatusError):
         status = exc.response.status_code if exc.response is not None else 0
         if status in {400, 422}:
-            text = str(exc).casefold()
-            if any(
-                token in text
-                for token in (
-                    "content exists risk",
-                    "content_filter",
-                    "content filter",
-                    "sensitive",
-                    "moderation",
-                )
-            ):
+            parts = [str(exc)]
+            if exc.response is not None:
+                try:
+                    parts.append(exc.response.text)
+                except Exception:
+                    pass
+            if _text_has_content_filter_token(" ".join(parts)):
                 return True
     if isinstance(exc, (ValueError, json.JSONDecodeError)) and isinstance(
         response_payload, Mapping
     ):
+        error_obj = response_payload.get("error")
+        if isinstance(error_obj, Mapping):
+            error_text = " ".join(
+                str(error_obj.get(key) or "") for key in ("code", "type", "message")
+            )
+            if _text_has_content_filter_token(error_text):
+                return True
+        elif isinstance(error_obj, str) and _text_has_content_filter_token(error_obj):
+            return True
         choices = response_payload.get("choices")
         if isinstance(choices, list) and choices and isinstance(choices[0], Mapping):
             finish_reason = str(choices[0].get("finish_reason") or "").casefold()
-            if finish_reason in {"content_filter", "sensitive"}:
+            if finish_reason in {"content_filter", "sensitive", "moderation", "data_inspection_failed"}:
                 return True
     return False
 
@@ -1100,6 +1160,8 @@ class ProviderCircuitBreaker:
 
 _SHARED_DEEPSEEK_CIRCUIT: ProviderCircuitBreaker | None = None
 _SHARED_DEEPSEEK_CIRCUIT_LOCK = Lock()
+_SHARED_QWEN_CIRCUIT: ProviderCircuitBreaker | None = None
+_SHARED_QWEN_CIRCUIT_LOCK = Lock()
 
 
 def shared_deepseek_circuit_breaker() -> ProviderCircuitBreaker:
@@ -1110,6 +1172,16 @@ def shared_deepseek_circuit_breaker() -> ProviderCircuitBreaker:
         if _SHARED_DEEPSEEK_CIRCUIT is None:
             _SHARED_DEEPSEEK_CIRCUIT = ProviderCircuitBreaker()
         return _SHARED_DEEPSEEK_CIRCUIT
+
+
+def shared_qwen_circuit_breaker() -> ProviderCircuitBreaker:
+    """Process-wide DashScope Qwen outage breaker isolated from DeepSeek."""
+
+    global _SHARED_QWEN_CIRCUIT
+    with _SHARED_QWEN_CIRCUIT_LOCK:
+        if _SHARED_QWEN_CIRCUIT is None:
+            _SHARED_QWEN_CIRCUIT = ProviderCircuitBreaker()
+        return _SHARED_QWEN_CIRCUIT
 
 
 async def complete_with_timeout(
@@ -1179,8 +1251,22 @@ def exact_json_object_text(text: object) -> str:
 
     Schema and source acceptance remain the caller's responsibility.
     """
+    return _normalize_json_object_carrier_text(text, allow_wrapper_recovery=False)
+
+
+def recovered_json_object_text(text: object) -> str:
+    """Validate one JSON object carrier, unwrapping markdown fences or trailing text."""
+    return _normalize_json_object_carrier_text(text, allow_wrapper_recovery=True)
+
+
+def _normalize_json_object_carrier_text(
+    text: object,
+    *,
+    allow_wrapper_recovery: bool,
+) -> str:
     if not isinstance(text, str):
         raise ValueError("JSON text carrier requires text")
+
     def members(pairs):
         result = {}
         for key, value in pairs:
@@ -1203,25 +1289,42 @@ def exact_json_object_text(text: object) -> str:
             value = json.loads(text, object_pairs_hook=members, parse_constant=constant,
                                parse_float=finite_float)
         except json.JSONDecodeError:
-            from companion_daemon.world_v2.json_wire_repair import (
-                close_unclosed_json_containers,
-                escape_unescaped_quotes_in_json_strings,
-            )
+            if allow_wrapper_recovery:
+                from companion_daemon.world_v2.json_wire_repair import (
+                    loads_one_json_object,
+                )
 
-            repaired = escape_unescaped_quotes_in_json_strings(text)
-            closed = close_unclosed_json_containers(repaired)
-            if closed == text and repaired == text:
-                raise
-            try:
-                value = json.loads(closed, object_pairs_hook=members, parse_constant=constant,
-                                   parse_float=finite_float)
-                text = closed
-            except json.JSONDecodeError:
-                if repaired == text:
+                value = loads_one_json_object(
+                    text,
+                    object_pairs_hook=members,
+                    parse_constant=constant,
+                )
+                text = json.dumps(
+                    value,
+                    ensure_ascii=False,
+                    allow_nan=False,
+                    separators=(",", ":"),
+                )
+            else:
+                from companion_daemon.world_v2.json_wire_repair import (
+                    close_unclosed_json_containers,
+                    escape_unescaped_quotes_in_json_strings,
+                )
+
+                repaired = escape_unescaped_quotes_in_json_strings(text)
+                closed = close_unclosed_json_containers(repaired)
+                if closed == text and repaired == text:
                     raise
-                value = json.loads(repaired, object_pairs_hook=members, parse_constant=constant,
-                                   parse_float=finite_float)
-                text = repaired
+                try:
+                    value = json.loads(closed, object_pairs_hook=members, parse_constant=constant,
+                                       parse_float=finite_float)
+                    text = closed
+                except json.JSONDecodeError:
+                    if repaired == text:
+                        raise
+                    value = json.loads(repaired, object_pairs_hook=members, parse_constant=constant,
+                                       parse_float=finite_float)
+                    text = repaired
         if not isinstance(value, dict):
             raise ValueError("JSON text carrier requires one complete object")
     except (ValueError, RecursionError) as exc:
@@ -1357,6 +1460,8 @@ class DeepSeekChatModel:
         else:
             payload["thinking"] = {"type": "disabled"}
             payload["temperature"] = temperature
+            if temperature > 1.05:
+                payload["top_p"] = 0.92
         if tools:
             payload["tools"] = tools
             if tool_choice is not None:
@@ -1407,9 +1512,9 @@ class DeepSeekChatModel:
         tools: list[dict[str, object]] | None = None,
         on_text_delta: Callable[[str], object] | None = None,
     ) -> tuple[str, dict[str, object], dict[str, object]] | None:
-        """Fail over to uncensored OpenRouter Hermes when DeepSeek content filter triggers."""
+        """Fail over to uncensored OpenRouter Hermes when DeepSeek or Qwen content filter triggers."""
 
-        if self.provider != "deepseek":
+        if self.provider not in {"deepseek", "qwen"}:
             return None
         explicit_key = getattr(self, "content_filter_fallback_api_key", None)
         if not explicit_key and urlsplit(self.base_url).hostname == "127.0.0.1":
@@ -1427,7 +1532,7 @@ class DeepSeekChatModel:
         fallback_model = str(
             getattr(self, "content_filter_fallback_model", None)
             or os.environ.get("HERMES_PRIVATE_PROMPT_MODEL")
-            or HERMES_4_70B_PRICE.model
+            or HERMES_4_405B_PRICE.model
         ).strip()
         fallback_messages = list(messages)
         if tools and isinstance(tools[0], Mapping):
@@ -1450,12 +1555,20 @@ class DeepSeekChatModel:
             "messages": fallback_messages,
             "max_completion_tokens": self.max_completion_tokens,
             "temperature": temperature,
+            # Bound nucleus/top-k sampling so high character temperatures (e.g. 1.3)
+            # do not sample long-tail multilingual garbage on Llama-derived checkpoints.
+            "top_p": 0.9,
+            "top_k": 50,
         }
+        provider_pref = _openrouter_max_price_provider(fallback_model)
+        if provider_pref is not None:
+            fallback_payload["provider"] = provider_pref
         if json_object or tools:
             fallback_payload["response_format"] = {"type": "json_object"}
         proxy_url = os.environ.get("OPENAI_PROXY_URL", "").strip() or None
         logger.warning(
-            "deepseek content filter triggered on model=%s; failing over to openrouter model=%s",
+            "%s content filter triggered on model=%s; failing over to openrouter model=%s",
+            self.provider,
             self.model,
             fallback_model,
         )
@@ -1802,6 +1915,10 @@ class DeepSeekChatModel:
             finish = getattr(decode_event, "finish", None)
             if is_event_stream and callable(finish):
                 finish()
+            if not forced_tool_head_released and isinstance(
+                response_payload.get("error"), Mapping
+            ):
+                raise ValueError("model stream terminated with provider error")
             content = "".join(pieces)
             if tools and is_event_stream:
                 calls = [
@@ -2327,26 +2444,338 @@ class OpenAICompatibleChatModel(DeepSeekChatModel):
             # latency/tokens exploring prose that the materializer will reject.
             "max_completion_tokens": self.max_completion_tokens,
         }
-        if self.model == HERMES_4_70B_PRICE.model and (
-            self.provider == "openrouter" or urlsplit(self.base_url).hostname == "openrouter.ai"
-        ):
+        if self.provider == "openrouter" or urlsplit(self.base_url).hostname == "openrouter.ai":
             # Official USD/M max_price filter bounds all routes, including
             # newly added endpoints, to the installed Hermes price envelope.
             # https://openrouter.ai/docs/guides/routing/provider-selection#max-price
-            payload["provider"] = {
-                "max_price": {
-                    "prompt": HERMES_4_70B_PRICE.cache_miss_usd_per_million,
-                    "completion": HERMES_4_70B_PRICE.output_usd_per_million,
-                    "request": 0,
-                    "image": 0,
-                }
-            }
+            max_price_provider = _openrouter_max_price_provider(self.model)
+            if max_price_provider is not None:
+                payload["provider"] = max_price_provider
         # GPT-4.1/4o Chat Completions reject the reasoning parameter rather
         # than accepting an empty/disabled value.  An empty configured value
         # means the route deliberately omits this optional capability.
         if self.reasoning_effort:
             payload["reasoning_effort"] = self.reasoning_effort
         if tools:
+            payload["tools"] = tools
+            if tool_choice is not None:
+                payload["tool_choice"] = tool_choice
+        elif json_object:
+            payload["response_format"] = {"type": "json_object"}
+        return payload
+
+
+class _OpenAICompatibleStreamDecoder:
+    """Track finish_reason across OpenAI-compatible SSE chunks."""
+
+    def __init__(self) -> None:
+        self.stop_reason: str | None = None
+
+    def __call__(self, event: dict[str, object]) -> dict[str, object]:
+        choices = event.get("choices")
+        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+            finish = choices[0].get("finish_reason")
+            if isinstance(finish, str) and finish:
+                self.stop_reason = finish
+        return event
+
+
+_QWEN_DEPLOYED_LORA_SUFFIX_RE = re.compile(r"-[0-9a-f]{8,16}$")
+
+
+def is_qwen_lora_model_id(model: str) -> bool:
+    """Whether a DashScope model ID targets a fine-tuned / deployed LoRA checkpoint."""
+
+    lowered = (model or "").strip().casefold()
+    return (
+        "-ft-" in lowered
+        or "-lora" in lowered
+        or lowered.startswith("ft-")
+        or _QWEN_DEPLOYED_LORA_SUFFIX_RE.search(lowered) is not None
+    )
+
+
+def render_qwen_json_tool_messages(
+    messages: Sequence[Mapping[str, object]],
+    tool: Mapping[str, object],
+) -> list[dict[str, object]]:
+    """Bind one declared function schema into system instructions for JSON-object transport."""
+
+    function = tool.get("function") if tool.get("type") == "function" else None
+    name = function.get("name") if isinstance(function, Mapping) else None
+    parameters = function.get("parameters") if isinstance(function, Mapping) else None
+    if not isinstance(name, str) or not name or not isinstance(parameters, Mapping):
+        raise ValueError("Qwen JSON-object tool transport requires a valid declared function schema")
+    schema_contract = json.dumps(
+        {
+            "contract": "single-schema-json-object-request.1",
+            "schema_name": name,
+            "response_schema": parameters,
+            "instruction": (
+                "Use this schema as the response contract instead of the tool carrier. "
+                "Return the matching JSON object itself, without an additional wrapper, "
+                "tool call, fence or explanatory prose. All original evidence and permissions still apply."
+            ),
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    copied = [dict(item) for item in messages]
+    if copied and copied[0].get("role") == "system" and isinstance(copied[0].get("content"), str):
+        copied[0] = {**copied[0], "content": f"{copied[0]['content']}\n\n{schema_contract}"}
+        return copied
+    return [{"role": "system", "content": schema_contract}, *copied]
+
+
+_QWEN_CACHE_VOLATILE_MARKERS = (
+    ',"since_he_last_spoke":',
+    ',"logical_time":',
+    ',"advisories":',
+    ',"lived_moment":',
+)
+
+
+def _qwen_model_supports_explicit_cache(model: str) -> bool:
+    """Return True only for Bailian commercial checkpoints with Context Cache support.
+
+    Open-source dense checkpoints (e.g. ``qwen3.5-27b``, ``qwen3-14b``) and SFT/LoRA
+    deployments do not discount ``cached_tokens`` on Bailian, so attaching
+    ``cache_control`` there would be a no-op or incur unredeemed cache writes.
+    """
+
+    lower = (model or "").strip().lower()
+    if not lower or "-ft-" in lower:
+        return False
+    if any(tag in lower for tag in ("27b", "14b", "32b", "72b", "7b", "3b", "1.5b", "0.5b")):
+        return False
+    return any(tier in lower for tier in ("plus", "flash", "max", "turbo"))
+
+
+def apply_qwen_explicit_cache_breakpoints(
+    messages: Sequence[Mapping[str, object]],
+    *,
+    model: str = "qwen3.5-plus",
+) -> list[dict[str, object]]:
+    """Attach DashScope message-level ephemeral cache breakpoints losslessly.
+
+    Qwen3.5+ on Bailian hashes ``cache_control: {"type": "ephemeral"}`` at message
+    boundaries (>=1,024 tokens, up to 4 markers, 10% hit rate). Splitting a large
+    JSON user envelope right after the comma before the volatile tail into two
+    consecutive ``user`` messages pins both ``system`` (~5K tokens) and the stable
+    life/memory prefix (~12.5K tokens) into 90%-off KV cache across hot turns
+    while preserving exact concatenated logical bytes.
+    """
+
+    if not _qwen_model_supports_explicit_cache(model):
+        return [dict(m) for m in messages]
+    rendered: list[dict[str, object]] = []
+    markers_used = 0
+    for msg in messages:
+        copied = dict(msg)
+        role = copied.get("role")
+        content = copied.get("content")
+        if markers_used < 2 and isinstance(content, str):
+            if role == "system" and len(content) >= 4_096:
+                rendered.append(
+                    {
+                        **copied,
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": content,
+                                "cache_control": {"type": "ephemeral"},
+                            }
+                        ],
+                    }
+                )
+                markers_used += 1
+                continue
+            if role == "user" and len(content) >= 8_192:
+                split_pos: int | None = None
+                for marker in _QWEN_CACHE_VOLATILE_MARKERS:
+                    found = content.find(marker)
+                    if found >= 4_096 and (split_pos is None or found < split_pos):
+                        split_pos = found + 1  # right after the ',' separator
+                if split_pos is not None and split_pos < len(content):
+                    rendered.append(
+                        {
+                            **copied,
+                            "content": [
+                                {
+                                    "type": "text",
+                                    "text": content[:split_pos],
+                                    "cache_control": {"type": "ephemeral"},
+                                }
+                            ],
+                        }
+                    )
+                    rendered.append(
+                        {
+                            "role": "user",
+                            "content": content[split_pos:],
+                        }
+                    )
+                    markers_used += 1
+                    continue
+        rendered.append(copied)
+    return rendered
+
+
+class QwenChatModel(DeepSeekChatModel):
+    """DashScope OpenAI-compatible client for Qwen foreground character inference."""
+
+    provider = "qwen"
+    supports_strict_tool_choice = False
+
+    def __init__(
+        self,
+        api_key: str,
+        base_url: str,
+        model: str,
+        *,
+        max_completion_tokens: int = 4_096,
+        tool_result_carrier: str | None = None,
+        presence_penalty: float | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+        usage_observer: Callable[[ModelCallUsage], None] | None = None,
+        circuit_breaker: ProviderCircuitBreaker | None = None,
+        capacity_gate: ProviderCapacityGate | None = None,
+        client: httpx.AsyncClient | None = None,
+    ) -> None:
+        if not 1 <= max_completion_tokens <= 8_192:
+            raise ValueError("max_completion_tokens is out of bounds")
+        if presence_penalty is not None and not -2.0 <= float(presence_penalty) <= 2.0:
+            raise ValueError("presence_penalty is out of bounds")
+        self._presence_penalty = float(presence_penalty) if presence_penalty is not None else None
+        resolved_carrier = (
+            ("json_object" if is_qwen_lora_model_id(model) else "native")
+            if tool_result_carrier is None
+            else tool_result_carrier
+        )
+        if resolved_carrier not in {"native", "json_object"}:
+            raise ValueError("unknown Qwen tool result carrier")
+        self._tool_result_carrier = resolved_carrier
+        if circuit_breaker is None and usage_observer is not None:
+            circuit_breaker = shared_qwen_circuit_breaker()
+        super().__init__(
+            api_key,
+            base_url,
+            model,
+            thinking_enabled=False,
+            reasoning_effort="",
+            transport=transport,
+            usage_observer=usage_observer,
+            circuit_breaker=circuit_breaker,
+            capacity_gate=capacity_gate,
+            client=client,
+            max_completion_tokens=max_completion_tokens,
+        )
+        if self._tool_result_carrier == "json_object":
+            self.model_version = f"{self.model}:json-object-schema.2"
+
+    @property
+    def single_tool_selection_mode(self) -> str:
+        if self._tool_result_carrier == "json_object":
+            return "json_object"
+        return super().single_tool_selection_mode
+
+    @property
+    def single_tool_response_carrier(self) -> str:
+        return self._tool_result_carrier
+
+    def _stream_decoder(self):
+        return _OpenAICompatibleStreamDecoder()
+
+    def _response_message(self, payload):
+        message = super()._response_message(payload)
+        if isinstance(message, dict):
+            choices = payload.get("choices") if isinstance(payload, dict) else None
+            finish_reason = (
+                choices[0].get("finish_reason")
+                if isinstance(choices, list) and choices and isinstance(choices[0], dict)
+                else None
+            )
+            message = {**message, "native_stop_reason": finish_reason}
+        return message
+
+    def _expected_response_tool(self, tools, tool_choice):
+        if tools and tool_choice == "none":
+            raise ValueError("single-tool JSON completion does not support tool_choice=none")
+        if tools and tool_choice in (None, "required"):
+            return _expected_tool_name(tools, "auto")
+        return _expected_tool_name(tools, tool_choice)
+
+    def _response_tool_content(self, message, *, tools, tool_choice, expected_tool_name):
+        if self._tool_result_carrier == "json_object":
+            if (
+                not isinstance(message, dict)
+                or message.get("tool_calls")
+                or not tools
+                or len(tools) != 1
+                or expected_tool_name is None
+                or tools[0].get("function", {}).get("name") != expected_tool_name
+                or message.get("native_stop_reason") != "stop"
+            ):
+                raise ValueError(
+                    "Qwen JSON-object tool carrier requires one complete text object with finish_reason='stop'"
+                )
+            return recovered_json_object_text(message.get("content"))
+        return super()._response_tool_content(
+            message,
+            tools=tools,
+            tool_choice=tool_choice,
+            expected_tool_name=expected_tool_name,
+        )
+
+    def request_payload(
+        self,
+        messages: list[dict[str, object]],
+        *,
+        temperature: float,
+        json_object: bool = False,
+        tools: list[dict[str, object]] | None = None,
+        tool_choice: object | None = None,
+    ) -> dict[str, object]:
+        use_json_object_carrier = bool(tools and self._tool_result_carrier == "json_object")
+        if _qwen_model_supports_explicit_cache(self.model) and not use_json_object_carrier:
+            # Commercial DashScope Qwen tiers (e.g. qwen3.5-plus) accept [0.0, 2.0)
+            # natively. Preserve the configured 1.3 high-variance character baseline
+            # without collapsing colloquial variance via top_p=0.85 truncation.
+            effective_temp = max(0.0, min(float(temperature), 1.95))
+            apply_lora_top_p = False
+        else:
+            # Open-source 27B / LoRA json-object checkpoints sample raw 152K
+            # logits more loosely; keep the 1.0 + top_p=0.85 guardrail there.
+            effective_temp = max(0.0, min(float(temperature), 1.0))
+            apply_lora_top_p = effective_temp >= 0.85
+        rendered_messages: list[dict[str, object]] = messages
+        if use_json_object_carrier:
+            assert tools is not None
+            if len(tools) != 1 or self._expected_response_tool(tools, tool_choice) is None:
+                raise ValueError("Qwen JSON-object tool carrier requires one exact declared schema")
+            rendered_messages = render_qwen_json_tool_messages(messages, tools[0])
+        elif (
+            not bool(getattr(self, "_test_only_capture_exact_request_identity", False))
+            and os.environ.get("QWEN_EXPLICIT_CACHE", "1").strip().lower()
+            not in {"0", "false", "off", "no"}
+        ):
+            rendered_messages = apply_qwen_explicit_cache_breakpoints(
+                messages, model=self.model
+            )
+        payload: dict[str, object] = {
+            "model": self.model,
+            "messages": rendered_messages,
+            "max_tokens": self.max_completion_tokens,
+            "enable_thinking": False,
+            "temperature": effective_temp,
+        }
+        if apply_lora_top_p:
+            payload["top_p"] = 0.85
+        if self._presence_penalty is not None:
+            payload["presence_penalty"] = self._presence_penalty
+        if use_json_object_carrier:
+            payload["response_format"] = {"type": "json_object"}
+        elif tools:
             payload["tools"] = tools
             if tool_choice is not None:
                 payload["tool_choice"] = tool_choice
@@ -2847,7 +3276,7 @@ class FakeCompanionModel:
         self.calls.append(messages)
         joined = "\n".join(message["content"] for message in messages)
         if messages and messages[0].get("role") == "system" and messages[0]["content"].startswith(
-            "You maintain the long-term user-fact memory of a companion character."
+            "You maintain the long-term user-fact memory of a companion character"
         ):
             # Explicit offline fixture: exercise both installed FactDraft
             # carriers without claiming semantic extraction quality.

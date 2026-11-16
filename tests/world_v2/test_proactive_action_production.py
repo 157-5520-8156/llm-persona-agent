@@ -4139,3 +4139,175 @@ async def test_failed_spontaneous_delivery_is_settled_once_and_not_resent(
         assert proactive_actions[0].state == "failed"
     finally:
         ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_proactive_runtime_authorizes_napcat_sticker_beat_through_proactive_turn() -> None:
+    from companion_daemon.world_v2.expression_draft import qq_expression_capabilities
+
+    ledger, _model, _runtime_value, _turn = _runtime(choice="silent")
+    draft = _proactive_draft("突然想到你。")
+    draft["beats"] = [
+        {"modality": "text", "text": "突然想到你。"},
+        {"modality": "sticker", "sticker_id": "qq-face:14"},
+    ]
+    model = _ProactiveReplySequence([draft])
+    runtime, _ = _make_proactive_runtime(
+        ledger=ledger,
+        issuer=ledger._accepted_batch_issuer,  # noqa: SLF001 - acceptance seam fixture
+        model=model,
+        owner="worker:proactive:napcat-sticker",
+        expression_capabilities=qq_expression_capabilities("napcat"),
+    )
+
+    assert (await runtime.drain_one()).status == "opened"
+    result = await runtime.drain_one()
+
+    assert result.status == "authorized"
+    assert [action.kind for action in ledger.project().actions] == [
+        "proactive_message",
+        "sticker",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_proactive_declared_display_authorizes_now_skips_silent_and_withdraws() -> None:
+    from companion_daemon.world_v2.declared_display_contract import (
+        DECLARED_DISPLAY_RECORDED,
+        DECLARED_DISPLAY_WITHDRAWN,
+    )
+    from companion_daemon.world_v2.media_conversation_window import (
+        _has_active_media_request_or_display,
+    )
+
+    class _DeclaredDisplayProactiveModel(_DraftModel):
+        def __init__(self, choice: str, *, declared_display: str | None) -> None:
+            super().__init__(choice)
+            self.declared_display = declared_display
+
+        async def complete(self, messages, *, temperature: float = 0.8):  # type: ignore[no-untyped-def]
+            payload = json.loads(await super().complete(messages, temperature=temperature))
+            if self.declared_display is not None:
+                payload["declared_display"] = self.declared_display
+            return json.dumps(payload, ensure_ascii=False)
+
+    # 1. Silent proactive turn must NEVER land DeclaredDisplayRecorded.
+    silent_issuer = AcceptedLedgerBatchIssuer()
+    silent_ledger = WorldLedger.in_memory(world_id=WORLD, accepted_batch_issuer=silent_issuer)
+    _commit(silent_ledger, _event("event:world:start", "WorldStarted", {}))
+    _commit(
+        silent_ledger,
+        _event(
+            "event:budget:proactive",
+            "BudgetAccountConfigured",
+            {
+                "account": BudgetAccount(
+                    account_id="account:proactive",
+                    category="proactive",
+                    window_id="day:1",
+                    limit=100,
+                ).model_dump(mode="json")
+            },
+        ),
+    )
+    _seed_due_thread(silent_ledger, consideration_horizon=timedelta(hours=8))
+    silent_runtime, _ = _make_proactive_runtime(
+        ledger=silent_ledger,
+        issuer=silent_issuer,
+        model=_DeclaredDisplayProactiveModel("silent", declared_display="explicit_adult"),
+    )
+    assert (await silent_runtime.drain_one()).status == "opened"
+    assert (await silent_runtime.drain_one()).status == "silent"
+    assert [
+        ref.event_type
+        for ref in silent_ledger.project().committed_world_event_refs
+        if ref.event_type in {DECLARED_DISPLAY_RECORDED, DECLARED_DISPLAY_WITHDRAWN}
+    ] == []
+
+    # 2. Visible proactive turn ("now") lands DeclaredDisplayRecorded from ActionAuthorized,
+    #    activating the recipient-bound adult media window; a later "withdraw" withdraws it.
+    issuer = AcceptedLedgerBatchIssuer()
+    ledger = WorldLedger.in_memory(world_id=WORLD, accepted_batch_issuer=issuer)
+    _commit(ledger, _event("event:world:start", "WorldStarted", {}))
+    _commit(
+        ledger,
+        _event(
+            "event:budget:proactive",
+            "BudgetAccountConfigured",
+            {
+                "account": BudgetAccount(
+                    account_id="account:proactive",
+                    category="proactive",
+                    window_id="day:1",
+                    limit=100,
+                ).model_dump(mode="json")
+            },
+        ),
+    )
+    _seed_due_thread(ledger, consideration_horizon=timedelta(hours=8))
+    model = _DeclaredDisplayProactiveModel("now", declared_display="explicit_adult")
+    runtime, _ = _make_proactive_runtime(ledger=ledger, issuer=issuer, model=model)
+    assert (await runtime.drain_one()).status == "opened"
+    first_result = await runtime.drain_one()
+    assert first_result.status == "authorized"
+
+    projection = ledger.project()
+    recorded_refs = [
+        ref
+        for ref in projection.committed_world_event_refs
+        if ref.event_type == DECLARED_DISPLAY_RECORDED
+    ]
+    assert len(recorded_refs) == 1
+    located_display = ledger.lookup_event_commit(recorded_refs[0].event_id)
+    assert located_display is not None
+    display_payload = located_display[0].payload()
+    assert display_payload["source_event_type"] == "ActionAuthorized"
+    assert display_payload["recipient_ref"] == "user:primary"
+    assert display_payload["media_intent"] == "explicit_adult"
+
+    assert _has_active_media_request_or_display(
+        projection, logical_time=projection.logical_time, ledger=ledger
+    ) == (False, True)
+
+    # Follow up with a second due proactive turn that withdraws display intent.
+    assert projection.logical_time is not None
+    later = projection.logical_time + timedelta(minutes=5)
+    _commit(
+        ledger,
+        _event(
+            "event:clock:withdraw",
+            "ClockAdvanced",
+            {
+                "logical_time_from": projection.logical_time.isoformat(),
+                "logical_time_to": later.isoformat(),
+            },
+            at=later,
+        ),
+    )
+    _seed_due_thread(
+        ledger,
+        thread_key="2",
+        advance_clock=False,
+        event_at=later,
+        consideration_horizon=timedelta(hours=8),
+    )
+    model.declared_display = "withdraw"
+    assert (await runtime.drain_one()).status == "opened"
+    second_result = await runtime.drain_one()
+    assert second_result.status == "authorized"
+
+    projection_after = ledger.project()
+    withdrawn_refs = [
+        ref
+        for ref in projection_after.committed_world_event_refs
+        if ref.event_type == DECLARED_DISPLAY_WITHDRAWN
+    ]
+    assert len(withdrawn_refs) == 1
+    located_withdraw = ledger.lookup_event_commit(withdrawn_refs[0].event_id)
+    assert located_withdraw is not None
+    assert located_withdraw[0].payload()["source_event_type"] == "ActionAuthorized"
+    assert located_withdraw[0].payload()["recipient_ref"] == "user:primary"
+
+    assert _has_active_media_request_or_display(
+        projection_after, logical_time=later, ledger=ledger
+    ) == (False, False)

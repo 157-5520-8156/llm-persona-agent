@@ -30,7 +30,9 @@ def eligible_text(proposal):
             'appraisal_transition',
             'affect_transition',
             'relationship_signal',
+            'life_intent',
             'life_intent_transition',
+            'relationship_commitment',
             'relationship_commitment_transition',
         }
         for c in proposal.proposed_changes
@@ -85,7 +87,10 @@ def prepare_evidence(*, requirement, author_request_json, author_call, author_re
 def verify_evidence(*, value, requirement, proposal, author_call, author_request_hash, recall_audits):
     from .visible_source_runtime import requirement_table
     from .visible_source_author_request import verify_visible_source_author_request
-    from .visible_recall_sources import supplement_recalled_sources
+    from .visible_recall_sources import (
+        supplement_recalled_sources,
+        supplement_recalled_sources_for_verified_table,
+    )
 
     verify_visible_source_author_request(value['author_request_json'], expected_request_hash=author_request_hash)
     # Author presentation order may be prefetch -> pull, while the completed
@@ -97,8 +102,20 @@ def verify_evidence(*, value, requirement, proposal, author_call, author_request
     if len(keys) != len(set(keys)) or any(key not in actual for key in keys):
         raise ValueError('ordinary text evidence contains an unrecorded recall audit')
     ordered = tuple(actual[key] for key in keys) + tuple(a for key, a in actual.items() if key not in keys)
-    table, used = supplement_recalled_sources(table=requirement_table(requirement), audits=ordered,
-                                              author_request_json=value['author_request_json'])
+    expected_table_hash = value.get('source_table_hash')
+    if isinstance(expected_table_hash, str):
+        table, used = supplement_recalled_sources_for_verified_table(
+            table=requirement_table(requirement),
+            audits=ordered,
+            author_request_json=value['author_request_json'],
+            expected_table_hash=expected_table_hash,
+        )
+    else:
+        table, used = supplement_recalled_sources(
+            table=requirement_table(requirement),
+            audits=ordered,
+            author_request_json=value['author_request_json'],
+        )
     expected = prepare_evidence(requirement=requirement, author_request_json=value['author_request_json'],
         author_call=author_call, author_request_hash=author_request_hash, proposal=proposal, table=table, audits=used)
     if value != expected:

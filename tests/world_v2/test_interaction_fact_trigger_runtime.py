@@ -2453,3 +2453,508 @@ async def test_memory_technical_failure_preserves_fact_trigger_for_retry(tmp_pat
         if item.process_kind == "interaction_fact"
     )
     ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_symmetric_summary_facts_commit_recall_and_scope_without_poisoning_user_context(
+    tmp_path,
+) -> None:
+    from companion_daemon.world_v2.character_interior.snapshot_compiler import (
+        compile_inner_life_snapshot,
+    )
+    from companion_daemon.world_v2.context_capsule import (
+        ContextCapsuleBudgetPolicy,
+        SliceBudget,
+    )
+    from companion_daemon.world_v2.deliberation import (
+        ModelInput,
+        ModelRoute,
+        TriggerMessage,
+        VisibleReviewParticipantBinding,
+    )
+    from companion_daemon.world_v2.expression_draft import world_claim_source_refs_by_scope
+    from companion_daemon.world_v2.fact_observation_value import (
+        decode_observation_summary_value_ref,
+        is_observation_summary_value_ref,
+    )
+    from companion_daemon.world_v2.interaction_fact_decision import (
+        interaction_fact_source_context,
+    )
+    from companion_daemon.world_v2.ledger_context_resolver import ContextRelevanceScope
+    from companion_daemon.world_v2.recall_audit import CharacterRecallRequest
+    from companion_daemon.world_v2.recall_index import (
+        InMemoryRecallIndex,
+        RecallCursor,
+    )
+    from companion_daemon.world_v2.recall_model_reading import interior_recall_item
+    from companion_daemon.world_v2.recall_runtime import (
+        RecallCoordinator,
+        verify_trusted_recall_trace,
+    )
+    from companion_daemon.world_v2.visible_fact_value_readings import (
+        compile_fact_value_reading,
+        require_fact_value_selection,
+    )
+    from companion_daemon.world_v2.visible_recall_sources import (
+        bind_presented_recalled_facts,
+        supplement_recalled_sources,
+    )
+    from companion_daemon.world_v2.visible_source_composer import compile_visible_source_table
+
+    class _LexicalOnly:
+        version = "fixture-no-dense.1"
+        dimensions = 2
+
+        def embed(self, texts):  # type: ignore[no-untyped-def]
+            return tuple((0.0, 0.0) for _ in texts)
+
+    class _ScriptedFactChat:
+        model = "test-symmetric-summary"
+
+        def __init__(self, responses: list[dict[str, object]]) -> None:
+            self._responses = list(responses)
+            self.seen_requests: list[dict[str, object]] = []
+
+        async def complete(self, messages, *, temperature: float = 0.2):  # type: ignore[no-untyped-def]
+            assert temperature == 0.1
+            self.seen_requests.append(json.loads(messages[1]["content"]))
+            return json.dumps(self._responses.pop(0), ensure_ascii=False)
+
+    def _record_obs(
+        ledger: SQLiteWorldLedger,
+        *,
+        index: int,
+        actor: str,
+        text: str,
+        minute_offset: int,
+    ) -> tuple[Observation, WorldEvent]:
+        at = NOW + timedelta(minutes=minute_offset)
+        obs = Observation(
+            schema_version="world-v2.1",
+            observation_id=f"observation:sym:{index}",
+            world_id=WORLD_ID,
+            logical_time=at,
+            created_at=at,
+            trace_id=f"trace:sym:{index}",
+            causation_id=f"cause:sym:{index}",
+            correlation_id="correlation:sym",
+            source="test:sym",
+            source_event_id=f"source:sym:{index}",
+            actor=actor,
+            channel="test",
+            payload_ref=f"payload:sym:{index}",
+            payload_hash=hashlib.sha256(text.encode()).hexdigest(),
+            text=text,
+            received_at=at,
+        )
+        payload = obs.model_dump(mode="json")
+        obs_event = WorldEvent.from_payload(
+            schema_version="world-v2.1",
+            event_id=f"event:sym:observation:{index}",
+            world_id=WORLD_ID,
+            event_type="ObservationRecorded",
+            logical_time=at,
+            created_at=at,
+            actor=obs.actor,
+            source=obs.source,
+            trace_id=obs.trace_id,
+            causation_id=obs.causation_id,
+            correlation_id=obs.correlation_id,
+            idempotency_key=domain_idempotency_key(
+                event_type="ObservationRecorded", world_id=WORLD_ID, payload=payload
+            )
+            or "unreachable",
+            payload=payload,
+        )
+        cursor = ledger.project()
+        if cursor.logical_time is not None and at > cursor.logical_time:
+            _advance_clock(ledger, to=at, suffix=f"sym:{index}")
+            cursor = ledger.project()
+        ledger.commit(
+            (
+                obs_event,
+                interaction_fact_trigger_event(observation=obs, observation_event=obs_event),
+            ),
+            expected_world_revision=cursor.world_revision,
+            expected_deliberation_revision=cursor.deliberation_revision,
+        )
+        return obs, obs_event
+
+    issuer = AcceptedLedgerBatchIssuer()
+    ledger = SQLiteWorldLedger(
+        path=tmp_path / "symmetric-summary-facts.sqlite3",
+        world_id=WORLD_ID,
+        accepted_batch_issuer=issuer,
+    )
+    try:
+        counterpart = "user:interaction-fact"
+        companion = "character:zhizhi"
+        npc = "npc:lin_wan"
+        outsider = "user:outsider"
+
+        chat = _ScriptedFactChat(
+            [
+                {
+                    "retain": True,
+                    "subject_ref": counterpart,
+                    "predicate_code": "location.home",
+                    "value": "杭州",
+                    "privacy_class": "personal",
+                    "confidence": 9100,
+                    "rationale": "Counterpart lives in Hangzhou.",
+                },
+                {
+                    "retain": True,
+                    "subject_ref": companion,
+                    "predicate_code": "preference.likes",
+                    "value": "桂花香热乌龙茶",
+                    "privacy_class": "personal",
+                    "confidence": 9000,
+                    "rationale": "Companion summary preference (non-verbatim).",
+                },
+                {
+                    "retain": True,
+                    "subject_ref": npc,
+                    "predicate_code": "preference.likes",
+                    "value": "无糖冰美式",
+                    "privacy_class": "personal",
+                    "confidence": 8900,
+                    "rationale": "NPC summary preference (non-verbatim).",
+                },
+                {
+                    "retain": True,
+                    "subject_ref": counterpart,
+                    "predicate_code": "location.home",
+                    "value": "上海",
+                    "privacy_class": "personal",
+                    "confidence": 9300,
+                    "rationale": "Counterpart moved back to Shanghai.",
+                },
+                {
+                    "retain": True,
+                    "subject_ref": outsider,
+                    "predicate_code": "location.home",
+                    "value": "大理",
+                    "privacy_class": "personal",
+                    "confidence": 8800,
+                    "rationale": "Foreign outsider residence.",
+                },
+            ]
+        )
+        runtime = InteractionFactTriggerRuntime(
+            ledger=ledger,
+            acceptance=FactV2AcceptanceRuntime.compose(ledger=ledger, batch_issuer=issuer),
+            adapter=FactObservationProposalAdapter(model=chat),
+            owner_id="worker:sym-summary",
+        )
+
+        observations = (
+            (1, counterpart, "我最近刚搬来杭州。", 1),
+            (2, counterpart, "昨晚你跟我提起自己平时改喝桂花热乌龙。", 2),
+            (3, counterpart, "林晚刚才在茶水间说她平时只喝冰美式不加糖。", 3),
+            (4, counterpart, "对了，我刚从杭州搬回上海。", 4),
+            (5, outsider, "我住在大理。", 5),
+        )
+        recorded_events: list[tuple[Observation, WorldEvent]] = []
+        ctx_hash_after_obs1: str | None = None
+        for idx, actor, text, minute in observations:
+            obs, evt = _record_obs(ledger, index=idx, actor=actor, text=text, minute_offset=minute)
+            recorded_events.append((obs, evt))
+            result = await runtime.drain_one()
+            assert result.work_status == "accepted"
+            current_user_ctx_hash = hashlib.sha256(
+                json.dumps(
+                    interaction_fact_source_context(
+                        ledger.project().facts, subject_ref=counterpart
+                    ),
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode()
+            ).hexdigest()
+            if idx == 1:
+                ctx_hash_after_obs1 = current_user_ctx_hash
+            elif idx in (2, 3):
+                assert current_user_ctx_hash == ctx_hash_after_obs1
+
+        assert ctx_hash_after_obs1 is not None
+        projection = ledger.project()
+        active_by_subject = {f.values.subject_ref: f for f in projection.facts}
+        assert set(active_by_subject) == {counterpart, companion, npc, outsider}
+        assert active_by_subject[counterpart].values.value_ref == (
+            "value:observation:" + hashlib.sha256("上海".encode()).hexdigest()
+        )
+        assert is_observation_summary_value_ref(active_by_subject[companion].values.value_ref)
+        assert is_observation_summary_value_ref(active_by_subject[npc].values.value_ref)
+        assert (
+            decode_observation_summary_value_ref(
+                value_ref=active_by_subject[companion].values.value_ref,
+                expected_hash=hashlib.sha256("桂花香热乌龙茶".encode()).hexdigest(),
+            )
+            == "桂花香热乌龙茶"
+        )
+        assert (
+            decode_observation_summary_value_ref(
+                value_ref=active_by_subject[npc].values.value_ref,
+                expected_hash=hashlib.sha256("无糖冰美式".encode()).hexdigest(),
+            )
+            == "无糖冰美式"
+        )
+
+        # Verify Decision 2, 3, 4 for counterpart-triggered observations kept the
+        # exact same user:* fact_context_hash before Obs 4 replaced "杭州"->"上海".
+        triggers_by_obs = {
+            proc.source_evidence_ref: proc.trigger_id
+            for proc in projection.trigger_processes
+            if proc.process_kind == "interaction_fact"
+        }
+        for obs_id in ("observation:sym:2", "observation:sym:3", "observation:sym:4"):
+            committed = ledger.lookup_event_commit(
+                interaction_fact_decision_event_id(
+                    trigger_id=triggers_by_obs[obs_id],
+                    fact_context_hash=ctx_hash_after_obs1,
+                )
+            )
+            assert committed is not None
+            assert committed[0].payload()["fact_context_hash"] == ctx_hash_after_obs1
+
+        obs3 = recorded_events[2][0]
+
+        # Resolve through LedgerContextResolver -> relevant_facts & expression_draft scopes.
+        latest_obs, latest_event = recorded_events[3]
+        _advance_clock(ledger, to=NOW + timedelta(minutes=6), suffix="sym-wake")
+        wake_event_id = "event:interaction-fact:retry-clock:sym-wake"
+        wake_projection = ledger.project()
+        scope = ContextRelevanceScope(
+            actor_ref=companion, related_subject_refs=(counterpart,)
+        )
+        compiler = context_capsule_compiler_from_ledger(
+            ledger=ledger, relevance_scope=scope
+        )
+        capsule = compiler.compile_for_deliberation(
+            query_from_projection(
+                wake_projection, actor_ref=companion, trigger_ref=wake_event_id
+            )
+        ).capsule
+        resolved_payloads = {
+            (payload := json.loads(item.payload_json))["subject_ref"]: payload
+            for item in capsule.relevant_facts.items
+        }
+        assert set(resolved_payloads) == {counterpart, companion, npc}
+        assert outsider not in resolved_payloads
+
+        claim_scopes = world_claim_source_refs_by_scope(
+            context=json.loads(capsule.model_content_json)
+        )
+        companion_ref = active_by_subject[companion].fact_id
+        npc_ref = active_by_subject[npc].fact_id
+        counterpart_ref = active_by_subject[counterpart].fact_id
+        assert companion_ref in claim_scopes["current_world"]
+        assert companion_ref in claim_scopes["past_world"]
+        assert companion_ref in claim_scopes["stable_identity"]
+        assert companion_ref not in claim_scopes["counterpart_history"]
+        assert npc_ref in claim_scopes["current_world"]
+        assert npc_ref in claim_scopes["past_world"]
+        assert npc_ref in claim_scopes["counterpart_history"]
+        assert npc_ref not in claim_scopes["stable_identity"]
+        assert counterpart_ref in claim_scopes["counterpart_history"]
+        assert counterpart_ref not in claim_scopes["stable_identity"]
+
+        # Verify visible_fact_value_readings validates all 3 subjects (counterpart/companion/npc).
+        latest_commit = ledger.lookup_event_commit(latest_event.event_id)
+        assert latest_commit is not None
+        wake_request = ModelInput(
+            call_id="model-call:sym-summary",
+            attempt_id="attempt:sym-summary",
+            route=ModelRoute(tier="flash", reason_code="test", router_version="test.1"),
+            capsule_id=capsule.capsule_id,
+            trigger_ref=capsule.trigger_ref,
+            evaluated_world_revision=capsule.world_revision,
+            evaluated_deliberation_revision=capsule.deliberation_revision,
+            evaluated_ledger_sequence=capsule.ledger_sequence,
+            model_content_json=capsule.model_content_json,
+            trigger_message=None,
+            visible_review_participants=VisibleReviewParticipantBinding(
+                contract="visible-review-participant-binding.1",
+                world_id=WORLD_ID,
+                actor_ref=companion,
+                counterpart_actor_ref=counterpart,
+                capsule_id=capsule.capsule_id,
+                trigger_ref=capsule.trigger_ref,
+                world_revision=capsule.world_revision,
+                deliberation_revision=capsule.deliberation_revision,
+                ledger_sequence=capsule.ledger_sequence,
+            ),
+        )
+        table = compile_visible_source_table(request=wake_request, capsule=capsule)
+        fact_rows = [
+            row
+            for row in table.source_references()
+            if row["review_material"].get("lane") == "relevant_facts"
+        ]
+        expected_values = {
+            counterpart: "上海",
+            companion: "桂花香热乌龙茶",
+            npc: "无糖冰美式",
+        }
+        roles_checked: dict[str, str] = {}
+        for row in fact_rows:
+            item_val = row["review_material"]["item"]["value"]
+            subj = item_val["subject_ref"]
+            if row["source_ref"] != row["review_material"]["item"]["item_ref"]:
+                continue
+            reading = compile_fact_value_reading(row)
+            assert reading is not None
+            owner_role = reading["value_selection_permissions"][0][1]
+            roles_checked[subj] = owner_role
+            claim_scope = reading["value_selection_permissions"][0][0]
+            assert reading["accepted_value"] == expected_values[subj]
+            assert require_fact_value_selection(
+                reading=reading,
+                quoted_value=expected_values[subj],
+                claim_scope=claim_scope,
+                subject_ref=subj,
+            )
+        assert roles_checked == {
+            counterpart: "counterpart",
+            companion: "companion",
+            npc: "other",
+        }
+        for row in fact_rows:
+            item_val = row["review_material"]["item"]["value"]
+            if (
+                item_val["subject_ref"] == npc
+                and row["source_ref"] == row["review_material"]["item"]["item_ref"]
+            ):
+                npc_reading = compile_fact_value_reading(row)
+                assert npc_reading is not None
+                npc_scope = npc_reading["value_selection_permissions"][0][0]
+                selected_npc = require_fact_value_selection(
+                    reading=npc_reading,
+                    quoted_value="无糖冰美式",
+                    claim_scope=npc_scope,
+                    subject_ref=npc,
+                )
+                assert selected_npc["observation_context"] == obs3.text
+
+        # Verify bounded capsule -> RecallCoordinator -> visible_recall_sources admits
+        # companion & NPC recalled facts while excluding unrelated user:outsider facts.
+        bounded_policy = ContextCapsuleBudgetPolicy(
+            relevant_facts=SliceBudget(max_items=0, max_fields=8, max_characters=300),
+            active_memory_candidates=SliceBudget(
+                max_items=0, max_fields=8, max_characters=300
+            ),
+        )
+        coordinator = RecallCoordinator(index=InMemoryRecallIndex(embedding=_LexicalOnly()))
+        bounded_compiler = context_capsule_compiler_from_ledger(
+            ledger=ledger,
+            relevance_scope=scope,
+            policy=bounded_policy,
+            recall_coordinator=coordinator,
+        )
+        bounded_capsule = bounded_compiler.compile_for_deliberation(
+            query_from_projection(
+                wake_projection, actor_ref=companion, trigger_ref=latest_event.event_id
+            )
+        ).capsule
+        assert bounded_capsule.relevant_facts.items == ()
+        bounded_content = json.loads(bounded_capsule.model_content_json)
+        snapshot = compile_inner_life_snapshot(bounded_content)
+        cursor = RecallCursor(**snapshot.cursor.model_dump())
+        trace_recall = coordinator.recall(
+            request=CharacterRecallRequest(query_text="桂花香热乌龙茶 无糖冰美式"),
+            expected_cursor=cursor,
+            trigger_ref=latest_event.event_id,
+            accessibility_seed="sym-recall",
+        )
+        audit_recall = verify_trusted_recall_trace(trace_recall)
+        recalled_subjects = {
+            s
+            for hit in audit_recall.hits
+            for s in hit.document.subject_refs
+        }
+        assert {companion, npc} <= recalled_subjects
+        assert outsider not in recalled_subjects
+
+        bounded_request = ModelInput(
+            call_id="model-call:sym-bounded",
+            attempt_id="attempt:sym-bounded",
+            route=ModelRoute(tier="flash", reason_code="test", router_version="test.1"),
+            capsule_id=bounded_capsule.capsule_id,
+            trigger_ref=bounded_capsule.trigger_ref,
+            evaluated_world_revision=bounded_capsule.world_revision,
+            evaluated_deliberation_revision=bounded_capsule.deliberation_revision,
+            evaluated_ledger_sequence=bounded_capsule.ledger_sequence,
+            model_content_json=bounded_capsule.model_content_json,
+            trigger_message=TriggerMessage(
+                event_ref=latest_event.event_id,
+                event_payload_hash="sha256:" + latest_event.payload_hash,
+                source_world_revision=latest_commit[1].world_revision,
+                observation_ref=latest_obs.observation_id,
+                actor=latest_obs.actor,
+                channel=latest_obs.channel,
+                reply_target="fixture:sym",
+                text=latest_obs.text,
+            ),
+            visible_source_recall_traces=(trace_recall,),
+        )
+        owned_recalled = bind_presented_recalled_facts(bounded_request)
+        recalled_items = [
+            interior_recall_item(hit.document, index_version=audit_recall.index_version)
+            for hit in audit_recall.hits
+            if hit.document.accepted_fact is not None
+        ]
+        from companion_daemon.world_v2.model_facing_context import compact_model_facing_context
+        from companion_daemon.world_v2.schema_core import canonicalize_json_value
+
+        author_content = compact_model_facing_context(
+            json.dumps(
+                canonicalize_json_value(
+                    {
+                        "slices": {},
+                        "inner_life_snapshot": {
+                            "materials": {
+                                "selected_recall": {"content": {"items": recalled_items}}
+                            }
+                        },
+                    }
+                ),
+                ensure_ascii=False,
+            )
+        )
+        author_json = json.dumps(
+            {
+                "messages": [
+                    {"role": "system", "content": "fixture"},
+                    {"role": "user", "content": author_content},
+                ]
+            },
+            ensure_ascii=False,
+        )
+        bounded_table = compile_visible_source_table(
+            request=owned_recalled, capsule=bounded_capsule
+        )
+        augmented_table, used_audits = supplement_recalled_sources(
+            table=bounded_table,
+            audits=(audit_recall,),
+            author_request_json=author_json,
+        )
+        assert len(used_audits) == 1
+        recalled_readings = [
+            compile_fact_value_reading(row)
+            for row in augmented_table.source_references()
+            if row.get("review_material", {}).get("authority")
+            == "accepted_fact_with_observation_source"
+            and row["source_ref"] == row["review_material"]["item"]["item_ref"]
+        ]
+        recalled_owners = {
+            r["source_row"]["review_material"]["item"]["value"]["subject_ref"]: (
+                r["value_selection_permissions"][0][1]
+            )
+            for r in recalled_readings
+            if r is not None
+        }
+        assert recalled_owners == {companion: "companion", npc: "other"}
+    finally:
+        ledger.close()
+

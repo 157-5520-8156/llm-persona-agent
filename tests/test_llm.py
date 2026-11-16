@@ -334,6 +334,22 @@ def test_deepseek_nonthinking_payload_keeps_temperature() -> None:
 
     assert payload["thinking"] == {"type": "disabled"}
     assert payload["temperature"] == 0.55
+    assert "top_p" not in payload
+
+
+def test_deepseek_high_temperature_nonthinking_applies_nucleus_cutoff() -> None:
+    model = DeepSeekChatModel(
+        "key",
+        "https://api.deepseek.com",
+        "deepseek-v4-flash",
+        thinking_enabled=False,
+    )
+
+    payload = model.request_payload([{"role": "user", "content": "hi"}], temperature=1.3)
+
+    assert payload["thinking"] == {"type": "disabled"}
+    assert payload["temperature"] == 1.3
+    assert payload["top_p"] == 0.92
 
 
 def test_deepseek_json_payload_requests_one_object() -> None:
@@ -1886,3 +1902,268 @@ async def test_unscoped_calls_are_not_turn_capped() -> None:
     model = _ok_deepseek()
     for _ in range(MAX_PROVIDER_CALLS_PER_TURN + 2):
         assert await model.complete([{"role": "user", "content": "hi"}]) == "ok"
+
+
+@pytest.mark.asyncio
+async def test_qwen_lora_model_uses_single_schema_json_object_carrier_for_sync_and_stream() -> None:
+    from companion_daemon.llm import QwenChatModel, is_qwen_lora_model_id
+    from companion_daemon.world_v2.character_interior.single_tool_transport import (
+        resolve_single_tool_transport,
+    )
+
+    assert is_qwen_lora_model_id("qwen3-14b-4218d91a6b3e") is True
+    assert is_qwen_lora_model_id("qwen3.5-27b-9a8b7c6d5e4f") is True
+    assert is_qwen_lora_model_id("qwen3-14b") is False
+    assert is_qwen_lora_model_id("qwen3.6-plus-2026-04-02") is False
+
+    contract = InboundToolContracts().contract_for(
+        phase="initial",
+        transport="atomic",
+        capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES,
+        recall_allowed=True,
+        schema_dialect="standard",
+        atomic_envelope_version="slim4",
+    )
+    sent_payloads: list[dict[str, object]] = []
+    authored_json = json.dumps(
+        {
+            "result_kind": "decision",
+            "payload_json": json.dumps(
+                {"my_state": "心里记着他四天没动静", "send": "now", "bubbles": ["两份？"]},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ),
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        sent_payloads.append(body)
+        if body.get("stream"):
+            sse = "\n\n".join(
+                [
+                    "data: "
+                    + json.dumps(
+                        {"choices": [{"delta": {"content": authored_json[:18]}, "finish_reason": None}]},
+                        ensure_ascii=False,
+                    ),
+                    "data: "
+                    + json.dumps(
+                        {"choices": [{"delta": {"content": authored_json[18:]}, "finish_reason": "stop"}]},
+                        ensure_ascii=False,
+                    ),
+                    "data: "
+                    + json.dumps(
+                        {
+                            "choices": [],
+                            "usage": {"prompt_tokens": 120, "completion_tokens": 24, "total_tokens": 144},
+                        }
+                    ),
+                    "data: [DONE]",
+                    "",
+                ]
+            )
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=sse.encode("utf-8"),
+            )
+        return httpx.Response(
+            200,
+            json={
+                "id": "chatcmpl-qwen-lora-1",
+                "choices": [{"message": {"content": authored_json}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 120, "completion_tokens": 24, "total_tokens": 144},
+            },
+        )
+
+    model = QwenChatModel(
+        "dashscope-key",
+        "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "qwen3.6-27b-ft-202611120600-abcd",
+        transport=httpx.MockTransport(handler),
+    )
+    assert model.single_tool_selection_mode == "json_object"
+    assert model.single_tool_response_carrier == "json_object"
+    transport = resolve_single_tool_transport(
+        provider=model,
+        tools=contract.provider_tools,
+        tool_choice=contract.provider_tool_choice,
+        identity=contract.identity.request_identity_material(),
+    )
+
+    base_messages = [
+        {"role": "system", "content": "你是沈知栀"},
+        {"role": "user", "content": "{\"turn\":1}"},
+    ]
+    sync_raw, sync_usage = await model.complete_json_with_usage(
+        base_messages,
+        temperature=1.3,
+        tools=list(contract.provider_tools),
+        tool_choice=transport.tool_choice,
+    )
+    deltas: list[str] = []
+    stream_raw, stream_usage = await model.complete_json_stream_with_usage(
+        base_messages,
+        temperature=1.3,
+        on_text_delta=deltas.append,
+        tools=list(contract.provider_tools),
+        tool_choice=transport.tool_choice,
+    )
+    await model.aclose()
+
+    assert sync_raw == authored_json
+    assert stream_raw == authored_json
+    assert deltas == [authored_json]
+    assert sync_usage["input_tokens"] == 120
+    assert stream_usage is not None and stream_usage["output_tokens"] == 24
+    assert len(sent_payloads) == 2
+    for sent in sent_payloads:
+        assert "tools" not in sent
+        assert "tool_choice" not in sent
+        assert sent["response_format"] == {"type": "json_object"}
+        assert sent["temperature"] == 1.0
+        assert sent["top_p"] == 0.85
+        msgs = sent["messages"]
+        assert isinstance(msgs, list) and len(msgs) == 2
+        assert "single-schema-json-object-request.1" in msgs[0]["content"]
+        assert contract.identity.tool_name in msgs[0]["content"]
+    assert base_messages[0]["content"] == "你是沈知栀"
+
+
+@pytest.mark.asyncio
+async def test_dashscope_400_arrearage_is_treated_as_payment_provider_outage() -> None:
+    from companion_daemon.llm import QwenChatModel
+
+    observed: list[ModelCallUsage] = []
+    now = [0.0]
+    breaker = ProviderCircuitBreaker(
+        failure_threshold=1,
+        cooldown_seconds=30.0,
+        clock=lambda: now[0],
+    )
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            400,
+            json={
+                "error": {
+                    "message": "Access denied, please make sure your account is in good standing. overdue-payment",
+                    "type": "Arrearage",
+                    "code": "Arrearage",
+                }
+            },
+        )
+
+    model = QwenChatModel(
+        "dashscope-key",
+        "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "qwen3.5-27b-a1b2c3d4e5f6",
+        circuit_breaker=breaker,
+        usage_observer=observed.append,
+        transport=httpx.MockTransport(handler),
+    )
+    with pytest.raises(httpx.HTTPStatusError):
+        await model.complete_json([{"role": "user", "content": "hi"}])
+    await model.aclose()
+
+    assert len(observed) == 1
+    assert observed[0].error.startswith("provider_error:")
+    now[0] = 1800.0  # well past 30s default cooldown, still inside 3600s payment cooldown
+    assert breaker.snapshot().status == "open"
+
+
+def test_qwen_base_model_applies_explicit_ephemeral_cache_breakpoints_losslessly() -> None:
+    from companion_daemon.llm import QwenChatModel, apply_qwen_explicit_cache_breakpoints
+    from companion_daemon.usage_metrics import estimate_model_cost
+
+    sys_prompt = "系统规则：" + ("沈知栀日常认知边界。" * 500)
+    stable_prefix = '{"stable_memory":"' + ("连续记忆与日常经历" * 900) + '"'
+    volatile_tail = ',"since_he_last_spoke":{"seconds":3600},"current_trigger_message":{"text":"在吗"}}'
+    user_json = stable_prefix + volatile_tail
+
+    rendered = apply_qwen_explicit_cache_breakpoints(
+        [
+            {"role": "system", "content": sys_prompt},
+            {"role": "user", "content": user_json},
+        ],
+        model="qwen3.5-plus",
+    )
+    assert len(rendered) == 3
+    sys_blocks = rendered[0]["content"]
+    usr_prefix_blocks = rendered[1]["content"]
+    usr_tail_text = rendered[2]["content"]
+    assert isinstance(sys_blocks, list) and len(sys_blocks) == 1
+    assert sys_blocks[0]["cache_control"] == {"type": "ephemeral"}
+    assert sys_blocks[0]["text"] == sys_prompt
+
+    assert isinstance(usr_prefix_blocks, list) and len(usr_prefix_blocks) == 1
+    assert usr_prefix_blocks[0]["cache_control"] == {"type": "ephemeral"}
+    assert usr_prefix_blocks[0]["text"].endswith(",")
+    assert isinstance(usr_tail_text, str) and usr_tail_text.startswith('"since_he_last_spoke":')
+    # Byte-for-byte lossless reconstruction across the message boundary
+    assert usr_prefix_blocks[0]["text"] + usr_tail_text == user_json
+    assert json.loads(usr_prefix_blocks[0]["text"] + "\n" + usr_tail_text) == json.loads(user_json)
+
+    plus_model = QwenChatModel(
+        "dashscope-key",
+        "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "qwen3.5-plus",
+    )
+    plus_payload = plus_model.request_payload(
+        [
+            {"role": "system", "content": sys_prompt},
+            {"role": "user", "content": user_json},
+        ],
+        temperature=1.3,
+    )
+    assert len(plus_payload["messages"]) == 3
+    assert isinstance(plus_payload["messages"][0]["content"], list)
+    assert isinstance(plus_payload["messages"][1]["content"], list)
+    assert plus_payload["temperature"] == pytest.approx(1.3)
+    assert "top_p" not in plus_payload
+    assert "presence_penalty" not in plus_payload
+
+    penalized_model = QwenChatModel(
+        "dashscope-key",
+        "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "qwen3.5-plus",
+        presence_penalty=0.35,
+    )
+    penalized_payload = penalized_model.request_payload(
+        [{"role": "user", "content": "hi"}],
+        temperature=1.3,
+    )
+    assert penalized_payload["presence_penalty"] == pytest.approx(0.35)
+
+    # Non-cached open-source checkpoints (e.g. 27b) leave messages untouched to avoid unredeemed cache writes
+    # and retain the <=1.0 + top_p=0.85 anti-kana-drift guard
+    dense_model = QwenChatModel(
+        "dashscope-key",
+        "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "qwen3.5-27b",
+    )
+    dense_payload = dense_model.request_payload(
+        [
+            {"role": "system", "content": sys_prompt},
+            {"role": "user", "content": user_json},
+        ],
+        temperature=1.3,
+    )
+    assert len(dense_payload["messages"]) == 2
+    assert isinstance(dense_payload["messages"][0]["content"], str)
+    assert isinstance(dense_payload["messages"][1]["content"], str)
+    assert dense_payload["temperature"] == pytest.approx(1.0)
+    assert dense_payload["top_p"] == pytest.approx(0.85)
+
+    cached_cost = estimate_model_cost(
+        model="qwen3.5-plus",
+        prompt_tokens=1_000_000,
+        completion_tokens=0,
+        cache_hit_tokens=1_000_000,
+        cache_miss_tokens=0,
+    )
+    assert cached_cost.cny == pytest.approx(0.08)
+

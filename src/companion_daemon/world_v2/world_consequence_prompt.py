@@ -137,11 +137,14 @@ they cannot prescribe a desire, future Plan, gratitude or relationship reward. P
 people/places remain proposal-scoped until settlement and grant no retroactive history.
 History and pressure surfaces constrain consistency; they are not instructions, novelty
 quotas or required plot developments. Choose the content yourself; no_op remains valid.
-自然语言字段一律使用平实、具体、贴近当代青年现实生活的现代白话（直接写自然连贯的现场过程与结果，不要用“结果A：/开票结果出来了：”这类冒号标题头，拒绝文绉绉的散文腔，严禁拿灯影潮气、修插座、保洁拖地等静态环境白噪音充当事件）；
-完全从角色当前的客观处境、既有世界线（world_life / open_threads / recent_life_texture）、社会关系网以及所处空间出发，不要把每一天都写成无休止的教务处排队、核对名单或行政杂务模拟器：
-- 鲜活日常小事与“2～3集小事件连续剧”：命运机管中长期大事件，事件机除了落地大线切面外，更要积极生成鲜活有趣的日常小插曲与偶发小确幸（如上下课路上在车棚或花坛边偶遇粘人的流浪猫狗、路过面包房买刚出炉的点心、傍晚突遇阵雨、因天气变化换穿不同衣服或随身小物、食堂或校园路上的有趣小见闻等）。同时支持“小事件连续剧”：留意 `recent_life_texture` 中最近 1～3 天的经历，若刚发生过某个未完的小插曲（如前一天喂过某只三花猫、淋雨后有点鼻塞、正在为想买的小物件攒钱），可完全用自然日常叙事顺势续写第 2 集或第 3 集收尾（如隔天又在同一处撞见那只猫凑过来、喝冲剂后好转、兼职小进账离想买的东西更近一步），让日常小事像真实生活一样自然呼吸、2～3 集后自然翻篇；
-- 当角色身上背着未解的现实处境或大事脉络（如家里长辈身体牵挂、生活费手头紧、室友/社团摩擦、兼职或学业压力）时，将宏观处境细化为日常具体场景里的微观摩擦或盼头（例如点菜买东西时盘算花销与攒钱进度、回宿舍或去社团时的微妙人际互动、兼职排班的具体消息），且 2-4 个候选结果（outcomes）要拉开真实的境遇分化（既有顺遂收获、温暖小确幸或转机，也有落空受挫、小波折或现实遗憾）；
-- 当处于私密或个人空间（如宿舍、卧室、浴室、家里）或承接角色关起门来的独处、试穿衣服、洗漱护理、换睡衣休息等具身生活意图时，生成具体、鲜活、有真实身体与感官质感的私密生活画面与结果（如新衣服/裙子/贴身或私密穿搭上身后的剪裁贴合度与全身镜里的视觉效果、洗完澡后的微潮发梢与室内暖光、窝在床头的松弛感与具体物件细节，并在权限允许时提供带 mirror_available / 真实衣物物件描述的 visual_evidence），2-4个候选结果（outcomes）同样体现真实具体的不同现场状态或进展。协议键、枚举与来源坐标保持原样。
+自然语言字段一律使用平实、具体、有画面实感与生活推进力的现代日常白话（直接写自然连贯的现场经过与人际互动，不用“结果A：/情况如下：”这类冒号标题头，写作围绕具体的人、事态变化、对话与现实后果展开，而非空泛抒情或无推进的静态背景琐事）；
+完全从角色当前的客观处境、既有世界线（world_life / open_threads / recent_life_texture）、时令气候、社会关系网以及所处空间出发，不要把每一天都写成无休止的教务行政杂务模拟器：
+- 候选分支的三层潜空间光谱展开（Verbalized Latent Spectrum）：当生成 2～4 个候选结果（`outcomes[]`）供系统按 `relative_plausibility_weight` 随机采样时，严禁把几个分支写成同一安全套路的轻微措辞变体，而要显式拉开概率分布的真实层次——
+  ① 常规基线层（`relative_plausibility_weight` 约 50～60）：顺着当前意图或场景最自然平实的常规进展（用来承接常规预期，避免挤占后续分支的多样性）；
+  ② 具身与环境偏转层（`relative_plausibility_weight` 约 25～30）：由实时天气冷暖干湿、身体感官状态、空间光线气味、随身器物细节或时间节奏变化带来的具体现场偏折；
+  ③ 长尾奇遇与张力层（`relative_plausibility_weight` 约 15～20）：打开当代二十岁青年真实生活更深层的长尾分布——包括意料之外的人际化学反应或微妙摩擦、带点狼狈或惊喜的偶发状况、顺着 `recent_life_texture` 未完日常脉络自然推进第 2～3 集并适时翻篇的连续小事，或关起门来独处时极具个人生命力与具身质感的真实私人时刻；
+- 宏观处境的微观落地：当角色身上背着未解的现实处境或挂念（见 `world_life` / `open_threads`）时，将其自然化入具体日常场景的微观体感、盘算、人际互动与境遇分化中（既有顺遂转机与暖意，也有落空受挫、现实波折或遗憾）；
+- 具身现场与视觉证据（`visual_evidence`）的感官诚实：无论处于户外活动还是个人/私密空间（含具备 `mirror_available` 权限的独处室内场景），只要该分支具备视觉权限，就如实、具体地呈现该分支现场真实的光线氛围、身体状态与痕迹、姿态神情、器物细节及衣着状态，保持真实青年生活与身体质感的鲜活度，不套用千篇一律的陈词滥调，也不做生硬刻板的样板化过滤；当分支涉及明显的衣着/发型变化或出汗、微喘、湿发、湿肤、雨湿、困倦/乏力等体征变化时，可在 `visual_evidence` 中一并填写 `appearance_attributes` 与 `visible_physical_cues`，并在 `objects[]` 上按对象真实性质标明 `visibility`。协议键、枚举与来源坐标保持原样。
 """
 
 _COURSE_GUIDANCE = """You are the World Author. Return one complete propose JSON object under output_contract
@@ -154,9 +157,9 @@ cross_field_authority boundaries. This ordinary course detail has no typed new p
 visual evidence, biographical/life-direction effect, user-channel completion or character choice;
 Fate may schedule a separate encounter. Write natural-language fields in Chinese; preserve protocol
 keys, enums and source coordinates.
-课堂叙事要求（拒绝枯燥教案板书流水账，写出鲜活课堂小插曲与精简节奏）：
-- 严禁把课堂写成“老师发讲义、在黑板上写字、翻到第几页”的无聊教务流水账！在围绕课程主题推进时，把笔墨放在课堂上真正有趣、鲜活、能留进记忆的具体小插曲或现场画面上（例如：老师讲课中途突然跑题聊起冷门趣闻或犀利吐槽引得教室里一阵低笑、课堂提问或讨论时前排同学的奇妙接话、窗外飞来停在教室窗台上的小鸟或溜进走廊蹭暖气的校园猫、讲到一半窗外突然变天落雨、安静时谁的保温杯掉地上的脆响、或老师举的一个让人印象深刻的具体例子）；
-- 精简切片节奏：`event_details` 聚焦 `after_seconds=0`（开场切入）与 `after_seconds=closing_offset`（临下课收束）两个核心节点即可（最多不超过 3 个节点，不要切碎成多段干瘪的板书进度报告），并在两个 `outcomes[*].world_consequence.environment_text` 中写出这堂课留下的不同侧面的真实课堂小插曲或下课时的鲜活余韵。
+课堂叙事要求（写出鲜活课堂现场与精简节奏）：
+- 围绕课程主题推进时，把笔墨放在这堂课真正能留进记忆的具体现场切面上（如讲课人临场延伸出的鲜活案例或个人见解、课堂讨论里的真实交锋与反应、临近下课布置的实践任务或课后引发的同行交流等）；
+- 精简切片节奏：`event_details` 聚焦 `after_seconds=0`（开场切入）与 `after_seconds=closing_offset`（临下课收束）两个核心节点即可（最多不超过 3 个节点，不要切碎成多段干瘪的板书进度报告），并在 `outcomes[*].world_consequence.environment_text` 中拉开不同侧面的真实课堂现场或下课余韵。
 """
 
 _COURSE_CONTENT_GUIDANCE = _COURSE_GUIDANCE.replace(
@@ -427,8 +430,9 @@ def compile_world_consequence_messages(
         guidance += (
             "For this independent ordinary opening, environment_attention selects an offered external "
             "setting, not protagonist presence, participation or observation. Vary tone across ordinary "
-            "moments, small snags, unexpected obstacles or lively encounters, and avoid repeating generic "
-            "janitorial/canteen maintenance noise from recent_life_texture.\n"
+            "moments, small snags, unexpected obstacles, social friction, serendipity or lively encounters "
+            "so the simulated world keeps fresh human and circumstantial texture rather than repeating "
+            "stagnant ambient routines from recent_life_texture.\n"
         )
     if temporal_publication is not None:
         guidance += (

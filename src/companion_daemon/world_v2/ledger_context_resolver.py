@@ -25,7 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from .affect_events import AffectEpisodeOpenedPayload
 from .appraisal_events import AppraisalAcceptedPayload
 from .appraisal_source_identity import conversation_source_cluster_ref
-from .projection_lookup import lookup_first, lookup_last
+from .projection_lookup import lookup_all, lookup_first, lookup_last
 from .fact_observation_value import FactObservationValueBinding
 from .biographical_lifecycle import BiographicalLifecycleCatalog
 from .biographical_timeline_authority import (
@@ -652,6 +652,7 @@ def context_capsule_compiler_from_ledger(
     reviewed_npc_identity_summaries: dict[str, str] | None = None,
     archive_ledger: LedgerPort | None = None,
     retain_pinned_appraisals: bool = False,
+    promote_prehistory_story_clusters: bool = False,
 ) -> ContextCapsuleCompiler:
     """Composition-root factory for the production ledger-backed seam."""
 
@@ -670,6 +671,7 @@ def context_capsule_compiler_from_ledger(
             reviewed_npc_identity_summaries=reviewed_npc_identity_summaries,
             archive_ledger=archive_ledger,
             retain_pinned_appraisals=retain_pinned_appraisals,
+            promote_prehistory_story_clusters=promote_prehistory_story_clusters,
         ),
         policy=policy,
     )
@@ -2146,6 +2148,37 @@ class _AuditRecoveryLedger:
             return None
         return found
 
+    def lookup_event_commits(self, event_ids):
+        batch = (
+            None
+            if "lookup_event_commit" in vars(self._ledger)
+            else getattr(self._ledger, "lookup_event_commits", None)
+        )
+        raw = (
+            batch(event_ids)
+            if callable(batch)
+            else {eid: self._ledger.lookup_event_commit(eid) for eid in dict.fromkeys(event_ids)}
+        )
+        out = {}
+        for event_id, found in raw.items():
+            if found is None:
+                out[event_id] = None
+                continue
+            event, commit = found
+            if event.world_id != self.world_id or event.event_id not in commit.event_ids:
+                raise ValueError("Context recovery event lacks its exact World commit")
+            try:
+                self._require_prefix(ProjectionCursor(
+                    world_revision=commit.world_revision,
+                    deliberation_revision=commit.deliberation_revision,
+                    ledger_sequence=commit.ledger_sequence,
+                ))
+            except ValueError:
+                out[event_id] = None
+                continue
+            out[event_id] = found
+        return out
+
     def observation_events_at(self, locators, *, cursor: ProjectionCursor):
         self._require_prefix(cursor)
         return self._ledger.observation_events_at(locators, cursor=cursor)
@@ -2212,6 +2245,7 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
         reviewed_npc_identity_summaries: dict[str, str] | None = None,
         archive_ledger: LedgerPort | None = None,
         retain_pinned_appraisals: bool = False,
+        promote_prehistory_story_clusters: bool = False,
     ) -> None:
         super().__init__()
         if (biographical_catalog is None) != (biographical_timezone_name is None):
@@ -2232,7 +2266,10 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
             raise ValueError("biographical Context catalog does not match its timeline authority")
         if type(retain_pinned_appraisals) is not bool:
             raise TypeError("pinned appraisal context option must be boolean")
+        if type(promote_prehistory_story_clusters) is not bool:
+            raise TypeError("promote prehistory story clusters option must be boolean")
         self._retain_pinned_appraisals = retain_pinned_appraisals
+        self._promote_prehistory_story_clusters = promote_prehistory_story_clusters
         self._ledger = ledger
         # Reconstruct the same configured readers at an audited prefix. In
         # particular, nested activity readers must not consult the live head.
@@ -2249,6 +2286,7 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
             "reviewed_npc_identity_summaries": reviewed_npc_identity_summaries,
             "archive_ledger": archive_ledger,
             "retain_pinned_appraisals": retain_pinned_appraisals,
+            "promote_prehistory_story_clusters": promote_prehistory_story_clusters,
         }
         self._archive_ledger = archive_ledger
         self._situation_compiler = situation_compiler
@@ -2335,10 +2373,10 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
         expected = self._biographical_timeline
         if expected is None:
             return None
-        authorities = tuple(
-            item
-            for item in projection.committed_world_event_refs
-            if item.event_type == "BiographicalTimelineConfigured"
+        authorities = lookup_all(
+            projection.committed_world_event_refs,
+            "event_type",
+            "BiographicalTimelineConfigured",
         )
         if len(authorities) != 1:
             raise ValueError(
@@ -2389,9 +2427,9 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
         if not views:
             return ()
         registrations: dict[str, list[CommittedWorldEventRef]] = {}
-        for authority in projection.committed_world_event_refs:
-            if authority.event_type != "NpcRegistered":
-                continue
+        for authority in lookup_all(
+            projection.committed_world_event_refs, "event_type", "NpcRegistered"
+        ):
             located = self._ledger.lookup_event_commit(authority.event_id)
             if located is None:
                 continue
@@ -2543,18 +2581,17 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
             reservation.reservation_id: reservation.account_id
             for reservation in projection.budget_reservations
         }
-        budget_event_types = {
+        budget_event_types = (
             "BudgetAccountConfigured",
             "BudgetReserved",
             "BudgetSettled",
             "BudgetReleased",
             "BudgetAdjusted",
-        }
-        budget_refs = [
-            ref
-            for ref in projection.committed_world_event_refs
-            if ref.event_type in budget_event_types
-        ]
+        )
+        by_type = tuple(
+            lookup_all(projection.committed_world_event_refs, "event_type", event_type)
+            for event_type in budget_event_types
+        )
 
         # The action-budget slice has one bounded authority closure shared by
         # all accounts.  Once the projection already contains more budget
@@ -2564,8 +2601,12 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
         # series of verified SQLite lookups.  Returning the optional slice as
         # unavailable is the same fail-closed result as the bounded loop
         # below, and does not expose or infer any balance.
-        if len(budget_refs) > MAX_SOURCE_REFS_PER_ITEM:
+        if sum(len(items) for items in by_type) > MAX_SOURCE_REFS_PER_ITEM:
             return {account_id: None for account_id in accounts}
+        budget_refs = sorted(
+            (ref for items in by_type for ref in items),
+            key=lambda ref: (ref.world_revision, ref.event_id),
+        )
 
         for ref in budget_refs:
             located = self._ledger.lookup_event_commit(ref.event_id)
@@ -2747,10 +2788,16 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
         )
         recent_dialogue_ms = (time.perf_counter() - domain_phase_started) * 1000
         domain_phase_started = time.perf_counter()
+        fact_subject_refs = subject_refs | {
+            item.values.subject_ref
+            for item in projection.facts
+            if item.values.status != "withdrawn"
+            and item.values.subject_ref.startswith("npc:")
+        }
         scoped_facts = tuple(
             item
             for item in projection.facts
-            if item.values.status != "withdrawn" and item.values.subject_ref in subject_refs
+            if item.values.status != "withdrawn" and item.values.subject_ref in fact_subject_refs
         )
         recalled_facts = fact_recall_items(
             ledger=self._ledger,
@@ -2761,7 +2808,7 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
         historical_facts = historical_fact_recall_items(
             ledger=self._ledger,
             projection=projection,
-            subject_refs=subject_refs,
+            subject_refs=fact_subject_refs,
         )
         fact_ms = (time.perf_counter() - domain_phase_started) * 1000
         domain_phase_started = time.perf_counter()
@@ -3298,7 +3345,7 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
                 self._recall.refresh(
                     cursor=recall_cursor,
                     actor_ref=query.actor_ref,
-                    subject_refs=tuple(sorted(scope.subject_refs)),
+                    subject_refs=tuple(sorted(fact_subject_refs)),
                     logical_time=situation.logical_time,
                     trigger_ref=query.trigger_ref,
                     sources=recall_sources.model_copy(
@@ -3319,68 +3366,140 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
                     None,
                 )
                 if trigger_dialogue is not None:
-                    recent_attention_dialogue = select_recent_dialogue_for_automatic_recall(
-                        tuple(
-                            item.model_dump(mode="json")
-                            for item in sorted(
-                                (
-                                    candidate
-                                    for candidate in dialogue_candidates
-                                    if candidate.dialogue_id != trigger_dialogue.dialogue_id
-                                ),
-                                key=lambda candidate: (
-                                    candidate.sequence,
-                                    candidate.occurred_at,
-                                    candidate.dialogue_id,
-                                ),
-                            )
+                    ordered_prior_dialogue = tuple(
+                        item.model_dump(mode="json")
+                        for item in sorted(
+                            (
+                                candidate
+                                for candidate in dialogue_candidates
+                                if candidate.dialogue_id != trigger_dialogue.dialogue_id
+                            ),
+                            key=lambda candidate: (
+                                candidate.sequence,
+                                candidate.occurred_at,
+                                candidate.dialogue_id,
+                            ),
                         )
                     )
-                    inbound_prehistory_links = _relevant_prehistory_memory_link_refs(
+                    recent_attention_dialogue = select_recent_dialogue_for_automatic_recall(
+                        ordered_prior_dialogue
+                    )
+                    trailing_counterpart_texts: list[str] = []
+                    cursor_dt = trigger_dialogue.occurred_at
+                    for row in reversed(ordered_prior_dialogue):
+                        if not isinstance(row, Mapping) or row.get("speaker") != "counterpart":
+                            break
+                        raw_occurred = row.get("occurred_at")
+                        if not isinstance(raw_occurred, str) or not raw_occurred:
+                            break
+                        try:
+                            row_dt = datetime.fromisoformat(
+                                raw_occurred.replace("Z", "+00:00")
+                            )
+                        except ValueError:
+                            break
+                        gap_sec = (cursor_dt - row_dt).total_seconds()
+                        if (
+                            gap_sec < -5.0
+                            or gap_sec > 300.0
+                            or (trigger_dialogue.occurred_at - row_dt).total_seconds() > 600.0
+                        ):
+                            break
+                        row_txt = str(row.get("text") or "").strip()
+                        if row_txt:
+                            trailing_counterpart_texts.append(row_txt)
+                            cursor_dt = row_dt
+                        if len(trailing_counterpart_texts) >= 3:
+                            break
+                    trailing_counterpart_texts.reverse()
+                    counterpart_burst_text = "\n".join(
+                        [*trailing_counterpart_texts, trigger_dialogue.text]
+                    ).strip()[:1024]
+                    recent_visible_event_refs = frozenset(
+                        str(claim.get("authority_event_ref") or "")
+                        for row in ordered_prior_dialogue[-6:]
+                        if isinstance(row, Mapping)
+                        and (
+                            not isinstance(row.get("occurred_at"), str)
+                            or (
+                                query.logical_time
+                                - datetime.fromisoformat(str(row["occurred_at"]).replace("Z", "+00:00"))
+                            ).total_seconds()
+                            < 7200
+                        )
+                        for claim in (row.get("source_claims") or ())
+                        if isinstance(claim, Mapping) and claim.get("authority_event_ref")
+                    ) | frozenset(
+                        claim.authority_event_ref for claim in trigger_dialogue.source_claims
+                    )
+                    semantic_prehistory_ids, counterpart_contrast_refs = (
+                        self._recall.semantic_association_seeds(
+                            expected_cursor=recall_cursor,
+                            trigger_ref=query.trigger_ref,
+                            actor_ref=query.actor_ref,
+                            query_text=counterpart_burst_text or trigger_dialogue.text,
+                            exclude_event_refs=recent_visible_event_refs,
+                        )
+                        if hasattr(self._recall, "semantic_association_seeds")
+                        else ((), ())
+                    )
+                    lexical_prehistory_links = _relevant_prehistory_memory_link_refs(
                         memory_retrievals.items,
                         actor_ref=query.actor_ref,
                         logical_time=query.logical_time,
-                        query_text=trigger_dialogue.text,
+                        query_text=counterpart_burst_text or trigger_dialogue.text,
                         seed=f"{query.trigger_ref}:{query.ledger_sequence}",
                     )
-                    if not inbound_prehistory_links:
-                        recent_settled = sorted(
-                            recall_life.settled_items,
-                            key=lambda item: item.authority_world_revision,
-                        )[-3:]
-                        recent_exps = sorted(
-                            recall_experiences,
-                            key=lambda item: item.content.authority_world_revision,
-                        )[-2:]
-                        assoc_parts = [
-                            *(_excerpt_cue_text(item.content) for item in recent_exps),
-                            *(_excerpt_cue_text(item) for item in recent_settled),
-                        ]
-                        assoc_cue = "\n".join(
-                            dict.fromkeys(part for part in assoc_parts if part)
-                        ).strip()[:_LIVED_MOMENT_CUE_CHARACTERS]
-                        if assoc_cue:
-                            inbound_prehistory_links = _relevant_prehistory_memory_link_refs(
+                    trigger_prehistory_links = (
+                        tuple(semantic_prehistory_ids[:1])
+                        if semantic_prehistory_ids
+                        else tuple(lexical_prehistory_links[:2])
+                    )
+                    if self._promote_prehistory_story_clusters:
+                        inbound_prehistory_links = trigger_prehistory_links
+                        if not inbound_prehistory_links:
+                            recent_settled = sorted(
+                                recall_life.settled_items,
+                                key=lambda item: item.authority_world_revision,
+                            )[-3:]
+                            recent_exps = sorted(
+                                recall_experiences,
+                                key=lambda item: item.content.authority_world_revision,
+                            )[-2:]
+                            assoc_parts = [
+                                *(_excerpt_cue_text(item.content) for item in recent_exps),
+                                *(_excerpt_cue_text(item) for item in recent_settled),
+                            ]
+                            assoc_cue = "\n".join(
+                                dict.fromkeys(part for part in assoc_parts if part)
+                            ).strip()[:_LIVED_MOMENT_CUE_CHARACTERS]
+                            if assoc_cue:
+                                inbound_prehistory_links = _relevant_prehistory_memory_link_refs(
+                                    memory_retrievals.items,
+                                    actor_ref=query.actor_ref,
+                                    logical_time=query.logical_time,
+                                    query_text=assoc_cue,
+                                    seed=f"lived-assoc:{query.trigger_ref}:{query.ledger_sequence}",
+                                )
+                        if inbound_prehistory_links:
+                            existing_mem_ids = {item.candidate_id for item in context_memories}
+                            promoted_prehistory = _expand_prehistory_story_cluster_candidates(
                                 memory_retrievals.items,
+                                primary_candidate_ids=inbound_prehistory_links,
+                                existing_candidate_ids=existing_mem_ids,
                                 actor_ref=query.actor_ref,
-                                logical_time=query.logical_time,
-                                query_text=assoc_cue,
-                                seed=f"lived-assoc:{query.trigger_ref}:{query.ledger_sequence}",
                             )
-                    if inbound_prehistory_links:
-                        existing_mem_ids = {item.candidate_id for item in context_memories}
-                        promoted_prehistory = _expand_prehistory_story_cluster_candidates(
-                            memory_retrievals.items,
-                            primary_candidate_ids=inbound_prehistory_links,
-                            existing_candidate_ids=existing_mem_ids,
-                            actor_ref=query.actor_ref,
+                            if promoted_prehistory:
+                                context_memories = (*context_memories, *promoted_prehistory)
+                                continuity_rank_overrides = continuity_rank_overrides | frozenset(
+                                    ("active_memory_candidates", item.candidate_id)
+                                    for item in promoted_prehistory
+                                )
+                    combined_priority_links = tuple(
+                        dict.fromkeys(
+                            (*trigger_prehistory_links[:2], *counterpart_contrast_refs[:2])
                         )
-                        if promoted_prehistory:
-                            context_memories = (*context_memories, *promoted_prehistory)
-                            continuity_rank_overrides = continuity_rank_overrides | frozenset(
-                                ("active_memory_candidates", item.candidate_id)
-                                for item in promoted_prehistory
-                            )
+                    )[:5]
                     attention_request = build_automatic_recall_request(
                         observation_text=trigger_dialogue.text,
                         recent_dialogue_values=recent_attention_dialogue,
@@ -3416,8 +3535,8 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
                                 *(item.thread_id for item in open_threads_for_continuity),
                             ),
                         ),
-                        priority_link_refs=inbound_prehistory_links,
-                        limit=4,
+                        priority_link_refs=combined_priority_links,
+                        limit=6,
                     )
                     try:
                         self._recall.schedule_prefetch(
@@ -3830,10 +3949,24 @@ class LedgerProjectionContextResolver(TrustedInternalContextResolver):
         )
         if set(resolved) - set(requested):
             raise ValueError("ledger event resolver returned unrequested authority")
+        batch_lookup = (
+            None
+            if "lookup_event_commit" in vars(self._ledger)
+            else getattr(self._ledger, "lookup_event_commits", None)
+        )
+        commits_by_ref = (
+            batch_lookup(requested)
+            if callable(batch_lookup) and len(requested) > 1
+            else None
+        )
         for ref, event in resolved.items():
             if event.event_id != ref or event.world_revision > world_revision:
                 raise ValueError("ledger event resolver returned invalid pinned authority")
-            stored = self._ledger.lookup_event_commit(ref)
+            stored = (
+                commits_by_ref.get(ref)
+                if commits_by_ref is not None
+                else self._ledger.lookup_event_commit(ref)
+            )
             if stored is None:
                 raise ValueError("resolved Context authority is absent from the ledger")
             stored_event, commit = stored

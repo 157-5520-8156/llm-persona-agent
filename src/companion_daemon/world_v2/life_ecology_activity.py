@@ -28,7 +28,7 @@ from .activity_timing import (
     activity_window_completion_allowed,
 )
 from .schema_core import FrozenModel
-from .projection_lookup import lookup_last
+from .projection_lookup import lookup_first, lookup_last
 from .schemas import LedgerProjection, PlanStateProjection, plan_authority_projection_hash
 
 
@@ -289,7 +289,14 @@ class ActivityOpeningCatalog:
             # Bind the exact world, clock and eligible plans instead of every
             # unrelated deliberation in the projection. Older catalogues keep
             # their complete original material for immutable replay.
-            wake = next(item for item in projection.committed_world_event_refs if item.event_id == wake_event_ref)
+            wake = lookup_first(
+                projection.committed_world_event_refs,
+                "event_id",
+                wake_event_ref,
+                build_immediately=True,
+            )
+            if wake is None:
+                raise ValueError("wake event is missing from projection")
             plan_ids = {binding.plan_id for binding in eligible_bindings}
             catalog_material.update(
                 world_revision=projection.world_revision,
@@ -448,13 +455,17 @@ class ActivityOpeningCatalog:
     def _has_exact_clock_wake(self, *, projection: LedgerProjection, wake_event_ref: str) -> bool:
         if not wake_event_ref or projection.logical_time is None:
             return False
-        committed = next(
-            (item for item in projection.committed_world_event_refs if item.event_id == wake_event_ref),
-            None,
+        committed = lookup_first(
+            projection.committed_world_event_refs,
+            "event_id",
+            wake_event_ref,
+            build_immediately=True,
         )
-        transition = next(
-            (item for item in projection.clock_transition_history if item.clock_event_ref == wake_event_ref),
-            None,
+        transition = lookup_first(
+            projection.clock_transition_history,
+            "clock_event_ref",
+            wake_event_ref,
+            build_immediately=True,
         )
         return bool(
             committed is not None

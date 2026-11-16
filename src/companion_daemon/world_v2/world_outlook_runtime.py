@@ -36,6 +36,9 @@ from .world_outlook import (
 _LOG = logging.getLogger(__name__)
 
 
+_OUTLOOK_REQUEST_BYTE_LIMIT = 240_000
+
+
 _WORKING_SOURCES = "outlook-working-sources.4"
 _CURSOR_SOURCE_SCOPES = frozenset({"outlook-working-sources.3", _WORKING_SOURCES})
 _WORKING_SOURCE_SCOPES = frozenset({"outlook-working-sources.1", "outlook-working-sources.2", *_CURSOR_SOURCE_SCOPES})
@@ -191,9 +194,23 @@ def _outlook_presentation_context(context):
                 continue
             shown = {key: value for key, value in item.items()
                      if key not in {"source_bindings", "source_hash", "value_hash"}}
-            if name == "world_life" and isinstance(item.get("value"), dict):
-                shown["value"] = {key: value for key, value in item["value"].items()
+            if name == "current_situation" and isinstance(item.get("value"), dict):
+                shown["value"] = {
+                    key: value for key, value in item["value"].items()
+                    if key not in {
+                        "source_revisions", "authority_snapshot_hash",
+                        "internal_semantic_hash", "situation_policy_input_hash", "policy_versions",
+                    }
+                }
+            elif name == "world_life" and isinstance(item.get("value"), dict):
+                val = {key: value for key, value in item["value"].items()
                     if key not in {"source_bindings", "source", "proposal_source", "result_payload_ref", "result_payload_hash"}}
+                if isinstance(val.get("world_planning"), dict):
+                    wp = val["world_planning"]
+                    val["world_planning"] = {
+                        k: wp[k] for k in ("contract", "planning_key", "title") if k in wp
+                    }
+                shown["value"] = val
             presented.append(shown)
         presented_slices[name] = {**shown_lane, "items": presented}
     return {**context, "slices": presented_slices}
@@ -202,11 +219,12 @@ def _outlook_presentation_context(context):
 _SYSTEM = """You are the World Author maintaining a PRIVATE, NON-FACTUAL rolling outlook.
 Organize persistent, intersecting life storylines and high-stakes external opportunities that emerge organically from objective conditions, Fate, and previous choices.
 生成机制与叙事质量硬要求（不设固定剧本库，完全由客观条件、命运与选择自然涌现）：
-1. 语言风格（平实白话，拒绝文绉绉与静物白噪音）：所有中文字段（situation、open_question、developments[*].possibility、external_possibility、execution.text 等）必须用平实、直接、贴近当代现实生活的现代日常白话书写，一眼看清人事关系与利害得失。严禁使用文绉绉的文艺散文腔（如“灯影、潮气、书页折角”），严禁拿“擦桌子、修插座、走廊拖地、打印店限流、设备巡检”这类静态环境维护或背景白噪音充当故事线！
+1. 语言风格（平实白话，写实见人见事）：所有中文字段（situation、open_question、developments[*].possibility、external_possibility、execution.text 等）必须用平实、直接、贴近当代现实生活的现代日常白话书写，一眼看清人物来往、处境变化与利害得失，聚焦真正影响生活走向的具体人际互动与现实事态。
 2. 严禁拿背景日程或临时路人凑故事线（核心边界）：
    • `rolling_preparation.published` 中的周期性安排（如常规课程表、场馆开放时间、常规巡检或季节日历）只是底层日历背景，绝不是故事线（`threads`）！严禁把常规日历安排直接列为 `threads`，更严禁把已发布的周期性 slot 重复写成独立的 `opportunities`！
-   • `npc_capabilities` 中的 `npc:open-life-npc:*`（如保洁员、场馆/设备维护员、绿化员、临时摊主、路人等）只是过往场景的临时背景板，严禁围绕这些临时工作人员或路人编造主线故事或机会节点！
+   • `npc_capabilities` 中的 `npc:open-life-npc:*` 只是过往一次性场景留下的临时路人或背景角色坐标，不要围绕这类一次性路人编造长期主线或核心机会节点，长线故事应优先依托主角真实的人生处境、核心人际关系与具名常驻角色展开！
    • 当某条故事线是从当前人生阶段自然展开的新切面、与 `history_offer` 里的旧背景日程无直接因果继承时，该 `thread` 的 `history_anchors` 应设为空列表 `[]`，不要为了凑锚点而把故事线强行绑在旧日程上；一旦线程绑定了 `history_anchors` 或机会关联了 NPC，对应 `opportunity.execution.privacy_class` 必须至少为 `"personal"`（若锚点或 NPC 为 `"private"` 则用 `"private"`），切勿因写成 `"shareable"` 触发校验失败。
+   • 未被本轮变化影响的既有故事线请直接输出 `{"retain_thread_id":"<thread_id>"}` 原样保留，切勿凭记忆重复重写或微调措辞；若某个 `world_changes` 连锁推进了多条相关故事线，务必把所有实际修改的 `thread_id` 一并写入对应 `change_responses[*].thread_refs`！
 3. 从真实人生坐标、个人心愿与既有经历中自然推演多维长线（拒绝套路化模板）：根据 `biographical_context`、`configured_companion_identity`、`active_aspirations` 与 `realized_story_history` 中真实的身份处境、个人兴趣心愿、身边熟人网络与在途事务，自然生长出相互交织的长期故事线（`threads`）：
    • 冷暖色调大致一比一均衡（拒绝全苦瓜局，但也不写死固定配额）：命运机负责把控她人生阶段的大事件与中长期脉络。活跃故事线（`threads`）整体应保持冷暖相济、大致约 1:1 的自然平衡（随近况呼吸浮动，不机械硬卡数量），绝不能把所有故事线全写成生存危机、家庭重压或人际决裂的“全苦瓜局”：
      - 冷线（现实摩擦与牵挂）：如家中长辈病后复查与医药开销牵挂、生活费或兼职排班压力、学业/评优中的现实竞争与室友/社团人际摩擦；
@@ -424,6 +442,38 @@ def _encode_story_request(packet, *, byte_limit=100_000):
                     val = {k: v for k, v in val.items() if k != "world_planning"}
                 items.append({**item, "value": val})
             slices[name] = {**lane, "items": items}
+        working = {**working, "world_context": {**working["world_context"], "slices": slices}}
+        encoded = encode_outlook_request(working, byte_limit=byte_limit)
+    if (
+        len(encoded.encode()) > byte_limit
+        and isinstance(working.get("world_context"), dict)
+        and isinstance(working["world_context"].get("slices"), dict)
+    ):
+        slices = {}
+        for name, lane in working["world_context"]["slices"].items():
+            if not isinstance(lane, dict):
+                slices[name] = lane
+                continue
+            compact_lane = {k: v for k, v in lane.items() if k not in {"source_refs", "resolver_proof"}}
+            if isinstance(compact_lane.get("items"), list):
+                items = []
+                for item in compact_lane["items"]:
+                    if isinstance(item, dict) and name == "world_life" and isinstance(item.get("value"), dict):
+                        val = {
+                            k: v for k, v in item["value"].items()
+                            if k not in {"world_planning", "reviewed_timeline_ref", "timeline_source_event_ref"}
+                        }
+                        if isinstance(val.get("settled_biographical_coordinates"), list):
+                            val["settled_biographical_coordinates"] = [
+                                {k: v for k, v in coord.items() if k != "supporting_event_refs"}
+                                if isinstance(coord, dict) else coord
+                                for coord in val["settled_biographical_coordinates"]
+                            ]
+                        items.append({**item, "value": val})
+                    else:
+                        items.append(item)
+                compact_lane["items"] = items
+            slices[name] = compact_lane
         working = {**working, "world_context": {**working["world_context"], "slices": slices}}
         encoded = encode_outlook_request(working, byte_limit=byte_limit)
     # Never offer empty/opaque evidence merely to advance the change cursor.
@@ -705,9 +755,30 @@ class WorldOutlookRuntime:
                 for ref in node.get("thread_refs", ())
             )
             current = {t.thread_id: t.model_dump(mode="json") for t in candidate.threads}
+            offered_refs = {
+                item["anchor"]["source_ref"]
+                for item in pinned.get("history_offer", {}).get("items", ())
+                if isinstance(item, dict) and isinstance(item.get("anchor"), dict)
+            }
             for old in pinned["current_outlook"].get("threads", ()):
                 if (old.get("developments") and old.get("status", "open") != "closed"
                         and old["thread_id"] not in affected and current.get(old["thread_id"]) != old):
+                    cur = current.get(old["thread_id"])
+                    if cur is not None:
+                        old_core = {k: v for k, v in old.items() if k != "history_anchors"}
+                        cur_core = {k: v for k, v in cur.items() if k != "history_anchors"}
+                        old_offered_anchors = {
+                            a["source_ref"]
+                            for a in old.get("history_anchors", ())
+                            if isinstance(a, dict) and a.get("source_ref") in offered_refs
+                        }
+                        cur_anchors = {
+                            a["source_ref"]
+                            for a in cur.get("history_anchors", ())
+                            if isinstance(a, dict) and "source_ref" in a
+                        }
+                        if cur_core == old_core and old_offered_anchors <= cur_anchors:
+                            continue
                     raise ValueError(f"thread {old['thread_id']!r} changed without a change response naming it; retain unaffected thread exactly or explain its revision")
         published = {p["planning"]["planning_key"]: p["occurrence_ref"]
                      for p in pinned["rolling_preparation"].get("published", ())}
@@ -1646,9 +1717,9 @@ class WorldOutlookRuntime:
                     'If you retain existing opportunities on a thread via retain_opportunity_id whose execution.privacy_class is "personal", do not add a "private" history_anchor_ref to that thread\'s history_anchors (either omit the "private" anchor from history_anchors or rewrite all opportunities on that thread with privacy_class="private"). '
                     'Space non-planning opportunities across the 14-30 day horizon (at most 1-2 per day) and set prepare_details=false on short ordinary opportunities (duration_minutes < 60).\n')
                 before += ('\nA story thread is an ongoing external situation with real stakes and divergent consequences. '
-                    'Use the event detail programme to elaborate one situation; small changes of sound, '
-                    'light, facility maintenance or object placement must never become story threads or '
-                    'opportunities. Do not copy recurring calendar slots from rolling_preparation.published '
+                    'Use the event detail programme to elaborate one situation; story threads and opportunities '
+                    'should revolve around substantive human stakes, concrete commitments or meaningful shifts in '
+                    'circumstances rather than trivial ambient scenery changes. Do not copy recurring calendar slots from rolling_preparation.published '
                     'as threads or opportunities. Author substantive, intersecting life developments that '
                     'balance real-world challenges with curiosity, everyday warmth, personal interests and '
                     'relationship recovery; close resolved threads, pause dormant threads that need weeks/months '
@@ -1693,8 +1764,8 @@ class WorldOutlookRuntime:
                 "Generation-only constraints still grant no factual evidence.")
         messages = [
             {"role": "system", "content": system + "\n" + AUTHOR_VIEW_GUIDE + "\n" + PRESENTATION_GUIDE + ("\n" + ROLLING_PRESENTATION_GUIDE if self._rolling_planning else "")},
-            {"role": "user", "content": (_encode_story_request(packet) if self._rolling_planning else
-                                         encode_outlook_request(packet, byte_limit=100_000))},
+            {"role": "user", "content": (_encode_story_request(packet, byte_limit=_OUTLOOK_REQUEST_BYTE_LIMIT) if self._rolling_planning else
+                                         encode_outlook_request(packet, byte_limit=_OUTLOOK_REQUEST_BYTE_LIMIT))},
         ]
         return messages, response_tools, history
 
@@ -1706,62 +1777,101 @@ class WorldOutlookRuntime:
         npc_refs = tuple(
             c.npc_ref for c in manifest.npc_capabilities if c.lifecycle_state == "active"
         )
-        view = self.view(projection=projection, npc_refs=npc_refs)
-        prior_head = self.store.head(as_of=cursor_of(projection))
-        # Installation is the durable acceptance proof even when another batch
-        # is already due. Finish its receipt before selecting running work.
-        if prior_head is not None and prior_head[0] == view["revision"]:
-            operation = self.store.operation(prior_head[2]["operation_ref"])
-            if operation and operation["state"] == "running":
-                self.store.finish(prior_head[2]["operation_ref"], state="accepted",
-                                  payload={"revision": prior_head[0]})
-        if not view["needs_revision"]:
+        configured_model = str(getattr(self.author, "model", type(self.author).__name__))
+
+        def _prepare_refresh_state():
+            view = self.view(projection=projection, npc_refs=npc_refs)
+            prior_head = self.store.head(as_of=cursor_of(projection))
+            # Installation is the durable acceptance proof even when another batch
+            # is already due. Finish its receipt before selecting running work.
+            if prior_head is not None and prior_head[0] == view["revision"]:
+                operation = self.store.operation(prior_head[2]["operation_ref"])
+                if operation and operation["state"] == "running":
+                    self.store.finish(
+                        prior_head[2]["operation_ref"],
+                        state="accepted",
+                        payload={"revision": prior_head[0]},
+                    )
+            if not view["needs_revision"]:
+                return ("unchanged", view, prior_head, None, None, None, None, None, {})
+            sources, running, input_key = self._refresh_identity(
+                projection, view, npc_refs, prior_head
+            )
+            op = running["operation_ref"] if running else "refresh:" + input_key
+            cached_attempts = {}
+            if not self.store.claim(
+                op,
+                kind="refresh",
+                payload={
+                    "input_key": input_key,
+                    "cursor": cursor_of(projection),
+                    "model": configured_model,
+                    "parent_revision": view["revision"],
+                },
+            ):
+                saved = self.store.operation(op)
+                if saved["state"] != "running":
+                    result = {"status": saved["state"], "operation_ref": op}
+                    if saved["state"] == "technical_failure":
+                        result["failure_code"] = saved["payload"].get(
+                            "code", "outlook_author_failed"
+                        )
+                    return ("terminal", view, prior_head, sources, input_key, op, None, result, {})
+                if (
+                    saved["payload"]["cursor"] != cursor_of(projection)
+                    or saved["payload"].get("parent_revision", view["revision"]) != view["revision"]
+                ):
+                    self.store.finish(
+                        op, state="stale", payload={"cursor": saved["payload"]["cursor"]}
+                    )
+                    return ("stale", view, prior_head, sources, input_key, op, None, {"status": "stale", "operation_ref": op}, {})
+                cached_attempts = self.store.attempts(op)
+                if not cached_attempts:
+                    # Unknown/in-flight provider outcome must not be billed twice.
+                    return ("running", view, prior_head, sources, input_key, op, None, {"status": "running", "operation_ref": op}, {})
+            original_model = self.store.operation(op)["payload"]["model"]
+            observed_sources = sources
+            if cached_attempts:
+                messages = cached_attempts[min(cached_attempts)]["messages"]
+                pinned = decode_outlook_request(messages[1]["content"])
+                if pinned.get("parent_revision") != view["revision"]:
+                    self.store.finish(op, state="stale", payload={"cursor": cursor_of(projection)})
+                    return ("stale", view, prior_head, sources, input_key, op, original_model, {"status": "stale", "operation_ref": op}, cached_attempts)
+                sources = self._catalog(
+                    projection,
+                    npc_refs,
+                    required_refs=frozenset(s["source_ref"] for s in pinned["condition_sources"]),
+                    legacy_fact_status=pinned.get("condition_source_scope")
+                    not in _WORKING_SOURCE_SCOPES,
+                )
+            return ("ready", view, prior_head, (sources, observed_sources), input_key, op, original_model, None, cached_attempts)
+
+        (
+            prep_status,
+            view,
+            prior_head,
+            source_pair,
+            input_key,
+            op,
+            original_model,
+            early_health,
+            cached_attempts,
+        ) = await read_life_source(self.ledger, _prepare_refresh_state)
+        if prep_status == "unchanged":
             self._health = {"status": "ready", "revision": view["revision"]}
             return {"status": "unchanged", "revision": view["revision"]}
-        sources, running, input_key = self._refresh_identity(projection, view, npc_refs, prior_head)
-        op = running["operation_ref"] if running else "refresh:" + input_key
-        configured_model = str(getattr(self.author, "model", type(self.author).__name__))
-        cached_attempts = {}
-        if not self.store.claim(
-            op,
-            kind="refresh",
-            payload={
-                "input_key": input_key,
-                "cursor": cursor_of(projection),
-                "model": configured_model,
-                "parent_revision": view["revision"],
-            },
-        ):
-            saved = self.store.operation(op)
-            if saved["state"] != "running":
-                result = {"status": saved["state"], "operation_ref": op}
-                if saved["state"] == "technical_failure":
-                    result["failure_code"] = saved["payload"].get("code", "outlook_author_failed")
-                self._health = result
-                return self.health()
-            if (saved["payload"]["cursor"] != cursor_of(projection)
-                    or saved["payload"].get("parent_revision", view["revision"]) != view["revision"]):
-                self.store.finish(op, state="stale", payload={"cursor": saved["payload"]["cursor"]})
-                return {"status": "stale", "operation_ref": op}
-            cached_attempts = self.store.attempts(op)
-            if not cached_attempts:
-                # Unknown/in-flight provider outcome must not be billed twice.
-                return {"status": "running", "operation_ref": op}
-        original_model = self.store.operation(op)["payload"]["model"]
-        observed_sources = sources
+        if prep_status == "terminal":
+            self._health = early_health
+            return self.health()
+        if prep_status in {"stale", "running"}:
+            return early_health
+        sources, observed_sources = source_pair
         response_tools = None
         if cached_attempts:
             # Recovery owns the original complete request, including its
             # history and reference offer. A changed query/compiler or an
             # unavailable lookup cannot invalidate already paid work.
             messages = cached_attempts[min(cached_attempts)]["messages"]
-            pinned = decode_outlook_request(messages[1]["content"])
-            if pinned.get("parent_revision") != view["revision"]:
-                self.store.finish(op, state="stale", payload={"cursor": cursor_of(projection)})
-                return {"status": "stale", "operation_ref": op}
-            sources = self._catalog(projection, npc_refs,
-                required_refs=frozenset(s["source_ref"] for s in pinned["condition_sources"]),
-                legacy_fact_status=pinned.get("condition_source_scope") not in _WORKING_SOURCE_SCOPES)
         else:
             try:
                 messages, response_tools, history = await read_life_source(
@@ -1781,19 +1891,28 @@ class WorldOutlookRuntime:
             # Preparation now yields to the foreground. Do not buy an author
             # call when that foreground has already invalidated the pinned
             # request. The original post-model acceptance checks remain below.
-            with self.ledger.serialized_commit_sequence():
-                current = self.ledger.project()
-                if cursor_of(current) != cursor_of(projection):
-                    self.store.finish(op, state="stale", payload={"cursor": cursor_of(projection)})
-                    self._health = {"status": "stale"}
-                    return self.health()
-                if current.semantic_hash != projection.semantic_hash:
-                    self.store.finish(op, state="technical_failure", payload={"code": "ValueError"})
-                    self._health = {"status": "technical_failure", "failure_code": "outlook_admission_failed"}
-                    return self.health()
-            if len(messages[1]["content"].encode()) > 100_000:
-                self.store.finish(
-                    op, state="technical_failure", payload={"code": "outlook_input_too_large"}
+            def _check_cursor_before_author():
+                with self.ledger.serialized_commit_sequence():
+                    current = self.ledger.project()
+                    if cursor_of(current) != cursor_of(projection):
+                        self.store.finish(op, state="stale", payload={"cursor": cursor_of(projection)})
+                        return {"status": "stale"}
+                    if current.semantic_hash != projection.semantic_hash:
+                        self.store.finish(op, state="technical_failure", payload={"code": "ValueError"})
+                        return {"status": "technical_failure", "failure_code": "outlook_admission_failed"}
+                return None
+
+            pre_call_health = await read_life_source(self.ledger, _check_cursor_before_author)
+            if pre_call_health is not None:
+                self._health = pre_call_health
+                return self.health()
+            if len(messages[1]["content"].encode()) > _OUTLOOK_REQUEST_BYTE_LIMIT:
+                await read_life_source(
+                    self.ledger,
+                    self.store.finish,
+                    operation_id=op,
+                    state="technical_failure",
+                    payload={"code": "outlook_input_too_large"},
                 )
                 self._health = {"status": "technical_failure", "failure_code": "outlook_input_too_large"}
                 return self.health()
@@ -1843,6 +1962,8 @@ class WorldOutlookRuntime:
                             **({"tools": response_tools, "tool_choice": {"type": "function", "function": {"name": "world_outlook_v6"}}} if response_tools else {}))
                 obj = decode_outlook_response(raw, request_raw=messages[1]["content"], response_tools=response_tools)
                 kept_current = False
+                if isinstance(obj, dict) and obj.get("decision") == "keep" and "draft" in obj and obj["draft"] is None:
+                    obj = {k: v for k, v in obj.items() if k != "draft"}
                 if (
                     isinstance(obj, dict)
                     and set(obj) == {"decision", "review_at", "reason", "change_responses"}
@@ -1908,11 +2029,23 @@ class WorldOutlookRuntime:
                     if pinned_request.get("response_tool_contract") == "world-outlook-native.10":
                         rank = {"public": 0, "shareable": 1, "personal": 2, "private": 3, "withhold": 4}
                         anchor_priv = {
-                            a["source_ref"]: a["privacy_class"]
-                            for a in pinned_request.get("history_offer", {}).get("anchors", ())
-                            if isinstance(a, dict) and "source_ref" in a and "privacy_class" in a
+                            item["anchor"]["source_ref"]: item["privacy_class"]
+                            for item in pinned_request.get("history_offer", {}).get("items", ())
+                            if isinstance(item, dict)
+                            and isinstance(item.get("anchor"), dict)
+                            and "source_ref" in item["anchor"]
+                            and "privacy_class" in item
                         }
-                        npc_priv = dict(pinned_request.get("npc_privacy_floors") or {})
+                        raw_npc_floors = pinned_request.get("npc_privacy_floors") or ()
+                        npc_priv = (
+                            dict(raw_npc_floors)
+                            if isinstance(raw_npc_floors, dict)
+                            else {
+                                floor["npc_ref"]: floor["privacy_class"]
+                                for floor in raw_npc_floors
+                                if isinstance(floor, dict) and "npc_ref" in floor and "privacy_class" in floor
+                            }
+                        )
                         thread_floors: dict[str, str] = {}
                         for t in draft_obj.get("threads", ()):
                             if isinstance(t, dict) and isinstance(t.get("thread_id"), str):
@@ -1942,7 +2075,7 @@ class WorldOutlookRuntime:
                                 cur_p = opp["execution"].get("privacy_class", "public")
                                 if req_floors and cur_p in rank:
                                     min_p = max(req_floors, key=lambda p: rank.get(p, 0))
-                                    if rank[cur_p] < rank.get(min_p, 0):
+                                    if min_p != "withhold" and rank[cur_p] < rank.get(min_p, 0):
                                         opp = {
                                             **opp,
                                             "execution": {**opp["execution"], "privacy_class": min_p},
@@ -2030,37 +2163,64 @@ class WorldOutlookRuntime:
                         candidate = candidate.model_copy(
                             update={"change_responses": tuple(normalized_responses)}
                         )
-                self._validate_preparation(candidate, pinned_packet, projection,
-                                           kept_current=kept_current)
-                precise_privacy = pinned_packet.get("draft_schema_contract") in {"world-outlook-author-schema.4", "world-outlook-author-schema.5", "world-outlook-author-schema.6", "world-outlook-author-schema.7", "world-outlook-author-schema.8", "world-outlook-author-schema.9"}
-                if history_offer is not None and precise_privacy:
-                    history_offer.validate_privacy(candidate, precise_errors=True)
-                accepted_basis = (tuple(pinned_packet["basis_refs"])
-                    if pinned_packet.get("condition_source_scope") in _CURSOR_SOURCE_SCOPES
-                    else manifest.anchor_refs)
-                if not set(accepted_basis) <= set(manifest.anchor_refs):
-                    raise ValueError("outlook task basis exceeds its pinned manifest authority")
-                validate_draft(
-                    candidate,
-                    projection=projection,
-                    actor_ref=self.actor_ref,
-                    parent_revision=view["revision"],
-                    basis_refs=accepted_basis,
-                    sources=sources,
-                    npc_refs=npc_refs,
-                    prior_draft=(self.store.head()[1] if view["revision"] else None),
-                    offered_history=(history_offer.anchors if history_offer is not None else
-                                     tuple(StoryAnchor.model_validate(h["anchor"]) for h in history)),
-                    location_refs=tuple(
-                        c.location_ref for c in getattr(manifest, "location_capabilities", ())
-                    ),
-                    location_capabilities=getattr(manifest, "location_capabilities", ()),
-                    precise_errors=pinned_packet.get("draft_schema_contract") in {"world-outlook-author-schema.3", "world-outlook-author-schema.4", "world-outlook-author-schema.5", "world-outlook-author-schema.6", "world-outlook-author-schema.7", "world-outlook-author-schema.8", "world-outlook-author-schema.9"},
-                    precise_privacy_errors=precise_privacy,
-                )
-                if history_offer is not None and not precise_privacy:
-                    history_offer.validate_privacy(candidate)
-                self._validate_offered_nodes(candidate, projection=projection)
+                def _validate_candidate_sync():
+                    self._validate_preparation(
+                        candidate, pinned_packet, projection, kept_current=kept_current
+                    )
+                    precise_privacy = pinned_packet.get("draft_schema_contract") in {
+                        "world-outlook-author-schema.4",
+                        "world-outlook-author-schema.5",
+                        "world-outlook-author-schema.6",
+                        "world-outlook-author-schema.7",
+                        "world-outlook-author-schema.8",
+                        "world-outlook-author-schema.9",
+                    }
+                    if history_offer is not None and precise_privacy:
+                        history_offer.validate_privacy(candidate, precise_errors=True)
+                    basis = (
+                        tuple(pinned_packet["basis_refs"])
+                        if pinned_packet.get("condition_source_scope") in _CURSOR_SOURCE_SCOPES
+                        else manifest.anchor_refs
+                    )
+                    if not set(basis) <= set(manifest.anchor_refs):
+                        raise ValueError("outlook task basis exceeds its pinned manifest authority")
+                    validate_draft(
+                        candidate,
+                        projection=projection,
+                        actor_ref=self.actor_ref,
+                        parent_revision=view["revision"],
+                        basis_refs=basis,
+                        sources=sources,
+                        npc_refs=npc_refs,
+                        prior_draft=(self.store.head()[1] if view["revision"] else None),
+                        offered_history=(
+                            history_offer.anchors
+                            if history_offer is not None
+                            else tuple(StoryAnchor.model_validate(h["anchor"]) for h in history)
+                        ),
+                        location_refs=tuple(
+                            c.location_ref
+                            for c in getattr(manifest, "location_capabilities", ())
+                        ),
+                        location_capabilities=getattr(manifest, "location_capabilities", ()),
+                        precise_errors=pinned_packet.get("draft_schema_contract")
+                        in {
+                            "world-outlook-author-schema.3",
+                            "world-outlook-author-schema.4",
+                            "world-outlook-author-schema.5",
+                            "world-outlook-author-schema.6",
+                            "world-outlook-author-schema.7",
+                            "world-outlook-author-schema.8",
+                            "world-outlook-author-schema.9",
+                        },
+                        precise_privacy_errors=precise_privacy,
+                    )
+                    if history_offer is not None and not precise_privacy:
+                        history_offer.validate_privacy(candidate)
+                    self._validate_offered_nodes(candidate, projection=projection)
+                    return basis
+
+                accepted_basis = await read_life_source(self.ledger, _validate_candidate_sync)
                 execution_source_review = (await self._review_executable_sources(
                     candidate=candidate, context=context, manifest=manifest, projection=projection,
                     identity_source=pinned_packet.get("configured_companion_identity"),
@@ -2074,8 +2234,10 @@ class WorldOutlookRuntime:
             except (ValueError, TypeError) as exc:
                 if raw is None and isinstance(getattr(exc, "raw_result", None), str):
                     raw = exc.raw_result
-                self._record_attempt(
-                    op,
+                await read_life_source(
+                    self.ledger,
+                    self._record_attempt,
+                    operation_ref=op,
                     ordinal=ordinal,
                     payload={
                         "messages": messages,
@@ -2109,8 +2271,10 @@ class WorldOutlookRuntime:
             except Exception as exc:
                 if isinstance(exc, RuntimeError) and str(exc) == "outlook_npc_identity_evidence_unavailable":
                     failure_code = str(exc)
-                self._record_attempt(
-                    op,
+                await read_life_source(
+                    self.ledger,
+                    self._record_attempt,
+                    operation_ref=op,
                     ordinal=ordinal,
                     payload={
                         "messages": messages,
@@ -2121,77 +2285,94 @@ class WorldOutlookRuntime:
                     },
                 )
                 break
-            self._record_attempt(
-                op, ordinal=ordinal, payload={"messages": messages, "raw": raw, "status": "valid",
-                    **({"response_tools": response_tools} if response_tools else {})}
+            await read_life_source(
+                self.ledger,
+                self._record_attempt,
+                operation_ref=op,
+                ordinal=ordinal,
+                payload={"messages": messages, "raw": raw, "status": "valid",
+                    **({"response_tools": response_tools} if response_tools else {})},
             )
             draft = candidate
             break
         if draft is None:
-            self.store.finish(
-                op, state="technical_failure", payload={"code": failure_code}
+            await read_life_source(
+                self.ledger,
+                self.store.finish,
+                operation_id=op,
+                state="technical_failure",
+                payload={"code": failure_code},
             )
             self._health = {"status": "technical_failure", "failure_code": failure_code}
             return self.health()
-        try:
-            with self.ledger.serialized_commit_sequence():
-                current = self.ledger.project()
-                if cursor_of(current) != cursor_of(projection):
-                    self.store.finish(op, state="stale", payload={"cursor": cursor_of(projection)})
-                    self._health = {"status": "stale"}
-                    return self.health()
-                if current.semantic_hash != projection.semantic_hash:
-                    raise ValueError("outlook belongs to a different source history")
-                # .3 records the offered read set; the accepted-event cursor
-                # separately owns change notification. Paid .2 keeps its
-                # original full-live tracking for exact recovery.
-                tracked_sources = (observed_sources
-                    if pinned_packet.get("condition_source_scope") == "outlook-working-sources.2" else sources)
-                revision = self.store.install(
-                    draft,
-                    evidence={
-                        "operation_ref": op,
-                        "model": original_model,
-                        "request_hash": _outlook_request_hash(messages, response_tools),
-                        "response_hash": digest(raw),
-                        "cursor": cursor_of(projection),
-                        "snapshot_hash": projection.semantic_hash,
-                        **(
-                            {
-                                "head_event_ref": projection.committed_world_event_refs[-1].event_id,
-                                "head_event_payload_hash": projection.committed_world_event_refs[-1].payload_hash,
-                            }
-                            if projection.committed_world_event_refs
-                            else {}
-                        ),
-                        **({"execution_source_review": execution_source_review} if execution_source_review is not None else {}),
-                        **({"configured_identity_source_ref": pinned_packet["configured_companion_identity"]["source_ref"]}
-                           if "configured_companion_identity" in pinned_packet else {}),
-                        **({"rolling_planning": pinned_packet["rolling_preparation"].get(
-                            "contract", "rolling-world-planning.3")} if "rolling_preparation" in pinned_packet else {}),
-                        **({"authoring_constraints_hash": pinned_packet["authoring_constraints"]["digest"]}
-                           if "authoring_constraints" in pinned_packet else {}),
-                        "source_tokens": {k: v.token for k, v in tracked_sources.items()},
-                        **({"condition_source_scope": pinned_packet["condition_source_scope"]}
-                           if pinned_packet.get("condition_source_scope") in _WORKING_SOURCE_SCOPES else {}),
-                        "source_change_cursor": pinned_packet["current_outlook"].get("source_change_cursor", projection.ledger_sequence),
-                        "basis_refs": list(accepted_basis),
-                        "offer_hash": digest(self._relevant_offers({n.opportunity_id for n in draft.opportunities}, tracked_sources)
-                                             if pinned_packet.get("condition_source_scope") in _WORKING_SOURCE_SCOPES else self.store.offers()),
-                        "location_refs": [
-                            c.location_ref for c in getattr(manifest, "location_capabilities", ())
-                        ],
-                        "location_capabilities": [
-                            c.model_dump(mode="json", exclude={"capability_ref"})
-                            for c in getattr(manifest, "location_capabilities", ())
-                        ],
-                    },
-                )
-            self.store.finish(op, state="accepted", payload={"revision": revision})
-            if callable(generation_reader) and generation_reader() == source_generation:
-                self._verified_head_source = (revision, projection.semantic_hash, source_generation)
-        except Exception as exc:
-            self.store.finish(op, state="technical_failure", payload={"code": type(exc).__name__})
+
+        def _install_refresh_result():
+            try:
+                with self.ledger.serialized_commit_sequence():
+                    current = self.ledger.project()
+                    if cursor_of(current) != cursor_of(projection):
+                        self.store.finish(op, state="stale", payload={"cursor": cursor_of(projection)})
+                        return "stale", None
+                    if current.semantic_hash != projection.semantic_hash:
+                        raise ValueError("outlook belongs to a different source history")
+                    # .3 records the offered read set; the accepted-event cursor
+                    # separately owns change notification. Paid .2 keeps its
+                    # original full-live tracking for exact recovery.
+                    tracked_sources = (observed_sources
+                        if pinned_packet.get("condition_source_scope") == "outlook-working-sources.2" else sources)
+                    revision = self.store.install(
+                        draft,
+                        evidence={
+                            "operation_ref": op,
+                            "model": original_model,
+                            "request_hash": _outlook_request_hash(messages, response_tools),
+                            "response_hash": digest(raw),
+                            "cursor": cursor_of(projection),
+                            "snapshot_hash": projection.semantic_hash,
+                            **(
+                                {
+                                    "head_event_ref": projection.committed_world_event_refs[-1].event_id,
+                                    "head_event_payload_hash": projection.committed_world_event_refs[-1].payload_hash,
+                                }
+                                if projection.committed_world_event_refs
+                                else {}
+                            ),
+                            **({"execution_source_review": execution_source_review} if execution_source_review is not None else {}),
+                            **({"configured_identity_source_ref": pinned_packet["configured_companion_identity"]["source_ref"]}
+                               if "configured_companion_identity" in pinned_packet else {}),
+                            **({"rolling_planning": pinned_packet["rolling_preparation"].get(
+                                "contract", "rolling-world-planning.3")} if "rolling_preparation" in pinned_packet else {}),
+                            **({"authoring_constraints_hash": pinned_packet["authoring_constraints"]["digest"]}
+                               if "authoring_constraints" in pinned_packet else {}),
+                            "source_tokens": {k: v.token for k, v in tracked_sources.items()},
+                            **({"condition_source_scope": pinned_packet["condition_source_scope"]}
+                               if pinned_packet.get("condition_source_scope") in _WORKING_SOURCE_SCOPES else {}),
+                            "source_change_cursor": pinned_packet["current_outlook"].get("source_change_cursor", projection.ledger_sequence),
+                            "basis_refs": list(accepted_basis),
+                            "offer_hash": digest(self._relevant_offers({n.opportunity_id for n in draft.opportunities}, tracked_sources)
+                                                 if pinned_packet.get("condition_source_scope") in _WORKING_SOURCE_SCOPES else self.store.offers()),
+                            "location_refs": [
+                                c.location_ref for c in getattr(manifest, "location_capabilities", ())
+                            ],
+                            "location_capabilities": [
+                                c.model_dump(mode="json", exclude={"capability_ref"})
+                                for c in getattr(manifest, "location_capabilities", ())
+                            ],
+                        },
+                    )
+                self.store.finish(op, state="accepted", payload={"revision": revision})
+                if callable(generation_reader) and generation_reader() == source_generation:
+                    self._verified_head_source = (revision, projection.semantic_hash, source_generation)
+                return "ready", revision
+            except Exception as exc:
+                self.store.finish(op, state="technical_failure", payload={"code": type(exc).__name__})
+                return "failed", None
+
+        install_outcome, revision = await read_life_source(self.ledger, _install_refresh_result)
+        if install_outcome == "stale":
+            self._health = {"status": "stale"}
+            return self.health()
+        if install_outcome == "failed":
             self._health = {
                 "status": "technical_failure",
                 "failure_code": "outlook_admission_failed",
@@ -2293,6 +2474,11 @@ class WorldOutlookRuntime:
                 ref = getattr(getattr(b, "settlement", b), "occurrence_id", None)
                 if ref is not None:
                     experiences.setdefault(ref, []).append(e.experience_id)
+        active_candidate_bindings = tuple(
+            (c.candidate_id, frozenset(b.source_id for b in c.values.source_bindings))
+            for c in state.memory_candidates
+            if c.values.status == "active"
+        )
         for offer in reversed(self.store.offers()):
             if offer["state"] != "considered":
                 continue
@@ -2300,12 +2486,12 @@ class WorldOutlookRuntime:
                 if ref not in sources:
                     continue
                 exp = experiences.get(ref, [])
-                memories = [
-                    c.candidate_id
-                    for c in state.memory_candidates
-                    if c.values.status == "active"
-                    and any(b.source_id in exp for b in c.values.source_bindings)
-                ]
+                exp_set = set(exp)
+                memories = (
+                    [cid for cid, bindings in active_candidate_bindings if not bindings.isdisjoint(exp_set)]
+                    if exp_set
+                    else []
+                )
                 for thread_ref in offer["payload"]["node"]["thread_refs"]:
                     if thread_ref in latest and len(latest[thread_ref]["realized_sources"]) < 12:
                         latest[thread_ref]["realized_sources"].append(
@@ -2415,50 +2601,55 @@ class WorldOutlookRuntime:
             return collected
         scripts = collect_scripts(candidate)
         records = []
-        reused_keys = set()
-        if prior_head is not None and self._origin_head_is_current(prior_head):
-            from .schemas import ProjectionCursor
-            prior_cursor_seq = prior_head[2].get("cursor", {}).get("ledger_sequence", projection.ledger_sequence)
-            invalidating_events = (
-                self.ledger.events_after(
-                    cursor=ProjectionCursor(**cursor_of(projection)),
-                    after_sequence=prior_cursor_seq,
-                    event_types=frozenset({"FactCorrected", "FactWithdrawn", "FactCorrectionCompensated", "NpcStatusChanged", "PrehistoryWithdrawn"}),
-                )
-                if hasattr(self.ledger, "events_after")
-                else ()
-            )
-            if not invalidating_events:
-                prior_scripts = collect_scripts(prior_head[1])
-                critic_model = str(getattr(self._source_critic, "model", type(self._source_critic).__name__))
-                critic_version = getattr(self._source_critic, "model_version", None)
-                def _script_envelope(entry):
-                    text, times, _, privacy = entry
-                    return (
-                        text,
-                        min((t for t in times if t is not None), key=datetime.fromisoformat, default=None),
-                        None in times,
-                        sorted(set(privacy)),
+        def _reuse_prior_origin_reviews():
+            local_records = []
+            local_reused = set()
+            if prior_head is not None and self._origin_head_is_current(prior_head):
+                from .schemas import ProjectionCursor
+                prior_cursor_seq = prior_head[2].get("cursor", {}).get("ledger_sequence", projection.ledger_sequence)
+                invalidating_events = (
+                    self.ledger.events_after(
+                        cursor=ProjectionCursor(**cursor_of(projection)),
+                        after_sequence=prior_cursor_seq,
+                        event_types=frozenset({"FactCorrected", "FactWithdrawn", "FactCorrectionCompensated", "NpcStatusChanged", "PrehistoryWithdrawn"}),
                     )
-                unchanged_keys = {
-                    k for k, v in scripts.items()
-                    if k in prior_scripts and _script_envelope(v) == _script_envelope(prior_scripts[k])
-                }
-                for record in prior_head[2].get("execution_source_review", {}).get("records", ()):
-                    if (record.get("contract") != _EXECUTION_ORIGIN_REVIEW
-                            or record.get("model") != critic_model
-                            or record.get("model_version") != critic_version):
-                        continue
-                    record_keys = [k for k in record.get("scripts", ()) if k in unchanged_keys]
-                    if not record_keys:
-                        continue
-                    accepted = self.store.operation(record.get("operation_ref"))
-                    if (accepted is None or accepted["state"] != "accepted"
-                            or any(accepted["payload"].get(k) != v for k, v in record.items())
-                            or accepted["payload"].get("review", {}).get("decision") != "supported"):
-                        continue
-                    records.append(record)
-                    reused_keys.update(record_keys)
+                    if hasattr(self.ledger, "events_after")
+                    else ()
+                )
+                if not invalidating_events:
+                    prior_scripts = collect_scripts(prior_head[1])
+                    critic_model = str(getattr(self._source_critic, "model", type(self._source_critic).__name__))
+                    critic_version = getattr(self._source_critic, "model_version", None)
+                    def _script_envelope(entry):
+                        text, times, _, privacy = entry
+                        return (
+                            text,
+                            min((t for t in times if t is not None), key=datetime.fromisoformat, default=None),
+                            None in times,
+                            sorted(set(privacy)),
+                        )
+                    unchanged_keys = {
+                        k for k, v in scripts.items()
+                        if k in prior_scripts and _script_envelope(v) == _script_envelope(prior_scripts[k])
+                    }
+                    for record in prior_head[2].get("execution_source_review", {}).get("records", ()):
+                        if (record.get("contract") != _EXECUTION_ORIGIN_REVIEW
+                                or record.get("model") != critic_model
+                                or record.get("model_version") != critic_version):
+                            continue
+                        record_keys = [k for k in record.get("scripts", ()) if k in unchanged_keys]
+                        if not record_keys:
+                            continue
+                        accepted = self.store.operation(record.get("operation_ref"))
+                        if (accepted is None or accepted["state"] != "accepted"
+                                or any(accepted["payload"].get(k) != v for k, v in record.items())
+                                or accepted["payload"].get("review", {}).get("decision") != "supported"):
+                            continue
+                        local_records.append(record)
+                        local_reused.update(record_keys)
+            return local_records, local_reused
+
+        records, reused_keys = await read_life_source(self.ledger, _reuse_prior_origin_reviews)
         items = tuple((k, v) for k, v in scripts.items() if k not in reused_keys)
         for offset in range(0, len(items), 4):
             batch = items[offset:offset + 4]

@@ -273,7 +273,7 @@ async def test_replacement_needs_existing_accepted_plan_and_failure_is_not_conti
 
 
 @pytest.mark.asyncio
-async def test_accepted_replacement_or_already_delivered_retires_pending_beat_without_continue() -> None:
+async def test_already_delivered_retires_pending_beat_while_replacement_respects_interior() -> None:
     interior_for_replacement = _Interior("continue")
     with_plan = CharacterInteriorExpressionReconsiderationReviewer(
         character_interior=interior_for_replacement,  # type: ignore[arg-type]
@@ -283,9 +283,20 @@ async def test_accepted_replacement_or_already_delivered_retires_pending_beat_wi
     replaced = await with_plan.review(
         process=_process(), observation_event=_observation(), cursor=CURSOR
     )
-    assert replaced.disposition == "supersede"
-    assert replaced.replacement_plan_ref == "event:proposal:new"
-    assert interior_for_replacement.opportunities == []
+    assert replaced.disposition == "continue"
+    assert replaced.replacement_plan_ref is None
+    assert len(interior_for_replacement.opportunities) == 1
+
+    superseding = CharacterInteriorExpressionReconsiderationReviewer(
+        character_interior=_Interior("supersede"),  # type: ignore[arg-type]
+        ledger=_Ledger(replacement=True),
+        actor_ref="character:test",
+    )
+    superseded = await superseding.review(
+        process=_process(), observation_event=_observation(), cursor=CURSOR
+    )
+    assert superseded.disposition == "supersede"
+    assert superseded.replacement_plan_ref == "event:proposal:new"
 
     delivered_ledger = _Ledger(replacement=False)
     delivered_ledger.projection.actions = (

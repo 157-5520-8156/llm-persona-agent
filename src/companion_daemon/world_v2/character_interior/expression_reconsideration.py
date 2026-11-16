@@ -92,17 +92,6 @@ class CharacterInteriorExpressionReconsiderationReviewer:
         )
         if beat is None:
             raise RuntimeError("expression reconsideration beat is unavailable")
-        replacement_plan_ref = self._accepted_replacement(
-            projection=projection,
-            observation_event=observation_event,
-            beat=beat,
-        )
-        if replacement_plan_ref is not None:
-            return ExpressionReconsiderationDecision(
-                disposition="supersede",
-                rationale_ref=f"accepted-replacement:{replacement_plan_ref}",
-                replacement_plan_ref=replacement_plan_ref,
-            )
         if self._already_delivered_in_chat(beat=beat, projection=projection):
             return ExpressionReconsiderationDecision(
                 disposition="cancel",

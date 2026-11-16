@@ -7,6 +7,7 @@ presentation policy, not a source of facts or a character behavior policy.
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from datetime import datetime, timedelta
+import hashlib
 import re
 from zoneinfo import ZoneInfo
 
@@ -234,15 +235,6 @@ def _dialogue_observation_timing(dialogue):
             timing_view["since_my_last_message_human"] = _format_duration_human(
                 seconds_since_latest_companion_turn
             )
-        prev_cp_sec = max(previous_counterpart_seconds) if previous_counterpart_seconds else None
-        unanswered_companion_turns = [
-            ts for ts in earlier_companion_seconds if prev_cp_sec is None or ts > prev_cp_sec
-        ]
-        if unanswered_companion_turns:
-            timing_view["unanswered_companion_turn_count"] = len(unanswered_companion_turns)
-            unans_wait = int((current_second - min(unanswered_companion_turns)).total_seconds())
-            if unans_wait > 0:
-                timing_view["unanswered_wait_human"] = _format_duration_human(unans_wait)
         if previous_counterpart_seconds:
             cp_sorted = sorted(set(previous_counterpart_seconds))
             if (current_second - cp_sorted[-1]).total_seconds() <= 300:
@@ -262,16 +254,6 @@ def _dialogue_observation_timing(dialogue):
                     timing_view["silence_before_return_human"] = _format_duration_human(
                         pre_silence_sec
                     )
-                    pre_unans = [
-                        ts for ts in earlier_companion_seconds if pre_burst_cp < ts < burst_start
-                    ]
-                    if pre_unans:
-                        timing_view["unanswered_companion_turns_before_return"] = len(pre_unans)
-                        timing_view["unanswered_wait_before_return_human"] = (
-                            _format_duration_human(
-                                int((burst_start - min(pre_unans)).total_seconds())
-                            )
-                        )
         if len(counterpart_local_hours) >= 2:
             timing_view["observed_counterpart_local_hours"] = sorted(
                 counterpart_local_hours
@@ -301,7 +283,13 @@ def present_dialogue_observation_timing(packet):
     return result
 
 
-def bounded_inbound_context(packet, *, include_delivery_overlap=False):
+def bounded_inbound_context(
+    packet,
+    *,
+    include_delivery_overlap=False,
+    spoken_style_anchors=None,
+    recent_jargon=None,
+):
     result = deepcopy(packet)
     snapshot = result.get("inner_life_snapshot")
     if not isinstance(snapshot, dict):
@@ -410,6 +398,10 @@ def bounded_inbound_context(packet, *, include_delivery_overlap=False):
                         ref_id = entry["source_ref"]
                         prefix = entry["display_prefix"]
                         text_val = all_texts_by_id[ref_id]
+                        if re.match(r"^\[CQ:recall,id=[A-Za-z0-9_-]{1,64}\]\Z", text_val.strip()):
+                            text_val = "[撤回了刚才发的一条消息]"
+                        elif text_val.strip() == "[CQ:poke]":
+                            text_val = "[戳了戳对方]"
                         line_text = prefix + text_val
                         if ref_id in dropped_texts_by_id:
                             if "天前" in prefix and not (
@@ -429,6 +421,14 @@ def bounded_inbound_context(packet, *, include_delivery_overlap=False):
                     ):
                         continue
                     else:
+                        if isinstance(entry, dict) and isinstance(entry.get("line"), str):
+                            cleaned_line = re.sub(
+                                r"\[CQ:recall,id=[A-Za-z0-9_-]{1,64}\]",
+                                "[撤回了刚才发的一条消息]",
+                                entry["line"],
+                            ).replace("[CQ:poke]", "[戳了戳对方]")
+                            if cleaned_line != entry["line"]:
+                                entry = {**entry, "line": cleaned_line}
                         restored_entries.append(entry)
                 conversation["entries"] = restored_entries
                 live_lines = [
@@ -486,6 +486,27 @@ def bounded_inbound_context(packet, *, include_delivery_overlap=False):
         seq_count = seq_companion_after_cp.get(cp_ts, 0)
         return max(ts_count, seq_count)
     impressions = materials.get("private_impressions")
+    if isinstance(impressions, list):
+        uncorrupted_impressions = [
+            imp
+            for imp in impressions
+            if not (
+                isinstance(imp, dict)
+                and len(
+                    re.findall(
+                        r"[\u4e00-\u9fff][,:;][\u4e00-\u9fff]",
+                        str(imp.get("reflection_summary") or ""),
+                    )
+                )
+                >= 2
+            )
+        ]
+        if len(uncorrupted_impressions) < len(impressions):
+            omitted["superseded_private_impressions"] = omitted.get(
+                "superseded_private_impressions", 0
+            ) + (len(impressions) - len(uncorrupted_impressions))
+            impressions = uncorrupted_impressions
+            materials["private_impressions"] = impressions
     if settled_counterpart_seconds and isinstance(impressions, list):
         latest_settled_counterpart_at = max(settled_counterpart_seconds)
         latest_dialogue_at = (
@@ -508,19 +529,7 @@ def bounded_inbound_context(packet, *, include_delivery_overlap=False):
             )
             is_high_salience = conf_bp >= 7500 or matters_bp >= 6500
             refl_text = str(imp.get("reflection_summary") or "")
-            is_resolved_silence_complaint = (
-                imp_time is not None
-                and imp_time < latest_settled_counterpart_at
-                and (
-                    any(c_ts > imp_time for c_ts in companion_seconds)
-                    or _companion_turns_after(imp_time) > 0
-                )
-                and any(
-                    kw in refl_text
-                    for kw in ("没下文", "没人接", "还没回", "晾了一整天", "回了个眼睛表情")
-                )
-            )
-            if is_resolved_silence_complaint:
+            if len(re.findall(r"[\u4e00-\u9fff][,:;][\u4e00-\u9fff]", refl_text)) >= 2:
                 continue
             if (
                 expiry == "until_appraisal_contradicted"
@@ -536,7 +545,7 @@ def bounded_inbound_context(packet, *, include_delivery_overlap=False):
                 continue
             if (
                 len(impressions) > 1
-                and expiry in {"until_appraisal_contradicted", "until_counter_evidence"}
+                and expiry == "until_appraisal_contradicted"
                 and not is_high_salience
                 and imp_time is not None
                 and (latest_dialogue_at - imp_time).total_seconds() >= 12 * 3600
@@ -575,7 +584,9 @@ def bounded_inbound_context(packet, *, include_delivery_overlap=False):
                 ]
         if len(kept_impressions) < len(impressions):
             materials["private_impressions"] = kept_impressions
-            omitted["superseded_private_impressions"] = len(impressions) - len(kept_impressions)
+            omitted["superseded_private_impressions"] = omitted.get(
+                "superseded_private_impressions", 0
+            ) + (len(impressions) - len(kept_impressions))
     appraisals = materials.get("appraisals")
     if isinstance(appraisals, dict) and isinstance(appraisals.get("stable_rows"), list):
         columns = appraisals.get("columns", [])
@@ -703,7 +714,15 @@ def bounded_inbound_context(packet, *, include_delivery_overlap=False):
     if isinstance(stable_self, list):
         for item in stable_self:
             if isinstance(item, dict):
-                item.pop("slow_evolving", None)
+                slow = item.get("slow_evolving")
+                if isinstance(slow, dict) and (
+                    "coordinate_catalog_digest" in slow or "coordinate_catalog_version" in slow
+                ):
+                    item["slow_evolving"] = {
+                        k: v
+                        for k, v in slow.items()
+                        if k not in {"coordinate_catalog_digest", "coordinate_catalog_version"}
+                    }
     affect = materials.get("affect")
     if isinstance(affect, dict):
         entries = list(affect.get("stable_entries", []))
@@ -714,11 +733,14 @@ def bounded_inbound_context(packet, *, include_delivery_overlap=False):
                 for component in entry.get("components", []):
                     if isinstance(component, dict):
                         component.pop("appraisal_refs", None)
+    preserved_rel_authored_signals: list[object] = []
     relationships = materials.get("relationship")
     if isinstance(relationships, list):
         for rel in relationships:
             if isinstance(rel, dict):
-                rel.pop("recent_authored_signals", None)
+                popped_sigs = rel.pop("recent_authored_signals", None)
+                if not preserved_rel_authored_signals and isinstance(popped_sigs, list):
+                    preserved_rel_authored_signals = list(popped_sigs)
                 rel.pop("hysteresis", None)
     npc_relationships = materials.get("protagonist_npc_relationships")
     if isinstance(npc_relationships, list):
@@ -733,9 +755,6 @@ def bounded_inbound_context(packet, *, include_delivery_overlap=False):
         prior_sec = since_spoke.get("prior_silence_seconds")
         if isinstance(prior_sec, int) and not isinstance(prior_sec, bool) and prior_sec >= 60:
             since_spoke["prior_silence_human"] = _format_duration_human(prior_sec)
-        wait_sec = since_spoke.get("unanswered_companion_wait_seconds")
-        if isinstance(wait_sec, int) and not isinstance(wait_sec, bool) and wait_sec >= 60:
-            since_spoke["unanswered_wait_human"] = _format_duration_human(wait_sec)
         if (
             isinstance(prior_sec, int)
             and not isinstance(prior_sec, bool)
@@ -761,8 +780,11 @@ def bounded_inbound_context(packet, *, include_delivery_overlap=False):
                 since_spoke["silence_before_return_human"] = _format_duration_human(
                     pre_silence_sec
                 )
+    from ..model_context_reading import split_lived_moment_clauses
+
     lived_moment = materials.get("lived_moment")
     _INNER_MOMENT_PREFIXES = (
+        "今天已经过的：",
         "此刻身边正发生：",
         "此前个人打算：",
         "刚经历：",
@@ -771,14 +793,19 @@ def bounded_inbound_context(packet, *, include_delivery_overlap=False):
         "当下环境：",
         "眼前环境余光：",
         "近期活法与心气：",
+        "我们平时的相处默契：",
+        "心里悬着的好奇/未挑明念头：",
         "接下来自己的安排：",
         "心里记挂的个人心愿/打算：",
         "近期身上悬着的处境：",
         "脑海顺带闪过的旧事：",
         "心里记挂他的近况：",
+        "平时对他的了解与喜好印象：",
+        "平时自己的审美偏见与看法：",
         "手边刚刷到的闲事：",
         "被勾起的你们旧话头/小梗：",
         "今日近期课表/日程：",
+        "刚刚延续的心绪：",
         "此刻情绪余波：",
         "此刻心里的关系拉扯：",
         "当前状态负荷：",
@@ -786,12 +813,7 @@ def bounded_inbound_context(packet, *, include_delivery_overlap=False):
     )
     has_backed_current_activity = bool(materials.get("current_activities"))
     if isinstance(lived_moment, str):
-        raw_clauses = [
-            clause.strip()
-            for part in lived_moment.split("。")
-            for clause in part.split("；")
-            if clause.strip()
-        ]
+        raw_clauses = split_lived_moment_clauses(lived_moment)
         all_clauses = [
             f"接下来自己的安排：{clause.removeprefix('此刻正在：').strip()}（当前时段个人打算，仅意图未作既成事实）"
             if has_backed_current_activity
@@ -803,30 +825,7 @@ def bounded_inbound_context(packet, *, include_delivery_overlap=False):
         moment_parts = [
             clause
             for clause in all_clauses
-            if clause.startswith(
-                (
-                    "此刻身边正发生：",
-                    "此前个人打算：",
-                    "刚经历：",
-                    "近期连续状态轨迹：",
-                    "近日亲历的具体经过：",
-                    "当下环境：",
-                    "眼前环境余光：",
-                    "近期活法与心气：",
-                    "接下来自己的安排：",
-                    "心里记挂的个人心愿/打算：",
-                    "近期身上悬着的处境：",
-                    "脑海顺带闪过的旧事：",
-                    "心里记挂他的近况：",
-                    "手边刚刷到的闲事：",
-                    "被勾起的你们旧话头/小梗：",
-                    "此刻情绪余波：",
-                    "此刻心里的关系拉扯：",
-                    "今日近期课表/日程：",
-                    "当前状态负荷：",
-                    "已连续清醒",
-                )
-            )
+            if clause.startswith(_INNER_MOMENT_PREFIXES)
         ]
         if moment_parts:
             materials["lived_moment"] = "。".join(moment_parts) + "。"
@@ -844,12 +843,7 @@ def bounded_inbound_context(packet, *, include_delivery_overlap=False):
     elif isinstance(lived_moment, dict):
         cur_mom = lived_moment.get("current_moment")
         if isinstance(cur_mom, str):
-            raw_clauses = [
-                clause.strip()
-                for part in cur_mom.split("。")
-                for clause in part.split("；")
-                if clause.strip()
-            ]
+            raw_clauses = split_lived_moment_clauses(cur_mom)
             all_clauses = [
                 f"接下来自己的安排：{clause.removeprefix('此刻正在：').strip()}（当前时段个人打算，仅意图未作既成事实）"
                 if has_backed_current_activity
@@ -941,6 +935,23 @@ def bounded_inbound_context(packet, *, include_delivery_overlap=False):
         latest_settled_cp = max(settled_counterpart_seconds) if settled_counterpart_seconds else None
         visible_dialogue_refs = set(all_texts_by_id.keys())
         visible_dialogue_texts = set(all_texts_by_id.values())
+        live_tail_rows = (
+            [*(dialogue.get("stable_turns") or [])[-6:], *([dialogue["volatile_last_turn"]] if isinstance(dialogue.get("volatile_last_turn"), dict) else [])]
+            if isinstance(dialogue, dict)
+            else []
+        )
+        live_tail_dialogue_refs = {
+            ref_id
+            for row in live_tail_rows
+            if isinstance(row, dict)
+            for ref_id in (row.get("dialogue_id") or row.get("source_ref"),)
+            if isinstance(ref_id, str) and ref_id
+        }
+        live_tail_dialogue_texts = {
+            row["text"].strip()
+            for row in live_tail_rows
+            if isinstance(row, dict) and isinstance(row.get("text"), str) and row["text"].strip()
+        }
         visible_fact_refs = {
             ref
             for f in (materials.get("relevant_facts") or ())
@@ -1050,7 +1061,7 @@ def bounded_inbound_context(packet, *, include_delivery_overlap=False):
                 or src_ref in visible_understanding_refs
                 or (
                     src_ref.startswith("dialogue-episode:")
-                    and src_ref.removeprefix("dialogue-episode:") in visible_dialogue_refs
+                    and src_ref.removeprefix("dialogue-episode:") in live_tail_dialogue_refs
                 )
             ):
                 is_working_mem_dup = True
@@ -1058,8 +1069,8 @@ def bounded_inbound_context(packet, *, include_delivery_overlap=False):
                 src_slice == "recent_dialogue"
                 and isinstance(text_val, str)
                 and (
-                    text_val.strip() in visible_dialogue_texts
-                    or (ep_bodies and all(b in visible_dialogue_texts for b in ep_bodies))
+                    text_val.strip() in live_tail_dialogue_texts
+                    or (ep_bodies and all(b in live_tail_dialogue_texts for b in ep_bodies))
                 )
             ):
                 is_working_mem_dup = True
@@ -1082,16 +1093,32 @@ def bounded_inbound_context(packet, *, include_delivery_overlap=False):
         auto_pre["items"] = final_auto_items
     from .contracts import chat_disclosure_ledger_scope, lookup_chat_disclosure_ledger
 
+    recallable_own_messages: list[dict[str, object]] = []
     with chat_disclosure_ledger_scope(
         lookup_chat_disclosure_ledger(
             world_id=snapshot.get("world_id") if isinstance(snapshot, dict) else None,
             cursor=snapshot.get("cursor") if isinstance(snapshot, dict) else None,
         )
-    ):
+    ) as active_disclosure_ledger:
+        if active_disclosure_ledger is not None and active_disclosure_ledger.recallable_own_messages:
+            recallable_own_messages = [
+                dict(item) for item in active_disclosure_ledger.recallable_own_messages
+            ]
+        elif isinstance(materials.get("recallable_own_messages"), list):
+            recallable_own_messages = [
+                dict(item)
+                for item in materials["recallable_own_messages"]
+                if isinstance(item, dict) and item.get("message_id")
+            ]
         shortcuts = _citable_memory_shortcuts(
             materials,
             result.get("expression_hard_boundaries"),
-            logical_time=(snapshot.get("cursor") or {}).get("logical_time") if isinstance(snapshot.get("cursor"), dict) else None,
+            logical_time=(
+                (snapshot.get("cursor") or {}).get("logical_time")
+                if isinstance(snapshot.get("cursor"), dict)
+                and (snapshot.get("cursor") or {}).get("logical_time")
+                else snapshot.get("logical_time") or materials.get("logical_time")
+            ),
         )
         memory_tree = _build_memory_tree_index(
             materials,
@@ -1104,8 +1131,44 @@ def bounded_inbound_context(packet, *, include_delivery_overlap=False):
             shortcuts,
             boundaries=result.get("expression_hard_boundaries"),
             logical_time=raw_logical_time,
+            preserved_rel_authored_signals=preserved_rel_authored_signals,
         )
         _annotate_unshared_materials_and_trigger(result, materials)
+        attention_spotlight = _build_attention_spotlight(
+            snapshot=snapshot if isinstance(snapshot, Mapping) else None,
+            result=result,
+            materials=materials,
+            shortcuts=shortcuts,
+            core_life_atlas=core_life_atlas,
+        )
+        from .contracts import INNER_RETENTION_MATERIAL_KEY, _instant, _rendered_inner_retention
+
+        if INNER_RETENTION_MATERIAL_KEY in materials:
+            refreshed_retention = _rendered_inner_retention(
+                materials, _instant(raw_logical_time)
+            )
+            if refreshed_retention is not None:
+                materials[INNER_RETENTION_MATERIAL_KEY] = refreshed_retention
+            else:
+                materials.pop(INNER_RETENTION_MATERIAL_KEY, None)
+    _apply_faded_grain_to_prefetch_materials(materials, logical_time=raw_logical_time)
+    conv_obj = materials.get("conversation") if isinstance(materials, dict) else None
+    if isinstance(conv_obj, dict) and isinstance(conv_obj.get("entries"), list):
+        conv_obj["entries"] = [
+            {
+                **entry,
+                "line": re.sub(
+                    r"\[CQ:recall,id=[A-Za-z0-9_-]{1,64}\]",
+                    "[撤回了刚才发的一条消息]",
+                    entry["line"],
+                ).replace("[CQ:poke]", "[戳了戳对方]"),
+            }
+            if isinstance(entry, dict)
+            and isinstance(entry.get("line"), str)
+            and ("[CQ:recall," in entry["line"] or "[CQ:poke]" in entry["line"])
+            else entry
+            for entry in conv_obj["entries"]
+        ]
     has_correction = "role_result_correction" in result
     correction = result.pop("role_result_correction", None)
     if include_delivery_overlap:
@@ -1118,13 +1181,29 @@ def bounded_inbound_context(packet, *, include_delivery_overlap=False):
         **({"citable_memory_shortcuts": shortcuts} if shortcuts else {}),
         **({"memory_tree": memory_tree} if memory_tree else {}),
         **({"core_life_atlas": core_life_atlas} if core_life_atlas else {}),
+        **({"attention_spotlight": attention_spotlight} if attention_spotlight else {}),
+        **(
+            {"recallable_own_messages": recallable_own_messages}
+            if recallable_own_messages
+            else {}
+        ),
         "instruction": (
-            "这是本轮展示窗口，不是全部历史。旧发言和旧解释仍可检索；没展示不证明没发生。"
+            "这是本轮展示窗口，只呈现近期片段；更早的发言和旧解释仍可检索，未在本窗口出现也不代表没发生。"
             "当前情绪、关系、事实和未完成事项仍保留，如何回应由你决定。"
         ),
     }
     if has_correction:
         result["role_result_correction"] = correction
+    anchors_list = [dict(item) for item in (spoken_style_anchors or ()) if item]
+    jargon_list = [dict(item) for item in (recent_jargon or ()) if item]
+    if anchors_list:
+        result["context_window"]["spoken_style_anchors"] = anchors_list
+    if jargon_list:
+        result["context_window"]["recent_jargon"] = jargon_list
+    if anchors_list or jargon_list:
+        result["context_window"]["style_memory_note"] = (
+            "仅作平时的语感痕迹参考，不必复述原句或硬往当下塞词。"
+        )
     return result
 
 
@@ -1383,6 +1462,58 @@ def _annotate_unshared_materials_and_trigger(result: dict, materials: dict) -> N
         cur_msg["current_inner_moment"] = notice
 
 
+_PREHISTORY_GENESIS_HEADER_RE = re.compile(
+    r"^\s*\[该经历或信息在World启动前已为该角色所知[^\]]*\]\s*"
+)
+_PREHISTORY_RECORD_SPAN_RE = re.compile(
+    r"^\s*\[记录时段\s+(\d{4})-(\d{2})-\d{2}[^\]]*?至\s+(\d{4})-(\d{2})-\d{2}[^\]]*\]\s*"
+)
+_PREHISTORY_EVENT_SPAN_RE = re.compile(
+    r"\[事件发生时间\s+(\d{4})(?:-(\d{2}))?[^\]]*\]\s*"
+)
+
+
+def _strip_memory_boilerplate_prefix(
+    text: str,
+    *,
+    first_person_prehistory: bool = False,
+) -> str:
+    """Condense verbose ISO8601 archive headers so compact previews expose the actual story."""
+    cleaned = _PREHISTORY_GENESIS_HEADER_RE.sub("", text).strip()
+    rec_tag = ""
+    m_rec = _PREHISTORY_RECORD_SPAN_RE.match(cleaned)
+    if m_rec:
+        y1, m1, y2, m2 = m_rec.groups()
+        rec_tag = y1 if (y1 == y2 and m1 == "01" and m2 == "12") else f"{y1}-{m1}"
+        cleaned = cleaned[m_rec.end() :].strip()
+    evt_tags: list[str] = []
+
+    def _replace_evt(match: re.Match[str]) -> str:
+        yr, mo = match.group(1), match.group(2)
+        tag = f"{yr}-{mo}" if mo else yr
+        evt_tags.append(tag)
+        return f"[{tag}] "
+
+    cleaned = _PREHISTORY_EVENT_SPAN_RE.sub(_replace_evt, cleaned).strip()
+    if first_person_prehistory and cleaned:
+        cleaned = cleaned.replace("沈知栀", "我").replace("知栀", "我")
+    if rec_tag and not evt_tags and cleaned and not cleaned.startswith("["):
+        cleaned = f"[{rec_tag}] {cleaned}"
+    return cleaned
+
+
+def _extract_dialogue_counterpart_excerpt(text: str, *, max_chars: int = 190) -> str:
+    """Extract counterpart utterances from a multi-line dialogue episode without losing mid-window lines."""
+    if "他：" not in text:
+        return ""
+    raw_lines = [ln.strip() for ln in text.splitlines() if ln.strip().startswith("他：")]
+    if not raw_lines:
+        return ""
+    substantive = [ln for ln in raw_lines if len(ln.removeprefix("他：").strip()) >= 6]
+    chosen = substantive or raw_lines
+    return " / ".join(dict.fromkeys(chosen))[:max_chars]
+
+
 def _citable_memory_shortcuts(
     materials: dict,
     boundaries: object,
@@ -1419,11 +1550,49 @@ def _citable_memory_shortcuts(
     )
 
     companion_texts = _extract_companion_chat_texts(materials)
+    recalled_boost_refs_preload = _collect_recalled_boost_refs(materials)
     alias_to_canonical = {
         alias: canonical
         for alias, canonical in aliases.items()
         if isinstance(alias, str) and isinstance(canonical, str)
     }
+    rd_mat = materials.get("recent_dialogue")
+    stable_rd_list = (
+        list(rd_mat.get("stable_turns") or [])
+        if isinstance(rd_mat, dict) and isinstance(rd_mat.get("stable_turns"), list)
+        else []
+    )
+    live_tail_set = {
+        id(r)
+        for r in stable_rd_list[-2:]
+        if isinstance(r, dict)
+        and not r.get("recall_injected")
+        and isinstance(r.get("occurred_at"), str)
+        and now_local_date is not None
+        and _recorded_second(r["occurred_at"]) is not None
+        and (now_local_date - _recorded_second(r["occurred_at"]).astimezone(_DEFAULT_LOCAL_TZ).date()).days == 0
+    }
+    older_counterpart_turns = (
+        [
+            {
+                **row,
+                "source_ref": row.get("dialogue_id") or row.get("source_ref"),
+            }
+            for row in stable_rd_list
+            if isinstance(row, dict)
+            and id(row) not in live_tail_set
+            and row.get("speaker") == "counterpart"
+            and isinstance(row.get("occurred_at"), str)
+            and now_local_date is not None
+            and (_recorded_second(row["occurred_at"]) is not None)
+            and (
+                row.get("recall_injected") is True
+                or (now_local_date - _recorded_second(row["occurred_at"]).astimezone(_DEFAULT_LOCAL_TZ).date()).days >= 1
+            )
+        ]
+        if stable_rd_list
+        else None
+    )
     slices = (
         ("automatic_prefetch", (materials.get("automatic_prefetch") or {}).get("items") if isinstance(materials.get("automatic_prefetch"), dict) else None),
         ("selected_recall", (materials.get("selected_recall") or {}).get("items") if isinstance(materials.get("selected_recall"), dict) else None),
@@ -1431,6 +1600,7 @@ def _citable_memory_shortcuts(
         ("recent_self_experiences", (materials.get("recent_self_experiences") or {}).get("items") if isinstance(materials.get("recent_self_experiences"), dict) else None),
         ("perception", materials.get("perception") if isinstance(materials.get("perception"), list) else None),
         ("relevant_facts", materials.get("relevant_facts") if isinstance(materials.get("relevant_facts"), list) else None),
+        ("recent_dialogue", older_counterpart_turns),
     )
     for slice_name, items in slices:
         if not isinstance(items, list):
@@ -1438,12 +1608,29 @@ def _citable_memory_shortcuts(
         for item in items:
             if not isinstance(item, dict):
                 continue
-            src_ref = item.get("source_ref") or item.get("influence_id")
-            alias = (
-                src_ref
-                if isinstance(src_ref, str) and src_ref in alias_to_scopes
-                else (ref_to_alias.get(src_ref) if isinstance(src_ref, str) else None)
-            )
+            raw_candidates: list[object] = [item.get("source_ref"), item.get("influence_id")]
+            if isinstance(item.get("prehistory"), dict) and isinstance(item["prehistory"].get("story"), dict):
+                raw_candidates.append(item["prehistory"]["story"].get("record_ref"))
+            if isinstance(item.get("source_refs"), list):
+                raw_candidates.extend(item["source_refs"])
+            if isinstance(item.get("source_excerpts"), list):
+                for ex in item["source_excerpts"]:
+                    if isinstance(ex, dict):
+                        raw_candidates.extend((ex.get("source_id"), ex.get("authority_event_ref"), ex.get("source_ref")))
+            src_ref = None
+            alias = None
+            for cand_ref in raw_candidates:
+                if not isinstance(cand_ref, str) or not cand_ref:
+                    continue
+                cand_alias = (
+                    cand_ref
+                    if cand_ref in alias_to_scopes
+                    else ref_to_alias.get(cand_ref)
+                )
+                if cand_alias and alias_to_scopes.get(cand_alias):
+                    src_ref = cand_ref
+                    alias = cand_alias
+                    break
             scopes = alias_to_scopes.get(alias or "", []) if alias else []
             if not alias or not scopes or alias in seen_aliases:
                 continue
@@ -1507,6 +1694,7 @@ def _citable_memory_shortcuts(
             if not isinstance(preview, str) or not preview.strip():
                 continue
             when_local = None
+            day_diff: int | None = None
             raw_ts = item.get("occurred_to") or item.get("occurred_from") or item.get("occurred_at") or item.get("settled_at")
             item_dt = _recorded_second(raw_ts)
             if item_dt is not None and now_local_date is not None:
@@ -1541,8 +1729,10 @@ def _citable_memory_shortcuts(
                 or item.get("already_shared_in_chat") is True
                 or item.get("shared_in_chat") is True
             )
+            ref_Check_str = str(canonical_ref or src_ref or "")
             is_prehistory_item = (
-                "prehistory-record:" in str(canonical_ref or src_ref or "")
+                "prehistory-record:" in ref_Check_str
+                or "prehistory-story:" in ref_Check_str
                 or isinstance(item.get("prehistory"), dict)
             )
             inferred_unshared = (
@@ -1561,6 +1751,63 @@ def _citable_memory_shortcuts(
                 (isinstance(item.get("importance_bp"), int) and not isinstance(item.get("importance_bp"), bool) and item["importance_bp"] >= 7000)
                 or (isinstance(item.get("salience_bp"), int) and not isinstance(item.get("salience_bp"), bool) and item["salience_bp"] >= 7000)
             )
+            is_faded = _is_faded_ordinary_memory(
+                item,
+                day_diff=day_diff,
+                slice_name=slice_name,
+                is_landmark=is_landmark,
+                is_prehistory_item=is_prehistory_item,
+                boost_refs=recalled_boost_refs_preload,
+                canonical_ref=str(canonical_ref or ""),
+            )
+            is_counterpart_utterance = (
+                item.get("epistemic_scope") == "counterpart_report_only"
+                or item.get("speaker") == "counterpart"
+                or ("他：" in preview and slice_name in {"selected_recall", "remembered_material", "automatic_prefetch", "recent_dialogue"})
+            )
+            clean_preview = _strip_memory_boilerplate_prefix(
+                preview,
+                first_person_prehistory=is_prehistory_item,
+            )
+            if (
+                is_prehistory_item
+                and clean_preview
+                and not clean_preview.startswith("[")
+                and item_dt is not None
+            ):
+                clean_preview = f"[{item_dt.astimezone(_DEFAULT_LOCAL_TZ).strftime('%Y-%m')}] {clean_preview}"
+            counterpart_excerpt = (
+                _extract_dialogue_counterpart_excerpt(clean_preview)
+                if ("一段聊天：" in clean_preview or is_counterpart_utterance)
+                else ""
+            )
+            if is_faded and day_diff is not None:
+                when_local = _faded_memory_label(day_diff)
+                rendered_preview = _blur_faded_memory_text(clean_preview)
+            else:
+                flat_preview = clean_preview.replace("\n", " ").strip()
+                if "一段聊天：" in clean_preview and len(flat_preview) > 176 and counterpart_excerpt:
+                    rendered_preview = f"一段聊天（对方原话）：{counterpart_excerpt}"[:196]
+                else:
+                    rendered_preview = flat_preview[
+                        : (
+                            186
+                            if "一段聊天：" in clean_preview or is_counterpart_utterance
+                            else 165
+                            if is_prehistory_item
+                            else 136
+                            if slice_name == "recent_self_experiences"
+                            else 120
+                            if slice_name
+                            in {
+                                "selected_recall",
+                                "remembered_material",
+                                "automatic_prefetch",
+                                "perception",
+                            }
+                            else 48
+                        )
+                    ]
             seen_aliases.add(alias)
             shortcuts.append({
                 "alias": alias,
@@ -1568,6 +1815,11 @@ def _citable_memory_shortcuts(
                 "slice": slice_name,
                 **({"when_local": when_local} if when_local else {}),
                 **({"landmark": True} if is_landmark else {}),
+                **({"faded_grain": True} if is_faded else {}),
+                **({"counterpart_utterance": True} if is_counterpart_utterance else {}),
+                **({"counterpart_excerpt": counterpart_excerpt} if counterpart_excerpt else {}),
+                **({"recall_injected": True} if item.get("recall_injected") is True else {}),
+                **({"day_diff": day_diff} if isinstance(day_diff, int) else {}),
                 **(
                     {
                         "shared_in_chat": True,
@@ -1581,20 +1833,7 @@ def _citable_memory_shortcuts(
                     if unshared_flag
                     else {}
                 ),
-                "preview": preview.replace("\n", " ").strip()[
-                    : (
-                        136
-                        if slice_name == "recent_self_experiences"
-                        else 96
-                        if slice_name
-                        in {
-                            "remembered_material",
-                            "automatic_prefetch",
-                            "perception",
-                        }
-                        else 38
-                    )
-                ],
+                "preview": rendered_preview,
             })
     bio_coords = boundaries.get("biographical_coordinate_authority")
     if isinstance(bio_coords, list):
@@ -1663,6 +1902,124 @@ def _citable_memory_shortcuts(
         other_shortcuts = [s for s in shortcuts if s not in front_shortcuts]
         shortcuts = front_shortcuts + other_shortcuts
     return shortcuts
+
+
+def _faded_memory_label(day_diff: int) -> str:
+    if day_diff <= 30:
+        return "半个多月前的大概印象"
+    if day_diff <= 60:
+        return "个把月前的模糊印象"
+    return "好久以前的模糊印象"
+
+
+def _blur_faded_memory_text(raw: str) -> str:
+    clean = raw.replace("\n", " ").strip()
+    if clean.startswith("一段聊天："):
+        clean = clean.removeprefix("一段聊天：").strip()
+    import re
+
+    clean = re.sub(r"\[\d{2}-\d{2}\s+\d{2}:\d{2}\]\s*", "", clean)
+    if len(clean) > 26:
+        return f"{clean[:26].rstrip('，、。；; ')}…（久远模糊印象，需 recall 细想）"
+    return f"{clean}（久远模糊印象，需 recall 细想）"
+
+
+def _is_faded_ordinary_memory(
+    item: Mapping[str, object],
+    *,
+    day_diff: int | None,
+    slice_name: str,
+    is_landmark: bool,
+    is_prehistory_item: bool,
+    boost_refs: set[str],
+    canonical_ref: str = "",
+) -> bool:
+    if day_diff is None or day_diff <= 14:
+        return False
+    if slice_name in {"selected_recall", "relevant_facts", "biographical_context"}:
+        return False
+    if is_landmark or is_prehistory_item:
+        return False
+    rc = item.get("recall_count")
+    if isinstance(rc, int) and not isinstance(rc, bool) and rc > 0:
+        return False
+    src_ref = str(item.get("source_ref") or item.get("influence_id") or "")
+    if (src_ref and src_ref in boost_refs) or (canonical_ref and canonical_ref in boost_refs):
+        return False
+    return True
+
+
+def _apply_faded_grain_to_prefetch_materials(
+    materials: dict[str, object],
+    *,
+    logical_time: object = None,
+) -> None:
+    now_dt = _recorded_second(logical_time)
+    if now_dt is None:
+        return
+    now_local_date = now_dt.astimezone(_DEFAULT_LOCAL_TZ).date()
+    boost_refs = _collect_recalled_boost_refs(materials)
+    for slice_name, container in (
+        (
+            "automatic_prefetch",
+            (materials.get("automatic_prefetch") or {}).get("items")
+            if isinstance(materials.get("automatic_prefetch"), dict)
+            else None,
+        ),
+        (
+            "remembered_material",
+            materials.get("remembered_material")
+            if isinstance(materials.get("remembered_material"), list)
+            else None,
+        ),
+    ):
+        if not isinstance(container, list):
+            continue
+        for item in container:
+            if not isinstance(item, dict):
+                continue
+            raw_ts = (
+                item.get("occurred_to")
+                or item.get("occurred_from")
+                or item.get("occurred_at")
+                or item.get("settled_at")
+            )
+            item_dt = _recorded_second(raw_ts)
+            if item_dt is None:
+                continue
+            day_diff = (now_local_date - item_dt.astimezone(_DEFAULT_LOCAL_TZ).date()).days
+            ref_str = str(item.get("source_ref") or item.get("influence_id") or "")
+            is_prehistory_item = (
+                "prehistory-record:" in ref_str
+                or "prehistory-story:" in ref_str
+                or isinstance(item.get("prehistory"), dict)
+            )
+            is_landmark = (
+                isinstance(item.get("importance_bp"), int)
+                and not isinstance(item.get("importance_bp"), bool)
+                and item["importance_bp"] >= 7000
+            ) or (
+                isinstance(item.get("salience_bp"), int)
+                and not isinstance(item.get("salience_bp"), bool)
+                and item["salience_bp"] >= 7000
+            )
+            if _is_faded_ordinary_memory(
+                item,
+                day_diff=day_diff,
+                slice_name=slice_name,
+                is_landmark=is_landmark,
+                is_prehistory_item=is_prehistory_item,
+                boost_refs=boost_refs,
+            ):
+                item["faded_grain"] = True
+                item["approximate_when"] = _faded_memory_label(day_diff)
+                item.pop("occurred_from", None)
+                item.pop("occurred_to", None)
+                item.pop("occurred_at", None)
+                if isinstance(item.get("text"), str) and item["text"].strip():
+                    item["text"] = _blur_faded_memory_text(item["text"])
+                if isinstance(item.get("source_excerpt"), str) and item["source_excerpt"].strip():
+                    item["source_excerpt"] = _blur_faded_memory_text(item["source_excerpt"])
 
 
 def _collect_recalled_boost_refs(materials: Mapping[str, object]) -> set[str]:
@@ -1751,8 +2108,11 @@ def _build_memory_tree_index(
             continue
         title = preview[:28] + ("…" if len(preview) > 28 else "")
         when_local = str(entry.get("when_local") or "")
+        is_faded_entry = bool(entry.get("faded_grain"))
         time_tag = ""
-        if when_local.startswith("今天"):
+        if is_faded_entry:
+            time_tag = "模糊印象"
+        elif when_local.startswith("今天"):
             time_tag = "今天"
         elif when_local.startswith("昨天"):
             time_tag = "昨天"
@@ -1761,7 +2121,10 @@ def _build_memory_tree_index(
         node_label = f"[{alias}] {f'({time_tag}) ' if time_tag else ''}{title}"
         slice_name = str(entry.get("slice") or "")
         is_landmark = bool(entry.get("landmark"))
-        if (
+        if is_faded_entry:
+            if len(layer_3_deep) < 6:
+                layer_3_deep.append(node_label)
+        elif (
             slice_name == "selected_recall"
             or is_landmark
             or alias in boosted_aliases
@@ -1796,6 +2159,7 @@ def _build_core_life_atlas(
     *,
     boundaries: object = None,
     logical_time: object = None,
+    preserved_rel_authored_signals: Sequence[object] = (),
 ) -> dict[str, list[str]]:
     """Compile a strictly bounded (<3.5k chars) 3-slot Core Life & Relationship Atlas with explicit causal chains."""
     _ = logical_time
@@ -1847,16 +2211,25 @@ def _build_core_life_atlas(
             if m_anc:
                 shareable_photo_anchors.append(m_anc)
 
+    fact_by_ref: dict[str, Mapping[str, object]] = {}
+    for fact in _material_entries(materials, "relevant_facts"):
+        if isinstance(fact, Mapping) and fact.get("privacy_class") != "withhold":
+            for fk in ("source_ref", "fact_id"):
+                fref = str(fact.get(fk) or "").strip()
+                if fref:
+                    fact_by_ref[fref] = fact
+
     prehistory_records: list[dict[str, object]] = []
     active_exp_records: list[dict[str, object]] = []
     shared_interaction_records: list[dict[str, object]] = []
+    counterpart_prior_claims_ranked: list[tuple[int, int, int, str]] = []
     shared_milestones: list[str] = []
 
     for sc in shortcuts:
         if not isinstance(sc, Mapping):
             continue
         alias = str(sc.get("alias") or "").strip()
-        preview = str(sc.get("preview") or "").strip()
+        preview = _strip_memory_boilerplate_prefix(str(sc.get("preview") or "").strip())
         slice_name = str(sc.get("slice") or "")
         scopes = sc.get("scopes") if isinstance(sc.get("scopes"), list) else []
         if not alias or not preview:
@@ -1870,21 +2243,33 @@ def _build_core_life_atlas(
             if shared_flag is True
             else ""
         )
-        is_prehistory = "prehistory-record:" in canonical or (
-            slice_name in {"automatic_prefetch", "remembered_material", "selected_recall"}
-            and "past_world" in scopes
-            and "shared_history" not in scopes
-            and not canonical.startswith(("experience:", "life-influence:", "dialogue"))
+        is_prehistory = (
+            "prehistory-record:" in canonical
+            or "prehistory-record:" in alias
+            or (
+                slice_name in {"automatic_prefetch", "remembered_material", "selected_recall"}
+                and "past_world" in scopes
+                and "shared_history" not in scopes
+                and not canonical.startswith(("experience:", "life-influence:", "dialogue"))
+            )
         )
         if is_prehistory:
+            pre_preview = _strip_memory_boilerplate_prefix(
+                preview,
+                first_person_prehistory=True,
+            )
+            if pre_preview and not pre_preview.startswith("["):
+                m_ym = re.search(r"(\d{4}-\d{2})", str(sc.get("when_local") or ""))
+                if m_ym:
+                    pre_preview = f"[{m_ym.group(1)}] {pre_preview}"
             prehistory_records.append(
                 {
                     "alias": alias,
                     "canonical": canonical,
                     "share_tag": share_tag,
                     "shared_flag": shared_flag,
-                    "preview": preview[:140],
-                    "anchors": _extract_concrete_story_anchors(preview),
+                    "preview": pre_preview[:160],
+                    "anchors": _extract_concrete_story_anchors(pre_preview),
                 }
             )
         elif slice_name in {"recent_self_experiences", "biographical_context", "perception"}:
@@ -1925,15 +2310,57 @@ def _build_core_life_atlas(
                     "raw_exp": raw_exp,
                 }
             )
-        elif slice_name == "relevant_facts" or "shared_history" in scopes or canonical.startswith("dialogue"):
+        elif (
+            slice_name == "relevant_facts"
+            or "shared_history" in scopes
+            or canonical.startswith("dialogue")
+            or sc.get("counterpart_utterance") is True
+        ):
             shared_interaction_records.append(
                 {
                     "alias": alias,
                     "canonical": canonical,
-                    "preview": preview[:110],
+                    "preview": preview[:130],
                     "anchors": _extract_concrete_story_anchors(preview),
                 }
             )
+            raw_fact = fact_by_ref.get(canonical, {})
+            subj_ref = str(raw_fact.get("subject_ref") or "").strip()
+            is_counterpart_claim = (
+                sc.get("counterpart_utterance") is True
+                or (slice_name == "relevant_facts" and (subj_ref.startswith("user:") or subj_ref == "counterpart"))
+                or (
+                    "他：" in preview
+                    and (
+                        canonical.startswith(("dialogue", "event:observation:", "event:dialogue:"))
+                        or slice_name in {"automatic_prefetch", "remembered_material", "selected_recall"}
+                    )
+                )
+            )
+            if is_counterpart_claim:
+                raw_when = str(sc.get("when_local") or "").strip()
+                when_tag = ""
+                if raw_when:
+                    short_when = raw_when.split("记录", 1)[0].split("，", 1)[0].strip()
+                    if short_when:
+                        when_tag = f"[{short_when}]"
+                claim_body = str(sc.get("counterpart_excerpt") or _extract_dialogue_counterpart_excerpt(preview) or preview).strip()
+                claim_line = f"[{alias}]{when_tag} {claim_body[:165]}"
+                is_active_turn_recall = (
+                    slice_name in {"automatic_prefetch", "selected_recall"}
+                    or sc.get("recall_injected") is True
+                )
+                sc_days = sc.get("day_diff") if isinstance(sc.get("day_diff"), int) else 999
+                claim_tier = (
+                    0
+                    if is_active_turn_recall and ("天前" in when_tag or "昨天" in when_tag)
+                    else 1
+                    if is_active_turn_recall
+                    else 2
+                )
+                counterpart_prior_claims_ranked.append(
+                    (claim_tier, sc_days, len(counterpart_prior_claims_ranked), claim_line)
+                )
 
     # 1. Prehistory causal stitching
     prehistory_unshared: list[str] = []
@@ -1958,7 +2385,7 @@ def _build_core_life_atlas(
         if len(chain) >= 2:
             chain_aliases = " ➔ ".join(str(c["alias"]) for c in chain)
             chain_body = " ➔ 后续".join(
-                f"[{c['alias']}]{c['share_tag']} {str(c['preview'])[:95]}"
+                f"[{c['alias']}]{c['share_tag']} {str(c['preview'])[:115]}"
                 for c in chain
             )
             line = f"[{chain_aliases}][前史因果链] {chain_body}"
@@ -1976,25 +2403,26 @@ def _build_core_life_atlas(
                     prehistory_unshared.append(line)
 
     # 2. Shared history & relationship causal chain synthesis
-    rel_entries = _material_entries(materials, "relationship")
-    rel_coord_str = ""
+    raw_rel_mat = materials.get("relationship")
+    rel_entries = (
+        [raw_rel_mat]
+        if isinstance(raw_rel_mat, Mapping) and "items" not in raw_rel_mat
+        else _material_entries(materials, "relationship")
+    )
     rel_sig_str = ""
     rel_rationale_str = ""
+    _stage_labels = {
+        "acquaintance": "初识",
+        "friend": "普通朋友",
+        "close_friend": "熟稔好友",
+        "ambiguous": "心照不宣的暧昧",
+        "lover": "恋人",
+    }
     for rel in rel_entries[:1]:
         if not isinstance(rel, Mapping) or rel.get("privacy_class") == "withhold":
             continue
         stage = str(rel.get("stage") or "").strip()
-        vars_map = rel.get("variables") if isinstance(rel.get("variables"), Mapping) else {}
-        c_bp = vars_map.get("closeness_bp")
-        t_bp = vars_map.get("trust_bp")
-        rel_coord_str = (
-            f"阶段={stage} 亲近={c_bp}bp 信任={t_bp}bp"
-            if stage and isinstance(c_bp, int) and isinstance(t_bp, int)
-            else f"阶段={stage}"
-            if stage
-            else ""
-        )
-        raw_sigs = rel.get("recent_authored_signals")
+        raw_sigs = rel.get("recent_authored_signals") or preserved_rel_authored_signals
         if isinstance(raw_sigs, (list, tuple)):
             for sig in raw_sigs[:1]:
                 if isinstance(sig, Mapping):
@@ -2002,23 +2430,74 @@ def _build_core_life_atlas(
                         rel_sig_str = sig["signal_code"].strip()[:80]
                     if isinstance(sig.get("rationale_code"), str):
                         rel_rationale_str = sig["rationale_code"].strip()[:65]
-        if not rel_sig_str and isinstance(materials.get("lived_moment"), str):
-            lm_str = materials["lived_moment"]
+        raw_lm = materials.get("lived_moment")
+        lm_str = (
+            raw_lm
+            if isinstance(raw_lm, str)
+            else str(raw_lm.get("current_moment") or "")
+            if isinstance(raw_lm, Mapping)
+            else ""
+        )
+        if not rel_sig_str and lm_str:
             marker = "我最近对我们关系的定性与感受："
             if marker in lm_str:
-                rel_sig_str = lm_str.split(marker, 1)[1].split("｜", 1)[0].split("。", 1)[0].strip()[:80]
+                rel_sig_str = lm_str.split(marker, 1)[1].split("｜", 1)[0].split("。", 1)[0].split("；", 1)[0].strip()[:80]
         rel_tail = (
             f"{rel_rationale_str} ➔ {rel_sig_str}"
             if rel_rationale_str and rel_sig_str and rel_rationale_str != rel_sig_str
             else rel_sig_str
         )
-        rel_line = "｜".join(p for p in (rel_coord_str, rel_tail) if p)
-        if rel_line:
-            shared_milestones.insert(0, f"[关系底色] {rel_line}")
+        rel_vars = rel.get("variables") if isinstance(rel.get("variables"), Mapping) else {}
+        c_bp = rel_vars.get("closeness_bp")
+        t_bp = rel_vars.get("trust_bp")
+        m_bp = rel_vars.get("mutuality_bp")
+        r_bp = rel_vars.get("respect_bp")
+        stage_label = _stage_labels.get(stage, stage) if stage else ""
+        coord_tag = ""
+        if (
+            isinstance(c_bp, int)
+            and not isinstance(c_bp, bool)
+            and isinstance(m_bp, int)
+            and not isinstance(m_bp, bool)
+        ):
+            t_disp = t_bp if isinstance(t_bp, int) and not isinstance(t_bp, bool) else c_bp
+            c_word = "颇为熟稔" if c_bp >= 5500 else "日渐熟络" if c_bp >= 2500 else "尚带生分" if c_bp >= 1200 else "疏淡客气"
+            t_word = "交底信任深" if t_disp >= 5500 else "基本信任" if t_disp >= 2500 else "留有戒心与保留" if t_disp >= 1000 else "信任尚浅"
+            m_word = (
+                "双向投入对等"
+                if m_bp >= 4500 and c_bp - m_bp < 1000
+                else "双向投入基本均衡"
+                if m_bp >= 2500 and c_bp - m_bp < 800
+                else "双向对等偏低、热络与交底尚不对等"
+            )
+            r_word = (
+                "、彼此尊重稳固"
+                if isinstance(r_bp, int) and not isinstance(r_bp, bool) and r_bp >= 4500
+                else "、分寸尊重尚可"
+                if isinstance(r_bp, int) and not isinstance(r_bp, bool) and r_bp >= 1500
+                else "、边界尊重偏弱"
+                if isinstance(r_bp, int) and not isinstance(r_bp, bool)
+                else ""
+            )
+            st_disp = f"公开阶段={stage_label}，" if stage_label else ""
+            coord_tag = f"（{st_disp}体感底色：{c_word}、{t_word}、{m_word}{r_word}）"
+        rel_line = rel_tail or stage_label
+        if rel_line or coord_tag:
+            shared_milestones.insert(0, f"[关系底色] {rel_line}{coord_tag}".strip())
 
     understandings = _material_entries(materials, "memory_understandings")
     rel_understandings: list[tuple[str, str]] = []
     self_understandings: list[tuple[str, str]] = []
+    _rel_facets = {
+        "subjective_relationship",
+        "emotional_continuity",
+        "expression_stance",
+        "relational_habit",
+        "open_curiosity",
+        "counterpart_portrait",
+        "prospective_concern",
+        "shared_callback",
+    }
     for mu in understandings:
         if not isinstance(mu, Mapping) or mu.get("status") not in {None, "active"}:
             continue
@@ -2026,9 +2505,15 @@ def _build_core_life_atlas(
         summary = str(mu.get("summary") or "").replace("\n", " ").strip()
         if not summary:
             continue
-        if facet in {"subjective_relationship", "emotional_continuity", "expression_stance"}:
+        if facet in {"counterpart_portrait", "prospective_concern"} or facet.startswith(("counterpart", "prospective")):
+            tag_lbl = "记挂他近况" if ("prospective" in facet) else "平时对他的了解"
+            c_line = f"[{tag_lbl}] {summary[:120]}"
+            counterpart_prior_claims_ranked.append(
+                (3, 999, len(counterpart_prior_claims_ranked), c_line)
+            )
+        if facet in _rel_facets or facet.startswith(("counterpart", "prospective", "shared", "relationship", "relational", "curiosity")):
             rel_understandings.append((facet, summary))
-        elif facet in {"private_self", "aspirations_conflicts"}:
+        else:
             self_understandings.append((facet, summary))
 
     shared_photos = _material_entries(materials, "photos_i_shared")
@@ -2210,9 +2695,37 @@ def _build_core_life_atlas(
                 if line not in active_arcs_unshared:
                     active_arcs_unshared.append(line)
 
+    raw_bio = materials.get("biographical_context")
+    bio_entry = (
+        raw_bio[0]
+        if isinstance(raw_bio, list) and raw_bio and isinstance(raw_bio[0], Mapping)
+        else raw_bio
+        if isinstance(raw_bio, Mapping)
+        else None
+    )
+    if isinstance(bio_entry, Mapping) and bio_entry.get("privacy_class") != "withhold":
+        for barc in bio_entry.get("active_life_arcs") or ():
+            if not isinstance(barc, Mapping) or barc.get("privacy_class") == "withhold":
+                continue
+            bsum = str(barc.get("context_summary") or barc.get("summary") or "").replace("\n", " ").strip()
+            if bsum and len(active_arcs_unshared) < 4:
+                sh_tag = "[私下未提过]" if barc.get("shared_in_chat") is False else ""
+                bline = f"[身上悬着的处境]{sh_tag} {bsum[:120]}"
+                if bline not in active_arcs_unshared:
+                    active_arcs_unshared.append(bline)
+
+    for unr in _material_entries(materials, "unresolved"):
+        if isinstance(unr, Mapping) and unr.get("privacy_class") != "withhold":
+            utxt = str(unr.get("text") or unr.get("summary") or unr.get("topic") or "").replace("\n", " ").strip()
+            if utxt and len(active_arcs_unshared) + len(active_arcs_shared) < 6:
+                uline = f"[未了心头事] {utxt[:115]}"
+                if uline not in active_arcs_unshared and uline not in active_arcs_shared:
+                    active_arcs_unshared.append(uline)
+
     for facet, summary in self_understandings:
-        if len(active_arcs_unshared) + len(active_arcs_shared) < 5:
-            active_arcs_unshared.append(f"[阶段心气:{facet}] {summary[:115]}")
+        if len(active_arcs_unshared) + len(active_arcs_shared) < 6:
+            lbl = "个人审美偏见" if (facet == "personal_taste" or facet.startswith(("personal_taste", "aesthetic", "taste"))) else f"阶段心气:{facet}"
+            active_arcs_unshared.append(f"[{lbl}] {summary[:115]}")
 
     atlas: dict[str, list[str]] = {}
     prehistory_slot = (prehistory_unshared + prehistory_shared)[:4]
@@ -2220,8 +2733,430 @@ def _build_core_life_atlas(
         atlas["prehistory_story_clusters"] = prehistory_slot
     if shared_milestones:
         atlas["shared_history_and_relationship_milestones"] = shared_milestones[:5]
-    arcs_slot = (active_arcs_unshared + active_arcs_shared)[:5]
+    arcs_slot = (active_arcs_unshared + active_arcs_shared)[:6]
     if arcs_slot:
         atlas["active_life_arcs_and_recent_clusters"] = arcs_slot
+    counterpart_prior_claims: list[str] = []
+    seen_claim_prefixes: dict[str, int] = {}
+    for _, _, _, c_line in sorted(
+        counterpart_prior_claims_ranked, key=lambda item: (item[0], item[1], item[2])
+    ):
+        body_part = c_line.split("] ", 1)[1].strip() if "] " in c_line else c_line
+        dedup_key = re.sub(r"\s+", "", body_part)[:22]
+        if dedup_key and dedup_key in seen_claim_prefixes:
+            prev_idx = seen_claim_prefixes[dedup_key]
+            if len(c_line) > len(counterpart_prior_claims[prev_idx]):
+                counterpart_prior_claims[prev_idx] = c_line
+            continue
+        if c_line not in counterpart_prior_claims:
+            if dedup_key:
+                seen_claim_prefixes[dedup_key] = len(counterpart_prior_claims)
+            counterpart_prior_claims.append(c_line)
+            if len(counterpart_prior_claims) >= 5:
+                break
+    if counterpart_prior_claims:
+        atlas["counterpart_recent_claims_and_facts"] = counterpart_prior_claims[:5]
     return atlas
+
+
+def _build_attention_spotlight(
+    *,
+    snapshot: Mapping[str, object] | None,
+    result: Mapping[str, object],
+    materials: Mapping[str, object],
+    shortcuts: list[dict[str, object]],
+    core_life_atlas: Mapping[str, list[str]],
+) -> dict[str, object] | None:
+    """Deterministic stochastic salience spotlight over real turn materials.
+
+    Keyed by ``sha256(snapshot_id:trigger_ref)`` for 100% replay determinism and
+    zero prefix-cache churn (rendered in ``context_window`` tail). Randomness
+    only modulates whether an existing preoccupation/curiosity happens to sit at
+    the front of her mind when she checks her phone; it never fabricates facts
+    or prescribes how she must respond.
+    """
+    snap_cursor = snapshot.get("cursor") if isinstance(snapshot, Mapping) else None
+    cursor_token = (
+        f"{snap_cursor.get('sequence') or ''}:{snap_cursor.get('logical_time') or ''}".strip(":")
+        if isinstance(snap_cursor, Mapping)
+        else ""
+    )
+    snap_id = (
+        str(
+            snapshot.get("snapshot_id")
+            or cursor_token
+            or snapshot.get("logical_time")
+            or snapshot.get("world_id")
+            or ""
+        ).strip()
+        if isinstance(snapshot, Mapping)
+        else ""
+    )
+    req = result.get("request")
+    cur_msg = result.get("current_trigger_message")
+    trig_ref = (
+        str(
+            req.get("trigger_ref")
+            or req.get("call_id")
+            or req.get("pinned_turn_id")
+            or req.get("turn_id")
+            or ""
+        ).strip()
+        if isinstance(req, Mapping)
+        else ""
+    )
+    if not trig_ref and isinstance(cur_msg, Mapping):
+        trig_ref = str(
+            cur_msg.get("event_id")
+            or cur_msg.get("message_id")
+            or cur_msg.get("text")
+            or ""
+        ).strip()
+    if not snap_id or not trig_ref:
+        return None
+    from .contracts import _material_entries
+
+    candidates: list[dict[str, str]] = []
+
+    # 1. Unshared own recent experience or active predicament
+    for sc in shortcuts:
+        if (
+            isinstance(sc, Mapping)
+            and sc.get("slice") in {"recent_self_experiences", "biographical_context"}
+            and sc.get("shared_in_chat") is False
+        ):
+            preview = str(sc.get("preview") or "").strip()
+            alias = str(sc.get("alias") or "").strip()
+            if preview:
+                candidates.append(
+                    {
+                        "focus_kind": "unshared_own_life",
+                        "text": f"你自己刚经历/身上正悬着且还没跟对方提过的事：{preview[:110]}",
+                        **({"alias": alias} if alias else {}),
+                    }
+                )
+                break
+    if not any(c["focus_kind"] == "unshared_own_life" for c in candidates):
+        for arc in core_life_atlas.get("active_life_arcs_and_recent_clusters", ()):
+            if "未提过" in arc or "未在聊天提过" in arc:
+                candidates.append(
+                    {
+                        "focus_kind": "unshared_own_life",
+                        "text": f"你自己近期还没跟对方提过的处境/经历：{arc[:115]}",
+                    }
+                )
+                break
+
+    # 1b. Active recalled personal past experience (situational isomorphism / memory resonance)
+    aliases_map_spot = (
+        result.get("expression_hard_boundaries", {}).get("source_ref_aliases")
+        if isinstance(result.get("expression_hard_boundaries"), Mapping)
+        else None
+    )
+    alias_to_canon_spot = (
+        {
+            alias: canonical
+            for alias, canonical in aliases_map_spot.items()
+            if isinstance(alias, str) and isinstance(canonical, str)
+        }
+        if isinstance(aliases_map_spot, Mapping)
+        else {}
+    )
+    recalled_own_past_item: dict[str, str] | None = None
+    prehistory_clusters_spot = core_life_atlas.get("prehistory_story_clusters") or ()
+    top_prehistory_line = str(prehistory_clusters_spot[0]).strip() if prehistory_clusters_spot else ""
+    for sc in shortcuts:
+        if not isinstance(sc, Mapping):
+            continue
+        sc_alias = str(sc.get("alias") or "").strip()
+        sc_canon = alias_to_canon_spot.get(sc_alias, sc_alias)
+        sc_scopes = sc.get("scopes") if isinstance(sc.get("scopes"), list) else []
+        if (
+            sc.get("slice") in {"automatic_prefetch", "selected_recall"}
+            and sc.get("shared_in_chat") is not True
+            and (
+                sc.get("slice") == "selected_recall"
+                or (sc_alias and top_prehistory_line.startswith(f"[{sc_alias}]"))
+            )
+            and (
+                "prehistory-record:" in sc_canon
+                or (
+                    "past_world" in sc_scopes
+                    and "shared_history" not in sc_scopes
+                    and not sc_canon.startswith(("experience:", "life-influence:", "dialogue"))
+                )
+            )
+        ):
+            preview = _strip_memory_boilerplate_prefix(
+                str(sc.get("preview") or "").strip(),
+                first_person_prehistory=True,
+            )
+            if preview:
+                recalled_own_past_item = {
+                    "focus_kind": "recalled_own_past",
+                    "text": f"对方这话让你脑海里顺手闪过自己以前类似的经历：[{sc_alias}] {preview[:115]}",
+                    **({"alias": sc_alias} if sc_alias else {}),
+                }
+                candidates.append(recalled_own_past_item)
+                break
+
+    # 2. Unshared browsed tidbit (external perception)
+    for sc in shortcuts:
+        if (
+            isinstance(sc, Mapping)
+            and sc.get("slice") == "perception"
+            and sc.get("shared_in_chat") is not True
+        ):
+            preview = str(sc.get("preview") or "").strip()
+            alias = str(sc.get("alias") or "").strip()
+            if preview:
+                candidates.append(
+                    {
+                        "focus_kind": "browsed_tidbit",
+                        "text": f"手边刚刷到还没聊起过的闲事：{preview[:110]}",
+                        **({"alias": alias} if alias else {}),
+                    }
+                )
+                break
+
+    # 3. Unshadowed inner facets: curiosity, prospective concern, shared callback, personal taste, private impression, unresolved thread, and own sore spot
+    seen_focus_kinds: set[str] = {c["focus_kind"] for c in candidates}
+    for mu in _material_entries(materials, "memory_understandings"):
+        if not isinstance(mu, Mapping) or mu.get("status") not in {None, "active"} or mu.get("privacy_class") == "withhold":
+            continue
+        facet = str(mu.get("facet") or "").strip()
+        summary = str(mu.get("summary") or "").strip()
+        if not summary:
+            continue
+        if (facet == "open_curiosity" or facet.startswith("curiosity")) and "open_curiosity" not in seen_focus_kinds:
+            candidates.append(
+                {
+                    "focus_kind": "open_curiosity",
+                    "text": f"心里对对方悬着的好奇/没摸准的事：{summary[:110]}",
+                }
+            )
+            seen_focus_kinds.add("open_curiosity")
+        elif (facet == "prospective_concern" or facet.startswith("prospective")) and "prospective_concern" not in seen_focus_kinds:
+            candidates.append(
+                {
+                    "focus_kind": "prospective_concern",
+                    "text": f"心里记挂着对方之前提过的安排/近况：{summary[:110]}",
+                }
+            )
+            seen_focus_kinds.add("prospective_concern")
+        elif (facet == "shared_callback" or facet.startswith("shared")) and "shared_callback" not in seen_focus_kinds:
+            candidates.append(
+                {
+                    "focus_kind": "shared_callback",
+                    "text": f"脑海里顺手闪过的你们旧梗/旧话头：{summary[:110]}",
+                }
+            )
+            seen_focus_kinds.add("shared_callback")
+        elif (facet == "personal_taste" or facet.startswith(("personal_taste", "aesthetic", "taste"))) and "personal_taste" not in seen_focus_kinds:
+            candidates.append(
+                {
+                    "focus_kind": "personal_taste",
+                    "text": f"平时自己的审美喜好与个人看法：{summary[:110]}",
+                }
+            )
+            seen_focus_kinds.add("personal_taste")
+
+    for imp in _material_entries(materials, "private_impressions"):
+        if not isinstance(imp, Mapping) or imp.get("privacy_class") == "withhold":
+            continue
+        refl = str(imp.get("reflection_summary") or imp.get("summary") or "").strip()
+        if refl and len(re.findall(r"[\u4e00-\u9fff][,:;][\u4e00-\u9fff]", refl)) < 2:
+            candidates.append(
+                {
+                    "focus_kind": "private_impression",
+                    "text": f"心里还留着的一点私下心意或念头：{refl[:110]}",
+                }
+            )
+            break
+
+    for unr in _material_entries(materials, "unresolved"):
+        if isinstance(unr, Mapping) and unr.get("privacy_class") != "withhold":
+            u_txt = str(unr.get("text") or unr.get("summary") or unr.get("topic") or "").strip()
+            if u_txt:
+                candidates.append(
+                    {
+                        "focus_kind": "unresolved_thread",
+                        "text": f"心里悬着还没落地的事：{u_txt[:110]}",
+                    }
+                )
+                break
+
+    # 3a. Solo-life pain / unresolved personal sore spot (active negative affect or active_life_arcs friction)
+    affect = materials.get("affect")
+    affect_entries: list[object] = []
+    if isinstance(affect, Mapping):
+        if isinstance(affect.get("stable_entries"), list):
+            affect_entries.extend(affect["stable_entries"])
+        if isinstance(affect.get("volatile_last_entry"), Mapping):
+            affect_entries.append(affect["volatile_last_entry"])
+    elif isinstance(affect, list):
+        affect_entries.extend(affect)
+    _pain_labels = {
+        "hurt": "委屈受挫",
+        "anger": "窝火烦躁",
+        "sadness": "低落难受",
+        "resentment": "闷气郁结",
+        "anxiety": "悬心焦灼",
+        "loneliness": "孤单空落",
+    }
+    max_affect_bp = 0
+    sore_affect_bits: list[str] = []
+    sore_reason = ""
+    for ae in affect_entries:
+        if not isinstance(ae, Mapping) or ae.get("privacy_class") == "withhold":
+            continue
+        ep_sum = str(ae.get("summary") or ae.get("trigger_summary") or ae.get("cause_summary") or "").strip()
+        for comp in ae.get("components") or ():
+            if not isinstance(comp, Mapping):
+                continue
+            ibp = comp.get("intensity_bp")
+            dim = str(comp.get("dimension") or "").strip()
+            if isinstance(ibp, int) and not isinstance(ibp, bool):
+                max_affect_bp = max(max_affect_bp, ibp)
+                if dim in _pain_labels and ibp >= 2000:
+                    deg = "很重" if ibp >= 6000 else "明显" if ibp >= 3800 else "隐隐"
+                    lbl = f"{deg}的{_pain_labels[dim]}"
+                    if lbl not in sore_affect_bits:
+                        sore_affect_bits.append(lbl)
+                    if ep_sum and not sore_reason:
+                        sore_reason = ep_sum[:85]
+    raw_lm_spot = materials.get("lived_moment")
+    lm_spot_str = (
+        raw_lm_spot
+        if isinstance(raw_lm_spot, str)
+        else str(raw_lm_spot.get("current_moment") or "")
+        if isinstance(raw_lm_spot, Mapping)
+        else ""
+    )
+    if not sore_reason and "近期身上悬着的处境：" in lm_spot_str:
+        sore_reason = (
+            lm_spot_str.split("近期身上悬着的处境：", 1)[1]
+            .split("。", 1)[0]
+            .split("；", 1)[0]
+            .strip()[:95]
+        )
+    if sore_affect_bits or sore_reason:
+        sore_desc = (
+            f"{'、'.join(sore_affect_bits[:2])}（{sore_reason}）"
+            if sore_affect_bits and sore_reason
+            else "、".join(sore_affect_bits[:2])
+            if sore_affect_bits
+            else sore_reason
+        )
+        if sore_desc:
+            candidates.append(
+                {
+                    "focus_kind": "own_sore_spot",
+                    "text": f"你自己身上正带着的一点情绪与处境：{sore_desc[:115]}",
+                }
+            )
+
+    # 3b. Counterpart's own prior recorded claims / facts (for natural factual continuity & contrast)
+    prior_claims = core_life_atlas.get("counterpart_recent_claims_and_facts") or ()
+    if prior_claims:
+        first_claim = str(prior_claims[0]).strip()
+        if first_claim:
+            candidates.append(
+                {
+                    "focus_kind": "counterpart_prior_claim",
+                    "text": f"对方此前在聊天或近况里亲口提过的说法/处境：{first_claim[:125]}",
+                }
+            )
+
+    # 4. Objective Sociometer relational asymmetry / low-mutuality tension (de-telemetrized felt sense)
+    raw_rel = materials.get("relationship")
+    rel_list = (
+        [raw_rel]
+        if isinstance(raw_rel, Mapping) and "items" not in raw_rel
+        else _material_entries(materials, "relationship")
+    )
+    _spot_stage_labels = {
+        "acquaintance": "初识",
+        "friend": "普通朋友",
+        "close_friend": "熟稔好友",
+        "ambiguous": "心照不宣的暧昧",
+        "lover": "恋人",
+    }
+    for rel in rel_list[:1]:
+        if not isinstance(rel, Mapping) or rel.get("privacy_class") == "withhold":
+            continue
+        raw_st = str(rel.get("stage") or "").strip()
+        st_clause = f"当前公开阶段为{_spot_stage_labels.get(raw_st, raw_st)}，" if raw_st else ""
+        rv = rel.get("variables") if isinstance(rel.get("variables"), Mapping) else {}
+        c_bp = rv.get("closeness_bp")
+        m_bp = rv.get("mutuality_bp")
+        t_bp = rv.get("trust_bp")
+        if (
+            isinstance(c_bp, int)
+            and not isinstance(c_bp, bool)
+            and isinstance(m_bp, int)
+            and not isinstance(m_bp, bool)
+            and ((m_bp < 2500 and c_bp - m_bp >= 400) or (isinstance(t_bp, int) and t_bp < 1500 and c_bp >= 1500))
+        ):
+            candidates.append(
+                {
+                    "focus_kind": "relational_asymmetry",
+                    "text": f"{st_clause}心里隐约觉得两人目前的投入与交底还不算对等，多少留着一点分寸",
+                }
+            )
+
+    if not candidates:
+        return None
+
+    threshold_bp = 4800
+    if max_affect_bp >= 2500:
+        threshold_bp += 1200
+    if len(candidates) >= 3:
+        threshold_bp += 600
+    threshold_bp = min(threshold_bp, 6800)
+    if recalled_own_past_item is not None:
+        threshold_bp = max(threshold_bp, 8800)
+
+    digest = hashlib.sha256(f"{snap_id}:{trig_ref}".encode("utf-8")).digest()
+    roll_bp = int.from_bytes(digest[:4], "big") % 10000
+    if roll_bp >= threshold_bp:
+        return None
+
+    chosen = candidates[int.from_bytes(digest[4:8], "big") % len(candidates)]
+    life_kinds = {
+        "unshared_own_life",
+        "recalled_own_past",
+        "browsed_tidbit",
+        "personal_taste",
+        "shared_callback",
+    }
+    complementary_pool = [
+        c
+        for c in candidates
+        if (c["focus_kind"] in life_kinds) != (chosen["focus_kind"] in life_kinds)
+    ]
+    side_item: dict[str, str] | None = None
+    if recalled_own_past_item is not None and chosen["focus_kind"] != "recalled_own_past":
+        side_item = recalled_own_past_item
+    elif complementary_pool and (int.from_bytes(digest[8:12], "big") % 10000) < 7200:
+        side_item = complementary_pool[
+            int.from_bytes(digest[12:16], "big") % len(complementary_pool)
+        ]
+
+    spotlight_payload: dict[str, object] = {
+        "contract": "stochastic-salience-spotlight.1",
+        "focus_kind": chosen["focus_kind"],
+        "mind_foreground": chosen["text"],
+        **({"citable_alias": chosen["alias"]} if chosen.get("alias") else {}),
+    }
+    if side_item is not None:
+        spotlight_payload["peripheral_material"] = side_item["text"]
+        if side_item.get("alias"):
+            spotlight_payload["peripheral_citable_alias"] = side_item["alias"]
+    spotlight_payload["note"] = (
+        "点开手机这一秒，这缕念头或手边闲事正巧在你脑海余光里掠过（仅注意力背景；"
+        "是否顺手带出或只留在心里，全由你决定；"
+        "S编号仅用于 claims.source_refs，切勿写进聊天 messages）。"
+    )
+    return spotlight_payload
 

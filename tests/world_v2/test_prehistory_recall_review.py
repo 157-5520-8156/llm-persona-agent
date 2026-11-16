@@ -24,6 +24,7 @@ from companion_daemon.world_v2.sqlite_ledger import SQLiteWorldLedger
 from companion_daemon.world_v2.proposal_audit_schemas import RecordedModelResultAudit
 from companion_daemon.world_v2.recall_audit import RecallAuditTrace
 from companion_daemon.world_v2 import recall_index
+from companion_daemon.world_v2.shared_string_view import unpack_shared_strings
 
 from test_character_prehistory import reviewed_archive, reapprove
 from test_memory_candidate_authority import salience
@@ -59,6 +60,11 @@ async def test_actual_core_recall_supplies_presented_history_to_review_and_cold_
     statement = archive.document.records[0].statement
     target_ref = archive.document.records[0].record_id
     requests = []
+
+    def _unpack_materials(raw_materials):
+        if isinstance(raw_materials, dict) and raw_materials.get("contract") == "shared-string-view.1":
+            return unpack_shared_strings(raw_materials)
+        return raw_materials
     authored_contexts = []
     def historical_decision(user, history):
         assert ("subject_refs" in history) == attributed
@@ -101,7 +107,8 @@ async def test_actual_core_recall_supplies_presented_history_to_review_and_cold_
                 assert "uncertainty does not supply missing events" not in body["messages"][0]["content"]
 
             if recall_mode == "prefetch":
-                items = user["inner_life_snapshot"]["materials"]["automatic_prefetch"]["items"]
+                materials = _unpack_materials(user["inner_life_snapshot"]["materials"])
+                items = materials["automatic_prefetch"]["items"]
                 history = next(item for item in items if item.get("source_ref") == target_ref)
                 assert history["text"] == statement
                 value = historical_decision(user, history)
@@ -113,7 +120,8 @@ async def test_actual_core_recall_supplies_presented_history_to_review_and_cold_
                 "attended_source_refs": [],
             }, "recall_request": {"query_text": "高中校刊核对稿件", "memory_kinds": ["episodic"], "limit": 4}}
         elif name == f"character_inbound_after_recall_v{tool_version}":
-            selected = user["inner_life_snapshot"]["materials"]["selected_recall"]["content"]["items"]
+            materials = _unpack_materials(user["inner_life_snapshot"]["materials"])
+            selected = materials["selected_recall"]["content"]["items"]
             history = next(item for item in selected if item.get("source_ref") == target_ref)
             assert history["text"] == statement
             assert history["prehistory"]["entities"][0]["entity_ref"].startswith("history:")

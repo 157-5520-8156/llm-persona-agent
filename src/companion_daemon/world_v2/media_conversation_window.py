@@ -25,9 +25,19 @@ selection proposal, not from inspection-complete approval.
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from datetime import datetime, timedelta
+from threading import RLock
+
+from .projection_lookup import lookup_all, lookup_first
+
+_PAYLOAD_CACHE_LOCK = RLock()
+_DISPLAY_PAYLOAD_CACHE: OrderedDict[tuple[str, str], object] = OrderedDict()
+_ATTEMPT_PAYLOAD_CACHE: OrderedDict[tuple[str, str], object] = OrderedDict()
+_MAX_PAYLOAD_CACHE = 512
 
 CONVERSATION_SELECTION_TTL = timedelta(minutes=30)
+MEDIA_DECLINE_COOLDOWN = timedelta(hours=4)
 REASK_STATUSES = frozenset({"selected", "planned", "generated"})
 
 
@@ -45,20 +55,20 @@ def latest_selection_decided_at(
 
     if not isinstance(candidate_id, str) or not candidate_id:
         return None
-    refs: dict[object, object] | None = None
+    committed_refs = getattr(projection, "committed_world_event_refs", ()) or ()
     times: list[datetime] = []
     for rev in getattr(projection, "proposal_revisions", ()) or ():
         if getattr(rev, "candidate_id", None) != candidate_id:
             continue
         at = getattr(rev, "decided_at", None)
         if not isinstance(at, datetime):
-            if refs is None:
-                refs = {
-                    getattr(item, "event_id", None): item
-                    for item in getattr(projection, "committed_world_event_refs", ()) or ()
-                }
-            committed = refs.get(getattr(rev, "proposal_event_ref", None))
-            at = getattr(committed, "logical_time", None)
+            proposal_ref = getattr(rev, "proposal_event_ref", None)
+            committed = (
+                lookup_first(committed_refs, "event_id", proposal_ref)
+                if isinstance(proposal_ref, str)
+                else None
+            )
+            at = getattr(committed, "logical_time", None) if committed is not None else None
         if isinstance(at, datetime):
             times.append(at)
     return max(times) if times else None
@@ -263,9 +273,232 @@ def media_cross_lane_timing_clause(
     return (body[:room].rstrip() + suffix) if room else suffix[:max_chars]
 
 
+_HER_MEDIA_REQUEST_WINDOW = timedelta(hours=2)
+
+
+def _has_active_media_request_or_display(
+    projection: object,
+    *,
+    logical_time: datetime | None,
+    ledger: object | None,
+) -> tuple[bool, bool]:
+    """Return ``(her_media_request_active, live_declared_display_active)``."""
+
+    for process in getattr(projection, "trigger_processes", ()) or ():
+        if (
+            getattr(process, "process_kind", None) == "media_request"
+            and getattr(process, "state", None) != "terminal"
+        ):
+            return True, False
+
+    committed_refs = getattr(projection, "committed_world_event_refs", ()) or ()
+    if isinstance(logical_time, datetime):
+        for manifest in getattr(projection, "expression_plan_manifests", ()) or ():
+            if getattr(manifest, "media_request", "none") != "consider_available_candidate":
+                continue
+            acc_ref = getattr(manifest, "acceptance_event_ref", None)
+            accepted = (
+                lookup_first(committed_refs, "event_id", acc_ref)
+                if isinstance(acc_ref, str)
+                else None
+            )
+            accepted_at = getattr(accepted, "logical_time", None) if accepted is not None else None
+            if (
+                isinstance(accepted_at, datetime)
+                and logical_time - accepted_at <= _HER_MEDIA_REQUEST_WINDOW
+            ):
+                return True, False
+
+    live_displays = False
+    lookup = getattr(ledger, "lookup_event_commit", None)
+    if callable(lookup):
+        from .declared_display_contract import (
+            DECLARED_DISPLAY_EVENT_TYPES,
+            DECLARED_DISPLAY_RECORDED,
+            DECLARED_DISPLAY_WITHDRAWN,
+            DeclaredDisplayRecordedPayload,
+            DeclaredDisplayWithdrawnPayload,
+        )
+
+        recorded_refs = lookup_all(committed_refs, "event_type", DECLARED_DISPLAY_RECORDED)
+        withdrawn_refs = lookup_all(committed_refs, "event_type", DECLARED_DISPLAY_WITHDRAWN)
+        if not recorded_refs and not withdrawn_refs:
+            return False, False
+        display_refs = (
+            recorded_refs
+            if not withdrawn_refs
+            else (
+                withdrawn_refs
+                if not recorded_refs
+                else tuple(
+                    ref
+                    for ref in committed_refs
+                    if getattr(ref, "event_type", None) in DECLARED_DISPLAY_EVENT_TYPES
+                )
+            )
+        )
+        active_by_recipient: dict[str, bool] = {}
+        for ref in display_refs:
+            event_id = getattr(ref, "event_id", None)
+            payload_hash = getattr(ref, "payload_hash", None)
+            if not isinstance(event_id, str) or not isinstance(payload_hash, str):
+                continue
+            cache_key = (event_id, payload_hash)
+            with _PAYLOAD_CACHE_LOCK:
+                parsed = _DISPLAY_PAYLOAD_CACHE.get(cache_key)
+                if parsed is not None:
+                    _DISPLAY_PAYLOAD_CACHE.move_to_end(cache_key)
+            if parsed is None:
+                located = lookup(event_id)
+                if located is None or located[0].payload_hash != payload_hash:
+                    continue
+                event = located[0]
+                if event.event_type == DECLARED_DISPLAY_WITHDRAWN:
+                    try:
+                        parsed = ("withdrawn", DeclaredDisplayWithdrawnPayload.model_validate_json(event.payload_json))
+                    except ValueError:
+                        continue
+                else:
+                    try:
+                        parsed = ("recorded", DeclaredDisplayRecordedPayload.model_validate_json(event.payload_json))
+                    except ValueError:
+                        continue
+                with _PAYLOAD_CACHE_LOCK:
+                    _DISPLAY_PAYLOAD_CACHE[cache_key] = parsed
+                    while len(_DISPLAY_PAYLOAD_CACHE) > _MAX_PAYLOAD_CACHE:
+                        _DISPLAY_PAYLOAD_CACHE.popitem(last=False)
+            kind, payload_obj = parsed
+            if kind == "withdrawn":
+                active_by_recipient[payload_obj.recipient_ref] = False
+                continue
+            if (
+                payload_obj.expires_at is not None
+                and isinstance(logical_time, datetime)
+                and logical_time >= payload_obj.expires_at
+            ):
+                active_by_recipient[payload_obj.recipient_ref] = False
+                continue
+            active_by_recipient[payload_obj.recipient_ref] = True
+        live_displays = any(active_by_recipient.values())
+    else:
+        recorded_refs = lookup_all(committed_refs, "event_type", "DeclaredDisplayRecorded")
+        withdrawn_refs = lookup_all(committed_refs, "event_type", "DeclaredDisplayWithdrawn")
+        if recorded_refs and not withdrawn_refs:
+            live_displays = True
+        elif recorded_refs and withdrawn_refs:
+            for ref in committed_refs:
+                event_type = getattr(ref, "event_type", None)
+                if event_type == "DeclaredDisplayRecorded":
+                    live_displays = True
+                elif event_type == "DeclaredDisplayWithdrawn":
+                    live_displays = False
+    return False, live_displays
+
+
+def active_declined_candidate_revisions(
+    projection: object,
+    *,
+    logical_time: datetime | None = None,
+    ledger: object | None = None,
+    cooldown: timedelta = MEDIA_DECLINE_COOLDOWN,
+) -> set[tuple[str, int]]:
+    """Return declined ``(candidate_id, entity_revision)`` pairs still under cooldown.
+
+    Replaces permanent blacklisting with a bounded cooldown from the recorded
+    ``MediaSelectionAttemptRecorded`` timestamp, bypassed when she asks to
+    consider sharing media (``her_media_request``) or opens a live recipient
+    display intent (``DeclaredDisplayRecorded``) for private/personal photos.
+    """
+
+    raw_declined: list[tuple[str, int]] = []
+    for item in getattr(projection, "media_declined_candidate_revisions", ()) or ():
+        cid = getattr(item, "candidate_id", None)
+        rev = getattr(item, "entity_revision", None)
+        if isinstance(cid, str) and cid and isinstance(rev, int):
+            raw_declined.append((cid, rev))
+    if not raw_declined:
+        return set()
+
+    at = logical_time if isinstance(logical_time, datetime) else getattr(projection, "logical_time", None)
+    her_media_request, live_display = _has_active_media_request_or_display(
+        projection, logical_time=at, ledger=ledger
+    )
+    if her_media_request:
+        return set()
+
+    candidate_privacy = {
+        getattr(item, "candidate_id", None): getattr(item, "privacy_ceiling", None)
+        for item in getattr(projection, "photo_candidates", ()) or ()
+    }
+
+    declined_at_map: dict[tuple[str, int], datetime] = {}
+    latest_attempt_ref_at: datetime | None = None
+    lookup = getattr(ledger, "lookup_event_commit", None)
+    committed_refs = getattr(projection, "committed_world_event_refs", ()) or ()
+    attempt_refs = lookup_all(
+        committed_refs, "event_type", "MediaSelectionAttemptRecorded"
+    )
+    for ref in attempt_refs:
+        ref_time = getattr(ref, "logical_time", None)
+        if isinstance(ref_time, datetime):
+            if latest_attempt_ref_at is None or ref_time > latest_attempt_ref_at:
+                latest_attempt_ref_at = ref_time
+        if not callable(lookup):
+            continue
+        event_id = getattr(ref, "event_id", None)
+        payload_hash = getattr(ref, "payload_hash", None)
+        if not isinstance(event_id, str) or not isinstance(payload_hash, str):
+            continue
+        cache_key = (event_id, payload_hash)
+        with _PAYLOAD_CACHE_LOCK:
+            cached = _ATTEMPT_PAYLOAD_CACHE.get(cache_key)
+            if cached is not None:
+                _ATTEMPT_PAYLOAD_CACHE.move_to_end(cache_key)
+        if cached is not None:
+            payload, ev_time = cached
+        else:
+            located = lookup(event_id)
+            if located is None or located[0].payload_hash != payload_hash:
+                continue
+            from .media_selection_attempt import MediaSelectionAttemptRecordedPayload
+
+            try:
+                payload = MediaSelectionAttemptRecordedPayload.model_validate_json(
+                    located[0].payload_json
+                )
+            except ValueError:
+                continue
+            ev_time = located[0].logical_time
+            with _PAYLOAD_CACHE_LOCK:
+                _ATTEMPT_PAYLOAD_CACHE[cache_key] = (payload, ev_time)
+                while len(_ATTEMPT_PAYLOAD_CACHE) > _MAX_PAYLOAD_CACHE:
+                    _ATTEMPT_PAYLOAD_CACHE.popitem(last=False)
+        if payload.outcome != "declined":
+            continue
+        if not isinstance(ev_time, datetime):
+            continue
+        for cand in payload.candidates:
+            key = (cand.candidate_id, cand.entity_revision)
+            prev = declined_at_map.get(key)
+            if prev is None or ev_time > prev:
+                declined_at_map[key] = ev_time
+
+    active: set[tuple[str, int]] = set()
+    for cid, rev in raw_declined:
+        if live_display and candidate_privacy.get(cid) in {"personal", "private"}:
+            continue
+        declined_at = declined_at_map.get((cid, rev)) or latest_attempt_ref_at
+        if isinstance(declined_at, datetime) and isinstance(at, datetime) and (at - declined_at) >= cooldown:
+            continue
+        active.add((cid, rev))
+    return active
+
+
 __all__ = [
     "CONVERSATION_SELECTION_TTL",
+    "MEDIA_DECLINE_COOLDOWN",
     "REASK_STATUSES",
+    "active_declined_candidate_revisions",
     "candidate_has_delivery",
     "conversation_send_allowed",
     "conversation_window_expires_at",

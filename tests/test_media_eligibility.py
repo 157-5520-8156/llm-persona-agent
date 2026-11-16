@@ -398,3 +398,52 @@ def test_ordinary_lane_cannot_claim_recipient_exclusive_access() -> None:
 
     assert not decision.allowed
     assert decision.reason == "ordinary_lane_contains_attraction_expression"
+
+
+def test_streamlined_p3_router_accepts_flexible_secondary_descriptors_with_hard_grants() -> None:
+    from companion_daemon.media_suggestive_lane import SUGGESTIVE_PRIVATE_LANE
+
+    decision = MediaEligibilityRouter().classify_recommendation(
+        family="character_media",
+        privacy_ceiling="intimate",
+        expression_charge_ceiling="charged",
+        event_snapshot={
+            "activity": {"id": "activity:wind-down", "kind": "wind_down", "private_transition": True},
+            "relationship_media_context": {
+                "audience": {"recipient_ref": "user:1", "relationship_stage": "close_friend"},
+                "private_expression_basis": {
+                    "kind": "private_transition",
+                    "evidence_ref": "/activity/private_transition",
+                },
+                "declared_display": {
+                    "event_id": "event:declared-display:2",
+                    "kind": "recipient_directed",
+                    "recipient_ref": "user:1",
+                    "media_intent": "sexual_suggestive",
+                },
+            },
+        },
+        private_expression_basis=PrivateExpressionBasis(
+            kind="private_transition",
+            evidence_refs=("/activity/private_transition",),
+            required_charge="charged",
+        ),
+        recipient_ref="user:1",
+        recommendation=MediaLaneRecommendation(
+            lane=SUGGESTIVE_PRIVATE_LANE,
+            recipient_access="recipient_exclusive",
+            attraction_expression="sexual_suggestive",
+        ),
+        selected_expression_charge="charged",
+        selected_capture_mode="mirror",
+        selected_share_intent="flirt",
+        selected_privacy="intimate",
+        selected_address_mode="direct_recipient",
+        selected_interaction_bid="tease",
+        selected_attraction_mechanism=None,
+        selected_coverage_mode="everyday_room",
+    )
+
+    assert decision.allowed
+    assert decision.lane == SUGGESTIVE_PRIVATE_LANE
+

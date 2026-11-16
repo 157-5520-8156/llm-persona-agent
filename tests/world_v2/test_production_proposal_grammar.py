@@ -554,3 +554,55 @@ def test_production_composition_cannot_construct_an_ungrammared_deliberation() -
     assert lanes
     assert lanes <= set(PRODUCTION_PROPOSAL_GRAMMARS)
     assert "quick_reaction" not in lanes
+
+
+def test_proactive_grammar_specializes_expression_action_kinds_for_napcat_and_text_only() -> None:
+    from companion_daemon.world_v2.expression_draft import (
+        TEXT_ONLY_EXPRESSION_CAPABILITIES,
+        qq_expression_capabilities,
+    )
+    from companion_daemon.world_v2.production_proposal_grammar import (
+        ProductionProposalGrammarError,
+        production_proposal_grammar,
+    )
+
+    change = _change("expression_plan_transition", "accept")
+    decision = _decision(change).model_copy(
+        update={
+            "action_intents": (
+                ProposalActionIntent(
+                    intent_id="intent:proactive:1",
+                    kind="proactive_message",
+                    layer="external_action",
+                    target="user:1",
+                    payload_ref="payload:1",
+                    payload_hash=_hash("hi"),
+                    causal_change_id=change.change_id,
+                    beat_ref="beat:1",
+                ),
+                ProposalActionIntent(
+                    intent_id="intent:proactive:2",
+                    kind="sticker",
+                    layer="external_action",
+                    target="user:1",
+                    payload_ref="payload:2",
+                    payload_hash=_hash("sticker"),
+                    causal_change_id=change.change_id,
+                    beat_ref="beat:2",
+                ),
+            )
+        }
+    )
+
+    qq_grammar = production_proposal_grammar(
+        "proactive",
+        expression_action_kinds=qq_expression_capabilities("napcat").action_kinds,
+    )
+    qq_grammar.validate(decision)
+
+    text_only_grammar = production_proposal_grammar(
+        "proactive",
+        expression_action_kinds=TEXT_ONLY_EXPRESSION_CAPABILITIES.action_kinds,
+    )
+    with pytest.raises(ProductionProposalGrammarError, match="action_not_reachable"):
+        text_only_grammar.validate(decision)

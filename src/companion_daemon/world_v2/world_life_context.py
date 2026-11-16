@@ -320,7 +320,7 @@ class SettledBiographicalCoordinateContext(FrozenModel):
     authority_kind: Literal["character_direction", "objective_transition"]
     summary: str = Field(min_length=1, max_length=12_000)
     context_tags: tuple[str, ...] = Field(min_length=1, max_length=16)
-    replaces_context_tag_prefixes: tuple[str, ...] = Field(min_length=1, max_length=8)
+    replaces_context_tag_prefixes: tuple[str, ...] = Field(default=(), max_length=8)
     privacy_class: PrivacyClass
     settlement_event_ref: str = Field(min_length=1)
 

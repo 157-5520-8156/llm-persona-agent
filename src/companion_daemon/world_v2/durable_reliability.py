@@ -82,10 +82,49 @@ def durable_reliability_snapshot(
     scanned = 0
     connection = sqlite3.connect(f"file:{database_path}?mode=ro", uri=True)
     try:
-        rows = connection.execute(
-            "SELECT event_json FROM world_v2_events ORDER BY ledger_sequence DESC LIMIT ?",
-            (max_events,),
+        columns = {
+            row[1]
+            for row in connection.execute("PRAGMA table_info(world_v2_events)")
+        }
+        has_heads = (
+            connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'world_v2_heads'"
+            ).fetchone()
+            is not None
         )
+        world_ids = (
+            [
+                row[0]
+                for row in connection.execute(
+                    "SELECT world_id FROM world_v2_heads WHERE ledger_sequence > 0 ORDER BY ledger_sequence DESC"
+                )
+            ]
+            if ("world_id" in columns and has_heads)
+            else []
+        )
+        if world_ids:
+            collected: list[tuple[int, str]] = []
+            for world_id in world_ids:
+                collected.extend(
+                    connection.execute(
+                        "SELECT ledger_sequence, event_json FROM world_v2_events WHERE world_id = ? ORDER BY ledger_sequence DESC LIMIT ?",
+                        (world_id, max_events),
+                    )
+                )
+            collected.sort(key=lambda item: item[0], reverse=True)
+            rows = [(event_json,) for _, event_json in collected[:max_events]]
+        elif (
+            "world_id" in columns
+            and has_heads
+            and connection.execute("SELECT 1 FROM world_v2_events LIMIT 1").fetchone()
+            is None
+        ):
+            rows = ()
+        else:
+            rows = connection.execute(
+                "SELECT event_json FROM world_v2_events ORDER BY ledger_sequence DESC LIMIT ?",
+                (max_events,),
+            )
         for (event_json,) in rows:
             scanned += 1
             event = json.loads(event_json)

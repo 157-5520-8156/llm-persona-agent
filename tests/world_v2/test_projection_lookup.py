@@ -189,3 +189,30 @@ def test_replay_probe_then_same_event_does_not_rebuild_the_growing_prefix(monkey
             assert module.lookup_first(rows,'identity',str(i)) is row
             assert module.lookup_last(trial,'identity',str(i)) is row
     assert max(builds)<=1
+
+
+def test_chunked_index_reuses_sealed_prefix_and_invalidates_on_prefix_mutation():
+    import companion_daemon.world_v2.projection_lookup as module
+    from companion_daemon.world_v2.projection_lookup import lookup_all, lookup_first, lookup_last
+
+    base = tuple(
+        Row(identity=str(i), payload="alpha" if i % 500 == 0 else "beta")
+        for i in range(1200)
+    )
+    assert [r.identity for r in lookup_all(base, "identity", "500")] == ["500"]
+    assert [r.identity for r in lookup_all(base, "payload", "alpha")] == ["0", "500", "1000"]
+
+    appended = (*base, Row(identity="500", payload="alpha"))
+    assert lookup_first(appended, "identity", "500") is base[500]
+    assert lookup_last(appended, "identity", "500") is appended[-1]
+    assert lookup_all(appended, "payload", "alpha") == (
+        base[0],
+        base[500],
+        base[1000],
+        appended[-1],
+    )
+
+    mutated_prefix = (*base[:10], Row(identity="10", payload="alpha"), *base[11:])
+    assert base[10] not in lookup_all(mutated_prefix, "payload", "alpha")
+    assert mutated_prefix[10] in lookup_all(mutated_prefix, "payload", "alpha")
+    assert module._RETAINED_ROWS == sum(len(entry[0]) for entry in module._INDEXES.values())

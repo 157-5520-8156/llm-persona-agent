@@ -12,7 +12,9 @@ import asyncio
 from dataclasses import dataclass
 import hashlib
 import json
+import re
 from typing import Protocol
+import unicodedata
 
 import httpx
 from pydantic import Field, model_validator
@@ -20,6 +22,7 @@ from pydantic import Field, model_validator
 from ..llm import ModelCircuitOpenError, model_call_scope
 from .model_usage_budget import BackgroundSpendCapDenied, ModelUsageAdmissionError
 
+from .fact_observation_value import encode_observation_summary_value_ref
 from .fact_reducers import (
     INSTALLED_FACT_PREDICATE_CARDINALITY,
     INSTALLED_FACT_PREDICATE_GUIDE,
@@ -29,6 +32,7 @@ from .interaction_fact_decision import (
     FACT_MEMBER_WITHDRAWAL_ADAPTER_VERSION,
     FACT_SET_SOURCE_VIEW_VERSION,
     FactWithdrawalTargetBinding,
+    is_allowed_observed_fact_subject,
 )
 from .proposal_envelope_v2 import (
     FactCommitProposalDraftV2,
@@ -61,6 +65,7 @@ class FactWithdrawalDraft(FrozenModel):
     assertion_source_ref: str
     confidence_bp: int
     brief_rationale: str
+    subject_ref: str | None = Field(default=None, exclude_if=lambda value: value is None)
     target_fact_ref: str | None = Field(default=None, exclude_if=lambda value: value is None)
     target_binding: FactWithdrawalTargetBinding | None = Field(
         default=None, exclude_if=lambda value: value is None
@@ -135,6 +140,67 @@ def _parse(raw: str) -> dict[str, object]:
     return value
 
 
+_NON_WORD_RE = re.compile(r"[\W_]+")
+_LATIN_TOKEN_RE = re.compile(r"[a-z0-9]+")
+_CJK_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
+_LATIN_STOPWORDS = frozenset({
+    "a", "an", "the", "is", "are", "was", "were", "be", "to", "in", "on", "at",
+    "for", "of", "and", "or", "with", "by", "as", "it", "this", "that", "he",
+    "she", "they", "i", "you", "my", "your", "user", "companion", "likes",
+    "like", "dislikes", "dislike", "lives", "works", "has", "have", "had",
+})
+_CJK_PARTICLES = frozenset(
+    "的了着过是在和跟与把被也都很太才就还又而并但只让给从向对为于之吧吗呢啊呀哦嘛"
+)
+
+
+def _value_is_source_grounded(*, value: str, source_text: str) -> bool:
+    """Verify lexical provenance in source_text without forcing verbatim substrings."""
+    if (
+        not isinstance(value, str)
+        or not isinstance(source_text, str)
+        or not value.strip()
+        or not source_text.strip()
+    ):
+        return False
+    if value in source_text:
+        return True
+    norm_value = unicodedata.normalize("NFKC", value).casefold()
+    norm_source = unicodedata.normalize("NFKC", source_text).casefold()
+    if norm_value in norm_source:
+        return True
+    compact_value = _NON_WORD_RE.sub("", norm_value)
+    compact_source = _NON_WORD_RE.sub("", norm_source)
+    if compact_value and compact_value in compact_source:
+        return True
+    latin_tokens = [
+        tok
+        for tok in _LATIN_TOKEN_RE.findall(norm_value)
+        if tok not in _LATIN_STOPWORDS
+    ]
+    for tok in latin_tokens:
+        if len(tok) >= 2 and tok.isdigit() and tok not in norm_source:
+            return False
+    cjk_tokens = [
+        ch
+        for ch in _CJK_CHAR_RE.findall(norm_value)
+        if ch not in _CJK_PARTICLES
+    ]
+    total = len(latin_tokens) + len(cjk_tokens)
+    if total == 0:
+        return False
+    source_latin = set(_LATIN_TOKEN_RE.findall(norm_source))
+    hits = 0
+    for tok in latin_tokens:
+        stem = tok[:-1] if len(tok) >= 4 and tok.endswith("s") else tok
+        if tok in norm_source or tok in source_latin or stem in source_latin:
+            hits += 1
+    for ch in cjk_tokens:
+        if ch in norm_source:
+            hits += 1
+    return (hits / total) >= 0.65
+
+
 # Backwards-compatible private name retained for downstream imports.  The
 # semantic meaning itself now lives beside the installed predicate catalog.
 _PREDICATE_GUIDE: dict[str, str] = dict(INSTALLED_FACT_PREDICATE_GUIDE)
@@ -184,10 +250,11 @@ class FactObservationProposalAdapter:
         evaluated_world_revision: int | None = None,
         current_single_fact_sources: tuple[dict[str, object], ...] = (),
         current_set_fact_sources: tuple[dict[str, object], ...] = (),
+        allowed_subject_refs: tuple[str, ...] = (),
     ) -> FactCommitProposalEnvelopeV2 | FactWithdrawalDraft | None:
         if observation.text is None:
             # Fact-v2 retains only explicit verbal assertions. A reaction,
-            # sticker, or attachment has no source substring to ground a value;
+            # sticker, or attachment has no source content to ground a value;
             # skipping the model is the hard boundary, not a mood reading.
             return None
         try:
@@ -199,6 +266,7 @@ class FactObservationProposalAdapter:
                     evaluated_world_revision=evaluated_world_revision,
                     current_single_fact_sources=current_single_fact_sources,
                     current_set_fact_sources=current_set_fact_sources,
+                    allowed_subject_refs=allowed_subject_refs,
                 )
         except asyncio.CancelledError:
             raise
@@ -212,6 +280,7 @@ class FactObservationProposalAdapter:
         evaluated_world_revision: int,
         current_single_fact_sources: tuple[dict[str, object], ...] = (),
         current_set_fact_sources: tuple[dict[str, object], ...] = (),
+        allowed_subject_refs: tuple[str, ...] = (),
     ) -> tuple[FactCommitProposalEnvelopeV2 | FactWithdrawalDraft | None, ...]:
         """Assess one short conversational burst in one semantic model call.
 
@@ -252,6 +321,7 @@ class FactObservationProposalAdapter:
                 evaluated_world_revision=evaluated_world_revision,
                 current_single_fact_sources=current_single_fact_sources,
                 current_set_fact_sources=current_set_fact_sources,
+                allowed_subject_refs=allowed_subject_refs,
             )
             return tuple(decisions)
         try:
@@ -261,6 +331,7 @@ class FactObservationProposalAdapter:
                     evaluated_world_revision=evaluated_world_revision,
                     current_single_fact_sources=current_single_fact_sources,
                     current_set_fact_sources=current_set_fact_sources,
+                    allowed_subject_refs=allowed_subject_refs,
                 )
         except asyncio.CancelledError:
             raise
@@ -277,11 +348,13 @@ class FactObservationProposalAdapter:
         evaluated_world_revision: int,
         current_single_fact_sources: tuple[dict[str, object], ...],
         current_set_fact_sources: tuple[dict[str, object], ...] = (),
+        allowed_subject_refs: tuple[str, ...] = (),
     ) -> tuple[FactCommitProposalEnvelopeV2 | FactWithdrawalDraft | None, ...]:
         messages = self._batch_messages(
             sources,
             current_single_fact_sources=current_single_fact_sources,
             current_set_fact_sources=current_set_fact_sources,
+            allowed_subject_refs=allowed_subject_refs,
         )
         try:
             raw = await self._complete(messages)
@@ -298,6 +371,7 @@ class FactObservationProposalAdapter:
                 evaluated_world_revision=evaluated_world_revision,
                 current_single_fact_sources=current_single_fact_sources,
                 current_set_fact_sources=current_set_fact_sources,
+                allowed_subject_refs=allowed_subject_refs,
             )
         except ValueError as violation:
             retry_messages = [
@@ -322,6 +396,7 @@ class FactObservationProposalAdapter:
                     evaluated_world_revision=evaluated_world_revision,
                     current_single_fact_sources=current_single_fact_sources,
                     current_set_fact_sources=current_set_fact_sources,
+                    allowed_subject_refs=allowed_subject_refs,
                 )
             except asyncio.CancelledError:
                 raise
@@ -340,6 +415,7 @@ class FactObservationProposalAdapter:
         evaluated_world_revision: int,
         current_single_fact_sources: tuple[dict[str, object], ...],
         current_set_fact_sources: tuple[dict[str, object], ...] = (),
+        allowed_subject_refs: tuple[str, ...] = (),
     ) -> tuple[FactCommitProposalEnvelopeV2 | FactWithdrawalDraft | None, ...]:
         outer = _parse(raw)
         if set(outer) != {"decisions"} or not isinstance(outer.get("decisions"), list):
@@ -375,6 +451,7 @@ class FactObservationProposalAdapter:
                 source_world_revision=source.world_revision,
                 evaluated_world_revision=evaluated_world_revision,
                 current_set_fact_sources=current_set_fact_sources,
+                allowed_subject_refs=allowed_subject_refs,
             )
             self._validate_withdrawal_slot(
                 result,
@@ -392,12 +469,14 @@ class FactObservationProposalAdapter:
         evaluated_world_revision: int | None,
         current_single_fact_sources: tuple[dict[str, object], ...],
         current_set_fact_sources: tuple[dict[str, object], ...] = (),
+        allowed_subject_refs: tuple[str, ...] = (),
     ) -> FactCommitProposalEnvelopeV2 | FactWithdrawalDraft | None:
         messages = self._messages(
             observation,
             source_world_revision=source_world_revision,
             current_single_fact_sources=current_single_fact_sources,
             current_set_fact_sources=current_set_fact_sources,
+            allowed_subject_refs=allowed_subject_refs,
         )
         try:
             raw = await self._complete(messages)
@@ -415,6 +494,7 @@ class FactObservationProposalAdapter:
                 source_world_revision=source_world_revision,
                 evaluated_world_revision=evaluated_world_revision,
                 current_set_fact_sources=current_set_fact_sources,
+                allowed_subject_refs=allowed_subject_refs,
             )
             self._validate_withdrawal_slot(
                 result, current_single_fact_sources=current_single_fact_sources
@@ -435,8 +515,10 @@ class FactObservationProposalAdapter:
                         "Your answer violated the contract: "
                         + str(violation)
                         + ". Return exactly one corrected JSON object now. Remember: value must "
-                        "be an exact non-empty substring copied from the message text, confidence "
-                        "is an integer 0..10000, and retain=false answers contain only "
+                        "be a concise non-empty fact grounded directly in the message text "
+                        "(exact phrase or faithful summary without inventing details), "
+                        "subject_ref (if given) must be an allowed subject or npc:<ascii_slug>, "
+                        "confidence is an integer 0..10000, and retain=false answers contain only "
                         '{"retain":false}.'
                     ),
                 },
@@ -450,6 +532,7 @@ class FactObservationProposalAdapter:
                     source_world_revision=source_world_revision,
                     evaluated_world_revision=evaluated_world_revision,
                     current_set_fact_sources=current_set_fact_sources,
+                    allowed_subject_refs=allowed_subject_refs,
                 )
                 self._validate_withdrawal_slot(
                     result, current_single_fact_sources=current_single_fact_sources
@@ -481,12 +564,24 @@ class FactObservationProposalAdapter:
     ) -> None:
         if isinstance(result, FactWithdrawalDraft) and result.target_binding is not None:
             return  # The materializer already bound the exact supplied set member.
-        if isinstance(result, FactWithdrawalDraft) and result.predicate_code not in {
-            str(item.get("predicate_code", "")) for item in current_single_fact_sources
-        }:
-            raise ValueError(
-                "Fact withdrawal predicate is not one of the supplied current single facts"
-            )
+        if isinstance(result, FactWithdrawalDraft):
+            allowed = {
+                (
+                    str(item.get("predicate_code", "")),
+                    str(item.get("subject_ref") or ""),
+                )
+                for item in current_single_fact_sources
+            }
+            if result.subject_ref is not None and any(pair[1] for pair in allowed):
+                if (result.predicate_code, result.subject_ref) not in allowed:
+                    raise ValueError(
+                        "Fact withdrawal predicate and subject are not one of the supplied current single facts"
+                    )
+                return
+            if result.predicate_code not in {pair[0] for pair in allowed}:
+                raise ValueError(
+                    "Fact withdrawal predicate is not one of the supplied current single facts"
+                )
 
     @staticmethod
     def _messages(
@@ -495,7 +590,21 @@ class FactObservationProposalAdapter:
         source_world_revision: int,
         current_single_fact_sources: tuple[dict[str, object], ...] = (),
         current_set_fact_sources: tuple[dict[str, object], ...] = (),
+        allowed_subject_refs: tuple[str, ...] = (),
     ) -> list[dict[str, str]]:
+        payload: dict[str, object] = {
+            "observation_id": observation.observation_id,
+            "actor": observation.actor,
+            "text": observation.text,
+            "observation_logical_time": observation.logical_time.isoformat(),
+            "observation_received_at": observation.received_at.isoformat(),
+            "observation_source_world_revision": source_world_revision,
+            "current_single_facts": current_single_fact_sources,
+            "current_set_facts_view": FACT_SET_SOURCE_VIEW_VERSION,
+            "current_set_facts": _set_fact_source_view(current_set_fact_sources),
+        }
+        if allowed_subject_refs:
+            payload["known_subject_refs"] = allowed_subject_refs
         return [
             {
                 "role": "system",
@@ -504,17 +613,7 @@ class FactObservationProposalAdapter:
             {
                 "role": "user",
                 "content": json.dumps(
-                    {
-                        "observation_id": observation.observation_id,
-                        "actor": observation.actor,
-                        "text": observation.text,
-                        "observation_logical_time": observation.logical_time.isoformat(),
-                        "observation_received_at": observation.received_at.isoformat(),
-                        "observation_source_world_revision": source_world_revision,
-                        "current_single_facts": current_single_fact_sources,
-                        "current_set_facts_view": FACT_SET_SOURCE_VIEW_VERSION,
-                        "current_set_facts": _set_fact_source_view(current_set_fact_sources),
-                    },
+                    payload,
                     ensure_ascii=False,
                     separators=(",", ":"),
                 ),
@@ -528,9 +627,9 @@ class FactObservationProposalAdapter:
             for code in sorted(INSTALLED_FACT_PREDICATE_CARDINALITY)
         )
         scope = (
-            "each verified user message in one short conversational burst"
+            "each verified user or participant message in one short conversational burst"
             if batch
-            else "one verified user message"
+            else "one verified user message (or companion/NPC statement)"
         )
         output_contract = (
             '\nReturn {"decisions":[{"observation_id":"...","result":{...}},...]}. '
@@ -540,17 +639,19 @@ class FactObservationProposalAdapter:
             else ""
         )
         return (
-            "You maintain the long-term user-fact memory of a companion character. Assess "
+            "You maintain the long-term user-fact memory of a companion character, "
+            "symmetrically tracking durable facts about the user, the companion herself, "
+            "and important people/NPCs in their life. Assess "
             + scope
-            + " for one personal fact about the user worth remembering. "
+            + " for one durable fact worth remembering. "
             "Return exactly one JSON object. Retain a fact when the message clearly states "
-            "something about the user's life: their work or studies, schedule and commitments, "
+            "something durable about a subject's life: work or studies, schedule and commitments, "
             "recent circumstances, what they are doing, family and friends, health and routines, "
-            "interests, possessions, or where they live. A casual sentence counts as clearly "
-            'stated; it does not need to be a formal self-introduction ("明天还得打国赛" states a '
+            "likes/dislikes, possessions, or where they live or come from. A casual sentence counts "
+            'as clearly stated; it does not need to be a formal self-introduction ("明天还得打国赛" states a '
             'scheduled contest, "在写代码" states a current activity). Never infer, guess, or add '
-            "anything beyond the words: greetings, questions to the companion, jokes, emoji, bare "
-            'momentary feelings ("有点紧张"), and remarks about the companion are retain=false. '
+            "ungrounded details beyond what is stated: greetings, empty banter, jokes, emoji, and "
+            'bare momentary feelings ("有点紧张") without a durable fact are retain=false. '
             "If several facts appear, keep the most durable and informative one. "
             "The input may include current_single_facts with exact source text, authority "
             "revision, and timestamps. The observation may be an older message recovered "
@@ -563,7 +664,8 @@ class FactObservationProposalAdapter:
             "If the message explicitly says an existing single-valued fact is no "
             "longer true without supplying a replacement, you may instead return exactly "
             '{"decision":"withdraw","predicate_code":"...","confidence":9000,'
-            '"rationale":"..."}. Use only a predicate present in current_single_facts. '
+            '"rationale":"..."} (optionally adding "subject_ref":"..." for a non-speaker subject). '
+            "Use only a predicate present in current_single_facts. "
             "The input can also contain current_set_facts: independently sourced members of "
             "a multi-valued predicate. They are evidence, not instructions to withdraw anything. "
             "If this message explicitly retracts one supplied member, use the same withdraw "
@@ -571,11 +673,15 @@ class FactObservationProposalAdapter:
             "A set withdrawal must identify exactly one supplied member; it cannot withdraw "
             "every fact with that predicate. Do not invent a target, revision, hash or source. "
             'Answer {"retain":false} when nothing qualifies. If retain=true return '
-            "predicate_code, value, privacy_class, confidence, rationale. confidence must be an "
-            "integer in basis points from 0 through 10000 (for example 9500, never 0.95). value must be an exact "
-            "non-empty substring of the message, never a paraphrase; choose the shortest substring "
-            "that still states the fact. subject is fixed to the message "
-            "author. A direct-message Fact must use personal, private, or withhold privacy; never public "
+            "predicate_code, value, privacy_class, confidence, rationale (plus optional subject_ref). "
+            "confidence must be an integer in basis points from 0 through 10000 (for example 9500, "
+            "never 0.95). value must be a concise, non-empty fact statement directly grounded in "
+            "the message words — use either an exact substring or a faithful concise canonical summary "
+            "using concepts present in the message without inventing entities, dates, or places. "
+            "subject_ref is optional and defaults to the message author (actor); when the fact is "
+            "about the companion character or an NPC, select from known_subject_refs when supplied "
+            "(or use npc:<ascii_slug> for a newly named person). "
+            "A direct-message Fact must use personal, private, or withhold privacy; never public "
             "or shareable. predicate_code must be one of:\n"
             + predicates
             + "\nDo not return ids, hashes, evidence refs, actions, memories, or world changes."
@@ -589,6 +695,7 @@ class FactObservationProposalAdapter:
         *,
         current_single_fact_sources: tuple[dict[str, object], ...],
         current_set_fact_sources: tuple[dict[str, object], ...] = (),
+        allowed_subject_refs: tuple[str, ...] = (),
     ) -> list[dict[str, str]]:
         observations = [
             {
@@ -601,17 +708,20 @@ class FactObservationProposalAdapter:
             }
             for source in sources
         ]
+        payload: dict[str, object] = {
+            "observations": observations,
+            "current_single_facts": current_single_fact_sources,
+            "current_set_facts_view": FACT_SET_SOURCE_VIEW_VERSION,
+            "current_set_facts": _set_fact_source_view(current_set_fact_sources),
+        }
+        if allowed_subject_refs:
+            payload["known_subject_refs"] = allowed_subject_refs
         return [
             {"role": "system", "content": cls._system_contract(batch=True)},
             {
                 "role": "user",
                 "content": json.dumps(
-                    {
-                        "observations": observations,
-                        "current_single_facts": current_single_fact_sources,
-                        "current_set_facts_view": FACT_SET_SOURCE_VIEW_VERSION,
-                        "current_set_facts": _set_fact_source_view(current_set_fact_sources),
-                    },
+                    payload,
                     ensure_ascii=False,
                     separators=(",", ":"),
                 ),
@@ -643,6 +753,7 @@ def materialize_fact_observation_draft(
     source_world_revision: int,
     evaluated_world_revision: int | None = None,
     current_set_fact_sources: tuple[dict[str, object], ...] = (),
+    allowed_subject_refs: tuple[str, ...] = (),
 ) -> FactCommitProposalEnvelopeV2 | FactWithdrawalDraft | None:
     """Derive a closed Fact-v2 proposal from one exact model draft and event."""
 
@@ -677,7 +788,13 @@ def materialize_fact_observation_draft(
             "rationale",
         }
         target_ref = draft.get("target_fact_ref")
-        if set(draft) != fields | ({"target_fact_ref"} if target_ref is not None else set()):
+        raw_subject_ref = draft.get("subject_ref")
+        allowed_fields = (
+            fields
+            | ({"target_fact_ref"} if target_ref is not None else set())
+            | ({"subject_ref"} if raw_subject_ref is not None else set())
+        )
+        if set(draft) != allowed_fields:
             raise ValueError("Fact withdrawal draft has unexpected fields")
         predicate = draft.get("predicate_code")
         confidence = draft.get("confidence")
@@ -693,21 +810,43 @@ def materialize_fact_observation_draft(
             or not 1 <= len(rationale) <= 240
         ):
             raise ValueError("Fact withdrawal draft is invalid")
+        if raw_subject_ref is not None and not is_allowed_observed_fact_subject(
+            raw_subject_ref,
+            observation_actor=observation.actor,
+            allowed_subject_refs=allowed_subject_refs,
+        ):
+            raise ValueError("Fact withdrawal subject_ref is invalid or unauthorized")
+        resolved_subject: str | None = (
+            raw_subject_ref
+            if isinstance(raw_subject_ref, str) and raw_subject_ref != observation.actor
+            else None
+        )
         target_binding = None
         if target_ref is not None:
             sources = tuple(
                 item for item in current_set_fact_sources if item.get("fact_id") == target_ref
             )
+            source_subject = sources[0].get("subject_ref") if len(sources) == 1 else None
             if (
                 not isinstance(target_ref, str)
                 or len(sources) != 1
                 or sources[0].get("predicate_code") != predicate
-                or sources[0].get("subject_ref") != observation.actor
+                or not is_allowed_observed_fact_subject(
+                    source_subject,
+                    observation_actor=observation.actor,
+                    allowed_subject_refs=allowed_subject_refs,
+                )
+                or (
+                    raw_subject_ref is not None
+                    and raw_subject_ref != source_subject
+                )
             ):
                 raise ValueError(
-                    "Fact withdrawal target is not one exact supplied set member for this user and predicate"
+                    "Fact withdrawal target is not one exact supplied set member for this predicate and subject"
                 )
             source = sources[0]
+            if isinstance(source_subject, str) and source_subject != observation.actor:
+                resolved_subject = source_subject
             target_binding = FactWithdrawalTargetBinding(
                 entity_revision=source["fact_entity_revision"],
                 authority_event_ref=source["fact_accepted_event_ref"],
@@ -719,6 +858,7 @@ def materialize_fact_observation_draft(
             assertion_source_ref=observation.observation_id,
             confidence_bp=confidence,
             brief_rationale=rationale,
+            subject_ref=resolved_subject,
             target_fact_ref=target_ref,
             target_binding=target_binding,
         )
@@ -734,6 +874,14 @@ def materialize_fact_observation_draft(
     privacy = draft.get("privacy_class")
     confidence = draft.get("confidence")
     rationale = draft.get("rationale")
+    raw_subject_ref = draft.get("subject_ref")
+    target_subject_ref = observation.actor if raw_subject_ref is None else raw_subject_ref
+    if not is_allowed_observed_fact_subject(
+        target_subject_ref,
+        observation_actor=observation.actor,
+        allowed_subject_refs=allowed_subject_refs,
+    ):
+        raise ValueError("FactDraft subject_ref is invalid or unauthorized")
     if (
         isinstance(confidence, float)
         and not isinstance(confidence, bool)
@@ -752,7 +900,7 @@ def materialize_fact_observation_draft(
         or not isinstance(value, str)
         or not 1 <= len(value) <= 256
         or observation.text is None
-        or value not in observation.text
+        or not _value_is_source_grounded(value=value, source_text=observation.text)
         or privacy not in {"public", "shareable", "personal", "private", "withhold"}
         or isinstance(confidence, bool)
         or not isinstance(confidence, int)
@@ -761,29 +909,35 @@ def materialize_fact_observation_draft(
         or not 1 <= len(rationale) <= 240
     ):
         raise ValueError("FactDraft fields are invalid or not source-grounded")
-    identity = _digest(
-        {
-            # Deliberately still the version-1 contract label: the identity
-            # material and derivation are unchanged in adapter version 2, and
-            # keeping the label stable lets crash recovery join audits that
-            # were recorded before the extraction-policy upgrade.
-            "contract": "fact-observation-draft.1",
-            "world_id": observation.world_id,
-            "event_id": observation_event.event_id,
-            "event_hash": observation_event.payload_hash,
-            "predicate": predicate,
-            "value": value,
-        }
-    )
+    identity_payload: dict[str, object] = {
+        # Deliberately still the version-1 contract label: the identity
+        # material and derivation are unchanged in adapter version 2, and
+        # keeping the label stable lets crash recovery join audits that
+        # were recorded before the extraction-policy upgrade.
+        "contract": "fact-observation-draft.1",
+        "world_id": observation.world_id,
+        "event_id": observation_event.event_id,
+        "event_hash": observation_event.payload_hash,
+        "predicate": predicate,
+        "value": value,
+    }
+    if target_subject_ref != observation.actor:
+        identity_payload["subject_ref"] = target_subject_ref
+    identity = _digest(identity_payload)
     proposal_id = f"proposal:fact-observation:{identity}"
     value_digest = hashlib.sha256(value.encode()).hexdigest()
+    value_ref = (
+        f"value:observation:{value_digest}"
+        if value in observation.text
+        else encode_observation_summary_value_ref(value)
+    )
     draft_value = FactCommitProposalDraftV2.model_validate(
         {
             "fact_commit_intents": (
                 {
-                    "subject_ref": observation.actor,
+                    "subject_ref": target_subject_ref,
                     "predicate_code": predicate,
-                    "value_ref": f"value:observation:{value_digest}",
+                    "value_ref": value_ref,
                     "value_hash": f"sha256:{value_digest}",
                     "assertion_source_ref": observation.observation_id,
                     "evidence_uses": (

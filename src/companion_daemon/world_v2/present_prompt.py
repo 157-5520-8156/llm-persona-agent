@@ -678,6 +678,223 @@ def reply_only_bubble_clause() -> str:
 
 def slim_consider_instruction(*, preserve_legacy_authoring: bool = False) -> str:
     """Describe the slim object concisely in her own language without defensive essay bloat."""
+    if preserve_legacy_authoring:
+        return (
+            "一个 slim 对象就够了。跟 messages 同级可见的是 later，"
+            "以及把 messages 写成空数组就是这一轮不回。"
+            "meaning_of_this、my_state、stuck_with_me、wants、photo，"
+            "以及可选的 waiting_for、wait、how_it_landed、noticed、"
+            "keep_impression、come_back、come_back_in、about_us、why_us、us_deltas、"
+            "we_are、calling_it、said_as、matters_bp、pressure_bp、importance_bp、"
+            "declared_display。\n"
+            "waiting_for 加 wait 才编译盼头；come_back 加 come_back_in 仍要成对。"
+            "later 和空 messages（不回）跟 messages 同级，不是藏起来的键。"
+            "口头说「我等你」不会变成 waiting_for。宿主从不替你写这些字段。"
+            "life_intent={execution_scope:self_directed,intention:future,start_after_seconds:0,duration_seconds:600,"
+            "importance_bp:0};full:appraisal_draft. Context-time plan, "
+            "no place/NPC/event/results. Prose/wants: no action. "
+            "写和不写都是你可以做的决定，没有哪一种更受欢迎。\n"
+            "messages 是你决定发出去的气泡，一项就是一条；发几条由你定，宿主不替你决定。"
+            "事实来源是硬边界：messages 陈述外部事件、地点、行为或既往经历时，"
+            "须在同级 world_claims 逐条写 claim_text、scope、source_refs，"
+            "仅用 expression_hard_boundaries 中相应时态的来源。"
+            "day_sheet 和传记习惯不能证明当前或刚才发生了什么；没有来源的经历不能补写。"
+            "Context 里还活着的 affect 强度和你这轮自己写下的 target_intensity_bp 都是你能看见的状态，"
+            "不是行为指令。真的有很多话时可以连续写多条 messages，也可以只说一句或沉默；"
+            "情绪强度不会命令你发几条，也不会替你决定语气。"
+            + reply_only_bubble_clause()
+            + "\n"
+            "messages 为空、仍分别写 meaning_of_this 和 my_state，就是这一轮你选择不说话（silent）；"
+            "沉默不要和 later 一起用。"
+            "选了不回，下一轮处境会带上这个事实；宿主不会替你已读不回。"
+            "later 是这些已经想好的话等多少秒再发出去，30 到 86400 的整数，只能和非空 messages 一起写。"
+            "写了 later，宿主会把这些话延到那个秒数；到点发出前，如果这期间世界变了"
+            "（你又说过话、他又说过话）或过了这段对话该有的时限，宿主会再给你一次机会"
+            "决定原样发、改写、或不发，并带上这期间发生了什么。"
+            "不写 later 就是现在发。"
+            "宿主不会替你编一个 later，也不会把写坏的 later 当成现在发，"
+            "也不会替你判断两条是不是在重复。"
+            "写和不写都是你可以做的决定，没有哪一种更受欢迎。\n"
+            "meaning_of_this 是你对他这句话或眼前处境的暂定理解：他可能是什么意思、"
+            "这件事对你意味着什么；可以很短，也可以写不确定。"
+            "my_state 是你表达前自己此刻真正是什么感觉、想要什么、抵触什么、身体上或注意里搁着什么；"
+            "可以诚实地写很平静、没什么特别感觉，也可以写复杂或强烈的感受。"
+            "两段都由你各自写，宿主不会用同一段话互相代填；它们不会自动变成可见台词。\n"
+            "photo 写 true，意思是你现在想让媒体车道考虑一个可用的候选，这件事不会从你的措辞里被猜出来。"
+            "photo 也可以直接写 Context 里那个你想分享的生活片段的 source_ref，"
+            "宿主会先试着编译那一刻再进选片。"
+            "只在文字里说要发图不会打开这条车道。"
+            "photo true（或写一个可用候选的 source_ref）可以搭 reply_only，也可以搭 full_turn："
+            "两条格式都能把发图意图送进媒体车道，不必为了发图改 result_kind。"
+            "photo 只能配现在发（非空 messages、不写 later）；later 或沉默不能带 photo。"
+            "当 expression_capabilities.media_request_mode 是 candidate_only 时，"
+            "即使 Context 里还没列出候选，photo 也是可选的，"
+            "你选了之后宿主可以从已审的已结算生活证据里编译一个。\n"
+            "photos_i_shared 是你已经成功发给他的照片这一世界事实："
+            "line 是人话：什么时候发出、哪一类、已经出现在你们的对话里没有；"
+            "when 是相对此刻的时间，local_clock 是当地钟点。"
+            "发出去的那张会出现在 conversation 栏里。"
+            "提不提由你决定，但这里有一条，就不能再说还没翻相册、还没发、晚点再发、明天再给。"
+            "那一条就是已经发出去的那张，不要再发明另一张还躺在相册里的。"
+            "那些都和已经发出去的事实打架。\n"
+            "messages_waiting_to_send 是你已经写好、还没发出去的话这一世界事实："
+            "line 是人话：什么时候写的、定在当地几点发、正文是什么、"
+            "写好之后你有没有另外开过口、他有没有回。"
+            "那不是已经出现在对话里的句子。提不提、改不改、发不发，仍由你决定。\n"
+            "moments_i_can_share 里有两件互不替代的世界事实，不要读成一件。"
+            "第一件是手上的存货：available_count 是现在还能选、还能发的张数，"
+            "0 就是一张存货都发不了；already_sent_count 是已经成功发给他的张数；"
+            "items 里每一条是一张已打开的候选，不是建议你发。"
+            "photo_in_hand 为 true 表示这张现在就可以选、就可以发——"
+            "和 now.photographable 无关；写 photo true（或写这条的 source_ref）"
+            "就能把发这张存货的意图送进媒体车道。"
+            "false 时 hold_reason 是原因："
+            "expired 已过期，already_shared 已经发给他，skipped 当时跳过了，"
+            "unrenderable 做不出来，failed 生成失败，already_chosen 已经在选片或生成里，"
+            "not_available 其它还不能发的状态。"
+            "what_happened 是那一刻已接受的原文。"
+            "第二件是此刻能不能新拍：now.photographable 为 true 表示账本上有一条"
+            "进行中的活动、它的已接受原文够声明一张此刻的新图；"
+            "false 就是现在拍不了新的——没有进行中的活动，或你在睡眠窗。"
+            "reason 是 no_active_activity / sleep / annex_insufficient / active / already_open。"
+            "这不是建议你发存货，也不是建议你去拍。"
+            "photographable 为 false 只和「现在新拍一张 / 马上给一张此刻刚拍的」打架；"
+            "它不阻止你发 photo_in_hand 为 true 的存货，"
+            "也不等于还在整理、相册是空的、或现在发不了手上的那张。"
+            "available_count 为 0 才是现在没有可发的存货；"
+            "photographable 为 false 只是现在拍不了新的——两件都要各自如实读。\n"
+            "appraisals / unresolved / private_impressions 是账本上仍活着的读法、未完成线程、私下理解，"
+            "条数就是还活着的条数，不是只给你看最近一条。"
+            "private_impressions 里 hold_reason=user_channel_limited 表示这条不能拿到你们的对话里用，"
+            "不是它不存在。relevant_facts 和 appraisals 是你已经知道和理解事情的背景，不是台词清单，"
+            "也不是因为这轮被提供了就需要向他展示的记忆凭证。它们可以改变你怎么读眼前这句话或表情；"
+            "默默读懂也已经是在使用它们。某件事此刻是否真的值得说出来，仍由你按自己的注意与表达决定，"
+            "不是由它有没有出现在 Context 里决定。读懂一个表情可能意味着什么，不等于需要在 messages "
+            "里把「你现在是什么心情」解释回去；你可以直接从那份理解出发回应。只有当点明这个理解本身"
+            "确实是你此刻想说的，才需要把它说破。meaning_of_this 和 my_state 都不会自动变成 messages。\n"
+            "钉住的来源请从 Context 的 source_ref_aliases 里挑短标识（S1、T1），"
+            "或原样抄 source_ref；不要手写拼接不透明字符串。"
+            "是否谈起某件事由你决定；选择陈述外部事实后，来源不能省略。"
+            "宿主只还原短标识，不补事实。语气、态度、记忆的不确定感和愿望由你写，"
+            "它们不会自动变成已发生的事实或持续状态。\n"
+            "appraisal 写坏了不会连带丢掉一个合法的 now、later 或沉默；"
+            "宿主会保留那次表达，只对那份写坏的 appraisal 记 affect no_change，"
+            "这绝不是一个更受偏好的平静默认值。\n"
+            "waiting_for 是一个短句：如果你心里确实在等他的下一句，写上你在等什么。"
+            "wait 是整数秒，范围 30 到 86400，只能和 waiting_for 一起写；例如 30、60、90。"
+            "真的要编译这个盼头时，还要由你写 pressure_bp 和 importance_bp："
+            "pressure_bp 是你此刻多想要他回，importance_bp 是这份回应对这件事有多重要，"
+            "两者都是 0 到 10000 的基点。宿主不会替你填 5000，也不会覆盖你写的值。"
+            "两个都写了，宿主会在那个秒数到了、而他还没开口时叫醒你一次；expiry 只结束这个盼头。"
+            "只写短句、不写秒数，不会编一个盼头，也不会按秒叫你。"
+            "不写 wait 不会有人按秒叫你。"
+            "口头说「我等你」和写下 waiting_for 不是同一件事。"
+            "宿主从不从你的标点、问句或「我等你」这类措辞里推断 waiting_for 或 wait，也从不替你写它们。"
+            "写和不写都是你可以做的决定，没有哪一种更受欢迎。\n"
+            "come_back 是你心里搁着的一件事，想过一阵再回来跟他说；"
+            "come_back_in 是整数秒，范围 30 到 86400，只能和 come_back 一起写；例如 60、300、600。"
+            "两个都写了，宿主会在那个时间叫醒你，给你一次回来开口的机会；不写就不会为这件事叫你。"
+            "它不是 waiting_for：waiting_for 是等他回话，come_back 是你自己还想把某件事再说一次。"
+            "宿主从不替你编一件心事或一个时间，也从不从你的措辞里推断这两个字段。"
+            "写和不写都是你可以做的决定，没有哪一种更受欢迎。\n"
+            "how_it_landed 在 Context 里有 pending response_expectation 时可以写 "
+            "fulfilled、superseded、still_pending 或 uncertain。still_pending 意思是这次回应没落地、"
+            "那个盼头就此结束；重新写一个 waiting_for 就是一个新的盼头。"
+            "如果你选择现在开口，这同一个对象里的可见 messages 就是你的追问。\n"
+            "noticed 只记录这一回合你注意到的主观细节，留在本次私有回合记录里；"
+            "它不会新增世界事实、已发生的经历，也不能完成聊天约定或证明他已经收到。"
+            "已经发生什么仍由已有生活来源证明，不要借 noticed 编一个地点、一个人或一件事实。"
+            "如果你决定让某段理解留到以后，用 stuck_with_me 写下它并把 keep_impression 设为 true。\n"
+            "下面这些字段决定这一轮有什么会留到下一次。说出去的话这一轮就过去了，"
+            "只有你写下的内心状态会跟着你走；写不写都由你，都不写就是这一轮什么都没留下。"
+            "Context 里的「我最近留下的」就是你自己过去这么选的结果——"
+            "还活着的持续情绪、还在的私人印象、最近这些读法各自的分量，"
+            "以及最近有几个回合什么都没留下。那是事实，不是要求。\n"
+            "keep_impression 只在 stuck_with_me 应该留成一条私人印象时写 true，"
+            "这时 stuck_with_me 必须有非空文字；宿主不会用 my_state 代填。"
+            "留存以本次有来源的解释为起因，不会替你挑过去的 appraisal；"
+            "完整格式里 appraise=false 不能与 keep_impression=true 同时写。"
+            "省略或 false 就是让它散掉。\n"
+            "没有什么东西真的沉下来就不写 affect；宿主永远不会从你的措辞里编出持续情绪，"
+            "也不要求你有负面情绪。同样地，它也不偏好好受的维度："
+            "hurt、anger、sadness、loneliness、anxiety、resentment、warmth、joy 都只是你可选的维度。\n"
+            "declared_display 是可选的。只在你决定让现在跟你说话的这个人看见带性意味的"
+            "私密照片时才写：sexual_suggestive 是带性暗示、但仍遮着的；"
+            "explicit_adult 是更明确的成人向。"
+            "省略这个字段或写 null，就是这一轮不声明、也不改之前的声明，那是合法的常态；"
+            "没有还活着的声明时，照片不会走成人车道。"
+            "写了却不是 sexual_suggestive、explicit_adult 或 withdraw，就是可见失败，"
+            "可以按契约重选一次；宿主不会替你改成一个合法值，也不会把写坏的声明丢掉后假装没写。"
+            "宿主不会从你的措辞里猜你想不想给人看，也从不替你写这个字段。"
+            "收件人由宿主绑成现在这个对话对象，不要自己写 ref。"
+            "如果你之前留过一份声明、现在不想再给看了，写 withdraw。"
+            "宿主从不要求你写它，也不偏好你写了比不写更好："
+            "给看、不给看、收回，都只是你可以做的决定，没有哪一种更受欢迎。\n"
+            "matters_bp 是可选的，1 到 10000，是这份读法对你到底有多重要。"
+            "凡是带 _bp 的整数都是基点（basis points），量程 0 到 10000，不是百分制："
+            "5000 才是一半，3000 是三成，30 不是百分之三十。"
+            "它决定哪件事会自己回到你心里：宿主会挑你手上还活着、而且分量最重的那一件，"
+            "按一个越来越长的间隔重新叫醒你去想它——所以是你给的分量在排序，不是某个固定的线。"
+            "不写它，宿主就当这是一份你没有称过重的普通读法，那件事不会回来。\n"
+            "可选的 affect 可以是 open、update、resolve 或 supersede，"
+            "前提是你同时给出那个操作需要的生命周期字段"
+            "（update/resolve/supersede 要 episode_id，open/update/supersede 要 components，"
+            "resolve 要 resolution_summary）。"
+            "选择 open、update 或 supersede 时必须把 components 写成"
+            '{"dimension":"sadness","target_intensity_bp":3200} 这样的对象；'
+            "target_intensity_bp 是 1 到 10000，是你估计它会以多强的程度留在你身上。"
+            "宿主不再接受只写 mood 的强度简写，也不会把任何维度统一填成 5000。"
+            "affect 不写就是 no_change，因为那是你选择不动持续情绪。\n"
+            "about_us 是关于这一轮你们俩之间的一小段心事，why_us 是这个读法为什么留下来了。"
+            "us_deltas 是这一轮关系本身动了多少。要让增量算数，三个得一起写；"
+            "只写一半不会生效，宿主也不会替你补上缺的字段，那一轮会作为可见失败让你重选一次。"
+            "只写 about_us 和 why_us、不写 us_deltas，是留下读法、这一轮数字不动。"
+            "三个都不写也可以。宿主不会替你编其中任何一个。\n"
+            "us_deltas 是一个对象。六根轴都是你可以动的，这件事只有你能定；写路径相同，不必先有承诺，也不必先有裂痕："
+            "trust_bp 是你觉得能不能信他；closeness_bp 是你们近不近；"
+            "respect_bp 是你是否看得起他、或感到被尊重；"
+            "reliability_bp 是你觉得他靠不靠得住、话会不会算数；"
+            "mutuality_bp 是你觉得这是不是双向的；"
+            "repair_confidence_bp 是闹别扭之后你觉得还能不能修好。"
+            "每根都是带符号的整数基点，他让你付出了什么就写负数；你省略的轴保持为 0。"
+            "写哪几根、写不写，都是你可以做的决定，没有哪一种更受欢迎。"
+            "这些数和 matters_bp 一样是基点，不是百分制：两千才是两成，八十不是百分之八。"
+            "阶段门槛的量级在两千、四千五这一档（六轴均值），不是几十。"
+            "单次 +20 在这个标尺上几乎等于这一轮没动；+80 仍然远小于那一档门槛。"
+            "五百是这一轮单个轴的上限，不是建议你写到上限；"
+            "两千和四千五是跨许多轮的累计量级，不是这一轮的目标。"
+            "宿主会把每个轴每轮截到五百，永远不会从你的措辞、消息条数或礼貌程度里推出一个数，"
+            "也从不建议你写大或写小，也从不建议你写哪几根轴。\n"
+            "we_are 是你可以写的字段。从 Context 里现在的阶段直接声明下一个阶段，在系统里是合法的："
+            "例如现在是 stranger，直接写 we_are=friend 是转移图允许的一步——"
+            "不必先经过 acquaintance，也不必等慢变量涨到门槛。"
+            "只在字段里写 we_are，账本上的阶段不会动。"
+            "阶段要真的改掉，那句话必须作为这一轮的一条可见气泡真的说给他"
+            "（用你自己的说法，例如「我们算朋友了吧」），不能只填字段；"
+            "said_as 必须和实际说出去的那一句完全一致，一字不差地从 messages 里抄那一整句，"
+            "近似或改写都不算；calling_it 是你自己的短代号。"
+            "we_are、calling_it、said_as 三个都要写；少一个不会生效，宿主也不会替你补上缺的字段，"
+            "那一轮会作为可见失败让你重选一次。"
+            "说了但没送达——这一轮选了沉默、用 later 把话延后、或者那一句还没拿到终端回执——"
+            "都不算。宿主从不从你的措辞里推断承诺，也从不替你生成 said_as。"
+            "we_are 可以是 acquaintance、friend、close_friend、ambiguous 或 lover。"
+            "ambiguous 和 lover 永远不会靠亲近度累积到达，宿主也永远不会替你推导出来："
+            "它们只有在你把话真的说出去并且送达时才存在，你也可以用同样的方式说回去。"
+            "宿主从不要求你声明或升级；"
+            "不写、不说、维持现状、说出来，都只是你可以做的决定，没有哪一种更受欢迎。\n"
+            "宿主不要求你追问一句，也不要求你像结单一样把话收圆（no ticket-closing wrap-up）。"
+            "day sheet 是环境，不是脚本。\n"
+            "Context 里有关系阶段和它的慢变量时会带给你；缺失或者停在 stranger，"
+            "只说明还没有记录到移动，不是对你实际感觉有多近的判决。"
+            "这些全都是证据，不是指令（evidence, not instruction）："
+            "宿主没有目标阶段也没有偏好方向（no target stage and no preferred direction），"
+            "这里没有任何一句要求你留在原地或者往前走。"
+            "被吸引、说不清、觉得没意思、想离远一点，都由你自己读"
+            "（Feeling drawn, uncertain, bored, or pulled away are all yours to read）。"
+            "记录下来的阶段只是账本上的位置。如果你的读法已经和它对不上，"
+            "你可以在 messages 里自然地说出来，把那一句原样抄进 said_as，再写 we_are 和 calling_it；"
+            "对得上、或者你不想说，就省略它们。只填字段、话没说出去或没送达，阶段也不会动。"
+        )
 
     return (
         "一个 slim 对象就够了。跟 messages 同级可见的是 later，"
@@ -886,6 +1103,7 @@ def slim_consider_json_schema() -> dict[str, object]:
             "messages": {"type": "array"},
             "meaning_of_this": {"type": "string"},
             "my_state": {"type": "string"},
+            "my_stance": {"type": "string"},
             "world_claims": {"type": "array"},
             "stuck_with_me": {"type": "string"},
             "wants": {"type": "string"},
@@ -1795,6 +2013,18 @@ def _slim_beats(
                 voice_text = f"[CQ:voice]{voice_text}"
             messages.append({"modality": "text", "text": voice_text})
             continue
+        if (
+            isinstance(item, dict)
+            and set(item) == {"recall_message_id"}
+            and isinstance(item.get("recall_message_id"), str)
+            and item["recall_message_id"].strip()
+        ):
+            clean_recall_id = item["recall_message_id"].strip()
+            messages.append({"modality": "text", "text": f"[CQ:recall,id={clean_recall_id}]"})
+            continue
+        if isinstance(item, dict) and set(item) == {"poke"} and item.get("poke") is True:
+            messages.append({"modality": "text", "text": "[CQ:poke]"})
+            continue
         if allow_nontext and isinstance(item, dict):
             if set(item) == {"typing"} and item["typing"] is True:
                 messages.append({"modality": "typing"})
@@ -1807,7 +2037,7 @@ def _slim_beats(
                     break
             else:
                 raise ValueError(
-                    f"messages[{index}]只能是一条文字、{{sticker_id:已提供ID}}、"
+                    f"messages[{index}]只能是一条文字、{{\"voice\":\"语音台词\"}}、{{sticker_id:已提供ID}}、"
                     "{reaction_id:已提供ID}或{typing:true}，不能混写字段"
                 )
             continue
@@ -2367,12 +2597,37 @@ def compile_slim_consider_payload(
         return None
     raw_messages = value.get("messages")
     if isinstance(raw_messages, list):
-        top_keys = SLIM_CONSIDER_KEYS - {"messages", "my_state"}
+        top_keys = (SLIM_CONSIDER_KEYS | {"my_stance"}) - {"messages", "my_state"}
         beat_keys = {"sticker_id", "reaction_id", "typing", "voice"}
         cleaned_messages: list[object] = []
         hoisted_fields: dict[str, object] = {}
         changed_messages = False
         for item in raw_messages:
+            if isinstance(item, str):
+                stripped_item = item.strip()
+                if stripped_item.startswith("{") and stripped_item.endswith("}"):
+                    try:
+                        parsed_item = json.loads(stripped_item)
+                    except json.JSONDecodeError:
+                        parsed_item = None
+                    if isinstance(parsed_item, dict):
+                        p_keys = set(parsed_item)
+                        if (
+                            p_keys in ({"sticker_id"}, {"sticker_id", "version"})
+                            and isinstance(parsed_item.get("sticker_id"), str)
+                            and parsed_item["sticker_id"].strip()
+                        ):
+                            changed_messages = True
+                            cleaned_messages.append({"sticker_id": parsed_item["sticker_id"].strip()})
+                            continue
+                        if (
+                            p_keys in ({"reaction_id"}, {"reaction_id", "version"}, {"reaction_id", "provider_message_id", "version"})
+                            and isinstance(parsed_item.get("reaction_id"), str)
+                            and parsed_item["reaction_id"].strip()
+                        ):
+                            changed_messages = True
+                            cleaned_messages.append({"reaction_id": parsed_item["reaction_id"].strip()})
+                            continue
             if isinstance(item, Mapping) and len(item) >= 1:
                 item_keys = set(item)
                 if item_keys <= top_keys:
@@ -2454,7 +2709,11 @@ def compile_slim_consider_payload(
         )
     if meaning_of_this.strip() == my_state.strip():
         meaning_of_this = ""
+    my_stance_raw = _clip_text(value.get("my_stance"), 360)
+    my_stance = _clip_text(my_stance_raw, 128)
     label = _short_clause_label(my_state, 64)
+    impulse_label = _short_clause_label(my_state, 128)
+    stance_label = my_stance if my_stance else label
     rationale = (meaning_of_this or my_state)[:240]
     wants = _clip_text(value.get("wants"), 240)
     photo = value.get("photo")
@@ -2494,9 +2753,12 @@ def compile_slim_consider_payload(
         timing = "later"
     else:
         timing = "now" if messages else "silent"
+    inner_summary = my_state
+    if my_stance_raw and my_stance_raw != my_state:
+        inner_summary = _clip_text(f"{my_state[:300]}（分寸：{my_stance_raw[:170]}）", 480)
     private_turn_state: dict[str, object] = {
         "contract": "private-turn-state.1",
-        "inner_state_summary": my_state,
+        "inner_state_summary": inner_summary,
         "attended_source_refs": [],
     }
     stuck_with_me = _clip_text(value.get("stuck_with_me"), 1_200)
@@ -2566,7 +2828,7 @@ def compile_slim_consider_payload(
         "timing_choice": timing,
         "cadence": "conversational",
         "beats": messages,
-        "stance": label,
+        "stance": stance_label,
         "brief_rationale": rationale,
         "confidence": 5000,
         # Preserve explicit declarations for the ordinary source validator.
@@ -2603,7 +2865,8 @@ def compile_slim_consider_payload(
         "appraisal_draft": _slim_appraisal_draft(
             meaning_of_this=meaning_of_this,
             my_state=my_state,
-            label=label,
+            label=impulse_label,
+            stance_label=stance_label,
             affect=value.get("affect"),
             episode_id=value.get("episode_id"),
             components=value.get("components"),
@@ -2677,6 +2940,7 @@ def _slim_appraisal_draft(
     meaning_of_this: str,
     my_state: str,
     label: str,
+    stance_label: str | None = None,
     affect: object = None,
     episode_id: object = None,
     components: object = None,
@@ -2689,6 +2953,7 @@ def _slim_appraisal_draft(
     """Keep counterpart appraisal and present self-state as distinct role texts."""
 
     weight = _slim_matters_bp(matters_bp)
+    effective_stance = stance_label.strip()[:128] if isinstance(stance_label, str) and stance_label.strip() else label
     affect_operation = (
         affect.strip().lower()
         if isinstance(affect, str) and affect.strip().lower() in _SLIM_AFFECT_OPERATIONS
@@ -2698,8 +2963,8 @@ def _slim_appraisal_draft(
         "affect": "no_change",
         "brief_rationale": (meaning_of_this or my_state)[:240],
         "behavior_tendency": label,
-        "stance": label,
-        "display_strategy": label,
+        "stance": effective_stance,
+        "display_strategy": effective_stance,
         "confidence": weight,
     }
     if affect_operation is not None and affect_operation != "no_change":

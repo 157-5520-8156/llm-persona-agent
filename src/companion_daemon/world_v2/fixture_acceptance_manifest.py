@@ -778,7 +778,7 @@ FIXTURE_ACCEPTANCE_MANIFEST: tuple[FixtureAcceptance, ...] = (
         (
             _anchor(
                 "src/companion_daemon/world_v2/text_turn_endpoint.py",
-                "probability that the same user will add another message bubble",
+                "只判断用户在当前这波气泡之后是否很可能马上继续发下一条气泡",
             ),
             _anchor(
                 "src/companion_daemon/world_v2/character_interior/inbound_wire.py",

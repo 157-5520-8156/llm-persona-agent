@@ -23,6 +23,7 @@ VisiblePhysicalCueId = Literal[
     "flush",
     "recovering_breath",
     "damp_hair",
+    "wet_skin",
     "rain_damp_fabric",
     "sleepy_face",
     "posture_fatigue",
@@ -53,7 +54,7 @@ VisiblePhysicalRegion = Literal[
 MAX_VISIBLE_PHYSICAL_STATE_LIFETIME = timedelta(hours=4)
 
 _COUNTER_EVIDENCE: dict[VisiblePhysicalNegativeCueId, frozenset[VisiblePhysicalCueId]] = {
-    "dry": frozenset({"perspiration", "rain_damp_fabric"}),
+    "dry": frozenset({"perspiration", "rain_damp_fabric", "wet_skin"}),
     "dry_hair": frozenset({"damp_hair"}),
     "settled_breathing": frozenset({"recovering_breath"}),
     "clear_complexion": frozenset({"flush"}),

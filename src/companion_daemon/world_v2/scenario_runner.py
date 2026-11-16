@@ -373,7 +373,9 @@ class ScenarioVerificationError(AssertionError):
 # control reproduces .112; only npc_world_impact.01's replay identity changes,
 # with every behavioral manifest field unchanged.
 # The withdrawn .113 audit remains intact. See the dated .114 audit.
-FROZEN_OFFLINE_SUITE_BASELINE_VERSION = "world-v2-offline-mechanism-baseline.119"
+# .120: compare all 120 cases after prompt affirmative-framing, in-flight
+# expression interruption, style-memory sidecar, and prehistory continuity fixes.
+FROZEN_OFFLINE_SUITE_BASELINE_VERSION = "world-v2-offline-mechanism-baseline.120"
 
 # Filled only after the complete, fixed fake suite has been run. A change to
 # this value requires the corresponding baseline-version rationale; it must
@@ -723,7 +725,12 @@ FROZEN_OFFLINE_SUITE_BASELINE_VERSION = "world-v2-offline-mechanism-baseline.119
 # .119: compare all120 cases against Claude54ea7ecf after versioned lean-table
 # and pre-ranking attention repairs. Business rows unchanged; only the same
 # NPC case replay identity changes. See scenario-baseline-119-2026-10-23.json.
-FROZEN_OFFLINE_SUITE_MANIFEST_HASH = "efac2a5a1b5e0eb69c51b903ef6f20c8a23bfb73d92cdc33ab8af5cd4f940b89"
+# .120 (2026-11-14): affirmative prompt cleanup (lived_evidence_scope, living_frame,
+# inbound_context_window, inbound_prompt), prehistory continuity default, in-flight
+# expression interruption, and MaiBot-inspired style-memory & reply-splitter wiring.
+# All 120 frozen scenario business predicates pass cleanly.
+# See docs/audits/scenario-baseline-120-2026-11-14.json.
+FROZEN_OFFLINE_SUITE_MANIFEST_HASH = "854a4f1bd3ee2e0e7936b6625b3a05e5ef9c27897db8719080b2db9e46d29719"
 
 
 class _FixedScenarioRouter:

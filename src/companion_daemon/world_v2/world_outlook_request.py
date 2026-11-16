@@ -240,7 +240,7 @@ def decode_outlook_response(raw, *, request_raw, response_tools=None):
                         ref = anchor["history_anchor_ref"]
                         if ("history_anchor_ref" not in anchor_schema.get("properties", {})
                                 or set(anchor) != {"history_anchor_ref"} or not isinstance(ref, str) or ref not in anchors):
-                            if expanded.get("response_tool_contract") == "world-outlook-native.4":
+                            if expanded.get("response_tool_contract") in {"world-outlook-native.4", "world-outlook-native.10"}:
                                 raise ValueError(f"history anchor selector {ref!r} in thread {thread.get('thread_id')!r} must name one exact offered source without overrides; use only history_offer.items[].anchor.source_ref, not an unavailable anchor from the prior outlook")
                             raise ValueError("history anchor selector must name one exact offered source without overrides")
                         restored.append(anchors[ref])

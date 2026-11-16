@@ -5523,6 +5523,7 @@ class _ExpressionDraftWire:
         source_closure_failure: _SourceClosureRecoveryFailure | None = None,
         activity_status_authority: bool = False,
         preserve_legacy_authoring: bool = False,
+        preserve_legacy_shared_history: bool = False,
         source_authority_context_json: str | None = None,
     ) -> list[dict[str, str]]:
         return self._model_led_messages(
@@ -5535,6 +5536,7 @@ class _ExpressionDraftWire:
             source_closure_failure=source_closure_failure,
             activity_status_authority=activity_status_authority,
             preserve_legacy_authoring=preserve_legacy_authoring,
+            preserve_legacy_shared_history=preserve_legacy_shared_history,
             source_authority_context_json=source_authority_context_json,
         )
 
@@ -5550,6 +5552,7 @@ class _ExpressionDraftWire:
         source_closure_failure: _SourceClosureRecoveryFailure | None = None,
         activity_status_authority: bool = False,
         preserve_legacy_authoring: bool = False,
+        preserve_legacy_shared_history: bool = False,
         source_authority_context_json: str | None = None,
     ) -> list[dict[str, str]]:
         """Expose capability and truth boundaries without directing behavior."""
@@ -5867,6 +5870,7 @@ class _ExpressionDraftWire:
                     prehistory_source_authority_context_json=(
                         source_authority_context_json or request.model_content_json
                     ),
+                    preserve_legacy_shared_history=preserve_legacy_shared_history,
                 )
             ),
             "request": request_material,

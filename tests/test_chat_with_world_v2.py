@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import importlib.util
 import json
 from pathlib import Path
+import pytest
+
+from companion_daemon.config import Settings
 
 _SCRIPT = Path(__file__).parents[1] / "scripts" / "chat_with_world_v2.py"
 _SPEC = importlib.util.spec_from_file_location("chat_with_world_v2_script", _SCRIPT)
@@ -16,6 +19,18 @@ build_burst_result_records = _MODULE.build_burst_result_records
 build_burst_drain_record = _MODULE.build_burst_drain_record
 build_session_failure_record = _MODULE.build_session_failure_record
 json_safe = _MODULE.json_safe
+ConsoleDelivery = _MODULE.ConsoleDelivery
+SimClock = _MODULE.SimClock
+format_inspection_lines = _MODULE.format_inspection_lines
+parse_wait_duration = _MODULE.parse_wait_duration
+provider_session_summary = _MODULE.provider_session_summary
+summarize_world_inspection = _MODULE.summarize_world_inspection
+read_live_projection = _MODULE.read_live_projection
+collect_evidence_snapshot = _MODULE.collect_evidence_snapshot
+next_wait_due_after_cursor = _MODULE.next_wait_due_after_cursor
+build_counterpart_turn_prompt = _MODULE.build_counterpart_turn_prompt
+parse_agent_turn_response = _MODULE.parse_agent_turn_response
+compute_dialogue_hygiene_metrics = _MODULE.compute_dialogue_hygiene_metrics
 
 
 @dataclass(frozen=True)
@@ -136,3 +151,220 @@ def test_burst_drain_record_preserves_drain_failure() -> None:
         "status": "error",
         "error": {"type": "RuntimeError", "message": "drain failed"},
     }
+
+
+@pytest.mark.asyncio
+async def test_console_delivery_supports_image_recall_and_get_message() -> None:
+    delivery = ConsoleDelivery()
+    sent = await delivery.send_text("user:1", "刚发错一句")
+    msg_id = sent["data"]["message_id"]
+    lookup = await delivery.get_message("user:1", message_id=msg_id)
+    assert lookup["status"] == "ok" and lookup["retcode"] == 0
+
+    recalled = await delivery.delete_message("user:1", message_id=msg_id)
+    assert recalled["status"] == "ok" and recalled["retcode"] == 0
+    assert (await delivery.get_message("user:1", message_id=msg_id))["retcode"] != 0
+
+    img = await delivery.send_image_message("user:1", image_path=Path("/tmp/test.png"))
+    assert img["status"] == "ok"
+    assert [kind for kind, _r, _b in delivery.sent] == ["text", "recall", "image"]
+
+
+def test_parse_wait_duration_and_sim_clock() -> None:
+    assert parse_wait_duration("45s") == timedelta(seconds=45)
+    assert parse_wait_duration("10m") == timedelta(minutes=10)
+    assert parse_wait_duration("2h") == timedelta(hours=2)
+    assert parse_wait_duration("1d") == timedelta(days=1)
+    assert parse_wait_duration("30") == timedelta(seconds=30)
+    with pytest.raises(ValueError):
+        parse_wait_duration("0s")
+    with pytest.raises(ValueError):
+        parse_wait_duration("abc")
+
+    base = datetime(2026, 11, 14, 12, 0, tzinfo=UTC)
+    clock = SimClock(base)
+    clock.advance(timedelta(minutes=15))
+    assert clock.now() >= base + timedelta(minutes=15)
+    clock.ensure_at_least(base + timedelta(hours=1))
+    assert clock.now() >= base + timedelta(hours=1)
+    with pytest.raises(ValueError):
+        clock.advance(timedelta(seconds=-1))
+
+
+def test_provider_session_summary_reflects_active_providers_without_secrets() -> None:
+    settings = Settings(
+        _env_file=None,
+        WORLD_V2_CHARACTER_PROVIDER="qwen",
+        WORLD_V2_CHARACTER_MODEL="qwen3.5-plus",
+        WORLD_V2_CHARACTER_TEMPERATURE=1.3,
+        QWEN_API_KEY="secret-qwen-key",
+        WORLD_V2_BACKGROUND_PROVIDER="glm",
+        WORLD_V2_BACKGROUND_MODEL="GLM-5.3-Flash",
+        WORLD_V2_BACKGROUND_API_KEY="secret-glm-key",
+    )
+    summary = provider_session_summary(settings)
+    serialized = json.dumps(summary, ensure_ascii=False)
+    assert "secret-qwen-key" not in serialized
+    assert "secret-glm-key" not in serialized
+    assert summary["character"]["provider"] == "qwen"
+    assert summary["character"]["model"] == "qwen3.5-plus"
+    assert summary["character"]["temperature"] == 1.3
+    assert summary["character"]["api_key_configured"] is True
+    assert summary["background"]["provider"] == "glm"
+    assert summary["background"]["model"] == "GLM-5.3-Flash"
+
+
+def test_summarize_world_inspection_and_format_lines() -> None:
+    t0 = datetime(2026, 11, 14, 12, 0, tzinfo=UTC)
+    rel = type("Rel", (), {"subject_ref": "user:geoff", "stage": "friend", "temperature": "warm", "variables": {"closeness_bp": 1800}})()
+    aff = type("Aff", (), {"episode_id": "ep:1", "status": "active", "opened_at": t0, "components": [type("C", (), {"dimension": "joy", "intensity_bp": 4000, "residue_bp": 500})()]})()
+    plan = type("Plan", (), {"plan_id": "p:1", "activity_kind": "逛超市", "status": "planned", "scheduled_window": None, "importance_bp": 5000})()
+    u1 = type("U", (), {"facet": "open_curiosity", "summary": "好奇他新项目。", "confidence_bp": 7000})()
+    wakes = type("Wakes", (), {"dues": [type("Due", (), {"kind": "social.initiative.cadence", "due_at": t0 + timedelta(hours=1), "reason": "cadence"})()]})()
+    proj = type(
+        "Proj",
+        (),
+        {
+            "logical_time": t0,
+            "world_revision": 42,
+            "ledger_sequence": 99,
+            "relationship_states": (rel,),
+            "relationship_signals": (),
+            "affect_episodes": (aff,),
+            "plans": (plan,),
+            "pending_actions": (),
+        },
+    )()
+
+    summary = summarize_world_inspection(projection=proj, wakes=wakes, understandings=(u1,))
+    lines = format_inspection_lines(summary)
+    text = "\n".join(lines)
+    assert "stage=friend" in text
+    assert "open_curiosity" in text
+    assert "逛超市" in text
+    assert "social.initiative.cadence" in text
+
+
+@pytest.mark.asyncio
+async def test_read_live_projection_and_collect_evidence_snapshot() -> None:
+    proj = type(
+        "Proj",
+        (),
+        {
+            "world_id": "world:test",
+            "world_revision": 12,
+            "deliberation_revision": 15,
+            "ledger_sequence": 44,
+            "actions": ("a", "b"),
+            "semantic_hash": "hash-live",
+        },
+    )()
+
+    class _InnerHost:
+        async def action_due_projection(self) -> object:
+            return proj
+
+    class _OuterHost:
+        _host = _InnerHost()
+
+        def export_replay_evidence(self) -> object:
+            raise RuntimeError("replay mismatch")
+
+    host = _OuterHost()
+    live = await read_live_projection(host)
+    assert live is proj
+
+    fast_snap = await collect_evidence_snapshot(host, verify_replay=False)
+    assert fast_snap["world_id"] == "world:test"
+    assert fast_snap["event_count"] == 44
+    assert fast_snap["action_count"] == 2
+    assert fast_snap["replay_verified"] is False
+    assert fast_snap["replay_matches_live"] is None
+
+    fallback_snap = await collect_evidence_snapshot(host, verify_replay=True)
+    assert fallback_snap["semantic_hash"] == "hash-live"
+    assert fallback_snap["replay_verified"] is False
+    assert fallback_snap["replay_matches_live"] is False
+    assert "RuntimeError: replay mismatch" in str(fallback_snap["replay_error"])
+
+
+def test_next_wait_due_after_cursor_tracks_logical_time() -> None:
+    logical = datetime(2026, 11, 14, 10, 24, 21, tzinfo=UTC)
+    sim_now = logical + timedelta(minutes=25)
+    target = sim_now + timedelta(minutes=20)
+    dues = [
+        type("Due", (), {"due_at": logical - timedelta(minutes=1)})(),
+        type("Due", (), {"due_at": logical + timedelta(minutes=2)})(),
+        type("Due", (), {"due_at": logical + timedelta(minutes=30)})(),
+        type("Due", (), {"due_at": target + timedelta(minutes=5)})(),
+    ]
+
+    assert next_wait_due_after_cursor(
+        logical_time=logical,
+        sim_now=sim_now,
+        target_time=target,
+        dues=dues,
+    ) == logical + timedelta(minutes=2)
+
+    assert next_wait_due_after_cursor(
+        logical_time=None,
+        sim_now=sim_now,
+        target_time=target,
+        dues=dues,
+    ) == logical + timedelta(minutes=30)
+
+
+def test_agent_chat_prompt_parser_and_hygiene_metrics() -> None:
+    prompt = build_counterpart_turn_prompt(
+        history=[{"speaker": "companion", "text": "刚忙完准备去吃晚饭"}],
+        topic="聊聊晚饭和作息",
+        exchange_index=2,
+        total_exchanges=8,
+        want_interrupt_followup=True,
+    )
+    assert len(prompt) == 2
+    assert "interrupt_followup" in prompt[0]["content"]
+
+    msgs, wait_s, follow = parse_agent_turn_response(
+        '```json\n{"messages": ["这么巧，我也在找吃的", "你打算吃啥"], "wait_seconds": 45, "interrupt_followup": "等等别点辣的"}\n```',
+        fallback_topic="晚安",
+    )
+    assert msgs == ["这么巧，我也在找吃的", "你打算吃啥"]
+    assert wait_s == 45
+    assert follow == "等等别点辣的"
+
+    repaired_msgs, repaired_wait, _ = parse_agent_turn_response(
+        '{"messages":["我的早就泡开了"],["谁先睡谁赢"],"wait_seconds":38}',
+        fallback_topic="晚安",
+    )
+    assert repaired_msgs == ["我的早就泡开了", "谁先睡谁赢"]
+    assert repaired_wait == 38
+
+    hygiene = compute_dialogue_hygiene_metrics(
+        exchanges=[
+            {
+                "user_messages": ["吃啥"],
+                "statuses": ["action_authorized"],
+                "role_units": [
+                    {"kind": "text", "body": "刚煮了点面"},
+                    {"kind": "text", "body": "你吃了吗？"},
+                ],
+            },
+            {
+                "user_messages": ["还没", "突然想起来忘了买鸡蛋"],
+                "statuses": ["observed_only", "action_authorized"],
+                "role_units": [
+                    {"kind": "text", "body": "[CQ:voice]（语气轻松）那你先泡杯热奶"},
+                    {"kind": "text", "body": "[CQ:face:21]"},
+                    {"kind": "text", "body": "这不是你的问题，而是天气太冷。"},
+                ],
+            },
+        ]
+    )
+    assert hygiene["exchange_count"] == 2
+    assert hygiene["role_bubble_count"] == 4
+    assert hygiene["role_multi_bubble_turns"] == 2
+    assert hygiene["role_slop_hits"] == 1
+    assert hygiene["role_stage_action_hits"] == 0
+    assert hygiene["trailing_period_role_bubbles"] == 1
+    assert hygiene["superseded_turns"] == 1

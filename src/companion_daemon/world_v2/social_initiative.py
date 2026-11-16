@@ -8,7 +8,7 @@ now, later, or stay silent.
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from typing import Literal
@@ -25,8 +25,10 @@ from .later_expression_freshness import (
     later_refresh_process,
 )
 from .ledger import LedgerPort
+from .projection_lookup import lookup_all, lookup_first, lookup_last
 from .random_authority import RandomAuthority, RandomDrawRecordedPayload
 from .response_expectation_view import (
+    OPEN_HOPE_OVERNIGHT_END_HOUR,
     expired_expectation_consideration_id,
     is_overnight_local,
     pending_response_expectation,
@@ -265,10 +267,17 @@ _SITUATION_INDEPENDENT_CONSIDERATION_PREFIX = (
 _COUNTERPART_INTERACTION_CONSIDERATION_PREFIX = (
     "consideration:social-initiative:counterpart-interaction:"
 )
+_COUNTERPART_CARE_CONSIDERATION_PREFIX = (
+    "consideration:social-initiative:counterpart-care:"
+)
+_COUNTERPART_CARE_FACT_PREDICATES = frozenset(
+    {"schedule.commitment", "health.condition", "situation.recent"}
+)
 SHARED_OUTREACH_BUDGET_REASON = "budget:shared_outreach"
 LONG_SILENCE_OCCASION_REASON = "occasion:long_silence"
 SITUATION_INDEPENDENT_OCCASION_REASON = "occasion:situation_independent"
 COUNTERPART_INTERACTION_OCCASION_REASON = "occasion:counterpart_interaction"
+COUNTERPART_CARE_OCCASION_REASON = "occasion:counterpart_care"
 PRIVATE_IMPRESSION_OPPORTUNITY_CONTEXT = (
     "An unresolved private impression is eligible for consideration. "
     "Timing evidence only; she still decides whether to speak, wait, or stay silent."
@@ -323,11 +332,27 @@ def counterpart_interaction_consideration_id(*, settlement_event_id: str) -> str
     ).hexdigest()
 
 
+def counterpart_care_consideration_id(*, fact_id: str, accepted_event_ref: str) -> str:
+    """One effect-once identity per committed counterpart care/commitment Fact version."""
+
+    return _COUNTERPART_CARE_CONSIDERATION_PREFIX + hashlib.sha256(
+        json.dumps(
+            {
+                "fact_id": fact_id,
+                "accepted_event_ref": accepted_event_ref,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+    ).hexdigest()
+
+
 def is_shared_outreach_consideration_id(consideration_id: str) -> bool:
     return (
         consideration_id.startswith(_LONG_SILENCE_CONSIDERATION_PREFIX)
         or consideration_id.startswith(_SITUATION_INDEPENDENT_CONSIDERATION_PREFIX)
         or consideration_id.startswith(_PRIVATE_IMPRESSION_CONSIDERATION_PREFIX)
+        or consideration_id.startswith(_COUNTERPART_CARE_CONSIDERATION_PREFIX)
     )
 
 
@@ -378,16 +403,19 @@ def living_private_impression(projection, *, include_non_counterpart: bool = Fal
         if not isinstance(accepted, str) or not accepted:
             continue
         candidates.append(impression)
-    accepted_ids = {
-        item.event_id
-        for item in getattr(projection, "committed_world_event_refs", ())
-        if getattr(item, "event_type", None) == "PrivateImpressionAccepted"
-    }
     candidates = [
         item
         for item in candidates
-        if getattr(getattr(item, "origin", None), "accepted_event_ref", None)
-        in accepted_ids
+        if getattr(
+            lookup_first(
+                getattr(projection, "committed_world_event_refs", ()),
+                "event_id",
+                getattr(getattr(item, "origin", None), "accepted_event_ref", None),
+            ),
+            "event_type",
+            None,
+        )
+        == "PrivateImpressionAccepted"
     ]
     if not candidates:
         return None
@@ -620,6 +648,54 @@ def _local_day_key(instant: datetime, *, timezone_name: str) -> str:
     return instant.astimezone(ZoneInfo(timezone_name)).date().isoformat()
 
 
+def _committed_ref_by_id(projection, event_id: str | None):
+    if not isinstance(event_id, str) or not event_id:
+        return None
+    refs = getattr(projection, "committed_world_event_refs", ()) or ()
+    return lookup_first(refs, "event_id", event_id)
+
+
+def _observation_ref_for_revision(projection, world_revision: int):
+    refs = getattr(projection, "committed_world_event_refs", ()) or ()
+    candidates = lookup_all(refs, "world_revision", world_revision)
+    for item in candidates:
+        if getattr(item, "event_type", None) == "ObservationRecorded":
+            return item
+    return None
+
+
+def _clock_ref_in_window(projection, *, scheduled_for: datetime, logical_time: datetime):
+    refs = getattr(projection, "committed_world_event_refs", ()) or ()
+    clock_refs = lookup_all(refs, "event_type", "ClockAdvanced")
+    return min(
+        (
+            item
+            for item in clock_refs
+            if scheduled_for <= item.logical_time <= logical_time
+        ),
+        key=lambda item: (item.logical_time, item.event_id),
+        default=None,
+    )
+
+
+def _situation_stimulus_refs(projection) -> tuple:
+    refs = getattr(projection, "committed_world_event_refs", ()) or ()
+    items = []
+    for event_type in _SITUATION_STIMULUS_EVENT_TYPES:
+        items.extend(lookup_all(refs, "event_type", event_type))
+    return tuple(items)
+
+
+def _failed_audit_for_result(projection, result_ref: str):
+    audits = getattr(projection, "model_result_audits", ()) or ()
+    return lookup_last(
+        audits,
+        "model_result_ref",
+        result_ref,
+        predicate=lambda item: getattr(item, "proposal_hash", None) is None,
+    )
+
+
 def unanswered_proactive_outreach_count(projection) -> int:
     """Count distinct proactive/followup outreach plans or processes since the latest user message."""
     observations = getattr(projection, "message_observations", ())
@@ -658,24 +734,25 @@ def unanswered_proactive_outreach_count(projection) -> int:
         )
     }
     action_groups.discard(None)
-    committed_revisions = {
-        item.event_id: item.world_revision
-        for item in getattr(projection, "committed_world_event_refs", ())
-        if getattr(item, "event_id", None)
-    }
-    authorized_processes = {
-        getattr(item, "trigger_id", None) or getattr(item, "trigger_ref", None)
-        for item in getattr(projection, "trigger_processes", ())
-        if getattr(item, "process_kind", None) == "proactive_action_deliberation"
-        and getattr(item, "state", None) == "terminal"
-        and str(getattr(item, "runtime_outcome_ref", "") or "").startswith(
-            "proactive:authorized:"
-        )
-        and getattr(item, "source_evidence_ref", None)
-        and committed_revisions.get(str(item.source_evidence_ref), 1)
-        > latest_message_revision
-    }
-    authorized_processes.discard(None)
+    authorized_processes: set[str] = set()
+    for item in getattr(projection, "trigger_processes", ()):
+        if (
+            getattr(item, "process_kind", None) != "proactive_action_deliberation"
+            or getattr(item, "state", None) != "terminal"
+            or not str(getattr(item, "runtime_outcome_ref", "") or "").startswith(
+                "proactive:authorized:"
+            )
+        ):
+            continue
+        source_ev_ref = getattr(item, "source_evidence_ref", None)
+        if not source_ev_ref:
+            continue
+        committed_ref = _committed_ref_by_id(projection, str(source_ev_ref))
+        src_rev = getattr(committed_ref, "world_revision", 1) if committed_ref is not None else 1
+        if src_rev > latest_message_revision:
+            ident = getattr(item, "trigger_id", None) or getattr(item, "trigger_ref", None)
+            if ident is not None:
+                authorized_processes.add(ident)
     return max(len(action_groups), len(authorized_processes))
 
 
@@ -973,6 +1050,20 @@ class SocialInitiativeCompiler:
             return await self._hitch_situation_materials(
                 projection, logical_time, adopted or spontaneous
             )
+        care_contact = await self._counterpart_care_fact_contact(
+            projection,
+            logical_time,
+            excluded_consideration_ids=excluded_consideration_ids,
+        )
+        if care_contact is not None:
+            adopted = await self._adopt_private_impression(
+                projection,
+                excluded_consideration_ids=excluded_consideration_ids,
+                timing=care_contact,
+            )
+            return await self._hitch_situation_materials(
+                projection, logical_time, adopted or care_contact
+            )
         long_silence = await self._long_silence_contact(
             projection,
             logical_time,
@@ -1088,6 +1179,17 @@ class SocialInitiativeCompiler:
         if spontaneous is not None:
             return earliest(spontaneous.scheduled_for)
         try:
+            care_contact = await self._counterpart_care_fact_contact(
+                projection,
+                logical_time,
+                excluded_consideration_ids=frozenset(),
+                allow_future=True,
+            )
+        except ValueError:
+            care_contact = None
+        if care_contact is not None and care_contact.scheduled_for is not None:
+            declared_due = earliest(care_contact.scheduled_for)
+        try:
             long_silence = await self._long_silence_contact(
                 projection,
                 logical_time,
@@ -1121,15 +1223,7 @@ class SocialInitiativeCompiler:
         latest = projection.message_observations[-1]
         source = await self._lookup(f"event:observation:{latest.observation_id}")
         if source is None:
-            ref = next(
-                (
-                    item
-                    for item in projection.committed_world_event_refs
-                    if item.world_revision == latest.world_revision
-                    and item.event_type == "ObservationRecorded"
-                ),
-                None,
-            )
+            ref = _observation_ref_for_revision(projection, latest.world_revision)
             source = await self._lookup(ref.event_id) if ref is not None else None
         if source is None or source[0].event_type != "ObservationRecorded":
             return False
@@ -1186,14 +1280,7 @@ class SocialInitiativeCompiler:
             )
             if consideration_id in excluded_consideration_ids:
                 continue
-            source_ref = next(
-                (
-                    item
-                    for item in projection.committed_world_event_refs
-                    if item.event_id == process.source_evidence_ref
-                ),
-                None,
-            )
+            source_ref = _committed_ref_by_id(projection, process.source_evidence_ref)
             if source_ref is None:
                 continue
             located = await self._lookup(source_ref.event_id)
@@ -1356,9 +1443,8 @@ class SocialInitiativeCompiler:
                         projection,
                         tuple(
                             item
-                            for item in projection.committed_world_event_refs
-                            if item.event_type in _SITUATION_STIMULUS_EVENT_TYPES
-                            and event.logical_time
+                            for item in _situation_stimulus_refs(projection)
+                            if event.logical_time
                             <= item.logical_time
                             < event.logical_time + _SITUATION_WINDOW
                             and item.world_revision >= source_ref.world_revision
@@ -1516,14 +1602,7 @@ class SocialInitiativeCompiler:
             if latest_message_revision > completion_ref.world_revision:
                 return None
             profile = self._context.compile(projection=projection, logical_time=logical_time)
-            source_ref = next(
-                (
-                    item
-                    for item in projection.committed_world_event_refs
-                    if item.event_id == process.source_evidence_ref
-                ),
-                None,
-            )
+            source_ref = _committed_ref_by_id(projection, process.source_evidence_ref)
             if source_ref is None:
                 continue
             attempt_id = post_silent_attempt_id(
@@ -1693,10 +1772,13 @@ class SocialInitiativeCompiler:
                 ),
                 *(
                     ref.world_revision
-                    for ref in getattr(projection, "committed_world_event_refs", ())
-                    if getattr(ref, "event_type", None)
-                    in {"ActionAuthorized", "ExecutionReceiptRecorded"}
-                    and getattr(ref, "world_revision", 0) > latest_message_revision
+                    for event_type in ("ActionAuthorized", "ExecutionReceiptRecorded")
+                    for ref in lookup_all(
+                        getattr(projection, "committed_world_event_refs", ()),
+                        "event_type",
+                        event_type,
+                    )
+                    if getattr(ref, "world_revision", 0) > latest_message_revision
                 ),
             ],
             default=0,
@@ -1705,9 +1787,8 @@ class SocialInitiativeCompiler:
             sorted(
                 (
                     item
-                    for item in projection.committed_world_event_refs
+                    for item in _situation_stimulus_refs(projection)
                     if item.world_revision > latest_message_revision
-                    and item.event_type in _SITUATION_STIMULUS_EVENT_TYPES
                     and item.logical_time <= logical_time
                 ),
                 key=lambda item: (item.logical_time, item.world_revision, item.event_id),
@@ -1792,6 +1873,24 @@ class SocialInitiativeCompiler:
         seen = settled_considerations | {
             "proactive-consideration:" + identity for identity in excluded_consideration_ids
         }
+        completed_ids = getattr(projection, "completed_trigger_ids", ())
+        completion_positions = {
+            trigger_id: idx for idx, trigger_id in enumerate(completed_ids)
+        }
+        proactive_terminals = tuple(
+            other
+            for other in getattr(projection, "trigger_processes", ())
+            if other.process_kind == "proactive_action_deliberation"
+            and other.state == "terminal"
+            and (
+                str(other.runtime_outcome_ref)
+                in {
+                    "proactive:silent",
+                    "proactive:grounding-rejected",
+                }
+                or str(other.runtime_outcome_ref).startswith("proactive:authorized:")
+            )
+        )
         for process in reversed(getattr(projection, "trigger_processes", ())):
             if (
                 process.process_kind != "proactive_action_deliberation"
@@ -1805,34 +1904,31 @@ class SocialInitiativeCompiler:
             ):
                 continue
             seen.add(process.trigger_ref)
-            retry = await self._retry_from_failed_process(projection, process=process)
+            retry = await self._retry_from_failed_process(
+                projection,
+                process=process,
+                completion_positions=completion_positions,
+                proactive_terminals=proactive_terminals,
+            )
             if retry is not None:
                 return retry
         return None
 
-    async def _retry_from_failed_process(self, projection, *, process):
-        source_ref = next(
-            (
-                item
-                for item in projection.committed_world_event_refs
-                if item.event_id == process.source_evidence_ref
-            ),
-            None,
-        )
+    async def _retry_from_failed_process(
+        self,
+        projection,
+        *,
+        process,
+        completion_positions: dict[str, int] | None = None,
+        proactive_terminals: tuple | None = None,
+    ):
+        source_ref = _committed_ref_by_id(projection, process.source_evidence_ref)
         if source_ref is None:
             return None
         result_ref = str(process.runtime_outcome_ref).removeprefix(
             "proactive:deliberation-failed:"
         )
-        failed_audit = next(
-            (
-                item
-                for item in reversed(projection.model_result_audits)
-                if item.model_result_ref == result_ref
-                and item.proposal_hash is None
-            ),
-            None,
-        )
+        failed_audit = _failed_audit_for_result(projection, result_ref)
         if failed_audit is None:
             return None
         try:
@@ -1870,23 +1966,33 @@ class SocialInitiativeCompiler:
         prior_trigger_id = post_silent_prior_trigger_id(consideration_id)
         domain_kind = scheduled_domain_consideration_kind(event.event_type, consideration_id)
         if domain_kind is None:
-            completed_ids = getattr(projection, "completed_trigger_ids", ())
-            completion_positions = {
-                trigger_id: idx for idx, trigger_id in enumerate(completed_ids)
-            }
+            if completion_positions is None:
+                completed_ids = getattr(projection, "completed_trigger_ids", ())
+                completion_positions = {
+                    trigger_id: idx for idx, trigger_id in enumerate(completed_ids)
+                }
+            candidates_terminal = (
+                proactive_terminals
+                if proactive_terminals is not None
+                else tuple(
+                    other
+                    for other in getattr(projection, "trigger_processes", ())
+                    if other.process_kind == "proactive_action_deliberation"
+                    and other.state == "terminal"
+                    and (
+                        str(other.runtime_outcome_ref)
+                        in {
+                            "proactive:silent",
+                            "proactive:grounding-rejected",
+                        }
+                        or str(other.runtime_outcome_ref).startswith("proactive:authorized:")
+                    )
+                )
+            )
             failure_pos = completion_positions.get(getattr(process, "trigger_id", None))
             if failure_pos is not None and any(
-                other.process_kind == "proactive_action_deliberation"
-                and other.state == "terminal"
-                and completion_positions.get(getattr(other, "trigger_id", None), -1) > failure_pos
-                and (
-                    str(other.runtime_outcome_ref) in {
-                        "proactive:silent",
-                        "proactive:grounding-rejected",
-                    }
-                    or str(other.runtime_outcome_ref).startswith("proactive:authorized:")
-                )
-                for other in getattr(projection, "trigger_processes", ())
+                completion_positions.get(getattr(other, "trigger_id", None), -1) > failure_pos
+                for other in candidates_terminal
             ):
                 return None
         source_kind = (
@@ -2002,9 +2108,8 @@ class SocialInitiativeCompiler:
                 projection,
                 tuple(
                     item
-                    for item in projection.committed_world_event_refs
-                    if item.event_type in _SITUATION_STIMULUS_EVENT_TYPES
-                    and event.logical_time
+                    for item in _situation_stimulus_refs(projection)
+                    if event.logical_time
                     <= item.logical_time
                     < event.logical_time + _SITUATION_WINDOW
                     and item.world_revision >= source_ref.world_revision
@@ -2076,14 +2181,7 @@ class SocialInitiativeCompiler:
             event_ref = getattr(beat, "event_ref", None) if beat is not None else None
             if not isinstance(event_ref, str) or not event_ref:
                 continue
-            committed = next(
-                (
-                    item
-                    for item in getattr(projection, "committed_world_event_refs", ())
-                    if item.event_id == event_ref
-                ),
-                None,
-            )
+            committed = _committed_ref_by_id(projection, event_ref)
             if committed is None:
                 continue
             return await self._from_source(
@@ -2529,14 +2627,7 @@ class SocialInitiativeCompiler:
         )
 
     def _source_world_revision(self, projection, event_id: str) -> int:
-        ref = next(
-            (
-                item
-                for item in projection.committed_world_event_refs
-                if item.event_id == event_id
-            ),
-            None,
-        )
+        ref = _committed_ref_by_id(projection, event_id)
         return getattr(ref, "world_revision", 1)
 
     def _ambient_window_closed(self, *, elapsed_seconds: float) -> bool:
@@ -2575,26 +2666,14 @@ class SocialInitiativeCompiler:
         self, projection, process
     ) -> datetime | None:
         candidates: list[datetime] = []
-        source_ref = next(
-            (
-                item
-                for item in projection.committed_world_event_refs
-                if item.event_id == process.source_evidence_ref
-            ),
-            None,
-        )
+        source_ref = _committed_ref_by_id(projection, process.source_evidence_ref)
         if source_ref is not None and isinstance(source_ref.logical_time, datetime):
             candidates.append(source_ref.logical_time)
         outcome = str(getattr(process, "runtime_outcome_ref", "") or "")
         if outcome.startswith("proactive:authorized:"):
             action_id = outcome.removeprefix("proactive:authorized:")
-            action = next(
-                (
-                    item
-                    for item in getattr(projection, "actions", ())
-                    if getattr(item, "action_id", None) == action_id
-                ),
-                None,
+            action = lookup_first(
+                getattr(projection, "actions", ()), "action_id", action_id
             )
             action_at = getattr(action, "logical_time", None) if action is not None else None
             if isinstance(action_at, datetime):
@@ -2677,15 +2756,7 @@ class SocialInitiativeCompiler:
         latest = projection.message_observations[-1]
         source = await self._lookup(f"event:observation:{latest.observation_id}")
         if source is None:
-            ref = next(
-                (
-                    item
-                    for item in projection.committed_world_event_refs
-                    if item.world_revision == latest.world_revision
-                    and item.event_type == "ObservationRecorded"
-                ),
-                None,
-            )
+            ref = _observation_ref_for_revision(projection, latest.world_revision)
             source = await self._lookup(ref.event_id) if ref is not None else None
         if source is None or source[0].event_type != "ObservationRecorded":
             return None
@@ -2735,11 +2806,11 @@ class SocialInitiativeCompiler:
             return None
         candidate_refs = sorted(
             (
-                item
-                for item in getattr(projection, "committed_world_event_refs", ())
-                if item.event_id in counterpart_settlement_refs
-                and item.world_revision > latest_message_revision
-                and (allow_future or item.logical_time <= logical_time)
+                ref
+                for sref in counterpart_settlement_refs
+                if (ref := _committed_ref_by_id(projection, sref)) is not None
+                and ref.world_revision > latest_message_revision
+                and (allow_future or ref.logical_time <= logical_time)
             ),
             key=lambda item: (item.logical_time, item.world_revision, item.event_id),
         )
@@ -2762,9 +2833,8 @@ class SocialInitiativeCompiler:
                 projection,
                 tuple(
                     item
-                    for item in projection.committed_world_event_refs
-                    if item.event_type in _SITUATION_STIMULUS_EVENT_TYPES
-                    and ref.logical_time
+                    for item in _situation_stimulus_refs(projection)
+                    if ref.logical_time
                     <= item.logical_time
                     < ref.logical_time + _SITUATION_WINDOW
                     and item.world_revision >= ref.world_revision
@@ -3026,15 +3096,8 @@ class SocialInitiativeCompiler:
         scheduled_for = chosen_scheduled_for
         local_day = chosen_local_day
         consideration_id = chosen_consideration_id
-        clock_ref = min(
-            (
-                item
-                for item in projection.committed_world_event_refs
-                if item.event_type == "ClockAdvanced"
-                and scheduled_for <= item.logical_time <= logical_time
-            ),
-            key=lambda item: (item.logical_time, item.event_id),
-            default=None,
+        clock_ref = _clock_ref_in_window(
+            projection, scheduled_for=scheduled_for, logical_time=logical_time
         )
         if clock_ref is None:
             return None
@@ -3051,6 +3114,156 @@ class SocialInitiativeCompiler:
             ),
         )
 
+    async def _counterpart_care_fact_contact(
+        self,
+        projection,
+        logical_time: datetime,
+        *,
+        excluded_consideration_ids: frozenset[str],
+        allow_future: bool = False,
+    ) -> SocialInitiativeOpportunity | None:
+        """One effect-once cross-day consideration per active counterpart care/commitment Fact.
+
+        Opens 14h..26h after the Fact was committed/updated (clamped out of
+        overnight hours and requiring >= 4h of quiet), sharing the daily outreach
+        cap. Timing and eligibility only; she remains free to send a short ping,
+        a sticker, or stay silent.
+        """
+
+        if not allow_future and is_overnight_local(logical_time):
+            return None
+        if self._policy.consideration_band_override_seconds is not None:
+            return None
+        if not self._shared_outreach_budget_allows(projection, logical_time):
+            return None
+        try:
+            pending = pending_response_expectation(projection)
+        except (TypeError, ValueError, AttributeError):
+            pending = None
+        if pending is not None:
+            return None
+        observed = await self._latest_user_observation_source(projection)
+        latest_inbound_time = observed[1][0].logical_time if observed is not None else None
+        if (
+            latest_inbound_time is not None
+            and (logical_time - latest_inbound_time) < timedelta(hours=4)
+            and not allow_future
+        ):
+            return None
+
+        facts = getattr(projection, "facts", ()) or ()
+        candidates: list[tuple[datetime, str, str]] = []
+        tz = ZoneInfo(self._policy.local_timezone)
+        for fact in facts:
+            values = getattr(fact, "values", None)
+            origin = getattr(fact, "origin", None)
+            fact_id = getattr(fact, "fact_id", None)
+            accepted_ref = getattr(origin, "accepted_event_ref", None)
+            if (
+                values is None
+                or not isinstance(fact_id, str)
+                or not fact_id
+                or not isinstance(accepted_ref, str)
+                or not accepted_ref
+                or getattr(values, "status", None) != "active"
+                or getattr(values, "privacy_class", None) == "withhold"
+                or not str(getattr(values, "subject_ref", "") or "").startswith("user:")
+                or getattr(values, "predicate_code", None) not in _COUNTERPART_CARE_FACT_PREDICATES
+            ):
+                continue
+            base_time = getattr(fact, "updated_at", None) or getattr(fact, "committed_at", None)
+            if not isinstance(base_time, datetime):
+                continue
+            if (logical_time - base_time) > timedelta(days=5):
+                continue
+            cid = counterpart_care_consideration_id(
+                fact_id=fact_id,
+                accepted_event_ref=accepted_ref,
+            )
+            if cid in excluded_consideration_ids or self._terminal_consideration(projection, cid):
+                continue
+            digest_int = int(
+                hashlib.sha256(f"care-delay.1:{fact_id}:{accepted_ref}".encode()).hexdigest()[:8],
+                16,
+            )
+            delay_seconds = 50_400 + (digest_int % 43_201)  # 14h .. 26h
+            scheduled_for = base_time + timedelta(seconds=delay_seconds)
+            if latest_inbound_time is not None and scheduled_for < latest_inbound_time + timedelta(hours=4):
+                scheduled_for = latest_inbound_time + timedelta(hours=4)
+            if is_overnight_local(scheduled_for):
+                local_sched = scheduled_for.astimezone(tz)
+                morning_minute = 10 + (digest_int % 35)
+                scheduled_for = local_sched.replace(
+                    hour=OPEN_HOPE_OVERNIGHT_END_HOUR,
+                    minute=morning_minute,
+                    second=0,
+                    microsecond=0,
+                ).astimezone(timezone.utc)
+            if logical_time < scheduled_for and not allow_future:
+                continue
+            candidates.append((scheduled_for, fact_id, cid))
+
+        if not candidates:
+            return None
+        candidates.sort(key=lambda item: (item[0], item[2]))
+        scheduled_for, fact_id, consideration_id = candidates[0]
+        if logical_time < scheduled_for and allow_future:
+            anchor = observed[1][0] if observed is not None else None
+            if anchor is None and projection.committed_world_event_refs:
+                anchor_ref = projection.committed_world_event_refs[-1]
+                return SocialInitiativeOpportunity(
+                    source_kind="ambient_presence",
+                    source_id=f"counterpart-care:peek:{fact_id}",
+                    source_event_ref=anchor_ref.event_id,
+                    source_event_hash=anchor_ref.payload_hash,
+                    source_world_revision=anchor_ref.world_revision,
+                    trace_id="trace:social-initiative:counterpart-care",
+                    correlation_id="correlation:social-initiative:counterpart-care",
+                    created_at=anchor_ref.logical_time,
+                    consideration_id=consideration_id,
+                    scheduled_for=scheduled_for,
+                    cadence_reason_codes=(
+                        SHARED_OUTREACH_BUDGET_REASON,
+                        COUNTERPART_CARE_OCCASION_REASON,
+                    ),
+                )
+            if anchor is not None:
+                return SocialInitiativeOpportunity(
+                    source_kind="ambient_presence",
+                    source_id=f"counterpart-care:peek:{fact_id}",
+                    source_event_ref=anchor.event_id,
+                    source_event_hash=anchor.payload_hash,
+                    source_world_revision=projection.world_revision,
+                    trace_id=anchor.trace_id,
+                    correlation_id=anchor.correlation_id,
+                    created_at=anchor.created_at,
+                    consideration_id=consideration_id,
+                    scheduled_for=scheduled_for,
+                    cadence_reason_codes=(
+                        SHARED_OUTREACH_BUDGET_REASON,
+                        COUNTERPART_CARE_OCCASION_REASON,
+                    ),
+                )
+            return None
+
+        clock_ref = _clock_ref_in_window(
+            projection, scheduled_for=scheduled_for, logical_time=logical_time
+        )
+        if clock_ref is None:
+            return None
+        return await self._from_source(
+            source_kind="ambient_presence",
+            source_id=f"counterpart-care:{fact_id}",
+            source_event_ref=clock_ref.event_id,
+            source_world_revision=clock_ref.world_revision,
+            consideration_id=consideration_id,
+            scheduled_for=scheduled_for,
+            cadence_reason_codes=(
+                SHARED_OUTREACH_BUDGET_REASON,
+                COUNTERPART_CARE_OCCASION_REASON,
+            ),
+        )
+
     def _is_hot_chat_dropoff(
         self, projection, *, latest_obs, latest_source_time: datetime
     ) -> bool:
@@ -3061,15 +3274,7 @@ class SocialInitiativeCompiler:
         ):
             return False
         prev_obs = projection.message_observations[-2]
-        prev_ref = next(
-            (
-                item
-                for item in projection.committed_world_event_refs
-                if item.world_revision == prev_obs.world_revision
-                and item.event_type == "ObservationRecorded"
-            ),
-            None,
-        )
+        prev_ref = _observation_ref_for_revision(projection, prev_obs.world_revision)
         if prev_ref is None:
             return False
         turn_gap = (latest_source_time - prev_ref.logical_time).total_seconds()
@@ -3106,15 +3311,7 @@ class SocialInitiativeCompiler:
         if source is None:
             # Observation event ids are deployment-defined; resolve by the
             # exact committed revision retained in the projection instead.
-            ref = next(
-                (
-                    item
-                    for item in projection.committed_world_event_refs
-                    if item.world_revision == latest.world_revision
-                    and item.event_type == "ObservationRecorded"
-                ),
-                None,
-            )
+            ref = _observation_ref_for_revision(projection, latest.world_revision)
             source = await self._lookup(ref.event_id) if ref is not None else None
         if source is None or source[0].event_type != "ObservationRecorded":
             return None
@@ -3242,15 +3439,8 @@ class SocialInitiativeCompiler:
             seconds=delay_seconds * (consideration_epoch + 1)
         )
         if ambient:
-            clock_ref = min(
-                (
-                    item
-                    for item in projection.committed_world_event_refs
-                    if item.event_type == "ClockAdvanced"
-                    and scheduled_for <= item.logical_time <= logical_time
-                ),
-                key=lambda item: (item.logical_time, item.event_id),
-                default=None,
+            clock_ref = _clock_ref_in_window(
+                projection, scheduled_for=scheduled_for, logical_time=logical_time
             )
             if clock_ref is None:
                 return None
@@ -3335,25 +3525,10 @@ def technical_failure_point(*, projection, process) -> tuple[int | None, datetim
     result_ref = str(process.runtime_outcome_ref).removeprefix(
         "proactive:deliberation-failed:"
     )
-    audit = next(
-        (
-            item
-            for item in reversed(projection.model_result_audits)
-            if item.model_result_ref == result_ref
-            and item.proposal_hash is None
-        ),
-        None,
-    )
+    audit = _failed_audit_for_result(projection, result_ref)
     if audit is None:
         return None, None
-    committed = next(
-        (
-            item
-            for item in projection.committed_world_event_refs
-            if item.event_id == audit.event_ref
-        ),
-        None,
-    )
+    committed = _committed_ref_by_id(projection, audit.event_ref)
     return (
         committed.world_revision
         if committed is not None

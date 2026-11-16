@@ -600,3 +600,58 @@ def test_external_perception_public_package_does_not_reexport_old_role_models() 
     assert "ChatCompletionLiveAttentionModel" not in package.__all__
     assert "ChatCompletionShadowAttentionModel" not in package.__all__
     assert "ProductionAttentionModelTrace" not in package.__all__
+
+
+@pytest.mark.asyncio
+async def test_live_attention_preserves_parent_model_call_id_after_same_author_correction() -> None:
+    from companion_daemon.world_v2.character_interior.contracts import _InteriorAuthorLineage
+    from companion_daemon.world_v2.character_interior.external_perception import (
+        character_interior_live_attention_port,
+    )
+    from companion_daemon.world_v2.proposal_audit_schemas import (
+        ModelResultRecordedPayload,
+        RecordedModelResultAudit,
+    )
+
+    request = _live_request()
+    parent_call_id = "model-call:character-interior:sha256:" + "1" * 64
+    retry_call_id = "model-call:character-interior:sha256:" + "2" * 64
+
+    class _RetriedInterior(_CapturingInterior):
+        async def consider(self, opportunity):  # type: ignore[no-untyped-def]
+            decision = await super().consider(opportunity)
+            retried_lineage = _InteriorAuthorLineage(
+                model_id="fixture-character-author",
+                model_version="fixture-v1",
+                model_call_id=retry_call_id,
+                request_hash="sha256:" + "a" * 64,
+                response_hash="sha256:" + "b" * 64,
+                attempt_ordinal=1,
+                parent_model_call_id=parent_call_id,
+            )
+            private_lineage = decision.private_self_lineage.model_copy(
+                update={
+                    "relation": "revised_after_feedback",
+                    "final_author_lineage": retried_lineage,
+                }
+            )
+            return decision.model_copy(
+                update={
+                    "private_self_lineage": private_lineage,
+                    "author_lineage": retried_lineage,
+                }
+            )
+
+    result = await character_interior_live_attention_port(  # type: ignore[arg-type]
+        _RetriedInterior()
+    ).consider_attention(request)
+
+    assert result.model_result.parent_model_call_id == parent_call_id
+    audit = json.loads(result.model_result.audit_json)
+    assert audit["character_interior_lineage"]["author_attempt_ordinal"] == 1
+    assert audit["character_interior_lineage"]["author_parent_model_call_id"] == parent_call_id
+    assert audit["parent_model_call_id"] == parent_call_id
+    assert isinstance(result.model_result, ModelResultRecordedPayload)
+    assert RecordedModelResultAudit.model_validate_json(result.model_result.audit_json).parent_model_call_id == (
+        parent_call_id
+    )

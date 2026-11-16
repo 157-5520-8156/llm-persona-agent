@@ -16,6 +16,7 @@ from typing import Any, Literal
 from pydantic import Field, field_validator, model_validator
 from pydantic_core import to_jsonable_python
 
+from .projection_lookup import lookup_all
 from .schemas import AppraisalMeaningRef, EvidenceRef, FrozenModel, PrivateImpressionProjection
 
 
@@ -352,9 +353,11 @@ def collect_user_channel_limited_impression_ids(*, ledger, projection) -> frozen
     """Read compensating impression limits from the ledger, never from prose."""
 
     refs: set[str] = set()
-    for item in projection.committed_world_event_refs:
-        if item.event_type != PRIVATE_IMPRESSION_USER_CHANNEL_AUTHORITY_LIMITED:
-            continue
+    for item in lookup_all(
+        projection.committed_world_event_refs,
+        "event_type",
+        PRIVATE_IMPRESSION_USER_CHANNEL_AUTHORITY_LIMITED,
+    ):
         located = ledger.lookup_event_commit(item.event_id)
         if located is None:
             raise ValueError("user-channel impression limit event is missing from the ledger")

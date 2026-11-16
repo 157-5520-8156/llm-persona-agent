@@ -87,7 +87,7 @@ class CharacterMediaFactBinder:
             # its own candidate/selection/authorization contract.
             if (
                 declaration_event.event_type == "RecipientScopedImageEvidenceDeclared"
-                and declaration.image_evidence.visibility != "private"
+                and declaration.image_evidence.visibility not in {"private", "personal"}
             ):
                 continue
             character = declaration.image_evidence.character_media
@@ -163,7 +163,7 @@ class CharacterMediaFactBinder:
         # Ordinary ImageEvidenceDeclared, including private home life, stays on
         # the OpenAI character-media lane.
         if recipient_scoped:
-            if evidence.visibility != "private":
+            if evidence.visibility not in {"private", "personal"}:
                 return ()
             if "character_front_camera" in modes:
                 values.append(("selfie", ("character_front_camera",), ("identifiable",)))

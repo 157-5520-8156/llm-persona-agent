@@ -1098,3 +1098,57 @@ async def test_execution_maintenance_blocks_old_attempt_without_reauthoring_stor
         store.close()
         content.close()
         ledger.close()
+
+
+def test_validate_event_details_identifies_non_environment_claim_refs() -> None:
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+    from companion_daemon.world_v2.event_detail_contract import (
+        EventDetailCapability,
+        EventDetailStep,
+        validate_event_details,
+    )
+
+    now = datetime(2026, 11, 4, 15, 0, tzinfo=UTC)
+    cap = EventDetailCapability(
+        contract="event-detail-capability.1",
+        source_kind="world_occurrence",
+        source_event_ref="event:test:1",
+        source_payload_hash="a" * 64,
+        source_world_revision=1,
+        entity_ref="char:main",
+        entity_revision=1,
+        starts_at=now,
+        ends_at=now + timedelta(minutes=30),
+        privacy_class="personal",
+        required_program=False,
+    )
+    draft = SimpleNamespace(
+        causal_authority="world_contingency",
+        outcome_resolution_authority="world_contingency",
+        timing=SimpleNamespace(mode="now"),
+        privacy_class="personal",
+        location_ref=None,
+        location_capability_ref=None,
+        entity_refs=(),
+        outcomes=(SimpleNamespace(), SimpleNamespace()),
+        claim_declarations=(
+            SimpleNamespace(claim_id="local:claim:env", subject_scope="world_environment"),
+            SimpleNamespace(claim_id="local:claim:attempt", subject_scope="authorized_attempt_result"),
+        ),
+        event_details=(
+            EventDetailStep(
+                after_seconds=60,
+                text="桌面摊着登记表，窗外起了一阵风。",
+                claim_refs=("local:claim:attempt",),
+                outcome_index=0,
+            ),
+        ),
+    )
+    with pytest.raises(ValueError) as exc_info:
+        validate_event_details(draft, cap, logical_time=now)
+    msg = str(exc_info.value)
+    assert "prepared detail can author only external environment, not future character acts or feelings" in msg
+    assert "local:claim:attempt" in msg
+    assert "authorized_attempt_result" in msg
+    assert "local:claim:env" in msg

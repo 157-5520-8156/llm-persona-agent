@@ -11,7 +11,10 @@ from dataclasses import dataclass
 from functools import lru_cache
 import json
 
-from .proposal_audit_schemas import RecordedModelResultAudit
+from .proposal_audit_schemas import (
+    RecordedModelResultAudit,
+    decode_recorded_model_result_audit,
+)
 from .proposal_envelope import DecisionProposal, validate_proposal_envelope
 from .projection_lookup import lookup_first
 from .world_life_intent_contract import (
@@ -58,7 +61,12 @@ def world_life_response_source_refs(
         )
         if source is None or source.world_revision > evaluated_world_revision:
             continue
-        occurrence = lookup_first(state.world_occurrences, "settlement_event_ref", ref)
+        occurrence = lookup_first(
+        state.world_occurrences,
+        "settlement_event_ref",
+        ref,
+        build_immediately=True,
+    )
         if occurrence is None:
             continue
         selected = next(
@@ -116,7 +124,9 @@ def read_world_stimulus_choice_authority(
     registry_versions: tuple[str, ...],
     error_type: type[ValueError],
 ) -> WorldStimulusChoiceAuthority:
-    audit = lookup_first(state.proposal_audits, "proposal_id", proposal_id)
+    audit = lookup_first(
+        state.proposal_audits, "proposal_id", proposal_id, build_immediately=True
+    )
     if audit is None:
         raise error_type("proposal_missing")
     proposal = _parsed_proposal(audit.proposal_json)
@@ -133,7 +143,12 @@ def read_world_stimulus_choice_authority(
         for actor in _proposal_change_actor_refs(audit.proposal_json)
     ):
         raise error_type("actor_mismatch")
-    model = lookup_first(state.model_result_audits, "model_result_ref", audit.model_result_ref)
+    model = lookup_first(
+        state.model_result_audits,
+        "model_result_ref",
+        audit.model_result_ref,
+        build_immediately=True,
+    )
     if model is None or any(
         (
             model.proposal_hash != audit.proposal_hash,
@@ -147,7 +162,7 @@ def read_world_stimulus_choice_authority(
         )
     ):
         raise error_type("model_binding_invalid")
-    recorded = _parsed_model_audit(model.audit_json)
+    recorded = decode_recorded_model_result_audit(model)
     lineage = recorded.character_interior_lineage
     if lineage is None or any(
         (
@@ -194,23 +209,41 @@ def world_stimulus_source_origin(
         )
     ):
         raise error_type("source_binding_invalid")
-    selected_clock = lookup_first(
-        state.committed_world_event_refs, "world_revision", audit.evaluated_world_revision,
+    refs = state.committed_world_event_refs
+    target_rev = audit.evaluated_world_revision
+    selected_clock = (
+        refs[target_rev - 1]
+        if 1 <= target_rev <= len(refs) and refs[target_rev - 1].world_revision == target_rev
+        else lookup_first(
+            refs, "world_revision", target_rev, build_immediately=True
+        )
     )
     if selected_clock is not None and selected_clock.logical_time < source.logical_time:
         # A delayed transport/accounting event can occupy the pinned revision
         # without advancing the world's logical clock. Recover that clock from
         # its actual authority, bounded by the original pin (never today's
         # clock). Keep all previously valid origin bytes unchanged on replay.
-        selected_clock = max(
-            (
-                ref for ref in state.committed_world_event_refs
-                if ref.world_revision <= audit.evaluated_world_revision
-                and ref.event_type in {"WorldStarted", "ClockAdvanced"}
-            ),
-            key=lambda ref: ref.world_revision,
-            default=None,
-        )
+        if (
+            len(refs) > 128
+            and 1 <= target_rev <= len(refs)
+            and refs[target_rev - 1].world_revision == target_rev
+        ):
+            selected_clock = None
+            for idx in range(target_rev - 1, -1, -1):
+                candidate = refs[idx]
+                if candidate.event_type in {"WorldStarted", "ClockAdvanced"}:
+                    selected_clock = candidate
+                    break
+        else:
+            selected_clock = max(
+                (
+                    ref for ref in refs
+                    if ref.world_revision <= target_rev
+                    and ref.event_type in {"WorldStarted", "ClockAdvanced"}
+                ),
+                key=lambda ref: ref.world_revision,
+                default=None,
+            )
     if selected_clock is None or selected_clock.logical_time < source.logical_time:
         raise error_type("selection_clock_unavailable")
     return source, {

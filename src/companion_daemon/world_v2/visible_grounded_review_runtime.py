@@ -37,7 +37,7 @@ async def review_grounded_candidate(
         protocol=protocol,
         material_presentation="subjective-proof-elision.1" if review_version == "25" else None,
         ordered_native=REASONED_CONTRACT if review_version == "25" else False,
-        faithful_proposition="whole_assertion.2" if review_version == "25" else False, reference_wire=review_version == "25",
+        faithful_proposition="whole_assertion.3" if review_version == "25" else False, reference_wire=review_version == "25",
     )
     model = reviewer.source_model
     author = VisibleReviewAuthorBinding(

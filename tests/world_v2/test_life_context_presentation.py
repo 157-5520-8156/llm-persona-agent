@@ -73,8 +73,10 @@ def test_pending_occurrence_never_becomes_a_diary_or_lived_moment():
     pending = material["pending_world_occurrences"]["items"][0]
     assert pending["epistemic_scope"] == PENDING_WORLD_SCOPE
     assert pending["source_ref"] == "occurrence:test"
-    for key in ("week_diary", "lived_moment", "recent_self_experiences"):
-        assert "PENDING_PREMISE" not in json.dumps(material[key], ensure_ascii=False)
+    assert "PENDING_PREMISE" in material["lived_moment"]
+    assert "此刻身边正发生：PENDING_PREMISE" in material["lived_moment"]
+    for key in ("week_diary", "recent_self_experiences"):
+        assert key not in material or "PENDING_PREMISE" not in json.dumps(material[key], ensure_ascii=False)
     hidden = snapshot.model_view(visible_source_refs=frozenset({"experience:legacy"}))
     assert "PENDING_PREMISE" not in json.dumps(hidden, ensure_ascii=False)
 
@@ -90,7 +92,8 @@ def test_settlement_enters_diary_without_merging_world_result_and_feeling():
     assert reading["world_consequence"] == _semantic_value(occurrence(settled=True)["value"]["content"]["world_consequence"])
     assert reading["character_response"]["response_text"] == "我有点意外。"
     assert day["lines"] == ["午饭后整理了书架。"]
-    assert "下雨" not in material["lived_moment"]
+    assert "当下环境：路边开始下雨。" in material["lived_moment"]
+    assert "感觉很平静" not in material["lived_moment"]
     hidden = snapshot.model_view(visible_source_refs=frozenset({"experience:legacy"}))
     assert "下雨" not in json.dumps(hidden, ensure_ascii=False)
     assert "我有点意外" not in json.dumps(hidden, ensure_ascii=False)
@@ -107,7 +110,7 @@ def test_structured_only_diary_is_not_silently_discarded_and_text_is_bounded():
     assert environment["truncated"] is True
     assert environment["epistemic_scope"] == "settled_world_environment"
     assert json.loads(snapshot.materials_json) == original
-    assert "lived_moment" not in material
+    assert "心情" not in json.dumps(material.get("lived_moment", ""), ensure_ascii=False)
 
 
 def test_historical_snapshot_keeps_historical_diary_rendering():
@@ -155,7 +158,8 @@ def test_environment_only_settlement_keeps_its_world_type_in_both_presented_lane
     assert reading["epistemic_scope"] == world["epistemic_scope"]
     assert reading["source_ref"] == world["source_ref"]
     assert reading["world_consequence"] == _semantic_value(content["world_consequence"])
-    assert "下雨" not in material["lived_moment"]
+    assert "当下环境：路边开始下雨。" in material["lived_moment"]
+    assert "感觉很平静" not in material["lived_moment"]
     hidden = snapshot.model_view(visible_source_refs=frozenset({"experience:legacy"}))
     assert "settled_world_occurrence" not in json.dumps(hidden, ensure_ascii=False)
     assert "下雨" not in json.dumps(hidden, ensure_ascii=False)
@@ -193,7 +197,7 @@ def test_recorded_25_diary_still_uses_its_scoped_renderer():
             "source_ref": "occurrence:test", "settled_at": "2026-08-16T14:00:00+08:00",
         }],
     }]
-    assert "lived_moment" not in view
+    assert "心情" not in json.dumps(view.get("lived_moment", ""), ensure_ascii=False)
 
 
 def test_recalled_episode_keeps_recall_authority_and_plain_legacy_stays_unchanged():

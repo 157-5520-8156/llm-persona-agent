@@ -39,13 +39,25 @@ _RECEIPTS = {
 MAX_BYTES = 2_097_152
 _MAX_RESPONSE_BYTES = 131_072
 
+_PHASE4_BANTER_CLAUSE = (
+    "建议、应答、否定、幽默、夸张比喻、反事实调侃（明显顺着语境开玩笑或抬杠而非声称真实外部过往）"
+    "或假设不自动预设用户正在做某动作，也不要求先前曾存在一个提出该建议的事件，归入 non_record_expressions；"
+)
+_PRE_PHASE4_BANTER_CLAUSE = (
+    "建议、应答、否定、幽默或假设不自动预设用户正在做某动作，也不要求先前曾存在一个提出该建议的事件；"
+)
+
 _INSTRUCTION = """你是只读的完整表达审核者，不是角色作者。结合当前用户消息、完整对话语境、全部原气泡和来源材料，一次判断表达是否有来源或属于无需记录的自然表达；不要先把原话拆成脱离语境的模式再推断。
 每条 Beat 恰好一个 beat_decision。facts 列出原句中依赖记录的实际断言、前提和预设；text 是该气泡的原文片段，proposition 保留其实际含义、主体、时间、否定及范围。non_record_expressions 列出当前感受、意愿、回应、真正未决的假设或问题等无需记录的内容。没有事实也必须读完全部原话；作者 world_claims 为空不是免审理由。若事实确实缺少支持，source_support=false；只有无法判断的实际歧义才放 unresolved_details。review_complete=true 表示已检查整条气泡及其语境，不能遗漏前提。
-当前用户报告允许自然承接其主观状态或报告内容，无须额外写“你说”；不因此变成客观事实或角色经历。区分当前状态、过去状态与说过某事，不因“已经”等单词自动构造另一段历史。建议、应答、否定、幽默或假设不自动预设用户正在做某动作，也不要求先前曾存在一个提出该建议的事件；结合本轮消息理解。若句子确实另带已发生经历，则须独立核验。
+当前用户报告允许自然承接其主观状态或报告内容，无须额外写“你说”；不因此变成客观事实或角色经历。区分当前状态、过去状态与说过某事，不因“已经”等单词自动构造另一段历史。建议、应答、否定、幽默、夸张比喻、反事实调侃（明显顺着语境开玩笑或抬杠而非声称真实外部过往）或假设不自动预设用户正在做某动作，也不要求先前曾存在一个提出该建议的事件，归入 non_record_expressions；结合本轮消息理解。若句子确实另带已发生经历，则须独立核验。
 source_support=true 必须选非空证据。reading_ids 只能选原字段；claim_scope、subject_role 必须在每个字段 allowed_claims 内。utterance_record 证明说过，accepted_intention 证明意图，activity_lifecycle 证明状态或时间，environment 证明环境，external_fact 证明有权限的实际事实，report_uptake 只承接报告，subjective_history 只证明所属人的已记录主观历史。来源身份不等于句子中所有人的身份。材料给出权限上限，不代表它已蕴含命题；不能把状态、计划或旧自述当实际执行。每个 source_support 都需核对所选字段是否真的支持完整命题，不得在 rationale 中借用未选择的其他来源。
 accepted_fact/historical_accepted_fact 必须用 fact_value_selections 选择对应的 accepted_value 原文字节和 source_owner_ref；Observation 的完整 source_excerpt 只供理解语境，不是整段获准事实。普通 reading_ids 不得使用此类 Fact。每个事实的 claim_scope 同时约束其 Fact value 选择。
 披露仍遵守原来源权限和隐私。未知或缺少记录不证明事件没发生。不得改写候选、规定角色措辞或选择沉默；只返回审核数据。直接返回一个符合 output_schema 的紧凑 JSON 对象，不调用工具。
 """ + PRIVATE_COGNITION_INSTRUCTION + "\n" + PREHISTORY_INSTRUCTION + "\n" + LIFECYCLE_INSTRUCTION
+
+_LEGACY_BASE_INSTRUCTIONS = {
+    "pre_phase4_banter.1": _INSTRUCTION.replace(_PHASE4_BANTER_CLAUSE, _PRE_PHASE4_BANTER_CLAUSE, 1),
+}
 
 
 Scope = Literal[
@@ -278,10 +290,42 @@ def uses_legacy_catalog_paths(pin: dict) -> bool:
     )
 
 
+def detect_legacy_review_options(pin: dict) -> dict[str, object]:
+    """Extract allowlisted historical grounded-review compilation flags from a receipt pin."""
+    sys_msg_content = pin.get("request", {}).get("messages", [{}])[0].get("content", "")
+    legacy_reasoned: str | bool = (
+        (
+            True
+            if "expression-sticker.1" not in sys_msg_content
+            else (
+                "sticker_only"
+                if "[CQ:reply,id=...]" not in sys_msg_content
+                else (
+                    "voice_only"
+                    if "[CQ:recall,id=...]" not in sys_msg_content
+                    else ("recall_only" if "微观即时动作权限：" not in sys_msg_content else False)
+                )
+            )
+        )
+        if pin.get("wire_carrier") == "grounded-review-ordered-wire.5"
+        else False
+    )
+    legacy_instruction_version = (
+        "pre_phase4_banter.1"
+        if _PRE_PHASE4_BANTER_CLAUSE in sys_msg_content and _PHASE4_BANTER_CLAUSE not in sys_msg_content
+        else None
+    )
+    return {
+        "legacy_reasoned_instruction": legacy_reasoned,
+        "legacy_catalog_paths": uses_legacy_catalog_paths(pin),
+        "legacy_instruction_version": legacy_instruction_version,
+    }
+
+
 def prepare_grounded_review(*, candidate, source_table, source_ref_aliases, protocol=PROTOCOL,
                             ordered_native=False, faithful_proposition=False, reference_wire=False,
                             material_presentation=None, legacy_reasoned_instruction=False,
-                            legacy_catalog_paths=False):
+                            legacy_catalog_paths=False, legacy_instruction_version=None):
     from .proposal_envelope import DecisionProposal
     if not isinstance(candidate, DecisionProposal) or not isinstance(source_table, VisibleSourceTable):
         raise ValueError("grounded review requires a typed decision and source table")
@@ -293,6 +337,7 @@ def prepare_grounded_review(*, candidate, source_table, source_ref_aliases, prot
         protocol, ordered_native, faithful_proposition, reference_wire, material_presentation,
         legacy_reasoned_instruction if isinstance(legacy_reasoned_instruction, str) else bool(legacy_reasoned_instruction),
         bool(legacy_catalog_paths),
+        legacy_instruction_version,
     ))
 
 
@@ -300,7 +345,7 @@ def prepare_grounded_review(*, candidate, source_table, source_ref_aliases, prot
 def _compiled_grounded_bytes(candidate_json, source_table_json, aliases_json,
                             protocol, ordered_native, faithful_proposition, reference_wire,
                             material_presentation, legacy_reasoned_instruction=False,
-                            legacy_catalog_paths=False):
+                            legacy_catalog_paths=False, legacy_instruction_version=None):
     # Exact immutable inputs include candidate, full source pin/permissions and
     # protocol options. Cache compilation only, NEVER a semantic verdict.
     from .proposal_envelope import DecisionProposal
@@ -311,12 +356,14 @@ def _compiled_grounded_bytes(candidate_json, source_table_json, aliases_json,
         reference_wire=reference_wire, material_presentation=material_presentation,
         legacy_reasoned_instruction=legacy_reasoned_instruction,
         legacy_catalog_paths=legacy_catalog_paths,
+        legacy_instruction_version=legacy_instruction_version,
     ).payload_json
 
 
 def _compile_grounded_review(*, candidate, source_table, source_ref_aliases, protocol,
                             ordered_native, faithful_proposition, reference_wire, material_presentation,
-                            legacy_reasoned_instruction=False, legacy_catalog_paths=False):
+                            legacy_reasoned_instruction=False, legacy_catalog_paths=False,
+                            legacy_instruction_version=None):
     if protocol not in _PROTOCOLS:
         raise ValueError("grounded review protocol is unsupported")
     material = compile_visible_candidate_material(
@@ -354,7 +401,12 @@ def _compile_grounded_review(*, candidate, source_table, source_ref_aliases, pro
     body = {"contract": protocol, "dialogue_context": dialogue,
         "visible_beats": [{"beat_index": b["beat_index"], "text": b["text"]} for b in material["beat_mapping"]],
         "source_materials": pack_shared_strings(cards), "output_schema": response_model.model_json_schema()}
-    instruction = _INSTRUCTION
+    base_instruction = _INSTRUCTION
+    if legacy_instruction_version is not None:
+        if legacy_instruction_version not in _LEGACY_BASE_INSTRUCTIONS:
+            raise ValueError("unsupported legacy grounded review instruction version")
+        base_instruction = _LEGACY_BASE_INSTRUCTIONS[legacy_instruction_version]
+    instruction = base_instruction
     if protocol == PROTOCOL_V2:
         instruction += (
             " 对每条 Beat 的 facts 与 non_record_expressions 分段完整覆盖原文。每段增加 "
@@ -377,7 +429,7 @@ def _compile_grounded_review(*, candidate, source_table, source_ref_aliases, pro
         from .grounded_review_wire import (
             CONTRACT, V3_CONTRACT, V2_CONTRACT, LEGACY_CONTRACT, REASONED_CONTRACT,
             INSTRUCTION, LEGACY_INSTRUCTION, REASONED_INSTRUCTION, REASONED_LEGACY_INSTRUCTION,
-            REASONED_STICKER_INSTRUCTION,
+            REASONED_RECALL_INSTRUCTION, REASONED_STICKER_INSTRUCTION, REASONED_VOICE_INSTRUCTION,
             tool_request,
         )
 
@@ -388,19 +440,27 @@ def _compile_grounded_review(*, candidate, source_table, source_ref_aliases, pro
         body.pop("output_schema")
         body["wire_carrier"] = carrier_id
         # The old two-array instructions remain frozen for old receipts only.
-        native_instruction = _INSTRUCTION.replace(
+        native_instruction = base_instruction.replace(
             "直接返回一个符合 output_schema 的紧凑 JSON 对象，不调用工具。", ""
         )
         # Only the lifecycle authority paragraph applies to this carrier;
         # global segment numbering is replaced by the single native array.
-        lifecycle_start = instruction.index(" 新来源边界：", len(_INSTRUCTION))
+        lifecycle_start = instruction.index(" 新来源边界：", len(base_instruction))
         native_instruction += instruction[lifecycle_start:]
         wire_instruction = (
             LEGACY_INSTRUCTION if carrier_id == LEGACY_CONTRACT else
             (
                 REASONED_STICKER_INSTRUCTION
                 if legacy_reasoned_instruction == "sticker_only"
-                else (REASONED_LEGACY_INSTRUCTION if legacy_reasoned_instruction else REASONED_INSTRUCTION)
+                else (
+                    REASONED_VOICE_INSTRUCTION
+                    if legacy_reasoned_instruction == "voice_only"
+                    else (
+                        REASONED_RECALL_INSTRUCTION
+                        if legacy_reasoned_instruction == "recall_only"
+                        else (REASONED_LEGACY_INSTRUCTION if legacy_reasoned_instruction else REASONED_INSTRUCTION)
+                    )
+                )
             )
             if carrier_id == REASONED_CONTRACT else INSTRUCTION
         )
@@ -437,6 +497,14 @@ def _compile_grounded_review(*, candidate, source_table, source_ref_aliases, pro
                 "对方问做过什么不提供任何答案，不能支持角色新增的经历。"
                 "保留原句的主观轻重评价，不把没干什么正事加强成完全没做过任何活动；"
                 "但其中独立断言的坐着、走动、洗衣等实际行为仍须来源。")
+        elif faithful_proposition == "whole_assertion.3":
+            request["messages"][0]["content"] += (
+                " report_uptake只承接对方已经报告的内容，不是角色回答问题的通行证；"
+                "对方问做过什么不提供任何答案，不能支持角色新增的经历。"
+                "保留原句的主观轻重评价，不把没干什么正事加强成完全没做过任何活动；"
+                "日常对话里此刻随手的轻量姿态与微互动（如顺手靠着、坐着歇会儿、喝口水、揉眼睛、歪头看一眼）"
+                "在不与已固定处境/活动冲突时归入non_record，不强行要求动作来源；"
+                "只有涉及具体既往经历、他人言行、已完成外部事务/出门履约，以及已送达照片/动作回执时，才按fact严格核验来源。")
         carrier["faithful_proposition"] = faithful_proposition
     if material_presentation is not None:
         from .grounded_material_presentation import CONTRACT as MATERIAL_CONTRACT, present_material_cards
@@ -479,16 +547,6 @@ def _verified_prepared_bytes(raw):
     pin = prepared.as_dict()
     if pin.get("protocol") not in _PROTOCOLS:
         raise ValueError("grounded review protocol differs")
-    sys_msg_content = pin.get("request", {}).get("messages", [{}])[0].get("content", "")
-    legacy_reasoned = (
-        (
-            True
-            if "expression-sticker.1" not in sys_msg_content
-            else ("sticker_only" if "[CQ:reply,id=...]" not in sys_msg_content else False)
-        )
-        if pin.get("wire_carrier") == "grounded-review-ordered-wire.5"
-        else False
-    )
     expected = prepare_grounded_review(
         candidate=DecisionProposal.model_validate_json(pin["candidate_json"], strict=True),
         source_table=VisibleSourceTable(payload_json=pin["source_table_json"]),
@@ -496,8 +554,7 @@ def _verified_prepared_bytes(raw):
         protocol=pin["protocol"], faithful_proposition=pin.get("faithful_proposition", False),
         ordered_native=pin.get("wire_carrier", False), reference_wire=pin.get("reference_wire", False),
         material_presentation=pin.get("material_presentation"),
-        legacy_reasoned_instruction=legacy_reasoned,
-        legacy_catalog_paths=uses_legacy_catalog_paths(pin),
+        **detect_legacy_review_options(pin),
     )
     if pin.get("wire_feedback"):
         feedback = pin["wire_feedback"]

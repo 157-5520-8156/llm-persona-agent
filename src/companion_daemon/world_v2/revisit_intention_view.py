@@ -179,7 +179,7 @@ def _unfinished_revisits(projection, *, due_only: bool) -> list[DueUnfinishedRev
             ref.world_revision > declared_ref.world_revision
             and isinstance(getattr(ref, "logical_time", None), datetime)
             and (
-                ref.logical_time > declared_ref.logical_time
+                (due_only and ref.logical_time > declared_ref.logical_time)
                 or ref.logical_time >= not_before
             )
             for ref in (*first_answerable_by_action.values(), *accepted_plan_refs)

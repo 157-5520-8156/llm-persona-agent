@@ -262,6 +262,15 @@ def test_tool2_frozen_wire_recovers_without_upgrading(mode, expected_hash):
     assert contract != world_consequence_author_tool_contract(provider=provider)
 
 
+def _without_mirror_available(value):
+    stripped = json.loads(_json(value))
+    for outcome in stripped.get("outcomes", ()):
+        visual = outcome.get("visual_evidence")
+        if isinstance(visual, dict) and isinstance(visual.get("location"), dict):
+            visual["location"].pop("mirror_available", None)
+    return stripped
+
+
 def test_environment_presence_matches_canonical_without_choosing_a_fact(tmp_path):
     ledger = SQLiteWorldLedger(path=tmp_path / "environment.sqlite", world_id=WORLD_ID)
     try:
@@ -286,7 +295,7 @@ def test_environment_presence_matches_canonical_without_choosing_a_fact(tmp_path
         assert validator.is_valid({"replacement": value}) is canonical is any(present)
         if not canonical:
             # Reproduces the native-accepted/canonical-rejected real failure.
-            assert prior.is_valid({"replacement": value})
+            assert prior.is_valid({"replacement": _without_mirror_available(value)})
     for name in names:
         visual["environment"] = dict.fromkeys(names)
         visual["environment"][name] = ""
@@ -536,7 +545,10 @@ async def test_source_rewrite_keeps_original_wire_and_review_permissions(
             assert "response_format" not in wire
             assert wire["tools"] == requests[0]["tools"]
             assert wire["tool_choice"] == requests[0]["tool_choice"]
-            raw = _json({"replacement": authored})
+            raw_payload = {"replacement": authored}
+            if "mirror_available" not in _json(wire["tools"][0]["function"]["parameters"]):
+                raw_payload["replacement"] = _without_mirror_available(authored)
+            raw = _json(raw_payload)
             Draft202012Validator(wire["tools"][0]["function"]["parameters"]).validate(json.loads(raw))
             return _tool_response(wire, raw)
         assert request.url.path == "/chat/completions"

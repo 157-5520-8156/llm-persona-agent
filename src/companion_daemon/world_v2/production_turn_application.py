@@ -94,6 +94,7 @@ from .character_interior.inbound_turn import (
 from .character_interior.production import (
     _bind_production_character_interior,
 )
+from .character_interior.style_memory import SQLiteStyleMemoryStore
 from .deliberation import ModelRouterAdapter
 from .production_proposal_grammar import compose_production_deliberation
 from .expression_episode import ExpressionEpisodeDiagnostics
@@ -762,6 +763,7 @@ class WorldV2TurnApplicationConfig:
     # the existing reading/receipt budgets. False retains the legacy windows.
     recall_parent_context: bool = True
     recall_story_context: bool = False
+    recall_situational_resonance: bool = False
     # Read-only capacity probe for background lanes: true when the day's
     # background envelope is already spent.  It bounds work, never speech, and
     # the visible reply path keeps its own explicit caps.
@@ -892,6 +894,8 @@ class WorldV2TurnApplicationConfig:
             raise ValueError("Recall story context flag must be boolean")
         if type(self.recall_parent_context) is not bool:
             raise ValueError("Recall parent context flag must be boolean")
+        if type(self.recall_situational_resonance) is not bool:
+            raise ValueError("Recall situational resonance flag must be boolean")
         if self.expression_episode_mode not in {"off", "shadow", "stream"}:
             raise ValueError("expression episode mode must be off, shadow, or stream")
         if self.recorded_cadence_mode not in {"off", "shadow", "on"}:
@@ -982,6 +986,7 @@ class WorldV2TurnApplication:
         recall_index: SQLiteRecallIndex | None = None,
         recall_coordinator: RecallCoordinator | None = None,
         memory_index_maintenance: MemoryIndexMaintenance | None = None,
+        style_memory_store: SQLiteStyleMemoryStore | None = None,
         owned_deliberations: tuple[_AsyncCloseable, ...] = (),
     ) -> None:
         if not companion_actor_ref:
@@ -990,6 +995,7 @@ class WorldV2TurnApplication:
         self._character_interior = character_interior
         self._companion_actor_ref = companion_actor_ref
         self._ledger = ledger
+        self._style_memory_store = style_memory_store
         self._prehistory_memory = None
         self._prehistory_initialization_mode = prehistory_initialization_mode
         self._life_content_store = life_content_store
@@ -1058,6 +1064,8 @@ class WorldV2TurnApplication:
         self._memory_index_maintenance = memory_index_maintenance
         self._owned_deliberations = owned_deliberations
         self._life_ecology_inflight: set[asyncio.Future] = set()
+        self._diag_random_draw_cache: dict[tuple[int, str], RandomDrawRecordedPayload] = {}
+        self._diag_mem_decision_cache: dict[tuple[int, str], str] = {}
         self._closed = False
         self._close_task: asyncio.Task[None] | None = None
         self._deferred_store_close_task: asyncio.Task[None] | None = None
@@ -1136,6 +1144,19 @@ class WorldV2TurnApplication:
         """Drop only process-local, not-yet-visible units for newer ingress."""
 
         await self._turns.cancel_superseded_expression_streams(current_trigger_ref)
+
+    def interrupt_inflight_expression_generation(
+        self,
+        *,
+        reason_ref: str | None = None,
+        exclude_trigger_ref: str | None = None,
+    ) -> int:
+        """Interrupt active pre-commit Deliberation generation on newer ingress."""
+
+        return self._turns.interrupt_inflight_expression_generation(
+            reason_ref=reason_ref,
+            exclude_trigger_ref=exclude_trigger_ref,
+        )
 
     async def delivered_text_character_count(self, action_id: str) -> int | None:
         """Resolve the exact immutable text behind one delivered Action."""
@@ -2281,7 +2302,10 @@ class WorldV2TurnApplication:
 
         trigger_store = getattr(self._life_ecology, "_trigger_store", None)
         reader = getattr(trigger_store, "next_consideration_at", None)
-        due = reader() if callable(reader) else None
+        if self._ledger.blocks_event_loop and callable(reader):
+            due = await asyncio.to_thread(reader)
+        else:
+            due = reader() if callable(reader) else None
         projection = (
             await asyncio.to_thread(self._ledger.project)
             if self._ledger.blocks_event_loop
@@ -2292,28 +2316,38 @@ class WorldV2TurnApplication:
             due = (
                 schedule.next_consideration_at if schedule is not None else projection.logical_time
             )
-        pending = (
-            await asyncio.to_thread(
-                pending_opportunities,
+
+        def _collect_life_ecology_dues():
+            pending_items = pending_opportunities(
                 self._ledger,
                 owner_actor_ref=self._companion_actor_ref,
                 projection=projection,
             )
-            if self._ledger.blocks_event_loop
-            else pending_opportunities(
-                self._ledger, owner_actor_ref=self._companion_actor_ref, projection=projection
+            retry_due = day_open_retry_due(
+                self._ledger, actor_ref=self._companion_actor_ref
             )
-        )
-        day_open_due = day_open_retry_due(self._ledger, actor_ref=self._companion_actor_ref)
-        reconsideration_due = day_open_reconsideration_due(self._ledger, actor_ref=self._companion_actor_ref)
-        continuation_due = None
-        if not self._life_ecology.background_budget_paused():
-            continuation_due = activity_continuation_due(
-                self._ledger, actor_ref=self._companion_actor_ref, projection=projection,
+            reconsider_due = day_open_reconsideration_due(
+                self._ledger, actor_ref=self._companion_actor_ref
             )
-        outlook_reader = getattr(self._life_ecology, "next_outlook_due", lambda: None)
-        outlook_due = (await asyncio.to_thread(outlook_reader) if self._ledger.blocks_event_loop
-                       else outlook_reader())
+            cont_due = None
+            if not self._life_ecology.background_budget_paused():
+                cont_due = activity_continuation_due(
+                    self._ledger,
+                    actor_ref=self._companion_actor_ref,
+                    projection=projection,
+                )
+            outlook_reader = getattr(self._life_ecology, "next_outlook_due", lambda: None)
+            outlook_val = outlook_reader()
+            return pending_items, retry_due, reconsider_due, cont_due, outlook_val
+
+        if self._ledger.blocks_event_loop:
+            pending, day_open_due, reconsideration_due, continuation_due, outlook_due = (
+                await asyncio.to_thread(_collect_life_ecology_dues)
+            )
+        else:
+            pending, day_open_due, reconsideration_due, continuation_due, outlook_due = (
+                _collect_life_ecology_dues()
+            )
         candidates = tuple(
             x for x in (due, outlook_due, day_open_due, reconsideration_due, continuation_due, *(item.due_at for item in pending))
             if x is not None
@@ -2381,8 +2415,17 @@ class WorldV2TurnApplication:
             else self._ledger.project()
         )
         policy = self._private_impression_drain_policy()
-        decision = evaluate_private_impression_drain_gate(
-            projection, policy=policy, ledger=self._ledger
+        decision = (
+            await asyncio.to_thread(
+                evaluate_private_impression_drain_gate,
+                projection,
+                policy=policy,
+                ledger=self._ledger,
+            )
+            if self._ledger.blocks_event_loop
+            else evaluate_private_impression_drain_gate(
+                projection, policy=policy, ledger=self._ledger
+            )
         )
         if decision.action != "skip" or not decision.trigger_id:
             return None
@@ -2420,13 +2463,23 @@ class WorldV2TurnApplication:
         world_id = getattr(self._ledger, "world_id", None)
         if connection is None or not world_id:
             return None
+        thread_lock = getattr(self._ledger, "_thread_lock", None)
         try:
-            row = connection.execute(
-                "SELECT json_extract(event_json, '$.created_at') AS created_at "
-                "FROM world_v2_events WHERE world_id = ? "
-                "ORDER BY ledger_sequence DESC LIMIT 1",
-                (world_id,),
-            ).fetchone()
+            if thread_lock is not None:
+                with thread_lock:
+                    row = connection.execute(
+                        "SELECT json_extract(event_json, '$.created_at') AS created_at "
+                        "FROM world_v2_events WHERE world_id = ? "
+                        "ORDER BY ledger_sequence DESC LIMIT 1",
+                        (world_id,),
+                    ).fetchone()
+            else:
+                row = connection.execute(
+                    "SELECT json_extract(event_json, '$.created_at') AS created_at "
+                    "FROM world_v2_events WHERE world_id = ? "
+                    "ORDER BY ledger_sequence DESC LIMIT 1",
+                    (world_id,),
+                ).fetchone()
         except Exception:
             return None
         raw = row["created_at"] if row is not None else None
@@ -2439,6 +2492,118 @@ class WorldV2TurnApplication:
         if parsed.tzinfo is None:
             return parsed.replace(tzinfo=UTC)
         return parsed
+
+    def _ledger_history_generation_for_cache(self) -> int | None:
+        reader = getattr(self._ledger, "verified_history_generation", None)
+        return reader() if callable(reader) else None
+
+    def _lookup_cadence_draw_sync(
+        self,
+        projection: LedgerProjection,
+        expected_attempt_id: str,
+    ) -> RandomDrawRecordedPayload | None:
+        generation = self._ledger_history_generation_for_cache()
+        for draw_ref in reversed(projection.committed_world_event_refs):
+            if draw_ref.event_type != "RandomDrawRecorded":
+                continue
+            cache_key = (generation, draw_ref.event_id) if generation is not None else None
+            draw = (
+                self._diag_random_draw_cache.get(cache_key)
+                if cache_key is not None
+                else None
+            )
+            if draw is None:
+                located = self._ledger.lookup_event_commit(draw_ref.event_id)
+                if located is None:
+                    continue
+                draw = RandomDrawRecordedPayload.model_validate_json(located[0].payload_json)
+                if cache_key is not None:
+                    self._diag_random_draw_cache[cache_key] = draw
+            if (
+                draw.attempt_id == expected_attempt_id
+                and draw.sampler_version == "random-authority.2"
+                and draw.weight_policy_version == SocialInitiativeContextPolicy.version
+                and all(item.startswith("delay:") for item in draw.candidate_refs)
+            ):
+                return draw
+        return None
+
+    def _experience_memory_decision_counts_sync(
+        self,
+        projection: LedgerProjection,
+    ) -> Counter[str]:
+        counts: Counter[str] = Counter()
+        generation = self._ledger_history_generation_for_cache()
+        for experience in projection.experiences:
+            decision_event_id = experience_memory_decision_event_id(
+                experience_authority_event_ref=experience.origin.accepted_event_ref
+            )
+            cache_key = (generation, decision_event_id) if generation is not None else None
+            cached_kind = (
+                self._diag_mem_decision_cache.get(cache_key)
+                if cache_key is not None
+                else None
+            )
+            if cached_kind is not None:
+                counts[cached_kind] += 1
+                continue
+            located_decision = self._ledger.lookup_event_commit(decision_event_id)
+            if located_decision is None:
+                continue
+            decision_event, _ = located_decision
+            try:
+                kind = ExperienceMemoryDecisionRecordedPayload.model_validate_json(
+                    decision_event.payload_json
+                ).decision_kind
+            except ValueError:
+                kind = "invalid"
+            if cache_key is not None:
+                self._diag_mem_decision_cache[cache_key] = kind
+            counts[kind] += 1
+        return counts
+
+    def _collect_diagnostics_npc_and_tail_sync(
+        self,
+        projection: LedgerProjection,
+    ) -> tuple[Counter[str], tuple, dict[str, object], dict[str, object], dict[str, object], datetime | None, object]:
+        experience_memory_decision_counts = self._experience_memory_decision_counts_sync(
+            projection
+        )
+        npc_views = npc_identity_views(
+            projection,
+            content_store=self._life_content_store,
+            relationships=npc_relationship_readings(
+                projection,
+                protagonist_actor_ref=self._companion_actor_ref,
+            ),
+            reviewed_identity_summaries=self._reviewed_npc_identity_summaries,
+        )
+        npc_observability = npc_ecology_health_snapshot(
+            projection=projection,
+            ledger=self._ledger,
+            identity_views=npc_views,
+            protagonist_actor_ref=self._companion_actor_ref,
+        )
+        details = self._mechanism_detail_sections(projection)
+        recall_semantic = (
+            self._recall_coordinator.semantic_health()
+            if self._recall_coordinator is not None
+            else {"enabled": False}
+        )
+        last_event_created_at = self._last_ledger_event_created_at()
+        pi_policy = self._private_impression_drain_policy()
+        pi_decision = evaluate_private_impression_drain_gate(
+            projection, policy=pi_policy, ledger=self._ledger
+        )
+        return (
+            experience_memory_decision_counts,
+            npc_views,
+            npc_observability,
+            details,
+            recall_semantic,
+            last_event_created_at,
+            pi_decision,
+        )
 
     async def world_health_diagnostics(self) -> dict[str, object]:
         """Return deterministic read-only liveness evidence for health checks.
@@ -2520,7 +2685,7 @@ class WorldV2TurnApplication:
                     source_ref = next(
                         (
                             item
-                            for item in projection.committed_world_event_refs
+                            for item in reversed(projection.committed_world_event_refs)
                             if item.world_revision == latest_message.world_revision
                             and item.event_type == "ObservationRecorded"
                         ),
@@ -2537,32 +2702,18 @@ class WorldV2TurnApplication:
                             source_event_ref=source_ref.event_id,
                             profile=profile,
                         )
-                        cadence_draw = None
-                        for draw_ref in reversed(projection.committed_world_event_refs):
-                            if draw_ref.event_type != "RandomDrawRecorded":
-                                continue
-                            located = (
-                                await asyncio.to_thread(
-                                    self._ledger.lookup_event_commit,
-                                    draw_ref.event_id,
-                                )
-                                if self._ledger.blocks_event_loop
-                                else self._ledger.lookup_event_commit(draw_ref.event_id)
+                        cadence_draw = (
+                            await asyncio.to_thread(
+                                self._lookup_cadence_draw_sync,
+                                projection,
+                                expected_attempt_id,
                             )
-                            if located is None:
-                                continue
-                            draw = RandomDrawRecordedPayload.model_validate_json(
-                                located[0].payload_json
+                            if self._ledger.blocks_event_loop
+                            else self._lookup_cadence_draw_sync(
+                                projection,
+                                expected_attempt_id,
                             )
-                            if (
-                                draw.attempt_id == expected_attempt_id
-                                and draw.sampler_version == "random-authority.2"
-                                and draw.weight_policy_version
-                                == SocialInitiativeContextPolicy.version
-                                and all(item.startswith("delay:") for item in draw.candidate_refs)
-                            ):
-                                cadence_draw = draw
-                                break
+                        )
                         delay_seconds = (
                             int(cadence_draw.selected_candidate_ref.removeprefix("delay:"))
                             if cadence_draw is not None
@@ -2877,24 +3028,22 @@ class WorldV2TurnApplication:
             item.process_kind for item in projection.trigger_processes if item.state != "terminal"
         )
         memory_status_counts = Counter(item.values.status for item in projection.memory_candidates)
-        experience_memory_decision_counts: Counter[str] = Counter()
-        for experience in projection.experiences:
-            located_decision = self._ledger.lookup_event_commit(
-                experience_memory_decision_event_id(
-                    experience_authority_event_ref=(experience.origin.accepted_event_ref)
-                )
+        (
+            experience_memory_decision_counts,
+            npc_views,
+            npc_observability,
+            details,
+            recall_semantic,
+            last_event_created_at,
+            pi_decision,
+        ) = (
+            await asyncio.to_thread(
+                self._collect_diagnostics_npc_and_tail_sync,
+                projection,
             )
-            if located_decision is None:
-                continue
-            decision_event, _ = located_decision
-            try:
-                experience_memory_decision_counts[
-                    ExperienceMemoryDecisionRecordedPayload.model_validate_json(
-                        decision_event.payload_json
-                    ).decision_kind
-                ] += 1
-            except ValueError:
-                experience_memory_decision_counts["invalid"] += 1
+            if self._ledger.blocks_event_loop
+            else self._collect_diagnostics_npc_and_tail_sync(projection)
+        )
         memory_source_candidate_counts: Counter[str] = Counter()
         for candidate in projection.memory_candidates:
             for source_kind in {
@@ -2977,31 +3126,6 @@ class WorldV2TurnApplication:
             key=lambda item: item.failed_at,
             reverse=True,
         )[:8]
-        npc_views = npc_identity_views(
-            projection,
-            content_store=self._life_content_store,
-            relationships=npc_relationship_readings(
-                projection,
-                protagonist_actor_ref=self._companion_actor_ref,
-            ),
-            reviewed_identity_summaries=self._reviewed_npc_identity_summaries,
-        )
-        npc_observability = (
-            await asyncio.to_thread(
-                npc_ecology_health_snapshot,
-                projection=projection,
-                ledger=self._ledger,
-                identity_views=npc_views,
-                protagonist_actor_ref=self._companion_actor_ref,
-            )
-            if self._ledger.blocks_event_loop
-            else npc_ecology_health_snapshot(
-                projection=projection,
-                ledger=self._ledger,
-                identity_views=npc_views,
-                protagonist_actor_ref=self._companion_actor_ref,
-            )
-        )
         described_npc_refs = {item.npc_ref for item in npc_views}
         repeatedly_referenced_npc_refs = {
             ref
@@ -3133,24 +3257,13 @@ class WorldV2TurnApplication:
             },
             "expression_retry": expression_retry,
         }
-        # Per-item viewer detail (bounded lists, clipped text).  The fact
-        # recall and content-store reads are synchronous SQLite work, so they
-        # share the projection's off-loop discipline.
-        details = (
-            await asyncio.to_thread(self._mechanism_detail_sections, projection)
-            if self._ledger.blocks_event_loop
-            else self._mechanism_detail_sections(projection)
-        )
+        # Per-item viewer detail (bounded lists, clipped text), recall health,
+        # and private-impression gate were collected off-loop above.
         mechanisms["affect"].update(details["affect"])
         mechanisms["memory"].update(details["memory"])
         mechanisms["relationship"].update(details["relationship"])
         mechanisms["life_ecology"].update(details["life_ecology"])
         mechanisms["inner"] = details["inner"]
-        recall_semantic = (
-            self._recall_coordinator.semantic_health()
-            if self._recall_coordinator is not None
-            else {"enabled": False}
-        )
         turn_summary = recall_semantic.get("turn_summary")
         if isinstance(turn_summary, dict):
             recall_semantic["turn_summary"] = {
@@ -3158,11 +3271,6 @@ class WorldV2TurnApplication:
                 "character_outcome": self._last_character_outcome or "unavailable",
             }
         external_perception_downstream = external_perception_downstream_health(projection)
-        last_event_created_at = self._last_ledger_event_created_at()
-        pi_policy = self._private_impression_drain_policy()
-        pi_decision = evaluate_private_impression_drain_gate(
-            projection, policy=pi_policy, ledger=self._ledger
-        )
         pi_open = any(
             item.process_kind == "private_impression_deliberation" and item.state != "terminal"
             for item in projection.trigger_processes
@@ -3614,6 +3722,9 @@ class WorldV2TurnApplication:
             self._recall_coordinator.close()
         if self._recall_index is not None:
             self._recall_index.close()
+        style_memory = getattr(self, "_style_memory_store", None)
+        if style_memory is not None:
+            style_memory.close()
         self._life_content_store.close()
         self._expression_payload_store.close()
         self._media_payload_store.close()
@@ -3816,11 +3927,19 @@ def build_sqlite_world_v2_turn_application(
         if semantic_recall_embedding is not None
         else None
     )
+    style_memory_store = SQLiteStyleMemoryStore(
+        path=path,
+        world_id=config.world_id,
+        semantic_embedding=cached_semantic_embedding,
+    )
     from .recall_corpus import RecallCorpusCompiler
 
     recall_coordinator = RecallCoordinator(
         index=recall_index,
-        corpus=RecallCorpusCompiler(prehistory_parent_context=config.recall_parent_context),
+        corpus=RecallCorpusCompiler(
+            prehistory_parent_context=config.recall_parent_context,
+            situational_resonance=config.recall_situational_resonance,
+        ),
         semantic_embedding=cached_semantic_embedding,
     )
     # CharacterInterior binds its private selective-recall Faculty when the
@@ -3951,6 +4070,9 @@ def build_sqlite_world_v2_turn_application(
         capsules = context_capsule_compiler_from_ledger(
             ledger=ledger,
             retain_pinned_appraisals=retain_pinned_appraisals,
+            promote_prehistory_story_clusters=bool(
+                getattr(inbound_model, "_inbound_context_window", False)
+            ),
             situation_compiler=SituationCompiler(
                 local_chronology=LocalChronology(config.local_timezone)
             ),
@@ -4019,7 +4141,7 @@ def build_sqlite_world_v2_turn_application(
             # separately configured fallback role model.
             quick_recovery=inbound_model if config.speculative_hedge_enabled else None,
             main_timeout_seconds=config.interactive_turn_budget_policy.total_seconds,
-            quick_timeout_seconds=config.interactive_turn_budget_policy.total_seconds,
+            quick_timeout_seconds=min(config.interactive_turn_budget_policy.total_seconds, 30.0),
             expression_action_kinds=config.expression_action_kinds,
             expression_episode_mode=config.expression_episode_mode,
             expression_episode_diagnostics=expression_episode_diagnostics,
@@ -4279,6 +4401,7 @@ def build_sqlite_world_v2_turn_application(
             private_impression_min_interval_seconds=(
                 config.private_impression_min_interval_seconds
             ),
+            style_memory_store=style_memory_store,
             private_impression_idle_after_user_seconds=(
                 config.private_impression_idle_after_user_seconds
             ),
@@ -4514,6 +4637,8 @@ def build_sqlite_world_v2_turn_application(
             if config.life_ecology is not None
             else None
         )
+        appearance_states = AppearanceStateRuntime(ledger=ledger)
+        visible_physical_states = VisiblePhysicalStateRuntime(ledger=ledger)
         life_aftermath = (
             LifeAftermathRuntime(
                 ledger=ledger,
@@ -4523,6 +4648,8 @@ def build_sqlite_world_v2_turn_application(
                 owner_actor_ref=config.companion_actor_ref,
                 character_interior=character_interior,
                 actor=config.life_ecology.worker_actor,
+                appearance_states=appearance_states,
+                visible_physical_states=visible_physical_states,
                 experience_memory_lifecycle=(
                     ExperienceMemoryCandidateLifecycle(
                         ledger=ledger,
@@ -4711,8 +4838,8 @@ def build_sqlite_world_v2_turn_application(
             recipient_scoped_image_evidence=RecipientScopedImageEvidenceDeclarationRuntime(
                 ledger=ledger
             ),
-            appearance_states=AppearanceStateRuntime(ledger=ledger),
-            visible_physical_states=VisiblePhysicalStateRuntime(ledger=ledger),
+            appearance_states=appearance_states,
+            visible_physical_states=visible_physical_states,
             visual_facts=VisualFactRuntime(ledger=ledger, sidecar=media_payload_store),
             media_selection_acceptance=media_selection_acceptance,
             media_selection_acceptance_config=config.media_selection_acceptance,
@@ -4747,6 +4874,7 @@ def build_sqlite_world_v2_turn_application(
             recall_index=recall_index,
             recall_coordinator=recall_coordinator,
             memory_index_maintenance=memory_index_maintenance,
+            style_memory_store=style_memory_store,
             owned_deliberations=(chat_deliberation,),
         )
     except Exception:
@@ -4754,6 +4882,7 @@ def build_sqlite_world_v2_turn_application(
             world_outlook.close()
         recall_index.close()
         recall_coordinator.close()
+        style_memory_store.close()
         life_content_store.close()
         expression_payload_store.close()
         media_payload_store.close()

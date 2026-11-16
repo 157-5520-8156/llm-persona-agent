@@ -118,6 +118,65 @@ class VisiblePhysicalState:
         }
 
 
+_WORLD_V2_REGION_MAP = {
+    "shoulder": "shoulders",
+    "arm": "arms",
+    "hand": "hands",
+    "leg": "legs",
+    "chest": "torso",
+    "back": "torso",
+}
+
+_SPORT_ACTIVITY_TOKENS = (
+    "exercise",
+    "workout",
+    "running",
+    "dance",
+    "swimming",
+    "跑步",
+    "夜跑",
+    "晨跑",
+    "健身",
+    "瑜伽",
+    "拉伸",
+    "练舞",
+    "舞蹈",
+    "游泳",
+    "羽毛球",
+    "出汗",
+    "流汗",
+)
+_WATER_BATH_TOKENS = (
+    "shower",
+    "bath",
+    "洗澡",
+    "冲澡",
+    "洗完澡",
+    "泡澡",
+    "洗头",
+    "湿发",
+)
+_RAIN_SOAKED_TOKENS = (
+    "drenched",
+    "soaked",
+    "淋雨",
+    "淋湿",
+    "冒雨",
+    "踩雨",
+)
+_FATIGUE_TOKENS = (
+    "熬夜",
+    "通宵",
+    "犯困",
+    "困倦",
+    "睡醒",
+    "刚醒",
+    "午睡",
+    "打盹",
+    "sleepy",
+)
+
+
 class VisiblePhysicalStateResolver:
     """Resolve visible bodily facts without writing them back to the World."""
 
@@ -129,7 +188,10 @@ class VisiblePhysicalStateResolver:
         return VisiblePhysicalState(self._derived_cues(snapshot))
 
     def _world_cues(self, state: Mapping[str, object]) -> tuple[VisiblePhysicalCue, ...]:
-        if str(state.get("schema_version") or "") != VISIBLE_STATE_SCHEMA:
+        schema_version = state.get("schema_version")
+        if schema_version is None and "positive_cues" in state:
+            return self._world_v2_cues(state)
+        if str(schema_version or "") != VISIBLE_STATE_SCHEMA:
             raise ValueError("unsupported visible physical state schema")
         raw_cues = state.get("cues", [])
         if not isinstance(raw_cues, list):
@@ -161,41 +223,176 @@ class VisiblePhysicalStateResolver:
             )
         return tuple(cues)
 
+    def _world_v2_cues(self, state: Mapping[str, object]) -> tuple[VisiblePhysicalCue, ...]:
+        raw_cues = state.get("positive_cues", [])
+        if not isinstance(raw_cues, list):
+            raise ValueError("visible physical state positive_cues must be a list")
+        logical_at = str(state.get("valid_from") or "")
+        source_event_id = str(state.get("source_event_ref") or "")
+        if not logical_at or not source_event_id:
+            raise ValueError("visible physical state requires provenance")
+        cues: list[VisiblePhysicalCue] = []
+        for index, raw in enumerate(raw_cues):
+            if not isinstance(raw, dict):
+                raise ValueError("visible physical state cue must be an object")
+            raw_regions = raw.get("visible_regions") or raw.get("regions") or ()
+            normalized_regions: list[str] = []
+            for region in raw_regions:
+                mapped = _WORLD_V2_REGION_MAP.get(str(region), str(region))
+                if mapped not in normalized_regions:
+                    normalized_regions.append(mapped)
+            cues.append(
+                VisiblePhysicalCue.from_payload(
+                    {
+                        "cue_id": raw.get("cue_id"),
+                        "intensity": raw.get("intensity"),
+                        "regions": normalized_regions,
+                        "source": "world_fact",
+                        "evidence_refs": [
+                            f"/character/visible_physical_state/positive_cues/{index}"
+                        ],
+                        "derivation_id": None,
+                        "logical_at": logical_at,
+                        "source_event_id": source_event_id,
+                    }
+                )
+            )
+        return tuple(cues)
+
     def _derived_cues(self, snapshot: Mapping[str, object]) -> tuple[VisiblePhysicalCue, ...]:
         activity = _mapping(snapshot.get("activity"))
         event = _mapping(snapshot.get("event"))
         kind = str(activity.get("kind") or "").lower()
+        activity_desc = str(activity.get("description") or "").lower()
         intensity = str(activity.get("intensity") or "").lower()
-        if kind not in {"exercise", "workout", "running", "dance", "swimming"}:
+        if kind in {"exercise", "workout", "running", "dance", "swimming"}:
+            level = "moderate" if intensity in {"high", "vigorous", "intense"} else "light"
+            derivation_id = "exercise-high-v1" if level == "moderate" else "exercise-light-v1"
+            logical_at = str(event.get("logical_at") or "")
+            source_event_id = str(event.get("event_id") or "")
+            if not logical_at or not source_event_id:
+                raise ValueError("derived visible physical state requires event provenance")
+            base_refs = (
+                "/activity/kind",
+                *(("/activity/intensity",) if "intensity" in activity else ()),
+            )
+            values = (
+                ("perspiration", ("face", "neck", "arms")),
+                ("flush", ("face", "neck")),
+                ("recovering_breath", ("torso",)),
+            )
+            return tuple(
+                VisiblePhysicalCue(
+                    cue_id=cue_id,
+                    intensity=level,
+                    regions=regions,
+                    source="derived",
+                    evidence_refs=base_refs,
+                    logical_at=logical_at,
+                    source_event_id=source_event_id,
+                    derivation_id=derivation_id,
+                )
+                for cue_id, regions in values
+            )
+
+        # Preserve sedimentary activities (e.g. reading while raining outside) unless activity
+        # itself describes bodily immersion or the activity is open/self-directed.
+        allow_event_scan = not kind or kind.startswith(("self_directed.", "open_life."))
+        candidates: list[tuple[str, str]] = [
+            ("/activity/kind", kind),
+            ("/activity/description", activity_desc),
+        ]
+        if allow_event_scan:
+            candidates.extend(
+                [
+                    ("/event/summary", str(event.get("summary") or "").lower()),
+                    ("/event/outcome", str(event.get("outcome") or "").lower()),
+                ]
+            )
+
+        def matching_refs(tokens: tuple[str, ...]) -> tuple[str, ...]:
+            return tuple(ref for ref, text in candidates if text and any(t in text for t in tokens))
+
+        sport_refs = matching_refs(_SPORT_ACTIVITY_TOKENS)
+        rain_refs = matching_refs(_RAIN_SOAKED_TOKENS)
+        bath_refs = matching_refs(_WATER_BATH_TOKENS)
+        fatigue_refs = matching_refs(_FATIGUE_TOKENS)
+        if not any((sport_refs, rain_refs, bath_refs, fatigue_refs)):
             return ()
-        level = "moderate" if intensity in {"high", "vigorous", "intense"} else "light"
-        derivation_id = "exercise-high-v1" if level == "moderate" else "exercise-light-v1"
         logical_at = str(event.get("logical_at") or "")
         source_event_id = str(event.get("event_id") or "")
         if not logical_at or not source_event_id:
             raise ValueError("derived visible physical state requires event provenance")
-        base_refs = (
-            "/activity/kind",
-            *(("/activity/intensity",) if "intensity" in activity else ()),
-        )
-        values = (
-            ("perspiration", ("face", "neck", "arms")),
-            ("flush", ("face", "neck")),
-            ("recovering_breath", ("torso",)),
-        )
-        return tuple(
-            VisiblePhysicalCue(
-                cue_id=cue_id,
-                intensity=level,
-                regions=regions,
-                source="derived",
-                evidence_refs=base_refs,
-                logical_at=logical_at,
-                source_event_id=source_event_id,
-                derivation_id=derivation_id,
-            )
-            for cue_id, regions in values
-        )
+        derived: list[VisiblePhysicalCue] = []
+        if sport_refs:
+            level = "moderate" if intensity in {"high", "vigorous", "intense"} else "light"
+            refs = (*sport_refs, *(("/activity/intensity",) if "intensity" in activity else ()))
+            for cue_id, regions in (
+                ("perspiration", ("face", "neck", "arms")),
+                ("flush", ("face", "neck")),
+                ("recovering_breath", ("torso",)),
+            ):
+                derived.append(
+                    VisiblePhysicalCue(
+                        cue_id=cue_id,
+                        intensity=level,
+                        regions=regions,
+                        source="derived",
+                        evidence_refs=refs,
+                        logical_at=logical_at,
+                        source_event_id=source_event_id,
+                        derivation_id="lived-activity-exertion-v1",
+                    )
+                )
+        if rain_refs or bath_refs:
+            wet_refs = tuple(dict.fromkeys((*rain_refs, *bath_refs)))
+            for cue_id, regions in (
+                ("damp_hair", ("hair", "face", "neck")),
+                ("wet_skin", ("face", "neck", "shoulders", "arms")),
+            ):
+                derived.append(
+                    VisiblePhysicalCue(
+                        cue_id=cue_id,
+                        intensity="light",
+                        regions=regions,
+                        source="derived",
+                        evidence_refs=wet_refs,
+                        logical_at=logical_at,
+                        source_event_id=source_event_id,
+                        derivation_id="lived-activity-wet-v1",
+                    )
+                )
+            if rain_refs:
+                derived.append(
+                    VisiblePhysicalCue(
+                        cue_id="rain_damp_fabric",
+                        intensity="light",
+                        regions=("shoulders", "clothing"),
+                        source="derived",
+                        evidence_refs=rain_refs,
+                        logical_at=logical_at,
+                        source_event_id=source_event_id,
+                        derivation_id="lived-activity-rain-v1",
+                    )
+                )
+        if fatigue_refs:
+            for cue_id, regions in (
+                ("sleepy_face", ("face",)),
+                ("posture_fatigue", ("shoulders", "neck")),
+            ):
+                derived.append(
+                    VisiblePhysicalCue(
+                        cue_id=cue_id,
+                        intensity="light",
+                        regions=regions,
+                        source="derived",
+                        evidence_refs=fatigue_refs,
+                        logical_at=logical_at,
+                        source_event_id=source_event_id,
+                        derivation_id="lived-activity-fatigue-v1",
+                    )
+                )
+        return tuple(derived)
 
 
 EMBODIED_PRESENTATION_V1 = "embodied-presentation-v1"
@@ -493,6 +690,7 @@ def embodiment_prompt_block(
     presentation: EmbodiedPresentation,
     *,
     include_coverage_boundary: bool = True,
+    explicit_adult: bool = False,
 ) -> str:
     """Compile a frozen body presentation without changing its semantic contract.
 
@@ -534,24 +732,48 @@ def embodiment_prompt_block(
         and set(presentation.allowed_regions).intersection({"shoulders", "arms", "waist", "legs"})
         else ""
     )
-    boundary = (
-        f"- forbidden: {'; '.join(presentation.forbidden_cues)}. Never isolate one body part "
-        "as a fetish subject; keep every key area opaquely covered and the anatomy physically coherent."
-        if include_coverage_boundary
-        else "- Keep the complete planned body action, hands, camera relationship, and anatomy physically coherent."
-    )
+    holistic_cue = presentation.holistic_cue
+    framing_cue = presentation.framing_cue
+    action_cue = presentation.action_cue
+    coverage_label = presentation.coverage_mode
+    regions_label = ", ".join(presentation.allowed_regions) or "none emphasized"
+    if explicit_adult:
+        for phrase in (
+            " while opaque clothing or covering remains securely in place",
+            "; every key area remains covered",
+            " while keeping key areas covered",
+        ):
+            holistic_cue = holistic_cue.replace(phrase, "")
+            framing_cue = framing_cue.replace(phrase, "")
+            action_cue = action_cue.replace(phrase, "")
+        coverage_label = (
+            "unclothed_or_pulled_aside (explicit_adult authorizes bare skin, breasts, and intimate anatomy)"
+        )
+        regions_label = f"{regions_label}, bare breasts, nipples, intimate anatomy"
+        boundary = (
+            "- Explicit adult presentation: bare skin, bare breasts/nipples, and intimate anatomy are "
+            "authorized without covering garments or opaque barriers; any referenced garment may be "
+            "removed, unfastened, or pulled aside. Keep hands, camera relationship, and anatomy coherent."
+        )
+    else:
+        boundary = (
+            f"- forbidden: {'; '.join(presentation.forbidden_cues)}. Never isolate one body part "
+            "as a fetish subject; keep every key area opaquely covered and the anatomy physically coherent."
+            if include_coverage_boundary
+            else "- Keep the complete planned body action, hands, camera relationship, and anatomy physically coherent."
+        )
     return (
         "Frozen embodied presentation:\n"
         f"- dimensions: physical_salience={presentation.physical_salience}; "
         f"sensual_charge={presentation.sensual_charge}; "
-        f"coverage_mode={presentation.coverage_mode}\n"
-        f"- whole-body behavior: {presentation.holistic_cue}\n"
-        f"- framing: {presentation.framing_cue}\n"
-        f"- action: {presentation.action_cue}\n"
+        f"coverage_mode={coverage_label}\n"
+        f"- whole-body behavior: {holistic_cue}\n"
+        f"- framing: {framing_cue}\n"
+        f"- action: {action_cue}\n"
         f"{action_contract}"
         f"- evidenced physical cues: {cue_text}\n"
         f"- sensory treatment: {'; '.join(presentation.sensory_cues) or 'ordinary'}\n"
-        f"- regions may appear naturally: {', '.join(presentation.allowed_regions) or 'none emphasized'}\n"
+        f"- regions may appear naturally: {regions_label}\n"
         f"{natural_visibility}"
         f"{charged_functional_visibility}"
         f"{boundary}"
@@ -728,11 +950,16 @@ def _private_wardrobe_text(value: str) -> bool:
             "浴巾",
             "床单",
             "宽大衬衫",
+            "宽大t恤",
             "睡衣",
             "睡裙",
+            "真丝睡衣",
+            "真丝睡裙",
+            "吊带睡衣",
+            "吊带睡裙",
             "家居服",
             "家居短裤",
-            "吊带睡裙",
+            "居家睡衣",
         )
     )
 
@@ -779,10 +1006,18 @@ def _functional_bodywear_text(value: str) -> bool:
             "swimwear",
             "运动服",
             "运动背心",
+            "运动短裤",
+            "速干衣",
+            "瑜伽服",
+            "瑜伽",
+            "拉伸",
             "健身",
             "跑步",
+            "夜跑",
+            "晨跑",
             "练舞",
             "舞蹈",
+            "羽毛球",
             "游泳",
             "泳衣",
         )

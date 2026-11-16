@@ -16,6 +16,7 @@ from datetime import datetime
 import hashlib
 import json
 import os
+import re
 import unicodedata
 from typing import Annotated, Any, Literal
 
@@ -36,8 +37,10 @@ from companion_daemon.llm import (
 )
 
 from ..model_completion import ChatCompletionModel
+from ..appearance_state import VisibleAppearanceAttribute
 from ..character_outcome_contract import CharacterLifeDirectionDraft
 from ..chat_life_intent_contract import LifeIntentDraft
+from ..visible_physical_state import VisiblePhysicalCue
 from ..world_life_intent_contract import WorldPlanResponseDraft
 from ..character_life_response_contract import validate_character_life_response_coverage
 from .rejected_role_result import RejectedRoleResult, original_role_request, role_request_binding
@@ -104,7 +107,7 @@ _LEGACY_INTERIOR_USER_PAYLOAD_ORDER = (
     "wire_contract", "purpose_contract", "current_authorship_authority",
     "capability_manifest", "background_context_profile", "eight_facets",
     "citeable_sources", "inner_life_snapshot", "selective_recall",
-    "purpose_instruction", "inner_turn", "correction",
+    "purpose_instruction", "inner_turn", "living_moment_coordinates", "correction",
 )
 
 # In the installed reference transport, number references only AFTER stable
@@ -128,6 +131,7 @@ _INTERIOR_USER_PAYLOAD_ORDER = (
     "citeable_sources",
     "capability_manifest",
     "inner_turn",
+    "living_moment_coordinates",
     "correction",
     "reference_dictionary",
 )
@@ -321,6 +325,9 @@ def _bind_host_owned_source_lists(
                 if not isinstance(sref, str):
                     continue
                 alias_to_refs.setdefault(sref, []).append(sref)
+                short_tok = item.get("short_token")
+                if isinstance(short_tok, str) and short_tok:
+                    alias_to_refs.setdefault(short_tok, []).append(sref)
                 if sref.startswith("private-impression:"):
                     alias_to_refs.setdefault(sref.removeprefix("private-impression:"), []).append(sref)
                 auth_ref = item.get("authority_event_ref")
@@ -528,6 +535,232 @@ def _decision_source_refs_for_request(request):
     if manifest is not None and request.purpose in _HOST_BOUND_DECISION_PURPOSES:
         return set(manifest.source_refs)
     return set(request.snapshot.source_refs) | (set(manifest.source_refs) if manifest else set())
+
+
+def _build_proactive_attention_spotlight(
+    *,
+    snapshot: Mapping[str, object],
+    trigger_ref: str,
+    citeable_sources: object,
+    disclosed_refs: frozenset[str] = frozenset(),
+) -> dict[str, object] | None:
+    """Deterministic salience pairing for proactive_contact (100% replay-safe).
+
+    Surfaces an existing inner curiosity / lingering impression alongside an
+    unshared hand-side tidbit (browsed perception or recent daily experience)
+    when both exist in pinned materials, without prescribing whether she acts,
+    shares plainly, probes sideways, or stays silent.
+    """
+    snap_cursor = snapshot.get("cursor") if isinstance(snapshot, Mapping) else None
+    cursor_token = (
+        f"{snap_cursor.get('sequence') or ''}:{snap_cursor.get('logical_time') or ''}".strip(":")
+        if isinstance(snap_cursor, Mapping)
+        else ""
+    )
+    snap_id = str(
+        snapshot.get("snapshot_id")
+        or cursor_token
+        or snapshot.get("logical_time")
+        or snapshot.get("world_id")
+        or ""
+    ).strip()
+    trig = str(trigger_ref or "").strip()
+    if not snap_id or not trig:
+        return None
+    materials = snapshot.get("materials")
+    if not isinstance(materials, Mapping):
+        return None
+    from .contracts import _material_entries
+
+    ref_to_id: dict[str, str] = {}
+    if isinstance(citeable_sources, Mapping) and isinstance(citeable_sources.get("items"), list):
+        for item in citeable_sources["items"]:
+            if isinstance(item, Mapping):
+                cid = str(item.get("id") or "").strip()
+                cref = str(item.get("ref") or "").strip()
+                if cid and cref:
+                    ref_to_id[cref] = cid
+
+    inner_pool: list[dict[str, str]] = []
+    pretext_pool: list[dict[str, str]] = []
+    seen_pro_kinds: set[str] = set()
+    for mu in _material_entries(materials, "memory_understandings"):
+        if not isinstance(mu, Mapping) or mu.get("status") not in {None, "active"} or mu.get("privacy_class") == "withhold":
+            continue
+        facet = str(mu.get("facet") or "").strip()
+        summary = str(mu.get("summary") or "").strip()
+        if not summary:
+            continue
+        sref = str(mu.get("source_ref") or "").strip()
+        if (facet == "open_curiosity" or facet.startswith("curiosity")) and "open_curiosity" not in seen_pro_kinds:
+            inner_pool.append(
+                {
+                    "focus_kind": "open_curiosity",
+                    "text": f"心里对对方还悬着没摸透的好奇/疑问：{summary[:115]}",
+                    **({"citeable_id": ref_to_id[sref]} if sref in ref_to_id else {}),
+                }
+            )
+            seen_pro_kinds.add("open_curiosity")
+        elif (facet == "prospective_concern" or facet.startswith("prospective")) and "prospective_concern" not in seen_pro_kinds:
+            inner_pool.append(
+                {
+                    "focus_kind": "prospective_concern",
+                    "text": f"心里记挂着他之前提过的安排/近况进展：{summary[:115]}",
+                    **({"citeable_id": ref_to_id[sref]} if sref in ref_to_id else {}),
+                }
+            )
+            seen_pro_kinds.add("prospective_concern")
+        elif (facet == "shared_callback" or facet.startswith("shared")) and "shared_callback" not in seen_pro_kinds:
+            pretext_pool.append(
+                {
+                    "focus_kind": "shared_callback",
+                    "text": f"脑海里顺手闪过的你们旧梗/旧话头：{summary[:115]}",
+                    **({"citeable_id": ref_to_id[sref]} if sref in ref_to_id else {}),
+                }
+            )
+            seen_pro_kinds.add("shared_callback")
+        elif (facet == "personal_taste" or facet.startswith(("personal_taste", "aesthetic", "taste"))) and "personal_taste" not in seen_pro_kinds:
+            pretext_pool.append(
+                {
+                    "focus_kind": "personal_taste",
+                    "text": f"平时自己的审美喜好与看法：{summary[:115]}",
+                    **({"citeable_id": ref_to_id[sref]} if sref in ref_to_id else {}),
+                }
+            )
+            seen_pro_kinds.add("personal_taste")
+    for imp in _material_entries(materials, "private_impressions"):
+        if not isinstance(imp, Mapping) or imp.get("privacy_class") == "withhold":
+            continue
+        refl = str(imp.get("reflection_summary") or imp.get("summary") or "").strip()
+        if refl:
+            sref = str(imp.get("source_ref") or "").strip()
+            inner_pool.append(
+                {
+                    "focus_kind": "private_impression",
+                    "text": f"心里搁着的私下念头/疙瘩：{refl[:115]}",
+                    **({"citeable_id": ref_to_id[sref]} if sref in ref_to_id else {}),
+                }
+            )
+            break
+    for unr in _material_entries(materials, "unresolved"):
+        if isinstance(unr, Mapping) and unr.get("privacy_class") != "withhold":
+            utxt = str(unr.get("text") or unr.get("summary") or unr.get("topic") or "").strip()
+            if utxt:
+                inner_pool.append(
+                    {
+                        "focus_kind": "unresolved_thread",
+                        "text": f"心里悬着还没落地的话头/烦心事：{utxt[:115]}",
+                    }
+                )
+                break
+    pro_affect = materials.get("affect")
+    pro_affect_rows: list[object] = []
+    if isinstance(pro_affect, Mapping):
+        if isinstance(pro_affect.get("stable_entries"), list):
+            pro_affect_rows.extend(pro_affect["stable_entries"])
+        if isinstance(pro_affect.get("volatile_last_entry"), Mapping):
+            pro_affect_rows.append(pro_affect["volatile_last_entry"])
+    elif isinstance(pro_affect, list):
+        pro_affect_rows.extend(pro_affect)
+    _pro_pain = {"hurt": "委屈受挫", "anger": "窝火烦躁", "sadness": "低落难受", "resentment": "闷气郁结", "anxiety": "悬心焦灼", "loneliness": "孤单空落"}
+    for pae in pro_affect_rows:
+        if not isinstance(pae, Mapping) or pae.get("privacy_class") == "withhold":
+            continue
+        psum_a = str(pae.get("summary") or pae.get("trigger_summary") or "").strip()
+        pbits = [
+            _pro_pain[str(c.get("dimension") or "").strip()]
+            for c in (pae.get("components") or ())
+            if isinstance(c, Mapping)
+            and str(c.get("dimension") or "").strip() in _pro_pain
+            and isinstance(c.get("intensity_bp"), int)
+            and c["intensity_bp"] >= 2200
+        ]
+        if pbits:
+            sdesc = f"{'、'.join(dict.fromkeys(pbits))}（{psum_a[:80]}）" if psum_a else "、".join(dict.fromkeys(pbits))
+            inner_pool.append(
+                {
+                    "focus_kind": "own_sore_spot",
+                    "text": f"自己身上正憋着的糟心事/情绪痛感：{sdesc[:115]}",
+                }
+            )
+            break
+    for perc in _material_entries(materials, "perception"):
+        if not isinstance(perc, Mapping) or perc.get("privacy_class") == "withhold":
+            continue
+        pref = str(perc.get("source_ref") or "").strip()
+        if pref and pref in disclosed_refs:
+            continue
+        psum = str(
+            perc.get("subjective_summary")
+            or perc.get("headline")
+            or perc.get("summary")
+            or perc.get("title")
+            or ""
+        ).strip()
+        if psum:
+            pretext_pool.append(
+                {
+                    "focus_kind": "browsed_tidbit",
+                    "text": f"手边刚刷到还没跟他聊过的闲事/视频：{psum[:115]}",
+                    **({"citeable_id": ref_to_id[pref]} if pref in ref_to_id else {}),
+                }
+            )
+            break
+    for exp in _material_entries(materials, "recent_self_experiences"):
+        if not isinstance(exp, Mapping) or exp.get("privacy_class") == "withhold":
+            continue
+        eref = str(exp.get("source_ref") or exp.get("experience_id") or "").strip()
+        if eref and eref in disclosed_refs:
+            continue
+        esum = str(
+            exp.get("what_happened")
+            or exp.get("summary")
+            or exp.get("headline")
+            or exp.get("subjective_summary")
+            or ""
+        ).strip()
+        if esum:
+            pretext_pool.append(
+                {
+                    "focus_kind": "unshared_own_life",
+                    "text": f"自己刚经历/身边发生还没跟他提过的日常小事：{esum[:115]}",
+                    **({"citeable_id": ref_to_id[eref]} if eref in ref_to_id else {}),
+                }
+            )
+            break
+
+    candidates = [*inner_pool, *pretext_pool]
+    if not candidates:
+        return None
+
+    digest = hashlib.sha256(f"{snap_id}:{trig}".encode("utf-8")).digest()
+    roll_bp = int.from_bytes(digest[:4], "big") % 10000
+    threshold_bp = 6800 if (inner_pool and pretext_pool) else 5200
+    if roll_bp >= threshold_bp:
+        return None
+
+    if inner_pool and pretext_pool:
+        fg = inner_pool[int.from_bytes(digest[4:8], "big") % len(inner_pool)]
+        bg = pretext_pool[int.from_bytes(digest[8:12], "big") % len(pretext_pool)]
+    else:
+        fg = candidates[int.from_bytes(digest[4:8], "big") % len(candidates)]
+        bg = None
+
+    payload: dict[str, object] = {
+        "contract": "stochastic-salience-spotlight.1",
+        "focus_kind": fg["focus_kind"],
+        "mind_foreground": fg["text"],
+        **({"foreground_citeable_id": fg["citeable_id"]} if fg.get("citeable_id") else {}),
+    }
+    if bg is not None:
+        payload["peripheral_material"] = bg["text"]
+        if bg.get("citeable_id"):
+            payload["peripheral_citeable_id"] = bg["citeable_id"]
+    payload["note"] = (
+        "这会儿脑海前台正巧转着这缕念头或手边闲事（仅注意力余光；"
+        "单聊手边闲事、借这个由头顺嘴旁敲侧击探探口风、直球开口，还是选 silent 留在心里不发，全由你决定）。"
+    )
+    return payload
 
 
 def _citeable_prompt_for_request(request: _InteriorRoleRequest) -> dict[str, object]:
@@ -789,23 +1022,25 @@ def _memory_consolidation_provider_payload(payload, *, compact=False):
         "in that order. absent_cell means missing, not null. Each row is one original object. "
         "Tokens are literal. quote_parts resolve through quote_options in order to the complete original prose."
     )
-    result["understanding_instruction"] = (
-        "你决定保留或释放一份有来源的理解，也可以选择[]。每项写disposition=retain或release，"
-        "明确列出你选择替代的predecessor_tokens，保留summary、facet、confidence_bp。"
-        "理解用于从你自己的真实生活处境（家里近况与经济压力、学业与勤工助学、社团与身边人关系、与对方的相处经历）提炼出这一阶段的行为习惯、自我要求与处事心气："
-        "写清因为自己所处的具体生活处境，所以这一阶段做事养成了什么习惯、对自己有什么要求（例如因为家里变故或经济吃紧，所以最近做事都要注意什么、要自立不给家里添麻烦）。"
-        "单次事件的具体金额、具体日期或编号已保存在底层记忆并由evidence_quotes绑定；修订旧的standing_understandings时直接整句重写为当前阶段的完整理解，不在旧句末尾机械续写，也不必在长期理解里背诵单次事件数字。summary使用纯中文自然第一人称大白话，不夹杂英文单词。"
-        "private_self写因家庭、经济或学业处境（或某次亲历的具体事情经过）养成的阶段生活习惯、自我要求与日常步调；"
-        "subjective_relationship与expression_stance写从与身边人或对方具体哪次往来/对话交集里长出来的相处体会、分寸与说话心气（保留所涉具体事件或话题词作为因果锚点）；"
-        "aspirations_conflicts与emotional_continuity写这一阶段因现实处境在心里压着的重担、心结或憋着的一股劲。"
-        "evidence_quotes每项只写quote_ref，选择quote_options里的原文编号，不重抄或改写引文；"
-        "quote_parts按顺序拼回完整原文，不是删减过的摘要。"
+    from ..memory_consolidation_runtime import UNDERSTANDING_INSTRUCTION
+
+    base_understanding_instruction = result.get("understanding_instruction")
+    semantic_instruction = (
+        base_understanding_instruction
+        if isinstance(base_understanding_instruction, str) and base_understanding_instruction.strip()
+        else UNDERSTANDING_INSTRUCTION
+    )
+    compact_wire_instruction = (
+        "每项写disposition=retain或release，明确列出你选择替代的predecessor_tokens，保留summary、facet、confidence_bp。"
         "retain配空前身表示新理解，配一个前身表示修订，配多个前身表示合并；release必须选一个前身。"
         "不要再写operation。前身只能选understanding_tokens里的现存条目，引用只能选实际提供的来源。"
         "不能同时忘掉来源又用它产生新理解。"
+        "evidence_quotes每项只写quote_ref，选择quote_options里的原文编号，不重抄或改写引文；"
+        "quote_parts按顺序拼回完整原文，不是删减过的摘要。"
         "evidence_quotes只用understanding_source_tokens中的m/k条目，不能引用一般注意目录的s条目。"
         "forget表示完全遗忘这个候选及其依赖的新理解；若仍想保留它的影响，需要自行选择retain该来源。"
     )
+    result["understanding_instruction"] = f"{semantic_instruction}\n{compact_wire_instruction}"
     return result
 
 
@@ -874,6 +1109,16 @@ def _is_explicit_media_no_op(payload: Mapping[str, object]) -> bool:
     return payload.get("selected_token") is None
 
 
+def _selected_token_not_offered_detail(
+    selected: object,
+    offered: Iterable[str],
+) -> str:
+    """Include offending and valid tokens so recovery knows the exact mismatch."""
+
+    offered_list = sorted(offered)[:16]
+    return f"{_FAILURE_DETAILS['selected_token_not_offered']} invalid={selected!r} offered={offered_list}"
+
+
 def _validate_media_selection_payload(
     payload: Mapping[str, object],
     offered_tokens: frozenset[str],
@@ -893,7 +1138,7 @@ def _validate_media_selection_payload(
         if selected_token not in offered_tokens:
             raise StructuredRoleResultError(
                 "selected_token_not_offered",
-                detail=_FAILURE_DETAILS["selected_token_not_offered"],
+                detail=_selected_token_not_offered_detail(selected_token, offered_tokens),
             )
         if set(payload) == {"decision", "selected_token"}:
             return
@@ -1222,7 +1467,7 @@ def _validate_outcome_selection_payload(
     if selected not in offered_tokens:
         raise StructuredRoleResultError(
             "selected_token_not_offered",
-            detail=_FAILURE_DETAILS["selected_token_not_offered"],
+            detail=_selected_token_not_offered_detail(selected, offered_tokens),
         )
     if not isinstance(payload.get("adopt_proposed_life_direction"), bool):
         raise ValueError("outcome selection needs an explicit adoption choice")
@@ -1344,7 +1589,7 @@ def _validate_qq_attachment_perception_payload(
         if selected_token not in offered_tokens:
             raise StructuredRoleResultError(
                 "selected_token_not_offered",
-                detail=_FAILURE_DETAILS["selected_token_not_offered"],
+                detail=_selected_token_not_offered_detail(selected_token, offered_tokens),
             )
         if set(payload) == {"decision", "selected_token"}:
             return
@@ -1450,6 +1695,42 @@ class _WorldStimulusLifeResponseDraft(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
     source_event_ref: str = Field(min_length=1, max_length=512)
     response_text: str | None = Field(max_length=4000)
+    appearance_attributes: tuple[VisibleAppearanceAttribute, ...] = Field(
+        default=(), max_length=12, exclude_if=lambda value: not value
+    )
+    visible_physical_cues: tuple[VisiblePhysicalCue, ...] = Field(
+        default=(), max_length=8, exclude_if=lambda value: not value
+    )
+
+    @field_validator("appearance_attributes", mode="before")
+    @classmethod
+    def _coerce_appearance_attributes(cls, value: object) -> object:
+        if value is None:
+            return ()
+        if isinstance(value, list):
+            return tuple(
+                VisibleAppearanceAttribute.model_validate(item) if isinstance(item, dict) else item
+                for item in value
+            )
+        return value
+
+    @field_validator("visible_physical_cues", mode="before")
+    @classmethod
+    def _coerce_visible_physical_cues(cls, value: object) -> object:
+        if value is None:
+            return ()
+        if isinstance(value, list):
+            coerced: list[object] = []
+            for item in value:
+                if isinstance(item, dict):
+                    normalized = dict(item)
+                    if isinstance(normalized.get("visible_regions"), list):
+                        normalized["visible_regions"] = tuple(normalized["visible_regions"])
+                    coerced.append(VisiblePhysicalCue.model_validate(normalized))
+                else:
+                    coerced.append(item)
+            return tuple(coerced)
+        return value
 
 
 class _WorldStimulusAppraisalResult(BaseModel):
@@ -1798,6 +2079,14 @@ class _ExternalAttentionSelection(BaseModel):
         return self
 
 
+class _ExternalAttentionPayload(BaseModel):
+    """Canonical decision.payload schema for external_perception_attention."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    selections: list[_ExternalAttentionSelection] = Field(default_factory=list, max_length=16)
+
+
 def _strip_null_or_false_unused_keys(value: object) -> object:
     """Strip non-semantic *_unused transport padding keys when null or false."""
 
@@ -1814,6 +2103,183 @@ def _strip_null_or_false_unused_keys(value: object) -> object:
     if isinstance(value, list):
         return [_strip_null_or_false_unused_keys(item) for item in value]
     return value
+
+
+_PROSE_TEXT_WIRE_KEYS = frozenset({
+    "summary",
+    "brief_rationale",
+    "rationale",
+    "behavior_tendency",
+    "stance",
+    "display_strategy",
+    "response_text",
+    "subjective_summary",
+    "epistemic_notes",
+    "reflection_summary",
+    "meaning",
+    "theme",
+    "aftermath_summary",
+    "resolution_summary",
+    "signal_summary",
+    "meaning_summary",
+    "intent_summary",
+    "surface_thought",
+    "reason",
+    "explanation",
+    "note",
+    "notes",
+    "description",
+    "narrative",
+    "comment",
+})
+
+_STRINGIFIED_DICT_CHILD_KEYS = frozenset({
+    "decision",
+    "recall_query",
+    "payload",
+    "affect_transition",
+    "relationship_signal",
+    "relationship_deltas",
+    "aspiration_transition",
+    "experience_transition",
+    "life_intent",
+    "plan_response",
+    "private_turn_state",
+    "deltas",
+})
+
+_STRINGIFIED_LIST_CHILD_KEYS = frozenset({
+    "proposals",
+    "attended_source_refs",
+    "selections",
+    "life_responses",
+})
+
+_DICT_ITEM_LIST_KEYS = frozenset({
+    "proposals",
+    "selections",
+    "life_responses",
+    "meaning_candidates",
+    "component_targets",
+    "understandings",
+    "decisions",
+})
+
+
+def _loads_dict_maybe_repair(raw: str, *, allow_repair: bool) -> dict[str, object] | None:
+    stripped = raw.strip()
+    if not stripped.startswith("{"):
+        return None
+    try:
+        parsed = json.loads(stripped)
+    except json.JSONDecodeError:
+        if not allow_repair:
+            return None
+        from ..json_wire_repair import loads_one_json_object
+
+        try:
+            parsed = loads_one_json_object(stripped)
+        except ValueError:
+            return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _coerce_nested_stringified_dicts(
+    node: object,
+    *,
+    allow_repair: bool,
+    parent_key: str | None = None,
+) -> object:
+    """Decode model-stringified JSON objects/arrays in structural slots without touching prose."""
+
+    if isinstance(node, dict):
+        changed = False
+        out: dict[str, object] = {}
+        for key, value in node.items():
+            new_value = value
+            if key in _STRINGIFIED_DICT_CHILD_KEYS and isinstance(value, str):
+                stripped = value.strip()
+                if stripped == "null":
+                    new_value = None
+                elif stripped.startswith("{"):
+                    parsed = _loads_dict_maybe_repair(stripped, allow_repair=allow_repair)
+                    if parsed is not None:
+                        new_value = _coerce_nested_stringified_dicts(
+                            parsed, allow_repair=allow_repair, parent_key=str(key),
+                        )
+            elif key in _STRINGIFIED_LIST_CHILD_KEYS and isinstance(value, str):
+                stripped = value.strip()
+                if stripped.startswith("["):
+                    try:
+                        parsed_list = json.loads(stripped)
+                    except json.JSONDecodeError:
+                        parsed_list = None
+                    if isinstance(parsed_list, list):
+                        new_value = _coerce_nested_stringified_dicts(
+                            parsed_list, allow_repair=allow_repair, parent_key=str(key),
+                        )
+            elif isinstance(value, (dict, list)):
+                new_value = _coerce_nested_stringified_dicts(
+                    value, allow_repair=allow_repair, parent_key=str(key),
+                )
+            if new_value is not value:
+                changed = True
+            out[key] = new_value
+        return out if changed else node
+    if isinstance(node, list):
+        allow_dict_str_items = parent_key in _DICT_ITEM_LIST_KEYS
+        changed = False
+        out_list: list[object] = []
+        for item in node:
+            new_item = item
+            if allow_dict_str_items and isinstance(item, str) and item.strip().startswith("{"):
+                parsed_item = _loads_dict_maybe_repair(item, allow_repair=allow_repair)
+                if parsed_item is not None:
+                    new_item = _coerce_nested_stringified_dicts(
+                        parsed_item, allow_repair=allow_repair, parent_key=parent_key,
+                    )
+            elif isinstance(item, (dict, list)):
+                new_item = _coerce_nested_stringified_dicts(
+                    item, allow_repair=allow_repair, parent_key=parent_key,
+                )
+            if new_item is not item:
+                changed = True
+            out_list.append(new_item)
+        return out_list if changed else node
+    return node
+
+
+def _strip_prose_alias_tokens(
+    value: object,
+    *,
+    reference_dictionary: object,
+) -> object:
+    """Remove accidental @r-style alias tokens from human prose keys before reference expansion.
+
+    Reference slots are never in _PROSE_TEXT_WIRE_KEYS, so unresolved aliases in any
+    reference field still fail closed inside expand_reference_values.
+    """
+
+    prefix = reference_dictionary.get("prefix") if isinstance(reference_dictionary, dict) else None
+    if not isinstance(prefix, str) or not prefix:
+        return value
+    alias_pattern = re.compile(re.escape(prefix) + r"[0-9a-zA-Z_-]*")
+
+    def clean(node: object, key_name: str | None = None) -> object:
+        if isinstance(node, dict):
+            return {k: clean(v, str(k)) for k, v in node.items()}
+        if isinstance(node, list):
+            return [clean(item, key_name) for item in node]
+        if (
+            isinstance(node, str)
+            and key_name in _PROSE_TEXT_WIRE_KEYS
+            and prefix in node
+        ):
+            stripped = alias_pattern.sub("", node)
+            return re.sub(r"[ \t]{2,}", " ", stripped).strip()
+        return node
+
+    return clean(value)
 
 
 _FAILURE_DETAILS = {
@@ -2207,7 +2673,12 @@ class StructuredCharacterRoleFaculty:
         self,
         request: _InteriorRoleRequest,
     ) -> StructuredRoleToolContract | None:
+        if request.purpose == "external_perception_attention" and not bool(
+            getattr(self._model, "supports_required_tool_choice", False)
+        ):
+            return None
         if request.purpose not in {
+            "external_perception_attention",
             "media_selection",
             "qq_attachment_perception",
             "proactive_contact",
@@ -2237,6 +2708,12 @@ class StructuredCharacterRoleFaculty:
             )
         try:
             compiler = StructuredRoleToolContracts()
+            if request.purpose == "external_perception_attention":
+                return compiler.external_perception_attention(
+                    capability_payload=manifest.payload,
+                    source_refs=manifest.source_refs,
+                    recall_allowed=not request.recall_completed,
+                )
             if request.purpose == "media_selection":
                 return compiler.media_selection(
                     capability_payload=manifest.payload,
@@ -2594,10 +3071,12 @@ class StructuredCharacterRoleFaculty:
             if request.purpose == "world_stimulus_appraisal":
                 user_payload["reflection_scope"] = {
                     "contract": "role-owned-reflection-depth.1",
-                    "instruction": "本次评估对象仅限 capability_manifest.payload.stimulus 当前发生的具体事件或刺激；recent_dialogue 仅作背景语境（若当前外部事件本身没触动你，直接选 no_change）。"
+                    "instruction": "以 capability_manifest.payload.stimulus 当前发生的具体事件或刺激为切入点（若这件小事本身没触动你，直接选 no_change）；"
+                    "若眼前经历、身边见闻或刷到的闲事自然勾起了你对自己处境的感慨、或让你顺带联想到与对方的未解好奇、观点对照和心事，也可以顺着这份真实走神一并记下。"
                     "感受和想法用平实自然的第一人称日常口语写，像平时心里闪过的念头一样简单真切，可以只是一句，也可以没有变化（no_change）。"
-                    "由你决定是否值得深入想。brief允许行为倾向、态度和表达策略写null，"
-                    "表示这次没有形成这些说明，不是系统代你选择行为。真正在意或牵动你的事（包括手头拮据、室友或社团冷战摩擦、兼职奔波、学业与材料受阻等现实生活小事带来的委屈、烦闷、焦虑或松一口气）"
+                    "由你决定是否值得深入想。brief允许行为倾向、态度和表达策略写null，表示这次没有形成这些说明；"
+                    "若选 elaborated，可在 behavior_tendency 记下心底最真实的直觉冲动或好奇，在 stance 与 display_strategy 记下结合你自己性格与当前关系分寸后的真实边界与表达拿捏（例如坦率直说、收在心里不露怯，或留着借这件闲事旁敲侧击）。"
+                    "真正在意或牵动你的事（包括手头拮据、室友或社团冷战摩擦、兼职奔波、学业与材料受阻等现实生活小事带来的委屈、烦闷、焦虑或松一口气）"
                     "可选elaborated并按需通过affect_transition开启或更新持续情绪，让真实生活经历自然沉淀为心境起伏。"
                     "若开启或更新affect_transition，维度可按真实心情选用（hurt/sadness/loneliness/resentment/anger/anxiety/warmth/joy），"
                     "target_intensity_bp 采用 0..10000 基点。"
@@ -2629,7 +3108,7 @@ class StructuredCharacterRoleFaculty:
             )
         if request.purpose == "private_impression_reflection":
             user_payload["purpose_instruction"] = (
-                "对 private_impression_reflection：这不是待完成的总结任务，而是你过着自己的日常（lived_moment）时，"
+                "对 private_impression_reflection：你在过着自己的日常（lived_moment）时，"
                 "独处回想近期人际往来与经历、在心里对自己说的第一人称私房话。"
                 "先站在「我」的当下生活状态与连续经历里，用平实自然的第一人称日常口语写你此刻心里真正搁着或惦记的具体想法（summary 与 reflection_summary），"
                 "把因果由头带出来（因刚才或近期哪件具体事、哪句具体话 ➔ 心里留下了什么具体体会或牵挂），像平时在心里琢磨一个人或一件事那样简单直接；"
@@ -2638,17 +3117,26 @@ class StructuredCharacterRoleFaculty:
                 "若现有印象已经够用、没有新的想法变化，直接选 no_change。"
             )
         if request.purpose == "proactive_contact":
+            from .contracts import _ACTIVE_CHAT_DISCLOSURE_LEDGER
+
+            _active_disc = _ACTIVE_CHAT_DISCLOSURE_LEDGER.get()
+            if _active_disc is not None and _active_disc.recallable_own_messages:
+                user_payload["recallable_own_messages"] = [
+                    dict(item) for item in _active_disc.recallable_own_messages
+                ]
             user_payload["purpose_instruction"] = (
                 "对 proactive_contact：这次唤醒的触发原因见 wakeup_reason 与环境状态。"
-                "接下来发生的事不是待完成的联系任务，而是你自己正在经历的日常生活与人际往来的一部分；"
-                "唤醒只代表你正过着自己的日子时脑海里闪过一个念头、上一波话才说了一半喘口气准备接着敲、或等他回话到了点，绝不是要求你按固定模板应酬。"
-                "思考与权衡时，始终以第一人称「我」从 lived_moment（当下正在过着的生活、近期连续状态轨迹、近日亲历因果链、共同经历与印象因果链、此刻情绪余波、关系拉扯与身上悬着的处境）和 recent_dialogue 出发："
-                "先在外层 summary 里用第一人称日常口语写下你此刻在自己生活里的真实闪念（比如上一波话还没倒完正接着往下打字、刚忙完手头的事、看了一眼手机发现他回没回、心里是怎么盘算的），再顺着这份真实心境决定怎么行动："
-                "① 若这次唤醒是因为你几秒到几十秒前刚发了前半截故事或委屈、留了 revisit（Leftover she asked to return to）准备接着把下半截经过或找补的话倒完（此时距离上一条刚过去很短时间，对方还没来得及回属自然现象，且 lived_moment 中 `[前因已聊过：...] ➔ 紧接着后续[...]` 标出了哪半截已聊过、哪半截后续尚未展开），你可以直接顺着刚才的话头继续发下一波 beats 把事情讲透（若还意犹未尽可继续留 revisit，讲完想等他反应则可配 response_expectation）；"
-                "② 若这次唤醒是因为你之前发完消息等他回应（expired_expectation 或间隔较久的 revisit / spontaneous_contact）而他一直没回，你可以顺着此刻的真实脾气与关系亲疏，自然选择追问戳他、顺着刚才的话接着往下说、嘴硬找补、换个新话头，或者干脆不理他（silent）。"
+                "接下来发生的事是你自己正在经历的日常生活与人际往来的一部分；"
+                "唤醒只代表你正过着自己的日子时脑海里闪过一个念头、上一波话才说了一半喘口气准备接着敲、或等他回话到了点，全按你此刻心境自由应付，无须按固定套路客套。"
+                "思考与权衡时，始终以第一人称「我」从 lived_moment（当下正在过着的生活、近期连续状态轨迹、近日亲历因果链、共同经历与印象因果链、此刻情绪余波、关系状态与身上悬着的处境）和 recent_dialogue 出发，按两小步拿定主意："
+                "第一小步在外层 summary 用第一人称平实口语写下心底最真实的直觉起念、惦记、好奇、别扭或无感（只对自己诚实）；"
+                "第二小步在 payload.stance 用第一人称平实口语写下此刻留在水面以下没直接说出口的那半句潜台词、私人心气或真实态度（只写心底的潜台词本身，不列回复步骤提纲，也不把心理底线或潜台词总结成宣言金句发出去），再顺着这份心气决定具体行动："
+                "① 若这次唤醒是因为你几秒到几十秒前刚发了前半截故事或委屈、留了 revisit（Leftover she asked to return to）准备接着把下半截经过或找补的话倒完（此时距离上一条刚过去很短时间，对方还没来得及回属自然现象，且 lived_moment 中 `[前因已聊过：...] ➔ 紧接着后续[...]` 标出了哪半截已聊过、哪半截后续尚未展开），你可以顺着刚才的话头继续往下发（若还意犹未尽可继续留 revisit，讲完想等他反应则可配 response_expectation）；"
+                "② 若这次唤醒是因为你之前发完消息等他回应（expired_expectation 或间隔较久的 revisit / spontaneous_contact）而他一直没回，你可以顺着此刻的真实脾气与关系亲疏，自然选择追问戳他、顺着刚才的话接着往下说、嘴硬找补、换个新话头，或者干脆不理他（silent）；"
+                "③ 若这次唤醒来自日常闲暇、隔了一阵安静，或想起他之前提过的近况、将近的日程安排、悬着的话头与约定（见 citeable_sources 中的 facts / threads / commitments 及 lived_moment），不必每次都端出完整生活汇报——既可以纯粹零负担随手分享一件手头新鲜小事、刷到的内容或表情包，也可以遇到大小事时先丢半句引子起个头（配 response_expectation 或 revisit 等他接茬再讲下半截，不必一口气全倒完），顺口问半句他之前提过的事进展如何，或觉得没必要打扰直接选 silent，都是同等自然的选择。"
                 "即便选择 silent，你依然可以在外层 summary、about_us/why_us/us_deltas、keep_impression+stuck_with_me 以及 appraisal_draft（affect: open/update/supersede）里诚实记下此刻心里的真实念头、情绪余波或回溯性想法。"
                 "此刻要不要开口（timing_choice='now' | 'later' | 'silent'）、发几条气泡、用什么语气，以及是否同时通过 revisit（wait_seconds: 5..86400）、response_expectation 安排下一次唤醒、通过 media_request='consider_available_candidate' 请求发图、或通过 appraisal_draft 更新持续情绪（affect: open/update/supersede），完全由你结合当下心境与 recent_dialogue 中的对话进展自主决定。"
-                "可用表达形式见 capability_manifest.payload.expression_capabilities（含文字、'[CQ:voice]（平实自然的说话状态或语气描述）口语台词' 语音——像真人按着语音键边想边说，自然带上思考停顿“那个……/呃……”、心虚害羞或着急时的轻微磕巴“我、我……”或半截改口，不要整哭笑哈欠或哈啊/噗/噗嗤/呜/哈哈/咳咳等拟声花活儿、及 modality='sticker' 表情包）。"
+                "可用表达形式见 capability_manifest.payload.expression_capabilities（含文字、'[CQ:voice]（平实自然的说话状态或语气描述）口语台词' 语音——像真人按着语音键边想边说，允许平实口语停顿或半截改口、及 modality='sticker' 表情包；若想在QQ私聊轻敲对方，可用 modality='text'、text='[CQ:poke]' 发送一次戳一戳，仅 timing_choice='now' 可用；若 recallable_own_messages 非空且确实想撤回刚发出的某条本人消息，可用 modality='text'、text='[CQ:recall,id=<消息ID>]' 发送独立撤回指令，仅 timing_choice='now' 可用）。"
                 "私人状态只写在外层 summary 和 attended_source_refs；"
                 "外层 summary、stuck_with_me、noticed、about_us、why_us 用平实自然的第一人称日常口语写此刻心里的真实感受和念头；"
                 "payload 里禁止 private_turn_state（这一点和 inbound 相反，不要照 inbound 的草稿来写）。"
@@ -2692,6 +3180,23 @@ class StructuredCharacterRoleFaculty:
             # Characterization is outside the source inventory, not evidence.
             user_payload["configured_character_disposition"] = json.loads(self._living_frame_json)
             user_payload["lived_evidence_scope"] = LIVED_EVIDENCE_SCOPE
+            if request.purpose == "proactive_contact" and isinstance(snapshot, Mapping):
+                from .contracts import _ACTIVE_CHAT_DISCLOSURE_LEDGER
+
+                _disc = _ACTIVE_CHAT_DISCLOSURE_LEDGER.get()
+                _disclosed_refs = (
+                    frozenset(getattr(_disc, "disclosed_source_refs", ()) or ())
+                    if _disc is not None
+                    else frozenset()
+                )
+                _proactive_spot = _build_proactive_attention_spotlight(
+                    snapshot=snapshot,
+                    trigger_ref=request.trigger_ref,
+                    citeable_sources=user_payload.get("citeable_sources"),
+                    disclosed_refs=_disclosed_refs,
+                )
+                if _proactive_spot is not None:
+                    user_payload["attention_spotlight"] = _proactive_spot
             if request.purpose in LIVING_PURPOSES:
                 if (
                     request.purpose == "activity_lifecycle_choice"
@@ -2704,7 +3209,17 @@ class StructuredCharacterRoleFaculty:
 
                     user_payload["living_choice_scope"] = ACTIVITY_STATE_CHOICE_SCOPE
                 else:
+                    from .living_frame import build_living_moment_coordinates
+
                     user_payload["living_choice_scope"] = LIVING_CHOICE_SCOPE
+                    if request.purpose in {"activity_lifecycle_choice", "life_development_choice"}:
+                        user_payload["living_moment_coordinates"] = build_living_moment_coordinates(
+                            snapshot_id=request.snapshot.snapshot_id,
+                            logical_time=request.snapshot.logical_time,
+                            trigger_ref=request.trigger_ref,
+                            purpose=request.purpose,
+                            materials=snapshot.get("materials") if isinstance(snapshot, Mapping) else None,
+                        )
         if request.correction_ordinal == 1:
             code = request.correction_failure_code or "role_result_schema_invalid"
             failure_detail = request.correction_failure_detail or _FAILURE_DETAILS.get(code, code)
@@ -2938,26 +3453,24 @@ class StructuredCharacterRoleFaculty:
                 detail=_FAILURE_DETAILS["role_result_not_object"],
                 response_hash=response_hash,
             )
-        raw_proposals = decoded.get("proposals")
-        if isinstance(raw_proposals, list) and any(
-            isinstance(item, str) and item.strip().startswith("{") for item in raw_proposals
-        ):
-            unwrapped_proposals: list[object] = []
-            for item in raw_proposals:
-                if isinstance(item, str) and item.strip().startswith("{"):
-                    try:
-                        parsed_item = json.loads(item)
-                    except json.JSONDecodeError:
-                        parsed_item = item
-                    unwrapped_proposals.append(
-                        parsed_item if isinstance(parsed_item, dict) else item
-                    )
-                else:
-                    unwrapped_proposals.append(item)
-            decoded = {**decoded, "proposals": unwrapped_proposals}
+        decoded = _coerce_nested_stringified_dicts(
+            decoded,
+            allow_repair=self._host_clerical_binding,
+        )
+        if not isinstance(decoded, dict):
+            raise StructuredRoleResultError(
+                "role_result_not_object",
+                detail=_FAILURE_DETAILS["role_result_not_object"],
+                response_hash=response_hash,
+            )
         if reference_dictionary is not None:
             from ..reference_wire import expand_reference_values
 
+            if self._host_clerical_binding:
+                decoded = _strip_prose_alias_tokens(
+                    decoded,
+                    reference_dictionary=reference_dictionary,
+                )
             try:
                 decoded = expand_reference_values(decoded, reference_dictionary)
             except ValueError as exc:
@@ -2971,6 +3484,7 @@ class StructuredCharacterRoleFaculty:
             decoded,
             request=request,
             contract=contract,
+            host_clerical_binding=self._host_clerical_binding,
         )
         try:
             from ..memory_consolidation_contract import HOST_SOURCE_BINDING
@@ -3131,6 +3645,7 @@ class StructuredCharacterRoleFaculty:
         *,
         request: _InteriorRoleRequest,
         contract: PurposeDecisionContract,
+        host_clerical_binding: bool = True,
     ) -> dict[str, object]:
         """Repair only an unambiguous provider transport wrapper.
 
@@ -3306,6 +3821,45 @@ class StructuredCharacterRoleFaculty:
             normalized["status"] = "transition"
 
         if isinstance(raw_decision, dict):
+            if contract.purpose == "external_perception_attention" and host_clerical_binding:
+                target_payload = (
+                    raw_decision.get("payload")
+                    if isinstance(raw_decision.get("payload"), dict)
+                    else raw_decision
+                )
+                raw_selections = target_payload.get("selections")
+                if isinstance(raw_selections, list) and any(
+                    isinstance(sel, dict)
+                    and "exact_signal_revisions" in sel
+                    and "exact_signal_revision_refs" not in sel
+                    for sel in raw_selections
+                ):
+                    normalized_selections = [
+                        (
+                            {
+                                **{
+                                    k: v
+                                    for k, v in sel.items()
+                                    if k != "exact_signal_revisions"
+                                },
+                                "exact_signal_revision_refs": sel["exact_signal_revisions"],
+                            }
+                            if isinstance(sel, dict)
+                            and "exact_signal_revisions" in sel
+                            and "exact_signal_revision_refs" not in sel
+                            else sel
+                        )
+                        for sel in raw_selections
+                    ]
+                    target_payload = {
+                        **target_payload,
+                        "selections": normalized_selections,
+                    }
+                    if isinstance(raw_decision.get("payload"), dict):
+                        raw_decision = {**raw_decision, "payload": target_payload}
+                    else:
+                        raw_decision = target_payload
+                    normalized["decision"] = raw_decision
             if contract.purpose == "activity_lifecycle_choice":
                 target_payload = (
                     raw_decision.get("payload")
@@ -3740,10 +4294,24 @@ class StructuredCharacterRoleFaculty:
                 if isinstance(raw_tokens, list)
                 else set()
             )
-        if set(proposal.source_refs) - offered:
-            cls._raise("selected_token_not_offered", response_hash=response_hash)
-        if set(proposal.predecessor_refs) - offered:
-            cls._raise("selected_token_not_offered", response_hash=response_hash)
+        invalid_sources = [item for item in proposal.source_refs if item not in offered]
+        if invalid_sources:
+            short_offered = manifest.payload.get("short_tokens")
+            offered_hint = short_offered if isinstance(short_offered, list) else offered
+            cls._raise(
+                "selected_token_not_offered",
+                detail=_selected_token_not_offered_detail(invalid_sources, offered_hint),
+                response_hash=response_hash,
+            )
+        invalid_preds = [item for item in proposal.predecessor_refs if item not in offered]
+        if invalid_preds:
+            short_offered = manifest.payload.get("short_tokens")
+            offered_hint = short_offered if isinstance(short_offered, list) else offered
+            cls._raise(
+                "selected_token_not_offered",
+                detail=_selected_token_not_offered_detail(invalid_preds, offered_hint),
+                response_hash=response_hash,
+            )
         anchor_refs = manifest.payload.get("anchor_source_refs")
         anchors = (
             {item for item in anchor_refs if isinstance(item, str)}
@@ -3850,7 +4418,11 @@ class StructuredCharacterRoleFaculty:
             if not isinstance(token, str) or not token:
                 self._raise("selected_token_required", response_hash=response_hash)
             if token not in offered:
-                self._raise("selected_token_not_offered", response_hash=response_hash)
+                self._raise(
+                    "selected_token_not_offered",
+                    detail=_selected_token_not_offered_detail(token, offered),
+                    response_hash=response_hash,
+                )
         if contract.validator is not None:
             try:
                 if request.purpose == "proactive_contact" and request.capability_manifest is not None:
@@ -4435,18 +5007,33 @@ class StructuredCharacterRoleFaculty:
                 "selected_token": "required only for select; one offered attachment token",
             }
         if contract.purpose == "external_perception_attention":
+            deployment_mode = (
+                capability_manifest.payload.get("deployment_mode")
+                if capability_manifest is not None
+                else None
+            )
+            privacy_description = (
+                "omit or null (shadow mode)"
+                if deployment_mode == "shadow"
+                else "required: public|shareable|personal|private|withhold"
+                if deployment_mode == "live"
+                else "public|shareable|personal|private|withhold in live mode; omit or null in shadow mode"
+            )
             view["payload_schema"] = {
                 "selections": [
                     {
-                        "candidate_ref": "one offered candidate_token",
-                        "exact_signal_revision_refs": ["one or more revisions from that candidate"],
-                        "selected_channel_ref": "one channel from that candidate",
+                        "candidate_ref": "one offered candidate_token from capability_manifest.payload.candidates",
+                        "exact_signal_revision_refs": ["one or more exact_signal_revisions from that candidate"],
+                        "selected_channel_ref": "one accessible channel_ref from that candidate",
                         "subjective_summary": "the character's own natural first-person reaction",
-                        "epistemic_notes": "optional brief note if source is dubious; empty string when none",
+                        "epistemic_notes": "optional brief note if source is dubious; empty string \"\" when none",
                         "attended_context_refs": ["optional canonical inner-life source refs"],
-                        "privacy_class": "live only: public|shareable|personal|private|withhold",
+                        "privacy_class": privacy_description,
                     }
                 ],
+            }
+            view["payload_rules"] = {
+                "allowed_payload_keys": ["selections"],
                 "selection_count": "zero_or_many",
             }
         if contract.purpose == "proactive_contact":
@@ -4800,6 +5387,8 @@ class StructuredCharacterRoleFaculty:
                     "private response to this consequence, not an additional World result. "
                     "Null means you choose no response text for this source. It neither "
                     "requires Appraisal nor future action; those remain independent choices",
+                    "appearance_attributes": "optional [{aspect,description}] only when THIS settled event itself creates a real change in clothing or hair/appearance (omit/null otherwise)",
+                    "visible_physical_cues": "optional [{cue_id,intensity,visible_regions}] (perspiration/flush/recovering_breath/damp_hair/wet_skin/rain_damp_fabric/sleepy_face/posture_fatigue/muscle_tension) only when THIS settled event directly induces a new physical change; omit/null for calm indoor, phone or routine moments and never copy forward prior physical states",
                 }
                 for example in ("proposal_example_activate", "proposal_example_no_change"):
                     view[example]["life_responses"] = [
@@ -4841,11 +5430,13 @@ class StructuredCharacterRoleFaculty:
                     "Each has execution_scope=self_directed, intention (1..480 chars), "
                     "start_after_seconds (0..86400 from this Clock), duration_seconds (60..21600), "
                     "importance_bp (0..10000). Choose a coherent rolling portion of your own life; "
-                    "include useful concrete intended steps in each intention. Choose the number "
-                    "and rhythm yourself; gaps and changes of mind are allowed. Read existing plans "
-                    "before adding more. Routine is only habit background: it does not establish "
-                    "a real class, appointment, place availability or another person's participation. "
-                    "These are future intentions, never completed actions, outcomes or emotions.",
+                    "include useful concrete intended steps in each intention (everyday small open "
+                    "options—such as still weighing two ordinary choices before deciding on the spot—"
+                    "are also natural). Choose the number and rhythm yourself; gaps and changes of "
+                    "mind are allowed. Read existing plans before adding more. Routine is only habit "
+                    "background: it does not establish a real class, appointment, place availability "
+                    "or another person's participation. These are future intentions, never completed "
+                    "actions, outcomes or emotions.",
                     "reconsider_after_seconds": "reconsider only: integer 60..86400; no life_intents",
                     "no_op": "decision only; creates no activity or message",
                 }

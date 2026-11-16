@@ -51,12 +51,12 @@ _PRIMARY_LADDER_AXES = (
     "mutuality_bp",
     "respect_bp",
 )
-_STAGES = ("stranger", "acquaintance", "friend", "close_friend")
-# Stages nobody can reach by accumulating closeness.  Becoming something more
-# than close friends is not a higher score on the same ladder: it is a reading
-# only she can declare, in words she actually sends, so these stages are
-# reachable through an explicit commitment and never derived from thresholds.
-COMMITMENT_ONLY_RELATIONSHIP_STAGES = frozenset({"ambiguous", "lover"})
+_STAGES = ("stranger", "acquaintance", "friend", "close_friend", "ambiguous")
+# Only explicit confirmed partnership ("lover") stays commitment-only.
+# Natural affection and ambiguity ("close_friend" <-> "ambiguous") can emerge
+# and recede through slow-variable hysteresis without forcing a partner label,
+# while explicit we_are commitments remain valid across the transition graph.
+COMMITMENT_ONLY_RELATIONSHIP_STAGES = frozenset({"lover"})
 RELATIONSHIP_COMMITMENT_STAGE_TRANSITIONS = {
     "stranger": frozenset({"acquaintance", "friend"}),
     "acquaintance": frozenset({"friend"}),
@@ -69,22 +69,26 @@ _POLICY = {
     "policy_version": "relationship-policy.1",
     "delta_cap_bp": 500,
     "stage_order": _STAGES,
-    # close_friend enter 7000 / exit 6200 is mean-of-six.  That is the slow
-    # ladder, not the main road: she reaches this stage by declaring
-    # we_are=close_friend.  reliability and repair have the same write path
-    # as trust/closeness and do not require a prior commitment or rupture;
-    # if they stay at 0 it is because she has not written them, not because
-    # the ladder is unreachable.  Four-axis saturation is 6666 and must not
-    # be "fixed" by lowering this number.
-    # Ordinary ladder (stranger/acquaintance/friend) scores four primary axes.
-    # close_friend enter/exit still uses mean-of-six at 7000/6200; that stage is
-    # also reachable via we_are, which remains the main road.
-    "enter_bp": {"acquaintance": 500, "friend": 1_800, "close_friend": 7_000},
-    "exit_bp": {"acquaintance": 400, "friend": 1_500, "close_friend": 6_200},
+    # All natural ladder stages (through close_friend and ambiguous) score the
+    # four everyday primary axes (trust, closeness, mutuality, respect).
+    # reliability and repair stay tracked in variables without starving
+    # close_friend/ambiguous at 0, while lover remains commitment-only.
+    "enter_bp": {
+        "acquaintance": 500,
+        "friend": 1_800,
+        "close_friend": 4_500,
+        "ambiguous": 6_800,
+    },
+    "exit_bp": {
+        "acquaintance": 400,
+        "friend": 1_500,
+        "close_friend": 3_800,
+        "ambiguous": 5_800,
+    },
     "required_confirmations": 2,
     "minimum_dwell_seconds": 86_400,
     "stage_step_limit": 1,
-    "aggregation": "mean-four-primary-for-ordinary-ladder-mean-six-for-close-friend",
+    "aggregation": "mean-four-primary-for-ladder-up-to-ambiguous",
 }
 
 
@@ -134,6 +138,9 @@ RETIRED_RELATIONSHIP_POLICY_DIGESTS = frozenset(
         # Pre-2026-08-20: mean-of-six at 2000/4500/7000.  Ordinary ladder now
         # uses four primary axes at 500/1800; close_friend threshold unchanged.
         "2ec7c0874f219a2fa2c7800d3679c393705905130a9007b2833148cb1df9b8de",
+        # Pre-Phase-11D: close_friend still used mean-of-six 7000/6200 while
+        # ambiguous was commitment-only.  Epoch2 carries this digest on user:geoff.
+        "c0450cf80efc4964a726d64a0d2d4bb46cb3ad4f644e8a6e5a8a16becca6c9ed",
     }
 )
 
@@ -681,11 +688,10 @@ def _validate_adjustment_deltas(
 
 def _stage_ladder_score(
     variables: RelationshipVariablesProjection,
-    *,
-    use_six_axis: bool,
 ) -> int:
-    names = _VARIABLE_NAMES if use_six_axis else _PRIMARY_LADDER_AXES
-    return sum(getattr(variables, name) for name in names) // len(names)
+    return sum(getattr(variables, name) for name in _PRIMARY_LADDER_AXES) // len(
+        _PRIMARY_LADDER_AXES
+    )
 
 
 def _derive_stage(
@@ -701,22 +707,15 @@ def _derive_stage(
     if current not in _STAGES:
         raise ValueError("relationship stage requires an installed commitment protocol")
     index = _STAGES.index(current)
+    score = _stage_ladder_score(variables)
     candidate = None
     direction = None
     if index < len(_STAGES) - 1:
         next_stage = _STAGES[index + 1]
-        promote_score = _stage_ladder_score(
-            variables,
-            use_six_axis=next_stage == "close_friend",
-        )
-        if promote_score >= _POLICY["enter_bp"][next_stage]:
+        if score >= _POLICY["enter_bp"][next_stage]:
             candidate, direction = next_stage, "promote"
     if candidate is None and index > 0:
-        demote_score = _stage_ladder_score(
-            variables,
-            use_six_axis=current == "close_friend",
-        )
-        if demote_score < _POLICY["exit_bp"][current]:
+        if score < _POLICY["exit_bp"][current]:
             candidate, direction = _STAGES[index - 1], "demote"
     if candidate is None:
         return current, RelationshipHysteresisProjection()

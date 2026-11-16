@@ -14,6 +14,7 @@ from .present_prompt import (
     PRESENT_RECENT_DIALOGUE_ITEM_LIMIT,
 )
 from .ledger import LedgerPort
+from .projection_lookup import lookup_all, lookup_last
 from .qq_face_render_catalog import compile_inbound_surfaces
 from .schema_core import FrozenModel, PrivacyClass
 from .schemas import (
@@ -241,12 +242,16 @@ class RecentDialogueCompiler:
         user_limit = self._max_user if max_user_items is None else max_user_items
         if not self._max_user <= user_limit <= PRESENT_RECENT_DIALOGUE_ITEM_LIMIT:
             raise ValueError("recent dialogue candidate window is invalid")
-        refs = {item.event_id: item for item in projection.committed_world_event_refs}
-        observation_event_refs = {
-            (item.world_revision, item.payload_hash): item
-            for item in projection.committed_world_event_refs
-            if item.event_type == "ObservationRecorded"
-        }
+        committed_refs = projection.committed_world_event_refs
+        ref_memo: dict[str, CommittedWorldEventRef | None] = {}
+
+        def ref_by_id(event_id: str | None) -> CommittedWorldEventRef | None:
+            if event_id is None:
+                return None
+            if event_id not in ref_memo:
+                ref_memo[event_id] = lookup_last(committed_refs, "event_id", event_id)
+            return ref_memo[event_id]
+
         inbound: list[RecentDialogueItem] = []
         # Resolve only the bounded recent user slice.  Walking every message
         # ever observed and then proving each source defeats the purpose of a
@@ -262,8 +267,20 @@ class RecentDialogueCompiler:
             key=lambda item: (item.world_revision, item.observation_id),
         )[-user_limit :]
         for observation_ref in observation_candidates:
-            event_ref = observation_event_refs.get(
-                (observation_ref.world_revision, observation_ref.event_payload_hash)
+            event_ref = next(
+                (
+                    item
+                    for item in reversed(
+                        lookup_all(
+                            committed_refs,
+                            "world_revision",
+                            observation_ref.world_revision,
+                        )
+                    )
+                    if item.event_type == "ObservationRecorded"
+                    and item.payload_hash == observation_ref.event_payload_hash
+                ),
+                None,
             )
             if event_ref is None:
                 continue
@@ -380,9 +397,9 @@ class RecentDialogueCompiler:
             ) in accepted_expressions
             if acknowledged_event_ref is not None
             and acknowledged_event_ref in candidate_observation_event_refs
-            and acknowledged_event_ref in refs
-            and refs[acknowledged_event_ref].event_type == "ObservationRecorded"
-            and acceptance_event_ref in refs
+            and (ack_ref := ref_by_id(acknowledged_event_ref)) is not None
+            and ack_ref.event_type == "ObservationRecorded"
+            and ref_by_id(acceptance_event_ref) is not None
             and plan_id in plans
             and any(
                 isinstance(beat.get("action_id"), str)
@@ -399,7 +416,9 @@ class RecentDialogueCompiler:
         accepted_expressions = sorted(
             accepted_expressions,
             key=lambda item: (
-                refs.get(item[2]).world_revision if refs.get(item[2]) is not None else 0,
+                acc_ref.world_revision
+                if (acc_ref := ref_by_id(item[2])) is not None
+                else 0,
                 item[1],
             ),
             reverse=True,
@@ -432,9 +451,7 @@ class RecentDialogueCompiler:
             world_revision=projection.world_revision,deliberation_revision=projection.deliberation_revision,
             ledger_sequence=projection.ledger_sequence)) if callable(selected_reader) else None)
         selected_by_ref={event.event_id:event for event in selected} if selected is not None else None
-        for ref in projection.committed_world_event_refs:
-            if ref.event_type != "ExecutionReceiptRecorded":
-                continue
+        for ref in lookup_all(committed_refs, "event_type", "ExecutionReceiptRecorded"):
             if selected_by_ref is not None:
                 event=selected_by_ref.get(ref.event_id)
                 if event is None:
@@ -477,7 +494,7 @@ class RecentDialogueCompiler:
             acknowledged_event_ref,
             beats,
         ) in accepted_expressions:
-            acceptance = refs.get(acceptance_event_ref)
+            acceptance = ref_by_id(acceptance_event_ref)
             plan = plans.get(plan_id)
             if acceptance is None or plan is None:
                 continue
@@ -522,10 +539,11 @@ class RecentDialogueCompiler:
                         else None
                     )
                     plan_completed_valid = (
-                        terminal is not None and terminal.event_ref in refs
+                        terminal is not None and ref_by_id(terminal.event_ref) is not None
                     )
                     beat_settled_valid = (
-                        beat_settled is not None and beat_settled.event_ref in refs
+                        beat_settled is not None
+                        and ref_by_id(beat_settled.event_ref) is not None
                     )
                     if not (plan_completed_valid or beat_settled_valid):
                         continue
@@ -537,10 +555,9 @@ class RecentDialogueCompiler:
                     and payload_ref.acceptance_id == acceptance_id
                     and payload_ref.payload_hash == payload_hash
                     and (beat["text"] is None or payload_ref.text == beat["text"])
-                    and payload_ref.event_ref in refs
+                    and (payload_event_ref := ref_by_id(payload_ref.event_ref)) is not None
                 ):
                     text = payload_ref.text
-                    payload_event_ref = refs[payload_ref.event_ref]
                 else:
                     descriptor = descriptors.get(payload_id)
                     record = (
@@ -556,11 +573,10 @@ class RecentDialogueCompiler:
                         or record.payload_hash != payload_hash
                         or record.content_type != "text/plain"
                         or record.payload_kind != "referenced"
-                        or descriptor.event_ref not in refs
+                        or (payload_event_ref := ref_by_id(descriptor.event_ref)) is None
                     ):
                         continue
                     text = record.encoded_payload
-                    payload_event_ref = refs[descriptor.event_ref]
                     sidecar_ref, sidecar_hash = record.payload_ref, record.payload_hash
                 companion.append(
                     RecentDialogueItem(
@@ -596,9 +612,8 @@ class RecentDialogueCompiler:
                         ),
                         acknowledges_observation_event_refs=(
                             (acknowledged_event_ref,)
-                            if acknowledged_event_ref in refs
-                            and refs[acknowledged_event_ref].event_type
-                            == "ObservationRecorded"
+                            if (ack_ref := ref_by_id(acknowledged_event_ref)) is not None
+                            and ack_ref.event_type == "ObservationRecorded"
                             else ()
                         ),
                         sidecar_ref=sidecar_ref,

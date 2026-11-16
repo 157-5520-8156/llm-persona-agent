@@ -1038,3 +1038,35 @@ async def test_life_clock_peek_preserves_ready_work_and_future_boundaries(
     assert await WorldV2TurnApplication.life_ecology_next_due(application) == now + timedelta(
         seconds=expected
     )
+
+
+@pytest.mark.parametrize("result_kind", ["reply_only", "full_turn"])
+def test_chat_carrier_and_derive_accept_known_seed_location_ref(result_kind):
+    from companion_daemon.world_v2.chat_life_intent_contract import LifeIntentDraft
+
+    intent_with_loc = {**INTENT, "location_ref": "location:ecnu-dorm-room"}
+    validated = LifeIntentDraft.model_validate(intent_with_loc)
+    assert validated.location_ref == "location:ecnu-dorm-room"
+    contract = InboundToolContracts().compact_gate_for(
+        capabilities=QQ_NAPCAT_EXPRESSION_CAPABILITIES,
+        recall_allowed=False,
+    )
+    decoded = contract.decode(
+        json.dumps(
+            {
+                "result_kind": result_kind,
+                "payload_json": json.dumps(
+                    {
+                        "messages": ["回宿舍先洗漱一下。"],
+                        "meaning_of_this": "今晚早点休息。",
+                        "my_state": "有点累了。",
+                        "world_claims": [],
+                        "life_intent": intent_with_loc,
+                    }
+                ),
+            }
+        )
+    )
+    if result_kind == "full_turn":
+        decoded = json.loads(decoded["full_turn_json"])
+    assert decoded["appraisal_draft"]["life_intent"]["location_ref"] == "location:ecnu-dorm-room"

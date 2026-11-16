@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from .world_consequence_contract import WORLD_CONSEQUENCE_CONTRACTS
-from .projection_lookup import append_indexed, lookup_last
+from .projection_lookup import append_indexed, lookup_all, lookup_first, lookup_last
 
 from .character_prehistory import PrehistoryArchiveProjection, PrehistoryRecordProjection, validate_prehistory_state
 from .character_prehistory_reducers import (
@@ -13,6 +13,7 @@ from pydantic import Field
 from .chat_life_intent_contract import ChatLifeIntentFailure
 from .chat_life_plan_consideration_contract import ChatLifePlanConsideration
 
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -20,6 +21,9 @@ from enum import StrEnum
 from functools import partial
 import hashlib
 import json
+import threading
+from threading import RLock
+from types import MappingProxyType
 from typing import Any
 import unicodedata
 
@@ -177,7 +181,7 @@ from .image_evidence_contract import (
 from .visual_fact import VisualFactRecordedPayload
 from .private_image_evidence_contract import RecipientScopedImageEvidenceDeclaredPayload
 from .declared_display_contract import (
-    DECLARED_DISPLAY_SOURCE_EVENT_TYPE,
+    DECLARED_DISPLAY_SOURCE_EVENT_TYPES,
     DeclaredDisplayRecordedPayload,
     DeclaredDisplayWithdrawnPayload,
 )
@@ -247,6 +251,7 @@ from .fact_memory_draft import FactMemoryRetentionDraft
 from .interaction_fact_decision import (
     FACT_MEMBER_WITHDRAWAL_ADAPTER_VERSION,
     FACT_MEMBER_WITHDRAWAL_POLICY_REFS,
+    is_allowed_observed_fact_subject,
     require_fact_member_withdrawal_decision,
     interaction_fact_source_context,
     canonical_interaction_fact_decision_json,
@@ -474,6 +479,7 @@ from .proposal_audit_schemas import (
     ProposalRecordedV2Payload,
     RecordedModelResultAudit,
     canonical_json,
+    decode_recorded_model_result_audit,
     physical_provider_terminal_matches,
     sha256,
     validate_recorded_attempt_lineage,
@@ -3188,6 +3194,331 @@ def _authorization_changed(state: ReducerState, event: WorldEvent) -> ReducerSta
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _PhysicalBindingSummary:
+    physical_by_call_id: MappingProxyType[str, RecordedModelResultAudit]
+    embedded_by_terminal_call_id: MappingProxyType[
+        str, tuple[tuple[ModelResultAuditProjection, RecordedModelResultAudit, Any], ...]
+    ]
+    embedded_by_attempt_id: MappingProxyType[
+        str, tuple[tuple[ModelResultAuditProjection, RecordedModelResultAudit, Any], ...]
+    ]
+    match_counts: MappingProxyType[str, int]
+    independent_call_ids: frozenset[str]
+    reserved_semantic_ids: frozenset[str]
+
+
+_EMPTY_PHYSICAL_BINDING_SUMMARY = _PhysicalBindingSummary(
+    physical_by_call_id=MappingProxyType({}),
+    embedded_by_terminal_call_id=MappingProxyType({}),
+    embedded_by_attempt_id=MappingProxyType({}),
+    match_counts=MappingProxyType({}),
+    independent_call_ids=frozenset(),
+    reserved_semantic_ids=frozenset(),
+)
+_PHYSICAL_BINDING_CACHE: OrderedDict[
+    int, tuple[tuple[ModelResultAuditProjection, ...], _PhysicalBindingSummary]
+] = OrderedDict()
+_PHYSICAL_BINDING_LOCK = RLock()
+_PHYSICAL_BINDING_CACHE_MAX = 8
+
+
+def _advance_physical_binding_summary(
+    summary: _PhysicalBindingSummary,
+    new_rows: tuple[ModelResultAuditProjection, ...],
+) -> _PhysicalBindingSummary:
+    if not any(row.has_physical_provider_binding for row in new_rows):
+        return summary
+    physical_by_call_id = dict(summary.physical_by_call_id)
+    embedded_by_terminal = {
+        k: list(v) for k, v in summary.embedded_by_terminal_call_id.items()
+    }
+    embedded_by_attempt = {
+        k: list(v) for k, v in summary.embedded_by_attempt_id.items()
+    }
+    match_counts = dict(summary.match_counts)
+    independent_call_ids = set(summary.independent_call_ids)
+    for projection in new_rows:
+        if not projection.has_physical_provider_binding:
+            continue
+        audit = decode_recorded_model_result_audit(projection)
+        if audit.route.router_version == "physical-provider-audit.1":
+            cid = audit.model_call_id
+            physical_by_call_id[cid] = audit
+            matches = sum(
+                physical_provider_terminal_matches(
+                    expected=terminal,
+                    recorded=audit,
+                    attempt_id=owner.attempt_id,
+                )
+                for _owner_proj, owner, terminal in embedded_by_terminal.get(cid, ())
+            )
+            match_counts[cid] = matches
+            if matches == 1:
+                independent_call_ids.add(cid)
+            else:
+                independent_call_ids.discard(cid)
+        for terminal in audit.physical_provider_audits:
+            entry = (projection, audit, terminal)
+            embedded_by_terminal.setdefault(terminal.model_call_id, []).append(entry)
+            embedded_by_attempt.setdefault(projection.attempt_id, []).append(entry)
+            physical = physical_by_call_id.get(terminal.model_call_id)
+            if physical is not None and physical_provider_terminal_matches(
+                expected=terminal,
+                recorded=physical,
+                attempt_id=audit.attempt_id,
+            ):
+                new_count = match_counts.get(terminal.model_call_id, 0) + 1
+                match_counts[terminal.model_call_id] = new_count
+                if new_count == 1:
+                    independent_call_ids.add(terminal.model_call_id)
+                else:
+                    independent_call_ids.discard(terminal.model_call_id)
+    reserved_semantic_ids = frozenset(
+        semantic_id
+        for cid in independent_call_ids
+        for semantic_id in physical_by_call_id[cid].semantic_model_call_ids
+    )
+    return _PhysicalBindingSummary(
+        physical_by_call_id=MappingProxyType(physical_by_call_id),
+        embedded_by_terminal_call_id=MappingProxyType(
+            {k: tuple(v) for k, v in embedded_by_terminal.items()}
+        ),
+        embedded_by_attempt_id=MappingProxyType(
+            {k: tuple(v) for k, v in embedded_by_attempt.items()}
+        ),
+        match_counts=MappingProxyType(match_counts),
+        independent_call_ids=frozenset(independent_call_ids),
+        reserved_semantic_ids=reserved_semantic_ids,
+    )
+
+
+def _physical_binding_summary(
+    audits: tuple[ModelResultAuditProjection, ...],
+) -> _PhysicalBindingSummary:
+    if not audits:
+        return _EMPTY_PHYSICAL_BINDING_SUMMARY
+    cache_key = id(audits)
+    with _PHYSICAL_BINDING_LOCK:
+        cached = _PHYSICAL_BINDING_CACHE.get(cache_key)
+        if cached is not None and cached[0] is audits:
+            _PHYSICAL_BINDING_CACHE.move_to_end(cache_key)
+            return cached[1]
+        candidates = tuple(reversed(_PHYSICAL_BINDING_CACHE.values()))
+    base_summary = _EMPTY_PHYSICAL_BINDING_SUMMARY
+    base_len = 0
+    for cand_audits, cand_summary in candidates:
+        cand_len = len(cand_audits)
+        if cand_len <= len(audits) and audits[:cand_len] == cand_audits:
+            base_summary = cand_summary
+            base_len = cand_len
+            break
+    summary = _advance_physical_binding_summary(base_summary, audits[base_len:])
+    with _PHYSICAL_BINDING_LOCK:
+        _PHYSICAL_BINDING_CACHE[cache_key] = (audits, summary)
+        _PHYSICAL_BINDING_CACHE.move_to_end(cache_key)
+        while len(_PHYSICAL_BINDING_CACHE) > _PHYSICAL_BINDING_CACHE_MAX:
+            _PHYSICAL_BINDING_CACHE.popitem(last=False)
+    return summary
+
+
+_REDUCER_TLS_CACHE_MAX = 8
+_REDUCER_INDEX_TLS = threading.local()
+_ACCEPTANCE_DECISION_INDEX_ATTRS = ("proposal_id", "acceptance_id")
+_PROPOSAL_REVISION_INDEX_ATTRS = ("proposal_id", "proposal_event_ref")
+
+
+def _tls_ordered_cache(name: str) -> OrderedDict:
+    cache = getattr(_REDUCER_INDEX_TLS, name, None)
+    if cache is None:
+        cache = OrderedDict()
+        setattr(_REDUCER_INDEX_TLS, name, cache)
+    return cache
+
+
+def _cache_put(cache: OrderedDict, key: int, value: object) -> None:
+    cache[key] = value
+    cache.move_to_end(key)
+    while len(cache) > _REDUCER_TLS_CACHE_MAX:
+        cache.popitem(last=False)
+
+
+def _trigger_index_entry(
+    rows: tuple[TriggerProcess, ...],
+) -> tuple[dict[str, int], dict[tuple[str, str], dict[str, TriggerProcess]]]:
+    cache = _tls_ordered_cache("trigger_pos")
+    key = id(rows)
+    cached = cache.get(key)
+    if cached is not None and cached[0] is rows:
+        cache.move_to_end(key)
+        return cached[1], cached[2]
+    pos_map: dict[str, int] = {}
+    claimed_by_kind_source: dict[tuple[str, str], dict[str, TriggerProcess]] = {}
+    for index, process in enumerate(rows):
+        pos_map.setdefault(process.trigger_id, index)
+        if process.state == "claimed" and process.source_evidence_ref is not None:
+            claimed_by_kind_source.setdefault(
+                (process.process_kind, process.source_evidence_ref), {}
+            )[process.trigger_id] = process
+    _cache_put(cache, key, (rows, pos_map, claimed_by_kind_source))
+    return pos_map, claimed_by_kind_source
+
+
+def _find_claimed_trigger_processes(
+    rows: tuple[TriggerProcess, ...],
+    process_kind: str,
+    source_evidence_ref: str,
+) -> tuple[TriggerProcess, ...]:
+    if not rows:
+        return ()
+    _, claimed = _trigger_index_entry(rows)
+    bucket = claimed.get((process_kind, source_evidence_ref))
+    return tuple(bucket.values()) if bucket else ()
+
+
+def _find_trigger_process_index(
+    rows: tuple[TriggerProcess, ...],
+    trigger_id: str,
+) -> int | None:
+    if not rows:
+        return None
+    pos_map, _ = _trigger_index_entry(rows)
+    return pos_map.get(trigger_id)
+
+
+def _find_trigger_process(
+    rows: tuple[TriggerProcess, ...],
+    trigger_id: str,
+) -> TriggerProcess | None:
+    index = _find_trigger_process_index(rows, trigger_id)
+    return None if index is None else rows[index]
+
+
+def _append_trigger_process(
+    rows: tuple[TriggerProcess, ...],
+    process: TriggerProcess,
+) -> tuple[TriggerProcess, ...]:
+    cache = _tls_ordered_cache("trigger_pos")
+    cached = cache.pop(id(rows), None)
+    updated = (*rows, process)
+    if cached is not None and cached[0] is rows:
+        pos_map, claimed = cached[1], cached[2]
+        pos_map.setdefault(process.trigger_id, len(rows))
+        if process.state == "claimed" and process.source_evidence_ref is not None:
+            claimed.setdefault((process.process_kind, process.source_evidence_ref), {})[
+                process.trigger_id
+            ] = process
+        _cache_put(cache, id(updated), (updated, pos_map, claimed))
+    return updated
+
+
+def _replace_trigger_process(
+    rows: tuple[TriggerProcess, ...],
+    index: int,
+    replacement: TriggerProcess,
+) -> tuple[TriggerProcess, ...]:
+    cache = _tls_ordered_cache("trigger_pos")
+    cached = cache.pop(id(rows), None)
+    updated = (*rows[:index], replacement, *rows[index + 1 :])
+    if cached is not None and cached[0] is rows and len(cached[1]) == len(rows):
+        pos_map, claimed = cached[1], cached[2]
+        old_proc = rows[index]
+        old_id = old_proc.trigger_id
+        if old_id != replacement.trigger_id:
+            pos_map.pop(old_id, None)
+            pos_map[replacement.trigger_id] = index
+        if old_proc.state == "claimed" and old_proc.source_evidence_ref is not None:
+            bucket = claimed.get((old_proc.process_kind, old_proc.source_evidence_ref))
+            if bucket is not None:
+                bucket.pop(old_id, None)
+                if not bucket:
+                    claimed.pop((old_proc.process_kind, old_proc.source_evidence_ref), None)
+        if replacement.state == "claimed" and replacement.source_evidence_ref is not None:
+            claimed.setdefault(
+                (replacement.process_kind, replacement.source_evidence_ref), {}
+            )[replacement.trigger_id] = replacement
+        _cache_put(cache, id(updated), (updated, pos_map, claimed))
+    return updated
+
+
+def _remove_trigger_process(
+    rows: tuple[TriggerProcess, ...],
+    index: int,
+) -> tuple[TriggerProcess, ...]:
+    cache = _tls_ordered_cache("trigger_pos")
+    cached = cache.pop(id(rows), None)
+    updated = (*rows[:index], *rows[index + 1 :])
+    if cached is not None and cached[0] is rows and len(cached[1]) == len(rows):
+        pos_map, claimed = cached[1], cached[2]
+        old_proc = rows[index]
+        pos_map.pop(old_proc.trigger_id, None)
+        for shift_index in range(index, len(updated)):
+            pos_map[updated[shift_index].trigger_id] = shift_index
+        if old_proc.state == "claimed" and old_proc.source_evidence_ref is not None:
+            bucket = claimed.get((old_proc.process_kind, old_proc.source_evidence_ref))
+            if bucket is not None:
+                bucket.pop(old_proc.trigger_id, None)
+                if not bucket:
+                    claimed.pop((old_proc.process_kind, old_proc.source_evidence_ref), None)
+        _cache_put(cache, id(updated), (updated, pos_map, claimed))
+    return updated
+
+
+def _has_str_item(rows: tuple[str, ...], value: str) -> bool:
+    if not rows:
+        return False
+    cache = _tls_ordered_cache("str_set")
+    key = id(rows)
+    cached = cache.get(key)
+    if cached is not None and cached[0] is rows:
+        cache.move_to_end(key)
+        return value in cached[1]
+    seen = set(rows)
+    _cache_put(cache, key, (rows, seen))
+    return value in seen
+
+
+def _append_str_item(rows: tuple[str, ...], value: str) -> tuple[str, ...]:
+    cache = _tls_ordered_cache("str_set")
+    cached = cache.pop(id(rows), None)
+    updated = (*rows, value)
+    if cached is not None and cached[0] is rows:
+        seen = cached[1]
+        seen.add(value)
+        _cache_put(cache, id(updated), (updated, seen))
+    return updated
+
+
+def _append_acceptance_decisions(
+    rows: tuple[AcceptanceDecisionRef, ...],
+    *items: AcceptanceDecisionRef,
+) -> tuple[AcceptanceDecisionRef, ...]:
+    updated = rows
+    for item in items:
+        updated = append_indexed(updated, item, _ACCEPTANCE_DECISION_INDEX_ATTRS)
+    return updated
+
+
+def _append_proposal_revision(
+    rows: tuple[ProposalRevisionRef, ...],
+    item: ProposalRevisionRef | None,
+) -> tuple[ProposalRevisionRef, ...]:
+    if item is None:
+        return rows
+    return append_indexed(rows, item, _PROPOSAL_REVISION_INDEX_ATTRS)
+
+
+def _lookup_committed_event(
+    rows: tuple[CommittedWorldEventRef, ...],
+    event_id: str,
+    event_type: str | None = None,
+) -> CommittedWorldEventRef | None:
+    row = lookup_first(rows, "event_id", event_id, build_immediately=True)
+    if row is not None and event_type is not None and row.event_type != event_type:
+        return None
+    return row
+
+
 def _model_result_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = ModelResultRecordedPayload.model_validate(event.payload())
     recorded = RecordedModelResultAudit.model_validate_json(payload.audit_json)
@@ -3196,51 +3527,30 @@ def _model_result_recorded(state: ReducerState, event: WorldEvent) -> ReducerSta
         raise ValueError("required visible review capability cannot downgrade its model audit")
     if payload.evaluated_world_revision > len(state.committed_world_event_refs):
         raise ValueError("model result cannot evaluate a future world revision")
-    if any(
-        value.model_result_ref == payload.model_result_ref
-        or value.model_call_id == payload.model_call_id
-        for value in state.model_result_audits
+    if (
+        lookup_first(
+            state.model_result_audits,
+            "model_result_ref",
+            payload.model_result_ref,
+            build_immediately=True,
+        )
+        is not None
+        or lookup_first(
+            state.model_result_audits,
+            "model_call_id",
+            payload.model_call_id,
+            build_immediately=True,
+        )
+        is not None
     ):
         raise ValueError("model result identity is already registered")
-    # Previous immutable projections were validated on acceptance. This
-    # invariant concerns only stream relatives and physical-terminal owners;
-    # revalidating every unrelated historical provider payload makes appending
-    # N results quadratic in the size of the whole conversation.
-    existing_audits = []
-    for value in state.model_result_audits:
-        if (
-            value.parent_model_call_id == recorded.model_call_id
-            or value.model_call_id == recorded.parent_model_call_id
-            or value.has_physical_provider_binding
-        ):
-            existing_audits.append((value, RecordedModelResultAudit.model_validate_json(value.audit_json)))
-    existing_audits = tuple(existing_audits)
-    existing_stream = tuple(
-        audit
-        for projection, audit in existing_audits
-        if projection.parent_model_call_id == recorded.model_call_id
-        or projection.model_call_id == recorded.parent_model_call_id
-    )
-    independent_physical_parents = tuple(
-        physical
-        for _physical_projection, physical in existing_audits
-        if physical.route.router_version == "physical-provider-audit.1"
-        and sum(
-            physical_provider_terminal_matches(
-                expected=terminal,
-                recorded=physical,
-                attempt_id=owner.attempt_id,
-            )
-            for _owner_projection, owner in existing_audits
-            for terminal in owner.physical_provider_audits
-            if terminal.model_call_id == physical.model_call_id
-        )
-        == 1
-    )
-    if recorded.route.router_version != "physical-provider-audit.1" and any(
-        recorded.parent_model_call_id == physical.model_call_id
-        or recorded.model_call_id in physical.semantic_model_call_ids
-        for physical in independent_physical_parents
+    # Previous immutable projections were validated on acceptance. Check only
+    # indexed stream relatives and incrementally summarized physical terminals so
+    # appending N results remains O(1) amortized in conversation history length.
+    physical_summary = _physical_binding_summary(state.model_result_audits)
+    if recorded.route.router_version != "physical-provider-audit.1" and (
+        recorded.parent_model_call_id in physical_summary.independent_call_ids
+        or recorded.model_call_id in physical_summary.reserved_semantic_ids
     ):
         raise ValueError(
             "independent failed-main physical terminal reserved semantic identity "
@@ -3248,9 +3558,12 @@ def _model_result_recorded(state: ReducerState, event: WorldEvent) -> ReducerSta
         )
     if recorded.route.router_version == "physical-provider-audit.1":
         semantic_children = tuple(
-            child
-            for child in existing_stream
-            if child.parent_model_call_id == recorded.model_call_id
+            decode_recorded_model_result_audit(item)
+            for item in lookup_all(
+                state.model_result_audits,
+                "parent_model_call_id",
+                recorded.model_call_id,
+            )
         )
         bound_stream_terminal = bool(semantic_children) and (
             {child.model_call_id for child in semantic_children}.issubset(
@@ -3263,16 +3576,12 @@ def _model_result_recorded(state: ReducerState, event: WorldEvent) -> ReducerSta
             and len({child.semantic_stream_part for child in semantic_children})
             == len(semantic_children)
         )
-        embedded_physical = tuple(
-            (projection, audit, terminal)
-            for projection, audit in existing_audits
-            for terminal in audit.physical_provider_audits
-        )
         matching_embedded_physical = tuple(
             (projection, audit, terminal)
-            for projection, audit, terminal in embedded_physical
-            if projection.attempt_id == payload.attempt_id
-            and physical_provider_terminal_matches(
+            for projection, audit, terminal in physical_summary.embedded_by_attempt_id.get(
+                payload.attempt_id, ()
+            )
+            if physical_provider_terminal_matches(
                 expected=terminal,
                 recorded=recorded,
                 attempt_id=audit.attempt_id,
@@ -3282,10 +3591,15 @@ def _model_result_recorded(state: ReducerState, event: WorldEvent) -> ReducerSta
             not semantic_children
             and len(matching_embedded_physical) == 1
         )
-        if independent_failed_main_terminal and not set(
-            recorded.semantic_model_call_ids
-        ).isdisjoint(
-            projection.model_call_id for projection in state.model_result_audits
+        if independent_failed_main_terminal and any(
+            lookup_first(
+                state.model_result_audits,
+                "model_call_id",
+                call_id,
+                build_immediately=True,
+            )
+            is not None
+            for call_id in recorded.semantic_model_call_ids
         ):
             raise ValueError(
                 "independent physical provider semantic identities overlap "
@@ -3297,30 +3611,45 @@ def _model_result_recorded(state: ReducerState, event: WorldEvent) -> ReducerSta
         ):
             raise ValueError("physical provider terminal changed stream lineage")
     elif recorded.semantic_stream_part is not None:
+        stream_siblings = lookup_all(
+            state.model_result_audits,
+            "parent_model_call_id",
+            recorded.parent_model_call_id,
+        )
         if any(
-            sibling.parent_model_call_id == recorded.parent_model_call_id
-            and sibling.semantic_stream_part == recorded.semantic_stream_part
-            for sibling in existing_stream
+            decode_recorded_model_result_audit(sibling).semantic_stream_part
+            == recorded.semantic_stream_part
+            for sibling in stream_siblings
         ):
             raise ValueError("stream semantic part is already registered")
-        physical_parent = next(
-            (
-                parent
-                for parent in existing_stream
-                if parent.model_call_id == recorded.parent_model_call_id
-                and parent.route.router_version == "physical-provider-audit.1"
-            ),
-            None,
+        stream_parent = (
+            lookup_first(
+                state.model_result_audits,
+                "model_call_id",
+                recorded.parent_model_call_id,
+                build_immediately=True,
+            )
+            if recorded.parent_model_call_id is not None
+            else None
         )
-        if physical_parent is not None and (
-            recorded.model_call_id not in physical_parent.semantic_model_call_ids
-            or recorded.request_hash != physical_parent.request_hash
+        physical_parent = (
+            decode_recorded_model_result_audit(stream_parent)
+            if stream_parent is not None
+            else None
+        )
+        if (
+            physical_parent is not None
+            and physical_parent.route.router_version == "physical-provider-audit.1"
+            and (
+                recorded.model_call_id not in physical_parent.semantic_model_call_ids
+                or recorded.request_hash != physical_parent.request_hash
+            )
         ):
             raise ValueError("stream semantic result changed its physical lineage")
-    prior = tuple(
-        value
-        for value in state.model_result_audits
-        if value.deliberation_result_id == payload.deliberation_result_id
+    prior = lookup_all(
+        state.model_result_audits,
+        "deliberation_result_id",
+        payload.deliberation_result_id,
     )
     if len(prior) != payload.attempt_index:
         raise ValueError("model attempt audit is not contiguous")
@@ -3335,9 +3664,9 @@ def _model_result_recorded(state: ReducerState, event: WorldEvent) -> ReducerSta
     ):
         raise ValueError("model attempt audit lineage changed")
     if payload.attempt_index == payload.attempt_count - 1:
-        audits = tuple(
-            RecordedModelResultAudit.model_validate_json(value.audit_json)
-            for value in (*prior, payload)
+        audits = (
+            *(decode_recorded_model_result_audit(value) for value in prior),
+            recorded,
         )
         validate_recorded_attempt_lineage(
             audits,
@@ -3351,7 +3680,20 @@ def _model_result_recorded(state: ReducerState, event: WorldEvent) -> ReducerSta
         event_payload_hash=event.payload_hash,
     )
     return state.model_copy(
-        update={"model_result_audits": (*state.model_result_audits, projection)}
+        update={
+            "model_result_audits": append_indexed(
+                state.model_result_audits,
+                projection,
+                (
+                    "model_result_ref",
+                    "model_call_id",
+                    "parent_model_call_id",
+                    "attempt_id",
+                    "deliberation_result_id",
+                    "event_ref",
+                ),
+            )
+        }
     )
 
 
@@ -3360,24 +3702,22 @@ def _life_development_recall_result_recorded(
     event: WorldEvent,
 ) -> ReducerState:
     payload = LifeDevelopmentRecallResultRecordedPayload.model_validate_json(event.payload_json)
-    request_projection = next(
-        (
-            item
-            for item in state.model_result_audits
-            if item.event_ref == payload.request_model_result_event_ref
-        ),
-        None,
+    request_projection = lookup_first(
+        state.model_result_audits,
+        "event_ref",
+        payload.request_model_result_event_ref,
+        build_immediately=True,
     )
     request_audit = (
-        RecordedModelResultAudit.model_validate_json(request_projection.audit_json)
+        decode_recorded_model_result_audit(request_projection)
         if request_projection is not None
         else None
     )
     decision_context = request_audit.decision_context if request_audit is not None else None
-    request_proposals = tuple(
-        item
-        for item in state.proposal_audits
-        if item.deliberation_result_id == payload.request_deliberation_result_id
+    request_proposals = lookup_all(
+        state.proposal_audits,
+        "deliberation_result_id",
+        payload.request_deliberation_result_id,
     )
     request_proposal = request_proposals[0] if len(request_proposals) == 1 else None
     request_envelope: MinimalProposal | None = None
@@ -3479,13 +3819,11 @@ def _advisory_acceptance_rejected(state: ReducerState, event: WorldEvent) -> Red
     ):
         raise ValueError("advisory acceptance rejection audit is invalid")
     if payload["advisory_kind"] == AUDITED_CHANGE_TERMINAL_ADVISORY_KIND:
-        audit = next(
-            (
-                item
-                for item in state.proposal_audits
-                if item.event_ref == payload["source_event_ref"]
-            ),
-            None,
+        audit = lookup_first(
+            state.proposal_audits,
+            "event_ref",
+            payload["source_event_ref"],
+            build_immediately=True,
         )
         if audit is None:
             raise ValueError("audited change terminal source audit is missing")
@@ -3640,13 +3978,11 @@ def _validate_life_development_character_interior_binding(
         or not isinstance(binding.get("inner_decision_content_ref"), str)
     ):
         raise ValueError("life-development InnerDecision changed its lineage")
-    model_result = next(
-        (
-            item
-            for item in state.model_result_audits
-            if item.event_ref == binding.get("model_result_event_ref")
-        ),
-        None,
+    model_result = lookup_first(
+        state.model_result_audits,
+        "event_ref",
+        binding.get("model_result_event_ref"),
+        build_immediately=True,
     )
     if model_result is None or (
         model_result.event_payload_hash != binding.get("model_result_event_hash")
@@ -3656,8 +3992,14 @@ def _validate_life_development_character_interior_binding(
         or model_result.evaluated_world_revision != proposal.get("evaluated_world_revision")
     ):
         raise ValueError("life-development CharacterInterior ModelResult is not exact")
-    audit = RecordedModelResultAudit.model_validate_json(model_result.audit_json)
+    audit = decode_recorded_model_result_audit(model_result)
     context = audit.decision_context
+    audit_proposal_ref = binding.get("audit_proposal_event_ref")
+    audit_proposal_candidates = (
+        lookup_all(state.proposal_audits, "event_ref", audit_proposal_ref)
+        if isinstance(audit_proposal_ref, str)
+        else ()
+    )
     if (
         audit.route.reason_code != "life_development.character_interior"
         or audit.route.router_version != "character-interior-router.1"
@@ -3670,9 +4012,9 @@ def _validate_life_development_character_interior_binding(
         or context is None
         or context.decision_subject_hash != (
             binding.get("inner_decision_hash") if audit.character_interior_lineage is not None and any(
-                item.event_ref==binding.get("audit_proposal_event_ref") and
-                json.loads(item.proposal_json).get("schema_registry_version")=="world-v2-proposals.9"
-                for item in state.proposal_audits) else binding.get("decision_subject_hash"))
+                json.loads(item.proposal_json).get("schema_registry_version") == "world-v2-proposals.9"
+                for item in audit_proposal_candidates
+            ) else binding.get("decision_subject_hash"))
         or decision.cursor
         != ProjectionCursor(
             world_revision=context.world_revision,
@@ -3681,14 +4023,7 @@ def _validate_life_development_character_interior_binding(
         )
     ):
         raise ValueError("life-development CharacterInterior audit changed lineage")
-    audit_proposal = next(
-        (
-            item
-            for item in state.proposal_audits
-            if item.event_ref == binding.get("audit_proposal_event_ref")
-        ),
-        None,
-    )
+    audit_proposal = audit_proposal_candidates[0] if audit_proposal_candidates else None
     if audit_proposal is None or (
         audit_proposal.event_payload_hash != binding.get("audit_proposal_event_hash")
         or audit_proposal.deliberation_result_id != binding.get("deliberation_result_id")
@@ -3754,13 +4089,16 @@ def _validate_one_life_development_deliberation(
             required.add("event_detail_program_hash")
     if set(binding) != required or binding.get("role") != expected_role:
         raise ValueError(f"life-development {expected_role} deliberation shape is invalid")
-    audit_proposal = next(
-        (
-            item
-            for item in state.proposal_audits
-            if item.event_ref == binding.get("audit_proposal_event_ref")
-        ),
-        None,
+    audit_proposal_ref = binding.get("audit_proposal_event_ref")
+    audit_proposal = (
+        lookup_first(
+            state.proposal_audits,
+            "event_ref",
+            audit_proposal_ref,
+            build_immediately=True,
+        )
+        if isinstance(audit_proposal_ref, str)
+        else None
     )
     if audit_proposal is None or (
         audit_proposal.event_payload_hash != binding.get("audit_proposal_event_hash")
@@ -3855,9 +4193,11 @@ def _validate_one_life_development_deliberation(
         raise ValueError(f"life-development {expected_role} attempt lineage is incomplete")
     attempts = []
     for event_ref, event_hash in zip(event_refs, event_hashes, strict=True):
-        attempt = next(
-            (item for item in state.model_result_audits if item.event_ref == event_ref),
-            None,
+        attempt = lookup_first(
+            state.model_result_audits,
+            "event_ref",
+            event_ref,
+            build_immediately=True,
         )
         if attempt is None or (
             attempt.event_payload_hash != event_hash
@@ -3868,7 +4208,7 @@ def _validate_one_life_development_deliberation(
         attempts.append(attempt)
     attempts.sort(key=lambda item: item.attempt_index)
     recorded = tuple(
-        RecordedModelResultAudit.model_validate_json(item.audit_json) for item in attempts
+        decode_recorded_model_result_audit(item) for item in attempts
     )
     if (
         [item.attempt_index for item in attempts] != list(range(len(attempts)))
@@ -3949,15 +4289,13 @@ def _proposal_recorded(
     raw = event.payload()
     if raw.get("audit_contract") == "proposal-envelope-audit.1":
         payload = ProposalRecordedV2Payload.model_validate(raw)
-        if payload.proposal_id in state.proposal_ids:
+        if _has_str_item(state.proposal_ids, payload.proposal_id):
             raise ValueError("proposal identity is already registered")
-        matching = next(
-            (
-                value
-                for value in state.model_result_audits
-                if value.model_result_ref == payload.model_result_ref
-            ),
-            None,
+        matching = lookup_first(
+            state.model_result_audits,
+            "model_result_ref",
+            payload.model_result_ref,
+            build_immediately=True,
         )
         if matching is None or (
             matching.model_call_id != payload.model_call_id
@@ -3979,15 +4317,19 @@ def _proposal_recorded(
         )
         updated = state.model_copy(
             update={
-                "proposal_ids": (*state.proposal_ids, payload.proposal_id),
-                "proposal_revisions": (
-                    *state.proposal_revisions,
+                "proposal_ids": _append_str_item(state.proposal_ids, payload.proposal_id),
+                "proposal_revisions": _append_proposal_revision(
+                    state.proposal_revisions,
                     ProposalRevisionRef(
                         proposal_id=payload.proposal_id,
                         evaluated_world_revision=payload.evaluated_world_revision,
                     ),
                 ),
-                "proposal_audits": (*state.proposal_audits, projection),
+                "proposal_audits": append_indexed(
+                    state.proposal_audits,
+                    projection,
+                    ("proposal_id", "event_ref", "deliberation_result_id"),
+                ),
             }
         )
         if any(version in payload.proposal_json for version in ('world-v2-proposals.8', 'world-v2-proposals.9')):
@@ -3997,7 +4339,7 @@ def _proposal_recorded(
     proposal_id = raw.get("proposal_id")
     if not isinstance(proposal_id, str) or not proposal_id:
         raise ValueError("ProposalRecorded requires proposal_id")
-    if proposal_id in state.proposal_ids:
+    if _has_str_item(state.proposal_ids, proposal_id):
         raise ValueError("proposal identity is already registered")
     if raw.get("proposal_kind") == "life_development":
         _validate_life_development_deliberation_binding(state, raw)
@@ -4056,14 +4398,9 @@ def _proposal_recorded(
             )
         return state.model_copy(
             update={
-                "proposal_ids": (*state.proposal_ids, proposal_id),
-                "proposal_revisions": (
-                    (
-                        *state.proposal_revisions,
-                        revision,
-                    )
-                    if revision is not None
-                    else state.proposal_revisions
+                "proposal_ids": _append_str_item(state.proposal_ids, proposal_id),
+                "proposal_revisions": _append_proposal_revision(
+                    state.proposal_revisions, revision
                 ),
             }
         )
@@ -4093,10 +4430,7 @@ def _proposal_recorded(
         or proposed_payload.policy_refs != proposal.policy_refs
     ):
         raise ValueError("persisted appraisal proposal body does not match its index")
-    trigger = next(
-        (item for item in state.trigger_processes if item.trigger_id == proposal.trigger_id),
-        None,
-    )
+    trigger = _find_trigger_process(state.trigger_processes, proposal.trigger_id)
     if (
         trigger is None
         or trigger.process_kind not in _APPRAISAL_SOURCE_PROCESS_KINDS
@@ -4120,9 +4454,9 @@ def _proposal_recorded(
                 *state.appraisal_proposal_ids,
                 proposal.proposal_id,
             ),
-            "proposal_ids": (*state.proposal_ids, proposal.proposal_id),
-            "proposal_revisions": (
-                *state.proposal_revisions,
+            "proposal_ids": _append_str_item(state.proposal_ids, proposal.proposal_id),
+            "proposal_revisions": _append_proposal_revision(
+                state.proposal_revisions,
                 ProposalRevisionRef(
                     proposal_id=proposal.proposal_id,
                     evaluated_world_revision=proposal.evaluated_world_revision,
@@ -4209,9 +4543,9 @@ def _relationship_proposal_recorded(
         update={
             "relationship_proposals": (*state.relationship_proposals, proposal),
             "relationship_proposal_ids": (*state.relationship_proposal_ids, proposal.proposal_id),
-            "proposal_ids": (*state.proposal_ids, proposal.proposal_id),
-            "proposal_revisions": (
-                *state.proposal_revisions,
+            "proposal_ids": _append_str_item(state.proposal_ids, proposal.proposal_id),
+            "proposal_revisions": _append_proposal_revision(
+                state.proposal_revisions,
                 ProposalRevisionRef(
                     proposal_id=proposal.proposal_id,
                     evaluated_world_revision=proposal.evaluated_world_revision,
@@ -4263,9 +4597,9 @@ def _thread_proposal_recorded(
         update={
             "thread_proposals": (*state.thread_proposals, proposal),
             "thread_proposal_ids": (*state.thread_proposal_ids, proposal.proposal_id),
-            "proposal_ids": (*state.proposal_ids, proposal.proposal_id),
-            "proposal_revisions": (
-                *state.proposal_revisions,
+            "proposal_ids": _append_str_item(state.proposal_ids, proposal.proposal_id),
+            "proposal_revisions": _append_proposal_revision(
+                state.proposal_revisions,
                 ProposalRevisionRef(
                     proposal_id=proposal.proposal_id,
                     evaluated_world_revision=proposal.evaluated_world_revision,
@@ -4309,16 +4643,14 @@ def _private_impression_proposal_recorded(
     ):
         raise ValueError("persisted private impression proposal body does not match its index")
     if proposal.reflection_contract is not None:
-        audit = next(
-            (
-                item
-                for item in state.model_result_audits
-                if item.model_result_ref == proposal.source_model_result
-            ),
-            None,
+        audit = lookup_first(
+            state.model_result_audits,
+            "model_result_ref",
+            proposal.source_model_result,
+            build_immediately=True,
         )
         recorded = (
-            RecordedModelResultAudit.model_validate_json(audit.audit_json)
+            decode_recorded_model_result_audit(audit)
             if audit is not None
             else None
         )
@@ -4334,10 +4666,13 @@ def _private_impression_proposal_recorded(
         decision_audit = next(
             (
                 item
-                for item in state.proposal_audits
+                for item in lookup_all(
+                    state.proposal_audits,
+                    "proposal_id",
+                    expected_decision_proposal_id,
+                )
                 if item.model_result_ref == proposal.source_model_result
                 and item.capsule_id == proposal.source_capsule_id
-                and item.proposal_id == expected_decision_proposal_id
             ),
             None,
         )
@@ -4389,9 +4724,9 @@ def _private_impression_proposal_recorded(
                 *state.private_impression_proposal_ids,
                 proposal.proposal_id,
             ),
-            "proposal_ids": (*state.proposal_ids, proposal.proposal_id),
-            "proposal_revisions": (
-                *state.proposal_revisions,
+            "proposal_ids": _append_str_item(state.proposal_ids, proposal.proposal_id),
+            "proposal_revisions": _append_proposal_revision(
+                state.proposal_revisions,
                 ProposalRevisionRef(
                     proposal_id=proposal.proposal_id,
                     evaluated_world_revision=proposal.evaluated_world_revision,
@@ -4550,9 +4885,9 @@ def _commitment_proposal_recorded(
                 *state.commitment_proposal_ids,
                 proposal.proposal_id,
             ),
-            "proposal_ids": (*state.proposal_ids, proposal.proposal_id),
-            "proposal_revisions": (
-                *state.proposal_revisions,
+            "proposal_ids": _append_str_item(state.proposal_ids, proposal.proposal_id),
+            "proposal_revisions": _append_proposal_revision(
+                state.proposal_revisions,
                 ProposalRevisionRef(
                     proposal_id=proposal.proposal_id,
                     evaluated_world_revision=proposal.evaluated_world_revision,
@@ -4607,9 +4942,9 @@ def _fact_proposal_recorded(
         update={
             "fact_proposals": (*state.fact_proposals, proposal),
             "fact_proposal_ids": (*state.fact_proposal_ids, proposal.proposal_id),
-            "proposal_ids": (*state.proposal_ids, proposal.proposal_id),
-            "proposal_revisions": (
-                *state.proposal_revisions,
+            "proposal_ids": _append_str_item(state.proposal_ids, proposal.proposal_id),
+            "proposal_revisions": _append_proposal_revision(
+                state.proposal_revisions,
                 ProposalRevisionRef(
                     proposal_id=proposal.proposal_id,
                     evaluated_world_revision=proposal.evaluated_world_revision,
@@ -4655,9 +4990,9 @@ def _experience_proposal_recorded(
                 *state.experience_proposal_ids,
                 proposal.proposal_id,
             ),
-            "proposal_ids": (*state.proposal_ids, proposal.proposal_id),
-            "proposal_revisions": (
-                *state.proposal_revisions,
+            "proposal_ids": _append_str_item(state.proposal_ids, proposal.proposal_id),
+            "proposal_revisions": _append_proposal_revision(
+                state.proposal_revisions,
                 ProposalRevisionRef(
                     proposal_id=proposal.proposal_id,
                     evaluated_world_revision=proposal.evaluated_world_revision,
@@ -4724,9 +5059,9 @@ def _memory_candidate_proposal_recorded(
                 *state.memory_candidate_proposal_ids,
                 proposal.proposal_id,
             ),
-            "proposal_ids": (*state.proposal_ids, proposal.proposal_id),
-            "proposal_revisions": (
-                *state.proposal_revisions,
+            "proposal_ids": _append_str_item(state.proposal_ids, proposal.proposal_id),
+            "proposal_revisions": _append_proposal_revision(
+                state.proposal_revisions,
                 ProposalRevisionRef(
                     proposal_id=proposal.proposal_id,
                     evaluated_world_revision=proposal.evaluated_world_revision,
@@ -4786,9 +5121,9 @@ def _character_core_proposal_recorded(
                 *state.character_core_proposal_ids,
                 proposal.proposal_id,
             ),
-            "proposal_ids": (*state.proposal_ids, proposal.proposal_id),
-            "proposal_revisions": (
-                *state.proposal_revisions,
+            "proposal_ids": _append_str_item(state.proposal_ids, proposal.proposal_id),
+            "proposal_revisions": _append_proposal_revision(
+                state.proposal_revisions,
                 ProposalRevisionRef(
                     proposal_id=proposal.proposal_id,
                     evaluated_world_revision=proposal.evaluated_world_revision,
@@ -4844,9 +5179,9 @@ def _v2_goal_proposal_recorded(
         update={
             "goal_proposals": (*state.goal_proposals, proposal),
             "goal_proposal_ids": (*state.goal_proposal_ids, proposal.proposal_id),
-            "proposal_ids": (*state.proposal_ids, proposal.proposal_id),
-            "proposal_revisions": (
-                *state.proposal_revisions,
+            "proposal_ids": _append_str_item(state.proposal_ids, proposal.proposal_id),
+            "proposal_revisions": _append_proposal_revision(
+                state.proposal_revisions,
                 ProposalRevisionRef(
                     proposal_id=proposal.proposal_id,
                     evaluated_world_revision=proposal.evaluated_world_revision,
@@ -4901,9 +5236,9 @@ def _v2_location_proposal_recorded(
                 *state.location_proposal_ids,
                 proposal.proposal_id,
             ),
-            "proposal_ids": (*state.proposal_ids, proposal.proposal_id),
-            "proposal_revisions": (
-                *state.proposal_revisions,
+            "proposal_ids": _append_str_item(state.proposal_ids, proposal.proposal_id),
+            "proposal_revisions": _append_proposal_revision(
+                state.proposal_revisions,
                 ProposalRevisionRef(
                     proposal_id=proposal.proposal_id,
                     evaluated_world_revision=proposal.evaluated_world_revision,
@@ -4955,9 +5290,9 @@ def _v2_resource_proposal_recorded(
         update={
             "resource_proposals": (*state.resource_proposals, proposal),
             "resource_proposal_ids": (*state.resource_proposal_ids, proposal.proposal_id),
-            "proposal_ids": (*state.proposal_ids, proposal.proposal_id),
-            "proposal_revisions": (
-                *state.proposal_revisions,
+            "proposal_ids": _append_str_item(state.proposal_ids, proposal.proposal_id),
+            "proposal_revisions": _append_proposal_revision(
+                state.proposal_revisions,
                 ProposalRevisionRef(
                     proposal_id=proposal.proposal_id,
                     evaluated_world_revision=proposal.evaluated_world_revision,
@@ -5016,9 +5351,9 @@ def _v2_attention_proposal_recorded(
                 *state.attention_proposal_ids,
                 proposal.proposal_id,
             ),
-            "proposal_ids": (*state.proposal_ids, proposal.proposal_id),
-            "proposal_revisions": (
-                *state.proposal_revisions,
+            "proposal_ids": _append_str_item(state.proposal_ids, proposal.proposal_id),
+            "proposal_revisions": _append_proposal_revision(
+                state.proposal_revisions,
                 ProposalRevisionRef(
                     proposal_id=proposal.proposal_id,
                     evaluated_world_revision=proposal.evaluated_world_revision,
@@ -5083,9 +5418,9 @@ def _affect_proposal_recorded(state: ReducerState, event: WorldEvent) -> Reducer
                 *state.affect_proposal_ids,
                 proposal.proposal_id,
             ),
-            "proposal_ids": (*state.proposal_ids, proposal.proposal_id),
-            "proposal_revisions": (
-                *state.proposal_revisions,
+            "proposal_ids": _append_str_item(state.proposal_ids, proposal.proposal_id),
+            "proposal_revisions": _append_proposal_revision(
+                state.proposal_revisions,
                 ProposalRevisionRef(
                     proposal_id=proposal.proposal_id,
                     evaluated_world_revision=proposal.evaluated_world_revision,
@@ -5102,9 +5437,11 @@ def _validate_compiled_affect_proposal_source(
 
     source = proposal.source_audit
     assert source is not None
-    audit = next(
-        (item for item in state.proposal_audits if item.event_ref == source.proposal_event_ref),
-        None,
+    audit = lookup_first(
+        state.proposal_audits,
+        "event_ref",
+        source.proposal_event_ref,
+        build_immediately=True,
     )
     if audit is None or (
         audit.event_payload_hash != source.proposal_event_payload_hash
@@ -5163,22 +5500,24 @@ def _inbound_relationship_signal_rebase_is_live(
     """Re-prove the Observation-bound relationship trigger is still claimed."""
 
     trigger_ref = getattr(audit, "trigger_ref", None)
-    source_event = next(
-        (
-            item
-            for item in state.committed_world_event_refs
-            if item.event_id == trigger_ref and item.event_type == "ObservationRecorded"
-        ),
-        None,
+    if not isinstance(trigger_ref, str) or not trigger_ref:
+        return False
+    source_event = lookup_first(
+        state.committed_world_event_refs,
+        "event_id",
+        trigger_ref,
+        build_immediately=True,
     )
+    if source_event is None or source_event.event_type != "ObservationRecorded":
+        return False
+    expected_trigger_ref = f"relationship-continuity:{trigger_ref}"
     process = next(
         (
             item
-            for item in state.trigger_processes
-            if item.process_kind == "relationship_deliberation"
-            and item.source_evidence_ref == trigger_ref
-            and item.trigger_ref == f"relationship-continuity:{trigger_ref}"
-            and item.state == "claimed"
+            for item in _find_claimed_trigger_processes(
+                state.trigger_processes, "relationship_deliberation", trigger_ref
+            )
+            if item.trigger_ref == expected_trigger_ref
         ),
         None,
     )
@@ -5207,17 +5546,18 @@ def _world_stimulus_relationship_signal_rebase_is_live(
 
     proposal_id = getattr(audit, "proposal_id", "")
     trigger_ref = getattr(audit, "trigger_ref", None)
-    if not isinstance(proposal_id, str) or not proposal_id.startswith(
-        "proposal:character-interior-world-stimulus:"
+    if (
+        not isinstance(proposal_id, str)
+        or not proposal_id.startswith("proposal:character-interior-world-stimulus:")
+        or not isinstance(trigger_ref, str)
+        or not trigger_ref
     ):
         return False
-    source_event = next(
-        (
-            item
-            for item in state.committed_world_event_refs
-            if item.event_id == trigger_ref
-        ),
-        None,
+    source_event = lookup_first(
+        state.committed_world_event_refs,
+        "event_id",
+        trigger_ref,
+        build_immediately=True,
     )
     if source_event is None:
         return False
@@ -5226,11 +5566,10 @@ def _world_stimulus_relationship_signal_rebase_is_live(
     )
     if process_kind is None:
         return False
-    return any(
-        item.process_kind == process_kind
-        and item.source_evidence_ref == trigger_ref
-        and item.state == "claimed"
-        for item in state.trigger_processes
+    return bool(
+        _find_claimed_trigger_processes(
+            state.trigger_processes, process_kind, trigger_ref
+        )
     )
 
 
@@ -5241,23 +5580,25 @@ def _proactive_relationship_signal_rebase_is_live(
 
     proposal_id = getattr(audit, "proposal_id", "")
     trigger_ref = getattr(audit, "trigger_ref", None)
-    if not isinstance(proposal_id, str) or not proposal_id.startswith("proposal:proactive:"):
+    if (
+        not isinstance(proposal_id, str)
+        or not proposal_id.startswith("proposal:proactive:")
+        or not isinstance(trigger_ref, str)
+        or not trigger_ref
+    ):
         return False
-    source_event = next(
-        (
-            item
-            for item in state.committed_world_event_refs
-            if item.event_id == trigger_ref
-        ),
-        None,
+    source_event = lookup_first(
+        state.committed_world_event_refs,
+        "event_id",
+        trigger_ref,
+        build_immediately=True,
     )
     if source_event is None:
         return False
-    return any(
-        item.process_kind == "proactive_action_deliberation"
-        and item.source_evidence_ref == trigger_ref
-        and item.state == "claimed"
-        for item in state.trigger_processes
+    return bool(
+        _find_claimed_trigger_processes(
+            state.trigger_processes, "proactive_action_deliberation", trigger_ref
+        )
     )
 
 
@@ -5268,9 +5609,11 @@ def _validate_compiled_relationship_proposal_source(
 
     source = proposal.source_audit
     assert source is not None
-    audit = next(
-        (item for item in state.proposal_audits if item.event_ref == source.proposal_event_ref),
-        None,
+    audit = lookup_first(
+        state.proposal_audits,
+        "event_ref",
+        source.proposal_event_ref,
+        build_immediately=True,
     )
     if audit is None or (
         audit.event_payload_hash != source.proposal_event_payload_hash
@@ -5370,13 +5713,8 @@ def _validate_relationship_commitment_source_semantics(
         raise ValueError(
             "relationship commitment mutation changed its typed source semantics"
         )
-    source_event = next(
-        (
-            item
-            for item in state.committed_world_event_refs
-            if item.event_id == trigger_ref and item.event_type == "ObservationRecorded"
-        ),
-        None,
+    source_event = _lookup_committed_event(
+        state.committed_world_event_refs, trigger_ref, "ObservationRecorded"
     )
     observations = tuple(
         item
@@ -5519,7 +5857,7 @@ def _validate_relationship_commitment_delivery_rebase(
     for event_ref, event_type, payload_hash, world_revision in expected_events:
         matches = tuple(
             item
-            for item in state.committed_world_event_refs
+            for item in lookup_all(state.committed_world_event_refs, "event_id", event_ref)
             if item.event_id == event_ref
             and item.event_type == event_type
             and item.payload_hash == payload_hash
@@ -5555,13 +5893,8 @@ def _validate_interaction_act_source(
     source_proposal_id: str,
 ) -> None:
     source = proposal.mutation.source_ref
-    committed = next(
-        (
-            item
-            for item in state.committed_world_event_refs
-            if item.event_id == source.source_event_ref
-        ),
-        None,
+    committed = _lookup_committed_event(
+        state.committed_world_event_refs, source.source_event_ref
     )
     if committed is None or (
         committed.world_revision != source.source_world_revision
@@ -5647,14 +5980,8 @@ def _validate_interaction_act_source(
         and item.event_payload_hash == proof.expression_beat_event_payload_hash
         and item.state == "settled"
     )
-    trigger = next(
-        (
-            item
-            for item in state.committed_world_event_refs
-            if item.event_id == trigger_ref
-            and item.event_type == "ObservationRecorded"
-        ),
-        None,
+    trigger = _lookup_committed_event(
+        state.committed_world_event_refs, trigger_ref, "ObservationRecorded"
     )
     trigger_observations = tuple(
         item
@@ -5751,7 +6078,7 @@ def _validate_interaction_act_source(
     for event_ref, event_type, payload_hash, world_revision in expected_events:
         matches = tuple(
             item
-            for item in state.committed_world_event_refs
+            for item in lookup_all(state.committed_world_event_refs, "event_id", event_ref)
             if item.event_id == event_ref
             and item.event_type == event_type
             and item.payload_hash == payload_hash
@@ -5770,14 +6097,8 @@ def _validate_interaction_act_identities(
 ) -> None:
     mutation = proposal.mutation
     after = mutation.act_after
-    trigger = next(
-        (
-            item
-            for item in state.committed_world_event_refs
-            if item.event_id == audit.trigger_ref
-            and item.event_type == "ObservationRecorded"
-        ),
-        None,
+    trigger = _lookup_committed_event(
+        state.committed_world_event_refs, audit.trigger_ref, "ObservationRecorded"
     )
     observations = tuple(
         item
@@ -5846,13 +6167,15 @@ def _interaction_act_proposal_recorded(
     )
     if proposal.evaluated_world_revision != len(state.committed_world_event_refs):
         raise ValueError("interaction act proposal must evaluate the current world")
-    if proposal.proposal_id in state.proposal_ids or any(
+    if _has_str_item(state.proposal_ids, proposal.proposal_id) or any(
         item.proposal_id == proposal.proposal_id for item in state.interaction_act_proposals
     ):
         raise ValueError("interaction act proposal identity is already registered")
-    audit = next(
-        (item for item in state.proposal_audits if item.event_ref == event.causation_id),
-        None,
+    audit = lookup_first(
+        state.proposal_audits,
+        "event_ref",
+        event.causation_id,
+        build_immediately=True,
     )
     if audit is None or (
         audit.event_ref != event.causation_id
@@ -5932,9 +6255,9 @@ def _interaction_act_proposal_recorded(
     return state.model_copy(
         update={
             "interaction_act_proposals": (*state.interaction_act_proposals, projection),
-            "proposal_ids": (*state.proposal_ids, proposal.proposal_id),
-            "proposal_revisions": (
-                *state.proposal_revisions,
+            "proposal_ids": _append_str_item(state.proposal_ids, proposal.proposal_id),
+            "proposal_revisions": _append_proposal_revision(
+                state.proposal_revisions,
                 ProposalRevisionRef(
                     proposal_id=proposal.proposal_id,
                     evaluated_world_revision=proposal.evaluated_world_revision,
@@ -5985,17 +6308,16 @@ def _acceptance_recorded(state: ReducerState, event: WorldEvent) -> ReducerState
             ),
             None,
         )
-        audit = next(
-            (item for item in state.proposal_audits if item.proposal_id == manifest.proposal_id),
-            None,
+        audit = lookup_first(
+            state.proposal_audits,
+            "proposal_id",
+            manifest.proposal_id,
+            build_immediately=True,
         )
-        source_event = next(
-            (
-                item
-                for item in state.committed_world_event_refs
-                if audit is not None and item.event_id == audit.trigger_ref
-            ),
-            None,
+        source_event = (
+            _lookup_committed_event(state.committed_world_event_refs, audit.trigger_ref)
+            if audit is not None
+            else None
         )
         if (
             source is None
@@ -6054,21 +6376,15 @@ def _acceptance_recorded(state: ReducerState, event: WorldEvent) -> ReducerState
         return _media_selection_acceptance_manifest_recorded(state, event)
     if raw.get("manifest_version") == MEDIA_CONTINUATION_ACCEPTANCE_MANIFEST_VERSION:
         manifest = MediaContinuationAcceptanceManifest.model_validate(raw, strict=True)
-        proposal = next(
-            (item for item in state.proposal_revisions if item.proposal_id == manifest.proposal_id),
-            None,
+        proposal = lookup_first(
+            state.proposal_revisions,
+            "proposal_id",
+            manifest.proposal_id,
+            build_immediately=True,
         )
-        trigger = next(
-            (item for item in state.trigger_processes if item.trigger_id == manifest.trigger_id),
-            None,
-        )
-        source = next(
-            (
-                item
-                for item in state.committed_world_event_refs
-                if item.event_id == manifest.source_evidence_ref
-            ),
-            None,
+        trigger = _find_trigger_process(state.trigger_processes, manifest.trigger_id)
+        source = _lookup_committed_event(
+            state.committed_world_event_refs, manifest.source_evidence_ref
         )
         if (
             proposal is None
@@ -6092,10 +6408,20 @@ def _acceptance_recorded(state: ReducerState, event: WorldEvent) -> ReducerState
             or trigger.source_evidence_ref != manifest.source_evidence_ref
             or source is None
             or source.payload_hash != manifest.source_evidence_payload_hash
-            or any(item.proposal_id == manifest.proposal_id for item in state.acceptance_decisions)
-            or any(
-                item.acceptance_id == manifest.acceptance_id for item in state.acceptance_decisions
+            or lookup_first(
+                state.acceptance_decisions,
+                "proposal_id",
+                manifest.proposal_id,
+                build_immediately=True,
             )
+            is not None
+            or lookup_first(
+                state.acceptance_decisions,
+                "acceptance_id",
+                manifest.acceptance_id,
+                build_immediately=True,
+            )
+            is not None
         ):
             raise ValueError(
                 "media continuation Acceptance is not bound to exact proposal authority"
@@ -6109,7 +6435,11 @@ def _acceptance_recorded(state: ReducerState, event: WorldEvent) -> ReducerState
             accepted_change_hash=manifest.accepted_change_hash,
         )
         return state.model_copy(
-            update={"acceptance_decisions": (*state.acceptance_decisions, decision)}
+            update={
+                "acceptance_decisions": _append_acceptance_decisions(
+                    state.acceptance_decisions, decision
+                )
+            }
         )
     if raw.get("manifest_version") == INTERACTION_BID_ACCEPTANCE_MANIFEST_VERSION:
         return _interaction_bid_acceptance_manifest_recorded(state, event)
@@ -6119,19 +6449,29 @@ def _acceptance_recorded(state: ReducerState, event: WorldEvent) -> ReducerState
     evaluated_world_revision = raw.get("evaluated_world_revision")
     if not isinstance(proposal_id, str) or not isinstance(evaluated_world_revision, int):
         raise ValueError("AcceptanceRecorded requires proposal and evaluated revision")
-    if any(audit.proposal_id == proposal_id for audit in state.proposal_audits):
+    if (
+        lookup_first(
+            state.proposal_audits, "proposal_id", proposal_id, build_immediately=True
+        )
+        is not None
+    ):
         raise ValueError("acceptance_manifest.v2_proposal_requires_manifest")
-    if proposal_id not in state.proposal_ids:
+    if not _has_str_item(state.proposal_ids, proposal_id):
         raise ValueError("AcceptanceRecorded references an unknown proposal")
-    if any(item.proposal_id == proposal_id for item in state.acceptance_decisions):
+    if (
+        lookup_first(
+            state.acceptance_decisions, "proposal_id", proposal_id, build_immediately=True
+        )
+        is not None
+    ):
         raise ValueError("proposal already has an acceptance decision")
-    proposal_revision = next(
-        (
-            item.evaluated_world_revision
-            for item in state.proposal_revisions
-            if item.proposal_id == proposal_id
-        ),
-        None,
+    proposal_revision_ref = lookup_first(
+        state.proposal_revisions, "proposal_id", proposal_id, build_immediately=True
+    )
+    proposal_revision = (
+        proposal_revision_ref.evaluated_world_revision
+        if proposal_revision_ref is not None
+        else None
     )
     if proposal_revision is None or evaluated_world_revision != proposal_revision:
         raise ValueError("acceptance decision does not match proposal revision")
@@ -6139,7 +6479,13 @@ def _acceptance_recorded(state: ReducerState, event: WorldEvent) -> ReducerState
     if acceptance_id is not None and (
         not isinstance(acceptance_id, str)
         or not acceptance_id
-        or any(item.acceptance_id == acceptance_id for item in state.acceptance_decisions)
+        or lookup_first(
+            state.acceptance_decisions,
+            "acceptance_id",
+            acceptance_id,
+            build_immediately=True,
+        )
+        is not None
     ):
         raise ValueError("acceptance identity is already registered or invalid")
     status = raw.get("status")
@@ -6254,7 +6600,9 @@ def _acceptance_recorded(state: ReducerState, event: WorldEvent) -> ReducerState
     )
     decided_state = state.model_copy(
         update={
-            "acceptance_decisions": (*state.acceptance_decisions, decision),
+            "acceptance_decisions": _append_acceptance_decisions(
+                state.acceptance_decisions, decision
+            ),
         }
     )
     if status in {"rejected", "stale"}:
@@ -6278,16 +6626,34 @@ def _acceptance_manifest_v2_recorded(state: ReducerState, event: WorldEvent) -> 
         raise ValueError("acceptance_manifest.accepted_not_enabled")
     if any(
         item.acceptance_id == manifest.acceptance_id for item in state.acceptance_manifests_v2
-    ) or any(item.acceptance_id == manifest.acceptance_id for item in state.acceptance_decisions):
+    ) or (
+        lookup_first(
+            state.acceptance_decisions,
+            "acceptance_id",
+            manifest.acceptance_id,
+            build_immediately=True,
+        )
+        is not None
+    ):
         raise ValueError("acceptance identity is already registered")
 
-    audit_by_id = {item.proposal_id: item for item in state.proposal_audits}
     for binding in manifest.proposals:
-        audit = audit_by_id.get(binding.proposal_id)
+        audit = lookup_first(
+            state.proposal_audits,
+            "proposal_id",
+            binding.proposal_id,
+            build_immediately=True,
+        )
         if audit is None:
             raise ValueError("acceptance manifest references an unknown ProposalAudit")
-        if any(
-            decision.proposal_id == binding.proposal_id for decision in state.acceptance_decisions
+        if (
+            lookup_first(
+                state.acceptance_decisions,
+                "proposal_id",
+                binding.proposal_id,
+                build_immediately=True,
+            )
+            is not None
         ):
             raise ValueError("proposal already has an acceptance decision")
         expected_binding = derive_acceptance_manifest_proposal_v2(
@@ -6315,7 +6681,9 @@ def _acceptance_manifest_v2_recorded(state: ReducerState, event: WorldEvent) -> 
     )
     updated = state.model_copy(
         update={
-            "acceptance_decisions": (*state.acceptance_decisions, *decisions),
+            "acceptance_decisions": _append_acceptance_decisions(
+                state.acceptance_decisions, *decisions
+            ),
             "acceptance_manifests_v2": (
                 *state.acceptance_manifests_v2,
                 AcceptanceManifestRefV2.from_manifest(
@@ -6380,7 +6748,13 @@ def _acceptance_manifest_v3_recorded(state: ReducerState, event: WorldEvent) -> 
         or any(
             item.acceptance_id == manifest.acceptance_id for item in state.acceptance_manifests_v2
         )
-        or any(item.acceptance_id == manifest.acceptance_id for item in state.acceptance_decisions)
+        or lookup_first(
+            state.acceptance_decisions,
+            "acceptance_id",
+            manifest.acceptance_id,
+            build_immediately=True,
+        )
+        is not None
     ):
         raise ValueError("acceptance identity is already registered")
 
@@ -6395,8 +6769,15 @@ def _acceptance_manifest_v3_recorded(state: ReducerState, event: WorldEvent) -> 
         ),
         None,
     )
-    if audit is None or any(
-        item.proposal_id == summary.proposal_id for item in state.acceptance_decisions
+    if (
+        audit is None
+        or lookup_first(
+            state.acceptance_decisions,
+            "proposal_id",
+            summary.proposal_id,
+            build_immediately=True,
+        )
+        is not None
     ):
         raise ValueError("Fact v2 manifest references unavailable or decided proposal authority")
     if (
@@ -6484,7 +6865,9 @@ def _acceptance_manifest_v3_recorded(state: ReducerState, event: WorldEvent) -> 
     )
     return state.model_copy(
         update={
-            "acceptance_decisions": (*state.acceptance_decisions, decision),
+            "acceptance_decisions": _append_acceptance_decisions(
+                state.acceptance_decisions, decision
+            ),
             "acceptance_manifests_v3": (
                 *state.acceptance_manifests_v3,
                 AcceptanceManifestRefV3.from_manifest(
@@ -6511,8 +6894,11 @@ def _minimal_reply_manifest_recorded(state: ReducerState, event: WorldEvent) -> 
         raise ValueError("minimal reply acceptance identity is already registered")
     if any(item.proposal_id == manifest.proposal_id for item in state.minimal_reply_manifests):
         raise ValueError("minimal reply proposal already has an acceptance")
-    audit = next(
-        (item for item in state.proposal_audits if item.proposal_id == manifest.proposal_id), None
+    audit = lookup_first(
+        state.proposal_audits,
+        "proposal_id",
+        manifest.proposal_id,
+        build_immediately=True,
     )
     if audit is None or audit.proposal_kind != "minimal":
         raise ValueError("minimal reply manifest references unavailable proposal authority")
@@ -6607,8 +6993,11 @@ def _expression_plan_manifest_recorded(
         for item in state.expression_plan_manifests
     ) or any(item.proposal_id == manifest.proposal_id for item in state.minimal_reply_manifests):
         raise ValueError("expression plan proposal or acceptance is already decided")
-    audit = next(
-        (item for item in state.proposal_audits if item.proposal_id == manifest.proposal_id), None
+    audit = lookup_first(
+        state.proposal_audits,
+        "proposal_id",
+        manifest.proposal_id,
+        build_immediately=True,
     )
     if audit is None or (
         audit.event_ref != manifest.proposal_event_ref
@@ -6813,9 +7202,21 @@ def _appraisal_acceptance_manifest_recorded(state: ReducerState, event: WorldEve
         raise ValueError("appraisal acceptance manifest must evaluate the current world")
     if event.causation_id != manifest.proposal_event_ref:
         raise ValueError("appraisal acceptance manifest causation does not bind proposal")
-    if any(
-        item.acceptance_id == manifest.acceptance_id or item.proposal_id == manifest.proposal_id
-        for item in state.acceptance_decisions
+    if (
+        lookup_first(
+            state.acceptance_decisions,
+            "acceptance_id",
+            manifest.acceptance_id,
+            build_immediately=True,
+        )
+        is not None
+        or lookup_first(
+            state.acceptance_decisions,
+            "proposal_id",
+            manifest.proposal_id,
+            build_immediately=True,
+        )
+        is not None
     ):
         raise ValueError("appraisal proposal or acceptance is already decided")
     proposal = next(
@@ -6835,8 +7236,8 @@ def _appraisal_acceptance_manifest_recorded(state: ReducerState, event: WorldEve
         raise ValueError("appraisal acceptance manifest mutation hash is invalid")
     return state.model_copy(
         update={
-            "acceptance_decisions": (
-                *state.acceptance_decisions,
+            "acceptance_decisions": _append_acceptance_decisions(
+                state.acceptance_decisions,
                 AcceptanceDecisionRef(
                     proposal_id=manifest.proposal_id,
                     evaluated_world_revision=manifest.evaluated_world_revision,
@@ -6863,9 +7264,21 @@ def _affect_acceptance_manifest_recorded(state: ReducerState, event: WorldEvent)
         raise ValueError("affect acceptance manifest must evaluate the current world")
     if event.causation_id != manifest.proposal_event_ref:
         raise ValueError("affect acceptance manifest causation does not bind proposal")
-    if any(
-        item.acceptance_id == manifest.acceptance_id or item.proposal_id == manifest.proposal_id
-        for item in state.acceptance_decisions
+    if (
+        lookup_first(
+            state.acceptance_decisions,
+            "acceptance_id",
+            manifest.acceptance_id,
+            build_immediately=True,
+        )
+        is not None
+        or lookup_first(
+            state.acceptance_decisions,
+            "proposal_id",
+            manifest.proposal_id,
+            build_immediately=True,
+        )
+        is not None
     ):
         raise ValueError("affect proposal or acceptance is already decided")
     proposal = next(
@@ -6886,8 +7299,8 @@ def _affect_acceptance_manifest_recorded(state: ReducerState, event: WorldEvent)
         raise ValueError("affect acceptance manifest mutation hash is invalid")
     return state.model_copy(
         update={
-            "acceptance_decisions": (
-                *state.acceptance_decisions,
+            "acceptance_decisions": _append_acceptance_decisions(
+                state.acceptance_decisions,
                 AcceptanceDecisionRef(
                     proposal_id=manifest.proposal_id,
                     evaluated_world_revision=manifest.evaluated_world_revision,
@@ -6916,9 +7329,21 @@ def _relationship_acceptance_manifest_recorded(
         raise ValueError("relationship acceptance manifest must evaluate the current world")
     if event.causation_id != manifest.proposal_event_ref:
         raise ValueError("relationship acceptance manifest causation does not bind proposal")
-    if any(
-        item.acceptance_id == manifest.acceptance_id or item.proposal_id == manifest.proposal_id
-        for item in state.acceptance_decisions
+    if (
+        lookup_first(
+            state.acceptance_decisions,
+            "acceptance_id",
+            manifest.acceptance_id,
+            build_immediately=True,
+        )
+        is not None
+        or lookup_first(
+            state.acceptance_decisions,
+            "proposal_id",
+            manifest.proposal_id,
+            build_immediately=True,
+        )
+        is not None
     ):
         raise ValueError("relationship proposal or acceptance is already decided")
     proposal = next(
@@ -6940,8 +7365,8 @@ def _relationship_acceptance_manifest_recorded(
         raise ValueError("relationship acceptance manifest mutation hash is invalid")
     return state.model_copy(
         update={
-            "acceptance_decisions": (
-                *state.acceptance_decisions,
+            "acceptance_decisions": _append_acceptance_decisions(
+                state.acceptance_decisions,
                 AcceptanceDecisionRef(
                     proposal_id=manifest.proposal_id,
                     evaluated_world_revision=manifest.evaluated_world_revision,
@@ -6976,10 +7401,21 @@ def _relationship_commitment_acceptance_manifest_recorded(
         raise ValueError(
             "relationship commitment acceptance manifest causation does not bind proposal"
         )
-    if any(
-        item.acceptance_id == manifest.acceptance_id
-        or item.proposal_id == manifest.proposal_id
-        for item in state.acceptance_decisions
+    if (
+        lookup_first(
+            state.acceptance_decisions,
+            "acceptance_id",
+            manifest.acceptance_id,
+            build_immediately=True,
+        )
+        is not None
+        or lookup_first(
+            state.acceptance_decisions,
+            "proposal_id",
+            manifest.proposal_id,
+            build_immediately=True,
+        )
+        is not None
     ):
         raise ValueError("relationship commitment proposal or acceptance is already decided")
     proposal = next(
@@ -7012,8 +7448,8 @@ def _relationship_commitment_acceptance_manifest_recorded(
         )
     return state.model_copy(
         update={
-            "acceptance_decisions": (
-                *state.acceptance_decisions,
+            "acceptance_decisions": _append_acceptance_decisions(
+                state.acceptance_decisions,
                 AcceptanceDecisionRef(
                     proposal_id=manifest.proposal_id,
                     evaluated_world_revision=manifest.evaluated_world_revision,
@@ -7042,10 +7478,21 @@ def _interaction_act_acceptance_manifest_recorded(
         raise ValueError("interaction act acceptance must evaluate the current world")
     if event.causation_id != manifest.source_proposal_event_ref:
         raise ValueError("interaction act acceptance does not bind its proposal event")
-    if any(
-        item.proposal_id == manifest.proposal_id
-        or item.acceptance_id == manifest.acceptance_id
-        for item in state.acceptance_decisions
+    if (
+        lookup_first(
+            state.acceptance_decisions,
+            "proposal_id",
+            manifest.proposal_id,
+            build_immediately=True,
+        )
+        is not None
+        or lookup_first(
+            state.acceptance_decisions,
+            "acceptance_id",
+            manifest.acceptance_id,
+            build_immediately=True,
+        )
+        is not None
     ):
         raise ValueError("interaction act proposal or acceptance is already decided")
     proposal = next(
@@ -7069,8 +7516,8 @@ def _interaction_act_acceptance_manifest_recorded(
         raise ValueError("interaction act acceptance does not bind persisted proposal")
     return state.model_copy(
         update={
-            "acceptance_decisions": (
-                *state.acceptance_decisions,
+            "acceptance_decisions": _append_acceptance_decisions(
+                state.acceptance_decisions,
                 AcceptanceDecisionRef(
                     proposal_id=manifest.proposal_id,
                     evaluated_world_revision=manifest.evaluated_world_revision,
@@ -7099,9 +7546,21 @@ def _relationship_adjustment_acceptance_manifest_recorded(
         raise ValueError("relationship adjustment manifest must evaluate the current world")
     if event.causation_id != manifest.proposal_event_ref:
         raise ValueError("relationship adjustment manifest causation does not bind proposal")
-    if any(
-        item.acceptance_id == manifest.acceptance_id or item.proposal_id == manifest.proposal_id
-        for item in state.acceptance_decisions
+    if (
+        lookup_first(
+            state.acceptance_decisions,
+            "acceptance_id",
+            manifest.acceptance_id,
+            build_immediately=True,
+        )
+        is not None
+        or lookup_first(
+            state.acceptance_decisions,
+            "proposal_id",
+            manifest.proposal_id,
+            build_immediately=True,
+        )
+        is not None
     ):
         raise ValueError("relationship adjustment proposal or acceptance is already decided")
     proposal = next(
@@ -7126,8 +7585,8 @@ def _relationship_adjustment_acceptance_manifest_recorded(
         raise ValueError("relationship adjustment manifest mutation hash is invalid")
     return state.model_copy(
         update={
-            "acceptance_decisions": (
-                *state.acceptance_decisions,
+            "acceptance_decisions": _append_acceptance_decisions(
+                state.acceptance_decisions,
                 AcceptanceDecisionRef(
                     proposal_id=manifest.proposal_id,
                     evaluated_world_revision=manifest.evaluated_world_revision,
@@ -7158,9 +7617,21 @@ def _outcome_acceptance_manifest_recorded(state: ReducerState, event: WorldEvent
         raise ValueError("outcome acceptance manifest must evaluate the current world")
     if event.causation_id != manifest.proposal_event_ref:
         raise ValueError("outcome acceptance manifest causation does not bind proposal")
-    if any(
-        item.acceptance_id == manifest.acceptance_id or item.proposal_id == manifest.proposal_id
-        for item in state.acceptance_decisions
+    if (
+        lookup_first(
+            state.acceptance_decisions,
+            "acceptance_id",
+            manifest.acceptance_id,
+            build_immediately=True,
+        )
+        is not None
+        or lookup_first(
+            state.acceptance_decisions,
+            "proposal_id",
+            manifest.proposal_id,
+            build_immediately=True,
+        )
+        is not None
     ):
         raise ValueError("outcome proposal or acceptance is already decided")
     proposal = next(
@@ -7171,15 +7642,15 @@ def _outcome_acceptance_manifest_recorded(state: ReducerState, event: WorldEvent
         ),
         None,
     )
-    audit = next(
-        (
-            item
-            for item in state.proposal_audits
-            if item.proposal_id == proposal.decision_proposal_id
+    audit = (
+        lookup_first(
+            state.proposal_audits,
+            "proposal_id",
+            proposal.decision_proposal_id,
+            build_immediately=True,
         )
         if proposal is not None
-        else (),
-        None,
+        else None
     )
     expected_proposal_ref = None
     if audit is not None and proposal is not None:
@@ -7210,13 +7681,8 @@ def _outcome_acceptance_manifest_recorded(state: ReducerState, event: WorldEvent
         )
     ):
         raise ValueError("outcome acceptance manifest does not bind persisted proposal")
-    trigger = next(
-        (
-            item
-            for item in state.trigger_processes
-            if item.trigger_id == manifest.deliberation_trigger_id
-        ),
-        None,
+    trigger = _find_trigger_process(
+        state.trigger_processes, manifest.deliberation_trigger_id
     )
     source_event_id = f"event:outcome-observation:{proposal.source_observation_id}"
     if (
@@ -7225,16 +7691,18 @@ def _outcome_acceptance_manifest_recorded(state: ReducerState, event: WorldEvent
         or trigger.state != "claimed"
         or trigger.claim_lease is None
         or trigger.source_evidence_ref != source_event_id
-        or not any(
-            item.event_id == source_event_id and item.event_type == "OutcomeObservationRecorded"
-            for item in state.committed_world_event_refs
+        or _lookup_committed_event(
+            state.committed_world_event_refs,
+            source_event_id,
+            "OutcomeObservationRecorded",
         )
+        is None
     ):
         raise ValueError("outcome acceptance manifest source trigger is not claimed")
     return state.model_copy(
         update={
-            "acceptance_decisions": (
-                *state.acceptance_decisions,
+            "acceptance_decisions": _append_acceptance_decisions(
+                state.acceptance_decisions,
                 AcceptanceDecisionRef(
                     proposal_id=manifest.proposal_id,
                     evaluated_world_revision=manifest.evaluated_world_revision,
@@ -7259,9 +7727,11 @@ def _activity_lifecycle_acceptance_manifest_recorded(
 
     manifest = ActivityLifecycleAcceptanceManifest.model_validate_json(event.payload_json)
     current_world_revision = len(state.committed_world_event_refs)
-    revision = next(
-        (item for item in state.proposal_revisions if item.proposal_id == manifest.proposal_id),
-        None,
+    revision = lookup_first(
+        state.proposal_revisions,
+        "proposal_id",
+        manifest.proposal_id,
+        build_immediately=True,
     )
     if (
         manifest.evaluated_world_revision != current_world_revision
@@ -7270,16 +7740,26 @@ def _activity_lifecycle_acceptance_manifest_recorded(
         or revision.evaluated_world_revision != manifest.evaluated_world_revision
         or revision.proposal_event_ref != manifest.proposal_event_ref
         or revision.proposal_event_payload_hash != manifest.proposal_event_payload_hash
-        or any(
-            item.acceptance_id == manifest.acceptance_id or item.proposal_id == manifest.proposal_id
-            for item in state.acceptance_decisions
+        or lookup_first(
+            state.acceptance_decisions,
+            "acceptance_id",
+            manifest.acceptance_id,
+            build_immediately=True,
         )
+        is not None
+        or lookup_first(
+            state.acceptance_decisions,
+            "proposal_id",
+            manifest.proposal_id,
+            build_immediately=True,
+        )
+        is not None
     ):
         raise ValueError("activity lifecycle acceptance manifest does not bind persisted proposal")
     return state.model_copy(
         update={
-            "acceptance_decisions": (
-                *state.acceptance_decisions,
+            "acceptance_decisions": _append_acceptance_decisions(
+                state.acceptance_decisions,
                 AcceptanceDecisionRef(
                     proposal_id=manifest.proposal_id,
                     evaluated_world_revision=manifest.evaluated_world_revision,
@@ -7304,9 +7784,11 @@ def _media_selection_acceptance_manifest_recorded(
 
     manifest = parse_media_selection_acceptance_manifest(event.payload())
     current_world_revision = len(state.committed_world_event_refs)
-    revision = next(
-        (item for item in state.proposal_revisions if item.proposal_id == manifest.proposal_id),
-        None,
+    revision = lookup_first(
+        state.proposal_revisions,
+        "proposal_id",
+        manifest.proposal_id,
+        build_immediately=True,
     )
     candidate = next(
         (item for item in state.photo_candidates if item.candidate_id == manifest.candidate_id),
@@ -7327,16 +7809,26 @@ def _media_selection_acceptance_manifest_recorded(
         or candidate.expires_at is None
         or event.logical_time >= candidate.expires_at
         or media_candidate_authority_hash(candidate) != manifest.candidate_authority_hash
-        or any(
-            item.acceptance_id == manifest.acceptance_id or item.proposal_id == manifest.proposal_id
-            for item in state.acceptance_decisions
+        or lookup_first(
+            state.acceptance_decisions,
+            "acceptance_id",
+            manifest.acceptance_id,
+            build_immediately=True,
         )
+        is not None
+        or lookup_first(
+            state.acceptance_decisions,
+            "proposal_id",
+            manifest.proposal_id,
+            build_immediately=True,
+        )
+        is not None
     ):
         raise ValueError("media selection acceptance manifest does not bind a current proposal")
     return state.model_copy(
         update={
-            "acceptance_decisions": (
-                *state.acceptance_decisions,
+            "acceptance_decisions": _append_acceptance_decisions(
+                state.acceptance_decisions,
                 AcceptanceDecisionRef(
                     proposal_id=manifest.proposal_id,
                     evaluated_world_revision=manifest.evaluated_world_revision,
@@ -7368,21 +7860,11 @@ def _interaction_bid_acceptance_manifest_recorded(
         ),
         None,
     )
-    trigger = next(
-        (
-            item
-            for item in state.trigger_processes
-            if item.trigger_id == manifest.deliberation_trigger_id
-        ),
-        None,
+    trigger = _find_trigger_process(
+        state.trigger_processes, manifest.deliberation_trigger_id
     )
-    source = next(
-        (
-            item
-            for item in state.committed_world_event_refs
-            if item.event_id == manifest.delivery_event_ref
-        ),
-        None,
+    source = _lookup_committed_event(
+        state.committed_world_event_refs, manifest.delivery_event_ref
     )
     if (
         manifest.evaluated_world_revision != current_world_revision
@@ -7403,18 +7885,28 @@ def _interaction_bid_acceptance_manifest_recorded(
         or trigger.state != "claimed"
         or trigger.claim_lease is None
         or trigger.source_evidence_ref != manifest.delivery_event_ref
-        or any(
-            item.acceptance_id == manifest.acceptance_id or item.proposal_id == manifest.proposal_id
-            for item in state.acceptance_decisions
+        or lookup_first(
+            state.acceptance_decisions,
+            "acceptance_id",
+            manifest.acceptance_id,
+            build_immediately=True,
         )
+        is not None
+        or lookup_first(
+            state.acceptance_decisions,
+            "proposal_id",
+            manifest.proposal_id,
+            build_immediately=True,
+        )
+        is not None
     ):
         raise ValueError(
             "interaction bid acceptance manifest does not bind a claimed delivery proposal"
         )
     return state.model_copy(
         update={
-            "acceptance_decisions": (
-                *state.acceptance_decisions,
+            "acceptance_decisions": _append_acceptance_decisions(
+                state.acceptance_decisions,
                 AcceptanceDecisionRef(
                     proposal_id=manifest.proposal_id,
                     evaluated_world_revision=manifest.evaluated_world_revision,
@@ -7445,21 +7937,11 @@ def _media_thread_acceptance_manifest_recorded(
         ),
         None,
     )
-    trigger = next(
-        (
-            item
-            for item in state.trigger_processes
-            if item.trigger_id == manifest.deliberation_trigger_id
-        ),
-        None,
+    trigger = _find_trigger_process(
+        state.trigger_processes, manifest.deliberation_trigger_id
     )
-    source = next(
-        (
-            item
-            for item in state.committed_world_event_refs
-            if item.event_id == manifest.delivery_event_ref
-        ),
-        None,
+    source = _lookup_committed_event(
+        state.committed_world_event_refs, manifest.delivery_event_ref
     )
     if (
         proposal is None
@@ -7480,18 +7962,28 @@ def _media_thread_acceptance_manifest_recorded(
         or trigger.state != "claimed"
         or trigger.claim_lease is None
         or trigger.source_evidence_ref != manifest.delivery_event_ref
-        or any(
-            item.acceptance_id == manifest.acceptance_id or item.proposal_id == manifest.proposal_id
-            for item in state.acceptance_decisions
+        or lookup_first(
+            state.acceptance_decisions,
+            "acceptance_id",
+            manifest.acceptance_id,
+            build_immediately=True,
         )
+        is not None
+        or lookup_first(
+            state.acceptance_decisions,
+            "proposal_id",
+            manifest.proposal_id,
+            build_immediately=True,
+        )
+        is not None
     ):
         raise ValueError(
             "media delivery thread acceptance manifest does not bind a claimed delivery proposal"
         )
     return state.model_copy(
         update={
-            "acceptance_decisions": (
-                *state.acceptance_decisions,
+            "acceptance_decisions": _append_acceptance_decisions(
+                state.acceptance_decisions,
                 AcceptanceDecisionRef(
                     proposal_id=manifest.proposal_id,
                     evaluated_world_revision=manifest.evaluated_world_revision,
@@ -8047,13 +8539,8 @@ def _expression_plan_terminated(state: ReducerState, event: WorldEvent) -> Reduc
         ),
         None,
     )
-    source = next(
-        (
-            item
-            for item in state.committed_world_event_refs
-            if item.event_id == payload.source_event_ref
-        ),
-        None,
+    source = _lookup_committed_event(
+        state.committed_world_event_refs, payload.source_event_ref
     )
     terminal_beat = next(
         (item for item in state.expression_beats if item.beat_id == payload.terminal_beat_id),
@@ -8149,13 +8636,8 @@ def _expression_beat_terminated(state: ReducerState, event: WorldEvent) -> Reduc
     """Retire one undispatched beat only after its Action is durably cancelled."""
 
     payload = ExpressionBeatTerminatedPayload.model_validate_json(event.payload_json)
-    source = next(
-        (
-            item
-            for item in state.committed_world_event_refs
-            if item.event_id == payload.source_event_ref
-        ),
-        None,
+    source = _lookup_committed_event(
+        state.committed_world_event_refs, payload.source_event_ref
     )
     beat_index = next(
         (
@@ -8380,13 +8862,16 @@ def _response_expectation_assessed(
     event: WorldEvent,
 ) -> ReducerState:
     payload = ResponseExpectationAssessedPayload.model_validate_json(event.payload_json)
-    committed_by_id = {item.event_id: item for item in state.committed_world_event_refs}
-    acceptance = committed_by_id.get(payload.source_acceptance_event_ref)
+    acceptance = _lookup_committed_event(
+        state.committed_world_event_refs, payload.source_acceptance_event_ref
+    )
     if acceptance is None:
         raise ValueError(
             "response expectation assessment must bind a committed expression acceptance"
         )
-    observation = committed_by_id.get(payload.inbound_observation_event_ref)
+    observation = _lookup_committed_event(
+        state.committed_world_event_refs, payload.inbound_observation_event_ref
+    )
     if observation is None or observation.event_type != "ObservationRecorded":
         raise ValueError(
             "response expectation assessment must bind a committed inbound observation"
@@ -8579,8 +9064,9 @@ def _action_authorized(state: ReducerState, event: WorldEvent) -> ReducerState:
         )
         # Repair authorization is an accepted, prior event in the same UoW;
         # the action never constitutes acceptance by itself.
-        if plan is None or not any(
-            item.event_id == repair_event_id for item in state.committed_world_event_refs
+        if (
+            plan is None
+            or _lookup_committed_event(state.committed_world_event_refs, repair_event_id) is None
         ):
             raise ValueError("media repair Action requires its accepted repair authorization")
         inspection = next(
@@ -8744,11 +9230,16 @@ def _photo_candidate_opened(state: ReducerState, event: WorldEvent) -> ReducerSt
     candidate = payload.candidate
     if any(item.candidate_id == candidate.candidate_id for item in state.photo_candidates):
         raise ValueError("photo candidate identity is already registered")
-    committed = {item.event_id: item.payload_hash for item in state.committed_world_event_refs}
-    if not set(candidate.source_event_refs) <= set(committed):
+    if any(
+        _lookup_committed_event(state.committed_world_event_refs, ref) is None
+        for ref in candidate.source_event_refs
+    ):
         raise ValueError("photo candidate must be bound only to prior committed world events")
     if candidate.source_events and any(
-        committed.get(source.event_ref) != source.payload_hash for source in candidate.source_events
+        (ref_item := _lookup_committed_event(state.committed_world_event_refs, source.event_ref))
+        is None
+        or ref_item.payload_hash != source.payload_hash
+        for source in candidate.source_events
     ):
         raise ValueError("P1 photo candidate source hashes do not bind committed world events")
     if candidate.opened_at is not None and candidate.opened_at != event.logical_time:
@@ -8781,10 +9272,17 @@ def _photo_candidate_unrenderable(state: ReducerState, event: WorldEvent) -> Red
         or candidate.opened_event_ref is None
         or candidate.opened_event_payload_hash is None
         or not any(
-            item.proposal_event_ref == event.causation_id
-            and item.candidate_id == candidate.candidate_id
+            item.candidate_id == candidate.candidate_id
             and item.expected_candidate_revision == candidate.entity_revision
-            for item in state.proposal_revisions
+            for item in (
+                lookup_all(
+                    state.proposal_revisions,
+                    "proposal_event_ref",
+                    event.causation_id,
+                )
+                if event.causation_id is not None
+                else ()
+            )
         )
     ):
         raise ValueError("photo candidate unrenderable result is not current")
@@ -8841,13 +9339,8 @@ def _image_evidence_declared(state: ReducerState, event: WorldEvent) -> ReducerS
     """Validate source lineage; declaration bytes remain in the immutable ledger."""
 
     payload = ImageEvidenceDeclaredPayload.model_validate_json(event.payload_json)
-    source = next(
-        (
-            item
-            for item in state.committed_world_event_refs
-            if item.event_id == payload.source_event_ref
-        ),
-        None,
+    source = _lookup_committed_event(
+        state.committed_world_event_refs, payload.source_event_ref
     )
     if (
         state.logical_time is None
@@ -8866,13 +9359,8 @@ def _visual_fact_recorded(state: ReducerState, event: WorldEvent) -> ReducerStat
     """Keep visual content downstream of an immutable, committed life event."""
 
     payload = VisualFactRecordedPayload.model_validate_json(event.payload_json)
-    source = next(
-        (
-            item
-            for item in state.committed_world_event_refs
-            if item.event_id == payload.source_event_ref
-        ),
-        None,
+    source = _lookup_committed_event(
+        state.committed_world_event_refs, payload.source_event_ref
     )
     if (
         state.logical_time is None
@@ -8893,13 +9381,8 @@ def _recipient_scoped_image_evidence_declared(
     """Validate P3 private evidence without widening the P0/P2 declaration."""
 
     payload = RecipientScopedImageEvidenceDeclaredPayload.model_validate_json(event.payload_json)
-    source = next(
-        (
-            item
-            for item in state.committed_world_event_refs
-            if item.event_id == payload.source_event_ref
-        ),
-        None,
+    source = _lookup_committed_event(
+        state.committed_world_event_refs, payload.source_event_ref
     )
     if (
         state.logical_time is None
@@ -8919,13 +9402,8 @@ def _declared_display_source_is_current(
     state: ReducerState, event: WorldEvent, *, source_event_ref: str,
     source_event_type: str, source_event_payload_hash: str, stamped_at: datetime,
 ) -> bool:
-    source = next(
-        (
-            item
-            for item in state.committed_world_event_refs
-            if item.event_id == source_event_ref
-        ),
-        None,
+    source = _lookup_committed_event(
+        state.committed_world_event_refs, source_event_ref
     )
     return (
         state.logical_time is not None
@@ -8935,7 +9413,7 @@ def _declared_display_source_is_current(
         and source is not None
         and source.event_type == source_event_type
         and source.payload_hash == source_event_payload_hash
-        and source.event_type == DECLARED_DISPLAY_SOURCE_EVENT_TYPE
+        and source.event_type in DECLARED_DISPLAY_SOURCE_EVENT_TYPES
     )
 
 
@@ -8976,13 +9454,8 @@ def _appearance_state_recorded(state: ReducerState, event: WorldEvent) -> Reduce
 
     payload = AppearanceStateRecordedPayload.model_validate_json(event.payload_json)
     appearance = payload.state
-    source = next(
-        (
-            item
-            for item in state.committed_world_event_refs
-            if item.event_id == appearance.source_event_ref
-        ),
-        None,
+    source = _lookup_committed_event(
+        state.committed_world_event_refs, appearance.source_event_ref
     )
     history = tuple(
         item for item in state.appearance_states if item.subject_ref == appearance.subject_ref
@@ -9025,13 +9498,8 @@ def _visible_physical_state_recorded(state: ReducerState, event: WorldEvent) -> 
 
     payload = VisiblePhysicalStateRecordedPayload.model_validate_json(event.payload_json)
     physical = payload.state
-    source = next(
-        (
-            item
-            for item in state.committed_world_event_refs
-            if item.event_id == physical.source_event_ref
-        ),
-        None,
+    source = _lookup_committed_event(
+        state.committed_world_event_refs, physical.source_event_ref
     )
     history = tuple(
         item for item in state.visible_physical_states if item.subject_ref == physical.subject_ref
@@ -9078,9 +9546,12 @@ def _life_author_decision_recorded(state: ReducerState, event: WorldEvent) -> Re
     payload = LifeAuthorDecisionRecordedPayload.model_validate_json(event.payload_json)
     if state.logical_time is None or event.logical_time != state.logical_time:
         raise ValueError("life author decision requires authoritative logical time")
-    authority = {item.event_id: item for item in state.committed_world_event_refs}
-    wake = authority.get(payload.wake_event_ref)
-    draw = authority.get(payload.draw_event_ref)
+    wake = _lookup_committed_event(
+        state.committed_world_event_refs, payload.wake_event_ref
+    )
+    draw = _lookup_committed_event(
+        state.committed_world_event_refs, payload.draw_event_ref
+    )
     if (
         wake is None
         or wake.event_type != "ClockAdvanced"
@@ -9102,13 +9573,8 @@ def _life_author_decision_recorded(state: ReducerState, event: WorldEvent) -> Re
 def _life_availability_snapshot_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
     logical_time = _require_life_time(state, event)
     payload = LifeAvailabilitySnapshotRecordedPayload.model_validate_json(event.payload_json)
-    wake = next(
-        (
-            item
-            for item in state.committed_world_event_refs
-            if item.event_id == payload.wake_event_ref and item.event_type == "ClockAdvanced"
-        ),
-        None,
+    wake = _lookup_committed_event(
+        state.committed_world_event_refs, payload.wake_event_ref, "ClockAdvanced"
     )
     if (
         wake is None
@@ -9161,13 +9627,12 @@ def _media_selection_attempt_recorded(state: ReducerState, event: WorldEvent) ->
         )
     }
     recorded = {(item.candidate_id, item.entity_revision) for item in payload.candidates}
-    draw_source = next(
-        (
-            item
-            for item in state.committed_world_event_refs
-            if item.event_id == event.causation_id and item.event_type == "RandomDrawRecorded"
-        ),
-        None,
+    draw_source = (
+        _lookup_committed_event(
+            state.committed_world_event_refs, event.causation_id, "RandomDrawRecorded"
+        )
+        if event.causation_id is not None
+        else None
     )
     if (
         not recorded
@@ -9204,7 +9669,7 @@ def _media_selection_proposal_recorded(state: ReducerState, event: WorldEvent) -
     payload = MediaSelectionProposalRecordedPayload.model_validate_json(event.payload_json)
     if payload.evaluated_world_revision != len(state.committed_world_event_refs):
         raise ValueError("media selection proposal must evaluate the current world revision")
-    if payload.proposal_id in state.proposal_ids:
+    if _has_str_item(state.proposal_ids, payload.proposal_id):
         raise ValueError("media selection proposal identity is already registered")
     candidate = next(
         (item for item in state.photo_candidates if item.candidate_id == payload.candidate_id), None
@@ -9226,19 +9691,18 @@ def _media_selection_proposal_recorded(state: ReducerState, event: WorldEvent) -
         or media_candidate_authority_hash(candidate) != payload.candidate_authority_hash
     ):
         raise ValueError("media selection proposal candidate is not current")
-    committed_hashes = {
-        item.event_id: item.payload_hash for item in state.committed_world_event_refs
-    }
     if any(
-        committed_hashes.get(source.event_ref) != source.payload_hash
+        (committed_item := _lookup_committed_event(state.committed_world_event_refs, source.event_ref))
+        is None
+        or committed_item.payload_hash != source.payload_hash
         for source in candidate.source_events
     ):
         raise ValueError("media selection proposal candidate source evidence is unavailable")
     return state.model_copy(
         update={
-            "proposal_ids": (*state.proposal_ids, payload.proposal_id),
-            "proposal_revisions": (
-                *state.proposal_revisions,
+            "proposal_ids": _append_str_item(state.proposal_ids, payload.proposal_id),
+            "proposal_revisions": _append_proposal_revision(
+                state.proposal_revisions,
                 ProposalRevisionRef(
                     proposal_id=payload.proposal_id,
                     evaluated_world_revision=payload.evaluated_world_revision,
@@ -9315,15 +9779,14 @@ def _media_opportunity_frozen(state: ReducerState, event: WorldEvent) -> Reducer
         if not state.committed_world_event_refs:
             raise ValueError("P1 media opportunity requires adjacent acceptance")
         acceptance = state.committed_world_event_refs[-1]
-        decision = next(
-            (
-                item
-                for item in state.acceptance_decisions
-                if item.proposal_id == opportunity.selection_proposal_id
-                and item.acceptance_event_ref == acceptance.event_id
-            ),
-            None,
+        decision = lookup_first(
+            state.acceptance_decisions,
+            "proposal_id",
+            opportunity.selection_proposal_id,
+            build_immediately=True,
         )
+        if decision is not None and decision.acceptance_event_ref != acceptance.event_id:
+            decision = None
         if (
             acceptance.event_type != "AcceptanceRecorded"
             or event.causation_id != acceptance.event_id
@@ -9355,13 +9818,12 @@ def _media_opportunity_frozen(state: ReducerState, event: WorldEvent) -> Reducer
     ):
         raise ValueError("media opportunity does not exactly freeze its candidate")
     if opportunity.snapshot_source_events:
-        committed_hashes = {
-            item.event_id: item.payload_hash for item in state.committed_world_event_refs
-        }
         if tuple(
             item.event_ref for item in opportunity.snapshot_source_events
         ) != opportunity.source_event_refs or any(
-            committed_hashes.get(item.event_ref) != item.payload_hash
+            (committed_item := _lookup_committed_event(state.committed_world_event_refs, item.event_ref))
+            is None
+            or committed_item.payload_hash != item.payload_hash
             for item in opportunity.snapshot_source_events
         ):
             raise ValueError("media opportunity snapshot lineage is not committed")
@@ -9575,9 +10037,7 @@ def _media_repair_authorized(state: ReducerState, event: WorldEvent) -> ReducerS
         (item for item in state.media_inspections if item.inspection_id == repair.inspection_id),
         None,
     )
-    trigger = next(
-        (item for item in state.trigger_processes if item.trigger_id == repair.trigger_id), None
-    )
+    trigger = _find_trigger_process(state.trigger_processes, repair.trigger_id)
     if (
         plan is None
         or artifact is None
@@ -9834,21 +10294,11 @@ def _interaction_bid_proposal_recorded(state: ReducerState, event: WorldEvent) -
     delivery = next(
         (item for item in state.media_deliveries if item.delivery_id == payload.delivery_id), None
     )
-    source = next(
-        (
-            item
-            for item in state.committed_world_event_refs
-            if item.event_id == payload.delivery_event_ref
-        ),
-        None,
+    source = _lookup_committed_event(
+        state.committed_world_event_refs, payload.delivery_event_ref
     )
-    trigger = next(
-        (
-            item
-            for item in state.trigger_processes
-            if item.trigger_id == payload.deliberation_trigger_id
-        ),
-        None,
+    trigger = _find_trigger_process(
+        state.trigger_processes, payload.deliberation_trigger_id
     )
     if (
         delivery is None
@@ -9870,9 +10320,11 @@ def _interaction_bid_proposal_recorded(state: ReducerState, event: WorldEvent) -
                 *state.interaction_bid_proposals,
                 InteractionBidProposalProjection.model_validate(payload.model_dump()),
             ),
-            "proposal_ids": (*state.proposal_ids, payload.interaction_bid_proposal_id),
-            "proposal_revisions": (
-                *state.proposal_revisions,
+            "proposal_ids": _append_str_item(
+                state.proposal_ids, payload.interaction_bid_proposal_id
+            ),
+            "proposal_revisions": _append_proposal_revision(
+                state.proposal_revisions,
                 ProposalRevisionRef(
                     proposal_id=payload.interaction_bid_proposal_id,
                     evaluated_world_revision=payload.evaluated_world_revision,
@@ -9918,21 +10370,11 @@ def _interaction_bid_opened(state: ReducerState, event: WorldEvent) -> ReducerSt
 
 def _media_thread_proposal_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = MediaDeliveryThreadProposalRecordedPayload.model_validate_json(event.payload_json)
-    source = next(
-        (
-            item
-            for item in state.committed_world_event_refs
-            if item.event_id == payload.delivery_event_ref
-        ),
-        None,
+    source = _lookup_committed_event(
+        state.committed_world_event_refs, payload.delivery_event_ref
     )
-    trigger = next(
-        (
-            item
-            for item in state.trigger_processes
-            if item.trigger_id == payload.deliberation_trigger_id
-        ),
-        None,
+    trigger = _find_trigger_process(
+        state.trigger_processes, payload.deliberation_trigger_id
     )
     if (
         payload.evaluated_world_revision != len(state.committed_world_event_refs)
@@ -9972,9 +10414,11 @@ def _media_thread_changed(state: ReducerState, event: WorldEvent) -> ReducerStat
         ),
         None,
     )
-    decision = next(
-        (item for item in state.acceptance_decisions if item.proposal_id == payload.proposal_id),
-        None,
+    decision = lookup_first(
+        state.acceptance_decisions,
+        "proposal_id",
+        payload.proposal_id,
+        build_immediately=True,
     )
     if (
         proposal is None
@@ -10297,13 +10741,8 @@ def _execution_receipt_recorded(state: ReducerState, event: WorldEvent) -> Reduc
 
 def _tool_request_accepted(state: ReducerState, event: WorldEvent) -> ReducerState:
     request = ToolRequestAcceptedPayload.model_validate_json(event.payload_json).request
-    source = next(
-        (
-            item
-            for item in state.committed_world_event_refs
-            if item.event_id == request.source_event_ref
-        ),
-        None,
+    source = _lookup_committed_event(
+        state.committed_world_event_refs, request.source_event_ref
     )
     if (
         source is None
@@ -10324,13 +10763,8 @@ def _tool_result_accepted(state: ReducerState, event: WorldEvent) -> ReducerStat
         (item for item in state.read_only_tool_requests if item.request_id == result.request_id),
         None,
     )
-    receipt_event = next(
-        (
-            item
-            for item in state.committed_world_event_refs
-            if item.event_id == result.receipt_event_ref
-        ),
-        None,
+    receipt_event = _lookup_committed_event(
+        state.committed_world_event_refs, result.receipt_event_ref
     )
     action = next((item for item in state.actions if item.action_id == result.action_id), None)
     receipt = next(
@@ -10360,13 +10794,8 @@ def _tool_result_accepted(state: ReducerState, event: WorldEvent) -> ReducerStat
 
 def _perception_request_accepted(state: ReducerState, event: WorldEvent) -> ReducerState:
     request = PerceptionRequestAcceptedPayload.model_validate_json(event.payload_json).request
-    source = next(
-        (
-            item
-            for item in state.committed_world_event_refs
-            if item.event_id == request.source_event_ref
-        ),
-        None,
+    source = _lookup_committed_event(
+        state.committed_world_event_refs, request.source_event_ref
     )
     if (
         source is None
@@ -10384,13 +10813,8 @@ def _perception_result_accepted(state: ReducerState, event: WorldEvent) -> Reduc
     request = next(
         (item for item in state.perception_requests if item.request_id == result.request_id), None
     )
-    receipt_event = next(
-        (
-            item
-            for item in state.committed_world_event_refs
-            if item.event_id == result.receipt_event_ref
-        ),
-        None,
+    receipt_event = _lookup_committed_event(
+        state.committed_world_event_refs, result.receipt_event_ref
     )
     action = next((item for item in state.actions if item.action_id == result.action_id), None)
     receipt = next(
@@ -10438,13 +10862,11 @@ def _external_signal_snapshot_adopted(state: ReducerState, event: WorldEvent) ->
         if manifest is not None
         else None
     )
-    model = next(
-        (
-            item
-            for item in state.model_result_audits
-            if item.event_ref == payload.model_result_event_ref
-        ),
-        None,
+    model = lookup_first(
+        state.model_result_audits,
+        "event_ref",
+        payload.model_result_event_ref,
+        build_immediately=True,
     )
     snapshot = payload.snapshot
     if (
@@ -10510,13 +10932,11 @@ def _external_perception_recorded(state: ReducerState, event: WorldEvent) -> Red
         ),
         None,
     )
-    model = next(
-        (
-            item
-            for item in state.model_result_audits
-            if item.event_ref == payload.attention_model_event_ref
-        ),
-        None,
+    model = lookup_first(
+        state.model_result_audits,
+        "event_ref",
+        payload.attention_model_event_ref,
+        build_immediately=True,
     )
     if (
         manifest is None
@@ -10637,14 +11057,7 @@ def _trigger_process_completed(state: ReducerState, event: WorldEvent) -> Reduce
     trigger_id = event.payload().get("trigger_id")
     if not isinstance(trigger_id, str) or not trigger_id:
         raise ValueError("TriggerProcessCompleted requires trigger_id")
-    process_index = next(
-        (
-            index
-            for index, process in enumerate(state.trigger_processes)
-            if process.trigger_id == trigger_id
-        ),
-        None,
-    )
+    process_index = _find_trigger_process_index(state.trigger_processes, trigger_id)
     if process_index is None:
         raise ValueError(f"trigger {trigger_id!r} was not claimed")
     process = state.trigger_processes[process_index]
@@ -10676,14 +11089,10 @@ def _trigger_process_completed(state: ReducerState, event: WorldEvent) -> Reduce
         }
         if not allowed_supersession or event.causation_id != superseding_observation_event_ref:
             raise ValueError("trigger supersession lacks exact inbound authority")
-        superseding_authority = next(
-            (
-                item
-                for item in state.committed_world_event_refs
-                if item.event_id == superseding_observation_event_ref
-                and item.event_type == "ObservationRecorded"
-            ),
-            None,
+        superseding_authority = _lookup_committed_event(
+            state.committed_world_event_refs,
+            superseding_observation_event_ref,
+            "ObservationRecorded",
         )
         source_observation = next(
             (
@@ -10739,14 +11148,10 @@ def _trigger_process_completed(state: ReducerState, event: WorldEvent) -> Reduce
         if not isinstance(cadence_reused, bool):
             raise ValueError("life ecology cadence reuse binding is invalid")
         if cadence_draw_event_ref is not None:
-            cadence_draw = next(
-                (
-                    item
-                    for item in state.committed_world_event_refs
-                    if item.event_id == cadence_draw_event_ref
-                    and item.event_type == "RandomDrawRecorded"
-                ),
-                None,
+            cadence_draw = _lookup_committed_event(
+                state.committed_world_event_refs,
+                cadence_draw_event_ref,
+                "RandomDrawRecorded",
             )
             if (
                 cadence_draw is None
@@ -10800,9 +11205,8 @@ def _trigger_process_completed(state: ReducerState, event: WorldEvent) -> Reduce
                 raise ValueError("life ecology cooldown requires an existing schedule")
             return state.model_copy(
                 update={
-                    "trigger_processes": (
-                        *state.trigger_processes[:process_index],
-                        *state.trigger_processes[process_index + 1 :],
+                    "trigger_processes": _remove_trigger_process(
+                        state.trigger_processes, process_index
                     ),
                     "life_ecology_schedule": prior,
                 }
@@ -10850,18 +11254,15 @@ def _trigger_process_completed(state: ReducerState, event: WorldEvent) -> Reduce
         )
         return state.model_copy(
             update={
-                "trigger_processes": (
-                    *state.trigger_processes[:process_index],
-                    *state.trigger_processes[process_index + 1 :],
+                "trigger_processes": _remove_trigger_process(
+                    state.trigger_processes, process_index
                 ),
                 "life_ecology_schedule": schedule,
             }
         )
     updates: dict[str, object] = {
-        "trigger_processes": (
-            *state.trigger_processes[:process_index],
-            completed,
-            *state.trigger_processes[process_index + 1 :],
+        "trigger_processes": _replace_trigger_process(
+            state.trigger_processes, process_index, completed
         ),
         "completed_trigger_ids": (*state.completed_trigger_ids, trigger_id),
     }
@@ -10876,10 +11277,7 @@ def _interaction_fact_technical_failure_recorded(
     state: ReducerState, event: WorldEvent
 ) -> ReducerState:
     payload = InteractionFactTechnicalFailurePayload.model_validate_json(event.payload_json)
-    process = next(
-        (item for item in state.trigger_processes if item.trigger_id == payload.trigger_id),
-        None,
-    )
+    process = _find_trigger_process(state.trigger_processes, payload.trigger_id)
     if (
         process is None
         or process.process_kind != "interaction_fact"
@@ -10972,14 +11370,8 @@ def _contextual_life_technical_failure_recorded(
             ),
             None,
         )
-        source = next(
-            (
-                item
-                for item in state.committed_world_event_refs
-                if item.event_id == payload.source_event_ref
-                and item.event_type == "AspirationPlanted"
-            ),
-            None,
+        source = _lookup_committed_event(
+            state.committed_world_event_refs, payload.source_event_ref, "AspirationPlanted"
         )
         source_hash = source.payload_hash if source is not None else None
         if aspiration is None:
@@ -10994,21 +11386,17 @@ def _contextual_life_technical_failure_recorded(
             ),
             None,
         )
-        source = next(
-            (
-                item
-                for item in state.committed_world_event_refs
-                if item.event_id == payload.source_event_ref
-                and item.event_type == "ExperienceCommitted"
-            ),
-            None,
+        source = _lookup_committed_event(
+            state.committed_world_event_refs, payload.source_event_ref, "ExperienceCommitted"
         )
-        decision_exists = any(
-            item.event_id
-            == experience_memory_decision_event_id(
-                experience_authority_event_ref=payload.source_event_ref
+        decision_exists = (
+            _lookup_committed_event(
+                state.committed_world_event_refs,
+                experience_memory_decision_event_id(
+                    experience_authority_event_ref=payload.source_event_ref
+                ),
             )
-            for item in state.committed_world_event_refs
+            is not None
         )
         terminal_memory_exists = any(
             candidate.values.status != "pending"
@@ -11070,17 +11458,9 @@ def _contextual_life_source_disposition_recorded(
 
 def _interaction_fact_decision_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = InteractionFactDecisionRecordedPayload.model_validate_json(event.payload_json)
-    process = next(
-        (item for item in state.trigger_processes if item.trigger_id == payload.trigger_id),
-        None,
-    )
-    source = next(
-        (
-            item
-            for item in state.committed_world_event_refs
-            if item.event_id == payload.source_event_ref
-        ),
-        None,
+    process = _find_trigger_process(state.trigger_processes, payload.trigger_id)
+    source = _lookup_committed_event(
+        state.committed_world_event_refs, payload.source_event_ref
     )
     decision = json.loads(payload.decision_json)
     if (
@@ -11146,7 +11526,10 @@ def _interaction_fact_decision_recorded(state: ReducerState, event: WorldEvent) 
             observation = next((item for item in state.message_observations
                                 if item.observation_id == payload.source_observation_ref), None)
             if (before is None or observation is None
-                or observation.actor != before.values.subject_ref
+                or not is_allowed_observed_fact_subject(
+                    before.values.subject_ref,
+                    observation_actor=observation.actor,
+                )
                 or payload.adapter_version != FACT_MEMBER_WITHDRAWAL_ADAPTER_VERSION):
                 raise ValueError("recorded member withdrawal requires its same-user current Fact")
             require_fact_member_withdrawal_decision(
@@ -11170,10 +11553,7 @@ def _interaction_fact_decision_recorded(state: ReducerState, event: WorldEvent) 
 
 def _fact_memory_decision_recorded(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = FactMemoryDecisionRecordedPayload.model_validate_json(event.payload_json)
-    process = next(
-        (item for item in state.trigger_processes if item.trigger_id == payload.trigger_id),
-        None,
-    )
+    process = _find_trigger_process(state.trigger_processes, payload.trigger_id)
     fact = next(
         (
             item
@@ -11184,13 +11564,8 @@ def _fact_memory_decision_recorded(state: ReducerState, event: WorldEvent) -> Re
         ),
         None,
     )
-    authority = next(
-        (
-            item
-            for item in state.committed_world_event_refs
-            if item.event_id == payload.fact_authority_event_ref
-        ),
-        None,
+    authority = _lookup_committed_event(
+        state.committed_world_event_refs, payload.fact_authority_event_ref
     )
     if (
         process is None
@@ -11235,13 +11610,8 @@ def _experience_memory_decision_recorded(state: ReducerState, event: WorldEvent)
         ),
         None,
     )
-    authority = next(
-        (
-            item
-            for item in state.committed_world_event_refs
-            if item.event_id == payload.experience_authority_event_ref
-        ),
-        None,
+    authority = _lookup_committed_event(
+        state.committed_world_event_refs, payload.experience_authority_event_ref
     )
     if (
         experience is None
@@ -11271,13 +11641,8 @@ def _experience_memory_decision_recorded(state: ReducerState, event: WorldEvent)
 
 def _trigger_process_reclaimed(state: ReducerState, event: WorldEvent) -> ReducerState:
     replacement = _model_from_payload(event, "process", TriggerProcess)
-    process_index = next(
-        (
-            index
-            for index, process in enumerate(state.trigger_processes)
-            if process.trigger_id == replacement.trigger_id
-        ),
-        None,
+    process_index = _find_trigger_process_index(
+        state.trigger_processes, replacement.trigger_id
     )
     if process_index is None:
         raise ValueError("cannot reclaim an unknown trigger")
@@ -11337,10 +11702,8 @@ def _trigger_process_reclaimed(state: ReducerState, event: WorldEvent) -> Reduce
         raise ValueError("reclaimed expression attempt must start with no repin reservations")
     return state.model_copy(
         update={
-            "trigger_processes": (
-                *state.trigger_processes[:process_index],
-                replacement,
-                *state.trigger_processes[process_index + 1 :],
+            "trigger_processes": _replace_trigger_process(
+                state.trigger_processes, process_index, replacement
             )
         }
     )
@@ -11352,13 +11715,8 @@ def _expression_repin_reserved(
 ) -> ReducerState:
     payload = event.payload()
     replacement = _model_from_payload(event, "process", TriggerProcess)
-    process_index = next(
-        (
-            index
-            for index, process in enumerate(state.trigger_processes)
-            if process.trigger_id == replacement.trigger_id
-        ),
-        None,
+    process_index = _find_trigger_process_index(
+        state.trigger_processes, replacement.trigger_id
     )
     if process_index is None:
         raise ValueError("expression repin reservation requires an existing trigger")
@@ -11409,10 +11767,8 @@ def _expression_repin_reserved(
         raise ValueError("expression repin reservation identity is not deterministic")
     return state.model_copy(
         update={
-            "trigger_processes": (
-                *state.trigger_processes[:process_index],
-                replacement,
-                *state.trigger_processes[process_index + 1 :],
+            "trigger_processes": _replace_trigger_process(
+                state.trigger_processes, process_index, replacement
             )
         }
     )
@@ -11451,13 +11807,8 @@ def _trigger_process_claimed(state: ReducerState, event: WorldEvent) -> ReducerS
             or process.claim_lease.acquired_at != state.logical_time
         ):
             raise ValueError("appraisal claim lease must start at logical time")
-    existing_index = next(
-        (
-            index
-            for index, item in enumerate(state.trigger_processes)
-            if item.trigger_id == process.trigger_id
-        ),
-        None,
+    existing_index = _find_trigger_process_index(
+        state.trigger_processes, process.trigger_id
     )
     if existing_index is not None:
         existing = state.trigger_processes[existing_index]
@@ -11471,10 +11822,8 @@ def _trigger_process_claimed(state: ReducerState, event: WorldEvent) -> ReducerS
             raise ValueError("claim cannot change opened trigger identity")
         return state.model_copy(
             update={
-                "trigger_processes": (
-                    *state.trigger_processes[:existing_index],
-                    process,
-                    *state.trigger_processes[existing_index + 1 :],
+                "trigger_processes": _replace_trigger_process(
+                    state.trigger_processes, existing_index, process
                 )
             }
         )
@@ -11499,7 +11848,13 @@ def _trigger_process_claimed(state: ReducerState, event: WorldEvent) -> ReducerS
         "expression_episode",
     }:
         raise ValueError("appraisal trigger must be opened before it is claimed")
-    return state.model_copy(update={"trigger_processes": (*state.trigger_processes, process)})
+    return state.model_copy(
+        update={
+            "trigger_processes": _append_trigger_process(
+                state.trigger_processes, process
+            )
+        }
+    )
 
 
 def _trigger_process_opened(state: ReducerState, event: WorldEvent) -> ReducerState:
@@ -11507,24 +11862,14 @@ def _trigger_process_opened(state: ReducerState, event: WorldEvent) -> ReducerSt
     if process.state != "open":
         raise ValueError("TriggerProcessOpened requires open state")
     if process.process_kind == "social_action_deliberation":
-        source = next(
-            (
-                item
-                for item in state.committed_world_event_refs
-                if item.event_id == process.source_evidence_ref
-            ),
-            None,
+        source = _lookup_committed_event(
+            state.committed_world_event_refs, process.source_evidence_ref
         )
         if source is None or source.event_type != "ObservationRecorded":
             raise ValueError("social action trigger requires an exact observed message")
     if process.process_kind == "media_request":
-        source = next(
-            (
-                item
-                for item in state.committed_world_event_refs
-                if item.event_id == process.source_evidence_ref
-            ),
-            None,
+        source = _lookup_committed_event(
+            state.committed_world_event_refs, process.source_evidence_ref
         )
         plan = next(
             (
@@ -11563,8 +11908,9 @@ def _trigger_process_opened(state: ReducerState, event: WorldEvent) -> ReducerSt
         ):
             raise ValueError("media request trigger identity is not deterministic")
     if process.process_kind == "memory_consolidation_review":
-        source = next((item for item in state.committed_world_event_refs
-                       if item.event_id == process.source_evidence_ref), None)
+        source = _lookup_committed_event(
+            state.committed_world_event_refs, process.source_evidence_ref
+        )
         suffix = process.trigger_ref.removeprefix("memory-review-job:")
         if (source is None or source.event_type != "ClockAdvanced"
                 or source.logical_time > event.logical_time
@@ -11573,24 +11919,14 @@ def _trigger_process_opened(state: ReducerState, event: WorldEvent) -> ReducerSt
                 or process.trigger_id != "trigger:memory-consolidation:" + suffix):
             raise ValueError("periodic memory trigger must bind a committed clock and immutable job")
     if process.process_kind == "memory_candidate_review":
-        source = next(
-            (
-                item
-                for item in state.committed_world_event_refs
-                if item.event_id == process.source_evidence_ref
-            ),
-            None,
+        source = _lookup_committed_event(
+            state.committed_world_event_refs, process.source_evidence_ref
         )
         if source is None or source.event_type != "FactWithdrawn":
             raise ValueError("memory candidate review requires an exact Fact withdrawal")
     if process.process_kind == "life_reflection":
-        source = next(
-            (
-                item
-                for item in state.committed_world_event_refs
-                if item.event_id == process.source_evidence_ref
-            ),
-            None,
+        source = _lookup_committed_event(
+            state.committed_world_event_refs, process.source_evidence_ref
         )
         if source is None or source.event_type not in {
             "AppraisalAccepted",
@@ -11636,13 +11972,8 @@ def _trigger_process_opened(state: ReducerState, event: WorldEvent) -> ReducerSt
         ):
             raise ValueError("interaction fact trigger identity is not deterministic")
     if process.process_kind == "private_impression_deliberation":
-        source = next(
-            (
-                item
-                for item in state.committed_world_event_refs
-                if item.event_id == process.source_evidence_ref
-            ),
-            None,
+        source = _lookup_committed_event(
+            state.committed_world_event_refs, process.source_evidence_ref
         )
         if source is None or source.event_type != "AppraisalAccepted":
             raise ValueError("private impression trigger requires a committed accepted appraisal")
@@ -11653,13 +11984,8 @@ def _trigger_process_opened(state: ReducerState, event: WorldEvent) -> ReducerSt
         ):
             raise ValueError("private impression trigger identity is not deterministic")
     if process.process_kind == "silence_appraisal":
-        source = next(
-            (
-                item
-                for item in state.committed_world_event_refs
-                if item.event_id == process.source_evidence_ref
-            ),
-            None,
+        source = _lookup_committed_event(
+            state.committed_world_event_refs, process.source_evidence_ref
         )
         if source is None or source.event_type != "ExecutionReceiptRecorded":
             raise ValueError("silence appraisal trigger requires a committed execution receipt")
@@ -11673,13 +11999,8 @@ def _trigger_process_opened(state: ReducerState, event: WorldEvent) -> ReducerSt
         if not valid_trigger_id or process.trigger_ref != f"silence:{process.source_evidence_ref}":
             raise ValueError("silence appraisal trigger identity is not deterministic")
     if process.process_kind == "plan_disruption_appraisal":
-        source = next(
-            (
-                item
-                for item in state.committed_world_event_refs
-                if item.event_id == process.source_evidence_ref
-            ),
-            None,
+        source = _lookup_committed_event(
+            state.committed_world_event_refs, process.source_evidence_ref
         )
         if source is None or source.event_type != "ActivityAbandoned":
             raise ValueError("plan disruption trigger requires a committed plan abandonment")
@@ -11692,13 +12013,8 @@ def _trigger_process_opened(state: ReducerState, event: WorldEvent) -> ReducerSt
         ):
             raise ValueError("plan disruption trigger identity is not deterministic")
     if process.process_kind == "perception_result_deliberation":
-        source = next(
-            (
-                item
-                for item in state.committed_world_event_refs
-                if item.event_id == process.source_evidence_ref
-            ),
-            None,
+        source = _lookup_committed_event(
+            state.committed_world_event_refs, process.source_evidence_ref
         )
         result = next(
             (
@@ -11721,13 +12037,8 @@ def _trigger_process_opened(state: ReducerState, event: WorldEvent) -> ReducerSt
         ):
             raise ValueError("perception result trigger identity is not deterministic")
     if process.process_kind == "external_result_deliberation":
-        source = next(
-            (
-                item
-                for item in state.committed_world_event_refs
-                if item.event_id == process.source_evidence_ref
-            ),
-            None,
+        source = _lookup_committed_event(
+            state.committed_world_event_refs, process.source_evidence_ref
         )
         if source is None or source.event_type != "ToolResultAccepted":
             raise ValueError("external result trigger requires an accepted tool result")
@@ -11744,13 +12055,8 @@ def _trigger_process_opened(state: ReducerState, event: WorldEvent) -> ReducerSt
         ):
             raise ValueError("external result trigger identity is not deterministic")
     if process.process_kind == "npc_world_appraisal":
-        source = next(
-            (
-                item
-                for item in state.committed_world_event_refs
-                if item.event_id == process.source_evidence_ref
-            ),
-            None,
+        source = _lookup_committed_event(
+            state.committed_world_event_refs, process.source_evidence_ref
         )
         if (
             source is None
@@ -11760,13 +12066,8 @@ def _trigger_process_opened(state: ReducerState, event: WorldEvent) -> ReducerSt
         ):
             raise ValueError("npc appraisal trigger requires a settled world event")
     if process.process_kind == "affect_deliberation":
-        source = next(
-            (
-                item
-                for item in state.committed_world_event_refs
-                if item.event_id == process.source_evidence_ref
-            ),
-            None,
+        source = _lookup_committed_event(
+            state.committed_world_event_refs, process.source_evidence_ref
         )
         if (
             source is None
@@ -11775,13 +12076,8 @@ def _trigger_process_opened(state: ReducerState, event: WorldEvent) -> ReducerSt
         ):
             raise ValueError("affect trigger requires an accepted appraisal event")
     if process.process_kind == "relationship_deliberation":
-        source = next(
-            (
-                item
-                for item in state.committed_world_event_refs
-                if item.event_id == process.source_evidence_ref
-            ),
-            None,
+        source = _lookup_committed_event(
+            state.committed_world_event_refs, process.source_evidence_ref
         )
         from .relationship_trigger import (
             relationship_continuity_trigger_id,
@@ -11805,13 +12101,8 @@ def _trigger_process_opened(state: ReducerState, event: WorldEvent) -> ReducerSt
         if process.trigger_id != expected_id or process.trigger_ref != expected_ref:
             raise ValueError("relationship trigger identity does not bind its source event")
     if process.process_kind == "relationship_adjustment":
-        source = next(
-            (
-                item
-                for item in state.committed_world_event_refs
-                if item.event_id == process.source_evidence_ref
-            ),
-            None,
+        source = _lookup_committed_event(
+            state.committed_world_event_refs, process.source_evidence_ref
         )
         from .relationship_adjustment_trigger import relationship_adjustment_trigger_id
 
@@ -11826,13 +12117,8 @@ def _trigger_process_opened(state: ReducerState, event: WorldEvent) -> ReducerSt
         ):
             raise ValueError("relationship adjustment trigger requires an accepted signal event")
     if process.process_kind == "outcome_deliberation":
-        source = next(
-            (
-                item
-                for item in state.committed_world_event_refs
-                if item.event_id == process.source_evidence_ref
-            ),
-            None,
+        source = _lookup_committed_event(
+            state.committed_world_event_refs, process.source_evidence_ref
         )
         if source is None or source.event_type != "OutcomeObservationRecorded":
             raise ValueError("outcome trigger requires a recorded outcome observation")
@@ -11860,13 +12146,8 @@ def _trigger_process_opened(state: ReducerState, event: WorldEvent) -> ReducerSt
         ):
             raise ValueError("outcome trigger identity is not deterministic")
     if process.process_kind == "media_continuation":
-        source = next(
-            (
-                item
-                for item in state.committed_world_event_refs
-                if item.event_id == process.source_evidence_ref
-            ),
-            None,
+        source = _lookup_committed_event(
+            state.committed_world_event_refs, process.source_evidence_ref
         )
         expected_ids = {continuation_trigger_id(item) for item in state.media_plans}
         expected_ids.update(
@@ -11915,13 +12196,8 @@ def _trigger_process_opened(state: ReducerState, event: WorldEvent) -> ReducerSt
                 "media repair trigger is not bound to the first repairable inspection failure"
             )
     if process.process_kind == "media_delivery_interaction":
-        source = next(
-            (
-                item
-                for item in state.committed_world_event_refs
-                if item.event_id == process.source_evidence_ref
-            ),
-            None,
+        source = _lookup_committed_event(
+            state.committed_world_event_refs, process.source_evidence_ref
         )
         if source is None or source.event_type != "MediaDeliveryShared":
             raise ValueError("media delivery interaction trigger requires a delivered media share")
@@ -11946,13 +12222,8 @@ def _trigger_process_opened(state: ReducerState, event: WorldEvent) -> ReducerSt
         ):
             raise ValueError("media delivery interaction trigger identity is not deterministic")
     if process.process_kind == "expression_reconsideration":
-        source = next(
-            (
-                item
-                for item in state.committed_world_event_refs
-                if item.event_id == process.source_evidence_ref
-            ),
-            None,
+        source = _lookup_committed_event(
+            state.committed_world_event_refs, process.source_evidence_ref
         )
         if (
             source is None
@@ -12010,13 +12281,8 @@ def _trigger_process_opened(state: ReducerState, event: WorldEvent) -> ReducerSt
         ):
             raise ValueError("expression reconsideration trigger is not eligible")
     if process.process_kind == "life_ecology":
-        source = next(
-            (
-                item
-                for item in state.committed_world_event_refs
-                if item.event_id == process.source_evidence_ref
-            ),
-            None,
+        source = _lookup_committed_event(
+            state.committed_world_event_refs, process.source_evidence_ref
         )
         parsed_ref = parse_life_ecology_trigger_ref(process.trigger_ref)
         if (
@@ -12033,9 +12299,15 @@ def _trigger_process_opened(state: ReducerState, event: WorldEvent) -> ReducerSt
             or event.causation_id != source.event_id
         ):
             raise ValueError("life ecology trigger is not bound to its committed wake")
-    if any(item.trigger_id == process.trigger_id for item in state.trigger_processes):
+    if _find_trigger_process_index(state.trigger_processes, process.trigger_id) is not None:
         raise ValueError(f"trigger {process.trigger_id!r} already exists")
-    return state.model_copy(update={"trigger_processes": (*state.trigger_processes, process)})
+    return state.model_copy(
+        update={
+            "trigger_processes": _append_trigger_process(
+                state.trigger_processes, process
+            )
+        }
+    )
 
 
 def _life_payload(event: WorldEvent, model_type):
@@ -12074,7 +12346,12 @@ def _validate_evidence_authority(
         }:
             continue
         if kind in {"committed_world_event", "settled_world_event"}:
-            committed = lookup_last(state.committed_world_event_refs, "event_id", evidence.ref_id)
+            committed = lookup_last(
+                state.committed_world_event_refs,
+                "event_id",
+                evidence.ref_id,
+                build_immediately=True,
+            )
             if (
                 committed is None
                 or evidence.source_world_revision != committed.world_revision
@@ -12085,7 +12362,12 @@ def _validate_evidence_authority(
                 raise ValueError("settled-world evidence is not a settlement event")
             continue
         if kind == "committed_fact":
-            committed = lookup_last(state.committed_world_event_refs, "event_id", evidence.ref_id)
+            committed = lookup_last(
+                state.committed_world_event_refs,
+                "event_id",
+                evidence.ref_id,
+                build_immediately=True,
+            )
             candidates = tuple(
                 item
                 for item in state.fact_transitions
@@ -12149,26 +12431,28 @@ def _validate_evidence_authority(
                 raise ValueError("observed-message evidence provenance does not match authority")
             continue
         if kind == "committed_experience":
-            candidate = next(
-                (
-                    item
-                    for item in state.experiences
-                    if isinstance(item, ExperienceProjection)
-                    and item.origin.accepted_event_ref == evidence.ref_id
-                ),
-                None,
+            transition = lookup_first(
+                state.experience_transitions,
+                "accepted_event_ref",
+                evidence.ref_id,
+                build_immediately=True,
             )
+            candidate = (
+                lookup_first(
+                    state.experiences,
+                    "experience_id",
+                    transition.experience_id,
+                    build_immediately=True,
+                )
+                if transition is not None
+                else None
+            )
+            if not (
+                isinstance(candidate, ExperienceProjection)
+                and candidate.origin.accepted_event_ref == evidence.ref_id
+            ):
+                candidate = None
             committed = lookup_last(state.committed_world_event_refs, "event_id", evidence.ref_id)
-            transition = next(
-                (
-                    item
-                    for item in state.experience_transitions
-                    if item.accepted_event_ref == evidence.ref_id
-                    and candidate is not None
-                    and item.experience_id == candidate.experience_id
-                ),
-                None,
-            )
             if (
                 candidate is None
                 or candidate.status != "committed"
@@ -12393,8 +12677,10 @@ def _npc_state_changed(state: ReducerState, event: WorldEvent) -> ReducerState:
     payload = _validated_life_payload(state, event, NpcStateChangedPayload)
     if payload.npc_after.subjective_state is None:
         raise ValueError("NPC state transition requires a subjective state")
-    committed = {item.event_id for item in state.committed_world_event_refs}
-    if any(ref not in committed for ref in payload.npc_after.subjective_state.source_event_refs):
+    if any(
+        _lookup_committed_event(state.committed_world_event_refs, ref) is None
+        for ref in payload.npc_after.subjective_state.source_event_refs
+    ):
         raise ValueError("NPC subjective state references uncommitted authority")
     if event.actor != f"npc:{payload.npc_after.npc_id}":
         raise ValueError("NPC subjective state must be authored by that NPC actor")
@@ -12413,13 +12699,8 @@ def _life_arc_changed(state: ReducerState, event: WorldEvent) -> ReducerState:
             ),
             None,
         )
-        committed = next(
-            (
-                item
-                for item in state.committed_world_event_refs
-                if item.event_id == payload.arc_after.source_event_ref
-            ),
-            None,
+        committed = _lookup_committed_event(
+            state.committed_world_event_refs, payload.arc_after.source_event_ref
         )
         occurrence = next(
             (
@@ -12556,9 +12837,14 @@ def _life_arc_changed(state: ReducerState, event: WorldEvent) -> ReducerState:
 
 def _biographical_timeline_configured(state: ReducerState, event: WorldEvent) -> ReducerState:
     BiographicalTimelineConfiguredPayload.model_validate_json(event.payload_json)
-    if any(
-        item.event_type == "BiographicalTimelineConfigured"
-        for item in state.committed_world_event_refs
+    if (
+        lookup_first(
+            state.committed_world_event_refs,
+            "event_type",
+            "BiographicalTimelineConfigured",
+            build_immediately=True,
+        )
+        is not None
     ):
         raise ValueError("biographical timeline authority is immutable")
     return state
@@ -12580,13 +12866,15 @@ def _validate_character_authored_aspiration_effect(
 ) -> None:
     """Prove a new subjective effect descends from one audited InnerTurn."""
 
-    audit = next(
-        (
-            item
-            for item in state.proposal_audits
-            if item.event_ref == event.causation_id
-        ),
-        None,
+    audit = (
+        lookup_first(
+            state.proposal_audits,
+            "event_ref",
+            event.causation_id,
+            build_immediately=True,
+        )
+        if event.causation_id is not None
+        else None
     )
     if audit is None:
         raise ValueError("character-authored aspiration needs its exact proposal audit")
@@ -12674,7 +12962,15 @@ def _aspiration_planted(state: ReducerState, event: WorldEvent) -> ReducerState:
 def _aspiration_reinforced(state: ReducerState, event: WorldEvent) -> ReducerState:
     logical_time = _require_life_time(state, event)
     payload = _validated_life_payload(state, event, AspirationReinforcedPayload)
-    if any(item.event_ref == event.causation_id for item in state.proposal_audits):
+    if (
+        lookup_first(
+            state.proposal_audits,
+            "event_ref",
+            event.causation_id,
+            build_immediately=True,
+        )
+        is not None
+    ):
         _validate_character_authored_aspiration_effect(
             state,
             event,
@@ -12866,22 +13162,19 @@ def _validate_activity_lifecycle_effect(
     # bytes here so a different accepted-manifest family cannot authorize it.
     # Reducers receive no ledger read capability, hence the version and the
     # retained decision jointly provide the replay-local proof.
-    decision = next(
-        (
-            item
-            for item in state.acceptance_decisions
-            if item.acceptance_id == payload.acceptance_id
-            and item.proposal_id == payload.activity_lifecycle_proposal_id
-        ),
-        None,
+    decision = lookup_first(
+        state.acceptance_decisions,
+        "proposal_id",
+        payload.activity_lifecycle_proposal_id,
+        build_immediately=True,
     )
-    proposal_revision = next(
-        (
-            item
-            for item in state.proposal_revisions
-            if item.proposal_id == payload.activity_lifecycle_proposal_id
-        ),
-        None,
+    if decision is not None and decision.acceptance_id != payload.acceptance_id:
+        decision = None
+    proposal_revision = lookup_first(
+        state.proposal_revisions,
+        "proposal_id",
+        payload.activity_lifecycle_proposal_id,
+        build_immediately=True,
     )
     if (
         decision is None
@@ -12930,21 +13223,18 @@ def _activity_lifecycle_proposal_recorded(
     payload = _validated_life_payload(state, event, ActivityLifecycleProposalRecordedPayload)
     if payload.evaluated_world_revision != len(state.committed_world_event_refs):
         raise ValueError("activity lifecycle proposal must evaluate the current world revision")
-    if payload.proposal_id in state.proposal_ids:
+    if _has_str_item(state.proposal_ids, payload.proposal_id):
         raise ValueError("proposal identity is already registered")
     if payload.policy_digest != ACTIVITY_LIFECYCLE_PROPOSAL_POLICY_DIGEST:
         raise ValueError("activity lifecycle proposal policy is not installed")
-    wake = next(
-        (
-            item
-            for item in state.committed_world_event_refs
-            if item.event_id == payload.wake_event_ref
-        ),
-        None,
+    wake = lookup_first(
+        state.committed_world_event_refs,
+        "event_id",
+        payload.wake_event_ref,
+        build_immediately=True,
     )
-    trigger = next(
-        (item for item in state.trigger_processes if item.trigger_id == payload.ecology_trigger_id),
-        None,
+    trigger = _find_trigger_process(
+        state.trigger_processes, payload.ecology_trigger_id
     )
     parsed_trigger = parse_life_ecology_trigger_ref(trigger.trigger_ref) if trigger else None
     ledger_claimed = (
@@ -12976,21 +13266,30 @@ def _activity_lifecycle_proposal_recorded(
     plan = next((item for item in state.plans if item.plan_id == payload.plan_id), None)
     if plan is None or plan.owner_actor_ref is None:
         raise ValueError("activity lifecycle proposal plan is unavailable")
-    projection = _ActivityCatalogState(
-        world_id=event.world_id,
-        world_revision=len(state.committed_world_event_refs),
-        deliberation_revision=payload.evaluated_deliberation_revision,
-        ledger_sequence=payload.evaluated_ledger_sequence,
-        state=state,
-    )
-    resolved = ActivityOpeningCatalog(
-        owner_actor_ref=plan.owner_actor_ref,
-        catalog_version=payload.catalog_version,
-    ).resolve_opening(
-        projection=projection,
-        wake_event_ref=payload.wake_event_ref,
-        opening_token=payload.opening_token,
-    )
+    cause_evidence = payload.evidence_refs[2] if len(payload.evidence_refs) == 3 else None
+    if (
+        allow_legacy_opening
+        and payload.catalog_version
+        not in {"activity-opening.8", "activity-opening.9", "activity-opening.10"}
+        and cause_evidence is None
+    ):
+        resolved = None
+    else:
+        projection = _ActivityCatalogState(
+            world_id=event.world_id,
+            world_revision=len(state.committed_world_event_refs),
+            deliberation_revision=payload.evaluated_deliberation_revision,
+            ledger_sequence=payload.evaluated_ledger_sequence,
+            state=state,
+        )
+        resolved = ActivityOpeningCatalog(
+            owner_actor_ref=plan.owner_actor_ref,
+            catalog_version=payload.catalog_version,
+        ).resolve_opening(
+            projection=projection,
+            wake_event_ref=payload.wake_event_ref,
+            opening_token=payload.opening_token,
+        )
     if not allow_legacy_opening and (
         resolved is None
         or resolved.catalog_hash != payload.catalog_hash
@@ -13001,7 +13300,6 @@ def _activity_lifecycle_proposal_recorded(
         or resolved.cause_kind != payload.cause_kind
     ):
         raise ValueError("activity lifecycle proposal opening is not current")
-    cause_evidence = payload.evidence_refs[2] if len(payload.evidence_refs) == 3 else None
     if resolved is None and allow_legacy_opening:
         pass
     elif resolved is None:
@@ -13028,9 +13326,9 @@ def _activity_lifecycle_proposal_recorded(
             raise ValueError("activity lifecycle opening message cause is not exact")
     return state.model_copy(
         update={
-            "proposal_ids": (*state.proposal_ids, payload.proposal_id),
-            "proposal_revisions": (
-                *state.proposal_revisions,
+            "proposal_ids": _append_str_item(state.proposal_ids, payload.proposal_id),
+            "proposal_revisions": _append_proposal_revision(
+                state.proposal_revisions,
                 ProposalRevisionRef(
                     proposal_id=payload.proposal_id,
                     evaluated_world_revision=payload.evaluated_world_revision,
@@ -13217,9 +13515,16 @@ def _world_occurrence_settled(state: ReducerState, event: WorldEvent) -> Reducer
         )
         if (
             previous is not None
-            and not (
-                set(previous.replaces_context_tag_prefixes)
-                & set(direction.replaces_context_tag_prefixes)
+            and (
+                bool(previous.replaces_context_tag_prefixes)
+                != bool(direction.replaces_context_tag_prefixes)
+                or (
+                    previous.replaces_context_tag_prefixes
+                    and not (
+                        set(previous.replaces_context_tag_prefixes)
+                        & set(direction.replaces_context_tag_prefixes)
+                    )
+                )
             )
         ):
             raise ValueError("a biographical coordinate cannot change its replacement namespace")
@@ -13371,29 +13676,22 @@ def _outcome_proposal_recorded(state: ReducerState, event: WorldEvent) -> Reduce
                     [item.model_dump(mode="json") for item in occurrence.candidate_outcomes]
                 )
             )
-            audit_projection = next(
-                (
-                    item
-                    for item in state.model_result_audits
-                    if item.model_result_ref == payload.decision_model_result_ref
-                    and item.event_ref == payload.decision_model_result_event_ref
-                ),
-                None,
+            audit_projection = lookup_first(
+                state.model_result_audits,
+                "model_result_ref",
+                payload.decision_model_result_ref,
+                build_immediately=True,
             )
             audit = (
-                RecordedModelResultAudit.model_validate_json(audit_projection.audit_json)
+                decode_recorded_model_result_audit(audit_projection)
                 if audit_projection is not None
                 else None
             )
-            proposal_audit = next(
-                (
-                    item
-                    for item in state.proposal_audits
-                    if item.event_ref == payload.decision_audit_proposal_event_ref
-                    and item.event_payload_hash
-                    == payload.decision_audit_proposal_event_payload_hash
-                ),
-                None,
+            proposal_audit = lookup_first(
+                state.proposal_audits,
+                "event_ref",
+                payload.decision_audit_proposal_event_ref,
+                build_immediately=True,
             )
             parsed_audit_proposal = (
                 MinimalProposal.model_validate_json(
@@ -13417,6 +13715,7 @@ def _outcome_proposal_recorded(state: ReducerState, event: WorldEvent) -> Reduce
                     and candidate.dynamic_life_arc_context is None
                 )
                 or audit_projection is None
+                or audit_projection.event_ref != payload.decision_model_result_event_ref
                 or audit is None
                 or audit_projection.attempt_index != audit_projection.attempt_count - 1
                 or audit.status not in {"proposal_validated", "main_invalid_recovered"}
@@ -13429,6 +13728,8 @@ def _outcome_proposal_recorded(state: ReducerState, event: WorldEvent) -> Reduce
                 or audit_projection.trigger_ref
                 != f"event:outcome-observation:{payload.observation_refs[0]}"
                 or proposal_audit is None
+                or proposal_audit.event_payload_hash
+                != payload.decision_audit_proposal_event_payload_hash
                 or proposal_audit.model_result_ref != payload.decision_model_result_ref
                 or proposal_audit.capsule_id != payload.context_capsule_id
                 or proposal_audit.evaluated_world_revision != payload.evaluated_world_revision
@@ -13439,13 +13740,8 @@ def _outcome_proposal_recorded(state: ReducerState, event: WorldEvent) -> Reduce
         elif payload.decision_authority == "recorded_world_draw":
             binding = payload.recorded_world_draw
             committed_draw = (
-                next(
-                    (
-                        item
-                        for item in state.committed_world_event_refs
-                        if binding is not None and item.event_id == binding.draw_event_ref
-                    ),
-                    None,
+                _lookup_committed_event(
+                    state.committed_world_event_refs, binding.draw_event_ref
                 )
                 if binding is not None
                 else None
@@ -13485,16 +13781,11 @@ def _outcome_proposal_recorded(state: ReducerState, event: WorldEvent) -> Reduce
             )
             if observation is None or observation.occurrence_id != occurrence.occurrence_id:
                 raise ValueError("external outcome requires a settled external observation")
-    if payload.outcome_proposal_id in state.proposal_ids:
+    if _has_str_item(state.proposal_ids, payload.outcome_proposal_id):
         raise ValueError("proposal identity is already registered")
     if payload.deliberation_trigger_id is not None:
-        trigger = next(
-            (
-                item
-                for item in state.trigger_processes
-                if item.trigger_id == payload.deliberation_trigger_id
-            ),
-            None,
+        trigger = _find_trigger_process(
+            state.trigger_processes, payload.deliberation_trigger_id
         )
         source_event_id = f"event:outcome-observation:{payload.source_observation_id}"
         observation = next(
@@ -13521,9 +13812,11 @@ def _outcome_proposal_recorded(state: ReducerState, event: WorldEvent) -> Reduce
                 state.outcome_proposals,
                 payload,
             ),
-            "proposal_ids": (*state.proposal_ids, payload.outcome_proposal_id),
-            "proposal_revisions": (
-                *state.proposal_revisions,
+            "proposal_ids": _append_str_item(
+                state.proposal_ids, payload.outcome_proposal_id
+            ),
+            "proposal_revisions": _append_proposal_revision(
+                state.proposal_revisions,
                 ProposalRevisionRef(
                     proposal_id=payload.outcome_proposal_id,
                     evaluated_world_revision=payload.evaluated_world_revision,
@@ -13567,7 +13860,15 @@ def _experience_committed(state: ReducerState, event: WorldEvent) -> ReducerStat
     _validate_experience_policy_and_response(state, event, payload)
     if payload.experience.origin.accepted_event_ref != event.event_id:
         raise ValueError("experience origin does not identify its accepted mutation event")
-    if any(item.transition_id == payload.transition_id for item in state.experience_transitions):
+    if (
+        lookup_first(
+            state.experience_transitions,
+            "transition_id",
+            payload.transition_id,
+            build_immediately=True,
+        )
+        is not None
+    ):
         raise ValueError("experience transition identity is already registered")
     proposal = _require_authorized_experience(state, payload)
     return state.model_copy(
@@ -13583,8 +13884,8 @@ def _experience_committed(state: ReducerState, event: WorldEvent) -> ReducerStat
                 payload,
                 logical_time=logical_time,
             ),
-            "experience_transitions": (
-                *state.experience_transitions,
+            "experience_transitions": append_indexed(
+                state.experience_transitions,
                 ExperienceTransitionProjection(
                     transition_id=payload.transition_id,
                     experience_id=payload.experience.experience_id,
@@ -13595,6 +13896,7 @@ def _experience_committed(state: ReducerState, event: WorldEvent) -> ReducerStat
                     accepted_event_ref=event.event_id,
                     accepted_at=logical_time,
                 ),
+                ("transition_id", "accepted_event_ref", "experience_id"),
             ),
             "experience_proposals": tuple(
                 item for item in state.experience_proposals if item != proposal
@@ -13617,18 +13919,25 @@ def _life_content_recorded(state: ReducerState, event: WorldEvent) -> ReducerSta
 
     _require_life_time(state, event)
     payload = LifeContentRecordedPayload.model_validate_json(event.payload_json)
-    if any(
-        item.content_id == payload.content_id or item.content_ref == payload.content_ref
-        for item in state.life_content_descriptors
+    if (
+        lookup_first(
+            state.life_content_descriptors,
+            "content_id",
+            payload.content_id,
+            build_immediately=True,
+        )
+        is not None
+        or lookup_first(
+            state.life_content_descriptors,
+            "content_ref",
+            payload.content_ref,
+            build_immediately=True,
+        )
+        is not None
     ):
         raise ValueError("life content descriptor identity is already registered")
-    source_event = next(
-        (
-            item
-            for item in state.committed_world_event_refs
-            if item.event_id == payload.source_event_ref
-        ),
-        None,
+    source_event = _lookup_committed_event(
+        state.committed_world_event_refs, payload.source_event_ref
     )
     if source_event is None or (
         source_event.world_revision != payload.source_world_revision
@@ -13643,13 +13952,11 @@ def _life_content_recorded(state: ReducerState, event: WorldEvent) -> ReducerSta
             or source_event.event_type != "WorldOccurrenceSettled"
         ):
             raise ValueError("occurrence content must bind an exact settlement")
-        occurrence = next(
-            (
-                item
-                for item in state.world_occurrences
-                if item.occurrence_id == payload.source_entity_id
-            ),
-            None,
+        occurrence = lookup_first(
+            state.world_occurrences,
+            "occurrence_id",
+            payload.source_entity_id,
+            build_immediately=True,
         )
         selected = next(
             (item for item in occurrence.candidate_outcomes if item.result_id == occurrence.result_id),
@@ -13678,15 +13985,14 @@ def _life_content_recorded(state: ReducerState, event: WorldEvent) -> ReducerSta
             or source_event.event_type != "ExperienceCommitted"
         ):
             raise ValueError("experience content must bind an exact experience commit")
-        experience = next(
-            (
-                item
-                for item in state.experiences
-                if isinstance(item, ExperienceProjection)
-                and item.experience_id == payload.source_entity_id
-            ),
-            None,
+        experience = lookup_first(
+            state.experiences,
+            "experience_id",
+            payload.source_entity_id,
+            build_immediately=True,
         )
+        if not isinstance(experience, ExperienceProjection):
+            experience = None
         if experience is None or (
             experience.entity_revision != payload.source_entity_revision
             or experience.origin.accepted_event_ref != payload.source_event_ref
@@ -13745,7 +14051,13 @@ def _life_content_recorded(state: ReducerState, event: WorldEvent) -> ReducerSta
         descriptor_payload_hash=event.payload_hash,
     )
     return state.model_copy(
-        update={"life_content_descriptors": (*state.life_content_descriptors, descriptor)}
+        update={
+            "life_content_descriptors": append_indexed(
+                state.life_content_descriptors,
+                descriptor,
+                ("content_id", "content_ref"),
+            )
+        }
     )
 
 
@@ -13857,9 +14169,11 @@ def _require_authorized_character_core(
         ),
         None,
     )
-    decision = next(
-        (item for item in state.acceptance_decisions if item.proposal_id == payload.proposal_id),
-        None,
+    decision = lookup_first(
+        state.acceptance_decisions,
+        "proposal_id",
+        payload.proposal_id,
+        build_immediately=True,
     )
     if proposal is None:
         raise ValueError("character core transition requires persisted typed proposal")
@@ -13901,9 +14215,11 @@ def _require_authorized_memory_candidate(
         ),
         None,
     )
-    decision = next(
-        (item for item in state.acceptance_decisions if item.proposal_id == payload.proposal_id),
-        None,
+    decision = lookup_first(
+        state.acceptance_decisions,
+        "proposal_id",
+        payload.proposal_id,
+        build_immediately=True,
     )
     if proposal is None:
         raise ValueError("memory transition requires a persisted typed proposal")
@@ -13987,9 +14303,11 @@ def _require_authorized_experience(
         (item for item in state.experience_proposals if item.proposal_id == payload.proposal_id),
         None,
     )
-    decision = next(
-        (item for item in state.acceptance_decisions if item.proposal_id == payload.proposal_id),
-        None,
+    decision = lookup_first(
+        state.acceptance_decisions,
+        "proposal_id",
+        payload.proposal_id,
+        build_immediately=True,
     )
     if proposal is None:
         raise ValueError("experience commit requires a persisted typed proposal")
@@ -14289,13 +14607,11 @@ def _interaction_act_transition_accepted(
     )
     if payload.world_id != event.world_id or payload.accepted_event_ref != event.event_id:
         raise ValueError("interaction act accepted effect identity is invalid")
-    decision = next(
-        (
-            item
-            for item in state.acceptance_decisions
-            if item.proposal_id == payload.proposal_id
-        ),
-        None,
+    decision = lookup_first(
+        state.acceptance_decisions,
+        "proposal_id",
+        payload.proposal_id,
+        build_immediately=True,
     )
     proposal = next(
         (
@@ -14474,13 +14790,8 @@ def _thread_expired(state: ReducerState, event: WorldEvent) -> ReducerState:
     logical_time = _require_life_time(state, event)
     payload = ThreadExpiredPayload.model_validate_json(event.payload_json)
     _validate_evidence_authority(state, (payload.clock_evidence_ref,), require_all=True)
-    clock_authority = next(
-        (
-            item
-            for item in state.committed_world_event_refs
-            if item.event_id == payload.clock_event_ref
-        ),
-        None,
+    clock_authority = _lookup_committed_event(
+        state.committed_world_event_refs, payload.clock_event_ref
     )
     if (
         clock_authority is None
@@ -14541,13 +14852,8 @@ def _commitment_clock_changed(
     logical_time = _require_life_time(state, event)
     payload = payload or CommitmentClockTransitionPayload.model_validate_json(event.payload_json)
     _validate_evidence_authority(state, (payload.clock_evidence_ref,), require_all=True)
-    clock = next(
-        (
-            item
-            for item in state.committed_world_event_refs
-            if item.event_id == payload.clock_event_ref
-        ),
-        None,
+    clock = _lookup_committed_event(
+        state.committed_world_event_refs, payload.clock_event_ref
     )
     if (
         clock is None
@@ -14586,7 +14892,10 @@ def _validate_fact_member_withdrawal_authority(state: ReducerState, payload: Fac
         or payload.operation != "withdraw" or before is None
         or before.origin.policy_refs != ("policy:fact-commit.2",)
         or binding is None or decision is None or observation is None
-        or observation.actor != before.values.subject_ref):
+        or not is_allowed_observed_fact_subject(
+            before.values.subject_ref,
+            observation_actor=observation.actor,
+        )):
         raise ValueError("Fact member withdrawal lacks its exact recorded model authority")
     require_fact_member_withdrawal_decision(
         decision, before=before, source_observation_ref=observation.observation_id,
@@ -14784,9 +15093,11 @@ def _require_authorized_v2_location(
         (item for item in state.location_proposals if item.proposal_id == payload.proposal_id),
         None,
     )
-    decision = next(
-        (item for item in state.acceptance_decisions if item.proposal_id == payload.proposal_id),
-        None,
+    decision = lookup_first(
+        state.acceptance_decisions,
+        "proposal_id",
+        payload.proposal_id,
+        build_immediately=True,
     )
     if proposal is None:
         raise ValueError("Location transition requires a persisted typed proposal")
@@ -14859,9 +15170,11 @@ def _require_authorized_v2_resource(
         (item for item in state.resource_proposals if item.proposal_id == payload.proposal_id),
         None,
     )
-    decision = next(
-        (item for item in state.acceptance_decisions if item.proposal_id == payload.proposal_id),
-        None,
+    decision = lookup_first(
+        state.acceptance_decisions,
+        "proposal_id",
+        payload.proposal_id,
+        build_immediately=True,
     )
     if proposal is None:
         raise ValueError("Resource transition requires a persisted typed proposal")
@@ -14931,9 +15244,11 @@ def _require_authorized_v2_attention(
         (item for item in state.attention_proposals if item.proposal_id == payload.proposal_id),
         None,
     )
-    decision = next(
-        (item for item in state.acceptance_decisions if item.proposal_id == payload.proposal_id),
-        None,
+    decision = lookup_first(
+        state.acceptance_decisions,
+        "proposal_id",
+        payload.proposal_id,
+        build_immediately=True,
     )
     if proposal is None:
         raise ValueError("Attention transition requires a persisted typed proposal")
@@ -14976,9 +15291,11 @@ def _require_authorized_v2_goal(
         (item for item in state.goal_proposals if item.proposal_id == payload.proposal_id),
         None,
     )
-    decision = next(
-        (item for item in state.acceptance_decisions if item.proposal_id == payload.proposal_id),
-        None,
+    decision = lookup_first(
+        state.acceptance_decisions,
+        "proposal_id",
+        payload.proposal_id,
+        build_immediately=True,
     )
     if proposal is None:
         raise ValueError("Goal transition requires a persisted typed proposal")
@@ -15019,9 +15336,11 @@ def _require_authorized_fact(
         (item for item in state.fact_proposals if item.proposal_id == payload.proposal_id),
         None,
     )
-    decision = next(
-        (item for item in state.acceptance_decisions if item.proposal_id == payload.proposal_id),
-        None,
+    decision = lookup_first(
+        state.acceptance_decisions,
+        "proposal_id",
+        payload.proposal_id,
+        build_immediately=True,
     )
     if proposal is None:
         raise ValueError("fact transition requires a persisted typed proposal")
@@ -15105,9 +15424,11 @@ def _require_authorized_commitment(
         (item for item in state.commitment_proposals if item.proposal_id == payload.proposal_id),
         None,
     )
-    decision = next(
-        (item for item in state.acceptance_decisions if item.proposal_id == payload.proposal_id),
-        None,
+    decision = lookup_first(
+        state.acceptance_decisions,
+        "proposal_id",
+        payload.proposal_id,
+        build_immediately=True,
     )
     if proposal is None:
         raise ValueError("commitment transition requires a persisted typed proposal")
@@ -15148,9 +15469,11 @@ def _require_authorized_thread(
         (item for item in state.thread_proposals if item.proposal_id == payload.proposal_id),
         None,
     )
-    decision = next(
-        (item for item in state.acceptance_decisions if item.proposal_id == payload.proposal_id),
-        None,
+    decision = lookup_first(
+        state.acceptance_decisions,
+        "proposal_id",
+        payload.proposal_id,
+        build_immediately=True,
     )
     if proposal is None:
         raise ValueError("thread transition requires a persisted typed proposal")
@@ -15193,9 +15516,11 @@ def _require_authorized_relationship(
         (item for item in state.relationship_proposals if item.proposal_id == payload.proposal_id),
         None,
     )
-    decision = next(
-        (item for item in state.acceptance_decisions if item.proposal_id == payload.proposal_id),
-        None,
+    decision = lookup_first(
+        state.acceptance_decisions,
+        "proposal_id",
+        payload.proposal_id,
+        build_immediately=True,
     )
     if proposal is None:
         raise ValueError("relationship transition requires a persisted typed proposal")
@@ -15231,9 +15556,11 @@ def _require_authorized_affect(
         (item for item in state.affect_proposals if item.proposal_id == payload.proposal_id),
         None,
     )
-    decision = next(
-        (item for item in state.acceptance_decisions if item.proposal_id == payload.proposal_id),
-        None,
+    decision = lookup_first(
+        state.acceptance_decisions,
+        "proposal_id",
+        payload.proposal_id,
+        build_immediately=True,
     )
     if proposal is None:
         raise ValueError("affect transition requires a persisted proposal")
@@ -15295,10 +15622,7 @@ def _require_authorized_appraisal(
     *,
     transition_kind: str,
 ) -> AppraisalProposalProjection:
-    trigger = next(
-        (item for item in state.trigger_processes if item.trigger_id == payload.trigger_id),
-        None,
-    )
+    trigger = _find_trigger_process(state.trigger_processes, payload.trigger_id)
     proposal = next(
         (item for item in state.appraisal_proposals if item.proposal_id == payload.proposal_id),
         None,
@@ -15340,9 +15664,11 @@ def _require_authorized_private_impression(
         ),
         None,
     )
-    decision = next(
-        (item for item in state.acceptance_decisions if item.proposal_id == payload.proposal_id),
-        None,
+    decision = lookup_first(
+        state.acceptance_decisions,
+        "proposal_id",
+        payload.proposal_id,
+        build_immediately=True,
     )
     if proposal is None:
         raise ValueError("private impression requires a persisted typed proposal")
@@ -15378,9 +15704,8 @@ def _validate_private_impression_source_events(
     for source_ref, evidence in zip(
         payload.impression.source_refs, payload.evidence_refs, strict=True
     ):
-        committed = next(
-            (item for item in state.committed_world_event_refs if item.event_id == source_ref),
-            None,
+        committed = _lookup_committed_event(
+            state.committed_world_event_refs, source_ref
         )
         if (
             committed is None
@@ -15996,10 +16321,17 @@ def _reduce_contextual_life_work_index(
             if (item.lane, item.source_event_ref) != ("experience_memory", source_event_ref)
         )
     elif event.event_type == "ClockAdvanced":
+        if not pending and not retries:
+            return state
         target = state.logical_time
         if target is not None:
             floor = target - _CONTEXTUAL_LIFE_SOURCE_MAX_AGE
             live_refs = {item.source_event_ref for item in pending if item.logical_time >= floor}
+            if len(live_refs) == len(pending) and all(
+                item.lane != "formation" or item.source_event_ref in live_refs
+                for item in retries
+            ):
+                return state
             pending = tuple(item for item in pending if item.source_event_ref in live_refs)
             retries = tuple(
                 item
@@ -16129,10 +16461,11 @@ def _reduce_event_impl(
                             (str(event.payload()["appraisal_trigger_ref"]),)
                             if event.event_type == "WorldOccurrenceSettled"
                             and event.payload().get("appraisal_trigger_ref") is not None
-                            else ()
-                        ),
-                    ), "event_id",
-                )
+                        else ()
+                    ),
+                ),
+                ("event_id", "world_revision", "event_type"),
+            )
             }
         )
     return reduced

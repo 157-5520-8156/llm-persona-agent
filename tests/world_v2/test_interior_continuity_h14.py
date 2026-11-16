@@ -701,3 +701,75 @@ async def test_dropped_stuck_with_me_does_not_reach_the_next_inner_life_snapshot
     )
     snapshot = compile_inner_life_snapshot(json.loads(capsule.model_content_json)).model_view()
     assert "private_impressions" not in snapshot["materials"]
+
+
+@pytest.mark.asyncio
+async def test_paid_appraisal_authority_matches_observation_event_id_and_legacy_exception_recovery(
+    tmp_path, monkeypatch,
+) -> None:
+    ledger = await _ledger_after_authored_paid_retention(tmp_path)
+    try:
+        projection = ledger.project()
+        paid = projection.proposal_audits[0]
+        impression = projection.private_impressions[0]
+        appraisal = projection.appraisals[0]
+        source_event = ledger.lookup_event_commit(paid.trigger_ref)[0]
+        runtime, _interior = _private_runtime(ledger, _Model([]))
+
+        # ObservationRecorded appraisals may cite either event_id or observation_id.
+        alt_appraisal = appraisal.model_copy(
+            update={
+                "evidence_refs": (
+                    appraisal.evidence_refs[0].model_copy(update={"ref_id": source_event.event_id}),
+                ),
+            }
+        )
+        alt_projection = projection.model_copy(update={"appraisals": (alt_appraisal,)})
+        bound = await runtime._paid_appraisal_authority(
+            projection=alt_projection,
+            model_result_ref=paid.model_result_ref,
+            source_event=source_event,
+            reflection_summary=impression.reflection_summary,
+        )
+        assert bound is not None and bound[0].appraisal_id == alt_appraisal.appraisal_id
+
+        # If acceptance fails while a prior paid audit/acceptance already landed, recovery
+        # resolves it across candidate_derived_refs instead of raising.
+        paid_audit_refs = {
+            a.model_result_ref
+            for a in projection.model_result_audits
+            if a.model_call_id.startswith("paid-inbound-impression:")
+        }
+        assert paid_audit_refs
+        monkeypatch.setattr(
+            runtime,
+            "_accept",
+            lambda **kwargs: (_ for _ in ()).throw(RuntimeError("transient lock")),
+        )
+        # Drop paid audit refs from initial fast-path projection to force the except Exception fallback.
+        filtered = projection.model_copy(
+            update={
+                "model_result_audits": tuple(
+                    a for a in projection.model_result_audits if a.model_result_ref not in paid_audit_refs
+                ),
+            }
+        )
+        from companion_daemon.world_v2 import private_impression_producer as pip
+
+        orig_project = pip._project
+        calls = {"n": 0}
+
+        async def _patched_project(lgr):
+            calls["n"] += 1
+            return filtered if calls["n"] == 1 else await orig_project(lgr)
+
+        monkeypatch.setattr(pip, "_project", _patched_project)
+        recovered = await runtime.record_paid_inbound(
+            keep_impression=True,
+            reflection_summary=impression.reflection_summary,
+            model_result_ref=paid.model_result_ref,
+            source_event=source_event,
+        )
+        assert recovered == impression.origin.accepted_event_ref
+    finally:
+        ledger.close()

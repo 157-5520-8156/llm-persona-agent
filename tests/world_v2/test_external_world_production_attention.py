@@ -336,3 +336,70 @@ async def test_shadow_context_uses_same_capsule_but_only_an_opaque_read_cursor()
         "world_revision": 1,
     }
     assert context.world_logical_time == NOW
+
+
+@pytest.mark.asyncio
+async def test_live_context_port_cursor_is_current_tracks_ledger_head_and_shadow_omits_it() -> None:
+    ledger = _world()
+    compiler = _Compiler()
+    channel = PerceptionChannelProof(
+        channel_ref="channel:public-feed",
+        channel_kind="public_online_feed",
+        evidence_refs=("event:world-started:attention-production",),
+        accessible_source_ids=("source:public-feed",),
+        valid_until=NOW + timedelta(hours=1),
+    )
+    live_port = CapsuleBackedLiveAttentionContextPort(
+        ledger=ledger,
+        capsule_compiler=compiler,
+        channel_port=StaticLiveAttentionChannelPort((channel,)),
+    )
+    shadow_port = CapsuleBackedShadowAttentionContextPort(
+        ledger=ledger,
+        capsule_compiler=compiler,
+        channel_port=StaticLiveAttentionChannelPort((channel,)),
+    )
+    assert not hasattr(shadow_port, "cursor_is_current")
+
+    context = await live_port.freeze_attention_context(
+        world_id=ledger.world_id,
+        actor_ref="character:zhizhi",
+        observed_at=NOW,
+    )
+    assert (
+        live_port.cursor_is_current(
+            world_id=ledger.world_id,
+            cursor=context.pinned_world_cursor,
+        )
+        is True
+    )
+
+    projected = ledger.project()
+    ledger.commit(
+        [
+            WorldEvent.from_payload(
+                schema_version="world-v2.1",
+                event_id="event:observation:advance",
+                world_id=ledger.world_id,
+                event_type="ObservationRecorded",
+                logical_time=NOW,
+                created_at=NOW + timedelta(seconds=1),
+                actor="system:test",
+                source="test",
+                trace_id="trace:advance",
+                causation_id="cause:advance",
+                correlation_id="corr:advance",
+                idempotency_key="id:advance",
+                payload={"observation_id": "observation:advance"},
+            )
+        ],
+        expected_world_revision=projected.world_revision,
+        expected_deliberation_revision=projected.deliberation_revision,
+    )
+    assert (
+        live_port.cursor_is_current(
+            world_id=ledger.world_id,
+            cursor=context.pinned_world_cursor,
+        )
+        is False
+    )

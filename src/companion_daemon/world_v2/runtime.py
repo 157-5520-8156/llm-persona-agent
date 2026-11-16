@@ -20,25 +20,16 @@ from .acceptance_manifest import (
     derive_acceptance_manifest_proposal_v2,
 )
 from .clock_authority import append_clock_transition, resolve_latest_clock
-from .declared_display_contract import (
-    DECLARED_DISPLAY_HITCH_CAS_ATTEMPTS,
-    DECLARED_DISPLAY_HITCH_RETRYABLE_REASONS,
-    DECLARED_DISPLAY_HITCH_TERMINAL_REASONS,
-)
 from .declared_display_runtime import (
-    DeclaredDisplayCommand,
     DeclaredDisplayHitchResult,
-    DeclaredDisplayRuntime,
-    classify_declared_display_hitch_failure,
-    declared_display_hitch_terminal_payload,
-    validate_declared_display_hitch_terminal,
+    hitch_declared_display,
 )
 from .goal_expiry_runtime import build_due_goal_expiry_events
 from .appraisal_expiry_runtime import build_due_appraisal_expiry_events
 from .affect_decay_runtime import build_due_affect_residue_close_events
 from .occurrence_clock_continuation import build_occurrence_clock_events
 from .outcome_observation_runtime import build_outcome_observation_event
-from .pinned_turn import PinnedTurnCompiler
+from .pinned_turn import InflightExpressionSuperseded, PinnedTurnCompiler
 from .expression_episode_lifecycle import (
     EXPRESSION_FRESH_CONTEXT_REPIN_LIMIT,
     due_expression_retry_processes,
@@ -1157,263 +1148,16 @@ class WorldRuntime:
         A superseded or unsent turn does not land a world authorization.
         """
 
-        intent = getattr(state, "declared_display", None)
-        if intent not in {"sexual_suggestive", "explicit_adult", "withdraw"}:
-            return DeclaredDisplayHitchResult(outcome="omitted")
-        if not external_effect_landed:
-            _LOG.info(
-                "paid inbound declared display not delivered wake=%s reason=%s",
-                observation_event.event_id,
-                "external_effect_not_landed",
-            )
-            return DeclaredDisplayHitchResult(
-                outcome="not_delivered",
-                reason_code="external_effect_not_landed",
-            )
-        last_exc: BaseException | None = None
-        last_reason = "logical_clock_unavailable"
-        for attempt in range(1, DECLARED_DISPLAY_HITCH_CAS_ATTEMPTS + 1):
-            if not observation.actor.startswith("user:"):
-                return self._reject_declared_display_hitch(
-                    observation=observation,
-                    observation_event=observation_event,
-                    proposal_id=proposal_id,
-                    reason_code="recipient_not_user_bound",
-                    attempts=attempt,
-                )
-            try:
-                projection = self._ledger.project()
-                if projection.logical_time is None:
-                    last_reason = "logical_clock_unavailable"
-                    last_exc = RuntimeError(
-                        "declared display logical clock is unavailable"
-                    )
-                    _LOG.error(
-                        "paid inbound declared display hitch retryable wake=%s "
-                        "reason=%s attempt=%s",
-                        observation_event.event_id,
-                        last_reason,
-                        attempt,
-                    )
-                    continue
-                commit = DeclaredDisplayRuntime(ledger=self._ledger).declare(
-                    DeclaredDisplayCommand(
-                        command_id="declared-display:" + observation_event.event_id,
-                        source_event_ref=observation_event.event_id,
-                        media_intent=None if intent == "withdraw" else intent,
-                        withdraw=intent == "withdraw",
-                    ),
-                    logical_time=projection.logical_time,
-                    created_at=observation_event.created_at,
-                    actor="worker:declared-display",
-                    trace_id=observation_event.trace_id,
-                    correlation_id=observation_event.correlation_id,
-                )
-                event_id = commit.event_ids[0] if commit.event_ids else None
-                _LOG.info(
-                    "paid inbound declared display landed wake=%s event=%s attempt=%s",
-                    observation_event.event_id,
-                    event_id,
-                    attempt,
-                )
-                return DeclaredDisplayHitchResult(
-                    outcome="landed",
-                    event_id=event_id,
-                    attempts=attempt,
-                )
-            except Exception as exc:
-                last_exc = exc
-                last_reason, retryable = classify_declared_display_hitch_failure(exc)
-                if retryable:
-                    _LOG.error(
-                        "paid inbound declared display hitch retryable wake=%s "
-                        "reason=%s attempt=%s",
-                        observation_event.event_id,
-                        last_reason,
-                        attempt,
-                        exc_info=True,
-                    )
-                    continue
-                if last_reason in DECLARED_DISPLAY_HITCH_TERMINAL_REASONS:
-                    return self._reject_declared_display_hitch(
-                        observation=observation,
-                        observation_event=observation_event,
-                        proposal_id=proposal_id,
-                        reason_code=last_reason,
-                        attempts=attempt,
-                    )
-                _LOG.error(
-                    "paid inbound declared display hitch failed wake=%s "
-                    "reason=%s attempt=%s",
-                    observation_event.event_id,
-                    last_reason,
-                    attempt,
-                    exc_info=True,
-                )
-                return DeclaredDisplayHitchResult(
-                    outcome="failed",
-                    reason_code=last_reason,
-                    attempts=attempt,
-                )
-        if last_reason in DECLARED_DISPLAY_HITCH_TERMINAL_REASONS:
-            try:
-                validate_declared_display_hitch_terminal(
-                    reason_code=last_reason,
-                    ledger=self._ledger,
-                    source_event_ref=observation_event.event_id,
-                    observation_actor=observation.actor,
-                )
-            except ValueError:
-                _LOG.error(
-                    "paid inbound declared display hitch exhausted but terminal "
-                    "re-proof failed wake=%s reason=%s",
-                    observation_event.event_id,
-                    last_reason,
-                    exc_info=True,
-                )
-            else:
-                return self._reject_declared_display_hitch(
-                    observation=observation,
-                    observation_event=observation_event,
-                    proposal_id=proposal_id,
-                    reason_code=last_reason,
-                    attempts=DECLARED_DISPLAY_HITCH_CAS_ATTEMPTS,
-                )
-        _LOG.error(
-            "paid inbound declared display hitch exhausted wake=%s reason=%s "
-            "retryable=%s",
-            observation_event.event_id,
-            last_reason,
-            last_reason in DECLARED_DISPLAY_HITCH_RETRYABLE_REASONS,
-            exc_info=last_exc,
-        )
-        return DeclaredDisplayHitchResult(
-            outcome="retryable",
-            reason_code=last_reason,
-            attempts=DECLARED_DISPLAY_HITCH_CAS_ATTEMPTS,
-        )
-
-    def _reject_declared_display_hitch(
-        self,
-        *,
-        observation: Observation,
-        observation_event: WorldEvent,
-        proposal_id: str | None,
-        reason_code: str,
-        attempts: int,
-    ) -> DeclaredDisplayHitchResult:
-        """Record a re-proved hitch terminal. Never used for CAS exhaustion."""
-
-        validate_declared_display_hitch_terminal(
-            reason_code=reason_code,
+        return hitch_declared_display(
             ledger=self._ledger,
-            source_event_ref=observation_event.event_id,
-            observation_actor=observation.actor,
-        )
-        derived_proposal_id = (
-            proposal_id
-            or "proposal:declared-display-hitch:" + observation_event.event_id
-        )
-        failure_fingerprint = hashlib.sha256(
-            json.dumps(
-                {
-                    "contract": "declared-display-hitch-terminal.1",
-                    "wake": observation_event.event_id,
-                    "reason_code": reason_code,
-                },
-                ensure_ascii=False,
-                sort_keys=True,
-                separators=(",", ":"),
-            ).encode()
-        ).hexdigest()
-        payload = declared_display_hitch_terminal_payload(
-            proposal_id=derived_proposal_id,
-            source_event_ref=observation_event.event_id,
-            reason_code=reason_code,
-            failure_fingerprint=failure_fingerprint,
-        )
-        event_id = "event:advisory-acceptance-rejected:" + hashlib.sha256(
-            json.dumps(
-                [derived_proposal_id, "declared_display", failure_fingerprint],
-                separators=(",", ":"),
-            ).encode()
-        ).hexdigest()
-        last_exc: BaseException | None = None
-        for attempt in range(DECLARED_DISPLAY_HITCH_CAS_ATTEMPTS):
-            projection = self._ledger.project()
-            at = projection.logical_time or observation_event.logical_time
-            identity = domain_idempotency_key(
-                event_type="AdvisoryAcceptanceRejected",
-                world_id=self._world_id,
-                payload=payload,
-            )
-            if identity is None:
-                raise RuntimeError("declared display hitch terminal has no identity")
-            if self._ledger.lookup_event_commit(event_id) is not None:
-                _LOG.error(
-                    "paid inbound declared display hitch rejected wake=%s reason=%s",
-                    observation_event.event_id,
-                    reason_code,
-                )
-                return DeclaredDisplayHitchResult(
-                    outcome="rejected",
-                    reason_code=reason_code,
-                    event_id=event_id,
-                    attempts=attempts,
-                )
-            event = WorldEvent.from_payload(
-                schema_version="world-v2.1",
-                event_id=event_id,
-                world_id=self._world_id,
-                event_type="AdvisoryAcceptanceRejected",
-                logical_time=at,
-                created_at=observation_event.created_at,
-                actor="worker:declared-display",
-                source="world-runtime:declared-display-hitch",
-                trace_id=observation_event.trace_id,
-                causation_id=observation_event.event_id,
-                correlation_id=observation_event.correlation_id,
-                idempotency_key=identity,
-                payload=payload,
-            )
-            cursor = ProjectionCursor(
-                world_revision=projection.world_revision,
-                deliberation_revision=projection.deliberation_revision,
-                ledger_sequence=projection.ledger_sequence,
-            )
-            try:
-                self._ledger.commit_at_cursor(
-                    (event,),
-                    expected_cursor=cursor,
-                    commit_id="commit:declared-display-hitch-terminal:"
-                    + failure_fingerprint[:16]
-                    + f":{attempt}",
-                )
-            except (ConcurrencyConflict, IdempotencyConflict) as exc:
-                last_exc = exc
-                continue
-            _LOG.error(
-                "paid inbound declared display hitch rejected wake=%s reason=%s",
-                observation_event.event_id,
-                reason_code,
-            )
-            return DeclaredDisplayHitchResult(
-                outcome="rejected",
-                reason_code=reason_code,
-                event_id=event_id,
-                attempts=attempts,
-            )
-        _LOG.error(
-            "paid inbound declared display hitch terminal record exhausted "
-            "wake=%s reason=%s",
-            observation_event.event_id,
-            reason_code,
-            exc_info=last_exc,
-        )
-        return DeclaredDisplayHitchResult(
-            outcome="rejected",
-            reason_code=reason_code,
-            attempts=attempts,
+            world_id=self._world_id,
+            state=state,
+            source_event=observation_event,
+            expected_recipient_ref=observation.actor,
+            proposal_id=proposal_id,
+            external_effect_landed=external_effect_landed,
+            channel_label="paid inbound",
+            log=_LOG,
         )
 
     async def _record_response_expectation_assessment(
@@ -2206,6 +1950,21 @@ class WorldRuntime:
                 current_trigger_ref
             )
 
+    def interrupt_inflight_expression_generation(
+        self,
+        *,
+        reason_ref: str | None = None,
+        exclude_trigger_ref: str | None = None,
+    ) -> int:
+        """Cancel active pre-commit Deliberation generation when newer input arrives."""
+
+        if self._pinned_turn is None:
+            return 0
+        return self._pinned_turn.interrupt_inflight_expression_generation(
+            reason_ref=reason_ref,
+            exclude_trigger_ref=exclude_trigger_ref,
+        )
+
     async def _claim_expression_episode(
         self, observation: Observation
     ) -> tuple[TriggerProcess | None, ProjectionCursor | None]:
@@ -2956,6 +2715,8 @@ class WorldRuntime:
                     turn_budget=turn_budget,
                     expression_attempt_id=expression_attempt_id,
                 )
+            except InflightExpressionSuperseded:
+                return None
             except asyncio.CancelledError:
                 if await self._cancelled_expression_attempt_was_superseded(process):
                     return None
@@ -3009,6 +2770,8 @@ class WorldRuntime:
                     turn_budget=turn_budget,
                     expression_attempt_id=expression_attempt_id,
                 )
+            except InflightExpressionSuperseded:
+                return None
             except asyncio.CancelledError:
                 if await self._cancelled_expression_attempt_was_superseded(process):
                     return None
@@ -3911,6 +3674,11 @@ class WorldRuntime:
             await self._pinned_turn.cancel_superseded_expression_streams(
                 event.event_id
             )
+            if not existing_observation:
+                self._pinned_turn.interrupt_inflight_expression_generation(
+                    reason_ref=event.event_id,
+                    exclude_trigger_ref=event.event_id,
+                )
         await self._cancel_superseded_expression_attempt_tasks(
             superseded_expression_attempt_ids
         )
@@ -4030,6 +3798,8 @@ class WorldRuntime:
                             recorded_cadence_draws=cadence_draws,
                             expression_attempt_id=expression_attempt_id,
                         )
+                except InflightExpressionSuperseded:
+                    expression_superseded_by_inbound = True
                 except asyncio.CancelledError:
                     # A newer Observation first terminalizes this episode in
                     # the ledger and only then cancels its obsolete local
@@ -4115,6 +3885,9 @@ class WorldRuntime:
                                         *reply_deferred_refs,
                                         "expression_episode.repin_budget_exhausted",
                                     )
+                                break
+                            except InflightExpressionSuperseded:
+                                expression_superseded_by_inbound = True
                                 break
                             except ConcurrencyConflict:
                                 if await self._expression_episode_was_superseded(
@@ -4407,6 +4180,10 @@ class WorldRuntime:
             status = "action_authorized"
         elif reply_terminal_errors:
             status = "failed_safe"
+        elif expression_superseded_by_inbound:
+            status = "observed_only"
+            if not reply_deferred_refs:
+                reply_deferred_refs = ("expression_episode.superseded",)
         elif reply_deferred_refs:
             status = "deferred"
         else:

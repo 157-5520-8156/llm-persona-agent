@@ -209,6 +209,19 @@ HERMES_4_70B_PRICE = ModelPrice(
     output_usd_per_million=0.40,
 )
 
+# Public unauthenticated GET observed 2026-11-15:
+# https://openrouter.ai/api/v1/models/nousresearch/hermes-4-405b/endpoints
+# Nebius (nebius/fp8) quotes $1.00/M prompt ($0.20/M input_cache_read) and
+# $3.00/M completion; no separate request/image charge. Usage settlement uses
+# exact cache_hit/cache_miss pricing while max_price pins prompt/completion.
+HERMES_4_405B_PRICE = ModelPrice(
+    model="nousresearch/hermes-4-405b",
+    version="openrouter-hermes4-405b-2026-11-15",
+    cache_hit_usd_per_million=0.20,
+    cache_miss_usd_per_million=1.00,
+    output_usd_per_million=3.00,
+)
+
 # Alibaba Model Studio international list, Qwen-Plus ≤256K, verified 2026-07-15.
 QWEN_PLUS_PRICE = ModelPrice(
     model="qwen/qwen-plus",
@@ -226,6 +239,89 @@ QWEN3_VL_FLASH_PRICE = ModelPrice(
     cache_hit_usd_per_million=0.004167,
     cache_miss_usd_per_million=0.020833,
     output_usd_per_million=0.208333,
+)
+
+# Mainland DashScope live /api/v1/models Qwen3.5 / Qwen3.6 rates (≤128K/256K), verified 2026-11-12.
+# Note: Bailian Context Cache applies to qwen3.5-plus (10% explicit = ¥0.08/M) and
+# qwen3.5-flash (10% explicit = ¥0.02/M), whereas qwen3.5-27b does not discount cached tokens.
+QWEN_3_5_PLUS_PRICE = ModelPrice(
+    model="qwen3.5-plus",
+    version="dashscope-2026-11-12",
+    cache_hit_usd_per_million=0.08 / 7.2,
+    cache_miss_usd_per_million=0.80 / 7.2,
+    output_usd_per_million=4.80 / 7.2,
+    cache_hit_cny_per_million=0.08,
+    cache_miss_cny_per_million=0.80,
+    output_cny_per_million=4.80,
+)
+
+QWEN_3_5_27B_PRICE = ModelPrice(
+    model="qwen3.5-27b",
+    version="dashscope-2026-11-12",
+    cache_hit_usd_per_million=0.60 / 7.2,
+    cache_miss_usd_per_million=0.60 / 7.2,
+    output_usd_per_million=4.80 / 7.2,
+    cache_hit_cny_per_million=0.60,
+    cache_miss_cny_per_million=0.60,
+    output_cny_per_million=4.80,
+)
+
+QWEN_3_5_FLASH_FT_PRICE = ModelPrice(
+    model="qwen3.5-flash-2026-02-23",
+    version="dashscope-2026-11-12",
+    cache_hit_usd_per_million=0.02 / 7.2,
+    cache_miss_usd_per_million=0.20 / 7.2,
+    output_usd_per_million=2.00 / 7.2,
+    cache_hit_cny_per_million=0.02,
+    cache_miss_cny_per_million=0.20,
+    output_cny_per_million=2.00,
+)
+
+QWEN_3_6_FLASH_FT_PRICE = ModelPrice(
+    model="qwen3.6-flash-2026-04-16",
+    version="dashscope-2026-11-11",
+    cache_hit_usd_per_million=0.40 / 7.2,
+    cache_miss_usd_per_million=1.20 / 7.2,
+    output_usd_per_million=7.20 / 7.2,
+    cache_hit_cny_per_million=0.40,
+    cache_miss_cny_per_million=1.20,
+    output_cny_per_million=7.20,
+)
+
+# Mainland DashScope Qwen3.6-Plus non-thinking / SFT token-metered rate (≤256K), verified 2026-11-11.
+QWEN_3_6_PLUS_PRICE = ModelPrice(
+    model="qwen3.6-plus-2026-04-02",
+    version="dashscope-2026-11-11",
+    cache_hit_usd_per_million=0.40 / 7.2,
+    cache_miss_usd_per_million=2.00 / 7.2,
+    output_usd_per_million=12.00 / 7.2,
+    cache_hit_cny_per_million=0.40,
+    cache_miss_cny_per_million=2.00,
+    output_cny_per_million=12.00,
+)
+
+# Mainland DashScope Qwen3.6-27B non-thinking / LoRA token-metered rate (≤256K), verified 2026-11-11.
+QWEN_3_6_27B_PRICE = ModelPrice(
+    model="qwen3.6-27b",
+    version="dashscope-2026-11-11",
+    cache_hit_usd_per_million=0.60 / 7.2,
+    cache_miss_usd_per_million=3.00 / 7.2,
+    output_usd_per_million=18.00 / 7.2,
+    cache_hit_cny_per_million=0.60,
+    cache_miss_cny_per_million=3.00,
+    output_cny_per_million=18.00,
+)
+
+# Mainland DashScope Qwen3-14B LoRA shared deployment token-metered rate (non-thinking), verified 2026-11-11.
+QWEN_3_14B_PRICE = ModelPrice(
+    model="qwen3-14b",
+    version="dashscope-2026-11-11",
+    cache_hit_usd_per_million=1.00 / 7.2,
+    cache_miss_usd_per_million=1.00 / 7.2,
+    output_usd_per_million=4.00 / 7.2,
+    cache_hit_cny_per_million=1.00,
+    cache_miss_cny_per_million=1.00,
+    output_cny_per_million=4.00,
 )
 
 # GLM-5.3-Flash metered pay-per-token rate:
@@ -303,9 +399,27 @@ MODEL_PRICES: Mapping[str, ModelPrice] = {
     "openai/gpt-5.4-nano": GPT_5_4_NANO_PRICE,
     GPT_5_6_LUNA_PRICE.model: GPT_5_6_LUNA_PRICE,
     HERMES_4_70B_PRICE.model: HERMES_4_70B_PRICE,
+    HERMES_4_405B_PRICE.model: HERMES_4_405B_PRICE,
     QWEN_PLUS_PRICE.model: QWEN_PLUS_PRICE,
+    "qwen-plus": QWEN_PLUS_PRICE,
+    QWEN_3_5_PLUS_PRICE.model: QWEN_3_5_PLUS_PRICE,
+    "qwen3.5-plus-2026-02-15": QWEN_3_5_PLUS_PRICE,
+    "qwen/qwen3.5-plus": QWEN_3_5_PLUS_PRICE,
+    "qwen3.6-plus": QWEN_3_6_PLUS_PRICE,
+    QWEN_3_6_PLUS_PRICE.model: QWEN_3_6_PLUS_PRICE,
+    "qwen3.7-plus": QWEN_PLUS_PRICE,
     QWEN3_VL_FLASH_PRICE.model: QWEN3_VL_FLASH_PRICE,
     "qwen/qwen3-vl-flash": QWEN3_VL_FLASH_PRICE,
+    QWEN_3_5_27B_PRICE.model: QWEN_3_5_27B_PRICE,
+    "qwen/qwen3.5-27b": QWEN_3_5_27B_PRICE,
+    QWEN_3_5_FLASH_FT_PRICE.model: QWEN_3_5_FLASH_FT_PRICE,
+    "qwen3.5-flash": QWEN_3_5_FLASH_FT_PRICE,
+    QWEN_3_6_FLASH_FT_PRICE.model: QWEN_3_6_FLASH_FT_PRICE,
+    "qwen3.6-flash": QWEN_3_6_FLASH_FT_PRICE,
+    QWEN_3_6_27B_PRICE.model: QWEN_3_6_27B_PRICE,
+    "qwen/qwen3.6-27b": QWEN_3_6_27B_PRICE,
+    QWEN_3_14B_PRICE.model: QWEN_3_14B_PRICE,
+    "qwen/qwen3-14b": QWEN_3_14B_PRICE,
     GLM_5_3_FLASH_PRICE.model: GLM_5_3_FLASH_PRICE,
     "glm-5.3-flash": GLM_5_3_FLASH_PRICE,
     GPT_IMAGE_2_PRICE.model: GPT_IMAGE_2_PRICE,
@@ -430,6 +544,19 @@ def resolve_model_price(
     keyed = MODEL_PRICES.get(model)
     if keyed is not None:
         return keyed
+    lowered_model = (model or "").strip().casefold().removeprefix("qwen/")
+    if lowered_model.startswith("qwen3.6-plus"):
+        return QWEN_3_6_PLUS_PRICE
+    if lowered_model.startswith("qwen3.6-flash"):
+        return QWEN_3_6_FLASH_FT_PRICE
+    if lowered_model.startswith("qwen3.5-flash"):
+        return QWEN_3_5_FLASH_FT_PRICE
+    if lowered_model.startswith("qwen3.5-27b") or "qwen3.5-27b" in lowered_model:
+        return QWEN_3_5_27B_PRICE
+    if lowered_model.startswith("qwen3.6-27b") or "qwen3.6-27b" in lowered_model:
+        return QWEN_3_6_27B_PRICE
+    if lowered_model.startswith("qwen3-14b") or "qwen3-14b" in lowered_model:
+        return QWEN_3_14B_PRICE
     if model.startswith("openai/"):
         return MODEL_PRICES.get(model.removeprefix("openai/"), UNPRICED_MODEL_CONSERVATIVE_PRICE)
     prefixed = MODEL_PRICES.get(f"openai/{model}")

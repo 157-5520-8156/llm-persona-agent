@@ -20,8 +20,18 @@ def world_life_intent_source_authority(*, state, source_event_ref: str, owner_ac
     """Return only an exact settled occurrence in which this actor participated."""
     from .projection_lookup import lookup_first
 
-    source = lookup_first(state.committed_world_event_refs, "event_id", source_event_ref)
-    occurrence = lookup_first(state.world_occurrences, "settlement_event_ref", source_event_ref)
+    source = lookup_first(
+        state.committed_world_event_refs,
+        "event_id",
+        source_event_ref,
+        build_immediately=True,
+    )
+    occurrence = lookup_first(
+        state.world_occurrences,
+        "settlement_event_ref",
+        source_event_ref,
+        build_immediately=True,
+    )
     if source is None or occurrence is None or any((
         source.event_type != "WorldOccurrenceSettled",
         occurrence.status != "settled",

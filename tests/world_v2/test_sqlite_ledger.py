@@ -2240,3 +2240,441 @@ def test_nested_historical_validation_retains_the_atomic_writer_view(
     with ledger._thread_lock:
         assert ledger.project_at(cursor) == historical
     assert receivers == [ledger]
+
+
+def test_wal_maintenance_triggers_truncate_when_idle_and_applies_noop_backoff(
+    tmp_path, monkeypatch
+) -> None:
+    import companion_daemon.world_v2.sqlite_ledger as ledger_mod
+
+    path = tmp_path / "wal-truncate-backoff.sqlite3"
+    ledger = SQLiteWorldLedger(path=path, world_id="world-sqlite-test")
+    wal_path = path.parent / (path.name + "-wal")
+    try:
+        ledger.commit(
+            [event("event-wal-1", "obs-wal-1")],
+            commit_id="commit-wal-1",
+            expected_world_revision=0,
+            expected_deliberation_revision=0,
+        )
+        assert wal_path.stat().st_size > 0
+        # When idle, reaching threshold_bytes runs TRUNCATE and shrinks the WAL file.
+        idle = ledger.maintain_wal_if_needed(threshold_bytes=1, min_interval_seconds=0)
+        assert idle.status == "checkpointed"
+        assert idle.wal_bytes_after < idle.wal_bytes_before
+        assert ledger._wal_noop_backoff_until_monotonic == 0.0
+
+        # Pin an external reader snapshot so TRUNCATE cannot shrink the WAL,
+        # triggering the 12x no-op backoff window.
+        clock_now = [ledger_mod.time.monotonic() + 10.0]
+        monkeypatch.setattr(ledger_mod.time, "monotonic", lambda: clock_now[0])
+        ledger.commit(
+            [event("event-wal-2", "obs-wal-2")],
+            commit_id="commit-wal-2",
+            expected_world_revision=1,
+            expected_deliberation_revision=0,
+        )
+        reader = sqlite3.connect(str(path), isolation_level=None)
+        try:
+            reader.execute("BEGIN DEFERRED")
+            reader.execute("SELECT COUNT(*) FROM world_v2_events").fetchone()
+            ledger.commit(
+                [event("event-wal-3", "obs-wal-3")],
+                commit_id="commit-wal-3",
+                expected_world_revision=2,
+                expected_deliberation_revision=0,
+            )
+            noop = ledger.maintain_wal_if_needed(threshold_bytes=1024, min_interval_seconds=2.0)
+            assert noop.wal_bytes_before >= 1024
+            assert noop.wal_bytes_after >= noop.wal_bytes_before
+            expected_backoff_until = clock_now[0] + 24.0
+            assert ledger._wal_noop_backoff_until_monotonic == pytest.approx(expected_backoff_until)
+
+            # Within the 12x window (+5s < +24s) with threshold <= wal_bytes < 4*threshold -> skipped by backoff.
+            clock_now[0] += 5.0
+            skipped = ledger.maintain_wal_if_needed(
+                threshold_bytes=noop.wal_bytes_after, min_interval_seconds=2.0
+            )
+            assert skipped.status == "skipped"
+        finally:
+            reader.rollback()
+            reader.close()
+    finally:
+        ledger.close()
+
+
+def test_lookup_event_commits_matches_single_lookup_and_verifies_multi_event_commits(
+    tmp_path,
+) -> None:
+    path = tmp_path / "batch-commits.sqlite3"
+    ledger = SQLiteWorldLedger(path=path, world_id="world-sqlite-test")
+    ledger_closed = False
+    try:
+        ledger.commit(
+            [event("batch-1", "obs-batch-1"), event("batch-2", "obs-batch-2")],
+            commit_id="commit-batch-12",
+            expected_world_revision=0,
+            expected_deliberation_revision=0,
+        )
+        ledger.commit(
+            [event("batch-3", "obs-batch-3")],
+            commit_id="commit-batch-3",
+            expected_world_revision=2,
+            expected_deliberation_revision=0,
+        )
+        ledger.close()
+        ledger_closed = True
+        reopened = SQLiteWorldLedger(path=path, world_id="world-sqlite-test")
+        try:
+            requested = ["batch-1", "batch-2", "missing-id", "batch-3", "batch-1"]
+            batched = reopened.lookup_event_commits(requested)
+            assert set(batched.keys()) == {"batch-1", "batch-2", "missing-id", "batch-3"}
+            assert batched["missing-id"] is None
+            for eid in ("batch-1", "batch-2", "batch-3"):
+                single = reopened.lookup_event_commit(eid)
+                assert batched[eid] == single
+        finally:
+            reopened.close()
+    finally:
+        if not ledger_closed:
+            ledger.close()
+
+
+def test_replay_state_checkpoints_not_created_below_8192_interval(tmp_path) -> None:
+    import companion_daemon.world_v2.sqlite_ledger as ledger_mod
+
+    assert ledger_mod._REPLAY_CHECKPOINT_INTERVAL == 8192
+    path = tmp_path / "ckpt-small.sqlite3"
+    ledger = SQLiteWorldLedger(path=path, world_id="world-sqlite-test")
+    try:
+        for i in range(25):
+            ledger.commit(
+                [event(f"small-ev-{i}", f"small-obs-{i}")],
+                commit_id=f"small-commit-{i}",
+                expected_world_revision=i,
+                expected_deliberation_revision=0,
+            )
+        count = ledger._connection.execute(
+            "SELECT COUNT(*) FROM replay_state_checkpoints WHERE world_id = ?",
+            ("world-sqlite-test",),
+        ).fetchone()[0]
+        assert count == 0
+    finally:
+        ledger.close()
+
+
+def test_replay_state_checkpoints_accelerate_reopened_replay_and_persist_through_views(
+    tmp_path, monkeypatch
+) -> None:
+    import companion_daemon.world_v2.sqlite_ledger as ledger_mod
+
+    monkeypatch.setattr(ledger_mod, "_REPLAY_CHECKPOINT_INTERVAL", 16)
+    path = tmp_path / "ckpt-accel.sqlite3"
+    ledger = SQLiteWorldLedger(path=path, world_id="world-sqlite-test")
+    try:
+        seq_cursor: dict[int, ProjectionCursor] = {}
+        world_rev = 0
+        # 1..30 single commits (hits checkpoint 16)
+        for i in range(1, 31):
+            res = ledger.commit(
+                [event(f"ckpt-ev-{i}", f"ckpt-obs-{i}")],
+                commit_id=f"ckpt-commit-{i}",
+                expected_world_revision=world_rev,
+                expected_deliberation_revision=0,
+            )
+            world_rev = res.world_revision
+            seq_cursor[res.ledger_sequence] = ProjectionCursor(
+                world_revision=res.world_revision,
+                deliberation_revision=res.deliberation_revision,
+                ledger_sequence=res.ledger_sequence,
+            )
+        # 31..36 in one batch spanning boundary 32 cleanly so seq=35 is historical
+        batch_events = [event(f"ckpt-ev-{i}", f"ckpt-obs-{i}") for i in range(31, 37)]
+        res_batch = ledger.commit(
+            batch_events,
+            commit_id="ckpt-commit-batch-31-36",
+            expected_world_revision=world_rev,
+            expected_deliberation_revision=0,
+        )
+        seq_cursor[35] = ProjectionCursor(
+            world_revision=35,
+            deliberation_revision=0,
+            ledger_sequence=35,
+        )
+        seq_cursor[32] = ProjectionCursor(
+            world_revision=32,
+            deliberation_revision=0,
+            ledger_sequence=32,
+        )
+        seq_cursor[16] = ProjectionCursor(
+            world_revision=16,
+            deliberation_revision=0,
+            ledger_sequence=16,
+        )
+        seqs = [
+            int(r[0])
+            for r in ledger._connection.execute(
+                "SELECT ledger_sequence FROM replay_state_checkpoints WHERE world_id = ? ORDER BY ledger_sequence",
+                ("world-sqlite-test",),
+            )
+        ]
+        assert seqs == [16, 32]
+    finally:
+        ledger.close()
+
+    # Reopen cold: project_at(35) starts from checkpoint 32 -> replays ONLY 3 events (33, 34, 35)
+    reopened = SQLiteWorldLedger(path=path, world_id="world-sqlite-test")
+    try:
+        before = reopened.performance_counters()
+        proj_35 = reopened.project_at(seq_cursor[35])
+        after = reopened.performance_counters()
+        assert after.replayed_events - before.replayed_events == 3
+        assert len(proj_35.observation_refs) == 35
+
+        # Exact boundary cursor 32 replays 0 events
+        reopened._historical_replay_prefix_cache.clear()
+        reopened._historical_projection_cache.clear()
+        before_32 = reopened.performance_counters()
+        proj_32 = reopened.project_at(seq_cursor[32])
+        after_32 = reopened.performance_counters()
+        assert after_32.replayed_events - before_32.replayed_events == 0
+        assert len(proj_32.observation_refs) == 32
+
+        # Delete checkpoint 32 -> cold read-only snapshot project_at(35) starts from 16 and backfills 32
+        reopened._connection.execute(
+            "DELETE FROM replay_state_checkpoints WHERE world_id = ? AND ledger_sequence = 32",
+            ("world-sqlite-test",),
+        )
+        reopened._connection.commit()
+        reopened._historical_replay_prefix_cache.clear()
+        reopened._historical_projection_cache.clear()
+        proj_35_backfill = reopened.project_at(seq_cursor[35])
+        assert proj_35_backfill == proj_35
+        seqs_after = [
+            int(r[0])
+            for r in reopened._connection.execute(
+                "SELECT ledger_sequence FROM replay_state_checkpoints WHERE world_id = ? ORDER BY ledger_sequence",
+                ("world-sqlite-test",),
+            )
+        ]
+        assert seqs_after == [16, 32]
+
+        # Below checkpoint threshold (< 16) never uses checkpoints
+        reopened._historical_replay_prefix_cache.clear()
+        reopened._historical_projection_cache.clear()
+        cursor_10 = ProjectionCursor(world_revision=10, deliberation_revision=0, ledger_sequence=10)
+        before_10 = reopened.performance_counters()
+        proj_10 = reopened.project_at(cursor_10)
+        after_10 = reopened.performance_counters()
+        assert after_10.replayed_events - before_10.replayed_events == 10
+        assert len(proj_10.observation_refs) == 10
+    finally:
+        reopened.close()
+
+
+def test_replay_state_checkpoints_fail_closed_on_tamper(tmp_path, monkeypatch) -> None:
+    import companion_daemon.world_v2.sqlite_ledger as ledger_mod
+
+    monkeypatch.setattr(ledger_mod, "_REPLAY_CHECKPOINT_INTERVAL", 16)
+    path = tmp_path / "ckpt-tamper.sqlite3"
+    ledger = SQLiteWorldLedger(path=path, world_id="world-sqlite-test")
+    try:
+        for i in range(20):
+            ledger.commit(
+                [event(f"tamper-ev-{i}", f"tamper-obs-{i}")],
+                commit_id=f"tamper-commit-{i}",
+                expected_world_revision=i,
+                expected_deliberation_revision=0,
+            )
+        target_cursor = ProjectionCursor(
+            world_revision=18, deliberation_revision=0, ledger_sequence=18
+        )
+    finally:
+        ledger.close()
+
+    # Case 1: Tamper blob bytes without updating hash
+    conn = sqlite3.connect(str(path))
+    row = conn.execute(
+        "SELECT * FROM replay_state_checkpoints WHERE world_id = ? AND ledger_sequence = 16",
+        ("world-sqlite-test",),
+    ).fetchone()
+    orig_blob = bytes(row[-1])
+    conn.execute(
+        "UPDATE replay_state_checkpoints SET state_compressed = ? WHERE world_id = ? AND ledger_sequence = 16",
+        (orig_blob[:-1] + bytes([orig_blob[-1] ^ 0xFF]), "world-sqlite-test"),
+    )
+    conn.commit()
+    conn.close()
+
+    reopened = SQLiteWorldLedger(path=path, world_id="world-sqlite-test")
+    try:
+        with pytest.raises(LedgerIntegrityError):
+            reopened.project_at(target_cursor)
+    finally:
+        reopened.close()
+
+    # Case 2: Restore blob, tamper event_id without fixing checkpoint_sha256
+    conn = sqlite3.connect(str(path))
+    conn.execute(
+        "UPDATE replay_state_checkpoints SET state_compressed = ?, event_id = 'forged-event-id' WHERE world_id = ? AND ledger_sequence = 16",
+        (orig_blob, "world-sqlite-test"),
+    )
+    conn.commit()
+    conn.close()
+
+    reopened2 = SQLiteWorldLedger(path=path, world_id="world-sqlite-test")
+    try:
+        with pytest.raises(LedgerIntegrityError):
+            reopened2.project_at(target_cursor)
+    finally:
+        reopened2.close()
+
+    # Case 3: Re-sign checkpoint_sha256 with forged world_revision mismatched against world_v2_events
+    conn = sqlite3.connect(str(path))
+    conn.row_factory = sqlite3.Row
+    r = dict(
+        conn.execute(
+            "SELECT * FROM replay_state_checkpoints WHERE world_id = ? AND ledger_sequence = 16",
+            ("world-sqlite-test",),
+        ).fetchone()
+    )
+    forged_world_rev = 999
+    forged_sha = ledger_mod._checkpoint_row_sha256(
+        world_id="world-sqlite-test",
+        target_schema_version=r["target_schema_version"],
+        reducer_bundle_version=r["reducer_bundle_version"],
+        ledger_sequence=16,
+        world_revision=forged_world_rev,
+        deliberation_revision=r["deliberation_revision"],
+        event_id="tamper-ev-15",
+        event_hash=r["event_hash"],
+        epoch_binding_mode=r["epoch_binding_mode"],
+        legacy_trigger_sources_json=r["legacy_trigger_sources_json"],
+        legacy_settlement_sources_json=r["legacy_settlement_sources_json"],
+        state_compressed_sha256=r["state_compressed_sha256"],
+    )
+    conn.execute(
+        """UPDATE replay_state_checkpoints
+           SET event_id = 'tamper-ev-15', world_revision = ?, checkpoint_sha256 = ?
+           WHERE world_id = ? AND ledger_sequence = 16""",
+        (forged_world_rev, forged_sha, "world-sqlite-test"),
+    )
+    conn.commit()
+    conn.close()
+
+    reopened3 = SQLiteWorldLedger(path=path, world_id="world-sqlite-test")
+    try:
+        with pytest.raises(LedgerIntegrityError):
+            reopened3.project_at(target_cursor)
+    finally:
+        reopened3.close()
+
+
+def test_recent_events_by_type_multi_type_covering_index_and_tz_order(tmp_path) -> None:
+    from zoneinfo import ZoneInfo
+
+    path = tmp_path / "recent-events.sqlite3"
+    ledger = SQLiteWorldLedger(path=path, world_id="world-sqlite-test")
+    shanghai = ZoneInfo("Asia/Shanghai")
+    try:
+        t_old = datetime(2026, 8, 1, 10, 0, tzinfo=shanghai)
+        t_mid = datetime(2026, 8, 2, 10, 0, tzinfo=shanghai)
+        t_new = datetime(2026, 8, 2, 12, 0, tzinfo=shanghai)
+
+        def make_obs(eid: str, oid: str, ts: datetime) -> WorldEvent:
+            return WorldEvent.from_payload(
+                schema_version="world-v2.1",
+                event_id=eid,
+                world_id="world-sqlite-test",
+                event_type="ObservationRecorded",
+                logical_time=ts,
+                created_at=ts,
+                actor="system:test",
+                source="test",
+                trace_id=f"trace:{eid}",
+                causation_id=f"cause:{eid}",
+                correlation_id=f"corr:{eid}",
+                idempotency_key=eid,
+                payload={"observation_id": oid},
+            )
+
+        def make_clock(eid: str, origin: datetime, target: datetime) -> WorldEvent:
+            return WorldEvent.from_payload(
+                schema_version="world-v2.1",
+                event_id=eid,
+                world_id="world-sqlite-test",
+                event_type="ClockAdvanced",
+                logical_time=target,
+                created_at=target,
+                actor="clock:runtime",
+                source="clock_runtime",
+                trace_id=f"trace:{eid}",
+                causation_id=f"cause:{eid}",
+                correlation_id=f"corr:{eid}",
+                idempotency_key=eid,
+                payload={
+                    "logical_time_from": origin.isoformat(),
+                    "logical_time_to": target.isoformat(),
+                },
+            )
+
+        ledger.commit(
+            [
+                WorldEvent.from_payload(
+                    schema_version="world-v2.1",
+                    event_id="ev-0-start",
+                    world_id="world-sqlite-test",
+                    event_type="WorldStarted",
+                    logical_time=t_old,
+                    created_at=t_old,
+                    actor="system:test",
+                    source="test",
+                    trace_id="trace:start",
+                    causation_id="cause:start",
+                    correlation_id="corr:start",
+                    idempotency_key="ev-0-start",
+                    payload={},
+                ),
+                make_obs("ev-1-old", "obs-1", t_old),
+                make_clock("ev-2-clk", t_old, t_mid),
+                make_obs("ev-3-mid", "obs-3", t_mid),
+                make_clock("ev-4-clk", t_mid, t_new),
+                make_obs("ev-5-new", "obs-5", t_new),
+            ],
+            commit_id="commit-recent-1",
+            expected_world_revision=0,
+            expected_deliberation_revision=0,
+        )
+
+        # Single type + limit
+        obs_recent = ledger.recent_events_by_type(
+            event_types=frozenset({"ObservationRecorded"}), since=t_mid, limit=1
+        )
+        assert [e.event_id for e in obs_recent] == ["ev-5-new"]
+
+        # Multi-type UNION ALL preserves chronological ascending order of top-K most recent
+        multi = ledger.recent_events_by_type(
+            event_types=frozenset({"ObservationRecorded", "ClockAdvanced"}),
+            since=t_mid,
+            limit=3,
+        )
+        assert [e.event_id for e in multi] == ["ev-3-mid", "ev-4-clk", "ev-5-new"]
+
+        # Verify SQLite uses the covering expression index
+        plan = ledger._connection.execute(
+            """EXPLAIN QUERY PLAN
+               SELECT event_id, ledger_sequence FROM world_v2_events
+               WHERE world_id = ?
+                 AND json_extract(event_json, '$.event_type') = ?
+                 AND json_extract(event_json, '$.logical_time') >= ?
+               ORDER BY ledger_sequence DESC
+               LIMIT ?""",
+            ("world-sqlite-test", "ObservationRecorded", t_mid.isoformat(), 10),
+        ).fetchall()
+        assert any(
+            "world_v2_events_type_logical_time_sequence_lookup" in " ".join(str(x) for x in row)
+            and "COVERING INDEX" in " ".join(str(x) for x in row)
+            for row in plan
+        )
+    finally:
+        ledger.close()

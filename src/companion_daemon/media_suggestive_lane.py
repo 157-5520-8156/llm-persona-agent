@@ -21,6 +21,9 @@ import yaml
 SUGGESTIVE_PRIVATE_LANE = "suggestive_private"
 EXPLICIT_PRIVATE_LANE = "explicit_private"
 PRIVATE_RENDER_LANES = frozenset({SUGGESTIVE_PRIVATE_LANE, EXPLICIT_PRIVATE_LANE})
+P3_RELATIONSHIP_STAGE_FLOOR = frozenset(
+    {"stranger", "acquaintance", "friend", "close_friend", "ambiguous", "lover"}
+)
 SPECIALIZED_SUGGESTIVE_ROUTE = "adult_suggestive"
 SPECIALIZED_EXPLICIT_ROUTE = "adult_explicit"
 SUGGESTIVE_AUTHORIZATION_VERSION = "suggestive-media-authorization-v1"
@@ -402,7 +405,7 @@ class SuggestiveMediaAuthorization:
             return "unsupported_suggestive_authorization_version"
         if not self.authorization_id or not self.recipient_ref:
             return "suggestive_authorization_missing_identity"
-        if self.relationship_stage != "lover":
+        if self.relationship_stage not in P3_RELATIONSHIP_STAGE_FLOOR:
             return "suggestive_authorization_relationship_conflict"
         if self.grounding_kind not in SUGGESTIVE_GROUNDING_KINDS:
             return "invalid_suggestive_grounding_kind"
@@ -466,7 +469,11 @@ class FrozenSuggestiveMediaAuthorization:
     def validate_payload(self) -> str | None:
         if self.version != SUGGESTIVE_AUTHORIZATION_VERSION:
             return "unsupported_suggestive_authorization_version"
-        if not self.authorization_id or not self.recipient_ref or self.relationship_stage != "lover":
+        if (
+            not self.authorization_id
+            or not self.recipient_ref
+            or self.relationship_stage not in P3_RELATIONSHIP_STAGE_FLOOR
+        ):
             return "suggestive_authorization_relationship_conflict"
         if self.grounding_kind not in SUGGESTIVE_GROUNDING_KINDS:
             return "invalid_suggestive_grounding_kind"

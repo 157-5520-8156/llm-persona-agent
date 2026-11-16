@@ -46,8 +46,11 @@ def compile_fact_value_reading(row: dict) -> dict | None:
     model = HistoricalFactRecallItem if value.get("status") == "historical" else FactRecallItem
     fact = model.model_validate_json(_canonical(value), strict=True)
     index, owner_role = row.get("source_ref_index"), row.get("support_subject_role")
+    allowed_owner_roles = (
+        {"other"} if fact.subject_ref.startswith("npc:") else {"companion", "counterpart"}
+    )
     if (type(index) is not int or index < 0
-        or owner_role not in {"companion", "counterpart"}
+        or owner_role not in allowed_owner_roles
         or row.get("support_subject_ref") != fact.subject_ref
         or material.get("actor_ref") != fact.subject_ref
         or item.get("item_ref") != fact.fact_id

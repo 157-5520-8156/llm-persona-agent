@@ -743,10 +743,19 @@ def _appraisal_draft_messages(
         "trust is not an affect component dimension. Never put the word trust in components[].dimension; "
         "if the character forms a relationship change, trust belongs only in relationship_signal."
         "suggested_deltas.trust_bp. "
-        "If and only if she explicitly chooses to establish an ordinary relationship stage in "
-        "this same visible reply, she may include relationship_commitment with exactly "
-        "target_stage (acquaintance, friend, or close_friend), commitment_code (her own bounded "
-        "free-text code), persistence=durable, and visible_text_span copied exactly once from "
+        "If and only if she explicitly chooses to "
+        + (
+            "establish an ordinary relationship stage in "
+            if preserve_legacy_authoring else
+            "establish or transition her relationship stage in "
+        )
+        + "this same visible reply, she may include relationship_commitment with exactly "
+        + (
+            "target_stage (acquaintance, friend, or close_friend), commitment_code (her own bounded "
+            if preserve_legacy_authoring else
+            "target_stage (acquaintance, friend, close_friend, ambiguous, or lover), commitment_code (her own bounded "
+        )
+        + "free-text code), persistence=durable, and visible_text_span copied exactly once from "
         "the expression she is authoring. Only include relationship_commitment when she "
         "explicitly makes that commitment in this visible reply; otherwise leave the key "
         "out or null—both mean she chose not to use it this turn. Never derive it from "

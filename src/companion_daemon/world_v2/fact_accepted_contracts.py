@@ -8,6 +8,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from .immutable_value_cache import immutable_value_cache
 from .schema_core import FrozenModel, PrivacyClass
 from .schemas import fact_conflict_key
 
@@ -606,9 +607,22 @@ def canonical_fact_commit_materialized_json(value: object) -> str:
     return _canonical_json(material)
 
 
+@immutable_value_cache(maxsize=2048)
+def _rehydrate_fact_commit_materialized_v2_json_cached(
+    payload_json: str,
+) -> FactCommitMaterializedPayloadV2:
+    decoded = _decode_canonical_json(payload_json, max_bytes=MAX_FACT_MATERIALIZED_BYTES)
+    payload = rehydrate_fact_commit_materialized_v2(decoded)
+    if payload_json != _canonical_json(payload.model_dump(mode="json")):
+        raise ValueError("Fact materialized JSON must be canonical")
+    return payload
+
+
 def rehydrate_fact_commit_materialized_v2_json(
     payload_json: str,
 ) -> FactCommitMaterializedPayloadV2:
+    if type(payload_json) is str and len(payload_json) <= MAX_FACT_MATERIALIZED_BYTES:
+        return _rehydrate_fact_commit_materialized_v2_json_cached(payload_json)
     decoded = _decode_canonical_json(payload_json, max_bytes=MAX_FACT_MATERIALIZED_BYTES)
     payload = rehydrate_fact_commit_materialized_v2(decoded)
     if payload_json != _canonical_json(payload.model_dump(mode="json")):

@@ -10,7 +10,9 @@ from typing import Literal
 
 from pydantic import Field
 
+from .appearance_state import VisibleAppearanceAttribute
 from .schema_core import FrozenModel
+from .visible_physical_state import VisiblePhysicalCue
 
 
 CHARACTER_LIFE_RESPONSE_REGISTRY_VERSION = "world-v2-proposals.5"
@@ -57,6 +59,12 @@ class CharacterLifeResponsePayload(FrozenModel):
     actor_ref: str = Field(min_length=1, max_length=512)
     source_event_ref: str = Field(min_length=1, max_length=512)
     response_text: str | None = Field(max_length=4000)
+    appearance_attributes: tuple[VisibleAppearanceAttribute, ...] = Field(
+        default=(), max_length=12, exclude_if=lambda value: not value
+    )
+    visible_physical_cues: tuple[VisiblePhysicalCue, ...] = Field(
+        default=(), max_length=8, exclude_if=lambda value: not value
+    )
 
 
 class CharacterLifeResponseOrigin(FrozenModel):
@@ -85,6 +93,12 @@ class CharacterLifeResponseRecordedPayload(FrozenModel):
     actor_ref: str = Field(min_length=1, max_length=512)
     response_text: str | None = Field(max_length=4000)
     origin: CharacterLifeResponseOrigin
+    appearance_attributes: tuple[VisibleAppearanceAttribute, ...] = Field(
+        default=(), max_length=12, exclude_if=lambda value: not value
+    )
+    visible_physical_cues: tuple[VisiblePhysicalCue, ...] = Field(
+        default=(), max_length=8, exclude_if=lambda value: not value
+    )
 
 
 __all__ = [

@@ -118,6 +118,20 @@ class QQDelivery:
             raise ValueError("QQ message lookup is installed only for OneBot/NapCat")
         return await self._onebot_target(recipient_id).get_msg(message_id)
 
+    async def delete_message(self, recipient_id: str, *, message_id: str) -> dict[str, object]:
+        """Recall one own recently-sent message by id (OneBot/NapCat only)."""
+
+        if not self._uses_onebot():
+            raise ValueError("QQ message recall is installed only for OneBot/NapCat")
+        return await self._onebot_target(recipient_id).delete_msg(message_id)
+
+    async def send_poke(self, recipient_id: str) -> dict[str, object]:
+        """Send one private C2C poke ('戳一戳') to recipient (OneBot/NapCat only)."""
+
+        if not self._uses_onebot():
+            raise ValueError("QQ private poke is installed only for OneBot/NapCat")
+        return await self._onebot_target(recipient_id).send_poke()
+
     async def send_image(self, recipient_id: str, image_path: Path, *, content: str | None = None) -> None:
         if self._uses_onebot():
             target = self._onebot_target(recipient_id)

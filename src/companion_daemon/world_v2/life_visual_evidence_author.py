@@ -92,6 +92,91 @@ def _digest(value: object) -> str:
     ).hexdigest()
 
 
+_SEED_LOCATION_VISUAL_FACTS: Mapping[str, Mapping[str, object]] = MappingProxyType({
+    "location:ecnu-dorm-room": MappingProxyType({
+        "location_ref": "location:ecnu-dorm-room",
+        "kind": "dorm_room",
+        "city": "上海",
+        "publicness": "private",
+        "mirror_available": True,
+    }),
+    "location:ecnu-dorm-building": MappingProxyType({
+        "location_ref": "location:ecnu-dorm-building",
+        "kind": "dorm_building",
+        "city": "上海",
+        "publicness": "semi_public",
+    }),
+    "location:ecnu-library": MappingProxyType({
+        "location_ref": "location:ecnu-library",
+        "kind": "library",
+        "city": "上海",
+        "publicness": "semi_public",
+    }),
+    "location:ecnu-campus-path": MappingProxyType({
+        "location_ref": "location:ecnu-campus-path",
+        "kind": "campus_path",
+        "city": "上海",
+        "publicness": "public",
+    }),
+    "location:ecnu-teaching-building": MappingProxyType({
+        "location_ref": "location:ecnu-teaching-building",
+        "kind": "teaching_building",
+        "city": "上海",
+        "publicness": "semi_public",
+    }),
+    "location:ecnu-canteen": MappingProxyType({
+        "location_ref": "location:ecnu-canteen",
+        "kind": "canteen",
+        "city": "上海",
+        "publicness": "semi_public",
+    }),
+    "location:ecnu-campus-services": MappingProxyType({
+        "location_ref": "location:ecnu-campus-services",
+        "kind": "campus_service_point",
+        "city": "上海",
+        "publicness": "semi_public",
+    }),
+    "location:shanghai-old-book-market": MappingProxyType({
+        "location_ref": "location:shanghai-old-book-market",
+        "kind": "open_air_book_market",
+        "city": "上海",
+        "publicness": "public",
+    }),
+    "location:shanghai-the-bund": MappingProxyType({
+        "location_ref": "location:shanghai-the-bund",
+        "kind": "riverside_promenade",
+        "city": "上海",
+        "publicness": "public",
+    }),
+    "location:jiaxing-family-bookstore": MappingProxyType({
+        "location_ref": "location:jiaxing-family-bookstore",
+        "kind": "bookstore",
+        "city": "嘉兴",
+        "publicness": "semi_public",
+    }),
+    "location:jiaxing-family-home": MappingProxyType({
+        "location_ref": "location:jiaxing-family-home",
+        "kind": "family_home",
+        "city": "嘉兴",
+        "publicness": "private",
+        "mirror_available": True,
+    }),
+    "location:shanghai-home": MappingProxyType({
+        "location_ref": "location:shanghai-home",
+        "kind": "home",
+        "city": "上海",
+        "publicness": "private",
+        "mirror_available": True,
+    }),
+    "location:private_room": MappingProxyType({
+        "location_ref": "location:private_room",
+        "kind": "private",
+        "publicness": "private",
+        "mirror_available": True,
+    }),
+})
+
+
 @dataclass(frozen=True, slots=True)
 class VisualEvidenceAuthorPolicy:
     """Rhythm and chance policy, versioned independently of the seed catalog.
@@ -243,7 +328,7 @@ class LifeVisualEvidenceAuthor:
         mood_multiplier = self._mood_multiplier_bp(projection)
         pool_empty = (
             self._available_photo_candidate_count(
-                projection, private_only=prefer_private
+                projection, private_only=prefer_private, ledger=self._ledger
             )
             == 0
         )
@@ -731,9 +816,14 @@ class LifeVisualEvidenceAuthor:
                     plan_id=getattr(plan, "plan_id", None)
                 )
                 if intention:
+                    location_draft = self._location_draft_from_ref(
+                        location_ref=getattr(plan, "location_ref", None),
+                        fallback_private=False,
+                    )
                     visual = LifeDevelopmentVisualEvidenceDraft(
                         claim_refs=("local:claim:self-directed-activity",),
                         activity_description=intention[:240],
+                        **({"location": location_draft} if location_draft is not None else {}),
                     )
             if visual is None:
                 return None
@@ -824,13 +914,19 @@ class LifeVisualEvidenceAuthor:
 
     @staticmethod
     def _available_photo_candidate_count(
-        projection: _ProjectionLike, *, private_only: bool = False
+        projection: _ProjectionLike,
+        *,
+        private_only: bool = False,
+        ledger: object | None = None,
     ) -> int:
+        from .media_conversation_window import active_declined_candidate_revisions
+
         logical_time = getattr(projection, "logical_time", None)
-        declined = {
-            (getattr(item, "candidate_id", None), getattr(item, "entity_revision", None))
-            for item in getattr(projection, "media_declined_candidate_revisions", ()) or ()
-        }
+        declined = active_declined_candidate_revisions(
+            projection,
+            logical_time=logical_time if isinstance(logical_time, datetime) else None,
+            ledger=ledger,
+        )
         count = 0
         for item in getattr(projection, "photo_candidates", ()) or ():
             if getattr(item, "status", None) != "available":
@@ -855,13 +951,19 @@ class LifeVisualEvidenceAuthor:
 
     @staticmethod
     def _newest_available_photo_candidate_time(
-        projection: _ProjectionLike, *, private_only: bool = False
+        projection: _ProjectionLike,
+        *,
+        private_only: bool = False,
+        ledger: object | None = None,
     ) -> datetime | None:
+        from .media_conversation_window import active_declined_candidate_revisions
+
         logical_time = getattr(projection, "logical_time", None)
-        declined = {
-            (getattr(item, "candidate_id", None), getattr(item, "entity_revision", None))
-            for item in getattr(projection, "media_declined_candidate_revisions", ()) or ()
-        }
+        declined = active_declined_candidate_revisions(
+            projection,
+            logical_time=logical_time if isinstance(logical_time, datetime) else None,
+            ledger=ledger,
+        )
         newest: datetime | None = None
         for item in getattr(projection, "photo_candidates", ()) or ():
             if getattr(item, "status", None) != "available":
@@ -983,12 +1085,12 @@ class LifeVisualEvidenceAuthor:
         prefer_private = self._has_live_declared_display(projection)
         has_available = (
             self._available_photo_candidate_count(
-                projection, private_only=prefer_private
+                projection, private_only=prefer_private, ledger=self._ledger
             )
             > 0
         )
         newest_available_at = self._newest_available_photo_candidate_time(
-            projection, private_only=prefer_private
+            projection, private_only=prefer_private, ledger=self._ledger
         )
         present = self._declare_present_moment_if_ready(
             projection=projection,
@@ -1320,7 +1422,10 @@ class LifeVisualEvidenceAuthor:
             {
                 key: value
                 for key, value in {
-                    "id": item.id, "kind": item.kind, "description": item.description,
+                    "id": item.id,
+                    "kind": item.kind,
+                    "description": item.description,
+                    "visibility": getattr(item, "visibility", None),
                 }.items()
                 if value is not None
             }
@@ -1331,13 +1436,43 @@ class LifeVisualEvidenceAuthor:
             "kind": opening.activity_kind,
             "description": annex.activity_description,
         }
+        public_object_id = next(
+            (
+                str(item["id"])
+                for item in objects
+                if isinstance(item, dict)
+                and isinstance(item.get("id"), str)
+                and item.get("id")
+                and item.get("visibility") in {"public", "shareable"}
+            ),
+            None,
+        )
+        capture_caps = tuple(annex.self_capture or ())
+        if (
+            public_object_id is not None
+            and "character_front_camera" in capture_caps
+            and "character_rear_camera" not in capture_caps
+        ):
+            capture_caps = (*capture_caps, "character_rear_camera")
         character_media = (
             CharacterMediaEvidenceV1(
                 character_ref=self._character_ref,
                 present=True,
-                capture_capabilities=annex.self_capture,
+                capture_capabilities=capture_caps,
+                body_detail=(
+                    CharacterBodyDetailGroundingV1(
+                        body_region="hand",
+                        object_ref=public_object_id,
+                    )
+                    if public_object_id is not None
+                    and any(
+                        mode in capture_caps
+                        for mode in ("character_front_camera", "character_rear_camera")
+                    )
+                    else None
+                ),
             )
-            if annex.self_capture
+            if capture_caps
             else None
         )
         projection = self._ledger.project()
@@ -1453,10 +1588,19 @@ class LifeVisualEvidenceAuthor:
             if visual.environment is not None
             else None
         )
+        visibility = getattr(occurrence, "visibility")
         objects = tuple(
             {
-                ("id" if key == "local_ref" else key): value
-                for key, value in item.model_dump(mode="json").items()
+                **{
+                    ("id" if key == "local_ref" else key): value
+                    for key, value in item.model_dump(mode="json").items()
+                    if value is not None
+                },
+                **(
+                    {"visibility": "shareable"}
+                    if item.visibility is None and visibility in {"public", "shareable"}
+                    else {}
+                ),
             }
             for item in visual.objects
         )
@@ -1466,7 +1610,6 @@ class LifeVisualEvidenceAuthor:
             include_mirror=bool(isinstance(location, dict) and location.get("mirror_available")),
             objects=objects,
         )
-        visibility = getattr(occurrence, "visibility")
         situational_context = self._situational_context(
             projection=projection,
             logical_time=getattr(occurrence, "settled_at"),
@@ -1665,6 +1808,70 @@ class LifeVisualEvidenceAuthor:
             ),
         )
 
+    def _location_draft_from_ref(
+        self, *, location_ref: object, fallback_private: bool = False
+    ) -> dict[str, object] | None:
+        ref = location_ref.strip() if isinstance(location_ref, str) and location_ref.strip() else None
+        if ref is not None:
+            for item in (
+                *(getattr(self._catalog, "openings", ()) or ()),
+                *(getattr(self._catalog, "future_openings", ()) or ()),
+            ):
+                annex = getattr(item, "visual_evidence", None)
+                loc = getattr(annex, "location", None)
+                if loc is not None and getattr(loc, "id", None) == ref:
+                    resolved = {
+                        key: value
+                        for key, value in {
+                            "location_ref": loc.id,
+                            "kind": loc.kind,
+                            "city": loc.city,
+                            "publicness": loc.publicness,
+                            "mirror_available": loc.mirror_available,
+                        }.items()
+                        if value is not None
+                    }
+                    if fallback_private:
+                        resolved.setdefault("kind", "private")
+                        resolved.setdefault("publicness", "private")
+                        resolved.setdefault("mirror_available", True)
+                    return resolved
+            known = _SEED_LOCATION_VISUAL_FACTS.get(ref)
+            if known is not None:
+                return dict(known)
+            for item in getattr(self._catalog, "locations", ()) or ():
+                if getattr(item, "location_ref", None) == ref:
+                    privacy = getattr(item, "privacy", "shareable")
+                    publicness = (
+                        "private"
+                        if privacy == "private"
+                        else ("semi_public" if privacy == "shareable" else "public")
+                    )
+                    resolved = {
+                        "location_ref": ref,
+                        "kind": str(getattr(item, "id", "location")).replace("-", "_"),
+                        "publicness": publicness,
+                    }
+                    if privacy == "private" or fallback_private:
+                        resolved["mirror_available"] = True
+                    return resolved
+            if fallback_private:
+                return {
+                    "location_ref": ref,
+                    "kind": "private",
+                    "publicness": "private",
+                    "mirror_available": True,
+                }
+            return {"location_ref": ref}
+        if fallback_private:
+            return {
+                "location_ref": "location:private_room",
+                "kind": "private",
+                "publicness": "private",
+                "mirror_available": True,
+            }
+        return None
+
     def _world_consequence_visual_draft(
         self, *, occurrence: object, plans: Mapping[str, object]
     ) -> tuple[str, LifeDevelopmentVisualEvidenceDraft] | None:
@@ -1727,24 +1934,17 @@ class LifeVisualEvidenceAuthor:
             activity_kind.startswith("self_directed.")
             and getattr(occurrence, "visibility", None) in {"personal", "private"}
         )
+        location_draft = self._location_draft_from_ref(
+            location_ref=getattr(bound_plan, "location_ref", None)
+            or getattr(occurrence, "location_ref", None),
+            fallback_private=is_private_self_directed,
+        )
         return (
             activity_kind,
             LifeDevelopmentVisualEvidenceDraft(
                 claim_refs=("local:claim:world-consequence",),
                 activity_description=description,
-                **(
-                    {
-                        "location": {
-                            "location_ref": getattr(bound_plan, "location_ref", None)
-                            or "location:private_room",
-                            "kind": "private",
-                            "publicness": "private",
-                            "mirror_available": True,
-                        }
-                    }
-                    if is_private_self_directed
-                    else {}
-                ),
+                **({"location": location_draft} if location_draft is not None else {}),
             ),
         )
 

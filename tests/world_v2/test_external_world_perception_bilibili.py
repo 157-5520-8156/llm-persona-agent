@@ -902,6 +902,235 @@ def test_perception_results_slice_retains_bilibili_external_perceptions_alongsid
     ]
 
 
+@pytest.mark.asyncio
+async def test_bilibili_two_pass_funnel_skips_news_slots_and_enforces_persistent_daily_cap(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+    from PIL import Image
+
+    def _jpeg_bytes(color: tuple[int, int, int]) -> bytes:
+        buf = io.BytesIO()
+        Image.new("RGB", (480, 270), color=color).save(buf, format="JPEG")
+        return buf.getvalue()
+
+    sheet_jpeg = _jpeg_bytes((120, 180, 220))
+    # Video 1 & 2: Science/News talk with >120 char clear subtitles -> must NOT consume vision slots!
+    # Video 3 & 4: Abstract/Comedy clips with zero subtitles -> MUST receive both vision slots + danmaku/comments!
+    popular_payload = {
+        "code": 0,
+        "data": {
+            "list": [
+                {
+                    "bvid": "BV1FunnelNews1",
+                    "aid": 1001,
+                    "cid": 2001,
+                    "duration": 200,
+                    "tname": "社科·法律·心理",
+                    "title": "深度解析本周热点法案变化",
+                    "pubdate": 1761350400,
+                    "owner": {"name": "法律科普君"},
+                    "stat": {"view": 900000, "like": 50000, "danmaku": 1200},
+                },
+                {
+                    "bvid": "BV1FunnelNews2",
+                    "aid": 1002,
+                    "cid": 2002,
+                    "duration": 180,
+                    "tname": "科学科普",
+                    "title": "十分钟听懂量子纠缠实验",
+                    "pubdate": 1761350401,
+                    "owner": {"name": "物理课代表"},
+                    "stat": {"view": 800000, "like": 40000, "danmaku": 900},
+                },
+                {
+                    "bvid": "BV1FunnelMeme3",
+                    "aid": 1003,
+                    "cid": 2003,
+                    "duration": 45,
+                    "tname": "搞笑",
+                    "title": "精神状态极其超前的猫",
+                    "pubdate": 1761350402,
+                    "owner": {"name": "整活日常"},
+                    "stat": {"view": 300000, "like": 35000, "danmaku": 4500},
+                },
+                {
+                    "bvid": "BV1FunnelMeme4",
+                    "aid": 1004,
+                    "cid": 2004,
+                    "duration": 60,
+                    "tname": "动物圈",
+                    "title": "谁教你这么走路的",
+                    "pubdate": 1761350403,
+                    "owner": {"name": "小狗日记"},
+                    "stat": {"view": 250000, "like": 30000, "danmaku": 3800},
+                },
+            ]
+        },
+    }
+
+    long_sub_body = {
+        "body": [
+            {"from": 1.0, "content": "大家好今天我们按时间线逐条拆解本周新规背后的法律逻辑与条款细节问题"},
+            {"from": 6.0, "content": "第一部分重点梳理消费者权益保护和平台审核责任认定边界方面的规定"},
+            {"from": 12.0, "content": "第二部分我们结合去年同类典型案件总结法院公开裁判中的核心审查要点"},
+            {"from": 18.0, "content": "第三部分给出普通人在遇到类似合同纠纷时保留证据的具体法律建议流程"},
+        ]
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "popular?" in url:
+            return httpx.Response(200, json=popular_payload)
+        if "player/wbi/v2" in url:
+            cid_val = "2001" if "cid=2001" in url else ("2002" if "cid=2002" in url else "2003")
+            if cid_val in {"2001", "2002"}:
+                return httpx.Response(
+                    200,
+                    json={"code": 0, "data": {"subtitle": {"subtitles": [{"subtitle_url": f"//sub.example/{cid_val}.json"}]}}},
+                )
+            return httpx.Response(200, json={"code": 0, "data": {"subtitle": {"subtitles": []}}})
+        if "sub.example/" in url:
+            return httpx.Response(200, json=long_sub_body)
+        if "comment.bilibili.com" in url:
+            return httpx.Response(200, content=b'<i ><d p="12.0,1,25,16777215,1,0,0,1">\xe7\xb2\xbe\xe7\xa5\x9e\xe7\x8a\xb6\xe6\x80\x81\xe8\x89\xaf\xe5\xa5\xbd</d></i>')
+        if "x/v2/reply" in url:
+            return httpx.Response(
+                200,
+                json={"code": 0, "data": {"replies": [{"like": 888, "content": {"message": "最后一秒给我看笑了"}}]}},
+            )
+        if "videoshot" in url:
+            return httpx.Response(
+                200,
+                json={"code": 0, "data": {"img_x_len": 1, "img_y_len": 1, "img_x_size": 480, "img_y_size": 270, "image": ["https://img.example/sheet.jpg"], "index": [5]}},
+            )
+        if "img.example/sheet.jpg" in url:
+            return httpx.Response(200, content=sheet_jpeg, headers={"content-type": "image/jpeg"})
+        return httpx.Response(404)
+
+    vision_calls: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = []
+
+    async def fake_vl(self, **kwargs):  # type: ignore[no-untyped-def]
+        vision_calls.append((kwargs["title"], kwargs["danmaku_highlights"], kwargs["top_comments"]))
+        return "一只戴墨镜的猫端坐在钢琴前突然抬头瞪镜头"
+
+    monkeypatch.setattr(BilibiliPopularAdapter, "_analyze_video_with_vision", fake_vl)
+
+    cache_db = tmp_path / "bili_vision.sqlite"
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        adapter1 = BilibiliPopularAdapter(
+            http_client=client,
+            vision_api_key="test-key",
+            max_deep_inspect_per_fetch=2,
+            daily_vision_limit=2,
+            cache_db_path=cache_db,
+        )
+        now = datetime(2026, 11, 15, 9, 0, tzinfo=UTC)
+        page1 = await adapter1.fetch(after=None, observed_at=now, deadline_at=now + timedelta(seconds=14), limit=10)
+        assert len(page1.items) == 4
+        # Vision slots went exclusively to Meme3 & Meme4 (news skipped completely!).
+        inspected_titles = {t for t, _, _ in vision_calls}
+        assert inspected_titles == {"精神状态极其超前的猫", "谁教你这么走路的"}
+        # Danmaku & top comments reached the vision analyzer!
+        assert all(any("[12s]精神状态良好" in item for item in dm) for _, dm, _ in vision_calls)
+        assert all(any("最后一秒给我看笑了" in item for item in tc) for _, _, tc in vision_calls)
+
+        # Simulate process restart with brand-new adapter + new uncached meme #5 ->
+        # persistent daily_limit=2 prevents spending >2 daily calls!
+        popular_payload["data"]["list"].append(
+            {
+                "bvid": "BV1FunnelMeme5",
+                "aid": 1005,
+                "cid": 2005,
+                "duration": 30,
+                "tname": "搞笑",
+                "title": "新刷到的第5个抽象视频",
+                "pubdate": 1761350405,
+                "owner": {"name": "新UP"},
+                "stat": {"view": 100000, "like": 10000, "danmaku": 1200},
+            }
+        )
+        from companion_daemon.world_v2.external_world_perception import bilibili as bili_mod
+        for key in ("BV1FunnelNews1", "BV1FunnelNews2", "BV1FunnelMeme3", "BV1FunnelMeme4", "BV1FunnelMeme5"):
+            bili_mod._VIDEO_ENRICHMENT_CACHE.pop(key, None)
+            bili_mod._VIDEO_ENRICHMENT_DONE_CACHE.pop(key, None)
+
+        adapter2 = BilibiliPopularAdapter(
+            http_client=client,
+            vision_api_key="test-key",
+            max_deep_inspect_per_fetch=2,
+            daily_vision_limit=2,
+            cache_db_path=cache_db,
+        )
+        page2 = await adapter2.fetch(after=None, observed_at=now + timedelta(minutes=15), deadline_at=now + timedelta(minutes=15, seconds=14), limit=10)
+        assert len(page2.items) == 5
+        # Daily limit already hit 2 in adapter1 -> adapter2 invoked 0 additional vision calls!
+        assert len(vision_calls) == 2
+        # Persisted SQLite cache still retained Meme3's visual summary after restart!
+        meme3_item = next(it for it in page2.items if it.upstream_item_id == "bvid:BV1FunnelMeme3")
+        assert "戴墨镜的猫端坐在钢琴前" in meme3_item.licensed_summary
+
+        # Verify shared Qwen Omni path also forwards danmaku highlights & top comments for meme decoding!
+        captured_prompts: list[str] = []
+
+        class _FakeStreamResp:
+            status_code = 200
+            headers = {"content-type": "application/json"}
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def aread(self) -> bytes:
+                import json as _json
+
+                return _json.dumps(
+                    {
+                        "choices": [
+                            {
+                                "message": {
+                                    "content": "画面里原本正经科普的旁白突然切到小猫抢走键盘胡乱按，与热评呼应。"
+                                }
+                            }
+                        ]
+                    },
+                    ensure_ascii=False,
+                ).encode("utf-8")
+
+        class _FakeOmniClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            def stream(self, method: str, url: str, **kwargs):
+                msg_content = kwargs["json"]["messages"][0]["content"]
+                text_block = next(part["text"] for part in msg_content if part["type"] == "text")
+                captured_prompts.append(text_block)
+                return _FakeStreamResp()
+
+        import companion_daemon.world_v2.video_understanding as vu_mod
+
+        monkeypatch.setattr(vu_mod.httpx, "AsyncClient", lambda **kwargs: _FakeOmniClient())
+        omni_out = await adapter1._analyze_video_with_omni(
+            title="一本正经的猫",
+            owner_name="抽象UP",
+            desc="纯乐子",
+            video_data_url="data:video/mp4;base64,AAAA",
+            subtitle_excerpt="[1s] 请看这个教学",
+            danmaku_highlights=("[4s] 精神状态良好",),
+            top_comments=("笑死在键盘上",),
+        )
+        assert "小猫抢走键盘" in omni_out
+        assert "[4s] 精神状态良好" in captured_prompts[0]
+        assert "笑死在键盘上" in captured_prompts[0]
+        assert "核心梗点" in captured_prompts[0]
+
+
+
 
 
 

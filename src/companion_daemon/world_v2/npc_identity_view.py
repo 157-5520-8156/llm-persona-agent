@@ -102,6 +102,7 @@ def npc_identity_views(
         != 1
     }
     result: list[NpcIdentityView] = []
+    life_compiler = LifeContentCompiler(store=content_store)
     for npc in npcs:
         npc_ref = f"npc:{npc.npc_id}"
         stable_identity_ref = getattr(npc, "stable_identity_ref", None)
@@ -217,7 +218,7 @@ def npc_identity_views(
                 item
                 for participant in (npc_ref, provisional_entity_ref)
                 if participant is not None
-                for item in LifeContentCompiler(store=content_store).compile(
+                for item in life_compiler.compile(
                     cursor=ProjectionCursor(
                         world_revision=projection.world_revision,
                         deliberation_revision=projection.deliberation_revision,
@@ -225,6 +226,7 @@ def npc_identity_views(
                     ),
                     actor_ref=participant, viewer_privacy_ceiling="private", projection=projection,
                     budget=LifeContentBudget(max_item_characters=480, max_total_characters=1_920),
+                    include_suppressions=False,
                 ).settled_items
             )
             owned_occurrences = {

@@ -493,3 +493,22 @@ def test_compile_process_health_stays_quiet_without_a_provider_rejection() -> No
         },
     )
     assert "model_provider_rejected_calls" not in verdict.reasons
+
+
+def test_qq_health_offloads_blocking_checks_to_worker_thread(tmp_path, monkeypatch) -> None:
+    import asyncio
+
+    app = _qq_app(tmp_path, monkeypatch)
+    offloaded: list[str] = []
+    real_to_thread = asyncio.to_thread
+
+    async def tracked_to_thread(func, /, *args, **kwargs):
+        offloaded.append(getattr(func, "__name__", repr(func)))
+        return await real_to_thread(func, *args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "to_thread", tracked_to_thread)
+    with TestClient(app) as client:
+        response = client.get("/health")
+    assert response.status_code == 200
+    assert "usage_budget_health" in offloaded
+    assert "external_world_perception_health" in offloaded

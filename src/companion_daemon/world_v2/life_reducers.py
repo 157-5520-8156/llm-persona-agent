@@ -20,6 +20,7 @@ from .life_events import (
     WorldOccurrenceTerminalPayload,
 )
 from .experience_events import ExperienceCommittedPayload, LegacyExperienceCommittedPayload
+from .projection_lookup import append_indexed, lookup_first
 from .schemas import (
     Action,
     ExperienceAuthorityProjection,
@@ -357,10 +358,14 @@ def record_outcome_observation(
     if not set(observation.source_refs) <= compatible_refs:
         raise ValueError("outcome observation source lacks compatible evidence")
     if observation.source_kind == "committed_world_event":
-        authority = {ref.event_id: ref for ref in committed_world_event_refs}
         evidence_by_id = {ref.ref_id: ref for ref in payload.evidence_refs}
         for source_ref in observation.source_refs:
-            committed = authority.get(source_ref)
+            committed = lookup_first(
+                committed_world_event_refs,
+                "event_id",
+                source_ref,
+                build_immediately=True,
+            )
             evidence = evidence_by_id.get(source_ref)
             if (
                 committed is None
@@ -533,7 +538,15 @@ def commit_experience(
     logical_time: datetime,
 ) -> tuple[ExperienceAuthorityProjection, ...]:
     experience = payload.experience
-    if any(item.experience_id == experience.experience_id for item in experiences):
+    if (
+        lookup_first(
+            experiences,
+            "experience_id",
+            experience.experience_id,
+            build_immediately=True,
+        )
+        is not None
+    ):
         raise ValueError(f"experience {experience.experience_id!r} already exists")
     if experience.values.occurred_to > logical_time:
         raise ValueError("experience is ahead of authoritative logical time")
@@ -560,21 +573,17 @@ def commit_experience(
                 raise ValueError("character response experience must remain private")
             binding = binding.settlement
         if isinstance(binding, ExperienceOccurrenceSettlementBinding):
-            committed = next(
-                (
-                    item
-                    for item in committed_events
-                    if item.event_id == binding.authority_event_ref
-                ),
-                None,
+            committed = lookup_first(
+                committed_events,
+                "event_id",
+                binding.authority_event_ref,
+                build_immediately=True,
             )
-            occurrence = next(
-                (
-                    item
-                    for item in occurrences
-                    if item.occurrence_id == binding.occurrence_id
-                ),
-                None,
+            occurrence = lookup_first(
+                occurrences,
+                "occurrence_id",
+                binding.occurrence_id,
+                build_immediately=True,
             )
             if (
                 committed is None
@@ -651,7 +660,7 @@ def commit_experience(
             raise ValueError("external-result experience must remain private")
     if set(experience.values.participant_refs) != participants:
         raise ValueError("experience participants must exactly match source authority actors")
-    return (*experiences, experience)
+    return append_indexed(experiences, experience, "experience_id")
 
 
 def _validate_experience_evidence_privacy(
@@ -749,9 +758,17 @@ def commit_legacy_experience(
     payload: LegacyExperienceCommittedPayload,
 ) -> tuple[ExperienceAuthorityProjection, ...]:
     experience: LegacyExperienceProjection = payload.experience
-    if any(item.experience_id == experience.experience_id for item in experiences):
+    if (
+        lookup_first(
+            experiences,
+            "experience_id",
+            experience.experience_id,
+            build_immediately=True,
+        )
+        is not None
+    ):
         raise ValueError("legacy experience identity already exists")
-    return (*experiences, experience)
+    return append_indexed(experiences, experience, "experience_id")
 
 
 def _canonical_model_hash(value: ExecutionReceipt) -> str:

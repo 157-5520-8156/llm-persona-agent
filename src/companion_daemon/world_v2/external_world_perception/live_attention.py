@@ -411,6 +411,84 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
             LiveCharacterAttentionContext.model_validate_json(str(row["context_json"])),
         )
 
+    def _cursor_is_stale(self, window: LivePerceptionWindow) -> bool:
+        checker = getattr(self._runtime.context_port, "cursor_is_current", None)
+        if not callable(checker):
+            return False
+        return not bool(
+            checker(
+                world_id=window.world_id,
+                cursor=window.pinned_world_cursor,
+            )
+        )
+
+    def _has_due_delivery(self, observed_at: datetime) -> bool:
+        with self._lock:
+            row = self._connection.execute(
+                """
+                SELECT 1 FROM external_perception_live_outbox
+                WHERE state = 'pending'
+                  AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
+                LIMIT 1
+                """,
+                (_iso_utc(observed_at),),
+            ).fetchone()
+        return row is not None
+
+    def _first_stale_retry_wait_window(
+        self, observed_at: datetime
+    ) -> LivePerceptionWindow | None:
+        if not callable(getattr(self._runtime.context_port, "cursor_is_current", None)):
+            return None
+        with self._lock:
+            rows = self._connection.execute(
+                """
+                SELECT window.window_json
+                FROM external_perception_attention_attempts AS attempt
+                JOIN external_perception_attention_windows AS window
+                  ON window.window_id = attempt.window_id
+                LEFT JOIN external_perception_live_outbox AS outbox
+                  ON outbox.attention_attempt_id = attempt.attention_attempt_id
+                WHERE attempt.state = 'retry_wait'
+                  AND attempt.lease_owner IS NULL
+                  AND outbox.attention_attempt_id IS NULL
+                ORDER BY attempt.next_attempt_at, attempt.attention_attempt_id
+                """
+            ).fetchall()
+        for row in rows:
+            window = LivePerceptionWindow.model_validate_json(str(row["window_json"]))
+            if observed_at < window.expires_at and self._cursor_is_stale(window):
+                return window
+        return None
+
+    def _supersede_stale_retry_wait_attempt(
+        self, *, observed_at: datetime
+    ) -> PerceptionAdvanceResult | None:
+        window = self._first_stale_retry_wait_window(observed_at)
+        if window is None:
+            return None
+        if not self._mark_superseded(
+            attention_attempt_id=window.attention_attempt_id,
+            window_id=window.window_id,
+            observed_at=observed_at,
+            from_retry_wait=True,
+        ):
+            return None
+        return PerceptionAdvanceResult(
+            status="superseded",
+            progressed_units=1,
+            next_wake_at=self.next_wake_at(),
+            more_due=self.has_due_work(observed_at),
+        )
+
+    async def advance_once(self, *, observed_at: datetime) -> PerceptionAdvanceResult | None:
+        self._delete_expired_attempts(observed_at)
+        if not self._has_due_delivery(observed_at):
+            superseded = self._supersede_stale_retry_wait_attempt(observed_at=observed_at)
+            if superseded is not None:
+                return superseded
+        return await super().advance_once(observed_at=observed_at)
+
     def _recoverable_attempt(self, observed_at: datetime) -> sqlite3.Row | None:
         with self._lock:
             return self._connection.execute(
@@ -451,6 +529,57 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
             )
         return await super()._advance_attempt(row=row, observed_at=observed_at)
 
+    def _supersede_claimed_attempt(
+        self,
+        *,
+        window: LivePerceptionWindow,
+        completed_at: datetime,
+        observed_at: datetime,
+    ) -> PerceptionAdvanceResult:
+        self._mark_superseded(
+            attention_attempt_id=window.attention_attempt_id,
+            window_id=window.window_id,
+            observed_at=completed_at,
+        )
+        return PerceptionAdvanceResult(
+            status="superseded",
+            progressed_units=1,
+            next_wake_at=self.next_wake_at(),
+            more_due=self.has_due_work(observed_at),
+        )
+
+    def _handle_model_technical_failure(
+        self,
+        *,
+        request: LiveCharacterAttentionRequest,
+        window: LivePerceptionWindow,
+        failure_code: str,
+        started_at: datetime,
+        completed_at: datetime,
+        observed_at: datetime,
+    ) -> PerceptionAdvanceResult:
+        bounded_code = failure_code[:128]
+        self._record_model_failure_audit(
+            request=request,
+            failure_code=bounded_code,
+            started_at=started_at,
+            completed_at=completed_at,
+        )
+        if (
+            bounded_code == "model:projection_stale_cursor"
+            or self._cursor_is_stale(window)
+        ):
+            return self._supersede_claimed_attempt(
+                window=window,
+                completed_at=completed_at,
+                observed_at=observed_at,
+            )
+        return self._record_attempt_failure_result(
+            attempt_id=window.attention_attempt_id,
+            observed_at=completed_at,
+            failure_code=bounded_code,
+        )
+
     async def _call_model(
         self,
         *,
@@ -459,6 +588,12 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
         context: LiveCharacterAttentionContext,
         observed_at: datetime,
     ) -> PerceptionAdvanceResult:
+        if self._cursor_is_stale(window):
+            return self._supersede_claimed_attempt(
+                window=window,
+                completed_at=self._wall_clock(),
+                observed_at=observed_at,
+            )
         retry_ordinal = int(attempt_row["retry_ordinal"])
         failure_codes: tuple[str, ...] = ()
         rejected_json: str | None = None
@@ -488,30 +623,22 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
                     context=context,
                 )
             except CharacterAttentionTechnicalFailure as exc:
-                completed_at = self._wall_clock()
-                self._record_model_failure_audit(
+                return self._handle_model_technical_failure(
                     request=request,
-                    failure_code=f"model:{exc.failure_code}"[:128],
+                    window=window,
+                    failure_code=f"model:{exc.failure_code}",
                     started_at=started_at,
-                    completed_at=completed_at,
-                )
-                return self._record_attempt_failure_result(
-                    attempt_id=window.attention_attempt_id,
-                    observed_at=completed_at,
-                    failure_code=f"model:{exc.failure_code}"[:128],
+                    completed_at=self._wall_clock(),
+                    observed_at=observed_at,
                 )
             except TimeoutError:
-                completed_at = self._wall_clock()
-                self._record_model_failure_audit(
+                return self._handle_model_technical_failure(
                     request=request,
+                    window=window,
                     failure_code="model:timeout",
                     started_at=started_at,
-                    completed_at=completed_at,
-                )
-                return self._record_attempt_failure_result(
-                    attempt_id=window.attention_attempt_id,
-                    observed_at=completed_at,
-                    failure_code="model:timeout",
+                    completed_at=self._wall_clock(),
+                    observed_at=observed_at,
                 )
             except Exception as exc:
                 if isinstance(exc, (ValidationError, ValueError, TypeError)):
@@ -519,18 +646,13 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
                     semantic_failures = (self._result_shape_failure(exc),)
                     audited = None
                 else:
-                    completed_at = self._wall_clock()
-                    failure_code = self._technical_failure_code("model", exc)
-                    self._record_model_failure_audit(
+                    return self._handle_model_technical_failure(
                         request=request,
-                        failure_code=failure_code,
+                        window=window,
+                        failure_code=self._technical_failure_code("model", exc),
                         started_at=started_at,
-                        completed_at=completed_at,
-                    )
-                    return self._record_attempt_failure_result(
-                        attempt_id=window.attention_attempt_id,
-                        observed_at=completed_at,
-                        failure_code=failure_code,
+                        completed_at=self._wall_clock(),
+                        observed_at=observed_at,
                     )
             completed_at = self._wall_clock()
             self._record_model_audit(
@@ -611,8 +733,6 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
         )
         snapshots = {item.signal_revision_ref: item for item in window.durable_snapshots}
         for selection in result.decision.selections:
-            if not selection.epistemic_notes.strip():
-                failures.append(f"epistemic_notes_required:{selection.candidate_ref}")
             authored_text = selection.subjective_summary + "\n" + selection.epistemic_notes
             for revision_ref in selection.exact_signal_revision_refs:
                 snapshot = snapshots.get(revision_ref)
@@ -927,8 +1047,13 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
         )
 
     def _mark_superseded(
-        self, *, attention_attempt_id: str, window_id: str, observed_at: datetime
-    ) -> None:
+        self,
+        *,
+        attention_attempt_id: str,
+        window_id: str,
+        observed_at: datetime,
+        from_retry_wait: bool = False,
+    ) -> bool:
         with self._database_write_lock, self._lock:
             self._connection.execute("BEGIN IMMEDIATE")
             try:
@@ -939,16 +1064,36 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
                     """,
                     (window_id,),
                 ).fetchone()
-                self._connection.execute(
-                    """
-                    UPDATE external_perception_attention_attempts
-                    SET state = 'superseded', lease_owner = NULL, lease_expires_at = NULL,
-                        next_attempt_at = NULL, terminal_at = ?,
-                        last_failure_code = 'acceptance:stale_cursor'
-                    WHERE attention_attempt_id = ? AND lease_owner = ?
-                    """,
-                    (_iso_utc(observed_at), attention_attempt_id, self._runtime.worker_id),
-                )
+                if from_retry_wait:
+                    updated = self._connection.execute(
+                        """
+                        UPDATE external_perception_attention_attempts
+                        SET state = 'superseded', lease_owner = NULL, lease_expires_at = NULL,
+                            next_attempt_at = NULL, terminal_at = ?,
+                            last_failure_code = 'acceptance:stale_cursor'
+                        WHERE attention_attempt_id = ? AND state = 'retry_wait'
+                          AND lease_owner IS NULL
+                          AND NOT EXISTS (
+                              SELECT 1 FROM external_perception_live_outbox AS outbox
+                              WHERE outbox.attention_attempt_id = external_perception_attention_attempts.attention_attempt_id
+                          )
+                        """,
+                        (_iso_utc(observed_at), attention_attempt_id),
+                    )
+                    if updated.rowcount != 1:
+                        self._connection.execute("ROLLBACK")
+                        return False
+                else:
+                    self._connection.execute(
+                        """
+                        UPDATE external_perception_attention_attempts
+                        SET state = 'superseded', lease_owner = NULL, lease_expires_at = NULL,
+                            next_attempt_at = NULL, terminal_at = ?,
+                            last_failure_code = 'acceptance:stale_cursor'
+                        WHERE attention_attempt_id = ? AND lease_owner = ?
+                        """,
+                        (_iso_utc(observed_at), attention_attempt_id, self._runtime.worker_id),
+                    )
                 self._connection.execute(
                     """
                     UPDATE external_perception_live_outbox
@@ -968,6 +1113,7 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
                         (_iso_utc(observed_at), opportunity["opportunity_id"]),
                     )
                 self._connection.execute("COMMIT")
+                return True
             except Exception:
                 self._connection.execute("ROLLBACK")
                 raise
@@ -1055,17 +1201,11 @@ class SQLiteLiveAttentionCoordinator(SQLiteShadowAttentionCoordinator):
                 raise
 
     def has_due_work(self, observed_at: datetime) -> bool:
-        with self._lock:
-            pending_delivery = self._connection.execute(
-                """
-                SELECT 1 FROM external_perception_live_outbox
-                WHERE state = 'pending'
-                  AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
-                LIMIT 1
-                """,
-                (_iso_utc(observed_at),),
-            ).fetchone()
-        return pending_delivery is not None or super().has_due_work(observed_at)
+        return (
+            self._has_due_delivery(observed_at)
+            or super().has_due_work(observed_at)
+            or self._first_stale_retry_wait_window(observed_at) is not None
+        )
 
     def next_wake_at(self) -> datetime | None:
         base = super().next_wake_at()

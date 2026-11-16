@@ -242,3 +242,73 @@ def test_model_capability_view_hides_memory_proof_hashes() -> None:
     assert view["goal_open_unavailable_reason"] == "goal_content_authority_unavailable"
     assert "authority_payload_hash" not in view["memory_sources"][0]
     assert "source_values_hash" not in view["memory_sources"][0]
+
+
+def test_commitment_open_error_lists_offered_threads_and_empty_state() -> None:
+    cap = _capability()
+    draft = _draft(
+        {
+            "domain": "commitment",
+            "operation": "open",
+            "target_id": None,
+            "expected_entity_revision": 0,
+            "thread_id": "thread:missing",
+            "importance_bp": 6200,
+            "due_at": "2026-08-06T12:00:00Z",
+            "persistence": "durable",
+            "release_reason_code": None,
+            "source_refs": [SOURCE, HEAD],
+            "reason_summary": "试试未提供的线程。",
+        }
+    )
+    with pytest.raises(ValueError, match=r"offered commitment_open_threads: thread:existing"):
+        validate_experience_transition_draft(draft, capability=cap)
+
+    empty_cap = cap.model_copy(update={"commitment_open_threads": ()})
+    with pytest.raises(ValueError, match=r"commitment_open_threads is empty"):
+        validate_experience_transition_draft(draft, capability=empty_cap)
+
+
+def test_affect_component_uniqueness_errors_include_clear_guidance() -> None:
+    from companion_daemon.world_v2.character_interior.contracts import (
+        InteriorAffectOpenTransition,
+        InteriorAffectSupersedeTransition,
+        InteriorAffectUpdateTransition,
+    )
+
+    with pytest.raises(ValidationError, match=r"component_id may appear at most once"):
+        InteriorAffectUpdateTransition(
+            operation="update",
+            episode_id="affect:episode:1",
+            component_targets=[
+                {
+                    "component_id": "comp:1",
+                    "dimension": "warmth",
+                    "target_intensity_bp": 4000,
+                },
+                {
+                    "component_id": "comp:1",
+                    "dimension": "anxiety",
+                    "target_intensity_bp": 3000,
+                },
+            ],
+        )
+
+    with pytest.raises(ValidationError, match=r"dimensions must be unique"):
+        InteriorAffectOpenTransition(
+            operation="open",
+            component_targets=[
+                {"dimension": "warmth", "target_intensity_bp": 4000},
+                {"dimension": "warmth", "target_intensity_bp": 5000},
+            ],
+        )
+
+    with pytest.raises(ValidationError, match=r"dimensions must be unique"):
+        InteriorAffectSupersedeTransition(
+            operation="supersede",
+            episode_id="affect:episode:1",
+            component_targets=[
+                {"dimension": "sadness", "target_intensity_bp": 4000},
+                {"dimension": "sadness", "target_intensity_bp": 6000},
+            ],
+        )

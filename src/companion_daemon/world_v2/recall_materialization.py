@@ -25,7 +25,7 @@ def _immutable_material(value):
     if type(value) in (tuple, frozenset):
         return all(_immutable_material(item) for item in value)
     if isinstance(value, BaseModel) and type(value).model_config.get("frozen") is True:
-        return all(_immutable_material(getattr(value, name)) for name in type(value).model_fields)
+        return all(_immutable_material(getattr(value, name)) for name in type(value).__pydantic_fields__)
     return False
 
 

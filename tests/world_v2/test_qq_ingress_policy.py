@@ -1718,3 +1718,153 @@ async def test_attention_presence_hold_sizes_phone_pickup_window_and_bombardment
     assert await host._attention_presence_hold_seconds(now=NOW, burst_fragment_count=1) == 0.0
     await host.aclose()
 
+
+@pytest.mark.asyncio
+async def test_friend_recall_retracts_unread_pending_fragment_and_preserves_already_read_memory(
+    tmp_path: Path,
+) -> None:
+    clock = {"now": NOW}
+    store = SQLiteQQIngressStore(tmp_path / "friend-recall.sqlite")
+    world = _WorldHost()
+    host = QQC2CHost(
+        host=world,  # type: ignore[arg-type]
+        recipient_id="10001",
+        canonical_user_id="geoff",
+        ingress_store=store,
+        ingress_now=lambda: clock["now"],
+    )
+    try:
+        # 1. Unread retraction: message arrives, then friend_recall arrives before batch claim.
+        await host._prepare_inbound_fragment(_text("msg-unread-secret", "其实我偷偷买了礼物"))  # noqa: SLF001
+        recall_raw = {
+            "post_type": "notice",
+            "notice_type": "friend_recall",
+            "self_id": 99999,
+            "user_id": 10001,
+            "message_id": "msg-unread-secret",
+            "time": int(NOW.timestamp()) + 1,
+        }
+        recall_frag = normalize_onebot_qq_ingress(recall_raw)
+        assert recall_frag is not None
+        await host._prepare_inbound_fragment(recall_frag)  # noqa: SLF001
+        # Duplicate webhook delivery must remain hash-idempotent.
+        await host._prepare_inbound_fragment(recall_frag)  # noqa: SLF001
+
+        clock["now"] = NOW + timedelta(seconds=10)
+        await host.drain_ingress_once()
+        assert len(world.inbounds) == 1
+        assert "偷偷买了礼物" not in (world.inbounds[0].text or "")
+        assert world.inbounds[0].text == "[对方撤回了一条消息（撤回前未读）]"
+
+        # 2. Post-read recall: message is claimed & read in turn 1, then recalled later.
+        clock["now"] = NOW + timedelta(seconds=20)
+        await host._prepare_inbound_fragment(  # noqa: SLF001
+            _text("msg-already-seen", "我刚发完就后悔了", observed_at=NOW + timedelta(seconds=20))
+        )
+        clock["now"] = NOW + timedelta(seconds=30)
+        await host.drain_ingress_once()
+        assert len(world.inbounds) == 2
+        assert world.inbounds[1].text == "我刚发完就后悔了"
+
+        late_recall = normalize_onebot_qq_ingress(
+            {
+                "post_type": "notice",
+                "notice_type": "friend_recall",
+                "self_id": 99999,
+                "user_id": 10001,
+                "message_id": "msg-already-seen",
+                "time": int(NOW.timestamp()) + 35,
+            }
+        )
+        assert late_recall is not None
+        clock["now"] = NOW + timedelta(seconds=35)
+        await host._prepare_inbound_fragment(late_recall)  # noqa: SLF001
+        clock["now"] = NOW + timedelta(seconds=45)
+        await host.drain_ingress_once()
+        assert len(world.inbounds) == 3
+        assert world.inbounds[2].text == "[对方撤回了刚才发的一条消息]"
+        assert world.inbounds[2].coalescing_metadata["reply_refs"] == [
+            "qq-message:msg-already-seen"
+        ]
+    finally:
+        await host.aclose()
+        store.close()
+
+
+def test_onebot_normalizes_all_private_modalities_and_blocks_group_pokes() -> None:
+    # 1. Private poke notice targeting bot -> triggers text ingress; idempotent retries share event id.
+    poke_event = {
+        "post_type": "notice",
+        "notice_type": "notify",
+        "sub_type": "poke",
+        "self_id": 99999,
+        "user_id": 10001,
+        "target_id": 99999,
+        "time": NOW.timestamp(),
+        "raw_info": [{"tx": "戳了戳"}, {"tx": "你"}, {"tx": "的脑袋"}],
+    }
+    poke = normalize_onebot_qq_ingress(poke_event)
+    assert poke is not None
+    assert poke.content_shape == "text"
+    assert poke.recipient_id == "10001"
+    assert poke.text is not None and poke.text.startswith("[对方在QQ戳了戳你]")
+    poke_retry = normalize_onebot_qq_ingress(poke_event)
+    assert poke_retry is not None and poke_retry.source_event_id == poke.source_event_id
+    assert poke_retry.payload_hash == poke.payload_hash
+
+    # Group poke and own echo poke must both be dropped.
+    assert normalize_onebot_qq_ingress({**poke_event, "group_id": 88888}) is None
+    assert normalize_onebot_qq_ingress({**poke_event, "user_id": 99999, "target_id": 10001}) is None
+
+    # 2. Private location, contact, share, music, xml, markdown, at, inline poke, forward.
+    rich = normalize_onebot_qq_ingress(
+        {
+            "post_type": "message",
+            "message_type": "private",
+            "user_id": 10001,
+            "message_id": 88,
+            "time": NOW.timestamp(),
+            "message": [
+                {"type": "at", "data": {"qq": "99999", "name": "小栀"}},
+                {"type": "location", "data": {"title": "国博", "content": "东长安街", "lat": "39.9", "lon": "116.4"}},
+                {"type": "contact", "data": {"type": "qq", "id": "555666"}},
+                {"type": "share", "data": {"title": "周末展览", "content": "值得逛", "url": "https://example.com/ex"}},
+                {"type": "music", "data": {"type": "163", "title": "夏夜晚风", "singer": "伍佰", "url": "https://music.example/1"}},
+                {"type": "xml", "data": {"data": "<msg brief='[分享]好店'><item><title>咖啡馆</title><des>就在巷口</des></item></msg>"}},
+                {"type": "markdown", "data": {"content": "**今日备忘**"}},
+                {"type": "poke", "data": {}},
+                {"type": "forward", "data": {"id": "fwd-901"}},
+            ],
+        }
+    )
+    assert rich is not None and rich.content_shape == "text" and rich.text is not None
+    for marker in (
+        "@小栀",
+        "[QQ位置：国博",
+        "[QQ名片推荐：QQ 555666]",
+        "[QQ链接分享：周末展览",
+        "[QQ音乐分享：夏夜晚风 - 伍佰",
+        "[QQ卡片：",
+        "[Markdown卡片：**今日备忘**]",
+        "[戳了戳你]",
+        "[QQ合并转发聊天记录(id=fwd-901)]",
+    ):
+        assert marker in rich.text
+
+    # 3. Group messages with rich segments still stay blocked.
+    assert (
+        normalize_onebot_qq_ingress(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 777,
+                "user_id": 10001,
+                "message_id": 89,
+                "message": [{"type": "location", "data": {"title": "X"}}],
+            }
+        )
+        is None
+    )
+
+
+

@@ -5,12 +5,18 @@ from __future__ import annotations
 from .world_consequence_contract import WORLD_CONSEQUENCE_CONTRACTS
 
 import asyncio
+from collections import deque
 from datetime import datetime, timedelta
 import hashlib
 import json
 import logging
+from threading import RLock
 from typing import Literal
 
+from .projection_lookup import lookup_all
+
+from .appearance_state import AppearanceStateRecordCommand, VisibleAppearanceAttribute
+from .appearance_state_runtime import AppearanceStateRuntime
 from .batch_invariants import appraisal_trigger_identity
 from .contextual_life_retry import (
     record_technical_failure as record_contextual_life_technical_failure,
@@ -56,7 +62,10 @@ from .life_content_store import (
     life_content_payload_hash,
 )
 from .life_development_runtime import LifeDevelopmentProposalReader
-from .character_life_experience_runtime import CharacterLifeExperienceRuntime
+from .character_life_experience_runtime import (
+    CharacterLifeExperienceRuntime,
+    record_embodiment_updates,
+)
 from .character_life_response_contract import CharacterLifeResponseRecordedPayload
 from .occurrence_result_content_runtime import OccurrenceResultContentRuntime
 from .outcome_candidate_reader import OutcomeCandidateReader
@@ -108,6 +117,8 @@ from .schemas import (
     WorldOccurrenceProjection,
     experience_semantic_fingerprint,
 )
+from .visible_physical_state import VisiblePhysicalCue, VisiblePhysicalStateRecordCommand
+from .visible_physical_state_runtime import VisiblePhysicalStateRuntime
 
 
 def _digest(value: object) -> str:
@@ -254,6 +265,8 @@ class LifeAftermathRuntime:
         owner_actor_ref: str,
         character_interior: CharacterInterior,
         experience_memory_lifecycle: ExperienceMemoryCandidateLifecycle | None = None,
+        appearance_states: AppearanceStateRuntime | None = None,
+        visible_physical_states: VisiblePhysicalStateRuntime | None = None,
         actor: str = "worker:world-v2:life-aftermath",
     ) -> None:
         if occurrence_content.ledger is not ledger:
@@ -276,11 +289,15 @@ class LifeAftermathRuntime:
         ):
             raise ValueError("life aftermath memory lifecycle must own the exact ledger")
         self._experience_memory_lifecycle = experience_memory_lifecycle
+        self._appearance_states = appearance_states
+        self._visible_physical_states = visible_physical_states
         self._character_interior = character_interior
         self._owner_actor_ref = owner_actor_ref
         self._actor = actor
         self._random = RandomAuthority(ledger=ledger, source="world-v2:life-aftermath-random")
         self._memory_decision_locks: dict[str, asyncio.Lock] = {}
+        self._life_response_payload_cache: dict[tuple[str, str], CharacterLifeResponseRecordedPayload] = {}
+        self._life_response_ref_index: tuple[tuple, dict[str, str]] | None = None
         self._background_visible_gate = None
 
     def set_background_visible_gate(self, gate) -> None:
@@ -1205,6 +1222,18 @@ class LifeAftermathRuntime:
             ).materialize(occurrence_id=occurrence.occurrence_id)
             settled = next(item for item in self._ledger.project().world_occurrences
                            if item.occurrence_id == occurrence.occurrence_id)
+            if (
+                self._owner_actor_ref in settled.participant_refs
+                and not self._is_external_arrangement_instance(settled)
+                and settled.settlement_event_ref is not None
+            ):
+                self._record_settled_embodiment(
+                    occurrence=settled,
+                    source_event_ref=settled.settlement_event_ref,
+                    visibility=settled.visibility,
+                    trace_id=trace_id,
+                    correlation_id=correlation_id,
+                )
             return await self._commit_experience(
                 occurrence=settled, logical_time=logical_time,
                 trace_id=trace_id, correlation_id=correlation_id,
@@ -1275,6 +1304,13 @@ class LifeAftermathRuntime:
             ).accept(
                 world_id=self._ledger.world_id, audit_cursor=_cursor(projection),
                 response_event_ref=response_ref,
+            )
+            self._record_experience_embodiment(
+                occurrence=occurrence,
+                experience_id=experience_id,
+                response_ref=response_ref,
+                trace_id=trace_id,
+                correlation_id=correlation_id,
             )
             await self._materialize_experience_memory(
                 experience_id=experience_id, logical_time=logical_time,
@@ -1494,6 +1530,13 @@ class LifeAftermathRuntime:
         self._commit(
             (acceptance_event, experience_event, content_event),
             commit_id="commit:life-aftermath:experience:" + suffix,
+        )
+        self._record_experience_embodiment(
+            occurrence=occurrence,
+            experience_id=experience_id,
+            response_ref=None,
+            trace_id=trace_id,
+            correlation_id=correlation_id,
         )
         await self._materialize_experience_memory(
             experience_id=experience_id,
@@ -2826,8 +2869,30 @@ class LifeAftermathRuntime:
             pass
         return offered
 
-    @staticmethod
-    def _has_experience(projection, occurrence_id: str) -> bool:
+    _OCCURRENCE_EXP_INDEX_LOCK = RLock()
+    _OCCURRENCE_EXP_INDEX: deque[tuple[tuple, frozenset[str]]] = deque(maxlen=4)
+
+    @classmethod
+    def _has_experience(cls, projection, occurrence_id: str) -> bool:
+        exps = projection.experiences
+        if type(exps) is tuple:
+            with cls._OCCURRENCE_EXP_INDEX_LOCK:
+                for cached_exps, occ_ids in cls._OCCURRENCE_EXP_INDEX:
+                    if cached_exps is exps:
+                        return occurrence_id in occ_ids
+            built: set[str] = set()
+            for item in exps:
+                if not isinstance(item, ExperienceProjection):
+                    continue
+                for binding in item.values.source_bindings:
+                    if isinstance(binding, ExperienceOccurrenceSettlementBinding):
+                        built.add(binding.occurrence_id)
+                    elif isinstance(binding, ExperienceWorldLifeResponseBinding):
+                        built.add(binding.settlement.occurrence_id)
+            frozen = frozenset(built)
+            with cls._OCCURRENCE_EXP_INDEX_LOCK:
+                cls._OCCURRENCE_EXP_INDEX.append((exps, frozen))
+            return occurrence_id in frozen
         return any(
             any(
                 (isinstance(binding, ExperienceOccurrenceSettlementBinding)
@@ -2836,7 +2901,7 @@ class LifeAftermathRuntime:
                     and binding.settlement.occurrence_id == occurrence_id)
                 for binding in item.values.source_bindings
             )
-            for item in projection.experiences
+            for item in exps
             if isinstance(item, ExperienceProjection)
         )
 
@@ -2847,17 +2912,182 @@ class LifeAftermathRuntime:
                    for item in occurrence.candidate_outcomes)
 
     def _response_for_occurrence(self, projection, occurrence) -> str | None:
-        for ref in projection.committed_world_event_refs:
-            if ref.event_type != "CharacterLifeResponseRecorded":
-                continue
-            located = self._ledger.lookup_event_commit(ref.event_id)
-            if located is None:
-                raise ValueError("character response projection lacks its exact event")
-            response = CharacterLifeResponseRecordedPayload.model_validate_json(located[0].payload_json)
-            if (response.actor_ref == self._owner_actor_ref
-                    and response.origin.source_event_ref == occurrence.settlement_event_ref):
-                return ref.event_id
-        return None
+        refs = projection.committed_world_event_refs
+        if type(refs) is tuple:
+            cached = self._life_response_ref_index
+            if cached is not None and cached[0] is refs:
+                return cached[1].get(occurrence.settlement_event_ref)
+        response_refs = (
+            lookup_all(refs, "event_type", "CharacterLifeResponseRecorded")
+            if type(refs) is tuple
+            else [ref for ref in refs if ref.event_type == "CharacterLifeResponseRecorded"]
+        )
+        by_source: dict[str, str] = {}
+        for ref in response_refs:
+            cache_key = (ref.event_id, ref.payload_hash)
+            response = self._life_response_payload_cache.get(cache_key)
+            if response is None:
+                located = self._ledger.lookup_event_commit(ref.event_id)
+                if located is None:
+                    raise ValueError("character response projection lacks its exact event")
+                response = CharacterLifeResponseRecordedPayload.model_validate_json(
+                    located[0].payload_json
+                )
+                if len(self._life_response_payload_cache) >= 2048:
+                    self._life_response_payload_cache.clear()
+                self._life_response_payload_cache[cache_key] = response
+            if response.actor_ref == self._owner_actor_ref:
+                by_source.setdefault(response.origin.source_event_ref, ref.event_id)
+        if type(refs) is tuple:
+            self._life_response_ref_index = (refs, by_source)
+        return by_source.get(occurrence.settlement_event_ref)
+
+    def _collect_embodiment_updates(
+        self,
+        *,
+        projection,
+        occurrence,
+        response_ref: str | None,
+    ) -> tuple[tuple[VisibleAppearanceAttribute, ...], tuple[VisiblePhysicalCue, ...]]:
+        """Gather authored/reviewed appearance & physical cues without guessing prose."""
+        attrs_by_aspect: dict[str, VisibleAppearanceAttribute] = {}
+        cues_by_id: dict[str, VisiblePhysicalCue] = {}
+
+        def _add_sources(attrs, cues) -> None:
+            for attr in attrs or ():
+                if attr.aspect not in attrs_by_aspect:
+                    attrs_by_aspect[attr.aspect] = VisibleAppearanceAttribute.model_validate(
+                        attr.model_dump(mode="python")
+                    )
+            for cue in cues or ():
+                if cue.cue_id not in cues_by_id:
+                    cues_by_id[cue.cue_id] = VisiblePhysicalCue.model_validate(
+                        cue.model_dump(mode="python")
+                    )
+
+        if response_ref is not None:
+            located = self._ledger.lookup_event_commit(response_ref)
+            if located is not None:
+                resp = CharacterLifeResponseRecordedPayload.model_validate_json(located[0].payload_json)
+                _add_sources(resp.appearance_attributes, resp.visible_physical_cues)
+
+        trigger_ref = getattr(occurrence, "trigger_ref", None)
+        plan = (
+            next(
+                (item for item in getattr(projection, "plans", ()) if item.plan_id == trigger_ref),
+                None,
+            )
+            if isinstance(trigger_ref, str) and trigger_ref
+            else None
+        )
+        material = None
+        selected_ref = getattr(occurrence, "settled_outcome_ref", None)
+        if isinstance(selected_ref, str) and selected_ref:
+            plan_id = getattr(plan, "plan_id", None)
+            if isinstance(plan_id, str) and plan_id:
+                try:
+                    material = self._life_development_proposals.read_for_plan(plan_id=plan_id)
+                except ValueError:
+                    material = None
+            if material is None and hasattr(self._life_development_proposals, "read_for_occurrence"):
+                try:
+                    material = self._life_development_proposals.read_for_occurrence(occurrence=occurrence)
+                except (TypeError, ValueError):
+                    material = None
+            if material is not None:
+                outcome = next(
+                    (
+                        item
+                        for item in material.outcomes
+                        if item.descriptor.candidate_result_ref == selected_ref
+                    ),
+                    None,
+                )
+                visual = getattr(outcome, "visual_evidence", None) if outcome is not None else None
+                if visual is not None:
+                    _add_sources(
+                        getattr(visual, "appearance_attributes", ()),
+                        getattr(visual, "visible_physical_cues", ()),
+                    )
+
+        activity_kind = getattr(occurrence, "activity_kind", None)
+        if not isinstance(activity_kind, str) or not activity_kind:
+            activity_kind = getattr(plan, "activity_kind", None)
+        if not isinstance(activity_kind, str) or not activity_kind:
+            activity_kind = getattr(material, "activity_kind", None)
+        opening = (
+            self._catalog.opening_for_activity(activity_kind)
+            if isinstance(activity_kind, str)
+            and activity_kind
+            and hasattr(self._catalog, "opening_for_activity")
+            else None
+        )
+        annex = getattr(opening, "visual_evidence", None) if opening is not None else None
+        if annex is not None:
+            _add_sources(
+                getattr(annex, "appearance_attributes", ()),
+                getattr(annex, "visible_physical_cues", ()),
+            )
+        return tuple(attrs_by_aspect.values()), tuple(cues_by_id.values())
+
+    def _record_experience_embodiment(
+        self,
+        *,
+        occurrence,
+        experience_id: str,
+        response_ref: str | None,
+        trace_id: str,
+        correlation_id: str,
+    ) -> None:
+        if self._appearance_states is None and self._visible_physical_states is None:
+            return
+        projection = self._ledger.project()
+        exp = next(
+            (item for item in projection.experiences if item.experience_id == experience_id),
+            None,
+        )
+        if exp is None:
+            return
+        self._record_settled_embodiment(
+            occurrence=occurrence,
+            source_event_ref=exp.origin.accepted_event_ref,
+            visibility=exp.values.privacy_class,
+            response_ref=response_ref,
+            trace_id=trace_id,
+            correlation_id=correlation_id,
+        )
+
+    def _record_settled_embodiment(
+        self,
+        *,
+        occurrence,
+        source_event_ref: str,
+        visibility: str,
+        trace_id: str,
+        correlation_id: str,
+        response_ref: str | None = None,
+    ) -> None:
+        if self._appearance_states is None and self._visible_physical_states is None:
+            return
+        projection = self._ledger.project()
+        attrs, cues = self._collect_embodiment_updates(
+            projection=projection, occurrence=occurrence, response_ref=response_ref
+        )
+        if not attrs and not cues:
+            return
+        record_embodiment_updates(
+            ledger=self._ledger,
+            owner_actor_ref=self._owner_actor_ref,
+            actor=self._actor,
+            source_event_ref=source_event_ref,
+            visibility=visibility,
+            appearance_attributes=attrs,
+            visible_physical_cues=cues,
+            appearance_states=self._appearance_states,
+            visible_physical_states=self._visible_physical_states,
+            trace_id=trace_id,
+            correlation_id=correlation_id,
+        )
 
     def _experience_recovery_ready(self, projection, occurrence) -> bool:
         if not self._is_world_consequence(occurrence):

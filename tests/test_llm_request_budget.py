@@ -194,7 +194,21 @@ async def test_post_emission_timeout_keeps_full_output_reservation(tmp_path, str
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("streaming", [False, True])
-async def test_existing_hermes_openrouter_route_has_a_priced_ceiling(tmp_path, streaming):
+@pytest.mark.parametrize(
+    ("model_name", "expected_version", "expected_prompt", "expected_completion"),
+    [
+        ("nousresearch/hermes-4-405b", "openrouter-hermes4-405b-2026-11-15", 1.00, 3.00),
+        ("nousresearch/hermes-4-70b", "openrouter-hermes-2026-09-07", 0.13, 0.40),
+    ],
+)
+async def test_existing_hermes_openrouter_route_has_a_priced_ceiling(
+    tmp_path,
+    streaming,
+    model_name,
+    expected_version,
+    expected_prompt,
+    expected_completion,
+):
     requests = []
 
     def respond(request):
@@ -214,7 +228,7 @@ async def test_existing_hermes_openrouter_route_has_a_priced_ceiling(tmp_path, s
     model = OpenAICompatibleChatModel(
         "fixture-key",
         "https://openrouter.ai/api/v1",
-        "nousresearch/hermes-4-70b",
+        model_name,
         max_completion_tokens=400,
         reasoning_effort="",
         transport=httpx.MockTransport(respond),
@@ -235,8 +249,8 @@ async def test_existing_hermes_openrouter_route_has_a_priced_ceiling(tmp_path, s
     assert requests[0]["messages"] == messages
     assert requests[0]["max_completion_tokens"] == 400
     assert requests[0]["provider"]["max_price"] == {
-        "prompt": 0.13,
-        "completion": 0.40,
+        "prompt": expected_prompt,
+        "completion": expected_completion,
         "request": 0,
         "image": 0,
     }
@@ -244,7 +258,10 @@ async def test_existing_hermes_openrouter_route_has_a_priced_ceiling(tmp_path, s
         version, cost = connection.execute(
             "SELECT pricing_version, cost_cny FROM world_v2_model_usage"
         ).fetchone()
-    assert version == "openrouter-hermes-2026-09-07"
-    assert cost == pytest.approx((1000 * 0.13 + 400 * 0.40) / 1_000_000 * 7.2, abs=0.00005)
+    assert version == expected_version
+    assert cost == pytest.approx(
+        (1000 * expected_prompt + 400 * expected_completion) / 1_000_000 * 7.2,
+        abs=0.00005,
+    )
     assert store.budget_state()["pending_cost_cny"] == 0
     assert store.budget_state()["unknown_cost_hold_cny"] == 0

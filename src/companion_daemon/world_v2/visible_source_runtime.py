@@ -6,6 +6,7 @@ from companion_daemon.world_v2.visible_review_protocols import SUPPORTED_REVIEW_
 import hashlib
 import json
 from typing import Literal
+from .projection_lookup import lookup_all, lookup_first
 from .visible_review_evidence_storage import read_review_evidence, store_review_evidence
 
 REQUIRED_POLICY = "visible-source-review-required.1"
@@ -502,7 +503,10 @@ def verify_evidence(*, raw, proposal, requirement, author_call, author_request_h
     )
     if value["contract"] == RECALL_EVIDENCE_CONTRACT or (independent and "recall_audits" in value):
         from .recall_audit import RecallAuditTrace
-        from .visible_recall_sources import supplement_recalled_sources
+        from .visible_recall_sources import (
+            supplement_recalled_sources,
+            supplement_recalled_sources_for_verified_table,
+        )
 
         recorded = value.get("recall_audits")
         if not isinstance(recorded, list) or not 1 <= len(recorded) <= 2:
@@ -510,17 +514,27 @@ def verify_evidence(*, raw, proposal, requirement, author_call, author_request_h
         selected = tuple(RecallAuditTrace.model_validate_json(canonical(item)) for item in recorded)
         if any(audit not in recall_audits for audit in selected):
             raise ValueError("visible review recall differs from the independently recorded author result")
-        table, used = supplement_recalled_sources(
-            table=table, audits=selected, author_request_json=value["author_request_json"],
-        )
+        pinned_table_json = json.loads(receipt.prepared_json).get("source_table_json")
+        if isinstance(pinned_table_json, str):
+            table, used = supplement_recalled_sources_for_verified_table(
+                table=table,
+                audits=selected,
+                author_request_json=value["author_request_json"],
+                expected_table_hash=digest(canonical(json.loads(pinned_table_json))),
+                expected_used=selected,
+            )
+        else:
+            table, used = supplement_recalled_sources(
+                table=table, audits=selected, author_request_json=value["author_request_json"],
+            )
         if used != selected:
             raise ValueError("visible review recall was not presented to its author")
     elif "recall_audits" in value:
         raise ValueError("legacy visible review cannot carry new recall authority")
     if grounded:
         from .visible_grounded_review import (
+            detect_legacy_review_options,
             prepare_grounded_review,
-            uses_legacy_catalog_paths,
             verify_grounded_review_receipt,
         )
         matching = [s for s in subcalls if s.purpose == "source_review"
@@ -528,23 +542,12 @@ def verify_evidence(*, raw, proposal, requirement, author_call, author_request_h
         if len(matching) != 1:
             raise ValueError("grounded review requires its original provider subcall")
         pin = json.loads(receipt.prepared_json)
-        sys_msg_content = pin.get("request", {}).get("messages", [{}])[0].get("content", "")
-        legacy_reasoned = (
-            (
-                True
-                if "expression-sticker.1" not in sys_msg_content
-                else ("sticker_only" if "[CQ:reply,id=...]" not in sys_msg_content else False)
-            )
-            if pin.get("wire_carrier") == "grounded-review-ordered-wire.5"
-            else False
-        )
         expected_prepared = prepare_grounded_review(
             candidate=proposal, source_table=table, source_ref_aliases=aliases,
             protocol=pinned_protocol, ordered_native=pin.get("wire_carrier", False),
             faithful_proposition=pin.get("faithful_proposition", False), reference_wire=pin.get("reference_wire", False),
             material_presentation=pin.get("material_presentation"),
-            legacy_reasoned_instruction=legacy_reasoned,
-            legacy_catalog_paths=uses_legacy_catalog_paths(pin),
+            **detect_legacy_review_options(pin),
         )
         if pin.get("wire_feedback"):
             feedback = pin["wire_feedback"]
@@ -628,33 +631,46 @@ def verify_evidence(*, raw, proposal, requirement, author_call, author_request_h
 
 
 def recorded_candidate_requires_review(*, audit, model_result_audits):
-    from .proposal_audit_schemas import RecordedModelResultAudit
+    from .proposal_audit_schemas import decode_recorded_model_result_audit
 
-    for row in model_result_audits:
-        if row.model_result_ref == audit.model_result_ref:
-            recorded = RecordedModelResultAudit.model_validate_json(row.audit_json)
-            lineage = recorded.character_interior_lineage
-            return lineage is not None and requires_visible_review_capability(lineage.capability_ref)
-    return False
+    row = lookup_first(
+        model_result_audits,
+        "model_result_ref",
+        audit.model_result_ref,
+        build_immediately=True,
+    )
+    if row is None:
+        return False
+    recorded = decode_recorded_model_result_audit(row)
+    lineage = recorded.character_interior_lineage
+    return lineage is not None and requires_visible_review_capability(lineage.capability_ref)
 
 
 def verify_recorded_candidate(*, audit, model_result_audits):
-    from .proposal_audit_schemas import RecordedModelResultAudit
+    from .proposal_audit_schemas import (
+        ProposalAuditProjection,
+        decode_recorded_model_result_audit,
+        decode_recorded_proposal,
+    )
     from .proposal_envelope import validate_proposal_envelope
     from .deliberation import ProviderSubcallAudit
 
-    proposal = validate_proposal_envelope(json.loads(audit.proposal_json))
+    proposal = (
+        decode_recorded_proposal(audit)
+        if isinstance(audit, ProposalAuditProjection)
+        else validate_proposal_envelope(json.loads(audit.proposal_json))
+    )
     expression = [c for c in proposal.proposed_changes if c.kind == "expression_plan_transition"]
     if (
         len(expression) != 1
         or expression[0].payload.value().get("visible_source_review_policy") != REQUIRED_POLICY
     ):
         raise ValueError("new visible review policy is missing from the original candidate")
-    matches = [row for row in model_result_audits if row.model_result_ref == audit.model_result_ref]
+    matches = lookup_all(model_result_audits, "model_result_ref", audit.model_result_ref)
     if len(matches) != 1 or matches[0].audit_contract != "model-result-audit.9":
         raise ValueError("required review has no original .9 model audit")
     row = matches[0]
-    parent = RecordedModelResultAudit.model_validate_json(row.audit_json)
+    parent = decode_recorded_model_result_audit(row)
     if parent.visible_source_review_json is None:
         raise ValueError("required review carrier is missing")
     value = read_review_evidence(parent.visible_source_review_json)
@@ -684,14 +700,12 @@ def verify_recorded_candidate(*, audit, model_result_audits):
     ):
         raise ValueError("review pin differs from its original proposal audit")
     subcalls = []
-    for item in model_result_audits:
+    for item in lookup_all(model_result_audits, "parent_model_call_id", parent.model_call_id):
         # Projection construction already binds this coordinate to the exact
         # immutable audit JSON. Unrelated historical model results cannot be
         # this author's source-review subcall; do not parse the whole history
         # for every acceptance/dispatch. Matching bytes still validate fully.
-        if item.parent_model_call_id != parent.model_call_id:
-            continue
-        recorded = RecordedModelResultAudit.model_validate_json(item.audit_json)
+        recorded = decode_recorded_model_result_audit(item)
         if recorded.parent_model_call_id != item.parent_model_call_id:
             raise ValueError("source-review audit differs from its projected parent binding")
         if (

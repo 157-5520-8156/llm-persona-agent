@@ -241,7 +241,7 @@ class StubBackgroundModel(LongitudinalFixtureModel):
                     },
                 }
             )
-        if "Assess one verified user message" in system:
+        if "Assess one verified user message" in system or "long-term user-fact memory" in system:
             text = str(json.loads(user).get("text", ""))
             for marker, draft in self._plants.items():
                 if marker in text:

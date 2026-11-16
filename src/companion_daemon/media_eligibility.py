@@ -11,6 +11,7 @@ from typing import Mapping
 
 from companion_daemon.media_suggestive_lane import (
     EXPLICIT_PRIVATE_LANE,
+    P3_RELATIONSHIP_STAGE_FLOOR,
     PRIVATE_RENDER_LANES,
     SUGGESTIVE_PRIVATE_LANE,
 )
@@ -27,13 +28,8 @@ PRIVATE_BASIS_KINDS = frozenset(
 )
 CHARGE_RANK = {"none": 0, "subtle": 1, "charged": 2, "veiled": 3}
 
-# Relationship stage does not gate her agency to share private or adult media;
-# her live ``declared_display`` picks suggestive vs explicit, and the authorized
-# charge ceiling caps the candidate matrix.  Must stay aligned with
-# ``MediaOpportunityAuthorizer._p3_lane_for_stage``.
-P3_RELATIONSHIP_STAGE_FLOOR = frozenset(
-    {"stranger", "acquaintance", "friend", "close_friend", "ambiguous", "lover"}
-)
+# Re-exported from media_suggestive_lane so the eligibility router and the
+# suggestive-private authorization seam share one installed stage floor.
 DECLARED_DISPLAY_EVIDENCE_REF = "/relationship_media_context/declared_display"
 
 # These names describe what the recipient is being shown, rather than how
@@ -340,13 +336,9 @@ class MediaEligibilityRouter:
                 or recommendation.attraction_expression != expected_expression
                 or privacy_ceiling != "intimate"
                 or selected_privacy != "intimate"
-                or selected_share_intent != "intimate_signal"
-                or selected_interaction_bid != "invite_desire"
                 or selected_capture_mode not in {"character_front_camera", "mirror"}
                 or selected_address_mode != "direct_recipient"
                 or selected_expression_charge not in {"charged", "veiled"}
-                or not selected_attraction_mechanism
-                or selected_coverage_mode not in {"private_apparel", "strategic_cover"}
             ):
                 return MediaLaneDecision(
                     high_lane, False, "private_render_lane_visual_contract_invalid"

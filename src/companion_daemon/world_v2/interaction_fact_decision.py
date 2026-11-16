@@ -25,6 +25,45 @@ FACT_MEMBER_WITHDRAWAL_POLICY_REFS = ("policy:fact-commit.2", "policy:fact-membe
 # Presentation only: existing .3/.4 decisions retain their original audit and
 # source-context identity when rejoined after a restart.
 FACT_SET_SOURCE_VIEW_VERSION = "fact-set-source-view.1"
+SYMMETRIC_OBSERVED_FACT_SUBJECT_PREFIXES = (
+    "character:",
+    "agent:",
+    "actor:",
+    "companion:",
+    "npc:",
+)
+
+
+def is_allowed_observed_fact_subject(
+    subject_ref: object,
+    *,
+    observation_actor: str | None,
+    allowed_subject_refs: tuple[str, ...] | frozenset[str] = (),
+) -> bool:
+    """Return whether an observed message may carry a Fact for subject_ref."""
+    if not isinstance(subject_ref, str) or not subject_ref or len(subject_ref) > 512:
+        return False
+    if any(ch.isspace() for ch in subject_ref):
+        return False
+    if observation_actor is not None and subject_ref == observation_actor:
+        return True
+    if allowed_subject_refs and subject_ref in allowed_subject_refs:
+        return True
+    if not subject_ref.startswith(SYMMETRIC_OBSERVED_FACT_SUBJECT_PREFIXES):
+        return False
+    suffix = subject_ref.split(":", 1)[1]
+    if not suffix:
+        return False
+    if allowed_subject_refs and not subject_ref.startswith("npc:"):
+        companion_refs = {
+            item
+            for item in allowed_subject_refs
+            if isinstance(item, str)
+            and item.startswith(("character:", "agent:", "actor:", "companion:"))
+        }
+        if companion_refs and subject_ref not in companion_refs:
+            return False
+    return True
 
 
 def interaction_fact_source_context(facts, *, subject_ref: str) -> dict[str, object]:
@@ -164,7 +203,10 @@ def require_fact_member_withdrawal_decision(
         or source.world_revision != observation.world_revision
         or source.payload_hash != observation.event_payload_hash
         or source.world_revision > decision.evaluated_world_revision
-        or observation.actor != before.values.subject_ref
+        or not is_allowed_observed_fact_subject(
+            before.values.subject_ref,
+            observation_actor=observation.actor,
+        )
     ):
         raise ValueError(
             "Fact member withdrawal does not bind its exact model-selected source head"
@@ -175,11 +217,13 @@ __all__ = [
     "FACT_MEMBER_WITHDRAWAL_ADAPTER_VERSION",
     "FACT_MEMBER_WITHDRAWAL_POLICY_REFS",
     "FACT_SET_SOURCE_VIEW_VERSION",
+    "SYMMETRIC_OBSERVED_FACT_SUBJECT_PREFIXES",
     "FactWithdrawalTargetBinding",
     "FactMemberWithdrawalBinding",
     "InteractionFactDecisionRecordedPayload",
     "canonical_interaction_fact_decision_json",
     "interaction_fact_decision_hash",
     "interaction_fact_source_context",
+    "is_allowed_observed_fact_subject",
     "require_fact_member_withdrawal_decision",
 ]

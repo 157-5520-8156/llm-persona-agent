@@ -230,6 +230,22 @@ class CapsuleBackedLiveAttentionContextPort:
         self._capsule_compiler = capsule_compiler
         self._channel_port = channel_port
 
+    def cursor_is_current(
+        self,
+        *,
+        world_id: str,
+        cursor: ProjectionCursor,
+    ) -> bool:
+        """Return whether the pinned read cursor still matches the ledger head."""
+        if world_id != self._ledger.world_id:
+            raise ValueError("live attention Context requested another world")
+        projection = self._ledger.project()
+        return (
+            projection.world_revision == cursor.world_revision
+            and projection.deliberation_revision == cursor.deliberation_revision
+            and projection.ledger_sequence == cursor.ledger_sequence
+        )
+
     async def freeze_attention_context(
         self,
         *,

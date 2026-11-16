@@ -22,8 +22,10 @@ from .character_interior import CharacterInterior, InnerDecision, InteriorOpport
 from ..llm import model_call_scope
 from .character_interior.contracts import _InteriorCapabilityManifest
 from .character_interior.purpose_context import InteriorPurposeContext
+from .appearance_state import appearance_state_at
 from .aspiration_view import active_aspiration_advisories
 from .aspiration_events import AspirationCrystallizedPayload
+from .visible_physical_state import visible_physical_state_at
 from .deliberation import ModelUsageProvenance, ProviderSubcallAudit
 from .errors import ConcurrencyConflict
 from .event_identity import domain_idempotency_key
@@ -6140,6 +6142,114 @@ class LifeDevelopmentRuntime:
                     messages=messages, tool_contract=tool_contract,
                     response_carrier=carrier if carrier in {"json_object", "json_schema"} else None,
                 )
+        from companion_daemon.llm import ProviderResultFormatError
+
+        def _build_correction(
+            *,
+            prior_messages: list[dict[str, str]],
+            rejected_raw: str,
+            error: LifeDevelopmentDraftError,
+        ) -> list[dict[str, str]]:
+            correction = {
+                "rejected_draft_hash": _digest(rejected_raw),
+                "validation_failure": {
+                    "code": error.code,
+                    "detail": error.detail,
+                    "violations": list(_direct_authority_violations(error.violations)),
+                    "failure_context": error.failure_context,
+                },
+                "capability_manifest": {
+                    **manifest.model_dump(mode="json"),
+                    "manifest_hash": manifest.manifest_hash,
+                },
+                "output_contract": {
+                    **({} if manifest.event_detail_capability is not None and manifest.event_detail_capability.required_program
+                       else {"no_op": {"decision": "no_op"}}),
+                    "propose": (
+                        life_possibility_output_schema(
+                            outcome_contract=manifest.outcome_contract,
+                            event_details=manifest.event_detail_capability is not None,
+                            required_event_details=bool(manifest.event_detail_capability and manifest.event_detail_capability.required_program),
+                            closing_offset_seconds=(manifest.event_detail_capability.closing_offset_seconds
+                                if manifest.event_detail_capability else None),
+                            ordinary_course_detail=bool(manifest.event_detail_capability and
+                                manifest.event_detail_capability.contract == "event-detail-capability.2"),
+                            unconditional_course_steps=bool(manifest.event_detail_capability and
+                                manifest.event_detail_capability.timed_release_contract == "course-outcome-after-window.1"),
+                            event_detail_privacy_class=(manifest.event_detail_capability.privacy_class
+                                if manifest.event_detail_capability and
+                                manifest.event_detail_capability.contract == "event-detail-capability.2"
+                                else None),
+                        )
+                    ),
+                },
+                "hard_boundary_contract": hard_boundary_contract,
+                "repair_coordinates": (
+                    _world_author_repair_coordinates(
+                        raw=rejected_raw,
+                        error=error,
+                        manifest=manifest,
+                        hard_boundary_contract=hard_boundary_contract,
+                        logical_time=logical_time,
+                    )
+                ),
+                "timing_coordinates": (
+                    _world_author_timing_coordinate_contract(
+                        logical_time=logical_time,
+                        manifest=manifest,
+                    )
+                ),
+                "content_authority": {
+                    "event_and_outcomes": "world_author",
+                    "provisional_npcs": "world_author",
+                    "provisional_places": "world_author",
+                    "objective_biographical_transition": (
+                        "world_author_objective_candidate_consequence"
+                    ),
+                    "dynamic_life_direction": (
+                        "world_author_event_impact"
+                    ),
+                    "system_supplied_story_content": "none",
+                },
+                "replacement_contract": {
+                    "allowed_decisions": (["propose"] if manifest.event_detail_capability is not None and manifest.event_detail_capability.required_program
+                                          else ["no_op", "propose"]),
+                    "authority_inputs": [
+                        "capability_manifest",
+                        "cross_field_authority",
+                        "output_contract",
+                        "timing_coordinates",
+                    ],
+                    "repair_obligation": {
+                        "first": ("resolve_validation_failure.code_and_detail"),
+                        "must_not_leave_failed_field_combination_unchanged": (True),
+                        "then": (
+                            "revalidate_complete_replacement_against_all_"
+                            "authority_inputs"
+                        ),
+                    },
+                    "output": "one_complete_replacement_object",
+                },
+                "instruction": _world_author_reselection_instruction(
+                    failure_code=error.code,
+                    allow_no_op=not bool(manifest.event_detail_capability and manifest.event_detail_capability.required_program),
+                    outcome_contract=manifest.outcome_contract,
+                ),
+            }
+            if manifest.outcome_contract == "world-consequence.2":
+                return _world_consequence_structure_correction_messages(
+                    original_messages=prior_messages,
+                    rejected_raw=rejected_raw,
+                    correction=correction,
+                )
+            return [
+                *prior_messages,
+                {
+                    "role": "user",
+                    "content": json.dumps(correction, ensure_ascii=False, separators=(",", ":")),
+                },
+            ]
+
         attempts: list[_LifeDevelopmentAttempt] = []
         for ordinal in range(2):
             request_hash = _messages_hash(messages)
@@ -6152,7 +6262,18 @@ class LifeDevelopmentRuntime:
                 author_origin = getattr(self._world_author, "authority_origin", self._world_author)
                 author_provider = str(getattr(author_origin, "provider", "")).lower()
                 author_model = str(getattr(author_origin, "model", "")).lower()
-                author_temp = 1.3 if ("deepseek" in author_provider or "deepseek" in author_model) else (1.0 if ("glm" in author_provider or "glm" in author_model) else (0.3 if ordinal else 0.6))
+                if manifest.outcome_contract == "world-consequence.2":
+                    author_temp = (
+                        1.3
+                        if ("deepseek" in author_provider or "deepseek" in author_model)
+                        else (
+                            1.0
+                            if ("glm" in author_provider or "glm" in author_model)
+                            else (0.3 if ordinal else 0.6)
+                        )
+                    )
+                else:
+                    author_temp = 0.3 if ordinal else 0.6
                 with model_call_scope(
                     "life_development_draft",
                     action_id=f"life-development:{logical_time.isoformat()}:{ordinal}",
@@ -6163,6 +6284,58 @@ class LifeDevelopmentRuntime:
                         temperature=author_temp,
                         **tool_contract,
                     )
+            except ProviderResultFormatError as exc:
+                raw_text = exc.raw_result or ""
+                if ordinal == 0:
+                    attempts.append(
+                        _LifeDevelopmentAttempt(
+                            request_hash=request_hash,
+                            request_binding=request_binding,
+                            raw_output=raw_text,
+                            status="main_invalid",
+                            failure_code="main_invalid_output",
+                        )
+                    )
+                    messages = _build_correction(
+                        prior_messages=messages,
+                        rejected_raw=raw_text,
+                        error=LifeDevelopmentDraftError("invalid_json", str(exc)),
+                    )
+                    continue
+                _LOG.warning(
+                    "World Author unavailable error_type=%s",
+                    type(exc).__name__,
+                )
+                status, failure_code, outcome = _model_provider_failure(
+                    exc,
+                    corrective=True,
+                )
+                first = attempts[0]
+                attempts[0] = _LifeDevelopmentAttempt(
+                    request_hash=first.request_hash,
+                    request_binding=first.request_binding,
+                    raw_output=first.raw_output,
+                    status=first.status,
+                    failure_code=first.failure_code,
+                    slot="primary",
+                    outcome="invalid",
+                )
+                attempts.append(
+                    _LifeDevelopmentAttempt(
+                        request_hash=request_hash,
+                        request_binding=request_binding,
+                        raw_output=raw_text,
+                        status=status,
+                        failure_code=failure_code,
+                        slot="corrective",
+                        outcome=outcome,
+                    )
+                )
+                return _LifeDevelopmentModelRun(
+                    model_id=self._world_author_model,
+                    parsed=None,
+                    attempts=tuple(attempts),
+                )
             except (
                 TimeoutError,
                 ConnectionError,
@@ -6262,110 +6435,11 @@ class LifeDevelopmentRuntime:
                         parsed=None,
                         attempts=tuple(attempts),
                     )
-                messages = [
-                    *messages,
-                    {
-                        "role": "user",
-                        "content": json.dumps(
-                            {
-                                "rejected_draft_hash": _digest(raw),
-                                "validation_failure": {
-                                    "code": exc.code,
-                                    "detail": exc.detail,
-                                    "violations": list(
-                                        _direct_authority_violations(exc.violations)
-                                    ),
-                                    "failure_context": exc.failure_context,
-                                },
-                                "capability_manifest": {
-                                    **manifest.model_dump(mode="json"),
-                                    "manifest_hash": manifest.manifest_hash,
-                                },
-                                "output_contract": {
-                                    **({} if manifest.event_detail_capability is not None and manifest.event_detail_capability.required_program
-                                       else {"no_op": {"decision": "no_op"}}),
-                                    "propose": (
-                                        life_possibility_output_schema(
-                                            outcome_contract=manifest.outcome_contract,
-                                            event_details=manifest.event_detail_capability is not None,
-                                            required_event_details=bool(manifest.event_detail_capability and manifest.event_detail_capability.required_program),
-                                            closing_offset_seconds=(manifest.event_detail_capability.closing_offset_seconds
-                                                if manifest.event_detail_capability else None),
-                                            ordinary_course_detail=bool(manifest.event_detail_capability and
-                                                manifest.event_detail_capability.contract == "event-detail-capability.2"),
-                                            unconditional_course_steps=bool(manifest.event_detail_capability and
-                                                manifest.event_detail_capability.timed_release_contract == "course-outcome-after-window.1"),
-                                            event_detail_privacy_class=(manifest.event_detail_capability.privacy_class
-                                                if manifest.event_detail_capability and
-                                                manifest.event_detail_capability.contract == "event-detail-capability.2"
-                                                else None),
-                                        )
-                                    ),
-                                },
-                                "hard_boundary_contract": hard_boundary_contract,
-                                "repair_coordinates": (
-                                    _world_author_repair_coordinates(
-                                        raw=raw,
-                                        error=exc,
-                                        manifest=manifest,
-                                        hard_boundary_contract=hard_boundary_contract,
-                                        logical_time=logical_time,
-                                    )
-                                ),
-                                "timing_coordinates": (
-                                    _world_author_timing_coordinate_contract(
-                                        logical_time=logical_time,
-                                        manifest=manifest,
-                                    )
-                                ),
-                                "content_authority": {
-                                    "event_and_outcomes": "world_author",
-                                    "provisional_npcs": "world_author",
-                                    "provisional_places": "world_author",
-                                    "objective_biographical_transition": (
-                                        "world_author_objective_candidate_consequence"
-                                    ),
-                                    "dynamic_life_direction": (
-                                        "world_author_event_impact"
-                                    ),
-                                    "system_supplied_story_content": "none",
-                                },
-                                "replacement_contract": {
-                                    "allowed_decisions": (["propose"] if manifest.event_detail_capability is not None and manifest.event_detail_capability.required_program
-                                                          else ["no_op", "propose"]),
-                                    "authority_inputs": [
-                                        "capability_manifest",
-                                        "cross_field_authority",
-                                        "output_contract",
-                                        "timing_coordinates",
-                                    ],
-                                    "repair_obligation": {
-                                        "first": ("resolve_validation_failure.code_and_detail"),
-                                        "must_not_leave_failed_field_combination_unchanged": (True),
-                                        "then": (
-                                            "revalidate_complete_replacement_against_all_"
-                                            "authority_inputs"
-                                        ),
-                                    },
-                                    "output": "one_complete_replacement_object",
-                                },
-                                "instruction": _world_author_reselection_instruction(
-                                    failure_code=exc.code,
-                                    allow_no_op=not bool(manifest.event_detail_capability and manifest.event_detail_capability.required_program),
-                                    outcome_contract=manifest.outcome_contract,
-                                ),
-                            },
-                            ensure_ascii=False,
-                            separators=(",", ":"),
-                        ),
-                    },
-                ]
-                if manifest.outcome_contract == "world-consequence.2":
-                    messages = _world_consequence_structure_correction_messages(
-                        original_messages=messages[:-1],
-                        rejected_raw=raw,
-                        correction=json.loads(messages[-1]["content"]),
-                    )
+                messages = _build_correction(
+                    prior_messages=messages,
+                    rejected_raw=raw,
+                    error=exc,
+                )
         raise AssertionError("World Author retry loop did not terminate")
 
     def _character_choice_capability(
@@ -6572,14 +6646,15 @@ class LifeDevelopmentRuntime:
                     for name, lane in pinned_context["slices"].items()
                 },
             }
+        pinned_projection = (
+            self._ledger.project_at(manifest.pinned_cursor)
+            if manifest.outcome_contract == "world-consequence.2" else self._ledger.project()
+        )
         pressure_surfaces = (
             compile_pressure_surfaces(
                 manifest=manifest,
                 context=pinned_context,
-                projection=(
-                    self._ledger.project_at(manifest.pinned_cursor)
-                    if manifest.outcome_contract == "world-consequence.2" else self._ledger.project()
-                ),
+                projection=pinned_projection,
                 logical_time=logical_time,
                 owner_actor_ref=self._owner,
                 content_store=self._store,
@@ -6587,6 +6662,34 @@ class LifeDevelopmentRuntime:
             if occasion_mode == "disturbance"
             else None
         )
+        active_appearance = appearance_state_at(
+            tuple(getattr(pinned_projection, "appearance_states", ())),
+            subject_ref=self._owner,
+            at_logical_time=logical_time,
+        )
+        active_physical = visible_physical_state_at(
+            tuple(getattr(pinned_projection, "visible_physical_states", ())),
+            subject_ref=self._owner,
+            at_logical_time=logical_time,
+        )
+        embodiment_context: dict[str, object] = {}
+        if active_appearance is not None and active_appearance.visibility != "withhold":
+            embodiment_context["appearance_state"] = {
+                "visibility": active_appearance.visibility,
+                "visible_attributes": [
+                    item.model_dump(mode="json") for item in active_appearance.visible_attributes
+                ],
+            }
+        if active_physical is not None and active_physical.visibility != "withhold":
+            embodiment_context["visible_physical_state"] = {
+                "visibility": active_physical.visibility,
+                "positive_cues": [
+                    item.model_dump(mode="json") for item in active_physical.positive_cues
+                ],
+                "negative_cues": [
+                    item.model_dump(mode="json") for item in active_physical.negative_cues
+                ],
+            }
         disturbance_clause = (
             " This occasion is a sparse external-disturbance opportunity: the "
             "pressure_surfaces block lists active plans, NPC intents, open "
@@ -6630,13 +6733,23 @@ class LifeDevelopmentRuntime:
                     "external observation. You may "
                     "write an ordinary, long-running, pleasant, difficult, or adverse "
                     "premise and EXACTLY 2-4 free outcome texts (never 1, never 5+). "
-                    "Balance substantive life developments (an offer, a chance, a saving-money "
-                    "milestone, a difficulty, or a change in a relationship) with vivid, "
-                    "serendipitous slice-of-life episodes (e.g. spotting a cute stray cat on "
-                    "the way back from class, a small campus or street encounter, a weather or "
-                    "wardrobe moment, or a 2-3 episode everyday mini-series continuing a recent "
-                    "incident from recent_life_texture), while avoiding empty static maintenance noise. "
-                    "causal_authority=character_choice is for an opportunity she may "
+                    + (
+                        "Balance substantive life developments (an offer, a chance, a saving-money "
+                        "milestone, a difficulty, or a change in a relationship) with vivid, "
+                        "serendipitous slice-of-life episodes (e.g. spotting a cute stray cat on "
+                        "the way back from class, a small campus or street encounter, a weather or "
+                        "wardrobe moment, or a 2-3 episode everyday mini-series continuing a recent "
+                        "incident from recent_life_texture), while avoiding empty static maintenance noise. "
+                        if manifest.outcome_contract == "world-consequence.2"
+                        else (
+                            "Environmental color (rain, weather, small sights) is legal but a "
+                            "low-cost default; do not let it crowd out premise kinds that move "
+                            "her life or situation, such as an offer, a chance, a difficulty, "
+                            "a change in a relationship, or a long-running circumstance. Those "
+                            "belong to the world as much as the weather does. "
+                        )
+                    )
+                    + "causal_authority=character_choice is for an opportunity she may "
                     "choose (an invitation, a way to change her situation); prefer it "
                     "over world_contingency when the premise exists to offer her a "
                     "choice rather than to impose an environment. "
@@ -6645,11 +6758,15 @@ class LifeDevelopmentRuntime:
                     "recent_life_texture presents a bounded "
                     "source-bound sample "
                     "of lived history so its semantic texture is visible rather than buried in "
-                    "proof material. It is not a novelty target or a repetition veto. You may "
-                    "naturally continue an unfinished small incident from recent_life_texture as a "
-                    "2-3 part everyday mini-series (e.g. meeting the same stray cat again, recovering "
-                    "from a slight cold, or adding to a small saving goal) or start a fresh scene; "
-                    "judge resemblance, continuity, contrast, "
+                    "proof material. It is not a novelty target or a repetition veto. "
+                    + (
+                        "You may naturally continue an unfinished small incident from recent_life_texture as a "
+                        "2-3 part everyday mini-series (e.g. meeting the same stray cat again, recovering "
+                        "from a slight cold, or adding to a small saving goal) or start a fresh scene; "
+                        if manifest.outcome_contract == "world-consequence.2"
+                        else "Repetition and departure are both available; "
+                    )
+                    + "judge resemblance, continuity, contrast, "
                     "and surprise yourself from the whole current life. Use only manifest-listed "
                     "existing refs. When using a location, copy both its location_ref "
                     "and the exact capability_ref whose privacy and complete time "
@@ -6774,6 +6891,11 @@ class LifeDevelopmentRuntime:
                         "logical_time": logical_time.isoformat(),
                         "occasion_mode": occasion_mode,
                         "pinned_world_context": pinned_context,
+                        **(
+                            {"character_embodiment_context": embodiment_context}
+                            if embodiment_context
+                            else {}
+                        ),
                         "recent_life_texture": compile_recent_life_texture(pinned_context),
                         **(
                             {
@@ -8392,6 +8514,31 @@ def _world_author_repair_coordinates(
                 "required": "one_complete_json_object",
             }
         ]
+    if error.code == "stale_biographical_coordinate_identity":
+        return [
+            {
+                "rule": "reuse_existing_biographical_coordinate_ref",
+                "field_path": "outcomes.*.objective_biographical_transition.coordinate_ref",
+                "required_relation": (
+                    "when an objective_biographical_transition replaces or updates a currently settled "
+                    "coordinate prefix, reuse its exact existing coordinate_ref; for a brand-new additive "
+                    "state with no replaced prefix, set replaces_context_tag_prefixes=[]"
+                ),
+                **error.failure_context,
+            }
+        ]
+    if error.code == "event_details_invalid":
+        return [
+            {
+                "rule": "event_detail_external_environment_only",
+                "field_paths": ["event_details.*.claim_refs", "claim_declarations.*.subject_scope"],
+                "required_relation": (
+                    "every claim referenced by event_details[*].claim_refs must have "
+                    "subject_scope='world_environment' (never 'authorized_attempt_result' or 'existing_entity')"
+                ),
+                **error.failure_context,
+            }
+        ]
     if error.code != "invalid_shape":
         return []
     json_text = raw.strip()
@@ -8458,7 +8605,10 @@ def _world_author_repair_coordinates(
                 }
                 )
             matched = True
-        if "outcome effect cannot weaken outcome privacy" in message:
+        if (
+            "outcome effect cannot weaken outcome privacy" in message
+            or "outcome privacy cannot weaken occurrence privacy" in message
+        ):
             coordinates.append(
                 {
                     "rule": "outcome_effect_privacy_cannot_weaken",
@@ -8485,7 +8635,9 @@ def _world_author_repair_coordinates(
                 }
             )
             matched = True
-        if "at least 2 items" in message or "too_short" in message:
+        if "at least 2 items" in message or (
+            "too_short" in message and violation.get("path") == "outcomes"
+        ):
             coordinates.append(
                 {
                     "rule": "propose_requires_two_to_four_outcomes",

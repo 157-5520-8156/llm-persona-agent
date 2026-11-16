@@ -15,6 +15,7 @@ import time
 from threading import RLock
 from typing import Literal
 from weakref import WeakKeyDictionary
+import zlib
 
 from pydantic import BaseModel
 
@@ -258,6 +259,23 @@ def _assemble_state_json_from_fragments(fragments: dict[str, str]) -> str:
             for field_name in sorted(fragments)
         )
         + "}"
+    )
+
+
+def _canonical_state_json_bytes_from_fragment_bytes(
+    fragment_bytes: dict[str, bytes | bytearray],
+) -> bytes:
+    """Assemble exact canonical state JSON bytes directly from cached field chunks."""
+
+    return (
+        b"{"
+        + b",".join(
+            json.dumps(field_name, ensure_ascii=False).encode("utf-8")
+            + b":"
+            + (bytes(chunk) if isinstance(chunk, bytearray) else chunk)
+            for field_name, chunk in sorted(fragment_bytes.items())
+        )
+        + b"}"
     )
 
 
@@ -575,6 +593,54 @@ class _HistoricalReplayPrefix:
 
 
 _HISTORICAL_REPLAY_FLOOR_GAP = 8192
+_REPLAY_CHECKPOINT_INTERVAL = 8192
+_REPLAY_CHECKPOINT_ZLIB_LEVEL = 1
+
+
+def _canonical_checkpoint_sources_json(mapping: dict[str, str]) -> str:
+    return json.dumps(
+        {str(key): str(value) for key, value in mapping.items()},
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+
+def _checkpoint_row_sha256(
+    *,
+    world_id: str,
+    target_schema_version: str,
+    reducer_bundle_version: str,
+    ledger_sequence: int,
+    world_revision: int,
+    deliberation_revision: int,
+    event_id: str,
+    event_hash: str,
+    epoch_binding_mode: str,
+    legacy_trigger_sources_json: str,
+    legacy_settlement_sources_json: str,
+    state_compressed_sha256: str,
+) -> str:
+    material = json.dumps(
+        {
+            "world_id": world_id,
+            "target_schema_version": target_schema_version,
+            "reducer_bundle_version": reducer_bundle_version,
+            "ledger_sequence": ledger_sequence,
+            "world_revision": world_revision,
+            "deliberation_revision": deliberation_revision,
+            "event_id": event_id,
+            "event_hash": event_hash,
+            "epoch_binding_mode": epoch_binding_mode,
+            "legacy_trigger_sources_json": legacy_trigger_sources_json,
+            "legacy_settlement_sources_json": legacy_settlement_sources_json,
+            "state_compressed_sha256": state_compressed_sha256,
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(material).hexdigest()
 
 
 def _trim_historical_prefixes(cache):
@@ -680,6 +746,9 @@ def _guard_qq_expression_dispatch_against_pending_ingress(
             raise QQIngressAwaitingObservation("QQ input must become an Observation before old expression dispatch")
 
 
+_STATE_HASH_FIELD_HEADERS: tuple[dict[str, bytes], dict[str, bytes]] = ({}, {})
+
+
 class SQLiteWorldLedger:
     """Independent crash-consistent persistence adapter for a single World v2 world."""
 
@@ -703,6 +772,7 @@ class SQLiteWorldLedger:
         self._latency_recorder = latency_recorder
         self._database_path = Path(path).expanduser().absolute()
         self._last_wal_maintenance_monotonic = 0.0
+        self._wal_noop_backoff_until_monotonic = 0.0
         self._thread_lock = RLock()
         self._historical_replay_lock = RLock()
         self._database_write_lock = sqlite_write_lock(self._database_path)
@@ -765,6 +835,7 @@ class SQLiteWorldLedger:
         # ``_warm_semantic_fragment_cache_locked`` verified the assembly
         # against the persisted semantic hash.
         self._semantic_fragment_cache: tuple[str, dict[str, bytes]] | None = None
+        self._semantic_prefix_digests: tuple[tuple[str, bytes, object], ...] | None = None
         self._semantic_sharing_verified = False
         # Encode-path diagnostics: regression tests pin that consecutive
         # commits never fall back to whole-state re-serialization.
@@ -913,6 +984,11 @@ class SQLiteWorldLedger:
             if (
                 wal_bytes_before < threshold_bytes
                 or now - self._last_wal_maintenance_monotonic < min_interval_seconds
+                or (
+                    min_interval_seconds > 0
+                    and now < self._wal_noop_backoff_until_monotonic
+                    and wal_bytes_before < (4 * threshold_bytes)
+                )
             ):
                 return SQLiteWalMaintenanceResult(
                     status="skipped",
@@ -927,13 +1003,13 @@ class SQLiteWorldLedger:
             if (
                 busy == 0
                 and checkpointed_frames >= log_frames
-                and wal_bytes_before > (4 * threshold_bytes)
+                and wal_bytes_before >= threshold_bytes
             ):
                 # Every frame is already backfilled, yet the file itself only
                 # shrinks via TRUNCATE, which needs a reader-free instant.  A
                 # brief bounded attempt on the scheduler lane opportunistically
-                # reclaims a bloated WAL during quiet gaps; when a reader is
-                # present it gives up within the timeout and the passive
+                # reclaims a thresholded WAL during quiet gaps; when a reader
+                # is present it gives up within the timeout and the passive
                 # result above still stands.
                 self._connection.execute("PRAGMA busy_timeout = 300")
                 try:
@@ -947,6 +1023,12 @@ class SQLiteWorldLedger:
                 wal_bytes_after = wal_path.stat().st_size
             except FileNotFoundError:
                 wal_bytes_after = 0
+            if min_interval_seconds > 0 and wal_bytes_after >= wal_bytes_before:
+                self._wal_noop_backoff_until_monotonic = now + min(
+                    60.0, min_interval_seconds * 12.0
+                )
+            else:
+                self._wal_noop_backoff_until_monotonic = 0.0
             # SQLite normally reports ``busy=1`` when a reader prevents a
             # passive checkpoint, but a concurrent writer may also append
             # frames between the checkpoint snapshot and its result.  Treat
@@ -1137,6 +1219,14 @@ class SQLiteWorldLedger:
                 ON world_v2_events (world_id, commit_id, ledger_sequence);
             CREATE INDEX IF NOT EXISTS world_v2_events_type_sequence_lookup
                 ON world_v2_events (world_id, json_extract(event_json, '$.event_type'), ledger_sequence);
+            CREATE INDEX IF NOT EXISTS world_v2_events_type_logical_time_sequence_lookup
+                ON world_v2_events (
+                    world_id,
+                    json_extract(event_json, '$.event_type'),
+                    json_extract(event_json, '$.logical_time'),
+                    ledger_sequence,
+                    event_id
+                );
             -- Scheduler interval/cap checks need an exact completion, without
             -- scanning every historical completion for each trigger.
             CREATE INDEX IF NOT EXISTS world_v2_events_trigger_completion_lookup
@@ -1283,6 +1373,28 @@ class SQLiteWorldLedger:
                 locator_root BLOB NOT NULL CHECK (length(locator_root) = 32),
                 checkpoint_count INTEGER NOT NULL,
                 FOREIGN KEY (world_id) REFERENCES world_v2_heads(world_id)
+            );
+            CREATE TABLE IF NOT EXISTS replay_state_checkpoints (
+                world_id TEXT NOT NULL,
+                target_schema_version TEXT NOT NULL,
+                reducer_bundle_version TEXT NOT NULL,
+                ledger_sequence INTEGER NOT NULL,
+                world_revision INTEGER NOT NULL,
+                deliberation_revision INTEGER NOT NULL,
+                event_id TEXT NOT NULL,
+                event_hash TEXT NOT NULL,
+                epoch_binding_mode TEXT NOT NULL,
+                legacy_trigger_sources_json TEXT NOT NULL,
+                legacy_settlement_sources_json TEXT NOT NULL,
+                state_compressed_sha256 TEXT NOT NULL,
+                checkpoint_sha256 TEXT NOT NULL,
+                state_compressed BLOB NOT NULL,
+                PRIMARY KEY (
+                    world_id,
+                    target_schema_version,
+                    reducer_bundle_version,
+                    ledger_sequence
+                )
             );
             CREATE TRIGGER IF NOT EXISTS world_v2_heads_epoch_insert
             AFTER INSERT ON world_v2_heads BEGIN
@@ -1643,11 +1755,16 @@ class SQLiteWorldLedger:
             + json.dumps(REDUCER_BUNDLE_VERSION).encode("utf-8")
             + b',"state":{'
         )
+        first_headers, next_headers = _STATE_HASH_FIELD_HEADERS
         for index, field_name in enumerate(sorted(fragment_bytes)):
-            if index:
-                digest.update(b",")
-            digest.update(json.dumps(field_name, ensure_ascii=False).encode("utf-8"))
-            digest.update(b":")
+            headers = next_headers if index else first_headers
+            header = headers.get(field_name)
+            if header is None:
+                encoded_key = json.dumps(field_name, ensure_ascii=False).encode("utf-8") + b":"
+                first_headers[field_name] = encoded_key
+                next_headers[field_name] = b"," + encoded_key
+                header = next_headers[field_name] if index else first_headers[field_name]
+            digest.update(header)
             digest.update(fragment_bytes[field_name])
         digest.update(
             b'},"world_id":'
@@ -1722,6 +1839,41 @@ class SQLiteWorldLedger:
             digest.update(fragments[key])
         digest.update(b"}")
         return digest.hexdigest()
+
+    @staticmethod
+    def _semantic_fragment_hash_incremental(
+        fragments: dict[str, bytes],
+        prev_checkpoints: tuple[tuple[str, bytes, object], ...] | None,
+    ) -> tuple[str, tuple[tuple[str, bytes, object], ...]]:
+        sorted_keys = tuple(sorted(fragments))
+        match_count = 0
+        if prev_checkpoints is not None:
+            limit = min(len(sorted_keys), len(prev_checkpoints))
+            while match_count < limit:
+                prev_key, prev_val, _ = prev_checkpoints[match_count]
+                cur_key = sorted_keys[match_count]
+                cur_val = fragments[cur_key]
+                if prev_key != cur_key or (prev_val is not cur_val and prev_val != cur_val):
+                    break
+                match_count += 1
+        if match_count > 0 and prev_checkpoints is not None:
+            digest = prev_checkpoints[match_count - 1][2].copy()  # type: ignore[attr-defined]
+            checkpoints: list[tuple[str, bytes, object]] = list(prev_checkpoints[:match_count])
+        else:
+            digest = hashlib.sha256()
+            digest.update(b"{")
+            checkpoints = []
+        for index in range(match_count, len(sorted_keys)):
+            key = sorted_keys[index]
+            val = fragments[key]
+            if index:
+                digest.update(b",")
+            digest.update(b'"' + key.encode("ascii") + b'":')
+            digest.update(val)
+            checkpoints.append((key, val, digest.copy()))
+        final_digest = digest.copy()
+        final_digest.update(b"}")
+        return final_digest.hexdigest(), tuple(checkpoints)
 
     def _semantic_custom_fragment(self, field_name: str, state: ReducerState) -> bytes:
         """Canonical bytes of the semantic fields that are not plain dumps."""
@@ -1800,6 +1952,7 @@ class SQLiteWorldLedger:
         """
 
         self._semantic_fragment_cache = None
+        self._semantic_prefix_digests = None
         self._semantic_sharing_verified = False
         persisted_semantic_hash = head["semantic_hash"]
         fragment_cache = self._state_fragment_cache
@@ -1832,8 +1985,11 @@ class SQLiteWorldLedger:
                     key,
                 )
                 return
-            fragments[key] = state_bytes[key]
-        digest = self._semantic_fragment_hash(fragments)
+            raw_field_bytes = state_bytes[key]
+            fragments[key] = (
+                bytes(raw_field_bytes) if isinstance(raw_field_bytes, bytearray) else raw_field_bytes
+            )
+        digest, checkpoints = self._semantic_fragment_hash_incremental(fragments, None)
         if not hmac.compare_digest(digest, str(persisted_semantic_hash)):
             _LOG.warning(
                 "world v2 semantic fragment assembly does not reproduce the head "
@@ -1841,6 +1997,7 @@ class SQLiteWorldLedger:
             )
             return
         self._semantic_fragment_cache = (digest, fragments)
+        self._semantic_prefix_digests = checkpoints
         self._semantic_sharing_verified = True
 
     def _incremental_semantic_hash(
@@ -1898,8 +2055,12 @@ class SQLiteWorldLedger:
             # Fields outside the semantic payload (trigger bookkeeping,
             # proposal audit lanes, ...) do not affect the semantic hash.
         fragments["world_revision"] = str(int(world_revision)).encode("ascii")
-        digest = self._semantic_fragment_hash(fragments)
+        digest, checkpoints = self._semantic_fragment_hash_incremental(
+            fragments,
+            getattr(self, "_semantic_prefix_digests", None),
+        )
         self._semantic_fragment_cache = (digest, fragments)
+        self._semantic_prefix_digests = checkpoints
         self._semantic_incremental_count += 1
         return digest
 
@@ -2018,11 +2179,13 @@ class SQLiteWorldLedger:
             fragments = {
                 key: _canonical_fragment(value).encode("utf-8") for key, value in payload.items()
             }
-            digest = self._semantic_fragment_hash(fragments)
+            digest, checkpoints = self._semantic_fragment_hash_incremental(fragments, None)
             if hmac.compare_digest(digest, projection.semantic_hash):
                 self._semantic_fragment_cache = (digest, fragments)
+                self._semantic_prefix_digests = checkpoints
             else:
                 self._semantic_fragment_cache = None
+                self._semantic_prefix_digests = None
                 self._semantic_sharing_verified = False
                 _LOG.warning(
                     "world v2 semantic fragment reassembly diverged from "
@@ -4399,6 +4562,9 @@ class SQLiteWorldLedger:
             _guard_qq_expression_dispatch_against_pending_ingress(connection, state, events)
             previous_state = state
             staged: list[tuple[WorldEvent, int, int, int, str, str]] = []
+            pending_checkpoint_states: list[
+                tuple[int, int, int, str, str, ReducerState]
+            ] = []
             for event, definition in zip(events, definitions, strict=True):
                 ledger_sequence += 1
                 if definition.revision_class is RevisionClass.WORLD:
@@ -4418,6 +4584,20 @@ class SQLiteWorldLedger:
                         event_hash,
                     )
                 )
+                if (
+                    ledger_sequence >= _REPLAY_CHECKPOINT_INTERVAL
+                    and ledger_sequence % _REPLAY_CHECKPOINT_INTERVAL == 0
+                ):
+                    pending_checkpoint_states.append(
+                        (
+                            ledger_sequence,
+                            world_revision,
+                            deliberation_revision,
+                            event.event_id,
+                            event_hash,
+                            state,
+                        )
+                    )
             reduce_ms = (time.perf_counter() - phase_started) * 1000
             phase_started = time.perf_counter()
 
@@ -4573,6 +4753,44 @@ class SQLiteWorldLedger:
             )
             if updated.rowcount != 1:
                 raise ConcurrencyConflict("world head changed during commit")
+            if pending_checkpoint_states:
+                epoch_binding_mode = self._epoch_binding_replay_mode()
+                bytes_entry = self._state_fragment_bytes
+                checkpoint_records = []
+                for (
+                    ckpt_seq,
+                    ckpt_world_rev,
+                    ckpt_delib_rev,
+                    ckpt_event_id,
+                    ckpt_event_hash,
+                    ckpt_state,
+                ) in pending_checkpoint_states:
+                    if (
+                        ckpt_seq == ledger_sequence
+                        and bytes_entry is not None
+                        and bytes_entry[0] == state_hash
+                    ):
+                        state_json_bytes = _canonical_state_json_bytes_from_fragment_bytes(
+                            bytes_entry[1]
+                        )
+                    else:
+                        state_json_bytes = self._encode_state(ckpt_state).encode("utf-8")
+                    checkpoint_records.append(
+                        self._build_replay_checkpoint_record(
+                            target_schema_version=CURRENT_SCHEMA_VERSION,
+                            reducer_bundle_version=REDUCER_BUNDLE_VERSION,
+                            ledger_sequence=ckpt_seq,
+                            world_revision=ckpt_world_rev,
+                            deliberation_revision=ckpt_delib_rev,
+                            event_id=ckpt_event_id,
+                            event_hash=ckpt_event_hash,
+                            epoch_binding_mode=epoch_binding_mode,
+                            legacy_trigger_sources={},
+                            legacy_settlement_sources={},
+                            state_json_bytes=state_json_bytes,
+                        )
+                    )
+                self._write_replay_checkpoint_rows_locked(connection, checkpoint_records)
             connection.commit()
             commit_ms = (time.perf_counter() - phase_started) * 1000
             total_ms = refresh_ms + validate_ms + reduce_ms + prefix_ms + encode_ms + commit_ms
@@ -4976,6 +5194,9 @@ class SQLiteWorldLedger:
                 self._refresh_verified_external_history_locked()
                 if generation != self._verified_history_generation:
                     raise ConcurrencyConflict("history changed during historical snapshot replay")
+                pending_checkpoints = getattr(view, "_pending_replay_checkpoints", ())
+                if pending_checkpoints:
+                    self._persist_replay_checkpoints_best_effort_locked(pending_checkpoints)
                 key = (CURRENT_SCHEMA_VERSION, REDUCER_BUNDLE_VERSION,
                        cursor.world_revision, cursor.deliberation_revision, cursor.ledger_sequence)
                 for prefix_key, prefix in view._historical_replay_prefix_cache.items():
@@ -5016,6 +5237,8 @@ class SQLiteWorldLedger:
             view._total_replay_calls = 0
             view._replayed_events = 0
             view._historical_prefix_hits = 0
+            view._is_historical_snapshot_view = True
+            view._pending_replay_checkpoints = []
             return view, self._verified_history_generation
         except BaseException:
             connection.close()
@@ -5818,26 +6041,55 @@ class SQLiteWorldLedger:
         if not event_types or not 1 <= limit <= 65_536:
             return ()
         ordered_types = tuple(sorted(event_types))
-        placeholders = ",".join("?" for _ in ordered_types)
+        since_iso = since.isoformat()
         with self._thread_lock:
             self._refresh_verified_external_history_locked()
-            rows = tuple(
-                self._connection.execute(
-                    f"""SELECT event_id FROM world_v2_events
+            if len(ordered_types) == 1:
+                sql = """
+                    SELECT event_id FROM world_v2_events
+                    WHERE world_id = ?
+                      AND json_extract(event_json, '$.event_type') = ?
+                      AND json_extract(event_json, '$.logical_time') >= ?
+                    ORDER BY ledger_sequence DESC
+                    LIMIT ?
+                """
+                params: tuple[object, ...] = (
+                    self._world_id,
+                    ordered_types[0],
+                    since_iso,
+                    limit,
+                )
+            else:
+                branch = """
+                    SELECT event_id, ledger_sequence FROM (
+                        SELECT event_id, ledger_sequence FROM world_v2_events
                         WHERE world_id = ?
-                          AND json_extract(event_json, '$.event_type') IN ({placeholders})
+                          AND json_extract(event_json, '$.event_type') = ?
                           AND json_extract(event_json, '$.logical_time') >= ?
                         ORDER BY ledger_sequence DESC
-                        LIMIT ?""",  # noqa: S608 - placeholders are generated, not user input
-                    (self._world_id, *ordered_types, since.isoformat(), limit),
+                        LIMIT ?
+                    )
+                """
+                sql = (  # noqa: S608 - branch count is generated internally, parameters are bound
+                    "SELECT event_id FROM ("
+                    + " UNION ALL ".join(branch for _ in ordered_types)
+                    + ") ORDER BY ledger_sequence DESC LIMIT ?"
                 )
-            )
-        verified = []
-        for row in reversed(rows):
-            located = self.lookup_event_commit(str(row["event_id"]))
-            if located is not None:
-                verified.append(located[0])
-        return tuple(verified)
+                param_list: list[object] = []
+                for event_type in ordered_types:
+                    param_list.extend((self._world_id, event_type, since_iso, limit))
+                param_list.append(limit)
+                params = tuple(param_list)
+            rows = tuple(self._connection.execute(sql, params))
+        event_ids = [str(row["event_id"]) for row in reversed(rows)]
+        if not event_ids:
+            return ()
+        verified = self.lookup_event_commits(event_ids)
+        return tuple(
+            verified[event_id][0]
+            for event_id in event_ids
+            if verified.get(event_id) is not None
+        )
 
     def events_after(self, *, cursor: ProjectionCursor, after_sequence: int,
                      event_types: frozenset[str], limit: int = 256):
@@ -6170,6 +6422,59 @@ class SQLiteWorldLedger:
                 raise LedgerIntegrityError("event source query returned the wrong identities")
             return resolved
 
+    def lookup_event_commits(
+        self, event_ids: Sequence[str]
+    ) -> dict[str, tuple[WorldEvent, CommitResult] | None]:
+        """Batch-verify and return ``(event, commit)`` pairs for requested ids."""
+
+        unique_ids = tuple(dict.fromkeys(event_ids))
+        if not unique_ids:
+            return {}
+        results: dict[str, tuple[WorldEvent, CommitResult] | None] = {}
+        with self._thread_lock:
+            self._refresh_verified_external_history_locked()
+            missing: list[str] = []
+            for event_id in unique_ids:
+                cached = self._verified_event_commit_cache.get(event_id)
+                if cached is not None:
+                    results[event_id] = cached
+                else:
+                    missing.append(event_id)
+            if not missing:
+                return results
+            commit_ids_by_event: dict[str, str] = {}
+            for offset in range(0, len(missing), 450):
+                chunk = missing[offset : offset + 450]
+                placeholders = ",".join("?" for _ in chunk)
+                for row in self._connection.execute(
+                    f"""SELECT event_id, commit_id FROM world_v2_events
+                        WHERE world_id = ? AND event_id IN ({placeholders})""",
+                    (self._world_id, *chunk),
+                ):
+                    commit_ids_by_event[str(row["event_id"])] = str(row["commit_id"])
+            if commit_ids_by_event:
+                head = self._head_projection_cache
+                if head is None:
+                    head = self._project_locked()
+                verified_prefix_cursor = ProjectionCursor(
+                    world_revision=head.world_revision,
+                    deliberation_revision=head.deliberation_revision,
+                    ledger_sequence=head.ledger_sequence,
+                )
+                for commit_id in dict.fromkeys(commit_ids_by_event.values()):
+                    events, commit_result, _ = self._verified_commit_locked(
+                        commit_id,
+                        verified_prefix_cursor=verified_prefix_cursor,
+                    )
+                    for verified_event in events:
+                        self._verified_event_commit_cache[verified_event.event_id] = (
+                            verified_event,
+                            commit_result,
+                        )
+            for event_id in missing:
+                results[event_id] = self._verified_event_commit_cache.get(event_id)
+        return results
+
     def resolve_initial_world_event_ref(self, *, at_world_revision: int) -> CommittedWorldEventRef:
         with self._thread_lock:
             row = self._connection.execute(
@@ -6308,11 +6613,27 @@ class SQLiteWorldLedger:
                 event_json = row["event_json"]
                 if not isinstance(event_json, str):
                     raise LedgerIntegrityError("persisted event bytes are invalid")
+                row_hash = str(row["event_hash"])
                 actual_hash = hashlib.sha256(event_json.encode("utf-8")).hexdigest()
-                if not hmac.compare_digest(actual_hash, str(row["event_hash"])):
+                if not hmac.compare_digest(actual_hash, row_hash):
                     raise LedgerIntegrityError("event envelope hash mismatch")
-                event = WorldEvent.model_validate_json(event_json)
-                validate_event_identity(event)
+                cached_parse = self._source_event_parse_cache.get(row_hash)
+                if cached_parse is not None and cached_parse[0] == event_json:
+                    event = cached_parse[1]
+                    self._source_event_parse_cache.move_to_end(row_hash)
+                else:
+                    event = WorldEvent.model_validate_json(event_json)
+                    validate_event_identity(event)
+                    size = 8 * len(event_json.encode("utf-8")) + 4096
+                    if size <= 16 * 1024 * 1024:
+                        self._source_event_parse_cache[row_hash] = (event_json, event, size)
+                        self._source_event_parse_cache_bytes += size
+                        while (
+                            len(self._source_event_parse_cache) > 2048
+                            or self._source_event_parse_cache_bytes > 16 * 1024 * 1024
+                        ):
+                            _, removed = self._source_event_parse_cache.popitem(last=False)
+                            self._source_event_parse_cache_bytes -= removed[2]
                 if (
                     event.world_id != self._world_id
                     or event.event_id != row["event_id"]
@@ -6677,6 +6998,247 @@ class SQLiteWorldLedger:
         self._epoch_binding_mode_cache = (head, mode)
         return mode
 
+    def _build_replay_checkpoint_record(
+        self,
+        *,
+        target_schema_version: str,
+        reducer_bundle_version: str,
+        ledger_sequence: int,
+        world_revision: int,
+        deliberation_revision: int,
+        event_id: str,
+        event_hash: str,
+        epoch_binding_mode: str,
+        legacy_trigger_sources: dict[str, str],
+        legacy_settlement_sources: dict[str, str],
+        state_json_bytes: bytes,
+    ) -> tuple[object, ...]:
+        state_compressed = zlib.compress(
+            state_json_bytes, level=_REPLAY_CHECKPOINT_ZLIB_LEVEL
+        )
+        state_compressed_sha256 = hashlib.sha256(state_compressed).hexdigest()
+        legacy_trigger_sources_json = _canonical_checkpoint_sources_json(
+            legacy_trigger_sources
+        )
+        legacy_settlement_sources_json = _canonical_checkpoint_sources_json(
+            legacy_settlement_sources
+        )
+        checkpoint_sha256 = _checkpoint_row_sha256(
+            world_id=self._world_id,
+            target_schema_version=target_schema_version,
+            reducer_bundle_version=reducer_bundle_version,
+            ledger_sequence=ledger_sequence,
+            world_revision=world_revision,
+            deliberation_revision=deliberation_revision,
+            event_id=event_id,
+            event_hash=event_hash,
+            epoch_binding_mode=epoch_binding_mode,
+            legacy_trigger_sources_json=legacy_trigger_sources_json,
+            legacy_settlement_sources_json=legacy_settlement_sources_json,
+            state_compressed_sha256=state_compressed_sha256,
+        )
+        return (
+            self._world_id,
+            target_schema_version,
+            reducer_bundle_version,
+            ledger_sequence,
+            world_revision,
+            deliberation_revision,
+            event_id,
+            event_hash,
+            epoch_binding_mode,
+            legacy_trigger_sources_json,
+            legacy_settlement_sources_json,
+            state_compressed_sha256,
+            checkpoint_sha256,
+            sqlite3.Binary(state_compressed),
+        )
+
+    @staticmethod
+    def _write_replay_checkpoint_rows_locked(
+        connection: sqlite3.Connection,
+        records: Sequence[tuple[object, ...]],
+    ) -> None:
+        if not records:
+            return
+        connection.executemany(
+            """INSERT OR REPLACE INTO replay_state_checkpoints (
+                   world_id, target_schema_version, reducer_bundle_version,
+                   ledger_sequence, world_revision, deliberation_revision,
+                   event_id, event_hash, epoch_binding_mode,
+                   legacy_trigger_sources_json, legacy_settlement_sources_json,
+                   state_compressed_sha256, checkpoint_sha256, state_compressed
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            records,
+        )
+
+    def _persist_replay_checkpoints_best_effort_locked(
+        self,
+        records: Sequence[tuple[object, ...]],
+    ) -> None:
+        if not records:
+            return
+        connection = self._connection
+        if connection.in_transaction:
+            try:
+                self._write_replay_checkpoint_rows_locked(connection, records)
+            except sqlite3.OperationalError:
+                return
+            return
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            self._write_replay_checkpoint_rows_locked(connection, records)
+            connection.commit()
+        except sqlite3.OperationalError:
+            try:
+                if connection.in_transaction:
+                    connection.rollback()
+            except sqlite3.Error:
+                pass
+        except Exception:
+            try:
+                if connection.in_transaction:
+                    connection.rollback()
+            except sqlite3.Error:
+                pass
+            raise
+
+    def _existing_replay_checkpoint_sequences_locked(
+        self,
+        *,
+        target_schema_version: str,
+        reducer_bundle_version: str,
+    ) -> set[int]:
+        try:
+            rows = self._connection.execute(
+                """SELECT ledger_sequence FROM replay_state_checkpoints
+                   WHERE world_id = ?
+                     AND target_schema_version = ?
+                     AND reducer_bundle_version = ?
+                     AND ledger_sequence >= ?""",
+                (
+                    self._world_id,
+                    target_schema_version,
+                    reducer_bundle_version,
+                    _REPLAY_CHECKPOINT_INTERVAL,
+                ),
+            )
+            return {int(row["ledger_sequence"]) for row in rows}
+        except sqlite3.OperationalError:
+            return set()
+
+    def _load_verified_replay_checkpoint_locked(
+        self,
+        *,
+        target_schema_version: str,
+        reducer_bundle_version: str,
+        max_ledger_sequence: int | None,
+        epoch_binding_mode: str,
+    ) -> tuple[ProjectionCursor, ReducerState, dict[str, str], dict[str, str]] | None:
+        sql = """SELECT * FROM replay_state_checkpoints
+                 WHERE world_id = ?
+                   AND target_schema_version = ?
+                   AND reducer_bundle_version = ?
+                   AND ledger_sequence >= ?"""
+        params: list[object] = [
+            self._world_id,
+            target_schema_version,
+            reducer_bundle_version,
+            _REPLAY_CHECKPOINT_INTERVAL,
+        ]
+        if max_ledger_sequence is not None:
+            sql += " AND ledger_sequence <= ?"
+            params.append(max_ledger_sequence)
+        sql += " ORDER BY ledger_sequence DESC LIMIT 1"
+        try:
+            row = self._connection.execute(sql, tuple(params)).fetchone()
+        except sqlite3.OperationalError:
+            return None
+        if row is None:
+            return None
+        raw_blob = row["state_compressed"]
+        if not isinstance(raw_blob, (bytes, bytearray, memoryview)):
+            raise LedgerIntegrityError("replay state checkpoint blob is invalid")
+        blob_bytes = bytes(raw_blob)
+        actual_blob_sha = hashlib.sha256(blob_bytes).hexdigest()
+        expected_blob_sha = str(row["state_compressed_sha256"])
+        if not hmac.compare_digest(actual_blob_sha, expected_blob_sha):
+            raise LedgerIntegrityError("replay state checkpoint blob hash mismatch")
+        ckpt_seq = int(row["ledger_sequence"])
+        ckpt_world_rev = int(row["world_revision"])
+        ckpt_delib_rev = int(row["deliberation_revision"])
+        ckpt_event_id = str(row["event_id"])
+        ckpt_event_hash = str(row["event_hash"])
+        ckpt_epoch_mode = str(row["epoch_binding_mode"])
+        trigger_sources_json = str(row["legacy_trigger_sources_json"])
+        settlement_sources_json = str(row["legacy_settlement_sources_json"])
+        expected_row_sha = _checkpoint_row_sha256(
+            world_id=self._world_id,
+            target_schema_version=target_schema_version,
+            reducer_bundle_version=reducer_bundle_version,
+            ledger_sequence=ckpt_seq,
+            world_revision=ckpt_world_rev,
+            deliberation_revision=ckpt_delib_rev,
+            event_id=ckpt_event_id,
+            event_hash=ckpt_event_hash,
+            epoch_binding_mode=ckpt_epoch_mode,
+            legacy_trigger_sources_json=trigger_sources_json,
+            legacy_settlement_sources_json=settlement_sources_json,
+            state_compressed_sha256=expected_blob_sha,
+        )
+        if not hmac.compare_digest(expected_row_sha, str(row["checkpoint_sha256"])):
+            raise LedgerIntegrityError("replay state checkpoint digest mismatch")
+        event_row = self._connection.execute(
+            """SELECT event_id, event_hash, world_revision, deliberation_revision, event_json
+               FROM world_v2_events
+               WHERE world_id = ? AND ledger_sequence = ?""",
+            (self._world_id, ckpt_seq),
+        ).fetchone()
+        if event_row is None or not isinstance(event_row["event_json"], str):
+            raise LedgerIntegrityError("replay state checkpoint event binding is missing")
+        actual_event_hash = hashlib.sha256(
+            event_row["event_json"].encode("utf-8")
+        ).hexdigest()
+        if actual_event_hash != str(event_row["event_hash"]):
+            raise LedgerIntegrityError("replay state checkpoint event envelope hash mismatch")
+        if (
+            str(event_row["event_id"]),
+            str(event_row["event_hash"]),
+            int(event_row["world_revision"]),
+            int(event_row["deliberation_revision"]),
+        ) != (
+            ckpt_event_id,
+            ckpt_event_hash,
+            ckpt_world_rev,
+            ckpt_delib_rev,
+        ):
+            raise LedgerIntegrityError("replay state checkpoint does not match event history")
+        if ckpt_epoch_mode != epoch_binding_mode:
+            return None
+        try:
+            state_json = zlib.decompress(blob_bytes).decode("utf-8")
+            state = self._decode_state(state_json)
+            raw_trigger_sources = json.loads(trigger_sources_json)
+            raw_settlement_sources = json.loads(settlement_sources_json)
+            if not isinstance(raw_trigger_sources, dict) or not isinstance(
+                raw_settlement_sources, dict
+            ):
+                raise ValueError("checkpoint legacy source maps must be objects")
+            trigger_sources = {str(k): str(v) for k, v in raw_trigger_sources.items()}
+            settlement_sources = {
+                str(k): str(v) for k, v in raw_settlement_sources.items()
+            }
+        except LedgerIntegrityError:
+            raise
+        except Exception as exc:
+            raise LedgerIntegrityError("replay state checkpoint payload is invalid") from exc
+        cursor = ProjectionCursor(
+            world_revision=ckpt_world_rev,
+            deliberation_revision=ckpt_delib_rev,
+            ledger_sequence=ckpt_seq,
+        )
+        return cursor, state, trigger_sources, settlement_sources
+
     @replay_lookup_indexes()
     def _replay_locked(
         self,
@@ -6698,19 +7260,58 @@ class SQLiteWorldLedger:
                 and value.cursor.ledger_sequence <= target_cursor.ledger_sequence
             )
             prefix = max(candidates, key=lambda value: value.cursor.ledger_sequence, default=None)
-        epoch_binding_mode = self._epoch_binding_replay_mode() if prefix is None else "genesis"
+        current_epoch_binding_mode = self._epoch_binding_replay_mode()
+        checkpoint: (
+            tuple[ProjectionCursor, ReducerState, dict[str, str], dict[str, str]] | None
+        ) = None
+        existing_checkpoint_sequences: set[int] = set()
+        if (
+            target_cursor is None
+            or target_cursor.ledger_sequence >= _REPLAY_CHECKPOINT_INTERVAL
+        ):
+            existing_checkpoint_sequences = self._existing_replay_checkpoint_sequences_locked(
+                target_schema_version=target_schema_version,
+                reducer_bundle_version=reducer_bundle_version,
+            )
+            checkpoint = self._load_verified_replay_checkpoint_locked(
+                target_schema_version=target_schema_version,
+                reducer_bundle_version=reducer_bundle_version,
+                max_ledger_sequence=(
+                    None if target_cursor is None else target_cursor.ledger_sequence
+                ),
+                epoch_binding_mode=current_epoch_binding_mode,
+            )
+        use_checkpoint = checkpoint is not None and (
+            prefix is None or checkpoint[0].ledger_sequence > prefix.cursor.ledger_sequence
+        )
+        epoch_binding_mode = (
+            current_epoch_binding_mode
+            if (use_checkpoint or prefix is None)
+            else "genesis"
+        )
         # Only a necessary genesis replay creates a floor. Keep it locally until
         # that entire requested prefix and projection have passed every old check.
-        floor_sequence = (target_cursor.ledger_sequence - _HISTORICAL_REPLAY_FLOOR_GAP
-                          if target_cursor is not None and prefix is None else 0)
+        floor_sequence = (
+            target_cursor.ledger_sequence - _HISTORICAL_REPLAY_FLOOR_GAP
+            if target_cursor is not None and prefix is None and not use_checkpoint
+            else 0
+        )
         earlier_floor = None
-        if prefix is None:
+        if use_checkpoint:
+            assert checkpoint is not None
+            ckpt_cursor, state, legacy_trigger_sources, legacy_settlement_sources = (
+                checkpoint
+            )
+            world_revision = ckpt_cursor.world_revision
+            deliberation_revision = ckpt_cursor.deliberation_revision
+            ledger_sequence = ckpt_cursor.ledger_sequence
+        elif prefix is None:
             state = ReducerState()
             world_revision = 0
             deliberation_revision = 0
             ledger_sequence = 0
-            legacy_trigger_sources: dict[str, str] = {}
-            legacy_settlement_sources: dict[str, str] = {}
+            legacy_trigger_sources = {}
+            legacy_settlement_sources = {}
         else:
             self._historical_prefix_hits += 1
             state = prefix.state
@@ -6719,6 +7320,7 @@ class SQLiteWorldLedger:
             ledger_sequence = prefix.cursor.ledger_sequence
             legacy_trigger_sources = dict(prefix.legacy_trigger_sources)
             legacy_settlement_sources = dict(prefix.legacy_settlement_sources)
+        pending_checkpoints: list[tuple[object, ...]] = []
         legacy_plan_event_ids = {
             str(row["event_id"])
             for row in self._connection.execute(
@@ -6833,6 +7435,27 @@ class SQLiteWorldLedger:
                 )
             except Exception as exc:
                 raise LedgerIntegrityError("persisted event cannot be reduced") from exc
+            if (
+                ledger_sequence >= _REPLAY_CHECKPOINT_INTERVAL
+                and ledger_sequence % _REPLAY_CHECKPOINT_INTERVAL == 0
+                and ledger_sequence not in existing_checkpoint_sequences
+            ):
+                existing_checkpoint_sequences.add(ledger_sequence)
+                pending_checkpoints.append(
+                    self._build_replay_checkpoint_record(
+                        target_schema_version=target_schema_version,
+                        reducer_bundle_version=reducer_bundle_version,
+                        ledger_sequence=ledger_sequence,
+                        world_revision=world_revision,
+                        deliberation_revision=deliberation_revision,
+                        event_id=str(row["event_id"]),
+                        event_hash=str(row["event_hash"]),
+                        epoch_binding_mode=epoch_binding_mode,
+                        legacy_trigger_sources=legacy_trigger_sources,
+                        legacy_settlement_sources=legacy_settlement_sources,
+                        state_json_bytes=self._encode_state(state).encode("utf-8"),
+                    )
+                )
             if floor_sequence > 0 and ledger_sequence == floor_sequence:
                 earlier_floor = _HistoricalReplayPrefix(
                     cursor=ProjectionCursor(world_revision=world_revision,
@@ -6853,6 +7476,11 @@ class SQLiteWorldLedger:
             world_id=self._world_id, world_revision=world_revision,
             deliberation_revision=deliberation_revision, ledger_sequence=ledger_sequence,
             state=state, reducer_bundle_version=reducer_bundle_version)
+        if pending_checkpoints:
+            if getattr(self, "_is_historical_snapshot_view", False):
+                self._pending_replay_checkpoints.extend(pending_checkpoints)
+            else:
+                self._persist_replay_checkpoints_best_effort_locked(pending_checkpoints)
         if target_cursor is not None:
             if earlier_floor is not None:
                 floor = earlier_floor.cursor

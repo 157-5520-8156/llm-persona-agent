@@ -49,7 +49,7 @@ class _PlanWorldAuthor:
         del temperature
         self.calls += 1
         joined = "\n".join(message.get("content", "") for message in messages)
-        matches = re.findall(r'"query_ref"\s*:\s*"([^"]+)"', joined)
+        matches = re.findall(r'"(?:query_ref|trigger_ref)"\s*:\s*"([^"]+)"', joined)
         wake_ref = next(
             (item for item in reversed(matches) if item.startswith("event:trigger:clock:")),
             None,

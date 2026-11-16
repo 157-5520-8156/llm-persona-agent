@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 from typing import Literal
 
-from pydantic import AliasChoices, Field, model_validator
+from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -48,6 +48,14 @@ class Settings(BaseSettings):
     deepseek_debug_api_key: str | None = Field(default=None, alias="DEEPSEEK_DEBUG_API_KEY")
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_model: str = "deepseek-v4-flash"
+    world_v2_character_provider: Literal["deepseek", "qwen"] = Field(
+        default="deepseek",
+        alias="WORLD_V2_CHARACTER_PROVIDER",
+    )
+    world_v2_character_model: str = Field(
+        default="qwen3.6-plus-2026-04-02",
+        alias="WORLD_V2_CHARACTER_MODEL",
+    )
     world_v2_character_temperature: float = Field(
         default=1.3,
         ge=0.0,
@@ -514,6 +522,11 @@ class Settings(BaseSettings):
         alias="WORLD_V2_RECALL_PARENT_CONTEXT",
         description="Complete selected verified prehistory windows within existing reading and receipt budgets.",
     )
+    world_v2_recall_situational_resonance: bool = Field(
+        default=True,
+        alias="WORLD_V2_RECALL_SITUATIONAL_RESONANCE",
+        description="Enrich RecallDocument.retrieval_text with source-bound situational/emotional cues and 20-line dialogue episodes.",
+    )
     world_v2_recall_embedding_base_url: str | None = Field(
         default=None,
         alias="WORLD_V2_RECALL_EMBEDDING_BASE_URL",
@@ -589,7 +602,7 @@ class Settings(BaseSettings):
         default=True, alias="HERMES_PRIVATE_PROMPT_ENABLED"
     )
     hermes_private_prompt_model: str = Field(
-        default="nousresearch/hermes-4-70b", alias="HERMES_PRIVATE_PROMPT_MODEL"
+        default="nousresearch/hermes-4-405b", alias="HERMES_PRIVATE_PROMPT_MODEL"
     )
     world_v2_source_review_redundancy_enabled: bool = Field(
         default=False,
@@ -1032,6 +1045,61 @@ class Settings(BaseSettings):
             "world_v2_bilibili_vision_enabled",
         ),
     )
+    world_v2_bilibili_vision_max_per_poll: int = Field(
+        default=2,
+        ge=0,
+        le=12,
+        validation_alias=AliasChoices(
+            "WORLD_V2_BILIBILI_VISION_MAX_PER_POLL",
+            "world_v2_bilibili_vision_max_per_poll",
+        ),
+    )
+    world_v2_bilibili_vision_daily_limit: int = Field(
+        default=20,
+        ge=0,
+        le=500,
+        validation_alias=AliasChoices(
+            "WORLD_V2_BILIBILI_VISION_DAILY_LIMIT",
+            "world_v2_bilibili_vision_daily_limit",
+        ),
+    )
+    world_v2_bilibili_cache_db_path: str = Field(
+        default="data/attachments/bilibili-vision-cache.sqlite",
+        validation_alias=AliasChoices(
+            "WORLD_V2_BILIBILI_CACHE_DB_PATH",
+            "world_v2_bilibili_cache_db_path",
+        ),
+    )
+    world_v2_qwen_presence_penalty: float | None = Field(
+        default=0.3,
+        ge=-2.0,
+        le=2.0,
+        validation_alias=AliasChoices(
+            "WORLD_V2_QWEN_PRESENCE_PENALTY",
+            "world_v2_qwen_presence_penalty",
+        ),
+    )
+    world_v2_reply_splitter_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices(
+            "WORLD_V2_REPLY_SPLITTER_ENABLED",
+            "world_v2_reply_splitter_enabled",
+        ),
+    )
+    world_v2_decoupled_replyer_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices(
+            "WORLD_V2_DECOUPLED_REPLYER_ENABLED",
+            "world_v2_decoupled_replyer_enabled",
+        ),
+    )
+
+    @field_validator("world_v2_qwen_presence_penalty", mode="before")
+    @classmethod
+    def _empty_presence_penalty_is_none(cls, value: object) -> object:
+        if isinstance(value, str) and value.strip().lower() in {"", "none", "null", "off"}:
+            return None
+        return value
 
 
 @lru_cache

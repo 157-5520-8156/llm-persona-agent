@@ -222,7 +222,7 @@ class OneBotReplyTarget:
                     if status != "failed" and (retcode is None or int(str(retcode)) == 0):
                         return voice_resp
             except Exception:
-                pass
+                logger.warning("voice_note_tts_or_send_failed", exc_info=True)
             content = clean_spoken_text_for_tts(voice_cleaned) or voice_cleaned
         bvid, cleaned_text = _extract_bilibili_bvid_and_clean_text(content)
         if bvid is not None:
@@ -302,6 +302,45 @@ class OneBotReplyTarget:
             raise ValueError("OneBot get_msg requires a message id")
         endpoint = f"{self.api_url.rstrip('/')}/get_msg"
         return await _post(endpoint, {"message_id": message_id}, self.access_token)
+
+    async def delete_msg(self, message_id: str) -> dict[str, Any]:
+        """Recall one own recently-sent message via OneBot v11 ``delete_msg``."""
+
+        clean_id = str(message_id or "").strip()
+        if not clean_id:
+            raise ValueError("OneBot delete_msg requires a message id")
+        endpoint = f"{self.api_url.rstrip('/')}/delete_msg"
+        wire_id: int | str = int(clean_id) if clean_id.lstrip("-").isdigit() else clean_id
+        return await _post(endpoint, {"message_id": wire_id}, self.access_token)
+
+    async def send_poke(self) -> dict[str, Any]:
+        """Send a private C2C poke ('戳一戳') via OneBot v11 / NapCat."""
+
+        if self.group_id is not None or self.user_id is None:
+            raise ValueError("OneBot send_poke is configured only for private C2C recipients")
+        base = self.api_url.rstrip("/")
+        payload = {"user_id": self.user_id}
+        first_http_err: httpx.HTTPStatusError | None = None
+        for idx, endpoint in enumerate((f"{base}/friend_poke", f"{base}/send_poke")):
+            try:
+                resp = await _post(endpoint, payload, self.access_token)
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code in {404, 405, 501} and idx == 0:
+                    first_http_err = exc
+                    continue
+                raise
+            status = str(resp.get("status") or "").strip().lower()
+            retcode = resp.get("retcode")
+            if idx == 0 and (status == "failed" or (retcode is not None and retcode != 0)):
+                try:
+                    return await _post(f"{base}/send_poke", payload, self.access_token)
+                except httpx.HTTPStatusError as exc:
+                    if exc.response.status_code in {404, 405, 501}:
+                        return resp
+                    raise
+            return resp
+        assert first_http_err is not None
+        raise first_http_err
 
     async def set_input_status(self, *, event_type: int) -> dict[str, Any]:
         """Set NapCat's private-chat input state for this target.
@@ -412,6 +451,65 @@ async def get_onebot_record(
     )
     data = response.get("data")
     return data if isinstance(data, dict) else {}
+
+
+async def get_onebot_forward_msg(
+    api_url: str,
+    *,
+    message_id: str,
+    access_token: str | None = None,
+) -> dict[str, Any]:
+    """Resolve one forwarded message bundle through OneBot ``get_forward_msg``."""
+
+    clean_id = str(message_id or "").strip()
+    if not clean_id:
+        raise ValueError("OneBot get_forward_msg requires the forward message id")
+    endpoint = f"{api_url.rstrip('/')}/get_forward_msg"
+    for payload in ({"id": clean_id}, {"message_id": clean_id}):
+        try:
+            response = await _post(endpoint, payload, access_token)
+        except Exception:
+            if payload == {"message_id": clean_id}:
+                raise
+            continue
+        data = response.get("data")
+        if isinstance(data, dict) and data:
+            return data
+        if isinstance(data, list) and data:
+            return {"messages": data}
+    return {}
+
+
+async def get_onebot_file(
+    api_url: str,
+    *,
+    file_id: str = "",
+    file: str = "",
+    access_token: str | None = None,
+) -> dict[str, Any]:
+    """Resolve one received QQ file or video segment through OneBot ``get_file``."""
+
+    clean_file_id = str(file_id or "").strip()
+    clean_file = str(file or "").strip()
+    if not clean_file_id and not clean_file:
+        raise ValueError("OneBot get_file requires file_id or file")
+    endpoint = f"{api_url.rstrip('/')}/get_file"
+    attempts: list[dict[str, Any]] = []
+    if clean_file_id:
+        attempts.append({"file_id": clean_file_id})
+    if clean_file:
+        attempts.append({"file": clean_file})
+    for idx, payload in enumerate(attempts):
+        try:
+            response = await _post(endpoint, payload, access_token)
+        except Exception:
+            if idx == len(attempts) - 1:
+                raise
+            continue
+        data = response.get("data")
+        if isinstance(data, dict) and data:
+            return data
+    return {}
 
 
 async def send_onebot_emoji_like(

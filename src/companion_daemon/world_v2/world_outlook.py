@@ -90,7 +90,7 @@ class OutlookExecution(FrozenModel):
         "environment", "planning", "npc_statement", "npc_activity", "npc_cancel_activity", "npc_status"
     ]
     prepare_details: bool = Field(default=False, exclude_if=lambda value: not value)
-    text: str = Field(min_length=1, max_length=2400)
+    text: str | None = Field(default=None, min_length=1, max_length=2400)
     planning: WorldPlanningDraft | None = Field(default=None, exclude_if=lambda value: value is None)
     privacy_class: PrivacyClass = "private"
     duration_minutes: int = Field(default=30, ge=1, le=720)
@@ -116,6 +116,14 @@ class OutlookExecution(FrozenModel):
             raise ValueError("only an observable event can request prepared details")
         if (self.kind == "planning") != (self.planning is not None):
             raise ValueError("planning execution requires its complete external arrangement")
+        if self.kind == "planning":
+            if self.text is None:
+                derived = self.planning.public_text().strip()[:2400]
+                if not derived:
+                    raise ValueError("planning execution text cannot be empty")
+                object.__setattr__(self, "text", derived)
+        elif self.text is None:
+            raise ValueError("execution text is required")
         if (self.kind == "npc_activity") != (self.activity_kind is not None):
             raise ValueError("only NPC activities require an activity kind")
         if self.kind != "npc_activity" and (self.location_ref or self.participant_npc_refs):

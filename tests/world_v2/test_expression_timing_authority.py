@@ -37,8 +37,20 @@ def _materialize(value):
     )
 
 
-@pytest.mark.parametrize("wait,expiry", [(259_200, 345_600), (60, 60), (60, 200_000)])
-@pytest.mark.parametrize("field", ["later", "response_expectation", "revisit"])
+@pytest.mark.parametrize(
+    "field,wait,expiry",
+    [
+        ("later", 259_200, 345_600),
+        ("later", 60, 60),
+        ("later", 60, 200_000),
+        ("response_expectation", 259_200, 345_600),
+        ("response_expectation", 60, 60),
+        ("response_expectation", 60, 200_000),
+        ("revisit", 604_801, 691_202),
+        ("revisit", 60, 60),
+        ("revisit", 60, 691_201),
+    ],
+)
 def test_invalid_authored_window_is_rejected_without_changing_raw(field, wait, expiry):
     if field == "later":
         value = _expression(timing_choice="later", delay_seconds=wait,

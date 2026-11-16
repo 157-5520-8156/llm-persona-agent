@@ -737,7 +737,16 @@ def validate_experience_transition_draft(
                 capability.current_source_ref,
                 thread.authority_source_ref,
             }:
-                raise ValueError("commitment open lacks an offered Thread contract")
+                offered = ", ".join(
+                    f"{item.thread_id} (source_refs=[current, {item.authority_source_ref}])"
+                    for item in capability.commitment_open_threads
+                )
+                detail = (
+                    f"commitment open lacks an offered Thread contract; offered commitment_open_threads: {offered}"
+                    if offered
+                    else "commitment open lacks an offered Thread contract; commitment_open_threads is empty in this turn (cannot open a commitment)"
+                )
+                raise ValueError(detail)
             return
         head = next(
             (item for item in capability.commitment_heads if item.target_id == draft.target_id),

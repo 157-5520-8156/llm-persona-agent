@@ -158,7 +158,7 @@ _EPISODE_REF_PREFIX = "dialogue-episode:"
 _EPISODE_SESSION_GAP = timedelta(minutes=45)
 _EPISODE_MAX_LINES = 8
 _EPISODE_MAX_BINDINGS = 16
-_EPISODE_LINE_CHARACTERS = 160
+_EPISODE_LINE_CHARACTERS = 260
 _RECALL_EXCERPT_CHARACTERS = 1024
 _EPISODE_PRIVACY_RANK = {"public": 0, "shareable": 1, "personal": 2, "private": 3, "withhold": 4}
 
@@ -208,12 +208,24 @@ class RecallCorpusCompiler:
 
     VERSION = "world-v2-recall-corpus.14"
 
-    def __init__(self, *, prehistory_parent_context: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        prehistory_parent_context: bool = False,
+        situational_resonance: bool = False,
+    ) -> None:
         if type(prehistory_parent_context) is not bool:
             raise ValueError("prehistory parent context flag must be boolean")
+        if type(situational_resonance) is not bool:
+            raise ValueError("situational resonance flag must be boolean")
         self._prehistory_parent_context = prehistory_parent_context
+        self._situational_resonance = situational_resonance
         self._materials = RecallMaterialPool()
-        if prehistory_parent_context:
+        if situational_resonance and prehistory_parent_context:
+            self.VERSION = "world-v2-recall-corpus.15-situational-resonance-parent-context"
+        elif situational_resonance:
+            self.VERSION = "world-v2-recall-corpus.15-situational-resonance"
+        elif prehistory_parent_context:
             self.VERSION = "world-v2-recall-corpus.14-parent-context"
 
     def compile(
@@ -478,6 +490,14 @@ class RecallCorpusCompiler:
                     if not text:
                         continue
                     window_ref = f"{excerpt.source_id}:window:{start}" if windowed and start is not None else excerpt.source_id
+                    pre_meta_parts: list[str] = []
+                    if historical.entities:
+                        pre_meta_parts.extend(entity.label for entity in historical.entities)
+                    if self._situational_resonance:
+                        if candidate.cue_kind:
+                            pre_meta_parts.append(f"cue:{candidate.cue_kind}")
+                        if candidate.retention_rationales:
+                            pre_meta_parts.extend(candidate.retention_rationales)
                     document = self._document(
                         memory_kind="episodic", source_item_ref=window_ref,
                         source_slice="active_memory_candidates", bindings=bindings,
@@ -485,9 +505,11 @@ class RecallCorpusCompiler:
                         # Full prehistory bytes stay in this local, source-bound
                         # index compiler. Each document carries only one exact
                         # bounded window and already-retained identity labels.
-                        retrieval_text=(text + "\n" + "\n".join(
-                            entity.label for entity in historical.entities
-                        )) if historical.entities else None,
+                        retrieval_text=(
+                            text + "\n" + "\n".join(pre_meta_parts)
+                            if pre_meta_parts
+                            else None
+                        ),
                         actor_ref=actor_ref, subject_refs=(actor_ref,),
                         link_refs=(candidate.candidate_id,), occurred_from=historical.occurred_from,
                         occurred_to=historical.occurred_until, status="active",
@@ -538,9 +560,27 @@ class RecallCorpusCompiler:
                         *candidate.retention_rationales,
                     }
                 )
+        experience_cues_by_id: dict[str, tuple[str, ...]] = {}
+        for candidate in sources.active_memory_candidates:
+            for excerpt in candidate.source_excerpts:
+                if excerpt.source_kind == "experience" and excerpt.source_id in experiences_by_id:
+                    cues = [candidate.cue_kind, *candidate.retention_rationales]
+                    experience_cues_by_id[excerpt.source_id] = tuple(dict.fromkeys(
+                        [*experience_cues_by_id.get(excerpt.source_id, ()), *(c for c in cues if c)]
+                    ))
+        response_by_content_ref: dict[str, str] = {}
         for item in sources.recent_experiences:
             if actor_ref not in item.values.participant_refs:
                 continue
+            if (
+                self._situational_resonance
+                and item.content.character_response is not None
+                and item.content.character_response.response_text
+                and item.content.privacy_class != "withhold"
+            ):
+                response_by_content_ref[item.content.content_ref] = (
+                    item.content.character_response.response_text[:320]
+                )
             bindings = _canonical_bindings(
                 (
                     self._prefer_exact_binding(
@@ -568,10 +608,26 @@ class RecallCorpusCompiler:
             if item.content.character_response is not None:
                 reading = item.content.character_response
                 if reading.response_text:
+                    exp_retrieval: str | None = None
+                    if self._situational_resonance:
+                        wc = item.content.world_consequence
+                        scene_bits: list[str] = [reading.response_text]
+                        if wc is not None:
+                            if wc.environment and wc.environment.text:
+                                scene_bits.append(wc.environment.text[:320])
+                            if wc.authorized_attempt_result and wc.authorized_attempt_result.text:
+                                scene_bits.append(wc.authorized_attempt_result.text[:320])
+                        cues = experience_cues_by_id.get(item.experience_id, ())
+                        if cues:
+                            scene_bits.append(" ".join(cues))
+                        if len(scene_bits) > 1:
+                            exp_retrieval = "\n".join(scene_bits)
                     documents.append(self._document(
                         memory_kind="reflective", source_item_ref=item.experience_id,
                         source_slice="private_impressions", bindings=bindings,
-                        text=reading.response_text, actor_ref=actor_ref,
+                        text=reading.response_text,
+                        retrieval_text=exp_retrieval,
+                        actor_ref=actor_ref,
                         subject_refs=_subjects(actor_ref),
                         link_refs=tuple(sorted(experience_memory_links.get(item.experience_id, ()))),
                         occurred_from=item.values.occurred_from,
@@ -583,6 +639,7 @@ class RecallCorpusCompiler:
                     ))
                 continue
             assert item.content.text is not None
+            cues = experience_cues_by_id.get(item.experience_id, ())
             documents.append(
                 self._document(
                     memory_kind="episodic",
@@ -590,6 +647,11 @@ class RecallCorpusCompiler:
                     source_slice="recent_experiences",
                     bindings=bindings,
                     text=item.content.text,
+                    retrieval_text=(
+                        f"{item.content.text}\n{' '.join(cues)}"
+                        if self._situational_resonance and cues
+                        else None
+                    ),
                     actor_ref=actor_ref,
                     subject_refs=_subjects(*item.values.participant_refs),
                     link_refs=tuple(
@@ -621,6 +683,16 @@ class RecallCorpusCompiler:
                     ),
                 )
             )
+            paired_feeling = (
+                (
+                    item.content.character_response.response_text[:320]
+                    if item.content.character_response is not None
+                    and item.content.character_response.response_text
+                    else response_by_content_ref.get(item.content.content_ref)
+                )
+                if self._situational_resonance
+                else None
+            )
             if item.content.world_consequence is not None:
                 from .life_recall_windows import life_recall_windows
                 attempt = item.content.world_consequence.authorized_attempt_result
@@ -631,10 +703,15 @@ class RecallCorpusCompiler:
                 for field, start, text, carrier, retrieval_text in life_recall_windows(
                     item,
                 ):
+                    enriched_retrieval = (
+                        f"{retrieval_text}\n当时感受：{paired_feeling}"
+                        if paired_feeling and retrieval_text
+                        else retrieval_text
+                    )
                     documents.append(self._document(
                         memory_kind="episodic", source_item_ref=item.occurrence_id + ":" + field,
                         source_slice="world_life", bindings=bindings, text=text,
-                        retrieval_text=retrieval_text,
+                        retrieval_text=enriched_retrieval,
                         actor_ref=actor_ref, subject_refs=_subjects(*item.participant_refs),
                         link_refs=links, occurred_from=item.settled_at,
                         privacy_class=item.privacy_class, settled_life=carrier,
@@ -649,6 +726,11 @@ class RecallCorpusCompiler:
                     source_slice="world_life",
                     bindings=bindings,
                     text=item.content.text,
+                    retrieval_text=(
+                        f"{item.content.text}\n当时感受：{paired_feeling}"
+                        if paired_feeling
+                        else None
+                    ),
                     actor_ref=actor_ref,
                     subject_refs=_subjects(*item.participant_refs),
                     link_refs=(item.location_ref, item.result_id),
@@ -866,6 +948,15 @@ class RecallCorpusCompiler:
                     ),
                 )
             )
+            affect_meanings = (
+                [
+                    meanings[link][1].meaning
+                    for link in appraisal_links
+                    if link in meanings and meanings[link][1].meaning
+                ]
+                if self._situational_resonance
+                else []
+            )
             documents.append(
                 self._document(
                     memory_kind="reflective",
@@ -873,6 +964,12 @@ class RecallCorpusCompiler:
                     source_slice="recalled_emotional_associations",
                     bindings=bindings,
                     text="Emotional episode at opening — " + dimensions,
+                    retrieval_text=(
+                        f"Emotional episode at opening — {dimensions}\n"
+                        + " | ".join(affect_meanings)
+                        if affect_meanings
+                        else None
+                    ),
                     actor_ref=actor_ref,
                     subject_refs=_subjects(actor_ref, *item.subject_refs),
                     link_refs=(
@@ -1083,6 +1180,9 @@ class RecallCorpusCompiler:
         """
 
         ordered = sorted(lines, key=lambda row: (row[0].occurred_at, row[0].sequence, row[0].dialogue_id))
+        episode_max_lines = 24 if self._situational_resonance else _EPISODE_MAX_LINES
+        episode_max_bindings = 32 if self._situational_resonance else _EPISODE_MAX_BINDINGS
+        episode_max_chars = 2400 if self._situational_resonance else _RECALL_EXCERPT_CHARACTERS
         windows: list[tuple[str, list[tuple[RecentDialogueItem, str, tuple[RecallSourceBinding, ...]]]]] = []
         first_new_id = ""
         last_counterpart = None
@@ -1098,9 +1198,9 @@ class RecallCorpusCompiler:
             )
             if current and (
                 gap >= _EPISODE_SESSION_GAP
-                or len(current) >= _EPISODE_MAX_LINES
-                or len(bound | identities) > _EPISODE_MAX_BINDINGS
-                or characters + 1 + len(_episode_line(item)) > _RECALL_EXCERPT_CHARACTERS
+                or len(current) >= episode_max_lines
+                or len(bound | identities) > episode_max_bindings
+                or characters + 1 + len(_episode_line(item)) > episode_max_chars
             ):
                 windows.append((first_new_id, current))
                 if gap >= _EPISODE_SESSION_GAP:
@@ -1146,6 +1246,7 @@ class RecallCorpusCompiler:
                     source_slice="recent_dialogue",
                     bindings=tuple(binding for _i, _r, row_bindings in window for binding in row_bindings),
                     text=body,
+                    max_text_characters=episode_max_chars,
                     actor_ref=actor_ref,
                     # She was party to every exchange she remembers.
                     subject_refs=_subjects(actor_ref, *(speaker_ref for _i, speaker_ref, _b in window)),
@@ -1170,6 +1271,7 @@ class RecallCorpusCompiler:
         source_slice: str,
         bindings: tuple[RecallSourceBinding, ...],
         text: str,
+        max_text_characters: int = _RECALL_EXCERPT_CHARACTERS,
         retrieval_text: str | None = None,
         actor_ref: str,
         subject_refs: tuple[str, ...],
@@ -1201,7 +1303,7 @@ class RecallCorpusCompiler:
 
     @staticmethod
     def _build_document(
-        *, memory_kind, source_item_ref, source_slice, bindings, text, retrieval_text,
+        *, memory_kind, source_item_ref, source_slice, bindings, text, max_text_characters, retrieval_text,
         actor_ref, subject_refs, link_refs, occurred_from, occurred_to, valid_from,
         valid_to, status, privacy_class, authority, epistemic_scope, interpretation_scope,
         speaker_ref, prehistory, accepted_fact, settled_life, source_window_start, context_only,
@@ -1224,7 +1326,7 @@ class RecallCorpusCompiler:
             # Recall exposes a source-bound excerpt, not an unbounded payload
             # archive.  The immutable binding still points to the complete
             # authority while this prefix keeps the replay audit compact.
-            text=text[:_RECALL_EXCERPT_CHARACTERS],
+            text=text[:max_text_characters],
             # Parent records never enter search or embedding. Retaining a
             # second copy of their full text needlessly fills receipt budgets.
             retrieval_text=(retrieval_text[:4_096] if retrieval_text is not None and not context_only else None),

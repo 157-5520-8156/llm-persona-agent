@@ -41,6 +41,7 @@ _EXPRESSION_RECONSIDERATION_TOOL_NAME = "character_role_expression_reconsiderati
 _FACT_MEMORY_RETENTION_TOOL_NAME = "character_role_fact_memory_retention_v1"
 _EXPERIENCE_MEMORY_RETENTION_TOOL_NAME = "character_role_experience_memory_retention_v1"
 _MEMORY_WITHDRAWAL_REVIEW_TOOL_NAME = "character_role_memory_withdrawal_review_v1"
+_EXTERNAL_PERCEPTION_ATTENTION_TOOL_NAME = "character_role_external_perception_attention_v1"
 StructuredRoleToolSchemaDialect = Literal["standard", "standard-v8", "deepseek-strict", "deepseek-strict-v3", "deepseek-strict-v4", "deepseek-strict-v5", "deepseek-strict-v6", "deepseek-strict-v7", "deepseek-strict-compact"]
 
 
@@ -880,6 +881,7 @@ class StructuredRoleToolContracts:
         from .structured_role import (
             _ActivityLifecyclePayload,
             _ExpressionReconsiderationPayload,
+            _ExternalAttentionPayload,
             _MediaSelectionPayload,
             _MemoryRetentionPayload,
             _MemoryWithdrawalReviewPayload,
@@ -898,6 +900,7 @@ class StructuredRoleToolContracts:
         _compiled_provider_schema(AppraisalDraftWire)
         _compiled_provider_schema(_ActivityLifecyclePayload)
         _compiled_provider_schema(_ExpressionReconsiderationPayload)
+        _compiled_provider_schema(_ExternalAttentionPayload)
         _compiled_provider_schema(_MediaSelectionPayload)
         _compiled_provider_schema(_QQAttachmentPerceptionPayload)
         _compiled_provider_schema(_MemoryRetentionPayload)
@@ -1102,6 +1105,21 @@ class StructuredRoleToolContracts:
             raise ValueError("memory retention compiler received an unsupported purpose")
         return self._cached_memory_retention(
             purpose,
+            _canonical_json(capability_payload),
+            _canonical_json(source_refs),
+            recall_allowed,
+        )
+
+    def external_perception_attention(
+        self,
+        *,
+        capability_payload: Mapping[str, object],
+        source_refs: tuple[str, ...] = (),
+        recall_allowed: bool,
+    ) -> StructuredRoleToolContract:
+        """Compile the role's typed external-perception attention wire."""
+
+        return self._cached_external_perception_attention(
             _canonical_json(capability_payload),
             _canonical_json(source_refs),
             recall_allowed,
@@ -1509,6 +1527,23 @@ class StructuredRoleToolContracts:
             )
         }
         proposal_schema = _provider_schema(_WorldStimulusAppraisalResult)
+        # Keep frozen v1-v8 world_stimulus_appraisal schemas byte-identical while
+        # allowing Pydantic parsers to accept optional location_ref and physical cues.
+        def _strip_live_optional_stimulus_fields(node: object) -> None:
+            if isinstance(node, dict):
+                props = node.get("properties")
+                if isinstance(props, dict) and "execution_scope" in props and "intention" in props:
+                    props.pop("location_ref", None)
+                    req = node.get("required")
+                    if isinstance(req, list):
+                        node["required"] = [k for k in req if k != "location_ref"]
+                for item in node.values():
+                    _strip_live_optional_stimulus_fields(item)
+            elif isinstance(node, list):
+                for item in node:
+                    _strip_live_optional_stimulus_fields(item)
+
+        _strip_live_optional_stimulus_fields(proposal_schema)
         proposal_properties = _required_object_properties(proposal_schema)
         plan_management = capability_payload.get('world_plan_management')
         if plan_management is None:
@@ -1578,7 +1613,16 @@ class StructuredRoleToolContracts:
             )
             response_schema["minItems"] = len(refs)
             response_schema["maxItems"] = len(refs)
-            _required_object_properties(response_schema["items"])["source_event_ref"] = {
+            response_item_props = _required_object_properties(response_schema["items"])
+            response_item_props.pop("appearance_attributes", None)
+            response_item_props.pop("visible_physical_cues", None)
+            if isinstance(response_schema["items"].get("required"), list):
+                response_schema["items"]["required"] = [
+                    key
+                    for key in response_schema["items"]["required"]
+                    if key not in {"appearance_attributes", "visible_physical_cues"}
+                ]
+            response_item_props["source_event_ref"] = {
                 "type": "string", "enum": refs,
             }
             proposal_properties["life_responses"] = response_schema
@@ -2480,6 +2524,124 @@ class StructuredRoleToolContracts:
                 "availability window, and offered "
                 "participants, or choose no_op. The function constrains transport and "
                 "capability shape only; it does not choose for the character."
+            ),
+        )
+
+    @staticmethod
+    @lru_cache(maxsize=32)
+    def _cached_external_perception_attention(
+        capability_payload_json: str,
+        source_refs_json: str,
+        recall_allowed: bool,
+    ) -> StructuredRoleToolContract:
+        from .structured_role import _ExternalAttentionPayload
+
+        capability_payload = json.loads(capability_payload_json)
+        if not isinstance(capability_payload, dict):
+            raise ValueError("external perception attention capability must be one object")
+        deployment_mode = capability_payload.get("deployment_mode")
+        if deployment_mode not in {"shadow", "live"}:
+            raise ValueError("external perception attention deployment mode is invalid")
+        raw_candidates = capability_payload.get("candidates")
+        if not isinstance(raw_candidates, list):
+            raise ValueError("external perception attention candidates are malformed")
+        candidate_tokens: list[str] = []
+        revision_tokens: list[str] = []
+        channel_tokens: list[str] = []
+        for raw_candidate in raw_candidates:
+            if not isinstance(raw_candidate, dict):
+                raise ValueError("external perception attention candidate entry is malformed")
+            candidate_ref = raw_candidate.get("candidate_ref")
+            candidate_token = raw_candidate.get("candidate_token")
+            if (
+                not isinstance(candidate_ref, str)
+                or not candidate_ref
+                or candidate_token != candidate_ref
+            ):
+                raise ValueError("external perception attention candidate token is malformed")
+            if candidate_ref not in candidate_tokens:
+                candidate_tokens.append(candidate_ref)
+            raw_revisions = raw_candidate.get("exact_signal_revisions")
+            if isinstance(raw_revisions, list):
+                for revision in raw_revisions:
+                    if isinstance(revision, str) and revision and revision not in revision_tokens:
+                        revision_tokens.append(revision)
+            raw_channels = raw_candidate.get("accessible_channels")
+            if isinstance(raw_channels, list):
+                for channel in raw_channels:
+                    channel_ref = channel.get("channel_ref") if isinstance(channel, dict) else None
+                    if (
+                        isinstance(channel_ref, str)
+                        and channel_ref
+                        and channel_ref not in channel_tokens
+                    ):
+                        channel_tokens.append(channel_ref)
+        source_refs = json.loads(source_refs_json)
+        if not isinstance(source_refs, list) or any(
+            not isinstance(item, str) or not item for item in source_refs
+        ):
+            raise ValueError("external perception attention source refs are malformed")
+
+        payload_schema = _provider_schema(_ExternalAttentionPayload)
+        properties = _required_object_properties(payload_schema)
+        selections_schema = properties.get("selections")
+        if not isinstance(selections_schema, dict) or not isinstance(
+            selections_schema.get("items"), dict
+        ):
+            raise ValueError("external perception attention selections schema is incomplete")
+        selections_schema["maxItems"] = (
+            0 if not candidate_tokens else (12 if deployment_mode == "live" else 16)
+        )
+        item_schema = selections_schema["items"]
+        item_props = _required_object_properties(item_schema)
+        if candidate_tokens and isinstance(item_props.get("candidate_ref"), dict):
+            item_props["candidate_ref"] = {
+                **deepcopy(item_props["candidate_ref"]),
+                "enum": candidate_tokens,
+            }
+        rev_schema = item_props.get("exact_signal_revision_refs")
+        if (
+            revision_tokens
+            and isinstance(rev_schema, dict)
+            and isinstance(rev_schema.get("items"), dict)
+        ):
+            rev_schema["items"] = {
+                **deepcopy(rev_schema["items"]),
+                "enum": revision_tokens,
+            }
+        if channel_tokens and isinstance(item_props.get("selected_channel_ref"), dict):
+            item_props["selected_channel_ref"] = {
+                **deepcopy(item_props["selected_channel_ref"]),
+                "enum": channel_tokens,
+            }
+        if deployment_mode == "live":
+            item_props["privacy_class"] = {
+                "type": "string",
+                "enum": ["public", "shareable", "personal", "private", "withhold"],
+            }
+            required_item_fields = list(item_schema.get("required") or [])
+            if "privacy_class" not in required_item_fields:
+                required_item_fields.append("privacy_class")
+            item_schema["required"] = required_item_fields
+        else:
+            item_props["privacy_class"] = {"type": "null"}
+
+        return _compile_generic_decision_contract(
+            purpose="external_perception_attention",
+            tool_name=_EXTERNAL_PERCEPTION_ATTENTION_TOOL_NAME,
+            payload_schema=payload_schema,
+            capability_identity={
+                "capability_payload": capability_payload,
+                "source_refs": list(source_refs),
+            },
+            source_refs=(),
+            recall_allowed=recall_allowed,
+            description=(
+                "Return zero or more source-closed external perception selections "
+                "using exact offered candidate_token, exact_signal_revision_refs, "
+                "and accessible channel_ref values. Put only selections inside "
+                "decision.payload; the schema constrains field names and candidate "
+                "tokens only and never chooses what the character notices."
             ),
         )
 

@@ -378,6 +378,44 @@ class SQLiteImmutableLifeContentStore:
             text=row[2],
         )
 
+    def read_exact_many(
+        self, *, content_refs: tuple[str, ...] | list[str] | set[str] | frozenset[str]
+    ) -> dict[str, StoredLifeContent]:
+        """Batch-fetch immutable content records using the active read snapshot when open."""
+
+        unique_refs = tuple(dict.fromkeys(content_refs))
+        if not unique_refs:
+            return {}
+        snapshot = current_content_snapshot(self)
+        if snapshot is not None:
+            result: dict[str, StoredLifeContent] = {}
+            for ref in unique_refs:
+                item = snapshot.read_exact(content_ref=ref)
+                if item is not None:
+                    result[ref] = item
+            return result
+        result = {}
+        with self._lock:
+            for offset in range(0, len(unique_refs), 450):
+                chunk = unique_refs[offset : offset + 450]
+                placeholders = ",".join("?" for _ in chunk)
+                for row in self._connection.execute(
+                    f"""
+                    SELECT content_ref, content_kind, content_payload_hash, text
+                    FROM world_v2_life_content
+                    WHERE world_id = ? AND content_ref IN ({placeholders})
+                    """,
+                    (self._world_id, *chunk),
+                ):
+                    ref = str(row[0])
+                    result[ref] = StoredLifeContent(
+                        content_ref=ref,
+                        content_kind=row[1],
+                        content_payload_hash=row[2],
+                        text=row[3],
+                    )
+        return result
+
 
 __all__ = [
     "ImmutableLifeContentStore",

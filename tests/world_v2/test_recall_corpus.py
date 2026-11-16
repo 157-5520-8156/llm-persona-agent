@@ -659,7 +659,7 @@ def test_installed_fact_adds_search_metadata_without_changing_source_text() -> N
 
     assert document.text == "我是软件工程师。"
     assert document.retrieval_text is not None
-    assert "用户工作、职业、做什么" in document.retrieval_text
+    assert "the subject's job or professional identity（工作、职业、做什么）" in document.retrieval_text
 
 
 def test_authority_selection_does_not_scale_with_unrelated_ledger_history() -> None:

@@ -83,9 +83,14 @@ def test_declared_display_is_a_catalogued_declaration_wire() -> None:
     assert event_contract(DECLARED_DISPLAY_RECORDED).payload_model is type(payload)
     assert event_contract(DECLARED_DISPLAY_WITHDRAWN).payload_model is DeclaredDisplayWithdrawnPayload
     assert event_contract(DECLARED_DISPLAY_RECORDED).producer == "declared_display_acceptance"
+    assert event_contract(DECLARED_DISPLAY_RECORDED).allowed_predecessors == (
+        "ObservationRecorded",
+        "ActionAuthorized",
+    )
     assert event_contract(DECLARED_DISPLAY_WITHDRAWN).allowed_predecessors == (
         DECLARED_DISPLAY_RECORDED,
         "ObservationRecorded",
+        "ActionAuthorized",
     )
 
 
@@ -387,3 +392,129 @@ def test_eligibility_and_freeze_reread_pass_for_a_ledger_backed_suggestive_decla
     assert decision.lane == SUGGESTIVE_PRIVATE_LANE
     assert freeze_pass
     assert reduced.committed_world_event_refs[-1].event_type == DECLARED_DISPLAY_RECORDED
+
+
+def test_action_authorized_source_binds_recipient_and_rejects_typing_and_non_user() -> None:
+    from test_adult_media_authorization import WORLD as ADULT_WORLD, _Ledger
+
+    from companion_daemon.world_v2.declared_display_runtime import (
+        source_recipient_ref_from_event,
+    )
+
+    def _action_event(
+        *,
+        event_id: str,
+        kind: str = "proactive_message",
+        target: str = "user:1",
+    ) -> WorldEvent:
+        payload = {
+            "action": {
+                "schema_version": "world-v2.1",
+                "action_id": f"action:{event_id}",
+                "world_id": ADULT_WORLD,
+                "logical_time": NOW.isoformat(),
+                "created_at": NOW.isoformat(),
+                "trace_id": "trace:1",
+                "causation_id": "event:root",
+                "correlation_id": "corr:1",
+                "kind": kind,
+                "layer": "external_action",
+                "intent_ref": "intent:1",
+                "actor": "actor:companion",
+                "target": target,
+                "payload_ref": "payload:1",
+                "payload_hash": "a" * 64,
+                "budget_reservation_id": f"reservation:{event_id}",
+                "idempotency_key": f"idem:{event_id}",
+                "state": "authorized",
+                "recovery_policy": "effect_once",
+            }
+        }
+        return WorldEvent.from_payload(
+            schema_version="world-v2.1",
+            event_id=event_id,
+            world_id=ADULT_WORLD,
+            event_type="ActionAuthorized",
+            logical_time=NOW,
+            created_at=NOW,
+            actor="proactive-runtime",
+            source="test:proactive",
+            trace_id="trace:1",
+            causation_id="event:root",
+            correlation_id="corr:1",
+            idempotency_key=domain_idempotency_key(
+                event_type="ActionAuthorized", world_id=ADULT_WORLD, payload=payload
+            )
+            or f"key:{event_id}",
+            payload=payload,
+        )
+
+    visible_event = _action_event(event_id="event:action:visible", target="user:1")
+    assert source_recipient_ref_from_event(visible_event) == "user:1"
+
+    typing_event = _action_event(
+        event_id="event:action:typing", kind="typing", target="user:1"
+    )
+    with pytest.raises(ValueError, match="typing ActionAuthorized"):
+        source_recipient_ref_from_event(typing_event)
+
+    non_user_event = _action_event(
+        event_id="event:action:room", kind="proactive_message", target="room:general"
+    )
+    with pytest.raises(ValueError, match="action target"):
+        source_recipient_ref_from_event(non_user_event)
+
+    base_state = _state_with_observation(visible_event)
+    typing_ref = CommittedWorldEventRef(
+        event_id=typing_event.event_id,
+        event_type=typing_event.event_type,
+        world_revision=1,
+        logical_time=typing_event.logical_time,
+        payload_hash=typing_event.payload_hash,
+    )
+    projection = SimpleNamespace(
+        world_id=ADULT_WORLD,
+        world_revision=1,
+        deliberation_revision=0,
+        ledger_sequence=2,
+        logical_time=NOW,
+        committed_world_event_refs=base_state.committed_world_event_refs + (typing_ref,),
+    )
+    ledger = _Ledger(projection, (visible_event, typing_event))
+
+    result = DeclaredDisplayRuntime(ledger=ledger).declare(
+        DeclaredDisplayCommand(
+            command_id="command:display:proactive-visible",
+            source_event_ref=visible_event.event_id,
+            media_intent="explicit_adult",
+        ),
+        logical_time=NOW,
+        created_at=NOW,
+        actor="worker:declared-display",
+        trace_id="trace:1",
+        correlation_id="corr:1",
+    )
+    located = ledger.lookup_event_commit(result.event_ids[0])
+    assert located is not None
+    recorded_event = located[0]
+    recorded_payload = recorded_event.payload()
+    assert recorded_payload["source_event_type"] == "ActionAuthorized"
+    assert recorded_payload["recipient_ref"] == "user:1"
+    assert recorded_payload["media_intent"] == "explicit_adult"
+
+    reduced = reduce_event(base_state, recorded_event)
+    assert reduced.committed_world_event_refs[-1].event_type == DECLARED_DISPLAY_RECORDED
+
+    with pytest.raises(ValueError, match="typing ActionAuthorized"):
+        DeclaredDisplayRuntime(ledger=ledger).declare(
+            DeclaredDisplayCommand(
+                command_id="command:display:proactive-typing",
+                source_event_ref=typing_event.event_id,
+                media_intent="explicit_adult",
+            ),
+            logical_time=NOW,
+            created_at=NOW,
+            actor="worker:declared-display",
+            trace_id="trace:1",
+            correlation_id="corr:1",
+        )

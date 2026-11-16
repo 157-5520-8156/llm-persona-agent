@@ -269,12 +269,10 @@ def test_legacy_compiler_bytes_stay_frozen_and_compact_v3_has_new_identity():
     )
     current = json.loads(result.stdout)
     assert {key: current[key] for key in expected} == expected
-    # Current v3 includes the explicit lived-evidence boundary added after the
-    # initial compact prompt. Only that current compiler hash changes; old
-    # recorded carriers are verified from their saved bytes. The eight historical
-    # variants above retain their bytes; saved v3 carriers also retain their
-    # exact original prompt rather than using this compiler during replay.
-    # model-context-reading.2 is an explicit new current input contract.
-    # Saved v3 carriers are still verified from their original bytes above.
-    assert current["3:False:True:False"] == "7fa2467e5f4783f1a6418872509e44614e34008c7ecb293a25b860cfe543ffc3"
-    assert current["3:False:True:True"] == "b77f97273bd8cfb60e9fefee135afba0489ccbd0a28df45b03d4c4fd13e21625"
+    # Current v3 includes the affirmative lived-evidence boundary wording.
+    # Only the current compiler hash changes; old recorded carriers are verified
+    # from their saved bytes. The eight historical variants above retain their
+    # bytes; saved v3 carriers also retain their exact original prompt rather
+    # than using this compiler during replay.
+    assert current["3:False:True:False"] == "12b2ac6c6d4aa496d01ba65250628d296ddaba681ff9152c3365dc1e5af6f0fe"
+    assert current["3:False:True:True"] == "8039feb645b39517ffff66afcdc0a566eaa3725969da6f9fb57444692f272c6e"

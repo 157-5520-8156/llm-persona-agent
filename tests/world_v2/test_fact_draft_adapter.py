@@ -303,7 +303,7 @@ def test_accepts_a_fenced_json_answer_without_widening_validation() -> None:
 
 
 class _RetryingChat:
-    """First answer paraphrases the value; the corrective pass fixes it."""
+    """First answer states an ungrounded claim; the corrective pass fixes it."""
 
     model = "test-fact-retry"
 
@@ -316,12 +316,12 @@ class _RetryingChat:
         if len(self.calls) == 1:
             return json.dumps({
                 "retain": True, "predicate_code": "preference.likes",
-                "value": "喜欢喝茶（乌龙）", "privacy_class": "personal",
-                "confidence": 8300, "rationale": "paraphrased value",
+                "value": "喜欢喝美式咖啡", "privacy_class": "personal",
+                "confidence": 8300, "rationale": "ungrounded guess",
             }, ensure_ascii=False)
         return json.dumps({
             "retain": True, "predicate_code": "preference.likes",
-            "value": "乌龙茶", "privacy_class": "personal",
+            "value": "喜欢喝茶（乌龙）", "privacy_class": "personal",
             "confidence": 8300, "rationale": "The preference is explicitly stated.",
         }, ensure_ascii=False)
 
@@ -442,3 +442,131 @@ def test_tightens_broad_model_privacy_to_the_direct_message_floor() -> None:
     assert proposal is not None
     intent = json.loads(proposal.proposed_changes[0].payload.canonical_json)
     assert intent["privacy_class"] == "personal"
+
+
+def test_accepts_concise_source_grounded_summary_and_rejects_ungrounded_claims() -> None:
+    import hashlib
+    from companion_daemon.world_v2.fact_observation_value import (
+        FactObservationValueBinding,
+        is_observation_summary_value_ref,
+    )
+    from companion_daemon.world_v2.fact_observation_value_lookup import (
+        resolve_observation_fact_value,
+    )
+
+    observation, event = _observation()
+    proposal = materialize_fact_observation_draft(
+        raw=json.dumps({
+            "retain": True,
+            "predicate_code": "preference.likes",
+            "value": "喜欢喝茶（乌龙）",
+            "privacy_class": "personal",
+            "confidence": 8800,
+            "rationale": "Concise grounded summary of the tea preference.",
+        }, ensure_ascii=False),
+        observation=observation,
+        observation_event=event,
+        source_world_revision=1,
+    )
+    assert proposal is not None
+    intent = json.loads(proposal.proposed_changes[0].payload.canonical_json)
+    assert intent["subject_ref"] == observation.actor
+    assert is_observation_summary_value_ref(intent["value_ref"])
+    binding = FactObservationValueBinding(
+        value_ref=intent["value_ref"],
+        value_hash=hashlib.sha256("喜欢喝茶（乌龙）".encode("utf-8")).hexdigest(),
+    )
+    assert (
+        resolve_observation_fact_value(binding=binding, source_excerpt=observation.text or "")
+        == "喜欢喝茶（乌龙）"
+    )
+
+    with pytest.raises(ValueError, match="not source-grounded"):
+        materialize_fact_observation_draft(
+            raw=json.dumps({
+                "retain": True,
+                "predicate_code": "preference.likes",
+                "value": "喜欢喝美式咖啡",
+                "privacy_class": "personal",
+                "confidence": 8800,
+                "rationale": "Hallucinated coffee claim.",
+            }, ensure_ascii=False),
+            observation=observation,
+            observation_event=event,
+            source_world_revision=1,
+        )
+
+
+def test_accepts_symmetric_companion_and_npc_subjects_but_blocks_foreign_users() -> None:
+    text = "我室友林晚这周末要去杭州参加设计展，你上次也说过喜欢桂花拿铁。"
+    observation = Observation(
+        schema_version="world-v2.1", observation_id="observation:symmetric-subject",
+        world_id="world:fact-draft", logical_time=NOW, created_at=NOW,
+        trace_id="trace:sym", causation_id="cause:sym", correlation_id="corr:sym",
+        source="platform:test", source_event_id="test:sym", actor="user:fact-draft",
+        channel="test", payload_ref="payload:sym",
+        payload_hash=hashlib.sha256(text.encode()).hexdigest(), text=text, received_at=NOW,
+    )
+    event = WorldEvent.from_payload(
+        schema_version="world-v2.1", event_id="event:observation:symmetric-subject",
+        world_id=observation.world_id, event_type="ObservationRecorded", logical_time=NOW,
+        created_at=NOW, actor=observation.actor, source=observation.source,
+        trace_id=observation.trace_id, causation_id=observation.causation_id,
+        correlation_id=observation.correlation_id, idempotency_key="idemp:sym",
+        payload=observation.model_dump(mode="json"),
+    )
+
+    companion_proposal = materialize_fact_observation_draft(
+        raw=json.dumps({
+            "retain": True,
+            "subject_ref": "character:su_tang",
+            "predicate_code": "preference.likes",
+            "value": "桂花拿铁",
+            "privacy_class": "personal",
+            "confidence": 8500,
+            "rationale": "Durable taste stated for the companion.",
+        }, ensure_ascii=False),
+        observation=observation,
+        observation_event=event,
+        source_world_revision=1,
+        allowed_subject_refs=("user:fact-draft", "character:su_tang"),
+    )
+    assert companion_proposal is not None
+    companion_intent = json.loads(companion_proposal.proposed_changes[0].payload.canonical_json)
+    assert companion_intent["subject_ref"] == "character:su_tang"
+
+    npc_proposal = materialize_fact_observation_draft(
+        raw=json.dumps({
+            "retain": True,
+            "subject_ref": "npc:lin_wan",
+            "predicate_code": "schedule.commitment",
+            "value": "林晚周末去杭州参加设计展",
+            "privacy_class": "personal",
+            "confidence": 8700,
+            "rationale": "Concise plan for friend/roommate NPC.",
+        }, ensure_ascii=False),
+        observation=observation,
+        observation_event=event,
+        source_world_revision=1,
+        allowed_subject_refs=("user:fact-draft", "character:su_tang"),
+    )
+    assert npc_proposal is not None
+    npc_intent = json.loads(npc_proposal.proposed_changes[0].payload.canonical_json)
+    assert npc_intent["subject_ref"] == "npc:lin_wan"
+
+    with pytest.raises(ValueError, match="subject_ref is invalid"):
+        materialize_fact_observation_draft(
+            raw=json.dumps({
+                "retain": True,
+                "subject_ref": "user:other_person",
+                "predicate_code": "preference.likes",
+                "value": "桂花拿铁",
+                "privacy_class": "personal",
+                "confidence": 8500,
+                "rationale": "Unauthorized foreign user target.",
+            }, ensure_ascii=False),
+            observation=observation,
+            observation_event=event,
+            source_world_revision=1,
+            allowed_subject_refs=("user:fact-draft", "character:su_tang"),
+        )

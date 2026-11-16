@@ -17,6 +17,45 @@ _HISTORICAL_OUTCOME_DESCRIPTION = (
 )
 
 
+def _restore_frozen_pre_v5_visual_and_transition_schema(
+    schema: dict[str, object],
+    definitions: dict[str, object],
+    *,
+    pop_mirror_available: bool = True,
+) -> None:
+    """Restore frozen v1-v4 / v5-v9 visual and transition schema shapes for historical hashes."""
+
+    schema["properties"].pop("plan_response", None)
+    for key in (
+        "PlanResponseDraft",
+        "LifeIntentDraft",
+        "VisibleAppearanceAttribute",
+        "VisiblePhysicalCue",
+    ):
+        definitions.pop(key, None)
+    if pop_mirror_available:
+        definitions["LifeDevelopmentVisualLocationDraft"]["properties"].pop("mirror_available", None)
+    definitions["LifeDevelopmentVisualObjectDraft"]["properties"].pop("visibility", None)
+    visual_properties = definitions["LifeDevelopmentVisualEvidenceDraft"]["properties"]
+    visual_properties.pop("appearance_attributes", None)
+    visual_properties.pop("visible_physical_cues", None)
+    obj_transition = definitions["ObjectiveBiographicalTransitionDraft"]
+    replaces_schema = obj_transition["properties"]["replaces_context_tag_prefixes"]
+    obj_transition["properties"]["replaces_context_tag_prefixes"] = {
+        "items": replaces_schema["items"],
+        "maxItems": replaces_schema["maxItems"],
+        "minItems": 1,
+        "title": replaces_schema["title"],
+        "type": replaces_schema["type"],
+    }
+    obj_transition["required"] = [
+        "coordinate_ref",
+        "summary",
+        "context_tags",
+        "replaces_context_tag_prefixes",
+    ]
+
+
 def life_possibility_output_schema(*, outcome_contract: str | None = None,
                                   authorized_attempt_claims: bool = False, event_details: bool = False,
                                   required_event_details: bool = False,
@@ -24,9 +63,22 @@ def life_possibility_output_schema(*, outcome_contract: str | None = None,
                                   ordinary_course_detail: bool = False,
                                   unconditional_course_steps: bool = False,
                                   event_detail_privacy_class: str | None = None,
-                                  exact_now_timing: bool = False) -> dict[str, object]:
+                                  exact_now_timing: bool = False,
+                                  frozen_legacy_wire: bool = False,
+                                  frozen_wire_tier: str | None = None) -> dict[str, object]:
     schema = LifeDevelopmentPossibilityDraft.model_json_schema(mode="validation")
     definitions = schema["$defs"]
+    tier = frozen_wire_tier or ("pre_v5" if frozen_legacy_wire else None)
+    if tier == "pre_v5":
+        _restore_frozen_pre_v5_visual_and_transition_schema(
+            schema, definitions, pop_mirror_available=True
+        )
+    elif tier == "pre_v10":
+        _restore_frozen_pre_v5_visual_and_transition_schema(
+            schema, definitions, pop_mirror_available=False
+        )
+    elif tier is not None:
+        raise ValueError(f"unknown frozen_wire_tier: {tier}")
     if exact_now_timing:
         timing = definitions["LifeDevelopmentTimingDraft"]["properties"]
         timing["mode"] = {"type": "string", "const": "now"}
@@ -75,6 +127,7 @@ def life_possibility_output_schema(*, outcome_contract: str | None = None,
             "ReceiptExecutionBinding",
         ):
             definitions.pop(key)
+        _restore_frozen_pre_v5_visual_and_transition_schema(schema, definitions)
         outcome["properties"].pop("world_consequence")
         outcome["properties"]["text"] = {
             "maxLength": 12_000, "minLength": 1, "title": "Text", "type": "string",

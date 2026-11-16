@@ -19,6 +19,7 @@ from .character_life_response_contract import (
 )
 from .decision_proposal_authority import DecisionProposalAuthorityReader
 from .event_identity import domain_idempotency_key
+from .projection_lookup import lookup_first
 from .schemas import ProjectionCursor, WorldEvent
 from .world_stimulus_choice_authority import (
     read_world_stimulus_choice_authority,
@@ -114,6 +115,8 @@ def derive_character_life_responses(
                 actor_ref=owner_actor_ref,
                 response_text=response.response_text,
                 origin=CharacterLifeResponseOrigin(**origin),
+                appearance_attributes=response.appearance_attributes,
+                visible_physical_cues=response.visible_physical_cues,
             )
         )
     required = world_life_response_source_refs(
@@ -148,7 +151,7 @@ def reduce_character_life_response(state, event: WorldEvent):
     )
     if payload not in expected:
         raise CharacterLifeResponseError("response_authority_mismatch")
-    if any(x.event_id == event.event_id for x in state.committed_world_event_refs):
+    if lookup_first(state.committed_world_event_refs, "event_id", event.event_id, build_immediately=True) is not None:
         raise CharacterLifeResponseError("response_already_recorded")
     return state
 

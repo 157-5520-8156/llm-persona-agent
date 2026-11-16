@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 import hashlib
 import json
 from pathlib import Path
+import re
 import sqlite3
 import threading
 from typing import Literal, Mapping, Protocol, Sequence
@@ -257,6 +258,7 @@ class QQIngressStore(Protocol):
     def complete(self, *, batch_id: str, outcome_status: str, action_id: str | None) -> None: ...
     def submission(self, source_event_id: str) -> QQIngressSubmission | None: ...
     def fragment(self, source_event_id: str) -> QQIngressFragment | None: ...
+    def retract_uncommitted_fragment(self, source_event_id: str) -> bool: ...
     def has_uncommitted_content(
         self,
         *,
@@ -328,6 +330,8 @@ def _build_batch(
     }
     if not metadata["sticker_refs"]:
         metadata.pop("sticker_provider_labels", None)
+    if len(texts) > 1:
+        metadata["inbound_bubbles"] = list(texts[:16])
     return QQIngressBatch(
         batch_id=batch_id,
         recipient_id=recipient_id,
@@ -525,6 +529,28 @@ class MemoryQQIngressStore:
     def fragment(self, source_event_id: str) -> QQIngressFragment | None:
         record = self._fragments.get(source_event_id)
         return record.fragment if record is not None else None
+
+    def retract_uncommitted_fragment(self, source_event_id: str) -> bool:
+        record = self._fragments.get(source_event_id)
+        if record is None or record.fragment.content_shape == "control":
+            return False
+        if record.state == "committed":
+            batch = self._batches.get(record.batch_id or "")
+            return bool(batch is not None and batch.outcome_status == "retracted_before_read")
+        if record.state != "pending":
+            return False
+        retracted_batch = replace(
+            _build_batch([record], catalog=self.catalog),
+            batch_id=f"qq-ingress-retracted:{source_event_id}",
+        )
+        self._batches[retracted_batch.batch_id] = _StoredBatch(
+            batch=retracted_batch,
+            outcome_status="retracted_before_read",
+            action_id=None,
+        )
+        record.state = "committed"
+        record.batch_id = retracted_batch.batch_id
+        return True
 
     def has_uncommitted_content(
         self,
@@ -812,6 +838,53 @@ class SQLiteQQIngressStore:
             return None
         return self._decode_fragment(json.loads(row["payload_json"]))
 
+    def retract_uncommitted_fragment(self, source_event_id: str) -> bool:
+        with self._lock:
+            self._connection.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._connection.execute(
+                    "SELECT f.*, b.outcome_status FROM world_v2_qq_ingress_fragments f "
+                    "LEFT JOIN world_v2_qq_ingress_batches b ON b.batch_id=f.batch_id "
+                    "WHERE f.source_event_id=?",
+                    (source_event_id,),
+                ).fetchone()
+                if row is None:
+                    self._connection.execute("COMMIT")
+                    return False
+                frag = self._decode_fragment(json.loads(row["payload_json"]))
+                if frag.content_shape == "control":
+                    self._connection.execute("COMMIT")
+                    return False
+                if row["state"] == "committed":
+                    self._connection.execute("COMMIT")
+                    return bool(row["outcome_status"] == "retracted_before_read")
+                if row["state"] != "pending":
+                    self._connection.execute("COMMIT")
+                    return False
+                record = _StoredFragment(
+                    fragment=frag,
+                    received_at=datetime.fromisoformat(row["received_at"]),
+                    due_at=datetime.fromisoformat(row["due_at"]),
+                )
+                retracted_batch = replace(
+                    _build_batch([record], catalog=self.catalog),
+                    batch_id=f"qq-ingress-retracted:{source_event_id}",
+                )
+                self._connection.execute(
+                    "INSERT OR IGNORE INTO world_v2_qq_ingress_batches VALUES (?, ?, 'retracted_before_read', NULL)",
+                    (retracted_batch.batch_id, _canonical(self._encode_batch(retracted_batch))),
+                )
+                self._connection.execute(
+                    "UPDATE world_v2_qq_ingress_fragments SET state='committed', batch_id=? "
+                    "WHERE source_event_id=? AND state='pending'",
+                    (retracted_batch.batch_id, source_event_id),
+                )
+                self._connection.execute("COMMIT")
+                return True
+            except Exception:
+                self._connection.execute("ROLLBACK")
+                raise
+
     def has_uncommitted_content(
         self,
         *,
@@ -926,6 +999,216 @@ def _extract_onebot_json_card_text(data: Mapping[str, object]) -> str | None:
     return joined[:600] if joined else None
 
 
+def _strip_xml_doctype(raw_xml: str) -> str:
+    return re.sub(r"<!(?:DOCTYPE|ENTITY)[^>]*>", "", raw_xml, flags=re.IGNORECASE)
+
+
+def _extract_onebot_xml_card_text(data: Mapping[str, object]) -> str | None:
+    raw = str(data.get("data") or data.get("xml") or data.get("content") or "").strip()
+    if not raw:
+        return None
+    parts: list[str] = []
+    seen: set[str] = set()
+
+    def _add_part(val: object) -> None:
+        if not isinstance(val, str):
+            return
+        cleaned = " ".join(val.split()).strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            parts.append(cleaned)
+
+    sanitized = _strip_xml_doctype(raw)
+    try:
+        import xml.etree.ElementTree as ET
+
+        root = ET.fromstring(sanitized)
+        for attr in ("brief", "actionData", "url"):
+            val = root.attrib.get(attr)
+            if val:
+                _add_part(val)
+        for elem in root.iter():
+            tag = elem.tag.rsplit("}", 1)[-1].lower()
+            if tag in {"title", "des", "summary", "prompt", "name", "url"} and elem.text:
+                _add_part(elem.text)
+            for attr in ("title", "des", "summary", "url"):
+                if elem.attrib.get(attr):
+                    _add_part(elem.attrib[attr])
+    except Exception:
+        for m in re.finditer(r"<(?:title|des|summary|prompt)>([^<]{1,200})</", sanitized, re.IGNORECASE):
+            _add_part(m.group(1))
+        for m in re.finditer(r'(?:brief|url)="([^"]{1,300})"', sanitized, re.IGNORECASE):
+            _add_part(m.group(1))
+    if not parts:
+        return "[QQ卡片消息]"
+    return f"[QQ卡片：{' | '.join(parts)[:380]}]"
+
+
+def _extract_onebot_non_text_segment(segment_type: str, data: Mapping[str, object]) -> str | None:
+    """Render non-text private OneBot segments into compact readable text."""
+
+    if segment_type == "at":
+        qq = str(data.get("qq") or "").strip()
+        name = str(data.get("name") or data.get("text") or "").strip()
+        if qq == "all":
+            return "@全体成员"
+        if name:
+            return f"@{name.lstrip('@')[:40]}"
+        if qq:
+            return f"@{qq[:32]}"
+        return None
+    if segment_type == "location":
+        title = str(data.get("title") or "").strip()
+        addr = str(data.get("content") or data.get("address") or "").strip()
+        lat = str(data.get("lat") or "").strip()
+        lon = str(data.get("lon") or "").strip()
+        coords = f"{lat},{lon}" if lat and lon else ""
+        parts = [p for p in (title, addr, coords) if p]
+        return f"[QQ位置：{' | '.join(parts)[:240]}]" if parts else "[QQ位置分享]"
+    if segment_type == "contact":
+        ctype = str(data.get("type") or "").strip().lower()
+        cid = str(data.get("id") or "").strip()
+        label = "群" if ctype == "group" else "QQ"
+        return f"[QQ名片推荐：{label} {cid[:40]}]" if cid else "[QQ名片推荐]"
+    if segment_type == "share":
+        parts = [
+            " ".join(str(data.get(k) or "").split()).strip()
+            for k in ("title", "content", "url")
+        ]
+        parts = [p for p in parts if p]
+        return f"[QQ链接分享：{' | '.join(parts)[:360]}]" if parts else "[QQ链接分享]"
+    if segment_type == "music":
+        mtype = str(data.get("type") or "").strip()
+        title = str(data.get("title") or "").strip()
+        singer = str(data.get("singer") or data.get("content") or "").strip()
+        url = str(data.get("url") or data.get("jumpUrl") or data.get("audio") or "").strip()
+        mid = str(data.get("id") or "").strip()
+        label = " - ".join(p for p in (title, singer) if p)
+        tail = url or (f"{mtype}:{mid}" if mid else mtype)
+        parts = [p for p in (label, tail) if p]
+        return f"[QQ音乐分享：{' | '.join(parts)[:360]}]" if parts else "[QQ音乐分享]"
+    if segment_type == "xml":
+        return _extract_onebot_xml_card_text(data)
+    if segment_type == "markdown":
+        content = " ".join(str(data.get("content") or "").split()).strip()
+        return f"[Markdown卡片：{content[:480]}]" if content else None
+    if segment_type == "poke":
+        return "[戳了戳你]"
+    if segment_type == "forward":
+        fwd_id = str(data.get("id") or data.get("resid") or data.get("file_name") or "").strip()
+        if fwd_id:
+            clean_id = re.sub(r"[^A-Za-z0-9_.:/-]+", "", fwd_id)[:120]
+            if clean_id:
+                return f"[QQ合并转发聊天记录(id={clean_id})]"
+        return "[QQ合并转发聊天记录]"
+    return None
+
+
+def format_onebot_segments_summary(
+    segments: object, *, include_attachments: bool = True
+) -> str:
+    """Summarize an array of OneBot message segments into readable text."""
+
+    if not isinstance(segments, list):
+        return ""
+    parts: list[str] = []
+    for segment in segments:
+        if not isinstance(segment, Mapping):
+            continue
+        seg_type = str(segment.get("type") or "")
+        data = segment.get("data")
+        data = data if isinstance(data, Mapping) else {}
+        if seg_type == "text":
+            txt = str(data.get("text") or "").strip()
+            if txt:
+                parts.append(txt)
+        elif seg_type == "json":
+            card = _extract_onebot_json_card_text(data)
+            if card:
+                parts.append(card)
+        elif seg_type in {"image", "record", "video", "file"}:
+            if include_attachments:
+                name = str(data.get("name") or data.get("file") or "").strip()
+                label_map = {"image": "图片", "record": "语音", "video": "短视频", "file": "文件"}
+                label = label_map.get(seg_type, seg_type)
+                parts.append(f"[{label}：{name[:80]}]" if name else f"[{label}]")
+        elif seg_type in {"mface", "market_face"}:
+            summary = str(data.get("summary") or "").strip()
+            parts.append(summary[:60] if summary else "[表情包]")
+        elif seg_type == "face" and data.get("id") is not None:
+            parts.append(f"[表情:{str(data['id'])[:20]}]")
+        else:
+            rendered = _extract_onebot_non_text_segment(seg_type, data)
+            if rendered:
+                parts.append(rendered)
+    return " ".join(parts).strip()
+
+
+def _poke_notice_observed_at(event: Mapping[str, object]) -> datetime:
+    raw_ts = event.get("time")
+    if isinstance(raw_ts, (int, float)) and raw_ts > 0:
+        return datetime.fromtimestamp(float(raw_ts), tz=UTC)
+    if isinstance(raw_ts, str) and raw_ts.strip():
+        try:
+            ts_val = float(raw_ts.strip())
+            if ts_val > 0:
+                return datetime.fromtimestamp(ts_val, tz=UTC)
+        except ValueError:
+            pass
+    return datetime.now(UTC)
+
+
+def _normalize_onebot_private_poke(
+    event: Mapping[str, object], *, continuity_signal: ContinuitySignal
+) -> QQIngressFragment | None:
+    if event.get("group_id") not in (None, "", 0, "0"):
+        return None
+    if event.get("message_type") == "group":
+        return None
+    user_id = str(event.get("user_id") or "").strip()
+    self_id = str(event.get("self_id") or "").strip()
+    target_id = str(event.get("target_id") or "").strip()
+    if not user_id:
+        return None
+    # Never trigger an inbound turn from our own outbound poke echoes or pokes to third parties.
+    if self_id and user_id == self_id:
+        return None
+    if self_id and target_id and target_id != self_id:
+        return None
+    raw_time = event.get("time")
+    if isinstance(raw_time, (int, float)):
+        time_token = str(int(round(float(raw_time))))
+    else:
+        time_token = str(raw_time or "").strip()
+    suffix = ""
+    raw_info = event.get("raw_info")
+    if isinstance(raw_info, list):
+        txt_chunks: list[str] = []
+        for item in raw_info:
+            if isinstance(item, Mapping):
+                tx = str(item.get("txt") or item.get("tx") or "").strip()
+                if tx:
+                    txt_chunks.append(tx)
+        joined_info = "".join(txt_chunks).strip()
+        if joined_info and joined_info not in {"戳了戳", "戳了戳你"} and len(joined_info) <= 48:
+            suffix = f"（{joined_info}）"
+    raw_id = str(event.get("message_id") or event.get("notice_id") or "").strip()
+    if raw_id:
+        source_event_id = f"notice:poke:{user_id}:{raw_id[:64]}"
+    elif time_token:
+        source_event_id = f"notice:poke:{user_id}:{time_token}:{_digest(event)[:12]}"
+    else:
+        source_event_id = f"notice:poke:{user_id}:{_digest(event)[:16]}"
+    return QQIngressFragment(
+        source_event_id=source_event_id[:256],
+        recipient_id=user_id,
+        observed_at=_poke_notice_observed_at(event),
+        content_shape="text",
+        continuity_signal=continuity_signal,
+        text=f"[对方在QQ戳了戳你]{suffix}",
+    )
+
+
 def normalize_onebot_qq_ingress(
     event: Mapping[str, object], *, continuity_signal: ContinuitySignal = "unknown"
 ) -> QQIngressFragment | None:
@@ -982,6 +1265,28 @@ def normalize_onebot_qq_ingress(
             content_shape="control", continuity_signal=continuity_signal,
             control_kind=control_kind,
         )
+    if post_type == "notice" and notice_type == "friend_recall":
+        if not user_id or user_id in {"0", self_id} or event.get("group_id") not in {None, 0, "0", ""}:
+            return None
+        operator_id = str(event.get("operator_id") or "")
+        if operator_id and operator_id == self_id:
+            return None
+        recalled_msg_id = str(event.get("message_id") or "").strip()
+        if not recalled_msg_id:
+            return None
+        return QQIngressFragment(
+            source_event_id=f"qq-friend-recall:{recalled_msg_id}",
+            recipient_id=user_id,
+            observed_at=observed_at,
+            content_shape="text",
+            continuity_signal=continuity_signal,
+            text="[对方撤回了刚才发的一条消息]",
+            reply_ref=f"qq-message:{recalled_msg_id}",
+        )
+    if post_type == "notice" and (
+        (notice_type == "notify" and sub_type == "poke") or notice_type == "poke"
+    ):
+        return _normalize_onebot_private_poke(event, continuity_signal=continuity_signal)
     if post_type != "message" or event.get("message_type") == "group" or not user_id or not source_id:
         return None
     segments = event.get("message")
@@ -1014,6 +1319,10 @@ def normalize_onebot_qq_ingress(
             summary = data.get("summary")
             if isinstance(summary, str) and summary.strip():
                 sticker_label = summary.strip()[:80]
+        elif segment_type not in {"reply", "text", "json", "image", "record", "video", "file", "face", "mface", "market_face"}:
+            extra_text = _extract_onebot_non_text_segment(segment_type, data)
+            if extra_text:
+                texts.append(extra_text)
         elif segment_type == "reply" and data.get("id") is not None:
             reply_ref = f"qq-message:{str(data['id'])[:160]}"
     if not texts and not segments and str(event.get("raw_message") or "").strip():
@@ -1043,5 +1352,5 @@ def normalize_onebot_qq_ingress(
 __all__ = [
     "MemoryQQIngressStore", "QQIngressBatch", "QQIngressFragment", "QQIngressPolicyCatalog",
     "QQIngressPolicyRow", "QQIngressStore", "QQIngressSubmission", "SQLiteQQIngressStore",
-    "normalize_onebot_qq_ingress", "onebot_attachment_ref",
+    "format_onebot_segments_summary", "normalize_onebot_qq_ingress", "onebot_attachment_ref",
 ]

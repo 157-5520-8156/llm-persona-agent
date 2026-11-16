@@ -505,3 +505,136 @@ async def test_v25_rejects_the_known_v24_lifecycle_false_accept(ended_sources):
     with pytest.raises(GroundedVisibleReviewRejected) as caught:
         record_grounded_review_receipt(**_record_args(new, wire(new, new_status)))
     assert caught.value.diagnostics[0]["reason"] == "source_permission_denied"
+
+
+@pytest.mark.asyncio
+async def test_pre_phase4_banter_receipt_replays_while_tampered_prompt_is_rejected(ended_sources):
+    """Frozen pre-Phase-4 banter instruction receipts replay cleanly; edits remain rejected."""
+    from companion_daemon.world_v2.visible_grounded_review import (
+        _PHASE4_BANTER_CLAUSE,
+        _PRE_PHASE4_BANTER_CLAUSE,
+        detect_legacy_review_options,
+    )
+
+    case, table = ended_sources
+    status_text = "那项活动已经结束了。"
+    candidate = _candidate(case, texts=(status_text,))
+    prepared = prepare_grounded_review(
+        candidate=candidate,
+        source_table=table,
+        source_ref_aliases={},
+        protocol=PROTOCOL_V2,
+        legacy_instruction_version="pre_phase4_banter.1",
+    )
+    sys_msg = prepared.request()["messages"][0]["content"]
+    assert _PRE_PHASE4_BANTER_CLAUSE in sys_msg
+    assert _PHASE4_BANTER_CLAUSE not in sys_msg
+    assert detect_legacy_review_options(prepared.as_dict())["legacy_instruction_version"] == "pre_phase4_banter.1"
+
+    status_reading = next(
+        reading for reading in prepared.as_dict()["catalog"]
+        if reading["pointer"] == "/item/value/status"
+        and ["activity_lifecycle", "none"] in reading["permissions"]
+    )
+    status_response = {
+        "contract": PROTOCOL_V2,
+        "beat_decisions": [{
+            "beat_index": 0,
+            "review_complete": True,
+            "facts": [{
+                "text": status_text,
+                "proposition": "该项活动的生命周期已结束",
+                "claim_scope": "activity_lifecycle",
+                "subject_role": "none",
+                "reading_ids": [status_reading["reading_id"]],
+                "fact_value_selections": [],
+                "source_support": True,
+                "rationale": "仅陈述同一活动的已记录结束状态",
+                "segment_index": 0,
+            }],
+            "non_record_expressions": [],
+            "unresolved_details": [],
+        }],
+    }
+    receipt = record_grounded_review_receipt(**_record_args(prepared, status_response))
+    cold = GroundedVisibleReviewReceipt.model_validate_json(receipt.model_dump_json(), strict=True)
+    assert cold.beat_outcomes == ("closed",)
+
+    # Tampering any unapproved instruction text still fails byte-exact preparation verification.
+    pin = prepared.as_dict()
+    pin["request"]["messages"][0]["content"] = sys_msg.replace("不得改写候选", "可以改写候选")
+    with pytest.raises(ValueError, match="differs from original candidate/source preparation"):
+        PreparedGroundedReview(
+            json.dumps(pin, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+        ).inspect_response(json.dumps(status_response, ensure_ascii=False))
+
+
+@pytest.mark.asyncio
+async def test_phase11c_conversational_micro_actions_non_record_and_recall_only_legacy_replay(tmp_path):
+    from companion_daemon.world_v2.grounded_review_wire import (
+        REASONED_CONTRACT,
+        REASONED_RECALL_INSTRUCTION,
+    )
+    from companion_daemon.world_v2.visible_grounded_review import (
+        _verified_prepared_bytes,
+        detect_legacy_review_options,
+    )
+
+    text = "我正靠在椅背上揉揉眼睛，刚好看完你这条。"
+    async with _sources(tmp_path) as case:
+        candidate = _candidate(case, texts=(text,))
+        table = compile_visible_source_table(request=case.request, capsule=case.capsule)
+        current = prepare_grounded_review(
+            candidate=candidate,
+            source_table=table,
+            source_ref_aliases={},
+            protocol=PROTOCOL_V2,
+            ordered_native=REASONED_CONTRACT,
+            faithful_proposition="whole_assertion.3",
+        )
+        legacy = prepare_grounded_review(
+            candidate=candidate,
+            source_table=table,
+            source_ref_aliases={},
+            protocol=PROTOCOL_V2,
+            ordered_native=REASONED_CONTRACT,
+            faithful_proposition="whole_assertion.2",
+            legacy_reasoned_instruction="recall_only",
+        )
+
+    cur_sys = current.request()["messages"][0]["content"]
+    assert "微观即时动作权限：" in cur_sys
+    assert "现在进行的动作、实际位置、物品状态和正在发生的外部感知，与过去动作一样需要来源" not in cur_sys
+    assert "但其中独立断言的坐着、走动、洗衣等实际行为仍须来源" not in cur_sys
+    assert "（1）对方言行与既往/外部事实" in cur_sys
+    assert "（2）外部投递、动作回执与能力承诺" in cur_sys
+    assert "（3）隐私、同意与主体归属" in cur_sys
+    assert detect_legacy_review_options(current.as_dict())["legacy_reasoned_instruction"] is False
+
+    old_sys = legacy.request()["messages"][0]["content"]
+    assert REASONED_RECALL_INSTRUCTION in old_sys
+    assert "微观即时动作权限：" not in old_sys
+    assert detect_legacy_review_options(legacy.as_dict())["legacy_reasoned_instruction"] == "recall_only"
+
+    wire = {
+        "beat_decisions": [
+            {
+                "beat_index": 0,
+                "segments": [
+                    {
+                        "text": text,
+                        "rationale": "此刻随手微互动姿态，不涉及硬边界外部事实或回执。",
+                        "assessment": {"kind": "non_record"},
+                    }
+                ],
+                "review_complete": True,
+            }
+        ]
+    }
+    cur_receipt = record_grounded_review_receipt(**_record_args(current, wire))
+    old_receipt = record_grounded_review_receipt(**_record_args(legacy, wire))
+    assert cur_receipt.beat_outcomes == ("source_free",)
+    assert old_receipt.beat_outcomes == ("source_free",)
+    _verified_prepared_bytes.cache_clear()
+    assert GroundedVisibleReviewReceipt.model_validate_json(cur_receipt.model_dump_json(), strict=True) == cur_receipt
+    assert GroundedVisibleReviewReceipt.model_validate_json(old_receipt.model_dump_json(), strict=True) == old_receipt

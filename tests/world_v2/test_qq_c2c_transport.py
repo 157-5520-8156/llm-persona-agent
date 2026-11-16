@@ -540,3 +540,255 @@ async def test_qq_c2c_transport_rejects_untrusted_or_malformed_expression_payloa
         await transport.send(request)
 
     assert delivery.sent == []
+
+
+class _RecallableDelivery(_Delivery):
+    def __init__(self, response: dict[str, object]) -> None:
+        super().__init__(response)
+        self.deleted: list[tuple[str, str]] = []
+
+    async def delete_message(
+        self, recipient_id: str, *, message_id: str
+    ) -> dict[str, object]:
+        self.deleted.append((recipient_id, message_id))
+        return {"status": "ok", "retcode": 0, "data": None}
+
+
+@pytest.mark.asyncio
+async def test_qq_c2c_transport_dispatches_owned_recent_recall_and_blocks_foreign_or_expired_ids() -> None:
+    from datetime import timedelta
+
+    clock = {"now": NOW}
+    delivery = _RecallableDelivery({"status": "ok", "data": {"message_id": "55001"}})
+    transport = QQC2CPlatformTransport(
+        delivery=delivery,
+        recipients_by_target={"conversation:qq:c2c:owner": "open-id-1"},
+        now=lambda: clock["now"],
+    )
+
+    sent_ack = await transport.send(_request())
+    assert sent_ack.provider_ref == "platform:message_id:55001"
+
+    # Recall of foreign/user message_id is rejected at preflight.
+    foreign_body = "[CQ:recall,id=99999]"
+    foreign_req = _request().model_copy(
+        update={
+            "action_id": "action:qq-c2c:recall-foreign",
+            "payload_ref": "payload:qq-c2c:recall-foreign",
+            "payload_hash": "sha256:" + hashlib.sha256(foreign_body.encode()).hexdigest(),
+            "body": foreign_body,
+            "idempotency_key": "idempotency:qq-c2c:recall-foreign",
+        }
+    )
+    with pytest.raises(TerminalPreDispatchFailure) as foreign_err:
+        await transport.send(foreign_req)
+    assert foreign_err.value.error_class == "local_preflight_authorization_rejected"
+    assert delivery.deleted == []
+
+    # Recall of own message_id within 2 minutes dispatches delete_message.
+    clock["now"] = NOW + timedelta(seconds=25)
+    own_body = "[CQ:recall,id=55001]"
+    own_req = _request().model_copy(
+        update={
+            "action_id": "action:qq-c2c:recall-own",
+            "payload_ref": "payload:qq-c2c:recall-own",
+            "payload_hash": "sha256:" + hashlib.sha256(own_body.encode()).hexdigest(),
+            "body": own_body,
+            "idempotency_key": "idempotency:qq-c2c:recall-own",
+        }
+    )
+    recall_ack = await transport.send(own_req)
+    assert recall_ack.status == "provider_accepted"
+    assert delivery.deleted == [("open-id-1", "55001")]
+
+    # Expired (>125s) own message_id is rejected at preflight.
+    delivery2 = _RecallableDelivery({"status": "ok", "data": {"message_id": "55002"}})
+    transport2 = QQC2CPlatformTransport(
+        delivery=delivery2,
+        recipients_by_target={"conversation:qq:c2c:owner": "open-id-1"},
+        now=lambda: clock["now"],
+    )
+    clock["now"] = NOW
+    await transport2.send(_request())
+    clock["now"] = NOW + timedelta(seconds=150)
+    expired_body = "[CQ:recall,id=55002]"
+    expired_req = _request().model_copy(
+        update={
+            "action_id": "action:qq-c2c:recall-expired",
+            "payload_ref": "payload:qq-c2c:recall-expired",
+            "payload_hash": "sha256:" + hashlib.sha256(expired_body.encode()).hexdigest(),
+            "body": expired_body,
+            "idempotency_key": "idempotency:qq-c2c:recall-expired",
+        }
+    )
+    with pytest.raises(TerminalPreDispatchFailure) as exp_err:
+        await transport2.send(expired_req)
+    assert exp_err.value.error_class == "local_preflight_authorization_rejected"
+    assert delivery2.deleted == []
+
+
+class _PokeableDelivery(_Delivery):
+    def __init__(self, response: dict[str, object]) -> None:
+        super().__init__(response)
+        self.poked: list[str] = []
+
+    async def send_poke(self, recipient_id: str) -> dict[str, object]:
+        self.poked.append(recipient_id)
+        return {"status": "ok", "retcode": 0, "data": None}
+
+
+@pytest.mark.asyncio
+async def test_qq_c2c_transport_dispatches_poke_beat_and_onebot_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+    from companion_daemon.onebot_adapter import OneBotReplyTarget
+    from companion_daemon.world_v2.expression_draft import (
+        ExpressionDraft,
+        PrivateTurnState,
+        materialize_expression_draft,
+        normalize_expression_draft_wire,
+        qq_expression_capabilities,
+    )
+    from companion_daemon.world_v2.deliberation import ModelInput, ModelRoute, TriggerMessage
+    from companion_daemon.world_v2.grounded_review_wire import (
+        REASONED_CONTRACT,
+        REASONED_INSTRUCTION,
+        decode as decode_grounded_review,
+    )
+    from companion_daemon.world_v2.proposal_envelope import ProposalEvidenceRef
+    from companion_daemon.world_v2.visible_grounded_review import detect_legacy_review_options
+
+    delivery = _PokeableDelivery({"status": "ok", "data": {"message_id": "55010"}})
+    transport = QQC2CPlatformTransport(
+        delivery=delivery,
+        recipients_by_target={"conversation:qq:c2c:owner": "open-id-1"},
+        now=lambda: NOW,
+    )
+    poke_req = _request().model_copy(
+        update={
+            "action_id": "action:qq-c2c:poke-1",
+            "payload_ref": "payload:qq-c2c:poke-1",
+            "payload_hash": "sha256:" + hashlib.sha256(b"[CQ:poke]").hexdigest(),
+            "body": "[CQ:poke]",
+            "idempotency_key": "idempotency:qq-c2c:poke-1",
+        }
+    )
+    ack = await transport.send(poke_req)
+    assert ack.status == "provider_accepted"
+    assert delivery.poked == ["open-id-1"]
+    assert delivery.sent == []
+
+    # Verify OneBotReplyTarget.send_poke tries /friend_poke and falls back to /send_poke on 404.
+    called_urls: list[str] = []
+
+    async def fake_post(url: str, payload: dict[str, object], token: str | None) -> dict[str, object]:
+        called_urls.append(url)
+        if url.endswith("/friend_poke"):
+            req = httpx.Request("POST", url)
+            resp = httpx.Response(404, request=req)
+            raise httpx.HTTPStatusError("not found", request=req, response=resp)
+        return {"status": "ok", "retcode": 0, "data": None}
+
+    monkeypatch.setattr("companion_daemon.onebot_adapter._post", fake_post)
+    target = OneBotReplyTarget(api_url="http://127.0.0.1:3000", user_id=10001)
+    poke_res = await target.send_poke()
+    assert poke_res["status"] == "ok"
+    assert called_urls == [
+        "http://127.0.0.1:3000/friend_poke",
+        "http://127.0.0.1:3000/send_poke",
+    ]
+
+    # Verify ExpressionDraft wire normalization + materialization + grounded review for [CQ:poke].
+    norm = normalize_expression_draft_wire(
+        {"timing_choice": "now", "beats": [{"poke": True}], "world_claims": []}
+    )
+    assert norm["beats"] == [{"modality": "text", "text": "[CQ:poke]"}]
+    caps = qq_expression_capabilities("napcat")
+    req = ModelInput(
+        call_id="call:poke",
+        attempt_id="att:poke",
+        route=ModelRoute(tier="flash", reason_code="t", router_version="v1"),
+        trigger_ref="event:obs:poke",
+        evaluated_world_revision=1,
+        evaluated_deliberation_revision=1,
+        evaluated_ledger_sequence=1,
+        capsule_id="1" * 64,
+        model_content_json="{}",
+        trigger_evidence=(
+            ProposalEvidenceRef(
+                ref_id="event:obs:poke",
+                evidence_kind="observed_message",
+                source_world_revision=1,
+                immutable_hash="sha256:" + "2" * 64,
+            ),
+        ),
+        trigger_message=TriggerMessage(
+            event_ref="event:obs:poke",
+            observation_ref="event:obs:poke",
+            actor="user:1",
+            channel="qq",
+            reply_target="qq:c2c:1",
+            text="[对方在QQ戳了戳你]",
+            source_world_revision=1,
+            event_payload_hash="sha256:" + "2" * 64,
+        ),
+    )
+    draft = ExpressionDraft(
+        private_turn_state=PrivateTurnState(
+            contract="private-turn-state.1",
+            inner_state_summary="戳回来一下",
+        ),
+        timing_choice="now",
+        turn_posture="continue",
+        stance="playful",
+        confidence=8500,
+        brief_rationale="poke back",
+        impulse_summary="poke",
+        beats=(norm["beats"][0],),  # type: ignore[arg-type]
+    ).model_dump(mode="json")
+    proposal = materialize_expression_draft(value=draft, request=req, capabilities=caps)
+    assert len(proposal.action_intents) == 1
+    assert proposal.action_intents[0].kind == "reply"
+    assert (
+        proposal.action_intents[0].payload_hash
+        == "sha256:" + hashlib.sha256(b"[CQ:poke]").hexdigest()
+    )
+    # Mixed prose inside [CQ:poke] must fail validation.
+    with pytest.raises(ValueError, match="standalone"):
+        bad_draft = {**draft, "beats": [{"modality": "text", "text": "[CQ:poke] 哈哈"}]}
+        materialize_expression_draft(value=bad_draft, request=req, capabilities=caps)
+    assert "[CQ:poke]" in REASONED_INSTRUCTION
+    assert (
+        detect_legacy_review_options(
+            {
+                "wire_carrier": REASONED_CONTRACT,
+                "request": {"messages": [{"role": "system", "content": REASONED_INSTRUCTION}]},
+                "catalog": [{"pointer": "/material/value/summary"}],
+            }
+        )["legacy_reasoned_instruction"]
+        is False
+    )
+    parsed_review = decode_grounded_review(
+        json.dumps(
+            {
+                "beat_decisions": [
+                    {
+                        "beat_index": 0,
+                        "segments": [
+                            {
+                                "text": "[CQ:poke]",
+                                "rationale": "平台私聊轻互动控制标记，归入non_record。",
+                                "assessment": {"kind": "non_record"},
+                            }
+                        ],
+                        "review_complete": True,
+                    }
+                ]
+            },
+            ensure_ascii=False,
+        ),
+        beats=[{"beat_index": 0, "text": "[CQ:poke]"}],
+        carrier=REASONED_CONTRACT,
+    )
+    assert parsed_review["beat_decisions"][0]["non_record_expressions"][0]["text"] == "[CQ:poke]"
+
+

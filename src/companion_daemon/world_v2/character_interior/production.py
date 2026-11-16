@@ -949,6 +949,7 @@ def _bind_production_character_interior(
     private_impression_min_interval_seconds: int = 14_400,
     private_impression_idle_after_user_seconds: int = 1_800,
     private_impression_local_timezone: str = "Asia/Shanghai",
+    style_memory_store: object | None = None,
     **_unused: object,
 ) -> None:
     """Bind ledger authorities and private background scheduling exactly once."""
@@ -975,6 +976,12 @@ def _bind_production_character_interior(
     interior._install_occasion_gate(  # noqa: SLF001 - same deep Module package
         OccasionConsiderGate(store=occasion_spend_store_for_ledger(ledger))
     )
+    if style_memory_store is not None:
+        inbound_faculty = interior._registry.for_purpose("inbound_turn")  # noqa: SLF001
+        inbound_author = getattr(inbound_faculty, "_author", None)
+        bind_style = getattr(inbound_author, "bind_style_memory_store", None)
+        if callable(bind_style):
+            bind_style(style_memory_store)
     health = interior.runtime_health()
     topology_evidence = health["topology_evidence"]
     if (
@@ -1178,6 +1185,8 @@ def compose_production_character_interior(
     background_turn_lease_seconds: int = 120,
     character_temperature: float | None = None,
     reference_wire: bool = False,
+    reply_splitter_enabled: bool = False,
+    decoupled_replyer_enabled: bool = False,
     turn_store: _CharacterInteriorTurnStore | None = None,
     turn_owner_id: str = "character-interior:production",
     **_unused: object,
@@ -1219,6 +1228,8 @@ def compose_production_character_interior(
         expression_capabilities=expression_capabilities,
         identity_frame=identity_frame,
         review_claim_free_candidates=review_claim_free_candidates,
+        reply_splitter_enabled=reply_splitter_enabled,
+        decoupled_replyer_enabled=decoupled_replyer_enabled,
         require_explicit_authored_decision_fields=True,
     )
     inbound_turn = InboundTurnFaculty(
@@ -1227,8 +1238,19 @@ def compose_production_character_interior(
     from .living_frame import configured_living_frame
 
     character_disposition = configured_living_frame(identity_frame)
-    is_deepseek = "deepseek" in str(flash_model_id).lower() or "deepseek" in str(getattr(flash_model, "provider", "")).lower()
-    interactive_role_temp = (float(character_temperature) if character_temperature is not None else 1.3) if is_deepseek else 0.8
+    provider_label = str(getattr(flash_model, "provider", "")).lower()
+    model_label = str(flash_model_id).lower()
+    is_deepseek = "deepseek" in model_label or "deepseek" in provider_label
+    is_qwen = "qwen" in model_label or provider_label == "qwen"
+    if is_deepseek:
+        interactive_role_temp = float(character_temperature) if character_temperature is not None else 1.3
+    elif is_qwen:
+        interactive_role_temp = min(
+            float(character_temperature) if character_temperature is not None else 1.0,
+            1.0,
+        )
+    else:
+        interactive_role_temp = 0.8
     if whole_candidate_mode:
         from .proactive_visible_review import ReviewedProactiveStructuredRoleFaculty
 

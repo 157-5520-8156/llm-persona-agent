@@ -288,7 +288,7 @@ async def test_world_author_receives_recent_life_texture_as_non_directive_histor
         "experience:bookstore:2",
     ]
     system = world_author.messages[0][0]["content"]
-    assert "Repetition and departure are both available" in system
+    assert "It is not a novelty target or a repetition veto." in system
     assert "avoid repeating" not in system.lower()
 
 
@@ -7246,3 +7246,99 @@ def test_existing_supported_origin_review_retains_its_canonical_payload() -> Non
         raw=json.dumps(old_payload), draft=draft
     )
     assert parsed.model_dump(mode="json") == old_payload
+
+
+@pytest.mark.asyncio
+async def test_provider_result_format_error_gets_corrective_retry() -> None:
+    from companion_daemon.llm import ProviderResultFormatError
+
+    ledger = WorldLedger.in_memory(world_id=WORLD_ID)
+    wake = _seed_clock(ledger)
+
+    class FlakyAuthor:
+        model = "fixture:flaky-format-author"
+        calls = 0
+        messages: list = []
+
+        async def complete(self, messages, **kwargs):
+            self.messages.append(messages)
+            self.calls += 1
+            if self.calls == 1:
+                raise ProviderResultFormatError(raw_result="not-json", detail="invalid JSON carrier")
+            return json.dumps({"decision": "no_op"})
+
+    author = FlakyAuthor()
+    character = _SequenceModel(model="character-idle", outputs=())
+    runtime, _store = _runtime(
+        ledger=ledger,
+        wake=wake,
+        world_author=author,
+        character_interior=character,
+    )
+    result = await runtime.advance_once(
+        wake_event_ref=wake.event_id,
+        trace_id="trace:format-retry",
+        correlation_id="correlation:format-retry",
+    )
+    assert result.status == "no_op"
+    assert author.calls == 2
+    correction = json.loads(author.messages[1][-1]["content"])
+    assert correction["validation_failure"]["code"] == "invalid_json"
+    assert correction["repair_coordinates"][0]["rule"] == "bounded_json_object_transport"
+
+
+def test_stale_biographical_coordinate_identity_and_event_details_expose_repair_coordinates() -> None:
+    from companion_daemon.world_v2.life_development_draft import LifeDevelopmentDraftError
+    from companion_daemon.world_v2 import life_development_runtime as life_runtime_module
+
+    ledger = WorldLedger.in_memory(world_id=WORLD_ID)
+    wake = _seed_clock(ledger)
+    manifest = _manifest(wake, pinned_cursor=_projection_cursor(ledger))
+    hard_boundary = life_runtime_module._world_author_hard_boundary_contract(
+        manifest=manifest,
+        owner_actor_ref=OWNER,
+    )
+
+    stale_err = LifeDevelopmentDraftError(
+        "stale_biographical_coordinate_identity",
+        "must reuse existing ref",
+        failure_context={"expected_coordinate_refs": ["biography:study"]},
+    )
+    stale_repairs = life_runtime_module._world_author_repair_coordinates(
+        raw="{}",
+        error=stale_err,
+        manifest=manifest,
+        hard_boundary_contract=hard_boundary,
+        logical_time=NOW,
+    )
+    assert stale_repairs[0]["rule"] == "reuse_existing_biographical_coordinate_ref"
+    assert stale_repairs[0]["expected_coordinate_refs"] == ["biography:study"]
+
+    detail_err = LifeDevelopmentDraftError(
+        "event_details_invalid",
+        "bad step",
+        failure_context={"world_environment_claim_ids": ["local:claim:env"], "invalid_event_detail_claim_refs": ["local:claim:attempt"]},
+    )
+    detail_repairs = life_runtime_module._world_author_repair_coordinates(
+        raw="{}",
+        error=detail_err,
+        manifest=manifest,
+        hard_boundary_contract=hard_boundary,
+        logical_time=NOW,
+    )
+    assert detail_repairs[0]["rule"] == "event_detail_external_environment_only"
+    assert detail_repairs[0]["world_environment_claim_ids"] == ["local:claim:env"]
+
+    nested_too_short = LifeDevelopmentDraftError(
+        "invalid_shape",
+        "bad prefix len",
+        violations=({"path": "outcomes.0.objective_biographical_transition.replaces_context_tag_prefixes", "type": "too_short", "message": "Tuple should have at least 1 item [too_short]"},),
+    )
+    nested_repairs = life_runtime_module._world_author_repair_coordinates(
+        raw="{}",
+        error=nested_too_short,
+        manifest=manifest,
+        hard_boundary_contract=hard_boundary,
+        logical_time=NOW,
+    )
+    assert all(r.get("rule") != "propose_requires_two_to_four_outcomes" for r in nested_repairs)

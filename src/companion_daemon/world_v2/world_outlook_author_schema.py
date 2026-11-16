@@ -15,7 +15,8 @@ def outlook_author_schema(*, basis_refs=None, npc_privacy_floors=(), prior_oppor
         schema["$defs"]["OutlookChangeResponse"]["properties"]["decision"]["description"] = (
             "retain only if all current thread situations, open_questions, developments and future opportunities "
             "remain accurate. revise whenever this source advances a linked thread's situation, open_question, "
-            "developments or status, or changes dates, execution fields, conditions, opportunities, stages or planning."
+            "developments or status, or changes dates, execution fields, conditions, opportunities, stages or planning. "
+            "Include every modified thread_id in thread_refs, and use {\"retain_thread_id\":\"...\"} for unchanged threads."
         )
         if structural_retirements:
             schema["$defs"]["OutlookChangeResponse"]["properties"]["decision"]["description"] += (
@@ -138,8 +139,14 @@ def outlook_author_schema(*, basis_refs=None, npc_privacy_floors=(), prior_oppor
             properties[key] = next(option for option in definition["anyOf"] if option.get("type") != "null")
         if "participant_npc_refs" in properties:
             properties["participant_npc_refs"] = {**properties["participant_npc_refs"], "uniqueItems": True}
+        if kind == "planning":
+            # World planning carries its own title/detail/event_text; text is optional and derived if omitted.
+            required_fields = ["kind", *required]
+        else:
+            properties["text"] = next(option for option in properties["text"]["anyOf"] if option.get("type") != "null") if "anyOf" in properties["text"] else properties["text"]
+            required_fields = ["kind", "text", *required]
         variants.append({"type": "object", "additionalProperties": False,
-                         "properties": properties, "required": ["kind", "text", *required]})
+                         "properties": properties, "required": required_fields})
         if rolling_planning and kind == "planning":
             properties["duration_minutes"] = {"type": "integer", "const": 1,
                 "description": "The publication step lasts one minute; scheduled events have their own durations."}

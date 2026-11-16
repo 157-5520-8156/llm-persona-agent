@@ -45,9 +45,9 @@ def test_character_persona_has_her_own_attention_instead_of_a_question_seeking_r
     character = load_character("configs/character.yaml")
 
     assert character.personality is not None
-    assert "有自己的好恶、兴趣和价值观" in character.personality
+    assert "有主见、有好恶" in character.personality
     assert "俏皮" in character.personality
-    assert "不必一一对应" in character.personality
+    assert "各走各的节奏" in character.personality
     assert "自主决定" in character.personality
     assert "朋友跟她倒苦水时" not in character.personality
     assert "会站在朋友这边" not in character.personality
@@ -58,7 +58,7 @@ def test_character_persona_has_her_own_attention_instead_of_a_question_seeking_r
     assert all("语气平实" not in rule for rule in character.style_rules)
     assert character.speech is not None
     assert "QQ 私聊" in character.speech
-    assert "没有固定的句式或频率要求" in character.speech
+    assert "都随当下心境自然流淌" in character.speech
     assert "我与地坛" not in "\n".join(character.daily_life)
     assert "汪曾祺" not in "\n".join(character.daily_life)
     assert "刚认识时语气礼貌、轻松、带一点好奇" not in character.speech
@@ -77,8 +77,9 @@ def test_persona_leaves_the_full_emotional_range_open() -> None:
     character = load_character("configs/character.yaml")
 
     assert character.personality is not None
-    assert "有脾气" in character.personality
-    assert "不舒服" in character.personality
+    assert "小脾气" in character.personality
+    assert "委屈" in character.personality
+    assert "嫌烦" in character.personality
     for suppression in ("说话软", "语气温一点", "过度暧昧"):
         assert suppression not in character.personality
         assert suppression not in (character.speech or "")

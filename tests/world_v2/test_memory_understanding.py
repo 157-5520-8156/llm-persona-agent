@@ -505,3 +505,261 @@ async def test_understanding_read_caches_inside_context_read_scope_and_reuses_ba
                 assert len(reader._read_cache) == 2
         finally:
             store.close()
+
+
+@pytest.mark.asyncio
+async def test_choice_only_and_proven_snapshot_reuse_and_invalidation(
+    tmp_path, monkeypatch
+):
+    from companion_daemon.world_v2.schemas import TriggerProcess
+    import companion_daemon.world_v2.memory_understanding as mu
+
+    async with _sources(tmp_path, extra=True) as case:
+        ledger = case.ledger
+        seed_memories(ledger)
+        store = SQLiteImmutableLifeContentStore(
+            path=tmp_path / "content.sqlite", world_id=ledger.world_id
+        )
+        runtime = worker(ledger, store, Learner())
+        assert (await runtime.drain_one()).work_status == "reviewed"
+
+        # Add one choice-only historical review batch (contract != memory-review-job.2).
+        head = ledger.project()
+        clock_event = next(
+            e
+            for c_ref in reversed(head.committed_world_event_refs)
+            if c_ref.event_type == "ClockAdvanced"
+            for e in (ledger.lookup_event_commit(c_ref.event_id)[0],)
+        )
+        choice_job = {"contract": "memory-review-job.1", "world_id": ledger.world_id}
+        choice_token = digest(choice_job)
+        choice_ref = "memory-review-job:" + choice_token
+        choice_text = json.dumps(choice_job, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        import hashlib as _hashlib
+
+        store.put_if_absent(
+            StoredLifeContent(
+                content_ref=choice_ref,
+                content_kind="capability_manifest_audit",
+                content_payload_hash=_hashlib.sha256(choice_text.encode()).hexdigest(),
+                text=choice_text,
+            )
+        )
+        from datetime import timedelta
+        from companion_daemon.world_v2.schemas import ClaimLease, TriggerProcess
+
+        choice_trigger_id = "trigger:memory-consolidation:" + choice_token
+        attempt_id = "attempt:choice-only:1"
+        owner_id = "owner:choice-only:1"
+        outcome_ref = "memory-consolidation:reviewed:choice-only"
+        opened_proc = TriggerProcess(
+            schema_version="world-v2.1",
+            trigger_id=choice_trigger_id,
+            trigger_ref=choice_ref,
+            process_kind="memory_consolidation_review",
+            source_evidence_ref=clock_event.event_id,
+            state="open",
+        )
+        claimed_proc = TriggerProcess(
+            schema_version="world-v2.1",
+            trigger_id=choice_trigger_id,
+            trigger_ref=choice_ref,
+            process_kind="memory_consolidation_review",
+            source_evidence_ref=clock_event.event_id,
+            state="claimed",
+            claim_lease=ClaimLease(
+                owner_id=owner_id,
+                attempt_id=attempt_id,
+                acquired_at=head.logical_time,
+                expires_at=head.logical_time + timedelta(minutes=2),
+            ),
+            attempt_ids=(attempt_id,),
+        )
+        receipt_id = "event:memory-review:completed:" + digest([choice_trigger_id, attempt_id])
+        ledger.commit_at_cursor(
+            (
+                runtime._event(
+                    event_id="event:choice-only:open",
+                    event_type="TriggerProcessOpened",
+                    payload={"process": opened_proc.model_dump(mode="json")},
+                    logical_time=head.logical_time,
+                    created_at=clock_event.created_at,
+                    trace_id=clock_event.trace_id,
+                    causation_id=clock_event.event_id,
+                    correlation_id=clock_event.correlation_id,
+                ),
+                runtime._event(
+                    event_id="event:choice-only:claim",
+                    event_type="TriggerProcessClaimed",
+                    payload={"process": claimed_proc.model_dump(mode="json")},
+                    logical_time=head.logical_time,
+                    created_at=clock_event.created_at,
+                    trace_id=clock_event.trace_id,
+                    causation_id=clock_event.event_id,
+                    correlation_id=clock_event.correlation_id,
+                ),
+                runtime._event(
+                    event_id=receipt_id,
+                    event_type="TriggerProcessCompleted",
+                    payload={
+                        "trigger_id": choice_trigger_id,
+                        "owner_id": owner_id,
+                        "attempt_id": attempt_id,
+                        "completed_at": head.logical_time.isoformat(),
+                        "runtime_outcome_ref": outcome_ref,
+                    },
+                    logical_time=head.logical_time,
+                    created_at=clock_event.created_at,
+                    trace_id=clock_event.trace_id,
+                    causation_id=clock_event.event_id,
+                    correlation_id=clock_event.correlation_id,
+                    idempotency_key="world-v2:memory-review:completed:"
+                    + digest([ledger.world_id, choice_trigger_id, attempt_id]),
+                ),
+            ),
+            expected_cursor=runtime._cursor(head),
+            commit_id="commit:choice-only-review",
+        )
+        try:
+            reader = MemoryUnderstandingReader(
+                ledger=ledger, content_store=store, actor_ref="agent:companion"
+            )
+            calls: list[str] = []
+            orig_validated = reader._validated_batch
+            orig_compile = reader._retrieval_compiler.compile
+
+            def counted_validated(*args, **kwargs):
+                calls.append(f"validated:{args[1].trigger_id}")
+                return orig_validated(*args, **kwargs)
+
+            def counted_compile(*args, **kwargs):
+                calls.append("compile")
+                return orig_compile(*args, **kwargs)
+
+            monkeypatch.setattr(reader, "_validated_batch", counted_validated)
+            monkeypatch.setattr(reader._retrieval_compiler, "compile", counted_compile)
+
+            snap1 = reader.read(ledger.project())
+            assert len(snap1.active) == 2
+            assert any(item == f"validated:{choice_trigger_id}" for item in calls)
+            assert calls.count("compile") == 1
+
+            # 1. Advance clock + unrelated store append -> _proven_snapshot_cache hits
+            #    with ZERO _validated_batch and ZERO compile calls.
+            clock(ledger, "proven-advance-1", 1)
+            store.put_if_absent(
+                StoredLifeContent(
+                    content_ref="unrelated:after-review",
+                    content_kind="capability_manifest_audit",
+                    content_payload_hash=_hashlib.sha256(b"{}").hexdigest(),
+                    text="{}",
+                )
+            )
+            calls.clear()
+            snap2 = reader.read(ledger.project())
+            assert snap2 is snap1
+            assert calls == []
+
+            # 2. Even if _read_cache and _proven_snapshot_cache are cleared,
+            #    _batch_cache still hits for both valid and choice-only batches
+            #    (zero _validated_batch calls).
+            reader._read_cache.clear()
+            reader._proven_snapshot_cache.clear()
+            snap3 = reader.read(ledger.project())
+            assert snap3.active == snap1.active
+            assert not any(c.startswith("validated:") for c in calls)
+            assert calls == ["compile"]
+
+            # 3. Forgetting / withdrawing via review invalidates _proven_snapshot_cache.
+            clock(ledger, "forget", 72)
+            assert (await worker(ledger, store, Learner(forget=True)).drain_one()).work_status == "reviewed"
+            calls.clear()
+            snap4 = reader.read(ledger.project())
+            assert len(snap4.active) < len(snap1.active)
+            assert any(item[1] == "source_changed_or_withdrawn" for item in snap4.suppressions)
+
+            # 4. Under unchanged head, subsequent ClockAdvanced reuses the updated
+            #    suppressed snapshot too, while a store rewrite invalidates it.
+            clock(ledger, "proven-advance-2", 1)
+            calls.clear()
+            snap5 = reader.read(ledger.project())
+            assert snap5 is snap4
+            assert calls == []
+
+            store._connection.execute(
+                "UPDATE world_v2_life_content SET text='tampered' WHERE content_ref=?",
+                (choice_ref,),
+            )
+            calls.clear()
+            snap6 = reader.read(ledger.project())
+            assert any(item[0] == receipt_id for item in snap6.suppressions)
+
+            # A permanently failing batch hits _batch_cache on unchanged appended_gen
+            # (even if _proven_snapshot_cache is cleared and clock advances).
+            reader._proven_snapshot_cache.clear()
+            clock(ledger, "proven-advance-3", 1)
+            calls.clear()
+            snap7 = reader.read(ledger.project())
+            assert snap7.suppressions == snap6.suppressions
+            assert not any(c.startswith("validated:") for c in calls)
+
+            # An unrelated store append increments appended_gen (plus a clock
+            # advance so _read_cache is bypassed), so only the failed batch is
+            # re-checked while valid batches remain cached.
+            store.put_if_absent(
+                StoredLifeContent(
+                    content_ref="unrelated:after-tamper",
+                    content_kind="capability_manifest_audit",
+                    content_payload_hash=_hashlib.sha256(b"{}").hexdigest(),
+                    text="{}",
+                )
+            )
+            clock(ledger, "proven-advance-4", 1)
+            calls.clear()
+            snap8 = reader.read(ledger.project())
+            assert snap8.suppressions == snap6.suppressions
+            validated_calls = [c for c in calls if c.startswith("validated:")]
+            assert validated_calls == [f"validated:{choice_trigger_id}"]
+        finally:
+            store.close()
+
+
+def test_life_content_store_read_exact_many_matches_read_exact_with_and_without_snapshot(
+    tmp_path,
+) -> None:
+    import hashlib as _hashlib
+    from companion_daemon.world_v2.context_read_scope import context_read_scope
+    from companion_daemon.world_v2.schemas import ProjectionCursor
+
+    store = SQLiteImmutableLifeContentStore(
+        path=tmp_path / "batch-read.sqlite", world_id="world:batch-read"
+    )
+    try:
+        refs: list[str] = []
+        # Exceed 450 items to exercise SQL chunking alongside missing refs.
+        for i in range(470):
+            ref = f"ref:batch:{i}"
+            text = f'{{"idx":{i}}}'
+            store.put_if_absent(
+                StoredLifeContent(
+                    content_ref=ref,
+                    content_kind="capability_manifest_audit",
+                    content_payload_hash=_hashlib.sha256(text.encode()).hexdigest(),
+                    text=text,
+                )
+            )
+            refs.append(ref)
+        query_refs = [*refs, "ref:batch:missing", refs[0]]
+        direct = store.read_exact_many(content_refs=query_refs)
+        assert len(direct) == 470
+        assert "ref:batch:missing" not in direct
+        for probe in (refs[0], refs[449], refs[469]):
+            assert direct[probe] == store.read_exact(content_ref=probe)
+
+        with context_read_scope(
+            store, ProjectionCursor(world_revision=0, deliberation_revision=0, ledger_sequence=0)
+        ):
+            scoped = store.read_exact_many(content_refs=query_refs)
+            assert scoped == direct
+    finally:
+        store.close()

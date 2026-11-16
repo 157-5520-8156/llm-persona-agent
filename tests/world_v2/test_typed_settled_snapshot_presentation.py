@@ -92,7 +92,8 @@ async def test_real_settlement_without_discriminator_reaches_both_display_lanes(
     assert entry['participant_refs'] == list(world.participant_refs)
     assert entry['location_ref'] == world.location_ref
     assert entry['privacy_class'] == world.privacy_class
-    assert world.content.world_consequence.environment.text not in displayed.get('lived_moment', '')
+    assert world.content.world_consequence.environment.text in displayed.get('lived_moment', '')
+    assert '勿声称本人已去上课或亲历' in displayed.get('lived_moment', '')
     bound = next(row for row in snapshot.source_inventory
                  if row.source_ref == world.occurrence_id and row.scope == 'recent_self_experiences')
     assert any(binding.ref == settlement.event_id and binding.immutable_hash == settlement.payload_hash

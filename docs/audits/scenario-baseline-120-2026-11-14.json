@@ -1,0 +1,11 @@
+{
+  "baseline": "world-v2-offline-mechanism-baseline.120",
+  "previous": "world-v2-offline-mechanism-baseline.119",
+  "date": "2026-11-14",
+  "reason": "affirmative prompt framing cleanup, in-flight pre-commit expression interruption, style-memory sidecar integration, conversational reply splitter, and prehistory continuity alignment",
+  "cases": 120,
+  "all_predicates_passed": true,
+  "old_manifest_hash": "efac2a5a1b5e0eb69c51b903ef6f20c8a23bfb73d92cdc33ab8af5cd4f940b89",
+  "new_manifest_hash": "854a4f1bd3ee2e0e7936b6625b3a05e5ef9c27897db8719080b2db9e46d29719",
+  "scope": "all 120 fixed fake scenario predicates pass; offline fake replay digest updated cleanly without weakening any business invariant; not a human evaluation"
+}

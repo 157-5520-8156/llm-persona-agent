@@ -1313,6 +1313,14 @@ _RECORDED_PAYLOAD_CODECS = proposal_envelope.PAYLOAD_MODEL_REGISTRY.copy()
 _RECORDED_TRANSITIONS = proposal_envelope.CHANGE_TRANSITION_REGISTRY.copy()
 
 
+@immutable_value_cache(maxsize=4096)
+def decode_recorded_model_result_audit(
+    audit: ModelResultAuditProjection,
+) -> RecordedModelResultAudit:
+    """Reuse immutable model result audit decoding without affecting authority."""
+    return RecordedModelResultAudit.model_validate_json(audit.audit_json)
+
+
 @immutable_value_cache(maxsize=2048)
 def _decode_recorded_proposal(audit):
     return validate_proposal_envelope(json.loads(audit.proposal_json))
@@ -1344,6 +1352,7 @@ __all__ = [
     "ProposalAuditProjection",
     "ProposalRecordedV2Payload",
     "canonical_json",
+    "decode_recorded_model_result_audit",
     "decode_recorded_proposal",
     "model_audit_json",
     "physical_provider_terminal_matches",

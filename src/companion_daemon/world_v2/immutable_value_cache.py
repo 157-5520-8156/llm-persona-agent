@@ -42,7 +42,7 @@ def _immutable(value, seen=None):
     if isinstance(value, (tuple, frozenset)):
         return all(_immutable(v, seen) for v in value)
     if is_frozen_model:
-        ok = all(_immutable(getattr(value, field), seen) for field in type(value).model_fields)
+        ok = all(_immutable(getattr(value, field), seen) for field in type(value).__pydantic_fields__)
         if ok:
             with _IMMUTABLE_MODELS_LOCK:
                 _IMMUTABLE_MODELS[key] = ref(value)

@@ -29,8 +29,8 @@ WRITERS = {
     ): "protagonist world response: test_world_plan_continuity",
     (
         "day_open_life_intent_runtime.py",
-        "_derive_day_open_life_plans",
-    ): "day/completion/reconsider: test_day_open_plan_continuity",
+        "_built_day_open_life_plans",
+    ): "day/completion/reconsider (cached builder called only by _derive_day_open_life_plans): test_day_open_plan_continuity",
     (
         "life_development_runtime.py",
         "LifeDevelopmentRuntime._commit_character_plan",

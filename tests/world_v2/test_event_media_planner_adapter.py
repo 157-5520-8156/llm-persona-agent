@@ -613,3 +613,129 @@ async def test_sqlite_result_store_forwards_recent_plan_payloads_to_legacy_plann
     assert seen_recent[0] == ()
     assert len(seen_recent[1]) == 1
     assert seen_recent[1][0]["plan_id"] == "event-plan:bridge"
+
+
+@pytest.mark.asyncio
+async def test_life_share_opportunity_with_expanded_situational_sources_passes_bridge() -> None:
+    from types import SimpleNamespace
+    from companion_daemon.world_v2.media_evidence_snapshot import CompiledMediaEvidence
+    from companion_daemon.world_v2.media_opportunity_authorizer import MediaOpportunityAuthorizer
+    from companion_daemon.world_v2.media_selection import MediaSelection
+    from companion_daemon.world_v2.media_v2 import PhotoCandidate
+    from companion_daemon.world_v2.schemas import ProjectionCursor
+
+    timeline_ref = "event:timeline:1"
+    timeline_hash = "d" * 64
+    arc_ref = "event:life-arc:1"
+    arc_hash = "e" * 64
+    candidate_ref = SOURCE_REF
+    candidate_hash = SOURCE_HASH
+    decl_ref = "event:decl:1"
+    decl_hash = "f" * 64
+    expanded_sources = tuple(
+        sorted(
+            (
+                MediaEvidenceSource(event_ref=candidate_ref, payload_hash=candidate_hash),
+                MediaEvidenceSource(event_ref=decl_ref, payload_hash=decl_hash),
+                MediaEvidenceSource(event_ref=timeline_ref, payload_hash=timeline_hash),
+                MediaEvidenceSource(event_ref=arc_ref, payload_hash=arc_hash),
+            ),
+            key=lambda item: item.event_ref,
+        )
+    )
+    candidate_sources = tuple(
+        sorted(
+            (
+                MediaEvidenceSource(event_ref=candidate_ref, payload_hash=candidate_hash),
+                MediaEvidenceSource(event_ref=decl_ref, payload_hash=decl_hash),
+            ),
+            key=lambda item: item.event_ref,
+        )
+    )
+    snapshot = _image_snapshot()
+    snapshot["evidence_index"] = dict(snapshot["evidence_index"]) | {  # type: ignore[arg-type]
+        "/situational_context/biographical_arc": {
+            "source_event_ref": timeline_ref,
+            "source_payload_hash": timeline_hash,
+            "visibility": "shareable",
+        }
+    }
+    snapshot["situational_context"] = {"biographical_arc": "campus-autumn"}
+    frozen = FrozenMediaEvidenceSnapshot(
+        source_events=expanded_sources,
+    )
+    frozen_body = canonical_media_json(
+        frozen.model_dump(mode="json") | {"image_event_snapshot": snapshot}
+    )
+    image_body = canonical_media_json(snapshot)
+    sidecar = InMemoryImmutableMediaPayloadStore()
+    snapshot_ref = "sidecar:life-share-expanded"
+    snapshot_hash = media_payload_hash(frozen_body)
+    sidecar.put_if_absent(
+        StoredMediaPayload(
+            payload_ref=snapshot_ref,
+            payload_hash=snapshot_hash,
+            content_type="application/vnd.world-v2.media-opportunity+json",
+            body=frozen_body,
+        )
+    )
+    candidate = PhotoCandidate(
+        candidate_id="candidate:life-share-expanded",
+        source_event_refs=tuple(item.event_ref for item in candidate_sources),
+        family="life_share",
+        status="available",
+        privacy_ceiling="shareable",
+        opened_at=NOW,
+        expires_at=NOW + timedelta(hours=1),
+        ecology_category="activity_process",
+        ecology_observed_at=NOW,
+        source_events=candidate_sources,
+        opened_event_ref="event:candidate:life-share-expanded",
+        opened_event_payload_hash="c" * 64,
+    )
+
+    class _ExpandedCompiler:
+        def compile(self, _req):
+            return CompiledMediaEvidence(
+                snapshot=frozen,
+                snapshot_body=frozen_body,
+                snapshot_ref=snapshot_ref,
+                snapshot_hash=snapshot_hash,
+                image_event_snapshot_body=image_body,
+                image_event_snapshot_hash=media_payload_hash(image_body),
+                evidence_index_digest="digest:expanded",
+            )
+
+    cursor = ProjectionCursor(world_revision=1, deliberation_revision=0, ledger_sequence=1)
+    projection = SimpleNamespace(
+        world_revision=1,
+        deliberation_revision=0,
+        ledger_sequence=1,
+        logical_time=NOW,
+        photo_candidates=(candidate,),
+        life_availability=None,
+    )
+    authorizer = MediaOpportunityAuthorizer(
+        ledger=SimpleNamespace(world_id="world:test", project_at=lambda _cursor: projection),
+        catalog_version="world-image-event-snapshot-v1",
+        compiler=_ExpandedCompiler(),
+    )
+    opportunity, _ = authorizer.authorize(
+        cursor=cursor,
+        selection=MediaSelection(candidate_id=candidate.candidate_id, family="life_share"),
+        category=candidate.ecology_category or "environment:street",
+        observed_at=NOW,
+        expires_at=NOW + timedelta(hours=1),
+    )
+    assert opportunity.family == "life_share"
+    assert opportunity.candidate_source_event_refs == candidate.source_event_refs
+    assert opportunity.source_event_refs == tuple(item.event_ref for item in expanded_sources)
+    assert opportunity.snapshot_source_events == expanded_sources
+
+    legacy = _LegacyPlanner(event_media.PlannedMedia(_legacy_plan(opportunity=opportunity, snapshot=snapshot)))
+    adapter = EventMediaPlannerAdapter(sidecar=sidecar, legacy_planner=legacy, result_store=_ResultStore())
+    result = await adapter.plan(
+        opportunity=opportunity, planning_request_id=planning_request_id(opportunity.opportunity_id)
+    )
+    assert result.not_renderable is None
+    assert result.plan is not None

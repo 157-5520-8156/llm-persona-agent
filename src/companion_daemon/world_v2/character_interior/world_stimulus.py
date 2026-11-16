@@ -2040,6 +2040,8 @@ class CharacterInteriorWorldStimulusRuntime:
                 source_events=batch.source_events,
                 at=current.logical_time or source_event.logical_time,
                 policy=identity.opportunity_policy,
+                processes=batch.processes,
+                projection=current,
             ):
                 await self._complete_opportunity_processes(
                     processes=active_processes,
@@ -2449,17 +2451,48 @@ class CharacterInteriorWorldStimulusRuntime:
         source_events: tuple[WorldEvent, ...],
         at: datetime,
         policy: CausalOpportunityPolicy,
+        processes: tuple[TriggerProcess, ...] = (),
+        projection: object = None,
     ) -> bool:
+        import hashlib
         import os
 
         if os.environ.get("WORLD_V2_PRIVATE_IMPRESSION_MIN_INTERVAL_SECONDS", "").strip():
             if source_events and all(
                 event.event_type in {"TriggerSettlementRecorded", "ExecutionReceiptRecorded"}
                 and event.logical_time is not None
-                and event.logical_time + timedelta(hours=1) < at
                 for event in source_events
             ):
-                return True
+                silence_opened_times: list[datetime] = []
+                if processes and projection is not None and all(
+                    p.process_kind == "silence_appraisal" for p in processes
+                ):
+                    world_id = str(getattr(projection, "world_id", "") or self._world_id)
+                    committed_refs = getattr(projection, "committed_world_event_refs", ()) or ()
+                    ref_by_id = {
+                        getattr(e, "event_id", None): getattr(e, "logical_time", None)
+                        for e in committed_refs
+                    }
+                    for proc in processes:
+                        digest_hex = hashlib.sha256(
+                            json.dumps(
+                                {"world_id": world_id, "trigger_id": proc.trigger_id},
+                                ensure_ascii=False,
+                                sort_keys=True,
+                                separators=(",", ":"),
+                            ).encode("utf-8")
+                        ).hexdigest()
+                        opened_at = ref_by_id.get("event:silence-appraisal:opened:" + digest_hex)
+                        if isinstance(opened_at, datetime):
+                            silence_opened_times.append(opened_at)
+                if silence_opened_times and len(silence_opened_times) == len(processes):
+                    if all(opened_at + timedelta(hours=2) < at for opened_at in silence_opened_times):
+                        return True
+                elif all(
+                    event.logical_time is not None and event.logical_time + timedelta(hours=1) < at
+                    for event in source_events
+                ):
+                    return True
         return self._opportunity_runtime.is_expired(
             tuple(
                 CausalOpportunitySource(
@@ -2881,8 +2914,13 @@ class CharacterInteriorWorldStimulusRuntime:
             sources = tuple(self._health_source_event(ref) for ref in identity.source_refs)
             if any(source is None for source in sources):
                 return False
-            return self._opportunity_is_expired(source_events=sources, at=projection.logical_time,
-                                                policy=identity.opportunity_policy)
+            return self._opportunity_is_expired(
+                source_events=sources,
+                at=projection.logical_time,
+                policy=identity.opportunity_policy,
+                processes=(process,),
+                projection=projection,
+            )
         except (ValueError, LedgerIntegrityError):
             return False
 

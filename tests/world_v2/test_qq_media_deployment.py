@@ -440,15 +440,15 @@ async def test_factory_uses_hermes_private_prompt_author_when_openrouter_is_pres
         author = bundle.transport._renderer.private_prompt_author
         assert isinstance(author, FirstPersonPrivatePromptAuthor)
         assert isinstance(author.model, OpenAICompatibleChatModel)
-        assert author.model.model == "nousresearch/hermes-4-70b"
+        assert author.model.model == "nousresearch/hermes-4-405b"
         assert author.model.provider == "openrouter"
         assert author.model.base_url == "https://openrouter.ai/api/v1"
         assert "private prompt author installed" in caplog.text
-        assert "openrouter:nousresearch/hermes-4-70b via hermes_openrouter" in caplog.text
+        assert "openrouter:nousresearch/hermes-4-405b via hermes_openrouter" in caplog.text
         assert "falling back" not in caplog.text
         assert (
             "high-private P3 krea2 installed, private prompt author "
-            "openrouter:nousresearch/hermes-4-70b"
+            "openrouter:nousresearch/hermes-4-405b"
         ) in caplog.text
     finally:
         bundle.transport.close()

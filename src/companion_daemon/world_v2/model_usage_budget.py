@@ -101,6 +101,7 @@ VISIBLE_INBOUND_PURPOSES = frozenset(
         "recall_followup",
         "recall_control_transfer",
         "validation_reselection",
+        "decoupled_replyer",
         "qq_attachment_perception",
     }
 )
@@ -1378,14 +1379,20 @@ class WorldV2UsageStore:
     def _today_event_count(
         self, connection: sqlite3.Connection, event_type: str, day_key: str
     ) -> int:
+        if not day_key:
+            return 0
+        # Exact lexicographic prefix bounds let SQLite use
+        # world_v2_events_created_at_lookup instead of scanning every event JSON.
+        upper_bound = day_key[:-1] + chr(ord(day_key[-1]) + 1)
         try:
             row = connection.execute(
                 """
                 SELECT COUNT(*) FROM world_v2_events
-                WHERE json_extract(event_json, '$.event_type') = ?
-                  AND substr(json_extract(event_json, '$.created_at'), 1, 10) = ?
+                WHERE json_extract(event_json, '$.created_at') >= ?
+                  AND json_extract(event_json, '$.created_at') < ?
+                  AND json_extract(event_json, '$.event_type') = ?
                 """,
-                (event_type, day_key),
+                (day_key, upper_bound, event_type),
             ).fetchone()
         except sqlite3.DatabaseError:
             return 0

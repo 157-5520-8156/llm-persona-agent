@@ -57,7 +57,7 @@ def test_recipient_scoped_evidence_cannot_relabel_source_privacy() -> None:
         )
 
 
-def test_personal_recipient_scoped_evidence_is_not_silently_promoted_to_p3_candidate() -> None:
+def test_personal_recipient_scoped_evidence_is_allowed_on_p3_candidate() -> None:
     evidence = RecipientScopedImageEvidenceV1(
         visibility="personal",
         activity={"id": "activity:quiet", "kind": "quiet_time"},
@@ -68,4 +68,6 @@ def test_personal_recipient_scoped_evidence_is_not_silently_promoted_to_p3_candi
         ),
     )
 
-    assert CharacterMediaFactBinder._contracts(evidence=evidence, recipient_scoped=True) == ()
+    contracts = CharacterMediaFactBinder._contracts(evidence=evidence, recipient_scoped=True)
+    assert len(contracts) == 1
+    assert contracts[0][0] == "selfie"

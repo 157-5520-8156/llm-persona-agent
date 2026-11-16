@@ -462,3 +462,71 @@ def test_recent_contract_is_hard_filtered_and_recent_axes_softly_change_order() 
     assert all(
         item.presentation.contract_signature != first.contract_signature for item in hard_filtered
     )
+
+
+def test_world_v2_projection_and_chinese_activity_cues_resolve_embodiment() -> None:
+    projection_shape = {
+        "character": {
+            "appearance_state": {
+                "source_event_ref": "event:appearance:1",
+                "visibility": "shareable",
+                "dress_mode": "functional_bodywear",
+                "visible_attributes": [
+                    {"aspect": "hair", "description": "马尾松了一点"},
+                    {"aspect": "top", "description": "白色短袖运动T恤被汗润湿"},
+                ],
+            },
+            "visible_physical_state": {
+                "physical_state_id": "phys:1",
+                "source_event_ref": "event:phys:1",
+                "visibility": "shareable",
+                "valid_from": "2026-07-14T20:00:00+08:00",
+                "positive_cues": [
+                    {"cue_id": "perspiration", "intensity": "moderate", "visible_regions": ["face", "arm"]},
+                    {"cue_id": "damp_hair", "intensity": "light", "visible_regions": ["hair"]},
+                ],
+            },
+        },
+        "event": {
+            "event_id": "event:badminton:1",
+            "logical_at": "2026-07-14T20:00:00+08:00",
+            "summary": "和室友打完羽毛球走回宿舍",
+        },
+        "activity": {"kind": "self_directed.badminton", "description": "在体育馆打羽毛球"},
+        "location": {"id": "location:ecnu-dorm-room", "mirror_available": True},
+        "environment": {"light": "warm dorm desk lamp"},
+    }
+    candidates = build_embodied_candidates(
+        snapshot=projection_shape,
+        opportunity_id="opportunity:world-v2-shape",
+        relationship_stage="friend",
+        sensual_charge_ceiling="subtle",
+        limit=128,
+    )
+    assert any(item.presentation.body_strategy_id == "wipe_or_cool_down" for item in candidates)
+    assert any(item.presentation.body_strategy_id == "damp_hair_adjustment" for item in candidates)
+    assert any(
+        item.presentation.coverage_mode == "functional_bodywear"
+        and "white" not in embodiment_prompt_block(item.presentation).lower()
+        for item in candidates
+    )
+
+    derived_chinese = {
+        "character": {"appearance_state": {"schema_version": "appearance-state-v1", "outfit_role": "sportswear", "coverage_mode": "functional_bodywear"}},
+        "activity": {"kind": "self_directed.badminton", "description": "打羽毛球出汗了"},
+        "location": {"id": "location:ecnu-campus-path"},
+        "event": {"event_id": "event:badminton:2", "logical_at": "2026-07-14T20:00:00+08:00", "summary": "浑身是汗"},
+    }
+    assert {c.cue_id for c in VisiblePhysicalStateResolver().resolve(derived_chinese).cues} >= {
+        "perspiration",
+        "flush",
+    }
+
+    sedentary_rain = {
+        "character": {"appearance_state": {"schema_version": "appearance-state-v1", "outfit_role": "casual", "coverage_mode": "fully_dressed"}},
+        "activity": {"kind": "reading", "description": "在宿舍看小说"},
+        "location": {"id": "location:ecnu-dorm-room"},
+        "environment": {"light": "warm lamp", "weather": "heavy rain"},
+        "event": {"event_id": "event:read:1", "logical_at": "2026-07-14T20:00:00+08:00", "summary": "完成晚间训练"},
+    }
+    assert VisiblePhysicalStateResolver().resolve(sedentary_rain).cues == ()

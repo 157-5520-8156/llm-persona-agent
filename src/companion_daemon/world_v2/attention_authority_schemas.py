@@ -720,6 +720,8 @@ def validate_v2_attention_authority_state(
     if any(item not in global_proposal_ids for item in actual_proposal_ids):
         raise ValueError("Attention proposal id is absent from global index")
 
+    if not proposals:
+        return
     from .attention_authority_events import V2_ATTENTION_CODEC
 
     current_world_revision = max(

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 from types import SimpleNamespace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import json
 
 from companion_daemon.world_v2.media_selection_worker import MediaSelectionWorker
@@ -970,3 +970,306 @@ async def test_worker_does_not_reask_a_declined_revision_just_because_conversati
     assert result.status == "no_op"
     assert result.reason_code == "media_selection.recovered_decline"
     assert interior.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_declined_candidate_reopens_after_cooldown_or_her_media_request() -> None:
+    declined_at = NOW
+    later = NOW + timedelta(hours=5)
+    candidate = PhotoCandidate(
+        candidate_id="candidate:declined-cooldown",
+        source_event_refs=("event:source",),
+        family="life_share",
+        privacy_ceiling="shareable",
+        opened_at=NOW,
+        expires_at=later + timedelta(hours=4),
+        ecology_category="activity_result",
+        ecology_observed_at=NOW,
+        source_events=(MediaEvidenceSource(event_ref="event:source", payload_hash="a" * 64),),
+    )
+
+    class _CooldownedWorker(_Interior):
+        pass
+
+    declined_entry = (
+        SimpleNamespace(
+            candidate_id=candidate.candidate_id,
+            entity_revision=candidate.entity_revision,
+        ),
+    )
+    attempt_ref = SimpleNamespace(
+        event_id="event:attempt:decline",
+        event_type="MediaSelectionAttemptRecorded",
+        logical_time=declined_at,
+        payload_hash="d" * 64,
+        world_revision=2,
+    )
+    inbound_ref = SimpleNamespace(
+        event_id="event:inbound",
+        event_type="ObservationRecorded",
+        logical_time=later,
+        payload_hash="c" * 64,
+        world_revision=3,
+    )
+    interior_after_cooldown = _CooldownedWorker()
+    worker_after_cooldown = MediaSelectionWorker(
+        ledger=SimpleNamespace(
+            project=lambda: _base_projection(
+                candidate,
+                logical_time=later,
+                media_declined_candidate_revisions=declined_entry,
+                message_observations=(
+                    SimpleNamespace(actor="user:geoff", source_event_id="event:inbound"),
+                ),
+                committed_world_event_refs=(attempt_ref, inbound_ref),
+            )
+        ),
+        character_interior=interior_after_cooldown,
+        character_actor_ref="agent:companion",
+        proposal_recorder=_Recorder(),
+        catalog_version="test.1",
+    )
+    res_cooldown = await worker_after_cooldown.select_once(
+        logical_time=later, actor="worker", trace_id="trace", correlation_id="correlation"
+    )
+    assert res_cooldown.status == "no_op"
+    assert res_cooldown.reason_code == "media_selection.model_declined"
+    assert interior_after_cooldown.calls == 1
+
+    interior_her_request = _CooldownedWorker()
+    worker_her_request = MediaSelectionWorker(
+        ledger=SimpleNamespace(
+            project=lambda: _base_projection(
+                candidate,
+                logical_time=declined_at + timedelta(minutes=10),
+                media_declined_candidate_revisions=declined_entry,
+                trigger_processes=(
+                    SimpleNamespace(
+                        process_kind="media_request",
+                        state="pending",
+                        source_evidence_ref="event:source",
+                    ),
+                ),
+                committed_world_event_refs=(attempt_ref,),
+            )
+        ),
+        character_interior=interior_her_request,
+        character_actor_ref="agent:companion",
+        proposal_recorder=_Recorder(),
+        catalog_version="test.1",
+    )
+    res_req = await worker_her_request.select_once(
+        logical_time=declined_at + timedelta(minutes=10),
+        actor="worker",
+        trace_id="trace",
+        correlation_id="correlation",
+    )
+    assert res_req.status == "no_op"
+    assert res_req.reason_code == "media_selection.model_declined"
+    assert interior_her_request.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_live_declared_display_does_not_hide_p1_life_share_candidates() -> None:
+    import hashlib
+    from companion_daemon.world_v2.image_evidence_contract import CharacterMediaEvidenceV1
+    from companion_daemon.world_v2.private_image_evidence_contract import (
+        RecipientScopedImageEvidenceDeclaredPayload,
+        RecipientScopedImageEvidenceV1,
+    )
+
+    p1 = _life_candidate(candidate_id="candidate:p1-market")
+    src_payload_json = json.dumps({"activity": "wind_down"})
+    src_hash = hashlib.sha256(src_payload_json.encode("utf-8")).hexdigest()
+    p3_activity = SimpleNamespace(
+        event_id="event:p3-source",
+        event_type="ActivityCompleted",
+        logical_time=NOW,
+        payload_hash=src_hash,
+        payload_json=src_payload_json,
+        world_revision=1,
+    )
+    decl_payload_json = json.dumps(
+        RecipientScopedImageEvidenceDeclaredPayload(
+            source_event_ref=p3_activity.event_id,
+            source_event_payload_hash=p3_activity.payload_hash,
+            source_event_type="ActivityCompleted",
+            source_privacy_ceiling="private",
+            recipient_ref="user:geoff",
+            image_evidence=RecipientScopedImageEvidenceV1(
+                visibility="private",
+                activity={
+                    "id": "activity:wind-down",
+                    "kind": "wind_down",
+                    "private_transition": True,
+                },
+                character_media=CharacterMediaEvidenceV1(
+                    character_ref="agent:companion",
+                    present=True,
+                    capture_capabilities=("character_front_camera",),
+                ),
+            ),
+            declared_at=NOW,
+        ).model_dump(mode="json")
+    )
+    decl_hash = hashlib.sha256(decl_payload_json.encode("utf-8")).hexdigest()
+    p3_decl = SimpleNamespace(
+        event_id="event:p3-decl",
+        event_type="RecipientScopedImageEvidenceDeclared",
+        logical_time=NOW,
+        payload_hash=decl_hash,
+        payload_json=decl_payload_json,
+        world_revision=2,
+    )
+    p3_sources = tuple(
+        sorted(
+            (
+                MediaEvidenceSource(
+                    event_ref=p3_activity.event_id, payload_hash=p3_activity.payload_hash
+                ),
+                MediaEvidenceSource(
+                    event_ref=p3_decl.event_id, payload_hash=p3_decl.payload_hash
+                ),
+            ),
+            key=lambda item: item.event_ref,
+        )
+    )
+    contract = CharacterMediaCandidateContract(
+        subject_ref="agent:companion",
+        kind="selfie",
+        allowed_capture_modes=("character_front_camera",),
+        allowed_character_visibility=("identifiable",),
+        authority_digest=character_media_contract_digest(
+            subject_ref="agent:companion",
+            kind="selfie",
+            source_events=p3_sources,
+            allowed_capture_modes=("character_front_camera",),
+            allowed_character_visibility=("identifiable",),
+        ),
+    )
+    p3 = PhotoCandidate(
+        candidate_id="candidate:p3-private",
+        source_event_refs=tuple(sorted((p3_activity.event_id, p3_decl.event_id))),
+        family="character_media",
+        privacy_ceiling="private",
+        opened_at=NOW,
+        expires_at=NOW.replace(hour=3),
+        ecology_category="settled_outcome",
+        ecology_observed_at=NOW,
+        source_events=p3_sources,
+        character_media_contract=contract,
+    )
+    display_payload_json = json.dumps({
+        "source_event_ref": "event:inbound",
+        "source_event_payload_hash": "c" * 64,
+        "source_event_type": "ObservationRecorded",
+        "recipient_ref": "user:geoff",
+        "media_intent": "sexual_suggestive",
+        "kind": "recipient_directed",
+        "declared_at": NOW.isoformat(),
+    })
+    display_event = SimpleNamespace(
+        event_id="event:display:1",
+        event_type="DeclaredDisplayRecorded",
+        logical_time=NOW,
+        payload_hash=hashlib.sha256(display_payload_json.encode("utf-8")).hexdigest(),
+        payload_json=display_payload_json,
+        world_revision=2,
+    )
+    events_by_id = {
+        p3_activity.event_id: (p3_activity, SimpleNamespace()),
+        p3_decl.event_id: (p3_decl, SimpleNamespace()),
+        display_event.event_id: (display_event, SimpleNamespace()),
+    }
+
+    def lookup(event_id: str):  # type: ignore[no-untyped-def]
+        return events_by_id.get(event_id)
+
+    interior = _Interior()
+    projection = SimpleNamespace(
+        logical_time=NOW,
+        world_revision=3,
+        deliberation_revision=0,
+        ledger_sequence=3,
+        photo_candidates=(p1, p3),
+        proposal_revisions=(),
+        media_declined_candidate_revisions=(),
+        message_observations=(
+            SimpleNamespace(actor="user:geoff", source_event_id="event:inbound"),
+        ),
+        committed_world_event_refs=(
+            p3_activity,
+            p3_decl,
+            display_event,
+            SimpleNamespace(
+                event_id="event:inbound",
+                event_type="ObservationRecorded",
+                logical_time=NOW,
+                payload_hash="c" * 64,
+                world_revision=1,
+            ),
+        ),
+        threads=(),
+        conversation_threads=(),
+        trigger_processes=(),
+        expression_plan_manifests=(),
+        world_occurrences=(),
+        media_opportunities=(),
+        budget_accounts=(),
+        visible_physical_states=(),
+        relationship_states=(
+            SimpleNamespace(
+                relationship_id="rel:geoff",
+                entity_revision=1,
+                subject_ref="user:geoff",
+                stage="close_friend",
+                policy_digest="a" * 64,
+                origin=None,
+            ),
+        ),
+    )
+
+    class _FakeLedger:
+        world_id = "world:test"
+
+        def project(self):  # type: ignore[no-untyped-def]
+            return projection
+
+        def lookup_event_commit(self, event_id: str):  # type: ignore[no-untyped-def]
+            return lookup(event_id)
+
+        def commit_at_cursor(self, new_events, *, expected_cursor, commit_id):  # type: ignore[no-untyped-def]
+            del expected_cursor, commit_id
+            event = new_events[0]
+            if event.event_type == "RandomDrawRecorded":
+                projection.world_revision += 1
+            else:
+                projection.deliberation_revision += 1
+            projection.ledger_sequence += 1
+            commit = SimpleNamespace(
+                world_revision=projection.world_revision,
+                deliberation_revision=projection.deliberation_revision,
+                ledger_sequence=projection.ledger_sequence,
+            )
+            events_by_id[event.event_id] = (event, commit)
+            return commit
+
+    worker = MediaSelectionWorker(
+        ledger=_FakeLedger(),
+        character_interior=interior,
+        character_actor_ref="agent:companion",
+        proposal_recorder=_Recorder(),
+        catalog_version="test.1",
+    )
+    res = await worker.select_once(
+        logical_time=NOW, actor="worker", trace_id="trace", correlation_id="correlation"
+    )
+    assert res.status == "no_op", res
+    assert interior.calls == 1
+    manifest_payload = json.loads(interior.opportunities[0].capability_manifest.payload_json)
+    presented_sources = {
+        ref for item in manifest_payload["candidates"] for ref in item["source_refs"]
+    }
+    assert "event:source" in presented_sources
+    assert p3_decl.event_id in presented_sources
+

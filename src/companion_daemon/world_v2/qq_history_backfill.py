@@ -169,15 +169,11 @@ async def backfill_missed_private_messages(
     async def _submit(pair):  # type: ignore[no-untyped-def]
         raw_event, fragment = pair
         try:
-            from .external_world_perception.bilibili import (
-                enrich_qq_fragment_with_bilibili_video,
-            )
-            from .qq_voice import enrich_qq_fragment_with_voice_message
+            from .qq_inbound_enrichment import enrich_inbound_qq_fragment
 
-            fragment = await enrich_qq_fragment_with_voice_message(
+            fragment = await enrich_inbound_qq_fragment(
                 fragment, raw_event=raw_event
             )
-            fragment = await enrich_qq_fragment_with_bilibili_video(fragment)
             return await host.inbound_fragment(fragment)
         except Exception:  # noqa: BLE001 - one bad record must not stop the rest
             logger.exception(

@@ -16,7 +16,7 @@ from pydantic import Field, model_validator
 
 from .schema_core import FrozenModel, PrivacyClass, canonicalize_json_value
 from .immutable_value_cache import immutable_value_cache
-from .projection_lookup import lookup_last
+from .projection_lookup import lookup_all, lookup_last
 from .prehistory_story import PrehistoryStoryStructure, StoryRelationKind
 from .story_episode import StoryEpisode
 
@@ -400,13 +400,12 @@ def _projected_record_hash(record: PrehistoryRecord) -> str:
 
 def validate_prehistory_state(archives, records, events, *, logical_time, world_id=None):
     """A cached projection cannot invent or silently drop accepted history."""
-    expected_archives = set()
-    expected_records = set()
-    for x in events:
-        if x.event_type == "CharacterPrehistoryArchiveAccepted":
-            expected_archives.add(x.event_id)
-        elif x.event_type == "CharacterPrehistoryRecordImported":
-            expected_records.add(x.event_id)
+    expected_archives = {
+        x.event_id for x in lookup_all(events, "event_type", "CharacterPrehistoryArchiveAccepted")
+    }
+    expected_records = {
+        x.event_id for x in lookup_all(events, "event_type", "CharacterPrehistoryRecordImported")
+    }
     if expected_archives != {x.accepted_event_ref for x in archives} or expected_records != {x.accepted_event_ref for x in records}:
         raise ValueError("prehistory projection has missing or uncommitted authority")
     if len({x.manifest.archive_id for x in archives}) != len(archives) or len({x.record.record_id for x in records}) != len(records):

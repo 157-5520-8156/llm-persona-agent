@@ -491,4 +491,5 @@ class SQLiteWorldOutlookStore:
         )
 
     def close(self):
-        self._db.close()
+        with self._lock:
+            self._db.close()

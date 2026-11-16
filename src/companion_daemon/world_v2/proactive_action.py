@@ -41,12 +41,17 @@ from .deliberation import (
 from .production_proposal_grammar import compose_production_deliberation
 from .errors import ConcurrencyConflict, IdempotencyConflict
 from .event_identity import domain_idempotency_key
+from .declared_display_runtime import hitch_declared_display
 from .expression_plan_acceptance import (
     ExpressionPlanAcceptanceError,
     ExpressionPlanBudgetPolicy,
     derive_expression_plan_material,
 )
-from .expression_plan_atomic_recorder import ExpressionPlanAtomicRecorder
+from .expression_plan_atomic_recorder import (
+    ExpressionPlanAtomicRecorder,
+    expression_plan_event_id,
+)
+from .expression_plan_manifest import build_expression_plan_manifest
 from .expression_draft import (
     ExpressionDraft,
     ExpressionDraftCapabilities,
@@ -482,6 +487,47 @@ def compile_proactive_self_history_advisories(
     )
 
 
+_CARE_FACT_PREDICATES = frozenset(
+    {"schedule.commitment", "health.condition", "situation.recent"}
+)
+
+
+def _counterpart_recent_care_clause(projection: object) -> str:
+    """Non-directive metadata note when recent counterpart care/commitment facts exist."""
+
+    logical_time = getattr(projection, "logical_time", None)
+    if not isinstance(logical_time, datetime):
+        return ""
+    matched: list[tuple[datetime, str]] = []
+    for fact in getattr(projection, "facts", ()) or ():
+        values = getattr(fact, "values", None)
+        if values is None:
+            continue
+        if (
+            getattr(values, "status", None) != "active"
+            or getattr(values, "privacy_class", None) == "withhold"
+            or not str(getattr(values, "subject_ref", "") or "").startswith("user:")
+            or getattr(values, "predicate_code", None) not in _CARE_FACT_PREDICATES
+        ):
+            continue
+        occ_at = getattr(fact, "updated_at", None) or getattr(fact, "committed_at", None)
+        if not isinstance(occ_at, datetime):
+            continue
+        delta = logical_time - occ_at
+        if timedelta(0) <= delta <= timedelta(days=7):
+            matched.append((occ_at, str(values.predicate_code)))
+    if not matched:
+        return ""
+    matched.sort(key=lambda item: item[0], reverse=True)
+    newest_at = matched[0][0]
+    hours_ago = max(1, int((logical_time - newest_at).total_seconds() // 3600))
+    preds = ",".join(dict.fromkeys(pred for _at, pred in matched[:2]))
+    return (
+        f" Active counterpart {preds} fact(s) on record "
+        f"(updated ~{hours_ago}h ago; see citeable facts)."
+    )
+
+
 def _hitch_living_hope(text: str, projection: object) -> str:
     """Prepend a living unanswered hope so the 256-char advisory keeps the fact."""
 
@@ -541,11 +587,21 @@ def _proactive_opportunity_context(
             )
         return _hitch_living_hope(text, projection)
     if kind == "ambient_presence":
-        text = (
-            "A durable ambient-presence consideration is due. The Clock is timing authority only; "
-            "relationship, current life, affect, commitments, and remembered context remain available "
-            "as non-directive context."
-        )
+        reasons = tuple(getattr(opportunity, "cadence_reason_codes", ()) or ())
+        if "occasion:counterpart_care" in reasons:
+            text = (
+                "An ambient consideration opened during quiet hours while recent counterpart "
+                "situation/commitment facts remain active; timing evidence only, she decides."
+            )
+        else:
+            text = (
+                "A durable ambient-presence consideration is due. The Clock is timing authority only; "
+                "relationship, current life, affect, commitments, and remembered context remain available "
+                "as non-directive context."
+            )
+        care_clause = _counterpart_recent_care_clause(projection)
+        if care_clause:
+            text = text + care_clause
         if opportunity.stimulus_event_refs:
             text = (
                 text
@@ -561,6 +617,9 @@ def _proactive_opportunity_context(
                 f"He has not spoken for {seconds}s since the last verified inbound. "
                 + text
             )
+        care_clause = _counterpart_recent_care_clause(projection)
+        if care_clause:
+            text = text + care_clause
         if opportunity.stimulus_event_refs:
             text = (
                 text
@@ -960,17 +1019,32 @@ class _CharacterInteriorProactiveTransport:
         # ``relationship_signal requires a verified counterpart`` and nothing
         # can ever be delivered.  The manager only supplies a subject the host
         # already holds and trusts: no episode, display, or source lane moves.
-        with use_verified_proactive_counterpart(self._counterpart_actor_ref):
+        from .character_interior.contracts import (
+            chat_disclosure_ledger_scope,
+            lookup_chat_disclosure_ledger,
+        )
+
+        proactive_cursor = ProjectionCursor(
+            world_revision=request.evaluated_world_revision,
+            deliberation_revision=request.evaluated_deliberation_revision,
+            ledger_sequence=request.evaluated_ledger_sequence,
+        )
+        with (
+            use_verified_proactive_counterpart(self._counterpart_actor_ref),
+            chat_disclosure_ledger_scope(
+                lookup_chat_disclosure_ledger(
+                    world_id=self._world_id,
+                    cursor=proactive_cursor,
+                ),
+                world_id=self._world_id,
+            ),
+        ):
             decision = await self._interior.consider(
                 self._opportunity(
                     attempt_id=request.attempt_id,
                     trigger_ref=request.trigger_ref,
                     source_refs=source_refs,
-                    cursor=ProjectionCursor(
-                        world_revision=request.evaluated_world_revision,
-                        deliberation_revision=request.evaluated_deliberation_revision,
-                        ledger_sequence=request.evaluated_ledger_sequence,
-                    ),
+                    cursor=proactive_cursor,
                     logical_time=logical_time,
                     capability=capability,
                 )
@@ -1380,7 +1454,9 @@ def _materialize_interior_proactive_draft(
             appraisal_proposal = materialize_appraisal_proposal(
                 raw=appraisal_raw, request=request
             )
-        except (TypeError, ValueError):
+        except (TypeError, ValueError) as exc:
+            if "relationship_signal requires a verified counterpart" in str(exc):
+                raise
             appraisal_proposal = None
         if appraisal_proposal is not None:
             state_changes = tuple(
@@ -1657,6 +1733,7 @@ class ProactiveDeliberationTurn:
             lane_id="proactive",
             router=router,
             main_model=transport,
+            expression_action_kinds=expression_capabilities.action_kinds,
             visible_source_review_required=visible_source_review_required,
         )
         self._ledger = ledger
@@ -2522,8 +2599,17 @@ class ProactiveActionRuntime:
         await self._settle_authored_emotion(
             proposal=proposal, audit=audit, opportunity=opportunity
         )
+        display_source_event = await self._resolve_proactive_display_source_event(
+            proposal_id=proposal.proposal_id,
+            material=material,
+            existing=existing,
+        )
         await self._hitch_paid_proactive_side_effects(
-            proposal=proposal, audit=audit, opportunity=opportunity
+            proposal=proposal,
+            audit=audit,
+            opportunity=opportunity,
+            declared_display_source_event=display_source_event,
+            external_effect_landed=display_source_event is not None,
         )
         await self._complete(
             process=active, opportunity=opportunity, outcome=f"authorized:{action_id}"
@@ -2541,23 +2627,101 @@ class ProactiveActionRuntime:
 
         return await self.advance_due_once()
 
+    async def _resolve_proactive_display_source_event(
+        self,
+        *,
+        proposal_id: str,
+        material,
+        existing,
+    ) -> WorldEvent | None:
+        visible_beats = [item for item in material.beats if item.action.kind != "typing"]
+        if not visible_beats:
+            return None
+        manifest = build_expression_plan_manifest(
+            acceptance_id="acceptance:proactive:" + _digest(proposal_id),
+            material=material,
+        )
+        for item in visible_beats:
+            candidate_id = expression_plan_event_id(
+                manifest_hash=manifest.manifest_hash,
+                role="action",
+                stable_id=item.action.action_id,
+            )
+            located = await self._lookup(candidate_id)
+            if located is not None:
+                return located[0]
+        if existing is None:
+            return None
+        projection = await self._project()
+        for ref in reversed(projection.committed_world_event_refs):
+            if ref.event_type != "ActionAuthorized":
+                continue
+            located = await self._lookup(ref.event_id)
+            if located is None:
+                continue
+            action = located[0].payload().get("action")
+            if not isinstance(action, dict) or action.get("kind") == "typing":
+                continue
+            intent_ref = action.get("intent_ref")
+            if action.get("action_id") == existing.action_id or (
+                isinstance(intent_ref, str) and intent_ref.startswith(proposal_id + ":")
+            ):
+                return located[0]
+        return None
+
     async def _hitch_paid_proactive_side_effects(
         self,
         *,
         proposal: DecisionProposal,
         audit,
         opportunity,
+        declared_display_source_event: WorldEvent | None = None,
+        external_effect_landed: bool = False,
     ) -> None:
-        """Land keep_impression after the same-turn appraisal, matching inbound hitch.
+        """Land keep_impression and declared_display after same-turn appraisal.
 
-        noticed and declared_display stay on private_turn_state: the world
-        moment hitch and DeclaredDisplayRecorded are sourced from
-        ObservationRecorded, not a proactive opportunity event.
+        noticed stays on private_turn_state because world moment witnessing
+        belongs to ObservationRecorded, while proactive declared_display is
+        bound to the committed non-typing ActionAuthorized event.
         """
 
         state = proposal.private_turn_state
-        if state is None or getattr(state, "keep_impression", None) is not True:
+        if state is None:
             return
+        if getattr(state, "keep_impression", None) is True:
+            await self._hitch_proactive_impression(
+                state=state, audit=audit, opportunity=opportunity
+            )
+        expected_recipient_ref = ""
+        if declared_display_source_event is not None:
+            action_payload = declared_display_source_event.payload().get("action")
+            if isinstance(action_payload, dict) and isinstance(
+                action_payload.get("target"), str
+            ):
+                expected_recipient_ref = action_payload["target"]
+        hitch_kwargs = {
+            "ledger": self.ledger,
+            "world_id": self.ledger.world_id,
+            "state": state,
+            "source_event": declared_display_source_event,
+            "expected_recipient_ref": expected_recipient_ref,
+            "proposal_id": proposal.proposal_id,
+            "external_effect_landed": external_effect_landed,
+            "channel_label": "paid proactive",
+            "log": _LOG,
+        }
+        if self.ledger.blocks_event_loop:
+            await asyncio.to_thread(hitch_declared_display, **hitch_kwargs)
+        else:
+            hitch_declared_display(**hitch_kwargs)
+
+    async def _hitch_proactive_impression(
+        self,
+        *,
+        state,
+        audit,
+        opportunity,
+    ) -> None:
         summary = getattr(state, "stuck_with_me", None)
         if not isinstance(summary, str) or not summary.strip():
             return

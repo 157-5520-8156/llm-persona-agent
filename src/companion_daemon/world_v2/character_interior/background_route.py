@@ -4,12 +4,16 @@ from .structured_role import StructuredCharacterRoleFaculty
 
 
 # These are scheduler/retention purposes, not decisions inferred from user text.
-# New and potentially reply-blocking purposes keep the interactive route by default.
+# Long-lived first-person consciousness, daily self-directed plans, life choices,
+# media sharing choices, and wish producers (``activity_lifecycle_choice``,
+# ``life_development_choice``, ``media_selection``, ``private_impression_reflection``,
+# ``memory_consolidation``, and ``world_stimulus_appraisal``) intentionally stay
+# on the primary character model (temperature=1.3) so sub-model prose cannot
+# flatten her solo life, embodiment, or media expressiveness over time.
 BACKGROUND_CHARACTER_PURPOSES = frozenset({
-    'private_impression_reflection', 'world_stimulus_appraisal', 'life_development_choice',
-    'activity_lifecycle_choice', 'outcome_selection', 'fact_memory_retention',
-    'experience_memory_retention', 'memory_consolidation', 'memory_withdrawal_review',
-    'prehistory_memory_batch', 'external_perception_attention', 'media_selection',
+    'outcome_selection', 'fact_memory_retention',
+    'experience_memory_retention', 'memory_withdrawal_review',
+    'prehistory_memory_batch', 'external_perception_attention',
 })
 
 

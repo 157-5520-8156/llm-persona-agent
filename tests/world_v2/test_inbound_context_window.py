@@ -831,7 +831,8 @@ def test_bounded_inbound_context_sanitizes_ai_cliches_and_preserves_relationship
     assert materials["appraisals"]["volatile_last_row"][0] == "appraisal:silence-wait"
     assert len(materials["appraisals"]["stable_rows"]) == 2
     assert materials["since_he_last_spoke"]["prior_silence_human"] == "1天12小时"
-    assert after["dialogue_observation_timing"]["unanswered_companion_turn_count"] == 2
+    assert "unanswered_wait_human" not in materials["since_he_last_spoke"]
+    assert "unanswered_companion_turn_count" not in after["dialogue_observation_timing"]
 
 
 def test_bounded_inbound_context_preserves_same_day_hour_old_companion_replies_in_conversation():
@@ -1045,8 +1046,8 @@ def test_bounded_inbound_context_preserves_silence_appraisal_and_pre_return_sile
     assert materials["since_he_last_spoke"]["silence_before_return_human"] == "16小时53分"
     timing = after["dialogue_observation_timing"]
     assert timing["silence_before_return_human"] == "16小时53分"
-    assert timing["unanswered_companion_turns_before_return"] == 2
-    assert timing["unanswered_wait_before_return_human"] == "7小时2分"
+    assert "unanswered_companion_turns_before_return" not in timing
+    assert "unanswered_wait_before_return_human" not in timing
 
 
 def test_bounded_inbound_context_deduplicates_working_memory_prefetch_and_enriches_bitemporal_facts():
@@ -2114,6 +2115,266 @@ def test_media_and_bilibili_perception_causal_chain_linkage():
     assert "[冲浪动态]" in arcs
     shared_ms = "\n".join(atlas.get("shared_history_and_relationship_milestones", []))
     assert "曾发过照片「昨晚自习室桌上的热可可」，他已回" in shared_ms
+
+
+def test_multifaceted_memory_understandings_cross_day_flash_and_faded_grain() -> None:
+    from datetime import datetime
+    from companion_daemon.world_v2.character_interior.contracts import _rendered_lived_moment
+
+    now_iso = "2026-11-08T20:00:00+08:00"
+    materials = {
+        "memory_understandings": [
+            {
+                "status": "active",
+                "facet": "personal_taste",
+                "summary": "最近喝不惯太甜的奶茶，更偏爱微苦的热美式",
+            },
+            {
+                "status": "active",
+                "facet": "counterpart_portrait",
+                "summary": "他嘴上总说摆烂，其实赶起实验死线比谁都较真，还不爱吃香菜",
+            },
+            {
+                "status": "active",
+                "facet": "shared_callback",
+                "summary": "上次把把子肉听成肘子肉被他笑了半天，还欠他一顿夜宵",
+            },
+        ],
+        "automatic_prefetch": {
+            "items": [
+                {
+                    "source_ref": "experience:rainy-bus-stop",
+                    "source_slice": "recent_self_experiences",
+                    "authority": "experience",
+                    "text": "两周前傍晚在望江校门公交站避雨，碰到一只蹭裤腿的橘猫",
+                    "occurred_to": "2026-10-30T18:20:00+08:00",
+                    "shared_in_chat": False,
+                },
+                {
+                    "source_ref": "dialogue-episode:old-september-chat",
+                    "source_slice": "recent_dialogue",
+                    "authority": "dialogue_record",
+                    "text": "一段聊天：\n[09-20 21:15] 他：我今天在食堂二楼点了碗红油抄手结果辣得猛灌冰水\n[09-20 21:16] 我：谁让你非选特辣",
+                    "occurred_to": "2026-09-20T21:16:00+08:00",
+                    "importance_bp": 4800,
+                },
+                {
+                    "source_ref": "dialogue-episode:landmark-october-promise",
+                    "source_slice": "recent_dialogue",
+                    "authority": "dialogue_record",
+                    "text": "一段聊天：\n[10-01 23:00] 他：等答辩完一定来成都请你吃火锅",
+                    "occurred_to": "2026-10-01T23:00:00+08:00",
+                    "importance_bp": 7800,
+                },
+            ]
+        },
+        "selected_recall": {
+            "items": [
+                {
+                    "source_ref": "dialogue-episode:recalled-september-detail",
+                    "source_slice": "recent_dialogue",
+                    "authority": "dialogue_record",
+                    "text": "一段聊天：\n[09-18 19:00] 他：那天在机房调代码调到十一点才回寝室",
+                    "occurred_to": "2026-09-18T19:00:00+08:00",
+                }
+            ]
+        },
+    }
+    lived = _rendered_lived_moment(materials, datetime.fromisoformat(now_iso), actor_ref="agent:companion")
+    assert lived is not None
+    assert "近期活法与心气：最近喝不惯太甜的奶茶，更偏爱微苦的热美式" in lived
+    assert "平时对他的了解与喜好印象：他嘴上总说摆烂，其实赶起实验死线比谁都较真，还不爱吃香菜" in lived
+    assert "脑海顺带闪过的旧事：两周前傍晚在望江校门公交站避雨，碰到一只蹭裤腿的橘猫" in lived
+    # Without recalled dialogue episodes, shared_callback surfaces as standalone inside joke
+    lived_no_ep = _rendered_lived_moment(
+        {"memory_understandings": materials["memory_understandings"]},
+        datetime.fromisoformat(now_iso),
+        actor_ref="agent:companion",
+    )
+    assert lived_no_ep is not None
+    assert "被勾起的你们旧话头/小梗：上次把把子肉听成肘子肉被他笑了半天，还欠他一顿夜宵" in lived_no_ep
+
+    packet = {
+        "current_trigger_message": {"text": "最近降温好快"},
+        "inner_life_snapshot": {
+            "cursor": {"logical_time": now_iso},
+            "materials": {**materials, "lived_moment": lived},
+        },
+        "expression_hard_boundaries": {
+            "source_ref_aliases": {
+                "S01": "experience:rainy-bus-stop",
+                "S02": "dialogue-episode:old-september-chat",
+                "S03": "dialogue-episode:landmark-october-promise",
+                "S04": "dialogue-episode:recalled-september-detail",
+            },
+            "world_claim_source_refs": {
+                "past_world": ["S01"],
+                "shared_history": ["S02", "S03", "S04"],
+            },
+        },
+    }
+    bounded = bounded_inbound_context(packet)
+    shortcuts = {
+        s["alias"]: s for s in bounded["context_window"]["citable_memory_shortcuts"]
+    }
+    # >14d unreinforced ordinary memory is blurred to impression grain until recalled
+    assert shortcuts["S02"].get("faded_grain") is True
+    assert shortcuts["S02"]["when_local"] == "个把月前的模糊印象"
+    assert "久远模糊印象，需 recall 细想" in shortcuts["S02"]["preview"]
+    assert "谁让你非选特辣" not in shortcuts["S02"]["preview"]
+    # High-importance landmark (>=7000bp) stays crisp
+    assert shortcuts["S03"].get("faded_grain") is None
+    assert "火锅" in shortcuts["S03"]["preview"]
+    # Explicitly recalled old memory in selected_recall stays crisp with full detail
+    assert shortcuts["S04"].get("faded_grain") is None
+    assert "十一点才回寝室" in shortcuts["S04"]["preview"]
+    # Memory tree places faded S02 in layer_3_deep with (模糊印象)
+    tree = bounded["context_window"]["memory_tree"]
+    assert any(item.startswith("[S02] (模糊印象)") for item in tree.get("layer_3_deep", []))
+
+
+def test_unsettled_pending_occurrences_aspiration_tension_and_recallable_own_messages() -> None:
+    from datetime import datetime, timedelta
+    from types import SimpleNamespace
+    from companion_daemon.world_v2.character_interior.contracts import (
+        _rendered_lived_moment,
+        chat_disclosure_ledger_scope,
+        compile_chat_disclosure_ledger,
+    )
+    from companion_daemon.world_v2.expression_draft import (
+        ExpressionDraft,
+        ExpressionDraftCapabilities,
+        normalize_expression_draft_wire,
+        validate_expression_draft_capabilities,
+    )
+
+    now_dt = datetime.fromisoformat("2026-11-11T16:00:00+08:00")
+    materials = {
+        "chat_disclosure_ledger": {"all_companion_texts": ["今天下午好困"]},
+        "pending_world_occurrences": [
+            {"premise": "投去校刊的散文初审还没出名单"},
+            {"description": "宿舍楼下快递柜取件码一直没刷出来"},
+        ],
+        "aspirations": {
+            "items": [
+                {
+                    "status": "active",
+                    "text": "想周末去旧书市淘本绝版诗集",
+                    "tension_summary": "月底生活费有点紧怕超支",
+                }
+            ]
+        },
+    }
+    lived = _rendered_lived_moment(materials, now_dt, actor_ref="agent:companion")
+    assert lived is not None
+    assert "投去校刊的散文初审还没出名单（私下未在聊天提过）" in lived
+    assert "宿舍楼下快递柜取件码一直没刷出来（私下未在聊天提过）" in lived
+    assert "想周末去旧书市淘本绝版诗集（还在纠结：月底生活费有点紧怕超支）（私下心愿未在聊天提过）" in lived
+
+    proj = SimpleNamespace(
+        logical_time=now_dt,
+        execution_receipts=(
+            SimpleNamespace(
+                action_id="act:recent-own",
+                observed_state="provider_accepted",
+                provider_ref="platform:message_id:88001",
+                received_at=now_dt - timedelta(seconds=35),
+            ),
+            SimpleNamespace(
+                action_id="act:expired-own",
+                observed_state="provider_accepted",
+                provider_ref="platform:message_id:88000",
+                received_at=now_dt - timedelta(seconds=180),
+            ),
+        ),
+        stored_message_payloads={
+            "pay:recent": "哎呀打错字了是周六",
+            "pay:expired": "三分多钟前发的老消息",
+        },
+        proposal_audits=(),
+        expression_plan_manifests=(
+            SimpleNamespace(
+                proposal_id="prop:0",
+                acceptance_event_ref="ev:0",
+                beats=(SimpleNamespace(action_id="act:expired-own", payload_ref="pay:expired", text=None),),
+            ),
+            SimpleNamespace(
+                proposal_id="prop:1",
+                acceptance_event_ref="ev:1",
+                beats=(SimpleNamespace(action_id="act:recent-own", payload_ref="pay:recent", text=None),),
+            ),
+        ),
+        minimal_reply_manifests=(),
+    )
+    ledger = compile_chat_disclosure_ledger(proj)
+    assert [m["message_id"] for m in ledger.recallable_own_messages] == ["88001"]
+
+    caps = ExpressionDraftCapabilities(
+        profile_id="expression:qq-napcat.1",
+        modalities=("text", "typing"),
+        max_beats=8,
+        max_later_beats=2,
+        reaction_options=(),
+        sticker_options=(),
+        media_request_mode="unavailable",
+    )
+    with chat_disclosure_ledger_scope(ledger):
+        bounded = bounded_inbound_context(
+            {
+                "current_trigger_message": {"text": "周几呀？"},
+                "inner_life_snapshot": {
+                    "cursor": {"logical_time": now_dt.isoformat()},
+                    "materials": {
+                        "conversation": {
+                            "entries": [{"line": "我（刚才）：[CQ:recall,id=777]"}]
+                        }
+                    },
+                },
+            }
+        )
+        assert bounded["context_window"]["recallable_own_messages"][0]["message_id"] == "88001"
+        assert bounded["inner_life_snapshot"]["materials"]["conversation"]["entries"][0]["line"] == (
+            "我（刚才）：[撤回了刚才发的一条消息]"
+        )
+
+        import json as _json
+        import pytest
+
+        valid_wire = normalize_expression_draft_wire(
+            {
+                "timing_choice": "now",
+                "stance": "casual",
+                "brief_rationale": "撤回刚才打错字的那句重说",
+                "beats": [
+                    {"recall_message_id": "88001"},
+                    {"modality": "text", "text": "不对不对，是周日！"},
+                ],
+            }
+        )
+        valid_draft = ExpressionDraft.model_validate_json(_json.dumps(valid_wire))
+        validate_expression_draft_capabilities(
+            draft=valid_draft,
+            capabilities=caps,
+            provider_message_id="user-msg-999",
+        )
+
+        bad_wire = normalize_expression_draft_wire(
+            {
+                "timing_choice": "now",
+                "stance": "casual",
+                "brief_rationale": "试图撤回别人的消息",
+                "beats": [{"recall_message_id": "user-msg-999"}],
+            }
+        )
+        bad_draft = ExpressionDraft.model_validate_json(_json.dumps(bad_wire))
+        with pytest.raises(ValueError, match="2-minute recall window"):
+            validate_expression_draft_capabilities(
+                draft=bad_draft,
+                capabilities=caps,
+                provider_message_id="user-msg-999",
+            )
+
+
 
 
 

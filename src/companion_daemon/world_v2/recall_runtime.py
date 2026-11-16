@@ -13,6 +13,7 @@ import hmac
 import json
 import logging
 import math
+import re
 import secrets
 import threading
 import time
@@ -374,6 +375,7 @@ class RecallCoordinator:
         self._semantic_embedding = semantic_embedding
         self._semantic_index = (IncrementalSemanticRecallIndex(semantic_embedding)
                                 if semantic_embedding is not None else None)
+        self._clean_prehistory_vectors: dict[tuple[str, str], tuple[float, ...]] = {}
         self._closed = False
         self._active_recall_guard = threading.Lock()
         self._active_recalls = 0
@@ -1277,6 +1279,278 @@ class RecallCoordinator:
                 memory_kinds=("episodic",), link_refs=tuple(sorted(set(link_refs)))[:32],
                 limit=8, accessibility_seed="world-author-history")
             return tuple(hit.document for hit in snapshot.search(query).hits)
+        finally:
+            self._end_recall()
+
+    def semantic_association_seeds(
+        self,
+        *,
+        expected_cursor: RecallCursor,
+        trigger_ref: str,
+        actor_ref: str,
+        query_text: str,
+        exclude_event_refs: frozenset[str] = frozenset(),
+    ) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """Read-only dual-channel association seeding on the already-refreshed snapshot.
+
+        1) Autobiographical/situational isomorphism: surfaces an actor-owned prehistory
+           candidate when dense semantic similarity is strong even without literal
+           noun overlap.
+        2) Counterpart expectancy-contrast / prior-claim recall: surfaces older
+           scrolled-out conversation episodes or counterpart facts related to the
+           current observation so she naturally remembers what he previously claimed.
+        """
+        cleaned_query = query_text.strip()[:1024]
+        if not cleaned_query:
+            return (), ()
+        self._begin_recall()
+        try:
+            context = self._context_for(expected_cursor, trigger_ref=trigger_ref)
+            if context is None or context.actor_ref != actor_ref:
+                return (), ()
+            snapshot = context.snapshot
+
+            prehistory_doc_ids = frozenset(
+                doc.document_id
+                for doc in snapshot.documents
+                if doc.prehistory is not None
+                and not doc.context_only
+                and doc.privacy_class != "withhold"
+            )
+            older_counterpart_doc_ids = frozenset(
+                doc.document_id
+                for doc in snapshot.documents
+                if doc.privacy_class != "withhold"
+                and (
+                    (
+                        doc.source_item_ref.startswith("dialogue-episode:")
+                        and "他：" in doc.text
+                        and not (set(doc.source_refs) <= exclude_event_refs)
+                    )
+                    or (
+                        doc.source_slice == "relevant_facts"
+                        and any(s != actor_ref for s in doc.subject_refs)
+                    )
+                )
+            )
+            candidate_doc_ids = prehistory_doc_ids | older_counterpart_doc_ids
+            if not candidate_doc_ids:
+                return (), ()
+
+            sub_snap = snapshot.restrict_document_ids(candidate_doc_ids)
+            query_vec_norm: tuple[float, ...] | None = None
+            if self._semantic_embedding is not None and self._semantic_index is not None:
+                try:
+                    prepared, batch_vectors = self._semantic_index.prepare(
+                        sub_snap,
+                        query_texts=(cleaned_query,),
+                    )
+                    sub_snap = prepared.with_query_embedding(
+                        _PinnedBatchRecallEmbedding(
+                            source=self._semantic_embedding,
+                            texts=(cleaned_query,),
+                            vectors=batch_vectors,
+                            focused_query=None,
+                        )
+                    )
+                    if batch_vectors:
+                        q_raw = batch_vectors[0]
+                        q_norm = math.sqrt(sum(float(x) * float(x) for x in q_raw))
+                        if q_norm > 0.0:
+                            query_vec_norm = tuple(float(x) / q_norm for x in q_raw)
+                except (RecallEmbeddingUnavailable, ValueError) as exc:
+                    logger.warning("semantic association seeds degraded to local index: %s", exc)
+
+            dense_prehistory_floor = max(
+                5100,
+                int(getattr(self._semantic_embedding, "dense_match_threshold_bp", 4500)),
+            )
+            prehistory_candidate_ids: list[str] = []
+            if prehistory_doc_ids:
+                used_clean_dense = False
+                if query_vec_norm is not None and self._semantic_embedding is not None:
+                    try:
+                        emb_ver = str(getattr(self._semantic_embedding, "version", "default"))
+                        pre_docs = [
+                            doc
+                            for doc in snapshot.documents
+                            if doc.document_id in prehistory_doc_ids
+                        ]
+                        clean_pairs: list[tuple[object, str]] = []
+                        missing_clean: list[str] = []
+                        seen_missing: set[str] = set()
+                        for doc in pre_docs:
+                            clean_txt = re.sub(
+                                r"^(?:\[(?:该经历或信息|记录时段|事件发生时间)[^\]]*\]\s*)+",
+                                "",
+                                str(doc.text or ""),
+                            ).strip()
+                            if not clean_txt:
+                                continue
+                            clean_pairs.append((doc, clean_txt))
+                            cache_key = (emb_ver, clean_txt)
+                            if cache_key not in self._clean_prehistory_vectors and clean_txt not in seen_missing:
+                                seen_missing.add(clean_txt)
+                                missing_clean.append(clean_txt)
+                        for idx in range(0, len(missing_clean), 16):
+                            chunk = tuple(missing_clean[idx : idx + 16])
+                            vecs = self._semantic_embedding.embed(chunk)
+                            for c_txt, c_vec in zip(chunk, vecs, strict=True):
+                                v_norm = math.sqrt(sum(float(x) * float(x) for x in c_vec))
+                                if v_norm > 0.0:
+                                    self._clean_prehistory_vectors[(emb_ver, c_txt)] = tuple(
+                                        float(x) / v_norm for x in c_vec
+                                    )
+                        dense_ranked: list[tuple[int, str, object]] = []
+                        for doc, clean_txt in clean_pairs:
+                            d_vec = self._clean_prehistory_vectors.get((emb_ver, clean_txt))
+                            if d_vec is None or len(d_vec) != len(query_vec_norm):
+                                continue
+                            sim_bp = round(
+                                sum(a * b for a, b in zip(query_vec_norm, d_vec)) * 10_000
+                            )
+                            dense_ranked.append((sim_bp, doc.document_id, doc))
+                        dense_ranked.sort(key=lambda item: (-item[0], item[1]))
+                        used_clean_dense = bool(dense_ranked)
+                        for sim_bp, _doc_id, doc in dense_ranked:
+                            if sim_bp >= dense_prehistory_floor:
+                                for lref in doc.link_refs:
+                                    if lref and lref not in prehistory_candidate_ids:
+                                        prehistory_candidate_ids.append(lref)
+                                        break
+                            if len(prehistory_candidate_ids) >= 1:
+                                break
+                    except (RecallEmbeddingUnavailable, ValueError) as exc:
+                        logger.warning("clean prehistory seed scoring degraded to snapshot search: %s", exc)
+                if not used_clean_dense:
+                    pre_snap = sub_snap.restrict_document_ids(prehistory_doc_ids)
+                    pre_query = RecallQuery(
+                        query_text=cleaned_query,
+                        cursor=expected_cursor,
+                        actor_ref=actor_ref,
+                        subject_refs=context.subject_refs,
+                        viewer_privacy_ceiling="private",
+                        at=context.logical_time,
+                        memory_kinds=("episodic",),
+                        limit=3,
+                        accessibility_seed=f"semantic-isomorphism:{trigger_ref}"[:256],
+                    )
+                    for hit in pre_snap.search(pre_query).hits:
+                        if hit.dense_score_bp >= dense_prehistory_floor or hit.score_bp >= 4600:
+                            for lref in hit.document.link_refs:
+                                if lref and lref not in prehistory_candidate_ids:
+                                    prehistory_candidate_ids.append(lref)
+                                    break
+                        if len(prehistory_candidate_ids) >= 2:
+                            break
+
+            counterpart_contrast_refs: list[str] = []
+            if older_counterpart_doc_ids:
+                used_clean_cp_dense = False
+                if query_vec_norm is not None and self._semantic_embedding is not None:
+                    try:
+                        emb_ver = str(getattr(self._semantic_embedding, "version", "default"))
+                        cp_docs = [
+                            doc
+                            for doc in snapshot.documents
+                            if doc.document_id in older_counterpart_doc_ids
+                        ]
+                        cp_clean_pairs: list[tuple[object, str]] = []
+                        cp_missing: list[str] = []
+                        cp_seen_missing: set[str] = set()
+                        for doc in cp_docs:
+                            raw_doc_txt = str(doc.text or "").strip()
+                            candidate_txts: list[str] = []
+                            if doc.source_item_ref.startswith("dialogue-episode:"):
+                                cp_lines = [
+                                    line.split("他：", 1)[1].strip()
+                                    for line in raw_doc_txt.splitlines()
+                                    if "他：" in line and line.split("他：", 1)[1].strip()
+                                ]
+                                joined_cp = " ".join(cp_lines).strip()
+                                if joined_cp:
+                                    candidate_txts.append(joined_cp)
+                                for cp_ln in cp_lines:
+                                    if len(cp_ln) >= 8 and cp_ln not in candidate_txts:
+                                        candidate_txts.append(cp_ln)
+                            elif raw_doc_txt:
+                                candidate_txts.append(raw_doc_txt)
+                            for clean_cp_txt in candidate_txts:
+                                cp_clean_pairs.append((doc, clean_cp_txt))
+                                ck = (emb_ver, clean_cp_txt)
+                                if ck not in self._clean_prehistory_vectors and clean_cp_txt not in cp_seen_missing:
+                                    cp_seen_missing.add(clean_cp_txt)
+                                    cp_missing.append(clean_cp_txt)
+                        for idx in range(0, len(cp_missing), 16):
+                            chunk = tuple(cp_missing[idx : idx + 16])
+                            vecs = self._semantic_embedding.embed(chunk)
+                            for c_txt, c_vec in zip(chunk, vecs, strict=True):
+                                v_norm = math.sqrt(sum(float(x) * float(x) for x in c_vec))
+                                if v_norm > 0.0:
+                                    self._clean_prehistory_vectors[(emb_ver, c_txt)] = tuple(
+                                        float(x) / v_norm for x in c_vec
+                                    )
+                        best_cp_by_doc: dict[str, tuple[int, str, object]] = {}
+                        for doc, clean_cp_txt in cp_clean_pairs:
+                            d_vec = self._clean_prehistory_vectors.get((emb_ver, clean_cp_txt))
+                            if d_vec is None or len(d_vec) != len(query_vec_norm):
+                                continue
+                            raw_sim_bp = round(
+                                sum(a * b for a, b in zip(query_vec_norm, d_vec)) * 10_000
+                            )
+                            recency_bonus = 0
+                            doc_ts = doc.occurred_to or doc.occurred_from or doc.valid_from
+                            if raw_sim_bp >= 4600 and doc_ts is not None and context.logical_time is not None:
+                                age_days = max(0.0, (context.logical_time - doc_ts).total_seconds() / 86400.0)
+                                if age_days <= 7.0:
+                                    recency_bonus = 500
+                                elif age_days <= 14.0:
+                                    recency_bonus = 200
+                            sim_bp = raw_sim_bp + recency_bonus
+                            prev = best_cp_by_doc.get(doc.document_id)
+                            if prev is None or sim_bp > prev[0]:
+                                best_cp_by_doc[doc.document_id] = (sim_bp, doc.document_id, doc)
+                        cp_ranked = list(best_cp_by_doc.values())
+                        cp_ranked.sort(key=lambda item: (-item[0], item[1]))
+                        used_clean_cp_dense = bool(cp_ranked)
+                        for sim_bp, _doc_id, doc in cp_ranked:
+                            if sim_bp >= 4800:
+                                anchor_ref = (
+                                    doc.source_item_ref
+                                    if doc.source_item_ref.startswith("dialogue-episode:")
+                                    else (doc.link_refs[0] if doc.link_refs else (doc.source_refs[0] if doc.source_refs else ""))
+                                )
+                                if anchor_ref and anchor_ref not in counterpart_contrast_refs:
+                                    counterpart_contrast_refs.append(anchor_ref)
+                            if len(counterpart_contrast_refs) >= 2:
+                                break
+                    except (RecallEmbeddingUnavailable, ValueError) as exc:
+                        logger.warning("clean counterpart contrast scoring degraded to snapshot search: %s", exc)
+                if not used_clean_cp_dense:
+                    cp_snap = sub_snap.restrict_document_ids(older_counterpart_doc_ids)
+                    cp_query = RecallQuery(
+                        query_text=cleaned_query,
+                        cursor=expected_cursor,
+                        actor_ref=actor_ref,
+                        subject_refs=context.subject_refs,
+                        viewer_privacy_ceiling="private",
+                        at=context.logical_time,
+                        limit=3,
+                        accessibility_seed=f"counterpart-contrast:{trigger_ref}"[:256],
+                    )
+                    for hit in cp_snap.search(cp_query).hits:
+                        if hit.dense_score_bp >= 4200 or hit.lexical_score_bp >= 1200 or hit.score_bp >= 3200:
+                            anchor_ref = (
+                                hit.document.source_item_ref
+                                if hit.document.source_item_ref.startswith("dialogue-episode:")
+                                else (hit.document.link_refs[0] if hit.document.link_refs else (hit.document.source_refs[0] if hit.document.source_refs else ""))
+                            )
+                            if anchor_ref and anchor_ref not in counterpart_contrast_refs:
+                                counterpart_contrast_refs.append(anchor_ref)
+                        if len(counterpart_contrast_refs) >= 2:
+                            break
+
+            return tuple(prehistory_candidate_ids), tuple(counterpart_contrast_refs)
         finally:
             self._end_recall()
 

@@ -3112,3 +3112,151 @@ def _event(
         idempotency_key=identity or f"identity:{event_id}",
         payload=payload,
     )
+
+
+def test_additive_biographical_coordinate_allows_empty_replaces_context_tag_prefixes() -> None:
+    from companion_daemon.world_v2.character_outcome_contract import CharacterLifeDirectionDraft
+    from companion_daemon.world_v2.life_development_draft import ObjectiveBiographicalTransitionDraft
+    from companion_daemon.world_v2.schemas import BiographicalCoordinateReplacement
+
+    draft = ObjectiveBiographicalTransitionDraft(
+        coordinate_ref="biography:part_time_tutoring",
+        summary="周末开始做一份兼职家教。",
+        context_tags=("part_time:tutoring",),
+        replaces_context_tag_prefixes=(),
+        privacy_class="personal",
+    )
+    assert draft.replaces_context_tag_prefixes == ()
+    char_dir = CharacterLifeDirectionDraft(
+        coordinate_ref="biography:direction.slow_down",
+        summary="试着把周末排松一点。",
+        context_tags=("direction.pace:relaxed",),
+        replaces_context_tag_prefixes=(),
+        privacy_class="personal",
+    )
+    assert char_dir.replaces_context_tag_prefixes == ()
+    replacement = BiographicalCoordinateReplacement.create(
+        coordinate_ref="biography:part_time_tutoring",
+        summary="周末开始做一份兼职家教。",
+        context_tags=("part_time:tutoring",),
+        replaces_context_tag_prefixes=(),
+        privacy_class="personal",
+    )
+    assert replacement.replaces_context_tag_prefixes == ()
+    # Re-updating an additive coordinate stays valid when namespace presence matches,
+    # whereas switching between additive () and prefix-replacing raises.
+    assert (
+        bool(()) == bool(replacement.replaces_context_tag_prefixes)
+        and bool(("work:",)) != bool(replacement.replaces_context_tag_prefixes)
+    )
+
+
+def test_life_aftermath_embodiment_updates_accept_world_occurrence_projection_without_activity_kind() -> None:
+    from companion_daemon.world_v2.appearance_state import VisibleAppearanceAttribute
+    from companion_daemon.world_v2.schemas import PlanStateProjection
+    from companion_daemon.world_v2.visible_physical_state import VisiblePhysicalCue
+
+    runtime = object.__new__(LifeAftermathRuntime)
+    runtime._ledger = None  # noqa: SLF001
+
+    class _NoDevelopmentMaterial:
+        def read_for_plan(self, *, plan_id: str):  # noqa: ARG002
+            raise ValueError("not_found")
+
+    runtime._life_development_proposals = _NoDevelopmentMaterial()  # noqa: SLF001
+    seen_activity_kinds: list[str] = []
+    expected_attr = VisibleAppearanceAttribute(aspect="outfit", description="米色针织衫")
+    expected_cue = VisiblePhysicalCue(
+        cue_id="flush",
+        intensity="light",
+        visible_regions=("hand",),
+    )
+
+    class _CatalogStub:
+        def opening_for_activity(self, activity_kind: str):
+            seen_activity_kinds.append(activity_kind)
+            return SimpleNamespace(
+                visual_evidence=SimpleNamespace(
+                    appearance_attributes=(expected_attr,),
+                    visible_physical_cues=(expected_cue,),
+                )
+            )
+
+    runtime._catalog = _CatalogStub()  # noqa: SLF001
+    settled_at = datetime(2026, 8, 4, 12, 0, tzinfo=UTC)
+
+    def _settled_occurrence(*, occurrence_id: str, trigger_ref: str, candidate_ref: str) -> WorldOccurrenceProjection:
+        return WorldOccurrenceProjection(
+            occurrence_id=occurrence_id,
+            entity_revision=1,
+            trigger_ref=trigger_ref,
+            participant_refs=("actor:companion",),
+            time_window=DueWindow(opens_at=settled_at - timedelta(minutes=10), closes_at=settled_at),
+            candidate_outcome_refs=(candidate_ref,),
+            candidate_outcomes=(
+                OutcomeCandidateDescriptor(
+                    candidate_result_ref=candidate_ref,
+                    result_id=f"result:{candidate_ref}",
+                    result_payload_ref=f"content:{candidate_ref}",
+                    result_payload_hash="b" * 64,
+                    privacy_class="personal",
+                ),
+            ),
+            settled_outcome_ref=candidate_ref,
+            visibility="personal",
+            status="settled",
+            activated_at=settled_at - timedelta(minutes=10),
+            result_id=f"result:{candidate_ref}",
+            result_payload_ref=f"content:{candidate_ref}",
+            result_payload_hash="b" * 64,
+            settled_at=settled_at,
+            settlement_event_ref=f"event:settle:{occurrence_id}",
+            settlement_world_revision=1,
+            settlement_payload_hash="d" * 64,
+        )
+
+    outlook_occurrence = _settled_occurrence(
+        occurrence_id="occurrence:world-outlook:test",
+        trigger_ref="proposal:world-outlook:test",
+        candidate_ref="candidate:1",
+    )
+    assert not hasattr(outlook_occurrence, "activity_kind")
+
+    attrs_none, cues_none = runtime._collect_embodiment_updates(  # noqa: SLF001
+        projection=SimpleNamespace(plans=()),
+        occurrence=outlook_occurrence,
+        response_ref=None,
+    )
+    assert (attrs_none, cues_none) == ((), ())
+    assert seen_activity_kinds == []
+
+    planned_occurrence = _settled_occurrence(
+        occurrence_id="occurrence:plan-activity:test",
+        trigger_ref="plan:tea-time",
+        candidate_ref="candidate:2",
+    )
+    plan = PlanStateProjection(
+        plan_id="plan:tea-time",
+        activity_id="activity:make-tea",
+        entity_revision=1,
+        activity_kind="make_tea",
+        evidence_refs=(
+            EvidenceRef(
+                ref_id="event:clock",
+                evidence_type="committed_world_event",
+                claim_purpose="life_transition",
+                source_world_revision=1,
+                immutable_hash="a" * 64,
+            ),
+        ),
+        status="active",
+        importance_bp=5000,
+    )
+    attrs, cues = runtime._collect_embodiment_updates(  # noqa: SLF001
+        projection=SimpleNamespace(plans=(plan,)),
+        occurrence=planned_occurrence,
+        response_ref=None,
+    )
+    assert seen_activity_kinds == ["make_tea"]
+    assert attrs == (expected_attr,)
+    assert cues == (expected_cue,)

@@ -79,6 +79,17 @@ class WorldTurnRuntime:
             current_trigger_ref
         )
 
+    def interrupt_inflight_expression_generation(
+        self,
+        *,
+        reason_ref: str | None = None,
+        exclude_trigger_ref: str | None = None,
+    ) -> int:
+        return self._runtime.interrupt_inflight_expression_generation(
+            reason_ref=reason_ref,
+            exclude_trigger_ref=exclude_trigger_ref,
+        )
+
     async def reconcile_response_expectation_assessment(self) -> bool:
         return await self._runtime.reconcile_response_expectation_assessment()
 

@@ -24,8 +24,10 @@ from .biographical_lifecycle import (
     BiographicalContext,
     BiographicalLifecycleCatalog,
 )
+from .appearance_state import VisibleAppearanceAttribute
 from .schema_core import FrozenModel, PrivacyClass
 from .schemas import FrozenLifeArcEffectDescriptor
+from .visible_physical_state import VisiblePhysicalCue
 
 
 LifeOpeningSource = Literal[
@@ -36,7 +38,7 @@ LifeOpeningSource = Literal[
 # The vocabulary intentionally mirrors the image-evidence capture contract;
 # it never includes third parties the catalog cannot prove present.
 ReviewedCaptureCapability = Literal[
-    "character_front_camera", "mirror", "timer_fixed", "requested_helper",
+    "character_front_camera", "character_rear_camera", "mirror", "timer_fixed", "requested_helper",
 ]
 LifeDomain = Literal[
     "sleep_wake", "hygiene_private", "meal_drink", "study_class",
@@ -218,6 +220,9 @@ class ReviewedVisualObjectFacts(FrozenModel):
     id: str = Field(min_length=1, max_length=128)
     kind: str | None = Field(default=None, min_length=1, max_length=64)
     description: str = Field(min_length=1, max_length=240)
+    visibility: PrivacyClass | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class ReviewedOpeningVisualEvidence(FrozenModel):
@@ -236,6 +241,12 @@ class ReviewedOpeningVisualEvidence(FrozenModel):
     objects: tuple[ReviewedVisualObjectFacts, ...] = Field(default=(), max_length=4)
     self_capture: tuple[ReviewedCaptureCapability, ...] = Field(default=(), max_length=4)
     share_chance_bp: int | None = Field(default=None, ge=1, le=9_000)
+    appearance_attributes: tuple[VisibleAppearanceAttribute, ...] = Field(
+        default=(), max_length=12, exclude_if=lambda value: not value
+    )
+    visible_physical_cues: tuple[VisiblePhysicalCue, ...] = Field(
+        default=(), max_length=8, exclude_if=lambda value: not value
+    )
 
     @model_validator(mode="after")
     def capture_facts_are_canonical(self) -> "ReviewedOpeningVisualEvidence":

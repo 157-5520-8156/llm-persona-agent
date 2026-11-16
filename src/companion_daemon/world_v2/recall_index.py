@@ -81,10 +81,12 @@ def structured_recall_refs(document: RecallDocument, *, policy_version: str) -> 
     if policy_version in {"world-v2-recall-index.hybrid.15", "world-v2-recall-index.hybrid.16", "world-v2-recall-index.hybrid.17", "world-v2-recall-index.hybrid.18", "world-v2-recall-index.hybrid.19", "world-v2-recall-index.hybrid.20"} and document.prehistory is not None:
         return tuple(sorted({*document.link_refs, *document.source_refs,
                              document.source_item_ref, document.source_item_ref.split(":window:")[0]}))
+    if policy_version in {"world-v2-recall-index.hybrid.18", "world-v2-recall-index.hybrid.19", "world-v2-recall-index.hybrid.20"} and document.source_item_ref.startswith("dialogue-episode:"):
+        return tuple(sorted({*document.link_refs, document.source_item_ref}))
     return document.link_refs
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=16384)
 def _unit_vector(values: tuple[float, ...]) -> tuple[float, ...]:
     """Cache pure arithmetic, independently of document/source eligibility."""
     magnitude = math.sqrt(sum(item ** 2 for item in values))
@@ -146,8 +148,8 @@ class RecallDocument(FrozenModel):
         "recalled_emotional_associations",
         "private_impressions",
     ]
-    source_refs: tuple[str, ...] = Field(min_length=1, max_length=16)
-    source_bindings: tuple[RecallSourceBinding, ...] = Field(min_length=1, max_length=16)
+    source_refs: tuple[str, ...] = Field(min_length=1, max_length=32)
+    source_bindings: tuple[RecallSourceBinding, ...] = Field(min_length=1, max_length=32)
     source_world_revision: int = Field(ge=1)
     text: str = Field(min_length=1, max_length=4_096)
     # Optional ontology/search metadata.  ``text`` stays the exact
@@ -611,7 +613,7 @@ class RecallSearchDiagnostic(FrozenModel):
         return self
 
 
-@lru_cache(maxsize=4096)
+@lru_cache(maxsize=16384)
 def _compact_story_document(document: RecallDocument) -> RecallDocument:
     if document.prehistory is None or document.prehistory.story is None:
         return document
@@ -931,6 +933,15 @@ class _RecallIndexCore:
         if story_linked_anchor is not None:
             remaining.remove(story_linked_anchor)
             remaining.insert(0, story_linked_anchor)
+        dialogue_contrast_anchor = next((
+            entry
+            for entry in remaining
+            if entry[2].document.source_item_ref.startswith("dialogue-episode:")
+            and set(query.link_refs).intersection(self._structured_refs(entry[2].document))
+        ), None)
+        if dialogue_contrast_anchor is not None:
+            remaining.remove(dialogue_contrast_anchor)
+            remaining.insert(1 if story_linked_anchor is not None else 0, dialogue_contrast_anchor)
         # A matched attempt's newer settled result can disambiguate progress.
         # Join only exact owned Plan links among already eligible/matched rows;
         # no prose-based relation, changed time filter, or larger output budget.
@@ -969,12 +980,15 @@ class _RecallIndexCore:
                 # Reorder only when a newly accepted hit changes coverage.
                 if ordered_for_selection_count != len(selected):
                     remaining.sort(key=lambda item: (
-                        -(item[0] + min(novelty(item[2])[0], 2) * 300 + novelty(item[2])[1] * 100),
                         -novelty(item[2])[0],
+                        -(item[0] + novelty(item[2])[1] * 100),
                         -novelty(item[2])[1],
                         -item[0],
                         item[1],
                     ))
+                    if dialogue_contrast_anchor is not None and dialogue_contrast_anchor in remaining:
+                        remaining.remove(dialogue_contrast_anchor)
+                        remaining.insert(0, dialogue_contrast_anchor)
                     ordered_for_selection_count = len(selected)
                 for anchor in selected:
                     family = families.get(anchor.document.document_id)
@@ -1673,9 +1687,18 @@ class IncrementalSemanticRecallIndex:
                     if isinstance(exc, RecallEmbeddingUnavailable) else type(exc).__name__)}
                 raise
             finally:
-                # Bound cache memory independently of model dimension. Pinned
-                # snapshots can retain their own rows until their Context dies.
-                limit = min(8192, max(128, 64_000_000 // (32 * self._embedding.dimensions)))
+                # Bound cache memory independently of model dimension while
+                # keeping at least the active corpus resident so consecutive
+                # turns do not FIFO-evict and re-embed hundreds of unchanged
+                # documents.
+                limit = min(
+                    16384,
+                    max(
+                        4096,
+                        len(texts) + 512,
+                        256_000_000 // (32 * self._embedding.dimensions),
+                    ),
+                )
                 while len(self._vectors) > limit:
                     self._vectors.popitem(last=False)
 
@@ -2059,18 +2082,18 @@ def canonical_recall_document(document: RecallDocument) -> RecallDocument:
     return _decode_snapshot_document(_canonical_json(document.model_dump(mode="json")))
 
 
-@lru_cache(maxsize=4096)
+@lru_cache(maxsize=16384)
 def _decode_snapshot_document(document_json: str) -> RecallDocument:
     """Decode exact stored bytes only; rows/cursor are still read each time."""
     return RecallDocument.model_validate_json(document_json)
 
 
-@lru_cache(maxsize=4096)
+@lru_cache(maxsize=16384)
 def _decode_snapshot_vector(embedding_json: str) -> tuple[float, ...]:
     return tuple(float(item) for item in json.loads(embedding_json))
 
 
-@lru_cache(maxsize=4096)
+@lru_cache(maxsize=16384)
 def _canonical_snapshot_vector(embedding_json: str) -> str:
     return _canonical_json(_decode_snapshot_vector(embedding_json))
 
@@ -2189,17 +2212,19 @@ def _corpus_lexical_scores(
     strongest match per overlap group, preserving full-query coverage and
     distinct separated cues. Frequencies use eligible documents only.
     """
-    topical_spans = _topical_lexical_feature_spans(query_text)
-    topical_query = frozenset(term for _, _, term in topical_spans)
-    if any(topical_query & document for document in documents):
-        spans = topical_spans
-        query = topical_query
-    else:
-        spans = _lexical_feature_spans(query_text)
-        query = frozenset(term for _, _, term in spans)
+    spans = _lexical_feature_spans(query_text)
+    query = frozenset(term for _, _, term in spans)
+    topical_query = frozenset(term for _, _, term in _topical_lexical_feature_spans(query_text))
+    has_topical_match = any(topical_query & document for document in documents)
     frequencies = {term: sum(term in document for document in documents) for term in query}
-    weights = {term: math.log1p((len(documents) - count + 0.5) / (count + 0.5))
-               for term, count in frequencies.items() if count}
+    weights = {
+        term: (
+            math.log1p((len(documents) - count + 0.5) / (count + 0.5))
+            * (0.1 if has_topical_match and term not in topical_query else 1.0)
+        )
+        for term, count in frequencies.items()
+        if count
+    }
     query_weight = max(1, sum(len(term) ** 2 for term in query))
     scores = []
     for document in documents:

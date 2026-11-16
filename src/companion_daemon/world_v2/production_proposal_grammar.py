@@ -601,6 +601,11 @@ def assert_production_proposal_grammar_coverage() -> None:
             raise RuntimeError("minimal reply is only reachable in chat")
 
 
+_PROACTIVE_EXPRESSION_ACTION_KINDS: frozenset[str] = frozenset(
+    {"proactive_message", "followup", "sticker", "typing"}
+)
+
+
 def production_proposal_grammar(
     lane_id: ProductionProposalLaneId,
     *,
@@ -608,11 +613,19 @@ def production_proposal_grammar(
 ) -> ProductionProposalGrammar:
     assert_production_proposal_grammar_coverage()
     grammar = _EXPECTED_PRODUCTION_PROPOSAL_GRAMMARS[lane_id]
-    if lane_id != "chat_reply" or expression_action_kinds is None:
+    if expression_action_kinds is None or lane_id not in {"chat_reply", "proactive"}:
         return grammar
     installed = production_expression_action_kinds()
     if not expression_action_kinds or not expression_action_kinds.issubset(installed):
-        raise ValueError("chat expression actions exceed installed production capabilities")
+        label = "chat" if lane_id == "chat_reply" else "proactive"
+        raise ValueError(f"{label} expression actions exceed installed production capabilities")
+    lane_action_kinds = (
+        expression_action_kinds
+        if lane_id == "chat_reply"
+        else expression_action_kinds & _PROACTIVE_EXPRESSION_ACTION_KINDS
+    )
+    if not lane_action_kinds:
+        raise ValueError("proactive expression actions require at least one reachable proactive kind")
     capability = SpecializedProposalCapability(
         change_kind=_EXPRESSION.change_kind,
         transition=_EXPRESSION.transition,
@@ -620,13 +633,15 @@ def production_proposal_grammar(
         manifest_ref=_EXPRESSION.manifest_ref,
         reverse_verifier_ref=_EXPRESSION.reverse_verifier_ref,
         allows_actions=True,
-        action_kinds=expression_action_kinds,
+        action_kinds=lane_action_kinds,
     )
     return ProductionProposalGrammar(
-        lane_id="chat_reply",
+        lane_id=lane_id,
         capabilities=(capability, _APPRAISAL, _AFFECT, _RELATIONSHIP_SIGNAL),
-        allows_no_change_decision=True,
-        allows_minimal_reply=True,
+        allows_no_change_decision=(
+            True if lane_id == "chat_reply" else grammar.allows_no_change_decision
+        ),
+        allows_minimal_reply=grammar.allows_minimal_reply,
     )
 
 

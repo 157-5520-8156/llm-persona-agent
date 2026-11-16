@@ -651,3 +651,168 @@ async def test_deepseek_content_filter_fails_over_to_openrouter_uncensored_model
     assert len(fallback_requests) == 1
     assert "openrouter.ai" in str(fallback_requests[0].url)
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode",
+    ["complete_http_400", "stream_http_400", "stream_sse_error"],
+)
+async def test_qwen_content_filter_fails_over_to_openrouter_uncensored_model(
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+) -> None:
+    import json as _json
+    import httpx
+    from companion_daemon.llm import QwenChatModel
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or-test-key")
+    fallback_requests: list[httpx.Request] = []
+
+    def _mock_handler(request: httpx.Request) -> httpx.Response:
+        if "dashscope" in str(request.url):
+            if mode == "stream_sse_error":
+                sse_body = (
+                    'data: {"choices": [{"delta": {"content": ""}, "index": 0}]}\n\n'
+                    'data: {"error": {"code": "data_inspection_failed", "message": "Output data may contain inappropriate content.", "type": "data_inspection_failed"}}\n\n'
+                    "data: [DONE]\n\n"
+                ).encode("utf-8")
+                return httpx.Response(
+                    200,
+                    headers={"content-type": "text/event-stream"},
+                    content=sse_body,
+                    request=request,
+                )
+            return httpx.Response(
+                400,
+                json={
+                    "error": {
+                        "code": "data_inspection_failed",
+                        "message": "Input data may contain inappropriate content.",
+                        "type": "data_inspection_failed",
+                    }
+                },
+                request=request,
+            )
+        fallback_requests.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": '{"spoken_reply": "关上门再跟你说"}'}}],
+                "usage": {"prompt_tokens": 12, "completion_tokens": 6, "total_tokens": 18},
+            },
+            request=request,
+        )
+
+    model = QwenChatModel(
+        api_key="qwen-test-key",
+        base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+        model="qwen3.5-plus",
+        transport=httpx.MockTransport(_mock_handler),
+    )
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "inbound_turn_decision",
+                "parameters": {"type": "object", "properties": {"spoken_reply": {"type": "string"}}},
+            },
+        }
+    ]
+    messages = [{"role": "user", "content": "发张私密照"}]
+    if mode == "complete_http_400":
+        result, _usage = await model.complete_json_with_usage(messages, tools=tools, temperature=1.3)
+    else:
+        chunks: list[str] = []
+        result, _usage = await model.complete_json_stream_with_usage(
+            messages,
+            tools=tools,
+            temperature=1.3,
+            on_text_delta=chunks.append,
+        )
+        assert chunks == ['{"spoken_reply": "关上门再跟你说"}']
+    assert _json.loads(result) == {"spoken_reply": "关上门再跟你说"}
+    assert len(fallback_requests) == 1
+    assert "openrouter.ai" in str(fallback_requests[0].url)
+    payload = _json.loads(fallback_requests[0].content)
+    assert payload["model"] == "nousresearch/hermes-4-405b"
+    assert payload["top_p"] == 0.9
+    assert payload["top_k"] == 50
+    assert payload["response_format"] == {"type": "json_object"}
+
+
+
+
+def test_authorizer_uses_explicit_private_when_declared_from_action_authorized() -> None:
+    action_payload = {
+        "action": {
+            "schema_version": "world-v2.1",
+            "action_id": "action:proactive:explicit",
+            "world_id": WORLD,
+            "logical_time": NOW.isoformat(),
+            "created_at": NOW.isoformat(),
+            "trace_id": "trace:adult-proactive",
+            "causation_id": "event:root",
+            "correlation_id": "correlation:adult-media",
+            "kind": "proactive_message",
+            "layer": "external_action",
+            "intent_ref": "proposal:proactive:explicit:0",
+            "actor": "actor:companion",
+            "target": "user:1",
+            "payload_ref": "payload:proactive:explicit",
+            "payload_hash": "a" * 64,
+            "budget_reservation_id": "reservation:proactive:explicit",
+            "idempotency_key": "idem:action:proactive:explicit",
+            "state": "authorized",
+            "recovery_policy": "effect_once",
+        }
+    }
+    action_event = WorldEvent.from_payload(
+        schema_version="world-v2.1",
+        event_id="event:action:proactive:explicit",
+        world_id=WORLD,
+        event_type="ActionAuthorized",
+        logical_time=NOW,
+        created_at=NOW,
+        actor="proactive-runtime",
+        source="world-v2:proactive-action-runtime",
+        trace_id="trace:adult-proactive",
+        causation_id="event:root",
+        correlation_id="correlation:adult-media",
+        idempotency_key="action-auth:proactive:explicit",
+        payload=action_payload,
+    )
+    ledger, candidate = _p3_world(
+        stage="lover",
+        with_adult_grants=True,
+        display_intent=None,
+    )
+    ledger._events[action_event.event_id] = action_event
+    action_ref = CommittedWorldEventRef(
+        event_id=action_event.event_id,
+        event_type=action_event.event_type,
+        world_revision=ledger._projection.world_revision,
+        logical_time=action_event.logical_time,
+        payload_hash=action_event.payload_hash,
+    )
+    ledger._projection.committed_world_event_refs = (
+        ledger._projection.committed_world_event_refs + (action_ref,)
+    )
+    DeclaredDisplayRuntime(ledger=ledger).declare(
+        DeclaredDisplayCommand(
+            command_id="command:display:proactive-p3",
+            source_event_ref=action_event.event_id,
+            media_intent="explicit_adult",
+        ),
+        logical_time=NOW,
+        created_at=NOW,
+        actor="worker:declared-display",
+        trace_id="trace:adult-proactive",
+        correlation_id="correlation:adult-media",
+    )
+    opportunity, compiled = _authorize(ledger, candidate, adult_media_enabled=True)
+    assert opportunity.media_lane == "explicit_private"
+    assert compiled.snapshot.private_media_authorization.media_lane == "explicit_private"
+    declared = compiled.snapshot.image_event_snapshot.relationship_media_context.declared_display
+    assert declared is not None
+    assert declared.media_intent == "explicit_adult"
+    assert declared.recipient_ref == "user:1"

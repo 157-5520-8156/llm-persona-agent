@@ -13,6 +13,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 import hashlib
 import json
+import re
 from typing import Literal, NamedTuple
 
 from pydantic import Field, ValidationError, model_validator
@@ -485,6 +486,43 @@ def validate_expression_draft_capabilities(
         raise ValueError("sticker option is not available in this deployment")
     if any(item.modality == "reaction" for item in draft.beats) and not provider_message_id:
         raise ValueError("reaction requires a provider message binding")
+    for item in draft.beats:
+        if item.modality != "text" or not isinstance(item.text, str):
+            continue
+        stripped_text = item.text.strip()
+        if "[CQ:poke" in stripped_text:
+            if stripped_text != "[CQ:poke]":
+                raise ValueError("poke beat must be a standalone [CQ:poke] directive")
+            if draft.timing_choice != "now":
+                raise ValueError("poke beat supports only timing_choice='now'")
+            if capabilities.profile_id != "expression:qq-napcat.1":
+                raise ValueError("poke beat is not available in this deployment")
+        if "[CQ:recall," not in stripped_text:
+            continue
+        recall_match = re.match(r"^\[CQ:recall,id=([A-Za-z0-9_-]{1,64})\]\Z", stripped_text)
+        if recall_match is None:
+            raise ValueError("recall beat must be a standalone [CQ:recall,id=<id>] directive")
+        if draft.timing_choice != "now":
+            raise ValueError("recall beat supports only timing_choice='now'")
+        if capabilities.profile_id != "expression:qq-napcat.1":
+            raise ValueError("recall beat is not available in this deployment")
+        from .character_interior.contracts import _ACTIVE_CHAT_DISCLOSURE_LEDGER
+
+        active_ledger = _ACTIVE_CHAT_DISCLOSURE_LEDGER.get()
+        if active_ledger is None:
+            raise ValueError(
+                "recall beat requires an active disclosure ledger with own recallable messages"
+            )
+        allowed_recall_ids = {
+            str(entry.get("message_id"))
+            for entry in active_ledger.recallable_own_messages
+            if isinstance(entry, Mapping) and entry.get("message_id")
+        }
+        target_msg_id = recall_match.group(1)
+        if target_msg_id not in allowed_recall_ids:
+            raise ValueError(
+                f"recall target {target_msg_id!r} is not an owned message within the 2-minute recall window"
+            )
 
 
 def _context_item_source_tokens(item: dict[str, object]) -> set[str]:
@@ -1521,6 +1559,35 @@ def request_requires_response_expectation_assessment(request: ModelInput) -> boo
     return isinstance(context, dict) and _has_response_expectation_advisory(context)
 
 
+def _relevant_fact_tokens_by_scope(
+    context: dict[str, object],
+) -> tuple[set[str], set[str], set[str]]:
+    """Split relevant_facts tokens across companion, npc, and counterpart owners."""
+    slices = context.get("slices")
+    lane = slices.get("relevant_facts") if isinstance(slices, dict) else None
+    items = lane.get("items") if isinstance(lane, dict) else None
+    if not isinstance(items, list):
+        tokens = _slice_claim_authority_tokens(context, "relevant_facts")
+        return set(), set(), tokens
+    companion_ref = context.get("actor_ref")
+    companion_tokens: set[str] = set()
+    npc_tokens: set[str] = set()
+    counterpart_tokens: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        item_tokens = _context_item_source_tokens(item)
+        value = item.get("value")
+        subject = value.get("subject_ref") if isinstance(value, dict) else None
+        if isinstance(companion_ref, str) and companion_ref and subject == companion_ref:
+            companion_tokens.update(item_tokens)
+        elif isinstance(subject, str) and subject.startswith("npc:"):
+            npc_tokens.update(item_tokens)
+        else:
+            counterpart_tokens.update(item_tokens)
+    return companion_tokens, npc_tokens, counterpart_tokens
+
+
 def _world_claim_source_refs_by_scope(
     *,
     context: dict[str, object],
@@ -1528,6 +1595,7 @@ def _world_claim_source_refs_by_scope(
     stable_identity_source_refs: frozenset[str],
     counterpart_message_source_refs: frozenset[str] = frozenset(),
     prehistory_source_authority_context_json: str | None = None,
+    preserve_legacy_shared_history: bool = False,
 ) -> dict[str, set[str]]:
     private_stable_identity = {
         ref
@@ -1599,39 +1667,54 @@ def _world_claim_source_refs_by_scope(
         - settled
     )
 
+    companion_fact_tokens, npc_fact_tokens, counterpart_fact_tokens = (
+        _relevant_fact_tokens_by_scope(context)
+    )
     return {
-        "current_world": current_world,
+        "current_world": current_world | companion_fact_tokens | npc_fact_tokens,
         "past_world": past_world
+        | companion_fact_tokens
+        | npc_fact_tokens
         | _recent_dialogue_authority_tokens(
             context,
             epistemic_scope="companion_expression_record",
         ),
-        "counterpart_history": _slice_claim_authority_tokens(
-            context,
-            "relevant_facts",
-        )
+        "counterpart_history": counterpart_fact_tokens
+        | npc_fact_tokens
         | _recent_dialogue_authority_tokens(
             context,
             epistemic_scope="counterpart_report_only",
         )
         | set(counterpart_message_source_refs),
-        "shared_history": _recent_dialogue_authority_tokens(
-            context,
-            epistemic_scope="companion_expression_record",
-        )
-        | _recent_dialogue_authority_tokens(
-            context,
-            epistemic_scope="counterpart_report_only",
-        )
-        | set(counterpart_message_source_refs)
-        | _slice_claim_authority_tokens(
-            context,
-            "recent_experiences",
-        )
-        | completed_world_life
-        | _external_perception_influence_source_tokens(context)
-        | private_shared_history,
+        "shared_history": (
+            _recent_dialogue_authority_tokens(
+                context,
+                epistemic_scope="companion_expression_record",
+            )
+            | _slice_claim_authority_tokens(
+                context,
+                "recent_experiences",
+            )
+            | private_shared_history
+            if preserve_legacy_shared_history
+            else _recent_dialogue_authority_tokens(
+                context,
+                epistemic_scope="companion_expression_record",
+            )
+            | _recent_dialogue_authority_tokens(
+                context,
+                epistemic_scope="counterpart_report_only",
+            )
+            | set(counterpart_message_source_refs)
+            | _slice_claim_authority_tokens(
+                context,
+                "recent_experiences",
+            )
+            | _external_perception_influence_source_tokens(context)
+            | private_shared_history
+        ),
         "stable_identity": _slice_claim_authority_tokens(context, "character_core")
+        | companion_fact_tokens
         | private_stable_identity,
         "subjective_or_hypothetical": set(),
     }
@@ -1806,6 +1889,7 @@ def expression_hard_boundary_manifest(
     stable_identity_source_refs: frozenset[str] = frozenset(),
     source_ref_aliases: SourceRefAliasTable | None = None,
     prehistory_source_authority_context_json: str | None = None,
+    preserve_legacy_shared_history: bool = False,
 ) -> dict[str, object]:
     """Expose executable constraints without choosing the character's response.
 
@@ -1832,6 +1916,7 @@ def expression_hard_boundary_manifest(
         stable_identity_source_refs=stable_identity_source_refs,
         counterpart_message_source_refs=current_report_refs,
         prehistory_source_authority_context_json=prehistory_source_authority_context_json,
+        preserve_legacy_shared_history=preserve_legacy_shared_history,
     )
     aliases = source_ref_aliases or build_source_ref_alias_table(
         request=request,
@@ -2506,6 +2591,50 @@ def normalize_expression_draft_wire(value: dict[str, object]) -> dict[str, objec
             changed = True
         elif (
             isinstance(item, dict)
+            and set(item) == {"recall_message_id"}
+            and isinstance(item.get("recall_message_id"), str)
+            and item["recall_message_id"].strip()
+        ):
+            clean_id = item["recall_message_id"].strip()
+            normalized_beats.append({"modality": "text", "text": f"[CQ:recall,id={clean_id}]"})
+            changed = True
+        elif (
+            isinstance(item, dict)
+            and set(item) == {"poke"}
+            and item.get("poke") is True
+        ):
+            normalized_beats.append({"modality": "text", "text": "[CQ:poke]"})
+            changed = True
+        elif (
+            isinstance(item, dict)
+            and item.get("modality") == "poke"
+        ):
+            normalized_beats.append({"modality": "text", "text": "[CQ:poke]"})
+            changed = True
+        elif (
+            isinstance(item, dict)
+            and item.get("modality") == "recall"
+            and isinstance(item.get("recall_message_id") or item.get("message_id"), str)
+            and str(item.get("recall_message_id") or item.get("message_id")).strip()
+        ):
+            clean_id = str(item.get("recall_message_id") or item.get("message_id")).strip()
+            normalized_beats.append({"modality": "text", "text": f"[CQ:recall,id={clean_id}]"})
+            changed = True
+        elif (
+            isinstance(item, dict)
+            and set(item) == {"poke"}
+            and item.get("poke") is True
+        ):
+            normalized_beats.append({"modality": "text", "text": "[CQ:poke]"})
+            changed = True
+        elif (
+            isinstance(item, dict)
+            and item.get("modality") == "poke"
+        ):
+            normalized_beats.append({"modality": "text", "text": "[CQ:poke]"})
+            changed = True
+        elif (
+            isinstance(item, dict)
             and "role" in item
             and item["role"] in _LEGACY_EXPRESSION_BEAT_ROLES
         ):
@@ -2580,6 +2709,24 @@ def _bind_proactive_beat(item: object) -> object:
         if not voice_text.startswith("[CQ:voice]"):
             voice_text = f"[CQ:voice]{voice_text}"
         return {"modality": "text", "text": voice_text}
+    if (
+        set(item) == {"recall_message_id"}
+        and isinstance(item.get("recall_message_id"), str)
+        and item["recall_message_id"].strip()
+    ):
+        clean_id = item["recall_message_id"].strip()
+        return {"modality": "text", "text": f"[CQ:recall,id={clean_id}]"}
+    if (
+        item.get("modality") == "recall"
+        and isinstance(item.get("recall_message_id") or item.get("message_id"), str)
+        and str(item.get("recall_message_id") or item.get("message_id")).strip()
+    ):
+        clean_id = str(item.get("recall_message_id") or item.get("message_id")).strip()
+        return {"modality": "text", "text": f"[CQ:recall,id={clean_id}]"}
+    if set(item) == {"poke"} and item.get("poke") is True:
+        return {"modality": "text", "text": "[CQ:poke]"}
+    if item.get("modality") == "poke":
+        return {"modality": "text", "text": "[CQ:poke]"}
     bound: dict[str, object] = {}
     for key, value in item.items():
         if value is None:
@@ -2995,31 +3142,44 @@ def _align_inbound_world_claim_scopes(
         if scope == "subjective_or_hypothetical":
             aligned_claims.append(claim)
             continue
+        explicit_scope = scope.strip() if isinstance(scope, str) and scope.strip() else None
+        if explicit_scope is not None and explicit_scope not in {"current_world", "past_world"}:
+            aligned_claims.append(claim)
+            continue
         raw_refs = claim.get("source_refs")
         if not isinstance(raw_refs, (list, tuple)) or not raw_refs or not all(isinstance(r, str) and r for r in raw_refs):
             aligned_claims.append(claim)
             continue
         ref_set = set(raw_refs)
-        # If any cited ref is not a pinned world-claim authority in any scope, leave untouched so validation fails closed.
-        if not ref_set.issubset(all_pinned):
+        if explicit_scope is not None and len(ref_set) <= 1:
             aligned_claims.append(claim)
             continue
-        if isinstance(scope, str) and scope in allowed and ref_set.issubset(allowed[scope]):
+        candidate_scopes = (
+            ("past_world", "current_world")
+            if explicit_scope in {"current_world", "past_world"}
+            else scope_priority
+        )
+        candidate_pinned = set().union(*(allowed.get(sc, set()) for sc in candidate_scopes))
+        # If any cited ref is not a pinned world-claim authority in the candidate lane(s), leave untouched so validation fails closed.
+        if not ref_set.issubset(candidate_pinned):
+            aligned_claims.append(claim)
+            continue
+        if explicit_scope is not None and ref_set.issubset(allowed[explicit_scope]):
             aligned_claims.append(claim)
             continue
         # Check if a single scope covers all cited refs of this claim.
         matching_single_scope = next(
-            (sc for sc in scope_priority if ref_set.issubset(allowed.get(sc, set()))),
+            (sc for sc in candidate_scopes if ref_set.issubset(allowed.get(sc, set()))),
             None,
         )
         if matching_single_scope is not None:
             aligned_claims.append({**claim, "scope": matching_single_scope})
             changed = True
             continue
-        # Otherwise, every ref is pinned in at least one scope, but the model bundled multi-scope story cluster refs into one claim.
+        # Otherwise, every ref is pinned in at least one candidate scope, but the model bundled multi-scope story cluster refs into one claim.
         # Partition deterministically by scope so each ref is validated in its exact semantic lane.
         remaining = list(dict.fromkeys(raw_refs))
-        for sc in scope_priority:
+        for sc in candidate_scopes:
             sc_allowed = allowed.get(sc, set())
             sc_refs = [r for r in remaining if r in sc_allowed]
             if sc_refs:

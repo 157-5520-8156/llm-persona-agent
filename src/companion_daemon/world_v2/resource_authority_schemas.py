@@ -284,15 +284,39 @@ def validate_v2_resource_authority_state(
     heads = {(item.actor_ref, item.resource_kind): item for item in resources}
     if transitions and (not committed_events or logical_time is None):
         raise ValueError("Resource history requires committed events and logical time")
+    committed_by_id: dict[str, object] = {}
+    duplicate_committed_ids: set[str] = set()
+    if transitions and committed_events:
+        from .projection_lookup import lookup_all
+
+        if type(committed_events) is tuple:
+            for transition in transitions:
+                matches = lookup_all(
+                    committed_events, "event_id", transition.accepted_event_ref
+                )
+                if len(matches) == 1:
+                    committed_by_id[transition.accepted_event_ref] = matches[0]
+                elif len(matches) > 1:
+                    duplicate_committed_ids.add(transition.accepted_event_ref)
+        else:
+            for item in committed_events:
+                event_id = getattr(item, "event_id", None)
+                if not isinstance(event_id, str):
+                    continue
+                if event_id in committed_by_id:
+                    duplicate_committed_ids.add(event_id)
+                else:
+                    committed_by_id[event_id] = item
     if transitions:
         global_revisions = tuple(
             int(getattr(event, "world_revision", 0))
             for transition in transitions
-            for event in committed_events
-            if getattr(event, "event_id", None) == transition.accepted_event_ref
+            if transition.accepted_event_ref not in duplicate_committed_ids
+            and (event := committed_by_id.get(transition.accepted_event_ref)) is not None
         )
         if (
-            len(global_revisions) != len(transitions)
+            duplicate_committed_ids & {t.accepted_event_ref for t in transitions}
+            or len(global_revisions) != len(transitions)
             or tuple(sorted(global_revisions)) != global_revisions
             or len(set(global_revisions)) != len(global_revisions)
         ):
@@ -311,12 +335,10 @@ def validate_v2_resource_authority_state(
             if committed_events:
                 from .resource_authority_contract import resource_event_for_operation
 
-                accepted_event = next(
-                    (
-                        item for item in committed_events
-                        if getattr(item, "event_id", None) == transition.accepted_event_ref
-                    ),
-                    None,
+                accepted_event = (
+                    None
+                    if transition.accepted_event_ref in duplicate_committed_ids
+                    else committed_by_id.get(transition.accepted_event_ref)
                 )
                 if (
                     accepted_event is None

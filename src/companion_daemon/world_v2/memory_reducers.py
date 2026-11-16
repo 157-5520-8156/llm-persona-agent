@@ -9,7 +9,7 @@ import json
 from .character_prehistory import PrehistoryArchiveProjection, PrehistoryRecordProjection
 from .immutable_value_cache import immutable_value_cache
 from .prehistory_memory_source import resolve_prehistory_memory_source
-from .projection_lookup import lookup_first
+from .projection_lookup import append_indexed, lookup_first
 from .fact_events import FACT_PAYLOAD_MODELS
 from .memory_events import (
     MemoryCandidateChangedPayload,
@@ -250,9 +250,17 @@ def reduce_memory_candidate(
             payload.forget_authority.reason if payload.forget_authority else None
         ),
     )
-    if any(item.transition_id == transition.transition_id for item in history):
+    if (
+        lookup_first(
+            history,
+            "transition_id",
+            transition.transition_id,
+            build_immediately=True,
+        )
+        is not None
+    ):
         raise ValueError("memory candidate transition identity already exists")
-    return updated, (*history, transition)
+    return updated, append_indexed(history, transition, "transition_id")
 
 
 def _validate_transition(

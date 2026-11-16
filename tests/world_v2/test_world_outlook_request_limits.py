@@ -454,6 +454,25 @@ async def test_oversized_outlook_reports_persisted_failure_without_author_call(t
 
 
 @pytest.mark.asyncio
+async def test_110kb_outlook_request_succeeds_without_trimming_sources(tmp_path):
+    ledger, wake, store, author, runtime = setup(
+        tmp_path,
+        lambda w: [{"decision": "revise", "draft": draft_value(w)}],
+    )
+    try:
+        # 110KB UTF-8 payload (above legacy 100KB guard, within 240KB context cap)
+        result = await runtime.refresh(
+            projection=ledger.project(),
+            context={"source": "a" * 110_000},
+            manifest=_manifest(wake, pinned_cursor=_projection_cursor(ledger)),
+        )
+        assert result["status"] == "ready", result
+        assert len(author.calls) == 1
+    finally:
+        runtime.close()
+
+
+@pytest.mark.asyncio
 async def test_ecology_does_not_label_outlook_provider_failure_as_idle(tmp_path):
     class Unavailable(ProductionAuthor):
         async def complete(self, messages, **kwargs):

@@ -867,6 +867,8 @@ def _material_subject(
         if actor == subjects.get("companion_actor_ref")
         else "counterpart"
         if actor == subjects.get("counterpart_actor_ref")
+        else "other"
+        if actor.startswith("npc:")
         else None
     )
     return actor, role
@@ -915,6 +917,8 @@ def compact_source_reference_table(
                     if row_subject == companion_actor_ref
                     else "counterpart"
                     if row_subject == counterpart_actor_ref
+                    else "other"
+                    if isinstance(row_subject, str) and row_subject.startswith("npc:")
                     else None
                 )
                 row_eligible = row_role is not None

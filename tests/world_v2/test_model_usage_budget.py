@@ -679,3 +679,67 @@ def test_background_daily_ceiling_is_reported_in_budget_state(tmp_path) -> None:
     assert state["background_daily_cost_cny"] >= 0.5
     assert state["background_daily_exhausted"] is True
     assert "background_daily_exhausted" in state["warning_reasons"]
+
+
+def test_today_event_count_uses_created_at_index_and_matches_exact_day_prefix(tmp_path) -> None:
+    path = tmp_path / "usage-indexed-events.sqlite"
+    store = WorldV2UsageStore(path=str(path))
+    connection = sqlite3.connect(path)
+    try:
+        connection.execute(
+            """
+            CREATE TABLE world_v2_events (
+                world_id TEXT NOT NULL,
+                ledger_sequence INTEGER NOT NULL,
+                event_json TEXT NOT NULL,
+                PRIMARY KEY (world_id, ledger_sequence)
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE INDEX world_v2_events_created_at_lookup
+            ON world_v2_events (
+                json_extract(event_json, '$.created_at'),
+                world_id,
+                ledger_sequence
+            )
+            """
+        )
+        # Test a '9' trailing digit ('2026-11-19') where chr(ord('9') + 1) == ':'.
+        samples = [
+            ("2026-11-18T23:59:59+00:00", "ObservationRecorded"),
+            ("2026-11-19", "ObservationRecorded"),
+            ("2026-11-19T00:00:00Z", "ObservationRecorded"),
+            ("2026-11-19T23:59:59.999999+08:00", "ObservationRecorded"),
+            ("2026-11-19T12:00:00+00:00", "ActionDelivered"),
+            ("2026-11-20T00:00:00+00:00", "ObservationRecorded"),
+        ]
+        for idx, (created_at, event_type) in enumerate(samples, start=1):
+            connection.execute(
+                "INSERT INTO world_v2_events (world_id, ledger_sequence, event_json) VALUES (?, ?, ?)",
+                (
+                    "world:test",
+                    idx,
+                    json.dumps({"event_type": event_type, "created_at": created_at}),
+                ),
+            )
+        connection.commit()
+
+        assert store._today_event_count(connection, "ObservationRecorded", "2026-11-19") == 3
+        assert store._today_event_count(connection, "ActionDelivered", "2026-11-19") == 1
+        assert store._today_event_count(connection, "ObservationRecorded", "") == 0
+
+        plan = connection.execute(
+            """
+            EXPLAIN QUERY PLAN
+            SELECT COUNT(*) FROM world_v2_events
+            WHERE json_extract(event_json, '$.created_at') >= ?
+              AND json_extract(event_json, '$.created_at') < ?
+              AND json_extract(event_json, '$.event_type') = ?
+            """,
+            ("2026-11-19", "2026-11-1:", "ObservationRecorded"),
+        ).fetchall()
+        assert any("world_v2_events_created_at_lookup" in str(row) for row in plan)
+    finally:
+        connection.close()

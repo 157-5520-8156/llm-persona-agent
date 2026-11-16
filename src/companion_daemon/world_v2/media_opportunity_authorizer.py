@@ -118,16 +118,34 @@ class MediaOpportunityAuthorizer:
                 ecology_observed_at=candidate.ecology_observed_at, expires_at=candidate.expires_at,
             )
             return opportunity, compiled
+        source_refs, candidate_refs, sources = self._snapshot_lineage(candidate=candidate, compiled=compiled)
         opportunity = MediaOpportunity(
             opportunity_id="media-opportunity:p1:" + media_digest({"candidate": candidate.candidate_id, "snapshot": compiled.snapshot_hash}),
             candidate_id=candidate.candidate_id, family="life_share", delivery_mode="preview",
             privacy_ceiling=candidate.privacy_ceiling, media_privacy_ceiling="ordinary",
             event_snapshot_ref=compiled.snapshot_ref, event_snapshot_hash=compiled.snapshot_hash,
-            source_event_refs=candidate.source_event_refs, catalog_version=self._catalog_version,
+            source_event_refs=source_refs, candidate_source_event_refs=candidate_refs,
+            snapshot_source_events=sources, catalog_version=self._catalog_version,
             ecology_category=candidate.ecology_category,
             ecology_observed_at=candidate.ecology_observed_at, expires_at=candidate.expires_at,
         )
         return opportunity, compiled
+
+    @staticmethod
+    def _snapshot_lineage(
+        *, candidate: PhotoCandidate, compiled: object
+    ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[object, ...]]:
+        """Bind full expanded snapshot lineage while preserving candidate root refs."""
+
+        snapshot = getattr(compiled, "snapshot", None)
+        raw_sources = getattr(snapshot, "source_events", ()) if snapshot is not None else ()
+        if raw_sources:
+            sources = tuple(raw_sources)
+            source_refs = tuple(item.event_ref for item in sources)
+            if not set(candidate.source_event_refs).issubset(source_refs):
+                raise ValueError("compiled snapshot source events must include candidate sources")
+            return source_refs, candidate.source_event_refs, sources
+        return candidate.source_event_refs, candidate.source_event_refs, ()
 
     def _authorize_p3(
         self, *, cursor: ProjectionCursor, projection, candidate, selection: MediaSelection,

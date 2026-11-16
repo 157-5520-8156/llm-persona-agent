@@ -7,6 +7,7 @@ import hashlib
 import json
 from types import MappingProxyType
 
+from .projection_lookup import append_indexed, lookup_first
 from .schemas import ClockTransitionProjection, WorldEvent
 
 
@@ -200,10 +201,17 @@ def append_clock_transition(
         raise ValueError("ClockAdvanced from does not match current logical time")
     if history and computed_world_revision <= history[-1].computed_world_revision:
         raise ValueError("clock history world revisions must strictly increase")
-    if any(
-        item.clock_event_ref == event.event_id
-        or item.computed_world_revision == computed_world_revision
-        for item in history
+    if lookup_first(
+        history, "clock_event_ref", event.event_id, build_immediately=True
+    ) is not None or (
+        not prefix_validated
+        and lookup_first(
+            history,
+            "computed_world_revision",
+            computed_world_revision,
+            build_immediately=True,
+        )
+        is not None
     ):
         raise ValueError("clock history event and world revision must be unique")
     projection = ClockTransitionProjection(
@@ -215,7 +223,13 @@ def append_clock_transition(
         installed_policy_version=resolved_policy_version,
         installed_policy_digest=resolved_policy_digest,
     )
-    updated = (*history, projection)
+    updated = append_indexed(
+        history,
+        projection,
+        "clock_event_ref"
+        if prefix_validated
+        else ("clock_event_ref", "computed_world_revision"),
+    )
     if prefix_validated:
         # The new entry's own legality was fully established above (aware
         # interval, forward movement, installed policy, unique revision and

@@ -296,3 +296,105 @@ async def test_same_new_author_settlement_enters_production_role_response_and_ex
     finally:
         await cold_app.aclose()
         await cold_model.aclose()
+
+
+@pytest.mark.asyncio
+async def test_life_aftermath_records_appearance_and_visible_physical_state_from_character_response(
+    tmp_path,
+    monkeypatch,
+):
+    from test_world_stimulus_life_intent import NOW as ROLE_NOW, WORLD, _build, _http_result, _model
+    from test_world_stimulus_life_response import _ResponseHTTP
+
+    class _EmbodiedResponseHTTP(_ResponseHTTP):
+        async def __call__(self, request):
+            body = json.loads(request.content)
+            material = json.loads(body["messages"][-1]["content"])
+            if material.get("inner_turn", {}).get("purpose") != "world_stimulus_appraisal":
+                return await super().__call__(request)
+            capability = material["capability_manifest"]
+            self.requests.append(body)
+            self.stimulus_requests.append(body)
+            response_capability = capability["payload"].get("world_life_response")
+            refs = response_capability["source_event_refs"] if response_capability else []
+            proposal = {
+                "proposal_type": "world_stimulus_appraisal_result",
+                "decision": "no_change",
+                "brief_rationale": "刚才跑回来流了不少汗。",
+                "behavior_tendency": "先顺口提一下。",
+                "stance": "有点热也有点累。",
+                "display_strategy": "withhold",
+                "confidence": 7200,
+                "meaning_candidates": None,
+                "attribution": None,
+                "severity": None,
+                "expiry": None,
+                "affect_transition": None,
+                "relationship_signal": None,
+                "aspiration_transition": None,
+                "experience_transition": None,
+                "life_intent": None,
+            }
+            if response_capability is not None:
+                proposal["life_responses"] = [
+                    {
+                        "source_event_ref": ref,
+                        "response_text": "刚跑完步头发全汗湿了，先把头发扎起来吹吹风。",
+                        "appearance_attributes": [
+                            {"aspect": "hair", "description": "马尾碎发被汗沾湿"}
+                        ],
+                        "visible_physical_cues": [
+                            {"cue_id": "perspiration", "intensity": "moderate", "visible_regions": ["face", "neck"]},
+                            {"cue_id": "damp_hair", "intensity": "light", "visible_regions": ["hair"]},
+                        ],
+                    }
+                    for ref in refs
+                ]
+            return _http_result(
+                body,
+                {
+                    "status": "transition",
+                    "summary": "跑完步有点出汗。",
+                    "attended_source_refs": capability["source_refs"],
+                    "recall_query": None,
+                    "decision": None,
+                    "proposals": [proposal],
+                },
+            )
+
+    monkeypatch.setenv("COMPANION_DISABLE_DEBUG_USAGE_LEDGER", "1")
+    path = tmp_path / "embodiment-bridge.sqlite"
+    bootstrap_provider = _ResponseHTTP(fault="provider_failure")
+    bootstrap_model = _model(bootstrap_provider)
+    bootstrap = _build(path, bootstrap_model)
+    await bootstrap.aclose()
+    await bootstrap_model.aclose()
+
+    settlement_ref, _world_text = await _settled_author_cohort(
+        path,
+        world_id=WORLD,
+        start=ROLE_NOW + timedelta(minutes=1),
+    )
+    provider = _EmbodiedResponseHTTP()
+    model = _model(provider)
+    app = _build(path, model)
+    try:
+        await app.drain_background_once()
+        evidence = app.export_replay_evidence()
+        app_events = [row.event for row in evidence.events if row.event.event_type == "AppearanceStateRecorded"]
+        phys_events = [row.event for row in evidence.events if row.event.event_type == "VisiblePhysicalStateRecorded"]
+        assert len(app_events) == 1
+        assert len(phys_events) == 1
+        assert len(evidence.projection.appearance_states) >= 1
+        appearance = evidence.projection.appearance_states[-1]
+        assert appearance.visible_attributes[0].aspect == "hair"
+        assert len(evidence.projection.visible_physical_states) >= 1
+        physical = evidence.projection.visible_physical_states[-1]
+        assert {c.cue_id for c in physical.positive_cues} == {
+            "perspiration",
+            "damp_hair",
+        }
+        assert settlement_ref
+    finally:
+        await app.aclose()
+        await model.aclose()

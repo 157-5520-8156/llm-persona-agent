@@ -639,8 +639,6 @@ class MediaOpportunity(FrozenModel):
             not self.candidate_source_event_refs or not self.snapshot_source_events
         ):
             raise ValueError("character media opportunity requires explicit snapshot lineage")
-        if self.family == "life_share" and self.snapshot_source_events and candidate_refs != self.source_event_refs:
-            raise ValueError("life-share opportunity may not expand candidate lineage")
         private_lane = self.media_lane in P3_PRIVATE_MEDIA_LANES
         if private_lane and (
             self.family != "character_media"

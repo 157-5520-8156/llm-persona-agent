@@ -1371,7 +1371,7 @@ _CONTRACTS: Mapping[str, EventContract] = MappingProxyType(
                 "declared_display_acceptance",
                 "world",
                 "DeclaredDisplayRecordedPayload",
-                allowed_predecessors=("ObservationRecorded",),
+                allowed_predecessors=("ObservationRecorded", "ActionAuthorized"),
                 evidence_types=("committed_world_event", "observed_message"),
                 successors=("DeclaredDisplayWithdrawn",),
             ),
@@ -1380,7 +1380,11 @@ _CONTRACTS: Mapping[str, EventContract] = MappingProxyType(
                 "declared_display_acceptance",
                 "world",
                 "DeclaredDisplayWithdrawnPayload",
-                allowed_predecessors=("DeclaredDisplayRecorded", "ObservationRecorded"),
+                allowed_predecessors=(
+                    "DeclaredDisplayRecorded",
+                    "ObservationRecorded",
+                    "ActionAuthorized",
+                ),
                 evidence_types=("committed_world_event", "observed_message"),
             ),
             _contract(

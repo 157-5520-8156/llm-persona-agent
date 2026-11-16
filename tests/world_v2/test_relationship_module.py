@@ -58,6 +58,10 @@ PRODUCTION_H23_MEAN_SIX_DIGEST = PRODUCTION_H23_DIGEST
 LOWERED_CLOSE_FRIEND_6000_DIGEST = (
     "374b96bb36fac6dfb607622075e40f1ae7fbb4dc30c802f6267727805f4fa912"
 )
+# Pre-Phase-11D active stamp on data/companion.epoch2.sqlite user:geoff head.
+PRE_PHASE11D_SIX_AXIS_DIGEST = (
+    "c0450cf80efc4964a726d64a0d2d4bb46cb3ad4f644e8a6e5a8a16becca6c9ed"
+)
 
 
 def evidence(ref_id: str = "operator:relationship:1") -> EvidenceRef:
@@ -249,12 +253,14 @@ def test_production_epoch2_policy_stamps_are_readable_as_models_and_mappings() -
     assert PRODUCTION_EPOCH2_POST_H22_DIGEST in RETIRED_RELATIONSHIP_POLICY_DIGESTS
     assert LOWERED_CLOSE_FRIEND_6000_DIGEST in RETIRED_RELATIONSHIP_POLICY_DIGESTS
     assert PRODUCTION_H23_MEAN_SIX_DIGEST in RETIRED_RELATIONSHIP_POLICY_DIGESTS
-    assert PRODUCTION_H23_MEAN_SIX_DIGEST != RELATIONSHIP_POLICY_DIGEST
+    assert PRE_PHASE11D_SIX_AXIS_DIGEST in RETIRED_RELATIONSHIP_POLICY_DIGESTS
+    assert PRE_PHASE11D_SIX_AXIS_DIGEST != RELATIONSHIP_POLICY_DIGEST
     for digest in (
         PRODUCTION_EPOCH2_GENESIS_DIGEST,
         PRODUCTION_EPOCH2_POST_H22_DIGEST,
         LOWERED_CLOSE_FRIEND_6000_DIGEST,
         PRODUCTION_H23_MEAN_SIX_DIGEST,
+        PRE_PHASE11D_SIX_AXIS_DIGEST,
         RELATIONSHIP_POLICY_DIGEST,
     ):
         state = RelationshipStateProjection(
@@ -314,30 +320,72 @@ def test_production_shaped_state_can_be_previewed_and_restamped() -> None:
     assert preview.expected_entity_revision == 3
 
 
-def test_four_everyday_axes_cannot_open_close_friend_hysteresis() -> None:
-    """Four-axis saturation is 6666; close_friend enter is mean-of-six 7000.
-
-    reliability and repair have the same write path as trust/closeness.  If
-    they stay at 0, the slow ladder honestly does not open.  The main road
-    is her ``we_are`` declaration, not a lowered threshold.
-    """
+def test_four_everyday_axes_progress_to_close_friend_and_ambiguous_while_lover_requires_commitment() -> None:
+    """Ordinary primary axes advance close_friend <-> ambiguous; lover stays commitment-only."""
 
     variables = RelationshipVariablesProjection(
-        trust_bp=10_000,
-        closeness_bp=10_000,
-        respect_bp=10_000,
+        trust_bp=7_200,
+        closeness_bp=7_200,
+        respect_bp=7_200,
         reliability_bp=0,
-        mutuality_bp=10_000,
+        mutuality_bp=7_200,
         repair_confidence_bp=0,
     )
-    stage, hysteresis = relationship_reducers._derive_stage(
+    cf_stage, cf_hysteresis = relationship_reducers._derive_stage(
         "friend",
         variables,
         RelationshipHysteresisProjection(),
         NOW,
     )
-    assert stage == "friend"
-    assert hysteresis.candidate_stage is None
+    assert cf_stage == "friend"
+    assert cf_hysteresis.candidate_stage == "close_friend"
+    assert cf_hysteresis.direction == "promote"
+
+    amb_stage, amb_hysteresis = relationship_reducers._derive_stage(
+        "close_friend",
+        variables,
+        RelationshipHysteresisProjection(),
+        NOW,
+    )
+    assert amb_stage == "close_friend"
+    assert amb_hysteresis.candidate_stage == "ambiguous"
+    assert amb_hysteresis.direction == "promote"
+
+    maxed = RelationshipVariablesProjection(
+        trust_bp=10_000,
+        closeness_bp=10_000,
+        respect_bp=10_000,
+        reliability_bp=10_000,
+        mutuality_bp=10_000,
+        repair_confidence_bp=10_000,
+    )
+    stay_amb, stay_hyst = relationship_reducers._derive_stage(
+        "ambiguous",
+        maxed,
+        RelationshipHysteresisProjection(),
+        NOW,
+    )
+    assert stay_amb == "ambiguous"
+    assert stay_hyst.candidate_stage is None
+    assert COMMITMENT_ONLY_RELATIONSHIP_STAGES == frozenset({"lover"})
+
+    cooled = RelationshipVariablesProjection(
+        trust_bp=5_200,
+        closeness_bp=5_200,
+        respect_bp=5_200,
+        reliability_bp=0,
+        mutuality_bp=5_200,
+        repair_confidence_bp=0,
+    )
+    demote_stage, demote_hyst = relationship_reducers._derive_stage(
+        "ambiguous",
+        cooled,
+        RelationshipHysteresisProjection(),
+        NOW,
+    )
+    assert demote_stage == "ambiguous"
+    assert demote_hyst.candidate_stage == "close_friend"
+    assert demote_hyst.direction == "demote"
 
 
 def test_relationship_policy_digest_binds_commitment_transition_graph(
@@ -1249,57 +1297,46 @@ def test_boundary_lifecycle_is_independent_of_relationship_stage() -> None:
         )
 
 
-def test_close_friend_7000_is_mean_of_six_not_four_axis_saturation() -> None:
-    """close_friend enter 7000 is honest mean-of-six; four-axis max is 6666.
+def test_close_friend_4500_and_ambiguous_6800_use_four_primary_axes() -> None:
+    """Natural ladder thresholds use the four everyday primary axes uniformly."""
 
-    The slow ladder must not be lowered because reliability/repair were left
-    at 0.  Those axes share the trust/closeness write path.  Declaration
-    (we_are) is the main road.
-    """
+    def primary_four(score: int) -> RelationshipVariablesProjection:
+        return RelationshipVariablesProjection(
+            trust_bp=score,
+            closeness_bp=score,
+            respect_bp=score,
+            reliability_bp=0,
+            mutuality_bp=score,
+            repair_confidence_bp=0,
+        )
 
-    saturated = RelationshipVariablesProjection(
-        trust_bp=10_000,
-        closeness_bp=10_000,
-        respect_bp=10_000,
-        reliability_bp=0,
-        mutuality_bp=10_000,
-        repair_confidence_bp=0,
-    )
-    just_under = RelationshipVariablesProjection(
-        trust_bp=6_999,
-        closeness_bp=6_999,
-        respect_bp=6_999,
-        reliability_bp=6_999,
-        mutuality_bp=6_999,
-        repair_confidence_bp=6_999,
-    )
-    just_on = RelationshipVariablesProjection(
-        trust_bp=7_000,
-        closeness_bp=7_000,
-        respect_bp=7_000,
-        reliability_bp=7_000,
-        mutuality_bp=7_000,
-        repair_confidence_bp=7_000,
-    )
-
-    def derive(variables: RelationshipVariablesProjection):
+    def derive(current: str, variables: RelationshipVariablesProjection):
         return relationship_reducers._derive_stage(
-            "friend",
+            current,
             variables,
             RelationshipHysteresisProjection(),
             NOW,
         )
 
-    sat_stage, sat_hysteresis = derive(saturated)
-    just_under_stage, just_under_hysteresis = derive(just_under)
-    just_on_stage, just_on_hysteresis = derive(just_on)
+    cf_under_stage, cf_under_hyst = derive("friend", primary_four(4_499))
+    cf_on_stage, cf_on_hyst = derive("friend", primary_four(4_500))
+    cf_exit_hold_stage, cf_exit_hold_hyst = derive("close_friend", primary_four(3_800))
+    cf_exit_drop_stage, cf_exit_drop_hyst = derive("close_friend", primary_four(3_799))
 
-    assert sat_stage == "friend"
-    assert sat_hysteresis.candidate_stage is None
-    assert just_under_stage == "friend"
-    assert just_under_hysteresis.candidate_stage is None
-    assert just_on_stage == "friend"
-    assert just_on_hysteresis.candidate_stage == "close_friend"
+    amb_under_stage, amb_under_hyst = derive("close_friend", primary_four(6_799))
+    amb_on_stage, amb_on_hyst = derive("close_friend", primary_four(6_800))
+    amb_exit_hold_stage, amb_exit_hold_hyst = derive("ambiguous", primary_four(5_800))
+    amb_exit_drop_stage, amb_exit_drop_hyst = derive("ambiguous", primary_four(5_799))
+
+    assert cf_under_stage == "friend" and cf_under_hyst.candidate_stage is None
+    assert cf_on_stage == "friend" and cf_on_hyst.candidate_stage == "close_friend"
+    assert cf_exit_hold_stage == "close_friend" and cf_exit_hold_hyst.candidate_stage is None
+    assert cf_exit_drop_stage == "close_friend" and cf_exit_drop_hyst.candidate_stage == "friend"
+
+    assert amb_under_stage == "close_friend" and amb_under_hyst.candidate_stage is None
+    assert amb_on_stage == "close_friend" and amb_on_hyst.candidate_stage == "ambiguous"
+    assert amb_exit_hold_stage == "ambiguous" and amb_exit_hold_hyst.candidate_stage is None
+    assert amb_exit_drop_stage == "ambiguous" and amb_exit_drop_hyst.candidate_stage == "close_friend"
 
 
 def test_us_deltas_without_about_us_why_us_pair_are_a_visible_failure() -> None:

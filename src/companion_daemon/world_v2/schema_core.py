@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 _SCALAR_NON_DATETIME_TYPES = (str, int, bool, float, type(None))
+_CONTAINER_OR_DATETIME_TYPES = (datetime, dict, tuple, list, set, frozenset)
 
 
 def _contains_naive_datetime(value: Any) -> bool:
@@ -22,9 +23,24 @@ def _contains_naive_datetime(value: Any) -> bool:
     if isinstance(value, datetime):
         return value.tzinfo is None or value.utcoffset() is None
     if isinstance(value, dict):
-        return any(_contains_naive_datetime(item) for item in value.values())
+        check_types = _CONTAINER_OR_DATETIME_TYPES
+        for item in value.values():
+            if isinstance(item, check_types) and _contains_naive_datetime(item):
+                return True
+        return False
     if isinstance(value, (tuple, list, set, frozenset)):
-        return any(_contains_naive_datetime(item) for item in value)
+        check_types = _CONTAINER_OR_DATETIME_TYPES
+        safe_type: type | None = None
+        for item in value:
+            item_type = type(item)
+            if item_type is safe_type:
+                continue
+            if isinstance(item, check_types):
+                if _contains_naive_datetime(item):
+                    return True
+            elif safe_type is None:
+                safe_type = item_type
+        return False
     return False
 
 
@@ -42,16 +58,27 @@ def _timezone_scan_is_immutable(value: Any) -> bool:
     if isinstance(value, (dict, list, set)):
         return False
     if isinstance(value, (tuple, frozenset)):
-        if type(value) in (tuple, frozenset) and len(value) >= 16:
+        if type(value) not in (tuple, frozenset):
+            return False
+        if len(value) >= 16:
             with _TIMEZONE_FIELD_LOCK:
                 entry = _TIMEZONE_FIELD_CACHE.get(id(value))
                 owner = entry[0]() if entry is not None else None
                 if (owner is not None and type(owner).model_config.get('frozen') is True
                         and getattr(owner, entry[1], None) is value):
                     return True
-        return type(value) in (tuple, frozenset) and all(
-            _timezone_scan_is_immutable(item) for item in value
-        )
+        check_types = _CONTAINER_OR_DATETIME_TYPES
+        safe_type: type | None = None
+        for item in value:
+            item_type = type(item)
+            if item_type is safe_type:
+                continue
+            if isinstance(item, check_types):
+                if not _timezone_scan_is_immutable(item):
+                    return False
+            elif safe_type is None:
+                safe_type = item_type
+        return True
     # The original predicate treats models and other non-container values as
     # leaves. This does not cache any of their own independent validators.
     return True
@@ -88,7 +115,7 @@ class FrozenModel(BaseModel):
 
     @model_validator(mode="after")
     def datetimes_are_timezone_aware(self) -> FrozenModel:
-        for name in type(self).model_fields:
+        for name in type(self).__pydantic_fields__:
             val = getattr(self, name)
             if type(val) in _SCALAR_NON_DATETIME_TYPES or isinstance(val, BaseModel):
                 continue

@@ -54,8 +54,39 @@ REASONED_STICKER_INSTRUCTION = REASONED_LEGACY_INSTRUCTION + (
     "若某条Beat原文是平台表情/贴纸/反应JSON载荷（如{\"sticker_id\":...,\"version\":\"expression-sticker.1\"}），整条原文原样作为单个segment归入non_record。"
 )
 
-REASONED_INSTRUCTION = REASONED_STICKER_INSTRUCTION + (
+REASONED_VOICE_INSTRUCTION = REASONED_STICKER_INSTRUCTION + (
     "Beat开头的[CQ:reply,id=...]引用标记、[CQ:voice]/[语音]标记及其后紧跟的括号语气提示（如（轻声笑）、（打哈欠））属于平台投递与语音声线标记，归入non_record，不作为外部物理动作核验。"
+)
+
+REASONED_RECALL_INSTRUCTION = REASONED_VOICE_INSTRUCTION + (
+    "若整条Beat原文为[CQ:recall,id=...]撤回指令标记，属于平台投递控制标记，整条原文原样作为单个segment归入non_record。"
+)
+
+_REASONED_CONVERSATIONAL_CORE = (
+    LEGACY_INSTRUCTION
+    + "根对象只输出 beat_decisions；请求中的 wire_carrier 是宿主标签，不要把它或 contract 加进工具参数。"
+    + "意愿中的目标不等于它已存在、可用或已实现：想听窗外的声音不证明已经听见某种声音。"
+    + "不要把未决意愿补成环境事实；独立断言的场景和已发生的外部事件仍要核对来源。"
+    + "本版本每段先写text和rationale，忠实说明原话的意义与证据义务，再在assessment选择kind和对应字段；"
+    + "不要先选fact再为它找理由。text和rationale不在assessment里重复。review_complete放在全部segments之后。"
+    + "审核不是尽可能找出可疑命题。角色此刻表达自己的感受、态度、解释、猜测、选择和今后想做什么，"
+    + "不需要已有同一情绪或计划记录；这类内容归入non_record。accepted_intention只核验关于已有意图记录的陈述，"
+    + "不是角色现在形成和表达新意愿的准入条件。新意愿可以有明确目标和未来时间，但不证明实施、成功或获准执行。"
+    + "普通评价、修辞和概括不自动承担新的场景、位置、统计频率、过去心理状态或他人动机；"
+    + "不得先加强或补出原句没有的命题再以缺少证据拒绝。"
+    + "微观即时动作权限：此刻自然互动流露的轻微即时动作、神态、姿势和随手微互动（如顺手拿杯水、靠在椅背/床头、坐着歇会儿、揉眼睛、轻敲桌面、探头看屏幕、开玩笑式的轻量互动姿态），只要不与已固定情景或计划记录冲突，属于角色此刻即时表达的一部分，归入non_record，不强行要求动作或环境来源。"
+    + "但以下三条硬边界仍须作为fact严格核验来源与权限，不能借当前作者权限、比喻或语气修饰豁免："
+    + "（1）对方言行与既往/外部事实：不得编造用户说过的话、做过的事或共同历史；独立断言的既往经历、具体已发生生活活动/出门履约/任务完成、他人行为及独立未来事件仍须相应来源并忠实核对主体与时间；"
+    + "（2）外部投递、动作回执与能力承诺：声称已拍/已发照片、已送达或撤回消息、已下单/转账/预约等外部动作结果，须有对应动作记录或回执，不能仅凭台词成立；"
+    + "（3）隐私、同意与主体归属：严守user_channel_limited/withhold隐私边界与来源主体范围，不得泄露受限信息，也不能把他人或用户经历写成角色自己。"
+    + "混合原句中即时表达归入non_record，独立的硬边界事实断言另列为fact核验，不能把已经发生的事改成打算去做，不许漏掉原文。"
+)
+
+REASONED_INSTRUCTION = (
+    _REASONED_CONVERSATIONAL_CORE
+    + "若某条Beat原文是平台表情/贴纸/反应JSON载荷（如{\"sticker_id\":...,\"version\":\"expression-sticker.1\"}），整条原文原样作为单个segment归入non_record。"
+    + "Beat开头的[CQ:reply,id=...]引用标记、[CQ:voice]/[语音]标记及其后紧跟的括号语气提示（如（轻声笑）、（打哈欠））属于平台投递与语音声线标记，归入non_record，不作为外部物理动作核验。"
+    + "若整条Beat原文为[CQ:recall,id=...]撤回指令标记或[CQ:poke]戳一戳轻互动标记，属于平台投递控制标记，整条原文原样作为单个segment归入non_record。"
 )
 
 
@@ -204,7 +235,7 @@ def decode(raw, *, beats=None, carrier=CONTRACT):
                     import re as _re
 
                     _tag_m = _re.match(
-                        r"^\s*(?:\[CQ:reply,id=[^\]]+\]\s*)?(?:(?:\[CQ:voice\]|\[voice\]|\[语音\])\s*(?:[\(（【][^\)）】]{1,80}[\)）】]\s*)*)?",
+                        r"^\s*(?:(?:\[CQ:recall,id=[^\]]+\]|\[CQ:poke\])\s*)?(?:\[CQ:reply,id=[^\]]+\]\s*)?(?:(?:\[CQ:voice\]|\[voice\]|\[语音\])\s*(?:[\(（【][^\)）】]{1,80}[\)）】]\s*)*)?",
                         original,
                     )
                     if _tag_m is not None and _tag_m.end() > 0 and original.startswith(part["text"], _tag_m.end()):

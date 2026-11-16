@@ -63,6 +63,7 @@ from .fact_trigger import (
 from .interaction_fact_decision import (
     FACT_MEMBER_WITHDRAWAL_ADAPTER_VERSION,
     FACT_SET_SOURCE_VIEW_VERSION,
+    is_allowed_observed_fact_subject,
     require_fact_member_withdrawal_decision,
     interaction_fact_source_context,
     canonical_interaction_fact_decision_json,
@@ -248,13 +249,20 @@ class InteractionFactTriggerRuntime:
         if source_commit is None:
             raise ValueError("interaction fact source event is no longer available")
         source_world_revision = source_commit[1].world_revision
+        allowed_subject_refs = self._allowed_subject_refs(
+            before,
+            observation_actor=observation.actor,
+        )
+        known_subjects = allowed_subject_refs if len(allowed_subject_refs) > 1 else ()
         current_single_fact_sources = await self._current_fact_sources(
             before,
             subject_ref=observation.actor,
+            subject_refs=allowed_subject_refs,
         )
         current_set_fact_sources = await self._current_fact_sources(
             before,
             subject_ref=observation.actor,
+            subject_refs=allowed_subject_refs,
             cardinality="set",
         )
         fact_context_hash = _digest(
@@ -294,6 +302,7 @@ class InteractionFactTriggerRuntime:
                     current_single_fact_sources=current_single_fact_sources,
                     current_set_fact_sources=current_set_fact_sources,
                     fact_context_hash=fact_context_hash,
+                    allowed_subject_refs=known_subjects,
                 )
                 if batch_decision is None:
                     proposal = await self._adapter.propose(
@@ -303,6 +312,7 @@ class InteractionFactTriggerRuntime:
                         evaluated_world_revision=cursor.world_revision,
                         current_single_fact_sources=current_single_fact_sources,
                         current_set_fact_sources=current_set_fact_sources,
+                        allowed_subject_refs=known_subjects,
                     )
                     recorded_decision = await _finish_paid_record(self._record_decision(
                         process=active,
@@ -372,11 +382,19 @@ class InteractionFactTriggerRuntime:
                     for item in before.facts
                     if item.values.status == "active"
                     and (
-                        item.fact_id == proposal.target_fact_ref
+                        (
+                            item.fact_id == proposal.target_fact_ref
+                            and is_allowed_observed_fact_subject(
+                                item.values.subject_ref,
+                                observation_actor=observation.actor,
+                            )
+                        )
                         if proposal.target_fact_ref is not None
-                        else item.values.cardinality == "single"
+                        else (
+                            item.values.cardinality == "single"
+                            and item.values.subject_ref == (proposal.subject_ref or observation.actor)
+                        )
                     )
-                    and item.values.subject_ref == observation.actor
                     and item.values.predicate_code == proposal.predicate_code
                 ),
                 None,
@@ -747,6 +765,7 @@ class InteractionFactTriggerRuntime:
         current_single_fact_sources: tuple[dict[str, object], ...],
         current_set_fact_sources: tuple[dict[str, object], ...] = (),
         fact_context_hash: str,
+        allowed_subject_refs: tuple[str, ...] = (),
     ) -> FactCommitProposalEnvelopeV2 | FactWithdrawalDraft | object | None:
         """Claim and decide nearby source-bound Fact opportunities together.
 
@@ -858,6 +877,7 @@ class InteractionFactTriggerRuntime:
                 evaluated_world_revision=evaluated_cursor.world_revision,
                 current_single_fact_sources=current_single_fact_sources,
                 current_set_fact_sources=current_set_fact_sources,
+                allowed_subject_refs=allowed_subject_refs,
             )
         except FactDraftTechnicalFailure as failure:
             logger.exception(
@@ -1350,7 +1370,10 @@ class InteractionFactTriggerRuntime:
                     fact
                     for fact in projection.facts
                     if fact.fact_id == decision["target_fact_ref"]
-                    and fact.values.subject_ref == subject_ref
+                    and is_allowed_observed_fact_subject(
+                        fact.values.subject_ref,
+                        observation_actor=subject_ref,
+                    )
                 ),
                 None,
             )
@@ -1376,6 +1399,7 @@ class InteractionFactTriggerRuntime:
             return True
         if payload.decision_kind == "withdraw":
             predicate = decision.get("predicate_code")
+            target_subject = decision.get("subject_ref") or subject_ref
         else:
             proposal = validate_fact_commit_proposal_v2(
                 decision,
@@ -1385,6 +1409,7 @@ class InteractionFactTriggerRuntime:
                 proposal.proposed_changes[0].payload.canonical_json
             )
             predicate = intent.predicate_code
+            target_subject = intent.subject_ref
         source = next(
             (
                 item
@@ -1398,7 +1423,7 @@ class InteractionFactTriggerRuntime:
         for fact in projection.facts:
             if (
                 fact.values.status != "active"
-                or fact.values.subject_ref != subject_ref
+                or fact.values.subject_ref != target_subject
                 or fact.values.predicate_code != predicate
             ):
                 continue
@@ -1427,7 +1452,10 @@ class InteractionFactTriggerRuntime:
                 fact
                 for fact in projection.facts
                 if fact.fact_id == draft.target_fact_ref
-                and fact.values.subject_ref == subject_ref
+                and is_allowed_observed_fact_subject(
+                    fact.values.subject_ref,
+                    observation_actor=subject_ref,
+                )
                 and fact.values.status == "withdrawn"
             ),
             None,
@@ -2252,14 +2280,37 @@ class InteractionFactTriggerRuntime:
     async def _lookup_event_commit(self, event_id: str):
         return await asyncio.to_thread(self._ledger.lookup_event_commit, event_id)
 
+    def _allowed_subject_refs(self, projection, *, observation_actor: str) -> tuple[str, ...]:
+        """Collect symmetric fact subjects: speaker, companion, and live/remembered NPCs."""
+        seen: list[str] = []
+
+        def add(ref: object) -> None:
+            if isinstance(ref, str) and ref and ref not in seen:
+                seen.append(ref)
+
+        add(observation_actor)
+        add(self._memory_actor_ref)
+        for npc in sorted(getattr(projection, "npcs", ()), key=lambda item: item.npc_id):
+            add(f"npc:{npc.npc_id}")
+        for fact in sorted(getattr(projection, "facts", ()), key=lambda item: item.fact_id):
+            if fact.values.status != "withdrawn" and is_allowed_observed_fact_subject(
+                fact.values.subject_ref,
+                observation_actor=observation_actor,
+            ):
+                add(fact.values.subject_ref)
+        return tuple(seen)
+
     async def _current_fact_sources(
         self,
         projection,
         *,
         subject_ref: str,
+        subject_refs: tuple[str, ...] = (),
         cardinality: str = "single",
     ) -> tuple[dict[str, object], ...]:
         """Expose exact old source prose so the model, not slot code, judges updates."""
+
+        allowed_subjects = frozenset(subject_refs) if subject_refs else frozenset((subject_ref,))
 
         def resolve() -> tuple[dict[str, object], ...]:
             output: list[dict[str, object]] = []
@@ -2270,7 +2321,7 @@ class InteractionFactTriggerRuntime:
                     or fact.values.cardinality != cardinality
                     or (cardinality == "set" and fact.values.privacy_class == "withhold")
                     or (cardinality == "set" and fact.origin.policy_refs != ("policy:fact-commit.2",))
-                    or fact.values.subject_ref != subject_ref
+                    or fact.values.subject_ref not in allowed_subjects
                 ):
                     continue
                 binding = fact.values.assertion_binding
@@ -2305,7 +2356,11 @@ class InteractionFactTriggerRuntime:
                     continue
                 if old_observation.observation_id != binding.source_ref or not old_observation.text:
                     continue
-                extra = {}
+                extra = (
+                    {"subject_ref": fact.values.subject_ref}
+                    if fact.values.subject_ref != subject_ref
+                    else {}
+                )
                 if cardinality == "set":
                     authority = next(
                         (

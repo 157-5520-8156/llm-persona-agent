@@ -113,15 +113,16 @@ def expand_reference_values(value, dictionary):
             raise ValueError("reference alias does not bind its exact identifier")
         originals.add(original)
 
-    def expand(node):
+    def expand(node, path=()):
         if isinstance(node, str) and prefix in node:
             if node not in entries:
-                raise ValueError("unresolved reference alias")
+                location = ".".join(path) if path else "$"
+                raise ValueError(f"unresolved reference alias at {location}: {node[:120]!r}")
             return entries[node]
         if isinstance(node, dict):
-            return {key: expand(child) for key, child in node.items()}
+            return {key: expand(child, (*path, str(key))) for key, child in node.items()}
         if isinstance(node, list):
-            return [expand(child) for child in node]
+            return [expand(child, (*path, str(index))) for index, child in enumerate(node)]
         return deepcopy(node)
 
     return expand(value)
@@ -373,16 +374,19 @@ def expand_inbound_arguments(raw, dictionary):
         token_pattern = re.compile(
             r'[\(（\[]?\s*' + re.escape(prefix) + r'[0-9A-Za-z_.:-]+\s*[\)）\]]?'
         )
+        s_alias_prose_pattern = re.compile(r'[\[\(（]\s*S\d{1,4}\s*[\]\)）]')
 
         def _clean_inbound_node(node, key=None):
             if isinstance(node, str):
-                if key == 'my_state':
+                if key in {'my_state', 'my_stance'}:
                     node = (
                         node.replace('「', '')
                         .replace('」', '')
                         .replace('『', '')
                         .replace('』', '')
                     )
+                if key in {'messages', 'my_state', 'my_stance'} and 'S' in node:
+                    node = s_alias_prose_pattern.sub('', node).strip()
                 stripped = node.strip()
                 if stripped in entries:
                     return stripped
@@ -425,7 +429,11 @@ def expand_inbound_arguments(raw, dictionary):
                             flattened.extend(item)
                         else:
                             flattened.append(item)
-                    node = flattened
+                    cleaned_msgs = [_clean_inbound_node(item, key=key) for item in flattened]
+                    non_empty = [
+                        item for item in cleaned_msgs if not isinstance(item, str) or bool(item.strip())
+                    ]
+                    return non_empty if non_empty else cleaned_msgs
                 if key and _reference_field(key):
                     out_list = []
                     for item in node:

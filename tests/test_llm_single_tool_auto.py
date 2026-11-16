@@ -338,3 +338,21 @@ async def test_forced_selection_still_allows_other_declared_functions(stream):
     assert captured[0]["tool_choice"] == _FORCED_CHOICE
     assert captured[0]["tools"] == tools
     assert captured[0]["thinking"] == {"type": "disabled"}
+
+
+def test_recovered_json_object_text_unwraps_fences_and_rejects_broken_wire() -> None:
+    from companion_daemon.llm import ProviderResultFormatError, exact_json_object_text, recovered_json_object_text
+
+    fenced = '```json\n{"decision":"no_op"}\n```'
+    assert json.loads(recovered_json_object_text(fenced)) == {"decision": "no_op"}
+
+    with_trailing = '{"decision":"no_op"}\nNote: done.'
+    assert json.loads(recovered_json_object_text(with_trailing)) == {"decision": "no_op"}
+
+    for bad in ('{"decision":"half', '{"x":NaN}', '{"x":1e999}', '["not","an","object"]'):
+        with pytest.raises(ProviderResultFormatError):
+            recovered_json_object_text(bad)
+
+    for wrapped in (fenced, with_trailing):
+        with pytest.raises(ProviderResultFormatError):
+            exact_json_object_text(wrapped)

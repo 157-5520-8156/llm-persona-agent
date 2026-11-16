@@ -3,6 +3,7 @@
 import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+import json
 
 import httpx
 import pytest
@@ -401,6 +402,263 @@ async def test_new_ingress_before_first_dispatch_fences_the_entire_old_plan(tmp_
         for action_id in old_ids:
             assert (await app.drain_action(action_id)).status == "idle"
         assert all(r["text"] not in {"过时首句", "过时尾句"} for r in capture.records)
+    finally:
+        await host.aclose()
+        await asyncio.gather(*(model.aclose() for model in models))
+
+
+@pytest.mark.asyncio
+async def test_inflight_pre_commit_generation_interrupted_on_new_pending_inbound_with_episode_mode_off(tmp_path, monkeypatch):
+    """A new non-control inbound message interrupts in-flight pre-commit generation even when expression_episode_mode == 'off'."""
+    monkeypatch.setenv("COMPANION_DISABLE_DEBUG_USAGE_LEDGER", "1")
+    path = tmp_path / "inflight-interrupt.sqlite"
+    now = datetime.now(UTC)
+    clock = JourneyClock(now)
+    capture = CaptureDelivery(clock)
+
+    author_started = asyncio.Event()
+    author_cancelled = asyncio.Event()
+    second_turn_payload = {**_slim(), "messages": ["接上你后面的话一起说啦"]}
+
+    delegate = _CurrentSlimHTTP(first_payload=second_turn_payload)
+
+    class BlockingAuthorHTTP:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def handle(self, request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content.decode("utf-8"))
+            self.calls += 1
+            messages_text = json.dumps(body.get("messages", []), ensure_ascii=False)
+            # First author call stalls indefinitely unless cancelled pre-commit.
+            if (
+                not author_cancelled.is_set()
+                and "等一下我想说" in messages_text
+                and "其实是想问你今晚吃啥" not in messages_text
+            ):
+                author_started.set()
+                try:
+                    await asyncio.Future()
+                except asyncio.CancelledError:
+                    author_cancelled.set()
+                    raise
+            return await delegate(request)
+
+    http_driver = BlockingAuthorHTTP()
+    models = [
+        DeepSeekChatModel(
+            "offline",
+            "https://fixture.invalid",
+            "fixture",
+            thinking_enabled=False,
+            transport=httpx.MockTransport(http_driver.handle),
+        )
+        for _ in range(2)
+    ]
+    capabilities = QQ_NAPCAT_EXPRESSION_CAPABILITIES.model_copy(update={"private_turn_state_mode": "required"})
+    author = _InboundCharacterAuthor(
+        flash_model=models[0],
+        expression_capabilities=capabilities,
+        require_explicit_authored_decision_fields=True,
+        whole_candidate_mode=True,
+        atomic_tool_envelope_version="slim2",
+        visible_source_review_model=GroundedVisibleReviewer(source_model=models[1]),
+        visible_source_review_version="25",
+    )
+
+    async def advance(seconds):
+        clock.current += timedelta(seconds=seconds)
+        await asyncio.sleep(0)
+
+    app = build_sqlite_world_v2_test_application(
+        path=path,
+        config=replace(
+            _config(),
+            reply_target=qq_c2c_target("10001"),
+            expression_capabilities=capabilities,
+            expression_episode_mode="off",
+            expression_action_kinds=capabilities.action_kinds,
+            visible_source_review_required=True,
+        ),
+        identities=_Identities(),
+        router=_Router(),
+        character_interior=compose_fixture_character_interior(inbound_author=author),
+        transport=QQC2CPlatformTransport(
+            delivery=capture,
+            recipients_by_target={qq_c2c_target("10001"): "10001"},
+            now=clock.now,
+        ),
+        now=now,
+    )
+    store = SQLiteQQIngressStore(path)
+    host = QQC2CHost(
+        host=WorldV2PlatformHost(application=app),
+        recipient_id="10001",
+        canonical_user_id="10001",
+        ingress_store=store,
+        ingress_now=clock.now,
+        ingress_sleep=advance,
+        action_due_now=clock.now,
+        action_due_sleep=clock.timer_sleep,
+    )
+    try:
+        first_task = asyncio.create_task(
+            host.inbound_text(
+                message_id="inflight-1",
+                recipient_id="10001",
+                text="等一下我想说",
+                observed_at=clock.now(),
+            )
+        )
+        await asyncio.wait_for(author_started.wait(), timeout=5)
+
+        # Control fragment (typing_started) must NOT interrupt pre-commit authoring.
+        control_frag = QQIngressFragment(
+            source_event_id="ctrl-1",
+            recipient_id="10001",
+            observed_at=clock.now(),
+            content_shape="control",
+            continuity_signal="unknown",
+            control_kind="typing_started",
+        )
+        await host._prepare_inbound_fragment(control_frag)
+        assert not author_cancelled.is_set()
+
+        # Non-control pending fragment MUST cancel in-flight generation immediately.
+        clock.current += timedelta(milliseconds=200)
+        frag2 = QQIngressFragment(
+            source_event_id="inflight-2",
+            recipient_id="10001",
+            observed_at=clock.now(),
+            content_shape="text",
+            continuity_signal="unknown",
+            text="其实是想问你今晚吃啥",
+        )
+        prepared2 = await host._prepare_inbound_fragment(frag2)
+        assert store.submission("inflight-2").state == "pending"
+        await asyncio.wait_for(author_cancelled.wait(), timeout=5)
+
+        # First turn unwinds cleanly as observed_only without retry noise or stale output.
+        first_outcome = await asyncio.wait_for(first_task, timeout=5)
+        assert first_outcome.status == "observed_only"
+        assert capture.records == []
+
+        # Duplicate prepare (state != pending) should be a harmless no-op.
+        assert app._turns._runtime._pinned_turn.interrupt_inflight_expression_generation(reason_ref="noop") == 0
+
+        # Process Turn 2 and confirm Turn 1 episode closes as superseded and Turn 2 delivers cleanly.
+        second_outcome = await asyncio.wait_for(
+            host._process_prepared_inbound_fragment(prepared2),
+            timeout=5,
+        )
+        assert second_outcome.status == "action_authorized"
+        await host.drain(max_action_units=8, max_background_units=0)
+        assert [r["text"] for r in capture.records] == ["接上你后面的话一起说啦"]
+        projection = app._ledger.project()
+        assert len(projection.message_observations) == 2
+        old_obs = projection.message_observations[0]
+        old_ep = next(
+            p
+            for p in projection.trigger_processes
+            if p.process_kind == "expression_episode" and p.source_evidence_ref == old_obs.observation_id
+        )
+        assert old_ep.state == "terminal"
+        assert old_ep.runtime_outcome_ref == "expression-episode:superseded-by-newer-inbound"
+    finally:
+        if not first_task.done():
+            first_task.cancel()
+            await asyncio.gather(first_task, return_exceptions=True)
+        await host.aclose()
+        await asyncio.gather(*(model.aclose() for model in models))
+
+
+@pytest.mark.asyncio
+async def test_interrupt_inflight_never_aborts_record_or_authorized_dispatch(tmp_path, monkeypatch):
+    """Once deliberate() returns and _record() begins, interruption must not abort commit or dispatch."""
+    monkeypatch.setenv("COMPANION_DISABLE_DEBUG_USAGE_LEDGER", "1")
+    path = tmp_path / "post-deliberate-safe.sqlite"
+    now = datetime.now(UTC)
+    clock = JourneyClock(now)
+    capture = CaptureDelivery(clock)
+    http = _CurrentSlimHTTP(first_payload={**_slim(), "messages": ["已经生成完就别打断了"]})
+    models = [
+        DeepSeekChatModel(
+            "offline",
+            "https://fixture.invalid",
+            "fixture",
+            thinking_enabled=False,
+            transport=httpx.MockTransport(http),
+        )
+        for _ in range(2)
+    ]
+    capabilities = QQ_NAPCAT_EXPRESSION_CAPABILITIES.model_copy(update={"private_turn_state_mode": "required"})
+    author = _InboundCharacterAuthor(
+        flash_model=models[0],
+        expression_capabilities=capabilities,
+        require_explicit_authored_decision_fields=True,
+        whole_candidate_mode=True,
+        atomic_tool_envelope_version="slim2",
+        visible_source_review_model=GroundedVisibleReviewer(source_model=models[1]),
+        visible_source_review_version="25",
+    )
+
+    async def advance(seconds):
+        clock.current += timedelta(seconds=seconds)
+        await asyncio.sleep(0)
+
+    app = build_sqlite_world_v2_test_application(
+        path=path,
+        config=replace(
+            _config(),
+            reply_target=qq_c2c_target("10001"),
+            expression_capabilities=capabilities,
+            expression_episode_mode="off",
+            expression_action_kinds=capabilities.action_kinds,
+            visible_source_review_required=True,
+        ),
+        identities=_Identities(),
+        router=_Router(),
+        character_interior=compose_fixture_character_interior(inbound_author=author),
+        transport=QQC2CPlatformTransport(
+            delivery=capture,
+            recipients_by_target={qq_c2c_target("10001"): "10001"},
+            now=clock.now,
+        ),
+        now=now,
+    )
+    store = SQLiteQQIngressStore(path)
+    host = QQC2CHost(
+        host=WorldV2PlatformHost(application=app),
+        recipient_id="10001",
+        canonical_user_id="10001",
+        ingress_store=store,
+        ingress_now=clock.now,
+        ingress_sleep=advance,
+        action_due_now=clock.now,
+        action_due_sleep=clock.timer_sleep,
+    )
+    pinned = app._turns._runtime._pinned_turn
+    original_record = pinned._record
+    cancelled_counts: list[int] = []
+
+    async def record_with_interrupt(result, context):
+        cancelled_counts.append(pinned.interrupt_inflight_expression_generation(reason_ref="late"))
+        return await original_record(result, context)
+
+    monkeypatch.setattr(pinned, "_record", record_with_interrupt)
+    try:
+        outcome = await asyncio.wait_for(
+            host.inbound_text(
+                message_id="commit-safe-1",
+                recipient_id="10001",
+                text="在吗",
+                observed_at=clock.now(),
+            ),
+            timeout=5,
+        )
+        assert cancelled_counts == [0]
+        assert outcome.status == "action_authorized"
+        assert [r["text"] for r in capture.records] == ["已经生成完就别打断了"]
     finally:
         await host.aclose()
         await asyncio.gather(*(model.aclose() for model in models))

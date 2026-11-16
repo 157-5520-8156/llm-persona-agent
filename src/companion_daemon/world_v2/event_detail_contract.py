@@ -243,11 +243,22 @@ def validate_event_details(draft, capability, *, logical_time):
     if offsets[-1] + 60 > (capability.ends_at - capability.starts_at).total_seconds():
         raise ValueError("each detail must leave its publication window inside the event")
     claims = {c.claim_id: c for c in draft.claim_declarations}
-    for step in steps:
+    for idx, step in enumerate(steps):
         if len(set(step.claim_refs)) != len(step.claim_refs) or not set(step.claim_refs) <= set(claims):
             raise ValueError("event details require exact declared claim refs")
-        if any(claims[ref].subject_scope != "world_environment" for ref in step.claim_refs):
-            raise ValueError("prepared detail can author only external environment, not future character acts or feelings")
+        bad_claims = [
+            f"{ref} (subject_scope={claims[ref].subject_scope!r})"
+            for ref in step.claim_refs
+            if claims[ref].subject_scope != "world_environment"
+        ]
+        if bad_claims:
+            env_claims = sorted(cid for cid, c in claims.items() if c.subject_scope == "world_environment")
+            raise ValueError(
+                "prepared detail can author only external environment, not future character acts or feelings: "
+                f"event_details[{idx}] (after_seconds={step.after_seconds}) cites non-environment claims "
+                f"{bad_claims}; cite only claim_declarations with subject_scope='world_environment' "
+                f"(available={env_claims})"
+            )
         if step.outcome_index is not None and step.outcome_index >= len(draft.outcomes):
             raise ValueError("detail condition refers to an unavailable outcome")
     if sum(len(s.text) for s in steps) > 8000:

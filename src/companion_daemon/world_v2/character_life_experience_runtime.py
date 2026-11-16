@@ -160,13 +160,139 @@ def character_life_experience_evidence(binding) -> tuple[EvidenceRef, ...]:
     )
 
 
+def record_embodiment_updates(
+    *,
+    ledger,
+    owner_actor_ref: str,
+    actor: str,
+    source_event_ref: str,
+    visibility: str,
+    appearance_attributes: tuple[object, ...] = (),
+    visible_physical_cues: tuple[object, ...] = (),
+    fallback_source_event_ref: str | None = None,
+    fallback_visibility: str | None = None,
+    appearance_states=None,
+    visible_physical_states=None,
+    trace_id: str,
+    correlation_id: str,
+) -> None:
+    """Persist authored/reviewed appearance & physical cues once per source event."""
+
+    if not appearance_attributes and not visible_physical_cues:
+        return
+    import logging
+
+    from .appearance_state import AppearanceStateRecordCommand, VisibleAppearanceAttribute
+    from .appearance_state_runtime import AppearanceStateRuntime
+    from .errors import ConcurrencyConflict, IdempotencyConflict
+    from .visible_physical_state import VisiblePhysicalCue, VisiblePhysicalStateRecordCommand
+    from .visible_physical_state_runtime import VisiblePhysicalStateRuntime
+
+    log = logging.getLogger(__name__)
+    projection = ledger.project()
+    clock_now = projection.logical_time
+    if clock_now is None:
+        return
+
+    attrs = tuple(
+        VisibleAppearanceAttribute.model_validate(
+            item.model_dump(mode="python") if hasattr(item, "model_dump") else dict(item)
+        )
+        for item in appearance_attributes
+    )
+    cues = tuple(
+        VisiblePhysicalCue.model_validate(
+            item.model_dump(mode="python") if hasattr(item, "model_dump") else dict(item)
+        )
+        for item in visible_physical_cues
+    )
+    app_rt = appearance_states or AppearanceStateRuntime(ledger=ledger)
+    phys_rt = visible_physical_states or VisiblePhysicalStateRuntime(ledger=ledger)
+
+    def _source_digest(tag: str, ref: str) -> str:
+        return hashlib.sha256(_canonical([tag, ref, owner_actor_ref]).encode()).hexdigest()
+
+    candidate_refs = {source_event_ref}
+    if fallback_source_event_ref:
+        candidate_refs.add(fallback_source_event_ref)
+
+    if attrs and not any(
+        item.subject_ref == owner_actor_ref and item.source_event_ref in candidate_refs
+        for item in getattr(projection, "appearance_states", ())
+    ):
+        attempts = [(source_event_ref, visibility)]
+        if fallback_source_event_ref and fallback_visibility and fallback_source_event_ref != source_event_ref:
+            attempts.append((fallback_source_event_ref, fallback_visibility))
+        for idx, (ref, vis) in enumerate(attempts):
+            if vis == "withhold":
+                continue
+            try:
+                app_rt.record(
+                    AppearanceStateRecordCommand(
+                        command_id="command:appearance:" + _source_digest("appearance", ref),
+                        source_event_ref=ref,
+                        subject_ref=owner_actor_ref,
+                        visibility=vis,  # type: ignore[arg-type]
+                        visible_attributes=attrs,
+                    ),
+                    logical_time=clock_now,
+                    created_at=clock_now,
+                    actor=actor,
+                    trace_id=trace_id,
+                    correlation_id=correlation_id,
+                )
+                break
+            except (ConcurrencyConflict, IdempotencyConflict, ValueError) as exc:
+                if idx == len(attempts) - 1:
+                    log.warning("appearance state recording skipped for source=%s: %s", ref, exc)
+
+    projection = ledger.project()
+    if cues and not any(
+        item.subject_ref == owner_actor_ref and item.source_event_ref in candidate_refs
+        for item in getattr(projection, "visible_physical_states", ())
+    ):
+        attempts_phys = [source_event_ref]
+        if fallback_source_event_ref and fallback_source_event_ref != source_event_ref:
+            attempts_phys.append(fallback_source_event_ref)
+        for idx, ref in enumerate(attempts_phys):
+            try:
+                phys_rt.record(
+                    VisiblePhysicalStateRecordCommand(
+                        command_id="command:visible-physical:" + _source_digest("visible-physical", ref),
+                        source_event_ref=ref,
+                        subject_ref=owner_actor_ref,
+                        positive_cues=cues,
+                        negative_cues=(),
+                    ),
+                    logical_time=clock_now,
+                    created_at=clock_now,
+                    actor=actor,
+                    trace_id=trace_id,
+                    correlation_id=correlation_id,
+                )
+                break
+            except (ConcurrencyConflict, IdempotencyConflict, ValueError) as exc:
+                if idx == len(attempts_phys) - 1:
+                    log.warning("visible physical state recording skipped for source=%s: %s", ref, exc)
+
+
 class CharacterLifeExperienceRuntime:
-    def __init__(self, *, ledger, content_store, owner_actor_ref: str) -> None:
+    def __init__(
+        self,
+        *,
+        ledger,
+        content_store,
+        owner_actor_ref: str,
+        appearance_states=None,
+        visible_physical_states=None,
+    ) -> None:
         if not owner_actor_ref:
             raise ValueError("character life experience requires an owner")
         self.ledger = ledger
         self._content_store = content_store
         self._owner = owner_actor_ref
+        self._appearance_states = appearance_states
+        self._visible_physical_states = visible_physical_states
 
     def accept(
         self, *, world_id: str, audit_cursor: ProjectionCursor, response_event_ref: str
@@ -395,11 +521,27 @@ class CharacterLifeExperienceRuntime:
             expected_cursor=_cursor(current),
             commit_id="commit:" + prefix,
         )
+        record_embodiment_updates(
+            ledger=self.ledger,
+            owner_actor_ref=self._owner,
+            actor=self._owner,
+            source_event_ref=occurrence.settlement_event_ref,
+            visibility=occurrence.visibility,
+            appearance_attributes=response.appearance_attributes,
+            visible_physical_cues=response.visible_physical_cues,
+            fallback_source_event_ref=experience_event_id,
+            fallback_visibility=privacy,
+            appearance_states=self._appearance_states,
+            visible_physical_states=self._visible_physical_states,
+            trace_id=event.trace_id,
+            correlation_id=event.correlation_id,
+        )
         return experience_id
 
 
 __all__ = [
     "CharacterLifeExperienceRuntime",
     "character_life_experience_evidence",
+    "record_embodiment_updates",
     "validate_character_life_experience_binding",
 ]

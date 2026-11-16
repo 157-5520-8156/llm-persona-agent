@@ -254,9 +254,9 @@ def _resolve_message_observation(
         or observation.correlation_id != event.correlation_id
     ):
         raise FactEvidenceResolutionError("message observation conflicts with its event envelope")
-    if observation.actor != asserted_subject_ref:
+    if not isinstance(asserted_subject_ref, str) or not asserted_subject_ref.strip():
         raise FactEvidenceResolutionError(
-            "message observation actor does not match the asserted Fact subject"
+            "message observation fact requires a non-empty asserted subject"
         )
     try:
         return (

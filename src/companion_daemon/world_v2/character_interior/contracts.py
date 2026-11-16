@@ -103,7 +103,9 @@ class InteriorAffectUpdateTransition(FrozenModel):
     def component_ids_are_unique(self) -> "InteriorAffectUpdateTransition":
         component_ids = tuple(item.component_id for item in self.component_targets)
         if len(component_ids) != len(set(component_ids)):
-            raise ValueError("updated Affect component identities must be unique")
+            raise ValueError(
+                "updated Affect component identities must be unique (each component_id may appear at most once in component_targets)"
+            )
         return self
 
 
@@ -485,6 +487,11 @@ def _walking_in_residue(appraisals: object, logical_time: datetime | None = None
     return None
 
 
+def _is_corrupted_sampling_text(text: str) -> bool:
+    """Detect high-entropy BPE tail corruption (repeated ASCII punctuation jammed inside CJK)."""
+    return len(re.findall(r"[\u4e00-\u9fff][,:;][\u4e00-\u9fff]", text)) >= 2
+
+
 def _walking_in_impression(
     impressions: object, logical_time: datetime | None = None
 ) -> str | None:
@@ -499,6 +506,8 @@ def _walking_in_impression(
             continue
         summary = entry.get("reflection_summary")
         if not (isinstance(summary, str) and summary.strip()):
+            continue
+        if _is_corrupted_sampling_text(summary):
             continue
         clean_sum = summary.strip().replace("「", "").replace("」", "")
         first = _instant(entry.get("first_seen"))
@@ -584,6 +593,7 @@ def _walking_in_activity(
         else None
     )
     if isinstance(pending_items, list):
+        pending_clauses: list[str] = []
         for occ in pending_items:
             if not isinstance(occ, dict):
                 continue
@@ -592,7 +602,7 @@ def _walking_in_activity(
             occ_status = occ.get("status")
             if occ_status not in {None, "active"}:
                 continue
-            premise = occ.get("premise")
+            premise = occ.get("premise") or occ.get("description") or occ.get("summary")
             if isinstance(premise, Mapping):
                 premise_text = premise.get("text") or premise.get("summary")
             elif isinstance(premise, str):
@@ -617,9 +627,14 @@ def _walking_in_activity(
             )
             if occ_age and occ_age != "刚刚":
                 occ_meta.append(f"{occ_age}开始")
+            if companion_texts and _is_unshared_in_companion_dialogue(clean_premise, companion_texts):
+                occ_meta.append("私下未在聊天提过")
             occ_suffix = f"（{'，'.join(occ_meta)}）" if occ_meta else ""
-            parts.append(f"此刻身边正发生：{clean_premise}{occ_suffix}")
-            break
+            pending_clauses.append(f"{clean_premise}{occ_suffix}")
+            if len(pending_clauses) >= 2:
+                break
+        if pending_clauses:
+            parts.append("此刻身边正发生：" + "｜".join(pending_clauses))
     if isinstance(recently_ended_activities, list) and logical_time is not None:
         latest_sleep_end: datetime | None = None
         recent_non_sleep: tuple[datetime, str] | None = None
@@ -1017,10 +1032,41 @@ _AFFECT_CN_LABELS: dict[str, str] = {
 }
 
 
+_AFFECT_FELT_TEXTURE: dict[str, tuple[str, str]] = {
+    "hurt": ("心里像被轻轻磕了一下，有点发酸", "胸口闷闷地发酸发胀，硌得慌"),
+    "anger": ("心头有点冒火，一阵阵发烦", "火气直往上撞，太阳穴跟着发紧"),
+    "sadness": ("心里空落发闷，精力沉下来了", "胸口沉甸甸地往下坠，兴致很低"),
+    "loneliness": ("四周静得有点清冷，心里空出一块", "心里空落落的，冷清感特别明显"),
+    "anxiety": ("心里像悬着根细弦，稍微有些发紧", "心口揪得紧紧的，思绪老往悬着的事上拐"),
+    "resentment": ("心里闷着股没散开的别扭", "心口堵着团散不开的闷气，越想越硌人"),
+    "warmth": ("心里暖融融的，肩颈都松快些", "心口像被温水泡开一样柔暖熨帖"),
+    "joy": ("心情亮堂轻快，人很松弛", "心里亮闪闪的满是雀跃，轻快得像要飘起来"),
+}
+
+
 def _felt_affect_experiential_gloss(dim_peak: Mapping[str, int]) -> str:
-    """Keep affect presentation free of hardcoded attitude/behavior scripts."""
-    _ = dim_peak
-    return ""
+    """Surface pure internal somatic/affective texture scaled by intensity without scripting dialogue."""
+    if not dim_peak:
+        return ""
+    ranked = sorted(
+        (
+            (str(dim), val)
+            for dim, val in dim_peak.items()
+            if isinstance(val, int) and not isinstance(val, bool) and val >= 1500
+        ),
+        key=lambda kv: (-kv[1], kv[0]),
+    )
+    if not ranked:
+        return ""
+    notes: list[str] = []
+    for dim, val in ranked[:2]:
+        pair = _AFFECT_FELT_TEXTURE.get(dim)
+        if pair is None:
+            continue
+        notes.append(pair[1] if val >= 4500 else pair[0])
+    if not notes:
+        return ""
+    return f"（此刻真切体感：{'，'.join(notes)}）"
 
 
 def _extract_authored_relationship_note(
@@ -1066,26 +1112,59 @@ def _walking_in_relational_tension(
 ) -> str | None:
     """Surface self-authored relationship notes without hardcoded attitude scripts."""
 
-    entries = _material_entries({"relationship": relationship}, "relationship") if relationship is not None else []
+    _rel_stage_labels = {
+        "acquaintance": "初识(acquaintance)",
+        "friend": "普通朋友(friend)",
+        "close_friend": "熟稔好友(close_friend)",
+        "ambiguous": "心照不宣的暧昧(ambiguous)",
+        "lover": "恋人(lover)",
+    }
+    if isinstance(relationship, Mapping) and "items" not in relationship:
+        entries: list[object] = [relationship]
+    else:
+        entries = _material_entries({"relationship": relationship}, "relationship") if relationship is not None else []
     all_pieces: list[str] = []
     for entry in entries:
         if not isinstance(entry, Mapping) or entry.get("privacy_class") == "withhold":
             continue
+        raw_stage = str(entry.get("stage") or "").strip()
+        stage_prefix = (
+            f"当前公开阶段={_rel_stage_labels.get(raw_stage, raw_stage)}；"
+            if raw_stage
+            else ""
+        )
         authored_note = _extract_authored_relationship_note(entry, is_npc=False)
-        if authored_note:
-            all_pieces.append(authored_note)
-            break
         vars_map = entry.get("variables") if isinstance(entry.get("variables"), Mapping) else entry
         closeness = vars_map.get("closeness_bp")
         trust = vars_map.get("trust_bp")
         reliability = vars_map.get("reliability_bp")
         repair_conf = vars_map.get("repair_confidence_bp")
-        if isinstance(closeness, int) and not isinstance(closeness, bool):
-            rel_val = reliability if isinstance(reliability, int) and not isinstance(reliability, bool) else 1000
-            rep_val = repair_conf if isinstance(repair_conf, int) and not isinstance(repair_conf, bool) else 1000
-            trust_val = trust if isinstance(trust, int) and not isinstance(trust, bool) else closeness
+        mutuality = vars_map.get("mutuality_bp")
+        respect = vars_map.get("respect_bp")
+        has_closeness = isinstance(closeness, int) and not isinstance(closeness, bool)
+        has_rel = isinstance(reliability, int) and not isinstance(reliability, bool)
+        has_rep = isinstance(repair_conf, int) and not isinstance(repair_conf, bool)
+        rel_val = reliability if has_rel else 1000
+        rep_val = repair_conf if has_rep else 1000
+        trust_val = trust if isinstance(trust, int) and not isinstance(trust, bool) else closeness
+        extra_axes: list[str] = []
+        if isinstance(mutuality, int) and not isinstance(mutuality, bool):
+            extra_axes.append(f"双向对等{mutuality}bp")
+        if isinstance(respect, int) and not isinstance(respect, bool):
+            extra_axes.append(f"尊重{respect}bp")
+        extra_suffix = ("、" + "、".join(extra_axes)) if extra_axes else ""
+        if authored_note:
+            if has_closeness and (extra_axes or has_rel or has_rep):
+                authored_note = (
+                    f"{authored_note}（{stage_prefix}客观关系坐标：亲近{closeness}bp、信任{trust_val}bp、"
+                    f"靠谱度{rel_val}bp、修复信心{rep_val}bp{extra_suffix}）"
+                )
+            all_pieces.append(authored_note)
+            break
+        if has_closeness:
             all_pieces.append(
-                f"当前关系状态坐标：亲近{closeness}bp、信任{trust_val}bp、靠谱度{rel_val}bp、修复信心{rep_val}bp"
+                f"当前关系状态坐标：亲近{closeness}bp、信任{trust_val}bp、"
+                f"靠谱度{rel_val}bp、修复信心{rep_val}bp{extra_suffix}"
             )
             break
 
@@ -1140,10 +1219,13 @@ _GENERIC_CHAT_TRIGRAMS: frozenset[str] = frozenset(
 
 @dataclass(frozen=True)
 class ChatDisclosureLedger:
-    """All-time delivered companion messages and source-bound world_claims from the ledger."""
+    """All-time delivered companion messages, source-bound world_claims, and recent inner stream from the ledger."""
 
     all_companion_texts: tuple[str, ...] = ()
     disclosed_claims_by_ref: Mapping[str, dict[str, str]] = MappingProxyType({})
+    recallable_own_messages: tuple[dict[str, object], ...] = ()
+    enforce_recall_window: bool = False
+    recent_inner_stream: tuple[str, ...] = ()
 
 
 _ACTIVE_CHAT_DISCLOSURE_LEDGER: ContextVar[ChatDisclosureLedger | None] = ContextVar(
@@ -1151,6 +1233,109 @@ _ACTIVE_CHAT_DISCLOSURE_LEDGER: ContextVar[ChatDisclosureLedger | None] = Contex
     default=None,
 )
 _DISCLOSURE_LEDGER_BY_CURSOR: OrderedDict[tuple[str, int, int, int], ChatDisclosureLedger] = OrderedDict()
+
+
+def _clip_inner_stream_thought(raw_text: str, *, max_chars: int = 88) -> str:
+    cleaned = (
+        re.sub(r"\s+", " ", raw_text)
+        .strip()
+        .rstrip("。；; ")
+        .replace("。", "，")
+        .replace("；", "，")
+        .replace(";", "，")
+    )
+    if len(cleaned) <= max_chars:
+        return cleaned
+    window = cleaned[:max_chars]
+    for sep in ("，", "！", "？", "—", "…", "、"):
+        cut = window.rfind(sep)
+        if cut >= max_chars // 2:
+            return window[:cut].rstrip("，、 ") + "…"
+    return window.rstrip("，、 ") + "…"
+
+
+_GENERIC_STANCE_PLACEHOLDERS = frozenset(
+    {
+        "no outward change.",
+        "no outward change",
+        "no_change",
+        "withhold",
+        "withhold_for_now",
+        "model_selected_expression",
+        "natural",
+        "private_capability",
+        "respond",
+        "remain_silent",
+        "defer",
+    }
+)
+
+
+@lru_cache(maxsize=4096)
+def _extract_proposal_inner_thought(proposal_id: str, proposal_json: str) -> str | None:
+    is_solo_stimulus = proposal_id.startswith("proposal:character-interior-world-stimulus:")
+    if not is_solo_stimulus and not proposal_id.startswith(("proposal:expression:", "proposal:proactive:")):
+        return None
+    try:
+        proposal = json.loads(proposal_json)
+    except Exception:
+        return None
+    if not isinstance(proposal, Mapping):
+        return None
+    # Legacy single-step speaking turns record utterances in recent_dialogue and
+    # must not re-enter future contexts as unverified expression authority.
+    if proposal.get("action_intents"):
+        return None
+    if is_solo_stimulus:
+        if not proposal.get("proposed_changes"):
+            return None
+        raw_rat = str(proposal.get("brief_rationale") or "").strip()
+        if not raw_rat:
+            return None
+        stance_part = ""
+        for key in ("display_strategy", "stance"):
+            cand = str(proposal.get(key) or "").strip()
+            if (
+                cand
+                and cand.lower() not in _GENERIC_STANCE_PLACEHOLDERS
+                and cand not in raw_rat
+            ):
+                stance_part = cand
+                break
+        combined = f"{raw_rat}（分寸：{stance_part}）" if stance_part else raw_rat
+        clipped_solo = _clip_inner_stream_thought(combined)
+        return f"[独处闪念]{clipped_solo}" if clipped_solo else None
+    thought = ""
+    pts = proposal.get("private_turn_state")
+    if isinstance(pts, Mapping):
+        raw_inner = pts.get("inner_state_summary")
+        if isinstance(raw_inner, str) and raw_inner.strip():
+            thought = raw_inner.strip()
+    if not thought and proposal_id.startswith("proposal:proactive:"):
+        appraisals = proposal.get("appraisals")
+        if isinstance(appraisals, list) and appraisals:
+            first_app = appraisals[0]
+            if isinstance(first_app, Mapping) and isinstance(first_app.get("summary"), str):
+                thought = first_app["summary"].strip()
+        if not thought and isinstance(proposal.get("brief_rationale"), str):
+            thought = str(proposal["brief_rationale"]).strip()
+    if thought and proposal_id.startswith("proposal:proactive:"):
+        pro_stance = str(proposal.get("stance") or "").strip()
+        if (
+            pro_stance
+            and pro_stance.lower() not in _GENERIC_STANCE_PLACEHOLDERS
+            and pro_stance not in thought
+            and "分寸：" not in thought
+        ):
+            thought = f"{thought}（分寸：{pro_stance}）"
+    if not thought:
+        return None
+    clipped = _clip_inner_stream_thought(thought)
+    if not clipped:
+        return None
+    if not clipped.startswith("[未开口]"):
+        return f"[未开口]{clipped}"
+    return clipped
 
 
 @lru_cache(maxsize=4096)
@@ -1215,16 +1400,43 @@ def _expand_disclosed_ref_keys(ref: str) -> tuple[str, ...]:
 
 
 def compile_chat_disclosure_ledger(projection: object) -> ChatDisclosureLedger:
-    """Compile all-time delivered companion messages and disclosed world_claim source_refs from a LedgerProjection."""
-    receipts = getattr(projection, "execution_receipts", None)
-    if receipts is None:
+    """Compile all-time delivered companion messages, disclosed world_claim source_refs, and recent inner stream from a LedgerProjection."""
+    raw_receipts = getattr(projection, "execution_receipts", None)
+    raw_proposal_audits = getattr(projection, "proposal_audits", ()) or ()
+    if raw_receipts is None and not raw_proposal_audits:
         return ChatDisclosureLedger()
+    receipts = raw_receipts or ()
     delivered_actions = {
         r.action_id
         for r in receipts
         if getattr(r, "observed_state", None) in {"provider_accepted", "delivered", "unknown"}
         and isinstance(getattr(r, "action_id", None), str)
     }
+    proj_now = getattr(projection, "logical_time", None)
+    receipt_msg_by_action: dict[str, tuple[str, datetime]] = {}
+    if isinstance(proj_now, datetime):
+        for r in receipts:
+            act_id = getattr(r, "action_id", None)
+            obs_state = getattr(r, "observed_state", None)
+            prov_ref = str(getattr(r, "provider_ref", None) or getattr(r, "provider_receipt_ref", None) or "")
+            raw_rec_at = getattr(r, "received_at", None) or getattr(r, "recorded_at", None)
+            rec_at = (
+                raw_rec_at
+                if isinstance(raw_rec_at, datetime) and raw_rec_at.tzinfo is not None
+                else _instant(raw_rec_at)
+            )
+            if (
+                not isinstance(act_id, str)
+                or obs_state not in {"provider_accepted", "delivered"}
+                or rec_at is None
+            ):
+                continue
+            trimmed_ref = prov_ref.removesuffix(":verified")
+            parts_ref = trimmed_ref.split(":", 2)
+            if len(parts_ref) == 3 and parts_ref[0] == "platform" and parts_ref[1] in {"message_id", "id", "msg_id"} and parts_ref[2]:
+                prev_entry = receipt_msg_by_action.get(act_id)
+                if prev_entry is None or rec_at < prev_entry[1]:
+                    receipt_msg_by_action[act_id] = (parts_ref[2], rec_at)
     raw_stored_payloads = getattr(projection, "stored_message_payloads", ()) or ()
     stored_payloads: dict[str, str] = {}
     if isinstance(raw_stored_payloads, Mapping):
@@ -1245,6 +1457,8 @@ def compile_chat_disclosure_ledger(projection: object) -> ChatDisclosureLedger:
     texts: list[str] = []
     seen_texts: set[str] = set()
     disclosed_by_ref: dict[str, dict[str, str]] = {}
+    recalled_own_ids: set[str] = set()
+    recent_own_candidates: list[tuple[str, datetime, str]] = []
 
     for manifest in getattr(projection, "expression_plan_manifests", ()) or ():
         beats = getattr(manifest, "beats", ()) or ()
@@ -1260,14 +1474,34 @@ def compile_chat_disclosure_ledger(projection: object) -> ChatDisclosureLedger:
         if not delivered_beats:
             continue
         for b in delivered_beats:
+            act_id = getattr(b, "action_id", None) or getattr(
+                getattr(b, "action", None), "action_id", None
+            )
             pref = getattr(b, "payload_ref", None)
             txt = (
                 getattr(b, "text", None)
                 or (stored_payloads.get(pref) if isinstance(pref, str) else None)
             )
-            if isinstance(txt, str) and txt.strip() and txt.strip() not in seen_texts:
-                seen_texts.add(txt.strip())
-                texts.append(txt.strip())
+            if isinstance(txt, str) and txt.strip():
+                stripped_txt = txt.strip()
+                recall_match = re.match(r"^\[CQ:recall,id=([A-Za-z0-9_-]{1,64})\]\Z", stripped_txt)
+                if recall_match is not None:
+                    recalled_own_ids.add(recall_match.group(1))
+                    continue
+                if stripped_txt == "[CQ:poke]":
+                    if "[戳了戳对方]" not in seen_texts:
+                        seen_texts.add("[戳了戳对方]")
+                        texts.append("[戳了戳对方]")
+                    continue
+                if stripped_txt not in seen_texts:
+                    seen_texts.add(stripped_txt)
+                    texts.append(stripped_txt)
+                if isinstance(act_id, str) and act_id in receipt_msg_by_action:
+                    msg_id, sent_dt = receipt_msg_by_action[act_id]
+                    recent_own_candidates.append((msg_id, sent_dt, stripped_txt))
+            elif isinstance(act_id, str) and act_id in receipt_msg_by_action:
+                msg_id, sent_dt = receipt_msg_by_action[act_id]
+                recent_own_candidates.append((msg_id, sent_dt, "[表情包/图片]"))
         prop_id = getattr(manifest, "proposal_id", None)
         audit = proposal_audits.get(prop_id) if isinstance(prop_id, str) else None
         prop_json = getattr(audit, "proposal_json", None) if audit is not None else None
@@ -1283,7 +1517,8 @@ def compile_chat_disclosure_ledger(projection: object) -> ChatDisclosureLedger:
                         disclosed_by_ref[expanded] = entry
 
     for m_reply in getattr(projection, "minimal_reply_manifests", ()) or ():
-        if getattr(m_reply, "action_id", None) not in delivered_actions:
+        act_id = getattr(m_reply, "action_id", None)
+        if act_id not in delivered_actions:
             continue
         pref = getattr(m_reply, "payload_ref", None) or getattr(
             m_reply, "message_payload_ref", None
@@ -1292,13 +1527,110 @@ def compile_chat_disclosure_ledger(projection: object) -> ChatDisclosureLedger:
             getattr(m_reply, "text", None)
             or (stored_payloads.get(pref) if isinstance(pref, str) else None)
         )
-        if isinstance(txt, str) and txt.strip() and txt.strip() not in seen_texts:
-            seen_texts.add(txt.strip())
-            texts.append(txt.strip())
+        if isinstance(txt, str) and txt.strip():
+            stripped_txt = txt.strip()
+            recall_match = re.match(r"^\[CQ:recall,id=([A-Za-z0-9_-]{1,64})\]\Z", stripped_txt)
+            if recall_match is not None:
+                recalled_own_ids.add(recall_match.group(1))
+                continue
+            if stripped_txt == "[CQ:poke]":
+                if "[戳了戳对方]" not in seen_texts:
+                    seen_texts.add("[戳了戳对方]")
+                    texts.append("[戳了戳对方]")
+                continue
+            if stripped_txt not in seen_texts:
+                seen_texts.add(stripped_txt)
+                texts.append(stripped_txt)
+            if isinstance(act_id, str) and act_id in receipt_msg_by_action:
+                msg_id, sent_dt = receipt_msg_by_action[act_id]
+                recent_own_candidates.append((msg_id, sent_dt, stripped_txt))
+
+    recallable_tuples: list[dict[str, object]] = []
+    if isinstance(proj_now, datetime) and recent_own_candidates:
+        seen_recallable_ids: set[str] = set()
+        for msg_id, sent_dt, snippet in sorted(
+            recent_own_candidates, key=lambda item: item[1], reverse=True
+        ):
+            if msg_id in recalled_own_ids or msg_id in seen_recallable_ids:
+                continue
+            elapsed_s = (proj_now - sent_dt).total_seconds()
+            if 0.0 <= elapsed_s <= 115.0:
+                seen_recallable_ids.add(msg_id)
+                recallable_tuples.append(
+                    {
+                        "message_id": msg_id,
+                        "sent_ago_seconds": int(elapsed_s),
+                        "text": snippet[:60],
+                    }
+                )
+            if len(recallable_tuples) >= 4:
+                break
+
+    event_time_by_id: dict[str, datetime] = {}
+    rev_time_by_rev: dict[int, datetime] = {}
+    if isinstance(proj_now, datetime):
+        raw_event_refs = getattr(projection, "committed_world_event_refs", ()) or ()
+        for ev in list(raw_event_refs)[-512:]:
+            ev_dt = _instant(getattr(ev, "logical_time", None))
+            if ev_dt is None:
+                continue
+            ev_id = getattr(ev, "event_id", None)
+            if isinstance(ev_id, str) and ev_id:
+                event_time_by_id[ev_id] = ev_dt
+            ev_rev = getattr(ev, "world_revision", None)
+            if isinstance(ev_rev, int) and not isinstance(ev_rev, bool):
+                rev_time_by_rev[ev_rev] = ev_dt
+
+    inner_stream_rev: list[str] = []
+    seen_inner_thoughts: set[str] = set()
+    audit_seq = list(raw_proposal_audits)
+    _iso_ts_re = re.compile(
+        r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})"
+    )
+    for audit_item in reversed(audit_seq[-36:]):
+        p_id = getattr(audit_item, "proposal_id", None)
+        p_json = getattr(audit_item, "proposal_json", None)
+        if not isinstance(p_id, str) or not isinstance(p_json, str) or not p_json:
+            continue
+        if isinstance(proj_now, datetime):
+            ev_ref = getattr(audit_item, "event_ref", None)
+            eval_rev = getattr(audit_item, "evaluated_world_revision", None)
+            trig_ref = str(getattr(audit_item, "trigger_ref", None) or "")
+            audit_dt: datetime | None = None
+            if isinstance(ev_ref, str) and ev_ref in event_time_by_id:
+                audit_dt = event_time_by_id[ev_ref]
+            elif isinstance(eval_rev, int) and not isinstance(eval_rev, bool) and eval_rev in rev_time_by_rev:
+                audit_dt = rev_time_by_rev[eval_rev]
+            else:
+                m_iso = _iso_ts_re.search(trig_ref)
+                if m_iso is not None:
+                    audit_dt = _instant(m_iso.group(0))
+            if audit_dt is not None:
+                age_sec = (proj_now - audit_dt).total_seconds()
+                if age_sec < -60.0 or age_sec > 4 * 3600:
+                    continue
+        extracted_thought = _extract_proposal_inner_thought(p_id, p_json)
+        if not extracted_thought:
+            continue
+        dedup_key = (
+            extracted_thought.removeprefix("[未开口]")
+            .removeprefix("[独处闪念]")
+            .strip()[:36]
+        )
+        if dedup_key in seen_inner_thoughts:
+            continue
+        seen_inner_thoughts.add(dedup_key)
+        inner_stream_rev.append(extracted_thought)
+        if len(inner_stream_rev) >= 4:
+            break
+    inner_stream_rev.reverse()
 
     return ChatDisclosureLedger(
         all_companion_texts=tuple(texts),
         disclosed_claims_by_ref=MappingProxyType(disclosed_by_ref),
+        recallable_own_messages=tuple(recallable_tuples),
+        enforce_recall_window=isinstance(proj_now, datetime),
+        recent_inner_stream=tuple(inner_stream_rev),
     )
 
 
@@ -1425,6 +1757,27 @@ def _lookup_disclosed_claim(
             ):
                 return entry
     return None
+
+
+def _extract_recent_inner_stream(
+    materials: Mapping[str, object] | None = None,
+) -> tuple[str, ...]:
+    active = _ACTIVE_CHAT_DISCLOSURE_LEDGER.get()
+    if active is not None and active.recent_inner_stream:
+        return active.recent_inner_stream
+    if isinstance(materials, Mapping):
+        inline_ledger = materials.get("chat_disclosure_ledger")
+        if isinstance(inline_ledger, ChatDisclosureLedger) and inline_ledger.recent_inner_stream:
+            return inline_ledger.recent_inner_stream
+        if isinstance(inline_ledger, Mapping) and isinstance(
+            inline_ledger.get("recent_inner_stream"), (list, tuple)
+        ):
+            return tuple(
+                str(t).strip()
+                for t in inline_ledger["recent_inner_stream"]
+                if isinstance(t, str) and str(t).strip()
+            )
+    return ()
 
 
 def _extract_companion_chat_texts(materials: Mapping[str, object]) -> tuple[str, ...]:
@@ -1750,9 +2103,10 @@ def _walking_in_stage_posture(
     facet_priority = {
         "private_self": 0,
         "aspirations_conflicts": 1,
-        "expression_stance": 2,
-        "emotional_continuity": 3,
-        "subjective_relationship": 4,
+        "personal_taste": 2,
+        "expression_stance": 3,
+        "emotional_continuity": 4,
+        "subjective_relationship": 5,
     }
     candidates: list[tuple[int, int, str, str]] = []
     for idx, entry in enumerate(memory_understandings):
@@ -1766,7 +2120,14 @@ def _walking_in_stage_posture(
             continue
         facet = entry.get("facet")
         facet_str = facet if isinstance(facet, str) else ""
-        prio = facet_priority.get(facet_str, 5)
+        if facet_str in {
+            "counterpart_portrait",
+            "shared_callback",
+            "relational_habit",
+            "open_curiosity",
+        } or facet_str.startswith(("counterpart", "shared", "relational", "curiosity")):
+            continue
+        prio = facet_priority.get(facet_str, 6)
         clean = (
             summary.strip()
             .rstrip("。；; ")
@@ -1813,7 +2174,112 @@ def _walking_in_stage_posture(
                 break
     if not deduped:
         return None
-    return "近期活法与心气：" + "｜".join(deduped) + "（仅主观心气，所涉过往事实须以客观来源为准）"
+    return "近期活法与心气：" + "｜".join(deduped)
+
+
+def _walking_in_relational_habit(memory_understandings: object) -> str | None:
+    """Surface consolidated first-person relational habits and interaction dynamics."""
+    if not isinstance(memory_understandings, list):
+        return None
+    habits: list[str] = []
+    for entry in memory_understandings:
+        if not isinstance(entry, dict) or entry.get("privacy_class") == "withhold":
+            continue
+        status = entry.get("status")
+        if isinstance(status, str) and status != "active":
+            continue
+        facet = str(entry.get("facet") or "").strip()
+        if facet != "relational_habit" and not facet.startswith("relational"):
+            continue
+        summary = entry.get("summary")
+        if not isinstance(summary, str) or not summary.strip():
+            continue
+        clean = (
+            summary.strip()
+            .rstrip("。；; ")
+            .replace("。", "，")
+            .replace("；", "，")
+            .replace(";", "，")
+        )
+        if len(clean) > 120:
+            clean = clean[:119].rstrip("，、 ") + "…"
+        if clean and clean not in habits:
+            habits.append(clean)
+        if len(habits) >= 2:
+            break
+    if not habits:
+        return None
+    return "我们平时的相处默契：" + "｜".join(habits)
+
+
+def _walking_in_personal_taste(memory_understandings: object) -> str | None:
+    """Surface her own sharp aesthetic tastes, opinions, and everyday hot takes."""
+    if not isinstance(memory_understandings, list):
+        return None
+    tastes: list[str] = []
+    for entry in memory_understandings:
+        if not isinstance(entry, dict) or entry.get("privacy_class") == "withhold":
+            continue
+        status = entry.get("status")
+        if isinstance(status, str) and status != "active":
+            continue
+        facet = str(entry.get("facet") or "").strip()
+        if facet != "personal_taste" and not facet.startswith(("personal_taste", "aesthetic", "taste")):
+            continue
+        summary = entry.get("summary")
+        if not isinstance(summary, str) or not summary.strip():
+            continue
+        clean = (
+            summary.strip()
+            .rstrip("。；; ")
+            .replace("。", "，")
+            .replace("；", "，")
+            .replace(";", "，")
+        )
+        if len(clean) > 120:
+            clean = clean[:119].rstrip("，、 ") + "…"
+        if clean and clean not in tastes:
+            tastes.append(clean)
+        if len(tastes) >= 2:
+            break
+    if not tastes:
+        return None
+    return "平时自己的审美偏见与看法：" + "｜".join(tastes)
+
+
+def _walking_in_open_curiosity(memory_understandings: object) -> str | None:
+    """Surface consolidated lingering curiosities or unspoken questions about him."""
+    if not isinstance(memory_understandings, list):
+        return None
+    curiosities: list[str] = []
+    for entry in memory_understandings:
+        if not isinstance(entry, dict) or entry.get("privacy_class") == "withhold":
+            continue
+        status = entry.get("status")
+        if isinstance(status, str) and status != "active":
+            continue
+        facet = str(entry.get("facet") or "").strip()
+        if facet != "open_curiosity" and not facet.startswith("curiosity"):
+            continue
+        summary = entry.get("summary")
+        if not isinstance(summary, str) or not summary.strip():
+            continue
+        clean = (
+            summary.strip()
+            .rstrip("。；; ")
+            .replace("。", "，")
+            .replace("；", "，")
+            .replace(";", "，")
+        )
+        if len(clean) > 120:
+            clean = clean[:119].rstrip("，、 ") + "…"
+        if clean and clean not in curiosities:
+            curiosities.append(clean)
+        if len(curiosities) >= 2:
+            break
+    if not curiosities:
+        return None
+    return "心里悬着的好奇/未挑明念头：" + "｜".join(curiosities)
 
 
 def _walking_in_self_agenda(
@@ -1821,6 +2287,7 @@ def _walking_in_self_agenda(
     planned_activities: object = None,
     aspirations: object = None,
     logical_time: datetime | None = None,
+    companion_texts: Sequence[str] = (),
 ) -> list[str]:
     """Surface her own self-planned upcoming activities and active personal aspirations."""
     clauses: list[str] = []
@@ -1907,8 +2374,26 @@ def _walking_in_self_agenda(
                 .replace("；", "，")
                 .replace(";", "，")[:75]
             )
-            if clean_text not in aspiration_labels:
-                aspiration_labels.append(clean_text)
+            tension = entry.get("tension_summary")
+            tension_suffix = ""
+            if isinstance(tension, str) and tension.strip():
+                clean_tension = (
+                    tension.strip()
+                    .rstrip("。；; ")
+                    .replace("。", "，")
+                    .replace("；", "，")
+                    .replace(";", "，")[:55]
+                )
+                if clean_tension and clean_tension not in clean_text:
+                    tension_suffix = f"（还在纠结：{clean_tension}）"
+            unshared_suffix = (
+                "（私下心愿未在聊天提过）"
+                if companion_texts and _is_unshared_in_companion_dialogue(text, companion_texts)
+                else ""
+            )
+            full_label = f"{clean_text}{tension_suffix}{unshared_suffix}"
+            if full_label not in aspiration_labels:
+                aspiration_labels.append(full_label)
             if len(aspiration_labels) >= 2:
                 break
         if aspiration_labels:
@@ -2426,8 +2911,9 @@ def _walking_in_spontaneous_memory_flash(
     remembered_material: object = None,
     companion_texts: Sequence[str] = (),
     materials: Mapping[str, object] | None = None,
+    logical_time: datetime | None = None,
 ) -> str | None:
-    """Surface associatively recalled prehistory memory (and causal story neighbors) in lived_moment, prioritizing unshared memories."""
+    """Surface associatively recalled prehistory or non-today lived Experience memories in lived_moment."""
     candidates: list[Mapping[str, object]] = []
     if isinstance(automatic_prefetch, Mapping) and isinstance(automatic_prefetch.get("items"), list):
         for it in automatic_prefetch["items"]:
@@ -2442,12 +2928,15 @@ def _walking_in_spontaneous_memory_flash(
             if isinstance(it, Mapping):
                 candidates.append(it)
 
+    zone = ZoneInfo("Asia/Shanghai")
+    today_local = logical_time.astimezone(zone).date() if logical_time is not None else None
     parsed_prehistory: list[dict[str, object]] = []
     seen_clean_texts: set[str] = set()
     for item in candidates:
         if item.get("privacy_class") == "withhold" or item.get("privacy_ceiling") == "withhold":
             continue
         src_ref = str(item.get("source_ref") or item.get("candidate_id") or "").strip()
+        src_slice = str(item.get("source_slice") or "").strip()
         prehistory_meta = item.get("prehistory")
         excerpts = item.get("source_excerpts")
         is_prehistory = (
@@ -2465,8 +2954,33 @@ def _walking_in_spontaneous_memory_flash(
                 )
             )
         )
-        if not is_prehistory:
+        is_lived_experience = not is_prehistory and (
+            src_slice in {"recent_experiences", "world_life"}
+            or src_ref.startswith(("experience:", "occurrence:"))
+            or (
+                isinstance(excerpts, list)
+                and any(
+                    isinstance(ex, Mapping)
+                    and (
+                        ex.get("source_kind") == "experience"
+                        or str(ex.get("source_id") or "").startswith("experience:")
+                    )
+                    for ex in excerpts
+                )
+            )
+        )
+        if not is_prehistory and not is_lived_experience:
             continue
+        if is_lived_experience and today_local is not None:
+            occ_dt = _instant(
+                item.get("occurred_to")
+                or item.get("occurred_from")
+                or item.get("occurred_at")
+                or item.get("settled_at")
+            )
+            if occ_dt is not None and (today_local - occ_dt.astimezone(zone).date()).days < 1:
+                # Same-day lived experiences already render in _walking_in_recent_self_stories.
+                continue
         raw_text = ""
         ref_candidates: list[object] = [src_ref]
         record_ids: set[str] = set()
@@ -2619,6 +3133,16 @@ _DYNAMIC_COUNTERPART_FACT_PREDICATES: frozenset[str] = frozenset(
         "health.condition",
     }
 )
+_BASELINE_COUNTERPART_FACT_PREDICATES: frozenset[str] = frozenset(
+    {
+        "preference.likes",
+        "preference.dislikes",
+        "routine.habit",
+        "interest.activity",
+        "possession.item",
+        "relationship.person",
+    }
+)
 
 
 def _walking_in_counterpart_recent_life(
@@ -2629,7 +3153,7 @@ def _walking_in_counterpart_recent_life(
     actor_ref: str | None = None,
     materials: Mapping[str, object] | None = None,
 ) -> str | None:
-    """Surface 1-2 recent dynamic counterpart life facts so she can naturally remember his ongoing life."""
+    """Surface recent dynamic counterpart life facts and baseline counterpart portrait/preferences."""
     candidates: list[Mapping[str, object]] = []
     if isinstance(relevant_facts, list):
         for item in relevant_facts:
@@ -2643,7 +3167,33 @@ def _walking_in_counterpart_recent_life(
             ):
                 candidates.append(item)
 
-    if not candidates:
+    portrait_notes: list[str] = []
+    prospective_notes: list[str] = []
+    if isinstance(materials, Mapping):
+        for mu in _material_entries(materials, "memory_understandings"):
+            if not isinstance(mu, Mapping) or mu.get("privacy_class") == "withhold":
+                continue
+            if mu.get("status") not in {None, "active"}:
+                continue
+            facet = str(mu.get("facet") or "").strip()
+            mu_sum = (
+                str(mu.get("summary") or "")
+                .replace("\n", " ")
+                .strip()
+                .rstrip("。；; ")
+                .replace("。", "，")
+                .replace("；", "，")
+            )
+            if not mu_sum:
+                continue
+            if facet == "counterpart_portrait" or facet.startswith("counterpart"):
+                if len(portrait_notes) < 2:
+                    portrait_notes.append(mu_sum[:78] + ("…" if len(mu_sum) > 78 else ""))
+            elif facet == "prospective_concern" or facet.startswith("prospective"):
+                if len(prospective_notes) < 2:
+                    prospective_notes.append(mu_sum[:78] + ("…" if len(mu_sum) > 78 else ""))
+
+    if not candidates and not portrait_notes and not prospective_notes:
         return None
 
     visible_cp_tail: list[str] = []
@@ -2667,6 +3217,7 @@ def _walking_in_counterpart_recent_life(
     zone = ZoneInfo("Asia/Shanghai")
     now_local_date = logical_time.astimezone(zone).date() if logical_time is not None else None
     primary_snippets: list[str] = []
+    baseline_snippets: list[str] = []
     tail_dup_snippets: list[str] = []
     seen_texts: set[str] = set()
 
@@ -2686,7 +3237,9 @@ def _walking_in_counterpart_recent_life(
                 continue
 
         pred = str(item.get("predicate_code") or "").strip()
-        if pred and pred not in _DYNAMIC_COUNTERPART_FACT_PREDICATES:
+        is_dynamic = not pred or pred in _DYNAMIC_COUNTERPART_FACT_PREDICATES
+        is_baseline = bool(pred and pred in _BASELINE_COUNTERPART_FACT_PREDICATES)
+        if not is_dynamic and not is_baseline:
             continue
 
         raw_ts = (
@@ -2697,18 +3250,19 @@ def _walking_in_counterpart_recent_life(
         )
         occ_dt = _instant(raw_ts)
         age_prefix = ""
-        if occ_dt is not None and now_local_date is not None:
-            day_diff = (now_local_date - occ_dt.astimezone(zone).date()).days
-            if day_diff > 10:
+        if is_dynamic:
+            if occ_dt is not None and now_local_date is not None:
+                day_diff = (now_local_date - occ_dt.astimezone(zone).date()).days
+                if day_diff > 10:
+                    continue
+                if day_diff <= 0:
+                    age_prefix = "[今天]"
+                elif day_diff == 1:
+                    age_prefix = "[昨天]"
+                else:
+                    age_prefix = f"[{day_diff}天前]"
+            elif not pred:
                 continue
-            if day_diff <= 0:
-                age_prefix = "[今天]"
-            elif day_diff == 1:
-                age_prefix = "[昨天]"
-            else:
-                age_prefix = f"[{day_diff}天前]"
-        elif not pred:
-            continue
 
         val = item.get("value")
         raw_text = str(
@@ -2734,21 +3288,28 @@ def _walking_in_counterpart_recent_life(
         if len(clean) > 46:
             clean = clean[:45].rstrip("，、 ") + "…"
         formatted = f"{age_prefix}{clean}" if age_prefix else clean
-        if is_tail_dup:
+        if is_baseline:
+            if not is_tail_dup and len(baseline_snippets) < 2:
+                baseline_snippets.append(formatted)
+        elif is_tail_dup:
             tail_dup_snippets.append(formatted)
         else:
             primary_snippets.append(formatted)
-        if len(primary_snippets) >= 2:
-            break
 
-    snippets = (primary_snippets + tail_dup_snippets)[:2]
-    if not snippets:
+    snippets = (prospective_notes[:1] + primary_snippets + tail_dup_snippets)[:2]
+    clauses: list[str] = []
+    if snippets:
+        clauses.append(
+            "心里记挂他的近况："
+            + "｜".join(snippets)
+            + "（仅你记得他提过的近况，是否顺口关心或问起由你决定）"
+        )
+    know_bits = [*portrait_notes[:1], *baseline_snippets[: (1 if portrait_notes else 2)]]
+    if know_bits:
+        clauses.append("平时对他的了解与喜好印象：" + "｜".join(know_bits))
+    if not clauses:
         return None
-    return (
-        "心里记挂他的近况："
-        + "｜".join(snippets)
-        + "（仅你记得他提过的近况，是否顺口关心或问起由你决定）"
-    )
+    return "。".join(clauses)
 
 
 def _walking_in_recent_browsed_tidbit(
@@ -2917,16 +3478,19 @@ def _walking_in_shared_dialogue_callback(
                     continue
                 if mu.get("status") not in {None, "active"}:
                     continue
-                if str(mu.get("facet") or "").strip() == "subjective_relationship":
+                mu_facet = str(mu.get("facet") or "").strip()
+                is_shared_cb = mu_facet == "shared_callback" or mu_facet.startswith("shared")
+                if mu_facet == "subjective_relationship" or is_shared_cb:
                     mu_sum = str(mu.get("summary") or "").replace("\n", " ").strip()
-                    if mu_sum and (not d_anchors or (d_anchors & _extract_concrete_story_anchors(mu_sum)) or not linked_reflection):
+                    anchor_hit = bool(d_anchors and (d_anchors & _extract_concrete_story_anchors(mu_sum)))
+                    if mu_sum and (anchor_hit or (not is_shared_cb and (not d_anchors or not linked_reflection))):
                         linked_reflection = (
                             mu_sum.rstrip("。；; ")
                             .replace("。", "，")
                             .replace("；", "，")
                             .replace(";", "，")[:52]
                         )
-                        if d_anchors and (d_anchors & _extract_concrete_story_anchors(mu_sum)):
+                        if anchor_hit:
                             break
             if not linked_reflection:
                 for imp in _material_entries(materials, "private_impressions"):
@@ -2938,7 +3502,11 @@ def _walking_in_shared_dialogue_callback(
                         or imp.get("text")
                         or ""
                     ).replace("\n", " ").strip()
-                    if imp_sum:
+                    if (
+                        imp_sum
+                        and not _is_corrupted_sampling_text(imp_sum)
+                        and (not d_anchors or bool(d_anchors & _extract_concrete_story_anchors(imp_sum)))
+                    ):
                         linked_reflection = (
                             imp_sum.rstrip("。；; ")
                             .replace("。", "，")
@@ -2991,6 +3559,24 @@ def _walking_in_shared_dialogue_callback(
                 f"被勾起的你们旧话头/小梗：{clean_th}"
                 "（此前留下的未完话头，是否顺手提起由你决定）"
             )
+    if isinstance(materials, Mapping):
+        for mu in _material_entries(materials, "memory_understandings"):
+            if not isinstance(mu, Mapping) or mu.get("privacy_class") == "withhold":
+                continue
+            if mu.get("status") not in {None, "active"}:
+                continue
+            mu_facet = str(mu.get("facet") or "").strip()
+            if mu_facet == "shared_callback" or mu_facet.startswith("shared"):
+                mu_sum = str(mu.get("summary") or "").strip()
+                if not mu_sum:
+                    continue
+                clean_cb = mu_sum.rstrip("。；; ").replace("\n", " ").replace("。", "，")
+                if len(clean_cb) > 68:
+                    clean_cb = clean_cb[:67].rstrip("，、 ") + "…"
+                return (
+                    f"被勾起的你们旧话头/小梗：{clean_cb}"
+                    "（你们之间留下的老梗或随口约定，是否顺手提起由你决定）"
+                )
     return None
 
 
@@ -3078,6 +3664,7 @@ def _lived_moment(
             planned_activities=planned_activities,
             aspirations=aspirations,
             logical_time=logical_time,
+            companion_texts=companion_texts,
         )
     )
     parts.extend(
@@ -3096,6 +3683,7 @@ def _lived_moment(
         remembered_material=remembered_material,
         companion_texts=companion_texts,
         materials=materials,
+        logical_time=logical_time,
     )
     if spontaneous_flash:
         parts.append(spontaneous_flash)
@@ -3124,6 +3712,18 @@ def _lived_moment(
         )
         if shared_callback:
             parts.append(shared_callback)
+    relational_habit = _walking_in_relational_habit(memory_understandings)
+    if relational_habit:
+        parts.append(relational_habit)
+    personal_taste = _walking_in_personal_taste(memory_understandings)
+    if personal_taste:
+        parts.append(personal_taste)
+    open_curiosity = _walking_in_open_curiosity(memory_understandings)
+    if open_curiosity:
+        parts.append(open_curiosity)
+    inner_stream = _extract_recent_inner_stream(materials)
+    if inner_stream:
+        parts.append("刚刚延续的心绪：" + " ➔ ".join(inner_stream))
     residue = _walking_in_residue(appraisals, logical_time)
     if residue:
         parts.append(residue)

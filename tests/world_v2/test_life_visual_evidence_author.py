@@ -561,11 +561,17 @@ def test_open_life_world_author_visual_claim_enters_the_existing_media_declarati
     assert evidence["activity"]["description"] == "实习下班后在河边市集闲逛"
     assert evidence["location"]["id"] == "location:off-campus-riverside-market"
     assert evidence["objects"][0]["description"] == "刚买的一束向日葵"
+    assert evidence["objects"][0]["visibility"] == "shareable"
     assert evidence["situational_context"]["academic_phase"] == "summer_break"
-    assert evidence["character_media"]["capture_capabilities"] == ["character_front_camera"]
+    assert evidence["character_media"]["capture_capabilities"] == [
+        "character_front_camera",
+        "character_rear_camera",
+    ]
     opened = ledger.events_of_type("PhotoCandidateOpened")
-    assert len(opened) == 1
-    assert opened[0].payload()["candidate"]["character_media_contract"]["kind"] == "selfie"
+    assert len(opened) == 2
+    assert {
+        item.payload()["candidate"]["character_media_contract"]["kind"] for item in opened
+    } == {"selfie", "body_detail"}
     declaration = ledger.events_of_type("ImageEvidenceDeclared")[0]
     projection = ledger.project()
     compiled = MediaEvidenceSnapshotCompiler(ledger=ledger).compile(
@@ -1461,4 +1467,178 @@ def test_self_directed_private_moment_with_live_declared_display_opens_p3_candid
         for opened in ledger.events_of_type("PhotoCandidateOpened")
     }
     assert kinds == {"selfie", "mirror"}
+
+
+def test_open_life_private_object_visibility_does_not_unlock_rear_camera_or_body_detail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ledger, settlement = _open_life_world(visibility="shareable")
+    _force_bucket(monkeypatch, 0)
+    visual = LifeDevelopmentVisualEvidenceDraft(
+        claim_refs=("local:claim:private-diary",),
+        activity_description="在图书馆自习整理笔记",
+        location={
+            "location_ref": "location:ecnu-library",
+            "kind": "library",
+            "city": "上海",
+            "publicness": "semi_public",
+        },
+        objects=(
+            {
+                "local_ref": "local:object:private-diary",
+                "kind": "notebook",
+                "description": "私人日记本",
+                "visibility": "private",
+            },
+        ),
+    )
+    author = LifeVisualEvidenceAuthor(
+        ledger=ledger,
+        catalog=_catalog(tmp_path),
+        content_store=_ContentStore("在图书馆里收起笔记本。"),
+        character_ref=CHARACTER,
+        recipient_ref=RECIPIENT,
+        life_development_proposals=_OpenLifeProposalReader(visual),
+    )
+
+    result = author.advance_once(
+        wake_event_ref=settlement.event_id,
+        trace_id="trace",
+        correlation_id="corr",
+    )
+
+    assert result.status == "declared"
+    evidence = ledger.events_of_type("ImageEvidenceDeclared")[0].payload()["image_evidence"]
+    assert evidence["objects"][0]["visibility"] == "private"
+    assert evidence["character_media"]["capture_capabilities"] == ["character_front_camera"]
+    assert evidence["character_media"].get("body_detail") is None
+    assert [
+        item.payload()["candidate"]["character_media_contract"]["kind"]
+        for item in ledger.events_of_type("PhotoCandidateOpened")
+    ] == ["selfie"]
+
+
+def test_seed_opening_propagates_reviewed_object_visibility_and_unlocks_rear_camera(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seed_yaml = _SEED + "\n"
+    updated_seed_yaml = seed_yaml.replace(
+        "        self_capture: [character_front_camera]\n",
+        "        objects:\n"
+        "          - {id: object:milk-tea, kind: drink, description: 一杯热奶茶, visibility: shareable}\n"
+        "        self_capture: [character_front_camera]\n",
+        1,
+    )
+    assert "object:milk-tea" in updated_seed_yaml
+    seed_path = tmp_path / "seed_with_object.yaml"
+    seed_path.write_text(updated_seed_yaml, encoding="utf-8")
+    catalog = ReviewedLifeSeedCatalog.from_yaml(
+        path=seed_path, chronology=LocalChronology("Asia/Shanghai")
+    )
+    text = "散步顺路买了杯奶茶。"
+    settlement = _event(
+        event_id="event:settlement:walk-object",
+        event_type="WorldOccurrenceSettled",
+        at=NOW - timedelta(minutes=15),
+    )
+    occurrence = SimpleNamespace(
+        occurrence_id="occurrence:walk-object",
+        status="settled",
+        settled_at=NOW - timedelta(minutes=15),
+        settlement_event_ref=settlement.event_id,
+        trigger_ref="plan:walk-object",
+        visibility="shareable",
+        participant_refs=(CHARACTER,),
+        result_payload_ref="content:walk-object",
+        result_payload_hash=life_content_payload_hash(text),
+    )
+    plan = SimpleNamespace(plan_id="plan:walk-object", activity_kind="commute.short_walk")
+    ledger = _Ledger(
+        _timeline_event(),
+        settlement,
+        plans=(plan,),
+        occurrences=(occurrence,),
+    )
+    _force_bucket(monkeypatch, 0)
+    author = LifeVisualEvidenceAuthor(
+        ledger=ledger,
+        catalog=catalog,
+        content_store=_ContentStore(text),
+        character_ref=CHARACTER,
+        recipient_ref=RECIPIENT,
+    )
+
+    result = author.advance_once(
+        wake_event_ref=settlement.event_id,
+        trace_id="trace:seed-object",
+        correlation_id="corr:seed-object",
+    )
+
+    assert result.status == "declared"
+    evidence = ledger.events_of_type("ImageEvidenceDeclared")[0].payload()["image_evidence"]
+    assert evidence["objects"][0]["visibility"] == "shareable"
+    assert evidence["character_media"]["capture_capabilities"] == [
+        "character_front_camera",
+        "character_rear_camera",
+    ]
+    assert {
+        item.payload()["candidate"]["character_media_contract"]["kind"]
+        for item in ledger.events_of_type("PhotoCandidateOpened")
+    } == {"selfie", "body_detail"}
+
+
+def test_self_directed_ecnu_dorm_room_resolves_location_and_mirror_capability(
+    tmp_path: Path,
+) -> None:
+    started = _event(
+        event_id="event:activity-lifecycle-effect:dorm-self-directed",
+        event_type="ActivityStarted",
+    )
+    plan = SimpleNamespace(
+        plan_id="plan:day-open-life-intent:dorm-tidy",
+        activity_kind="self_directed.dorm_tidy",
+        status="active",
+        privacy_class="private",
+        location_ref="location:ecnu-dorm-room",
+        participant_refs=(),
+        last_transitioned_at=NOW,
+        authority_origin=SimpleNamespace(accepted_event_ref=started.event_id),
+    )
+    ledger = _Ledger(_timeline_event(), started, plans=(plan,))
+    author = LifeVisualEvidenceAuthor(
+        ledger=ledger,
+        catalog=_catalog(tmp_path),
+        content_store=_ContentStore(),
+        character_ref=CHARACTER,
+        recipient_ref=RECIPIENT,
+        life_development_proposals=SimpleNamespace(
+            read_for_plan=lambda *, plan_id: SimpleNamespace(
+                character_intention="在宿舍整理桌面顺便吹干头发"
+            )
+            if plan_id == "plan:day-open-life-intent:dorm-tidy"
+            else None,
+            read_for_occurrence=lambda *, occurrence: None,
+        ),
+    )
+
+    result = author.request_once(
+        source_refs=("event:day-open-life-intent:dorm-tidy",),
+        trace_id="trace:dorm-self-directed",
+        correlation_id="corr:dorm-self-directed",
+    )
+
+    assert result.status == "declared"
+    evidence = ledger.events_of_type("ImageEvidenceDeclared")[0].payload()["image_evidence"]
+    assert evidence["location"]["id"] == "location:ecnu-dorm-room"
+    assert evidence["location"]["publicness"] == "private"
+    assert evidence["location"]["mirror_available"] is True
+    assert set(evidence["character_media"]["capture_capabilities"]) == {
+        "character_front_camera",
+        "mirror",
+    }
+    assert {
+        item.payload()["candidate"]["character_media_contract"]["kind"]
+        for item in ledger.events_of_type("PhotoCandidateOpened")
+    } == {"selfie", "mirror"}
+
 

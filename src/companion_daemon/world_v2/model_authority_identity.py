@@ -93,6 +93,14 @@ def _registry() -> dict[tuple[str, str, str], str]:
             "nousresearch/hermes-4-70b",
         ),
     )
+    register(
+        _authority_id("nousresearch", "hermes-4-405b"),
+        (
+            "openrouter",
+            _OPENROUTER_ENDPOINT,
+            "nousresearch/hermes-4-405b",
+        ),
+    )
 
     for checkpoint in (
         "gpt-4.1-mini",

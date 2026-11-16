@@ -26,6 +26,7 @@ from companion_daemon.llm import (
     DeepSeekChatModel,
     OpenAICompatibleChatModel,
     ProviderCapacityGate,
+    QwenChatModel,
     text_endpoint_capacity_marker_path,
 )
 from companion_daemon.spend_account import resolve_deepseek_api_key
@@ -934,14 +935,36 @@ def build_semantic_chat_composition(
             "production expression requires a final PrivateTurnState; "
             "legacy_optional is historical replay/test only"
         )
-    if flash_model is None and not resolve_deepseek_api_key(
+    effective_deepseek_key = resolve_deepseek_api_key(
         database_path=settings.database_path,
         production_key=settings.deepseek_api_key,
         debug_key=settings.deepseek_debug_api_key,
-    ):
+    )
+    use_qwen_character = settings.world_v2_character_provider == "qwen"
+    effective_qwen_key = (settings.qwen_api_key or "").strip() if use_qwen_character else ""
+    if flash_model is None:
+        if use_qwen_character:
+            if not effective_qwen_key:
+                raise ValueError(
+                    "configured qwen character provider requires QWEN_API_KEY"
+                )
+            if not settings.world_v2_character_model.strip():
+                raise ValueError(
+                    "configured qwen character provider requires WORLD_V2_CHARACTER_MODEL"
+                )
+            qwen_ep = urlsplit(settings.qwen_base_url)
+            if qwen_ep.scheme not in {"http", "https"} or not qwen_ep.hostname:
+                raise ValueError("configured qwen character provider requires an HTTP endpoint")
+            if qwen_ep.username or qwen_ep.password or qwen_ep.query or qwen_ep.fragment:
+                raise ValueError("configured qwen endpoint cannot embed credentials or query")
+        elif not effective_deepseek_key:
+            raise ValueError(
+                "production CharacterInterior requires an explicit character model "
+                "or DEEPSEEK_API_KEY; fixture prose cannot be installed implicitly"
+            )
+    if (auto_grounded_review or auto_independent_review) and not effective_deepseek_key:
         raise ValueError(
-            "production CharacterInterior requires an explicit character model "
-            "or DEEPSEEK_API_KEY; fixture prose cannot be installed implicitly"
+            "visible source reviewer requires DEEPSEEK_API_KEY when auto-composed"
         )
     if any(_uses_implicit_character_failover(model) for model in (flash_model, thinking_model)):
         raise ValueError(
@@ -982,13 +1005,19 @@ def build_semantic_chat_composition(
         owned_closeables.append(character_interior_turn_store)
 
     auto_flash = flash_model is None
-    effective_deepseek_key = resolve_deepseek_api_key(
-        database_path=settings.database_path,
-        production_key=settings.deepseek_api_key,
-        debug_key=settings.deepseek_debug_api_key,
-    )
     if flash_model is None:
-        if effective_deepseek_key:
+        if use_qwen_character:
+            provider_flash: ChatCompletionModel = QwenChatModel(
+                api_key=effective_qwen_key,
+                base_url=settings.qwen_base_url,
+                model=settings.world_v2_character_model.strip(),
+                max_completion_tokens=4_096,
+                presence_penalty=settings.world_v2_qwen_presence_penalty,
+                usage_observer=usage_observer,
+            )
+            flash_model = provider_flash
+            owned.append(provider_flash)
+        elif effective_deepseek_key:
             provider_flash = DeepSeekChatModel(
                 api_key=effective_deepseek_key,
                 base_url=settings.deepseek_base_url,
@@ -1004,6 +1033,7 @@ def build_semantic_chat_composition(
     if (
         thinking_model is None
         and auto_flash
+        and not use_qwen_character
         and effective_deepseek_key
         and settings.deepseek_character_thinking_enabled
     ):
@@ -1253,6 +1283,8 @@ def build_semantic_chat_composition(
                 if separate_background else 120
             ),
             reference_wire=settings.world_v2_reference_wire_enabled,
+            reply_splitter_enabled=settings.world_v2_reply_splitter_enabled,
+            decoupled_replyer_enabled=settings.world_v2_decoupled_replyer_enabled,
             source_closure_model=None,
             report_relative_source_closure_model=None,
             source_closure_reselection_lane=None,

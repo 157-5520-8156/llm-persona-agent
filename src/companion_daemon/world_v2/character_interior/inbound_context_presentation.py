@@ -206,11 +206,10 @@ def cache_ordered_inbound_material(material: dict[str, object]) -> dict[str, obj
                     )
                 ordered_mats = _ordered(materials, (
                     "stable_self", "routine_background", "protagonist_npc_relationships",
-                    "week_diary", "relationship", "world_planning", "unresolved",
+                    "week_diary", "world_planning", "unresolved",
                     "moments_i_can_share", "recent_self_experiences",
                     "recently_ended_activities", "current_activities",
-                    "private_impressions", "perception",
-                    "memory_understandings", "relevant_facts",
+                    "perception", "memory_understandings",
                 ))
                 bio = ordered_mats.get("biographical_context")
                 if isinstance(bio, list):
@@ -223,10 +222,11 @@ def cache_ordered_inbound_material(material: dict[str, object]) -> dict[str, obj
                     ordered_mats["situation"] = tail(dict(sit), ("logical_time",))
                 snapshot["materials"] = tail(ordered_mats, (
                     "recent_self_experiences", "recently_ended_activities",
-                    "current_activities", "private_impressions", "perception",
-                    "memory_understandings", "relevant_facts",
-                    "appraisals", "affect", "photos_i_shared", "day_sheet",
-                    "since_he_last_spoke", "我最近留下的", "biographical_context",
+                    "current_activities", "perception", "memory_understandings",
+                    "photos_i_shared",
+                    "since_he_last_spoke",
+                    "day_sheet", "relationship", "private_impressions", "relevant_facts",
+                    "appraisals", "affect", "我最近留下的", "biographical_context",
                     "situation", "logical_time", "capability_evidence",
                     "automatic_prefetch", "remembered_material", "advisories",
                     "lived_moment", "conversation", "recent_dialogue",
@@ -289,6 +289,227 @@ def dialogue_tail_inbound_material(material: dict[str, object]) -> dict[str, obj
         "dialogue_observation_timing", "reference_dictionary",
         "request", "current_trigger_message", "role_result_correction",
     ))
+
+
+_WIRE_SCAFFOLDING_DROP_KEYS: frozenset[str] = frozenset(
+    {
+        "occurrence_entity_revision",
+        "source_entity_revision",
+        "authority_world_revision",
+        "descriptor_world_revision",
+        "world_planning",
+        "reading_scope",
+        "episode_navigation",
+        "unreturned_followups",
+        "truncated",
+        "continuity_reasons",
+        "acknowledges_observation_event_refs",
+    }
+)
+
+
+def _strip_wire_scaffolding_item(item: object) -> object:
+    if not isinstance(item, dict):
+        return item
+    cleaned: dict[str, object] = {}
+    for key, val in item.items():
+        if key in _WIRE_SCAFFOLDING_DROP_KEYS:
+            continue
+        if key == "source_excerpts" and isinstance(val, list):
+            cleaned[key] = [
+                {
+                    ek: ev
+                    for ek, ev in ex.items()
+                    if ek not in _WIRE_SCAFFOLDING_DROP_KEYS
+                }
+                if isinstance(ex, dict)
+                else ex
+                for ex in val
+            ]
+        else:
+            cleaned[key] = val
+    return cleaned
+
+
+def _strip_wire_scaffolding_slice(slice_val: object) -> object:
+    if isinstance(slice_val, list):
+        return [_strip_wire_scaffolding_item(it) for it in slice_val]
+    if isinstance(slice_val, dict) and isinstance(slice_val.get("items"), list):
+        return {
+            **{k: v for k, v in slice_val.items() if k not in _WIRE_SCAFFOLDING_DROP_KEYS},
+            "items": [_strip_wire_scaffolding_item(it) for it in slice_val["items"]],
+        }
+    return slice_val
+
+
+def _bp_intensity_label(raw_digits: str) -> str:
+    value = int(raw_digits)
+    if value <= 800:
+        return "极微"
+    if value <= 2000:
+        return "略微"
+    if value <= 4000:
+        return "有些明显"
+    if value <= 6000:
+        return "较明显"
+    if value <= 8000:
+        return "偏高"
+    return "很强"
+
+
+def _detelemetrize_inner_moment_bp(raw: str) -> str:
+    """Scrub raw xxxxbp coordinate spreadsheets from outbound current_inner_moment."""
+    import re
+
+    out = re.sub(
+        r"（(?:当前公开阶段=[^；）]+；)?客观关系坐标：亲近\d+bp[^）]*）",
+        "",
+        raw,
+    )
+    out = re.sub(
+        r"(?:当前公开阶段=[^；。]+；)?当前关系状态坐标：亲近\d+bp[^。；]*",
+        "关系体感见 context_window.core_life_atlas",
+        out,
+    )
+    out = re.sub(
+        r"(\s*)\((\d+)bp\)|(\s*)(\d+)bp",
+        lambda m: (
+            f"{m.group(1)}({_bp_intensity_label(m.group(2))})"
+            if m.group(2) is not None
+            else f"{m.group(3)}{_bp_intensity_label(m.group(4))}"
+        ),
+        out,
+    )
+    return out
+
+
+def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]:
+    """Zero-amnesia wire deduplication & de-telemetry for slim4/v25 outbound payloads.
+
+    Eliminates duplicate host echoes (request.plan_response_input, faculties,
+    snapshot.source_refs, duplicate conversation/lived_moment mirrors), raw
+    xxxxbp telemetry, and internal plumbing keys while preserving 100% of
+    autobiographical memories, experiences, dialogue turns, source handles,
+    and explicit KV-cache split anchors (`since_he_last_spoke`).
+    """
+    result = dict(material)
+
+    req = result.get("request")
+    if isinstance(req, dict):
+        result["request"] = {
+            k: v
+            for k, v in req.items()
+            if k not in {"plan_response_input", "model_content_json", "trigger_evidence"}
+        }
+
+    cur_msg = result.get("current_trigger_message")
+    has_full_inner_moment = (
+        isinstance(cur_msg, dict)
+        and isinstance(cur_msg.get("current_inner_moment"), str)
+        and bool(cur_msg["current_inner_moment"].strip())
+    )
+    if has_full_inner_moment and isinstance(cur_msg, dict):
+        result["current_trigger_message"] = {
+            **cur_msg,
+            "current_inner_moment": _detelemetrize_inner_moment_bp(
+                str(cur_msg["current_inner_moment"])
+            ),
+        }
+
+    dot = result.get("dialogue_observation_timing")
+    if isinstance(dot, dict):
+        result["dialogue_observation_timing"] = {
+            k: v
+            for k, v in dot.items()
+            if k not in {"since_my_last_message_human", "seconds_since_latest_companion_turn"}
+        }
+
+    snapshot = result.get("inner_life_snapshot")
+    if isinstance(snapshot, dict):
+        snap_copy = {
+            k: v
+            for k, v in snapshot.items()
+            if k not in {"faculties", "source_refs"}
+        }
+        materials = snap_copy.get("materials")
+        if isinstance(materials, dict) and materials.get("contract") != "shared-string-view.1":
+            mats = dict(materials)
+            # Deduplicate verbatim conversation mirror when recent_dialogue is already present
+            if "recent_dialogue" in mats and "conversation" in mats:
+                mats.pop("conversation", None)
+            # Deduplicate 2.2KB lived_moment mirror when current_trigger_message.current_inner_moment carries it
+            if has_full_inner_moment and "lived_moment" in mats:
+                lm = mats["lived_moment"]
+                if isinstance(lm, dict):
+                    mats["lived_moment"] = {
+                        **{k: v for k, v in lm.items() if k != "current_moment"},
+                        "current_moment": "（见末尾 current_trigger_message.current_inner_moment）",
+                    }
+                elif isinstance(lm, str):
+                    mats["lived_moment"] = "（见末尾 current_trigger_message.current_inner_moment）"
+            # Strip raw *_bp spreadsheet variables from relationship items (felt sense is in core_life_atlas)
+            rel_val = mats.get("relationship")
+            if isinstance(rel_val, list):
+                mats["relationship"] = [
+                    {rk: rv for rk, rv in ritem.items() if rk != "variables"}
+                    if isinstance(ritem, dict)
+                    else ritem
+                    for ritem in rel_val
+                ]
+            elif isinstance(rel_val, dict):
+                if isinstance(rel_val.get("items"), list):
+                    mats["relationship"] = {
+                        **rel_val,
+                        "items": [
+                            {rk: rv for rk, rv in ritem.items() if rk != "variables"}
+                            if isinstance(ritem, dict)
+                            else ritem
+                            for ritem in rel_val["items"]
+                        ],
+                    }
+                else:
+                    mats["relationship"] = {
+                        rk: rv for rk, rv in rel_val.items() if rk != "variables"
+                    }
+            # Keep `since_he_last_spoke` key for Qwen explicit KV-cache breakpoint, strip nagging human counters
+            shls = mats.get("since_he_last_spoke")
+            if isinstance(shls, dict):
+                mats["since_he_last_spoke"] = {
+                    sk: sv
+                    for sk, sv in shls.items()
+                    if sk
+                    not in {
+                        "prior_silence_human",
+                        "silence_before_return_human",
+                        "since_my_last_message_human",
+                        "seconds_since_latest_companion_turn",
+                        "prior_silence_seconds",
+                        "silence_before_return_seconds",
+                    }
+                }
+            for slice_key in (
+                "recent_self_experiences",
+                "automatic_prefetch",
+                "remembered_material",
+                "selected_recall",
+            ):
+                if slice_key in mats:
+                    mats[slice_key] = _strip_wire_scaffolding_slice(mats[slice_key])
+            rd = mats.get("recent_dialogue")
+            if isinstance(rd, dict):
+                rd_copy = dict(rd)
+                if isinstance(rd_copy.get("stable_turns"), list):
+                    rd_copy["stable_turns"] = [
+                        _strip_wire_scaffolding_item(t) for t in rd_copy["stable_turns"]
+                    ]
+                if isinstance(rd_copy.get("volatile_last_turn"), dict):
+                    rd_copy["volatile_last_turn"] = _strip_wire_scaffolding_item(
+                        rd_copy["volatile_last_turn"]
+                    )
+                mats["recent_dialogue"] = rd_copy
+            snap_copy["materials"] = mats
+        result["inner_life_snapshot"] = snap_copy
+    return result
 
 
 def compact_inbound_media_rows(material: dict[str, object]) -> dict[str, object]:

@@ -9,12 +9,13 @@ delivery confirmation or reach a World ledger.
 from __future__ import annotations
 
 import base64
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from datetime import datetime
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import stat
 from typing import Protocol
 
@@ -182,6 +183,7 @@ class QQC2CPlatformTransport:
         delivery: QQC2CDelivery,
         recipients_by_target: Mapping[str, str],
         now: Callable[[], datetime],
+        owned_recent_message_ids: Callable[[], Collection[str]] | None = None,
     ) -> None:
         if not recipients_by_target or any(not key or not value for key, value in recipients_by_target.items()):
             raise ValueError("QQ C2C transport requires non-empty owned target mappings")
@@ -189,6 +191,29 @@ class QQC2CPlatformTransport:
         self._recipients_by_target = dict(recipients_by_target)
         self._now = now
         self._receipts: dict[str, PlatformDispatchReceipt] = {}
+        self._recent_own_message_ids: dict[str, datetime] = {}
+        self._owned_recent_message_ids_provider = owned_recent_message_ids
+
+    def bind_owned_recent_message_ids(
+        self, provider: Callable[[], Collection[str]]
+    ) -> None:
+        self._owned_recent_message_ids_provider = provider
+
+    def _is_owned_recent_message_id(self, message_id: str) -> bool:
+        now = self._now()
+        stale_ids = [
+            mid
+            for mid, sent_at in self._recent_own_message_ids.items()
+            if (now - sent_at).total_seconds() > 300.0
+        ]
+        for mid in stale_ids:
+            self._recent_own_message_ids.pop(mid, None)
+        sent_at = self._recent_own_message_ids.get(message_id)
+        if sent_at is not None and 0.0 <= (now - sent_at).total_seconds() <= 125.0:
+            return True
+        if self._owned_recent_message_ids_provider is not None:
+            return message_id in self._owned_recent_message_ids_provider()
+        return False
 
     async def send(self, request: PlatformDispatchRequest) -> PlatformDispatchReceipt:
         recipient_id = self._recipients_by_target.get(request.target)
@@ -235,6 +260,39 @@ class QQC2CPlatformTransport:
             request.kind in {"reply", "followup", "proactive_message"}
             and request.content_type == "text/plain"
         ):
+            if request.body.strip() == "[CQ:poke]":
+                send_poke_fn = getattr(self._delivery, "send_poke", None)
+                if not callable(send_poke_fn):
+                    raise TerminalPreDispatchFailure(
+                        provider=self.provider,
+                        error_class="local_preflight_unsupported_modality",
+                        message="QQ C2C delivery does not support send_poke",
+                    )
+                return await self._call_provider(send_poke_fn(recipient_id))
+            recall_match = re.match(
+                r"^\[CQ:recall,id=([A-Za-z0-9_-]{1,64})\]\Z",
+                request.body.strip(),
+            )
+            if recall_match is not None:
+                msg_id = recall_match.group(1)
+                if not self._is_owned_recent_message_id(msg_id):
+                    raise TerminalPreDispatchFailure(
+                        provider=self.provider,
+                        error_class="local_preflight_authorization_rejected",
+                        message="QQ C2C recall target is not an owned message within the 2-minute window",
+                    )
+                delete_fn = getattr(self._delivery, "delete_message", None)
+                if not callable(delete_fn):
+                    raise TerminalPreDispatchFailure(
+                        provider=self.provider,
+                        error_class="local_preflight_unsupported_modality",
+                        message="QQ C2C delivery does not support delete_message",
+                    )
+                result = await self._call_provider(
+                    delete_fn(recipient_id, message_id=msg_id)
+                )
+                self._recent_own_message_ids.pop(msg_id, None)
+                return result
             return await self._call_provider(
                 self._delivery.send_text(recipient_id, request.body)
             )
@@ -467,6 +525,11 @@ class QQC2CPlatformTransport:
                 "raw_payload_hash": raw_payload_hash,
             }
         )
+        received_at = self._now()
+        if not rejected and isinstance(platform_ref, str):
+            sent_msg_id = _platform_message_id(platform_ref.removesuffix(":verified"))
+            if sent_msg_id is not None:
+                self._recent_own_message_ids[sent_msg_id] = received_at
         return PlatformDispatchReceipt(
             provider_receipt_id=f"receipt:qq-c2c:{identity}",
             provider_ref=(
@@ -476,7 +539,7 @@ class QQC2CPlatformTransport:
             ),
             status="failed" if rejected else "provider_accepted",
             error_class="provider_rejected" if rejected else None,
-            received_at=self._now(),
+            received_at=received_at,
             raw_payload_hash=raw_payload_hash,
             idempotency_key=request.idempotency_key,
             request_fingerprint=request.fingerprint,

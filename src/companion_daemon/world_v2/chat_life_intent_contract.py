@@ -6,12 +6,37 @@ no authority over a place, other people, generated events, or activity results.
 
 from __future__ import annotations
 
+from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 from datetime import datetime
 
 from pydantic import Field, model_validator
 
+from ..safe_yaml import load_yaml_text
 from .schema_core import FrozenModel
+
+_DEFAULT_WORLD_SEED_PATH = Path(__file__).resolve().parents[3] / "configs" / "world_seed.yaml"
+
+
+@lru_cache(maxsize=1)
+def known_seed_location_refs() -> frozenset[str]:
+    """Return the reviewed world-seed location_ref allowlist for chat life intents."""
+
+    if not _DEFAULT_WORLD_SEED_PATH.exists():
+        return frozenset()
+    loaded = load_yaml_text(_DEFAULT_WORLD_SEED_PATH.read_text(encoding="utf-8"))
+    catalog = loaded.get("life_author_catalog") if isinstance(loaded, dict) else None
+    locations = catalog.get("locations") if isinstance(catalog, dict) else None
+    if not isinstance(locations, list):
+        return frozenset()
+    return frozenset(
+        str(item["location_ref"])
+        for item in locations
+        if isinstance(item, dict)
+        and isinstance(item.get("location_ref"), str)
+        and item["location_ref"]
+    )
 
 
 class LifeIntentDraft(FrozenModel):
@@ -20,11 +45,22 @@ class LifeIntentDraft(FrozenModel):
     start_after_seconds: int = Field(ge=0, le=86400)
     duration_seconds: int = Field(ge=60, le=21600)
     importance_bp: int = Field(ge=0, le=10000)
+    location_ref: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=256,
+        pattern=r"^[a-z0-9][a-z0-9:._-]{0,255}$",
+        exclude_if=lambda value: value is None,
+    )
 
     @model_validator(mode="after")
     def intention_is_not_empty(self) -> "LifeIntentDraft":
         if not self.intention.strip() or self.intention != self.intention.strip():
             raise ValueError("life_intent intention must be nonempty and trimmed")
+        if self.location_ref is not None:
+            known = known_seed_location_refs()
+            if self.location_ref not in known:
+                raise ValueError("life_intent location_ref must be a known seed location")
         return self
 
 

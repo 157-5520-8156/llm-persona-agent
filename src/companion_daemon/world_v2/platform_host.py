@@ -259,6 +259,26 @@ class WorldV2PlatformHost:
             current_trigger_ref
         )
 
+    def interrupt_inflight_expression_generation(
+        self,
+        *,
+        reason_ref: str | None = None,
+        exclude_trigger_ref: str | None = None,
+    ) -> int:
+        """Interrupt active pre-commit expression generation for newer ingress."""
+
+        interrupt = getattr(
+            self._application, "interrupt_inflight_expression_generation", None
+        )
+        if not callable(interrupt):
+            return 0
+        return int(
+            interrupt(
+                reason_ref=reason_ref,
+                exclude_trigger_ref=exclude_trigger_ref,
+            )
+        )
+
     async def delivered_text_character_count(self, action_id: str) -> int | None:
         """Return text length only after the adapter observed delivery."""
 

@@ -504,3 +504,105 @@ def test_durable_reliability_counts_delivered_replies_and_failsafe_audits(
     assert snapshot["failsafe_model_results_24h"] == 2
     assert snapshot["failsafe_rate_24h"] == 1.0
     assert snapshot["source"] == "ledger"
+
+
+def test_durable_reliability_snapshot_uses_world_id_index_across_multi_world_heads(
+    tmp_path,
+) -> None:
+    path = tmp_path / "multi_world_reliability.sqlite"
+    connection = sqlite3.connect(str(path))
+    connection.execute(
+        """
+        CREATE TABLE world_v2_heads (
+            world_id TEXT PRIMARY KEY,
+            ledger_sequence INTEGER NOT NULL
+        )
+        """
+    )
+    connection.execute(
+        """
+        CREATE TABLE world_v2_events (
+            world_id TEXT NOT NULL,
+            ledger_sequence INTEGER NOT NULL,
+            event_json TEXT NOT NULL,
+            PRIMARY KEY (world_id, ledger_sequence)
+        )
+        """
+    )
+    now = datetime(2026, 9, 25, 12, 0, tzinfo=UTC)
+    recent_iso = (now - timedelta(hours=1)).isoformat().replace("+00:00", "Z")
+    connection.executemany(
+        "INSERT INTO world_v2_heads(world_id, ledger_sequence) VALUES (?, ?)",
+        [
+            ("world:active-a", 3),
+            ("world:active-b", 1),
+            ("world:empty", 0),
+        ],
+    )
+    events = [
+        (
+            "world:active-a",
+            1,
+            {
+                "event_type": "ModelResultRecorded",
+                "logical_time": recent_iso,
+                "payload_json": json.dumps(
+                    {
+                        "audit_json": json.dumps(
+                            {
+                                "attempt_id": "attempt:a1",
+                                "model_id": "local-expression-failsafe",
+                            }
+                        )
+                    }
+                ),
+            },
+        ),
+        (
+            "world:active-a",
+            2,
+            {
+                "event_type": "ActionAuthorized",
+                "logical_time": recent_iso,
+                "payload_json": json.dumps(
+                    {
+                        "action": {"action_id": "action:a1", "kind": "reply"},
+                    }
+                ),
+            },
+        ),
+        (
+            "world:active-a",
+            3,
+            {
+                "event_type": "ActionDelivered",
+                "logical_time": recent_iso,
+                "payload_json": json.dumps({"action_id": "action:a1"}),
+            },
+        ),
+        (
+            "world:active-b",
+            1,
+            {
+                "event_type": "ActionDelivered",
+                "logical_time": recent_iso,
+                "payload_json": json.dumps({"action_id": "action:b1"}),
+            },
+        ),
+    ]
+    for world_id, seq, event in events:
+        connection.execute(
+            "INSERT INTO world_v2_events(world_id, ledger_sequence, event_json) VALUES (?, ?, ?)",
+            (world_id, seq, json.dumps(event)),
+        )
+    connection.commit()
+    connection.close()
+
+    snapshot = durable_reliability_snapshot(
+        str(path), hours=24, now=now, max_events=3
+    )
+    assert snapshot["events_scanned"] == 3
+    assert snapshot["visible_delivered_24h"] == 1
+    assert snapshot["failsafe_model_results_24h"] == 1
+    assert snapshot["failsafe_rate_24h"] == 1.0
+    assert snapshot["source"] == "ledger"

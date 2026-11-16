@@ -222,6 +222,99 @@ def test_schema_applies_npc_floor_without_restricting_unrelated_world_events():
     assert validator.is_valid(node)
 
 
+def test_planning_execution_may_omit_text_while_other_kinds_require_it():
+    from companion_daemon.world_v2.world_outlook import OutlookExecution
+
+    schema = outlook_author_schema()
+    validator = Draft202012Validator({"$defs": schema["$defs"], "$ref": "#/$defs/OutlookExecution"})
+    planning_payload = {
+        "kind": "planning",
+        "privacy_class": "public",
+        "duration_minutes": 1,
+        "planning": {
+            "contract": "world-planning.1",
+            "planning_key": "autumn-courses",
+            "title": "秋季学期课程",
+            "summary": "学校安排的课程，不代表角色出席。",
+            "starts_on": "2026-10-09",
+            "ends_on": "2026-11-09",
+            "timezone_name": "Asia/Shanghai",
+            "slots": [
+                {
+                    "slot_id": "literature",
+                    "title": "文学课",
+                    "detail": "学校安排的文学课。",
+                    "weekdays": [0, 2],
+                    "start_minute": 840,
+                    "duration_minutes": 90,
+                }
+            ],
+            "exceptions": [],
+            "supersedes_occurrence_ref": None,
+        },
+    }
+    assert validator.is_valid(planning_payload)
+    parsed = OutlookExecution.model_validate_json(json.dumps(planning_payload))
+    assert parsed.text == parsed.planning.public_text().strip()[:2400]
+
+    env_without_text = {"kind": "environment", "privacy_class": "public", "duration_minutes": 1}
+    assert not validator.is_valid(env_without_text)
+    with pytest.raises(ValueError, match="text"):
+        OutlookExecution.model_validate_json(json.dumps(env_without_text))
+
+
+@pytest.mark.asyncio
+async def test_native10_auto_aligns_npc_privacy_floor_from_list_of_dicts(tmp_path):
+    from datetime import timedelta
+    from test_world_outlook_continuity import npc_setup, npc_manifest, retime
+
+    ledger, wake, _, runtime, _, _ = npc_setup(tmp_path, lambda d: None)
+
+    class NativeAuthor:
+        model = "fixture:native10-npc-floor"
+        single_tool_response_carrier = "json_object"
+
+        async def complete_json(self, messages, **kwargs):
+            packet = decode_outlook_request(messages[1]["content"])
+            draft = retime(draft_value(wake), ledger.project(), wake)
+            for thread in draft["threads"]:
+                thread["developments"] = ["外部合作获得持续支持。", "条件变化导致安排调整。"]
+            draft["long_term"] = [{
+                "stage_id": "year",
+                "starts_on": wake.logical_time.date().isoformat(),
+                "ends_on": (wake.logical_time + timedelta(days=365)).date().isoformat(),
+                "situation": "多条尚可改变的生活线并存。",
+                "thread_refs": [t["thread_id"] for t in draft["threads"]],
+                "conditions": [],
+            }]
+            draft["horizon_end"] = (wake.logical_time + timedelta(days=30)).isoformat()
+            for i, node in enumerate(draft["opportunities"]):
+                node["opportunity_id"] = packet["new_opportunity_ids"][i]
+            draft["opportunities"][0].update(
+                lane="npc",
+                npc_ref="npc:lin",
+                execution={
+                    "kind": "npc_statement",
+                    "text": "林说下周去整理旧书。",
+                    "duration_minutes": 1,
+                    "privacy_class": "public",
+                },
+            )
+            return json.dumps({"decision": "revise", "draft": draft}, ensure_ascii=False)
+
+    runtime.author, runtime._rolling_planning = NativeAuthor(), True
+    try:
+        npc = next(n for n in ledger.project().npcs if n.npc_id == "lin")
+        assert npc.privacy_class != "public"
+        result = await runtime.refresh(
+            projection=ledger.project(), context={}, manifest=npc_manifest(ledger, wake),
+        )
+        assert result["status"] == "ready", runtime.health()
+        assert runtime.store.head()[1].opportunities[0].execution.privacy_class == npc.privacy_class
+    finally:
+        runtime.close()
+
+
 @pytest.mark.asyncio
 async def test_old_pinned_outlook_request_cannot_gain_prepared_details(tmp_path, monkeypatch):
     import companion_daemon.world_v2.world_outlook_runtime as module

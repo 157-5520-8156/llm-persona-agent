@@ -277,6 +277,7 @@ def compile_paid_private_impression_draft(
     offered_source_refs: tuple[str, ...],
     keep_impression: bool | None = None,
     predecessor_refs: tuple[str, ...] = (),
+    confidence_bp: int = 5_000,
 ) -> PrivateImpressionDraft | None:
     if keep_impression is not True:
         return None
@@ -285,12 +286,13 @@ def compile_paid_private_impression_draft(
     if not summary or not sources:
         return None
     predecessors = tuple(dict.fromkeys(item for item in predecessor_refs if item))
+    bounded_confidence = max(1, min(10_000, int(confidence_bp)))
     return PrivateImpressionDraft(
         decision="supersede" if predecessors else "retain",
         predecessor_refs=predecessors,
         source_refs=sources[:8],
         reflection_summary=summary,
-        confidence_bp=5_000,
+        confidence_bp=bounded_confidence,
         expiry_condition="until_counter_evidence",
     )
 
@@ -1173,7 +1175,7 @@ def private_impression_opportunity(projection) -> tuple[str, str] | None:
                 source_ref,
             )
     event_revisions = {
-        ref.event_id: ref.world_revision
+        ref.event_id: (getattr(ref, "world_revision", 0) or 0)
         for ref in projection.committed_world_event_refs
     }
     newest_by_subject: dict[str, str] = {}
@@ -1528,6 +1530,7 @@ class PrivateImpressionTriggerRuntime:
         self._paid_retry_after: dict[str, datetime] = {}
         self._paid_model_audit_count = 0
         self._paid_failure_index: dict[str, list[tuple[str, str]]] = {}
+        self._paid_accepted_source_cache: dict[str, str] = {}
 
     async def recover_paid_once(self) -> PrivateImpressionRunResult:
         """Finish one persisted paid choice before any independent model gate.
@@ -1629,6 +1632,12 @@ class PrivateImpressionTriggerRuntime:
                     trigger_id=source_ref, status="processed", work_status="technical_failure",
                 )
             except Exception:
+                _LOG.warning(
+                    "paid retention recovery storage failed source=%s model_result=%s",
+                    source_ref,
+                    model_ref,
+                    exc_info=True,
+                )
                 # Backoff uses host time because paid storage recovery must not
                 # require advancing the pinned World's clock to become due.
                 self._paid_retry_after[model_ref] = now + timedelta(
@@ -1683,25 +1692,23 @@ class PrivateImpressionTriggerRuntime:
             )
             raise ValueError(failure_code)
         appraisal, accepted, inbound = bound
-        capsule = compile_private_impression_reflection_capsule(
-            projection=projection,
-            appraisal=appraisal,
-            identity_frame=self._identity_frame,
-            world_id=self._ledger.world_id,
-            content_reader=self._content_reader,
-            life_content_store=self._life_content_store,
-            companion_actor_ref=self._companion_actor_ref,
-        )
         # A paid turn authored this appraisal. Other old readings in the
         # reflection capsule are context, not sources selected by this turn.
         offered = tuple(
             f"appraisal:{appraisal.appraisal_id}:{item.hypothesis_id}"
             for item in appraisal.hypotheses
         )
+        raw_appraisal_conf = getattr(
+            appraisal,
+            "confidence_bp",
+            getattr(appraisal, "confidence", 6_500),
+        )
+        effective_confidence_bp = max(int(raw_appraisal_conf), 6_500)
         draft = compile_paid_private_impression_draft(
             reflection_summary=reflection_summary,
             offered_source_refs=offered,
             keep_impression=True,
+            confidence_bp=effective_confidence_bp,
         )
         if draft is None:
             failure_code = "private_impression_paid_retention_authored_residue_missing"
@@ -1716,11 +1723,34 @@ class PrivateImpressionTriggerRuntime:
             draft=draft,
             attempt_id=attempt_id,
         )
-        if any(item.model_result_ref == derived_ref for item in projection.model_result_audits):
+        entries_by_ref = {derived_ref: (draft, lineage, interior_lineage)}
+        candidate_derived_refs: tuple[str, ...] = (derived_ref,)
+        if effective_confidence_bp != 5_000:
+            legacy_draft = compile_paid_private_impression_draft(
+                reflection_summary=reflection_summary,
+                offered_source_refs=offered,
+                keep_impression=True,
+                confidence_bp=5_000,
+            )
+            if legacy_draft is not None:
+                legacy_lineage, legacy_interior_lineage, legacy_ref = _paid_inbound_impression_lineage(
+                    inbound_model_result_ref=model_result_ref,
+                    appraisal_id=appraisal.appraisal_id,
+                    inbound_audit=inbound,
+                    draft=legacy_draft,
+                    attempt_id=attempt_id,
+                )
+                entries_by_ref[legacy_ref] = (legacy_draft, legacy_lineage, legacy_interior_lineage)
+                candidate_derived_refs = (derived_ref, legacy_ref)
+        audit_refs = {item.model_result_ref for item in projection.model_result_audits}
+        matched_audit_refs = tuple(
+            matched_ref for matched_ref in candidate_derived_refs if matched_ref in audit_refs
+        )
+        if matched_audit_refs:
             # Accepted proposals leave the pending projection. Read immutable
             # acceptance history only on recovery, including later-released
             # impressions, rather than authoring the same decision again.
-            accepted_ref = await self._accepted_paid_impression(projection, derived_ref)
+            accepted_ref = await self._accepted_paid_impression(projection, matched_audit_refs)
             if accepted_ref is not None:
                 self._paid_finished.add(model_result_ref)
                 return accepted_ref
@@ -1730,10 +1760,19 @@ class PrivateImpressionTriggerRuntime:
                 source_event=source_event, attempt_id=attempt_id, failure_code=failure_code,
             )
             raise ValueError(failure_code)
+        capsule = compile_private_impression_reflection_capsule(
+            projection=projection,
+            appraisal=appraisal,
+            identity_frame=self._identity_frame,
+            world_id=self._ledger.world_id,
+            content_reader=self._content_reader,
+            life_content_store=self._life_content_store,
+            companion_actor_ref=self._companion_actor_ref,
+        )
         try:
             pending = tuple(
                 item for item in projection.private_impression_proposals
-                if item.source_model_result == derived_ref
+                if item.source_model_result in candidate_derived_refs
             )
             if len(pending) > 1:
                 raise ValueError("paid retention has ambiguous pending proposal authority")
@@ -1744,9 +1783,23 @@ class PrivateImpressionTriggerRuntime:
                 )
                 self._paid_finished.add(model_result_ref)
                 return accepted_ref
-            existing_audit = next((item for item in projection.model_result_audits
-                                   if item.model_result_ref == derived_ref), None)
+            target_ref = derived_ref
+            target_draft, target_lineage, target_interior_lineage = (
+                draft,
+                lineage,
+                interior_lineage,
+            )
+            existing_audit = next(
+                (
+                    item
+                    for item in projection.model_result_audits
+                    if item.model_result_ref in candidate_derived_refs
+                ),
+                None,
+            )
             if existing_audit is not None:
+                target_ref = existing_audit.model_result_ref
+                target_draft, target_lineage, target_interior_lineage = entries_by_ref[target_ref]
                 # The reflection audit and semantic proposal were one atomic
                 # deliberation-only commit. Rebuild its *original* capsule;
                 # extra technical audits must not silently replace that pin.
@@ -1772,14 +1825,14 @@ class PrivateImpressionTriggerRuntime:
                     raise _PaidRetentionPrefixChanged("paid retention recorded reflection prefix changed")
             accepted_ref = await self._accept(
                 appraisal=appraisal,
-                draft=draft,
+                draft=target_draft,
                 capsule=capsule,
-                model_result_ref=derived_ref,
+                model_result_ref=target_ref,
                 source_event=accepted[0],
                 before=projection,
                 attempt_id=attempt_id,
-                author_lineage=lineage,
-                character_interior_lineage=interior_lineage,
+                author_lineage=target_lineage,
+                character_interior_lineage=target_interior_lineage,
                 preserve_reflection_audit_cursor=True,
             )
             self._paid_finished.add(model_result_ref)
@@ -1789,7 +1842,7 @@ class PrivateImpressionTriggerRuntime:
             # lost, or a concurrent recovery may already be the CAS winner.
             # Resolve that uncertainty from immutable effect authority first.
             current = await _project(self._ledger)
-            accepted_ref = await self._accepted_paid_impression(current, derived_ref)
+            accepted_ref = await self._accepted_paid_impression(current, candidate_derived_refs)
             if accepted_ref is not None:
                 self._paid_finished.add(model_result_ref)
                 return accepted_ref
@@ -1799,12 +1852,30 @@ class PrivateImpressionTriggerRuntime:
             )
             raise
 
-    async def _accepted_paid_impression(self, projection, derived_ref: str) -> str | None:
+    async def _accepted_paid_impression(
+        self,
+        projection,
+        derived_ref: str | tuple[str, ...],
+    ) -> str | None:
+        targets = frozenset((derived_ref,) if isinstance(derived_ref, str) else derived_ref)
+        if not targets:
+            return None
+        cache = getattr(self, "_paid_accepted_source_cache", None)
         for ref in reversed(projection.committed_world_event_refs):
             if ref.event_type != "PrivateImpressionAccepted":
                 continue
-            prior = await _lookup(self._ledger, ref.event_id)
-            if prior is not None and prior[0].payload().get("source_model_result") == derived_ref:
+            source_mr = cache.get(ref.event_id) if isinstance(cache, dict) else None
+            if source_mr is None:
+                prior = await _lookup(self._ledger, ref.event_id)
+                if prior is None:
+                    continue
+                raw_source = prior[0].payload().get("source_model_result")
+                if not isinstance(raw_source, str) or not raw_source:
+                    continue
+                source_mr = raw_source
+                if isinstance(cache, dict):
+                    cache[ref.event_id] = source_mr
+            if source_mr in targets:
                 return ref.event_id
         return None
 
@@ -1835,16 +1906,20 @@ class PrivateImpressionTriggerRuntime:
             return None
         change_ids = {item.change_id for item in proposal.proposed_changes
                       if item.kind == "appraisal_transition"}
-        source_evidence_ref = (
-            source_event.payload().get("observation_id")
-            if source_event.event_type == "ObservationRecorded" else source_event.event_id
-        )
+        if source_event.event_type == "ObservationRecorded":
+            acceptable_evidence_refs = {
+                item
+                for item in (source_event.event_id, source_event.payload().get("observation_id"))
+                if isinstance(item, str) and item
+            }
+        else:
+            acceptable_evidence_refs = {source_event.event_id}
         candidates = []
         for appraisal in projection.appraisals:
             origin = appraisal.origin
             if (origin is None
                     or origin.change_id not in change_ids
-                    or source_evidence_ref not in {ref.ref_id for ref in appraisal.evidence_refs}):
+                    or not (acceptable_evidence_refs & {ref.ref_id for ref in appraisal.evidence_refs})):
                 continue
             accepted = await _lookup(self._ledger, origin.accepted_event_ref)
             if accepted is None or accepted[0].event_type != "AppraisalAccepted":

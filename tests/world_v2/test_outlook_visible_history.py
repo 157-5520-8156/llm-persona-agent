@@ -275,3 +275,71 @@ async def test_legacy_captured_request_does_not_gain_current_context_permissions
         assert reopened.store.head() is None
     finally:
         reopened.close()
+
+
+@pytest.mark.asyncio
+async def test_native10_auto_aligns_history_offer_privacy_from_items(visible_history, tmp_path):
+    from datetime import timedelta
+    from companion_daemon.world_v2.context_capsule import canonical_value_hash
+    from companion_daemon.world_v2.world_life_context import WorldLifeContextItem
+
+    ledger, wake, context, anchor = visible_history
+    state = ledger.project()
+    state = state.model_copy(
+        update={
+            "life_content_descriptors": tuple(
+                d.model_copy(update={"privacy_class": "personal"})
+                for d in state.life_content_descriptors
+            )
+        }
+    )
+    context = deepcopy(context)
+    for item in context["slices"]["world_life"]["items"]:
+        if item["item_ref"] == anchor.source_ref:
+            item["privacy_class"] = item["value"]["privacy_class"] = "personal"
+            item["value"]["content"]["privacy_class"] = "personal"
+            item["value_hash"] = canonical_value_hash(
+                WorldLifeContextItem.model_validate_json(json.dumps(item["value"]))
+            )
+
+    class NativeAuthor:
+        model = "fixture:native10-history-offer"
+        single_tool_response_carrier = "json_object"
+
+        async def complete_json(self, messages, **kwargs):
+            packet = decode_outlook_request(messages[1]["content"])
+            draft = retime(draft_value(wake), state, wake)
+            for thread in draft["threads"]:
+                thread["developments"] = ["外部合作获得持续支持。", "条件变化导致安排调整。"]
+            draft["threads"][0]["history_anchors"] = [anchor.model_dump(mode="json")]
+            draft["long_term"] = [{
+                "stage_id": "year",
+                "starts_on": wake.logical_time.date().isoformat(),
+                "ends_on": (wake.logical_time + timedelta(days=365)).date().isoformat(),
+                "situation": "多条尚可改变的生活线并存。",
+                "thread_refs": [t["thread_id"] for t in draft["threads"]],
+                "conditions": [],
+            }]
+            draft["horizon_end"] = (wake.logical_time + timedelta(days=30)).isoformat()
+            for i, node in enumerate(draft["opportunities"]):
+                node["opportunity_id"] = packet["new_opportunity_ids"][i]
+            draft["opportunities"][0]["execution"]["privacy_class"] = "shareable"
+            return json.dumps({"decision": "revise", "draft": draft}, ensure_ascii=False)
+
+    runtime = WorldOutlookRuntime(
+        ledger=ledger,
+        actor_ref=OWNER,
+        author=NativeAuthor(),
+        rolling_planning=True,
+        store=SQLiteWorldOutlookStore(path=tmp_path / "outlook-align.sqlite", world_id=WORLD_ID, actor_ref=OWNER),
+    )
+    try:
+        result = await runtime.refresh(
+            projection=state,
+            context=context,
+            manifest=_manifest(wake, pinned_cursor=_projection_cursor(ledger)),
+        )
+        assert result["status"] == "ready", runtime.health()
+        assert runtime.store.head()[1].opportunities[0].execution.privacy_class == "personal"
+    finally:
+        runtime.close()

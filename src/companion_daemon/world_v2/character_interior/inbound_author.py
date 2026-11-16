@@ -1414,6 +1414,7 @@ class _CombinedInteriorStreamProvider:
             getattr(provider, "supports_strict_tool_choice", False)
         )
         self.single_tool_selection_mode = getattr(provider, "single_tool_selection_mode", "forced")
+        self.single_tool_response_carrier = getattr(provider, "single_tool_response_carrier", "native")
         self._request = request
         self._provider = provider
         self._stream_adapter = stream_adapter
@@ -2359,7 +2360,7 @@ class _InboundCharacterAuthor:
         contextual_failsafe_enabled: bool = False,
         flash_model_id: str | None = None,
         thinking_model_id: str | None = None,
-        temperature: float = 1.3,
+        temperature: float | None = None,
         expression_capabilities: ExpressionDraftCapabilities = TEXT_ONLY_EXPRESSION_CAPABILITIES,
         identity_frame: CompanionIdentityFrame | None = None,
         require_explicit_authored_decision_fields: bool = False,
@@ -2373,6 +2374,9 @@ class _InboundCharacterAuthor:
         ordinary_text_review_mode: str = "blocking",
         text_shadow_observer=None,
         inbound_context_window: bool = False,
+        style_memory_store: object | None = None,
+        reply_splitter_enabled: bool = False,
+        decoupled_replyer_enabled: bool = False,
         **_unused: object,
     ) -> None:
         del _unused
@@ -2382,6 +2386,9 @@ class _InboundCharacterAuthor:
         if type(inbound_context_window) is not bool:
             raise TypeError("inbound_context_window must be a boolean")
         self._inbound_context_window = inbound_context_window
+        self._style_memory_store = style_memory_store
+        self._reply_splitter_enabled = bool(reply_splitter_enabled)
+        self._decoupled_replyer_enabled = bool(decoupled_replyer_enabled)
         if ordinary_text_review_mode not in {"blocking", "sampled"}:
             raise ValueError("unknown ordinary text review mode")
         if ordinary_text_review_mode == "sampled" and (not whole_candidate_mode or visible_source_review_version != "25"):
@@ -2457,6 +2464,14 @@ class _InboundCharacterAuthor:
             model_id=self._flash_id,
             model_version=str(getattr(flash_model, "model_version", self._flash_id)),
         )
+        if temperature is None:
+            temperature = (
+                0.7
+                if atomic_tool_envelope_version in {"1", "2", "3"}
+                and visible_source_review_version == "1"
+                and not inbound_context_window
+                else 1.3
+            )
         self._temperature = temperature
         self._capabilities = expression_capabilities
         self._require_explicit_authored_decision_fields = require_explicit_authored_decision_fields
@@ -2613,6 +2628,79 @@ class _InboundCharacterAuthor:
         # remains private for the parser/source-closure contract corpus only.
         self._appraisal_materializer = _PairedAppraisalMaterializer(self)
         self._expression_materializer = _PairedExpressionMaterializer(self)
+
+    def bind_style_memory_store(self, store: object | None) -> None:
+        """Bind an optional incremental style-habit & jargon sidecar store."""
+
+        self._style_memory_store = store
+
+    async def _bounded_inbound_context(self, packet: dict[str, object]) -> dict[str, object]:
+        from .inbound_context_window import bounded_inbound_context, unpack_shared_strings
+
+        store = getattr(self, "_style_memory_store", None)
+        if store is None:
+            return bounded_inbound_context(packet)
+
+        def _sync_and_retrieve() -> tuple[tuple[dict[str, str], ...], tuple[dict[str, object], ...]]:
+            snapshot = packet.get("inner_life_snapshot")
+            materials = snapshot.get("materials") if isinstance(snapshot, dict) else None
+            if isinstance(materials, dict) and materials.get("contract") == "shared-string-view.1":
+                materials = unpack_shared_strings(materials)
+            if not isinstance(materials, dict):
+                return (), ()
+            dialogue = materials.get("recent_dialogue")
+            rows = (
+                dialogue
+                if isinstance(dialogue, list)
+                else dialogue.get("stable_turns", [])
+                if isinstance(dialogue, dict) and isinstance(dialogue.get("stable_turns"), list)
+                else ()
+            )
+            query_parts: list[str] = []
+            visible_companion_texts: list[str] = []
+            for row in rows:
+                if not isinstance(row, dict) or not isinstance(row.get("text"), str):
+                    continue
+                if (
+                    row.get("speaker") == "counterpart"
+                    and "current_turn" in (row.get("continuity_reasons") or ())
+                ):
+                    query_parts.append(row["text"].strip())
+                elif row.get("speaker") == "companion":
+                    visible_companion_texts.append(row["text"].strip())
+            if not query_parts:
+                for row in reversed(rows):
+                    if (
+                        isinstance(row, dict)
+                        and row.get("speaker") == "counterpart"
+                        and isinstance(row.get("text"), str)
+                    ):
+                        query_parts.append(row["text"].strip())
+                        break
+            sync_fn = getattr(store, "sync_from_dialogue", None)
+            if callable(sync_fn):
+                sync_fn(dialogue)
+            retrieve_fn = getattr(store, "retrieve_anchors", None)
+            if not callable(retrieve_fn):
+                return (), ()
+            anchors = retrieve_fn(
+                query_text=" ".join(query_parts),
+                exclude_habits=tuple(visible_companion_texts),
+            )
+            return (
+                tuple(getattr(anchors, "spoken_style_anchors", ()) or ()),
+                tuple(getattr(anchors, "recent_jargon", ()) or ()),
+            )
+
+        try:
+            anchors_habits, anchors_jargon = await asyncio.to_thread(_sync_and_retrieve)
+        except Exception:
+            anchors_habits, anchors_jargon = (), ()
+        return bounded_inbound_context(
+            packet,
+            spoken_style_anchors=anchors_habits or None,
+            recent_jargon=anchors_jargon or None,
+        )
 
     @property
     def _stable_identity_source_refs(self) -> frozenset[str]:
@@ -3022,6 +3110,24 @@ class _InboundCharacterAuthor:
                 "yield"
                 if tail_expression.get("timing_choice") in {"silent", "later"}
                 else "continue"
+            )
+        if self._reply_splitter_enabled:
+            from .reply_post_process import post_process_expression_draft
+
+            max_tail_bubbles = min(
+                4,
+                max(
+                    1,
+                    int(
+                        self._capabilities.max_later_beats
+                        if tail_expression.get("timing_choice") == "later"
+                        else self._capabilities.max_beats
+                    ),
+                ),
+            )
+            tail_expression = post_process_expression_draft(
+                tail_expression,
+                max_bubbles=max_tail_bubbles,
             )
         expression_raw = json.dumps(
             tail_expression,
@@ -3466,6 +3572,11 @@ class _InboundCharacterAuthor:
                 and transport_provider is None
             ),
             preserve_legacy_authoring=preserve_legacy_authoring,
+            preserve_legacy_shared_history=(
+                self._atomic_tool_envelope_version in {"1", "2", "3"}
+                and not self._inbound_context_window
+                and self._visible_source_review_version == "1"
+            ),
             source_authority_context_json=request.model_content_json,
         )
         expression_user_material = json.loads(expression_messages[1]["content"])
@@ -3535,7 +3646,7 @@ class _InboundCharacterAuthor:
                     present_dialogue_observation_timing,
                 )
 
-                expression_user_material = bounded_inbound_context(expression_user_material)
+                expression_user_material = await self._bounded_inbound_context(expression_user_material)
                 expression_user_material = present_context_evidence(expression_user_material)
                 expression_user_material = present_dialogue_observation_timing(
                     expression_user_material
@@ -3903,7 +4014,7 @@ class _InboundCharacterAuthor:
                 snapshot_view["materials"] = unpack_shared_strings(material_view)
             if self._inbound_context_window:
                 from .inbound_context_window import bounded_inbound_context
-                displayed = bounded_inbound_context(displayed)
+                displayed = await self._bounded_inbound_context(displayed)
             from ..model_context_reading import present_context_evidence
             displayed = present_context_evidence(displayed)
             if self._visible_source_review_version == "25":
@@ -3917,6 +4028,10 @@ class _InboundCharacterAuthor:
                 from .inbound_context_window import present_dialogue_observation_timing
 
                 displayed = present_dialogue_observation_timing(displayed)
+                if self._visible_source_review_version == "25" and self._inbound_context_window:
+                    from .inbound_context_presentation import compact_slim4_inbound_wire
+
+                    displayed = compact_slim4_inbound_wire(displayed)
             displayed, reference_bindings = prepare_reference_view(displayed)
             messages[1] = {"role": "user", "content": json.dumps(displayed, ensure_ascii=False, separators=(",", ":"))}
         elif self._atomic_tool_envelope_version == "slim4" and not preserve_legacy_authoring:
@@ -4409,7 +4524,7 @@ class _InboundCharacterAuthor:
                                     if isinstance(oc, dict)
                                 }
                             ]
-                        if not matched_heads and affect_op == "update":
+                        if not matched_heads and affect_op in {"update", "supersede"}:
                             req_dims = {
                                 c.get("dimension")
                                 for c in raw_comps
@@ -4433,8 +4548,8 @@ class _InboundCharacterAuthor:
                                             if isinstance(oc, dict)
                                         }
                                     ]
-                    if len(matched_heads) == 1:
-                        ep_id = str(matched_heads[0]["episode_id"])
+                    if len(matched_heads) >= 1:
+                        ep_id = str(matched_heads[-1]["episode_id"])
                         normalized["episode_id"] = ep_id
                     elif len(heads) == 1:
                         ep_id = str(heads[0]["episode_id"])
@@ -4528,6 +4643,40 @@ class _InboundCharacterAuthor:
                 "yield"
                 if expression_value.get("timing_choice") in {"silent", "later"}
                 else "continue"
+            )
+        max_reply_bubbles = min(
+            4,
+            max(
+                1,
+                int(
+                    self._capabilities.max_later_beats
+                    if expression_value.get("timing_choice") == "later"
+                    else self._capabilities.max_beats
+                ),
+            ),
+        )
+        if (
+            self._decoupled_replyer_enabled
+            and "role_result_correction" not in expression_request.model_content_json
+        ):
+            stage2_timeout = fit_secondary_call_timeout(8.0)
+            if stage2_timeout is not None:
+                from .reply_post_process import refine_expression_draft_with_decoupled_replyer
+
+                expression_value = await refine_expression_draft_with_decoupled_replyer(
+                    expression_draft=expression_value,
+                    provider=provider,
+                    model_content_json=provider_expression_request.model_content_json,
+                    temperature=self._temperature,
+                    max_bubbles=max_reply_bubbles,
+                    timeout_seconds=stage2_timeout,
+                )
+        if self._reply_splitter_enabled:
+            from .reply_post_process import post_process_expression_draft
+
+            expression_value = post_process_expression_draft(
+                expression_value,
+                max_bubbles=max_reply_bubbles,
             )
         expression_raw = json.dumps(expression_value, ensure_ascii=False, separators=(",", ":"))
         expression_raw, episode_disposition = _split_expression_episode_disposition(

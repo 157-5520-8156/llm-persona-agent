@@ -98,6 +98,7 @@ class _FastReplyModel:
             )
         if "COMBINED OUTPUT ENVELOPE" in system:
             self.character_calls += 1
+        joined = "\n".join(str(message.get("content", "")) for message in messages)
         expression = {
             "private_turn_state": {
                 "inner_state_summary": ("我注意到对方在等回应，现在想直接接住这句话。"),
@@ -111,9 +112,10 @@ class _FastReplyModel:
             "confidence": 8_000,
             "world_claims": [],
         }
+        if '"turn_attention_advisory"' in joined or "includes a bounded turn_attention_advisory" in system:
+            expression["turn_posture"] = "continue"
         if "COMBINED OUTPUT ENVELOPE" not in system:
             return json.dumps(expression, ensure_ascii=False)
-        joined = "\n".join(str(message.get("content", "")) for message in messages)
         appraisal = (
             {
                 "appraise": True,

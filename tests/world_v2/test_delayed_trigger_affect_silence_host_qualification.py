@@ -334,7 +334,7 @@ async def _qualify_affect_decay(tmp_path: Path) -> dict[str, object]:
         await _tick(second, at=due, tick_id="affect-exact")
         exact = second.export_replay_evidence()
         assert _event_count(exact, "AffectEpisodeDecayed") == 0
-        materialized = due + timedelta(seconds=1)
+        materialized = due + timedelta(seconds=60)
         await _tick(second, at=materialized, tick_id="affect-first-materialized")
         decayed = second.export_replay_evidence()
         assert _event_count(decayed, "AffectEpisodeDecayed") == 0

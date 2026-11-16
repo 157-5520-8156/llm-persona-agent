@@ -4,6 +4,59 @@ This packet is attached before request hashing. It never modifies source item
 schemas, expands permissions, or reconstructs an old provider request.
 """
 from collections.abc import Mapping
+import re
+
+_LIVED_MOMENT_CLAUSE_PREFIXES: tuple[str, ...] = (
+    '此刻正在：',
+    '手头正忙：',
+    '此刻身边正发生：',
+    '此前个人打算：',
+    '刚经历：',
+    '近期连续状态轨迹：',
+    '近日亲历的具体经过：',
+    '当下环境：',
+    '眼前环境余光：',
+    '近期活法与心气：',
+    '我们平时的相处默契：',
+    '心里悬着的好奇/未挑明念头：',
+    '接下来自己的安排：',
+    '心里记挂的个人心愿/打算：',
+    '近期身上悬着的处境：',
+    '脑海顺带闪过的旧事：',
+    '心里记挂他的近况：',
+    '心里记挂对方的近况：',
+    '平时对他的了解与喜好印象：',
+    '平时对对方的了解与喜好印象：',
+    '平时自己的审美偏见与看法：',
+    '手边刚刷到的闲事：',
+    '被勾起的你们旧话头/小梗：',
+    '刚刚延续的心绪：',
+    '此刻情绪余波：',
+    '此刻心里的关系拉扯：',
+    '今日近期课表/日程：',
+    '当前状态负荷：',
+    '已连续清醒',
+)
+
+_LIVED_MOMENT_SEMICOLON_SPLIT_RE = re.compile(
+    r'；(?=(?:'
+    + '|'.join(re.escape(prefix) for prefix in _LIVED_MOMENT_CLAUSE_PREFIXES)
+    + r'|今天已经过的：|还挂着|心里还搁着))'
+)
+
+
+def split_lived_moment_clauses(raw: str) -> list[str]:
+    """Split top-level lived_moment clauses without chopping internal '；' sub-items."""
+    clauses: list[str] = []
+    for part in raw.split('。'):
+        part_s = part.strip()
+        if not part_s:
+            continue
+        for sub in _LIVED_MOMENT_SEMICOLON_SPLIT_RE.split(part_s):
+            sub_s = sub.strip()
+            if sub_s:
+                clauses.append(sub_s)
+    return clauses
 
 
 def present_context_evidence(packet: dict[str, object]) -> dict[str, object]:
@@ -59,6 +112,9 @@ def present_context_evidence(packet: dict[str, object]) -> dict[str, object]:
                     'protagonist_npc_relationships',
                     'world_planning',
                     'memory_understandings',
+                    'relevant_facts',
+                    'automatic_prefetch',
+                    'perception',
                     'current_activities',
                     'pending_world_occurrences',
                     'planned_activities',
@@ -71,36 +127,9 @@ def present_context_evidence(packet: dict[str, object]) -> dict[str, object]:
             ]
         if isinstance(materials.get('lived_moment'), str) and sources:
             walking_clauses = [
-                clause.strip()
-                for part in materials['lived_moment'].split('。')
-                for clause in part.split('；')
-                if clause.strip()
-                and clause.strip().startswith(
-                    (
-                        '此刻正在：',
-                        '手头正忙：',
-                        '此刻身边正发生：',
-                        '此前个人打算：',
-                        '刚经历：',
-                        '近期连续状态轨迹：',
-                        '近日亲历的具体经过：',
-                        '当下环境：',
-                        '眼前环境余光：',
-                        '近期活法与心气：',
-                        '接下来自己的安排：',
-                        '心里记挂的个人心愿/打算：',
-                        '近期身上悬着的处境：',
-                        '脑海顺带闪过的旧事：',
-                        '心里记挂他的近况：',
-                        '手边刚刷到的闲事：',
-                        '被勾起的你们旧话头/小梗：',
-                        '此刻情绪余波：',
-                        '此刻心里的关系拉扯：',
-                        '今日近期课表/日程：',
-                        '当前状态负荷：',
-                        '已连续清醒',
-                    )
-                )
+                clause
+                for clause in split_lived_moment_clauses(materials['lived_moment'])
+                if clause.startswith(_LIVED_MOMENT_CLAUSE_PREFIXES)
             ]
             lived_nav: dict[str, object] = {
                 'contract': 'lived-material-links.1',

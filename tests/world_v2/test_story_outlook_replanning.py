@@ -720,3 +720,103 @@ async def test_keep_preflight_uses_the_full_current_offer_not_the_prior_tracking
         assert ledger.rebuild() == ledger.project()
     finally:
         runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_keep_response_with_explicit_null_draft_is_accepted(tmp_path):
+    from test_world_outlook_continuity import npc_setup, npc_manifest, retime
+    from test_life_development_runtime import _seed_clock
+    from companion_daemon.world_v2.world_outlook_request import decode_outlook_request
+
+    ledger, wake, _, runtime, _, _ = npc_setup(tmp_path, lambda d: None)
+
+    class Author:
+        model = 'fixture:keep-null-draft'
+        single_tool_response_carrier = 'json_object'
+        async def complete_json(self, messages, **kwargs):
+            packet = decode_outlook_request(messages[1]['content'])
+            if packet['parent_revision'] is None:
+                value = retime(story_draft(wake), ledger.project(), wake)
+                for i, node in enumerate(value['opportunities']):
+                    node['opportunity_id'] = packet['new_opportunity_ids'][i]
+                return json.dumps({'decision': 'revise', 'draft': value})
+            return json.dumps({
+                'decision': 'keep',
+                'draft': None,
+                'review_at': (ledger.project().logical_time + timedelta(days=1)).isoformat(),
+                'reason': '保留既有发展线与外部安排。',
+            })
+
+    runtime.author, runtime._rolling_planning = Author(), True
+    try:
+        assert (await runtime.refresh(projection=ledger.project(), context={}, manifest=npc_manifest(ledger, wake)))['status'] == 'ready'
+        before = runtime.store.head()[1]
+        _seed_clock(ledger, event_id='clock:keep-null-draft', logical_time_from=ledger.project().logical_time,
+                    logical_time=ledger.project().logical_time + timedelta(days=2))
+        assert (await runtime.refresh(projection=ledger.project(), context={}, manifest=npc_manifest(ledger, wake)))['status'] == 'ready'
+        after = runtime.store.head()[1]
+        assert (after.threads, after.opportunities, after.long_term) == (before.threads, before.opportunities, before.long_term)
+    finally:
+        runtime.close()
+
+
+def test_validate_story_revision_allows_pure_history_anchors_sync_only(tmp_path):
+    from copy import deepcopy
+
+    ledger, wake, _, _, runtime = setup(tmp_path, lambda w: [])
+    try:
+        offered_old = {
+            'source_kind': 'occurrence',
+            'source_ref': 'occurrence:old-offered',
+            'authority_ref': 'event:old-offered',
+            'authority_hash': 'a' * 64,
+            'authority_revision': 1,
+        }
+        offered_new = {
+            'source_kind': 'occurrence',
+            'source_ref': 'occurrence:new-offered',
+            'authority_ref': 'event:new-offered',
+            'authority_hash': 'b' * 64,
+            'authority_revision': 2,
+        }
+        old = story_draft(wake)
+        old['threads'][1]['history_anchors'] = [offered_old]
+        old = WorldOutlookDraft.model_validate_json(json.dumps(old)).model_dump(mode='json')
+
+        value = deepcopy(old)
+        value['threads'][0]['situation'] += ' 外部协作条件升级。'
+        value['opportunities'][0]['conditions'] = [{'source_ref': 'occurrence:change', 'ready_statuses': ['settled']}]
+        value['change_responses'] = [{
+            'source_ref': 'occurrence:change',
+            'decision': 'revise',
+            'thread_refs': value['opportunities'][0]['thread_refs'],
+            'planning_keys': [],
+            'reason': 'Update first thread only.',
+        }]
+        # Re-sync history_anchors on unaffected thread[1] without touching its prose.
+        value['threads'][1]['history_anchors'] = [offered_old, offered_new]
+        packet = {
+            'draft_schema_contract': 'world-outlook-author-schema.9',
+            'response_tool_contract': 'world-outlook-native.10',
+            'logical_time': wake.logical_time.isoformat(),
+            'world_changes': [{'source_ref': 'occurrence:change'}],
+            'rolling_preparation': {'published': []},
+            'history_offer': {'items': [{'anchor': offered_old, 'privacy_class': 'personal'},
+                                        {'anchor': offered_new, 'privacy_class': 'personal'}]},
+            'current_outlook': old,
+        }
+        runtime._validate_story_revision(WorldOutlookDraft.model_validate_json(json.dumps(value)), packet)
+
+        # Dropping a still-offered prior anchor on an unaffected thread must still fail.
+        dropped = deepcopy(value)
+        dropped['threads'][1]['history_anchors'] = [offered_new]
+        with pytest.raises(ValueError, match='without a change response naming it'):
+            runtime._validate_story_revision(WorldOutlookDraft.model_validate_json(json.dumps(dropped)), packet)
+
+        # Mutating non-anchor text on an unaffected thread must still fail.
+        edited = deepcopy(value)
+        edited['threads'][1]['situation'] += ' 偷偷改写。'
+        with pytest.raises(ValueError, match='without a change response naming it'):
+            runtime._validate_story_revision(WorldOutlookDraft.model_validate_json(json.dumps(edited)), packet)
+    finally:
+        runtime.close()

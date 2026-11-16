@@ -1571,6 +1571,18 @@ def _novel_origin_existing_world_evidence(
     }
 
 
+def _visual_evidence_reviewed_surface(
+    visual_evidence,
+) -> dict[str, object] | None:
+    if visual_evidence is None:
+        return None
+    dumped = visual_evidence.model_dump(mode="json")
+    location = dumped.get("location")
+    if isinstance(location, dict) and location.get("mirror_available") is None:
+        location.pop("mirror_available", None)
+    return dumped
+
+
 def _general_reviewed_surface(
     draft: LifeDevelopmentPossibilityDraft,
 ) -> dict[str, object]:
@@ -1605,10 +1617,8 @@ def _general_reviewed_surface(
                     if outcome.objective_biographical_transition is not None
                     else None
                 ),
-                "visual_evidence": (
-                    outcome.visual_evidence.model_dump(mode="json")
-                    if outcome.visual_evidence is not None
-                    else None
+                "visual_evidence": _visual_evidence_reviewed_surface(
+                    outcome.visual_evidence
                 ),
             }
             for outcome in draft.outcomes

@@ -11,7 +11,11 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal, Mapping
 
-from .media_conversation_window import candidate_has_delivery, is_reask_eligible
+from .media_conversation_window import (
+    active_declined_candidate_revisions,
+    candidate_has_delivery,
+    is_reask_eligible,
+)
 from .schema_core import FrozenModel, PrivacyClass
 
 ShareableHoldReason = Literal[
@@ -190,7 +194,11 @@ def _bound_what_happened(
 
 
 def _candidate_hold_reason(
-    projection: object, candidate: object, logical_time: datetime | None
+    projection: object,
+    candidate: object,
+    logical_time: datetime | None,
+    *,
+    ledger: object | None = None,
 ) -> ShareableHoldReason | None:
     """Why this candidate is not a fresh choosable photo.  None means it is."""
 
@@ -206,10 +214,11 @@ def _candidate_hold_reason(
         and expires_at <= logical_time
     ):
         return "expired"
-    declined = {
-        (getattr(item, "candidate_id", None), getattr(item, "entity_revision", None))
-        for item in getattr(projection, "media_declined_candidate_revisions", ()) or ()
-    }
+    declined = active_declined_candidate_revisions(
+        projection,
+        logical_time=logical_time,
+        ledger=ledger,
+    )
     if (
         isinstance(candidate_id, str)
         and candidate_id
@@ -248,7 +257,7 @@ def shareable_photo_facts(
         privacy = getattr(item, "privacy_ceiling", None)
         if not isinstance(source_ref, str) or privacy not in _PRIVACY:
             continue
-        hold = _candidate_hold_reason(projection, item, logical_time)
+        hold = _candidate_hold_reason(projection, item, logical_time, ledger=ledger)
         taxonomy = getattr(item, "ecology_category", None)
         family = getattr(item, "family", None)
         candidate_id = getattr(item, "candidate_id", None)

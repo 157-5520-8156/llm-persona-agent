@@ -2398,6 +2398,7 @@ class PlanStateProjection(FrozenModel):
     authority_origin: PlanAuthorityOrigin | None = None
 
 
+@immutable_value_cache(maxsize=2048)
 def plan_authority_projection_hash(plan: PlanStateProjection) -> str:
     return hashlib.sha256(
         json.dumps(
@@ -3229,7 +3230,7 @@ class BiographicalCoordinateReplacement(FrozenModel):
     coordinate_ref: str = Field(pattern=r"^biography:[a-z][a-z0-9._-]{0,63}$")
     summary: str = Field(min_length=1, max_length=12_000)
     context_tags: tuple[str, ...] = Field(min_length=1, max_length=16)
-    replaces_context_tag_prefixes: tuple[str, ...] = Field(min_length=1, max_length=8)
+    replaces_context_tag_prefixes: tuple[str, ...] = Field(default=(), max_length=8)
     privacy_class: PrivacyClass = "personal"
     descriptor_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
 
@@ -3277,7 +3278,7 @@ class BiographicalCoordinateProjection(FrozenModel):
     entity_revision: int = Field(ge=1)
     summary: str = Field(min_length=1, max_length=12_000)
     context_tags: tuple[str, ...] = Field(min_length=1, max_length=16)
-    replaces_context_tag_prefixes: tuple[str, ...] = Field(min_length=1, max_length=8)
+    replaces_context_tag_prefixes: tuple[str, ...] = Field(default=(), max_length=8)
     privacy_class: PrivacyClass
     descriptor_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     authority_kind: Literal["character_direction", "objective_transition"]
@@ -4492,7 +4493,9 @@ RelationshipStage = Literal[
 
 
 class RelationshipHysteresisProjection(FrozenModel):
-    candidate_stage: Literal["stranger", "acquaintance", "friend", "close_friend"] | None = None
+    candidate_stage: (
+        Literal["stranger", "acquaintance", "friend", "close_friend", "ambiguous"] | None
+    ) = None
     direction: Literal["promote", "demote"] | None = None
     candidate_since: datetime | None = None
     confirming_adjustment_count: int = Field(default=0, ge=0)

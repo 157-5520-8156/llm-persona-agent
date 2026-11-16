@@ -171,3 +171,19 @@ def test_napcat_run_script_defaults_to_hotter_batch_window() -> None:
     script = Path("scripts/run_napcat_adapter.sh").read_text()
 
     assert "QQ_MESSAGE_BATCH_SECONDS:=0.8" in script
+
+
+def test_world_v2_expression_shaping_settings_parse_and_validate() -> None:
+    isolated = Settings()
+    assert isolated.world_v2_qwen_presence_penalty is None
+    assert isolated.world_v2_reply_splitter_enabled is False
+    assert isolated.world_v2_decoupled_replyer_enabled is False
+
+    enabled = Settings(
+        WORLD_V2_QWEN_PRESENCE_PENALTY="0.35",
+        WORLD_V2_REPLY_SPLITTER_ENABLED="true",
+        WORLD_V2_DECOUPLED_REPLYER_ENABLED="true",
+    )
+    assert enabled.world_v2_qwen_presence_penalty == pytest.approx(0.35)
+    assert enabled.world_v2_reply_splitter_enabled is True
+    assert enabled.world_v2_decoupled_replyer_enabled is True

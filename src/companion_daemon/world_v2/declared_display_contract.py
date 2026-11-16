@@ -19,6 +19,10 @@ from .schema_core import FrozenModel
 
 
 DECLARED_DISPLAY_SOURCE_EVENT_TYPE = "ObservationRecorded"
+DECLARED_DISPLAY_SOURCE_EVENT_TYPES = (
+    "ObservationRecorded",
+    "ActionAuthorized",
+)
 DECLARED_DISPLAY_RECORDED = "DeclaredDisplayRecorded"
 DECLARED_DISPLAY_WITHDRAWN = "DeclaredDisplayWithdrawn"
 DECLARED_DISPLAY_EVENT_TYPES = frozenset(
@@ -52,7 +56,9 @@ class DeclaredDisplayRecordedPayload(FrozenModel):
 
     source_event_ref: str = Field(min_length=1, max_length=512)
     source_event_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-    source_event_type: Literal["ObservationRecorded"] = DECLARED_DISPLAY_SOURCE_EVENT_TYPE
+    source_event_type: Literal["ObservationRecorded", "ActionAuthorized"] = (
+        DECLARED_DISPLAY_SOURCE_EVENT_TYPE
+    )
     recipient_ref: str = Field(min_length=1, max_length=256)
     media_intent: DeclaredMediaIntentV1
     kind: Literal["recipient_directed"] = "recipient_directed"
@@ -80,7 +86,9 @@ class DeclaredDisplayWithdrawnPayload(FrozenModel):
 
     source_event_ref: str = Field(min_length=1, max_length=512)
     source_event_payload_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-    source_event_type: Literal["ObservationRecorded"] = DECLARED_DISPLAY_SOURCE_EVENT_TYPE
+    source_event_type: Literal["ObservationRecorded", "ActionAuthorized"] = (
+        DECLARED_DISPLAY_SOURCE_EVENT_TYPE
+    )
     recipient_ref: str = Field(min_length=1, max_length=256)
     withdrawn_at: datetime
     prior_event_ref: str | None = Field(
@@ -161,6 +169,7 @@ __all__ = [
     "DECLARED_DISPLAY_PAYLOAD_MODELS",
     "DECLARED_DISPLAY_RECORDED",
     "DECLARED_DISPLAY_SOURCE_EVENT_TYPE",
+    "DECLARED_DISPLAY_SOURCE_EVENT_TYPES",
     "DECLARED_DISPLAY_WITHDRAWN",
     "DeclaredDisplayRecordedPayload",
     "DeclaredDisplayWithdrawnPayload",

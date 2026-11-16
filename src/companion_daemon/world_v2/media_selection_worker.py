@@ -26,7 +26,6 @@ from .media_selection_attempt import (
     MediaSelectionAttemptRecordedPayload,
     media_selection_attempt_id,
 )
-from .declared_display_contract import live_declared_display
 from .errors import ConcurrencyConflict
 from .event_identity import domain_idempotency_key
 from .private_image_evidence_contract import RecipientScopedImageEvidenceDeclaredPayload
@@ -35,7 +34,10 @@ from .relationship_media_context import (
     RelationshipMediaContextResolver,
 )
 from .media_candidate_advisory import MediaCandidateAdvisoryCompiler
-from .media_conversation_window import is_reask_eligible
+from .media_conversation_window import (
+    active_declined_candidate_revisions,
+    is_reask_eligible,
+)
 from .media_selection_occasion import (
     compile_candidate_occasion,
     compile_lived_facts,
@@ -111,10 +113,11 @@ class MediaSelectionWorker:
                 )
             )
         )
-        declined_revisions = {
-            (item.candidate_id, item.entity_revision)
-            for item in getattr(projection, "media_declined_candidate_revisions", ())
-        }
+        declined_revisions = active_declined_candidate_revisions(
+            projection,
+            logical_time=logical_time,
+            ledger=self._ledger,
+        )
         eligible = tuple(
             item
             for item in open_candidates
@@ -139,21 +142,6 @@ class MediaSelectionWorker:
             if (selection := self._derive_selection(projection=projection, candidate=item)) is not None
         }
         selectable = tuple(item for item in eligible if item.candidate_id in selections)
-        p3_with_declared_display = tuple(
-            item
-            for item in selectable
-            if selections[item.candidate_id].media_privacy_ceiling == "intimate"
-            and selections[item.candidate_id].recipient_ref is not None
-            and live_declared_display(
-                ledger=self._ledger,
-                projection=projection,
-                recipient_ref=selections[item.candidate_id].recipient_ref or "",
-                at_logical_time=logical_time,
-            )
-            is not None
-        )
-        if p3_with_declared_display:
-            selectable = p3_with_declared_display
         recoverable: list[str] = []
         invalid_pending = False
         lookup = getattr(self._ledger, "lookup_event_commit", None)
@@ -705,10 +693,11 @@ class MediaSelectionWorker:
         )
         if candidate is None:
             return None
-        if (candidate_id, expected_revision) in {
-            (item.candidate_id, item.entity_revision)
-            for item in getattr(projection, "media_declined_candidate_revisions", ())
-        }:
+        if (candidate_id, expected_revision) in active_declined_candidate_revisions(
+            projection,
+            logical_time=getattr(projection, "logical_time", None),
+            ledger=self._ledger,
+        ):
             return None
         if any(
             getattr(item, "candidate_id", None) == candidate_id

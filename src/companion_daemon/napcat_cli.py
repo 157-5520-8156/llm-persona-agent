@@ -194,6 +194,19 @@ def apply_production_world_v2_env_defaults(settings: Settings) -> None:
         "WORLD_V2_BILIBILI_VISION_ENABLED",
         "true" if settings.world_v2_bilibili_vision_enabled else "false",
     )
+    os.environ.setdefault(
+        "WORLD_V2_BILIBILI_VISION_MAX_PER_POLL",
+        str(settings.world_v2_bilibili_vision_max_per_poll),
+    )
+    os.environ.setdefault(
+        "WORLD_V2_BILIBILI_VISION_DAILY_LIMIT",
+        str(settings.world_v2_bilibili_vision_daily_limit),
+    )
+    if settings.world_v2_bilibili_cache_db_path.strip():
+        os.environ.setdefault(
+            "WORLD_V2_BILIBILI_CACHE_DB_PATH",
+            settings.world_v2_bilibili_cache_db_path.strip(),
+        )
 
 
 def _run_cli(*, default_adapter: str) -> None:

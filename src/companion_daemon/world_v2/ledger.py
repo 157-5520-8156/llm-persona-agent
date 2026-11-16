@@ -438,11 +438,8 @@ def _observation_id(event: WorldEvent) -> str | None:
 
 
 def commit_request_hash(events: Sequence[WorldEvent]) -> str:
-    encoded = json.dumps(
-        [json.loads(canonical_event_json(event)) for event in events],
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
+    encoded = (
+        "[" + ",".join(canonical_event_json(event) for event in events) + "]"
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 

@@ -594,7 +594,9 @@ def create_qq_c2c_onebot_app(
         ):
             return JSONResponse({"error": "unauthorized"}, status_code=401)
         raw_event = await request.json()
-        if raw_event.get("post_type") == "message" and raw_event.get("message_type") == "group":
+        if raw_event.get("group_id") not in (None, "", 0, "0") or (
+            raw_event.get("post_type") == "message" and raw_event.get("message_type") == "group"
+        ):
             return {"status": "ignored_group_v2_unsupported"}
         try:
             fragment = normalize_onebot_qq_ingress(raw_event)
@@ -613,15 +615,11 @@ def create_qq_c2c_onebot_app(
         if stored_fragment is not None:
             fragment = stored_fragment
         else:
-            from .external_world_perception.bilibili import (
-                enrich_qq_fragment_with_bilibili_video,
-            )
-            from .qq_voice import enrich_qq_fragment_with_voice_message
+            from .qq_inbound_enrichment import enrich_inbound_qq_fragment
 
-            fragment = await enrich_qq_fragment_with_voice_message(
+            fragment = await enrich_inbound_qq_fragment(
                 fragment, raw_event=raw_event, settings=settings
             )
-            fragment = await enrich_qq_fragment_with_bilibili_video(fragment)
         archive_task = _start_attachment_archive(raw_event)
         try:
             result = await host.accept_inbound_fragment(fragment)
@@ -650,8 +648,10 @@ def create_qq_c2c_onebot_app(
             scheduler_view["text_turn_endpoint"] = host.text_endpoint_health()
             scheduler_view["proactive_source_authority"] = host.proactive_source_authority_health()
             scheduler_view["life_source_authority"] = host.life_source_authority_health()
-            scheduler_view["budget"] = host.usage_budget_health()
-            external_perception_health = host.external_world_perception_health()
+            scheduler_view["budget"] = await asyncio.to_thread(host.usage_budget_health)
+            external_perception_health = await asyncio.to_thread(
+                host.external_world_perception_health
+            )
             downstream = world.get("external_perception_downstream")
             if isinstance(downstream, dict):
                 external_perception_health["downstream"] = downstream
@@ -668,8 +668,8 @@ def create_qq_c2c_onebot_app(
         except Exception as exc:  # health must stay available
             diagnostics_error = diagnostics_error or type(exc).__name__
         try:
-            scheduler_view["reliability_ledger"] = durable_reliability_snapshot(
-                settings.database_path
+            scheduler_view["reliability_ledger"] = await asyncio.to_thread(
+                durable_reliability_snapshot, settings.database_path
             )
         except Exception as exc:  # health must stay available
             scheduler_view["reliability_ledger"] = {
@@ -677,10 +677,14 @@ def create_qq_c2c_onebot_app(
                 "error": type(exc).__name__,
             }
         try:
-            scheduler_view["storage"] = ledger_storage_snapshot(settings.database_path)
+            scheduler_view["storage"] = await asyncio.to_thread(
+                ledger_storage_snapshot, settings.database_path
+            )
         except Exception as exc:  # health must stay available
             scheduler_view["storage"] = {"status": "error", "error": type(exc).__name__}
-        writable = ledger_path_is_writable(settings.database_path)
+        writable = await asyncio.to_thread(
+            ledger_path_is_writable, settings.database_path
+        )
         storage = scheduler_view.get("storage")
         if isinstance(storage, dict):
             storage["writable"] = writable
@@ -1274,7 +1278,13 @@ async def _scheduler_loop(
             # and yields immediately to any active writer.
             result = await host.maintain_wal_once()
             if result is not None and getattr(result, "status", "skipped") != "skipped":
-                logger.info(
+                reclaimed = result.wal_bytes_after < result.wal_bytes_before
+                log_fn = (
+                    logger.info
+                    if reclaimed or result.status == "busy"
+                    else logger.debug
+                )
+                log_fn(
                     "world v2 QQ WAL maintenance status=%s before_bytes=%s after_bytes=%s "
                     "log_frames=%s checkpointed_frames=%s",
                     result.status,

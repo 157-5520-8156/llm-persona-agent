@@ -16,7 +16,7 @@ from contextlib import asynccontextmanager
 import logging
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Collection, Coroutine, Literal, Mapping, TypeVar, TYPE_CHECKING
@@ -912,6 +912,21 @@ class QQC2CHost:
         # median statistics from an earlier, faster exchange.
         burst_continuation = self._visible_turn_in_flight()
         previous_received_at = self._last_content_received_at
+        if fragment.source_event_id.startswith("qq-friend-recall:"):
+            recalled_id = fragment.source_event_id.removeprefix("qq-friend-recall:")
+            existing_recall = self._ingress_store.fragment(fragment.source_event_id)
+            if existing_recall is not None:
+                fragment = existing_recall
+            else:
+                retract_fn = getattr(self._ingress_store, "retract_uncommitted_fragment", None)
+                retracted_unread = bool(callable(retract_fn) and retract_fn(recalled_id))
+                if retracted_unread:
+                    self._forget_endpoint_fragments((recalled_id,))
+                    fragment = replace(
+                        fragment,
+                        text="[对方撤回了一条消息（撤回前未读）]",
+                        reply_ref=None,
+                    )
         submitted = self._ingress_store.submit(fragment, received_at=received_at)
         if submitted.state == "committed":
             return _PreparedInboundFragment(
@@ -967,6 +982,16 @@ class QQC2CHost:
             # This cancels only process-local unsent continuation units. The
             # already-authorized head and all durable facts remain immutable.
             await cancel_streams(f"qq-inbound-attention:{fragment.source_event_id}")
+        if submitted.state == "pending":
+            interrupt_inflight = getattr(
+                self._host,
+                "interrupt_inflight_expression_generation",
+                None,
+            )
+            if callable(interrupt_inflight):
+                interrupt_inflight(
+                    reason_ref=f"qq-inbound-attention:{fragment.source_event_id}"
+                )
         self._arrival_ns_by_source_event_id.setdefault(
             fragment.source_event_id,
             arrival_ns,
@@ -3534,6 +3559,7 @@ def build_qq_c2c_host(
     world_author_cache_stable_prefix: bool = True,
     recall_parent_context: bool | None = None,
     recall_story_context: bool | None = None,
+    recall_situational_resonance: bool | None = None,
     source_closure_model: ChatCompletionModel | None = None,
     visible_source_review_required: bool = False,
     visible_source_review_model: ChatCompletionModel | None = None,
@@ -3653,7 +3679,7 @@ def build_qq_c2c_host(
         settings.qq_adapter,
         recorded_cadence_mode=getattr(settings, "world_v2_recorded_cadence_mode", "off"),
         media_request_available=media_preview is not None,
-        include_sticker_vault=(model is None),
+        include_sticker_vault=True,
     )
     interactive_turn_budget_policy = interactive_turn_budget_policy or InteractiveTurnBudgetPolicy(
         total_seconds=float(
@@ -3773,6 +3799,11 @@ def build_qq_c2c_host(
             prehistory_initialization_mode=settings.world_v2_prehistory_initialization_mode,
             recall_parent_context=(settings.world_v2_recall_parent_context
                                    if recall_parent_context is None else recall_parent_context),
+            recall_situational_resonance=(
+                settings.world_v2_recall_situational_resonance
+                if recall_situational_resonance is None
+                else recall_situational_resonance
+            ),
             recorded_cadence_mode=getattr(settings, "world_v2_recorded_cadence_mode", "off"),
             private_impression_daily_model_call_limit=(
                 settings.world_v2_private_impression_daily_model_call_limit
@@ -3817,6 +3848,22 @@ def build_qq_c2c_host(
         now=bootstrap_at or datetime.now(UTC),
         projection_authority=dashboard_plan.authority,
     )
+
+    def _ledger_owned_recent_message_ids() -> set[str]:
+        from .character_interior.contracts import compile_chat_disclosure_ledger
+
+        try:
+            proj = application.ledger.project()
+            compiled = compile_chat_disclosure_ledger(proj)
+            return {
+                str(item["message_id"])
+                for item in compiled.recallable_own_messages
+                if isinstance(item, Mapping) and item.get("message_id")
+            }
+        except Exception:
+            return set()
+
+    transport.bind_owned_recent_message_ids(_ledger_owned_recent_message_ids)
     external_world_perception_disabled_reason = "not_configured"
     external_world_perception_registry_health: dict[str, object] | None = None
     if external_world_perception_hub is None:

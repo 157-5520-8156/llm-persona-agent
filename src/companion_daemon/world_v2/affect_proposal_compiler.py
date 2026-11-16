@@ -409,6 +409,7 @@ class AffectProposalCompiler:
                 decision.manifest_version != "affect-acceptance.1"
                 or decision.status != "accepted"
                 or decision.acceptance_event_ref is None
+                or decision.evaluated_world_revision < authority.cursor.world_revision
             ):
                 continue
             acceptance = self._ledger.lookup_event_commit(

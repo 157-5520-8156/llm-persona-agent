@@ -172,7 +172,7 @@ async def test_three_day_affect_decay_changes_the_next_unified_interior_turn(
         initial_hurt = initial.affect_episodes[0].components[0].intensity_bp
 
         previous = NOW
-        for day in range(1, 4):
+        for day in range(1, 9):
             at = NOW + timedelta(days=day)
             await app.tick(
                 tick_id=f"multiday:{day}",

@@ -7,7 +7,11 @@ it does not rank text, classify a predicate, or decide a candidate's meaning.
 from functools import lru_cache
 import hashlib
 
-from .fact_observation_value import FactObservationValueBinding
+from .fact_observation_value import (
+    FactObservationValueBinding,
+    decode_observation_summary_value_ref,
+    is_observation_summary_value_ref,
+)
 
 MAX_SOURCE_CODEPOINTS = 4096
 MAX_VALUE_CODEPOINTS = 256
@@ -39,7 +43,13 @@ def resolve_observation_fact_value(*, binding: FactObservationValueBinding, sour
     checked = FactObservationValueBinding.model_validate_json(binding.model_dump_json(), strict=True)
     if not isinstance(source_excerpt, str) or not 1 <= len(source_excerpt) <= MAX_SOURCE_CODEPOINTS:
         raise ValueError("Observation Fact lookup source exceeds its 1..4096 codepoint bound")
-    value = _lookup_exact_value(source_excerpt, checked.value_hash)
+    if is_observation_summary_value_ref(checked.value_ref):
+        value = decode_observation_summary_value_ref(
+            value_ref=checked.value_ref,
+            expected_hash=checked.value_hash,
+        )
+    else:
+        value = _lookup_exact_value(source_excerpt, checked.value_hash)
     if value is None:
         raise ValueError("exact accepted Fact value is unavailable in the bounded Observation")
     # A cache hit never bypasses exact quote/hash validation against this source.

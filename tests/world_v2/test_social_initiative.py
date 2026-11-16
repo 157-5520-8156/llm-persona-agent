@@ -2775,6 +2775,96 @@ async def test_self_or_npc_private_impression_stays_in_inner_life_without_hijack
     assert opportunity.source_kind == "spontaneous_contact"
 
 
+@pytest.mark.asyncio
+async def test_counterpart_care_fact_opens_effect_once_cross_day_opportunity_and_shares_budget() -> None:
+    from companion_daemon.world_v2.proactive_action import _counterpart_recent_care_clause
+    from companion_daemon.world_v2.schemas import CommittedWorldEventRef
+    from companion_daemon.world_v2.social_initiative import (
+        COUNTERPART_CARE_OCCASION_REASON,
+        counterpart_care_consideration_id,
+        is_shared_outreach_consideration_id,
+    )
+
+    compiler, projection, committed = _compiler_fixture(receptive=True)
+    fact_time = NOW
+    projection.facts = (
+        SimpleNamespace(
+            fact_id="fact:exam-tomorrow",
+            updated_at=fact_time,
+            committed_at=fact_time,
+            origin=SimpleNamespace(accepted_event_ref="event:fact:exam-1"),
+            values=SimpleNamespace(
+                status="active",
+                privacy_class="private_to_user",
+                subject_ref="user:geoff",
+                predicate_code="schedule.commitment",
+            ),
+        ),
+    )
+    cid = counterpart_care_consideration_id(
+        fact_id="fact:exam-tomorrow",
+        accepted_event_ref="event:fact:exam-1",
+    )
+    assert is_shared_outreach_consideration_id(cid)
+
+    # Advance 28h to daytime (NOW is 14:00 UTC = 22:00 Asia/Shanghai; +16h..38h -> +38h = 04:00 UTC = 12:00 Asia/Shanghai)
+    wake_time = NOW + timedelta(hours=38)
+    clock_event = WorldEvent.from_payload(
+        schema_version="world-v2.1",
+        event_id="event:clock:care-wake",
+        world_id=projection.world_id,
+        event_type="ClockAdvanced",
+        actor="system:clock",
+        source="test",
+        logical_time=wake_time,
+        created_at=wake_time,
+        trace_id="trace:clock:care",
+        causation_id="cause:clock:care",
+        correlation_id="corr:clock:care",
+        idempotency_key="clock:care-wake",
+        payload={"advanced_to": wake_time.isoformat()},
+    )
+    compiler._ledger.commit_at_cursor(  # type: ignore[attr-defined]  # noqa: SLF001
+        [clock_event],
+        expected_cursor=None,
+        commit_id="commit:care",
+    )
+    projection.committed_world_event_refs = (
+        *projection.committed_world_event_refs,
+        SimpleNamespace(
+            event_id=clock_event.event_id,
+            event_type="ClockAdvanced",
+            world_revision=4,
+            payload_hash=clock_event.payload_hash,
+            logical_time=wake_time,
+        ),
+    )
+    projection.logical_time = wake_time
+
+    opp = await compiler.next_opportunity(projection)
+    assert opp is not None
+    assert opp.source_kind == "ambient_presence"
+    assert opp.consideration_id == cid
+    assert COUNTERPART_CARE_OCCASION_REASON in opp.cadence_reason_codes
+
+    care_note = _counterpart_recent_care_clause(projection)
+    assert "schedule.commitment" in care_note
+
+    # Once terminal (e.g., she chose silent), the same Fact version never re-triggers.
+    projection.trigger_processes = (
+        SimpleNamespace(
+            process_kind="proactive_action_deliberation",
+            trigger_ref="proactive-consideration:" + cid,
+            source_evidence_ref=clock_event.event_id,
+            state="terminal",
+            runtime_outcome_ref="proactive:silent",
+        ),
+    )
+    opp_after = await compiler.next_opportunity(projection)
+    assert opp_after is None or opp_after.consideration_id != cid
+
+
+
 
 
 

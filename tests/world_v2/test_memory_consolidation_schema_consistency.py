@@ -32,3 +32,44 @@ def test_advertised_memory_schema_preserves_both_legal_choices_and_rejects_contr
     else:
         with pytest.raises(ValueError, match="forgotten in this batch"):
             validate_payload(payload, {"m0", "m1"}, source_tokens={"m0", "m1"}, predecessor_tokens=set())
+
+
+def test_compact_consolidation_payload_keeps_all_seven_understanding_facets() -> None:
+    from companion_daemon.world_v2.character_interior.structured_role import (
+        _memory_consolidation_provider_payload,
+    )
+    from companion_daemon.world_v2.memory_consolidation_runtime import (
+        UNDERSTANDING_INSTRUCTION,
+    )
+
+    cap = {
+        "source_binding": HOST_SOURCE_BINDING,
+        "understanding_contract": UNDERSTANDING_CONTRACT,
+        "understanding_instruction": UNDERSTANDING_INSTRUCTION,
+        "memories": [
+            {
+                "token": "m0",
+                "candidate": {"candidate_id": "cand:0"},
+                "reading": {"source_excerpts": [{"text": "他最近每天熬夜写毕业设计。"}]},
+            }
+        ],
+        "related_memories": [],
+        "standing_understandings": [],
+        "offered_tokens": ["m0"],
+        "understanding_tokens": [],
+        "understanding_source_tokens": ["m0"],
+    }
+    compact = _memory_consolidation_provider_payload(cap, compact=True)
+    instruction = str(compact["understanding_instruction"])
+    for facet in (
+        "private_self",
+        "counterpart_portrait",
+        "prospective_concern",
+        "open_curiosity",
+        "relational_habit",
+        "shared_callback",
+        "personal_taste",
+    ):
+        assert facet in instruction
+    assert "disposition=retain" in instruction
+    assert "quote_ref" in instruction

@@ -25,28 +25,25 @@ GUIDANCE = (
 
 INDEPENDENT_SCENE_GUIDANCE = (
     "This is an independent ordinary opening. Choose whether to continue a sourced "
-    "development (including a 2-3 episode everyday mini-series from recent_life_texture) "
+    "development (including a 2-3 episode everyday follow-up from recent_life_texture) "
     "or author an unrelated slice-of-life incident, and choose its scale, tone and lasting consequences. "
-    "Avoid repeating generic facility maintenance, janitorial mopping or canteen background noise "
-    "already overrepresented in recent_life_texture; vary tone across serendipitous everyday encounters "
-    "(e.g. a cute stray cat on the way after class, a small street/campus discovery, weather/wardrobe moments), "
-    "warm small progress (e.g. saving up a bit of money for something wanted), unexpected "
-    "snags, minor setbacks, awkward or lively social encounters, and substantive developments. "
+    "Prioritize developments driven by concrete social interactions, personal stakes, shifting schedules or fresh circumstantial turns over stagnant ambient routines already seen in recent_life_texture; use environment_attention.ambient_coordinates "
+    "only as physical atmosphere context, and unfold outcomes[] across a 3-tier latent spectrum: "
+    "(1) ordinary expected flow (~50-60 weight), (2) concrete climate, sensory, spatial or timing "
+    "shifts (~25-30 weight), and (3) rarer long-tail encounters, off-beat snags, serendipity or "
+    "substantive social/material turns (~15-20 weight). "
     "The character's current feelings, plans and the user's personal reports "
     "do not select what independently happens in this setting. Nothing here "
     "chooses what she does, notices, likes, or says. Ordinary, positive and adverse events "
-    "are all welcome; when proposing multiple outcomes, include genuinely distinct branches "
-    "(e.g. smooth progress or a warm encounter vs a frustrating obstacle or twist)."
+    "are all welcome; when proposing multiple outcomes, include genuinely distinct branches."
 )
 
 ORDINARY_SCENE_LANGUAGE = (
-    "自然语言字段请用平实、直接、接地气的现代日常白话，严禁写文绉绉的文艺散文腔（如灯影、潮气、书页折角），"
-    "也绝不要写插座检修、台灯接触不良、保洁拖地、食堂白汽这类毫无戏剧张力的静物或家务白噪音！"
-    "采样到的地点坐标只是外部事件借以发生的空间舞台，而非要求描写房间静物；"
-    "请根据当前客观时间、人生阶段、既有故事线与 `recent_life_texture`，既可以推演影响处境的外部机缘、人际互动与现实摩擦，"
-    "也可以生成鲜活有趣的日常偶发小事件（如放学路上偶遇可爱的流浪猫狗、发现好吃的街边小摊、突遇变天、穿搭或随身物件的小插曲），"
-    "或顺着 `recent_life_texture` 里未完的日常小事往后续写第 2～3 集“小事件连续剧”（如再次偶遇同一只猫、小感冒好转、攒钱目标推进）。"
-    "2-4个分支结果之间要拉开鲜明具体的走向差异（如温暖有趣的小确幸/顺遂进展 vs 落空、小波折或现实阻碍）。"
+    "自然语言字段请用平实、直接、接地气的现代日常白话，围绕具体的人物往来、现实利害或日常里的真实波澜与转折来写，让文字贴近当代青年的生活实感。"
+    "采样到的地点坐标与 `ambient_coordinates` 只是外部事件借以发生的空间与物理氛围坐标，而非要求描写房间静物；"
+    "请根据当前客观时间、气候时令、人生阶段、既有故事线与 `recent_life_texture`，既可以推演影响处境的外部机缘、人际互动与现实摩擦，"
+    "也可以顺着 `recent_life_texture` 未完的日常脉络自然推进第 2～3 集并在合适处翻篇，或生成当代青年现实生活长尾分布里鲜活具体的偶发小事件。"
+    "2～4 个候选分支（`outcomes[]`）须按常规基线层（约50～60）、具身/环境偏转层（约25～30）与长尾奇遇/波折层（约15～20）拉开真实具体的走向差异。"
     "只创造本次权限允许的外部事实；主角如何反应、向谁倾诉或如何选择，完全由角色自己决定。"
     "协议键、枚举和来源坐标保持原样。"
 )
@@ -61,8 +58,20 @@ def independent_scene_context(context):
     """
     if not isinstance(context, dict) or not isinstance(context.get("slices"), dict):
         return deepcopy(context)
+    slices = context["slices"]
+    continuity: dict[str, object] = {}
+    recent_experiences = slices.get("recent_experiences")
+    if isinstance(recent_experiences, dict) and recent_experiences.get("items"):
+        continuity["recent_experience_continuity"] = deepcopy(recent_experiences)
+    open_threads = slices.get("open_threads")
+    if isinstance(open_threads, dict) and open_threads.get("items"):
+        continuity["open_thread_continuity"] = deepcopy(open_threads)
+    embodiment = context.get("character_embodiment_context")
+    if isinstance(embodiment, dict) and embodiment:
+        continuity["character_embodiment_context"] = deepcopy(embodiment)
     return {**deepcopy(context),
-            "slices": {key: deepcopy(value) for key, value in context["slices"].items() if key == "world_life"},
+            "slices": {key: deepcopy(value) for key, value in slices.items() if key == "world_life"},
+            **continuity,
             "audience": "independent-world-scene.1",
             "scope": "external_world_history_not_character_or_counterpart_agenda"}
 
@@ -97,10 +106,23 @@ def environment_attention(context: dict) -> dict | None:
     selected = min(candidates, key=lambda row: hashlib.sha256(
         (seed + "\n" + row["capability_ref"]).encode()
     ).digest())
+    seed_hex = hashlib.sha256(seed.encode()).hexdigest()
+    atmosphere_shift_bp = int(seed_hex[16:24], 16) % 10000
+    sensory_salience_axis = (
+        "micro_climate_and_air",
+        "material_and_object_contrast",
+        "human_tempo_and_encounter",
+        "light_sound_and_spatial_mood",
+    )[int(seed_hex[24:26], 16) % 4]
     return {
         "contract": "world-environment-attention.1",
         "scope": "candidate_environment_only_not_presence_or_execution",
         "selection": "deterministic_hash_sample_of_currently_available_capabilities",
-        "seed_sha256": hashlib.sha256(seed.encode()).hexdigest(),
+        "seed_sha256": seed_hex,
         "coordinate": deepcopy(selected),
+        "ambient_coordinates": {
+            "authority": "advisory_physical_atmosphere_only_not_presence_or_action",
+            "atmosphere_shift_bp": atmosphere_shift_bp,
+            "sensory_salience_axis": sensory_salience_axis,
+        },
     }

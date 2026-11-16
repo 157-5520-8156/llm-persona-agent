@@ -32,6 +32,18 @@ async def test_living_identity_is_shared_without_promoting_characterization_to_s
     assert "habits" not in value["configured_character_disposition"]
     assert frame().speech_examples[0] not in messages[1]["content"]
     assert "self_directed" in value["living_choice_scope"]
+    assert "living_moment_coordinates" in value
+    assert value["living_moment_coordinates"]["contract"] == "living-moment-coordinates.1"
+    assert value["living_moment_coordinates"]["horizon_attention_draw"]["tier"] in {
+        "habitual_rhythm",
+        "embodied_sensory_state",
+        "unscripted_personal_whim",
+    }
+    for banned in ("臭美自赏", "私密衣物", "洗漱", "收拾桌面"):
+        assert banned not in value["living_choice_scope"]
+    # Replay-identical deterministic coordinates on repeated compilation:
+    messages_again = role._messages(request, contract=role._resolve_contract(request))
+    assert messages_again == messages
     old = StructuredCharacterRoleFaculty(model=_RequiredToolQueueModel(), model_id="fixture")
     old_value = json.loads(old._messages(request, contract=old._resolve_contract(request))[1]["content"])
     for key in ("materials", "source_inventory", "source_refs"):

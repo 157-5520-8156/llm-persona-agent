@@ -179,7 +179,7 @@ def derive_chat_life_plan(*, state, world_id: str, proposal_id: str, owner_actor
             opens_at=starts, closes_at=starts + timedelta(seconds=intent.duration_seconds)
         ),
         participant_refs=(),
-        location_ref=None,
+        location_ref=intent.location_ref,
         privacy_class="private",
         owner_actor_ref=owner_actor_ref,
     )

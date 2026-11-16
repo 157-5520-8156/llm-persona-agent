@@ -20,10 +20,21 @@ class ActivityCompletionSource(FrozenModel):
 
 def validate_completion_source(state, source, *, actor_ref, cursor_revision):
     """Validate the same exact terminal authority at acceptance and replay."""
+    from .projection_lookup import lookup_first
     from .schemas import validate_plan_authority_state
 
-    event = next((x for x in state.committed_world_event_refs if x.event_id == source.event_ref), None)
-    plan = next((x for x in state.plans if x.plan_id == source.plan_id), None)
+    event = lookup_first(
+        state.committed_world_event_refs,
+        "event_id",
+        source.event_ref,
+        build_immediately=True,
+    )
+    plan = lookup_first(
+        state.plans,
+        "plan_id",
+        source.plan_id,
+        build_immediately=True,
+    )
     if event is None or plan is None or any((
         event.event_type != {"completed": "ActivityCompleted", "abandoned": "ActivityAbandoned"}[source.terminal_kind],
         event.world_revision != source.world_revision,
@@ -45,9 +56,17 @@ def validate_completion_source(state, source, *, actor_ref, cursor_revision):
 
 def latest_completion_source(state, *, actor_ref, include_abandoned=False, allow_existing_plans=False):
     """Offer the latest terminal activity; legacy callers keep completion-only semantics."""
+    from .projection_lookup import lookup_all
+
     terminal_statuses = {"completed", "abandoned"} if include_abandoned else {"completed"}
-    intention_receipts = {r.event_id for r in state.committed_world_event_refs
-                          if r.event_type == "WorldPlanResponseRecorded"}
+    intention_receipts = {
+        r.event_id
+        for r in lookup_all(
+            state.committed_world_event_refs,
+            "event_type",
+            "WorldPlanResponseRecorded",
+        )
+    }
     replaced_predecessors = {p.supersedes_plan_id for p in state.plans if p.supersedes_plan_id is not None}
     candidates = [
         plan for plan in state.plans

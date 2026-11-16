@@ -245,14 +245,27 @@ def reduce_consideration(state, event: WorldEvent):
         from .character_interior.contracts import InnerDecision
         from .character_interior.run_result import CausalOpportunityRuntime
 
+        from .projection_lookup import lookup_first
+
         result = InnerDecision.model_validate_json(value.character_decision_json)
         decision = result.decision
         source_refs = tuple(sorted((clock.event_id, expected.plan_event_ref)))
-        source_revision = max(
-            index + 1
-            for index, binding in enumerate(state.committed_world_event_refs)
-            if binding.event_id in source_refs
-        )
+        source_revisions = [
+            binding.world_revision
+            for ref_id in source_refs
+            if (
+                binding := lookup_first(
+                    state.committed_world_event_refs,
+                    "event_id",
+                    ref_id,
+                    build_immediately=True,
+                )
+            )
+            is not None
+        ]
+        if not source_revisions:
+            raise ValueError("chat_life_plan.role_decision_binding_invalid")
+        source_revision = max(source_revisions)
         if (
             not source_revision
             <= result.cursor.world_revision
