@@ -2695,6 +2695,7 @@ def _build_inner_continuity_narrative(
     *,
     core_life_atlas: Mapping[str, list[str]],
 ) -> str:
+    _ = materials
     segments: list[str] = []
     milestones = core_life_atlas.get("shared_history_and_relationship_milestones") or ()
     if milestones:
@@ -2706,19 +2707,9 @@ def _build_inner_continuity_narrative(
         arc_head = re.sub(r"\[[^\]]+\]", "", str(arcs[0])).strip()
         if arc_head:
             segments.append(f"我自己手头正经历的事：{arc_head[:105]}")
-    cp_claims = core_life_atlas.get("counterpart_recent_claims_and_facts") or ()
-    if cp_claims:
-        cp_head = re.sub(r"^\[S\d+\]", "", str(cp_claims[0])).strip()
-        if cp_head:
-            segments.append(f"脑子里记着他之前提过的近况：{cp_head[:95]}")
-    pre_clusters = core_life_atlas.get("prehistory_story_clusters") or ()
-    if pre_clusters:
-        pre_head = re.sub(r"\[S\d+(?:\s*➔\s*S\d+)*\]\[[^\]]+\]", "", str(pre_clusters[0])).strip()
-        if pre_head:
-            segments.append(f"心头顺带泛起的过往记忆：{pre_head[:90]}")
     if not segments:
         return ""
-    return "；".join(segments) + "。"
+    return "；".join(segments) + "（仅作自身心境底色，无需每轮向对方汇报）。"
 def _build_attention_spotlight(
     *,
     snapshot: Mapping[str, object] | None,

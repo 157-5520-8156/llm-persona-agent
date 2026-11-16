@@ -229,6 +229,12 @@ def dialogue_tail_inbound_material(material: dict[str, object]) -> dict[str, obj
             snapshot,
             ("materials", "faculties", "capability_scope", "cursor", "logical_time", "snapshot_id", "source_refs"),
         )
+    cur_msg = result.get("current_trigger_message")
+    if isinstance(cur_msg, dict) and len(cur_msg) > 1:
+        result["current_trigger_message"] = tail(
+            cur_msg,
+            ("current_inner_moment", "epistemic_prior_knowledge_mismatch", "live_chat_window", "inbound_bubbles", "text"),
+        )
     return tail(result, (
         "inner_life_snapshot", "activity_source_rule", "context_reading",
         "plan_management", "personal_action_evidence", "context_window",

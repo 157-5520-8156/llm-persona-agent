@@ -585,13 +585,8 @@ def _walking_in_activity(
         return None
     return "；".join(parts)
 def _sanitize_env_piece(text: str, limit: int = 90) -> str:
-    cleaned = " ".join(text.strip().split())[:limit].strip()
-    if len(cleaned) > 1:
-        cleaned = (
-            cleaned[:-1].replace("。", "，").replace("；", "，").replace(";", "，")
-            + cleaned[-1].replace("；", "，").replace(";", "，")
-        )
-    return cleaned
+    cleaned = " ".join(text.strip().rstrip("。；; ").split())[:limit].strip().rstrip("。；; ")
+    return cleaned.replace("。", "，").replace("；", "，").replace(";", "，")
 _OTHER_FEMALE_MARKERS = (
     "沈岚", "母亲", "妈妈", "周祺", "许桥", "林晚", "室友", "学姐", "老师", "朋友", "同学", "女生", "外婆", "阿姨", "姑姑"
 )
@@ -658,6 +653,23 @@ def _walking_in_environment(
     immediate_env: str | None = None
     today_attempts: list[str] = []
     today_envs: list[str] = []
+    committed_env_prefixes: set[str] = set()
+    if logical_time is not None:
+        for entry in ordered_items:
+            if entry.get("context_kind") != "committed_experience":
+                continue
+            c_map = entry.get("content")
+            c_wc = c_map.get("world_consequence") if isinstance(c_map, dict) else None
+            c_env = c_wc.get("environment") if isinstance(c_wc, dict) else None
+            c_txt = (
+                c_env.strip()
+                if isinstance(c_env, str)
+                else str(c_env.get("text") or c_env.get("summary") or "").strip()
+                if isinstance(c_env, dict)
+                else ""
+            )
+            if c_txt:
+                committed_env_prefixes.add(c_txt[:24])
     for entry in ordered_items:
         if isinstance(entry.get("world_planning"), dict) and entry.get("world_planning"):
             continue
@@ -667,6 +679,7 @@ def _walking_in_environment(
             entry.get("settled_at")
             or entry.get("occurred_to")
             or entry.get("occurred_from")
+            or entry.get("occurred_at")
             or entry.get("committed_at")
         )
         elapsed_sec: float | None = None
@@ -729,7 +742,17 @@ def _walking_in_environment(
             ]
             if pieces:
                 env_raw = "，".join(pieces)
-        if env_raw and env_raw.startswith(("华东师大校园学期日常安排", "嘉兴家里书店经营季安排")):
+        if env_raw and (
+            env_raw.startswith(("华东师大校园学期日常安排", "嘉兴家里书店经营季安排"))
+            or env_raw[:24] in committed_env_prefixes
+            or (
+                logical_time is not None
+                and elapsed_sec is not None
+                and elapsed_sec > 3600
+                and logical_time.astimezone(ZoneInfo("Asia/Shanghai")).hour >= 18
+                and any(m in env_raw[:16] for m in ("临近12点", "中午12点", "今天中午", "今早", "上午"))
+            )
+        ):
             env_raw = None
         if is_immediate:
             if immediate_attempt is None:
@@ -1717,8 +1740,14 @@ def _walking_in_life_weight(
     world_planning: object = None,
     logical_time: datetime | None = None,
     companion_texts: Sequence[str] = (),
+    already_rendered_stories: str | None = None,
 ) -> list[str]:
     clauses: list[str] = []
+    story_anchors = (
+        _extract_concrete_story_anchors(already_rendered_stories)
+        if already_rendered_stories
+        else frozenset()
+    )
     bio = biographical_context
     if isinstance(bio, list):
         bio = next((item for item in bio if isinstance(item, Mapping)), None)
@@ -1739,6 +1768,10 @@ def _walking_in_life_weight(
                     or any(k in summary for k in ("同住", "四人间", "书桌", "床铺"))
                 )
                 if is_physical_scene or not summary or summary.startswith(("#", "{")):
+                    continue
+                if item.get("privacy_class") == "private" and "出具确认单" in summary:
+                    continue
+                if story_anchors and len(story_anchors & _extract_concrete_story_anchors(summary)) >= 2:
                     continue
                 cleaned = _to_first_person_self_reference(
                     summary.replace("。", "，").replace("；", "，")
@@ -1918,6 +1951,10 @@ def _walking_in_stage_posture(
             "relational_habit",
             "open_curiosity",
         } or facet_str.startswith(("counterpart", "shared", "relational", "curiosity")):
+            continue
+        if facet_str == "subjective_relationship" and any(
+            npc in summary for npc in ("林晚", "周叙", "周雨微", "范予安")
+        ) and not any(tok in summary for tok in ("他", "Geoff", "我们", "聊天")):
             continue
         prio = facet_priority.get(facet_str, 6)
         clean = (
@@ -2500,8 +2537,7 @@ def _walking_in_recent_self_stories(
             disclosed is not None
             or exp.get("shared_in_chat") is True
             or (
-                not _has_disclosure_ledger(materials)
-                and exp.get("shared_in_chat") is not False
+                exp.get("shared_in_chat") is not False
                 and bool(companion_texts)
                 and not _is_unshared_in_companion_dialogue(scene_clean, companion_texts)
             )
@@ -2569,9 +2605,9 @@ def _walking_in_recent_self_stories(
                     break
         photo_tag = "｜当时顺手拍了照片在手头可发" if has_shareable_photo else ""
         inner_part = (
-            f"（当时反应：{reaction_clean}{photo_tag}｜私下亲历，尚未在聊天细说）"
+            f"（当时反应：{reaction_clean}{photo_tag}｜个人近况背景，仅在对方问起或顺话头时取用一处，勿整段照搬汇报）"
             if reaction_clean
-            else f"（私下亲历，尚未在聊天细说{photo_tag}）"
+            else f"（个人近况背景，仅在对方问起或顺话头时取用一处，勿整段照搬汇报{photo_tag}）"
         )
         unshared_str = f"{time_tag}{chat_origin}{full_scene}{inner_part}"
         shared_str = f"{time_tag}{chat_origin}{short_scene}（此前已在聊天提过，勿重复当新事展开）"
@@ -3029,7 +3065,7 @@ def _walking_in_counterpart_recent_life(
             tail_dup_snippets.append(formatted)
         else:
             primary_snippets.append(formatted)
-    snippets = (prospective_notes[:1] + primary_snippets + tail_dup_snippets)[:2]
+    snippets = (prospective_notes[:1] + primary_snippets)[:2]
     clauses: list[str] = []
     if snippets:
         clauses.append(
@@ -3114,11 +3150,12 @@ def _walking_in_recent_browsed_tidbit(
                 and not _is_unshared_in_companion_dialogue(f"{headline} {subj_sum}", companion_texts)
             )
         )
-        status_tag = "此前已在聊天提过" if is_shared else "刚刷到的闲事，尚未跟他说过"
-        clause = (
-            f"手边刚刷到的闲事：{chat_origin}{combined}"
-            f"（{status_tag}，闲聊或想岔开话题时可随手提起，不提亦可）"
+        status_note = (
+            "此前已在聊天提过，勿重复提"
+            if is_shared
+            else "仅手边刷到的背景碎片，除非正聊到相关话题，否则不必特地提起"
         )
+        clause = f"手边刚刷到的闲事：{chat_origin}{combined}（{status_note}）"
         if is_shared:
             shared_candidates.append(clause)
         else:
@@ -3148,6 +3185,25 @@ def _walking_in_shared_dialogue_callback(
         for it in remembered_material:
             if isinstance(it, Mapping):
                 candidates.append(it)
+    visible_diag_tail: list[str] = []
+    if isinstance(materials, Mapping):
+        rd = materials.get("recent_dialogue")
+        rd_rows = (
+            rd.get("stable_turns")
+            if isinstance(rd, Mapping) and isinstance(rd.get("stable_turns"), list)
+            else rd
+            if isinstance(rd, list)
+            else []
+        )
+        for row in rd_rows[-14:]:
+            if isinstance(row, Mapping):
+                t = str(row.get("text") or "").strip().replace("\n", " ")
+                if t:
+                    visible_diag_tail.append(t)
+        if isinstance(rd, Mapping) and isinstance(rd.get("volatile_last_turn"), Mapping):
+            vt = str(rd["volatile_last_turn"].get("text") or "").strip().replace("\n", " ")
+            if vt:
+                visible_diag_tail.append(vt)
     two_way_Dialogues: list[str] = []
     one_way_Dialogues: list[str] = []
     for item in candidates:
@@ -3179,6 +3235,15 @@ def _walking_in_shared_dialogue_callback(
                     .replace(";", "，")
                 )
         if not lines:
+            continue
+        if visible_diag_tail and any(
+            any(
+                len(re.sub(r"^(?:他|我)\s*[:：]\s*", "", l).strip()) >= 6
+                and re.sub(r"^(?:他|我)\s*[:：]\s*", "", l).strip()[:12] in tail_txt
+                for tail_txt in visible_diag_tail
+            )
+            for l in lines
+        ):
             continue
         has_counterpart = any(l.startswith("他") for l in lines)
         has_self = any(l.startswith("我") for l in lines)
@@ -3402,6 +3467,7 @@ def _lived_moment(
             world_planning=world_planning,
             logical_time=logical_time,
             companion_texts=companion_texts,
+            already_rendered_stories=recent_stories_line,
         )
     )
     spontaneous_flash = _walking_in_spontaneous_memory_flash(
