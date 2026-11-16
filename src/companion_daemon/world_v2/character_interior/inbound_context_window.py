@@ -404,8 +404,13 @@ def bounded_inbound_context(
                             text_val = "[戳了戳对方]"
                         line_text = prefix + text_val
                         if ref_id in dropped_texts_by_id:
-                            if "天前" in prefix and not (
-                                text_val.startswith("[一张") or text_val.startswith("[发了")
+                            m_days = re.search(r"(\d+)\s*天前", prefix)
+                            if (
+                                m_days
+                                and int(m_days.group(1)) > 14
+                                and not (
+                                    text_val.startswith("[一张") or text_val.startswith("[发了")
+                                )
                             ):
                                 continue
                             restored_entries.append({"line": line_text})
@@ -417,6 +422,8 @@ def bounded_inbound_context(
                         and isinstance(entry.get("line"), str)
                         and entry["line"].startswith("我（")
                         and "天前）：" in entry["line"]
+                        and (m_line_days := re.search(r"我（(\d+)\s*天前）：", entry["line"])) is not None
+                        and int(m_line_days.group(1)) > 14
                         and not ("）：[一张" in entry["line"] or "）：[发了" in entry["line"])
                     ):
                         continue
@@ -435,7 +442,7 @@ def bounded_inbound_context(
                     e["line"]
                     for e in restored_entries
                     if isinstance(e, dict) and isinstance(e.get("line"), str)
-                ][-12:]
+                ][-24:]
                 cur_msg = result.get("current_trigger_message")
                 if isinstance(cur_msg, dict) and live_lines:
                     result["current_trigger_message"] = {
@@ -1133,6 +1140,10 @@ def bounded_inbound_context(
             logical_time=raw_logical_time,
             preserved_rel_authored_signals=preserved_rel_authored_signals,
         )
+        inner_continuity_narrative = _build_inner_continuity_narrative(
+            materials,
+            core_life_atlas=core_life_atlas,
+        )
         _annotate_unshared_materials_and_trigger(result, materials)
         attention_spotlight = _build_attention_spotlight(
             snapshot=snapshot if isinstance(snapshot, Mapping) else None,
@@ -1152,6 +1163,9 @@ def bounded_inbound_context(
             else:
                 materials.pop(INNER_RETENTION_MATERIAL_KEY, None)
     _apply_faded_grain_to_prefetch_materials(materials, logical_time=raw_logical_time)
+    from ..plugins import default_plugin_registry
+
+    default_plugin_registry().run_present_hooks(result, materials)
     conv_obj = materials.get("conversation") if isinstance(materials, dict) else None
     if isinstance(conv_obj, dict) and isinstance(conv_obj.get("entries"), list):
         conv_obj["entries"] = [
@@ -1181,6 +1195,7 @@ def bounded_inbound_context(
         **({"citable_memory_shortcuts": shortcuts} if shortcuts else {}),
         **({"memory_tree": memory_tree} if memory_tree else {}),
         **({"core_life_atlas": core_life_atlas} if core_life_atlas else {}),
+        **({"inner_continuity_narrative": inner_continuity_narrative} if inner_continuity_narrative else {}),
         **({"attention_spotlight": attention_spotlight} if attention_spotlight else {}),
         **(
             {"recallable_own_messages": recallable_own_messages}
@@ -1473,12 +1488,20 @@ _PREHISTORY_EVENT_SPAN_RE = re.compile(
 )
 
 
+_BUREAUCRATIC_JARGON_REPLACEMENTS: tuple[tuple[str, str], ...] = (
+    ("共用提交权限注销，不再处于待确认状态", "合写权限已经关了，不用再等确认"),
+    ("不再处于待确认状态", "已经定下来了"),
+    ("出具确认单", "给个准信"),
+)
+
+
 def _strip_memory_boilerplate_prefix(
     text: str,
     *,
     first_person_prehistory: bool = False,
 ) -> str:
     """Condense verbose ISO8601 archive headers so compact previews expose the actual story."""
+    _ = first_person_prehistory
     cleaned = _PREHISTORY_GENESIS_HEADER_RE.sub("", text).strip()
     rec_tag = ""
     m_rec = _PREHISTORY_RECORD_SPAN_RE.match(cleaned)
@@ -1495,8 +1518,11 @@ def _strip_memory_boilerplate_prefix(
         return f"[{tag}] "
 
     cleaned = _PREHISTORY_EVENT_SPAN_RE.sub(_replace_evt, cleaned).strip()
-    if first_person_prehistory and cleaned:
+    if cleaned:
         cleaned = cleaned.replace("沈知栀", "我").replace("知栀", "我")
+        for old_jargon, new_phrasing in _BUREAUCRATIC_JARGON_REPLACEMENTS:
+            if old_jargon in cleaned:
+                cleaned = cleaned.replace(old_jargon, new_phrasing)
     if rec_tag and not evt_tags and cleaned and not cleaned.startswith("["):
         cleaned = f"[{rec_tag}] {cleaned}"
     return cleaned
@@ -2275,9 +2301,12 @@ def _build_core_life_atlas(
         elif slice_name in {"recent_self_experiences", "biographical_context", "perception"}:
             raw_exp = exp_by_ref.get(canonical, {})
             extra_txt = ""
+            is_env_schedule_only = preview.startswith(("嘉兴家里书店经营季安排", "华东师大校园学期日常安排"))
             if isinstance(raw_exp, Mapping):
                 content_map = raw_exp.get("content") if isinstance(raw_exp.get("content"), Mapping) else {}
                 wc_map = content_map.get("world_consequence") if isinstance(content_map.get("world_consequence"), Mapping) else {}
+                if wc_map.get("objective_schedule_scope") == "world_environment_only" and not wc_map.get("authorized_attempt_result") and not content_map.get("character_response"):
+                    is_env_schedule_only = True
                 io_map = wc_map.get("intention_outcome") if isinstance(wc_map.get("intention_outcome"), Mapping) else {}
                 cr_map = content_map.get("character_response") if isinstance(content_map.get("character_response"), Mapping) else {}
                 extra_txt = " ".join(
@@ -2292,6 +2321,11 @@ def _build_core_life_atlas(
                     )
                     if isinstance(v, str) and v
                 )
+            if is_env_schedule_only:
+                continue
+            dedup_exp_key = re.sub(r"\s+", "", preview)[:36]
+            if any(re.sub(r"\s+", "", str(existing["preview"]))[:36] == dedup_exp_key for existing in active_exp_records):
+                continue
             exp_anc = _extract_concrete_story_anchors(f"{preview} {extra_txt}")
             has_photo = (
                 bool(canonical and canonical in shareable_photo_refs)
@@ -2461,8 +2495,8 @@ def _build_core_life_atlas(
             and not isinstance(m_bp, bool)
         ):
             t_disp = t_bp if isinstance(t_bp, int) and not isinstance(t_bp, bool) else c_bp
-            c_word = "颇为熟稔" if c_bp >= 5500 else "日渐熟络" if c_bp >= 2500 else "尚带生分" if c_bp >= 1200 else "疏淡客气"
-            t_word = "交底信任深" if t_disp >= 5500 else "基本信任" if t_disp >= 2500 else "留有戒心与保留" if t_disp >= 1000 else "信任尚浅"
+            c_word = "颇为熟稔" if c_bp >= 5500 else "日渐熟络" if c_bp >= 2500 else "平时自然相处" if c_bp >= 1200 else "初识客气"
+            t_word = "交底信任深" if t_disp >= 5500 else "基本信任" if t_disp >= 2500 else "还在慢慢加深了解" if t_disp >= 1000 else "信任尚浅"
             m_word = (
                 "双向投入对等"
                 if m_bp >= 4500 and c_bp - m_bp < 1000
@@ -2511,7 +2545,14 @@ def _build_core_life_atlas(
             counterpart_prior_claims_ranked.append(
                 (3, 999, len(counterpart_prior_claims_ranked), c_line)
             )
-        if facet in _rel_facets or facet.startswith(("counterpart", "prospective", "shared", "relationship", "relational", "curiosity")):
+        is_npc_only_topic = (
+            any(npc in summary for npc in ("林晚", "周叙", "周雨微", "范予安"))
+            and not any(tok in summary for tok in ("他", "Geoff", "我们", "聊天"))
+        )
+        if not is_npc_only_topic and (
+            facet in _rel_facets
+            or facet.startswith(("counterpart", "prospective", "shared", "relationship", "relational", "curiosity"))
+        ):
             rel_understandings.append((facet, summary))
         else:
             self_understandings.append((facet, summary))
@@ -2757,6 +2798,38 @@ def _build_core_life_atlas(
     if counterpart_prior_claims:
         atlas["counterpart_recent_claims_and_facts"] = counterpart_prior_claims[:5]
     return atlas
+
+
+def _build_inner_continuity_narrative(
+    materials: Mapping[str, object],
+    *,
+    core_life_atlas: Mapping[str, list[str]],
+) -> str:
+    """Synthesize a unified first-person inner stream of consciousness from turn materials."""
+    segments: list[str] = []
+    milestones = core_life_atlas.get("shared_history_and_relationship_milestones") or ()
+    if milestones:
+        rel_head = re.sub(r"\[S\d+(?:\s*➔\s*S\d+)*\]", "", str(milestones[0])).removeprefix("[关系底色]").strip()
+        if rel_head:
+            segments.append(f"我和他眼下的相处感受：{rel_head[:95]}")
+    arcs = core_life_atlas.get("active_life_arcs_and_recent_clusters") or ()
+    if arcs:
+        arc_head = re.sub(r"\[[^\]]+\]", "", str(arcs[0])).strip()
+        if arc_head:
+            segments.append(f"我自己手头正经历的事：{arc_head[:105]}")
+    cp_claims = core_life_atlas.get("counterpart_recent_claims_and_facts") or ()
+    if cp_claims:
+        cp_head = re.sub(r"^\[S\d+\]", "", str(cp_claims[0])).strip()
+        if cp_head:
+            segments.append(f"脑子里记着他之前提过的近况：{cp_head[:95]}")
+    pre_clusters = core_life_atlas.get("prehistory_story_clusters") or ()
+    if pre_clusters:
+        pre_head = re.sub(r"\[S\d+(?:\s*➔\s*S\d+)*\]\[[^\]]+\]", "", str(pre_clusters[0])).strip()
+        if pre_head:
+            segments.append(f"心头顺带泛起的过往记忆：{pre_head[:90]}")
+    if not segments:
+        return ""
+    return "；".join(segments) + "。"
 
 
 def _build_attention_spotlight(

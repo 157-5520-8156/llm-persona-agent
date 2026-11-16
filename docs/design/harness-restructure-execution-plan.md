@@ -1604,3 +1604,16 @@ Standards/Spec 均无 actionable finding。冻结 `.95` 的全部 120 个场景�
 下一批优先处理正文漏报事实与环境作者越权，结合成本评估现有一次生成链如何完成语义闭合；同时
 区分看到机会、采纳未来行动、当前活动、放弃后的部分经历。两项同地点生活内容不同，暂不自动判
 重复或要求换地方。加速测试的跨虚拟日期费用比率需另行标注，六维长期真人感与 ¥100/月仍未验收。
+
+### 2026-11-16 认知减负、去公文化与八大器官原地插件化 (`world_v2/plugins/`)
+
+针对生产实测中角色表现出的“跨日自我失忆”“机械切句器破坏语感”“单轮 2.1 万字重复排课/书店经营季公文淹没真实心绪”以及代码库器官边界不清问题，完成以下原地升级：
+
+1. **恢复跨日双向对话记忆 (`inbound_context_window.py`)**：保留 `conversation["entries"]` 与 `live_chat_window` 中“1~14天前”她自己的历史回复并将 `live_chat_window` 扩容至 24 条，消除她只见对方历史发言、不见自己过往回复导致的跨日自我失忆。
+2. **归还分句与标点自主权 (`config.py` / `.env`)**：默认关闭 `world_v2_reply_splitter_enabled=False`，不再由本地正则按标点强行切碎 ≥14 字气泡或剥夺句末标点。
+3. **砍除 2.1 万字重复课表公文与感知哈希噪声 (`inbound_context_presentation.py`)**：在 `compact_slim4_inbound_wire` 中对跨 `recent_self_experiences`、`week_diary`、`world_planning` 重复三次的全学年课表/书店经营季 `world-consequence.3` 环境文本去重，并剥离 `perception` 中的 `channel.access_summary` 原始哈希与冗余回执字段；生产最新轮次实测 Wire Payload 从 `113,600` 字符降至 `48,263` 字符（缩减 `57.5%`）。
+4. **第一人称连续内心叙事与图谱净化 (`inbound_context_window.py` / `contracts.py`)**：
+   - 新增 `context_window.inner_continuity_narrative` 第一人称连续内心叙事；
+   - 过滤 `core_life_atlas` 中误混入个人经历链的全学年背景课表定义（`world_environment_only`），消除同文本双别名重复拼接（`[S47 ➔ S65]`），并将仅涉及社团/室友 NPC（林晚、周叙等）的体会与用户关系主线（`rel_understandings` / `shared_dialogue_callback`）彻底解耦；
+   - 将第三人称“沈知栀/知栀”与行政公文腔（“出具确认单/共用提交权限注销”）统一净化为第一人称日常表达，并在 `world_consequence_prompt.py` 中移除诱发“粉红大象”效应的负向禁令。
+5. **原地八大器官插件总线 (`src/companion_daemon/world_v2/plugins/`)**：沿着 `Occasion -> Present -> Consider -> Consequence` 主干建立 `PluginRegistry` 与 8 个显式领域插件包（`fate_world`、`memory_atlas`、`media_embodiment`、`voice_doubao`、`perception_bilibili`、`affect_relationship`、`campus_life`、`dashboard`），归档完全不可达的遗留代码与一次性脚本至 `archive/legacy_dead/`，并提供只读心智透视镜 `scripts/inspect_current_mind.py`（导出 `output/current_mind.md`）。

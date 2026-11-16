@@ -2375,6 +2375,156 @@ def test_unsettled_pending_occurrences_aspiration_tension_and_recallable_own_mes
             )
 
 
+def test_cross_day_companion_utterance_retention_inner_narrative_and_schedule_dedup() -> None:
+    from companion_daemon.world_v2.character_interior.inbound_context_presentation import (
+        compact_slim4_inbound_wire,
+    )
+    from companion_daemon.world_v2.model_context_reading import present_context_evidence
+
+    repeated_schedule = (
+        "华东师大校园学期日常安排：周二上午八点至十一点四十在一教204上中国现代文学史，"
+        "下午两点在图书馆三楼古籍阅览室整理卡片，傍晚去丽娃河边散步。"
+    )
+    packet = {
+        "current_trigger_message": {"text": "前天我跟你说我感冒的时候你回了我啥来着？"},
+        "inner_life_snapshot": {
+            "contract": "inner-life-snapshot.1",
+            "cursor": {"logical_time": "2026-11-12T12:00:00Z"},
+            "materials": {
+                "conversation": [
+                    "他（2 天前）：我好像有点感冒发烧了",
+                    "我（2 天前）：那你赶紧吃点药去睡一觉，别硬撑着熬夜",
+                    "他（1 天前）：退烧了好多啦",
+                    "我（1 天前）：退了就好，今天还敢喝冰水吗",
+                    "我（10 分钟前）：刚下课回宿舍",
+                    "我（5 分钟前）：外面风好大",
+                ],
+                "recent_dialogue": {
+                    "stable_turns": [
+                        {
+                            "speaker": "counterpart",
+                            "text": "我好像有点感冒发烧了",
+                            "dialogue_id": "u-day2",
+                            "occurred_at": "2026-11-10T10:00:00Z",
+                        },
+                        {
+                            "speaker": "companion",
+                            "text": "那你赶紧吃点药去睡一觉，别硬撑着熬夜",
+                            "dialogue_id": "c-day2",
+                            "occurred_at": "2026-11-10T10:01:00Z",
+                        },
+                        {
+                            "speaker": "counterpart",
+                            "text": "退烧了好多啦",
+                            "dialogue_id": "u-day1",
+                            "occurred_at": "2026-11-11T10:00:00Z",
+                        },
+                        {
+                            "speaker": "companion",
+                            "text": "退了就好，今天还敢喝冰水吗",
+                            "dialogue_id": "c-day1",
+                            "occurred_at": "2026-11-11T10:01:00Z",
+                        },
+                        {
+                            "speaker": "companion",
+                            "text": "刚下课回宿舍",
+                            "dialogue_id": "c-now1",
+                            "occurred_at": "2026-11-12T11:50:00Z",
+                        },
+                        {
+                            "speaker": "companion",
+                            "text": "外面风好大",
+                            "dialogue_id": "c-now2",
+                            "occurred_at": "2026-11-12T11:55:00Z",
+                        },
+                    ],
+                },
+                "recent_self_experiences": {
+                    "items": [
+                        {
+                            "source_ref": "exp:sched:1",
+                            "text": "林晚让知栀去出具确认单，共用提交权限注销，不再处于待确认状态。",
+                            "content": {
+                                "world_consequence": {
+                                    "environment": {
+                                        "text": repeated_schedule,
+                                        "proof_refs": ["p1", "p2"],
+                                    }
+                                }
+                            },
+                        }
+                    ]
+                },
+                "week_diary": {
+                    "items": [
+                        {
+                            "source_ref": "diary:sched:1",
+                            "content": {
+                                "world_consequence": {
+                                    "environment": {
+                                        "text": repeated_schedule,
+                                        "proof_refs": ["p1"],
+                                    }
+                                }
+                            },
+                        }
+                    ]
+                },
+                "world_planning": {
+                    "items": [
+                        {
+                            "source_ref": "plan:sched:1",
+                            "world_consequence": {
+                                "environment": {
+                                    "text": repeated_schedule,
+                                    "proof_refs": ["p1"],
+                                }
+                            },
+                        }
+                    ]
+                },
+                "perception": [
+                    {
+                        "influence_id": "perc:bili:cat",
+                        "accepted_at": "2026-11-12T11:30:00Z",
+                        "headline": "小猫揣手晒太阳",
+                        "channel": {"access_summary": "x" * 500},
+                        "attended_context_refs": ["r1"],
+                        "behavior_suggestion": "none",
+                    }
+                ],
+            },
+        },
+        "expression_hard_boundaries": {
+            "source_ref_aliases": {"S01": "exp:sched:1"},
+            "world_claim_source_refs": {"past_world": ["S01"]},
+        },
+    }
+    first_pass = present_context_evidence(packet)
+    bounded = bounded_inbound_context(first_pass)
+    live_win = bounded["current_trigger_message"]["live_chat_window"]
+    assert "我（2 天前）：那你赶紧吃点药去睡一觉，别硬撑着熬夜" in live_win
+    assert "我（1 天前）：退了就好，今天还敢喝冰水吗" in live_win
+    narrative = bounded["context_window"].get("inner_continuity_narrative", "")
+    assert "我自己手头正经历的事：" in narrative
+    assert "知栀" not in narrative
+    assert "出具确认单" not in narrative
+    assert "给个准信" in narrative
+
+    compacted = compact_slim4_inbound_wire(bounded)
+    mats = compacted["inner_life_snapshot"]["materials"]
+    assert "channel" not in mats["perception"][0]
+    assert (
+        mats["week_diary"]["items"][0]["content"]["world_consequence"]["environment"]["text"]
+        == "（同近期日程记录）"
+    )
+    assert (
+        mats["world_planning"]["items"][0]["world_consequence"]["environment"]["text"]
+        == "（同近期日程记录）"
+    )
+
+
+
 
 
 

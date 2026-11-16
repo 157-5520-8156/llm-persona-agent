@@ -3482,6 +3482,10 @@ def _walking_in_shared_dialogue_callback(
                 is_shared_cb = mu_facet == "shared_callback" or mu_facet.startswith("shared")
                 if mu_facet == "subjective_relationship" or is_shared_cb:
                     mu_sum = str(mu.get("summary") or "").replace("\n", " ").strip()
+                    if any(npc in mu_sum for npc in ("林晚", "周叙", "周雨微", "范予安")) and not any(
+                        tok in mu_sum for tok in ("他", "Geoff", "我们", "聊天")
+                    ):
+                        continue
                     anchor_hit = bool(d_anchors and (d_anchors & _extract_concrete_story_anchors(mu_sum)))
                     if mu_sum and (anchor_hit or (not is_shared_cb and (not d_anchors or not linked_reflection))):
                         linked_reflection = (

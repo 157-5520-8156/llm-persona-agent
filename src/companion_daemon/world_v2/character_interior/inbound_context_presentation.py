@@ -297,6 +297,7 @@ _WIRE_SCAFFOLDING_DROP_KEYS: frozenset[str] = frozenset(
         "source_entity_revision",
         "authority_world_revision",
         "descriptor_world_revision",
+        "settled_world_revision",
         "world_planning",
         "reading_scope",
         "episode_navigation",
@@ -304,6 +305,12 @@ _WIRE_SCAFFOLDING_DROP_KEYS: frozenset[str] = frozenset(
         "truncated",
         "continuity_reasons",
         "acknowledges_observation_event_refs",
+        "channel",
+        "attended_context_refs",
+        "correction_lineage_refs",
+        "behavior_suggestion",
+        "proposal_ref",
+        "change_id",
     }
 )
 
@@ -381,6 +388,63 @@ def _detelemetrize_inner_moment_bp(raw: str) -> str:
         out,
     )
     return out
+
+
+def _compact_world_consequence_item(
+    item: object,
+    *,
+    seen_env_texts: set[str],
+) -> object:
+    if not isinstance(item, dict):
+        return item
+    out = dict(item)
+    content = out.get("content")
+    wc = (
+        content.get("world_consequence")
+        if isinstance(content, dict) and isinstance(content.get("world_consequence"), dict)
+        else out.get("world_consequence")
+        if isinstance(out.get("world_consequence"), dict)
+        else None
+    )
+    if not isinstance(wc, dict):
+        return out
+    wc_copy = dict(wc)
+    for sub_key in ("environment", "authorized_attempt_result"):
+        sub = wc_copy.get(sub_key)
+        if isinstance(sub, dict):
+            sub_copy = {k: v for k, v in sub.items() if k != "proof_refs"}
+            if sub_key == "environment" and isinstance(sub_copy.get("text"), str):
+                env_txt = sub_copy["text"].strip()
+                if len(env_txt) >= 60:
+                    if env_txt in seen_env_texts:
+                        sub_copy["text"] = "（同近期日程记录）"
+                    else:
+                        seen_env_texts.add(env_txt)
+            wc_copy[sub_key] = sub_copy
+    if isinstance(content, dict) and "world_consequence" in content:
+        out["content"] = {**content, "world_consequence": wc_copy}
+    else:
+        out["world_consequence"] = wc_copy
+    return out
+
+
+def _deduplicate_rolling_schedule_slices(mats: dict[str, object]) -> None:
+    seen_env_texts: set[str] = set()
+    for slice_key in ("recent_self_experiences", "week_diary", "world_planning"):
+        raw_slice = mats.get(slice_key)
+        if isinstance(raw_slice, list):
+            mats[slice_key] = [
+                _compact_world_consequence_item(it, seen_env_texts=seen_env_texts)
+                for it in raw_slice
+            ]
+        elif isinstance(raw_slice, dict) and isinstance(raw_slice.get("items"), list):
+            mats[slice_key] = {
+                **raw_slice,
+                "items": [
+                    _compact_world_consequence_item(it, seen_env_texts=seen_env_texts)
+                    for it in raw_slice["items"]
+                ],
+            }
 
 
 def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]:
@@ -492,9 +556,13 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
                 "automatic_prefetch",
                 "remembered_material",
                 "selected_recall",
+                "perception",
+                "week_diary",
+                "world_planning",
             ):
                 if slice_key in mats:
                     mats[slice_key] = _strip_wire_scaffolding_slice(mats[slice_key])
+            _deduplicate_rolling_schedule_slices(mats)
             rd = mats.get("recent_dialogue")
             if isinstance(rd, dict):
                 rd_copy = dict(rd)

@@ -1080,7 +1080,7 @@ class Settings(BaseSettings):
         ),
     )
     world_v2_reply_splitter_enabled: bool = Field(
-        default=True,
+        default=False,
         validation_alias=AliasChoices(
             "WORLD_V2_REPLY_SPLITTER_ENABLED",
             "world_v2_reply_splitter_enabled",
