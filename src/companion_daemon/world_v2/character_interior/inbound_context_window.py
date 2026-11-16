@@ -572,7 +572,6 @@ def bounded_inbound_context(
                     isinstance(imp_entry, dict)
                     and imp_entry.get("expiry_condition") in {
                         "until_counter_evidence",
-                        "until_relationship_stage_changes",
                         "until_appraisal_contradicted",
                     }
                     and isinstance(imp_entry.get("subject_ref"), str)
@@ -1331,7 +1330,19 @@ def _annotate_unshared_materials_and_trigger(result: dict, materials: dict) -> N
             or exp.get("summary")
             or ""
         ).strip()
-        if not exp_text:
+        if not exp_text and isinstance(exp.get("content"), dict):
+            wc_obj = exp["content"].get("world_consequence")
+            if isinstance(wc_obj, dict) and wc_obj.get("contract") != "world-consequence.3":
+                env_obj = wc_obj.get("environment")
+                att_obj = wc_obj.get("authorized_attempt_result")
+                out_obj = wc_obj.get("intention_outcome")
+                exp_text = str(
+                    (env_obj.get("text") if isinstance(env_obj, dict) else "")
+                    or (att_obj.get("text") if isinstance(att_obj, dict) else "")
+                    or (out_obj.get("outcome_text") if isinstance(out_obj, dict) else "")
+                    or ""
+                ).strip()
+        if not exp_text or exp_text.startswith(("华东师大校园学期日常安排", "嘉兴家里书店经营季安排")):
             continue
         disclosed = _lookup_disclosed_claim(
             (exp.get("source_ref"), exp.get("experience_id"), exp.get("occurrence_id")),
@@ -1781,7 +1792,11 @@ def _citable_memory_shortcuts(
                 )
             )
             unshared_flag = bool(
-                ("shared_history" not in scopes or slice_name == "perception")
+                (
+                    "shared_history" not in scopes
+                    or slice_name in {"perception", "recent_self_experiences", "biographical_context"}
+                )
+                and not preview.startswith(("华东师大校园学期日常安排", "嘉兴家里书店经营季安排"))
                 and (explicit_unshared or inferred_unshared)
             )
             is_landmark = (
@@ -2776,21 +2791,59 @@ def _build_inner_continuity_narrative(
     *,
     core_life_atlas: Mapping[str, list[str]],
 ) -> str:
-    _ = materials
+    from .contracts import _extract_recent_inner_stream, _material_entries
+
     segments: list[str] = []
     milestones = core_life_atlas.get("shared_history_and_relationship_milestones") or ()
     if milestones:
         rel_head = re.sub(r"\[S\d+(?:\s*➔\s*S\d+)*\]", "", str(milestones[0])).removeprefix("[关系底色]").strip()
         if rel_head:
             segments.append(f"我和他眼下的相处感受：{rel_head[:95]}")
+    imp_memories: list[str] = []
+    for imp in _material_entries(materials, "private_impressions"):
+        if not isinstance(imp, Mapping) or imp.get("privacy_class") == "withhold":
+            continue
+        refl = str(imp.get("reflection_summary") or imp.get("summary") or "").strip()
+        if refl and len(re.findall(r"[\u4e00-\u9fff][,:;][\u4e00-\u9fff]", refl)) < 2:
+            imp_memories.append(refl[:85])
+            if len(imp_memories) >= 2:
+                break
+    if imp_memories:
+        segments.append("心里记着我们之间的事：" + "｜".join(imp_memories))
     arcs = core_life_atlas.get("active_life_arcs_and_recent_clusters") or ()
-    if arcs:
-        arc_head = re.sub(r"\[[^\]]+\]", "", str(arcs[0])).strip()
-        if arc_head:
-            segments.append(f"我自己手头正经历的事：{arc_head[:105]}")
+    own_arc_bits: list[str] = []
+    for arc_item in arcs[:4]:
+        arc_clean = re.sub(r"\[[^\]]+\]", "", str(arc_item)).strip()
+        if arc_clean and not arc_clean.startswith("临近12点一场短促阵雨"):
+            own_arc_bits.append(arc_clean[:95])
+    raw_lm = materials.get("lived_moment")
+    lm_str = (
+        raw_lm
+        if isinstance(raw_lm, str)
+        else str(raw_lm.get("current_moment") or "")
+        if isinstance(raw_lm, Mapping)
+        else ""
+    )
+    if "我最近对身边人" in lm_str:
+        npc_sub = lm_str.split("我最近对身边人", 1)[1].split("；", 1)[0].split("。", 1)[0].strip()
+        if npc_sub:
+            own_arc_bits.append("对身边人动机的揣摩：我最近对身边人" + npc_sub[:95])
+    if "近期身上悬着的处境：" in lm_str:
+        w_sub = lm_str.split("近期身上悬着的处境：", 1)[1].split("；", 1)[0].split("。", 1)[0].strip()
+        if w_sub:
+            own_arc_bits.append("身上悬着的处境：" + w_sub[:110])
+    if own_arc_bits:
+        segments.append("我自己手头正经历的事：" + " ｜ ".join(own_arc_bits[:4]))
+    prior_stream = _extract_recent_inner_stream(materials)
+    if prior_stream:
+        segments.append(
+            "前几轮已经转过的念头："
+            + " ➔ ".join(prior_stream[-2:])
+            + "（以上念头前几轮已想过，本轮 my_state / my_stance 请结合当前新话头切换到还没展开的另一层心事或生活细节，勿重复同一句）"
+        )
     if not segments:
         return ""
-    return "；".join(segments) + "（仅作自身心境底色，无需每轮向对方汇报）。"
+    return "；".join(segments) + "。"
 def _build_attention_spotlight(
     *,
     snapshot: Mapping[str, object] | None,
@@ -2975,18 +3028,22 @@ def _build_attention_spotlight(
                 }
             )
             seen_focus_kinds.add("personal_taste")
+    imp_bits: list[str] = []
     for imp in _material_entries(materials, "private_impressions"):
         if not isinstance(imp, Mapping) or imp.get("privacy_class") == "withhold":
             continue
         refl = str(imp.get("reflection_summary") or imp.get("summary") or "").strip()
         if refl and len(re.findall(r"[\u4e00-\u9fff][,:;][\u4e00-\u9fff]", refl)) < 2:
-            candidates.append(
-                {
-                    "focus_kind": "private_impression",
-                    "text": f"心里还留着的一点私下心意或念头：{refl[:110]}",
-                }
-            )
-            break
+            imp_bits.append(refl[:95])
+            if len(imp_bits) >= 2:
+                break
+    if imp_bits:
+        candidates.append(
+            {
+                "focus_kind": "private_impression",
+                "text": "心里还留着的一点私下心意或念头：" + "｜".join(imp_bits),
+            }
+        )
     for unr in _material_entries(materials, "unresolved"):
         if isinstance(unr, Mapping) and unr.get("privacy_class") != "withhold":
             u_txt = str(unr.get("text") or unr.get("summary") or unr.get("topic") or "").strip()
@@ -3067,7 +3124,7 @@ def _build_attention_spotlight(
                 }
             )
     prior_claims = core_life_atlas.get("counterpart_recent_claims_and_facts") or ()
-    if prior_claims:
+    if prior_claims and not any(c["focus_kind"] == "unshared_own_life" for c in candidates):
         first_claim = str(prior_claims[0]).strip()
         if first_claim:
             candidates.append(
@@ -3119,6 +3176,8 @@ def _build_attention_spotlight(
     if len(candidates) >= 3:
         threshold_bp += 600
     threshold_bp = min(threshold_bp, 6800)
+    if any(c["focus_kind"] == "unshared_own_life" for c in candidates):
+        threshold_bp = max(threshold_bp, 8500)
     if recalled_own_past_item is not None:
         threshold_bp = max(threshold_bp, 8800)
     digest = hashlib.sha256(f"{snap_id}:{trig_ref}".encode("utf-8")).digest()

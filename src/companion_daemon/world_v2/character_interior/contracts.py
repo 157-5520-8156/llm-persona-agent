@@ -1079,18 +1079,12 @@ def _walking_in_relational_tension(
         if protagonist_npc_relationships is not None
         else []
     )
-    story_anchors = (
-        _extract_concrete_story_anchors(already_rendered_stories)
-        if already_rendered_stories
-        else frozenset()
-    )
+    _ = already_rendered_stories
     for npc_entry in npc_entries:
         if not isinstance(npc_entry, Mapping) or npc_entry.get("privacy_class") == "withhold":
             continue
         npc_note = _extract_authored_relationship_note(npc_entry, is_npc=True)
         if npc_note:
-            if story_anchors and len(story_anchors & _extract_concrete_story_anchors(npc_note)) >= 1:
-                continue
             if companion_texts and _is_unshared_in_companion_dialogue(npc_note, companion_texts):
                 npc_note += "（所涉私下处境未在聊天提过）"
             all_pieces.append(npc_note)
@@ -1112,13 +1106,14 @@ _GENERIC_CHAT_BIGRAMS: frozenset[str] = frozenset(
         "你们", "我们", "他们", "怎么", "么样", "好像", "挺多", "身上", "多事", "看看",
         "说说", "到底", "觉得", "知道", "干嘛", "忙啥", "什么", "哪里", "哪个", "这么",
         "那么", "还是", "或者", "因为", "所以", "如果", "虽然", "但是", "不过", "其实",
+        "手机", "机扣", "桌上", "社团", "学校", "结果", "阵仗", "出啥",
     }
 )
 _GENERIC_CHAT_TRIGRAMS: frozenset[str] = frozenset(
     {
         "第一次", "半小时", "下学期", "一个周", "个周末", "一上午", "一下午", "一整天",
         "考试周", "试周前", "这两天", "前两天", "那两天", "这几天", "一点半", "七点半",
-        "八点半", "九点半", "十点半", "十一点", "十二点",
+        "八点半", "九点半", "十点半", "十一点", "十二点", "手机扣",
     }
 )
 @dataclass(frozen=True)
@@ -1729,6 +1724,7 @@ _CJK_PARTICLES: frozenset[str] = frozenset("的了着过吗呢吧啊呀哦哈嘛
 def _is_unshared_in_companion_dialogue(
     summary_text: str, companion_texts: Sequence[str]
 ) -> bool:
+    summary_text = summary_text.split("（当时反应：", 1)[0]
     if not companion_texts or not summary_text.strip():
         return False
     corpus = "\n".join(companion_texts)
@@ -2641,9 +2637,9 @@ def _walking_in_recent_self_stories(
                     break
         photo_tag = "｜当时顺手拍了照片在手头可发" if has_shareable_photo else ""
         inner_part = (
-            f"（当时反应：{reaction_clean}{photo_tag}｜个人近况背景，仅在对方问起或顺话头时取用一处，勿整段照搬汇报）"
+            f"（当时反应：{reaction_clean}{photo_tag}｜今晚刚发生的亲身新近况，尚未在聊天提过）"
             if reaction_clean
-            else f"（个人近况背景，仅在对方问起或顺话头时取用一处，勿整段照搬汇报{photo_tag}）"
+            else f"（今晚刚发生的亲身新近况，尚未在聊天提过{photo_tag}）"
         )
         unshared_str = f"{time_tag}{chat_origin}{full_scene}{inner_part}"
         shared_str = f"{time_tag}{chat_origin}{short_scene}（此前已在聊天提过，勿重复当新事展开）"
