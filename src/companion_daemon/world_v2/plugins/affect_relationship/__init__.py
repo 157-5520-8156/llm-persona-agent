@@ -15,6 +15,7 @@ import re
 
 from ..bus import BaseWorldPlugin, PluginDomainSpec
 from ..memory_atlas import _strip_memory_boilerplate_prefix
+from ..memory_atlas.disclosure_ledger import _clip_narrative_clause
 
 
 def _bp_intensity_label(raw_digits: str) -> str:
@@ -154,7 +155,6 @@ def _build_inner_continuity_narrative(
             "刚经历：",
             "近期连续状态轨迹：",
             "今天已经过的：",
-            "近日亲历的具体经过：",
         )
         affect_residue_prefixes = (
             "此刻情绪余波：",
@@ -165,18 +165,33 @@ def _build_inner_continuity_narrative(
         )
         all_clauses = split_lived_moment_clauses(lm_str)
         present_clauses: list[str] = []
+        has_act_env = False
         for prefixes in (activity_env_prefixes, affect_residue_prefixes):
             for clause in all_clauses:
                 if clause.startswith(prefixes):
-                    c_clean = _detelemetrize_inner_moment_bp(clause.strip())[:125]
+                    c_clean = _clip_narrative_clause(
+                        _detelemetrize_inner_moment_bp(clause.strip()), 125
+                    )
                     if c_clean and c_clean not in present_clauses:
                         present_clauses.append(c_clean)
+                        if prefixes is activity_env_prefixes:
+                            has_act_env = True
                     if len(present_clauses) >= 4:
                         break
             if len(present_clauses) >= 4:
                 break
+        if not has_act_env and not (core_life_atlas.get("active_life_arcs_and_recent_clusters") or ()):
+            for clause in all_clauses:
+                if clause.startswith("近日亲历的具体经过："):
+                    first_story = clause.split("｜", 1)[0].strip()
+                    c_clean = _clip_narrative_clause(
+                        _detelemetrize_inner_moment_bp(first_story), 125
+                    )
+                    if c_clean and c_clean not in present_clauses:
+                        present_clauses.insert(0, c_clean)
+                    break
         if present_clauses:
-            segments.append("当下在场状态与心绪：" + " ｜ ".join(present_clauses))
+            segments.append("当下在场状态与心绪：" + " ｜ ".join(present_clauses[:4]))
     milestones = core_life_atlas.get("shared_history_and_relationship_milestones") or ()
     if milestones:
         rel_parts: list[str] = []
@@ -204,12 +219,19 @@ def _build_inner_continuity_narrative(
                 break
     if imp_memories:
         segments.append("心里记着我们之间的事：" + "｜".join(imp_memories))
+    counterpart_claims = core_life_atlas.get("counterpart_prior_claims") or ()
+    if counterpart_claims:
+        raw_claim = re.sub(r"\[S\d+(?:\s*➔\s*S\d+)*\]", "", str(counterpart_claims[0]))
+        raw_claim = raw_claim.removeprefix("[近期对话]").strip()
+        claim_clean = _clip_narrative_clause(raw_claim, 80)
+        if claim_clean and not any(claim_clean[:12] in m for m in imp_memories):
+            segments.append("顺带留心过他那边的近况：" + claim_clean)
     arcs = core_life_atlas.get("active_life_arcs_and_recent_clusters") or ()
     own_arc_bits: list[str] = []
     for arc_item in arcs[:4]:
         arc_clean = re.sub(r"\[[^\]]+\]", "", str(arc_item)).strip()
         if arc_clean and not arc_clean.startswith("临近12点一场短促阵雨"):
-            own_arc_bits.append(arc_clean[:95])
+            own_arc_bits.append(_clip_narrative_clause(arc_clean, 120))
     raw_lm = materials.get("lived_moment")
     lm_str = (
         raw_lm

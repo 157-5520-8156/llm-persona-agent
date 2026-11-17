@@ -13,6 +13,7 @@ from ..affect_relationship.walking_in import (
 from ..bus import _elapsed_phrase, _instant, _is_live, _material_entries
 from ..fate_world.walking_in import _to_first_person_self_reference
 from ..memory_atlas.disclosure_ledger import (
+    _clip_narrative_clause,
     _extract_concrete_story_anchors,
     _is_unshared_in_companion_dialogue,
     _lookup_disclosed_claim,
@@ -828,15 +829,14 @@ def _walking_in_recent_self_stories(
             for anc in nav.get("anchors") or ():
                 if isinstance(anc, Mapping) and isinstance(anc.get("source_ref"), str):
                     link_refs.add(anc["source_ref"])
-        short_scene = scene_clean[:53].rstrip("，、 ") + "…" if len(scene_clean) > 54 else scene_clean
-        full_scene = scene_clean[:127].rstrip("，、 ") + "…" if len(scene_clean) > 128 else scene_clean
+        short_scene = _clip_narrative_clause(scene_clean, 54)
+        full_scene = _clip_narrative_clause(scene_clean, 110)
         reaction_clean = ""
         if reaction_raw:
             reaction_clean = _to_first_person_self_reference(
                 reaction_raw.rstrip("。；; ").replace("\n", " ").replace("。", "，").replace("；", "，")
             )
-            if len(reaction_clean) > 68:
-                reaction_clean = reaction_clean[:67].rstrip("，、 ") + "…"
+            reaction_clean = _clip_narrative_clause(reaction_clean, 68)
         exp_anchors = _extract_concrete_story_anchors(f"{cause_raw} {scene_raw}")
         has_shareable_photo = False
         if isinstance(materials, Mapping):
@@ -943,11 +943,11 @@ def _walking_in_recent_self_stories(
                 " ➔ ".join(chain_parts) + "（此前已在聊天提过，勿重复当新事展开）"
             )
     if unshared_stories:
-        stories = unshared_stories[:3]
+        stories = list(reversed(unshared_stories))[:3]
         if unshared_event_count < 2 and shared_stories:
-            stories.append(shared_stories[0])
+            stories.append(shared_stories[-1])
     else:
-        stories = shared_stories[:2]
+        stories = list(reversed(shared_stories))[:2]
     if not stories:
         return None
     return "近日亲历的具体经过：" + "｜".join(stories)

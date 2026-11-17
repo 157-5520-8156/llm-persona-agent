@@ -28,6 +28,13 @@ _GENERIC_CHAT_BIGRAMS: frozenset[str] = frozenset(
         "说说", "到底", "觉得", "知道", "干嘛", "忙啥", "什么", "哪里", "哪个", "这么",
         "那么", "还是", "或者", "因为", "所以", "如果", "虽然", "但是", "不过", "其实",
         "手机", "机扣", "桌上", "社团", "学校", "结果", "阵仗", "出啥",
+        "没人", "有人", "别人", "年级", "高年", "低年", "大一", "大二", "大三", "大四",
+        "同意", "不同", "顺势", "随后", "接着", "紧接", "刚才", "刚刚", "立刻", "马上",
+        "突然", "忽然", "干脆", "直接", "反正", "本来", "原来", "后来", "话头", "声音",
+        "安静", "平静", "热闹", "讨论", "争论", "消息", "回复", "看见", "听到", "顺手",
+        "随手", "旁边", "周围", "里面", "外面", "前面", "后面", "底下", "上面", "下面",
+        "地方", "时候", "动静", "反应", "态度", "意思", "样子", "节奏", "一句", "两个",
+        "几个",
     }
 )
 _GENERIC_CHAT_TRIGRAMS: frozenset[str] = frozenset(
@@ -70,6 +77,31 @@ def _clip_inner_stream_thought(raw_text: str, *, max_chars: int = 88) -> str:
         if cut >= max_chars // 2:
             return window[:cut].rstrip("，、 ") + "…"
     return window.rstrip("，、 ") + "…"
+def _clip_narrative_clause(raw_text: str, max_chars: int = 120) -> str:
+    """Clip prose at natural clause boundaries while keeping trailing parenthetical thoughts closed."""
+    text = re.sub(r"\s+", " ", raw_text).strip().rstrip("。；; ")
+    if len(text) <= max_chars:
+        return text
+    if text.endswith("）") and "（" in text:
+        open_idx = text.rfind("（")
+        paren_part = text[open_idx:]
+        head_part = text[:open_idx].strip()
+        if len(paren_part) < max_chars - 16:
+            head_budget = max_chars - len(paren_part)
+            head_clipped = _clip_narrative_clause(head_part, head_budget)
+            return f"{head_clipped}{paren_part}"
+    window = text[:max_chars]
+    if window.count("（") > window.count("）"):
+        open_idx = window.rfind("（")
+        if open_idx >= max_chars // 3:
+            window = window[:open_idx].rstrip("，、；。 ")
+        else:
+            return window.rstrip("，、；。 ") + "…）"
+    for sep in ("。", "；", "｜", "，", "！", "？", "—", "、"):
+        cut = window.rfind(sep)
+        if cut >= max_chars // 2:
+            return window[:cut].rstrip("，、；。 ") + "…"
+    return window.rstrip("，、；。 ") + "…"
 _GENERIC_STANCE_PLACEHOLDERS = frozenset(
     {
         "no outward change.",

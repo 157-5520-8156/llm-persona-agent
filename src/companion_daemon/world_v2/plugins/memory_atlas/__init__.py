@@ -16,6 +16,7 @@ import re
 from zoneinfo import ZoneInfo
 
 from ..bus import BaseWorldPlugin, PluginDomainSpec, _format_duration_human
+from .disclosure_ledger import _clip_narrative_clause
 
 _DEFAULT_LOCAL_TZ = ZoneInfo("Asia/Shanghai")
 
@@ -1433,7 +1434,13 @@ def _build_core_life_atlas(
                 continue
             if scene_txt.startswith(("嘉兴家里书店经营季安排", "华东师大校园学期日常安排")):
                 continue
-            preview_txt = f"{scene_txt[:85]}（当时心想：{react_txt[:50]}）" if scene_txt and react_txt else (scene_txt or react_txt)[:135]
+            scene_clip = _clip_narrative_clause(scene_txt, 62)
+            react_clip = _clip_narrative_clause(react_txt, 46)
+            preview_txt = (
+                f"{scene_clip}（当时心想：{react_clip}）"
+                if scene_clip and react_clip
+                else _clip_narrative_clause(scene_txt or react_txt, 115)
+            )
             canonical_ref = str(raw_exp.get("source_ref") or raw_exp.get("experience_id") or f"exp:{exp_idx}")
             active_exp_records.append(
                 {
@@ -1868,7 +1875,8 @@ def _build_core_life_atlas(
             origin_prefix = f"{origin_tag} " if origin_tag else ""
             chain_aliases = " ➔ ".join(str(c["alias"]) for c in chain)
             chain_body = " ➔ 紧接着后续".join(
-                f"[{c['alias']}]{c['share_tag']} {str(c['preview'])[:88]}" for c in chain
+                f"[{c['alias']}]{c['share_tag']} {_clip_narrative_clause(str(c['preview']), 115)}"
+                for c in chain
             )
             union_anchors: set[str] = set()
             for c in chain:
