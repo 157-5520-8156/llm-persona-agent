@@ -358,6 +358,34 @@ def _resolve_prospective_date_anchor(
                 candidates.append(cand)
         except ValueError:
             continue
+    for m_iso in re.finditer(r"(20\d{2})[-/年](\d{1,2})[-/月](\d{1,2})[号日]?", text):
+        try:
+            candidates.append(date(int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3))))
+        except ValueError:
+            continue
+    _HOLIDAY_MD: tuple[tuple[str, int, int], ...] = (
+        ("元旦", 1, 1),
+        ("情人节", 2, 14),
+        ("妇女节", 3, 8),
+        ("劳动节", 5, 1),
+        ("五一", 5, 1),
+        ("儿童节", 6, 1),
+        ("六一", 6, 1),
+        ("国庆", 10, 1),
+        ("双十一", 11, 11),
+        ("平安夜", 12, 24),
+        ("圣诞", 12, 25),
+        ("跨年", 12, 31),
+    )
+    for h_name, h_m, h_d in _HOLIDAY_MD:
+        if h_name in text:
+            try:
+                cand = date(spoken_date.year, h_m, h_d)
+                if cand < spoken_date:
+                    cand = date(spoken_date.year + 1, h_m, h_d)
+                candidates.append(cand)
+            except ValueError:
+                continue
     yesterday = now_date - timedelta(days=1)
     tomorrow = now_date + timedelta(days=1)
     if any(c == now_date for c in candidates) and spoken_date < now_date:

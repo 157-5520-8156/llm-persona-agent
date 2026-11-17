@@ -239,6 +239,50 @@ def _time_of_day_phrase(logical_time: datetime | None) -> str | None:
     if 18 <= hour < 22:
         return "晚间时段"
     return "深夜时段"
+_WEEKDAY_CN = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+_CALENDAR_HOLIDAY_LABELS: dict[tuple[int, int], str] = {
+    (1, 1): "元旦假期",
+    (2, 14): "情人节",
+    (5, 1): "五一假期",
+    (10, 1): "国庆假期",
+    (11, 11): "双十一当日",
+    (12, 24): "平安夜",
+    (12, 25): "圣诞节",
+    (12, 31): "跨年夜",
+}
+def _calendar_day_phrase(
+    logical_time: datetime | None,
+    biographical_context: Mapping[str, object] | None = None,
+) -> str | None:
+    """Render local calendar date, weekday, weekend/holiday rhythm, and exam-week tags."""
+    if logical_time is None:
+        return None
+    local_dt = logical_time.astimezone(ZoneInfo("Asia/Shanghai"))
+    wd = local_dt.weekday()
+    base = f"{local_dt.month}月{local_dt.day}日{_WEEKDAY_CN[wd]}"
+    notes: list[str] = []
+    hol = _CALENDAR_HOLIDAY_LABELS.get((local_dt.month, local_dt.day))
+    if hol:
+        notes.append(hol)
+    if isinstance(biographical_context, Mapping):
+        cal_tags = biographical_context.get("calendar_context_tags")
+        if isinstance(cal_tags, list):
+            for t in cal_tags:
+                if isinstance(t, str) and "exam" in t.lower() and "考试周" not in notes:
+                    notes.append("考试周")
+    if wd in (5, 6):
+        notes.append("周末时段")
+    elif wd == 4 and local_dt.hour >= 16:
+        notes.append("周末将至")
+    elif wd == 0 and local_dt.hour < 12:
+        notes.append("新一周刚开头")
+    if local_dt.day <= 2:
+        notes.append("月初")
+    elif local_dt.day >= 28:
+        notes.append("月底")
+    if notes:
+        return f"{base}（{'、'.join(notes[:3])}）"
+    return base
 def _walking_in_ambient_scene(
     biographical_context: object,
     *,
@@ -316,6 +360,9 @@ def _walking_in_ambient_scene(
                     scene_pieces.append(label)
     season = biographical_context.get("season")
     season_label = _SEASON_LABELS.get(str(season).strip()) if isinstance(season, str) else None
+    calendar_label = _calendar_day_phrase(logical_time, biographical_context)
+    if calendar_label:
+        scene_pieces.append(calendar_label)
     time_label = _time_of_day_phrase(logical_time)
     if season_label and time_label:
         scene_pieces.append(f"{season_label}{time_label}")

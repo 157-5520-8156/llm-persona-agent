@@ -178,12 +178,12 @@ def cache_ordered_background_material(material: dict[str, object]) -> dict[str, 
                 "remembered_material",
                 "memory_understandings",
                 "relationship",
-                "recent_self_experiences",
             ),
         )
         snapshot["materials"] = _tail(
             ordered,
             (
+                "recent_self_experiences",
                 "week_diary",
                 "moments_i_can_share",
                 "photos_i_shared",

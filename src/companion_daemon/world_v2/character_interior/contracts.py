@@ -449,6 +449,8 @@ def _lived_moment(
         logical_time=logical_time,
         actor_ref=actor_ref,
         companion_texts=companion_texts,
+        recent_self_experiences=recent_self_experiences,
+        world_planning=world_planning,
     )
     if activity_line:
         parts.append(activity_line)

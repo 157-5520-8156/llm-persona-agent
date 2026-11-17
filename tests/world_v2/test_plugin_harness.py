@@ -515,4 +515,189 @@ def test_counterpart_perception_time_anchors_and_temperature_contrast() -> None:
     assert any("上心热络" in m for m in atlas_warm.get("shared_history_and_relationship_milestones", []))
 
 
+def test_calendar_anchors_activity_phase_and_proactive_prefix_cache() -> None:
+    import hashlib
+    import json
+    import os
+    from datetime import date, datetime, timezone
+    from types import SimpleNamespace
+    from zoneinfo import ZoneInfo
+    from companion_daemon.world_v2.character_interior.contracts import (
+        _InteriorCapabilityManifest,
+        _rendered_lived_moment,
+    )
+    from companion_daemon.world_v2.character_interior.living_frame import configured_living_frame
+    from companion_daemon.world_v2.character_interior.ports import _InteriorRoleRequest
+    from companion_daemon.world_v2.character_interior.structured_role import (
+        StructuredCharacterRoleFaculty,
+    )
+    from companion_daemon.world_v2.companion_identity import CompanionIdentityFrame
+    from companion_daemon.world_v2.expression_draft import QQ_NAPCAT_EXPRESSION_CAPABILITIES
+    from companion_daemon.world_v2.plugins.campus_life.walking_in import _walking_in_activity
+    from companion_daemon.world_v2.plugins.fate_world.walking_in import _calendar_day_phrase
+    from companion_daemon.world_v2.plugins.memory_atlas.spontaneous_recall import (
+        _resolve_prospective_date_anchor,
+    )
+
+    sh = ZoneInfo("Asia/Shanghai")
+    # 1) Calendar holiday & ISO date matching + weekend/calendar phrase
+    due_rank_iso, due_tag_iso = _resolve_prospective_date_anchor(
+        "我2026-11-17要去体检", date(2026, 11, 10), date(2026, 11, 17)
+    )
+    assert due_rank_iso == 0 and "今日到点" in due_tag_iso
+    due_rank_hol, due_tag_hol = _resolve_prospective_date_anchor(
+        "圣诞节晚上我请你吃饭", date(2026, 12, 10), date(2026, 12, 25)
+    )
+    assert due_rank_hol == 0 and "今日到点" in due_tag_hol
+    cal_str = _calendar_day_phrase(
+        datetime(2026, 12, 25, 19, 0, tzinfo=sh),
+        {"calendar_context_tags": ["term:exam_week"]},
+    )
+    assert cal_str is not None and "圣诞节" in cal_str and "周五" in cal_str and "考试周" in cal_str
+
+    # 2) Zero-cost activity phase evolution & between-event transition gap
+    now_dt = datetime(2026, 11, 17, 15, 0, tzinfo=sh)
+    act_line = _walking_in_activity(
+        current_activities=[
+            {
+                "accepted_intention": "在图书馆二楼自习室整理英语阅读笔记",
+                "active_since": "2026-11-17T14:15:00+08:00",
+            }
+        ],
+        recently_ended_activities=[],
+        situation=[],
+        logical_time=now_dt,
+    )
+    assert act_line is not None and "正投入中段" in act_line
+
+    gap_line = _walking_in_activity(
+        current_activities=[],
+        recently_ended_activities=[],
+        situation=[],
+        pending_world_occurrences=[],
+        world_planning=[
+            {
+                "world_planning": {
+                    "upcoming": [
+                        {
+                            "status": "scheduled",
+                            "title": "大学英语读写课",
+                            "starts_at": "2026-11-17T14:00:00+08:00",
+                            "ends_at": "2026-11-17T14:50:00+08:00",
+                        }
+                    ]
+                }
+            }
+        ],
+        logical_time=now_dt,
+    )
+    assert gap_line is not None and "此刻间隙：" in gap_line and "大学英语读写课刚结束约10分钟" in gap_line
+
+    # 3) Proactive contact prefix stability across consecutive turns
+    class _DummyModel:
+        model = "fixture-role-model"
+        supports_required_tool_choice = True
+
+        async def complete(self, *args: object, **kwargs: object) -> str:
+            return "{}"
+
+        async def complete_json(self, *args: object, **kwargs: object) -> str:
+            return "{}"
+
+    faculty = StructuredCharacterRoleFaculty(
+        model=_DummyModel(),
+        model_id="fixture-role-model",
+        reference_wire=True,
+        character_disposition=configured_living_frame(
+            CompanionIdentityFrame(
+                companion_name="沈知栀",
+                counterpart_name="Geoff",
+                personality_frame="有自己独立生活的女大学生",
+            )
+        ),
+    )
+    cap_json = json.dumps(
+        {
+            "contract": "character-interior-proactive-capability.1",
+            "expression_capabilities": QQ_NAPCAT_EXPRESSION_CAPABILITIES.prompt_value(),
+            "source_opportunity": {"source_kind": "spontaneous_contact"},
+            "target_ref": "user:primary",
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    cap = _InteriorCapabilityManifest(
+        capability_ref="capability:proactive:test",
+        capability_kind="proactive_contact",
+        payload_json=cap_json,
+        payload_hash="sha256:" + hashlib.sha256(cap_json.encode()).hexdigest(),
+        source_refs=("source:private_self",),
+    )
+
+    wires: list[str] = []
+    for idx, exp_text in enumerate(("刚在宿舍把书架理了一遍", "刚从图书馆出来走在回宿舍路上")):
+        t_cur = datetime(2026, 11, 17, 15 + idx, 0, tzinfo=sh).astimezone(timezone.utc)
+        mats = {
+            "stable_self": [{"source_ref": "source:private_self", "text": "杭州在读女大学生"}],
+            "relationship": [{"stage": "friend", "variables": {"closeness_bp": 3000}}],
+            "recent_self_experiences": [{"source_ref": f"exp:{idx}", "what_happened": exp_text}],
+            "lived_moment": _rendered_lived_moment(
+                {
+                    "recent_self_experiences": [{"source_ref": f"exp:{idx}", "what_happened": exp_text}],
+                },
+                t_cur,
+                actor_ref="agent:companion",
+            ),
+        }
+        snap = SimpleNamespace(
+            snapshot_id=f"inner-life-snapshot:sha256:{idx:064d}",
+            world_id="world:test",
+            actor_ref="agent:companion",
+            logical_time=t_cur,
+            snapshot_compiler=SimpleNamespace(value="test-compiler.1"),
+            life_source_origin=None,
+            source_refs=("source:private_self",),
+            materials=mats,
+            model_view=lambda *, include_lifecycle_states=False, _m=mats, _i=idx: {
+                "contract": "inner-life-snapshot.1",
+                "availability": "available",
+                "snapshot_id": f"inner-life-snapshot:sha256:{_i:064d}",
+                "world_id": "world:test",
+                "actor_ref": "agent:companion",
+                "materials": dict(_m),
+                "source_refs": ["source:private_self"],
+                "source_inventory": [{"source_ref": "source:private_self", "scope": "stable_self"}],
+            },
+        )
+        req = _InteriorRoleRequest.model_construct(
+            inner_turn_id=f"turn:proactive:{idx}",
+            phase="consider",
+            subject_ref=f"subj:proactive:{idx}",
+            trigger_ref=f"trig:proactive:{idx}",
+            purpose="proactive_contact",
+            context_note="prefix stability test",
+            subject_source_refs=("source:private_self",),
+            capability_manifest=cap,
+            snapshot=snap,
+            source_reference_contract=None,
+            recall_completed=False,
+            recall_parent_author_lineage=None,
+            recall_parent_usage_json=None,
+            correction_ordinal=0,
+            correction_failure_code=None,
+            correction_failure_detail=None,
+            correction_rejected_expression=None,
+            correction_rejected_role_result=None,
+        )
+        msgs = faculty._base_messages(req, contract=faculty._resolve_contract(req))
+        wires.append(msgs[1]["content"])
+
+    common = os.path.commonprefix(wires)
+    assert "杭州在读女大学生" in common
+    assert "刚在宿舍把书架理了一遍" not in common
+    assert "turn:proactive:0" not in common
+
+
+
 

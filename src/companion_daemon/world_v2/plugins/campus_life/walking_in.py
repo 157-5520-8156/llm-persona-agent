@@ -28,6 +28,8 @@ def _walking_in_activity(
     logical_time: datetime | None = None,
     actor_ref: str | None = None,
     companion_texts: Sequence[str] = (),
+    recent_self_experiences: object = None,
+    world_planning: object = None,
 ) -> str | None:
     parts: list[str] = []
     has_active_activity = False
@@ -61,6 +63,16 @@ def _walking_in_activity(
             )
             if age and age != "刚刚":
                 meta.append(f"{age}开始")
+            if started is not None and logical_time is not None:
+                elapsed_min = max(0, int((logical_time - started).total_seconds() // 60))
+                if elapsed_min <= 20:
+                    meta.append("刚开干不久")
+                elif elapsed_min <= 75:
+                    meta.append("正投入中段")
+                elif elapsed_min <= 140:
+                    meta.append("已忙了一阵、进入后半段")
+                else:
+                    meta.append("已持续忙了挺久、临近收尾")
             participants = entry.get("participant_refs")
             if isinstance(participants, list):
                 companions = [
@@ -84,8 +96,8 @@ def _walking_in_activity(
         if isinstance(pending_world_occurrences, list)
         else None
     )
+    pending_clauses: list[str] = []
     if isinstance(pending_items, list):
-        pending_clauses: list[str] = []
         for occ in pending_items:
             if not isinstance(occ, dict):
                 continue
@@ -127,6 +139,63 @@ def _walking_in_activity(
                 break
         if pending_clauses:
             parts.append("此刻身边正发生：" + "｜".join(pending_clauses))
+    if not has_active_activity and not pending_clauses and logical_time is not None:
+        gap_clause: str | None = None
+        if isinstance(world_planning, list):
+            for wp_entry in world_planning:
+                if not isinstance(wp_entry, Mapping):
+                    continue
+                wp = wp_entry.get("world_planning")
+                upcoming = wp.get("upcoming") if isinstance(wp, Mapping) else None
+                if not isinstance(upcoming, list):
+                    continue
+                for inst in upcoming:
+                    if not isinstance(inst, Mapping) or inst.get("status") != "scheduled":
+                        continue
+                    s_dt = _instant(inst.get("starts_at"))
+                    e_dt = _instant(inst.get("ends_at"))
+                    title = str(inst.get("title") or "").strip()
+                    if s_dt is None or e_dt is None or not title:
+                        continue
+                    until_start = (s_dt - logical_time).total_seconds()
+                    since_end = (logical_time - e_dt).total_seconds()
+                    if 0 < until_start <= 2100:
+                        mins = max(1, int(until_start // 60))
+                        gap_clause = f"此刻间隙：距{title[:22]}还有约{mins}分钟，正处在课前/行前空档"
+                        break
+                    if 0 < since_end <= 2100:
+                        mins = max(1, int(since_end // 60))
+                        gap_clause = f"此刻间隙：{title[:22]}刚结束约{mins}分钟，正处在散场后缓神的空档"
+                        break
+                if gap_clause:
+                    break
+        if not gap_clause:
+            exp_candidates = (
+                recent_self_experiences.get("items")
+                if isinstance(recent_self_experiences, Mapping)
+                and isinstance(recent_self_experiences.get("items"), list)
+                else recent_self_experiences
+                if isinstance(recent_self_experiences, list)
+                else ()
+            )
+            latest_exp_at: datetime | None = None
+            for exp_row in exp_candidates:
+                if not isinstance(exp_row, Mapping):
+                    continue
+                if exp_row.get("epistemic_status") == "intended_not_completed":
+                    continue
+                exp_at = _instant(
+                    exp_row.get("settled_at")
+                    or exp_row.get("occurred_to")
+                    or exp_row.get("occurred_at")
+                )
+                if exp_at is not None and 0 <= (logical_time - exp_at).total_seconds() <= 3000:
+                    if latest_exp_at is None or exp_at > latest_exp_at:
+                        latest_exp_at = exp_at
+            if latest_exp_at is not None:
+                gap_clause = f"此刻间隙：刚忙完上一桩日常（{_elapsed_phrase(latest_exp_at, logical_time)}），正处在手头事歇下来的空档"
+        if gap_clause:
+            parts.append(gap_clause)
     if isinstance(recently_ended_activities, list) and logical_time is not None:
         latest_sleep_end: datetime | None = None
         recent_non_sleep: tuple[datetime, str] | None = None

@@ -295,6 +295,7 @@ _PROFILES: tuple[BackgroundContextProfile, ...] = (
     ),
     BackgroundContextProfile(
         profile_id="proactive_contact",
+        compact_source_inventory=True,
         omit_inventory_proofs=True,
         purposes=frozenset({"proactive_contact"}),
         snapshot_material_keys=(*_CHARACTER_CONTINUITY_MATERIALS, "photos_i_shared", "advisories"),
