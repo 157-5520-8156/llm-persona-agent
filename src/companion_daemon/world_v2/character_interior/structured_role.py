@@ -2772,12 +2772,35 @@ class StructuredCharacterRoleFaculty:
         if self._living_frame_json is not None:
             from .living_frame import LIVING_CHOICE_SCOPE, LIVING_PURPOSES
             from .lived_evidence_scope import LIVED_EVIDENCE_SCOPE
+            from ..plugins.affect_relationship import _build_inner_continuity_narrative
+            from ..plugins.memory_atlas import _build_core_life_atlas
+
             user_payload["configured_character_disposition"] = json.loads(self._living_frame_json)
             user_payload["lived_evidence_scope"] = LIVED_EVIDENCE_SCOPE
+            _full_mats = (
+                full_snapshot.get("materials") if isinstance(full_snapshot, Mapping) else None
+            )
+            if isinstance(_full_mats, Mapping):
+                _unified_atlas = _build_core_life_atlas(
+                    dict(_full_mats),
+                    [],
+                    boundaries=None,
+                    logical_time=(
+                        request.snapshot.logical_time.isoformat()
+                        if request.snapshot.logical_time is not None
+                        else None
+                    ),
+                )
+                if _unified_atlas:
+                    user_payload["core_life_atlas"] = _unified_atlas
+                _unified_continuity = _build_inner_continuity_narrative(
+                    dict(_full_mats),
+                    core_life_atlas=_unified_atlas,
+                )
+                if _unified_continuity:
+                    user_payload["inner_continuity_narrative"] = _unified_continuity
             if request.purpose == "proactive_contact" and isinstance(snapshot, Mapping):
                 from .contracts import _ACTIVE_CHAT_DISCLOSURE_LEDGER
-                from ..plugins.affect_relationship import _build_inner_continuity_narrative
-                from ..plugins.memory_atlas import _build_core_life_atlas
 
                 _disc = _ACTIVE_CHAT_DISCLOSURE_LEDGER.get()
                 _disclosed_refs = (
@@ -2790,28 +2813,19 @@ class StructuredCharacterRoleFaculty:
                     if _disc is not None
                     else ()
                 )
-                _pro_mats = snapshot.get("materials")
-                if isinstance(_pro_mats, Mapping):
-                    _pro_atlas = _build_core_life_atlas(
-                        dict(_pro_mats),
-                        [],
-                        boundaries=None,
-                        logical_time=(
-                            request.snapshot.logical_time.isoformat()
-                            if request.snapshot.logical_time is not None
-                            else None
-                        ),
-                    )
-                    if _pro_atlas:
-                        user_payload["core_life_atlas"] = _pro_atlas
-                    _pro_continuity = _build_inner_continuity_narrative(
-                        dict(_pro_mats),
-                        core_life_atlas=_pro_atlas,
-                    )
-                    if _pro_continuity:
-                        user_payload["inner_continuity_narrative"] = _pro_continuity
+                _spotlight_snap = (
+                    {
+                        "snapshot_id": snapshot.get("snapshot_id"),
+                        "cursor": snapshot.get("cursor"),
+                        "logical_time": snapshot.get("logical_time"),
+                        "world_id": snapshot.get("world_id"),
+                        "materials": _full_mats,
+                    }
+                    if isinstance(_full_mats, Mapping)
+                    else snapshot
+                )
                 _proactive_spot = _build_proactive_attention_spotlight(
-                    snapshot=snapshot,
+                    snapshot=_spotlight_snap,
                     trigger_ref=request.trigger_ref,
                     citeable_sources=user_payload.get("citeable_sources"),
                     disclosed_refs=_disclosed_refs,

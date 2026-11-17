@@ -279,3 +279,152 @@ def test_unified_inner_mind_continuity_and_proactive_disclosure_dedup() -> None:
             assert "旁敲侧击" not in str(spot.get("note", ""))
 
 
+def test_structured_role_unifies_all_subjective_purposes_from_unsliced_inner_continuity() -> None:
+    import json
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+    from companion_daemon.world_v2.character_interior.contracts import _InteriorCapabilityManifest
+    from companion_daemon.world_v2.character_interior.living_frame import configured_living_frame
+    from companion_daemon.world_v2.character_interior.ports import _InteriorRoleRequest
+    from companion_daemon.world_v2.character_interior.structured_role import (
+        StructuredCharacterRoleFaculty,
+    )
+    from companion_daemon.world_v2.companion_identity import CompanionIdentityFrame
+
+    class _DummyModel:
+        model = "fixture-role-model"
+        supports_required_tool_choice = True
+
+        async def complete(self, *args: object, **kwargs: object) -> str:
+            del args, kwargs
+            return "{}"
+
+        async def complete_json(self, *args: object, **kwargs: object) -> str:
+            del args, kwargs
+            return "{}"
+
+    full_materials = {
+        "relationship": [
+            {
+                "stage": "close_friend",
+                "variables": {
+                    "closeness_bp": 6200,
+                    "trust_bp": 6400,
+                    "mutuality_bp": 5500,
+                    "respect_bp": 6400,
+                },
+            }
+        ],
+        "private_impressions": [
+            {
+                "source_ref": "imp:1",
+                "reflection_summary": "昨晚聊完心里那股别扭已经散了，但还是惦记着今天的事",
+            }
+        ],
+        "recent_dialogue": [
+            {
+                "speaker": "counterpart",
+                "dialogue_id": "dlg:1",
+                "text": "这周末去看展览吗",
+                "occurred_at": "2026-11-16T20:00:00+08:00",
+            },
+            {
+                "speaker": "companion",
+                "dialogue_id": "dlg:2",
+                "text": "好呀，我也想去",
+                "occurred_at": "2026-11-16T20:05:00+08:00",
+            },
+        ],
+        "lived_moment": "此刻正在：在宿舍书桌前整理笔记；此刻情绪余波：心里挺踏实的。",
+        "source_refs": ["source:private_self"],
+    }
+
+    fake_snapshot = SimpleNamespace(
+        snapshot_id="inner-life-snapshot:sha256:" + ("0" * 64),
+        world_id="world:test",
+        actor_ref="agent:companion",
+        logical_time=datetime(2026, 11, 16, 12, 10, tzinfo=UTC),
+        snapshot_compiler=SimpleNamespace(value="test-compiler.1"),
+        life_source_origin=None,
+        source_refs=("source:private_self",),
+        materials=full_materials,
+        model_view=lambda *, include_lifecycle_states=False: {
+            "contract": "inner-life-snapshot.1",
+            "availability": "available",
+            "snapshot_id": "inner-life-snapshot:sha256:" + ("0" * 64),
+            "world_id": "world:test",
+            "actor_ref": "agent:companion",
+            "materials": dict(full_materials),
+            "source_refs": ["source:private_self"],
+            "source_inventory": [],
+        },
+    )
+
+    faculty = StructuredCharacterRoleFaculty(
+        model=_DummyModel(),
+        model_id="fixture-role-model",
+        character_disposition=configured_living_frame(
+            CompanionIdentityFrame(
+                companion_name="沈知栀",
+                counterpart_name="Geoff",
+                personality_frame="有自己独立生活的女大学生",
+            )
+        ),
+    )
+
+    for purpose, cap_kind, payload_obj in (
+        ("media_selection", "media_selection", {"offered_tokens": ["m0"]}),
+        ("external_perception_attention", "external_perception_attention", {"candidates": []}),
+        (
+            "private_impression_reflection",
+            "private_impression_reflection",
+            {"short_tokens": ["s0"], "anchor_short_tokens": ["s0"]},
+        ),
+        (
+            "experience_memory_retention",
+            "experience_memory_retention",
+            {
+                "source_kind": "companion_lived_experience",
+                "predicate_code": "preference.likes",
+                "verified_experience_text": "今天去看了旧书摊",
+            },
+        ),
+    ):
+        cap_json = json.dumps(payload_obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        import hashlib
+        cap = _InteriorCapabilityManifest(
+            capability_ref=f"capability:{purpose}:1",
+            capability_kind=cap_kind,
+            payload_json=cap_json,
+            payload_hash="sha256:" + hashlib.sha256(cap_json.encode()).hexdigest(),
+            source_refs=("source:private_self",),
+        )
+        req = _InteriorRoleRequest.model_construct(
+            inner_turn_id=f"turn:{purpose}",
+            phase="consider",
+            subject_ref=f"subj:{purpose}",
+            trigger_ref="source:private_self",
+            purpose=purpose,
+            context_note="test unified continuity",
+            subject_source_refs=("source:private_self",),
+            capability_manifest=cap,
+            snapshot=fake_snapshot,
+            source_reference_contract=None,
+            recall_completed=False,
+            recall_parent_author_lineage=None,
+            recall_parent_usage_json=None,
+            correction_ordinal=0,
+            correction_failure_code=None,
+            correction_failure_detail=None,
+            correction_rejected_expression=None,
+            correction_rejected_role_result=None,
+        )
+        messages = faculty._base_messages(req, contract=faculty._resolve_contract(req))
+        user_payload = json.loads(messages[1]["content"])
+        assert "lived_moment" not in user_payload["inner_life_snapshot"]["materials"]
+        assert "core_life_atlas" in user_payload
+        narrative = user_payload.get("inner_continuity_narrative", "")
+        assert "在宿舍书桌前整理笔记" in narrative
+        assert "昨晚聊完心里那股别扭已经散了" in narrative
+
+

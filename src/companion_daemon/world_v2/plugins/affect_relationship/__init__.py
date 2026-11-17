@@ -131,17 +131,52 @@ def _build_inner_continuity_narrative(
     core_life_atlas: Mapping[str, list[str]],
 ) -> str:
     from ...character_interior.contracts import _extract_recent_inner_stream, _material_entries
+    from ...model_context_reading import split_lived_moment_clauses
 
     segments: list[str] = []
+    raw_lm = materials.get("lived_moment")
+    lm_str = (
+        raw_lm
+        if isinstance(raw_lm, str)
+        else str(raw_lm.get("current_moment") or "")
+        if isinstance(raw_lm, Mapping)
+        else ""
+    )
+    if lm_str:
+        present_prefixes = (
+            "此刻正在：",
+            "刚经历：",
+            "近期连续状态轨迹：",
+            "此刻情绪余波：",
+            "此刻心里的关系拉扯：",
+            "刚刚延续的心绪：",
+        )
+        present_clauses: list[str] = []
+        for clause in split_lived_moment_clauses(lm_str):
+            if clause.startswith(present_prefixes):
+                c_trim = clause.strip()[:100]
+                if c_trim and c_trim not in present_clauses:
+                    present_clauses.append(c_trim)
+                if len(present_clauses) >= 3:
+                    break
+        if present_clauses:
+            segments.append("当下在场状态与心绪：" + " ｜ ".join(present_clauses))
     milestones = core_life_atlas.get("shared_history_and_relationship_milestones") or ()
     if milestones:
+        rel_parts: list[str] = []
         rel_head = (
             re.sub(r"\[S\d+(?:\s*➔\s*S\d+)*\]", "", str(milestones[0]))
             .removeprefix("[关系底色]")
             .strip()
         )
         if rel_head:
-            segments.append(f"我和他眼下的相处感受：{rel_head[:95]}")
+            rel_parts.append(rel_head[:95])
+        if len(milestones) >= 2 and str(milestones[1]).startswith("[近期互动脉络]"):
+            rhythm_part = str(milestones[1]).removeprefix("[近期互动脉络]").strip()
+            if rhythm_part:
+                rel_parts.append(rhythm_part[:85])
+        if rel_parts:
+            segments.append(f"我和他眼下的相处感受：{'；'.join(rel_parts)}")
     imp_memories: list[str] = []
     for imp in _material_entries(materials, "private_impressions"):
         if not isinstance(imp, Mapping) or imp.get("privacy_class") == "withhold":
