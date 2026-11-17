@@ -108,3 +108,67 @@ def test_bounded_inbound_context_and_inspect_all_across_eight_plugins() -> None:
         repo_root=Path.cwd(),
     )
     assert report.errors == ()
+
+
+def test_domain_plugin_packages_expose_substantive_implementations() -> None:
+    from companion_daemon.world_v2.plugins.affect_relationship import (
+        _bp_intensity_label,
+        _detelemetrize_inner_moment_bp,
+        _walking_in_stage_posture,
+        compact_affect_relationship_slices,
+    )
+    from companion_daemon.world_v2.plugins.campus_life import (
+        _deduplicate_rolling_schedule_slices,
+        _walking_in_activity,
+        compact_campus_life_slices,
+    )
+    from companion_daemon.world_v2.plugins.dashboard import (
+        DashboardHomeSnapshot,
+        DashboardPublicProjectionAdapter,
+    )
+    from companion_daemon.world_v2.plugins.fate_world import (
+        _to_first_person_self_reference,
+        _walking_in_environment,
+    )
+    from companion_daemon.world_v2.plugins.media_embodiment import (
+        compact_inbound_media_rows,
+        compact_media_embodiment_slices,
+    )
+    from companion_daemon.world_v2.plugins.memory_atlas import (
+        ChatDisclosureLedger,
+        _strip_memory_boilerplate_prefix,
+        _walking_in_spontaneous_memory_flash,
+    )
+    from companion_daemon.world_v2.plugins.perception_bilibili import (
+        _walking_in_recent_browsed_tidbit,
+    )
+    from companion_daemon.world_v2.plugins.voice_doubao import (
+        clean_spoken_text_for_tts,
+        extract_voice_tag_and_clean_text,
+    )
+
+    assert _bp_intensity_label(7200) == "偏高"
+    assert "3000" not in _detelemetrize_inner_moment_bp("curiosity=3000bp")
+    assert _to_first_person_self_reference("沈知栀坐在窗边") == "我坐在窗边"
+    assert (
+        _strip_memory_boilerplate_prefix("[该经历或信息在World启动前已为该角色所知]今天在图书馆")
+        == "今天在图书馆"
+    )
+    has_voice_tag, clean_text = extract_voice_tag_and_clean_text("[语音] 晚安呀")
+    assert has_voice_tag is True
+    assert clean_text == "晚安呀"
+    assert clean_spoken_text_for_tts("哈哈（笑）真的吗") == "哈哈真的吗"
+    assert callable(compact_affect_relationship_slices)
+    assert callable(compact_campus_life_slices)
+    assert callable(_deduplicate_rolling_schedule_slices)
+    assert callable(_walking_in_activity)
+    assert callable(_walking_in_stage_posture)
+    assert callable(_walking_in_environment)
+    assert callable(_walking_in_spontaneous_memory_flash)
+    assert callable(_walking_in_recent_browsed_tidbit)
+    assert callable(compact_inbound_media_rows)
+    assert callable(compact_media_embodiment_slices)
+    assert ChatDisclosureLedger is not None
+    assert DashboardHomeSnapshot is not None
+    assert DashboardPublicProjectionAdapter is not None
+

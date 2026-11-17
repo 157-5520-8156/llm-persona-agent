@@ -10,6 +10,13 @@ from __future__ import annotations
 from typing import Mapping
 
 from ..bus import BaseWorldPlugin, PluginDomainSpec
+from .walking_in import (
+    _sanitize_env_piece,
+    _time_of_day_phrase,
+    _to_first_person_self_reference,
+    _walking_in_ambient_scene,
+    _walking_in_environment,
+)
 
 
 FATE_WORLD_SPEC = PluginDomainSpec(
@@ -82,4 +89,9 @@ class FateWorldPlugin(BaseWorldPlugin):
 __all__ = [
     "FATE_WORLD_SPEC",
     "FateWorldPlugin",
+    "_sanitize_env_piece",
+    "_time_of_day_phrase",
+    "_to_first_person_self_reference",
+    "_walking_in_ambient_scene",
+    "_walking_in_environment",
 ]

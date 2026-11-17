@@ -1,60 +1,651 @@
-"""Affect, Lazarus Appraisal & Sociometer Relationship Plugin (`plugins/affect_relationship`).
+"""Affect, Lazarus Appraisal & Sociometer Relationship Domain Package (`plugins/affect_relationship`).
 
-Encapsulates Lazarus Primary/Secondary Cognitive Appraisal (`appraisal_model_view.py`),
-Dual-Layer Multi-Head Affect Dynamics (`affect_projection.py`), `original_wound` /
-`unsettled_feeling` Escalation & Silence Appraisal (`world_stimulus.py`),
-6-Axis Sociometer Relationship Coordinates (`relationship_projection.py`),
-Cross-Turn `InteractionAct` & Relationship Commitments, and 2-Step `my_state` -> `my_stance`.
+Owns:
+- Inner Continuity Narrative (`_build_inner_continuity_narrative`)
+- Stochastic Attention Salience Spotlight (`_build_attention_spotlight`)
+- Affect BP Detelemetrization (`_bp_intensity_label`, `_detelemetrize_inner_moment_bp`)
+- Affect & Relationship Slice Compaction (`compact_affect_relationship_slices`)
 """
 
 from __future__ import annotations
 
-from typing import Mapping
+from collections.abc import Mapping
+import hashlib
+import re
 
 from ..bus import BaseWorldPlugin, PluginDomainSpec
+from ..memory_atlas import _strip_memory_boilerplate_prefix
+
+
+def _bp_intensity_label(raw_digits: str) -> str:
+    value = int(raw_digits)
+    if value <= 800:
+        return "极微"
+    if value <= 2000:
+        return "略微"
+    if value <= 4000:
+        return "有些明显"
+    if value <= 6000:
+        return "较明显"
+    if value <= 8000:
+        return "偏高"
+    return "很强"
+
+
+def _detelemetrize_inner_moment_bp(raw: str) -> str:
+    out = re.sub(
+        r"（(?:当前公开阶段=[^；）]+；)?客观关系坐标：亲近\d+bp[^）]*）",
+        "",
+        raw,
+    )
+    out = re.sub(
+        r"(?:当前公开阶段=[^；。]+；)?当前关系状态坐标：亲近\d+bp[^。；]*",
+        "关系体感见 context_window.core_life_atlas",
+        out,
+    )
+    out = re.sub(
+        r"(\s*)\((\d+)bp\)|(\s*)(\d+)bp",
+        lambda m: (
+            f"{m.group(1)}({_bp_intensity_label(m.group(2))})"
+            if m.group(2) is not None
+            else f"{m.group(3)}{_bp_intensity_label(m.group(4))}"
+        ),
+        out,
+    )
+    return out
+
+
+def compact_affect_relationship_slices(mats: dict[str, object]) -> None:
+    """In-place slim4 compaction for `relationship` and `affect` material slices."""
+    rel_val = mats.get("relationship")
+    if isinstance(rel_val, list):
+        mats["relationship"] = [
+            {rk: rv for rk, rv in ritem.items() if rk != "variables"}
+            if isinstance(ritem, dict)
+            else ritem
+            for ritem in rel_val
+        ]
+    elif isinstance(rel_val, dict):
+        if isinstance(rel_val.get("items"), list):
+            mats["relationship"] = {
+                **rel_val,
+                "items": [
+                    {rk: rv for rk, rv in ritem.items() if rk != "variables"}
+                    if isinstance(ritem, dict)
+                    else ritem
+                    for ritem in rel_val["items"]
+                ],
+            }
+        else:
+            mats["relationship"] = {rk: rv for rk, rv in rel_val.items() if rk != "variables"}
+
+    affect_val = mats.get("affect")
+    if isinstance(affect_val, list):
+        mats["affect"] = [
+            {
+                **{
+                    ak: av
+                    for ak, av in aep.items()
+                    if ak
+                    not in {
+                        "decay_profile",
+                        "last_updated_at",
+                        "opened_at",
+                        "components",
+                    }
+                },
+                **(
+                    {
+                        "components": [
+                            {
+                                ck: cv
+                                for ck, cv in comp.items()
+                                if ck
+                                not in {
+                                    "appraisal_refs",
+                                    "decay_anchor_at",
+                                    "decay_anchor_intensity_bp",
+                                    "decay_not_before",
+                                    "decay_profile",
+                                    "last_updated_at",
+                                }
+                            }
+                            if isinstance(comp, dict)
+                            else comp
+                            for comp in aep["components"]
+                        ]
+                    }
+                    if isinstance(aep.get("components"), list)
+                    else {}
+                ),
+            }
+            if isinstance(aep, dict)
+            else aep
+            for aep in affect_val
+        ]
+
+
+def _build_inner_continuity_narrative(
+    materials: Mapping[str, object],
+    *,
+    core_life_atlas: Mapping[str, list[str]],
+) -> str:
+    from ...character_interior.contracts import _extract_recent_inner_stream, _material_entries
+
+    segments: list[str] = []
+    milestones = core_life_atlas.get("shared_history_and_relationship_milestones") or ()
+    if milestones:
+        rel_head = (
+            re.sub(r"\[S\d+(?:\s*➔\s*S\d+)*\]", "", str(milestones[0]))
+            .removeprefix("[关系底色]")
+            .strip()
+        )
+        if rel_head:
+            segments.append(f"我和他眼下的相处感受：{rel_head[:95]}")
+    imp_memories: list[str] = []
+    for imp in _material_entries(materials, "private_impressions"):
+        if not isinstance(imp, Mapping) or imp.get("privacy_class") == "withhold":
+            continue
+        refl = str(imp.get("reflection_summary") or imp.get("summary") or "").strip()
+        if refl and len(re.findall(r"[\u4e00-\u9fff][,:;][\u4e00-\u9fff]", refl)) < 2:
+            imp_memories.append(refl[:85])
+            if len(imp_memories) >= 2:
+                break
+    if imp_memories:
+        segments.append("心里记着我们之间的事：" + "｜".join(imp_memories))
+    arcs = core_life_atlas.get("active_life_arcs_and_recent_clusters") or ()
+    own_arc_bits: list[str] = []
+    for arc_item in arcs[:4]:
+        arc_clean = re.sub(r"\[[^\]]+\]", "", str(arc_item)).strip()
+        if arc_clean and not arc_clean.startswith("临近12点一场短促阵雨"):
+            own_arc_bits.append(arc_clean[:95])
+    raw_lm = materials.get("lived_moment")
+    lm_str = (
+        raw_lm
+        if isinstance(raw_lm, str)
+        else str(raw_lm.get("current_moment") or "")
+        if isinstance(raw_lm, Mapping)
+        else ""
+    )
+    if "我最近对身边人" in lm_str:
+        npc_sub = lm_str.split("我最近对身边人", 1)[1].split("；", 1)[0].split("。", 1)[0].strip()
+        if npc_sub:
+            own_arc_bits.append("对身边人动机的揣摩：我最近对身边人" + npc_sub[:95])
+    if "近期身上悬着的处境：" in lm_str:
+        w_sub = lm_str.split("近期身上悬着的处境：", 1)[1].split("；", 1)[0].split("。", 1)[0].strip()
+        if w_sub:
+            own_arc_bits.append("身上悬着的处境：" + w_sub[:110])
+    if own_arc_bits:
+        segments.append("我自己手头正经历的事：" + " ｜ ".join(own_arc_bits[:4]))
+    prior_stream = _extract_recent_inner_stream(materials)
+    if prior_stream:
+        segments.append(
+            "前几轮已经转过的念头："
+            + " ➔ ".join(prior_stream[-2:])
+            + "（以上念头前几轮已想过，本轮 my_state / my_stance 请结合当前新话头切换到还没展开的另一层心事或生活细节，勿重复同一句）"
+        )
+    if not segments:
+        return ""
+    return "；".join(segments) + "。"
+
+
+def _build_attention_spotlight(
+    *,
+    snapshot: Mapping[str, object] | None,
+    result: Mapping[str, object],
+    materials: Mapping[str, object],
+    shortcuts: list[dict[str, object]],
+    core_life_atlas: Mapping[str, list[str]],
+) -> dict[str, object] | None:
+    snap_cursor = snapshot.get("cursor") if isinstance(snapshot, Mapping) else None
+    cursor_token = (
+        f"{snap_cursor.get('sequence') or ''}:{snap_cursor.get('logical_time') or ''}".strip(":")
+        if isinstance(snap_cursor, Mapping)
+        else ""
+    )
+    snap_id = (
+        str(
+            snapshot.get("snapshot_id")
+            or cursor_token
+            or snapshot.get("logical_time")
+            or snapshot.get("world_id")
+            or ""
+        ).strip()
+        if isinstance(snapshot, Mapping)
+        else ""
+    )
+    req = result.get("request")
+    cur_msg = result.get("current_trigger_message")
+    trig_ref = (
+        str(
+            req.get("trigger_ref")
+            or req.get("call_id")
+            or req.get("pinned_turn_id")
+            or req.get("turn_id")
+            or ""
+        ).strip()
+        if isinstance(req, Mapping)
+        else ""
+    )
+    if not trig_ref and isinstance(cur_msg, Mapping):
+        trig_ref = str(
+            cur_msg.get("event_id") or cur_msg.get("message_id") or cur_msg.get("text") or ""
+        ).strip()
+    if not snap_id or not trig_ref:
+        return None
+    from ...character_interior.contracts import _material_entries
+
+    candidates: list[dict[str, str]] = []
+    for sc in shortcuts:
+        if (
+            isinstance(sc, Mapping)
+            and sc.get("slice") in {"recent_self_experiences", "biographical_context"}
+            and sc.get("shared_in_chat") is False
+        ):
+            preview = str(sc.get("preview") or "").strip()
+            alias = str(sc.get("alias") or "").strip()
+            if preview:
+                candidates.append(
+                    {
+                        "focus_kind": "unshared_own_life",
+                        "text": f"你自己刚经历/身上正悬着且还没跟对方提过的事：{preview[:110]}",
+                        **({"alias": alias} if alias else {}),
+                    }
+                )
+                break
+    if not any(c["focus_kind"] == "unshared_own_life" for c in candidates):
+        for arc in core_life_atlas.get("active_life_arcs_and_recent_clusters", ()):
+            if "未提过" in arc or "未在聊天提过" in arc:
+                candidates.append(
+                    {
+                        "focus_kind": "unshared_own_life",
+                        "text": f"你自己近期还没跟对方提过的处境/经历：{arc[:115]}",
+                    }
+                )
+                break
+    aliases_map_spot = (
+        result.get("expression_hard_boundaries", {}).get("source_ref_aliases")
+        if isinstance(result.get("expression_hard_boundaries"), Mapping)
+        else None
+    )
+    alias_to_canon_spot = (
+        {
+            alias: canonical
+            for alias, canonical in aliases_map_spot.items()
+            if isinstance(alias, str) and isinstance(canonical, str)
+        }
+        if isinstance(aliases_map_spot, Mapping)
+        else {}
+    )
+    recalled_own_past_item: dict[str, str] | None = None
+    prehistory_clusters_spot = core_life_atlas.get("prehistory_story_clusters") or ()
+    top_prehistory_line = (
+        str(prehistory_clusters_spot[0]).strip() if prehistory_clusters_spot else ""
+    )
+    for sc in shortcuts:
+        if not isinstance(sc, Mapping):
+            continue
+        sc_alias = str(sc.get("alias") or "").strip()
+        sc_canon = alias_to_canon_spot.get(sc_alias, sc_alias)
+        sc_scopes = sc.get("scopes") if isinstance(sc.get("scopes"), list) else []
+        if (
+            sc.get("slice") in {"automatic_prefetch", "selected_recall"}
+            and sc.get("shared_in_chat") is not True
+            and (
+                sc.get("slice") == "selected_recall"
+                or (sc_alias and top_prehistory_line.startswith(f"[{sc_alias}]"))
+            )
+            and (
+                "prehistory-record:" in sc_canon
+                or (
+                    "past_world" in sc_scopes
+                    and "shared_history" not in sc_scopes
+                    and not sc_canon.startswith(("experience:", "life-influence:", "dialogue"))
+                )
+            )
+        ):
+            preview = _strip_memory_boilerplate_prefix(
+                str(sc.get("preview") or "").strip(),
+                first_person_prehistory=True,
+            )
+            if preview:
+                recalled_own_past_item = {
+                    "focus_kind": "recalled_own_past",
+                    "text": f"对方这话让你脑海里顺手闪过自己以前类似的经历：[{sc_alias}] {preview[:115]}",
+                    **({"alias": sc_alias} if sc_alias else {}),
+                }
+                candidates.append(recalled_own_past_item)
+                break
+    for sc in shortcuts:
+        if (
+            isinstance(sc, Mapping)
+            and sc.get("slice") == "perception"
+            and sc.get("shared_in_chat") is not True
+        ):
+            preview = str(sc.get("preview") or "").strip()
+            alias = str(sc.get("alias") or "").strip()
+            if preview:
+                candidates.append(
+                    {
+                        "focus_kind": "browsed_tidbit",
+                        "text": f"手边刚刷到还没聊起过的闲事：{preview[:110]}",
+                        **({"alias": alias} if alias else {}),
+                    }
+                )
+                break
+    seen_focus_kinds: set[str] = {c["focus_kind"] for c in candidates}
+    for mu in _material_entries(materials, "memory_understandings"):
+        if (
+            not isinstance(mu, Mapping)
+            or mu.get("status") not in {None, "active"}
+            or mu.get("privacy_class") == "withhold"
+        ):
+            continue
+        facet = str(mu.get("facet") or "").strip()
+        summary = str(mu.get("summary") or "").strip()
+        if not summary:
+            continue
+        if (
+            facet == "open_curiosity" or facet.startswith("curiosity")
+        ) and "open_curiosity" not in seen_focus_kinds:
+            candidates.append(
+                {
+                    "focus_kind": "open_curiosity",
+                    "text": f"心里对对方悬着的好奇/没摸准的事：{summary[:110]}",
+                }
+            )
+            seen_focus_kinds.add("open_curiosity")
+        elif (
+            facet == "prospective_concern" or facet.startswith("prospective")
+        ) and "prospective_concern" not in seen_focus_kinds:
+            candidates.append(
+                {
+                    "focus_kind": "prospective_concern",
+                    "text": f"心里记挂着对方之前提过的安排/近况：{summary[:110]}",
+                }
+            )
+            seen_focus_kinds.add("prospective_concern")
+        elif (
+            facet == "shared_callback" or facet.startswith("shared")
+        ) and "shared_callback" not in seen_focus_kinds:
+            candidates.append(
+                {
+                    "focus_kind": "shared_callback",
+                    "text": f"脑海里顺手闪过的你们旧梗/旧话头：{summary[:110]}",
+                }
+            )
+            seen_focus_kinds.add("shared_callback")
+        elif (
+            facet == "personal_taste"
+            or facet.startswith(("personal_taste", "aesthetic", "taste"))
+        ) and "personal_taste" not in seen_focus_kinds:
+            candidates.append(
+                {
+                    "focus_kind": "personal_taste",
+                    "text": f"平时自己的审美喜好与个人看法：{summary[:110]}",
+                }
+            )
+            seen_focus_kinds.add("personal_taste")
+    imp_bits: list[str] = []
+    for imp in _material_entries(materials, "private_impressions"):
+        if not isinstance(imp, Mapping) or imp.get("privacy_class") == "withhold":
+            continue
+        refl = str(imp.get("reflection_summary") or imp.get("summary") or "").strip()
+        if refl and len(re.findall(r"[\u4e00-\u9fff][,:;][\u4e00-\u9fff]", refl)) < 2:
+            imp_bits.append(refl[:95])
+            if len(imp_bits) >= 2:
+                break
+    if imp_bits:
+        candidates.append(
+            {
+                "focus_kind": "private_impression",
+                "text": "心里还留着的一点私下心意或念头：" + "｜".join(imp_bits),
+            }
+        )
+    for unr in _material_entries(materials, "unresolved"):
+        if isinstance(unr, Mapping) and unr.get("privacy_class") != "withhold":
+            u_txt = str(unr.get("text") or unr.get("summary") or unr.get("topic") or "").strip()
+            if u_txt:
+                candidates.append(
+                    {
+                        "focus_kind": "unresolved_thread",
+                        "text": f"心里悬着还没落地的事：{u_txt[:110]}",
+                    }
+                )
+                break
+    affect = materials.get("affect")
+    affect_entries: list[object] = []
+    if isinstance(affect, Mapping):
+        if isinstance(affect.get("stable_entries"), list):
+            affect_entries.extend(affect["stable_entries"])
+        if isinstance(affect.get("volatile_last_entry"), Mapping):
+            affect_entries.append(affect["volatile_last_entry"])
+    elif isinstance(affect, list):
+        affect_entries.extend(affect)
+    _pain_labels = {
+        "hurt": "委屈受挫",
+        "anger": "窝火烦躁",
+        "sadness": "低落难受",
+        "resentment": "闷气郁结",
+        "anxiety": "悬心焦灼",
+        "loneliness": "孤单空落",
+    }
+    max_affect_bp = 0
+    sore_affect_bits: list[str] = []
+    sore_reason = ""
+    for ae in affect_entries:
+        if not isinstance(ae, Mapping) or ae.get("privacy_class") == "withhold":
+            continue
+        ep_sum = str(
+            ae.get("summary") or ae.get("trigger_summary") or ae.get("cause_summary") or ""
+        ).strip()
+        for comp in ae.get("components") or ():
+            if not isinstance(comp, Mapping):
+                continue
+            ibp = comp.get("intensity_bp")
+            dim = str(comp.get("dimension") or "").strip()
+            if isinstance(ibp, int) and not isinstance(ibp, bool):
+                max_affect_bp = max(max_affect_bp, ibp)
+                if dim in _pain_labels and ibp >= 2000:
+                    deg = "很重" if ibp >= 6000 else "明显" if ibp >= 3800 else "隐隐"
+                    lbl = f"{deg}的{_pain_labels[dim]}"
+                    if lbl not in sore_affect_bits:
+                        sore_affect_bits.append(lbl)
+                    if ep_sum and not sore_reason:
+                        sore_reason = ep_sum[:85]
+    raw_lm_spot = materials.get("lived_moment")
+    lm_spot_str = (
+        raw_lm_spot
+        if isinstance(raw_lm_spot, str)
+        else str(raw_lm_spot.get("current_moment") or "")
+        if isinstance(raw_lm_spot, Mapping)
+        else ""
+    )
+    if not sore_reason and "近期身上悬着的处境：" in lm_spot_str:
+        sore_reason = (
+            lm_spot_str.split("近期身上悬着的处境：", 1)[1]
+            .split("。", 1)[0]
+            .split("；", 1)[0]
+            .strip()[:95]
+        )
+    if sore_affect_bits or sore_reason:
+        sore_desc = (
+            f"{'、'.join(sore_affect_bits[:2])}（{sore_reason}）"
+            if sore_affect_bits and sore_reason
+            else "、".join(sore_affect_bits[:2])
+            if sore_affect_bits
+            else sore_reason
+        )
+        if sore_desc:
+            candidates.append(
+                {
+                    "focus_kind": "own_sore_spot",
+                    "text": f"你自己身上正带着的一点情绪与处境：{sore_desc[:115]}",
+                }
+            )
+    prior_claims = core_life_atlas.get("counterpart_recent_claims_and_facts") or ()
+    if prior_claims and not any(c["focus_kind"] == "unshared_own_life" for c in candidates):
+        first_claim = str(prior_claims[0]).strip()
+        if first_claim:
+            candidates.append(
+                {
+                    "focus_kind": "counterpart_prior_claim",
+                    "text": f"对方此前在聊天或近况里亲口提过的说法/处境：{first_claim[:125]}",
+                }
+            )
+    raw_rel = materials.get("relationship")
+    rel_list = (
+        [raw_rel]
+        if isinstance(raw_rel, Mapping) and "items" not in raw_rel
+        else _material_entries(materials, "relationship")
+    )
+    _spot_stage_labels = {
+        "acquaintance": "初识",
+        "friend": "普通朋友",
+        "close_friend": "熟稔好友",
+        "ambiguous": "心照不宣的暧昧",
+        "lover": "恋人",
+    }
+    for rel in rel_list[:1]:
+        if not isinstance(rel, Mapping) or rel.get("privacy_class") == "withhold":
+            continue
+        raw_st = str(rel.get("stage") or "").strip()
+        st_clause = f"当前公开阶段为{_spot_stage_labels.get(raw_st, raw_st)}，" if raw_st else ""
+        rv = rel.get("variables") if isinstance(rel.get("variables"), Mapping) else {}
+        c_bp = rv.get("closeness_bp")
+        m_bp = rv.get("mutuality_bp")
+        t_bp = rv.get("trust_bp")
+        if (
+            isinstance(c_bp, int)
+            and not isinstance(c_bp, bool)
+            and isinstance(m_bp, int)
+            and not isinstance(m_bp, bool)
+            and (
+                (m_bp < 2500 and c_bp - m_bp >= 400)
+                or (isinstance(t_bp, int) and t_bp < 1500 and c_bp >= 1500)
+            )
+        ):
+            candidates.append(
+                {
+                    "focus_kind": "relational_asymmetry",
+                    "text": f"{st_clause}心里隐约觉得两人目前的投入与交底还不算对等，多少留着一点分寸",
+                }
+            )
+    if not candidates:
+        return None
+    threshold_bp = 4800
+    if max_affect_bp >= 2500:
+        threshold_bp += 1200
+    if len(candidates) >= 3:
+        threshold_bp += 600
+    threshold_bp = min(threshold_bp, 6800)
+    if any(c["focus_kind"] == "unshared_own_life" for c in candidates):
+        threshold_bp = max(threshold_bp, 8500)
+    if recalled_own_past_item is not None:
+        threshold_bp = max(threshold_bp, 8800)
+    digest = hashlib.sha256(f"{snap_id}:{trig_ref}".encode("utf-8")).digest()
+    roll_bp = int.from_bytes(digest[:4], "big") % 10000
+    if roll_bp >= threshold_bp:
+        return None
+    chosen = candidates[int.from_bytes(digest[4:8], "big") % len(candidates)]
+    life_kinds = {
+        "unshared_own_life",
+        "recalled_own_past",
+        "browsed_tidbit",
+        "personal_taste",
+        "shared_callback",
+    }
+    complementary_pool = [
+        c
+        for c in candidates
+        if (c["focus_kind"] in life_kinds) != (chosen["focus_kind"] in life_kinds)
+    ]
+    side_item: dict[str, str] | None = None
+    if recalled_own_past_item is not None and chosen["focus_kind"] != "recalled_own_past":
+        side_item = recalled_own_past_item
+    elif complementary_pool and (int.from_bytes(digest[8:12], "big") % 10000) < 7200:
+        side_item = complementary_pool[
+            int.from_bytes(digest[12:16], "big") % len(complementary_pool)
+        ]
+    spotlight_payload: dict[str, object] = {
+        "contract": "stochastic-salience-spotlight.1",
+        "focus_kind": chosen["focus_kind"],
+        "mind_foreground": chosen["text"],
+        **({"citable_alias": chosen["alias"]} if chosen.get("alias") else {}),
+    }
+    if side_item is not None:
+        spotlight_payload["peripheral_material"] = side_item["text"]
+        if side_item.get("alias"):
+            spotlight_payload["peripheral_citable_alias"] = side_item["alias"]
+    spotlight_payload["note"] = (
+        "点开手机这一秒，这缕念头或手边闲事正巧在你脑海余光里掠过（仅注意力背景；"
+        "是否顺手带出或只留在心里，全由你决定；"
+        "S编号仅用于 claims.source_refs，切勿写进聊天 messages）。"
+    )
+    return spotlight_payload
+
+
+from .walking_in import (
+    _AFFECT_CN_LABELS,
+    _AFFECT_FELT_TEXTURE,
+    _extract_authored_relationship_note,
+    _felt_affect_experiential_gloss,
+    _is_corrupted_sampling_text,
+    _walking_in_impression,
+    _walking_in_open_curiosity,
+    _walking_in_personal_taste,
+    _walking_in_relational_habit,
+    _walking_in_relational_tension,
+    _walking_in_residue,
+    _walking_in_stage_posture,
+)
 
 
 AFFECT_RELATIONSHIP_SPEC = PluginDomainSpec(
     plugin_id="affect_relationship",
-    title_zh="Lazarus双层情绪与Sociometer六维关系引擎",
+    title_zh="情绪评估与关系动力学引擎",
     phases=("occasion", "present", "consider", "consequence"),
     owned_modules=(
-        "src/companion_daemon/world_v2/character_interior/appraisal_model_view.py",
-        "src/companion_daemon/world_v2/character_interior/world_stimulus.py",
+        "src/companion_daemon/world_v2/affect_proposal_compiler.py",
+        "src/companion_daemon/world_v2/affect_acceptance_runtime.py",
+        "src/companion_daemon/world_v2/appraisal_proposal_compiler.py",
+        "src/companion_daemon/world_v2/appraisal_proposal_worker.py",
+        "src/companion_daemon/world_v2/appraisal_acceptance_runtime.py",
+        "src/companion_daemon/world_v2/relationship_proposal_compiler.py",
+        "src/companion_daemon/world_v2/relationship_acceptance_runtime.py",
+        "src/companion_daemon/world_v2/relationship_adjustment_compiler.py",
+        "src/companion_daemon/world_v2/relationship_adjustment_worker.py",
         "src/companion_daemon/world_v2/private_impression_producer.py",
-        "src/companion_daemon/world_v2/present_prompt.py",
-        "src/companion_daemon/world_v2/expression_draft.py",
+        "src/companion_daemon/world_v2/mood_view.py",
     ),
     material_slices=(
-        "appraisals",
         "affect",
+        "appraisals",
         "relationship",
         "private_impressions",
         "unresolved",
-        "since_he_last_spoke",
     ),
     capabilities=(
-        "lazarus_primary_and_secondary_appraisal",
-        "multi_head_exponential_affect_decay",
-        "unsettled_feeling_and_silence_escalation",
-        "sociometer_six_axis_relationship_coordinates",
-        "two_step_impulse_to_display_stance",
-        "two_minute_own_message_recall_window",
+        "eight_dimension_affect_decay",
+        "lazarus_cognitive_appraisal",
+        "four_axis_sociometer_relationship",
+        "five_stage_relationship_progression",
+        "private_impression_consolidation",
+        "inner_continuity_and_attention_spotlight",
     ),
     hard_boundaries=(
-        "raw_bp_telemetry_scrubbed_to_first_person_felt_sense",
-        "corrupted_bpe_private_impressions_quarantined",
-        "npc_understandings_never_pollute_counterpart_relationship_line",
+        "emotion_and_relationship_describe_inner_experience_not_behavior_script",
+        "relationship_stage_transitions_require_evidence_and_hysteresis",
     ),
     summary=(
-        "管理角色对消息与沉默的认知评估、多维情绪余波衰减、越想越气的未平复心结、"
-        "六维关系体感底色以及内心冲动（my_state）到表面分寸（my_stance）的二阶段张力。"
+        "维护八维情绪（半衰期衰减与残余情绪）、Lazarus 认知评估、"
+        "四轴关系计量器（亲密度/信任度/双向性/尊重度）、五阶段演进与内心连续叙事。"
     ),
 )
 
 
 class AffectRelationshipPlugin(BaseWorldPlugin):
-    """Plugin adapter for the Affect, Appraisal & Sociometer Relationship subsystem."""
+    """Concrete domain plugin for Affect, Appraisal & Relationship Dynamics."""
 
     def __init__(self) -> None:
         super().__init__(AFFECT_RELATIONSHIP_SPEC)
@@ -66,7 +657,7 @@ class AffectRelationshipPlugin(BaseWorldPlugin):
     ) -> dict[str, object]:
         base = super().inspect_turn_slice(materials, context_window)
         rel = materials.get("relationship")
-        rel_item = (
+        rel_entry = (
             rel[0]
             if isinstance(rel, list) and rel and isinstance(rel[0], Mapping)
             else rel
@@ -74,14 +665,39 @@ class AffectRelationshipPlugin(BaseWorldPlugin):
             else {}
         )
         impressions = materials.get("private_impressions")
+        imp_items = (
+            impressions.get("items")
+            if isinstance(impressions, Mapping) and isinstance(impressions.get("items"), list)
+            else impressions
+            if isinstance(impressions, list)
+            else []
+        )
         return {
             **base,
-            "relationship_stage": str(rel_item.get("stage") or "unknown"),
-            "active_impression_count": len(impressions) if isinstance(impressions, list) else 0,
+            "relationship_stage": rel_entry.get("stage"),
+            "relationship_variables": rel_entry.get("variables"),
+            "private_impression_count": len(imp_items),
         }
 
 
 __all__ = [
     "AFFECT_RELATIONSHIP_SPEC",
     "AffectRelationshipPlugin",
+    "_AFFECT_CN_LABELS",
+    "_AFFECT_FELT_TEXTURE",
+    "_bp_intensity_label",
+    "_build_attention_spotlight",
+    "_build_inner_continuity_narrative",
+    "_detelemetrize_inner_moment_bp",
+    "_extract_authored_relationship_note",
+    "_felt_affect_experiential_gloss",
+    "_is_corrupted_sampling_text",
+    "_walking_in_impression",
+    "_walking_in_open_curiosity",
+    "_walking_in_personal_taste",
+    "_walking_in_relational_habit",
+    "_walking_in_relational_tension",
+    "_walking_in_residue",
+    "_walking_in_stage_posture",
+    "compact_affect_relationship_slices",
 ]

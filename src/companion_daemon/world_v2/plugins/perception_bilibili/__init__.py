@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Mapping
 
 from ..bus import BaseWorldPlugin, PluginDomainSpec
+from .walking_in import _walking_in_recent_browsed_tidbit
 
 
 PERCEPTION_BILIBILI_SPEC = PluginDomainSpec(
@@ -70,4 +71,5 @@ class PerceptionBilibiliPlugin(BaseWorldPlugin):
 __all__ = [
     "PERCEPTION_BILIBILI_SPEC",
     "PerceptionBilibiliPlugin",
+    "_walking_in_recent_browsed_tidbit",
 ]

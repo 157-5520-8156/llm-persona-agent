@@ -45,7 +45,23 @@ class DashboardPlugin(BaseWorldPlugin):
         super().__init__(DASHBOARD_SPEC)
 
 
+def __getattr__(name: str) -> object:
+    if name in {"DashboardHomeSnapshot", "DashboardHomeSnapshotModule"}:
+        from ... import dashboard_home_snapshot
+
+        return getattr(dashboard_home_snapshot, name)
+    if name in {"DashboardProjectionAdapter", "DashboardPublicProjectionAdapter"}:
+        from ... import dashboard_projection_composition
+
+        return getattr(dashboard_projection_composition, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 __all__ = [
     "DASHBOARD_SPEC",
+    "DashboardHomeSnapshot",
+    "DashboardHomeSnapshotModule",
     "DashboardPlugin",
+    "DashboardProjectionAdapter",
+    "DashboardPublicProjectionAdapter",
 ]

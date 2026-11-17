@@ -178,3 +178,60 @@ class PluginRegistry:
                 if not abs_path.is_file():
                     errors.append(f"{plugin.plugin_id}: missing owned module {rel_path}")
         return errors
+
+from datetime import datetime
+
+_LIVE_STATUSES = frozenset({"active"})
+
+
+def _material_entries(materials: Mapping[str, object], key: str) -> list[Mapping[str, object]]:
+    if key == "affect":
+        from ..present_prompt import affect_material_entries
+        return affect_material_entries(materials.get(key))
+    value = materials.get(key)
+    if isinstance(value, dict):
+        if "items" in value:
+            value = value.get("items")
+        elif "stable_turns" in value or "volatile_last_turn" in value:
+            turns = [
+                item
+                for item in (value.get("stable_turns") or [])
+                if isinstance(item, dict)
+            ]
+            last = value.get("volatile_last_turn")
+            if isinstance(last, dict):
+                turns.append(last)
+            return turns
+        else:
+            value = None
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, dict)]
+
+
+def _is_live(entry: Mapping[str, object]) -> bool:
+    status = entry.get("status")
+    return status is None or status in _LIVE_STATUSES
+
+
+def _instant(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None and parsed.utcoffset() is not None else None
+
+
+def _elapsed_phrase(earlier: datetime, later: datetime) -> str | None:
+    seconds = (later - earlier).total_seconds()
+    if seconds < 0:
+        return None
+    if seconds < 60:
+        return "刚刚"
+    if seconds < 3_600:
+        return f"{int(seconds // 60)} 分钟前"
+    if seconds < 86_400:
+        return f"{int(seconds // 3_600)} 小时前"
+    return f"{int(seconds // 86_400)} 天前"

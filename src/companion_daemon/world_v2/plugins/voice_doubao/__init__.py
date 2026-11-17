@@ -1,7 +1,9 @@
-"""Expressive Voice & Speech Plugin (`plugins/voice_doubao`).
+"""Expressive Voice & Speech Domain Package (`plugins/voice_doubao`).
 
-Encapsulates Doubao Seed-ICL 2.0 `<cot>` Expressive TTS synthesis (`voice.py`)
-and Inbound Audio/Voice ASR & Paralinguistic Transcription (`qq_attachment_perception.py`).
+Owns:
+- Doubao Seed-ICL 2.0 (`S_jvguO05k2`) `<cot>` & Context Expressive TTS Synthesis (`synthesize_companion_voice_note`)
+- Inbound Audio/Voice ASR & Paralinguistic Tone Perception (`transcribe_and_understand_voice_bytes`, `enrich_qq_fragment_with_voice_message`)
+- Voice Tag Extraction & Stage-Direction Cleaning (`extract_voice_tag_and_clean_text`, `clean_spoken_text_for_tts`)
 """
 
 from __future__ import annotations
@@ -9,6 +11,16 @@ from __future__ import annotations
 from typing import Mapping
 
 from ..bus import BaseWorldPlugin, PluginDomainSpec
+from ...qq_voice import (
+    SynthesizedVoiceNote,
+    clean_spoken_text_for_tts,
+    enrich_qq_fragment_with_voice_message,
+    extract_voice_tag_and_clean_text,
+    recent_delivered_voice_notes,
+    resolve_delivered_voice_audio_path,
+    synthesize_companion_voice_note,
+    transcribe_and_understand_voice_bytes,
+)
 
 
 VOICE_DOUBAO_SPEC = PluginDomainSpec(
@@ -57,6 +69,14 @@ class VoiceDoubaoPlugin(BaseWorldPlugin):
 
 
 __all__ = [
+    "SynthesizedVoiceNote",
     "VOICE_DOUBAO_SPEC",
     "VoiceDoubaoPlugin",
+    "clean_spoken_text_for_tts",
+    "enrich_qq_fragment_with_voice_message",
+    "extract_voice_tag_and_clean_text",
+    "recent_delivered_voice_notes",
+    "resolve_delivered_voice_audio_path",
+    "synthesize_companion_voice_note",
+    "transcribe_and_understand_voice_bytes",
 ]

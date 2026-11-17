@@ -1,0 +1,465 @@
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from datetime import datetime
+import re
+
+from ..bus import _elapsed_phrase, _instant, _material_entries
+from ..memory_atlas.disclosure_ledger import _is_unshared_in_companion_dialogue
+from ...mood_view import MOOD_LABELS
+
+def _walking_in_residue(appraisals: object, logical_time: datetime | None = None) -> str | None:
+    if not isinstance(appraisals, list):
+        return None
+    dict_entries = [entry for entry in appraisals if isinstance(entry, dict)]
+    if not dict_entries:
+        return None
+    epoch = _instant("1970-01-01T00:00:00Z")
+    ordered_entries = sorted(
+        dict_entries,
+        key=lambda e: _instant(e.get("accepted_at")) or epoch,  # type: ignore[arg-type, return-value]
+        reverse=True,
+    )
+    for entry in ordered_entries:
+        accepted = _instant(entry.get("accepted_at"))
+        if (
+            accepted is not None
+            and logical_time is not None
+            and (logical_time - accepted).total_seconds() > 6 * 3600
+        ):
+            continue
+        meaning = None
+        hypotheses = entry.get("hypotheses")
+        if isinstance(hypotheses, list):
+            for hypo in hypotheses:
+                if (
+                    isinstance(hypo, dict)
+                    and isinstance(hypo.get("meaning"), str)
+                    and hypo["meaning"].strip()
+                ):
+                    meaning = hypo["meaning"].strip()[:80]
+                    break
+        excerpt = None
+        excerpts = entry.get("stimulus_excerpts")
+        if isinstance(excerpts, list):
+            for item in excerpts:
+                if isinstance(item, str) and item.strip():
+                    excerpt = item.strip()[:80]
+                    break
+        age = (
+            _elapsed_phrase(accepted, logical_time)
+            if accepted is not None and logical_time is not None
+            else None
+        )
+        age_prefix = f"（{age}）" if age and age != "刚刚" else ""
+        if meaning and excerpt:
+            return f"还挂着{age_prefix}：{excerpt} → {meaning}"
+        if meaning:
+            return f"还挂着{age_prefix}：{meaning}"
+        if excerpt:
+            return f"还挂着{age_prefix}：{excerpt}"
+    return None
+def _is_corrupted_sampling_text(text: str) -> bool:
+    return len(re.findall(r"[\u4e00-\u9fff][,:;][\u4e00-\u9fff]", text)) >= 2
+def _walking_in_impression(
+    impressions: object,
+    logical_time: datetime | None = None,
+    *,
+    materials: Mapping[str, object] | None = None,
+) -> str | None:
+    if not isinstance(impressions, list):
+        return None
+    has_fresh_counterpart_reply = False
+    if isinstance(materials, Mapping):
+        rd = materials.get("recent_dialogue")
+        rd_rows: list[object] = []
+        if isinstance(rd, Mapping):
+            if isinstance(rd.get("stable_turns"), list):
+                rd_rows.extend(rd["stable_turns"])
+            if isinstance(rd.get("volatile_last_turn"), Mapping):
+                rd_rows.append(rd["volatile_last_turn"])
+        elif isinstance(rd, list):
+            rd_rows.extend(rd)
+        cp_cjk_turns = [
+            r
+            for r in rd_rows[-6:]
+            if isinstance(r, Mapping)
+            and r.get("speaker") == "counterpart"
+            and any("\u4e00" <= ch <= "\u9fff" for ch in str(r.get("text") or ""))
+        ]
+        if len(cp_cjk_turns) >= 2:
+            has_fresh_counterpart_reply = True
+    parts: list[str] = []
+    for entry in impressions:
+        if not isinstance(entry, dict):
+            continue
+        status = entry.get("status")
+        if status not in {None, "active"}:
+            continue
+        summary = entry.get("reflection_summary")
+        if not (isinstance(summary, str) and summary.strip()):
+            continue
+        if _is_corrupted_sampling_text(summary):
+            continue
+        if has_fresh_counterpart_reply and any(
+            k in summary for k in ("没下文", "没人接", "没他消息", "没回消息")
+        ):
+            continue
+        clean_sum = summary.strip().replace("「", "").replace("」", "")
+        first = _instant(entry.get("first_seen"))
+        age = (
+            _elapsed_phrase(first, logical_time)
+            if first is not None and logical_time is not None
+            else None
+        )
+        if age and age != "刚刚":
+            parts.append(f"心里还搁着（{age}记下的）：{clean_sum[:80]}")
+        else:
+            parts.append(f"心里还搁着：{clean_sum[:80]}")
+        if len(parts) >= 3:
+            break
+    if not parts:
+        return None
+    return "；".join(parts)
+
+_AFFECT_CN_LABELS: dict[str, str] = {
+    "hurt": "委屈/受伤",
+    "anger": "恼火/生气",
+    "sadness": "低落/难过",
+    "loneliness": "孤单/想念",
+    "anxiety": "悬心/不安",
+    "resentment": "郁结/闷气",
+    "warmth": "温暖/熨帖",
+    "joy": "雀跃/愉快",
+}
+_AFFECT_FELT_TEXTURE: dict[str, tuple[str, str]] = {
+    "hurt": ("心里像被轻轻磕了一下，有点发酸", "胸口闷闷地发酸发胀，硌得慌"),
+    "anger": ("心头有点冒火，一阵阵发烦", "火气直往上撞，太阳穴跟着发紧"),
+    "sadness": ("心里空落发闷，精力沉下来了", "胸口沉甸甸地往下坠，兴致很低"),
+    "loneliness": ("四周静得有点清冷，心里空出一块", "心里空落落的，冷清感特别明显"),
+    "anxiety": ("心里像悬着根细弦，稍微有些发紧", "心口揪得紧紧的，思绪老往悬着的事上拐"),
+    "resentment": ("心里闷着股没散开的别扭", "心口堵着团散不开的闷气，越想越硌人"),
+    "warmth": ("心里暖融融的，肩颈都松快些", "心口像被温水泡开一样柔暖熨帖"),
+    "joy": ("心情亮堂轻快，人很松弛", "心里亮闪闪的满是雀跃，轻快得像要飘起来"),
+}
+def _felt_affect_experiential_gloss(dim_peak: Mapping[str, int]) -> str:
+    if not dim_peak:
+        return ""
+    ranked = sorted(
+        (
+            (str(dim), val)
+            for dim, val in dim_peak.items()
+            if isinstance(val, int) and not isinstance(val, bool) and val >= 1500
+        ),
+        key=lambda kv: (-kv[1], kv[0]),
+    )
+    if not ranked:
+        return ""
+    notes: list[str] = []
+    for dim, val in ranked[:2]:
+        pair = _AFFECT_FELT_TEXTURE.get(dim)
+        if pair is None:
+            continue
+        notes.append(pair[1] if val >= 4500 else pair[0])
+    if not notes:
+        return ""
+    return f"（此刻真切体感：{'，'.join(notes)}）"
+def _extract_authored_relationship_note(
+    entry: Mapping[str, object], *, is_npc: bool = False
+) -> str | None:
+    raw_signals = entry.get("recent_authored_signals")
+    if not isinstance(raw_signals, (list, tuple)):
+        return None
+    for item in raw_signals:
+        if not isinstance(item, Mapping):
+            continue
+        sig = str(item.get("signal_code") or "").strip()
+        if not sig or not any("\u4e00" <= ch <= "\u9fff" for ch in sig):
+            continue
+        sig_clean = sig.rstrip("。；，").replace("。", "，").replace("；", "，")[:72]
+        rat = str(item.get("rationale_code") or "").strip()
+        rat_clean = (
+            rat.rstrip("。；，").replace("。", "，").replace("；", "，")[:72]
+            if any("\u4e00" <= ch <= "\u9fff" for ch in rat)
+            else ""
+        )
+        note = (
+            f"{sig_clean}（{rat_clean}）"
+            if rat_clean and rat_clean not in sig_clean
+            else sig_clean
+        )
+        if is_npc:
+            subj = str(entry.get("subject_ref") or "").strip()
+            return (
+                f"我最近对身边人（{subj}）的感受：{note}"
+                if subj
+                else f"我最近对身边人的感受：{note}"
+            )
+        return f"我最近对我们关系的定性与感受：{note}"
+    return None
+def _walking_in_relational_tension(
+    relationship: object,
+    protagonist_npc_relationships: object = None,
+    *,
+    companion_texts: Sequence[str] = (),
+    already_rendered_stories: str | None = None,
+) -> str | None:
+    _rel_stage_labels = {
+        "acquaintance": "初识(acquaintance)",
+        "friend": "普通朋友(friend)",
+        "close_friend": "熟稔好友(close_friend)",
+        "ambiguous": "心照不宣的暧昧(ambiguous)",
+        "lover": "恋人(lover)",
+    }
+    if isinstance(relationship, Mapping) and "items" not in relationship:
+        entries: list[object] = [relationship]
+    else:
+        entries = _material_entries({"relationship": relationship}, "relationship") if relationship is not None else []
+    all_pieces: list[str] = []
+    for entry in entries:
+        if not isinstance(entry, Mapping) or entry.get("privacy_class") == "withhold":
+            continue
+        raw_stage = str(entry.get("stage") or "").strip()
+        stage_prefix = (
+            f"当前公开阶段={_rel_stage_labels.get(raw_stage, raw_stage)}；"
+            if raw_stage
+            else ""
+        )
+        authored_note = _extract_authored_relationship_note(entry, is_npc=False)
+        vars_map = entry.get("variables") if isinstance(entry.get("variables"), Mapping) else entry
+        closeness = vars_map.get("closeness_bp")
+        trust = vars_map.get("trust_bp")
+        reliability = vars_map.get("reliability_bp")
+        repair_conf = vars_map.get("repair_confidence_bp")
+        mutuality = vars_map.get("mutuality_bp")
+        respect = vars_map.get("respect_bp")
+        has_closeness = isinstance(closeness, int) and not isinstance(closeness, bool)
+        has_rel = isinstance(reliability, int) and not isinstance(reliability, bool)
+        has_rep = isinstance(repair_conf, int) and not isinstance(repair_conf, bool)
+        rel_val = reliability if has_rel else 1000
+        rep_val = repair_conf if has_rep else 1000
+        trust_val = trust if isinstance(trust, int) and not isinstance(trust, bool) else closeness
+        extra_axes: list[str] = []
+        if isinstance(mutuality, int) and not isinstance(mutuality, bool):
+            extra_axes.append(f"双向对等{mutuality}bp")
+        if isinstance(respect, int) and not isinstance(respect, bool):
+            extra_axes.append(f"尊重{respect}bp")
+        extra_suffix = ("、" + "、".join(extra_axes)) if extra_axes else ""
+        if authored_note:
+            if has_closeness and (extra_axes or has_rel or has_rep):
+                authored_note = (
+                    f"{authored_note}（{stage_prefix}客观关系坐标：亲近{closeness}bp、信任{trust_val}bp、"
+                    f"靠谱度{rel_val}bp、修复信心{rep_val}bp{extra_suffix}）"
+                )
+            all_pieces.append(authored_note)
+            break
+        if has_closeness:
+            all_pieces.append(
+                f"当前关系状态坐标：亲近{closeness}bp、信任{trust_val}bp、"
+                f"靠谱度{rel_val}bp、修复信心{rep_val}bp{extra_suffix}"
+            )
+            break
+    npc_entries = (
+        _material_entries(
+            {"protagonist_npc_relationships": protagonist_npc_relationships},
+            "protagonist_npc_relationships",
+        )
+        if protagonist_npc_relationships is not None
+        else []
+    )
+    _ = already_rendered_stories
+    for npc_entry in npc_entries:
+        if not isinstance(npc_entry, Mapping) or npc_entry.get("privacy_class") == "withhold":
+            continue
+        npc_note = _extract_authored_relationship_note(npc_entry, is_npc=True)
+        if npc_note:
+            if companion_texts and _is_unshared_in_companion_dialogue(npc_note, companion_texts):
+                npc_note += "（所涉私下处境未在聊天提过）"
+            all_pieces.append(npc_note)
+            break
+    if all_pieces:
+        return "关系底色与近期相处：" + "｜".join(all_pieces)
+    return None
+
+def _walking_in_stage_posture(
+    memory_understandings: object,
+    *,
+    companion_texts: Sequence[str] = (),
+) -> str | None:
+    if not isinstance(memory_understandings, list):
+        return None
+    facet_priority = {
+        "private_self": 0,
+        "aspirations_conflicts": 1,
+        "personal_taste": 2,
+        "expression_stance": 3,
+        "emotional_continuity": 4,
+        "subjective_relationship": 5,
+    }
+    candidates: list[tuple[int, int, str, str]] = []
+    for idx, entry in enumerate(memory_understandings):
+        if not isinstance(entry, dict):
+            continue
+        status = entry.get("status")
+        if isinstance(status, str) and status != "active":
+            continue
+        summary = entry.get("summary")
+        if not isinstance(summary, str) or not summary.strip():
+            continue
+        facet = entry.get("facet")
+        facet_str = facet if isinstance(facet, str) else ""
+        if facet_str in {
+            "counterpart_portrait",
+            "shared_callback",
+            "relational_habit",
+            "open_curiosity",
+        } or facet_str.startswith(("counterpart", "shared", "relational", "curiosity")):
+            continue
+        if facet_str == "subjective_relationship" and any(
+            npc in summary for npc in ("林晚", "周叙", "周雨微", "范予安")
+        ) and not any(tok in summary for tok in ("他", "Geoff", "我们", "聊天")):
+            continue
+        prio = facet_priority.get(facet_str, 6)
+        clean = (
+            summary.strip()
+            .rstrip("。；; ")
+            .replace("。", "，")
+            .replace("；", "，")
+            .replace(";", "，")
+        )
+        if len(clean) > 200:
+            clean = clean[:199].rstrip("，、 ") + "…"
+        is_counterpart_rel = facet_str == "subjective_relationship" and any(
+            k in summary for k in ("Geoff", "他回我", "回我消息", "守着别人消息", "等我")
+        )
+        if not is_counterpart_rel and companion_texts:
+            if _is_unshared_in_companion_dialogue(summary, companion_texts):
+                clean += "（所涉私下处境未在聊天提过）"
+            else:
+                sub_sentences = [
+                    s.strip()
+                    for s in re.split(r"[。；;！？\n]+", summary)
+                    if len(s.strip()) >= 8
+                ]
+                if len(sub_sentences) >= 2 and any(
+                    _is_unshared_in_companion_dialogue(s, companion_texts)
+                    for s in sub_sentences
+                ):
+                    clean += "（其中新近私下处境未在聊天提过）"
+        candidates.append((prio, idx, facet_str, clean))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    deduped: list[str] = []
+    seen_facets: set[str] = set()
+    for _prio, _idx, facet_str, text in candidates:
+        if facet_str not in seen_facets and text not in deduped:
+            seen_facets.add(facet_str)
+            deduped.append(text)
+        if len(deduped) >= 3:
+            break
+    if len(deduped) < 3:
+        for _prio, _idx, _facet_str, text in candidates:
+            if text not in deduped:
+                deduped.append(text)
+            if len(deduped) >= 3:
+                break
+    if not deduped:
+        return None
+    return "近期活法与心气：" + "｜".join(deduped)
+def _walking_in_relational_habit(memory_understandings: object) -> str | None:
+    if not isinstance(memory_understandings, list):
+        return None
+    habits: list[str] = []
+    for entry in memory_understandings:
+        if not isinstance(entry, dict) or entry.get("privacy_class") == "withhold":
+            continue
+        status = entry.get("status")
+        if isinstance(status, str) and status != "active":
+            continue
+        facet = str(entry.get("facet") or "").strip()
+        if facet != "relational_habit" and not facet.startswith("relational"):
+            continue
+        summary = entry.get("summary")
+        if not isinstance(summary, str) or not summary.strip():
+            continue
+        clean = (
+            summary.strip()
+            .rstrip("。；; ")
+            .replace("。", "，")
+            .replace("；", "，")
+            .replace(";", "，")
+        )
+        if len(clean) > 120:
+            clean = clean[:119].rstrip("，、 ") + "…"
+        if clean and clean not in habits:
+            habits.append(clean)
+        if len(habits) >= 2:
+            break
+    if not habits:
+        return None
+    return "我们平时的相处默契：" + "｜".join(habits)
+def _walking_in_personal_taste(memory_understandings: object) -> str | None:
+    if not isinstance(memory_understandings, list):
+        return None
+    tastes: list[str] = []
+    for entry in memory_understandings:
+        if not isinstance(entry, dict) or entry.get("privacy_class") == "withhold":
+            continue
+        status = entry.get("status")
+        if isinstance(status, str) and status != "active":
+            continue
+        facet = str(entry.get("facet") or "").strip()
+        if facet != "personal_taste" and not facet.startswith(("personal_taste", "aesthetic", "taste")):
+            continue
+        summary = entry.get("summary")
+        if not isinstance(summary, str) or not summary.strip():
+            continue
+        clean = (
+            summary.strip()
+            .rstrip("。；; ")
+            .replace("。", "，")
+            .replace("；", "，")
+            .replace(";", "，")
+        )
+        if len(clean) > 120:
+            clean = clean[:119].rstrip("，、 ") + "…"
+        if clean and clean not in tastes:
+            tastes.append(clean)
+        if len(tastes) >= 2:
+            break
+    if not tastes:
+        return None
+    return "平时自己的审美偏见与看法：" + "｜".join(tastes)
+def _walking_in_open_curiosity(memory_understandings: object) -> str | None:
+    if not isinstance(memory_understandings, list):
+        return None
+    curiosities: list[str] = []
+    for entry in memory_understandings:
+        if not isinstance(entry, dict) or entry.get("privacy_class") == "withhold":
+            continue
+        status = entry.get("status")
+        if isinstance(status, str) and status != "active":
+            continue
+        facet = str(entry.get("facet") or "").strip()
+        if facet != "open_curiosity" and not facet.startswith("curiosity"):
+            continue
+        summary = entry.get("summary")
+        if not isinstance(summary, str) or not summary.strip():
+            continue
+        clean = (
+            summary.strip()
+            .rstrip("。；; ")
+            .replace("。", "，")
+            .replace("；", "，")
+            .replace(";", "，")
+        )
+        if len(clean) > 120:
+            clean = clean[:119].rstrip("，、 ") + "…"
+        if clean and clean not in curiosities:
+            curiosities.append(clean)
+        if len(curiosities) >= 2:
+            break
+    if not curiosities:
+        return None
+    return "心里悬着的好奇/未挑明念头：" + "｜".join(curiosities)
