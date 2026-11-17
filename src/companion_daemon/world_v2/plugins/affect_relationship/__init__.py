@@ -219,13 +219,6 @@ def _build_inner_continuity_narrative(
                 break
     if imp_memories:
         segments.append("心里记着我们之间的事：" + "｜".join(imp_memories))
-    counterpart_claims = core_life_atlas.get("counterpart_prior_claims") or ()
-    if counterpart_claims:
-        raw_claim = re.sub(r"\[S\d+(?:\s*➔\s*S\d+)*\]", "", str(counterpart_claims[0]))
-        raw_claim = raw_claim.removeprefix("[近期对话]").strip()
-        claim_clean = _clip_narrative_clause(raw_claim, 80)
-        if claim_clean and not any(claim_clean[:12] in m for m in imp_memories):
-            segments.append("顺带留心过他那边的近况：" + claim_clean)
     arcs = core_life_atlas.get("active_life_arcs_and_recent_clusters") or ()
     own_arc_bits: list[str] = []
     for arc_item in arcs[:4]:
