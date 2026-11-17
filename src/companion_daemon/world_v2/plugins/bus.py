@@ -215,6 +215,8 @@ def _is_live(entry: Mapping[str, object]) -> bool:
 
 
 def _instant(value: object) -> datetime | None:
+    if isinstance(value, datetime):
+        return value if value.tzinfo is not None and value.utcoffset() is not None else None
     if not isinstance(value, str) or not value:
         return None
     try:

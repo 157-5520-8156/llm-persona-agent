@@ -13,7 +13,7 @@ from collections.abc import Mapping
 import hashlib
 import re
 
-from ..bus import BaseWorldPlugin, PluginDomainSpec
+from ..bus import BaseWorldPlugin, PluginDomainSpec, _elapsed_phrase, _instant
 from ..memory_atlas import _strip_memory_boilerplate_prefix
 from ..memory_atlas.disclosure_ledger import (
     _clip_narrative_clause,
@@ -83,6 +83,70 @@ def compact_affect_relationship_slices(mats: dict[str, object]) -> None:
             }
         else:
             mats["relationship"] = {rk: rv for rk, rv in rel_val.items() if rk != "variables"}
+
+    imp_val = mats.get("private_impressions")
+    raw_imp_items = (
+        imp_val.get("items")
+        if isinstance(imp_val, dict) and isinstance(imp_val.get("items"), list)
+        else imp_val
+        if isinstance(imp_val, list)
+        else None
+    )
+    if isinstance(raw_imp_items, list):
+        from .walking_in import _counterpart_reply_timeline, _silence_wait_superseded
+
+        now_imp_dt = _instant(mats.get("logical_time"))
+        latest_cp_dt, _cp_dts, _ = _counterpart_reply_timeline(mats)
+        deduped_imps: list[object] = []
+        seen_imp_summaries: set[str] = set()
+        ordered_imp_rows = sorted(
+            enumerate(raw_imp_items),
+            key=lambda pair: (
+                (
+                    _instant(pair[1].get("last_supported") or pair[1].get("first_seen")).timestamp()
+                    if isinstance(pair[1], dict)
+                    and _instant(pair[1].get("last_supported") or pair[1].get("first_seen"))
+                    is not None
+                    else 0.0
+                ),
+                -pair[0],
+            ),
+            reverse=True,
+        )
+        for _orig_idx, raw_imp in ordered_imp_rows:
+            if not isinstance(raw_imp, dict):
+                deduped_imps.append(raw_imp)
+                continue
+            refl = str(raw_imp.get("reflection_summary") or raw_imp.get("summary") or "").strip()
+            if _is_corrupted_sampling_text(refl):
+                continue
+            imp_ts = _instant(raw_imp.get("last_supported") or raw_imp.get("first_seen"))
+            if _silence_wait_superseded(
+                refl, imp_ts, materials=mats, logical_time=now_imp_dt
+            ):
+                continue
+            norm_refl = re.sub(r"\s+", " ", refl)
+            if norm_refl and norm_refl in seen_imp_summaries:
+                continue
+            if norm_refl:
+                seen_imp_summaries.add(norm_refl)
+            annotated = dict(raw_imp)
+            if imp_ts is not None and now_imp_dt is not None and "recorded_age" not in annotated:
+                age_txt = _elapsed_phrase(imp_ts, now_imp_dt)
+                if age_txt:
+                    annotated["recorded_age"] = age_txt
+            if (
+                imp_ts is not None
+                and latest_cp_dt is not None
+                and latest_cp_dt > imp_ts
+                and "recorded_before_recent_counterpart_replies" not in annotated
+            ):
+                annotated["recorded_before_recent_counterpart_replies"] = True
+            deduped_imps.append(annotated)
+        if isinstance(imp_val, dict):
+            mats["private_impressions"] = {**imp_val, "items": deduped_imps}
+        else:
+            mats["private_impressions"] = deduped_imps
 
     affect_val = mats.get("affect")
     if isinstance(affect_val, list):
@@ -213,15 +277,24 @@ def _build_inner_continuity_narrative(
                 rel_parts.append(rhythm_part[:85])
         if rel_parts:
             segments.append(f"我和他眼下的相处感受：{'；'.join(rel_parts)}")
+    logical_dt = _instant(materials.get("logical_time")) if isinstance(materials, Mapping) else None
     imp_memories: list[str] = []
+    seen_imp_texts: set[str] = set()
     for imp in _material_entries(materials, "private_impressions"):
         if not isinstance(imp, Mapping) or imp.get("privacy_class") == "withhold":
             continue
         refl = str(imp.get("reflection_summary") or imp.get("summary") or "").strip()
-        if refl and len(re.findall(r"[\u4e00-\u9fff][,:;][\u4e00-\u9fff]", refl)) < 2:
-            imp_memories.append(refl[:85])
-            if len(imp_memories) >= 2:
-                break
+        if not refl or _is_corrupted_sampling_text(refl):
+            continue
+        imp_ts = _instant(imp.get("last_supported") or imp.get("first_seen"))
+        if _silence_wait_superseded(refl, imp_ts, materials=materials, logical_time=logical_dt):
+            continue
+        if refl in seen_imp_texts:
+            continue
+        seen_imp_texts.add(refl)
+        imp_memories.append(refl[:85])
+        if len(imp_memories) >= 2:
+            break
     if imp_memories:
         segments.append("心里记着我们之间的事：" + "｜".join(imp_memories))
     _due_markers = ("[今日到点", "[昨日刚过", "[明日将至")
@@ -252,6 +325,9 @@ def _build_inner_continuity_narrative(
     own_arc_bits: list[str] = []
     for arc_item in arcs[:4]:
         arc_clean = re.sub(r"\[[^\]]+\]", "", str(arc_item)).strip()
+        arc_clean = _strip_superseded_silence_wait_clauses(
+            arc_clean, None, materials=materials, logical_time=logical_dt
+        )
         if arc_clean and not arc_clean.startswith("临近12点一场短促阵雨"):
             own_arc_bits.append(_clip_narrative_clause(arc_clean, 120))
     raw_lm = materials.get("lived_moment")
@@ -482,14 +558,23 @@ def _build_attention_spotlight(
             )
             seen_focus_kinds.add("personal_taste")
     imp_bits: list[str] = []
+    seen_spot_imps: set[str] = set()
+    spot_now = _instant(materials.get("logical_time")) if isinstance(materials, Mapping) else None
     for imp in _material_entries(materials, "private_impressions"):
         if not isinstance(imp, Mapping) or imp.get("privacy_class") == "withhold":
             continue
         refl = str(imp.get("reflection_summary") or imp.get("summary") or "").strip()
-        if refl and len(re.findall(r"[\u4e00-\u9fff][,:;][\u4e00-\u9fff]", refl)) < 2:
-            imp_bits.append(refl[:95])
-            if len(imp_bits) >= 2:
-                break
+        if not refl or _is_corrupted_sampling_text(refl):
+            continue
+        imp_ts = _instant(imp.get("last_supported") or imp.get("first_seen"))
+        if _silence_wait_superseded(refl, imp_ts, materials=materials, logical_time=spot_now):
+            continue
+        if refl in seen_spot_imps:
+            continue
+        seen_spot_imps.add(refl)
+        imp_bits.append(refl[:95])
+        if len(imp_bits) >= 2:
+            break
     if imp_bits:
         candidates.append(
             {
@@ -683,9 +768,12 @@ def _build_attention_spotlight(
 from .walking_in import (
     _AFFECT_CN_LABELS,
     _AFFECT_FELT_TEXTURE,
+    _counterpart_reply_timeline,
     _extract_authored_relationship_note,
     _felt_affect_experiential_gloss,
     _is_corrupted_sampling_text,
+    _silence_wait_superseded,
+    _strip_superseded_silence_wait_clauses,
     _walking_in_impression,
     _walking_in_open_curiosity,
     _walking_in_personal_taste,

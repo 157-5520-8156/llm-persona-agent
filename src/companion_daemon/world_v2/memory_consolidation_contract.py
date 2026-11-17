@@ -147,6 +147,14 @@ def expand_understanding_dispositions(payload):
         if "operation" in update:
             raise ValueError("memory understanding cannot own both operation and disposition")
         disposition = update["disposition"]
+        # Drop pure model null-padding stub entries (empty summary, empty evidence_quotes, 0 confidence).
+        if (
+            disposition != "release"
+            and not str(update.get("summary") or "").strip()
+            and update.get("evidence_quotes") == []
+            and update.get("confidence_bp") in (0, None)
+        ):
+            continue
         predecessors = update.get("predecessor_tokens")
         if not isinstance(predecessors, list):
             raise ValueError("memory understanding predecessors must be an explicit list")
@@ -213,11 +221,14 @@ def tool_contract(*, capability_payload, source_refs, recall_allowed, compact_sy
             item["properties"].pop("operation")
             item["properties"]["disposition"] = {"type": "string", "enum": ["retain", "release"]}
             item["required"] = ["disposition" if key == "operation" else key for key in item["required"]]
-        elif predecessors:
+        if predecessors:
             item["properties"]["predecessor_tokens"]["items"]["enum"] = predecessors
+            item["properties"]["predecessor_tokens"]["maxItems"] = 4
         else:
             item["properties"]["predecessor_tokens"]["maxItems"] = 0
         item["properties"]["evidence_quotes"]["items"]["properties"]["source_token"]["enum"] = list(capability_payload["understanding_source_tokens"])
+        item["properties"]["evidence_quotes"]["minItems"] = 1
+        item["properties"]["evidence_quotes"]["maxItems"] = 4
         if quote_handles:
             item["properties"]["evidence_quotes"]["items"] = {
                 "type": "object", "properties": {"quote_ref": {"type": "string"}},

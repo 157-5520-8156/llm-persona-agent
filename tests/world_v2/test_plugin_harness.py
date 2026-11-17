@@ -699,5 +699,202 @@ def test_calendar_anchors_activity_phase_and_proactive_prefix_cache() -> None:
     assert "turn:proactive:0" not in common
 
 
+def test_disclosure_ledger_expiry_due_anchor_clause_and_silence_cleanup() -> None:
+    import json
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from zoneinfo import ZoneInfo
+
+    from companion_daemon.world_v2.memory_consolidation_contract import (
+        HOST_SOURCE_BINDING,
+        UNDERSTANDING_CONTRACT,
+        expand_understanding_dispositions,
+        tool_contract,
+    )
+    from companion_daemon.world_v2.plugins.affect_relationship import (
+        _walking_in_impression,
+        _walking_in_stage_posture,
+        compact_affect_relationship_slices,
+    )
+    from companion_daemon.world_v2.plugins.memory_atlas.disclosure_ledger import (
+        compile_chat_disclosure_ledger,
+    )
+    from companion_daemon.world_v2.plugins.memory_atlas.spontaneous_recall import (
+        _walking_in_counterpart_recent_life,
+    )
+
+    sh = ZoneInfo("Asia/Shanghai")
+    # 1. compile_chat_disclosure_ledger expires old proposals even if >512 events ahead and deduplicates parallel thoughts
+    old_time = datetime(2026, 11, 17, 17, 25, tzinfo=sh).astimezone(timezone.utc)
+    now_time = datetime(2026, 11, 27, 12, 30, tzinfo=sh).astimezone(timezone.utc)
+    ev_refs = [
+        SimpleNamespace(
+            event_id=f"ev:{i}",
+            world_revision=1000 + i,
+            logical_time=old_time if i < 10 else now_time,
+        )
+        for i in range(600)
+    ]
+    stale_prop = json.dumps({"brief_rationale": "十天前的旧闪念不该留到今天", "proposed_changes": [{"kind": "noop"}]})
+    fresh_prop_1 = json.dumps({"brief_rationale": "他刚落地虹桥就喊累，这趟航班折腾够呛", "proposed_changes": [{"kind": "noop"}]})
+    fresh_prop_2 = json.dumps({"brief_rationale": "刚落地虹桥就说累死，这趟航班真是折腾够呛", "proposed_changes": [{"kind": "noop"}]})
+    proj = SimpleNamespace(
+        logical_time=now_time,
+        execution_receipts=(),
+        committed_world_event_refs=ev_refs,
+        proposal_audits=[
+            SimpleNamespace(
+                proposal_id="proposal:character-interior-world-stimulus:old",
+                proposal_json=stale_prop,
+                event_ref="ev:missing",
+                evaluated_world_revision=900,
+                trigger_ref="trig:old",
+            ),
+            SimpleNamespace(
+                proposal_id="proposal:character-interior-world-stimulus:f1",
+                proposal_json=fresh_prop_1,
+                event_ref="ev:598",
+                evaluated_world_revision=1598,
+                trigger_ref="trig:f1",
+            ),
+            SimpleNamespace(
+                proposal_id="proposal:character-interior-world-stimulus:f2",
+                proposal_json=fresh_prop_2,
+                event_ref="ev:599",
+                evaluated_world_revision=1599,
+                trigger_ref="trig:f2",
+            ),
+        ],
+    )
+    ledger = compile_chat_disclosure_ledger(proj)
+    assert all("十天前" not in item for item in ledger.recent_inner_stream)
+    assert len(ledger.recent_inner_stream) == 1
+
+    # 2. _walking_in_counterpart_recent_life strips unrelated leading chatter for due schedule anchors
+    cp_life = _walking_in_counterpart_recent_life(
+        relevant_facts=[
+            {
+                "subject_ref": "user:geoff",
+                "predicate_code": "schedule.commitment",
+                "occurred_at": "2026-11-17T17:28:00+08:00",
+                "source_excerpt": "看你这几天也没理我，还在生我气啊？对了下周五11月27号我得去趟上海出差",
+            }
+        ],
+        logical_time=now_time,
+        materials={"recent_dialogue": []},
+    )
+    assert cp_life is not None
+    assert "[今日到点｜他10天前曾提过今天]下周五11月27号我得去趟上海出差" in cp_life
+    assert "还在生我气啊" not in cp_life
+
+    # 3. Stale silence impressions & understanding wait-clauses clear after fresh counterpart replies while keeping own life
+    mats = {
+        "logical_time": now_time.isoformat(),
+        "recent_dialogue": [
+            {"speaker": "counterpart", "text": "刚才拔完牙", "occurred_at": "2026-11-17T17:25:00+08:00"},
+            {"speaker": "counterpart", "text": "刚落地虹桥，累死我了", "occurred_at": "2026-11-27T12:30:00+08:00"},
+        ],
+        "private_impressions": [
+            {
+                "source_ref": "imp:1",
+                "reflection_summary": "八天没等来他一句主动，我递过的台阶够数了。",
+                "first_seen": "2026-11-16T16:00:00Z",
+                "last_supported": "2026-11-17T04:50:00Z",
+                "expiry_condition": "until_relationship_stage_changes",
+            },
+            {
+                "source_ref": "imp:2",
+                "reflection_summary": "他今天真把出差提前记在心上了。",
+                "first_seen": "2026-11-17T09:30:00Z",
+                "last_supported": "2026-11-17T09:30:00Z",
+                "expiry_condition": "until_counter_evidence",
+            },
+            {
+                "source_ref": "imp:2dup",
+                "reflection_summary": "他今天真把出差提前记在心上了。",
+                "first_seen": "2026-11-17T09:29:00Z",
+                "last_supported": "2026-11-17T09:29:00Z",
+                "expiry_condition": "until_counter_evidence",
+            },
+        ],
+    }
+    imp_txt = _walking_in_impression(mats["private_impressions"], now_time, materials=mats)
+    assert imp_txt is not None
+    assert "八天没等来" not in imp_txt
+    assert "他今天真把出差提前记在心上了" in imp_txt
+
+    compact_affect_relationship_slices(mats)
+    kept_imps = mats["private_impressions"]
+    assert len(kept_imps) == 1
+    assert kept_imps[0]["source_ref"] == "imp:2"
+    assert kept_imps[0]["recorded_before_recent_counterpart_replies"] is True
+    assert kept_imps[0]["recorded_age"]
+
+    posture = _walking_in_stage_posture(
+        [
+            {
+                "facet": "private_self",
+                "selected_at": "2026-11-17T04:50:00Z",
+                "summary": "家里生活费减半、勤工助学排班还没确认，我不能再把精力耗在等别人回消息上，跟Geoff这八天磨明白一件事：递过三回台阶就够了，日子得自己过稳",
+            }
+        ],
+        materials=mats,
+        logical_time=now_time,
+    )
+    assert posture is not None
+    assert "家里生活费减半" in posture
+    assert "日子得自己过稳" in posture
+    assert "八天磨明白" not in posture
+
+    # 4. memory_consolidation contract strips null-padding stubs and preserves predecessor_tokens enum
+    expanded = expand_understanding_dispositions(
+        {
+            "choices": [],
+            "understandings": [
+                {
+                    "disposition": "retain",
+                    "predecessor_tokens": [],
+                    "facet": "counterpart_portrait",
+                    "summary": "他忙起来顾不上看手机，但提前报备的事会记住。",
+                    "confidence_bp": 8000,
+                    "evidence_quotes": [{"source_token": "m0", "quote": "q"}],
+                },
+                {
+                    "disposition": "retain",
+                    "predecessor_tokens": ["u0"],
+                    "facet": "private_self",
+                    "summary": "",
+                    "confidence_bp": 0,
+                    "evidence_quotes": [],
+                },
+            ],
+        }
+    )
+    assert len(expanded["understandings"]) == 1
+    assert expanded["understandings"][0]["operation"] == "retain"
+    contract = tool_contract(
+        capability_payload={
+            "world_id": "world:test",
+            "offered_tokens": ["m0"],
+            "understanding_tokens": ["u0", "u1"],
+            "understanding_source_tokens": ["m0", "k0"],
+            "understanding_contract": UNDERSTANDING_CONTRACT,
+            "source_binding": HOST_SOURCE_BINDING,
+        },
+        source_refs=("mem:1",),
+        recall_allowed=False,
+        compact_synthesis_transport=True,
+        named_choices=True,
+        quote_handles=True,
+    )
+    props = contract.provider_tools[0]["function"]["parameters"]["anyOf"][0]["properties"]
+    u_props = props["decision"]["properties"]["payload"]["properties"]["understandings"]["items"]["properties"]
+    assert u_props["predecessor_tokens"]["items"]["enum"] == ["u0", "u1"]
+    assert u_props["predecessor_tokens"]["maxItems"] == 4
+    assert u_props["evidence_quotes"]["minItems"] == 1
+    assert u_props["evidence_quotes"]["maxItems"] == 4
+
+
+
 
 

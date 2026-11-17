@@ -931,11 +931,13 @@ def _memory_consolidation_provider_payload(payload, *, compact=False):
         else UNDERSTANDING_INSTRUCTION
     )
     compact_wire_instruction = (
-        "每项写disposition=retain或release，明确列出你选择替代的predecessor_tokens，保留summary、facet、confidence_bp。"
+        "choices 只能且必须针对 offered_tokens（memories 里的每个 m* 令牌）逐一作答；绝对不要把 related_memories 里的 k* 令牌放进 choices（k* 仅可用于 understandings.evidence_quotes 与 attended_source_refs）。"
+        "understandings 只写确有实质内容的新增或修订理解（0到3条，没有就写 []，严禁填 summary=\"\" 或 evidence_quotes=[] 的空占位项）。"
+        "每项写disposition=retain或release，明确列出你选择替代的predecessor_tokens（最多4个 u* 令牌），保留非空summary、facet、confidence_bp。"
         "retain配空前身表示新理解，配一个前身表示修订，配多个前身表示合并；release必须选一个前身。"
         "不要再写operation。前身只能选understanding_tokens里的现存条目，引用只能选实际提供的来源。"
         "不能同时忘掉来源又用它产生新理解。"
-        "evidence_quotes每项只写quote_ref，选择quote_options里的原文编号，不重抄或改写引文；"
+        "evidence_quotes必须含1到4项，每项只写quote_ref，选择quote_options里的原文编号，不重抄或改写引文；"
         "quote_parts按顺序拼回完整原文，不是删减过的摘要。"
         "evidence_quotes只用understanding_source_tokens中的m/k条目，不能引用一般注意目录的s条目。"
         "forget表示完全遗忘这个候选及其依赖的新理解；若仍想保留它的影响，需要自行选择retain该来源。"
@@ -2678,6 +2680,7 @@ class StructuredCharacterRoleFaculty:
                     "真正在意或牵动你的事（包括手头拮据、室友或社团冷战摩擦、兼职奔波、学业与材料受阻等现实生活小事带来的委屈、烦闷、焦虑或松一口气）"
                     "可选elaborated并按需通过affect_transition开启或更新持续情绪，让真实生活经历自然沉淀为心境起伏。"
                     "若开启或更新affect_transition，维度可按真实心情选用（hurt/sadness/loneliness/resentment/anger/anxiety/warmth/joy），"
+                    "其中 operation='update' 仅用于调整当前活跃情绪 episode 中已存在的 component_id 的强度（每个 component_id 在 component_targets 里最多出现一次）；若要新增或切换不同的情绪维度，请使用 operation='supersede'（不再携带旧 component_id），"
                     "target_intensity_bp 采用 0..10000 基点。"
                     "若填写 relationship_signal，其中的 signal_code 与 rationale_code 也请直接用第一人称日常口语写心意与原因，不要写生硬的心理或行政分类标签。"
                     "当前感受不需要先有同样感受的历史记录；猜测不构成对方已经做过或想过的外部事实。",

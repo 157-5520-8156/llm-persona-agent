@@ -481,6 +481,8 @@ def _lived_moment(
     stage_posture = _walking_in_stage_posture(
         memory_understandings,
         companion_texts=companion_texts,
+        materials=materials,
+        logical_time=logical_time,
     )
     if stage_posture:
         parts.append(stage_posture)
@@ -538,7 +540,11 @@ def _lived_moment(
         )
         if shared_callback:
             parts.append(shared_callback)
-    relational_habit = _walking_in_relational_habit(memory_understandings)
+    relational_habit = _walking_in_relational_habit(
+        memory_understandings,
+        materials=materials,
+        logical_time=logical_time,
+    )
     if relational_habit:
         parts.append(relational_habit)
     personal_taste = _walking_in_personal_taste(memory_understandings)

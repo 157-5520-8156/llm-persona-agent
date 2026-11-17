@@ -61,6 +61,142 @@ def _walking_in_residue(appraisals: object, logical_time: datetime | None = None
     return None
 def _is_corrupted_sampling_text(text: str) -> bool:
     return len(re.findall(r"[\u4e00-\u9fff][,:;][\u4e00-\u9fff]", text)) >= 2
+
+
+_SILENCE_WAIT_MARKERS: tuple[str, ...] = (
+    "没下文",
+    "没人接",
+    "没他消息",
+    "没回消息",
+    "没等来",
+    "没声响",
+    "被晾",
+    "石沉大海",
+    "等他回",
+    "等他上线",
+    "递过的台阶",
+    "递过三回台阶",
+    "递过两次台阶",
+    "再贴上去",
+    "守消息",
+    "守着别人消息",
+    "回消息的节奏",
+)
+_DAYS_SILENCE_RE = re.compile(
+    r"(?:[两三四五六七八九十\d]+天|[一二三四五六七八九十\d]+个?小时)没(?:回|等来|声响|动静|理)"
+)
+
+
+def _contains_silence_wait_phrase(text: str) -> bool:
+    if not text:
+        return False
+    return any(k in text for k in _SILENCE_WAIT_MARKERS) or bool(
+        _DAYS_SILENCE_RE.search(text)
+    )
+
+
+def _counterpart_reply_timeline(
+    materials: Mapping[str, object] | None,
+) -> tuple[datetime | None, tuple[datetime, ...], int]:
+    if not isinstance(materials, Mapping):
+        return None, (), 0
+    rd = materials.get("recent_dialogue")
+    rd_rows: list[object] = []
+    if isinstance(rd, Mapping):
+        for key in ("stable_turns", "volatile_tail"):
+            rows = rd.get(key)
+            if isinstance(rows, list):
+                rd_rows.extend(rows)
+        if isinstance(rd.get("volatile_last_turn"), Mapping):
+            rd_rows.append(rd["volatile_last_turn"])
+    elif isinstance(rd, list):
+        rd_rows.extend(rd)
+    cp_dts: list[datetime] = []
+    cp_cjk_recent = 0
+    for r in rd_rows:
+        if not isinstance(r, Mapping) or r.get("speaker") != "counterpart":
+            continue
+        txt = str(r.get("text") or "")
+        if not any("\u4e00" <= ch <= "\u9fff" for ch in txt):
+            continue
+        dt = _instant(r.get("occurred_at"))
+        if dt is not None:
+            cp_dts.append(dt)
+    for r in rd_rows[-6:]:
+        if (
+            isinstance(r, Mapping)
+            and r.get("speaker") == "counterpart"
+            and any("\u4e00" <= ch <= "\u9fff" for ch in str(r.get("text") or ""))
+        ):
+            cp_cjk_recent += 1
+    latest = max(cp_dts) if cp_dts else None
+    return latest, tuple(cp_dts), cp_cjk_recent
+
+
+def _silence_wait_superseded(
+    text: str,
+    entry_ts: datetime | None,
+    *,
+    materials: Mapping[str, object] | None,
+    logical_time: datetime | None = None,
+) -> bool:
+    """Return True when a pre-reply silence complaint has been superseded by new counterpart replies."""
+    if not _contains_silence_wait_phrase(text):
+        return False
+    _latest_cp, cp_dts, cp_cjk_recent = _counterpart_reply_timeline(materials)
+    if entry_ts is not None and cp_dts:
+        cp_after = sum(1 for ts in cp_dts if ts > entry_ts)
+        if cp_after >= 2:
+            return True
+        if (
+            cp_after >= 1
+            and logical_time is not None
+            and (logical_time - entry_ts).total_seconds() >= 2 * 86400
+        ):
+            return True
+        return False
+    return cp_cjk_recent >= 2
+
+
+def _strip_superseded_silence_wait_clauses(
+    text: str,
+    entry_ts: datetime | None,
+    *,
+    materials: Mapping[str, object] | None,
+    logical_time: datetime | None = None,
+) -> str:
+    """Remove outdated pre-reply wait clauses from multi-clause self notes while keeping real life facts."""
+    if not text or not _silence_wait_superseded(
+        text, entry_ts, materials=materials, logical_time=logical_time
+    ):
+        return text
+    clauses = [c.strip() for c in re.split(r"[。；;！？\n，,]+", text) if c.strip()]
+    kept: list[str] = []
+    for cl in clauses:
+        if _contains_silence_wait_phrase(cl):
+            continue
+        if any(
+            k in cl
+            for k in (
+                "再不主动",
+                "不是赌气",
+                "保自己的分寸",
+                "作践自己",
+                "把希望全押在别人",
+                "耗在等别人",
+                "磨明白",
+            )
+        ):
+            continue
+        kept.append(cl)
+    if not kept:
+        return ""
+    joined = "，".join(kept).strip()
+    if sum(1 for ch in joined if "\u4e00" <= ch <= "\u9fff") < 6:
+        return ""
+    return joined
+
+
 def _walking_in_impression(
     impressions: object,
     logical_time: datetime | None = None,
@@ -69,27 +205,8 @@ def _walking_in_impression(
 ) -> str | None:
     if not isinstance(impressions, list):
         return None
-    has_fresh_counterpart_reply = False
-    if isinstance(materials, Mapping):
-        rd = materials.get("recent_dialogue")
-        rd_rows: list[object] = []
-        if isinstance(rd, Mapping):
-            if isinstance(rd.get("stable_turns"), list):
-                rd_rows.extend(rd["stable_turns"])
-            if isinstance(rd.get("volatile_last_turn"), Mapping):
-                rd_rows.append(rd["volatile_last_turn"])
-        elif isinstance(rd, list):
-            rd_rows.extend(rd)
-        cp_cjk_turns = [
-            r
-            for r in rd_rows[-6:]
-            if isinstance(r, Mapping)
-            and r.get("speaker") == "counterpart"
-            and any("\u4e00" <= ch <= "\u9fff" for ch in str(r.get("text") or ""))
-        ]
-        if len(cp_cjk_turns) >= 2:
-            has_fresh_counterpart_reply = True
     parts: list[str] = []
+    seen_sums: set[str] = set()
     for entry in impressions:
         if not isinstance(entry, dict):
             continue
@@ -101,11 +218,15 @@ def _walking_in_impression(
             continue
         if _is_corrupted_sampling_text(summary):
             continue
-        if has_fresh_counterpart_reply and any(
-            k in summary for k in ("没下文", "没人接", "没他消息", "没回消息")
+        entry_ts = _instant(entry.get("last_supported") or entry.get("first_seen"))
+        if _silence_wait_superseded(
+            summary, entry_ts, materials=materials, logical_time=logical_time
         ):
             continue
         clean_sum = summary.strip().replace("「", "").replace("」", "")
+        if clean_sum in seen_sums:
+            continue
+        seen_sums.add(clean_sum)
         first = _instant(entry.get("first_seen"))
         age = (
             _elapsed_phrase(first, logical_time)
@@ -285,6 +406,8 @@ def _walking_in_stage_posture(
     memory_understandings: object,
     *,
     companion_texts: Sequence[str] = (),
+    materials: Mapping[str, object] | None = None,
+    logical_time: datetime | None = None,
 ) -> str | None:
     if not isinstance(memory_understandings, list):
         return None
@@ -303,8 +426,19 @@ def _walking_in_stage_posture(
         status = entry.get("status")
         if isinstance(status, str) and status != "active":
             continue
-        summary = entry.get("summary")
-        if not isinstance(summary, str) or not summary.strip():
+        raw_summary = entry.get("summary")
+        if not isinstance(raw_summary, str) or not raw_summary.strip():
+            continue
+        entry_ts = _instant(
+            entry.get("selected_at") or entry.get("updated_at") or entry.get("first_seen")
+        )
+        summary = _strip_superseded_silence_wait_clauses(
+            raw_summary,
+            entry_ts,
+            materials=materials,
+            logical_time=logical_time,
+        )
+        if not summary:
             continue
         facet = entry.get("facet")
         facet_str = facet if isinstance(facet, str) else ""
@@ -367,7 +501,12 @@ def _walking_in_stage_posture(
     if not deduped:
         return None
     return "近期活法与心气：" + "｜".join(deduped)
-def _walking_in_relational_habit(memory_understandings: object) -> str | None:
+def _walking_in_relational_habit(
+    memory_understandings: object,
+    *,
+    materials: Mapping[str, object] | None = None,
+    logical_time: datetime | None = None,
+) -> str | None:
     if not isinstance(memory_understandings, list):
         return None
     habits: list[str] = []
@@ -380,8 +519,19 @@ def _walking_in_relational_habit(memory_understandings: object) -> str | None:
         facet = str(entry.get("facet") or "").strip()
         if facet != "relational_habit" and not facet.startswith("relational"):
             continue
-        summary = entry.get("summary")
-        if not isinstance(summary, str) or not summary.strip():
+        raw_summary = entry.get("summary")
+        if not isinstance(raw_summary, str) or not raw_summary.strip():
+            continue
+        entry_ts = _instant(
+            entry.get("selected_at") or entry.get("updated_at") or entry.get("first_seen")
+        )
+        summary = _strip_superseded_silence_wait_clauses(
+            raw_summary,
+            entry_ts,
+            materials=materials,
+            logical_time=logical_time,
+        )
+        if not summary:
             continue
         clean = (
             summary.strip()

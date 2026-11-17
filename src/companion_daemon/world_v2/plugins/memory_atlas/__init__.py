@@ -1129,7 +1129,11 @@ def _build_core_life_atlas(
         _instant,
         _material_entries,
     )
-    from .spontaneous_recall import _resolve_prospective_date_anchor
+    from .spontaneous_recall import (
+        _extract_prospective_anchor_clause,
+        _resolve_prospective_date_anchor,
+    )
+    from ..affect_relationship.walking_in import _strip_superseded_silence_wait_clauses
 
     now_dt = (
         _instant(logical_time)
@@ -1438,6 +1442,14 @@ def _build_core_life_atlas(
                 due_rank, due_tag = _resolve_prospective_date_anchor(
                     claim_body, spoken_date, now_local_date
                 )
+                if due_rank is not None:
+                    narrowed_body = _extract_prospective_anchor_clause(
+                        claim_body, spoken_date, now_local_date
+                    )
+                    if my_reply and my_reply[:16] not in narrowed_body:
+                        claim_line = f"[{alias}]{when_tag} {narrowed_body[:120]} ➔ 我当时回：「{my_reply[:40]}」"
+                    else:
+                        claim_line = f"[{alias}]{when_tag} {narrowed_body[:165]}"
                 if due_tag:
                     claim_line = f"{due_tag}{claim_line}"
                 claim_tier = (
@@ -1528,11 +1540,16 @@ def _build_core_life_atlas(
             dt_d = _instant(d_row.get("occurred_at"))
             spoken_d = dt_d.astimezone(_DEFAULT_LOCAL_TZ).date() if dt_d is not None else None
             due_rank, due_tag = _resolve_prospective_date_anchor(c_txt, spoken_d, now_local_date)
+            shown_c = (
+                _extract_prospective_anchor_clause(c_txt, spoken_d, now_local_date)
+                if due_rank is not None
+                else c_txt
+            )
             d_days = (now_local_date - spoken_d).days if (now_local_date is not None and spoken_d is not None) else 0
             c_line = (
-                f"{due_tag}[近期对话] 他：{c_txt[:95]} ➔ 我当时回：「{my_rep[:36]}」"
-                if my_rep and my_rep[:16] not in c_txt
-                else f"{due_tag}[近期对话] 他：{c_txt[:130]}"
+                f"{due_tag}[近期对话] 他：{shown_c[:95]} ➔ 我当时回：「{my_rep[:36]}」"
+                if my_rep and my_rep[:16] not in shown_c
+                else f"{due_tag}[近期对话] 他：{shown_c[:130]}"
             )
             counterpart_prior_claims_ranked.append(
                 (-1 if due_rank is not None else 1, d_days, len(counterpart_prior_claims_ranked), c_line)
@@ -1559,10 +1576,15 @@ def _build_core_life_atlas(
             fact_dt = _instant(fact.get("occurred_at") or fact.get("updated_at"))
             spoken_f = fact_dt.astimezone(_DEFAULT_LOCAL_TZ).date() if fact_dt is not None else None
             due_rank, due_tag = _resolve_prospective_date_anchor(fact_txt, spoken_f, now_local_date)
+            shown_fact = (
+                _extract_prospective_anchor_clause(fact_txt, spoken_f, now_local_date)
+                if due_rank is not None
+                else fact_txt
+            )
             f_days = (now_local_date - spoken_f).days if (now_local_date is not None and spoken_f is not None) else 999
             age_tag = due_tag or (f"[{f_days}天前]" if spoken_f is not None and now_local_date is not None else "[他提过]")
             counterpart_prior_claims_ranked.append(
-                (-1 if due_rank is not None else 2, f_days, len(counterpart_prior_claims_ranked), f"{age_tag} {fact_txt[:120]}")
+                (-1 if due_rank is not None else 2, f_days, len(counterpart_prior_claims_ranked), f"{age_tag} {shown_fact[:120]}")
             )
     prehistory_unshared: list[str] = []
     prehistory_shared: list[str] = []
@@ -1796,7 +1818,13 @@ def _build_core_life_atlas(
         if not isinstance(mu, Mapping) or mu.get("status") not in {None, "active"}:
             continue
         facet = str(mu.get("facet") or "").strip()
-        summary = str(mu.get("summary") or "").replace("\n", " ").strip()
+        raw_summary = str(mu.get("summary") or "").replace("\n", " ").strip()
+        if not raw_summary:
+            continue
+        mu_ts = _instant(mu.get("selected_at") or mu.get("updated_at"))
+        summary = _strip_superseded_silence_wait_clauses(
+            raw_summary, mu_ts, materials=materials, logical_time=now_dt
+        )
         if not summary:
             continue
         if facet in {"counterpart_portrait", "prospective_concern"} or facet.startswith(

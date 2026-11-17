@@ -551,12 +551,15 @@ def bounded_inbound_context(
             impressions = uncorrupted_impressions
             materials["private_impressions"] = impressions
     if settled_counterpart_seconds and isinstance(impressions, list):
+        from ..plugins.affect_relationship.walking_in import _silence_wait_superseded
+
         latest_settled_counterpart_at = max(settled_counterpart_seconds)
         latest_dialogue_at = (
             max(dialogue_seconds) if dialogue_seconds else latest_settled_counterpart_at
         )
         earliest_dialogue_at = min(dialogue_seconds) if dialogue_seconds else None
         kept_impressions = []
+        seen_imp_summaries: set[str] = set()
         for imp in impressions:
             if not isinstance(imp, dict):
                 kept_impressions.append(imp)
@@ -582,6 +585,16 @@ def bounded_inbound_context(
             has_substantive_trigger = (
                 sum(1 for ch in cur_trig_txt if "\u4e00" <= ch <= "\u9fff") >= 4
             )
+            if (
+                expiry in {"until_counter_evidence", "until_relationship_stage_changes"}
+                and _silence_wait_superseded(
+                    refl_text,
+                    imp_time,
+                    materials=materials,
+                    logical_time=latest_dialogue_at,
+                )
+            ):
+                continue
             if (
                 expiry == "until_counter_evidence"
                 and imp_time is not None
@@ -613,6 +626,11 @@ def bounded_inbound_context(
                 and (latest_dialogue_at - imp_time).total_seconds() >= 12 * 3600
             ):
                 continue
+            norm_refl = re.sub(r"\s+", " ", refl_text.strip())
+            if norm_refl and norm_refl in seen_imp_summaries:
+                continue
+            if norm_refl:
+                seen_imp_summaries.add(norm_refl)
             kept_impressions.append(imp)
         if len(kept_impressions) > 2:
             by_subject_counter_ev: dict[str, list[tuple[datetime, int]]] = {}

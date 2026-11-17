@@ -397,6 +397,43 @@ def _resolve_prospective_date_anchor(
     return (None, "")
 
 
+def _extract_prospective_anchor_clause(
+    text: str, spoken_date: date | None, now_date: date | None
+) -> str:
+    """Narrow multi-sentence counterpart remarks to the prospective schedule clause when due."""
+    if not text or spoken_date is None or now_date is None:
+        return text
+    segments = [
+        seg.strip()
+        for seg in re.split(r"[？?！!。；;\n]+", text)
+        if seg.strip()
+    ]
+    if len(segments) <= 1:
+        segments = [
+            seg.strip()
+            for seg in re.split(r"[，,]+", text)
+            if seg.strip()
+        ]
+    if len(segments) <= 1:
+        cleaned = re.sub(
+            r"^(?:对了|话说|顺便说一句|顺便说下|顺便一提|另外|那个|还有|嗯)[，,、\s]*",
+            "",
+            text,
+        ).strip()
+        return cleaned or text
+    for idx, seg in enumerate(segments):
+        due_rank, _ = _resolve_prospective_date_anchor(seg, spoken_date, now_date)
+        if due_rank is not None:
+            joined = "，".join(segments[idx:]).strip()
+            cleaned = re.sub(
+                r"^(?:对了|话说|顺便说一句|顺便说下|顺便一提|另外|那个|还有|嗯)[，,、\s]*",
+                "",
+                joined,
+            ).strip()
+            return cleaned or joined
+    return text
+
+
 def _walking_in_counterpart_recent_life(
     *,
     relevant_facts: object = None,
@@ -606,7 +643,12 @@ def _walking_in_counterpart_recent_life(
         already_followed = bool(
             companion_texts and not _is_unshared_in_companion_dialogue(clean, companion_texts)
         )
-        clipped = _clip_narrative_clause(clean, 56)
+        clipped = _clip_narrative_clause(
+            _extract_prospective_anchor_clause(clean, spoken_local_date, now_local_date)
+            if due_rank is not None
+            else clean,
+            56,
+        )
         formatted = f"{age_prefix}{clipped}" if age_prefix else clipped
         if due_rank is not None:
             due_snippets.append((due_rank if not already_followed else due_rank + 10, day_diff, formatted))

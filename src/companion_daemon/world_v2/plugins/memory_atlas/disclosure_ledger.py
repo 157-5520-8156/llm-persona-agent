@@ -490,9 +490,11 @@ def compile_chat_disclosure_ledger(projection: object) -> ChatDisclosureLedger:
                 break
     event_time_by_id: dict[str, datetime] = {}
     rev_time_by_rev: dict[int, datetime] = {}
+    min_window_rev: int | None = None
+    min_window_time: datetime | None = None
     if isinstance(proj_now, datetime):
         raw_event_refs = getattr(projection, "committed_world_event_refs", ()) or ()
-        for ev in list(raw_event_refs)[-512:]:
+        for ev in list(raw_event_refs)[-4096:]:
             ev_dt = _instant(getattr(ev, "logical_time", None))
             if ev_dt is None:
                 continue
@@ -502,8 +504,12 @@ def compile_chat_disclosure_ledger(projection: object) -> ChatDisclosureLedger:
             ev_rev = getattr(ev, "world_revision", None)
             if isinstance(ev_rev, int) and not isinstance(ev_rev, bool):
                 rev_time_by_rev[ev_rev] = ev_dt
+                if min_window_rev is None or ev_rev < min_window_rev:
+                    min_window_rev = ev_rev
+                    min_window_time = ev_dt
     inner_stream_rev: list[str] = []
     seen_inner_thoughts: set[str] = set()
+    seen_inner_bigrams: list[set[str]] = []
     audit_seq = list(raw_proposal_audits)
     _iso_ts_re = re.compile(
         r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})"
@@ -526,6 +532,14 @@ def compile_chat_disclosure_ledger(projection: object) -> ChatDisclosureLedger:
                 m_iso = _iso_ts_re.search(trig_ref)
                 if m_iso is not None:
                     audit_dt = _instant(m_iso.group(0))
+                elif (
+                    isinstance(eval_rev, int)
+                    and not isinstance(eval_rev, bool)
+                    and min_window_rev is not None
+                    and eval_rev < min_window_rev
+                    and min_window_time is not None
+                ):
+                    audit_dt = min_window_time
             if audit_dt is not None:
                 age_sec = (proj_now - audit_dt).total_seconds()
                 if age_sec < -60.0 or age_sec > 4 * 3600:
@@ -533,14 +547,28 @@ def compile_chat_disclosure_ledger(projection: object) -> ChatDisclosureLedger:
         extracted_thought = _extract_proposal_inner_thought(p_id, p_json)
         if not extracted_thought:
             continue
-        dedup_key = (
+        stripped_thought = (
             extracted_thought.removeprefix("[未开口]")
             .removeprefix("[独处闪念]")
-            .strip()[:36]
+            .strip()
         )
+        dedup_key = stripped_thought[:24]
         if dedup_key in seen_inner_thoughts:
             continue
+        cjk_body = "".join(re.findall(r"[\u4e00-\u9fff]+", stripped_thought))
+        cur_bg = (
+            {cjk_body[idx : idx + 2] for idx in range(len(cjk_body) - 1)}
+            if len(cjk_body) >= 12
+            else set()
+        )
+        if cur_bg and any(
+            len(cur_bg & prev_bg) / max(1, min(len(cur_bg), len(prev_bg))) >= 0.65
+            for prev_bg in seen_inner_bigrams
+        ):
+            continue
         seen_inner_thoughts.add(dedup_key)
+        if cur_bg:
+            seen_inner_bigrams.append(cur_bg)
         inner_stream_rev.append(extracted_thought)
         if len(inner_stream_rev) >= 4:
             break
