@@ -5,6 +5,7 @@ import hashlib
 import re
 from zoneinfo import ZoneInfo
 from ..shared_string_view import unpack_shared_strings
+from ..plugins.bus import _format_duration_human
 from ..plugins.affect_relationship import (
     _build_attention_spotlight,
     _build_inner_continuity_narrative,
@@ -106,17 +107,45 @@ def _local_hour(instant: datetime) -> int:
     if instant.utcoffset() == timedelta(0):
         return instant.astimezone(_DEFAULT_LOCAL_TZ).hour
     return instant.hour
-def _format_duration_human(seconds: int) -> str:
-    if seconds < 60:
-        return f"{seconds}秒"
-    minutes, sec = divmod(seconds, 60)
-    if minutes < 60:
-        return f"{minutes}分{sec}秒" if sec else f"{minutes}分钟"
-    hours, mins = divmod(minutes, 60)
-    if hours < 24:
-        return f"{hours}小时{mins}分" if mins else f"{hours}小时"
-    days, rem_hours = divmod(hours, 24)
-    return f"{days}天{rem_hours}小时" if rem_hours else f"{days}天"
+
+
+def _unanswered_prior_counterpart_texts(raw_rows: object, cur_msg: object) -> list[str]:
+    if not isinstance(raw_rows, list) or not raw_rows or not isinstance(cur_msg, Mapping):
+        return []
+    cur_text = str(cur_msg.get("text") or "").strip()
+    cur_ref = str(cur_msg.get("dialogue_id") or cur_msg.get("source_ref") or "").strip()
+    tail_cp: list[Mapping[str, object]] = []
+    for row in reversed(raw_rows):
+        if not isinstance(row, Mapping):
+            continue
+        sp = row.get("speaker")
+        if sp == "companion":
+            break
+        if sp == "counterpart":
+            tail_cp.append(row)
+    if not tail_cp:
+        return []
+    tail_cp.reverse()
+    # Ignore trailing current_turn entry (and any earlier entry with identical text to current trigger)
+    prior_texts: list[str] = []
+    for row in tail_cp:
+        reasons = row.get("continuity_reasons")
+        if isinstance(reasons, (list, tuple)) and "current_turn" in reasons:
+            continue
+        row_ref = str(row.get("dialogue_id") or row.get("source_ref") or "").strip()
+        if cur_ref and row_ref == cur_ref:
+            continue
+        txt = str(row.get("text") or "").replace("\n", " ").strip()
+        if not txt:
+            continue
+        if cur_text and (txt == cur_text or txt in cur_text):
+            continue
+        if txt not in prior_texts:
+            prior_texts.append(txt)
+    # Also if no current_turn marker existed, exclude the final entry if it equals cur_text
+    if len(tail_cp) == 1 and not cur_text:
+        return []
+    return prior_texts
 def _dialogue_observation_timing(dialogue):
     if isinstance(dialogue, list):
         turns = [item for item in dialogue if isinstance(item, dict)]
@@ -466,16 +495,19 @@ def bounded_inbound_context(
                         for later_r in all_dialogue_rows[idx_r + 1 :]
                         if isinstance(later_r, dict) and later_r.get("speaker") == "companion"
                     )
+    raw_diag_rows_for_tail = (
+        all_dialogue_rows
+        if isinstance(dialogue, dict) and isinstance(dialogue.get("stable_turns"), list)
+        else dialogue
+        if isinstance(dialogue, list)
+        else []
+    )
+    prior_unanswered_texts = _unanswered_prior_counterpart_texts(
+        raw_diag_rows_for_tail, result.get("current_trigger_message")
+    )
     cur_msg_check = result.get("current_trigger_message")
     if isinstance(cur_msg_check, dict) and "live_chat_window" not in cur_msg_check:
-        raw_diag_rows = (
-            all_dialogue_rows
-            if isinstance(dialogue, dict) and isinstance(dialogue.get("stable_turns"), list)
-            else dialogue
-            if isinstance(dialogue, list)
-            else []
-        )
-        if raw_diag_rows:
+        if raw_diag_rows_for_tail:
             from .contracts import _instant as _contract_instant, _rendered_conversation
 
             raw_lt_val = (
@@ -484,7 +516,7 @@ def bounded_inbound_context(
                 else snapshot.get("logical_time")
             )
             fallback_lines = _rendered_conversation(
-                {"recent_dialogue": raw_diag_rows[-24:]},
+                {"recent_dialogue": raw_diag_rows_for_tail[-24:]},
                 _contract_instant(raw_lt_val),
             )
             if fallback_lines:
@@ -932,6 +964,21 @@ def bounded_inbound_context(
                 lived_moment.pop("current_moment", None)
         else:
             lived_moment.pop("current_moment", None)
+    if prior_unanswered_texts and isinstance(result.get("current_trigger_message"), dict):
+        cur_msg_u = dict(result["current_trigger_message"])
+        cur_msg_u["unanswered_prior_counterpart_messages"] = prior_unanswered_texts[-6:]
+        unanswered_note = (
+            "对方在你上次开口后、发来本条消息前，还发过这些你尚未回复的话：「"
+            + " / ".join(txt[:60] for txt in prior_unanswered_texts[-4:])
+            + "」"
+        )
+        existing_inner = cur_msg_u.get("current_inner_moment")
+        cur_msg_u["current_inner_moment"] = (
+            f"{unanswered_note}；{existing_inner}"
+            if isinstance(existing_inner, str) and existing_inner
+            else unanswered_note
+        )
+        result["current_trigger_message"] = cur_msg_u
     photos_shared = materials.get("photos_i_shared")
     if isinstance(photos_shared, list):
         deictic_fixed_photos = []

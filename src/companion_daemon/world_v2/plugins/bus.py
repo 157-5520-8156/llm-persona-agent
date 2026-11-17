@@ -235,3 +235,16 @@ def _elapsed_phrase(earlier: datetime, later: datetime) -> str | None:
     if seconds < 86_400:
         return f"{int(seconds // 3_600)} 小时前"
     return f"{int(seconds // 86_400)} 天前"
+
+
+def _format_duration_human(seconds: int) -> str:
+    if seconds < 60:
+        return f"{seconds}秒"
+    minutes, sec = divmod(seconds, 60)
+    if minutes < 60:
+        return f"{minutes}分{sec}秒" if sec else f"{minutes}分钟"
+    hours, mins = divmod(minutes, 60)
+    if hours < 24:
+        return f"{hours}小时{mins}分" if mins else f"{hours}小时"
+    days, rem_hours = divmod(hours, 24)
+    return f"{days}天{rem_hours}小时" if rem_hours else f"{days}天"

@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 import re
 from zoneinfo import ZoneInfo
 
-from ..bus import BaseWorldPlugin, PluginDomainSpec
+from ..bus import BaseWorldPlugin, PluginDomainSpec, _format_duration_human
 
 _DEFAULT_LOCAL_TZ = ZoneInfo("Asia/Shanghai")
 
@@ -1176,6 +1176,46 @@ def _build_core_life_atlas(
                 fref = str(fact.get(fk) or "").strip()
                 if fref:
                     fact_by_ref[fref] = fact
+    dialogue_rows = _material_entries(materials, "recent_dialogue")
+    reply_after_by_ref: dict[str, str] = {}
+    reply_after_by_text: dict[str, str] = {}
+    cp_hours: list[int] = []
+    for d_idx, d_row in enumerate(dialogue_rows):
+        if d_row.get("speaker") != "counterpart":
+            continue
+        dt_row = _instant(d_row.get("occurred_at"))
+        if dt_row is not None:
+            cp_hours.append(dt_row.astimezone(_DEFAULT_LOCAL_TZ).hour)
+        next_own = next(
+            (
+                str(later.get("text") or "").replace("\n", " ").strip()
+                for later in dialogue_rows[d_idx + 1 : d_idx + 5]
+                if later.get("speaker") == "companion"
+                and str(later.get("text") or "").strip()
+                and not str(later.get("text") or "").strip().startswith("[CQ:")
+            ),
+            "",
+        )
+        if next_own:
+            for rk in ("dialogue_id", "source_ref"):
+                rval = str(d_row.get(rk) or "").strip()
+                if rval:
+                    reply_after_by_ref[rval] = next_own
+            cp_txt_key = re.sub(r"\s+", "", str(d_row.get("text") or ""))[:24]
+            if cp_txt_key:
+                reply_after_by_text[cp_txt_key] = next_own
+    trailing_own_count = 0
+    trailing_cp_count = 0
+    for d_row in reversed(dialogue_rows):
+        sp = d_row.get("speaker")
+        if sp == "companion":
+            if trailing_cp_count > 0:
+                break
+            trailing_own_count += 1
+        elif sp == "counterpart":
+            if trailing_own_count > 0:
+                break
+            trailing_cp_count += 1
     prehistory_records: list[dict[str, object]] = []
     active_exp_records: list[dict[str, object]] = []
     shared_interaction_records: list[dict[str, object]] = []
@@ -1302,11 +1342,15 @@ def _build_core_life_atlas(
             or canonical.startswith("dialogue")
             or sc.get("counterpart_utterance") is True
         ):
+            paired_reply = reply_after_by_ref.get(canonical, "")
+            inter_preview = preview[:95]
+            if paired_reply and paired_reply[:16] not in inter_preview:
+                inter_preview = f"{inter_preview} ➔ 我当时回：「{paired_reply[:36]}」"
             shared_interaction_records.append(
                 {
                     "alias": alias,
                     "canonical": canonical,
-                    "preview": preview[:130],
+                    "preview": inter_preview[:145],
                     "anchors": _extract_concrete_story_anchors(preview),
                 }
             )
@@ -1339,7 +1383,14 @@ def _build_core_life_atlas(
                     or _extract_dialogue_counterpart_excerpt(preview)
                     or preview
                 ).strip()
-                claim_line = f"[{alias}]{when_tag} {claim_body[:165]}"
+                my_reply = (
+                    reply_after_by_ref.get(canonical, "")
+                    or reply_after_by_text.get(re.sub(r"\s+", "", claim_body)[:24], "")
+                )
+                if my_reply and my_reply[:16] not in claim_body:
+                    claim_line = f"[{alias}]{when_tag} {claim_body[:120]} ➔ 我当时回：「{my_reply[:40]}」"
+                else:
+                    claim_line = f"[{alias}]{when_tag} {claim_body[:165]}"
                 is_active_turn_recall = (
                     slice_name in {"automatic_prefetch", "selected_recall"}
                     or sc.get("recall_injected") is True
@@ -1499,6 +1550,33 @@ def _build_core_life_atlas(
         rel_line = rel_tail or stage_label
         if rel_line or coord_tag:
             shared_milestones.insert(0, f"[关系底色] {rel_line}{coord_tag}".strip())
+    since_mat = materials.get("since_he_last_spoke")
+    gap_prefix = ""
+    if isinstance(since_mat, Mapping):
+        sec_val = since_mat.get("silence_before_return_human") or since_mat.get("prior_silence_human")
+        if not sec_val and isinstance(since_mat.get("seconds"), int) and since_mat["seconds"] >= 60:
+            sec_val = _format_duration_human(int(since_mat["seconds"]))
+        if isinstance(sec_val, str) and sec_val:
+            gap_prefix = f"距他上次开口已过{sec_val}，"
+    hours_clause = ""
+    if cp_hours:
+        unique_hours = sorted(set(cp_hours))
+        if len(unique_hours) == 1:
+            hours_clause = f"；此前观察到他在{unique_hours[0]}点左右来过消息"
+        else:
+            hours_clause = f"；此前他常见活跃时段在{unique_hours[0]}点～{unique_hours[-1]}点"
+    rhythm_line = ""
+    if trailing_own_count >= 2:
+        rhythm_line = (
+            f"[近期互动脉络] {gap_prefix}我这边已连续发了{trailing_own_count}条尚未见他回复"
+            f"{hours_clause}（纯客观事实，当下是冷着不理、忙自己的还是开口全凭本心）"
+        )
+    elif gap_prefix or hours_clause:
+        core_rhythm = f"{gap_prefix.rstrip('，')}".strip() or "近期双方有来有回"
+        rhythm_line = f"[近期互动脉络] {core_rhythm}{hours_clause}"
+    if rhythm_line:
+        insert_pos = 1 if shared_milestones and shared_milestones[0].startswith("[关系底色]") else 0
+        shared_milestones.insert(insert_pos, rhythm_line)
     understandings = _material_entries(materials, "memory_understandings")
     rel_understandings: list[tuple[str, str]] = []
     self_understandings: list[tuple[str, str]] = []
@@ -1589,10 +1667,10 @@ def _build_core_life_atlas(
         remaining_rel_understandings = rel_understandings
     for rec in remaining_interactions:
         line = f"[{rec['alias']}] {rec['preview']}"
-        if line not in shared_milestones and len(shared_milestones) < 5:
+        if line not in shared_milestones and len(shared_milestones) < 6:
             shared_milestones.append(line)
     for facet, summary in remaining_rel_understandings:
-        if len(shared_milestones) < 5:
+        if len(shared_milestones) < 6:
             shared_milestones.append(f"[长期体会:{facet}] {summary[:115]}")
     active_arcs_unshared: list[str] = []
     active_arcs_shared: list[str] = []
@@ -1822,7 +1900,7 @@ def _build_core_life_atlas(
     if prehistory_slot:
         atlas["prehistory_story_clusters"] = prehistory_slot
     if shared_milestones:
-        atlas["shared_history_and_relationship_milestones"] = shared_milestones[:5]
+        atlas["shared_history_and_relationship_milestones"] = shared_milestones[:6]
     arcs_slot = (active_arcs_unshared + active_arcs_shared)[:6]
     if arcs_slot:
         atlas["active_life_arcs_and_recent_clusters"] = arcs_slot

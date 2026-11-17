@@ -100,6 +100,8 @@ _INTERIOR_USER_PAYLOAD_ORDER = (
     "selective_recall",
     "presentation",
     "inner_life_snapshot",
+    "core_life_atlas",
+    "inner_continuity_narrative",
     "context_reading",
     "living_choice_scope",
     "reflection_scope",
@@ -111,6 +113,7 @@ _INTERIOR_USER_PAYLOAD_ORDER = (
     "citeable_sources",
     "capability_manifest",
     "inner_turn",
+    "attention_spotlight",
     "living_moment_coordinates",
     "correction",
     "reference_dictionary",
@@ -458,6 +461,7 @@ def _build_proactive_attention_spotlight(
     trigger_ref: str,
     citeable_sources: object,
     disclosed_refs: frozenset[str] = frozenset(),
+    disclosed_texts: Sequence[str] = (),
 ) -> dict[str, object] | None:
     snap_cursor = snapshot.get("cursor") if isinstance(snapshot, Mapping) else None
     cursor_token = (
@@ -479,6 +483,31 @@ def _build_proactive_attention_spotlight(
     if not isinstance(materials, Mapping):
         return None
     from .contracts import _material_entries
+    from ..plugins.memory_atlas.disclosure_ledger import (
+        _extract_companion_chat_texts,
+        _is_unshared_in_companion_dialogue,
+    )
+    companion_texts = [
+        *_extract_companion_chat_texts(materials),
+        *(t for t in disclosed_texts if isinstance(t, str) and t.strip()),
+    ]
+    dialogue_rows = _material_entries(materials, "recent_dialogue")
+    trailing_unanswered_companion = 0
+    for row in reversed(dialogue_rows):
+        sp = row.get("speaker")
+        if sp == "companion":
+            trailing_unanswered_companion += 1
+        elif sp == "counterpart":
+            break
+    has_unanswered_advisory = trailing_unanswered_companion >= 2 or any(
+        isinstance(adv, Mapping)
+        and str(adv.get("kind") or "") == "proactive_self_history"
+        and any(
+            k in str(adv.get("text") or adv.get("value") or "")
+            for k in ("已经发出了", "波消息", "outgoing messages")
+        )
+        for adv in _material_entries(materials, "advisories")
+    )
     ref_to_id: dict[str, str] = {}
     if isinstance(citeable_sources, Mapping) and isinstance(citeable_sources.get("items"), list):
         for item in citeable_sources["items"]:
@@ -593,7 +622,7 @@ def _build_proactive_attention_spotlight(
     for perc in _material_entries(materials, "perception"):
         if not isinstance(perc, Mapping) or perc.get("privacy_class") == "withhold":
             continue
-        pref = str(perc.get("source_ref") or "").strip()
+        pref = str(perc.get("source_ref") or perc.get("influence_id") or "").strip()
         if pref and pref in disclosed_refs:
             continue
         psum = str(
@@ -603,7 +632,14 @@ def _build_proactive_attention_spotlight(
             or perc.get("title")
             or ""
         ).strip()
-        if psum:
+        raw_headline = str(perc.get("headline") or perc.get("title") or "").strip()
+        if psum and (
+            not companion_texts
+            or (
+                _is_unshared_in_companion_dialogue(psum, companion_texts)
+                and (not raw_headline or _is_unshared_in_companion_dialogue(raw_headline, companion_texts))
+            )
+        ):
             pretext_pool.append(
                 {
                     "focus_kind": "browsed_tidbit",
@@ -625,7 +661,7 @@ def _build_proactive_attention_spotlight(
             or exp.get("subjective_summary")
             or ""
         ).strip()
-        if esum:
+        if esum and (not companion_texts or _is_unshared_in_companion_dialogue(esum, companion_texts)):
             pretext_pool.append(
                 {
                     "focus_kind": "unshared_own_life",
@@ -634,15 +670,15 @@ def _build_proactive_attention_spotlight(
                 }
             )
             break
-    candidates = [*inner_pool, *pretext_pool]
+    candidates = inner_pool if (has_unanswered_advisory and inner_pool) else [*inner_pool, *pretext_pool]
     if not candidates:
         return None
     digest = hashlib.sha256(f"{snap_id}:{trig}".encode("utf-8")).digest()
     roll_bp = int.from_bytes(digest[:4], "big") % 10000
-    threshold_bp = 6800 if (inner_pool and pretext_pool) else 5200
+    threshold_bp = 6800 if (inner_pool and pretext_pool and not has_unanswered_advisory) else 5200
     if roll_bp >= threshold_bp:
         return None
-    if inner_pool and pretext_pool:
+    if inner_pool and pretext_pool and not has_unanswered_advisory:
         fg = inner_pool[int.from_bytes(digest[4:8], "big") % len(inner_pool)]
         bg = pretext_pool[int.from_bytes(digest[8:12], "big") % len(pretext_pool)]
     else:
@@ -659,8 +695,8 @@ def _build_proactive_attention_spotlight(
         if bg.get("citeable_id"):
             payload["peripheral_citeable_id"] = bg["citeable_id"]
     payload["note"] = (
-        "这会儿脑海前台正巧转着这缕念头或手边闲事（仅注意力余光；"
-        "单聊手边闲事、借这个由头顺嘴旁敲侧击探探口风、直球开口，还是选 silent 留在心里不发，全由你决定）。"
+        "这会儿脑海里正巧掠过这缕念头（仅作当下心境的注意力背景；"
+        "是顺着心意开口、还是觉得没必要再发而直接选 silent 留在心里，完全由你自己决定）。"
     )
     return payload
 def _citeable_prompt_for_request(request: _InteriorRoleRequest) -> dict[str, object]:
@@ -2691,7 +2727,8 @@ class StructuredCharacterRoleFaculty:
                 "唤醒只代表你正过着自己的日子时脑海里闪过一个念头、上一波话才说了一半喘口气准备接着敲、或等他回话到了点，全按你此刻心境自由应付，无须按固定套路客套。"
                 "思考与权衡时，始终以第一人称「我」从 lived_moment（当下正在过着的生活、近期连续状态轨迹、近日亲历因果链、共同经历与印象因果链、此刻情绪余波、关系状态与身上悬着的处境）和 recent_dialogue 出发，按两小步拿定主意："
                 "第一小步在外层 summary 用第一人称平实口语写下心底最真实的直觉起念、惦记、好奇、别扭或无感（只对自己诚实）；"
-                "第二小步在 payload.stance 用第一人称平实口语写下此刻留在水面以下没直接说出口的那半句潜台词、私人心气或真实态度（只写心底的潜台词本身，不列回复步骤提纲，也不把心理底线或潜台词总结成宣言金句发出去），再顺着这份心气决定具体行动："
+                "第二小步在 payload.stance 用第一人称平实口语写下此刻留在水面以下没直接说出口的那半句潜台词、私人心气或真实态度（只写心底的潜台词本身，不列回复步骤提纲，也不把心理底线或潜台词总结成宣言金句发出去），再顺着这份心气决定具体行动；"
+                "注意你的外层 summary、payload.stance、timing_choice（'now'|'later'|'silent'）与 beats 必须出自同一个统一连贯的内心——如果在 summary / stance 里你觉得台阶递够了、不想贴上去、或只想先顾好自己的事，就直接选 timing_choice='silent'（beats=[]），让心里怎么想和手机上怎么做严丝合缝；若你真心想开口，也请从当下的真实心境说出新意，不要机械重复 recent_dialogue 里你自己刚发过的话术或同一个已提过的视频；"
                 "① 若这次唤醒是因为你几秒到几十秒前刚发了前半截故事或委屈、留了 revisit（Leftover she asked to return to）准备接着把下半截经过或找补的话倒完（此时距离上一条刚过去很短时间，对方还没来得及回属自然现象，且 lived_moment 中 `[前因已聊过：...] ➔ 紧接着后续[...]` 标出了哪半截已聊过、哪半截后续尚未展开），你可以顺着刚才的话头继续往下发（若还意犹未尽可继续留 revisit，讲完想等他反应则可配 response_expectation）；"
                 "② 若这次唤醒是因为你之前发完消息等他回应（expired_expectation 或间隔较久的 revisit / spontaneous_contact）而他一直没回，你可以顺着此刻的真实脾气与关系亲疏，自然选择追问戳他、顺着刚才的话接着往下说、嘴硬找补、换个新话头，或者干脆不理他（silent）；"
                 "③ 若这次唤醒来自日常闲暇、隔了一阵安静，或想起他之前提过的近况、将近的日程安排、悬着的话头与约定（见 citeable_sources 中的 facts / threads / commitments 及 lived_moment），不必每次都端出完整生活汇报——既可以纯粹零负担随手分享一件手头新鲜小事、刷到的内容或表情包，也可以遇到大小事时先丢半句引子起个头（配 response_expectation 或 revisit 等他接茬再讲下半截，不必一口气全倒完），顺口问半句他之前提过的事进展如何，或觉得没必要打扰直接选 silent，都是同等自然的选择。"
@@ -2739,17 +2776,46 @@ class StructuredCharacterRoleFaculty:
             user_payload["lived_evidence_scope"] = LIVED_EVIDENCE_SCOPE
             if request.purpose == "proactive_contact" and isinstance(snapshot, Mapping):
                 from .contracts import _ACTIVE_CHAT_DISCLOSURE_LEDGER
+                from ..plugins.affect_relationship import _build_inner_continuity_narrative
+                from ..plugins.memory_atlas import _build_core_life_atlas
+
                 _disc = _ACTIVE_CHAT_DISCLOSURE_LEDGER.get()
                 _disclosed_refs = (
                     frozenset(getattr(_disc, "disclosed_source_refs", ()) or ())
                     if _disc is not None
                     else frozenset()
                 )
+                _disclosed_texts = (
+                    tuple(getattr(_disc, "all_companion_texts", ()) or ())
+                    if _disc is not None
+                    else ()
+                )
+                _pro_mats = snapshot.get("materials")
+                if isinstance(_pro_mats, Mapping):
+                    _pro_atlas = _build_core_life_atlas(
+                        dict(_pro_mats),
+                        [],
+                        boundaries=None,
+                        logical_time=(
+                            request.snapshot.logical_time.isoformat()
+                            if request.snapshot.logical_time is not None
+                            else None
+                        ),
+                    )
+                    if _pro_atlas:
+                        user_payload["core_life_atlas"] = _pro_atlas
+                    _pro_continuity = _build_inner_continuity_narrative(
+                        dict(_pro_mats),
+                        core_life_atlas=_pro_atlas,
+                    )
+                    if _pro_continuity:
+                        user_payload["inner_continuity_narrative"] = _pro_continuity
                 _proactive_spot = _build_proactive_attention_spotlight(
                     snapshot=snapshot,
                     trigger_ref=request.trigger_ref,
                     citeable_sources=user_payload.get("citeable_sources"),
                     disclosed_refs=_disclosed_refs,
+                    disclosed_texts=_disclosed_texts,
                 )
                 if _proactive_spot is not None:
                     user_payload["attention_spotlight"] = _proactive_spot

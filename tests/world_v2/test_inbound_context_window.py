@@ -2401,3 +2401,56 @@ def test_cross_day_companion_utterance_retention_inner_narrative_and_schedule_de
         mats["world_planning"]["items"][0]["world_consequence"]["environment"]["text"]
         == "（同近期日程记录）"
     )
+
+
+def test_bounded_inbound_context_surfaces_unanswered_prior_counterpart_tail():
+    packet = {
+        "current_trigger_message": {
+            "dialogue_id": "d_cur",
+            "text": "👀",
+        },
+        "inner_life_snapshot": {
+            "cursor": {"logical_time": "2026-11-12T20:00:00+08:00"},
+            "materials": {
+                "recent_dialogue": {
+                    "stable_turns": [
+                        {
+                            "speaker": "companion",
+                            "text": "昨天忙得脚不沾地，刚喘口气",
+                            "dialogue_id": "d1",
+                            "occurred_at": "2026-11-12T10:00:00+08:00",
+                        },
+                        {
+                            "speaker": "counterpart",
+                            "text": "一觉睡到下午嘻嘻",
+                            "dialogue_id": "d2",
+                            "occurred_at": "2026-11-12T15:00:00+08:00",
+                            "continuity_reasons": ["recent"],
+                        },
+                        {
+                            "speaker": "counterpart",
+                            "text": "你们每周都有旧书市场吗",
+                            "dialogue_id": "d3",
+                            "occurred_at": "2026-11-12T15:01:00+08:00",
+                            "continuity_reasons": ["recent"],
+                        },
+                    ],
+                    "volatile_last_turn": {
+                        "speaker": "counterpart",
+                        "text": "👀",
+                        "dialogue_id": "d_cur",
+                        "occurred_at": "2026-11-12T20:00:00+08:00",
+                        "continuity_reasons": ["current_turn"],
+                    },
+                },
+            },
+        },
+    }
+    bounded = bounded_inbound_context(packet)
+    cur = bounded["current_trigger_message"]
+    assert cur["unanswered_prior_counterpart_messages"] == [
+        "一觉睡到下午嘻嘻",
+        "你们每周都有旧书市场吗",
+    ]
+    assert "你们每周都有旧书市场吗" in cur["current_inner_moment"]
+

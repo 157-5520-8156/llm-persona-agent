@@ -172,3 +172,110 @@ def test_domain_plugin_packages_expose_substantive_implementations() -> None:
     assert DashboardHomeSnapshot is not None
     assert DashboardPublicProjectionAdapter is not None
 
+
+def test_unified_inner_mind_continuity_and_proactive_disclosure_dedup() -> None:
+    import json
+    from companion_daemon.world_v2.character_interior.structured_role import (
+        _build_proactive_attention_spotlight,
+    )
+    from companion_daemon.world_v2.plugins.memory_atlas import _build_core_life_atlas
+    from companion_daemon.world_v2.plugins.memory_atlas.disclosure_ledger import (
+        ChatDisclosureLedger,
+        _expand_disclosed_ref_keys,
+        _extract_proposal_attended_refs,
+    )
+
+    prop_json = json.dumps(
+        {
+            "evidence_refs": [
+                {"ref_id": "event:external-perception:perception:abc123"}
+            ],
+            "proposed_changes": [],
+        }
+    )
+    attended = _extract_proposal_attended_refs("proposal:proactive:test1", prop_json)
+    assert "event:external-perception:perception:abc123" in attended
+    expanded = _expand_disclosed_ref_keys("event:external-perception:perception:abc123")
+    assert "life-influence:external-perception:abc123" in expanded
+
+    ledger = ChatDisclosureLedger(
+        disclosed_claims_by_ref={
+            "life-influence:external-perception:abc123": {
+                "claim_text": "灭霸穿校服跑早操的视频太逗了",
+                "scope": "attended_disclosure",
+                "proposal_id": "proposal:proactive:test1",
+            }
+        }
+    )
+    assert "life-influence:external-perception:abc123" in ledger.disclosed_source_refs
+
+    materials = {
+        "relationship": [{"stage": "close_friend", "variables": {"closeness_bp": 6000, "trust_bp": 6000, "mutuality_bp": 4500, "respect_bp": 6000}}],
+        "since_he_last_spoke": {"seconds": 360000, "prior_silence_human": "4天"},
+        "recent_dialogue": [
+            {
+                "speaker": "counterpart",
+                "dialogue_id": "dlg:cp1",
+                "text": "最近在赶开题报告，老师催得紧",
+                "occurred_at": "2026-11-10T21:00:00+08:00",
+            },
+            {
+                "speaker": "companion",
+                "dialogue_id": "dlg:own1",
+                "text": "早说呀，那你赶紧忙完早点睡",
+                "occurred_at": "2026-11-10T21:05:00+08:00",
+            },
+            {
+                "speaker": "companion",
+                "dialogue_id": "dlg:own2",
+                "text": "灭霸穿校服跑早操那个视频笑死我了",
+                "occurred_at": "2026-11-13T10:00:00+08:00",
+            },
+        ],
+        "private_impressions": [
+            {"source_ref": "imp:1", "reflection_summary": "递过台阶够数了，不能再贴上去"},
+        ],
+        "perception": [
+            {
+                "source_ref": "life-influence:external-perception:abc123",
+                "headline": "灭霸穿校服跑早操",
+                "subjective_summary": "灭霸穿校服跑早操也太离谱了",
+            }
+        ],
+    }
+    shortcuts = [
+        {
+            "alias": "S01",
+            "slice": "automatic_prefetch",
+            "preview": "他：最近在赶开题报告，老师催得紧",
+            "counterpart_utterance": True,
+            "counterpart_excerpt": "最近在赶开题报告，老师催得紧",
+            "when_local": "2天前",
+            "scopes": ["counterpart_history"],
+        }
+    ]
+    atlas = _build_core_life_atlas(
+        materials,
+        shortcuts,
+        boundaries={"source_ref_aliases": {"S01": "dlg:cp1"}},
+    )
+    claims = atlas.get("counterpart_recent_claims_and_facts", [])
+    assert any("➔ 我当时回：「早说呀，那你赶紧忙完早点睡」" in item for item in claims)
+    milestones = atlas.get("shared_history_and_relationship_milestones", [])
+    assert any(item.startswith("[近期互动脉络]") and "连续发了2条尚未见他回复" in item for item in milestones)
+
+    # Check spotlight filters out already-disclosed perception and avoids pretext pairing when unanswered >= 2
+    for idx in range(10):
+        spot = _build_proactive_attention_spotlight(
+            snapshot={"snapshot_id": f"snap:{idx}", "materials": materials},
+            trigger_ref=f"trig:{idx}",
+            citeable_sources={"items": []},
+            disclosed_refs=ledger.disclosed_source_refs,
+            disclosed_texts=("灭霸穿校服跑早操那个视频笑死我了",),
+        )
+        if spot is not None:
+            assert spot["focus_kind"] == "private_impression"
+            assert "peripheral_material" not in spot
+            assert "旁敲侧击" not in str(spot.get("note", ""))
+
+

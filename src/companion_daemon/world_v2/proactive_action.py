@@ -304,6 +304,7 @@ def compile_proactive_self_history_advisories(
     candidates: list[InnerAdvisoryCandidate] = []
     candidate_refs: list[str] = []
     source_refs: list[str] = []
+    from .plugins.bus import _format_duration_human
     from .silence_appraisal_trigger import answerable_expression_anchors
     from .silence_observation import silence_observation
     if action_ids:
@@ -317,14 +318,18 @@ def compile_proactive_self_history_advisories(
             actor = next(a.actor for a in projection.actions if a.action_id == receipt.action_id)
             gap = silence_observation(projection, anchor_event_ref=anchor.event_id, actor_ref=actor)
             if gap.get("status") == "available" and gap["unanswered_expression_groups"]:
+                last_cp_human = _format_duration_human(int(gap["seconds_since_last_counterpart_message"]))
+                first_human = _format_duration_human(int(gap["seconds_since_first_unanswered_expression"]))
+                latest_human = _format_duration_human(int(gap["seconds_since_latest_unanswered_expression"]))
+                photo_clause = f"（含{photos_since_inbound}张照片）" if photos_since_inbound else ""
                 candidates.append(InnerAdvisoryCandidate(
                     candidate_ref="self-history:reply_gap",
-                    value=(f"Last counterpart message {gap['seconds_since_last_counterpart_message']}s ago; "
-                           f"{gap['unanswered_expression_groups']} expression(s) without a later inbound "
-                           f"({photos_since_inbound} photo(s) delivered); "
-                           f"first {gap['seconds_since_first_unanswered_expression']}s ago, "
-                           f"latest {gap['seconds_since_latest_unanswered_expression']}s ago. "
-                           "No read status or motive inferred. Interpretation and next choice are yours."),
+                    value=(
+                        f"距离他上一条消息已过去{last_cp_human}；"
+                        f"这期间我已发过{gap['unanswered_expression_groups']}波消息{photo_clause}尚未收到他回复"
+                        f"（最早距今{first_human}，最近一次距今{latest_human}）。"
+                        "纯客观时间记录，怎么看、接不接着发全由我自己决定。"
+                    )[:_SELF_HISTORY_CANDIDATE_MAX],
                     weight_bp=10_000, confidence_bp=10_000,
                 ))
                 candidate_refs.append("self-history:reply_gap")
@@ -333,22 +338,23 @@ def compile_proactive_self_history_advisories(
         texts = [text for _ref, text in outbound]
         repeats = len(texts) - len(set(texts))
         shown_texts = texts[-_SELF_HISTORY_TEXTS_SHOWN:]
-        shown = " | ".join(f"'{text[:32]}'" for text in shown_texts)
+        shown = " | ".join(f"「{text[:26]}」" for text in shown_texts)
         if len(texts) > len(shown_texts):
-            shown = "… " + shown
+            shown = "…" + shown
         repeat_clause = (
-            f", {repeats} of them exact repeats" if repeats > 0 else ""
+            f"（其中有{repeats}句完全重复）" if repeats > 0 else ""
         )
-        value = (
-            f"Since his last inbound you have {len(outbound)} outgoing messages "
-            f"currently acknowledged or delivered ({photos_since_inbound} photo(s) delivered), "
-            f"with no later inbound{repeat_clause}: {shown}. "
-            "Facts only; she still decides."
-        )[:_SELF_HISTORY_CANDIDATE_MAX]
+        photo_clause_out = f"（含{photos_since_inbound}张照片）" if photos_since_inbound else ""
+        out_prefix = (
+            f"自他上次开口后，我已经发出了{len(outbound)}条消息{photo_clause_out}且他一直未回{repeat_clause}："
+        )
+        out_suffix = "。避免机械复读同一套话；是否继续或选silent全凭我自己。"
+        max_shown_len = max(16, _SELF_HISTORY_CANDIDATE_MAX - len(out_prefix) - len(out_suffix))
+        value = out_prefix + shown[:max_shown_len] + out_suffix
         candidates.append(
             InnerAdvisoryCandidate(
                 candidate_ref="self-history:unanswered_outbound",
-                value=value,
+                value=value[:_SELF_HISTORY_CANDIDATE_MAX],
                 weight_bp=10_000,
                 confidence_bp=10_000,
             )
@@ -368,28 +374,25 @@ def compile_proactive_self_history_advisories(
         ) in hopes[:_SELF_HISTORY_HOPES_SHOWN]:
             wait_seconds = int((not_before - logical_time).total_seconds())
             wake_clause = (
-                f"wakes in ~{max(0, wait_seconds) // 60}m"
+                f"约{_format_duration_human(max(0, wait_seconds))}后到期"
                 if wait_seconds > 0
-                else "wait already ran out"
+                else "之前设定的等待时间已到"
             )
             extras = [wake_clause]
             if pressure and importance:
                 extras.append(f"p={pressure}/i={importance}")
             if isinstance(sent_text, str) and sent_text.strip():
-                extras.append(f"sent='{sent_text.strip()[:18]}'")
-            hope_cap = 32 if len(extras) > 1 else 48
-            shown_hopes.append(f"'{hoped[:hope_cap]}' ({', '.join(extras)})")
-        prefix = f"You are holding {len(hopes)} waiting hope(s): "
-        suffix = (
-            ". Declared wait times, not a command to contact him. "
-            "Facts only; she still decides."
-        )
+                extras.append(f"当时发了「{sent_text.strip()[:16]}」")
+            hope_cap = 28 if len(extras) > 1 else 42
+            shown_hopes.append(f"「{hoped[:hope_cap]}」（{'，'.join(extras)}）")
+        prefix = f"我心里还留着{len(hopes)}个在等回应的盼头："
+        suffix = "。这只是当时记下的时间，不构成非得再找他的指令，全由我自己决定。"
         max_hopes_len = max(1, _SELF_HISTORY_CANDIDATE_MAX - len(prefix) - len(suffix))
-        value = prefix + "; ".join(shown_hopes)[:max_hopes_len] + suffix
+        value = prefix + "；".join(shown_hopes)[:max_hopes_len] + suffix
         candidates.append(
             InnerAdvisoryCandidate(
                 candidate_ref="self-history:living_hopes",
-                value=value,
+                value=value[:_SELF_HISTORY_CANDIDATE_MAX],
                 weight_bp=10_000,
                 confidence_bp=10_000,
             )

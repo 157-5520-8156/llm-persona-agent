@@ -44,6 +44,10 @@ class ChatDisclosureLedger:
     recallable_own_messages: tuple[dict[str, object], ...] = ()
     enforce_recall_window: bool = False
     recent_inner_stream: tuple[str, ...] = ()
+
+    @property
+    def disclosed_source_refs(self) -> frozenset[str]:
+        return frozenset(self.disclosed_claims_by_ref.keys())
 _ACTIVE_CHAT_DISCLOSURE_LEDGER: ContextVar[ChatDisclosureLedger | None] = ContextVar(
     "_ACTIVE_CHAT_DISCLOSURE_LEDGER",
     default=None,
@@ -183,6 +187,64 @@ def _extract_proposal_world_claims(
             if claim_text and srefs:
                 extracted.append((claim_text, scope, srefs))
     return tuple(extracted)
+@lru_cache(maxsize=4096)
+def _extract_proposal_attended_refs(proposal_id: str, proposal_json: str) -> tuple[str, ...]:
+    try:
+        proposal = json.loads(proposal_json)
+    except Exception:
+        return ()
+    if not isinstance(proposal, Mapping):
+        return ()
+    refs: list[str] = []
+    seen: set[str] = set()
+
+    def _add(ref_val: object) -> None:
+        if not isinstance(ref_val, str):
+            return
+        r = ref_val.strip()
+        if not r or r in seen:
+            return
+        if (
+            "external-perception" in r
+            or r.startswith(("perception:", "experience:", "life-influence:", "event:character-life-experience:"))
+        ):
+            seen.add(r)
+            refs.append(r)
+
+    for ev in proposal.get("evidence_refs") or ():
+        if isinstance(ev, Mapping):
+            _add(ev.get("ref_id"))
+        elif isinstance(ev, str):
+            _add(ev)
+    for change in proposal.get("proposed_changes") or ():
+        if not isinstance(change, Mapping):
+            continue
+        for ev in change.get("evidence_refs") or ():
+            if isinstance(ev, str):
+                _add(ev)
+        if change.get("kind") != "expression_plan_transition":
+            continue
+        payload = change.get("payload")
+        if not isinstance(payload, Mapping):
+            continue
+        raw_canonical = payload.get("canonical_json")
+        if not isinstance(raw_canonical, str) or not raw_canonical:
+            continue
+        try:
+            canonical = json.loads(raw_canonical)
+        except Exception:
+            continue
+        if isinstance(canonical, Mapping):
+            binding = canonical.get("proactive_source_plan_binding_v2")
+            if isinstance(binding, Mapping):
+                _add(binding.get("source_event_ref"))
+            for wc in canonical.get("world_claims") or ():
+                if isinstance(wc, Mapping):
+                    for sr in wc.get("source_refs") or ():
+                        _add(sr)
+    return tuple(refs)
+
+
 def _expand_disclosed_ref_keys(ref: str) -> tuple[str, ...]:
     ref_s = ref.strip()
     if not ref_s:
@@ -200,6 +262,18 @@ def _expand_disclosed_ref_keys(ref: str) -> tuple[str, ...]:
         base_rec = ref_s.split(":window:", 1)[0]
         if base_rec and base_rec not in keys:
             keys.append(base_rec)
+    if ref_s.startswith("event:external-perception:perception:"):
+        tail = ref_s.removeprefix("event:external-perception:perception:")
+        if tail:
+            for extra in (f"life-influence:external-perception:{tail}", f"perception:{tail}"):
+                if extra not in keys:
+                    keys.append(extra)
+    elif ref_s.startswith("life-influence:external-perception:"):
+        tail = ref_s.removeprefix("life-influence:external-perception:")
+        if tail:
+            for extra in (f"event:external-perception:perception:{tail}", f"perception:{tail}"):
+                if extra not in keys:
+                    keys.append(extra)
     return tuple(keys)
 def compile_chat_disclosure_ledger(projection: object) -> ChatDisclosureLedger:
     raw_receipts = getattr(projection, "execution_receipts", None)
@@ -315,6 +389,25 @@ def compile_chat_disclosure_ledger(projection: object) -> ChatDisclosureLedger:
                 for sref in srefs:
                     for expanded in _expand_disclosed_ref_keys(sref):
                         disclosed_by_ref[expanded] = entry
+            first_beat_text = next(
+                (
+                    str(getattr(b, "text", None) or stored_payloads.get(str(getattr(b, "payload_ref", None) or "")) or "").strip()
+                    for b in delivered_beats
+                    if str(getattr(b, "text", None) or stored_payloads.get(str(getattr(b, "payload_ref", None) or "")) or "").strip()
+                ),
+                "",
+            )
+            if first_beat_text:
+                for att_ref in _extract_proposal_attended_refs(prop_id, prop_json):
+                    for expanded in _expand_disclosed_ref_keys(att_ref):
+                        disclosed_by_ref.setdefault(
+                            expanded,
+                            {
+                                "claim_text": first_beat_text[:120],
+                                "scope": "attended_disclosure",
+                                "proposal_id": prop_id,
+                            },
+                        )
     for m_reply in getattr(projection, "minimal_reply_manifests", ()) or ():
         act_id = getattr(m_reply, "action_id", None)
         if act_id not in delivered_actions:
