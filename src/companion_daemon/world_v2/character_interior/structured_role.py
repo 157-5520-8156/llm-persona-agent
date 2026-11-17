@@ -2799,6 +2799,10 @@ class StructuredCharacterRoleFaculty:
                 )
                 if _unified_continuity:
                     user_payload["inner_continuity_narrative"] = _unified_continuity
+                    user_payload["purpose_instruction"] = (
+                        str(user_payload.get("purpose_instruction") or "")
+                        + " user_payload 顶层的 inner_continuity_narrative（含『当下在场状态与心绪』：你此刻正在做什么、当下环境/日程、刚经历的事与情绪余波）与 core_life_atlas 是你跨回合连续的自身状态与生活脉络背景；请带着这个在场状态作本轮判断（事实引用与来源 ID 仍以本轮 citeable_sources 与候选池为准）。"
+                    ).strip()
             if request.purpose == "proactive_contact" and isinstance(snapshot, Mapping):
                 from .contracts import _ACTIVE_CHAT_DISCLOSURE_LEDGER
 

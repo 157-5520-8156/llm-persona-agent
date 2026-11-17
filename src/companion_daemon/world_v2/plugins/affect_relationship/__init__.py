@@ -143,22 +143,38 @@ def _build_inner_continuity_narrative(
         else ""
     )
     if lm_str:
-        present_prefixes = (
+        activity_env_prefixes = (
             "此刻正在：",
+            "手头正忙：",
+            "此刻身边正发生：",
+            "当下环境：",
+            "眼前环境余光：",
+            "今日近期课表/日程：",
+            "接下来自己的安排：",
             "刚经历：",
             "近期连续状态轨迹：",
+            "今天已经过的：",
+            "近日亲历的具体经过：",
+        )
+        affect_residue_prefixes = (
             "此刻情绪余波：",
             "此刻心里的关系拉扯：",
             "刚刚延续的心绪：",
+            "还挂着",
+            "心里还搁着",
         )
+        all_clauses = split_lived_moment_clauses(lm_str)
         present_clauses: list[str] = []
-        for clause in split_lived_moment_clauses(lm_str):
-            if clause.startswith(present_prefixes):
-                c_trim = clause.strip()[:100]
-                if c_trim and c_trim not in present_clauses:
-                    present_clauses.append(c_trim)
-                if len(present_clauses) >= 3:
-                    break
+        for prefixes in (activity_env_prefixes, affect_residue_prefixes):
+            for clause in all_clauses:
+                if clause.startswith(prefixes):
+                    c_clean = _detelemetrize_inner_moment_bp(clause.strip())[:125]
+                    if c_clean and c_clean not in present_clauses:
+                        present_clauses.append(c_clean)
+                    if len(present_clauses) >= 4:
+                        break
+            if len(present_clauses) >= 4:
+                break
         if present_clauses:
             segments.append("当下在场状态与心绪：" + " ｜ ".join(present_clauses))
     milestones = core_life_atlas.get("shared_history_and_relationship_milestones") or ()

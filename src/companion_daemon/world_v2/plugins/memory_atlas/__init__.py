@@ -1406,6 +1406,79 @@ def _build_core_life_atlas(
                 counterpart_prior_claims_ranked.append(
                     (claim_tier, sc_days, len(counterpart_prior_claims_ranked), claim_line)
                 )
+    if not shortcuts:
+        for exp_idx, raw_exp in enumerate(_material_entries(materials, "recent_self_experiences")[:4]):
+            if not isinstance(raw_exp, Mapping) or raw_exp.get("privacy_class") == "withhold":
+                continue
+            content_map = raw_exp.get("content") if isinstance(raw_exp.get("content"), Mapping) else {}
+            wc_map = content_map.get("world_consequence") if isinstance(content_map.get("world_consequence"), Mapping) else {}
+            if (
+                wc_map.get("objective_schedule_scope") == "world_environment_only"
+                and not wc_map.get("authorized_attempt_result")
+                and not content_map.get("character_response")
+            ):
+                continue
+            env_map = wc_map.get("environment") if isinstance(wc_map.get("environment"), Mapping) else {}
+            auth_map = wc_map.get("authorized_attempt_result") if isinstance(wc_map.get("authorized_attempt_result"), Mapping) else {}
+            cr_map = content_map.get("character_response") if isinstance(content_map.get("character_response"), Mapping) else {}
+            scene_txt = str(
+                raw_exp.get("what_happened")
+                or raw_exp.get("summary")
+                or env_map.get("text")
+                or auth_map.get("text")
+                or ""
+            ).replace("\n", " ").strip()
+            react_txt = str(cr_map.get("response_text") or "").replace("\n", " ").strip()
+            if not scene_txt and not react_txt:
+                continue
+            if scene_txt.startswith(("嘉兴家里书店经营季安排", "华东师大校园学期日常安排")):
+                continue
+            preview_txt = f"{scene_txt[:85]}（当时心想：{react_txt[:50]}）" if scene_txt and react_txt else (scene_txt or react_txt)[:135]
+            canonical_ref = str(raw_exp.get("source_ref") or raw_exp.get("experience_id") or f"exp:{exp_idx}")
+            active_exp_records.append(
+                {
+                    "alias": f"E{exp_idx + 1}",
+                    "canonical": canonical_ref,
+                    "share_tag": "[未聊过]" if raw_exp.get("shared_in_chat") is False else "",
+                    "shared_flag": raw_exp.get("shared_in_chat"),
+                    "preview": preview_txt,
+                    "anchors": _extract_concrete_story_anchors(f"{scene_txt} {react_txt}"),
+                    "raw_exp": raw_exp,
+                }
+            )
+        for p_idx, raw_p in enumerate(_material_entries(materials, "perception")[:2]):
+            if not isinstance(raw_p, Mapping) or raw_p.get("already_shared_in_chat") is True:
+                continue
+            p_sum = str(raw_p.get("licensed_summary") or raw_p.get("summary") or raw_p.get("headline") or "").replace("\n", " ").strip()
+            if not p_sum:
+                continue
+            active_exp_records.append(
+                {
+                    "alias": f"P{p_idx + 1}",
+                    "canonical": str(raw_p.get("source_ref") or f"perc:{p_idx}"),
+                    "share_tag": "[未聊过][冲浪动态]",
+                    "shared_flag": False,
+                    "preview": p_sum[:130],
+                    "anchors": _extract_concrete_story_anchors(p_sum),
+                    "raw_exp": raw_p,
+                }
+            )
+        cp_rows = [r for r in dialogue_rows if isinstance(r, Mapping) and r.get("speaker") == "counterpart"]
+        for c_idx, d_row in enumerate(cp_rows[-3:]):
+            c_txt = str(d_row.get("text") or "").replace("\n", " ").strip()
+            if not c_txt:
+                continue
+            c_ref = str(d_row.get("dialogue_id") or d_row.get("source_ref") or f"D{c_idx + 1}")
+            my_rep = (
+                reply_after_by_ref.get(c_ref, "")
+                or reply_after_by_text.get(re.sub(r"\s+", "", c_txt)[:24], "")
+            )
+            c_line = (
+                f"[近期对话] 他：{c_txt[:95]} ➔ 我当时回：「{my_rep[:36]}」"
+                if my_rep and my_rep[:16] not in c_txt
+                else f"[近期对话] 他：{c_txt[:130]}"
+            )
+            counterpart_prior_claims_ranked.append((1, 0, len(counterpart_prior_claims_ranked), c_line))
     prehistory_unshared: list[str] = []
     prehistory_shared: list[str] = []
     used_pre_idx: set[int] = set()

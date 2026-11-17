@@ -859,10 +859,15 @@ def _walking_in_recent_self_stories(
                     has_shareable_photo = True
                     break
         photo_tag = "｜当时顺手拍了照片在手头可发" if has_shareable_photo else ""
+        recency_label = (
+            "今日刚发生的亲身新近况"
+            if time_tag.startswith("[今天")
+            else "近期刚发生的亲身新近况"
+        )
         inner_part = (
-            f"（当时反应：{reaction_clean}{photo_tag}｜今晚刚发生的亲身新近况，尚未在聊天提过）"
+            f"（当时反应：{reaction_clean}{photo_tag}｜{recency_label}，尚未在聊天提过）"
             if reaction_clean
-            else f"（今晚刚发生的亲身新近况，尚未在聊天提过{photo_tag}）"
+            else f"（{recency_label}，尚未在聊天提过{photo_tag}）"
         )
         unshared_str = f"{time_tag}{chat_origin}{full_scene}{inner_part}"
         shared_str = f"{time_tag}{chat_origin}{short_scene}（此前已在聊天提过，勿重复当新事展开）"
