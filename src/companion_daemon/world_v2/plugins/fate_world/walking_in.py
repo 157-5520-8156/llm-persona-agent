@@ -217,6 +217,8 @@ _RESIDENCE_TAG_LABELS: dict[str, str] = {
     "residence:campus_dorm": "校内宿舍起居空间",
     "residence:off_campus": "校外住处起居空间",
     "residence:family_home": "家中起居空间",
+    "residence:family_home_jiaxing": "嘉兴家中与书店起居空间",
+    "residence:shanghai_home": "上海住处起居空间",
 }
 _SEASON_LABELS: dict[str, str] = {
     "spring": "春季",
@@ -446,10 +448,17 @@ def _walking_in_ambient_scene(
                     arc_summaries.append(cleaned)
             if len(arc_summaries) >= 1:
                 break
-    if not coord_summaries and not arc_summaries:
+    raw_tags = biographical_context.get("current_residence_context_tags")
+    has_residence_and_season = (
+        logical_time is not None
+        and isinstance(biographical_context.get("season"), str)
+        and bool(str(biographical_context.get("season")).strip())
+        and isinstance(raw_tags, list)
+        and any(isinstance(t, str) and t.strip() in _RESIDENCE_TAG_LABELS for t in raw_tags)
+    )
+    if not coord_summaries and not arc_summaries and not has_residence_and_season:
         return None
     scene_pieces: list[str] = []
-    raw_tags = biographical_context.get("current_residence_context_tags")
     if isinstance(raw_tags, list):
         for tag in raw_tags:
             if isinstance(tag, str) and tag.strip():

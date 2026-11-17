@@ -894,6 +894,8 @@ def bounded_inbound_context(
     _INNER_MOMENT_PREFIXES = (
         "今天已经过的：",
         "此刻身边正发生：",
+        "此刻间隙：",
+        "此刻所处日常时段：",
         "此前个人打算：",
         "刚经历：",
         "近期连续状态轨迹：",

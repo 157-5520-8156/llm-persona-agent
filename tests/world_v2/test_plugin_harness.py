@@ -1102,6 +1102,98 @@ def test_low_cost_daily_living_and_background_dedup_guards(monkeypatch) -> None:
         projection=proj_after_reply,
     )
 
+    # 5. End-to-end wire pass-through on production-shaped biographical_context (empty coordinates)
+    from companion_daemon.world_v2.character_interior.contracts import _rendered_lived_moment
+    from companion_daemon.world_v2.model_context_reading import present_context_evidence
+    from companion_daemon.world_v2.plugins.affect_relationship import (
+        _build_inner_continuity_narrative,
+    )
+
+    prod_bio = [
+        {
+            "season": "autumn",
+            "current_residence_context_tags": ["residence:campus_dorm"],
+            "settled_biographical_coordinates": [],
+        }
+    ]
+    prod_mats = {
+        "biographical_context": prod_bio,
+        "recent_dialogue": {
+            "stable_turns": [],
+            "volatile_last_turn": {
+                "dialogue_id": "d:now",
+                "speaker": "counterpart",
+                "text": "晚上在忙嘛",
+                "occurred_at": evening_dt.isoformat(),
+            },
+        },
+    }
+    prod_lived = _rendered_lived_moment(prod_mats, evening_dt, actor_ref="agent:companion")
+    assert prod_lived is not None
+    assert "此刻所处日常时段：" in prod_lived
+    assert "眼前环境余光：校内宿舍起居空间" in prod_lived
+    assert "晚间室友通常也在宿舍里各忙各的" in prod_lived
+
+    raw_wire_packet = {
+        "inner_life_snapshot": {
+            "contract": "inner-life-snapshot.1",
+            "logical_time": evening_dt.isoformat(),
+            "materials": {**prod_mats, "lived_moment": prod_lived},
+        },
+        "current_trigger_message": {"text": "晚上在忙嘛"},
+    }
+    bounded_wire = bounded_inbound_context(raw_wire_packet)
+    cur_inner = bounded_wire["current_trigger_message"]["current_inner_moment"]
+    assert "此刻所处日常时段：" in cur_inner
+    assert "眼前环境余光：校内宿舍起居空间" in cur_inner
+    assert "晚间室友通常也在宿舍里各忙各的" in cur_inner
+
+    presented_wire = present_context_evidence(bounded_wire)
+    pres_lived = presented_wire["inner_life_snapshot"]["materials"]["lived_moment"]["current_moment"]
+    assert "此刻所处日常时段：" in pres_lived
+    assert "眼前环境余光：校内宿舍起居空间" in pres_lived
+
+    cont_text = _build_inner_continuity_narrative(
+        {**prod_mats, "lived_moment": prod_lived},
+        core_life_atlas={},
+    )
+    assert "此刻所处日常时段：" in cont_text
+
+    # Verify schedule afterglow '此刻间隙：' also passes through bounded + presented wire
+    gap_mats = {
+        "world_planning": [
+            {
+                "world_planning": {
+                    "upcoming": [
+                        {
+                            "status": "scheduled",
+                            "title": "周二大学英语",
+                            "starts_at": "2026-11-17T14:00:00+08:00",
+                            "ends_at": "2026-11-17T15:30:00+08:00",
+                        }
+                    ]
+                }
+            }
+        ],
+    }
+    gap_lived = _rendered_lived_moment(gap_mats, now_2h_after, actor_ref="agent:companion")
+    assert gap_lived is not None and "此刻间隙：周二大学英语已结束" in gap_lived
+    gap_bounded = bounded_inbound_context(
+        {
+            "inner_life_snapshot": {
+                "contract": "inner-life-snapshot.1",
+                "logical_time": now_2h_after.isoformat(),
+                "materials": {**gap_mats, "lived_moment": gap_lived},
+            },
+            "current_trigger_message": {"text": "在干嘛"},
+        }
+    )
+    assert "此刻间隙：周二大学英语已结束" in gap_bounded["current_trigger_message"]["current_inner_moment"]
+    gap_presented = present_context_evidence(gap_bounded)
+    assert "此刻间隙：周二大学英语已结束" in (
+        gap_presented["inner_life_snapshot"]["materials"]["lived_moment"]["current_moment"]
+    )
+
 
 
 
