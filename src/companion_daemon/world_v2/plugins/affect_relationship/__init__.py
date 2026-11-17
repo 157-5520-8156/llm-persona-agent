@@ -15,7 +15,11 @@ import re
 
 from ..bus import BaseWorldPlugin, PluginDomainSpec
 from ..memory_atlas import _strip_memory_boilerplate_prefix
-from ..memory_atlas.disclosure_ledger import _clip_narrative_clause
+from ..memory_atlas.disclosure_ledger import (
+    _clip_narrative_clause,
+    _extract_companion_chat_texts,
+    _is_unshared_in_companion_dialogue,
+)
 
 
 def _bp_intensity_label(raw_digits: str) -> str:
@@ -219,6 +223,30 @@ def _build_inner_continuity_narrative(
                 break
     if imp_memories:
         segments.append("心里记着我们之间的事：" + "｜".join(imp_memories))
+    _due_markers = ("[今日到点", "[昨日刚过", "[明日将至")
+    due_counterpart_item = next(
+        (
+            str(item)
+            for item in (core_life_atlas.get("counterpart_recent_claims_and_facts") or ())
+            if any(marker in str(item) for marker in _due_markers)
+        ),
+        "",
+    )
+    if not due_counterpart_item and lm_str and "心里记挂他的近况：" in lm_str:
+        cp_clause = lm_str.split("心里记挂他的近况：", 1)[1].split("（", 1)[0].split("。", 1)[0]
+        if any(marker in cp_clause for marker in _due_markers):
+            due_counterpart_item = cp_clause.split("｜", 1)[0].strip()
+    if due_counterpart_item:
+        due_clean = re.sub(r"\[S\d+(?:\s*➔\s*S\d+)*\]", "", due_counterpart_item).strip()
+        due_core = re.sub(r"^(?:\[[^\]]+\]\s*)+", "", due_clean).removeprefix("他：").strip()
+        companion_texts = _extract_companion_chat_texts(materials)
+        already_followed = bool(
+            companion_texts
+            and due_core
+            and not _is_unshared_in_companion_dialogue(due_core, companion_texts)
+        )
+        if due_clean and not already_followed:
+            segments.append("刚好到点的他的事：" + _clip_narrative_clause(due_clean, 95))
     arcs = core_life_atlas.get("active_life_arcs_and_recent_clusters") or ()
     own_arc_bits: list[str] = []
     for arc_item in arcs[:4]:

@@ -428,3 +428,91 @@ def test_structured_role_unifies_all_subjective_purposes_from_unsliced_inner_con
         assert "昨晚聊完心里那股别扭已经散了" in narrative
 
 
+def test_counterpart_perception_time_anchors_and_temperature_contrast() -> None:
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+    from companion_daemon.world_v2.character_interior.contracts import _rendered_lived_moment
+    from companion_daemon.world_v2.plugins.affect_relationship import _build_inner_continuity_narrative
+    from companion_daemon.world_v2.plugins.memory_atlas import _build_core_life_atlas
+
+    sh = ZoneInfo("Asia/Shanghai")
+    # Today is Tuesday 2026-11-17 15:00+08:00; counterpart spoke on Monday 2026-11-09 (8 days ago) saying "我下周二要去看牙"
+    now = datetime(2026, 11, 17, 15, 0, tzinfo=sh).astimezone(timezone.utc)
+    mats = {
+        "relationship": [{"stage": "friend", "variables": {"closeness_bp": 3500, "trust_bp": 3200, "mutuality_bp": 3300, "respect_bp": 4000}}],
+        "relevant_facts": [
+            {
+                "source_ref": "fact:dentist",
+                "subject_ref": "user:geoff",
+                "predicate_code": "custom.dental_appointment",
+                "occurred_at": "2026-11-09T20:00:00+08:00",
+                "text": "我下周二要去医院看牙拔智齿，想想就疼",
+            }
+        ],
+        "recent_dialogue": [
+            {"speaker": "companion", "dialogue_id": "d1", "text": "那你今天怎么样", "occurred_at": "2026-11-17T10:00:00+08:00"},
+            {"speaker": "counterpart", "dialogue_id": "d2", "text": "这几天先把接口重构和压测收尾了，忙得飞起", "occurred_at": "2026-11-17T10:02:00+08:00"},
+            {"speaker": "companion", "dialogue_id": "d3", "text": "听起来挺累的", "occurred_at": "2026-11-17T10:04:00+08:00"},
+            {"speaker": "counterpart", "dialogue_id": "d4", "text": "嗯", "occurred_at": "2026-11-17T12:00:00+08:00"},
+            {"speaker": "companion", "dialogue_id": "d5", "text": "吃饭了吗", "occurred_at": "2026-11-17T12:05:00+08:00"},
+            {"speaker": "counterpart", "dialogue_id": "d6", "text": "吃过", "occurred_at": "2026-11-17T14:50:00+08:00"},
+        ],
+    }
+    lm = _rendered_lived_moment(mats, now, actor_ref="agent:companion") or ""
+    assert "今日到点｜他8天前曾提过今天" in lm
+    assert "看牙拔智齿" in lm
+
+    atlas_no_sc = _build_core_life_atlas({**mats, "lived_moment": lm}, [], logical_time=now.isoformat())
+    claims = atlas_no_sc.get("counterpart_recent_claims_and_facts", [])
+    assert claims and "[今日到点｜他8天前曾提过今天]" in claims[0]
+
+    cont = _build_inner_continuity_narrative({**mats, "lived_moment": lm}, core_life_atlas=atlas_no_sc)
+    assert "刚好到点的他的事：[今日到点｜他8天前曾提过今天]" in cont
+
+    # Non-due counterpart facts remain only in atlas, not spoon-fed into inner_continuity_narrative
+    mats_nondue = {
+        **mats,
+        "relevant_facts": [
+            {
+                "source_ref": "fact:coffee",
+                "subject_ref": "user:geoff",
+                "predicate_code": "custom.casual_note",
+                "occurred_at": "2026-11-15T20:00:00+08:00",
+                "text": "这几天晚上一直加班调代码",
+            }
+        ],
+    }
+    lm_nd = _rendered_lived_moment(mats_nondue, now, actor_ref="agent:companion") or ""
+    atlas_nd = _build_core_life_atlas({**mats_nondue, "lived_moment": lm_nd}, [], logical_time=now.isoformat())
+    assert any("加班调代码" in c for c in atlas_nd.get("counterpart_recent_claims_and_facts", []))
+    cont_nd = _build_inner_continuity_narrative({**mats_nondue, "lived_moment": lm_nd}, core_life_atlas=atlas_nd)
+    assert "刚好到点的他的事" not in cont_nd
+
+    # Verify perfunctory contrast is surfaced when early messages were substantial (>14 chars) and latest 2 collapsed (<=4 chars)
+    mats_cold = {
+        **mats,
+        "recent_dialogue": [
+            {"speaker": "counterpart", "dialogue_id": "d0", "text": "我昨天刚把那堆旧书和电脑配件都收拾整理完了", "occurred_at": "2026-11-15T10:00:00+08:00"},
+            {"speaker": "counterpart", "dialogue_id": "d2", "text": "这几天先把接口重构和压测收尾了，忙得飞起", "occurred_at": "2026-11-16T10:02:00+08:00"},
+            {"speaker": "counterpart", "dialogue_id": "d4", "text": "嗯", "occurred_at": "2026-11-17T12:00:00+08:00"},
+            {"speaker": "counterpart", "dialogue_id": "d6", "text": "行", "occurred_at": "2026-11-17T14:50:00+08:00"},
+        ],
+    }
+    atlas_cold = _build_core_life_atlas(mats_cold, [], logical_time=now.isoformat())
+    assert any("明显变简短冷淡" in m for m in atlas_cold.get("shared_history_and_relationship_milestones", []))
+
+    # Verify attentive warm pattern
+    mats_warm = {
+        **mats,
+        "recent_dialogue": [
+            {"speaker": "companion", "dialogue_id": "w0", "text": "下午上课去了吗", "occurred_at": "2026-11-17T14:40:00+08:00"},
+            {"speaker": "counterpart", "dialogue_id": "w1", "text": "刚忙完手头这一摊就来看手机，你今天英语课怎么样呀", "occurred_at": "2026-11-17T14:41:00+08:00"},
+            {"speaker": "companion", "dialogue_id": "w2", "text": "刚下课准备走回宿舍", "occurred_at": "2026-11-17T14:42:00+08:00"},
+            {"speaker": "counterpart", "dialogue_id": "w3", "text": "对了之前说过那个展览，这周末有空的话我陪你去", "occurred_at": "2026-11-17T14:43:00+08:00"},
+        ],
+    }
+    atlas_warm = _build_core_life_atlas(mats_warm, [], logical_time=now.isoformat())
+    assert any("上心热络" in m for m in atlas_warm.get("shared_history_and_relationship_milestones", []))
+
+
+

@@ -11,7 +11,7 @@ Owns:
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import re
 from zoneinfo import ZoneInfo
 
@@ -1123,12 +1123,21 @@ def _build_core_life_atlas(
     logical_time: object = None,
     preserved_rel_authored_signals: Sequence[object] = (),
 ) -> dict[str, list[str]]:
-    _ = logical_time
     from ...character_interior.contracts import (
         _extract_concrete_story_anchors,
         _find_chat_to_life_origin,
         _instant,
         _material_entries,
+    )
+    from .spontaneous_recall import _resolve_prospective_date_anchor
+
+    now_dt = (
+        _instant(logical_time)
+        if logical_time is not None
+        else _instant(materials.get("logical_time"))
+    )
+    now_local_date = (
+        now_dt.astimezone(_DEFAULT_LOCAL_TZ).date() if now_dt is not None else None
     )
 
     aliases_map = boundaries.get("source_ref_aliases") if isinstance(boundaries, Mapping) else None
@@ -1181,12 +1190,30 @@ def _build_core_life_atlas(
     reply_after_by_ref: dict[str, str] = {}
     reply_after_by_text: dict[str, str] = {}
     cp_hours: list[int] = []
+    cp_msg_lengths: list[int] = []
+    cp_reply_latencies: list[float] = []
+    last_own_dt: datetime | None = None
+    last_cp_dt: datetime | None = None
     for d_idx, d_row in enumerate(dialogue_rows):
-        if d_row.get("speaker") != "counterpart":
-            continue
+        sp_row = d_row.get("speaker")
         dt_row = _instant(d_row.get("occurred_at"))
+        txt_row = str(d_row.get("text") or "").replace("\n", " ").strip()
+        if sp_row == "companion":
+            if dt_row is not None and txt_row and not txt_row.startswith("[CQ:"):
+                last_own_dt = dt_row
+            continue
+        if sp_row != "counterpart":
+            continue
         if dt_row is not None:
             cp_hours.append(dt_row.astimezone(_DEFAULT_LOCAL_TZ).hour)
+            last_cp_dt = dt_row
+            if last_own_dt is not None:
+                lat_sec = (dt_row - last_own_dt).total_seconds()
+                if 0 <= lat_sec <= 48 * 3600:
+                    cp_reply_latencies.append(lat_sec)
+                last_own_dt = None
+        if txt_row and not txt_row.startswith("[CQ:"):
+            cp_msg_lengths.append(len(re.sub(r"\s+", "", txt_row)))
         next_own = next(
             (
                 str(later.get("text") or "").replace("\n", " ").strip()
@@ -1397,8 +1424,26 @@ def _build_core_life_atlas(
                     or sc.get("recall_injected") is True
                 )
                 sc_days = sc.get("day_diff") if isinstance(sc.get("day_diff"), int) else 999
+                spoken_date = None
+                if isinstance(sc.get("day_diff"), int) and now_local_date is not None:
+                    spoken_date = now_local_date - timedelta(days=int(sc["day_diff"]))
+                else:
+                    sc_dt = _instant(
+                        sc.get("occurred_at")
+                        or raw_fact.get("occurred_at")
+                        or raw_fact.get("updated_at")
+                    )
+                    if sc_dt is not None:
+                        spoken_date = sc_dt.astimezone(_DEFAULT_LOCAL_TZ).date()
+                due_rank, due_tag = _resolve_prospective_date_anchor(
+                    claim_body, spoken_date, now_local_date
+                )
+                if due_tag:
+                    claim_line = f"{due_tag}{claim_line}"
                 claim_tier = (
-                    0
+                    -1
+                    if due_rank is not None
+                    else 0
                     if is_active_turn_recall and ("天前" in when_tag or "昨天" in when_tag)
                     else 1
                     if is_active_turn_recall
@@ -1471,7 +1516,7 @@ def _build_core_life_atlas(
                 }
             )
         cp_rows = [r for r in dialogue_rows if isinstance(r, Mapping) and r.get("speaker") == "counterpart"]
-        for c_idx, d_row in enumerate(cp_rows[-3:]):
+        for c_idx, d_row in enumerate(cp_rows[-5:]):
             c_txt = str(d_row.get("text") or "").replace("\n", " ").strip()
             if not c_txt:
                 continue
@@ -1480,12 +1525,45 @@ def _build_core_life_atlas(
                 reply_after_by_ref.get(c_ref, "")
                 or reply_after_by_text.get(re.sub(r"\s+", "", c_txt)[:24], "")
             )
+            dt_d = _instant(d_row.get("occurred_at"))
+            spoken_d = dt_d.astimezone(_DEFAULT_LOCAL_TZ).date() if dt_d is not None else None
+            due_rank, due_tag = _resolve_prospective_date_anchor(c_txt, spoken_d, now_local_date)
+            d_days = (now_local_date - spoken_d).days if (now_local_date is not None and spoken_d is not None) else 0
             c_line = (
-                f"[近期对话] 他：{c_txt[:95]} ➔ 我当时回：「{my_rep[:36]}」"
+                f"{due_tag}[近期对话] 他：{c_txt[:95]} ➔ 我当时回：「{my_rep[:36]}」"
                 if my_rep and my_rep[:16] not in c_txt
-                else f"[近期对话] 他：{c_txt[:130]}"
+                else f"{due_tag}[近期对话] 他：{c_txt[:130]}"
             )
-            counterpart_prior_claims_ranked.append((1, 0, len(counterpart_prior_claims_ranked), c_line))
+            counterpart_prior_claims_ranked.append(
+                (-1 if due_rank is not None else 1, d_days, len(counterpart_prior_claims_ranked), c_line)
+            )
+        for fact in _material_entries(materials, "relevant_facts"):
+            if not isinstance(fact, Mapping) or fact.get("privacy_class") == "withhold":
+                continue
+            subj = str(fact.get("subject_ref") or "").strip()
+            subj_refs = fact.get("subject_refs") if isinstance(fact.get("subject_refs"), list) else []
+            is_cp_fact = subj.startswith(("user:", "counterpart")) or any(
+                isinstance(r, str) and r.startswith(("user:", "counterpart")) for r in subj_refs
+            )
+            if not is_cp_fact:
+                continue
+            val = fact.get("value")
+            fact_txt = str(
+                fact.get("source_excerpt")
+                or (val.get("text") if isinstance(val, Mapping) else "")
+                or fact.get("text")
+                or ""
+            ).replace("\n", " ").strip()
+            if not fact_txt:
+                continue
+            fact_dt = _instant(fact.get("occurred_at") or fact.get("updated_at"))
+            spoken_f = fact_dt.astimezone(_DEFAULT_LOCAL_TZ).date() if fact_dt is not None else None
+            due_rank, due_tag = _resolve_prospective_date_anchor(fact_txt, spoken_f, now_local_date)
+            f_days = (now_local_date - spoken_f).days if (now_local_date is not None and spoken_f is not None) else 999
+            age_tag = due_tag or (f"[{f_days}天前]" if spoken_f is not None and now_local_date is not None else "[他提过]")
+            counterpart_prior_claims_ranked.append(
+                (-1 if due_rank is not None else 2, f_days, len(counterpart_prior_claims_ranked), f"{age_tag} {fact_txt[:120]}")
+            )
     prehistory_unshared: list[str] = []
     prehistory_shared: list[str] = []
     used_pre_idx: set[int] = set()
@@ -1632,12 +1710,19 @@ def _build_core_life_atlas(
             shared_milestones.insert(0, f"[关系底色] {rel_line}{coord_tag}".strip())
     since_mat = materials.get("since_he_last_spoke")
     gap_prefix = ""
+    gap_seconds: int | None = None
     if isinstance(since_mat, Mapping):
+        if isinstance(since_mat.get("seconds"), int) and not isinstance(since_mat.get("seconds"), bool):
+            gap_seconds = int(since_mat["seconds"])
         sec_val = since_mat.get("silence_before_return_human") or since_mat.get("prior_silence_human")
-        if not sec_val and isinstance(since_mat.get("seconds"), int) and since_mat["seconds"] >= 60:
-            sec_val = _format_duration_human(int(since_mat["seconds"]))
+        if not sec_val and gap_seconds is not None and gap_seconds >= 60:
+            sec_val = _format_duration_human(gap_seconds)
         if isinstance(sec_val, str) and sec_val:
             gap_prefix = f"距他上次开口已过{sec_val}，"
+    elif now_dt is not None and last_cp_dt is not None:
+        gap_seconds = max(0, int((now_dt - last_cp_dt).total_seconds()))
+        if gap_seconds >= 60:
+            gap_prefix = f"距他上次开口已过{_format_duration_human(gap_seconds)}，"
     hours_clause = ""
     if cp_hours:
         unique_hours = sorted(set(cp_hours))
@@ -1645,15 +1730,52 @@ def _build_core_life_atlas(
             hours_clause = f"；此前观察到他在{unique_hours[0]}点左右来过消息"
         else:
             hours_clause = f"；此前他常见活跃时段在{unique_hours[0]}点～{unique_hours[-1]}点"
+    is_unanswered_cold = trailing_own_count >= 2
+    is_sudden_silence_cold = (
+        gap_seconds is not None
+        and gap_seconds >= 24 * 3600
+        and len(cp_msg_lengths) >= 2
+        and trailing_cp_count == 0
+    )
+    is_perfunctory_cold = (
+        len(cp_msg_lengths) >= 4
+        and (sum(cp_msg_lengths[:-2]) / len(cp_msg_lengths[:-2])) >= 14
+        and all(length <= 4 for length in cp_msg_lengths[-2:])
+    )
+    recent_3_cp = cp_msg_lengths[-3:]
+    recent_median_lat = (
+        sorted(cp_reply_latencies[-3:])[len(cp_reply_latencies[-3:]) // 2]
+        if cp_reply_latencies
+        else None
+    )
+    is_attentive_warm = (
+        not is_unanswered_cold
+        and not is_sudden_silence_cold
+        and not is_perfunctory_cold
+        and len(cp_msg_lengths) >= 2
+        and (gap_seconds is None or gap_seconds < 4 * 3600)
+        and (
+            trailing_cp_count >= 2
+            or (sum(recent_3_cp) / len(recent_3_cp)) >= 18
+            or (recent_median_lat is not None and recent_median_lat <= 300)
+        )
+    )
+    temp_note = ""
+    if is_perfunctory_cold:
+        temp_note = "；相比此前有来有回，他最近几句回应明显变简短冷淡"
+    elif is_sudden_silence_cold and not is_unanswered_cold:
+        temp_note = "；相比之前还能接上话头，他最近忽然沉寂冷了下来"
+    elif is_attentive_warm:
+        temp_note = "；近期他互动明显上心热络（回应及时、话头充实）"
     rhythm_line = ""
-    if trailing_own_count >= 2:
+    if is_unanswered_cold:
         rhythm_line = (
             f"[近期互动脉络] {gap_prefix}我这边已连续发了{trailing_own_count}条尚未见他回复"
-            f"{hours_clause}（纯客观事实，当下是冷着不理、忙自己的还是开口全凭本心）"
+            f"{temp_note}{hours_clause}（纯客观事实，当下是冷着不理、忙自己的还是开口全凭本心）"
         )
-    elif gap_prefix or hours_clause:
+    elif temp_note or gap_prefix or hours_clause:
         core_rhythm = f"{gap_prefix.rstrip('，')}".strip() or "近期双方有来有回"
-        rhythm_line = f"[近期互动脉络] {core_rhythm}{hours_clause}"
+        rhythm_line = f"[近期互动脉络] {core_rhythm}{temp_note}{hours_clause}"
     if rhythm_line:
         insert_pos = 1 if shared_milestones and shared_milestones[0].startswith("[关系底色]") else 0
         shared_milestones.insert(insert_pos, rhythm_line)

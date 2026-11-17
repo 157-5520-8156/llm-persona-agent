@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from datetime import date, datetime, timedelta
+import hashlib
 import re
 from zoneinfo import ZoneInfo
 
@@ -9,6 +10,8 @@ from ..affect_relationship.walking_in import _is_corrupted_sampling_text
 from ..bus import _instant, _material_entries
 from ..fate_world.walking_in import _to_first_person_self_reference
 from .disclosure_ledger import (
+    _clip_narrative_clause,
+    _extract_companion_chat_texts,
     _extract_concrete_story_anchors,
     _has_disclosure_ledger,
     _is_unshared_in_companion_dialogue,
@@ -248,6 +251,124 @@ _BASELINE_COUNTERPART_FACT_PREDICATES: frozenset[str] = frozenset(
         "relationship.person",
     }
 )
+_CN_WEEKDAY_MAP: dict[str, int] = {
+    "一": 0,
+    "二": 1,
+    "三": 2,
+    "四": 3,
+    "五": 4,
+    "六": 5,
+    "日": 6,
+    "天": 6,
+    "末": 5,
+}
+_CN_SMALL_INT_MAP: dict[str, int] = {
+    "一": 1,
+    "两": 2,
+    "二": 2,
+    "三": 3,
+    "四": 4,
+    "五": 5,
+    "六": 6,
+    "七": 7,
+    "八": 8,
+    "九": 9,
+    "十": 10,
+}
+
+
+def _parse_cn_or_ascii_int(token: str) -> int | None:
+    if token.isdigit():
+        return int(token)
+    if token in _CN_SMALL_INT_MAP:
+        return _CN_SMALL_INT_MAP[token]
+    if token.startswith("十") and len(token) == 2 and token[1] in _CN_SMALL_INT_MAP:
+        return 10 + _CN_SMALL_INT_MAP[token[1]]
+    if token.endswith("十") and len(token) == 2 and token[0] in _CN_SMALL_INT_MAP:
+        return _CN_SMALL_INT_MAP[token[0]] * 10
+    if len(token) == 3 and token[1] == "十" and token[0] in _CN_SMALL_INT_MAP and token[2] in _CN_SMALL_INT_MAP:
+        return _CN_SMALL_INT_MAP[token[0]] * 10 + _CN_SMALL_INT_MAP[token[2]]
+    return None
+
+
+def _resolve_prospective_date_anchor(
+    text: str, spoken_date: date | None, now_date: date | None
+) -> tuple[int | None, str]:
+    """Match prospective time expressions spoken on `spoken_date` against `now_date`."""
+    if not text or spoken_date is None or now_date is None or spoken_date > now_date:
+        return (None, "")
+    days_ago = (now_date - spoken_date).days
+    candidates: list[date] = []
+    for kw, offset in (
+        ("大后天", 3),
+        ("后天", 2),
+        ("明天", 1),
+        ("明早", 1),
+        ("明晚", 1),
+        ("明日", 1),
+        ("一周后", 7),
+        ("下周今天", 7),
+    ):
+        if kw in text:
+            candidates.append(spoken_date + timedelta(days=offset))
+    for m_days in re.finditer(r"(\d+|[一二三四五六七八九十两]{1,3})天后", text):
+        n_days = _parse_cn_or_ascii_int(m_days.group(1))
+        if n_days is not None and 1 <= n_days <= 30:
+            candidates.append(spoken_date + timedelta(days=n_days))
+    spoken_monday = spoken_date - timedelta(days=spoken_date.weekday())
+    for m_wd in re.finditer(r"(下下周|下周|下礼拜|下星期|这周|本周|周|礼拜|星期)([一二三四五六日天末])", text):
+        prefix, wd_ch = m_wd.group(1), m_wd.group(2)
+        wd = _CN_WEEKDAY_MAP.get(wd_ch)
+        if wd is None:
+            continue
+        if prefix == "下下周":
+            candidates.append(spoken_monday + timedelta(days=14 + wd))
+        elif prefix in {"下周", "下礼拜", "下星期"}:
+            candidates.append(spoken_monday + timedelta(days=7 + wd))
+        elif prefix in {"这周", "本周"}:
+            candidates.append(spoken_monday + timedelta(days=wd))
+        else:
+            cand = spoken_monday + timedelta(days=wd)
+            if cand < spoken_date:
+                cand += timedelta(days=7)
+            candidates.append(cand)
+    for m_md in re.finditer(r"(?<![第几0-9])(?:(\d{1,2})月)?(\d{1,2})[号日](?![楼门线桌码口室厅])", text):
+        m_str, d_str = m_md.group(1), m_md.group(2)
+        day_num = int(d_str)
+        if not 1 <= day_num <= 31:
+            continue
+        try:
+            if m_str:
+                mon = int(m_str)
+                if 1 <= mon <= 12:
+                    cand = date(spoken_date.year, mon, day_num)
+                    if cand < spoken_date and (spoken_date - cand).days > 180:
+                        cand = date(spoken_date.year + 1, mon, day_num)
+                    candidates.append(cand)
+            else:
+                try:
+                    cand = date(spoken_date.year, spoken_date.month, day_num)
+                except ValueError:
+                    cand = spoken_date
+                if cand < spoken_date:
+                    next_m = spoken_date.month + 1
+                    next_y = spoken_date.year + (1 if next_m > 12 else 0)
+                    next_m = 1 if next_m > 12 else next_m
+                    cand = date(next_y, next_m, day_num)
+                candidates.append(cand)
+        except ValueError:
+            continue
+    yesterday = now_date - timedelta(days=1)
+    tomorrow = now_date + timedelta(days=1)
+    if any(c == now_date for c in candidates) and spoken_date < now_date:
+        return (0, f"[今日到点｜他{days_ago}天前曾提过今天]")
+    if any(c == yesterday for c in candidates) and spoken_date < yesterday:
+        return (1, f"[昨日刚过｜他{days_ago}天前曾提过昨天]")
+    if any(c == tomorrow for c in candidates) and spoken_date <= now_date:
+        return (2, f"[明日将至｜他{days_ago}天前曾提过明天]")
+    return (None, "")
+
+
 def _walking_in_counterpart_recent_life(
     *,
     relevant_facts: object = None,
@@ -266,8 +387,77 @@ def _walking_in_counterpart_recent_life(
             if isinstance(item, Mapping) and (
                 item.get("source_slice") == "relevant_facts"
                 or item.get("authority") == "fact"
+                or item.get("counterpart_utterance") is True
+                or str(item.get("subject_ref") or "").startswith(("user:", "counterpart"))
             ):
                 candidates.append(item)
+    if isinstance(materials, Mapping):
+        rem = materials.get("remembered_material")
+        if isinstance(rem, list):
+            for item in rem:
+                if not isinstance(item, Mapping):
+                    continue
+                subj_r = str(item.get("subject_ref") or "")
+                txt_r = str(item.get("source_excerpt") or item.get("text") or "")
+                if (
+                    item.get("source_slice") == "relevant_facts"
+                    or subj_r.startswith(("user:", "counterpart"))
+                    or txt_r.startswith("他：")
+                ):
+                    candidates.append(item)
+                elif isinstance(item.get("source_excerpts"), list):
+                    for ex in item["source_excerpts"]:
+                        if not isinstance(ex, Mapping):
+                            continue
+                        ex_subj = str(ex.get("subject_ref") or "")
+                        ex_spk = str(ex.get("speaker_ref") or "")
+                        ex_txt = str(ex.get("text") or "").strip()
+                        if (
+                            ex_subj.startswith(("user:", "counterpart"))
+                            or ex_spk.startswith(("user:", "counterpart"))
+                            or ex_txt.startswith("他：")
+                        ) and ex_txt:
+                            candidates.append(
+                                {
+                                    "subject_ref": ex_subj or ex_spk or "counterpart",
+                                    "predicate_code": str(item.get("cue_kind") or "memory.recalled"),
+                                    "occurred_at": item.get("updated_at") or item.get("reviewed_at"),
+                                    "text": ex_txt,
+                                    "privacy_ceiling": item.get("privacy_ceiling"),
+                                }
+                            )
+    visible_cp_tail: list[str] = []
+    past_dialogue_candidates: list[Mapping[str, object]] = []
+    if isinstance(materials, Mapping):
+        rd = materials.get("recent_dialogue")
+        rd_rows = (
+            rd
+            if isinstance(rd, list)
+            else (
+                [*(rd.get("stable_turns") or ()), *([rd["volatile_last_turn"]] if isinstance(rd.get("volatile_last_turn"), Mapping) else [])]
+                if isinstance(rd, Mapping)
+                else []
+            )
+        )
+        for row in rd_rows[-14:]:
+            if isinstance(row, Mapping) and str(row.get("speaker") or "") == "counterpart":
+                t = str(row.get("text") or "").strip().replace("\n", " ")
+                if t:
+                    visible_cp_tail.append(t)
+        for row in rd_rows:
+            if isinstance(row, Mapping) and str(row.get("speaker") or "") == "counterpart":
+                t = str(row.get("text") or "").strip().replace("\n", " ")
+                if len(t) >= 4 and not t.startswith("[CQ:"):
+                    past_dialogue_candidates.append(
+                        {
+                            "subject_ref": "counterpart",
+                            "predicate_code": "dialogue.utterance",
+                            "occurred_at": row.get("occurred_at"),
+                            "text": t,
+                            "_from_dialogue": True,
+                        }
+                    )
+    candidates.extend(past_dialogue_candidates)
     portrait_notes: list[str] = []
     prospective_notes: list[str] = []
     if isinstance(materials, Mapping):
@@ -289,32 +479,20 @@ def _walking_in_counterpart_recent_life(
                 continue
             if facet == "counterpart_portrait" or facet.startswith("counterpart"):
                 if len(portrait_notes) < 2:
-                    portrait_notes.append(mu_sum[:78] + ("…" if len(mu_sum) > 78 else ""))
+                    portrait_notes.append(_clip_narrative_clause(mu_sum, 78))
             elif facet == "prospective_concern" or facet.startswith("prospective"):
                 if len(prospective_notes) < 2:
-                    prospective_notes.append(mu_sum[:78] + ("…" if len(mu_sum) > 78 else ""))
+                    prospective_notes.append(_clip_narrative_clause(mu_sum, 78))
     if not candidates and not portrait_notes and not prospective_notes:
         return None
-    visible_cp_tail: list[str] = []
-    if isinstance(materials, Mapping):
-        rd = materials.get("recent_dialogue")
-        rd_rows = (
-            rd
-            if isinstance(rd, list)
-            else (
-                [*(rd.get("stable_turns") or ()), *([rd["volatile_last_turn"]] if isinstance(rd.get("volatile_last_turn"), Mapping) else [])]
-                if isinstance(rd, Mapping)
-                else []
-            )
-        )
-        for row in rd_rows[-14:]:
-            if isinstance(row, Mapping) and str(row.get("speaker") or "") == "counterpart":
-                t = str(row.get("text") or "").strip().replace("\n", " ")
-                if t:
-                    visible_cp_tail.append(t)
+    companion_texts = (
+        _extract_companion_chat_texts(materials) if isinstance(materials, Mapping) else ()
+    )
     zone = ZoneInfo("Asia/Shanghai")
     now_local_date = logical_time.astimezone(zone).date() if logical_time is not None else None
+    due_snippets: list[tuple[int, int, str]] = []
     primary_snippets: list[str] = []
+    followed_snippets: list[str] = []
     baseline_snippets: list[str] = []
     tail_dup_snippets: list[str] = []
     seen_texts: set[str] = set()
@@ -332,32 +510,6 @@ def _walking_in_counterpart_recent_life(
                 for r in subj_refs
             ):
                 continue
-        pred = str(item.get("predicate_code") or "").strip()
-        is_dynamic = not pred or pred in _DYNAMIC_COUNTERPART_FACT_PREDICATES
-        is_baseline = bool(pred and pred in _BASELINE_COUNTERPART_FACT_PREDICATES)
-        if not is_dynamic and not is_baseline:
-            continue
-        raw_ts = (
-            item.get("occurred_at")
-            or item.get("occurred_to")
-            or item.get("occurred_from")
-            or item.get("updated_at")
-        )
-        occ_dt = _instant(raw_ts)
-        age_prefix = ""
-        if is_dynamic:
-            if occ_dt is not None and now_local_date is not None:
-                day_diff = (now_local_date - occ_dt.astimezone(zone).date()).days
-                if day_diff > 10:
-                    continue
-                if day_diff <= 0:
-                    age_prefix = "[今天]"
-                elif day_diff == 1:
-                    age_prefix = "[昨天]"
-                else:
-                    age_prefix = f"[{day_diff}天前]"
-            elif not pred:
-                continue
         val = item.get("value")
         raw_text = str(
             item.get("source_excerpt")
@@ -369,6 +521,7 @@ def _walking_in_counterpart_recent_life(
             continue
         clean = (
             re.sub(r"^(?:\[[^\]]+\]\s*)+", "", raw_text)
+            .removeprefix("他：")
             .strip()
             .rstrip("。；; ")
             .replace("\n", " ")
@@ -377,19 +530,76 @@ def _walking_in_counterpart_recent_life(
         )
         if not clean or clean in seen_texts:
             continue
+        pred = str(item.get("predicate_code") or "").strip()
+        is_baseline = bool(
+            pred
+            and (
+                pred in _BASELINE_COUNTERPART_FACT_PREDICATES
+                or pred.startswith(("preference.", "routine.", "identity."))
+            )
+        )
+        is_dynamic = not is_baseline
+        raw_ts = (
+            item.get("occurred_at")
+            or item.get("occurred_to")
+            or item.get("occurred_from")
+            or item.get("updated_at")
+        )
+        occ_dt = _instant(raw_ts)
+        spoken_local_date = occ_dt.astimezone(zone).date() if occ_dt is not None else None
+        due_rank, due_tag = _resolve_prospective_date_anchor(
+            clean, spoken_local_date, now_local_date
+        )
+        day_diff = (
+            (now_local_date - spoken_local_date).days
+            if spoken_local_date is not None and now_local_date is not None
+            else 999
+        )
+        if item.get("_from_dialogue") and day_diff < 1 and due_rank is None:
+            continue
+        age_prefix = ""
+        if is_dynamic:
+            max_days = 35 if due_rank is not None else 21
+            if spoken_local_date is not None and now_local_date is not None:
+                if day_diff > max_days:
+                    continue
+                if due_tag:
+                    age_prefix = due_tag
+                elif day_diff <= 0:
+                    age_prefix = "[今天]"
+                elif day_diff == 1:
+                    age_prefix = "[昨天]"
+                else:
+                    age_prefix = f"[{day_diff}天前]"
+            elif not pred:
+                continue
         seen_texts.add(clean)
         is_tail_dup = any(clean[:12] in tail_txt for tail_txt in visible_cp_tail)
-        if len(clean) > 46:
-            clean = clean[:45].rstrip("，、 ") + "…"
-        formatted = f"{age_prefix}{clean}" if age_prefix else clean
-        if is_baseline:
-            if not is_tail_dup and len(baseline_snippets) < 2:
+        already_followed = bool(
+            companion_texts and not _is_unshared_in_companion_dialogue(clean, companion_texts)
+        )
+        clipped = _clip_narrative_clause(clean, 56)
+        formatted = f"{age_prefix}{clipped}" if age_prefix else clipped
+        if due_rank is not None:
+            due_snippets.append((due_rank if not already_followed else due_rank + 10, day_diff, formatted))
+        elif is_baseline:
+            if not is_tail_dup and len(baseline_snippets) < 3:
                 baseline_snippets.append(formatted)
+        elif already_followed:
+            followed_snippets.append(formatted)
         elif is_tail_dup:
             tail_dup_snippets.append(formatted)
         else:
             primary_snippets.append(formatted)
-    snippets = (prospective_notes[:1] + primary_snippets)[:2]
+    due_sorted = [s for _, _, s in sorted(due_snippets, key=lambda x: (x[0], x[1]))]
+    if len(primary_snippets) > 2:
+        rot_seed = hashlib.sha256(
+            f"{str(logical_time)[:13]}:{len(visible_cp_tail)}".encode("utf-8")
+        ).digest()
+        offset = int.from_bytes(rot_seed[:2], "big") % len(primary_snippets)
+        primary_snippets = primary_snippets[offset:] + primary_snippets[:offset]
+    merged_dynamic = due_sorted + primary_snippets + prospective_notes + followed_snippets
+    snippets = merged_dynamic[:2]
     clauses: list[str] = []
     if snippets:
         clauses.append(
