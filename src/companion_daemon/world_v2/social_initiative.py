@@ -529,6 +529,19 @@ def social_initiative_consideration_id(
         ).encode()
     ).hexdigest()
 _POST_SILENT_CONSIDERATION_PREFIX = "consideration:social-initiative:post-silent:"
+_NON_CHAINABLE_POST_SILENT_PREFIXES = (
+    "proactive-consideration:consideration:social-initiative:revisit:",
+    "proactive-consideration:consideration:social-initiative:expectation-expiry:",
+    "proactive-consideration:consideration:social-initiative:due-thread:",
+    "proactive-consideration:consideration:social-initiative:due-commitment:",
+    "proactive-consideration:consideration:social-initiative:later-refresh:",
+    "proactive-consideration:" + _POST_SILENT_CONSIDERATION_PREFIX,
+    "proactive-consideration:" + _LONG_SILENCE_CONSIDERATION_PREFIX,
+    "proactive-consideration:" + _SITUATION_INDEPENDENT_CONSIDERATION_PREFIX,
+    "proactive-consideration:" + _PRIVATE_IMPRESSION_CONSIDERATION_PREFIX,
+    "proactive-consideration:" + _COUNTERPART_INTERACTION_CONSIDERATION_PREFIX,
+    "proactive-consideration:" + _COUNTERPART_CARE_CONSIDERATION_PREFIX,
+)
 def _local_day_key(instant: datetime, *, timezone_name: str) -> str:
     return instant.astimezone(ZoneInfo(timezone_name)).date().isoformat()
 def _committed_ref_by_id(projection, event_id: str | None):
@@ -1280,16 +1293,11 @@ class SocialInitiativeCompiler:
                 or not process.trigger_ref.startswith(
                     "proactive-consideration:consideration:social-initiative:"
                 )
-                or process.trigger_ref.startswith(
-                    (
-                        "proactive-consideration:consideration:social-initiative:revisit:",
-                        "proactive-consideration:consideration:social-initiative:expectation-expiry:",
-                        "proactive-consideration:consideration:social-initiative:due-thread:",
-                        "proactive-consideration:consideration:social-initiative:due-commitment:",
-                        "proactive-consideration:consideration:social-initiative:later-refresh:",
-                    )
-                )
+                or process.trigger_ref.startswith(_NON_CHAINABLE_POST_SILENT_PREFIXES)
             ):
+                continue
+            source_ref = _committed_ref_by_id(projection, process.source_evidence_ref)
+            if source_ref is None or source_ref.event_type != "ClockAdvanced":
                 continue
             prior_trigger_id = getattr(process, "trigger_id", None)
             if not isinstance(prior_trigger_id, str) or not prior_trigger_id:
@@ -1345,16 +1353,11 @@ class SocialInitiativeCompiler:
                 or not process.trigger_ref.startswith(
                     "proactive-consideration:consideration:social-initiative:"
                 )
-                or process.trigger_ref.startswith(
-                    (
-                        "proactive-consideration:consideration:social-initiative:revisit:",
-                        "proactive-consideration:consideration:social-initiative:expectation-expiry:",
-                        "proactive-consideration:consideration:social-initiative:due-thread:",
-                        "proactive-consideration:consideration:social-initiative:due-commitment:",
-                        "proactive-consideration:consideration:social-initiative:later-refresh:",
-                    )
-                )
+                or process.trigger_ref.startswith(_NON_CHAINABLE_POST_SILENT_PREFIXES)
             ):
+                continue
+            source_ref = _committed_ref_by_id(projection, process.source_evidence_ref)
+            if source_ref is None or source_ref.event_type != "ClockAdvanced":
                 continue
             prior_trigger_id = getattr(process, "trigger_id", None)
             if not isinstance(prior_trigger_id, str) or not prior_trigger_id:
@@ -1365,9 +1368,6 @@ class SocialInitiativeCompiler:
             if latest_message_revision > completion_ref.world_revision:
                 return None
             profile = self._context.compile(projection=projection, logical_time=logical_time)
-            source_ref = _committed_ref_by_id(projection, process.source_evidence_ref)
-            if source_ref is None:
-                continue
             attempt_id = post_silent_attempt_id(
                 completion_event_ref=completion_ref.event_id,
                 prior_trigger_id=prior_trigger_id,

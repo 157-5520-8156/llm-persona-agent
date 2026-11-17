@@ -1814,6 +1814,16 @@ _STRINGIFIED_DICT_CHILD_KEYS = frozenset({
     "plan_response",
     "private_turn_state",
     "deltas",
+    "we_are",
+    "calling_it",
+    "said_as",
+    "declared_display",
+    "about_us",
+    "why_us",
+    "us_deltas",
+    "revisit",
+    "response_expectation",
+    "appraisal_draft",
 })
 _STRINGIFIED_LIST_CHILD_KEYS = frozenset({
     "proposals",
@@ -2748,7 +2758,7 @@ class StructuredCharacterRoleFaculty:
                 "对话 beat 不是 current_world；current_world 只能引用此刻正在进行的当前生活/世界来源。"
                 "来源只写 citeable_sources 里的 id（如 s0）或原样抄 ref，不要手写拼接。"
                 "盼头只用完整 response_expectation 对象表达，不需要时写 null。"
-                "timing_choice='silent' 时 beats 必须为 []，且 delay_seconds、expires_after_seconds、response_expectation、revisit 均须写 null。"
+                "timing_choice='silent' 时 beats 必须为 []，且 delay_seconds、expires_after_seconds、response_expectation、revisit、we_are、calling_it、said_as 均须写 null（沉默时不对外声明关系阶段）。"
                 "payload 顶层 waiting_for、wait、pressure_bp、importance_bp 是旧版字段，全部写 null。"
                 "response_expectation 若写，pressure_bp 与 importance_bp 是 0 到 10000 的基点，"
                 "不是百分制：5000 才是一半，30 不是百分之三十。"

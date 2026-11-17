@@ -451,6 +451,7 @@ def _lived_moment(
         companion_texts=companion_texts,
         recent_self_experiences=recent_self_experiences,
         world_planning=world_planning,
+        biographical_context=biographical_context,
     )
     if activity_line:
         parts.append(activity_line)

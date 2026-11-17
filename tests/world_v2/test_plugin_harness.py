@@ -895,6 +895,215 @@ def test_disclosure_ledger_expiry_due_anchor_clause_and_silence_cleanup() -> Non
     assert u_props["evidence_quotes"]["maxItems"] == 4
 
 
+def test_low_cost_daily_living_and_background_dedup_guards(monkeypatch) -> None:
+    import asyncio
+    from datetime import UTC, datetime, timedelta
+    import hashlib
+    import json
+    from types import SimpleNamespace
+    from zoneinfo import ZoneInfo
+
+    from companion_daemon.world_v2.character_interior.run_result import (
+        CausalOpportunityPolicy,
+    )
+    from companion_daemon.world_v2.character_interior.world_stimulus import (
+        CharacterInteriorWorldStimulusRuntime,
+    )
+    from companion_daemon.world_v2.plugins.campus_life.walking_in import (
+        _routine_slot_baseline_clause,
+        _walking_in_activity,
+    )
+    from companion_daemon.world_v2.plugins.fate_world.walking_in import (
+        _walking_in_ambient_scene,
+    )
+    from companion_daemon.world_v2.social_initiative import (
+        SocialInitiativeCompiler,
+        SocialInitiativePolicy,
+    )
+
+    sh = ZoneInfo("Asia/Shanghai")
+
+    # 1. Extended schedule afterglow (2h after class) & routine baseline fallback
+    now_2h_after = datetime(2026, 11, 17, 17, 20, tzinfo=sh)
+    afterglow_line = _walking_in_activity(
+        current_activities=[],
+        recently_ended_activities=[],
+        situation=[],
+        pending_world_occurrences=[],
+        world_planning=[
+            {
+                "world_planning": {
+                    "upcoming": [
+                        {
+                            "status": "scheduled",
+                            "title": "周二大学英语",
+                            "starts_at": "2026-11-17T14:00:00+08:00",
+                            "ends_at": "2026-11-17T15:30:00+08:00",
+                        }
+                    ]
+                }
+            }
+        ],
+        logical_time=now_2h_after,
+    )
+    assert afterglow_line is not None
+    assert "此刻间隙：周二大学英语已结束" in afterglow_line
+    assert "课后日常空档" in afterglow_line
+
+    dorm_bio = [
+        {
+            "season": "autumn",
+            "current_residence_context_tags": ["residence:campus_dorm"],
+            "settled_biographical_coordinates": [
+                {
+                    "coordinate_ref": "coord:dorm",
+                    "category": "residence",
+                    "summary": "住华东师范大学四人间宿舍",
+                    "privacy_class": "personal",
+                }
+            ],
+        }
+    ]
+    baseline_only = _walking_in_activity(
+        current_activities=[],
+        recently_ended_activities=[],
+        situation=[],
+        pending_world_occurrences=[],
+        world_planning=[],
+        biographical_context=dorm_bio,
+        logical_time=now_2h_after,
+    )
+    assert baseline_only is not None
+    assert "此刻所处日常时段：" in baseline_only
+    assert "惯常作息底色" in baseline_only
+    jiaxing_morning = _routine_slot_baseline_clause(
+        datetime(2026, 8, 17, 8, 15, tzinfo=sh),
+        biographical_context={"current_residence_context_tags": ["residence:family_home_jiaxing"]},
+    )
+    assert jiaxing_morning is not None and "家里" in jiaxing_morning
+
+    # 2. Seasonal sky/atmosphere phrase & evening dorm roommate spatial background
+    evening_dt = datetime(2026, 11, 17, 20, 15, tzinfo=sh)
+    ambient_evening = _walking_in_ambient_scene(dorm_bio, logical_time=evening_dt)
+    assert ambient_evening is not None
+    assert "11月中旬·" in ambient_evening
+    assert "晚间室友通常也在宿舍里各忙各的（仅作空间背景）" in ambient_evening
+
+    # 3. _post_silent_consideration refuses post_silent -> post_silent and situation-independent chains
+    class _GuardLedger:
+        blocks_event_loop = False
+        world_id = "world:test"
+
+        def find_trigger_completion(self, trigger_id: str):
+            raise AssertionError(f"should not resolve completion for non-chainable {trigger_id}")
+
+    compiler = SocialInitiativeCompiler(
+        ledger=_GuardLedger(),  # type: ignore[arg-type]
+        actor_ref="agent:companion",
+        policy=SocialInitiativePolicy(),
+    )
+    t0 = datetime(2026, 11, 17, 12, 0, tzinfo=UTC)
+    clock_id = "event:clock:1"
+    settled_id = "event:life-aftermath:settlement:occurrence:1"
+    post_silent_proc = SimpleNamespace(
+        process_kind="proactive_action_deliberation",
+        state="terminal",
+        runtime_outcome_ref="proactive:silent",
+        source_evidence_ref=clock_id,
+        trigger_id="trigger:proactive:prev-post-silent",
+        trigger_ref="proactive-consideration:consideration:social-initiative:post-silent:abc:def",
+    )
+    sit_indep_proc = SimpleNamespace(
+        process_kind="proactive_action_deliberation",
+        state="terminal",
+        runtime_outcome_ref="proactive:silent",
+        source_evidence_ref=settled_id,
+        trigger_id="trigger:proactive:prev-sit-indep",
+        trigger_ref="proactive-consideration:consideration:social-initiative:situation-independent:123",
+    )
+    proj_for_post = SimpleNamespace(
+        logical_time=t0 + timedelta(hours=4),
+        message_observations=(),
+        trigger_processes=(sit_indep_proc, post_silent_proc),
+        committed_world_event_refs=(
+            SimpleNamespace(event_id=clock_id, event_type="ClockAdvanced", world_revision=10, logical_time=t0),
+            SimpleNamespace(event_id=settled_id, event_type="WorldOccurrenceSettled", world_revision=11, logical_time=t0),
+        ),
+        relationship_states=(),
+        affect_episodes=(),
+        plans=(),
+    )
+    assert asyncio.run(compiler._post_silent_consideration(proj_for_post, t0 + timedelta(hours=4))) is None
+    assert not asyncio.run(compiler._post_silent_chain_active(proj_for_post))
+
+    # 4. _opportunity_is_expired expires silence_appraisal once user replies after receipt
+    monkeypatch.setenv("WORLD_V2_PRIVATE_IMPRESSION_MIN_INTERVAL_SECONDS", "60")
+    sent_at = datetime(2026, 11, 17, 10, 0, tzinfo=UTC)
+    opened_at = sent_at + timedelta(hours=1)
+    world_id = "world:silence-expire-test"
+    trigger_id = "silence-stage:act-1:1h"
+    digest_hex = hashlib.sha256(
+        json.dumps(
+            {"world_id": world_id, "trigger_id": trigger_id},
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+    opened_event_id = f"event:silence-appraisal:opened:{digest_hex}"
+    receipt_ev = SimpleNamespace(
+        event_id="event:receipt:100",
+        event_type="ExecutionReceiptRecorded",
+        correlation_id="corr:100",
+        logical_time=sent_at,
+        world_revision=100,
+    )
+    opened_ev = SimpleNamespace(
+        event_id=opened_event_id,
+        event_type="TriggerProcessOpened",
+        correlation_id="corr:101",
+        logical_time=opened_at,
+        world_revision=101,
+    )
+    obs_after = SimpleNamespace(
+        event_id="event:obs:105",
+        event_type="ObservationRecorded",
+        correlation_id="corr:105",
+        logical_time=opened_at + timedelta(minutes=5),
+        world_revision=105,
+    )
+    silence_proc = SimpleNamespace(process_kind="silence_appraisal", trigger_id=trigger_id)
+    rt = object.__new__(CharacterInteriorWorldStimulusRuntime)
+    rt._world_id = world_id
+    rt._opportunity_runtime = SimpleNamespace(is_expired=lambda *args, **kwargs: False)
+    pol = CausalOpportunityPolicy(merge_window_seconds=60, expiry_seconds=86_400)
+    proj_before_reply = SimpleNamespace(
+        world_id=world_id,
+        committed_world_event_refs=(receipt_ev, opened_ev),
+        message_observations=(SimpleNamespace(world_revision=90),),
+    )
+    assert not rt._opportunity_is_expired(
+        source_events=(receipt_ev,),
+        at=opened_at + timedelta(minutes=10),
+        policy=pol,
+        processes=(silence_proc,),
+        projection=proj_before_reply,
+    )
+    proj_after_reply = SimpleNamespace(
+        world_id=world_id,
+        committed_world_event_refs=(receipt_ev, opened_ev, obs_after),
+        message_observations=(SimpleNamespace(world_revision=105),),
+    )
+    assert rt._opportunity_is_expired(
+        source_events=(receipt_ev,),
+        at=opened_at + timedelta(minutes=10),
+        policy=pol,
+        processes=(silence_proc,),
+        projection=proj_after_reply,
+    )
+
+
+
 
 
 

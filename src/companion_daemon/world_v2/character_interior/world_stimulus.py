@@ -2280,8 +2280,35 @@ class CharacterInteriorWorldStimulusRuntime:
                 if processes and projection is not None and all(
                     p.process_kind == "silence_appraisal" for p in processes
                 ):
-                    world_id = str(getattr(projection, "world_id", "") or self._world_id)
                     committed_refs = getattr(projection, "committed_world_event_refs", ()) or ()
+                    latest_obs_list = getattr(projection, "message_observations", ()) or ()
+                    if latest_obs_list:
+                        latest_obs_rev = getattr(latest_obs_list[-1], "world_revision", None)
+                        rev_by_id = {
+                            getattr(e, "event_id", None): getattr(e, "world_revision", None)
+                            for e in committed_refs
+                        }
+                        if isinstance(latest_obs_rev, int) and any(
+                            isinstance(rev_by_id.get(event.event_id), int)
+                            and latest_obs_rev > rev_by_id[event.event_id]
+                            for event in source_events
+                        ):
+                            return True
+                        latest_obs_time = next(
+                            (
+                                getattr(e, "logical_time", None)
+                                for e in reversed(committed_refs)
+                                if getattr(e, "event_type", None) == "ObservationRecorded"
+                                and getattr(e, "world_revision", None) == latest_obs_rev
+                            ),
+                            None,
+                        )
+                        if isinstance(latest_obs_time, datetime) and any(
+                            event.logical_time is not None and latest_obs_time > event.logical_time
+                            for event in source_events
+                        ):
+                            return True
+                    world_id = str(getattr(projection, "world_id", "") or self._world_id)
                     ref_by_id = {
                         getattr(e, "event_id", None): getattr(e, "logical_time", None)
                         for e in committed_refs

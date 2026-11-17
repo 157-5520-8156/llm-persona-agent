@@ -283,6 +283,104 @@ def _calendar_day_phrase(
     if notes:
         return f"{base}（{'、'.join(notes[:3])}）"
     return base
+_ATMOSPHERE_BANDS: dict[str, dict[str, tuple[str, str]]] = {
+    "late_autumn_winter": {
+        "dawn": ("清晨天刚蒙蒙亮、晨风清冷", "清晨窗外还带点清寒、天色刚亮"),
+        "morning": ("上午天光清亮、空气微凉", "上午外头微凉、日光清透"),
+        "afternoon": ("午后日头温和", "下午天色清朗、微有凉意"),
+        "dusk": ("深秋入冬傍晚天黑得早、外头晚风渐凉", "傍晚暮色落得快、路灯渐次亮起"),
+        "evening": ("夜色已深、窗外晚风偏凉、屋里亮着灯", "入夜后外头起风偏凉、屋里暖和些"),
+        "late_night": ("夜深安静、窗外微凉", "深夜窗外万籁俱静、夜气微凉"),
+    },
+    "spring": {
+        "dawn": ("春晨微润、天光刚透开", "清晨风还带点润意、天边亮得早"),
+        "morning": ("春季上午天色清亮、风不算硬", "上午阳光和缓、空气松快"),
+        "afternoon": ("春日下午日头暖洋洋的", "午后微风软软的、天光亮堂"),
+        "dusk": ("春日傍晚天色还亮着、晚风刚好", "黄昏日落慢、傍晚吹着不冷不热的微风"),
+        "evening": ("春夜不算冷、窗外淡淡夜色", "晚上屋里开着灯、外头夜风温和"),
+        "late_night": ("春夜安静、窗外透着点润气", "深夜里安静下来、窗外偶尔有风声"),
+    },
+    "summer": {
+        "dawn": ("夏晨亮得早、这会儿还带点清凉", "清早天光早就透进来、空气还没热起来"),
+        "morning": ("上午天光亮堂、太阳已经升得老高", "上午暑气渐起、外头晃眼亮堂"),
+        "afternoon": ("午后外面日头足、屋里空调/风扇歇不下来", "下午外头闷热耀眼、室内待着更凉快"),
+        "dusk": ("夏夜前傍晚天暗得慢、暑气刚消一点", "傍晚六七点天边还泛着晚霞光、风热乎乎的"),
+        "evening": ("夏夜亮灯后外头还有些余温、风比白天松些", "晚上外头虫声与人声散着、刚降下点热度"),
+        "late_night": ("深夜暑气沉下去、屋里安静下来", "半夜里静悄悄的、空调声或夜风轻飘飘的"),
+    },
+    "early_autumn": {
+        "dawn": ("秋晨天高气爽、晨风偏凉一点", "清早带点秋凉、天色清亮"),
+        "morning": ("秋日清晨过后天色通透、晒着刚好", "上午天高云淡、风吹着爽利"),
+        "afternoon": ("秋午后日头暖融融、一点不闷", "下午阳光斜照、空气干爽明亮"),
+        "dusk": ("秋日傍晚天色落得快、晚风吹起略凉", "黄昏暮色起得早、天边清冷淡雅"),
+        "evening": ("秋夜渐凉、路灯和屋里灯光照得暖融", "入夜外头秋风清冷、屋里亮着暖灯"),
+        "late_night": ("秋深夜静、窗外微寒", "深夜万籁俱寂、夜风微凉"),
+    },
+}
+
+
+def _seasonal_sky_and_atmosphere_phrase(
+    logical_time: datetime | None,
+    biographical_context: Mapping[str, object],
+) -> str | None:
+    """Return an objective sky-light and temperature atmosphere phrase for the local season and hour."""
+    if logical_time is None:
+        return None
+    del biographical_context
+    local_dt = logical_time.astimezone(ZoneInfo("Asia/Shanghai"))
+    month = local_dt.month
+    day = local_dt.day
+    hour = local_dt.hour
+    decade_label = "上旬" if day <= 10 else "中旬" if day <= 20 else "下旬"
+    climate_key = (
+        "late_autumn_winter"
+        if month in (11, 12, 1, 2)
+        else "spring"
+        if month in (3, 4, 5)
+        else "summer"
+        if month in (6, 7, 8)
+        else "early_autumn"
+    )
+    hour_band = (
+        "dawn"
+        if 5 <= hour < 8
+        else "morning"
+        if 8 <= hour < 12
+        else "afternoon"
+        if 12 <= hour < 16
+        else "dusk"
+        if 16 <= hour < 19
+        else "evening"
+        if 19 <= hour < 23
+        else "late_night"
+    )
+    h_idx = (day + hour) % 2
+    phrase = _ATMOSPHERE_BANDS[climate_key][hour_band][h_idx]
+    return f"{month}月{decade_label}·{phrase}"
+
+
+def _co_present_spatial_companion_phrase(
+    logical_time: datetime | None,
+    biographical_context: Mapping[str, object],
+    coord_summaries: list[str],
+) -> str | None:
+    """Return a non-conversational co-presence ambient hint matching dorm/home schedules."""
+    if logical_time is None:
+        return None
+    local_dt = logical_time.astimezone(ZoneInfo("Asia/Shanghai"))
+    hour_float = local_dt.hour + local_dt.minute / 60.0
+    raw_tags = biographical_context.get("current_residence_context_tags")
+    tags = {t.strip() for t in raw_tags if isinstance(t, str) and t.strip()} if isinstance(raw_tags, list) else set()
+    if "residence:family_home_jiaxing" in tags and 9.0 <= hour_float <= 20.0:
+        return "白天爸妈通常在自家书店忙活（仅作空间背景）"
+    if (
+        "residence:campus_dorm" in tags
+        or any("宿舍" in s or "四人间" in s for s in coord_summaries)
+    ) and 18.5 <= hour_float <= 23.5:
+        return "晚间室友通常也在宿舍里各忙各的（仅作空间背景）"
+    return None
+
+
 def _walking_in_ambient_scene(
     biographical_context: object,
     *,
@@ -363,14 +461,27 @@ def _walking_in_ambient_scene(
     calendar_label = _calendar_day_phrase(logical_time, biographical_context)
     if calendar_label:
         scene_pieces.append(calendar_label)
+    atmosphere_label = _seasonal_sky_and_atmosphere_phrase(logical_time, biographical_context)
     time_label = _time_of_day_phrase(logical_time)
-    if season_label and time_label:
+    if atmosphere_label:
+        if season_label and time_label:
+            scene_pieces.append(f"{season_label}{time_label}（{atmosphere_label}）")
+        else:
+            scene_pieces.append(atmosphere_label)
+    elif season_label and time_label:
         scene_pieces.append(f"{season_label}{time_label}")
     elif time_label:
         scene_pieces.append(time_label)
     elif season_label:
         scene_pieces.append(season_label)
     scene_pieces.extend(coord_summaries)
+    co_present = _co_present_spatial_companion_phrase(
+        logical_time,
+        biographical_context,
+        coord_summaries,
+    )
+    if co_present and co_present not in scene_pieces:
+        scene_pieces.append(co_present)
     for arc in arc_summaries:
         if arc not in scene_pieces:
             scene_pieces.append(f"近期脉络：{arc}")

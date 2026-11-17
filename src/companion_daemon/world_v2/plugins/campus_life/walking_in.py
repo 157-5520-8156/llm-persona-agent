@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from datetime import datetime
+import hashlib
 import re
 from zoneinfo import ZoneInfo
 
@@ -19,6 +20,163 @@ from ..memory_atlas.disclosure_ledger import (
     _lookup_disclosed_claim,
 )
 
+_ROUTINE_SLOT_VARIANTS: dict[tuple[bool, bool, str], tuple[str, ...]] = {
+    (False, False, "morning"): (
+        "早晨起床洗漱、买早点或准备出门前的宿舍起居时段",
+        "清晨收拾桌面、看看今日安排或缓一缓准备出门",
+    ),
+    (False, True, "morning"): (
+        "周末早晨不赶早八，多在宿舍慢慢清醒洗漱或窝着看手机",
+        "周末早上懒散起床收拾、在阳台或桌前慢节奏开个头",
+    ),
+    (False, False, "forenoon"): (
+        "上午没赶满课时的自习/图书馆翻书时段，常在宿舍、教学楼或图书馆间走动",
+        "上午日常读书、整理课程材料或在住处顺手理点杂务",
+    ),
+    (False, True, "forenoon"): (
+        "周末上午自由支配时段，多半慢悠悠翻几页书、收拾东西或出门逛逛",
+        "周末上午在宿舍整理摄影底片、看点闲书或出门透透气",
+    ),
+    (False, False, "midday"): (
+        "午饭与午间歇息时段（去食堂吃口热饭，或买回来回寝歇会儿）",
+        "中午吃饭加午休空档，刚填饱肚子或正想找个地方缓神小憩",
+    ),
+    (False, True, "midday"): (
+        "周末午饭与午间慢歇时段（睡足或逛完后吃顿午饭歇着）",
+        "周末中午慢节奏吃饭、回宿舍歇脚或懒懒窝着午休",
+    ),
+    (False, False, "afternoon"): (
+        "下午课余自由时段（在图书馆自习、理课程笔记或社团/琐事穿插）",
+        "下午日常时段，手头零碎安排或个人学习、摄影/文学社杂事之间",
+    ),
+    (False, True, "afternoon"): (
+        "周末下午个人时间（常去图书馆、校园角落散步拍照或回宿舍理材料）",
+        "周末午后闲暇时段，看书写点东西、出门取个快递或和自己待着",
+    ),
+    (False, False, "evening"): (
+        "傍晚饭点与暮色转换时段（走去食堂吃饭、校园步道吹吹晚风或回寝放东西）",
+        "傍晚刚收住白天节奏的饭点前后，准备吃晚饭或刚从楼里出来回宿舍",
+    ),
+    (False, True, "evening"): (
+        "周末傍晚饭点与晚风时段（去食堂或校门口吃顿晚饭、顺便散步回来）",
+        "周末傍晚外头走动回来或正寻思晚饭吃什么",
+    ),
+    (False, False, "night"): (
+        "晚间回寝后的个人起居时段（洗漱、台灯下看书理照片或窝着刷手机听歌）",
+        "晚上宿舍亮灯后的私人时光，理理明天要用的东西、看看剧或发会儿呆",
+    ),
+    (False, True, "night"): (
+        "周末晚间放松时段（在宿舍桌前或床头慢悠悠听歌看视频、看闲书）",
+        "周末晚上闲适自处的时间，不怎么赶截止日期，随手刷刷动态或整理照片",
+    ),
+    (True, False, "morning"): (
+        "家里早晨起床吃早点、下楼前帮衬看看门面的清早起居时段",
+        "嘉兴家里清晨慢慢起床、喝口热汤水收拾一下准备这一天",
+    ),
+    (True, True, "morning"): (
+        "周末在嘉兴家里睡到自然醒前后、慢悠悠洗漱吃早点的早晨",
+        "周末家里不紧不慢的清早，听见楼下街巷动静慢慢醒神",
+    ),
+    (True, False, "forenoon"): (
+        "上午在家里看书或去自家书店顺手理书上架的平常时段",
+        "上午多半在自家书店转转帮点手，或坐桌前看自己的书",
+    ),
+    (True, True, "forenoon"): (
+        "周末上午在家里或自家书店帮忙招呼、歇下来翻书的时段",
+        "周末上午书店刚开门前后，随手理几摞旧书或在家喝茶看书",
+    ),
+    (True, False, "midday"): (
+        "家里午饭与午休转换时段（在家里或书店后屋吃过午饭歇一阵）",
+        "中午和爸妈一道吃饭、饭后回房歇午觉或躲开午后犯困的工夫",
+    ),
+    (True, True, "midday"): (
+        "周末家里午饭后清闲歇息的午后开头",
+        "周末中午在家慢悠悠吃完饭、回屋歇神或顺手翻会儿手机",
+    ),
+    (True, False, "afternoon"): (
+        "下午个人看书、理照片或在书店搭把手的半日空闲时段",
+        "下午光影安安静静的那一阵，不是看自己的书就是写点随笔杂感",
+    ),
+    (True, True, "afternoon"): (
+        "周末下午嘉兴家里慢节奏个人时段（出门走走或待在安静房间看书）",
+        "周末下午自个儿待着，整理胶片照片或帮着看会儿书店",
+    ),
+    (True, False, "evening"): (
+        "傍晚收铺前后、在家里准备吃晚饭的日常转换时段",
+        "天黑前后晚饭点，收收白天手头零碎事回家里饭桌",
+    ),
+    (True, True, "evening"): (
+        "周末傍晚家里吃晚饭、饭后在家歇着聊几句家常的时段",
+        "周末傍晚家里亮起饭桌灯，吃完饭洗碗散散步",
+    ),
+    (True, False, "night"): (
+        "晚上待在自己房间看书、理东西或睡前清闲时段",
+        "夜晚关好门窗自个儿待在房间里，听歌写日记或随手刷动态",
+    ),
+    (True, True, "night"): (
+        "周末晚上在房间台灯下安安静静待着的个人时间",
+        "周末夜里没什么急事，窝在房间看片或理理近来的照片",
+    ),
+}
+
+
+def _routine_slot_baseline_clause(
+    logical_time: datetime,
+    *,
+    biographical_context: object = None,
+) -> str | None:
+    """Project a non-prescriptive time/weekday/residence routine baseline at zero LLM cost."""
+    local_dt = logical_time.astimezone(ZoneInfo("Asia/Shanghai"))
+    hour = local_dt.hour
+    is_weekend = local_dt.weekday() in (5, 6)
+    bio = (
+        next((item for item in biographical_context if isinstance(item, Mapping)), None)
+        if isinstance(biographical_context, list)
+        else biographical_context
+        if isinstance(biographical_context, Mapping)
+        else None
+    )
+    in_jiaxing = False
+    if isinstance(bio, Mapping):
+        raw_tags = bio.get("current_residence_context_tags")
+        if isinstance(raw_tags, list):
+            in_jiaxing = any(
+                isinstance(t, str) and t.strip() == "residence:family_home_jiaxing"
+                for t in raw_tags
+            )
+    if hour < 7:
+        phrase = "深夜至凌晨安歇时段（住处安静休整，不代表硬性规定）"
+    elif hour >= 22:
+        phrase = (
+            "深夜在房间睡前收尾与准备歇息时段（收拾桌面、窝在床头放空歇神）"
+            if in_jiaxing
+            else "睡前收尾与准备歇息时段（收拾桌面、洗漱熄灯后窝在床头歇神）"
+        )
+    else:
+        band = (
+            "morning"
+            if hour < 9
+            else "forenoon"
+            if hour < 12
+            else "midday"
+            if hour < 14
+            else "afternoon"
+            if hour < 17
+            else "evening"
+            if hour < 19
+            else "night"
+        )
+        variants = _ROUTINE_SLOT_VARIANTS[(in_jiaxing, is_weekend, band)]
+        slot_hash = hashlib.sha256(
+            f"{local_dt.date().isoformat()}:{hour // 2}".encode("utf-8")
+        ).digest()[0]
+        phrase = variants[slot_hash % len(variants)]
+    return (
+        f"此刻所处日常时段：{phrase}"
+        "（惯常作息底色，非死板规定或已成行记录，可随当下心绪自然落脚）"
+    )
+
+
 def _walking_in_activity(
     *,
     current_activities: object,
@@ -30,6 +188,7 @@ def _walking_in_activity(
     companion_texts: Sequence[str] = (),
     recent_self_experiences: object = None,
     world_planning: object = None,
+    biographical_context: object = None,
 ) -> str | None:
     parts: list[str] = []
     has_active_activity = False
@@ -141,6 +300,10 @@ def _walking_in_activity(
             parts.append("此刻身边正发生：" + "｜".join(pending_clauses))
     if not has_active_activity and not pending_clauses and logical_time is not None:
         gap_clause: str | None = None
+        zone = ZoneInfo("Asia/Shanghai")
+        local_today = logical_time.astimezone(zone).date()
+        recent_ended_sched: tuple[datetime, str] | None = None
+        next_upcoming_sched: tuple[datetime, str] | None = None
         if isinstance(world_planning, list):
             for wp_entry in world_planning:
                 if not isinstance(wp_entry, Mapping):
@@ -167,8 +330,39 @@ def _walking_in_activity(
                         mins = max(1, int(since_end // 60))
                         gap_clause = f"此刻间隙：{title[:22]}刚结束约{mins}分钟，正处在散场后缓神的空档"
                         break
+                    if (
+                        2100 < since_end <= 4 * 3600
+                        and e_dt.astimezone(zone).date() == local_today
+                        and (recent_ended_sched is None or e_dt > recent_ended_sched[0])
+                    ):
+                        recent_ended_sched = (e_dt, title)
+                    if (
+                        2100 < until_start <= 4 * 3600
+                        and s_dt.astimezone(zone).date() == local_today
+                        and (next_upcoming_sched is None or s_dt < next_upcoming_sched[0])
+                    ):
+                        next_upcoming_sched = (s_dt, title)
                 if gap_clause:
                     break
+        if not gap_clause and (recent_ended_sched is not None or next_upcoming_sched is not None):
+            if recent_ended_sched is not None and next_upcoming_sched is not None:
+                ended_dt, ended_title = recent_ended_sched
+                next_dt, next_title = next_upcoming_sched
+                gap_clause = (
+                    f"此刻间隙：{ended_title[:18]}已下课（{_elapsed_phrase(ended_dt, logical_time)}），"
+                    f"距{next_title[:18]}（{next_dt.astimezone(zone).strftime('%H:%M')}）还有一阵，正处在两段日程间的日常空档"
+                )
+            elif recent_ended_sched is not None:
+                ended_dt, ended_title = recent_ended_sched
+                gap_clause = (
+                    f"此刻间隙：{ended_title[:20]}已结束（{_elapsed_phrase(ended_dt, logical_time)}），正处在课后日常空档"
+                )
+            else:
+                assert next_upcoming_sched is not None
+                next_dt, next_title = next_upcoming_sched
+                gap_clause = (
+                    f"此刻间隙：距{next_title[:20]}（{next_dt.astimezone(zone).strftime('%H:%M')}开始）还有一阵，正处在行前日常时段"
+                )
         if not gap_clause:
             exp_candidates = (
                 recent_self_experiences.get("items")
@@ -179,6 +373,7 @@ def _walking_in_activity(
                 else ()
             )
             latest_exp_at: datetime | None = None
+            latest_day_exp_at: datetime | None = None
             for exp_row in exp_candidates:
                 if not isinstance(exp_row, Mapping):
                     continue
@@ -189,13 +384,31 @@ def _walking_in_activity(
                     or exp_row.get("occurred_to")
                     or exp_row.get("occurred_at")
                 )
-                if exp_at is not None and 0 <= (logical_time - exp_at).total_seconds() <= 3000:
+                if exp_at is None:
+                    continue
+                exp_age = (logical_time - exp_at).total_seconds()
+                if 0 <= exp_age <= 3000:
                     if latest_exp_at is None or exp_at > latest_exp_at:
                         latest_exp_at = exp_at
+                elif (
+                    3000 < exp_age <= 4 * 3600
+                    and exp_at.astimezone(zone).date() == local_today
+                ):
+                    if latest_day_exp_at is None or exp_at > latest_day_exp_at:
+                        latest_day_exp_at = exp_at
             if latest_exp_at is not None:
                 gap_clause = f"此刻间隙：刚忙完上一桩日常（{_elapsed_phrase(latest_exp_at, logical_time)}），正处在手头事歇下来的空档"
+            elif latest_day_exp_at is not None:
+                gap_clause = f"此刻间隙：上一桩日常（{_elapsed_phrase(latest_day_exp_at, logical_time)}）已告一段落，这会儿正处在随后的日常时段"
         if gap_clause:
             parts.append(gap_clause)
+        elif any((world_planning, biographical_context, recent_self_experiences, recently_ended_activities)):
+            routine_clause = _routine_slot_baseline_clause(
+                logical_time,
+                biographical_context=biographical_context,
+            )
+            if routine_clause:
+                parts.append(routine_clause)
     if isinstance(recently_ended_activities, list) and logical_time is not None:
         latest_sleep_end: datetime | None = None
         recent_non_sleep: tuple[datetime, str] | None = None

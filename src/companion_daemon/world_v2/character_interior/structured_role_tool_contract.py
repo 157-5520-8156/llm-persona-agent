@@ -433,6 +433,9 @@ def _proactive_payload_schema(
                 "pressure_bp": {"type": "null"},
                 "importance_bp": {"type": "null"},
                 "revisit": {"type": "null"},
+                "we_are": {"type": "null"},
+                "calling_it": {"type": "null"},
+                "said_as": {"type": "null"},
                 **no_due_window,
             }
         },
