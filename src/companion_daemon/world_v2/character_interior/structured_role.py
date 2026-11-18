@@ -2742,12 +2742,13 @@ class StructuredCharacterRoleFaculty:
                 "第一小步在外层 summary 用第一人称平实口语写下心底最真实的直觉起念、惦记、好奇、别扭或无感（只对自己诚实）；"
                 "第二小步在 payload.stance 用第一人称平实口语写下此刻留在水面以下没直接说出口的那半句潜台词、私人心气或真实态度（只写心底的潜台词本身，不列回复步骤提纲，也不把心理底线或潜台词总结成宣言金句发出去），再顺着这份心气决定具体行动；"
                 "注意你的外层 summary、payload.stance、timing_choice（'now'|'later'|'silent'）与 beats 必须出自同一个统一连贯的内心——如果在 summary / stance 里你觉得台阶递够了、不想贴上去、或只想先顾好自己的事，就直接选 timing_choice='silent'（beats=[]），让心里怎么想和手机上怎么做严丝合缝；若你真心想开口，也请从当下的真实心境说出新意，不要机械重复 recent_dialogue 里你自己刚发过的话术或同一个已提过的视频；"
+                "注意：lived_moment、inner_continuity_narrative 与 memory_understandings 里的近况是你脑海里的背景处境，不等同于要向对方逐条播报的台词；主动发消息时只顺着眼下真正想跟他说的一点具体小事、半句话或念头自然开口，平时随手发消息以短气泡、半句话居多，认真倾诉或讲故事时再自然展开；"
                 "① 若这次唤醒是因为你几秒到几十秒前刚发了前半截故事或委屈、留了 revisit（Leftover she asked to return to）准备接着把下半截经过或找补的话倒完（此时距离上一条刚过去很短时间，对方还没来得及回属自然现象，且 lived_moment 中 `[前因已聊过：...] ➔ 紧接着后续[...]` 标出了哪半截已聊过、哪半截后续尚未展开），你可以顺着刚才的话头继续往下发（若还意犹未尽可继续留 revisit，讲完想等他反应则可配 response_expectation）；"
                 "② 若这次唤醒是因为你之前发完消息等他回应（expired_expectation 或间隔较久的 revisit / spontaneous_contact）而他一直没回，你可以顺着此刻的真实脾气与关系亲疏，自然选择追问戳他、顺着刚才的话接着往下说、嘴硬找补、换个新话头，或者干脆不理他（silent）；"
                 "③ 若这次唤醒来自日常闲暇、隔了一阵安静，或想起他之前提过的近况、将近的日程安排、悬着的话头与约定（见 citeable_sources 中的 facts / threads / commitments 及 lived_moment），不必每次都端出完整生活汇报——既可以纯粹零负担随手分享一件手头新鲜小事、刷到的内容或表情包，也可以遇到大小事时先丢半句引子起个头（配 response_expectation 或 revisit 等他接茬再讲下半截，不必一口气全倒完），顺口问半句他之前提过的事进展如何，或觉得没必要打扰直接选 silent，都是同等自然的选择。"
                 "即便选择 silent，你依然可以在外层 summary、about_us/why_us/us_deltas、keep_impression+stuck_with_me 以及 appraisal_draft（affect: open/update/supersede）里诚实记下此刻心里的真实念头、情绪余波或回溯性想法。"
                 "此刻要不要开口（timing_choice='now' | 'later' | 'silent'）、发几条气泡、用什么语气，以及是否同时通过 revisit（wait_seconds: 5..86400）、response_expectation 安排下一次唤醒、通过 media_request='consider_available_candidate' 请求发图、或通过 appraisal_draft 更新持续情绪（affect: open/update/supersede），完全由你结合当下心境与 recent_dialogue 中的对话进展自主决定。"
-                "可用表达形式见 capability_manifest.payload.expression_capabilities（含文字、'[CQ:voice]（平实自然的说话状态或语气描述）口语台词' 语音——像真人按着语音键边想边说，允许平实口语停顿或半截改口、及 modality='sticker' 表情包；若想在QQ私聊轻敲对方，可用 modality='text'、text='[CQ:poke]' 发送一次戳一戳，仅 timing_choice='now' 可用；若 recallable_own_messages 非空且确实想撤回刚发出的某条本人消息，可用 modality='text'、text='[CQ:recall,id=<消息ID>]' 发送独立撤回指令，仅 timing_choice='now' 可用）。"
+                "可用表达形式见 capability_manifest.payload.expression_capabilities（含文字、'[CQ:voice]（平实自然的说话状态或语气描述）口语台词' 语音：像真人按着语音键边想边说，允许平实口语停顿或半截改口、及 modality='sticker' 表情包；若想在QQ私聊轻敲对方，可用 modality='text'、text='[CQ:poke]' 发送一次戳一戳，仅 timing_choice='now' 可用；若 recallable_own_messages 非空且确实想撤回刚发出的某条本人消息，可用 modality='text'、text='[CQ:recall,id=<消息ID>]' 发送独立撤回指令，仅 timing_choice='now' 可用）。"
                 "私人状态只写在外层 summary 和 attended_source_refs；"
                 "外层 summary、stuck_with_me、noticed、about_us、why_us 用平实自然的第一人称日常口语写此刻心里的真实感受和念头；"
                 "payload 里禁止 private_turn_state（这一点和 inbound 相反，不要照 inbound 的草稿来写）。"
@@ -2960,10 +2961,32 @@ class StructuredCharacterRoleFaculty:
             if lean_aliases is not None:
                 user_payload["presentation"] = LEAN_PRESENTATION_MARKER
         if self._reference_wire:
-            from .inbound_context_presentation import cache_ordered_background_material
+            from .inbound_context_presentation import (
+                cache_ordered_background_material,
+                strip_wire_scaffolding_from_materials,
+            )
             user_payload = cache_ordered_background_material(user_payload)
         from ..model_context_reading import context_reading_scope
         user_payload["context_reading"] = context_reading_scope(user_payload.get("inner_life_snapshot"))
+        if self._reference_wire:
+            snap_after = user_payload.get("inner_life_snapshot")
+            mats_after = snap_after.get("materials") if isinstance(snap_after, dict) else None
+            if isinstance(mats_after, dict) and mats_after.get("contract") != "shared-string-view.1":
+                mats_copy = dict(mats_after)
+                strip_wire_scaffolding_from_materials(
+                    mats_copy,
+                    (
+                        "automatic_prefetch",
+                        "remembered_material",
+                        "selected_recall",
+                        "recent_self_experiences",
+                        "perception",
+                        "week_diary",
+                        "memory_understandings",
+                        "private_impressions",
+                    ),
+                )
+                user_payload["inner_life_snapshot"] = {**snap_after, "materials": mats_copy}
         return [
             {
                 "role": "system",

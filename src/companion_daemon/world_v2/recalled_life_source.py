@@ -75,7 +75,8 @@ def presented_recalled_life(*, table, audits, materials):
             view = json.loads(compact_model_facing_context(_json(canonicalize_json_value({
                 'slices': {}, 'inner_life_snapshot': {'materials': {'reading': reading}},
             }))))['inner_life_snapshot']['materials']['reading']
-            if view not in shown:
+            from .visible_recall_sources import _recall_view_in_shown
+            if not _recall_view_in_shown(view, shown):
                 continue
             included = True
             value = document.settled_life.model_dump(mode='json')

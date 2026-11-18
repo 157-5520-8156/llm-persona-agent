@@ -922,6 +922,30 @@ def bounded_inbound_context(
         "当前状态负荷：",
         "已连续清醒",
     )
+    raw_logical_time = (
+        (snapshot.get("cursor") or {}).get("logical_time")
+        if isinstance(snapshot.get("cursor"), dict)
+        else snapshot.get("logical_time")
+    )
+    now_dt_anchor = _recorded_second(raw_logical_time)
+    local_clock_clause = None
+    if now_dt_anchor is not None:
+        local_dt_anchor = now_dt_anchor.astimezone(_DEFAULT_LOCAL_TZ)
+        lh = local_dt_anchor.hour
+        period_label = (
+            "凌晨"
+            if lh < 5
+            else "早上"
+            if lh < 9
+            else "上午"
+            if lh < 11
+            else "中午"
+            if lh < 13
+            else "下午"
+            if lh < 18
+            else "晚上"
+        )
+        local_clock_clause = f"此刻时间：{local_dt_anchor.strftime('%H:%M')}（{period_label}）"
     has_backed_current_activity = bool(materials.get("current_activities"))
     if isinstance(lived_moment, str):
         raw_clauses = split_lived_moment_clauses(lived_moment)
@@ -943,6 +967,8 @@ def bounded_inbound_context(
             inner_parts = [
                 p for p in all_clauses if p.startswith(_INNER_MOMENT_PREFIXES)
             ]
+            if local_clock_clause:
+                inner_parts = [local_clock_clause, *inner_parts]
             cur_msg = result.get("current_trigger_message")
             if isinstance(cur_msg, dict) and inner_parts:
                 result["current_trigger_message"] = {
@@ -974,6 +1000,8 @@ def bounded_inbound_context(
                 inner_parts = [
                     p for p in all_clauses if p.startswith(_INNER_MOMENT_PREFIXES)
                 ]
+                if local_clock_clause:
+                    inner_parts = [local_clock_clause, *inner_parts]
                 cur_msg = result.get("current_trigger_message")
                 if isinstance(cur_msg, dict) and inner_parts:
                     result["current_trigger_message"] = {
@@ -1050,11 +1078,6 @@ def bounded_inbound_context(
             materials["perception"] = kept_perception
         else:
             materials.pop("perception", None)
-    raw_logical_time = (
-        (snapshot.get("cursor") or {}).get("logical_time")
-        if isinstance(snapshot.get("cursor"), dict)
-        else snapshot.get("logical_time")
-    )
     _enrich_relevant_facts_temporal_scope(materials.get("relevant_facts"), raw_logical_time)
     auto_pre = materials.get("automatic_prefetch")
     if isinstance(auto_pre, dict) and isinstance(auto_pre.get("items"), list):
@@ -1245,11 +1268,11 @@ def bounded_inbound_context(
                 else snapshot.get("logical_time") or materials.get("logical_time")
             ),
         )
-        memory_tree = _build_memory_tree_index(
-            materials,
-            shortcuts,
-            boundaries=result.get("expression_hard_boundaries"),
-            logical_time=raw_logical_time,
+        cur_trig_msg = result.get("current_trigger_message")
+        trig_text_for_atlas = (
+            str(cur_trig_msg.get("text") or "").strip()
+            if isinstance(cur_trig_msg, Mapping)
+            else ""
         )
         core_life_atlas = _build_core_life_atlas(
             materials,
@@ -1257,12 +1280,24 @@ def bounded_inbound_context(
             boundaries=result.get("expression_hard_boundaries"),
             logical_time=raw_logical_time,
             preserved_rel_authored_signals=preserved_rel_authored_signals,
+            trigger_text=trig_text_for_atlas,
         )
         inner_continuity_narrative = _build_inner_continuity_narrative(
             materials,
             core_life_atlas=core_life_atlas,
         )
-        _annotate_unshared_materials_and_trigger(result, materials)
+        _annotate_unshared_materials_and_trigger(
+            result,
+            materials,
+            shortcuts=shortcuts,
+            core_life_atlas=core_life_atlas,
+        )
+        memory_tree = _build_memory_tree_index(
+            materials,
+            shortcuts,
+            boundaries=result.get("expression_hard_boundaries"),
+            logical_time=raw_logical_time,
+        )
         attention_spotlight = _build_attention_spotlight(
             snapshot=snapshot if isinstance(snapshot, Mapping) else None,
             result=result,

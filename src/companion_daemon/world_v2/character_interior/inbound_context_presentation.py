@@ -17,6 +17,7 @@ from ..plugins.media_embodiment import (
     compact_inbound_media_rows as _plugin_compact_inbound_media_rows,
     compact_media_embodiment_slices,
 )
+from ..plugins.memory_atlas import _strip_memory_boilerplate_prefix
 
 
 def _wire(value: object) -> str:
@@ -450,6 +451,13 @@ _WIRE_SCAFFOLDING_DROP_KEYS: frozenset[str] = frozenset(
         "behavior_suggestion",
         "proposal_ref",
         "change_id",
+        "prehistory",
+        "authority",
+        "memory_kind",
+        "source_slice",
+        "subject_refs",
+        "recall_count",
+        "freshness",
     }
 )
 
@@ -457,9 +465,31 @@ _WIRE_SCAFFOLDING_DROP_KEYS: frozenset[str] = frozenset(
 def _strip_wire_scaffolding_item(item: object) -> object:
     if not isinstance(item, dict):
         return item
+    is_prehistory_item = (
+        item.get("epistemic_scope") == "character_prehistory"
+        or isinstance(item.get("prehistory"), dict)
+        or str(item.get("source_ref") or "").startswith("prehistory-record:")
+    )
     cleaned: dict[str, object] = {}
     for key, val in item.items():
         if key in _WIRE_SCAFFOLDING_DROP_KEYS:
+            continue
+        if (
+            key == "scope"
+            and val == "role_authored_revisable_understanding_not_world_fact_or_current_emotion"
+        ):
+            continue
+        if (
+            key == "text"
+            and isinstance(val, str)
+            and (
+                "[记录时段 " in val
+                or "[事件发生时间 " in val
+                or "[该经历或信息在World启动前" in val
+                or (is_prehistory_item and "知栀" in val)
+            )
+        ):
+            cleaned[key] = _strip_memory_boilerplate_prefix(val, first_person_prehistory=True)
             continue
         if key == "content" and isinstance(val, dict):
             cleaned[key] = _strip_wire_scaffolding_item(val)
@@ -478,12 +508,67 @@ def _strip_wire_scaffolding_item(item: object) -> object:
 def _strip_wire_scaffolding_slice(slice_val: object) -> object:
     if isinstance(slice_val, list):
         return [_strip_wire_scaffolding_item(it) for it in slice_val]
-    if isinstance(slice_val, dict) and isinstance(slice_val.get("items"), list):
-        return {
-            **{k: v for k, v in slice_val.items() if k not in _WIRE_SCAFFOLDING_DROP_KEYS},
-            "items": [_strip_wire_scaffolding_item(it) for it in slice_val["items"]],
-        }
+    if isinstance(slice_val, dict):
+        if isinstance(slice_val.get("items"), list):
+            return {
+                **{k: v for k, v in slice_val.items() if k not in _WIRE_SCAFFOLDING_DROP_KEYS},
+                "items": [_strip_wire_scaffolding_item(it) for it in slice_val["items"]],
+            }
+        if isinstance(slice_val.get("content"), dict) and isinstance(
+            slice_val["content"].get("items"), list
+        ):
+            return {
+                **{k: v for k, v in slice_val.items() if k not in _WIRE_SCAFFOLDING_DROP_KEYS},
+                "content": _strip_wire_scaffolding_slice(slice_val["content"]),
+            }
     return slice_val
+
+
+def _deduplicate_memory_understandings(slice_val: object) -> object:
+    items = (
+        slice_val
+        if isinstance(slice_val, list)
+        else slice_val.get("items")
+        if isinstance(slice_val, dict) and isinstance(slice_val.get("items"), list)
+        else None
+    )
+    if items is None or len(items) < 2:
+        return slice_val
+    chosen_by_summary: dict[str, tuple[str, int, object]] = {}
+    passthrough: list[tuple[int, object]] = []
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            passthrough.append((idx, item))
+            continue
+        summary = "".join(str(item.get("summary") or "").split())
+        if not summary:
+            passthrough.append((idx, item))
+            continue
+        selected_at = str(item.get("selected_at") or "")
+        prev = chosen_by_summary.get(summary)
+        if prev is None or selected_at > prev[0]:
+            pos = prev[1] if prev is not None else idx
+            chosen_by_summary[summary] = (selected_at, pos, item)
+    deduped_indexed = [*passthrough, *((pos, obj) for _, pos, obj in chosen_by_summary.values())]
+    deduped_indexed.sort(key=lambda pair: pair[0])
+    deduped = [obj for _, obj in deduped_indexed]
+    if isinstance(slice_val, dict):
+        return {**slice_val, "items": deduped}
+    return deduped
+
+
+def strip_wire_scaffolding_from_materials(
+    mats: dict[str, object],
+    slice_keys: tuple[str, ...],
+) -> None:
+    """Strip internal wire scaffolding keys and near-duplicate understandings across material slices."""
+    for slice_key in slice_keys:
+        if slice_key in mats:
+            mats[slice_key] = _strip_wire_scaffolding_slice(mats[slice_key])
+    if "memory_understandings" in mats and "memory_understandings" in slice_keys:
+        mats["memory_understandings"] = _deduplicate_memory_understandings(
+            mats["memory_understandings"]
+        )
 
 
 def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]:
@@ -549,17 +634,20 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
                         "silence_before_return_seconds",
                     }
                 }
-            for slice_key in (
-                "recent_self_experiences",
-                "automatic_prefetch",
-                "remembered_material",
-                "selected_recall",
-                "perception",
-                "week_diary",
-                "world_planning",
-            ):
-                if slice_key in mats:
-                    mats[slice_key] = _strip_wire_scaffolding_slice(mats[slice_key])
+            strip_wire_scaffolding_from_materials(
+                mats,
+                (
+                    "recent_self_experiences",
+                    "automatic_prefetch",
+                    "remembered_material",
+                    "selected_recall",
+                    "perception",
+                    "week_diary",
+                    "world_planning",
+                    "memory_understandings",
+                    "private_impressions",
+                ),
+            )
             # Delegate domain-specific slim4 slice compaction to each domain package:
             compact_campus_life_slices(mats)
             compact_affect_relationship_slices(mats)

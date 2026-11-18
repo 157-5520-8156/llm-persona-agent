@@ -104,7 +104,10 @@ from ..expression_draft import (
     ExpressionDraftCapabilities,
     SourceRefAliasTable,
     TEXT_ONLY_EXPRESSION_CAPABILITIES,
+    _world_claim_source_refs_by_scope,
     build_source_ref_alias_table,
+    current_counterpart_report_source_refs,
+    expand_expression_source_ref_aliases,
     request_requires_response_expectation_assessment,
     validate_expression_private_turn_state,
 )
@@ -206,6 +209,70 @@ from .inbound_author_transport import (
     logger,
     materialize_expression_draft,
 )
+def _infer_recall_request_from_unpinned_past_claims(
+    raw: str,
+    *,
+    request: ModelInput,
+    stable_identity_source_refs: frozenset[str],
+    source_ref_aliases: SourceRefAliasTable,
+) -> tuple[CharacterRecallRequest, dict[str, object]] | None:
+    """When Pass-1 outputs past/autobiographical claims without pinned Sxx refs, auto-trigger recall."""
+    if "role_result_correction" in request.model_content_json:
+        return None
+    try:
+        combined = _parse_combined(raw)
+        expr_raw = dict(combined.get("expression_draft") or {})
+        expr = _postel_expression_draft(expr_raw)
+        expr = expand_expression_source_ref_aliases(expr, aliases=source_ref_aliases)
+        claims = expr.get("world_claims")
+        if not isinstance(claims, list) or not claims:
+            return None
+        context = json.loads(request.model_content_json)
+        if not isinstance(context, dict):
+            return None
+        allowed = _world_claim_source_refs_by_scope(
+            context=context,
+            request=request,
+            stable_identity_source_refs=stable_identity_source_refs,
+            counterpart_message_source_refs=current_counterpart_report_source_refs(
+                context=context,
+                request=request,
+            ),
+        )
+    except Exception:
+        return None
+    allowed_past_or_identity = allowed.get("past_world", set()) | allowed.get(
+        "stable_identity", set()
+    )
+    allowed_past_only = allowed.get("past_world", set())
+    unpinned_texts: list[str] = []
+    for claim in claims:
+        if not isinstance(claim, dict):
+            continue
+        scope = claim.get("scope")
+        if scope not in {"past_world", "stable_identity"}:
+            continue
+        ctext = str(claim.get("claim_text") or "").strip()
+        if not ctext:
+            continue
+        raw_refs = claim.get("source_refs") or ()
+        refs = [str(r).strip() for r in raw_refs if isinstance(r, str) and str(r).strip()]
+        if not refs or not set(refs).issubset(allowed_past_or_identity):
+            unpinned_texts.append(ctext)
+        elif (
+            stable_identity_source_refs
+            and set(refs).issubset(stable_identity_source_refs)
+            and not set(refs).issubset(allowed_past_only)
+        ):
+            unpinned_texts.append(ctext)
+    if not unpinned_texts:
+        return None
+    query = " ".join(unpinned_texts)[:160].strip()
+    if not query:
+        return None
+    return CharacterRecallRequest(query_text=query, limit=6), dict(combined["expression_draft"])
+
+
 class _InboundCharacterAuthor:
     VERSION = "character-interior-inbound-author.1"
     @property
@@ -1900,15 +1967,37 @@ class _InboundCharacterAuthor:
             model_visible_context_json=provider_request.model_content_json,
             source_ref_aliases=source_ref_aliases,
         )
+        inferred_recall = (
+            _infer_recall_request_from_unpinned_past_claims(
+                raw,
+                request=expression_request,
+                stable_identity_source_refs=self._stable_identity_source_refs,
+                source_ref_aliases=source_ref_aliases,
+            )
+            if (
+                parsed_recall_request is None
+                and recall_allowed
+                and (self._character_interior_recall_delegate or self._recall_available(request))
+                and not expression_episode_provider_slots_active()
+            )
+            else None
+        )
+        chosen_recall_request = parsed_recall_request or (
+            inferred_recall[0] if inferred_recall is not None else None
+        )
         if not recall_allowed and parsed_recall_request is not None:
             raise ValueError("paired character recall budget is already consumed")
         if (
-            parsed_recall_request is not None
+            chosen_recall_request is not None
             and recall_allowed
             and self._character_interior_recall_delegate
             and not expression_episode_provider_slots_active()
         ):
-            recall_choice_value = _parse_json_object(raw)
+            recall_choice_value = (
+                inferred_recall[1]
+                if parsed_recall_request is None and inferred_recall is not None
+                else _parse_json_object(raw)
+            )
             private_turn_state = validate_expression_private_turn_state(
                 value=recall_choice_value,
                 request=provider_request,
@@ -1918,8 +2007,8 @@ class _InboundCharacterAuthor:
                 source_ref_aliases=source_ref_aliases,
             )
             raise _InboundRecallRequested(
-                query=parsed_recall_request.query_text,
-                recall_parameters=parsed_recall_request,
+                query=chosen_recall_request.query_text,
+                recall_parameters=chosen_recall_request,
                 model_id=model_id,
                 model_version=self.VERSION,
                 model_call_id=winning_provider_identity.model_call_id,
@@ -1930,7 +2019,7 @@ class _InboundCharacterAuthor:
                 private_turn_state=private_turn_state,
             )
         recall_request = (
-            parsed_recall_request
+            chosen_recall_request
             if recall_allowed
             and self._recall_available(request)
             and not expression_episode_provider_slots_active()
@@ -2033,7 +2122,7 @@ class _InboundCharacterAuthor:
                             "earlier state explained the recall choice but cannot justify the final "
                             "expression after the fact. "
                         )
-                        + "Copy source_refs only when a factual clause is supported.\n"
+                        + "Only declare world_claims for factual clauses actually spoken in messages (never for unspoken inner thoughts in my_stance or my_state), and cite only [Sxx] aliases from source_ref_aliases. Copy source_refs only when a factual clause is supported.\n"
                         "For this augmented final Context, use this frozen source_ref_aliases "
                         "mapping (it extends and supersedes the earlier displayed mapping):\n"
                         + json.dumps(

@@ -22,6 +22,7 @@ class CompanionIdentityFrame(FrozenModel):
     background: str | None = Field(default=None, max_length=8_192)
     daily_life: tuple[str, ...] = Field(default=(), max_length=16)
     first_message: str | None = Field(default=None, max_length=4_096)
+    autobiographical_timeline: str | None = Field(default=None, max_length=32_768)
     role: str = "virtual_companion"
     not_an_assistant: bool = True
 def _digest(value: object) -> str:
@@ -57,6 +58,7 @@ def companion_identity_source_material(
                 "daily_life",
                 "speech_examples",
                 "first_message",
+                "autobiographical_timeline",
             },
             exclude_none=True,
         )

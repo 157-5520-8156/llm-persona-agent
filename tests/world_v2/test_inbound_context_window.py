@@ -2454,3 +2454,324 @@ def test_bounded_inbound_context_surfaces_unanswered_prior_counterpart_tail():
     ]
     assert "你们每周都有旧书市场吗" in cur["current_inner_moment"]
 
+
+def test_prehistory_trace_mismatch_and_local_clock_anchor_in_current_inner_moment():
+    from companion_daemon.world_v2.character_interior.inbound_context_window import (
+        bounded_inbound_context,
+    )
+
+    def _pkt(msg: str) -> dict:
+        return {
+            "current_trigger_message": {
+                "dialogue_id": "d_cur",
+                "text": msg,
+            },
+            "inner_life_snapshot": {
+                "cursor": {"logical_time": "2026-11-18T09:35:00+08:00"},
+                "materials": {
+                    "lived_moment": "今天已经过的：文献检索课中途投影仪坏了三分钟。",
+                    "recent_dialogue": {
+                        "stable_turns": [
+                            {
+                                "speaker": "companion",
+                                "text": "前两天去旧书店淘了两本散文集",
+                                "dialogue_id": "d1",
+                                "occurred_at": "2026-11-16T15:00:00+08:00",
+                            }
+                        ],
+                        "volatile_last_turn": {
+                            "speaker": "counterpart",
+                            "text": msg,
+                            "dialogue_id": "d_cur",
+                            "occurred_at": "2026-11-18T09:35:00+08:00",
+                            "continuity_reasons": ["current_turn"],
+                        },
+                    },
+                },
+            },
+        }
+
+    normal = bounded_inbound_context(_pkt("早啊，今天起这么早"))
+    assert "此刻时间：09:35（上午）" in normal["current_trigger_message"]["current_inner_moment"]
+    assert "epistemic_prior_knowledge_mismatch" not in normal["current_trigger_message"]
+
+    normal_class = bounded_inbound_context(_pkt("上午啥课啊，这么折腾"))
+    assert "epistemic_prior_knowledge_mismatch" not in normal_class["current_trigger_message"]
+
+    unshared_prehistory = bounded_inbound_context(
+        _pkt("话说你们校刊以前是不是出过那种印错字的乌龙")
+    )
+    mismatch = unshared_prehistory["current_trigger_message"].get(
+        "epistemic_prior_knowledge_mismatch", ""
+    )
+    assert "信息差提醒：" in mismatch
+    assert "校刊" in mismatch
+    assert "第一反应是懵住" not in mismatch and "追问他从哪儿听说" not in mismatch
+    assert unshared_prehistory["current_trigger_message"]["current_inner_moment"].startswith(
+        "信息差提醒："
+    )
+
+
+def test_multidimensional_resonance_epistemic_masking_and_cross_month_arc_retention():
+    from companion_daemon.world_v2.character_interior.inbound_context_window import (
+        bounded_inbound_context,
+    )
+
+    cross_month_arc = (
+        "起初合办交换摊时觉得她认真靠得住，谁知十月排表时连续两次放鸽子失联害我熬夜顶场，"
+        "后来大吵一架虽表面和好，如今心里对口头答应的事总多存一分戒备，既念旧情又怕再重蹈覆辙"
+    )
+    dilemma_pkt = {
+        "current_trigger_message": {
+            "dialogue_id": "d_dil",
+            "text": "社团聚餐结账时发现少了一百多块钱，大家都在低头看手机，我纠结要不要先垫上",
+        },
+        "inner_life_snapshot": {
+            "cursor": {"logical_time": "2026-11-18T20:10:00+08:00"},
+            "materials": {
+                "lived_moment": "刚忙完社团摊位分工，心里有点累又纠结要不要催搭档进度。",
+                "memory_understandings": [
+                    {
+                        "facet": "relational_habit",
+                        "status": "active",
+                        "summary": cross_month_arc,
+                    }
+                ],
+                "recent_self_experiences": {
+                    "items": [
+                        {
+                            "source_ref": "exp:unshared-cost",
+                            "shared_in_chat": False,
+                            "text": "昨天买文具时发现比预算多花了几十块钱",
+                        }
+                    ]
+                },
+                "recent_dialogue": {
+                    "stable_turns": [
+                        {
+                            "speaker": "companion",
+                            "text": "下午刚回宿舍歇着",
+                            "dialogue_id": "d_pre",
+                            "occurred_at": "2026-11-18T17:00:00+08:00",
+                        }
+                    ],
+                    "volatile_last_turn": {
+                        "speaker": "counterpart",
+                        "text": "社团聚餐结账时发现少了一百多块钱，大家都在低头看手机，我纠结要不要先垫上",
+                        "dialogue_id": "d_dil",
+                        "occurred_at": "2026-11-18T20:10:00+08:00",
+                        "continuity_reasons": ["current_turn"],
+                    },
+                },
+            },
+        },
+    }
+    dil_out = bounded_inbound_context(dilemma_pkt)
+    assert "epistemic_prior_knowledge_mismatch" not in dil_out["current_trigger_message"]
+    dil_atlas = dil_out["context_window"]["core_life_atlas"]
+    assert any(
+        line.startswith("[过往抉择参照:") and ("闷亏" in line or "面子" in line)
+        for line in dil_atlas.get("prehistory_story_clusters", ())
+    )
+    assert any(
+        "如今心里对口头答应的事总多存一分戒备" in m
+        for m in dil_atlas.get("shared_history_and_relationship_milestones", ())
+    )
+
+    dessert_pkt = {
+        "current_trigger_message": {
+            "dialogue_id": "d_des",
+            "text": "你毕业那年在甜品店打工是不是还把芒果雪冰洒客人袖子上自己赔钱了",
+        },
+        "inner_life_snapshot": {
+            "cursor": {"logical_time": "2026-11-18T20:15:00+08:00"},
+            "materials": {
+                "automatic_prefetch": {
+                    "items": [
+                        {
+                            "source_ref": "prehistory-record:celia-vivid-panorama-20y.h48_part_time_dessert_spill_shave_ice_event",
+                            "epistemic_scope": "past_world",
+                            "shared_in_chat": False,
+                            "occurred_from": "2024-07-10T00:00:00+08:00",
+                            "text": "毕业去甜品店打零工手滑把芒果雪冰洒客人白衣袖子上，死要面子自扣补贴赔干洗费，那周啃了五天白水挂面。",
+                        }
+                    ]
+                },
+                "recent_dialogue": {
+                    "stable_turns": [
+                        {
+                            "speaker": "companion",
+                            "text": "今天回宿舍歇着了",
+                            "dialogue_id": "d0",
+                            "occurred_at": "2026-11-18T18:00:00+08:00",
+                        }
+                    ],
+                    "volatile_last_turn": {
+                        "speaker": "counterpart",
+                        "text": "你毕业那年在甜品店打工是不是还把芒果雪冰洒客人袖子上自己赔钱了",
+                        "dialogue_id": "d_des",
+                        "occurred_at": "2026-11-18T20:15:00+08:00",
+                        "continuity_reasons": ["current_turn"],
+                    },
+                },
+            },
+        },
+        "expression_hard_boundaries": {
+            "source_ref_aliases": {
+                "S01": "prehistory-record:celia-vivid-panorama-20y.h48_part_time_dessert_spill_shave_ice_event"
+            },
+            "world_claim_source_refs": {"past_world": ["S01"]},
+        },
+    }
+    des_out = bounded_inbound_context(dessert_pkt)
+    assert "信息差提醒：" in des_out["current_trigger_message"].get(
+        "epistemic_prior_knowledge_mismatch", ""
+    )
+    des_shortcuts = des_out["context_window"].get("citable_memory_shortcuts", ())
+    assert des_shortcuts
+    assert "啃了五天白水挂面" not in des_shortcuts[0]["preview"]
+    assert "细节暂收在心底" in des_shortcuts[0]["preview"]
+    assert all(
+        "啃" not in line and "挂面" not in line and "白面条" not in line
+        for line in des_out["context_window"]["core_life_atlas"].get(
+            "prehistory_story_clusters", ()
+        )
+    )
+
+    from companion_daemon.world_v2.autobiographical_traces import match_causal_arc_resonance
+    from companion_daemon.world_v2.plugins.memory_atlas import _strip_memory_boilerplate_prefix
+
+    # First-person conversion closure for DB-compiled third-person prehistory scenes
+    third_p_scene = "大橘连眼皮都懒得掀，反倒把她散下来滑在肩头的红皮筋扒拉掉地上，留她在门口笑得直拍大腿。九岁的知栀逗猫最拿手。"
+    converted_scene = _strip_memory_boilerplate_prefix(third_p_scene, first_person_prehistory=True)
+    assert "她" not in converted_scene and "知栀" not in converted_scene and "红皮筋" in converted_scene
+
+    # 6D state-driven resonance without lexical overlap on surface query
+    state_arcs = match_causal_arc_resonance(
+        "在干嘛呢",
+        active_affect_dims=("hurt", "resentment"),
+        silence_gap_hours=26.0,
+        relational_asymmetry=True,
+    )
+    assert state_arcs and int(state_arcs[0]["score_bp"]) >= 1400
+
+    # Turn-1 epistemic masking ALSO covers 脑海顺带闪过的旧事 in lived_moment / current_inner_moment & parent arc
+    dessert_with_flash_pkt = json.loads(json.dumps(dessert_pkt, ensure_ascii=False))
+    dessert_with_flash_pkt["inner_life_snapshot"]["materials"]["lived_moment"] = (
+        "此刻时间：20:15（晚上）。脑海顺带闪过的旧事：刚进甜品店打工手滑把大半坨芒果雪冰洒客人袖子上自扣工钱啃了五天白水挂面"
+        "（过往经历，从未在聊天提过，仅心头自然闪回，是否顺势提起完全由你决定）。"
+    )
+    des_flash_out = bounded_inbound_context(dessert_with_flash_pkt)
+    assert "啃了五天白水挂面" not in str(
+        des_flash_out["inner_life_snapshot"]["materials"].get("lived_moment", "")
+    )
+    assert "啃了五天白水挂面" not in des_flash_out["current_trigger_message"].get(
+        "current_inner_moment", ""
+    )
+    assert all(
+        "打零工手滑" not in node and "白水挂面" not in node and "自扣补贴" not in node
+        for nodes in (des_flash_out["context_window"].get("memory_tree") or {}).values()
+        for node in nodes
+    )
+
+    # Street observation mentioning everyday noun "铁门" must NOT false-trigger epistemic mismatch
+    street_cat_pkt = {
+        "current_trigger_message": {
+            "dialogue_id": "d_cat",
+            "text": "刚才在路边看到一只胖得卡在铁门缝里的三花猫，蹬了半天腿才挤过去",
+        },
+        "inner_life_snapshot": {
+            "cursor": {"logical_time": "2026-11-18T20:20:00+08:00"},
+            "materials": {
+                "lived_moment": "刚在宿舍泡好热茶歇会儿。",
+                "recent_self_experiences": {
+                    "items": [
+                        {
+                            "source_ref": "exp:cat-iron-gate",
+                            "shared_in_chat": False,
+                            "text": "早上路过老教学楼大铁门时看见门卫大叔在修门栓",
+                        }
+                    ]
+                },
+                "recent_dialogue": {
+                    "stable_turns": [
+                        {
+                            "speaker": "companion",
+                            "text": "刚回宿舍歇着",
+                            "dialogue_id": "d_pre_cat",
+                            "occurred_at": "2026-11-18T19:00:00+08:00",
+                        }
+                    ],
+                    "volatile_last_turn": {
+                        "speaker": "counterpart",
+                        "text": "刚才在路边看到一只胖得卡在铁门缝里的三花猫，蹬了半天腿才挤过去",
+                        "dialogue_id": "d_cat",
+                        "occurred_at": "2026-11-18T20:20:00+08:00",
+                        "continuity_reasons": ["current_turn"],
+                    },
+                },
+            },
+        },
+    }
+    street_out = bounded_inbound_context(street_cat_pkt)
+    assert "epistemic_prior_knowledge_mismatch" not in street_out["current_trigger_message"]
+
+    # Cross-month self_understandings / NPC arcs survive even when >6 recent daily experience fragments exist
+    crowded_pkt = {
+        "current_trigger_message": {
+            "dialogue_id": "d_crowd",
+            "text": "这周末那个跨校活动你打算怎么弄",
+        },
+        "inner_life_snapshot": {
+            "cursor": {"logical_time": "2026-11-18T20:30:00+08:00"},
+            "materials": {
+                "lived_moment": "正琢磨周末安排。",
+                "memory_understandings": [
+                    {
+                        "facet": "private_self",
+                        "status": "active",
+                        "summary": "起初林晚把值班推给我我总硬着头皮答应，十月两次熬夜顶场吃闷亏大吵一架后，如今对免费兜底越来越犹豫，既念室友面子又不想再误了自己的接稿安排",
+                    }
+                ],
+                "recent_self_experiences": {
+                    "items": [
+                        {
+                            "source_ref": f"exp:noise-{i}",
+                            "shared_in_chat": False,
+                            "text": f"今天日常第{i}件小事去食堂买豆浆顺手逛了趟超市买了包纸巾{i * 17}",
+                        }
+                        for i in range(1, 8)
+                    ]
+                },
+                "recent_dialogue": {
+                    "stable_turns": [
+                        {
+                            "speaker": "companion",
+                            "text": "刚吃完晚饭",
+                            "dialogue_id": "d_pre_cr",
+                            "occurred_at": "2026-11-18T18:30:00+08:00",
+                        }
+                    ],
+                    "volatile_last_turn": {
+                        "speaker": "counterpart",
+                        "text": "这周末那个跨校活动你打算怎么弄",
+                        "dialogue_id": "d_crowd",
+                        "occurred_at": "2026-11-18T20:30:00+08:00",
+                        "continuity_reasons": ["current_turn"],
+                    },
+                },
+            },
+        },
+        "expression_hard_boundaries": {
+            "source_ref_aliases": {f"S{i:02d}": f"exp:noise-{i}" for i in range(1, 8)},
+            "world_claim_source_refs": {"current_world": [f"S{i:02d}" for i in range(1, 8)]},
+        },
+    }
+    crowded_out = bounded_inbound_context(crowded_pkt)
+    crowded_arcs = crowded_out["context_window"]["core_life_atlas"].get(
+        "active_life_arcs_and_recent_clusters", ()
+    )
+    assert any("如今对免费兜底越来越犹豫" in line for line in crowded_arcs)
+
+
+

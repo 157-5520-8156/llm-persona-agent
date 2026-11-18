@@ -53,7 +53,6 @@ def _strip_memory_boilerplate_prefix(
     *,
     first_person_prehistory: bool = False,
 ) -> str:
-    _ = first_person_prehistory
     cleaned = _PREHISTORY_GENESIS_HEADER_RE.sub("", text).strip()
     rec_tag = ""
     m_rec = _PREHISTORY_RECORD_SPAN_RE.match(cleaned)
@@ -71,7 +70,12 @@ def _strip_memory_boilerplate_prefix(
 
     cleaned = _PREHISTORY_EVENT_SPAN_RE.sub(_replace_evt, cleaned).strip()
     if cleaned:
-        cleaned = cleaned.replace("沈知栀", "我").replace("知栀", "我")
+        if first_person_prehistory or "知栀" in cleaned or "沈知栀" in cleaned:
+            from ..fate_world.walking_in import _to_first_person_self_reference
+
+            cleaned = _to_first_person_self_reference(cleaned)
+        else:
+            cleaned = cleaned.replace("沈知栀", "我").replace("知栀", "我")
         for old_jargon, new_phrasing in _BUREAUCRATIC_JARGON_REPLACEMENTS:
             if old_jargon in cleaned:
                 cleaned = cleaned.replace(old_jargon, new_phrasing)
@@ -245,7 +249,13 @@ def _apply_faded_grain_to_prefetch_materials(
                     item["source_excerpt"] = _blur_faded_memory_text(item["source_excerpt"])
 
 
-def _annotate_unshared_materials_and_trigger(result: dict, materials: dict) -> None:
+def _annotate_unshared_materials_and_trigger(
+    result: dict,
+    materials: dict,
+    *,
+    shortcuts: list[dict[str, object]] | None = None,
+    core_life_atlas: dict[str, list[str]] | None = None,
+) -> None:
     from ...character_interior.contracts import (
         _CJK_PARTICLES,
         _GENERIC_CHAT_BIGRAMS,
@@ -435,6 +445,9 @@ def _annotate_unshared_materials_and_trigger(result: dict, materials: dict) -> N
             ):
                 rec_item["shared_in_chat"] = False
                 rec_item["counterpart_prior_knowledge"] = "never_mentioned_in_any_prior_chat"
+                unshared_texts.append(
+                    _strip_memory_boilerplate_prefix(rec_text, first_person_prehistory=True)
+                )
     understandings = materials.get("memory_understandings")
     if isinstance(understandings, list):
         for mu in understandings:
@@ -456,61 +469,234 @@ def _annotate_unshared_materials_and_trigger(result: dict, materials: dict) -> N
                     ):
                         unshared_texts.append(sub_s.strip())
     cur_msg = result.get("current_trigger_message")
-    if not isinstance(cur_msg, dict) or not unshared_texts:
+    if not isinstance(cur_msg, dict):
         return
     trigger_text = str(cur_msg.get("text") or "").strip()
     if not trigger_text:
         return
     companion_corpus = "\n".join(companion_texts)
     unshared_corpus = "\n".join(unshared_texts)
+    _generic_single_chars = frozenset(
+        "的我你他她它了着过的是在有和与就也都还说去来回出进起吃喝看写做用把被让给对从到"
+        "那这哪谁怎什么吗呢吧啊呀哦早晚上下午夜天月年岁学书人话事课里外前后大小好坏多以种不没无别真太很挺蛮块百几十万两半"
+        "时点分秒元角钱花算买找开发收转加减留等问答想感觉望听讲聊笑哭闹吵忙累闲空满高低新旧少长重轻快慢先头尾边旁中间内外身心口手脚眼脸声气力样件条张个只双次回家班群"
+    )
+    _generic_unshared_terms = frozenset(
+        {
+            "块钱", "多块", "几块", "一百", "两百", "小时", "分钟", "手机", "消息", "群里",
+            "学校", "同学", "室友", "老师", "社团", "聚餐", "结账", "服务", "时候", "觉得",
+            "发现", "干脆", "自己", "大家", "出来", "进去", "过去", "过来", "这么", "那么",
+            "什么", "怎么", "不是", "没有", "不要", "现在", "刚才", "纠结", "服务员",
+            "低头", "看手机", "块钱的",
+            "铁门", "门缝", "缝里", "门口", "路边", "街口", "巷口", "窗户", "台阶", "椅子",
+            "桌子", "袋子", "盒子", "瓶子", "杯子", "三花", "小猫", "猫咪", "橘猫", "风吹",
+            "半天", "了半天", "好半天", "一整天", "半小时", "一刻钟", "大半天",
+        }
+    )
+    _edge_particle_chars = _CJK_PARTICLES | _STORY_STOP_CHARS | frozenset("的了着过在是和与或把被让从到")
+    _counterpart_probe_markers = (
+        "你", "你们", "以前", "当年", "那回", "那次", "那家", "听说", "是不是", "记得",
+        "兼职", "打工", "做过", "去过", "待过", "写过", "编过", "校刊", "社团",
+        "高中", "初中", "小时候", "大一", "大二", "暑假", "寒假",
+    )
+    has_probe_marker = any(m in trigger_text for m in _counterpart_probe_markers)
     matched_terms: list[str] = []
-    for run in re.findall(r"[\u4e00-\u9fff]{2,}", trigger_text):
-        i = 0
-        while i < len(run) - 1:
-            if i + 4 <= len(run):
-                fg = run[i : i + 4]
+    if unshared_corpus:
+        ge3_hits: list[str] = []
+        bg_cands: list[str] = []
+        for run in re.findall(r"[\u4e00-\u9fff]{2,}", trigger_text):
+            i = 0
+            while i < len(run) - 1:
+                if i + 4 <= len(run):
+                    fg = run[i : i + 4]
+                    if (
+                        fg[0] not in _edge_particle_chars
+                        and fg[-1] not in _edge_particle_chars
+                        and fg in unshared_corpus
+                        and fg not in companion_corpus
+                        and fg not in _generic_unshared_terms
+                        and fg[:2] not in _GENERIC_CHAT_BIGRAMS
+                        and fg[-2:] not in _GENERIC_CHAT_BIGRAMS
+                        and fg[:2] not in _generic_unshared_terms
+                        and fg[-2:] not in _generic_unshared_terms
+                        and sum(
+                            1
+                            for ch in fg
+                            if ch not in _STORY_STOP_CHARS
+                            and ch not in _CJK_PARTICLES
+                            and ch not in _generic_single_chars
+                        ) >= 2
+                    ):
+                        if fg not in ge3_hits:
+                            ge3_hits.append(fg)
+                        i += 4
+                        continue
+                if i + 3 <= len(run):
+                    tg = run[i : i + 3]
+                    if (
+                        tg[0] not in _edge_particle_chars
+                        and tg[-1] not in _edge_particle_chars
+                        and tg in unshared_corpus
+                        and tg not in companion_corpus
+                        and tg not in _generic_unshared_terms
+                        and tg[:2] not in _GENERIC_CHAT_BIGRAMS
+                        and tg[1:] not in _GENERIC_CHAT_BIGRAMS
+                        and tg[:2] not in _generic_unshared_terms
+                        and tg[1:] not in _generic_unshared_terms
+                        and sum(
+                            1
+                            for ch in tg
+                            if ch not in _STORY_STOP_CHARS
+                            and ch not in _CJK_PARTICLES
+                            and ch not in _generic_single_chars
+                        ) >= 2
+                    ):
+                        if tg not in ge3_hits:
+                            ge3_hits.append(tg)
+                        i += 3
+                        continue
+                bg = run[i : i + 2]
                 if (
-                    fg in unshared_corpus
-                    and fg not in companion_corpus
-                    and fg[:2] not in _GENERIC_CHAT_BIGRAMS
-                    and sum(1 for ch in fg if ch not in _STORY_STOP_CHARS) >= 2
+                    bg not in _GENERIC_CHAT_BIGRAMS
+                    and bg not in _generic_unshared_terms
+                    and not any(ch in _CJK_PARTICLES or ch in _STORY_STOP_CHARS or ch in _generic_single_chars for ch in bg)
+                    and bg in unshared_corpus
+                    and bg not in companion_corpus
                 ):
-                    if fg not in matched_terms:
-                        matched_terms.append(fg)
-                    i += 4
+                    if bg not in bg_cands:
+                        bg_cands.append(bg)
+                    i += 2
                     continue
-            if i + 3 <= len(run):
-                tg = run[i : i + 3]
+                i += 1
+        for h in ge3_hits:
+            if h not in matched_terms:
+                matched_terms.append(h)
+        if bg_cands and not matched_terms:
+            trig_spec_chars = {
+                ch
+                for ch in trigger_text
+                if "\u4e00" <= ch <= "\u9fff"
+                and ch not in _CJK_PARTICLES
+                and ch not in _STORY_STOP_CHARS
+                and ch not in _generic_single_chars
+            }
+            for u_txt in unshared_texts:
+                u_clean = u_txt.strip()
+                if not u_clean:
+                    continue
+                u_hits = [b for b in bg_cands if b in u_clean and b not in companion_corpus]
+                if not u_hits:
+                    continue
+                u_hit_chars = {ch for b in u_hits for ch in b}
+                u_extra = (trig_spec_chars - u_hit_chars) & set(u_clean)
+                if len(u_hits) >= 2 or (len(u_extra) >= 2 and has_probe_marker):
+                    for b in u_hits:
+                        if b not in matched_terms:
+                            matched_terms.append(b)
+                    break
+    if not matched_terms:
+        from ...autobiographical_traces import flat_autobiographical_trace_facts
+
+        _generic_prehistory_terms = _generic_unshared_terms | frozenset(
+            {
+                "上午", "下午", "中午", "晚上", "凌晨", "早上", "今天", "昨天", "明天",
+                "前天", "后天", "周末", "以前", "那会", "会儿", "暑假", "寒假",
+                "那年", "那天", "年假",
+                "教室", "课堂", "上课", "下课", "放学", "回家",
+                "家里", "书店", "老街", "华师", "嘉兴", "上海", "中文", "大学", "高中",
+                "初中", "小学", "童年", "妈妈", "爸爸", "父母", "朋友", "聊天", "说话",
+                "记得", "知道", "告诉", "问起", "话说", "那种",
+                "一个", "一次", "那个", "这个", "之前", "之后", "后来", "是不是",
+                "你们", "我们", "他们", "以前是", "折腾",
+                "兼职", "值班", "稿费", "预算",
+            }
+        )
+        trigger_runs = re.findall(r"[\u4e00-\u9fff]{2,}", trigger_text)
+        trigger_cand_terms: list[str] = []
+        for run in trigger_runs:
+            for n in (4, 3, 2):
+                for i in range(0, len(run) - n + 1):
+                    term = run[i : i + n]
+                    if term in _generic_prehistory_terms or term in companion_corpus:
+                        continue
+                    if n == 2 and (
+                        term in _GENERIC_CHAT_BIGRAMS
+                        or any(ch in _CJK_PARTICLES or ch in _STORY_STOP_CHARS for ch in term)
+                    ):
+                        continue
+                    if n >= 3 and (
+                        term[0] in _edge_particle_chars
+                        or term[-1] in _edge_particle_chars
+                        or term[:2] in _GENERIC_CHAT_BIGRAMS
+                        or term[-2:] in _GENERIC_CHAT_BIGRAMS
+                        or term[:2] in _generic_prehistory_terms
+                        or term[-2:] in _generic_prehistory_terms
+                    ):
+                        continue
+                    if sum(
+                        1
+                        for ch in term
+                        if ch not in _generic_single_chars
+                        and ch not in _CJK_PARTICLES
+                        and ch not in _STORY_STOP_CHARS
+                    ) < 2:
+                        continue
+                    if term not in trigger_cand_terms:
+                        trigger_cand_terms.append(term)
+        if trigger_cand_terms:
+            trigger_specific_chars = {
+                ch
+                for ch in trigger_text
+                if "\u4e00" <= ch <= "\u9fff"
+                and ch not in _CJK_PARTICLES
+                and ch not in _STORY_STOP_CHARS
+                and ch not in _generic_single_chars
+            }
+            scored_traces: list[tuple[int, list[str]]] = []
+            for trace in flat_autobiographical_trace_facts():
+                clean_trace = _strip_memory_boilerplate_prefix(trace, first_person_prehistory=True)
+                if not clean_trace or not _is_unshared_in_companion_dialogue(clean_trace, companion_texts):
+                    continue
+                hits = [t for t in trigger_cand_terms if t in clean_trace]
+                if not hits:
+                    continue
+                hit_chars = {ch for t in hits for ch in t}
+                extra_specific = (trigger_specific_chars - hit_chars) & set(clean_trace)
+                max_hit_len = max(len(t) for t in hits)
                 if (
-                    tg in unshared_corpus
-                    and tg not in companion_corpus
-                    and tg[:2] not in _GENERIC_CHAT_BIGRAMS
-                    and tg[1:] not in _GENERIC_CHAT_BIGRAMS
-                    and sum(1 for ch in tg if ch not in _STORY_STOP_CHARS) >= 2
+                    len(hits) >= 2
+                    or (has_probe_marker and (len(extra_specific) >= 2 or (max_hit_len >= 3 and extra_specific)))
                 ):
-                    if tg not in matched_terms:
-                        matched_terms.append(tg)
-                    i += 3
-                    continue
-            bg = run[i : i + 2]
-            if (
-                bg not in _GENERIC_CHAT_BIGRAMS
-                and not any(ch in _CJK_PARTICLES for ch in bg)
-                and not any(ch in _STORY_STOP_CHARS for ch in bg)
-                and bg in unshared_corpus
-                and bg not in companion_corpus
-            ):
-                if bg not in matched_terms:
-                    matched_terms.append(bg)
-                i += 2
-                continue
-            i += 1
+                    score = sum(len(t) for t in hits) * 2 + len(extra_specific) * 3
+                    scored_traces.append((score, hits))
+            if scored_traces:
+                best_score = max(score for score, _ in scored_traces)
+                min_qualifying_score = max(8, best_score - 2)
+                combined_hits: list[str] = []
+                for score, hits in scored_traces:
+                    if score < min_qualifying_score:
+                        continue
+                    for h in hits:
+                        if h not in combined_hits:
+                            combined_hits.append(h)
+                combined_hits.sort(key=lambda t: (trigger_text.find(t), -len(t)))
+                for h in combined_hits:
+                    if any(h != existing and h in existing for existing in matched_terms):
+                        continue
+                    matched_terms.append(h)
+    if (
+        len(matched_terms) == 1
+        and len(matched_terms[0]) == 2
+        and not has_probe_marker
+    ):
+        matched_terms.clear()
     if not matched_terms:
         return
-    terms_str = "、".join(matched_terms[:4])
+    top_terms = matched_terms[:4]
+    terms_str = "、".join(top_terms)
     notice = (
-        f"信息差提醒：对方这句直接问起的「{terms_str}」属于你私下经历、"
-        "从未在过往聊天里跟他说过的事（shared_in_chat=false），他按理原本无从知晓"
+        f"信息差提醒：对方这句提及的「{terms_str}」指向你从未在聊天中向他透露过的私下或过往经历（shared_in_chat=false），"
+        "按你们此前的对话记录他原本并不知情，其获知渠道未知"
     )
     cur_msg["epistemic_prior_knowledge_mismatch"] = notice
     cur_inner = cur_msg.get("current_inner_moment")
@@ -518,6 +704,146 @@ def _annotate_unshared_materials_and_trigger(result: dict, materials: dict) -> N
         cur_msg["current_inner_moment"] = f"{notice}；{cur_inner}"
     else:
         cur_msg["current_inner_moment"] = notice
+
+    def _masked_gist_for_text(raw_val: str) -> str:
+        hit_subset = [t for t in top_terms if t in raw_val] or top_terms[:2]
+        hit_label = "、".join(hit_subset)
+        return (
+            f"曾亲历过涉及「{hit_label}」的这件事"
+            "（此段未分享经历的具体过程与细节暂收在心底，当前仅确认你亲历过此事但从未向他提及）"
+        )
+
+    matched_record_ids: set[str] = set()
+    for slice_items_pre in (
+        (materials.get("automatic_prefetch") or {}).get("items")
+        if isinstance(materials.get("automatic_prefetch"), dict)
+        else None,
+        materials.get("remembered_material")
+        if isinstance(materials.get("remembered_material"), list)
+        else None,
+    ):
+        if not isinstance(slice_items_pre, list):
+            continue
+        for p_item in slice_items_pre:
+            if not isinstance(p_item, dict):
+                continue
+            p_raw_txt = str(
+                p_item.get("text")
+                or p_item.get("source_excerpt")
+                or p_item.get("summary")
+                or ""
+            )
+            if p_raw_txt and any(t in p_raw_txt for t in top_terms):
+                for rk in (p_item.get("source_ref"), p_item.get("candidate_id")):
+                    if isinstance(rk, str) and rk.startswith("prehistory-record:"):
+                        matched_record_ids.add(rk.split(":window:", 1)[0])
+                p_meta = p_item.get("prehistory")
+                if isinstance(p_meta, dict) and isinstance(p_meta.get("story"), dict):
+                    rr = p_meta["story"].get("record_ref")
+                    if isinstance(rr, str) and rr.startswith("prehistory-record:"):
+                        matched_record_ids.add(rr)
+    from ...autobiographical_traces import causal_arc_resonance_profiles
+
+    matched_arc_titles: set[str] = set()
+    for arc_prof in causal_arc_resonance_profiles():
+        arc_title = str(arc_prof.get("title") or "")
+        arc_rids = arc_prof.get("record_ids")
+        arc_blob = " ".join(
+            (
+                arc_title,
+                str(arc_prof.get("choice_cost_aftermath") or ""),
+                " ".join(arc_prof.get("all_cues") or ()),
+            )
+        )
+        if (
+            (isinstance(arc_rids, (set, frozenset)) and (arc_rids & matched_record_ids))
+            or any(t in arc_blob for t in top_terms)
+        ):
+            if arc_title:
+                matched_arc_titles.add(arc_title)
+
+    if isinstance(shortcuts, list):
+        for sc in shortcuts:
+            if not isinstance(sc, dict) or sc.get("shared_in_chat") is not False:
+                continue
+            prev_txt = str(sc.get("preview") or "")
+            if any(t in prev_txt for t in top_terms):
+                m_ym = re.match(r"^(\[\d{4}-\d{2}\]\s*)", prev_txt)
+                ym_prefix = m_ym.group(1) if m_ym else ""
+                sc["preview"] = f"{ym_prefix}{_masked_gist_for_text(prev_txt)}"
+    if isinstance(core_life_atlas, dict):
+        for atlas_key in ("prehistory_story_clusters", "active_life_arcs_and_recent_clusters"):
+            entries = core_life_atlas.get(atlas_key)
+            if not isinstance(entries, list):
+                continue
+            for idx, entry_line in enumerate(entries):
+                if not isinstance(entry_line, str):
+                    continue
+                is_unshared_entry = (
+                    "[未聊过]" in entry_line
+                    or "[私下未提过]" in entry_line
+                    or "[过往抉择参照:" in entry_line
+                )
+                matches_arc_ref = "[过往抉择参照:" in entry_line and any(
+                    f"[过往抉择参照:{at}]" in entry_line for at in matched_arc_titles
+                )
+                if not is_unshared_entry or not (matches_arc_ref or any(t in entry_line for t in top_terms)):
+                    continue
+                m_tags = re.match(r"^((?:\[[^\]]+\]\s*)+)", entry_line)
+                tag_prefix = m_tags.group(1).rstrip() if m_tags else "[未聊过]"
+                entries[idx] = f"{tag_prefix} {_masked_gist_for_text(entry_line)}"
+    for slice_items in (
+        rse_items,
+        (materials.get("automatic_prefetch") or {}).get("items")
+        if isinstance(materials.get("automatic_prefetch"), dict)
+        else None,
+        materials.get("remembered_material")
+        if isinstance(materials.get("remembered_material"), list)
+        else None,
+    ):
+        if not isinstance(slice_items, list):
+            continue
+        for m_item in slice_items:
+            if not isinstance(m_item, dict) or m_item.get("shared_in_chat") is not False:
+                continue
+            raw_m_txt = str(
+                m_item.get("text")
+                or m_item.get("what_happened")
+                or m_item.get("summary")
+                or ""
+            )
+            if not raw_m_txt or not any(t in raw_m_txt for t in top_terms):
+                continue
+            gist_val = _masked_gist_for_text(raw_m_txt)
+            for txt_key in ("text", "what_happened", "summary"):
+                if isinstance(m_item.get(txt_key), str) and m_item[txt_key].strip():
+                    m_item[txt_key] = gist_val
+
+    def _mask_unshared_flash_clause(blob: str) -> str:
+        if "脑海顺带闪过的旧事：" not in blob:
+            return blob
+        def _repl_flash(match: re.Match[str]) -> str:
+            clause = match.group(0)
+            is_unshared_flash = (
+                "从未在聊天提过" in clause
+                or any(t in clause for t in top_terms)
+            )
+            if not is_unshared_flash:
+                return clause
+            return (
+                f"脑海顺带闪过的旧事：{_masked_gist_for_text(clause)}"
+                "（过往经历，从未在聊天提过；他此前对此毫不知情，先确认他怎么知道的）"
+            )
+        return re.sub(r"脑海顺带闪过的旧事：[^。；\n]+", _repl_flash, blob)
+
+    raw_lm_mask = materials.get("lived_moment")
+    if isinstance(raw_lm_mask, str) and "脑海顺带闪过的旧事：" in raw_lm_mask:
+        materials["lived_moment"] = _mask_unshared_flash_clause(raw_lm_mask)
+    elif isinstance(raw_lm_mask, dict) and isinstance(raw_lm_mask.get("current_moment"), str):
+        if "脑海顺带闪过的旧事：" in raw_lm_mask["current_moment"]:
+            raw_lm_mask["current_moment"] = _mask_unshared_flash_clause(raw_lm_mask["current_moment"])
+    if isinstance(cur_msg.get("current_inner_moment"), str) and "脑海顺带闪过的旧事：" in cur_msg["current_inner_moment"]:
+        cur_msg["current_inner_moment"] = _mask_unshared_flash_clause(cur_msg["current_inner_moment"])
 
 
 def _citable_memory_shortcuts(
@@ -1122,6 +1448,7 @@ def _build_core_life_atlas(
     boundaries: object = None,
     logical_time: object = None,
     preserved_rel_authored_signals: Sequence[object] = (),
+    trigger_text: object = None,
 ) -> dict[str, list[str]]:
     from ...character_interior.contracts import (
         _extract_concrete_story_anchors,
@@ -1635,6 +1962,7 @@ def _build_core_life_atlas(
     )
     rel_sig_str = ""
     rel_rationale_str = ""
+    rel_asymmetry_flag = False
     _stage_labels = {
         "acquaintance": "初识",
         "friend": "普通朋友",
@@ -1691,6 +2019,8 @@ def _build_core_life_atlas(
             and not isinstance(m_bp, bool)
         ):
             t_disp = t_bp if isinstance(t_bp, int) and not isinstance(t_bp, bool) else c_bp
+            if (m_bp < 2500 and c_bp - m_bp >= 400) or (isinstance(t_bp, int) and t_bp < 1500 and c_bp >= 1500):
+                rel_asymmetry_flag = True
             c_word = (
                 "颇为熟稔"
                 if c_bp >= 5500
@@ -1854,6 +2184,72 @@ def _build_core_life_atlas(
             rel_understandings.append((facet, summary))
         else:
             self_understandings.append((facet, summary))
+    affect_raw = materials.get("affect")
+    affect_entries: list[object] = []
+    if isinstance(affect_raw, Mapping):
+        if isinstance(affect_raw.get("stable_entries"), list):
+            affect_entries.extend(affect_raw["stable_entries"])
+        if isinstance(affect_raw.get("volatile_last_entry"), Mapping):
+            affect_entries.append(affect_raw["volatile_last_entry"])
+    elif isinstance(affect_raw, list):
+        affect_entries.extend(affect_raw)
+    active_affect_dims_list: list[str] = []
+    for ae in affect_entries:
+        if not isinstance(ae, Mapping) or ae.get("privacy_class") == "withhold":
+            continue
+        for comp in ae.get("components") or ():
+            if not isinstance(comp, Mapping):
+                continue
+            ibp = comp.get("intensity_bp")
+            dim_name = str(comp.get("dimension") or "").strip().casefold()
+            if dim_name and isinstance(ibp, int) and not isinstance(ibp, bool) and ibp >= 1800:
+                if dim_name not in active_affect_dims_list:
+                    active_affect_dims_list.append(dim_name)
+    silence_gap_hours = (float(gap_seconds) / 3600.0) if gap_seconds is not None else 0.0
+    rel_asymmetry_for_resonance = bool(
+        rel_asymmetry_flag or is_unanswered_cold or is_sudden_silence_cold or is_perfunctory_cold
+    )
+    unresolved_entries = [
+        str(unr.get("text") or unr.get("summary") or unr.get("topic") or "").replace("\n", " ").strip()
+        for unr in _material_entries(materials, "unresolved")
+        if isinstance(unr, Mapping) and unr.get("privacy_class") != "withhold"
+    ]
+    unresolved_texts_tuple = tuple(u for u in unresolved_entries if u)
+    trig_res_str = str(trigger_text or "").strip() if trigger_text else ""
+    raw_lm_res = materials.get("lived_moment")
+    lm_res_str = (
+        raw_lm_res
+        if isinstance(raw_lm_res, str)
+        else str(raw_lm_res.get("current_moment") or "")
+        if isinstance(raw_lm_res, Mapping)
+        else ""
+    )
+    exp_res_str = " ".join(str(rec.get("preview") or "") for rec in active_exp_records[:3])
+    resonance_query = "\n".join(part for part in (trig_res_str, lm_res_str, exp_res_str) if part)
+
+    from ...autobiographical_traces import (
+        match_causal_arc_resonance,
+        score_living_understandings_resonance,
+    )
+
+    scored_rel_understandings = score_living_understandings_resonance(
+        rel_understandings,
+        resonance_query,
+        active_affect_dims=tuple(active_affect_dims_list),
+        silence_gap_hours=silence_gap_hours,
+        relational_asymmetry=rel_asymmetry_for_resonance,
+        unresolved_texts=unresolved_texts_tuple,
+    )
+    ordered_rel_understandings = [(str(item["facet"]), str(item["summary"])) for item in scored_rel_understandings]
+    scored_self_understandings = score_living_understandings_resonance(
+        self_understandings,
+        resonance_query,
+        active_affect_dims=tuple(active_affect_dims_list),
+        silence_gap_hours=silence_gap_hours,
+        relational_asymmetry=rel_asymmetry_for_resonance,
+        unresolved_texts=unresolved_texts_tuple,
+    )
+
     shared_photos = _material_entries(materials, "photos_i_shared")
     shared_photo_note = ""
     for ph in shared_photos[:1]:
@@ -1875,33 +2271,40 @@ def _build_core_life_atlas(
                     else ""
                 )
                 shared_photo_note = f"曾发过照片「{ph_sum[:32]}」{spoke_tag}"
-    if shared_interaction_records and (rel_understandings or rel_sig_str):
+    if shared_interaction_records and (ordered_rel_understandings or rel_sig_str):
         first_inter = shared_interaction_records[0]
         inter_seg = f"[{first_inter['alias']}] {str(first_inter['preview'])[:72]}"
         if shared_photo_note:
             inter_seg = f"{inter_seg}（{shared_photo_note}）"
         reflection_seg = (
-            f"沉淀体会：{rel_understandings[0][1][:65]}"
-            if rel_understandings
+            f"沉淀体会：{ordered_rel_understandings[0][1][:220]}"
+            if ordered_rel_understandings
             else f"关系心意：{rel_sig_str[:65]}"
         )
-        status_seg = f"当下定位：{rel_sig_str[:50]}" if rel_understandings and rel_sig_str else ""
+        status_seg = f"当下定位：{rel_sig_str[:50]}" if ordered_rel_understandings and rel_sig_str else ""
         chain_segs = [inter_seg, reflection_seg]
         if status_seg:
             chain_segs.append(status_seg)
         shared_milestones.append("[共同经历与关系因果链] " + " ➔ ".join(chain_segs))
         remaining_interactions = shared_interaction_records[1:]
-        remaining_rel_understandings = rel_understandings[1:] if rel_understandings else []
+        remaining_rel_understandings = ordered_rel_understandings[1:] if ordered_rel_understandings else []
     else:
         remaining_interactions = shared_interaction_records
-        remaining_rel_understandings = rel_understandings
+        remaining_rel_understandings = ordered_rel_understandings
+    reserved_rel_lines: list[str] = []
+    for facet, summary in remaining_rel_understandings[:2]:
+        reserved_rel_lines.append(f"[长期体会:{facet}] {summary[:220]}")
+    inter_budget = max(0, 6 - len(shared_milestones) - len(reserved_rel_lines))
     for rec in remaining_interactions:
+        if inter_budget <= 0:
+            break
         line = f"[{rec['alias']}] {rec['preview']}"
-        if line not in shared_milestones and len(shared_milestones) < 6:
+        if line not in shared_milestones:
             shared_milestones.append(line)
-    for facet, summary in remaining_rel_understandings:
-        if len(shared_milestones) < 6:
-            shared_milestones.append(f"[长期体会:{facet}] {summary[:115]}")
+            inter_budget -= 1
+    for rel_u_line in reserved_rel_lines:
+        if len(shared_milestones) < 6 and rel_u_line not in shared_milestones:
+            shared_milestones.append(rel_u_line)
     active_arcs_unshared: list[str] = []
     active_arcs_shared: list[str] = []
     used_exp_idx: set[int] = set()
@@ -2115,26 +2518,65 @@ def _build_core_life_atlas(
                 uline = f"[未了心头事] {utxt[:115]}"
                 if uline not in active_arcs_unshared and uline not in active_arcs_shared:
                     active_arcs_unshared.append(uline)
-    for facet, summary in self_understandings:
-        if len(active_arcs_unshared) + len(active_arcs_shared) < 6:
-            lbl = (
-                "个人审美偏见"
-                if (
-                    facet == "personal_taste"
-                    or facet.startswith(("personal_taste", "aesthetic", "taste"))
-                )
-                else f"阶段心气:{facet}"
+    reserved_self_arc_lines: list[str] = []
+    for s_item in scored_self_understandings[:3]:
+        facet = str(s_item["facet"])
+        summary = str(s_item["summary"])
+        lbl = (
+            "个人审美偏见"
+            if (
+                facet == "personal_taste"
+                or facet.startswith(("personal_taste", "aesthetic", "taste"))
             )
-            active_arcs_unshared.append(f"[{lbl}] {summary[:115]}")
+            else f"阶段心气:{facet}"
+        )
+        s_line = f"[{lbl}] {summary[:220]}"
+        if s_line not in reserved_self_arc_lines:
+            reserved_self_arc_lines.append(s_line)
+
+    pre_record_ids = {
+        str(rec["canonical"])
+        for rec in prehistory_records
+        if isinstance(rec.get("canonical"), str) and rec["canonical"].startswith("prehistory-record:")
+    }
+    matched_arcs = match_causal_arc_resonance(
+        resonance_query,
+        record_ids=pre_record_ids,
+        active_affect_dims=tuple(active_affect_dims_list),
+        silence_gap_hours=silence_gap_hours,
+        relational_asymmetry=rel_asymmetry_for_resonance,
+        unresolved_texts=unresolved_texts_tuple,
+    )
     atlas: dict[str, list[str]] = {}
     prehistory_slot = (prehistory_unshared + prehistory_shared)[:4]
+    if matched_arcs:
+        top_arc = matched_arcs[0]
+        top_bp = int(top_arc.get("score_bp") or 0)
+        if top_bp >= 1400 or top_arc.get("record_match"):
+            aftermath_line = (
+                f"[过往抉择参照:{top_arc['title']}][未聊过] {top_arc['choice_cost_aftermath']}"
+            )
+            if aftermath_line not in prehistory_slot:
+                prehistory_slot = [*prehistory_slot[:3], aftermath_line][:4]
     if prehistory_slot:
         atlas["prehistory_story_clusters"] = prehistory_slot
     if shared_milestones:
         atlas["shared_history_and_relationship_milestones"] = shared_milestones[:6]
-    arcs_slot = (active_arcs_unshared + active_arcs_shared)[:6]
+    daily_exp_pool = [
+        line
+        for line in (active_arcs_unshared + active_arcs_shared)
+        if line not in reserved_self_arc_lines
+    ]
+    guaranteed_self_slots = min(len(reserved_self_arc_lines), 2)
+    exp_cap = max(0, 6 - guaranteed_self_slots)
+    arcs_slot: list[str] = list(daily_exp_pool[:exp_cap])
+    for s_line in reserved_self_arc_lines:
+        if len(arcs_slot) >= 6:
+            break
+        if s_line not in arcs_slot:
+            arcs_slot.append(s_line)
     if arcs_slot:
-        atlas["active_life_arcs_and_recent_clusters"] = arcs_slot
+        atlas["active_life_arcs_and_recent_clusters"] = arcs_slot[:6]
     counterpart_prior_claims: list[str] = []
     seen_claim_prefixes: dict[str, int] = {}
     for _, _, _, c_line in sorted(

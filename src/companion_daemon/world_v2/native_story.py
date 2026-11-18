@@ -269,6 +269,32 @@ def _compile_document(source, brief, archive_id):
         entities=tuple(sorted(entities.values(), key=lambda e: e.entity_ref)), episodes=source.episodes,
         records=tuple(sorted(records.values(), key=lambda r: r.record_id)))
     return bind_context_from_brief(document, brief, cross_story_links=tuple(cross))
+
+
+def compile_native_story(
+    source: NativeStorySource,
+    *,
+    brief: PrehistoryAuthoringBrief,
+    archive_id: str,
+) -> CompiledPrehistoryArchive:
+    """Compile a validated NativeStorySource against a pinned authoring brief."""
+    document = _compile_document(source, brief, archive_id)
+    receipt = PrehistoryCompilationReceipt(
+        compiler_version=(
+            "native-story-compiler.2"
+            if source.contract == "native-story-source.2"
+            else "native-story-compiler.1"
+        ),
+        manifest_hash=digest(document.manifest()),
+        source_hash=digest(source),
+        context_hash=digest(brief),
+        source_authored_at=source.authored_at,
+        source_json=source.model_dump_json(),
+        context_json=brief.model_dump_json(),
+    )
+    return CompiledPrehistoryArchive(document=document, compilation=receipt)
+
+
 @lru_cache(maxsize=32)
 def validate_compilation(manifest, receipt):
     source = NativeStorySource.model_validate_json(receipt.source_json)

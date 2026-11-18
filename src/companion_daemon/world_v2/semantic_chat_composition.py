@@ -22,6 +22,7 @@ from companion_daemon.spend_account import resolve_deepseek_api_key
 from .character_interior import CharacterInterior
 from .character_interior.production import compose_production_character_interior
 from .character_interior.turn_store import _CharacterInteriorTurnStore
+from .autobiographical_traces import format_autobiographical_trace_block
 from .companion_identity import CompanionIdentityFrame
 from .life_structural_review import is_structural_life_review
 from .expression_draft import (
@@ -880,6 +881,11 @@ def build_semantic_chat_composition(
         background=character.background,
         daily_life=tuple(character.daily_life),
         first_message=character.first_message,
+        autobiographical_timeline=(
+            format_autobiographical_trace_block()
+            if character.name == "沈知栀"
+            else None
+        ),
     )
     del _unused
     try:

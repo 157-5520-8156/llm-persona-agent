@@ -721,9 +721,9 @@ def _build_attention_spotlight(
         threshold_bp += 600
     threshold_bp = min(threshold_bp, 6800)
     if any(c["focus_kind"] == "unshared_own_life" for c in candidates):
-        threshold_bp = max(threshold_bp, 8500)
+        threshold_bp = max(threshold_bp, 6200)
     if recalled_own_past_item is not None:
-        threshold_bp = max(threshold_bp, 8800)
+        threshold_bp = max(threshold_bp, 6400)
     digest = hashlib.sha256(f"{snap_id}:{trig_ref}".encode("utf-8")).digest()
     roll_bp = int.from_bytes(digest[:4], "big") % 10000
     if roll_bp >= threshold_bp:

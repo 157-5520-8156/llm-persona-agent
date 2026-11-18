@@ -2648,6 +2648,7 @@ class _ExpressionDraftWire:
             exclude={
                 "role", "not_an_assistant", "base_prompt", "appearance",
                 "background", "daily_life", "first_message",
+                "autobiographical_timeline",
             },
             exclude_none=True,
         )

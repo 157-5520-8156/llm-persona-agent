@@ -398,6 +398,20 @@ def _relevant_prehistory_memory_link_refs(
             )
         )
     )
+    from .autobiographical_traces import match_causal_arc_resonance
+
+    matched_arcs = match_causal_arc_resonance(query_text)
+    arc_score_by_record_id: dict[str, int] = {}
+    for arc in matched_arcs:
+        arc_bp = int(arc.get("score_bp") or 0)
+        capstone_id = str(arc.get("capstone_record_id") or "")
+        for rec_id in arc.get("record_ids") or ():
+            if not isinstance(rec_id, str) or not rec_id:
+                continue
+            cand_bp = arc_bp + (600 if rec_id == capstone_id else 0)
+            if cand_bp > arc_score_by_record_id.get(rec_id, 0):
+                arc_score_by_record_id[rec_id] = cand_bp
+
     ranked = []
     for item in eligible:
         base_texts = _item_relevance_texts(item)
@@ -414,21 +428,42 @@ def _relevant_prehistory_memory_link_refs(
         )
         doc_texts = (*base_texts, *stage_cues) if seed else base_texts
         overlap = substantive_cue_features & _recall_features(doc_texts)
-        if not overlap or (
-            not seed
-            and not any(len(feature) >= 3 for feature in overlap)
-            and len(overlap) < 2
-        ):
+        lexical_hit = bool(overlap) and (
+            bool(seed)
+            or any(len(feature) >= 3 for feature in overlap)
+            or len(overlap) >= 2
+        )
+        item_record_ids: set[str] = set()
+        if isinstance(getattr(item, "source_item_ref", None), str):
+            item_record_ids.add(item.source_item_ref.split(":window:", 1)[0])
+        for excerpt in item.source_excerpts:
+            if excerpt.source_kind != "prehistory":
+                continue
+            if isinstance(getattr(excerpt, "source_id", None), str) and excerpt.source_id:
+                item_record_ids.add(excerpt.source_id.split(":window:", 1)[0])
+            pre_meta = getattr(excerpt, "prehistory", None)
+            story_meta = getattr(pre_meta, "story", None) if pre_meta is not None else None
+            rec_ref = getattr(story_meta, "record_ref", None) if story_meta is not None else None
+            if isinstance(rec_ref, str) and rec_ref:
+                item_record_ids.add(rec_ref)
+        resonance_bp = max(
+            (arc_score_by_record_id.get(rid, 0) for rid in item_record_ids),
+            default=0,
+        )
+        if not lexical_hit and resonance_bp <= 0:
             continue
-        if seed:
-            effective_query = (
-                f"{query_text} {compressed_query}"
-                if compressed_query != query_text
-                else query_text
-            )
-            rel_bp = lexical_relevance_bp(effective_query, doc_texts)
-        else:
-            rel_bp = memory_relevance_bp(query_text, item)
+        lexical_bp = 0
+        if lexical_hit:
+            if seed:
+                effective_query = (
+                    f"{query_text} {compressed_query}"
+                    if compressed_query != query_text
+                    else query_text
+                )
+                lexical_bp = lexical_relevance_bp(effective_query, doc_texts)
+            else:
+                lexical_bp = memory_relevance_bp(query_text, item)
+        rel_bp = (lexical_bp if lexical_hit else 0) + resonance_bp
         if rel_bp <= 0:
             continue
         rank_score = _rank("active_memory_candidates", item, logical_time, query_text)
@@ -443,8 +478,8 @@ def _relevant_prehistory_memory_link_refs(
                 % 600
             )
             rel_bp += jitter
-        ranked.append((rank_score, rel_bp, item.candidate_id))
-    if not ranked and seed.startswith("lived-assoc:") and eligible:
+        ranked.append((rank_score + resonance_bp, rel_bp, item.candidate_id))
+    if not ranked and seed.startswith("lived-assoc:") and eligible and not substantive_cue_features:
         fallback_scored = [
             (
                 int.from_bytes(

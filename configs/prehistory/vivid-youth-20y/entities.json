@@ -1,0 +1,77 @@
+[
+  {
+    "entity_ref": "history:person:celia-self",
+    "kind": "person",
+    "label": "沈知栀（档案所属角色的历史身份）"
+  },
+  {
+    "entity_ref": "history:person:celia-father",
+    "kind": "person",
+    "label": "知栀的父亲（姓名未设定，历史身份）"
+  },
+  {
+    "entity_ref": "history:person:shen-lan",
+    "kind": "person",
+    "label": "沈岚（母亲，历史身份）"
+  },
+  {
+    "entity_ref": "history:person:celia-xuqiao",
+    "kind": "person",
+    "label": "许桥（高中同学，历史身份，未绑定运行NPC）"
+  },
+  {
+    "entity_ref": "history:person:celia-zhouqi",
+    "kind": "person",
+    "label": "周祺（大学室友，历史身份，未绑定运行NPC）"
+  },
+  {
+    "entity_ref": "history:person:celia-grandma",
+    "kind": "person",
+    "label": "外婆（幼时在嘉兴老宅带知栀的亲人，历史身份）"
+  },
+  {
+    "entity_ref": "history:person:celia-regular-oldwu",
+    "kind": "person",
+    "label": "吴伯伯（书店老主顾，退休老编辑，历史身份，未绑定运行NPC）"
+  },
+  {
+    "entity_ref": "history:person:celia-hezhen",
+    "kind": "person",
+    "label": "何真（初中同桌，一起在课桌下传漫画、偷玩旧手机的好友，历史身份，未绑定运行NPC）"
+  },
+  {
+    "entity_ref": "history:person:celia-linxia",
+    "kind": "person",
+    "label": "林夏（初高中隔壁班好友，八卦搭子与合唱社同学，历史身份，未绑定运行NPC）"
+  },
+  {
+    "entity_ref": "history:person:celia-teacher-laochen",
+    "kind": "person",
+    "label": "老陈（高中语文老师兼班主任陈老师，历史身份，未绑定运行NPC）"
+  },
+  {
+    "entity_ref": "history:person:celia-jiahe",
+    "kind": "person",
+    "label": "陈嘉禾（高中前桌男生，一起在《五三》掩护下摸鱼玩小游戏的损友，历史身份，未绑定运行NPC）"
+  },
+  {
+    "entity_ref": "history:person:celia-yenan",
+    "kind": "person",
+    "label": "叶楠（高中隔壁文科班好友，奶茶搭子兼乌龙目击者，历史身份，未绑定运行NPC）"
+  },
+  {
+    "entity_ref": "history:person:celia-boy-hucheng",
+    "kind": "person",
+    "label": "胡澄（高中隔壁理科班男生，高二草莓牛奶桌洞乌龙的当事人，未曾恋爱，历史身份，未绑定运行NPC）"
+  },
+  {
+    "entity_ref": "history:person:celia-qiaoning",
+    "kind": "person",
+    "label": "乔宁（高中校刊社上一届副社长，历史身份，未绑定运行NPC）"
+  },
+  {
+    "entity_ref": "history:person:celia-senior-suting",
+    "kind": "person",
+    "label": "苏汀（大学校文学社学姐，历史身份，未绑定运行NPC）"
+  }
+]

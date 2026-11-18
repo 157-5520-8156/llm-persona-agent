@@ -145,10 +145,10 @@ def expand_lived_story_hits(*, hits, eligible_rows, query, index_version):
     from .recall_model_reading import interior_recall_item
     if not hits or query.story_window is not None or query.episode_window is not None:
         return hits
-    keys = {
+    frontier_keys = {
         ref for hit in hits for ref in hit.document.link_refs if ref.startswith("lived-story-link:")
     }
-    if not keys:
+    if not frontier_keys:
         return hits
     policy = index_version.partition("+embedding:")[0]
     story_pack = policy in {"world-v2-recall-index.hybrid.19", "world-v2-recall-index.hybrid.20"} and any(
@@ -158,14 +158,30 @@ def expand_lived_story_hits(*, hits, eligible_rows, query, index_version):
     result_limit = RECALL_STORY_RESULT_MAX_BYTES if story_pack else RECALL_RESULT_MAX_BYTES
     selected = list(hits)
     seen = {h.document.document_id for h in hits}
-    candidates = sorted(
-        (
-            d
-            for d, _ in eligible_rows
-            if not d.context_only and d.document_id not in seen and set(d.link_refs) & keys
-        ),
-        key=lambda d: d.document_id,
-    )
+    visited_keys = set(frontier_keys)
+    candidates = []
+    while frontier_keys:
+        wave = sorted(
+            (
+                d
+                for d, _ in eligible_rows
+                if not d.context_only and d.document_id not in seen and set(d.link_refs) & frontier_keys
+            ),
+            key=lambda d: d.document_id,
+        )
+        if not wave:
+            break
+        for d in wave:
+            seen.add(d.document_id)
+            candidates.append(d)
+        next_keys = {
+            ref
+            for d in wave
+            for ref in d.link_refs
+            if ref.startswith("lived-story-link:") and ref not in visited_keys
+        }
+        visited_keys.update(next_keys)
+        frontier_keys = next_keys
     def peer_hit(doc):
         return RecallHit(
             document=doc.model_copy(update={"retrieval_text": None}),

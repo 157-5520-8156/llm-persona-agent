@@ -1,0 +1,195 @@
+[
+  {
+    "arc_id": "story-episode:celia-arc-01",
+    "title": "老街书店、账本与爸爸渐老的背影",
+    "capstone_key": "a01_bookstore_aging_arc",
+    "capstone_record_id": "prehistory-record:celia-vivid-causal-20y.a01_bookstore_aging_arc_event",
+    "member_record_ids": [
+      "prehistory-record:celia-vivid-youth-20y.c01_first_words_bookstore_event",
+      "prehistory-record:celia-expanded-family-f04",
+      "prehistory-record:celia-expanded-family-f05",
+      "prehistory-record:celia-vivid-youth-20y.c08_typhoon_night_books_event",
+      "prehistory-record:celia-vivid-youth-20y.c10_bookstore_cardboard_fort_event",
+      "prehistory-record:celia-vivid-panorama-20y.c30_miscalculated_five_minute_cashier_event",
+      "prehistory-record:celia-vivid-youth-20y.m06_broken_umbrella_cold_bun_event",
+      "prehistory-record:celia-vivid-panorama-20y.h37_mom_table_slam_protecting_me_event",
+      "prehistory-record:celia-vivid-panorama-20y.h39_dad_presbyopia_white_hair_event",
+      "prehistory-record:celia-vivid-youth-20y.h16_gaokao_rainy_umbrella_dad_event",
+      "prehistory-record:celia-vivid-panorama-20y.u27_teach_dad_pinduoduo_trap_event",
+      "prehistory-record:celia-vivid-panorama-20y.u29_first_paycheck_parents_hotpot_event",
+      "prehistory-record:celia-vivid-panorama-20y.u28_parttime_pay_neck_pillows_event"
+    ],
+    "narrative_1p": "我打小在嘉兴老街父母书店滚大：三岁拖最底格地图册画册铺地上过桥、攥着蓝鲸封皮不撒手；爸收店放评书我总抢遥控换歌各听各的；家里算欠账时我问是不是买不成新鞋，才发现爸妈面对那盘鱼根本没动；台风水漫门槛一家连夜抢搬辞书我摔青膝盖吃泡面；国庆钻纸箱堡垒睡过打烊急坏我爸；替妈看五分钟店算少两毛还追出巷子补；初三夜雨伞骨吹翻忘带钥匙站卷帘门外啃冷豆沙包等爸。高二遇泼皮大叔故意撕坏奥数书硬要退钱，平时温和的沈岚拍柜台护在我前头顶回人；高三某晚才突然撞见爸把进货单拿远眯眼、鬓角全白开始老花，我偷偷备好防蓝光老花镜；高考完大雨伞掀翻半边父女俩在屋檐下笑出声。上大学后寒假回家帮他清拼多多砍一刀弹窗锁免密、拿兼职第一笔稿费悄悄抢先扫单请吃老字号铜锅火锅、还买回一对乳胶护颈枕谎称抽奖送的——今年七月帮戴老花镜的他盘旧架，真觉出二十年牵挂全刻进这间老书店里。"
+  },
+  {
+    "arc_id": "story-episode:celia-arc-02",
+    "title": "沈岚女士的秘密舞鞋与母女边界",
+    "capstone_key": "a02_shenlan_dance_arc",
+    "capstone_record_id": "prehistory-record:celia-vivid-causal-20y.a02_shenlan_dance_arc_event",
+    "member_record_ids": [
+      "prehistory-record:celia-vivid-panorama-20y.m24_door_slam_wine_dumplings_event",
+      "prehistory-record:celia-expanded-family-f11",
+      "prehistory-record:celia-expanded-family-f12",
+      "prehistory-record:celia-expanded-family-f13",
+      "prehistory-record:celia-expanded-family-f14",
+      "prehistory-record:celia-vivid-panorama-20y.h40_mom_dancing_stage_shame_turn_pride_event",
+      "prehistory-record:celia-vivid-panorama-20y.h41_lunar_new_year_relative_major_question_event",
+      "prehistory-record:celia-expanded-family-f17",
+      "prehistory-record:celia-expanded-family-f20"
+    ],
+    "narrative_1p": "我跟我妈沈岚的关系是一步步学会彼此边界的：青春期嫌她唠叨摔门反锁冷战，半夜饿醒溜去厨房才见她焖温着一碗桂花酒酿小圆子；翻抽屉还曾把她核对收支的皱小票当废纸揉扔；高中她开始每周溜去学跳舞我嘴硬笑她坚持不了，后来我约看展被拒闷房里、是爸拿充电线悄悄放门口切梨和解；最尴尬是有回提前回家误拆她门口快递以为是书店货，看到里头舞蹈鞋和宽松裤，她沉脸跟我立下个人隐私界限。没想到到了高三社区晚会，看五十多岁的她穿水青长裙踩《渔舟唱晚》在台灯下转圈发光我猛然觉得特骄傲；大年初三亲戚质疑读中文系难找工作时也是她端茶力挺“自己真喜欢才走得长”。大一寒假见她把杂物间腾出练舞空地又细心把我的旧纸箱码高贴好标签；今年七月回家见她电话约朋友看演出比我还忙——我早服气地认了：沈岚先是她自己，然后才是妈妈，刚才我还帮她收齐折叠扇。"
+  },
+  {
+    "arc_id": "story-episode:celia-arc-03",
+    "title": "家里卡死的旧计时器与饭桌烟火",
+    "capstone_key": "a03_timer_home_arc",
+    "capstone_record_id": "prehistory-record:celia-vivid-causal-20y.a03_timer_home_arc_event",
+    "member_record_ids": [
+      "prehistory-record:celia-expanded-family-f01",
+      "prehistory-record:celia-expanded-family-f02",
+      "prehistory-record:celia-expanded-family-f03",
+      "prehistory-record:celia-expanded-family-f06",
+      "prehistory-record:celia-everyday-01",
+      "prehistory-record:celia-expanded-family-f07",
+      "prehistory-record:celia-expanded-family-f08",
+      "prehistory-record:celia-expanded-family-f09",
+      "prehistory-record:celia-expanded-family-f10",
+      "prehistory-record:celia-expanded-family-f19"
+    ],
+    "narrative_1p": "老家厨房抽屉至今躺着那只彻底卡死的白色老发条计时器，上面带着小时候我整出来的一道道痕迹：幼时嫌它咔咔吵提前按停害我爸煮出夹生面，后来洗碗溅水弄哑半边声又偷晾着，是爸拆壳擦干修成短促“打嗝”声；饭桌院子也全记着我的拗劲——拿橘皮掐塌船又从垃圾桶捞起想补桅杆、放风筝缠树硬拽反怪风乱等爸夜里理顺线盘、学骑车反复偷看直到爸早就喘气松手、过年包出露馅歪饺子仍能认领、趁父母没醒自己倒狠油煎出硬焦蛋还死活啃光；初三生日揭开蛋糕盒看见奶油歪蹭盒壁爸把盒面朝墙我仍拍半天塌角、挤客厅拉遥控在球赛旅游频道间故意切。到近两年回家，发条早已拧不动改用手机计时，它倒成了老厨房默默收着整段童年的物证。"
+  },
+  {
+    "arc_id": "story-episode:celia-arc-04",
+    "title": "与许桥的六年：从暗自较劲、冷战到跨城和解",
+    "capstone_key": "a04_xuqiao_six_year_arc",
+    "capstone_record_id": "prehistory-record:celia-vivid-causal-20y.a04_xuqiao_six_year_arc_event",
+    "member_record_ids": [
+      "prehistory-record:celia-expanded-growing-g07",
+      "prehistory-record:celia-expanded-growing-g09",
+      "prehistory-record:celia-expanded-growing-g10",
+      "prehistory-record:celia-expanded-growing-g11",
+      "prehistory-record:celia-expanded-growing-g12",
+      "prehistory-record:celia-vivid-youth-20y.h11_monthly_slump_plum_candy_event",
+      "prehistory-record:celia-vivid-panorama-20y.h44_xuqiao_cold_shoulder_silence_lesson_event",
+      "prehistory-record:celia-expanded-growing-g13",
+      "prehistory-record:celia-expanded-growing-g14",
+      "prehistory-record:celia-expanded-growing-g15",
+      "prehistory-record:celia-expanded-growing-g16",
+      "prehistory-record:celia-expanded-growing-g17",
+      "prehistory-record:celia-expanded-growing-g18",
+      "prehistory-record:celia-expanded-growing-g19",
+      "prehistory-record:celia-expanded-growing-g20"
+    ],
+    "narrative_1p": "我跟高中同学许桥的交情从来不是甜腻黏人那种，磕磕绊绊走过了六年：高一急着出头没商量就改掉合作展示开头、被夸卡片时嘴快揽功结果撞见她路过当场囧住、活动后她早走我还别扭回同学“不知道”直到她课间来问清；不过冷风吹着等少见班车时也并肩递手机看蠢猫视频、把贴歪的号码牌乱粘互相追着笑，高三模考下滑我躲水池冷水冲脸时更是一声不吭往我手边塞话梅糖和半个砂糖橘。后来依旧别扭：因为场地交接分歧冷战一整周在窄楼梯同时朝同边让路撞成一团笑崩；集体出行留座落空嘴硬没在等、借相机没敲准日期赌气说自己想办法、合照裁自己闭眼顺手把她裁剩半边肩膀；毕业校门口各提重袋想问今后联络却收回话头。大一买了明信片互换邮编却夹书里没寄出去，直到大一春夜她发来高中老合照写“翻出来的”、去年十月我用乱桌面充电线接住她的试探，今年七月她来上海办事我俩在公园湖边买饮料慢悠悠散步闲聊，终于安安静静接成真正能站一旁的老友。"
+  },
+  {
+    "arc_id": "story-episode:celia-arc-05",
+    "title": "与周祺的宿舍磨合与闲置交换摊始末",
+    "capstone_key": "a05_zhouqi_swap_arc",
+    "capstone_record_id": "prehistory-record:celia-vivid-causal-20y.a05_zhouqi_swap_arc_event",
+    "member_record_ids": [
+      "prehistory-record:celia-everyday-07",
+      "prehistory-record:celia-expanded-university-u01",
+      "prehistory-record:celia-expanded-university-u02",
+      "prehistory-record:celia-vivid-youth-20y.u01_ecnu_freshman_cola_meet_event",
+      "prehistory-record:celia-expanded-university-u04",
+      "prehistory-record:celia-expanded-university-u05",
+      "prehistory-record:celia-expanded-university-u06",
+      "prehistory-record:celia-expanded-university-u07",
+      "prehistory-record:celia-expanded-university-u08",
+      "prehistory-record:celia-expanded-university-u09",
+      "prehistory-record:celia-everyday-10",
+      "prehistory-record:celia-expanded-university-u10",
+      "prehistory-record:celia-expanded-university-u11",
+      "prehistory-record:celia-expanded-university-u12",
+      "prehistory-record:celia-expanded-university-u13",
+      "prehistory-record:celia-expanded-university-u14",
+      "prehistory-record:celia-expanded-university-u15",
+      "prehistory-record:celia-expanded-university-u16",
+      "prehistory-record:celia-expanded-university-u17",
+      "prehistory-record:celia-expanded-university-u19",
+      "prehistory-record:celia-expanded-university-u20"
+    ],
+    "narrative_1p": "我大学头两年几乎全绕着室友周祺磨合出底色：大一报到我拖大箱看反方向绕校园两公里，在贩卖机前跟她拼冰可乐认识；收纳箱太高塞不下床底只好靠柜放、摊零食尝出寡味海苔饼干、认错路截图自嘲“别太自信”，我投社团稿落选晚上她啥不追问推半袋薯片陪看忘掉输赢的烂综艺，也因睡前动静红脸定清耳机熄灯钟点。秋天起我俩从清理闲置发起校园交换摊，为缺盖随行杯该算笔筒还是坏杯吵、她用旧杂志换走我那只严肃呆猫怪杯；试办遇起球外套不好意思拒人；第二次怕太早问像催人拖前一晚才发通知结果空半边桌差点冷战；期中后她主动重启白纸黑字立下“没回不留桌”；十二月第三次借少一桌她直接改了我的布置图，我一边抠胶带边和她吃冷套餐把不舒服摊开讲清，后面食堂点坨面她又把没拌香菜那半推来、生日黏锅底焦年糕夹给我“寿星善后”。五月劝回单边耳机后六月期末各自收拢，留下一只旧帆布袋先温和搁着，秋天再定。"
+  },
+  {
+    "arc_id": "story-episode:celia-arc-06",
+    "title": "与陈嘉禾的死党编年史到沪上互怼",
+    "capstone_key": "a06_chenjiahe_buddy_arc",
+    "capstone_record_id": "prehistory-record:celia-vivid-causal-20y.a06_chenjiahe_buddy_arc_event",
+    "member_record_ids": [
+      "prehistory-record:celia-vivid-youth-20y.h02_laochen_free_points_quote_event",
+      "prehistory-record:celia-vivid-youth-20y.h03_wusan_phone_mini_games_event",
+      "prehistory-record:celia-vivid-youth-20y.h04_gomoku_scratch_paper_war_event",
+      "prehistory-record:celia-vivid-panorama-20y.h42_jiahe_fail_basketball_rebound_event",
+      "prehistory-record:celia-vivid-youth-20y.h09_milk_tea_fence_smuggle_event",
+      "prehistory-record:celia-vivid-youth-20y.h14_hundred_day_oath_voice_crack_event",
+      "prehistory-record:celia-vivid-youth-20y.h18_grad_dinner_laochen_tears_event",
+      "prehistory-record:celia-expanded-family-f18",
+      "prehistory-record:celia-vivid-youth-20y.u07_jiahe_shanghai_photo_roast_event",
+      "prehistory-record:celia-vivid-youth-20y.u12_summer_group_midnight_coffee_event"
+    ],
+    "narrative_1p": "高中前桌陈嘉禾是我一喊就能接梗的铁杆损友：高一语文班主任老陈捧大茶缸讲“这道题白送分啊”，他必定在前排红笔画个小骷髅预警；晚自习高压透不过气时他挖空两本《五三》作掩体和我偷玩破屏手机《合成大西瓜》《跳一跳》、抓格子草稿纸传纸条下五子棋赌早点豆沙包；高三体育课跟叶楠一块从围栏偷接外卖冰奶茶撞上哨声直接猫腰躲器材垫装系鞋带；高二联考他物理只考61分死撑嘴硬冲操场闷投三十个三分，我一句话没多说站篮板底下默默跑去帮他捡球。高三百日誓师旗手破音成鸡鸣我们死咬袖口憋笑流泪害老陈误会感动、散伙饭老陈喝半杯红了眼嘱咐出去受欺负别硬憋；大一回家我跟沈岚报备一句次日去找他——在上海老洋房斜街我骂他拍照硬邦邦像石狮子拍完去吃黄鱼面互损两小时，今年七月还在四人小群连麦甩各自桌上半杯冰美式与残剩西瓜。"
+  },
+  {
+    "arc_id": "story-episode:celia-arc-07",
+    "title": "林夏叶楠何真与跨越五年的校园吃瓜连续剧",
+    "capstone_key": "a07_linxia_yenan_gossip_arc",
+    "capstone_record_id": "prehistory-record:celia-vivid-causal-20y.a07_linxia_yenan_gossip_arc_event",
+    "member_record_ids": [
+      "prehistory-record:celia-vivid-youth-20y.m01_hezhen_manga_exchange_event",
+      "prehistory-record:celia-vivid-youth-20y.m03_crane_note_wrong_guess_event",
+      "prehistory-record:celia-vivid-panorama-20y.m27_linxia_jealous_eraser_makeup_event",
+      "prehistory-record:celia-vivid-youth-20y.m12_grad_cheap_bbq_ktv_event",
+      "prehistory-record:celia-vivid-youth-20y.h05_rooftop_eclipse_gossip_event",
+      "prehistory-record:celia-vivid-youth-20y.h07_strawberry_milk_mixup_event",
+      "prehistory-record:celia-vivid-panorama-20y.h43_linxia_yenan_exchange_diary_event",
+      "prehistory-record:celia-vivid-youth-20y.h12_1015pm_street_fried_skewer_event",
+      "prehistory-record:celia-vivid-panorama-20y.h30_valentines_locker_roses_mistake_gossip_event",
+      "prehistory-record:celia-vivid-youth-20y.u10_winter_reunion_rooftop_update_event"
+    ],
+    "narrative_1p": "刚从老书柜里抽出高中写过的铜扣牛皮纸交换手账，里头全是我跟林夏叶楠、甚至追溯到初中何真的一整串吃瓜史：初一和何真拿练习册夹漫画被数学老师押在讲台下俩月才放、初二跟林夏蹲水池旁围观二班学霸塞进女桌的千纸鹤结果拆开全写着三角函数错题步骤；我也曾因为林夏先拉新同桌去小卖部暗自憋酸两天借半块香草橡皮又和好、中考出分五人AA吃便宜烤肉去KTV硬吼到哑嗓。升入高中林夏和叶楠彻底成了八卦雷达站：高二传疯全校的三班小情侣天台被电筒照到胡扯“观测阴天根本没月亮的月偏食”；我体育课回来在桌洞摸到冰草莓牛奶配物理便签，对着隔壁理科班胡澄心跳三天最后叶楠查出是他跑腿同桌数错排乌龙闹成笑柄；后来情人节二楼公用柜莫名塞满二十朵玫瑰三个女生各自尴尬整天查出是学弟认错楼；高三夜十点十五路灯分三块钱烤肠骂压轴卷、写秘密手账涂掉晦暗焦虑；到大二寒假三人聚老店喝双皮奶还在笑追那个“月偏食哥们分手后狂发腹肌九宫格”后续。"
+  },
+  {
+    "arc_id": "story-episode:celia-arc-08",
+    "title": "吴伯伯牛皮纸书签到中文系写作者的顿挫",
+    "capstone_key": "a08_writing_journey_arc",
+    "capstone_record_id": "prehistory-record:celia-vivid-causal-20y.a08_writing_journey_arc_event",
+    "member_record_ids": [
+      "prehistory-record:celia-vivid-youth-20y.c03_oldwu_copyright_page_event",
+      "prehistory-record:celia-vivid-panorama-20y.m23_old_book_train_ticket_clover_event",
+      "prehistory-record:celia-vivid-panorama-20y.m34_wangzengqi_summer_dusk_book_event",
+      "prehistory-record:celia-vivid-youth-20y.m08_essay_read_aloud_cringe_event",
+      "prehistory-record:celia-vivid-youth-20y.h08_school_mag_typo_crisis_event",
+      "prehistory-record:celia-vivid-panorama-20y.h45_first_magazine_rejection_note_event",
+      "prehistory-record:celia-vivid-youth-20y.h10_laochen_confiscate_agatha_event",
+      "prehistory-record:celia-vivid-youth-20y.h17_score_release_ecnu_relief_event",
+      "prehistory-record:celia-vivid-youth-20y.u03_literature_club_interview_event",
+      "prehistory-record:celia-vivid-panorama-20y.u33_library_zhang_ailing_notes_event",
+      "prehistory-record:celia-vivid-youth-20y.u09_secondhand_book_pencil_note_event",
+      "prehistory-record:celia-vivid-panorama-20y.u25_fuzhou_road_old_bookshop_chat_event",
+      "prehistory-record:celia-vivid-panorama-20y.u38_dept_wechat_article_2am_typo_event"
+    ],
+    "narrative_1p": "我摸上中文系读书写字这条路压根是一串小书签、错别字和退稿函铺出来的：七岁梅雨天常来书店的退休编辑吴伯伯拿牛皮纸书签教我看旧书版权页、初一翻二手老散文抖出九八年绿皮火车票和干四叶草、初二闷热夏夜蹲书店二楼一口气读完《人间草木》没注意天全黑；初三写自家门外湿气随笔被当堂范文朗读羞到脚趾抠破袜子；高二校刊社和乔宁学姐凌晨校对偏偏把“莘莘学子”印成“辛辛学子”，全社连夜用细圆珠笔偷偷人工加草字头改几百本；暑假投小说给青年刊虽吃退稿却收获责编手敲两行赞“雨棚青苔有灵气”、高三晚自习啃阿加莎被老陈收走却帮我夹黄色便利贴折角保留、查分页面转八分钟够线华师大中文系后猛灌凉白开。进校凭聊旧书箱底暗号进文学社过苏汀学姐那关、窝老图书馆四楼翻《流言》手稿写三页感悟、文庙福州路淘书得老借书卡与藏书票拍给吴伯伯，结果今年大二给院刊排推文把下午两点打成凌晨两点发出去五分钟惊出一身冷汗狂撤回——写字的体面和狼狈全在这条线里。"
+  },
+  {
+    "arc_id": "story-episode:celia-arc-09",
+    "title": "离嘉兴赴沪、笨拙撞墙到立住脚跟",
+    "capstone_key": "a09_shanghai_adulting_arc",
+    "capstone_record_id": "prehistory-record:celia-vivid-causal-20y.a09_shanghai_adulting_arc_event",
+    "member_record_ids": [
+      "prehistory-record:celia-vivid-panorama-20y.m37_first_solo_hsr_wrong_gate_event",
+      "prehistory-record:celia-expanded-family-f15",
+      "prehistory-record:celia-vivid-panorama-20y.h48_part_time_dessert_spill_shave_ice_event",
+      "prehistory-record:celia-vivid-panorama-20y.h49_first_solo_bank_card_pin_lock_event",
+      "prehistory-record:celia-vivid-panorama-20y.h50_buying_train_ticket_overtime_panic_event",
+      "prehistory-record:celia-expanded-family-f16",
+      "prehistory-record:celia-vivid-panorama-20y.u13_flu_blood_test_grownup_act_event",
+      "prehistory-record:celia-vivid-youth-20y.u05_alley_scallion_noodles_event",
+      "prehistory-record:celia-vivid-panorama-20y.u36_subway_salon_pitch_rescue_event",
+      "prehistory-record:celia-vivid-panorama-20y.u37_first_return_parcel_confusion_event",
+      "prehistory-record:celia-vivid-panorama-20y.u26_suzhou_creek_dusk_realize_grown_event"
+    ],
+    "narrative_1p": "这两年从嘉兴老家独立搬进上海生活，算是一路跌跌撞撞闯过来的：中考暑假首次独自坐高铁去杭州看展走错B4/B14检票口狂奔踩关门前三十秒上车；去上海前收行李嫌沈岚问药问调料啰嗦差点合不上箱、银行激活学费卡紧张连续按错两次密码锁卡、用12306忘了学生核验又支付超时全重刷；毕业去甜品店打零工还曾手滑把芒果雪冰洒客人白衣袖子上内疚自扣补贴；到大一头次周末回嘉兴错过饭点插不上父母话突然感觉像个客人的茫然、初冬发烧38.8度独自去校医院抽指血咬牙瞒着家里等退烧才轻描淡写视频报平安。慢慢才长出一身实用底气：发现学校后斜巷老葱油拌面铺老板娘第二次便能记住我不要青葱只要油汁加辣酱油、地铁被美业地推拉住靠周祺狂喊“你妈在车上”救逃生、双十一抱大纸箱去菜鸟驿站对着扫码面单憋出寄件功；直到今年四月春末在苏州河暮色木栈道散步看两岸老红砖跟写字楼亮灯，真切实感自己已经能在大城立住脚了。"
+  }
+]

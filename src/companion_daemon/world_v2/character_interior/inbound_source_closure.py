@@ -418,7 +418,10 @@ def _identity_source_material(
     scope: str,
 ) -> dict[str, object]:
     if scope == "stable_identity":
-        return companion_identity_source_material(identity, scope="stable_identity")
+        material = dict(companion_identity_source_material(identity, scope="stable_identity"))
+        if identity.autobiographical_timeline:
+            material["autobiographical_timeline"] = identity.autobiographical_timeline
+        return material
     if scope == "shared_history":
         return companion_identity_source_material(identity, scope="shared_history")
     raise ValueError(f"unsupported identity source scope: {scope}")

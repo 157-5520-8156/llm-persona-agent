@@ -1258,11 +1258,17 @@ def identity_prose(frame: CompanionIdentityFrame) -> str:
         parts.append("外貌：" + frame.appearance.strip())
     if frame.background:
         parts.append("成长背景：" + frame.background.strip())
+    if frame.autobiographical_timeline:
+        parts.append(frame.autobiographical_timeline.strip())
     if frame.daily_life:
         parts.append(
             "习惯（不是此刻正在做的事）："
             + " ".join(item.strip() for item in frame.daily_life if item.strip())
         )
+    if frame.values:
+        parts.append("价值：" + " ".join(item.strip() for item in frame.values if item.strip()))
+    if frame.boundaries:
+        parts.append("边界：" + " ".join(item.strip() for item in frame.boundaries if item.strip()))
     if frame.speech_frame:
         parts.append("说话：" + frame.speech_frame.strip())
     if frame.style_rules:
@@ -1272,10 +1278,6 @@ def identity_prose(frame: CompanionIdentityFrame) -> str:
             "她说话的样子（示例，不是固定台词，也不是她的经历）：\n"
             + "\n".join("· " + item.strip() for item in frame.speech_examples if item.strip())
         )
-    if frame.values:
-        parts.append("价值：" + " ".join(item.strip() for item in frame.values if item.strip()))
-    if frame.boundaries:
-        parts.append("边界：" + " ".join(item.strip() for item in frame.boundaries if item.strip()))
     if frame.first_message:
         parts.append("初次开口：" + frame.first_message.strip())
     return "\n".join(parts)

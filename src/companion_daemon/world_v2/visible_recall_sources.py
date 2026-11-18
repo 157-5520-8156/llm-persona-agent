@@ -13,6 +13,35 @@ def _json(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 def _hash(value):
     return hashlib.sha256(_json(value).encode()).hexdigest()
+_PRESENTATION_ANNOTATION_KEYS = frozenset(
+    {
+        "shared_in_chat",
+        "previously_shared_claim",
+        "counterpart_prior_knowledge",
+        "never_mentioned_in_any_prior_chat",
+        "already_shared_in_chat",
+    }
+)
+
+
+def _recall_view_in_shown(view: dict[str, object], shown: list[object]) -> bool:
+    """Return whether a recalled reading matches any item shown on the author request wire."""
+    if view in shown:
+        return True
+    from .character_interior.inbound_context_presentation import _strip_wire_scaffolding_item
+
+    stripped = _strip_wire_scaffolding_item(view)
+    for item in shown:
+        if not isinstance(item, dict):
+            continue
+        cleaned_shown = {
+            k: v for k, v in item.items() if k not in _PRESENTATION_ANNOTATION_KEYS
+        }
+        if cleaned_shown == stripped or _strip_wire_scaffolding_item(cleaned_shown) == stripped:
+            return True
+    return False
+
+
 def _presented_user(author_request_json, audits):
     author = json.loads(author_request_json)
     user = json.loads(author["messages"][1]["content"])
@@ -66,7 +95,7 @@ def supplement_recalled_prehistory(
             view = json.loads(compact_model_facing_context(_json(canonicalize_json_value({
                 "slices": {}, "inner_life_snapshot": {"materials": {"reading": reading}},
             }))))["inner_life_snapshot"]["materials"]["reading"]
-            if view not in shown:
+            if not _recall_view_in_shown(view, shown):
                 continue
             included = True
             identity = _hash(document.model_dump(mode="json"))
@@ -158,7 +187,7 @@ def _presented_recalled_facts(*, table, audits, materials, include_extended_subj
             view = json.loads(compact_model_facing_context(_json(canonicalize_json_value({
                 "slices": {}, "inner_life_snapshot": {"materials": {"reading": reading}},
             }))))["inner_life_snapshot"]["materials"]["reading"]
-            if view not in shown:
+            if not _recall_view_in_shown(view, shown):
                 continue
             included = True
             identity = _hash(document.model_dump(mode="json"))
@@ -265,7 +294,7 @@ def _presented_recalled_dialogue(*, table, audits, materials):
                     )
                 )
             )["inner_life_snapshot"]["materials"]["reading"]
-            if view not in shown:
+            if not _recall_view_in_shown(view, shown):
                 continue
             included = True
             identity = _hash(document.model_dump(mode="json"))

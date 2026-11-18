@@ -1,0 +1,43 @@
+{
+  "schema": "prehistory-panorama-taxonomy.1",
+  "min_total_authored_episodes": 155,
+  "min_total_traces": 225,
+  "dimensions": {
+    "bodily_sensory": {
+      "label": "身体印记与小病小痛",
+      "min_episodes": 14
+    },
+    "generational_media": {
+      "label": "时代媒介与中二黑历史",
+      "min_episodes": 16
+    },
+    "food_taste": {
+      "label": "味觉偏执、家乡胃与下厨翻车",
+      "min_episodes": 16
+    },
+    "bookstore_neighborhood": {
+      "label": "老街书店与市井人间百态",
+      "min_episodes": 16
+    },
+    "family_folds": {
+      "label": "家庭褶皱与父母渐老",
+      "min_episodes": 16
+    },
+    "friendship_dynamics": {
+      "label": "友谊走散、吃醋与死党默契",
+      "min_episodes": 18
+    },
+    "campus_gossip_teachers": {
+      "label": "校园众生相、怪老师与多维吃瓜库",
+      "min_episodes": 26
+    },
+    "solitude_aesthetics": {
+      "label": "独处怪癖、白日梦与文学审美启蒙",
+      "min_episodes": 16
+    },
+    "clumsy_adulting": {
+      "label": "笨拙的初入成人世界切片",
+      "min_episodes": 16
+    }
+  }
+}

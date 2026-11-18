@@ -11,40 +11,100 @@ def _sanitize_env_piece(text: str, limit: int = 90) -> str:
     cleaned = " ".join(text.strip().rstrip("。；; ").split())[:limit].strip().rstrip("。；; ")
     return cleaned.replace("。", "，").replace("；", "，").replace(";", "，")
 _OTHER_FEMALE_MARKERS = (
-    "沈岚", "母亲", "妈妈", "周祺", "许桥", "林晚", "室友", "学姐", "老师", "朋友", "同学", "女生", "外婆", "阿姨", "姑姑"
+    "沈岚", "母亲", "妈妈", "周祺", "许桥", "林夏", "叶楠", "苏汀", "乔宁", "林晚",
+    "室友", "学姐", "学妹", "老师", "朋友", "同学", "女生", "外婆", "阿姨", "姑姑", "同桌", "老板娘",
 )
-_SELF_PRONOUN_RE = re.compile(r"(?<![说问回看听替给跟对找叫劝让帮陪等])她")
-_OBJECT_PRONOUN_RE = re.compile(r"(?<=[见问给让叫看听替跟对找劝帮陪等])她")
+_CAREGIVER_AND_ADULT_MARKERS = (
+    "沈岚", "母亲", "妈妈", "外婆", "阿姨", "姑姑", "老师", "主任", "老陈",
+    "老板娘", "老板", "师傅", "吴伯伯", "父亲", "爸爸", "家长",
+)
+_PEER_FEMALE_MARKERS = (
+    "周祺", "许桥", "林夏", "叶楠", "苏汀", "乔宁", "林晚", "同桌", "室友", "朋友", "女生", "玩伴", "学姐", "学妹",
+)
+_SELF_PRONOUN_RE = re.compile(r"(?<![说问回看听替给跟对找叫劝让帮陪等])她(?!俩|们)")
+_OBJECT_PRONOUN_RE = re.compile(
+    r"([见问给让叫看听替跟对找劝帮陪等抱拍吓唬瞅盯瞥护摸唠拎绕颁盼笑教])她(?!俩|们)"
+)
+_CAREGIVER_OBJ_RE = re.compile(
+    r"(吓唬|抱起|拍开|拎着|唠叨|摸准|护在|绕进|颁给|看着|盯着|[见问给让叫看听替跟对找劝帮陪等抱拍吓瞅盯瞥护摸唠拎绕颁盼笑教])她(?!俩|们)"
+)
+
+
 def _to_first_person_self_reference(text: str) -> str:
     if "我" in text and "沈知栀" not in text and "知栀" not in text:
         return text
+    has_third_person_self = ("沈知栀" in text or "知栀" in text)
     out = (
-        text.replace("沈知栀", "我")
+        text.replace("小沈知栀", "小时候的我")
+        .replace("小知栀", "小时候的我")
+        .replace("沈知栀", "我")
         .replace("知栀", "我")
         .replace("她们", "我们")
     )
-    parts = re.split(r"([，。；！？—]+)", out)
-    last_subject = "self" if "我" in out else "other"
+    sentences = re.split(r"([。！？]+)", out)
     rendered: list[str] = []
-    for part in parts:
-        if re.fullmatch(r"[，。；！？—]+", part):
-            rendered.append(part)
+    prev_sentence_had_peer = False
+    for sent in sentences:
+        if re.fullmatch(r"[。！？]+", sent):
+            rendered.append(sent)
             continue
-        has_other_female = any(m in part for m in _OTHER_FEMALE_MARKERS)
-        has_self = "我" in part
-        if has_other_female and not has_self:
-            last_subject = "other"
-            part = _OBJECT_PRONOUN_RE.sub("我", part)
-        elif has_self and not has_other_female:
+        parts = re.split(r"([，；—]+)", sent)
+        has_peer_in_sent = any(m in sent for m in _PEER_FEMALE_MARKERS)
+        if "我" in sent:
             last_subject = "self"
-            part = _SELF_PRONOUN_RE.sub("我", part)
-        elif last_subject == "self" and not has_other_female:
-            part = part.replace("她", "我")
-        elif last_subject == "other" and not has_other_female:
-            part = _OBJECT_PRONOUN_RE.sub("我", part)
-            if "我" in part or any(m in part for m in ("父亲", "爸爸", "舅舅")):
+        elif prev_sentence_had_peer or has_peer_in_sent:
+            last_subject = "peer"
+        elif has_third_person_self:
+            last_subject = "self"
+        else:
+            last_subject = "other"
+        prev_sentence_had_peer = has_peer_in_sent
+        for p_idx, part in enumerate(parts):
+            if re.fullmatch(r"[，；—]+", part):
+                rendered.append(part)
+                continue
+            has_peer = any(m in part for m in _PEER_FEMALE_MARKERS)
+            has_caregiver = any(m in part for m in _CAREGIVER_AND_ADULT_MARKERS)
+            has_other_female = any(m in part for m in _OTHER_FEMALE_MARKERS)
+            has_self = "我" in part
+            first_other_idx = min(
+                (part.find(m) for m in _OTHER_FEMALE_MARKERS if m in part),
+                default=-1,
+            )
+            she_idx = part.find("她")
+            she_before_other = she_idx >= 0 and first_other_idx > she_idx and not has_peer
+            if has_peer and not has_self:
+                last_subject = "peer"
+                part = _OBJECT_PRONOUN_RE.sub(r"\1我", part)
+            elif has_caregiver and not has_self:
+                if she_before_other and has_third_person_self:
+                    part = re.sub(r"她(?!俩|们)", "我", part)
+                    last_subject = "self"
+                else:
+                    last_subject = "caregiver"
+                    part = _CAREGIVER_OBJ_RE.sub(r"\1我", part)
+            elif has_other_female and not has_self:
+                last_subject = "other"
+                part = _OBJECT_PRONOUN_RE.sub(r"\1我", part)
+            elif has_self and not has_other_female:
                 last_subject = "self"
-        rendered.append(part)
+                part = _SELF_PRONOUN_RE.sub("我", part)
+            elif last_subject == "self" and not has_other_female:
+                part = re.sub(r"她(?!俩|们)", "我", part)
+            elif last_subject == "caregiver" and not has_other_female:
+                if has_third_person_self and not has_peer_in_sent:
+                    if p_idx > 0 and re.match(r"^\s*她(?:的|手|脚|右|左|怕|趁|拿|越|倒|一|眼|端|临|躲|哭|笑|乖|老|直|忙)", part):
+                        part = re.sub(r"她(?!俩|们)", "我", part)
+                        last_subject = "self"
+                    else:
+                        part = _CAREGIVER_OBJ_RE.sub(r"\1我", part)
+                else:
+                    part = _CAREGIVER_OBJ_RE.sub(r"\1我", part)
+            elif last_subject in {"other", "peer"} and not has_other_female:
+                part = _OBJECT_PRONOUN_RE.sub(r"\1我", part)
+                if "我" in part or any(m in part for m in ("父亲", "爸爸", "舅舅")):
+                    last_subject = "self"
+            rendered.append(part)
     return "".join(rendered)
 def _walking_in_environment(
     recent_experiences: object, logical_time: datetime | None = None

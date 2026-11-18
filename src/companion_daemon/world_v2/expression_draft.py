@@ -1740,7 +1740,11 @@ def _validate_world_claims(
         if index in invalid_source_indexes:
             raise ValueError(
                 "world claim cites authority outside its semantic source lane: "
-                f"scope={claim.scope} claim={claim.claim_text[:80]!r}"
+                f"scope={claim.scope} source_refs={list(claim.source_refs)!r} "
+                f"claim={claim.claim_text[:80]!r} "
+                "(world_claims must only declare facts actually spoken in messages/beats, "
+                "never unspoken my_stance thoughts, and source_refs must only use pinned [Sxx] "
+                "aliases from citable_memory_shortcuts / source_ref_aliases)"
             )
 def _world_claim_evidence(
     *,
@@ -2556,7 +2560,11 @@ def _align_inbound_world_claim_scopes(
             aligned_claims.append(claim)
             continue
         explicit_scope = scope.strip() if isinstance(scope, str) and scope.strip() else None
-        if explicit_scope is not None and explicit_scope not in {"current_world", "past_world"}:
+        if explicit_scope is not None and explicit_scope not in {
+            "current_world",
+            "past_world",
+            "stable_identity",
+        }:
             aligned_claims.append(claim)
             continue
         raw_refs = claim.get("source_refs")
@@ -2564,11 +2572,16 @@ def _align_inbound_world_claim_scopes(
             aligned_claims.append(claim)
             continue
         ref_set = set(raw_refs)
-        if explicit_scope is not None and len(ref_set) <= 1:
+        is_identity_past_swap = explicit_scope in {"past_world", "stable_identity"} and ref_set.issubset(
+            allowed.get("past_world", set()) | allowed.get("stable_identity", set())
+        )
+        if explicit_scope is not None and len(ref_set) <= 1 and not is_identity_past_swap:
             aligned_claims.append(claim)
             continue
         candidate_scopes = (
-            ("past_world", "current_world")
+            ("past_world", "stable_identity")
+            if is_identity_past_swap
+            else ("past_world", "current_world")
             if explicit_scope in {"current_world", "past_world"}
             else scope_priority
         )
