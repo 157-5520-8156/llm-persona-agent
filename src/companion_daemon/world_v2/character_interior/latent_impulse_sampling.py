@@ -155,13 +155,18 @@ def _compact_sampling_context(
 
     rel_summary: dict[str, object] = {}
     rels = full_materials.get("relationship")
-    if isinstance(rels, list) and rels and isinstance(rels[0], Mapping):
-        r0 = rels[0]
-        rel_summary = {
-            "stage": r0.get("stage"),
-            "temperature": r0.get("temperature"),
-            "variables": r0.get("variables"),
-        }
+    if isinstance(rels, list) and rels:
+        chosen_rel = next(
+            (r for r in rels if isinstance(r, Mapping) and str(r.get("subject_ref") or "").startswith("user:")),
+            rels[0] if isinstance(rels[0], Mapping) else None,
+        )
+        if isinstance(chosen_rel, Mapping):
+            rel_summary = {
+                "subject_ref": chosen_rel.get("subject_ref"),
+                "stage": chosen_rel.get("stage"),
+                "temperature": chosen_rel.get("temperature"),
+                "variables": chosen_rel.get("variables"),
+            }
 
     arcs = []
     for key in ("active_life_arcs_and_recent_clusters", "prehistory_story_clusters"):
@@ -233,11 +238,14 @@ async def sample_latent_impulse_spotlight(
         )
     else:
         task_prompt = (
-            "此刻是你独处回想近期人际与生活经历的瞬间。人静下来复盘时往往会浮现几种不同角度的真实想法——"
-            "既包括维持现状、随时间淡化翻篇，也包括换个角度看到自己冲动的地方、被某段旧事触动心软、或生出新的顾虑与在意。"
+            "此刻是你独处回想近期一段人际往来与生活经历的瞬间。人静下来复盘时，脑子里往往会同时掠过 4 种彼此正交的真实角度："
+            "① 惯性务实（维持现状、随时间淡化翻篇或把心思收回自己眼前生活）；"
+            "② 自我保护与戒备（对边界、敷衍、失约或不确定性的警惕与距离感）；"
+            "③ 跨回合复盘后的预测误差改观（回头串联几次真实细节，发现对方比自己先前低预期更靠谱/记得住小事，或冷静后看到自己也有冲动之处而心软，也可能是印证了确实不太靠谱）；"
+            "④ 与普通社交对象之间的质性区别感（诚实审视对方在你心里的位置——是仍属普通搭子、信赖朋友、由衷敬佩、暗中较劲，还是在真实相处里悄然冒出的微妙偏爱、惦记、心动与想靠近；绝不脱离真实聊天硬凑感情）。"
             "注意分清主体：把你对身边室友/同学的事与对聊天对象的事分清，不要张冠李戴。"
-            "请站在「我」的真实处境里，列出 4 种彼此明显不同、此刻真实可能浮现的内心角度（每条一句平实第一人称大白话，不写心理学术语或格言口号），"
-            "并标上你直觉中每种角度的概率权重 weight（总和约 1.0，覆盖高频到低频长尾）。"
+            "请站在「我」的真实处境里，写出 4 种彼此明显不同、此刻真实可能浮现的具体内心角度（每条一句平实第一人称大白话，不写心理学术语或格言口号），"
+            "并标上你直觉中每种角度的概率权重 weight（总和约 1.0，覆盖高频惯性到低频长尾）。"
             '只返回严格 JSON：{"candidates":[{"id":"c1","weight":0.40,"impulse":"..."},...]}'
         )
 

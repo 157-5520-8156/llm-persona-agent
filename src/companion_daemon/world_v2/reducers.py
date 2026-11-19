@@ -5259,6 +5259,31 @@ def _world_stimulus_relationship_signal_rebase_is_live(
             state.trigger_processes, process_kind, trigger_ref
         )
     )
+def _private_impression_relationship_signal_rebase_is_live(
+    state: ReducerState, audit: object
+) -> bool:
+    proposal_id = getattr(audit, "proposal_id", "")
+    trigger_ref = getattr(audit, "trigger_ref", None)
+    if (
+        not isinstance(proposal_id, str)
+        or not proposal_id.startswith("proposal:private-reflection-decision:")
+        or not isinstance(trigger_ref, str)
+        or not trigger_ref
+    ):
+        return False
+    source_event = lookup_first(
+        state.committed_world_event_refs,
+        "event_id",
+        trigger_ref,
+        build_immediately=True,
+    )
+    if source_event is None or source_event.event_type != "AppraisalAccepted":
+        return False
+    return bool(
+        _find_claimed_trigger_processes(
+            state.trigger_processes, "private_impression_deliberation", trigger_ref
+        )
+    )
 def _proactive_relationship_signal_rebase_is_live(
     state: ReducerState, audit: object
 ) -> bool:
@@ -5318,6 +5343,7 @@ def _validate_compiled_relationship_proposal_source(
         if not (
             _inbound_relationship_signal_rebase_is_live(state, audit)
             or _world_stimulus_relationship_signal_rebase_is_live(state, audit)
+            or _private_impression_relationship_signal_rebase_is_live(state, audit)
             or _proactive_relationship_signal_rebase_is_live(state, audit)
         ):
             raise ValueError("compiled relationship proposal source audit revision does not rebase")

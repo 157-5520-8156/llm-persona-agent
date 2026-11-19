@@ -1967,6 +1967,9 @@ class WorldV2TurnApplication:
         return await self._social_initiative_compiler().peek_next_due(projection)
     def _private_impression_drain_policy(self) -> PrivateImpressionDrainPolicy:
         stored = getattr(self._character_interior, "_private_impression_policy", None)
+        if not isinstance(stored, PrivateImpressionDrainPolicy):
+            driver = getattr(self._character_interior, "_background_driver", None)
+            stored = getattr(driver, "_private_impression_policy", None)
         if isinstance(stored, PrivateImpressionDrainPolicy):
             return stored
         return PrivateImpressionDrainPolicy()

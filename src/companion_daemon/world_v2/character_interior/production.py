@@ -994,6 +994,16 @@ def _bind_production_character_interior(
             content_reader=private_reflection_content_reader,
             life_content_store=life_content_store,
             owner_id=private_impression_worker_owner,
+            relationship_settlement=_WorldStimulusRelationshipSignalSettlement(
+                ledger=ledger,
+                compiler=RelationshipProposalCompiler(ledger=ledger),
+                acceptance=RelationshipAcceptanceRuntime(
+                    ledger=ledger,
+                    batch_issuer=batch_issuer,
+                ),
+                owner_id=private_impression_worker_owner,
+                source="world-v2:private-impression-relationship-settlement",
+            ),
         )
         authority_handlers.append(_PrivateImpressionInteriorAuthorityHandler(private_runtime))
     world_stimulus_runtime: CharacterInteriorWorldStimulusRuntime | None = None

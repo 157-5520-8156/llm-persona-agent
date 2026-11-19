@@ -293,3 +293,462 @@ async def test_sol1_latent_impulse_weighted_draw_is_deterministic_and_non_collap
         assert user_payload["attention_spotlight"]["selected_id"] == d1["selected_id"]
     finally:
         LATENT_IMPULSE_SPOTLIGHT.reset(tok)
+
+
+
+def test_subject_generic_homeostatic_tension_warm_cluster_and_refractory_scaling() -> None:
+    now = datetime(2026, 11, 20, 14, 0, tzinfo=timezone.utc)
+    last_refl = now - timedelta(hours=10)
+    proj = SimpleNamespace(
+        logical_time=now,
+        relationship_states=(
+            SimpleNamespace(
+                subject_ref="user:geoff",
+                stage="acquaintance",
+                variables=SimpleNamespace(closeness_bp=1835, reliability_bp=0),
+            ),
+            SimpleNamespace(
+                subject_ref="npc:lin-wan",
+                stage="friend",
+                variables=SimpleNamespace(closeness_bp=4600, reliability_bp=4000),
+            ),
+        ),
+        affect_episodes=(
+            SimpleNamespace(
+                status="active",
+                components=(
+                    SimpleNamespace(
+                        dimension="warmth",
+                        decay_anchor_intensity_bp=3600,
+                        decay_anchor_at=now - timedelta(hours=2),
+                        decay_not_before=now - timedelta(hours=2),
+                        decay_profile=SimpleNamespace(half_life_seconds=24 * 3600),
+                    ),
+                ),
+            ),
+        ),
+        threads=(),
+        committed_world_event_refs=(
+            SimpleNamespace(event_type="ObservationRecorded", logical_time=now - timedelta(hours=4)),
+            SimpleNamespace(event_type="ObservationRecorded", logical_time=now - timedelta(hours=3)),
+            SimpleNamespace(event_type="ObservationRecorded", logical_time=now - timedelta(hours=2)),
+        ),
+    )
+
+    # Subject-generic projection differentiates user:geoff vs npc:lin-wan cleanly
+    t_user = project_homeostatic_tension(
+        proj,
+        subject_ref="user:geoff",
+        logical_time=now,
+        last_user_observation_at=now - timedelta(hours=2),
+        last_reflection_at=last_refl,
+    )
+    t_npc = project_homeostatic_tension(
+        proj,
+        subject_ref="npc:lin-wan",
+        logical_time=now,
+        last_user_observation_at=now - timedelta(hours=24),
+        last_reflection_at=last_refl,
+    )
+    assert t_user.subject_ref == "user:geoff"
+    assert t_npc.subject_ref == "npc:lin-wan"
+    assert t_user.closeness_bp == 1835 and t_npc.closeness_bp == 4600
+    assert t_user.new_observations_since_last_reflection == 3
+    # Warm cluster consolidation boost keeps salience >= 0.40 even at low acquaintance closeness
+    assert t_user.affinity_momentum >= 0.40
+    assert t_user.rumination_salience >= 0.40
+
+    # Refractory scaling stretches cooldown smoothly as daily_calls increases: 1x -> 2.2x -> 4.84x
+    i0 = t_user.effective_min_interval_seconds(14_400, daily_calls=0)
+    i1 = t_user.effective_min_interval_seconds(14_400, daily_calls=1)
+    i2 = t_user.effective_min_interval_seconds(14_400, daily_calls=2)
+    assert i0 == 14_400
+    assert i1 > i0 * 2
+    assert i2 > i1 * 1.8
+
+
+@pytest.mark.asyncio
+async def test_private_impression_reflection_settles_optional_relationship_signal_end_to_end() -> None:
+    from companion_daemon.world_v2.accepted_ledger_batch import AcceptedLedgerBatchIssuer
+    from companion_daemon.world_v2.character_interior import CharacterInterior
+    from companion_daemon.world_v2.character_interior.authority import (
+        _DeferredInteriorAuthority,
+    )
+    from companion_daemon.world_v2.character_interior.inbound_relationship import (
+        InboundRelationshipSignalWorker,
+    )
+    from companion_daemon.world_v2.character_interior.structured_role import (
+        StructuredCharacterRoleFaculty,
+    )
+    from companion_daemon.world_v2.character_interior.world_stimulus import (
+        _WorldStimulusRelationshipSignalSettlement,
+    )
+    from companion_daemon.world_v2.ledger import WorldLedger
+    from companion_daemon.world_v2.private_impression_producer import (
+        PrivateImpressionTriggerOpener,
+        PrivateImpressionTriggerRuntime,
+        _PrivateImpressionInteriorAuthorityHandler,
+    )
+    from companion_daemon.world_v2.relationship_acceptance_runtime import (
+        RelationshipAcceptanceRuntime,
+    )
+    from companion_daemon.world_v2.relationship_adjustment_acceptance_runtime import (
+        RelationshipAdjustmentAcceptanceRuntime,
+    )
+    from companion_daemon.world_v2.relationship_adjustment_compiler import (
+        RelationshipAdjustmentCompiler,
+    )
+    from companion_daemon.world_v2.relationship_adjustment_trigger_runtime import (
+        RelationshipAdjustmentTriggerRuntime,
+    )
+    from companion_daemon.world_v2.relationship_adjustment_worker import (
+        RelationshipAdjustmentWorker,
+    )
+    from companion_daemon.world_v2.relationship_proposal_compiler import (
+        RelationshipProposalCompiler,
+    )
+    from companion_daemon.world_v2.schemas import ProjectionCursor
+    from test_appraisal_authority import (
+        accepted_payload as appraisal_payload,
+        authorized_batch as appraisal_authorized_batch,
+        commit,
+        event,
+        prepare_claimed_interaction,
+        record_proposal as record_appraisal_proposal,
+    )
+    from test_character_interior_inbound_relationship import (
+        _record_relationship_decision,
+    )
+    from test_private_impression_producer import (
+        OWNER,
+        WORLD_ID,
+        _Model,
+        _PrivateInteriorProjection,
+        _PrivateInteriorWireModel,
+    )
+
+    batch_issuer = AcceptedLedgerBatchIssuer()
+    ledger = WorldLedger.in_memory(world_id=WORLD_ID, accepted_batch_issuer=batch_issuer)
+    commit(ledger, [event("world-start", "WorldStarted", {})])
+    ledger, trigger, evidence = prepare_claimed_interaction(ledger)
+
+    # First settle a genuine baseline relationship state via inbound signal + adjustment worker
+    seed_proposal, seed_audit_cursor, seed_source_event = _record_relationship_decision(ledger)
+    proj_cur = ledger.project()
+    await InboundRelationshipSignalWorker(
+        ledger=ledger,
+        compiler=RelationshipProposalCompiler(ledger=ledger),
+        acceptance=RelationshipAcceptanceRuntime(ledger=ledger, batch_issuer=batch_issuer),
+        owner_id="worker:test:seed-inbound-rel",
+    ).process(
+        world_id=WORLD_ID,
+        audit_cursor=seed_audit_cursor,
+        current_cursor=ProjectionCursor(
+            world_revision=proj_cur.world_revision,
+            deliberation_revision=proj_cur.deliberation_revision,
+            ledger_sequence=proj_cur.ledger_sequence,
+        ),
+        proposal_id=seed_proposal.proposal_id,
+        source_event=seed_source_event,
+    )
+    adj_runtime = RelationshipAdjustmentTriggerRuntime(
+        ledger=ledger,
+        worker=RelationshipAdjustmentWorker(
+            ledger=ledger,
+            compiler=RelationshipAdjustmentCompiler(ledger=ledger),
+            acceptance=RelationshipAdjustmentAcceptanceRuntime(
+                ledger=ledger, batch_issuer=batch_issuer
+            ),
+            actor="worker:test:rel-adj",
+        ),
+        owner_id="worker:test:rel-adj-trigger",
+    )
+    seed_adj = await adj_runtime.drain_one()
+    assert seed_adj.status == "processed"
+
+    before_rel = next(r for r in ledger.project().relationship_states if r.subject_ref == "user:test")
+    before_reliability = before_rel.variables.reliability_bp
+    before_closeness = before_rel.variables.closeness_bp
+    before_trust = before_rel.variables.trust_bp
+
+    # Commit an accepted appraisal and open the private_impression trigger
+    app_payload = appraisal_payload(ledger, trigger, evidence)
+    record_appraisal_proposal(ledger, trigger, evidence, app_payload)
+    commit(ledger, appraisal_authorized_batch(trigger, app_payload))
+
+    subject_ref = "user:test"
+    assert await PrivateImpressionTriggerOpener(ledger=ledger, owner_id=OWNER).open_once() is not None
+
+    rel_signal = {
+        "subject_ref": subject_ref,
+        "signal_code": "回头想想他这几天记住桂花乌龙又认真接住我吐槽，比我想的靠谱也更让我动心",
+        "confidence_bp": 7600,
+        "persistence": "durable",
+        "rationale_code": "连续几次兑现和记住小细节打破了我原先的低预期",
+        "suggested_deltas": {
+            "trust_bp": 260,
+            "closeness_bp": 380,
+            "respect_bp": 180,
+            "reliability_bp": 450,
+            "mutuality_bp": 240,
+            "repair_confidence_bp": 160,
+        },
+    }
+
+    class _WireWithRelSignal(_PrivateInteriorWireModel):
+        async def complete(self, messages, *, temperature: float = 0.8):
+            request = json.loads(messages[-1]["content"])
+            # Capability manifest must explicitly advertise authorized relationship_subject_refs
+            assert subject_ref in request["capability_manifest"]["payload"]["relationship_subject_refs"]
+            source_refs = request["inner_life_snapshot"]["source_refs"]
+            return json.dumps(
+                {
+                    "status": "transition",
+                    "summary": "独处回头细想，他比我原本以为的靠谱多了，心里有点悄悄发软。",
+                    "attended_source_refs": source_refs,
+                    "decision": None,
+                    "recall_query": None,
+                    "proposals": [
+                        {
+                            "proposal_type": "private_impression_transition",
+                            "decision": "retain",
+                            "predecessor_refs": [],
+                            "source_refs": ["s0"],
+                            "reflection_summary": "回头串联这几次相处，他记住我爱喝什么也没敷衍，我对他的看法真改观了不少。",
+                            "confidence_bp": 7600,
+                            "expiry_condition": "until_counter_evidence",
+                            "relationship_signal": rel_signal,
+                        }
+                    ],
+                },
+                ensure_ascii=False,
+            )
+
+    wire_model = _WireWithRelSignal(_Model([]))
+    authority = _DeferredInteriorAuthority()
+    interior = CharacterInterior(
+        projection=_PrivateInteriorProjection(),
+        role=StructuredCharacterRoleFaculty(
+            model=wire_model,
+            model_id="deepseek-chat",
+            temperature=1.05,
+        ),
+        authority=authority,
+    )
+    settlement = _WorldStimulusRelationshipSignalSettlement(
+        ledger=ledger,
+        compiler=RelationshipProposalCompiler(ledger=ledger),
+        acceptance=RelationshipAcceptanceRuntime(ledger=ledger, batch_issuer=batch_issuer),
+        owner_id=OWNER,
+        source="world-v2:private-impression-relationship-settlement",
+    )
+    runtime = PrivateImpressionTriggerRuntime(
+        ledger=ledger,
+        character_interior=interior,
+        companion_actor_ref="actor:companion",
+        owner_id=OWNER,
+        relationship_settlement=settlement,
+    )
+    authority.bind((_PrivateImpressionInteriorAuthorityHandler(runtime),))
+
+    res = await runtime.drain_one()
+    assert res.work_status == "accepted"
+
+    after_signal = ledger.project()
+    assert len(after_signal.private_impressions) == 1
+    assert any(
+        s.subject_ref == subject_ref and "桂花乌龙" in s.signal_code
+        for s in after_signal.relationship_signals
+    )
+
+    # Now let RelationshipAdjustmentTriggerRuntime apply the accepted offline signal to the 6 slow variables
+    adj_res = await adj_runtime.drain_one()
+    assert adj_res.status == "processed"
+    assert adj_res.work_status == "accepted"
+
+    after_adj = ledger.project()
+    updated_rel = next(r for r in after_adj.relationship_states if r.subject_ref == subject_ref)
+    assert updated_rel.variables.reliability_bp == before_reliability + 450
+    assert updated_rel.variables.closeness_bp == before_closeness + 380
+    assert updated_rel.variables.trust_bp == before_trust + 260
+
+    # Strict idempotency: draining again is idle and never double-applies deltas
+    second_adj = await adj_runtime.drain_one()
+    assert second_adj.status == "idle"
+    after_second = ledger.project()
+    rel_again = next(r for r in after_second.relationship_states if r.subject_ref == subject_ref)
+    assert rel_again.variables == updated_rel.variables
+
+
+@pytest.mark.asyncio
+async def test_private_impression_reflection_rejects_unauthorized_relationship_subject_ref() -> None:
+    from companion_daemon.world_v2.accepted_ledger_batch import AcceptedLedgerBatchIssuer
+    from companion_daemon.world_v2.character_interior import CharacterInterior
+    from companion_daemon.world_v2.character_interior.authority import (
+        _DeferredInteriorAuthority,
+    )
+    from companion_daemon.world_v2.character_interior.inbound_relationship import (
+        InboundRelationshipSignalWorker,
+    )
+    from companion_daemon.world_v2.character_interior.structured_role import (
+        StructuredCharacterRoleFaculty,
+    )
+    from companion_daemon.world_v2.character_interior.world_stimulus import (
+        _WorldStimulusRelationshipSignalSettlement,
+    )
+    from companion_daemon.world_v2.ledger import WorldLedger
+    from companion_daemon.world_v2.private_impression_producer import (
+        PrivateImpressionTriggerOpener,
+        PrivateImpressionTriggerRuntime,
+        _PrivateImpressionInteriorAuthorityHandler,
+    )
+    from companion_daemon.world_v2.relationship_acceptance_runtime import (
+        RelationshipAcceptanceRuntime,
+    )
+    from companion_daemon.world_v2.relationship_adjustment_acceptance_runtime import (
+        RelationshipAdjustmentAcceptanceRuntime,
+    )
+    from companion_daemon.world_v2.relationship_adjustment_compiler import (
+        RelationshipAdjustmentCompiler,
+    )
+    from companion_daemon.world_v2.relationship_adjustment_trigger_runtime import (
+        RelationshipAdjustmentTriggerRuntime,
+    )
+    from companion_daemon.world_v2.relationship_adjustment_worker import (
+        RelationshipAdjustmentWorker,
+    )
+    from companion_daemon.world_v2.relationship_proposal_compiler import (
+        RelationshipProposalCompiler,
+    )
+    from companion_daemon.world_v2.schemas import ProjectionCursor
+    from test_appraisal_authority import (
+        accepted_payload as appraisal_payload,
+        authorized_batch as appraisal_authorized_batch,
+        commit,
+        event,
+        prepare_claimed_interaction,
+        record_proposal as record_appraisal_proposal,
+    )
+    from test_character_interior_inbound_relationship import (
+        _record_relationship_decision,
+    )
+    from test_private_impression_producer import (
+        OWNER,
+        WORLD_ID,
+        _Model,
+        _PrivateInteriorProjection,
+        _PrivateInteriorWireModel,
+    )
+
+    batch_issuer = AcceptedLedgerBatchIssuer()
+    ledger = WorldLedger.in_memory(world_id=WORLD_ID, accepted_batch_issuer=batch_issuer)
+    commit(ledger, [event("world-start", "WorldStarted", {})])
+    ledger, trigger, evidence = prepare_claimed_interaction(ledger)
+    seed_proposal, seed_audit_cursor, seed_source_event = _record_relationship_decision(ledger)
+    proj_cur = ledger.project()
+    await InboundRelationshipSignalWorker(
+        ledger=ledger,
+        compiler=RelationshipProposalCompiler(ledger=ledger),
+        acceptance=RelationshipAcceptanceRuntime(ledger=ledger, batch_issuer=batch_issuer),
+        owner_id="worker:test:seed-inbound-rel",
+    ).process(
+        world_id=WORLD_ID,
+        audit_cursor=seed_audit_cursor,
+        current_cursor=ProjectionCursor(
+            world_revision=proj_cur.world_revision,
+            deliberation_revision=proj_cur.deliberation_revision,
+            ledger_sequence=proj_cur.ledger_sequence,
+        ),
+        proposal_id=seed_proposal.proposal_id,
+        source_event=seed_source_event,
+    )
+    adj_runtime = RelationshipAdjustmentTriggerRuntime(
+        ledger=ledger,
+        worker=RelationshipAdjustmentWorker(
+            ledger=ledger,
+            compiler=RelationshipAdjustmentCompiler(ledger=ledger),
+            acceptance=RelationshipAdjustmentAcceptanceRuntime(
+                ledger=ledger, batch_issuer=batch_issuer
+            ),
+            actor="worker:test:rel-adj",
+        ),
+        owner_id="worker:test:rel-adj-trigger",
+    )
+    await adj_runtime.drain_one()
+    app_payload = appraisal_payload(ledger, trigger, evidence)
+    record_appraisal_proposal(ledger, trigger, evidence, app_payload)
+    commit(ledger, appraisal_authorized_batch(trigger, app_payload))
+    assert await PrivateImpressionTriggerOpener(ledger=ledger, owner_id=OWNER).open_once() is not None
+
+    signals_before = len(ledger.project().relationship_signals)
+
+    class _WireUnauthorizedSubject(_PrivateInteriorWireModel):
+        async def complete(self, messages, *, temperature: float = 0.8):
+            request = json.loads(messages[-1]["content"])
+            source_refs = request["inner_life_snapshot"]["source_refs"]
+            return json.dumps(
+                {
+                    "status": "transition",
+                    "summary": "试图越权写未登记的 NPC 关系。",
+                    "attended_source_refs": source_refs,
+                    "decision": None,
+                    "recall_query": None,
+                    "proposals": [
+                        {
+                            "proposal_type": "private_impression_transition",
+                            "decision": "retain",
+                            "predecessor_refs": [],
+                            "source_refs": ["s0"],
+                            "reflection_summary": "随便写一个未登记的对象。",
+                            "confidence_bp": 7000,
+                            "expiry_condition": "until_counter_evidence",
+                            "relationship_signal": {
+                                "subject_ref": "npc:ghost-unregistered",
+                                "signal_code": "越权测试",
+                                "confidence_bp": 7000,
+                                "persistence": "durable",
+                                "rationale_code": "越权测试",
+                                "suggested_deltas": {
+                                    "trust_bp": 300,
+                                    "closeness_bp": 300,
+                                    "respect_bp": 0,
+                                    "reliability_bp": 300,
+                                    "mutuality_bp": 0,
+                                    "repair_confidence_bp": 0,
+                                },
+                            },
+                        }
+                    ],
+                },
+                ensure_ascii=False,
+            )
+
+    authority = _DeferredInteriorAuthority()
+    interior = CharacterInterior(
+        projection=_PrivateInteriorProjection(),
+        role=StructuredCharacterRoleFaculty(
+            model=_WireUnauthorizedSubject(_Model([])),
+            model_id="deepseek-chat",
+            temperature=1.05,
+        ),
+        authority=authority,
+    )
+    settlement = _WorldStimulusRelationshipSignalSettlement(
+        ledger=ledger,
+        compiler=RelationshipProposalCompiler(ledger=ledger),
+        acceptance=RelationshipAcceptanceRuntime(ledger=ledger, batch_issuer=batch_issuer),
+        owner_id=OWNER,
+        source="world-v2:private-impression-relationship-settlement",
+    )
+    runtime = PrivateImpressionTriggerRuntime(
+        ledger=ledger,
+        character_interior=interior,
+        companion_actor_ref="actor:companion",
+        owner_id=OWNER,
+        relationship_settlement=settlement,
+    )
+    authority.bind((_PrivateImpressionInteriorAuthorityHandler(runtime),))
+
+    res = await runtime.drain_one()
+    assert res.work_status != "accepted"
+    assert len(ledger.project().relationship_signals) == signals_before

@@ -1357,12 +1357,16 @@ class RelationshipProposalCompiler:
         current_projection,
         source_event_id: str,
     ) -> tuple[WorldEvent, str, tuple[EvidenceRef, ...]]:
+        is_world_stimulus_proposal = authority.proposal.proposal_id.startswith(
+            "proposal:character-interior-world-stimulus:"
+        )
+        is_private_reflection_proposal = authority.proposal.proposal_id.startswith(
+            "proposal:private-reflection-decision:"
+        )
         if (
             authority.proposal.trigger_ref != source_event_id
             or authority.audit.trigger_ref != source_event_id
-            or not authority.proposal.proposal_id.startswith(
-                "proposal:character-interior-world-stimulus:"
-            )
+            or not (is_world_stimulus_proposal or is_private_reflection_proposal)
         ):
             raise RelationshipProposalCompilerError(
                 "world_stimulus_source_mismatch"
@@ -1392,10 +1396,15 @@ class RelationshipProposalCompiler:
                 "world_stimulus_lineage_invalid"
             ) from exc
         lineage = model_audit.character_interior_lineage
+        expected_purpose = (
+            "private_impression_reflection"
+            if is_private_reflection_proposal
+            else "world_stimulus_appraisal"
+        )
         if (
             model_audit_projection.trigger_ref != source_event_id
             or lineage is None
-            or lineage.purpose != "world_stimulus_appraisal"
+            or lineage.purpose != expected_purpose
             or lineage.causal_world_id != self._ledger.world_id
             or source_event_id not in lineage.causal_source_refs
         ):
@@ -1403,12 +1412,19 @@ class RelationshipProposalCompiler:
         if tuple(change.evidence_refs) != lineage.causal_source_refs:
             raise RelationshipProposalCompilerError("signal_evidence_not_exact_opportunity")
         audit_event = self._event(authority.audit.event_ref)
+        expected_source = (
+            "world-v2:private-impression-trigger-runtime"
+            if is_private_reflection_proposal
+            else "world-v2:character-interior-world-stimulus-authority"
+        )
+        expected_event_prefix = (
+            "event:private-impression:model-proposal:"
+            if is_private_reflection_proposal
+            else "event:character-interior-world-stimulus:proposal:"
+        )
         if (
-            audit_event.source
-            != "world-v2:character-interior-world-stimulus-authority"
-            or not audit_event.event_id.startswith(
-                "event:character-interior-world-stimulus:proposal:"
-            )
+            audit_event.source != expected_source
+            or not audit_event.event_id.startswith(expected_event_prefix)
         ):
             raise RelationshipProposalCompilerError("world_stimulus_subject_authority_invalid")
         raw = change.payload.value()

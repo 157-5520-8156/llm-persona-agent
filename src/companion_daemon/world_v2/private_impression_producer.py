@@ -76,7 +76,13 @@ from .proposal_audit_schemas import (
     model_audit_json,
     sha256,
 )
-from .proposal_envelope import DecisionProposal, validate_proposal_envelope
+from .proposal_envelope import (
+    CanonicalTypedPayload,
+    DecisionProposal,
+    ProposalEvidenceRef,
+    TypedChange,
+    validate_proposal_envelope,
+)
 from .schema_core import FrozenModel
 from .schemas import (
     AppraisalMeaningRef,
@@ -466,9 +472,11 @@ def evaluate_private_impression_drain_gate(
             projection,
             logical_time=now,
             last_user_observation_at=user_at,
+            last_reflection_at=last_call_at,
         )
         effective_min_interval = tension.effective_min_interval_seconds(
-            policy.min_interval_seconds
+            policy.min_interval_seconds,
+            daily_calls=daily_calls,
         )
         gap = (_as_utc(now) - _as_utc(last_call_at)).total_seconds()
         if gap < effective_min_interval:
@@ -1169,6 +1177,7 @@ def _private_impression_capability(
     capsule: PrivateImpressionReflectionCapsule,
     *,
     opportunity_identity: CausalOpportunityIdentity | None = None,
+    relationship_subject_refs: tuple[str, ...] = (),
 ) -> _InteriorCapabilityManifest:
     if opportunity_identity is None:
         anchor_source_ref = next(
@@ -1256,6 +1265,11 @@ def _private_impression_capability(
             "已有理解没有实质变化时可以不更新，不必反复换句话抄写；"
             "新的证据也可以让你犹豫、改观或搁下旧理解，由你决定。"
         ),
+        **(
+            {"relationship_subject_refs": list(relationship_subject_refs)}
+            if relationship_subject_refs
+            else {}
+        ),
     }
     payload_json = json.dumps(
         payload,
@@ -1287,6 +1301,7 @@ class PrivateImpressionTriggerRuntime:
         merge_window_seconds: int = DEFAULT_CAUSAL_OPPORTUNITY_POLICY.merge_window_seconds,
         expiry_seconds: int = DEFAULT_CAUSAL_OPPORTUNITY_POLICY.expiry_seconds,
         source: str = "world-v2:private-impression-trigger-runtime",
+        relationship_settlement: object | None = None,
     ) -> None:
         if not owner_id or lease_seconds <= 0 or merge_window_seconds < 0 or expiry_seconds <= 0:
             raise ValueError("private impression runtime needs an owner and positive lease")
@@ -1319,6 +1334,7 @@ class PrivateImpressionTriggerRuntime:
             contract_version=CAUSAL_OPPORTUNITY_CONTRACT_VERSION,
         )
         self._source = source
+        self._relationship_settlement = relationship_settlement
         self._paid_proposal_count = 0
         self._paid_unscanned_ranges: list[tuple[int, int]] = []
         self._paid_finished: set[str] = set()
@@ -1857,9 +1873,18 @@ class PrivateImpressionTriggerRuntime:
             companion_actor_ref=self._companion_actor_ref,
         )
         attempt_id = active.claim_lease.attempt_id
+        from .character_interior.relationship_context import (
+            relationship_transition_subject_refs,
+        )
+
+        relationship_subject_refs = relationship_transition_subject_refs(
+            projection=before,
+            source_event=source_event,
+        )
         capability_manifest = _private_impression_capability(
             capsule,
             opportunity_identity=opportunity_identity,
+            relationship_subject_refs=relationship_subject_refs,
         )
         transition = await self._character_interior.experience(
             InteriorStimulus(
@@ -2214,6 +2239,7 @@ class PrivateImpressionTriggerRuntime:
         character_interior_lineage: RecordedCharacterInteriorTurnLineage | None = None,
         reflection_contract: str = "character-interior-private-impression-transition.1",
         preserve_reflection_audit_cursor: bool = False,
+        relationship_signal: dict[str, object] | None = None,
     ) -> str:
         if author_lineage is None or character_interior_lineage is None:
             raise ValueError("private impression acceptance requires author lineage")
@@ -2226,6 +2252,7 @@ class PrivateImpressionTriggerRuntime:
             author_lineage=author_lineage,
             character_interior_lineage=character_interior_lineage,
             defer_commit=preserve_reflection_audit_cursor,
+            relationship_signal=relationship_signal,
         )
         paid_audit_events: tuple[WorldEvent, ...] = ()
         if preserve_reflection_audit_cursor:
@@ -2432,14 +2459,47 @@ class PrivateImpressionTriggerRuntime:
                     cursor=cursor,
                     commit_id="commit:private-impression:paid-accepted:" + identity,
                 )
-                return accepted_event_id
-            await _commit_at_cursor(
-                self._ledger,
-                (proposal_event,),
-                cursor=cursor,
-                commit_id="commit:private-impression:proposed:" + identity,
+            else:
+                await _commit_at_cursor(
+                    self._ledger,
+                    (proposal_event,),
+                    cursor=cursor,
+                    commit_id="commit:private-impression:proposed:" + identity,
+                )
+                accepted_event_id = await self._accept_recorded_impression(
+                    payload=payload, source_event=source_event
+                )
+        else:
+            accepted_event_id = await self._accept_recorded_impression(
+                payload=payload, source_event=source_event
             )
-        return await self._accept_recorded_impression(payload=payload, source_event=source_event)
+        if relationship_signal is not None and self._relationship_settlement is not None:
+            reflection_digest = _reflection_draft_digest(draft)
+            decision_proposal_id = "proposal:private-reflection-decision:" + _digest(
+                {
+                    "capsule_id": capsule.capsule_id,
+                    "reflection_digest": reflection_digest,
+                }
+            )
+            proposal_located = await _lookup(
+                self._ledger, f"event:private-impression:model-proposal:{decision_proposal_id}"
+            )
+            if proposal_located is not None:
+                _prop_ev, prop_commit = proposal_located
+                audit_cursor = ProjectionCursor(
+                    world_revision=prop_commit.world_revision,
+                    deliberation_revision=prop_commit.deliberation_revision,
+                    ledger_sequence=prop_commit.ledger_sequence,
+                )
+                current_cursor = _cursor(await _project(self._ledger))
+                await self._relationship_settlement.process(
+                    world_id=self._ledger.world_id,
+                    audit_cursor=audit_cursor,
+                    current_cursor=current_cursor,
+                    proposal_id=decision_proposal_id,
+                    source_event=source_event,
+                )
+        return accepted_event_id
     async def _accept_recorded_impression(self, *, payload, source_event) -> str:
         accepted_event_id = payload["impression"]["origin"]["accepted_event_ref"]
         if await _lookup(self._ledger, accepted_event_id) is None:
@@ -2494,20 +2554,58 @@ class PrivateImpressionTriggerRuntime:
         author_lineage: _InteriorAuthorLineage,
         character_interior_lineage: RecordedCharacterInteriorTurnLineage,
         defer_commit: bool = False,
+        relationship_signal: dict[str, object] | None = None,
     ):
         reflection_digest = _reflection_draft_digest(draft)
-        decision = DecisionProposal(
-            proposal_id=(
-                "proposal:private-reflection-decision:"
-                + _digest(
-                    {
-                        "capsule_id": capsule.capsule_id,
-                        "reflection_digest": reflection_digest,
-                    }
+        decision_proposal_id = "proposal:private-reflection-decision:" + _digest(
+            {
+                "capsule_id": capsule.capsule_id,
+                "reflection_digest": reflection_digest,
+            }
+        )
+        proposal_evidence_refs: tuple[ProposalEvidenceRef, ...] = ()
+        proposed_changes: tuple[TypedChange, ...] = ()
+        if relationship_signal is not None:
+            committed_by_ref = {
+                item.event_id: item for item in before.committed_world_event_refs
+            }
+            ev_list: list[ProposalEvidenceRef] = []
+            for ref_id in character_interior_lineage.causal_source_refs:
+                auth_ref = committed_by_ref.get(ref_id)
+                if auth_ref is None:
+                    raise ValueError(
+                        "private impression relationship evidence is not committed"
+                    )
+                ev_list.append(
+                    ProposalEvidenceRef(
+                        ref_id=ref_id,
+                        evidence_kind="committed_world_event",
+                        source_world_revision=auth_ref.world_revision,
+                        immutable_hash="sha256:" + auth_ref.payload_hash,
+                    )
                 )
-            ),
+            rel_identity = _digest([decision_proposal_id, relationship_signal])
+            proposal_evidence_refs = tuple(ev_list)
+            proposed_changes = (
+                TypedChange(
+                    change_id="change:private-reflection:relationship:" + rel_identity,
+                    kind="relationship_signal",
+                    target_id="relationship-signal:private-reflection:" + rel_identity,
+                    transition="suggest",
+                    expected_entity_revision=0,
+                    evidence_refs=character_interior_lineage.causal_source_refs,
+                    payload=CanonicalTypedPayload.from_value(
+                        payload_schema="relationship_signal.v1",
+                        value=relationship_signal,
+                    ),
+                ),
+            )
+        decision = DecisionProposal(
+            proposal_id=decision_proposal_id,
             trigger_ref=source_event.event_id,
             evaluated_world_revision=capsule.world_revision,
+            evidence_refs=proposal_evidence_refs,
+            proposed_changes=proposed_changes,
             confidence=draft.confidence_bp,
             brief_rationale="private-reflection-draft:" + reflection_digest,
             behavior_tendency="reflect_privately",
@@ -2970,8 +3068,15 @@ class _PrivateImpressionInteriorAuthorityHandler:
             "confidence_bp",
             "expiry_condition",
         }
-        if set(payload) != expected:
+        optional_fields = {"relationship_signal"}
+        if not (expected <= set(payload) <= (expected | optional_fields)):
             raise ValueError("private impression transition has unsupported fields")
+        raw_relationship_signal = payload.get("relationship_signal")
+        relationship_signal: dict[str, object] | None = None
+        if raw_relationship_signal is not None:
+            if not isinstance(raw_relationship_signal, dict):
+                raise ValueError("private impression relationship_signal must be an object")
+            relationship_signal = dict(raw_relationship_signal)
         raw_draft = {
             "decision": payload["decision"],
             "predecessor_refs": payload["predecessor_refs"],
@@ -3007,6 +3112,20 @@ class _PrivateImpressionInteriorAuthorityHandler:
         )
         if appraisal is None or appraisal.status not in {"active", "expired"}:
             raise ValueError("private impression anchor appraisal is no longer readable")
+        if relationship_signal is not None:
+            from .character_interior.relationship_context import (
+                relationship_transition_subject_refs,
+            )
+
+            allowed_subjects = relationship_transition_subject_refs(
+                projection=before,
+                source_event=source[0],
+            )
+            rel_subject = relationship_signal.get("subject_ref")
+            if not isinstance(rel_subject, str) or rel_subject not in allowed_subjects:
+                raise ValueError(
+                    "private impression relationship_signal subject_ref is not authorized"
+                )
         lineage = request.author_lineage
         if lineage is None:
             raise ValueError("private impression transition lacks character author lineage")
@@ -3047,6 +3166,7 @@ class _PrivateImpressionInteriorAuthorityHandler:
                 decision_hash=request.decision_hash,
             ),
             reflection_contract="character-interior-private-impression-transition.1",
+            relationship_signal=relationship_signal,
         )
     async def submit(
         self,
@@ -3070,6 +3190,7 @@ class _PrivateImpressionInteriorAuthorityHandler:
             author_lineage=item.author_lineage,
             character_interior_lineage=item.character_interior_lineage,
             reflection_contract=item.reflection_contract,
+            relationship_signal=item.relationship_signal,
         )
         return (accepted,)
 @dataclass(frozen=True, slots=True)
@@ -3084,6 +3205,7 @@ class _PreparedPrivateImpressionAuthority:
     author_lineage: _InteriorAuthorLineage
     character_interior_lineage: RecordedCharacterInteriorTurnLineage
     reflection_contract: str
+    relationship_signal: dict[str, object] | None = None
 async def _project(ledger):
     if getattr(ledger, "blocks_event_loop", False):
         return await asyncio.to_thread(ledger.project)

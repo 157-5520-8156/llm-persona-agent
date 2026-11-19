@@ -1373,6 +1373,22 @@ def _validate_memory_retention_payload(
 ) -> None:
     from ..fact_memory_draft import materialize_fact_memory_draft
     materialize_fact_memory_draft(_canonical(dict(payload)))
+class _WorldStimulusRelationshipDeltas(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    trust_bp: int = Field(ge=-10_000, le=10_000)
+    closeness_bp: int = Field(ge=-10_000, le=10_000)
+    respect_bp: int = Field(ge=-10_000, le=10_000)
+    reliability_bp: int = Field(ge=-10_000, le=10_000)
+    mutuality_bp: int = Field(ge=-10_000, le=10_000)
+    repair_confidence_bp: int = Field(ge=-10_000, le=10_000)
+class _WorldStimulusRelationshipSignal(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    subject_ref: str = Field(min_length=1, max_length=512)
+    signal_code: str = Field(min_length=1, max_length=128)
+    confidence_bp: int = Field(ge=1, le=10_000)
+    persistence: Literal["session", "durable"]
+    rationale_code: str = Field(min_length=1, max_length=128)
+    suggested_deltas: _WorldStimulusRelationshipDeltas
 class _PrivateImpressionProposal(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
     proposal_type: Literal["private_impression_transition"]
@@ -1387,6 +1403,10 @@ class _PrivateImpressionProposal(BaseModel):
         "until_relationship_stage_changes",
         "one_month_without_support",
     ]
+    relationship_signal: _WorldStimulusRelationshipSignal | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
     @model_validator(mode="after")
     def transition_shape_is_closed(self) -> "_PrivateImpressionProposal":
         if len(self.source_refs) != len(set(self.source_refs)):
@@ -1412,22 +1432,6 @@ class _WorldStimulusMeaningCandidate(BaseModel):
         if value != value.strip():
             raise ValueError("appraisal meaning cannot have surrounding whitespace")
         return value
-class _WorldStimulusRelationshipDeltas(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-    trust_bp: int = Field(ge=-10_000, le=10_000)
-    closeness_bp: int = Field(ge=-10_000, le=10_000)
-    respect_bp: int = Field(ge=-10_000, le=10_000)
-    reliability_bp: int = Field(ge=-10_000, le=10_000)
-    mutuality_bp: int = Field(ge=-10_000, le=10_000)
-    repair_confidence_bp: int = Field(ge=-10_000, le=10_000)
-class _WorldStimulusRelationshipSignal(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-    subject_ref: str = Field(min_length=1, max_length=512)
-    signal_code: str = Field(min_length=1, max_length=128)
-    confidence_bp: int = Field(ge=1, le=10_000)
-    persistence: Literal["session", "durable"]
-    rationale_code: str = Field(min_length=1, max_length=128)
-    suggested_deltas: _WorldStimulusRelationshipDeltas
 class _WorldStimulusLifeIntentDraft(LifeIntentDraft):
     source_event_ref: str = Field(min_length=1, max_length=512)
 class _WorldStimulusLifeResponseDraft(BaseModel):
@@ -2758,13 +2762,14 @@ class StructuredCharacterRoleFaculty:
         if request.purpose == "private_impression_reflection":
             user_payload["purpose_instruction"] = (
                 "对 private_impression_reflection：你在过着自己的日常（lived_moment）时，"
-                "独处回想近期人际往来与经历、在心里对自己说的第一人称私房话。"
-                "先对照真实发生的近期对话与当前客观关系状态，用平实自然的第一人称日常口语写你此刻心里真正搁着或起变化的具体想法（summary 与 reflection_summary），"
-                "把因果由头带出来（因刚才或近期哪件具体事、哪句具体话 ➔ 心里留下了什么具体体会、软化、反思或牵挂）；"
-                "反刍允许随时间真实演进——比如冷静几天后换角度看到自己也有冲动的地方、被某件小事勾起旧好而心软，或者觉得早先那点上头/疙瘩已经淡化翻篇；"
+                "独处回想近期一段人际往来与经历、在心里对自己说的第一人称私房话。"
+                "先对照近期真实发生的对话与当前客观关系读数（包括你此前偏低或偏高的预期先验），用平实自然的第一人称日常口语写你此刻心里真正搁着或起变化的具体想法（summary 与 reflection_summary），"
+                "把因果由头带出来（因近期哪几件具体事、哪几句具体话 ➔ 心里留下了什么具体体会、改观、软化、反思、牵挂或戒备）；"
+                "反刍允许随时间与累积相处真实演进——既可能是冷静后看到自己冲动处或发现早先执念已淡化，也可能是回头串联起几次被记住细节、说到做到、认真接住情绪的微小证据后忽然对对方改观（例如原本觉得他不靠谱，回头一想却发现这阵子其实挺实在，或发觉对他的在意/牵引已不同于普通熟人），也可能对照事实觉得仍属普通或更该保持距离；"
                 "若旧印记已过时、失真、与真实相处对不上或只是反复原地打转，请果断选 release（放下作废）或用 supersede/consolidate 按真实处境更新，切勿把昨天那句原话换个天数再抄一遍；"
+                "若这轮独处回味确实让你对某人的关系读法或慢变量产生了真实变化（无论正向升温、靠谱感回升、质性心动/偏爱，还是降温、失望、拉远距离），可在 proposals[0] 里按需附带可选字段 relationship_signal（填写 capability_manifest.payload.relationship_subject_refs 或 materials.relationship 中存在的精确 subject_ref、用第一人称大白话写的 signal_code 关系定性与 rationale_code 原因、persistence 选 session/durable、confidence_bp 及 suggested_deltas 六轴有符号增量；六轴范围为 0..10000 基点，阶段门槛大致在 2000/4500/7000 量级，单次 ±20 几乎未动，由你按真实改观或落差自主定幅度，正向与负向完全由你裁决；若无实质关系变化请省略 relationship_signal 或写 null）；"
                 "若这属于会持续一段时间的真实牵挂或心结，expiry_condition 可选 until_counter_evidence 或 until_relationship_stage_changes；"
-                "若现有印象已经够用、心里没有真正的新变化，直接选 no_change。"
+                "若现有印象和关系读法都已贴合当下、心里没有真正的新变化，直接选 no_change。"
             )
         if request.purpose == "proactive_contact":
             from .contracts import _ACTIVE_CHAT_DISCLOSURE_LEDGER
@@ -4007,6 +4012,44 @@ class StructuredCharacterRoleFaculty:
                     f"reflection_capsule.anchor_short_tokens{anchor_hint}."
                 ),
             )
+        if proposal.relationship_signal is not None:
+            offered_subjects = manifest.payload.get("relationship_subject_refs")
+            if isinstance(offered_subjects, list):
+                rel_subjects = {
+                    item for item in offered_subjects if isinstance(item, str) and item
+                }
+            else:
+                rel_subjects = set()
+                snap_view = request.snapshot.model_view()
+                materials_view = (
+                    snap_view.get("materials")
+                    if isinstance(snap_view, Mapping)
+                    and isinstance(snap_view.get("materials"), Mapping)
+                    else None
+                )
+                if materials_view is not None:
+                    for key in ("relationship", "protagonist_npc_relationships"):
+                        raw_rels = materials_view.get(key)
+                        if isinstance(raw_rels, list):
+                            for entry in raw_rels:
+                                if isinstance(entry, Mapping):
+                                    sref = entry.get("subject_ref")
+                                    if isinstance(sref, str) and sref:
+                                        rel_subjects.add(sref)
+            if (
+                isinstance(offered_subjects, list)
+                and proposal.relationship_signal.subject_ref not in rel_subjects
+            ) or (
+                rel_subjects and proposal.relationship_signal.subject_ref not in rel_subjects
+            ):
+                cls._raise(
+                    "selected_token_not_offered",
+                    detail=_selected_token_not_offered_detail(
+                        proposal.relationship_signal.subject_ref,
+                        rel_subjects,
+                    ),
+                    response_hash=response_hash,
+                )
     def _resolve_contract(self, request: _InteriorRoleRequest) -> PurposeDecisionContract:
         exact = self._contracts.get(request.purpose)
         if exact is None:
@@ -4847,6 +4890,12 @@ class StructuredCharacterRoleFaculty:
                 ),
                 "confidence_bp": "integer 0..10000",
                 "expiry_condition": "one offered lifecycle condition",
+                "relationship_signal": (
+                    "optional/nullable relationship revision when solitude reflection genuinely "
+                    "shifts your reading or slow variables for a subject_ref in materials.relationship "
+                    "(signal_code=first-person reading, rationale_code=concrete cause, "
+                    "persistence=session|durable, confidence_bp=1..10000, suggested_deltas=6 signed axes)"
+                ),
             }
         if contract.purpose == "world_stimulus_appraisal":
             view["status_schema"] = {
