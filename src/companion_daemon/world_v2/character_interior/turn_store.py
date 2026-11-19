@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 import secrets
 from threading import RLock
+from collections.abc import Sequence
 from typing import Literal, Protocol
 from ..sqlite_coordination import configure_shared_sqlite_connection, sqlite_write_lock
 @dataclass(frozen=True, slots=True)
@@ -535,22 +536,43 @@ class _SQLiteCharacterInteriorTurnStore:
             ),
             "recovered_attempt_count": sum(int(row["attempt_ordinal"]) > 1 for row in rows),
         }
-    def prune_terminal(self, *, world_id: str, before: datetime, limit: int = 256) -> int:
+    def prune_terminal(
+        self,
+        *,
+        world_id: str,
+        before: datetime,
+        limit: int = 256,
+        exclude_purposes: Sequence[str] = (),
+    ) -> int:
         before = _utc(before)
         if limit < 1:
             raise ValueError("CharacterInterior prune limit must be positive")
+        excluded = tuple(str(p) for p in exclude_purposes if str(p))
         with self._database_write_lock, self._thread_lock:
             self._connection.execute("BEGIN IMMEDIATE")
             try:
-                changed = self._connection.execute(
-                    """DELETE FROM world_v2_character_interior_turns
-                       WHERE rowid IN (
-                           SELECT rowid FROM world_v2_character_interior_turns
-                           WHERE world_id = ? AND state = 'terminal' AND updated_at < ?
-                           ORDER BY updated_at LIMIT ?
-                       )""",
-                    (world_id, before.isoformat(), limit),
-                )
+                if excluded:
+                    placeholders = ", ".join("?" for _ in excluded)
+                    changed = self._connection.execute(
+                        f"""DELETE FROM world_v2_character_interior_turns
+                            WHERE rowid IN (
+                                SELECT rowid FROM world_v2_character_interior_turns
+                                WHERE world_id = ? AND state = 'terminal' AND updated_at < ?
+                                  AND purpose NOT IN ({placeholders})
+                                ORDER BY updated_at LIMIT ?
+                            )""",
+                        (world_id, before.isoformat(), *excluded, limit),
+                    )
+                else:
+                    changed = self._connection.execute(
+                        """DELETE FROM world_v2_character_interior_turns
+                           WHERE rowid IN (
+                               SELECT rowid FROM world_v2_character_interior_turns
+                               WHERE world_id = ? AND state = 'terminal' AND updated_at < ?
+                               ORDER BY updated_at LIMIT ?
+                           )""",
+                        (world_id, before.isoformat(), limit),
+                    )
                 self._connection.commit()
                 return int(changed.rowcount)
             except Exception:

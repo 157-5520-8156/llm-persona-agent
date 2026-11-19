@@ -98,7 +98,7 @@ def build_living_moment_coordinates(
         },
     }
 def configured_living_frame(frame) -> dict:
-    return {
+    payload = {
         "contract": "configured-character-disposition.1",
         "authority": "characterization_only_not_evidence_or_activity_instructions",
         "reading_rule": "这是长期性格底色，而非每轮必演的任务单；当前有来源的自我状态、关系与已经接受的变化优先。",
@@ -106,6 +106,13 @@ def configured_living_frame(frame) -> dict:
         "personality": frame.personality_frame or "",
         "values": list(frame.values),
     }
+    base_prompt = (getattr(frame, "base_prompt", None) or "").strip()
+    if base_prompt:
+        payload["base_prompt"] = base_prompt
+    speech_frame = (getattr(frame, "speech_frame", None) or "").strip()
+    if speech_frame:
+        payload["speech"] = speech_frame
+    return payload
 def living_frame_identity(frame: dict) -> str:
     from .continuity_view import CONTRACT
     from .lived_evidence_scope import LIVED_EVIDENCE_SCOPE

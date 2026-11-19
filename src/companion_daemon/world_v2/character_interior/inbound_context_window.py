@@ -309,7 +309,29 @@ def bounded_inbound_context(
     if not isinstance(materials, dict):
         return result
     omitted = {}
+    from .contracts import _filter_dialogue_companion_entries
+
     dialogue = materials.get("recent_dialogue")
+    undelivered_companion_refs: set[str] = set()
+    if isinstance(dialogue, list):
+        kept_dialogue, undelivered_companion_refs = _filter_dialogue_companion_entries(dialogue)
+        if undelivered_companion_refs or len(kept_dialogue) != len(dialogue):
+            dialogue = kept_dialogue
+            materials["recent_dialogue"] = dialogue
+    elif isinstance(dialogue, dict) and isinstance(dialogue.get("stable_turns"), list):
+        kept_stable, undelivered_companion_refs = _filter_dialogue_companion_entries(
+            dialogue["stable_turns"]
+        )
+        if undelivered_companion_refs or len(kept_stable) != len(dialogue["stable_turns"]):
+            dialogue["stable_turns"] = kept_stable
+    if undelivered_companion_refs:
+        conv_obj = materials.get("conversation")
+        if isinstance(conv_obj, dict) and isinstance(conv_obj.get("entries"), list):
+            conv_obj["entries"] = [
+                e
+                for e in conv_obj["entries"]
+                if not (isinstance(e, dict) and e.get("source_ref") in undelivered_companion_refs)
+            ]
     dialogue_seconds: list[datetime] = []
     settled_counterpart_seconds: list[datetime] = []
     companion_seconds: list[datetime] = []
@@ -667,9 +689,18 @@ def bounded_inbound_context(
                 "superseded_private_impressions", 0
             ) + (len(impressions) - len(kept_impressions))
     appraisals = materials.get("appraisals")
-    if isinstance(appraisals, dict) and isinstance(appraisals.get("stable_rows"), list):
+    rows_key = (
+        "stable_rows"
+        if isinstance(appraisals, dict) and isinstance(appraisals.get("stable_rows"), list)
+        else "rows"
+        if isinstance(appraisals, dict) and isinstance(appraisals.get("rows"), list)
+        else None
+    )
+    if isinstance(appraisals, dict) and rows_key is not None:
+        from ..plugins.affect_relationship.walking_in import _has_ghost_olive_branch_phrase
+
         columns = appraisals.get("columns", [])
-        rows = list(appraisals["stable_rows"])
+        rows = list(appraisals[rows_key])
         volatile_last = appraisals.get("volatile_last_row")
         has_volatile = isinstance(volatile_last, list)
         if "since" in columns:
@@ -709,6 +740,19 @@ def bounded_inbound_context(
                 since_sec = _recorded_second(row_item[index])
                 if since_sec is None or since_sec >= chat_cutoff:
                     return False
+                if (
+                    readings_idx is not None
+                    and len(row_item) > readings_idx
+                    and isinstance(row_item[readings_idx], list)
+                    and any(
+                        isinstance(r, list)
+                        and len(r) > 0
+                        and isinstance(r[0], str)
+                        and _has_ghost_olive_branch_phrase(r[0])
+                        for r in row_item[readings_idx]
+                    )
+                ):
+                    return True
                 if (
                     excerpts_idx is not None
                     and len(row_item) > excerpts_idx
@@ -771,20 +815,22 @@ def bounded_inbound_context(
                     newest_idx = kept_ordered[-1]
                     appraisals["volatile_last_row"] = combined[newest_idx]
                     keep = set(kept_ordered[:-1][-4:])
-                    appraisals["stable_rows"] = [
+                    appraisals[rows_key] = [
                         combined[i] for i in range(len(combined)) if i != newest_idx and i in keep
                     ]
                 else:
                     appraisals.pop("volatile_last_row", None)
-                    appraisals["stable_rows"] = []
+                    appraisals[rows_key] = []
                 omitted["older_appraisal_narratives"] = max(
-                    0, len(combined) - (1 if "volatile_last_row" in appraisals else 0) - len(appraisals["stable_rows"])
+                    0, len(combined) - (1 if "volatile_last_row" in appraisals else 0) - len(appraisals[rows_key])
                 )
             else:
                 keep = set(kept_ordered[-4:])
-                appraisals["stable_rows"] = [row for i, row in enumerate(rows) if i in keep]
+                appraisals[rows_key] = [row for i, row in enumerate(rows) if i in keep]
                 omitted["older_appraisal_narratives"] = len(rows) - len(keep)
     elif isinstance(appraisals, list) and len(appraisals) > 2:
+        from ..plugins.affect_relationship.walking_in import _has_ghost_olive_branch_phrase
+
         chat_cutoff_list = (
             max(dialogue_seconds)
             if dialogue_seconds
@@ -809,6 +855,11 @@ def bounded_inbound_context(
                 and (
                     bool(app_item.get("stimulus_excerpts"))
                     or (attrs and all(a in {"user", "unknown"} for a in attrs))
+                    or any(
+                        isinstance(h, dict)
+                        and _has_ghost_olive_branch_phrase(str(h.get("meaning") or ""))
+                        for h in hyps
+                    )
                 )
             ):
                 continue
@@ -947,16 +998,47 @@ def bounded_inbound_context(
         )
         local_clock_clause = f"此刻时间：{local_dt_anchor.strftime('%H:%M')}（{period_label}）"
     has_backed_current_activity = bool(materials.get("current_activities"))
+    has_counterpart_replies = bool(settled_counterpart_seconds) or bool(dialogue_seconds)
+
+    def _clean_lived_moment_clauses(raw_items: list[str]) -> list[str]:
+        cleaned_items: list[str] = []
+        for raw_clause in raw_items:
+            clause = raw_clause
+            if has_counterpart_replies:
+                if clause.startswith("被勾起的你们旧话头/小梗：") and any(
+                    tok in clause for tok in ("磨明白", "这时候硬凑只会", "递过")
+                ):
+                    continue
+                if clause.startswith("近期活法与心气："):
+                    clause = (
+                        clause.replace("｜现实压力又堆上来（所涉私下处境未在聊天提过）", "")
+                        .replace("｜现实压力又堆上来", "")
+                        .replace("现实压力又堆上来（所涉私下处境未在聊天提过）｜", "")
+                        .replace("现实压力又堆上来｜", "")
+                        .strip()
+                    )
+                    if clause in {
+                        "近期活法与心气：",
+                        "近期活法与心气：现实压力又堆上来",
+                        "近期活法与心气：现实压力又堆上来（所涉私下处境未在聊天提过）",
+                    }:
+                        continue
+            if (
+                has_backed_current_activity
+                and clause.startswith("此刻正在：")
+                and clause.removeprefix("此刻正在：").strip()
+            ):
+                clause = f"接下来自己的安排：{clause.removeprefix('此刻正在：').strip()}（当前时段个人打算，仅意图未作既成事实）"
+            cleaned_items.append(clause)
+        return cleaned_items
+
+    def _prioritize_current_environment(parts: list[str]) -> list[str]:
+        env_parts = [p for p in parts if p.startswith(("眼前环境余光：", "当下环境："))]
+        rest_parts = [p for p in parts if not p.startswith(("眼前环境余光：", "当下环境："))]
+        return [*env_parts, *rest_parts]
+
     if isinstance(lived_moment, str):
-        raw_clauses = split_lived_moment_clauses(lived_moment)
-        all_clauses = [
-            f"接下来自己的安排：{clause.removeprefix('此刻正在：').strip()}（当前时段个人打算，仅意图未作既成事实）"
-            if has_backed_current_activity
-            and clause.startswith("此刻正在：")
-            and clause.removeprefix("此刻正在：").strip()
-            else clause
-            for clause in raw_clauses
-        ]
+        all_clauses = _clean_lived_moment_clauses(split_lived_moment_clauses(lived_moment))
         moment_parts = [
             clause
             for clause in all_clauses
@@ -964,9 +1046,9 @@ def bounded_inbound_context(
         ]
         if moment_parts:
             materials["lived_moment"] = "。".join(moment_parts) + "。"
-            inner_parts = [
-                p for p in all_clauses if p.startswith(_INNER_MOMENT_PREFIXES)
-            ]
+            inner_parts = _prioritize_current_environment(
+                [p for p in all_clauses if p.startswith(_INNER_MOMENT_PREFIXES)]
+            )
             if local_clock_clause:
                 inner_parts = [local_clock_clause, *inner_parts]
             cur_msg = result.get("current_trigger_message")
@@ -980,15 +1062,7 @@ def bounded_inbound_context(
     elif isinstance(lived_moment, dict):
         cur_mom = lived_moment.get("current_moment")
         if isinstance(cur_mom, str):
-            raw_clauses = split_lived_moment_clauses(cur_mom)
-            all_clauses = [
-                f"接下来自己的安排：{clause.removeprefix('此刻正在：').strip()}（当前时段个人打算，仅意图未作既成事实）"
-                if has_backed_current_activity
-                and clause.startswith("此刻正在：")
-                and clause.removeprefix("此刻正在：").strip()
-                else clause
-                for clause in raw_clauses
-            ]
+            all_clauses = _clean_lived_moment_clauses(split_lived_moment_clauses(cur_mom))
             embodied_clauses = [
                 clause
                 for clause in all_clauses
@@ -997,9 +1071,9 @@ def bounded_inbound_context(
             if embodied_clauses:
                 joined_moment = "；".join(embodied_clauses)
                 lived_moment["current_moment"] = joined_moment
-                inner_parts = [
-                    p for p in all_clauses if p.startswith(_INNER_MOMENT_PREFIXES)
-                ]
+                inner_parts = _prioritize_current_environment(
+                    [p for p in all_clauses if p.startswith(_INNER_MOMENT_PREFIXES)]
+                )
                 if local_clock_clause:
                     inner_parts = [local_clock_clause, *inner_parts]
                 cur_msg = result.get("current_trigger_message")

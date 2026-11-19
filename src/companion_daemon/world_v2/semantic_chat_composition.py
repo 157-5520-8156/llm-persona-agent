@@ -1059,6 +1059,7 @@ def build_semantic_chat_composition(
             reference_wire=settings.world_v2_reference_wire_enabled,
             reply_splitter_enabled=settings.world_v2_reply_splitter_enabled,
             decoupled_replyer_enabled=settings.world_v2_decoupled_replyer_enabled,
+            nl_first_inbound=settings.world_v2_nl_first_inbound_enabled,
             source_closure_model=None,
             report_relative_source_closure_model=None,
             source_closure_reselection_lane=None,

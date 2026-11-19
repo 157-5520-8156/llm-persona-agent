@@ -248,6 +248,7 @@ class QQC2CHost:
         dashboard_request_issuer: CompositionDashboardRequestIssuer | None = None,
         dashboard_public_request_issuer: CompositionDashboardRequestIssuer | None = None,
         followup_composition_pacing: bool = False,
+        typing_hard_hold_enabled: bool = True,
     ) -> None:
         if not recipient_id or not canonical_user_id:
             raise ValueError("QQ C2C host requires recipient and canonical user ids")
@@ -277,6 +278,7 @@ class QQC2CHost:
         self._ingress_now = ingress_now or _utc_now
         self._ingress_sleep = ingress_sleep
         self._observation_clock_ns = observation_clock_ns
+        self._last_turn_store_prune_monotonic: float | None = None
         self._arrival_ns_by_source_event_id: dict[str, int] = {}
         self._action_due_now = action_due_now or self._ingress_now
         self._action_due_sleep = action_due_sleep or asyncio.sleep
@@ -304,6 +306,7 @@ class QQC2CHost:
         self._recorded_delivered_text_action_ids: deque[str] = deque(maxlen=64)
         self._recorded_delivered_text_action_id_set: set[str] = set()
         self._followup_composition_pacing = followup_composition_pacing
+        self._typing_hard_hold_enabled = typing_hard_hold_enabled
         self._recent_beat_dispatches: deque[tuple[str, datetime]] = deque(maxlen=16)
         if idle_heartbeat_seconds < 0:
             raise ValueError("idle heartbeat seconds must not be negative")
@@ -541,7 +544,7 @@ class QQC2CHost:
         ingress store (at which point ActionDispatchStarted fences the stale
         draft behind the new observation for reconsideration).
         """
-        if not self._followup_composition_pacing:
+        if not self._followup_composition_pacing or not self._typing_hard_hold_enabled:
             return
         while True:
             if (
@@ -1252,7 +1255,11 @@ class QQC2CHost:
                     if volley_hold is not None:
                         quiet_gap = max(quiet_gap, volley_hold)
                 typing_at = self._last_typing_started_at
-                typing_active = typing_at is not None and self._typing_is_active(now=now)
+                typing_active = (
+                    self._typing_hard_hold_enabled
+                    and typing_at is not None
+                    and self._typing_is_active(now=now)
+                )
                 if (
                     self._barge_in_enabled
                     and typing_at is not None
@@ -2543,6 +2550,44 @@ class QQC2CHost:
             name="qq-c2c-owned-scheduler-lane:wal-maintenance",
         )
         return await asyncio.shield(task)
+    async def prune_terminal_turns_once(
+        self,
+        *,
+        retention_days: int = 7,
+        limit: int = 256,
+        min_interval_seconds: float = 3600.0,
+        force: bool = False,
+    ) -> int:
+        self._require_open()
+        interior = getattr(self._semantic_chat, "character_interior", None)
+        prune_fn = getattr(interior, "prune_terminal_turns", None)
+        if not callable(prune_fn):
+            return 0
+        now_mono = time.monotonic()
+        if (
+            not force
+            and self._last_turn_store_prune_monotonic is not None
+            and (now_mono - self._last_turn_store_prune_monotonic) < min_interval_seconds
+        ):
+            return 0
+        cutoff = self._ingress_now() - timedelta(days=max(1, int(retention_days)))
+        world_id = qq_c2c_world_id(self._canonical_user_id)
+        async def _run_prune() -> int:
+            return int(
+                await asyncio.to_thread(
+                    prune_fn,
+                    world_id=world_id,
+                    before=cutoff,
+                    limit=limit,
+                )
+            )
+        task = self._start_owned_scheduler_lane_task(
+            _run_prune(),
+            name="qq-c2c-owned-scheduler-lane:turn-store-prune",
+        )
+        pruned = await asyncio.shield(task)
+        self._last_turn_store_prune_monotonic = now_mono
+        return pruned
     async def aclose(self) -> None:
         close_task = self._close_task
         if close_task is None:
@@ -3090,6 +3135,7 @@ def build_qq_c2c_host(
             and model is None
             and ingress_sleep is None
         ),
+        typing_hard_hold_enabled=getattr(settings, "qq_c2c_typing_hard_hold_enabled", True),
     )
 __all__ = [
     "QQC2CDrainResult",

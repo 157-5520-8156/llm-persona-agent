@@ -314,6 +314,7 @@ class _InboundCharacterAuthor:
         style_memory_store: object | None = None,
         reply_splitter_enabled: bool = False,
         decoupled_replyer_enabled: bool = False,
+        nl_first_inbound: bool = False,
         **_unused: object,
     ) -> None:
         del _unused
@@ -326,6 +327,7 @@ class _InboundCharacterAuthor:
         self._style_memory_store = style_memory_store
         self._reply_splitter_enabled = bool(reply_splitter_enabled)
         self._decoupled_replyer_enabled = bool(decoupled_replyer_enabled)
+        self._nl_first_inbound = bool(nl_first_inbound)
         if ordinary_text_review_mode not in {"blocking", "sampled"}:
             raise ValueError("unknown ordinary text review mode")
         if ordinary_text_review_mode == "sampled" and (not whole_candidate_mode or visible_source_review_version != "25"):
@@ -1624,6 +1626,7 @@ class _InboundCharacterAuthor:
         )
         cognition_tool_choice = cognition_transport.tool_choice
         cognition_contract_identity = dict(cognition_transport.identity)
+        use_nl_first = False
         if compact_atomic_prompt:
             from ..visible_review_protocols import GROUNDED_REVIEW_PROTOCOLS, PRIVATE_COGNITION_PROTOCOLS
             requirement = json.loads(request.visible_source_requirement_json or "{}")
@@ -1636,7 +1639,21 @@ class _InboundCharacterAuthor:
                     self._atomic_tool_envelope_version == "slim4"
                     and self._visible_source_review_version == "25"
                 )
-                if conversation_prompt:
+                use_nl_first = bool(
+                    self._nl_first_inbound
+                    and conversation_prompt
+                    and transport_provider is None
+                    and not compact_gate
+                )
+                if use_nl_first:
+                    from .nl_first_wire import conversation_nl_first_system_prompt
+                    messages[0]["content"] = conversation_nl_first_system_prompt(
+                        identity_instruction=expression_adapter._identity_instruction(),  # noqa: SLF001
+                        recall_available=bool(cognition_contract.recall_allowed),
+                        private_cognition_scope=private_cognition_scope,
+                        media_request_available=self._capabilities.media_request_mode == "candidate_only",
+                    )
+                elif conversation_prompt:
                     messages[0]["content"] = conversation_atomic_slim_system_prompt(
                         identity_instruction=expression_adapter._identity_instruction(),  # noqa: SLF001
                         recall_available=bool(cognition_contract.recall_allowed),
@@ -1654,19 +1671,15 @@ class _InboundCharacterAuthor:
                 if (not conversation_prompt and self._atomic_tool_envelope_version in {"slim3", "slim4"}
                     and self._capabilities.media_request_mode == "candidate_only"):
                     messages[0]["content"] = messages[0]["content"].replace(
-                        "• photo 省略/false 不发图；true",
-                        "• photo 必填，false 表示这轮不请求图；true",
-                    )
-                    messages[0]["content"] = messages[0]["content"].replace(
                         "true 从现有存货或当前/近期生活场景现拍并发送，仅配现在发送（无 later）。",
                         "true 让媒体车道尝试分享有权限的现有照片或可拍场景，仅配现在发送（无 later）；生成和送达以真实回执为准。",
                     )
                     messages[0]["content"] += (
-                        "\n本轮媒体能力可用：每个 decision 都要明确写 photo，"
-                        "由你自己选择 true、false 或一个有权分享的来源 ref；"
+                        "\n本轮媒体能力可用：decision 可选填 photo（省略或 false 表示不发图，"
+                        "true 或有权分享的来源 ref 表示提出媒体尝试）；"
                         "这只是提出媒体尝试，不等于已生成或已送达。"
                         "如果你决定现在发图，文字和 photo 选择要表达同一个决定；"
-                        "想以后再说、调侃、拒绝或沉默时也可选 false。"
+                        "想以后再说、调侃、拒绝或沉默时也可省略或选 false。"
                         "当前不能新拍时，已有照片只能按其真实来源和时间分享，不能说成刚拍。"
                     )
             else:
@@ -1676,7 +1689,10 @@ class _InboundCharacterAuthor:
                     private_cognition_scope=private_cognition_scope,
                 )
         if isinstance(correction, dict):
-            if (
+            if use_nl_first:
+                from .nl_first_wire import append_nl_first_correction
+                append_nl_first_correction(messages, correction)
+            elif (
                 self._atomic_tool_envelope_version in {"3", "slim4"}
                 and transport_provider is None
                 and not compact_gate
@@ -1759,7 +1775,7 @@ class _InboundCharacterAuthor:
                 "private_turn_state or recall_request still follows its complete schema."
                 + _atomic_branch_instruction(cognition_contract)
             )
-        if self._atomic_tool_envelope_version in {"slim", "slim2", "slim3", "slim4"} and use_forced_tool:
+        if self._atomic_tool_envelope_version in {"slim", "slim2", "slim3", "slim4"} and use_forced_tool and not use_nl_first:
             messages[0]["content"] += (
                 "\n本轮唯一函数名称：" + cognition_contract.identity.tool_name
                 + "。函数名按原样使用，不根据result_kind另造函数名。")
@@ -1816,8 +1832,9 @@ class _InboundCharacterAuthor:
             from .inbound_context_presentation import dialogue_tail_inbound_material
             displayed = dialogue_tail_inbound_material(displayed)
             messages[1] = {"role": "user", "content": json.dumps(displayed, ensure_ascii=False, separators=(",", ":"))}
+        effective_forced_tool = use_forced_tool and not use_nl_first
         invocation_extras = {
-            **({"tool_contract_identity": cognition_contract_identity} if use_forced_tool else {}),
+            **({"tool_contract_identity": cognition_contract_identity} if effective_forced_tool else {}),
             **({"reference_bindings": reference_bindings} if reference_bindings is not None else {}),
         } or None
         winning_provider_identity = _provider_invocation_identity(
@@ -1825,9 +1842,9 @@ class _InboundCharacterAuthor:
             purpose="paired_cognition_initial",
             messages=messages,
             temperature=self._temperature,
-            tools=(cognition_tools if use_forced_tool else None),
-            tool_choice=(cognition_tool_choice if use_forced_tool else None),
-            tool_contract_identity=(cognition_contract_identity if use_forced_tool else None),
+            tools=(cognition_tools if effective_forced_tool else None),
+            tool_choice=(cognition_tool_choice if effective_forced_tool else None),
+            tool_contract_identity=(cognition_contract_identity if effective_forced_tool else None),
             reference_bindings=reference_bindings,
         )
         if request.visible_source_requirement_json is not None:
@@ -1835,8 +1852,8 @@ class _InboundCharacterAuthor:
             prepared_request = prepare_visible_source_author_request(
                 messages=messages,
                 temperature=self._temperature,
-                tools=cognition_tools if use_forced_tool else None,
-                tool_choice=cognition_tool_choice if use_forced_tool else None,
+                tools=cognition_tools if effective_forced_tool else None,
+                tool_choice=cognition_tool_choice if effective_forced_tool else None,
                 identity_extras=invocation_extras,
                 expected_request_hash=winning_provider_identity.request_hash,
             )
@@ -1868,7 +1885,21 @@ class _InboundCharacterAuthor:
                     identity_extras=invocation_extras,
                 ),
             ):
-                if transport_provider is not None:
+                if use_nl_first:
+                    plain_metered = getattr(provider, "complete_with_usage", None)
+                    if callable(plain_metered):
+                        result = await plain_metered(messages, temperature=self._temperature)
+                        if (
+                            not isinstance(result, tuple)
+                            or len(result) != 2
+                            or not isinstance(result[0], str)
+                        ):
+                            raise ValueError("metered nl_first provider result must be (text, usage)")
+                        raw, usage_raw = result
+                        usage = ModelUsageProvenance.model_validate(usage_raw)
+                    else:
+                        raw = await provider.complete(messages, temperature=self._temperature)
+                elif transport_provider is not None:
                     raw = await provider.complete_json(
                         messages,
                         temperature=self._temperature,
@@ -1924,7 +1955,42 @@ class _InboundCharacterAuthor:
                 )
             if request.visible_source_requirement_json is not None and returned_candidate_audit is not None:
                 self._retain_rejected_return(request, returned_candidate_audit, winning_provider_identity)
-            if use_forced_tool and transport_provider is None:
+            if use_nl_first:
+                raw_nl_pass1 = raw
+                try:
+                    from ..reference_wire import expand_inbound_arguments
+                    from .nl_first_wire import (
+                        extract_nl_first_slim_envelope,
+                        parse_nl_first_response,
+                    )
+                    parsed_nl = parse_nl_first_response(
+                        raw_nl_pass1,
+                        packet=displayed,
+                        recall_available=bool(cognition_contract.recall_allowed),
+                        media_request_available=self._capabilities.media_request_mode == "candidate_only",
+                        max_beats=self._capabilities.max_beats,
+                    )
+                    with model_call_scope("inbound_turn_extract", actor="agent:companion"):
+                        outer_slim_json, p2_usage_raw = await extract_nl_first_slim_envelope(
+                            provider=provider,
+                            parsed=parsed_nl,
+                            packet=displayed,
+                            media_request_available=self._capabilities.media_request_mode == "candidate_only",
+                            strict_entailment=(correction is None),
+                        )
+                    if p2_usage_raw is not None:
+                        usage = _combine_usage(
+                            usage,
+                            ModelUsageProvenance.model_validate(p2_usage_raw),
+                            request.call_id,
+                        )
+                    raw = cognition_contract.unwrap(
+                        expand_inbound_arguments(outer_slim_json, reference_bindings)
+                    )
+                except ValueError as exc:
+                    raw = raw_nl_pass1
+                    forced_transport_error = exc
+            elif use_forced_tool and transport_provider is None:
                 try:
                     from ..reference_wire import expand_inbound_arguments
                     raw = cognition_contract.unwrap(expand_inbound_arguments(raw, reference_bindings))
@@ -2090,63 +2156,84 @@ class _InboundCharacterAuthor:
                 model_visible_context_json=provider_expression_request.model_content_json,
                 existing=source_ref_aliases,
             )
-            followup = [
-                *messages,
-                {"role": "assistant", "content": raw},
-                {
-                    "role": "user",
-                    "content": (
-                        "Here is the bounded read-only recall result you chose. It is reference "
-                        "material, not a behavior instruction. "
-                        + (
-                            (
-                                "Use the provided tool with result_kind=decision and the slim "
-                                "decision object; no further recall is available. "
-                                if self._atomic_tool_envelope_version in {"slim", "slim2", "slim3", "slim4"} else
-                                "Use the provided tool's result envelope with result_kind=decision "
-                                "and complete appraisal_draft and expression_draft; no further recall "
-                                "is available. "
+            if use_nl_first:
+                followup = [
+                    *messages,
+                    {"role": "assistant", "content": raw_nl_pass1},
+                    {
+                        "role": "user",
+                        "content": (
+                            "这是你刚刚主动回想查到的过往记忆参考（仅供参考，非行为指令；本轮不再提供回忆查询）。\n"
+                            "请结合这些补充记忆与同一当前处境，仍按纯中文【第一反应】【水下心思】【QQ发出】（及可选【顺带打算】）格式给出本轮最终回复（不要输出 JSON）：\n"
+                            + recall_followup_evidence_json(
+                                prefetch=prefetch_audit,
+                                character_pull=audit_trace,
                             )
-                            if compact_atomic_prompt else
-                            "Now return exactly one JSON object "
-                            "with exactly appraisal_draft and expression_draft; no further recall is "
-                            "available. "
-                        )
-                        + (
-                            "Write the complete slim decision with messages, meaning_of_this and my_state. "
-                            "Form my_state again from the augmented Context; do not write expression_draft "
-                            "or private_turn_state inside the slim payload. "
-                            if self._atomic_tool_envelope_version in {"slim", "slim2", "slim3", "slim4"} else
-                            "Form expression_draft's final private_turn_state again from "
-                            "the augmented Context and include it in the complete final draft; the "
-                            "earlier state explained the recall choice but cannot justify the final "
-                            "expression after the fact. "
-                        )
-                        + "Only declare world_claims for factual clauses actually spoken in messages (never for unspoken inner thoughts in my_stance or my_state), and cite only [Sxx] aliases from source_ref_aliases. Copy source_refs only when a factual clause is supported.\n"
-                        "For this augmented final Context, use this frozen source_ref_aliases "
-                        "mapping (it extends and supersedes the earlier displayed mapping):\n"
-                        + json.dumps(
-                            source_ref_aliases.prompt_value(),
-                            ensure_ascii=False,
-                            separators=(",", ":"),
-                        )
-                        + "\n"
-                        + recall_followup_evidence_json(
-                            prefetch=prefetch_audit,
-                            character_pull=audit_trace,
-                        )
-                    ),
-                },
-            ]
-            followup_tool = self._final_tool_reselection_kwargs(
-                request=provider_expression_request,
-                provider=provider,
-                messages=followup,
-            )
-            followup_tools = followup_tool.get("tools")
-            followup_tool_choice = followup_tool.get("tool_choice")
-            followup_contract_identity = followup_tool.get("tool_contract_identity")
-            followup_unwrap = followup_tool.get("unwrap_tool_result")
+                        ),
+                    },
+                ]
+                followup_tools = None
+                followup_tool_choice = None
+                followup_contract_identity = None
+                followup_unwrap = None
+            else:
+                followup = [
+                    *messages,
+                    {"role": "assistant", "content": raw},
+                    {
+                        "role": "user",
+                        "content": (
+                            "Here is the bounded read-only recall result you chose. It is reference "
+                            "material, not a behavior instruction. "
+                            + (
+                                (
+                                    "Use the provided tool with result_kind=decision and the slim "
+                                    "decision object; no further recall is available. "
+                                    if self._atomic_tool_envelope_version in {"slim", "slim2", "slim3", "slim4"} else
+                                    "Use the provided tool's result envelope with result_kind=decision "
+                                    "and complete appraisal_draft and expression_draft; no further recall "
+                                    "is available. "
+                                )
+                                if compact_atomic_prompt else
+                                "Now return exactly one JSON object "
+                                "with exactly appraisal_draft and expression_draft; no further recall is "
+                                "available. "
+                            )
+                            + (
+                                "Write the complete slim decision with messages, meaning_of_this and my_state. "
+                                "Form my_state again from the augmented Context; do not write expression_draft "
+                                "or private_turn_state inside the slim payload. "
+                                if self._atomic_tool_envelope_version in {"slim", "slim2", "slim3", "slim4"} else
+                                "Form expression_draft's final private_turn_state again from "
+                                "the augmented Context and include it in the complete final draft; the "
+                                "earlier state explained the recall choice but cannot justify the final "
+                                "expression after the fact. "
+                            )
+                            + "Only declare world_claims for factual clauses actually spoken in messages (never for unspoken inner thoughts in my_stance or my_state), and cite only [Sxx] aliases from source_ref_aliases. Copy source_refs only when a factual clause is supported.\n"
+                            "For this augmented final Context, use this frozen source_ref_aliases "
+                            "mapping (it extends and supersedes the earlier displayed mapping):\n"
+                            + json.dumps(
+                                source_ref_aliases.prompt_value(),
+                                ensure_ascii=False,
+                                separators=(",", ":"),
+                            )
+                            + "\n"
+                            + recall_followup_evidence_json(
+                                prefetch=prefetch_audit,
+                                character_pull=audit_trace,
+                            )
+                        ),
+                    },
+                ]
+                followup_tool = self._final_tool_reselection_kwargs(
+                    request=provider_expression_request,
+                    provider=provider,
+                    messages=followup,
+                )
+                followup_tools = followup_tool.get("tools")
+                followup_tool_choice = followup_tool.get("tool_choice")
+                followup_contract_identity = followup_tool.get("tool_contract_identity")
+                followup_unwrap = followup_tool.get("unwrap_tool_result")
             followup_identity = _provider_invocation_identity(
                 parent_call_id=provider_expression_request.call_id,
                 purpose="paired_recall_followup",
@@ -2166,7 +2253,52 @@ class _InboundCharacterAuthor:
                 raise TimeoutError("paired character recall follow-up budget exhausted")
             async with asyncio.timeout(recall_timeout):
                 with model_call_scope("recall_followup", actor="agent:companion"):
-                    if callable(metered):
+                    if use_nl_first:
+                        plain_metered = getattr(provider, "complete_with_usage", None)
+                        if callable(plain_metered):
+                            result = await plain_metered(followup, temperature=self._temperature)
+                            raw_fup, usage_raw = result
+                            second_usage = ModelUsageProvenance.model_validate(usage_raw)
+                        else:
+                            raw_fup = await provider.complete(followup, temperature=self._temperature)
+                        from .nl_first_wire import (
+                            extract_nl_first_slim_envelope,
+                            parse_nl_first_response,
+                        )
+                        fup_packet = dict(displayed)
+                        fup_ehb = dict(fup_packet.get("expression_hard_boundaries") or {})
+                        fup_ehb["source_ref_aliases"] = source_ref_aliases.prompt_value()
+                        fup_packet["expression_hard_boundaries"] = fup_ehb
+                        try:
+                            parsed_fup = parse_nl_first_response(
+                                raw_fup,
+                                packet=fup_packet,
+                                recall_available=False,
+                                media_request_available=self._capabilities.media_request_mode == "candidate_only",
+                                max_beats=self._capabilities.max_beats,
+                            )
+                            with model_call_scope("inbound_turn_extract", actor="agent:companion"):
+                                outer_fup_json, p2_fup_usage = await extract_nl_first_slim_envelope(
+                                    provider=provider,
+                                    parsed=parsed_fup,
+                                    packet=fup_packet,
+                                    media_request_available=self._capabilities.media_request_mode == "candidate_only",
+                                    strict_entailment=(correction is None),
+                                )
+                            if p2_fup_usage is not None:
+                                second_usage = _combine_usage(
+                                    second_usage,
+                                    ModelUsageProvenance.model_validate(p2_fup_usage),
+                                    request.call_id,
+                                )
+                            from ..reference_wire import expand_inbound_arguments
+                            raw = cognition_contract.unwrap(
+                                expand_inbound_arguments(outer_fup_json, reference_bindings)
+                            )
+                        except ValueError as exc:
+                            raw = raw_fup
+                            forced_transport_error = exc
+                    elif callable(metered):
                         result = await metered(
                             followup,
                             temperature=self._temperature,

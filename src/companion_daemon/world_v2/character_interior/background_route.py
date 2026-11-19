@@ -12,7 +12,7 @@ class BackgroundStructuredRoleFaculty(StructuredCharacterRoleFaculty):
             provider = str(getattr(background_model, 'provider', '')).lower()
             model_name = str(getattr(background_model, 'model', '')).lower()
             if 'deepseek' in provider or 'deepseek' in model_name:
-                temperature = 1.3
+                temperature = 1.05
             elif 'glm' in provider or 'glm' in model_name:
                 temperature = 1.0
             else:

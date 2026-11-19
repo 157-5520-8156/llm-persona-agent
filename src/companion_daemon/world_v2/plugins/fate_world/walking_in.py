@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from ..bus import _instant
 
 def _sanitize_env_piece(text: str, limit: int = 90) -> str:
-    cleaned = " ".join(text.strip().rstrip("。；; ").split())[:limit].strip().rstrip("。；; ")
+    cleaned = " ".join(text.replace(" merely ", "只是").strip().rstrip("。；; ").split())[:limit].strip().rstrip("。；; ")
     return cleaned.replace("。", "，").replace("；", "，").replace(";", "，")
 _OTHER_FEMALE_MARKERS = (
     "沈岚", "母亲", "妈妈", "周祺", "许桥", "林夏", "叶楠", "苏汀", "乔宁", "林晚",

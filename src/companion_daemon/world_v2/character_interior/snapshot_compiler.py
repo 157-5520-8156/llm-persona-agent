@@ -3,7 +3,7 @@ from ..world_consequence_contract import WORLD_CONSEQUENCE_CONTRACTS
 import hashlib
 import json
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from collections.abc import Iterable, Mapping, Sequence
 from zoneinfo import ZoneInfo
 from ..dialogue_fold import fold_dialogue_entries, fold_dialogue_line
@@ -360,6 +360,93 @@ def _accepted_commitment_view(item: object) -> dict[str, object] | None:
         "commitment_code": commitment_code.strip(),
         "visible_text_span": visible_text_span.strip(),
     }
+def _parse_iso_utc(raw: object) -> datetime | None:
+    if isinstance(raw, datetime):
+        return raw.astimezone(timezone.utc) if raw.tzinfo else raw.replace(tzinfo=timezone.utc)
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+        return dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def _is_corrupted_text(text: str) -> bool:
+    from ..plugins.affect_relationship.walking_in import _is_corrupted_sampling_text
+
+    return bool(text and _is_corrupted_sampling_text(text))
+
+
+def _curate_labile_interpretations(
+    entries: list[dict[str, object]],
+    *,
+    logical_time_raw: object,
+    text_keys: tuple[str, ...],
+    time_keys: tuple[str, ...],
+    facet_key: str | None = None,
+    half_life_days: float = 8.0,
+    limit: int | None = None,
+) -> list[dict[str, object]]:
+    """Filter technical decoding corruption, collapse near-duplicate clones, and apply salience half-life."""
+    if not entries:
+        return entries
+    cleaned: list[tuple[int, dict[str, object], str, datetime | None]] = []
+    for idx, entry in enumerate(entries):
+        text = ""
+        for k in text_keys:
+            val = entry.get(k)
+            if isinstance(val, str) and val.strip():
+                text = val.strip()
+                break
+        if text and _is_corrupted_text(text):
+            continue
+        ts: datetime | None = None
+        for tk in time_keys:
+            ts = _parse_iso_utc(entry.get(tk))
+            if ts is not None:
+                break
+        cleaned.append((idx, entry, text, ts))
+
+    if facet_key is not None:
+        deduped_map: dict[tuple[str, str], tuple[int, dict[str, object], str, datetime | None]] = {}
+        ordered_keys: list[tuple[str, str]] = []
+        for row in cleaned:
+            idx, entry, text, ts = row
+            compact = "".join(text.split())
+            if len(compact) >= 16:
+                dedup_key = (str(entry.get(facet_key) or ""), compact[:22])
+            else:
+                dedup_key = (f"__unique__:{idx}", "")
+            prev = deduped_map.get(dedup_key)
+            if prev is None:
+                deduped_map[dedup_key] = row
+                ordered_keys.append(dedup_key)
+            else:
+                prev_ts = prev[3]
+                if ts is not None and (prev_ts is None or ts > prev_ts):
+                    deduped_map[dedup_key] = row
+        cleaned = [deduped_map[k] for k in ordered_keys]
+
+    now_utc = _parse_iso_utc(logical_time_raw)
+    distinct_ts = {row[3] for row in cleaned if row[3] is not None}
+    if now_utc is not None and len(distinct_ts) >= 2 and half_life_days > 0:
+        def _rank_key(row: tuple[int, dict[str, object], str, datetime | None]) -> tuple[float, int]:
+            idx, entry, _text, ts = row
+            conf = entry.get("confidence_bp")
+            base = float(conf) if isinstance(conf, int) and not isinstance(conf, bool) else 5000.0
+            if ts is None:
+                return (-base, idx)
+            age_days = max(0.0, (now_utc - ts).total_seconds() / 86400.0)
+            decayed = base * (0.5 ** (age_days / half_life_days))
+            return (-decayed, idx)
+
+        cleaned = sorted(cleaned, key=_rank_key)
+
+    result = [row[1] for row in cleaned]
+    return result[:limit] if limit is not None else result
+
+
 def _relationship_entry(
     item: dict[str, object], *, fields: tuple[str, ...]
 ) -> dict[str, object] | None:
@@ -372,6 +459,10 @@ def _relationship_entry(
         for candidate in raw_signals:
             viewed = _authored_signal_view(candidate)
             if viewed is None:
+                continue
+            if _is_corrupted_text(str(viewed.get("signal_code") or "")) or _is_corrupted_text(
+                str(viewed.get("rationale_code") or "")
+            ):
                 continue
             signals.append(viewed)
             if len(signals) >= PRESENT_AUTHORED_RELATIONSHIP_SIGNAL_LIMIT:
@@ -1482,13 +1573,22 @@ def compile_inner_life_snapshot(
     remembered = [entry for item in _slice_items(slices, "active_memory_candidates") if (entry := _state_entry(item))][:PRESENT_MEMORY_ITEM_LIMIT]
     if remembered:
         materials["remembered_material"] = remembered
+    _snap_logical_time = context.get("logical_time")
     impressions = [entry for item in _living_or_capsule_items(
         slices, living_name="living_impressions", capsule_name="private_impressions"
     ) if (entry := _state_entry(item, fields=(
         "subject_ref", "reflection_summary", "confidence_bp", "first_seen",
         "last_supported", "expiry_condition", "contradiction_refs", "status",
         "hold_reason",
-    )))][:PRESENT_IMPRESSION_ITEM_LIMIT]
+    )))]
+    impressions = _curate_labile_interpretations(
+        impressions,
+        logical_time_raw=_snap_logical_time,
+        text_keys=("reflection_summary", "summary"),
+        time_keys=("last_supported", "first_seen"),
+        half_life_days=8.0,
+        limit=PRESENT_IMPRESSION_ITEM_LIMIT,
+    )
     if impressions:
         materials["private_impressions"] = impressions
     remembered_understandings = [
@@ -1499,6 +1599,14 @@ def compile_inner_life_snapshot(
         materials["remembered_understandings"] = remembered_understandings
     standing_understandings = [entry for item in _slice_items(slices, "memory_understandings")
                               if (entry := _state_entry(item))]
+    standing_understandings = _curate_labile_interpretations(
+        standing_understandings,
+        logical_time_raw=_snap_logical_time,
+        text_keys=("summary",),
+        time_keys=("selected_at", "updated_at"),
+        facet_key="facet",
+        half_life_days=10.0,
+    )
     if standing_understandings:
         materials["memory_understandings"] = standing_understandings
     compiled_dialogue = [

@@ -239,6 +239,38 @@ def _redact_materials(
             redacted[key] = value
     return redacted
 _TRANSCRIPT_SPEAKERS = {"counterpart": "他", "companion": "我"}
+
+
+def _filter_dialogue_companion_entries(
+    entries: Sequence[object],
+) -> tuple[list[object], set[str]]:
+    kept: list[object] = []
+    dropped_refs: set[str] = set()
+    seen_companion_texts_since_cp: set[str] = set()
+    for entry in entries:
+        if not isinstance(entry, Mapping):
+            kept.append(entry)
+            continue
+        speaker = entry.get("speaker")
+        if speaker == "counterpart":
+            seen_companion_texts_since_cp.clear()
+            kept.append(entry)
+            continue
+        if speaker == "companion":
+            is_unknown = entry.get("delivery_state") == "unknown"
+            norm_txt = str(entry.get("text") or "").strip()
+            is_dup = bool(norm_txt) and norm_txt in seen_companion_texts_since_cp
+            if is_unknown or is_dup:
+                for ref_key in (entry.get("dialogue_id"), entry.get("source_ref")):
+                    if isinstance(ref_key, str) and ref_key:
+                        dropped_refs.add(ref_key)
+                continue
+            if norm_txt:
+                seen_companion_texts_since_cp.add(norm_txt)
+        kept.append(entry)
+    return kept, dropped_refs
+
+
 def _rendered_conversation(
     materials: Mapping[str, object], logical_time: datetime | None = None
 ) -> list[str]:
@@ -252,7 +284,8 @@ def _rendered_conversation(
     rows: list[tuple[int, str, str, str]] = []
     seen_photo: set[str] = set()
     oldest_dialogue_occurred: datetime | None = None
-    for entry in entries:
+    filtered_entries, _ = _filter_dialogue_companion_entries(entries)
+    for entry in filtered_entries:
         if not isinstance(entry, dict):
             continue
         text = entry.get("text")

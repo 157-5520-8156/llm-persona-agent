@@ -168,17 +168,17 @@ def cache_ordered_background_material(material: dict[str, object]) -> dict[str, 
         ordered = _ordered(
             materials,
             (
-                "world_planning",
                 "stable_self",
-                "perception",
                 "routine_background",
                 "protagonist_npc_relationships",
                 "relevant_facts",
-                "unresolved",
                 "private_impressions",
-                "remembered_material",
                 "memory_understandings",
                 "relationship",
+                "unresolved",
+                "world_planning",
+                "remembered_material",
+                "perception",
             ),
         )
         snapshot["materials"] = _tail(
@@ -262,12 +262,15 @@ def cache_ordered_inbound_material(material: dict[str, object]) -> dict[str, obj
                         "week_diary",
                         "world_planning",
                         "unresolved",
-                        "moments_i_can_share",
-                        "recent_self_experiences",
-                        "recently_ended_activities",
-                        "current_activities",
-                        "perception",
+                        "relationship",
+                        "private_impressions",
                         "memory_understandings",
+                        "photos_i_shared",
+                        "perception",
+                        "capability_evidence",
+                        "recent_self_experiences",
+                        "moments_i_can_share",
+                        "relevant_facts",
                     ),
                 )
                 bio = ordered_mats.get("biographical_context")
@@ -282,26 +285,20 @@ def cache_ordered_inbound_material(material: dict[str, object]) -> dict[str, obj
                 snapshot["materials"] = _tail(
                     ordered_mats,
                     (
-                        "recent_self_experiences",
-                        "recently_ended_activities",
-                        "current_activities",
-                        "perception",
-                        "memory_understandings",
-                        "photos_i_shared",
-                        "since_he_last_spoke",
-                        "day_sheet",
-                        "relationship",
-                        "private_impressions",
-                        "relevant_facts",
                         "appraisals",
                         "affect",
-                        "我最近留下的",
+                        "pending_world_occurrences",
+                        "recently_ended_activities",
+                        "current_activities",
+                        "planned_activities",
                         "biographical_context",
-                        "situation",
-                        "logical_time",
-                        "capability_evidence",
-                        "automatic_prefetch",
                         "remembered_material",
+                        "automatic_prefetch",
+                        "situation",
+                        "day_sheet",
+                        "我最近留下的",
+                        "since_he_last_spoke",
+                        "logical_time",
                         "advisories",
                         "lived_moment",
                         "conversation",
@@ -331,6 +328,7 @@ def cache_ordered_inbound_material(material: dict[str, object]) -> dict[str, obj
                 "cursor",
                 "logical_time",
                 "snapshot_id",
+                "snapshot_hash",
                 "source_refs",
             ),
         )
@@ -386,6 +384,7 @@ def dialogue_tail_inbound_material(material: dict[str, object]) -> dict[str, obj
                 "cursor",
                 "logical_time",
                 "snapshot_id",
+                "snapshot_hash",
                 "source_refs",
             ),
         )
@@ -603,7 +602,9 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
     snapshot = result.get("inner_life_snapshot")
     if isinstance(snapshot, dict):
         snap_copy = {
-            k: v for k, v in snapshot.items() if k not in {"faculties", "source_refs"}
+            k: v
+            for k, v in snapshot.items()
+            if k not in {"faculties", "source_refs", "source_inventory"}
         }
         materials = snap_copy.get("materials")
         if isinstance(materials, dict) and materials.get("contract") != "shared-string-view.1":

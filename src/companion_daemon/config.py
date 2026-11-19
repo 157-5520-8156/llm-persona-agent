@@ -38,7 +38,7 @@ class Settings(BaseSettings):
         alias="WORLD_V2_CHARACTER_MODEL",
     )
     world_v2_character_temperature: float = Field(
-        default=1.3,
+        default=1.05,
         ge=0.0,
         le=2.0,
         alias="WORLD_V2_CHARACTER_TEMPERATURE",
@@ -215,6 +215,14 @@ class Settings(BaseSettings):
     qq_c2c_followup_composition_pacing_enabled: bool = Field(
         default=True,
         alias="QQ_C2C_FOLLOWUP_COMPOSITION_PACING_ENABLED",
+    )
+    qq_c2c_typing_hard_hold_enabled: bool = Field(
+        default=True,
+        alias="QQ_C2C_TYPING_HARD_HOLD_ENABLED",
+    )
+    world_v2_nl_first_inbound_enabled: bool = Field(
+        default=False,
+        alias="WORLD_V2_NL_FIRST_INBOUND_ENABLED",
     )
     qq_c2c_barge_in_probe_ms: int = Field(
         default=240,

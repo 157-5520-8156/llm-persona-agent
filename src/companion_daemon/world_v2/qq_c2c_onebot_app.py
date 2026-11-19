@@ -1143,6 +1143,19 @@ async def _scheduler_loop(
             raise
         except Exception:
             logger.exception("World v2 QQ WAL maintenance failed")
+        try:
+            prune_fn = getattr(host, "prune_terminal_turns_once", None)
+            if callable(prune_fn):
+                pruned = await prune_fn()
+                if pruned > 0:
+                    logger.info(
+                        "world v2 QQ turn_store maintenance pruned_terminal_turns=%d",
+                        pruned,
+                    )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("World v2 QQ turn_store maintenance failed")
         await asyncio.sleep(interval_seconds)
 def _event_request_is_authorized(
     request: Request,

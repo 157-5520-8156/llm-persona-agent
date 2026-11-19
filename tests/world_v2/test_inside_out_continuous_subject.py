@@ -600,6 +600,11 @@ def test_deterministic_attention_spotlight_and_contrastive_preference_preserve_p
         "知心姐姐",
         "顺嘴损一句",
         "毒舌",
+        "顾虑到家人规矩、彼此体面",
+        "半开玩笑岔开半拍或先话留半截",
+        "或者按条语音过去",
+        "先确认他怎么知道的",
+        "每个 decision 的 photo 必填",
     ):
         assert banned_bias not in prompt
     base_materials = {

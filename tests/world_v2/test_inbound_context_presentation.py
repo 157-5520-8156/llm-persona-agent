@@ -569,3 +569,46 @@ def test_strip_wire_scaffolding_and_identity_recency_and_recall_matching():
     assert "prehistory" not in sr_mats["automatic_prefetch"]["items"][0]
 
 
+def test_planned_activities_and_biographical_context_do_not_renumber_stable_materials():
+    def _build_pkt(logical_at: str, include_plan: bool) -> dict:
+        mats: dict = {
+            "stable_self": [{"text": "稳定身份", "source_ref": "event:character:" + "1" * 64}],
+            "planned_activities": (
+                [{"text": "临时打算", "source_ref": "event:plan:" + "2" * 64}]
+                if include_plan
+                else []
+            ),
+            "biographical_context": [
+                {"age": 21, "logical_at": logical_at, "source_ref": "event:bio:" + "3" * 64}
+            ],
+            "relationship": {"stage": "friend", "source_ref": "event:rel:" + "4" * 64},
+            "affect": [{"dimension": "warmth", "intensity_bp": 4597 if not include_plan else 4583}],
+            "photos_i_shared": [{"about": "三花猫", "source_ref": "event:photo:" + "5" * 64}],
+            "recent_self_experiences": {
+                "items": [{"text": "昨晚在图书馆看书", "source_ref": "event:exp:" + "6" * 64}]
+            },
+            "moments_i_can_share": {
+                "items": [{"candidate_id": "photo:" + "7" * 64, "source_ref": "event:alb:" + "7" * 64}]
+            },
+            "recent_dialogue": [{"text": "在干嘛", "source_ref": "event:dlg:" + "8" * 64}],
+        }
+        return {
+            "inner_life_snapshot": {"cursor": {"ledger_sequence": 1}, "materials": mats},
+            "current_trigger_message": {"text": "在干嘛"},
+        }
+
+    v1, _ = prepare_reference_view(cache_ordered_inbound_material(_build_pkt("2026-11-19T11:00:00Z", False)))
+    v2, _ = prepare_reference_view(cache_ordered_inbound_material(_build_pkt("2026-11-19T11:05:00Z", True)))
+    m1 = v1["inner_life_snapshot"]["materials"]
+    m2 = v2["inner_life_snapshot"]["materials"]
+    for key in ("relationship", "photos_i_shared", "recent_self_experiences", "moments_i_can_share"):
+        assert m1[key] == m2[key], f"{key} was renumbered by volatile prefix key"
+    w1 = json.dumps(_dialogue_tail(v1), ensure_ascii=False, separators=(",", ":"))
+    w2 = json.dumps(_dialogue_tail(v2), ensure_ascii=False, separators=(",", ":"))
+    prefix = os.path.commonprefix([w1, w2])
+    assert "昨晚在图书馆看书" in prefix
+    assert "三花猫" in prefix
+    assert "临时打算" not in prefix
+
+
+

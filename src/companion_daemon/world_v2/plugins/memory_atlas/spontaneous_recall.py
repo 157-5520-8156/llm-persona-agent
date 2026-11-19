@@ -668,7 +668,7 @@ def _walking_in_counterpart_recent_life(
         ).digest()
         offset = int.from_bytes(rot_seed[:2], "big") % len(primary_snippets)
         primary_snippets = primary_snippets[offset:] + primary_snippets[:offset]
-    merged_dynamic = due_sorted + primary_snippets + prospective_notes + followed_snippets
+    merged_dynamic = due_sorted + primary_snippets + prospective_notes
     snippets = merged_dynamic[:2]
     clauses: list[str] = []
     if snippets:

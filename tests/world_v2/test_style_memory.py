@@ -79,13 +79,13 @@ def test_jargon_miner_and_offline_bigram_retrieval(tmp_path):
             {
                 "dialogue_id": "d3",
                 "speaker": "counterpart",
-                "text": "周末去猫咖撸猫放松一下",
+                "text": "周末去猫咖撸猫放松一下，早八加ddl真顶不住",
                 "occurred_at": "2026-11-10T12:00:00+08:00",
             },
             {
                 "dialogue_id": "d4",
                 "speaker": "companion",
-                "text": "冲冲冲，记得多拍点小猫咪发我",
+                "text": "冲冲冲，记得多拍点小猫咪发我，灭霸穿校服跑早操",
                 "occurred_at": "2026-11-10T12:01:00+08:00",
             },
             {
@@ -280,3 +280,131 @@ async def test_inbound_author_syncs_and_surfaces_style_memory_into_context_windo
     finally:
         store.close()
         await asyncio.gather(*(m.aclose() for m in models))
+
+
+def test_style_memory_production_disables_self_echo_isolates_companion_jargon_and_expires_ttl(tmp_path):
+    store = SQLiteStyleMemoryStore(
+        path=tmp_path / "prod_style.sqlite",
+        world_id="world:prod",
+        enable_self_style_anchors=False,
+        ttl_days=30,
+    )
+    now = datetime(2026, 11, 19, 12, 0, tzinfo=UTC)
+    try:
+        # Companion-only phrasing & weird symbol hallucinations must NEVER enter habits or counterpart_jargon
+        store.record_delivered_turn(
+            situation_text="你现在在吃什么嘛",
+            companion_texts=(
+                "▲ 我人都还在队伍里站着呢，灭霸穿校服跑早操",
+                "灭霸穿校服跑早操真的笑死",
+            ),
+            counterpart_texts=(),
+            turn_key="comp-only",
+            occurred_at=now.isoformat(),
+        )
+        # Old counterpart slang (45 days ago) should expire under 30-day TTL
+        store.record_delivered_turn(
+            situation_text="",
+            companion_texts=(),
+            counterpart_texts=("国庆去爬青城山累瘫了", "青城山台阶太陡"),
+            turn_key="old-jargon",
+            occurred_at=(now - timedelta(days=45)).isoformat(),
+        )
+        # Fresh counterpart slang (2 days ago) used >= 2 times should survive
+        store.record_delivered_turn(
+            situation_text="",
+            companion_texts=(),
+            counterpart_texts=("今晚又赶论文ddl", "论文ddl写到头秃"),
+            turn_key="fresh-jargon",
+            occurred_at=(now - timedelta(days=2)).isoformat(),
+        )
+        anchors = store.retrieve_anchors(query_text="你现在在吃什么嘛 赶ddl", now=now)
+        assert anchors.spoken_style_anchors == ()
+        terms = {item["term"] for item in anchors.recent_jargon}
+        assert "ddl" in terms
+        assert "灭霸" not in terms
+        assert "早操" not in terms
+        assert "青城山" not in terms
+        assert not is_clean_style_habit("▲ 我人都还在队伍里站着呢")
+    finally:
+        store.close()
+
+
+def test_turn_store_prune_terminal_respects_exclude_purposes(tmp_path):
+    import sqlite3
+    from companion_daemon.world_v2.character_interior.turn_store import (
+        open_sqlite_character_interior_turn_store,
+    )
+
+    db_path = tmp_path / "turns.sqlite"
+    store = open_sqlite_character_interior_turn_store(path=db_path, world_id="world:test")
+    old_ts = datetime(2026, 10, 1, 0, 0, tzinfo=UTC).isoformat()
+    recent_ts = datetime(2026, 11, 18, 0, 0, tzinfo=UTC).isoformat()
+    try:
+        with sqlite3.connect(db_path) as conn:
+            for idx, (purpose, state, ts) in enumerate(
+                [
+                    ("world_stimulus_appraisal", "terminal", old_ts),
+                    ("inbound_turn", "terminal", old_ts),
+                    ("fact_memory_retention", "terminal", old_ts),
+                    ("prehistory_memory_batch", "terminal", old_ts),
+                    ("inbound_turn", "terminal", recent_ts),
+                    ("inbound_turn", "claimed", old_ts),
+                ]
+            ):
+                conn.execute(
+                    """
+                    INSERT INTO world_v2_character_interior_turns (
+                        world_id, actor_ref, inner_turn_id, phase, purpose,
+                        subject_ref, trigger_ref, cursor_json, request_hash,
+                        snapshot_id, snapshot_hash, capability_hash, state,
+                        lease_owner, lease_expires_at, terminal_result_json, terminal_result_hash,
+                        attempt_ordinal, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        "world:test",
+                        "agent:companion",
+                        f"turn:{idx}",
+                        "consider",
+                        purpose,
+                        f"subj:{idx}",
+                        f"trig:{idx}",
+                        "{}",
+                        f"rh:{idx}",
+                        f"sid:{idx}",
+                        f"sh:{idx}",
+                        f"ch:{idx}",
+                        state,
+                        None if state == "terminal" else "owner:1",
+                        None if state == "terminal" else ts,
+                        "{}" if state == "terminal" else None,
+                        "th" if state == "terminal" else None,
+                        1,
+                        ts,
+                    ),
+                )
+            conn.commit()
+        pruned = store.prune_terminal(
+            world_id="world:test",
+            before=datetime(2026, 11, 12, 0, 0, tzinfo=UTC),
+            limit=100,
+            exclude_purposes=("fact_memory_retention", "prehistory_memory_batch"),
+        )
+        assert pruned == 2
+        with sqlite3.connect(db_path) as conn:
+            remaining = {
+                (r[0], r[1], r[2])
+                for r in conn.execute(
+                    "SELECT inner_turn_id, purpose, state FROM world_v2_character_interior_turns"
+                ).fetchall()
+            }
+        assert remaining == {
+            ("turn:2", "fact_memory_retention", "terminal"),
+            ("turn:3", "prehistory_memory_batch", "terminal"),
+            ("turn:4", "inbound_turn", "terminal"),
+            ("turn:5", "inbound_turn", "claimed"),
+        }
+    finally:
+        store.close()
+

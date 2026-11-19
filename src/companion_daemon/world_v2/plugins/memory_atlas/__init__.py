@@ -478,7 +478,8 @@ def _annotate_unshared_materials_and_trigger(
     unshared_corpus = "\n".join(unshared_texts)
     _generic_single_chars = frozenset(
         "的我你他她它了着过的是在有和与就也都还说去来回出进起吃喝看写做用把被让给对从到"
-        "那这哪谁怎什么吗呢吧啊呀哦早晚上下午夜天月年岁学书人话事课里外前后大小好坏多以种不没无别真太很挺蛮块百几十万两半"
+        "那这哪谁怎什么吗呢吧啊呀哦嘛咋啥早晚上下午夜天月年岁学书人话事课里外前后大小好坏多以种不没无别真太很挺蛮块百几十万两半"
+        "完刚为才已经正再又跟"
         "时点分秒元角钱花算买找开发收转加减留等问答想感觉望听讲聊笑哭闹吵忙累闲空满高低新旧少长重轻快慢先头尾边旁中间内外身心口手脚眼脸声气力样件条张个只双次回家班群"
     )
     _generic_unshared_terms = frozenset(
@@ -502,7 +503,8 @@ def _annotate_unshared_materials_and_trigger(
     has_probe_marker = any(m in trigger_text for m in _counterpart_probe_markers)
     matched_terms: list[str] = []
     if unshared_corpus:
-        ge3_hits: list[str] = []
+        ge4_hits: list[str] = []
+        tri_cands: list[str] = []
         bg_cands: list[str] = []
         for run in re.findall(r"[\u4e00-\u9fff]{2,}", trigger_text):
             i = 0
@@ -527,8 +529,8 @@ def _annotate_unshared_materials_and_trigger(
                             and ch not in _generic_single_chars
                         ) >= 2
                     ):
-                        if fg not in ge3_hits:
-                            ge3_hits.append(fg)
+                        if fg not in ge4_hits:
+                            ge4_hits.append(fg)
                         i += 4
                         continue
                 if i + 3 <= len(run):
@@ -551,8 +553,8 @@ def _annotate_unshared_materials_and_trigger(
                             and ch not in _generic_single_chars
                         ) >= 2
                     ):
-                        if tg not in ge3_hits:
-                            ge3_hits.append(tg)
+                        if tg not in tri_cands:
+                            tri_cands.append(tg)
                         i += 3
                         continue
                 bg = run[i : i + 2]
@@ -568,10 +570,10 @@ def _annotate_unshared_materials_and_trigger(
                     i += 2
                     continue
                 i += 1
-        for h in ge3_hits:
+        for h in ge4_hits:
             if h not in matched_terms:
                 matched_terms.append(h)
-        if bg_cands and not matched_terms:
+        if (tri_cands or bg_cands) and not matched_terms:
             trig_spec_chars = {
                 ch
                 for ch in trigger_text
@@ -584,15 +586,17 @@ def _annotate_unshared_materials_and_trigger(
                 u_clean = u_txt.strip()
                 if not u_clean:
                     continue
-                u_hits = [b for b in bg_cands if b in u_clean and b not in companion_corpus]
+                u_hits = [
+                    t for t in (*tri_cands, *bg_cands) if t in u_clean and t not in companion_corpus
+                ]
                 if not u_hits:
                     continue
-                u_hit_chars = {ch for b in u_hits for ch in b}
+                u_hit_chars = {ch for t in u_hits for ch in t}
                 u_extra = (trig_spec_chars - u_hit_chars) & set(u_clean)
                 if len(u_hits) >= 2 or (len(u_extra) >= 2 and has_probe_marker):
-                    for b in u_hits:
-                        if b not in matched_terms:
-                            matched_terms.append(b)
+                    for t in u_hits:
+                        if t not in matched_terms:
+                            matched_terms.append(t)
                     break
     if not matched_terms:
         from ...autobiographical_traces import flat_autobiographical_trace_facts
@@ -832,7 +836,7 @@ def _annotate_unshared_materials_and_trigger(
                 return clause
             return (
                 f"脑海顺带闪过的旧事：{_masked_gist_for_text(clause)}"
-                "（过往经历，从未在聊天提过；他此前对此毫不知情，先确认他怎么知道的）"
+                "（过往经历，从未在聊天提过；按此前对话记录他原本并不知情，获知渠道未知）"
             )
         return re.sub(r"脑海顺带闪过的旧事：[^。；\n]+", _repl_flash, blob)
 
@@ -1037,11 +1041,28 @@ def _citable_memory_shortcuts(
                 if isinstance(wc_dict.get("environment"), dict)
                 else None
             )
-            cr_text = (
+            raw_cr_text = (
                 (content_dict.get("character_response") or {}).get("response_text")
                 if isinstance(content_dict.get("character_response"), dict)
                 else None
             )
+            raw_ts = (
+                item.get("occurred_to")
+                or item.get("occurred_from")
+                or item.get("occurred_at")
+                or item.get("settled_at")
+            )
+            item_dt = _recorded_second(raw_ts)
+            if isinstance(wc_text, str) and " merely " in wc_text:
+                wc_text = wc_text.replace(" merely ", "只是")
+            cr_text: str | None = None
+            if isinstance(raw_cr_text, str) and raw_cr_text.strip():
+                from ..affect_relationship.walking_in import _strip_superseded_silence_wait_clauses
+
+                cleaned_cr = _strip_superseded_silence_wait_clauses(
+                    raw_cr_text, item_dt, materials=materials, logical_time=now_dt
+                ).strip()
+                cr_text = cleaned_cr or None
             wc_and_cr = (
                 f"{wc_text.strip().rstrip('。； ')}（当时反应：{cr_text.strip()}）"
                 if isinstance(wc_text, str)
@@ -1082,13 +1103,6 @@ def _citable_memory_shortcuts(
                 continue
             when_local = None
             day_diff: int | None = None
-            raw_ts = (
-                item.get("occurred_to")
-                or item.get("occurred_from")
-                or item.get("occurred_at")
-                or item.get("settled_at")
-            )
-            item_dt = _recorded_second(raw_ts)
             if item_dt is not None and now_local_date is not None:
                 local_dt = item_dt.astimezone(_DEFAULT_LOCAL_TZ)
                 day_diff = (now_local_date - local_dt.date()).days
@@ -1230,15 +1244,36 @@ def _citable_memory_shortcuts(
                                 "automatic_prefetch",
                                 "perception",
                             }
+                            else 56
+                            if slice_name == "relevant_facts"
                             else 48
                         )
                     ]
+            subject_ref = (
+                str(item.get("subject_ref") or "").strip()
+                if isinstance(item.get("subject_ref"), str)
+                else ""
+            )
+            if slice_name == "relevant_facts" and subject_ref:
+                if subject_ref == "agent:companion":
+                    if not rendered_preview.startswith(("【我", "我本人")):
+                        rendered_preview = f"【我本人信息】{rendered_preview}"
+                else:
+                    if not rendered_preview.startswith(("【对方", "他：")):
+                        rendered_preview = f"【对方本人自述】{rendered_preview}"
+            elif (
+                slice_name == "recent_dialogue"
+                and item.get("speaker") == "counterpart"
+                and not rendered_preview.startswith(("【对方", "他："))
+            ):
+                rendered_preview = f"【对方说过】{rendered_preview}"
             seen_aliases.add(alias)
             shortcuts.append(
                 {
                     "alias": alias,
                     "scopes": scopes,
                     "slice": slice_name,
+                    **({"subject_ref": subject_ref} if subject_ref else {}),
                     **({"when_local": when_local} if when_local else {}),
                     **({"landmark": True} if is_landmark else {}),
                     **({"faded_grain": True} if is_faded else {}),
@@ -1460,7 +1495,10 @@ def _build_core_life_atlas(
         _extract_prospective_anchor_clause,
         _resolve_prospective_date_anchor,
     )
-    from ..affect_relationship.walking_in import _strip_superseded_silence_wait_clauses
+    from ..affect_relationship.walking_in import (
+        _is_corrupted_sampling_text,
+        _strip_superseded_silence_wait_clauses,
+    )
 
     now_dt = (
         _instant(logical_time)
@@ -1806,14 +1844,24 @@ def _build_core_life_atlas(
             env_map = wc_map.get("environment") if isinstance(wc_map.get("environment"), Mapping) else {}
             auth_map = wc_map.get("authorized_attempt_result") if isinstance(wc_map.get("authorized_attempt_result"), Mapping) else {}
             cr_map = content_map.get("character_response") if isinstance(content_map.get("character_response"), Mapping) else {}
-            scene_txt = str(
-                raw_exp.get("what_happened")
-                or raw_exp.get("summary")
-                or env_map.get("text")
-                or auth_map.get("text")
-                or ""
-            ).replace("\n", " ").strip()
-            react_txt = str(cr_map.get("response_text") or "").replace("\n", " ").strip()
+            scene_txt = (
+                str(
+                    raw_exp.get("what_happened")
+                    or raw_exp.get("summary")
+                    or env_map.get("text")
+                    or auth_map.get("text")
+                    or ""
+                )
+                .replace("\n", " ")
+                .replace(" merely ", "只是")
+                .strip()
+            )
+            react_txt = _strip_superseded_silence_wait_clauses(
+                str(cr_map.get("response_text") or "").replace("\n", " ").strip(),
+                _instant(raw_exp.get("occurred_at") or raw_exp.get("settled_at")),
+                materials=materials,
+                logical_time=now_dt,
+            ).strip()
             if not scene_txt and not react_txt:
                 continue
             if scene_txt.startswith(("嘉兴家里书店经营季安排", "华东师大校园学期日常安排")):
@@ -1975,13 +2023,35 @@ def _build_core_life_atlas(
             continue
         stage = str(rel.get("stage") or "").strip()
         raw_sigs = rel.get("recent_authored_signals") or preserved_rel_authored_signals
+        rel_adj_ts = _instant(rel.get("last_adjusted_at"))
         if isinstance(raw_sigs, (list, tuple)):
-            for sig in raw_sigs[:1]:
-                if isinstance(sig, Mapping):
-                    if isinstance(sig.get("signal_code"), str):
-                        rel_sig_str = sig["signal_code"].strip()[:80]
-                    if isinstance(sig.get("rationale_code"), str):
-                        rel_rationale_str = sig["rationale_code"].strip()[:65]
+            for sig in raw_sigs:
+                if not isinstance(sig, Mapping):
+                    continue
+                raw_s = str(sig.get("signal_code") or "").strip()
+                raw_r = str(sig.get("rationale_code") or "").strip()
+                if (raw_s and _is_corrupted_sampling_text(raw_s)) or (
+                    raw_r and _is_corrupted_sampling_text(raw_r)
+                ):
+                    continue
+                clean_s = (
+                    _strip_superseded_silence_wait_clauses(
+                        raw_s, rel_adj_ts, materials=materials, logical_time=now_dt
+                    ).strip()[:80]
+                    if raw_s
+                    else ""
+                )
+                clean_r = (
+                    _strip_superseded_silence_wait_clauses(
+                        raw_r, rel_adj_ts, materials=materials, logical_time=now_dt
+                    ).strip()[:65]
+                    if raw_r
+                    else ""
+                )
+                if clean_s or clean_r:
+                    rel_sig_str = clean_s
+                    rel_rationale_str = clean_r
+                    break
         raw_lm = materials.get("lived_moment")
         lm_str = (
             raw_lm
@@ -1993,13 +2063,19 @@ def _build_core_life_atlas(
         if not rel_sig_str and lm_str:
             marker = "我最近对我们关系的定性与感受："
             if marker in lm_str:
-                rel_sig_str = (
+                extracted_lm_rel = (
                     lm_str.split(marker, 1)[1]
                     .split("｜", 1)[0]
                     .split("。", 1)[0]
                     .split("；", 1)[0]
-                    .strip()[:80]
+                    .strip()
                 )
+                if extracted_lm_rel and not _is_corrupted_sampling_text(extracted_lm_rel):
+                    cleaned_lm_rel = _strip_superseded_silence_wait_clauses(
+                        extracted_lm_rel, rel_adj_ts, materials=materials, logical_time=now_dt
+                    ).strip()[:80]
+                    if cleaned_lm_rel:
+                        rel_sig_str = cleaned_lm_rel
         rel_tail = (
             f"{rel_rationale_str} ➔ {rel_sig_str}"
             if rel_rationale_str and rel_sig_str and rel_rationale_str != rel_sig_str
@@ -2547,17 +2623,37 @@ def _build_core_life_atlas(
         relational_asymmetry=rel_asymmetry_for_resonance,
         unresolved_texts=unresolved_texts_tuple,
     )
+    trig_matched_arcs = (
+        match_causal_arc_resonance(
+            trig_res_str,
+            active_affect_dims=tuple(active_affect_dims_list),
+            silence_gap_hours=silence_gap_hours,
+            relational_asymmetry=rel_asymmetry_for_resonance,
+        )
+        if trig_res_str
+        else []
+    )
     atlas: dict[str, list[str]] = {}
     prehistory_slot = (prehistory_unshared + prehistory_shared)[:4]
+    candidate_arcs: list[dict[str, object]] = []
+    if trig_matched_arcs:
+        candidate_arcs.append(trig_matched_arcs[0])
     if matched_arcs:
-        top_arc = matched_arcs[0]
-        top_bp = int(top_arc.get("score_bp") or 0)
-        if top_bp >= 1400 or top_arc.get("record_match"):
+        for m_arc in matched_arcs[:2]:
+            if all(m_arc.get("arc_id") != c.get("arc_id") for c in candidate_arcs):
+                candidate_arcs.append(m_arc)
+    added_aftermaths: list[str] = []
+    for cand_arc in candidate_arcs[:2]:
+        cand_bp = int(cand_arc.get("score_bp") or 0)
+        if cand_bp >= 1400 or cand_arc.get("record_match"):
             aftermath_line = (
-                f"[过往抉择参照:{top_arc['title']}][未聊过] {top_arc['choice_cost_aftermath']}"
+                f"[过往抉择参照:{cand_arc['title']}][未聊过] {cand_arc['choice_cost_aftermath']}"
             )
-            if aftermath_line not in prehistory_slot:
-                prehistory_slot = [*prehistory_slot[:3], aftermath_line][:4]
+            if aftermath_line not in prehistory_slot and aftermath_line not in added_aftermaths:
+                added_aftermaths.append(aftermath_line)
+    if added_aftermaths:
+        keep_pre = max(0, 4 - len(added_aftermaths))
+        prehistory_slot = [*prehistory_slot[:keep_pre], *added_aftermaths][:4]
     if prehistory_slot:
         atlas["prehistory_story_clusters"] = prehistory_slot
     if shared_milestones:

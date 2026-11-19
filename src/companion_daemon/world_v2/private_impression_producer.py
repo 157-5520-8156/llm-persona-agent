@@ -460,8 +460,18 @@ def evaluate_private_impression_drain_gate(
                 local_timezone=policy.local_timezone,
             )
     if last_call_at is not None and policy.min_interval_seconds > 0:
+        from .homeostatic_tension import project_homeostatic_tension
+
+        tension = project_homeostatic_tension(
+            projection,
+            logical_time=now,
+            last_user_observation_at=user_at,
+        )
+        effective_min_interval = tension.effective_min_interval_seconds(
+            policy.min_interval_seconds
+        )
         gap = (_as_utc(now) - _as_utc(last_call_at)).total_seconds()
-        if gap < policy.min_interval_seconds:
+        if gap < effective_min_interval:
             return PrivateImpressionGateDecision(
                 action="skip",
                 reason="min_interval",

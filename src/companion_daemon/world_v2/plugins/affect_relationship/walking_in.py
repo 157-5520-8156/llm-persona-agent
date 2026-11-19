@@ -59,9 +59,49 @@ def _walking_in_residue(appraisals: object, logical_time: datetime | None = None
         if excerpt:
             return f"还挂着{age_prefix}：{excerpt}"
     return None
-def _is_corrupted_sampling_text(text: str) -> bool:
-    return len(re.findall(r"[\u4e00-\u9fff][,:;][\u4e00-\u9fff]", text)) >= 2
+_CORRUPTED_SAMPLING_SUBSTRINGS: tuple[str, ...] = (
+    "被摸的鼻子",
+    "第三第二轮",
+    "闷在筐里烂下去",
+    "不回我也不硬下",
+    "想不认识也没有时",
+    "我到这心定了这个手位",
+    "让狗血",
+)
 
+
+def _is_corrupted_sampling_text(text: str) -> bool:
+    return len(re.findall(r"[\u4e00-\u9fff][,:;][\u4e00-\u9fff]", text)) >= 2 or any(
+        tok in text for tok in _CORRUPTED_SAMPLING_SUBSTRINGS
+    )
+
+
+_GHOST_OLIVE_BRANCH_MARKERS: tuple[str, ...] = (
+    "递过的台阶",
+    "递过三回台阶",
+    "递过两次台阶",
+    "递的台阶",
+    "再递台阶",
+    "一次次递台阶",
+    "八天磨出来的分寸",
+    "不能再把自己贴上去",
+    "再贴上去就是作践自己",
+    "是我自己作践自己",
+    "刚发出去那条'修仙'的段子",
+    "大概又没看见，或者看见了懒得回",
+    "没有'守着别人消息'这个习惯",
+    "没有守消息的习惯",
+    "把希望全押在别人",
+    "把精力耗在等别人",
+    "情绪押在别人回不回消息上",
+    "保持联系但不贴上去",
+    "我这头没撤",
+    "但也不往前迈",
+    "留位置给我",
+    "等一个不确定的回应",
+    "别人的态度我控制不了",
+    "管住自己不贴上去",
+)
 
 _SILENCE_WAIT_MARKERS: tuple[str, ...] = (
     "没下文",
@@ -74,17 +114,18 @@ _SILENCE_WAIT_MARKERS: tuple[str, ...] = (
     "石沉大海",
     "等他回",
     "等他上线",
-    "递过的台阶",
-    "递过三回台阶",
-    "递过两次台阶",
-    "再贴上去",
     "守消息",
     "守着别人消息",
     "回消息的节奏",
+    *_GHOST_OLIVE_BRANCH_MARKERS,
 )
 _DAYS_SILENCE_RE = re.compile(
     r"(?:[两三四五六七八九十\d]+天|[一二三四五六七八九十\d]+个?小时)没(?:回|等来|声响|动静|理)"
 )
+
+
+def _has_ghost_olive_branch_phrase(text: str) -> bool:
+    return bool(text and any(k in text for k in _GHOST_OLIVE_BRANCH_MARKERS))
 
 
 def _contains_silence_wait_phrase(text: str) -> bool:
@@ -95,11 +136,11 @@ def _contains_silence_wait_phrase(text: str) -> bool:
     )
 
 
-def _counterpart_reply_timeline(
+def _extract_recent_dialogue_rows(
     materials: Mapping[str, object] | None,
-) -> tuple[datetime | None, tuple[datetime, ...], int]:
+) -> list[object]:
     if not isinstance(materials, Mapping):
-        return None, (), 0
+        return []
     rd = materials.get("recent_dialogue")
     rd_rows: list[object] = []
     if isinstance(rd, Mapping):
@@ -111,13 +152,21 @@ def _counterpart_reply_timeline(
             rd_rows.append(rd["volatile_last_turn"])
     elif isinstance(rd, list):
         rd_rows.extend(rd)
+    return rd_rows
+
+
+def _counterpart_reply_timeline(
+    materials: Mapping[str, object] | None,
+) -> tuple[datetime | None, tuple[datetime, ...], int]:
+    rd_rows = _extract_recent_dialogue_rows(materials)
+    if not rd_rows:
+        return None, (), 0
     cp_dts: list[datetime] = []
     cp_cjk_recent = 0
     for r in rd_rows:
         if not isinstance(r, Mapping) or r.get("speaker") != "counterpart":
             continue
-        txt = str(r.get("text") or "")
-        if not any("\u4e00" <= ch <= "\u9fff" for ch in txt):
+        if not str(r.get("text") or "").strip():
             continue
         dt = _instant(r.get("occurred_at"))
         if dt is not None:
@@ -133,6 +182,22 @@ def _counterpart_reply_timeline(
     return latest, tuple(cp_dts), cp_cjk_recent
 
 
+def _has_substantive_counterpart_reply_after(
+    materials: Mapping[str, object] | None,
+    entry_ts: datetime,
+) -> bool:
+    for r in _extract_recent_dialogue_rows(materials):
+        if not isinstance(r, Mapping) or r.get("speaker") != "counterpart":
+            continue
+        dt = _instant(r.get("occurred_at"))
+        if dt is None or dt <= entry_ts:
+            continue
+        txt = str(r.get("text") or "")
+        if sum(1 for ch in txt if "\u4e00" <= ch <= "\u9fff") >= 8:
+            return True
+    return False
+
+
 def _silence_wait_superseded(
     text: str,
     entry_ts: datetime | None,
@@ -144,9 +209,13 @@ def _silence_wait_superseded(
     if not _contains_silence_wait_phrase(text):
         return False
     _latest_cp, cp_dts, cp_cjk_recent = _counterpart_reply_timeline(materials)
+    if _has_ghost_olive_branch_phrase(text) and bool(cp_dts):
+        return True
     if entry_ts is not None and cp_dts:
         cp_after = sum(1 for ts in cp_dts if ts > entry_ts)
         if cp_after >= 2:
+            return True
+        if cp_after >= 1 and _has_substantive_counterpart_reply_after(materials, entry_ts):
             return True
         if (
             cp_after >= 1
@@ -156,6 +225,73 @@ def _silence_wait_superseded(
             return True
         return False
     return cp_cjk_recent >= 2
+
+
+_STRIPPED_SILENCE_EXTRA_TOKENS: tuple[str, ...] = (
+    "再不主动",
+    "不是赌气",
+    "保自己的分寸",
+    "作践自己",
+    "把希望全押在别人",
+    "耗在等别人",
+    "磨明白",
+    "喜欢归喜欢",
+    "日子得自己过稳",
+    "日子得自己先过稳",
+    "分寸得分清",
+    "八天磨出来的分寸",
+    "我这头没撤",
+    "但也不往前迈",
+    "得看他愿不愿意",
+    "留位置给我",
+    "保持联系但不贴上去",
+    "是我自己作践自己",
+    "不能再把自己贴上去",
+    "刚发出去那条",
+    "大概又没看见",
+    "看见了懒得回",
+    "他那头有没有",
+    "现实一堆事压在身上",
+    "现实一压下来",
+    "人就容易觉得孤单",
+    "这时候更得稳住自己",
+    "这时候硬凑只会",
+    "这时候硬凑只会让自己更难受",
+    "现实压力又堆上来",
+    "回消息的节奏跟我不是一个路子",
+    "我不能再把精力耗在等别人回消息上",
+    "Geoff那头",
+    "十天没声",
+    "八天了",
+    "情绪押在别人",
+    "分享点轻松的",
+    "别人的态度我控制不了",
+    "管住自己不贴上去",
+)
+
+
+def _strip_silence_clauses_from_text(text: str) -> str:
+    """Strip silence-wait / pre-reply slogan clauses unconditionally from arbitrary text."""
+    if not text:
+        return ""
+    if not _contains_silence_wait_phrase(text) and not any(
+        tok in text for tok in _STRIPPED_SILENCE_EXTRA_TOKENS
+    ):
+        return text
+    clauses = [c.strip() for c in re.split(r"[。；;！？\n，,]+", text) if c.strip()]
+    kept: list[str] = []
+    for cl in clauses:
+        if _contains_silence_wait_phrase(cl):
+            continue
+        if any(k in cl for k in _STRIPPED_SILENCE_EXTRA_TOKENS):
+            continue
+        kept.append(cl)
+    if not kept:
+        return ""
+    joined = "，".join(kept).strip()
+    if sum(1 for ch in joined if "\u4e00" <= ch <= "\u9fff") < 6:
+        return ""
+    return joined
 
 
 def _strip_superseded_silence_wait_clauses(
@@ -170,31 +306,7 @@ def _strip_superseded_silence_wait_clauses(
         text, entry_ts, materials=materials, logical_time=logical_time
     ):
         return text
-    clauses = [c.strip() for c in re.split(r"[。；;！？\n，,]+", text) if c.strip()]
-    kept: list[str] = []
-    for cl in clauses:
-        if _contains_silence_wait_phrase(cl):
-            continue
-        if any(
-            k in cl
-            for k in (
-                "再不主动",
-                "不是赌气",
-                "保自己的分寸",
-                "作践自己",
-                "把希望全押在别人",
-                "耗在等别人",
-                "磨明白",
-            )
-        ):
-            continue
-        kept.append(cl)
-    if not kept:
-        return ""
-    joined = "，".join(kept).strip()
-    if sum(1 for ch in joined if "\u4e00" <= ch <= "\u9fff") < 6:
-        return ""
-    return joined
+    return _strip_silence_clauses_from_text(text)
 
 
 def _walking_in_impression(
@@ -297,8 +409,14 @@ def _extract_authored_relationship_note(
         sig = str(item.get("signal_code") or "").strip()
         if not sig or not any("\u4e00" <= ch <= "\u9fff" for ch in sig):
             continue
-        sig_clean = sig.rstrip("。；，").replace("。", "，").replace("；", "，")[:72]
         rat = str(item.get("rationale_code") or "").strip()
+        if _is_corrupted_sampling_text(sig) or _is_corrupted_sampling_text(rat):
+            continue
+        if not is_npc and (
+            _contains_silence_wait_phrase(sig) or _contains_silence_wait_phrase(rat)
+        ):
+            continue
+        sig_clean = sig.rstrip("。；，").replace("。", "，").replace("；", "，")[:72]
         rat_clean = (
             rat.rstrip("。；，").replace("。", "，").replace("；", "，")[:72]
             if any("\u4e00" <= ch <= "\u9fff" for ch in rat)

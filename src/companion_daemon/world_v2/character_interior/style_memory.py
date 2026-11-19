@@ -1,7 +1,7 @@
 from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import hashlib
 import json
 import math
@@ -18,7 +18,7 @@ _SLOP_PATTERN = re.compile(
     r"(?:不是.{0,28}而是|(?:^|[，,。！!？?\s])不是(?:说|指|因为|由于|故意|想要|刻意)"
     r"|之所以|综上所述|总而言之|值得一提的是|不可否认|不仅如此|话虽如此|换句话说)"
 )
-_META_PATTERN = re.compile(r"(?:(?<![A-Za-z0-9_])S\d{1,3}(?![A-Za-z0-9_])|https?://|[\{\}\[\]`#*])")
+_META_PATTERN = re.compile(r"(?:(?<![A-Za-z0-9_])S\d{1,3}(?![A-Za-z0-9_])|https?://|[\{\}\[\]`#*▲▼←→■◆【】])")
 _STAGE_ACTION_RE = re.compile(r"[（(][^（）()\n]{1,16}[）)]")
 _TRANSITION_OPEN_RE = re.compile(r"^(?:不过|然而|此外|另外|与此同时|话说回来|不管怎么说)")
 _SENTENCE_SPLIT_RE = re.compile(r"[\n。！？!?；;]+")
@@ -311,9 +311,13 @@ class SQLiteStyleMemoryStore:
         path: Path | str | None,
         world_id: str,
         semantic_embedding: object | None = None,
+        enable_self_style_anchors: bool = True,
+        ttl_days: int | None = 30,
     ) -> None:
         self._world_id = str(world_id or "world:default")
         self._semantic_embedding = semantic_embedding
+        self._enable_self_style_anchors = bool(enable_self_style_anchors)
+        self._ttl_days = int(ttl_days) if ttl_days is not None and ttl_days > 0 else None
         self._db_target = _resolve_sidecar_path(path)
         self._lock = threading.RLock()
         self._closed = False
@@ -403,29 +407,30 @@ class SQLiteStyleMemoryStore:
                 if cur.rowcount == 0:
                     return 0
             recorded = 0
-            sit_clean = re.sub(r"\s+", " ", str(situation_text or "")).strip()[:120]
-            habits: list[str] = []
-            for item in companion_texts:
-                habits.extend(extract_expression_habits(str(item)))
-            if habits and sit_clean:
-                vec = self._safe_embed_one(sit_clean)
-                emb_json = json.dumps(vec, separators=(",", ":")) if vec is not None else None
-                for habit in habits:
-                    self._connection.execute(
-                        """
-                        INSERT INTO style_expression_habits (
-                            world_id, situation_text, habit_text, hit_count, embedding_json, updated_at
-                        ) VALUES (?, ?, ?, 1, ?, ?)
-                        ON CONFLICT(world_id, habit_text) DO UPDATE SET
-                            situation_text = excluded.situation_text,
-                            hit_count = style_expression_habits.hit_count + 1,
-                            embedding_json = COALESCE(excluded.embedding_json, style_expression_habits.embedding_json),
-                            updated_at = excluded.updated_at
-                        """,
-                        (self._world_id, sit_clean, habit, emb_json, now_iso),
-                    )
-                    recorded += 1
-            for source_text in (*counterpart_texts, *companion_texts):
+            if self._enable_self_style_anchors:
+                sit_clean = re.sub(r"\s+", " ", str(situation_text or "")).strip()[:120]
+                habits: list[str] = []
+                for item in companion_texts:
+                    habits.extend(extract_expression_habits(str(item)))
+                if habits and sit_clean:
+                    vec = self._safe_embed_one(sit_clean)
+                    emb_json = json.dumps(vec, separators=(",", ":")) if vec is not None else None
+                    for habit in habits:
+                        self._connection.execute(
+                            """
+                            INSERT INTO style_expression_habits (
+                                world_id, situation_text, habit_text, hit_count, embedding_json, updated_at
+                            ) VALUES (?, ?, ?, 1, ?, ?)
+                            ON CONFLICT(world_id, habit_text) DO UPDATE SET
+                                situation_text = excluded.situation_text,
+                                hit_count = style_expression_habits.hit_count + 1,
+                                embedding_json = COALESCE(excluded.embedding_json, style_expression_habits.embedding_json),
+                                updated_at = excluded.updated_at
+                            """,
+                            (self._world_id, sit_clean, habit, emb_json, now_iso),
+                        )
+                        recorded += 1
+            for source_text in counterpart_texts:
                 for term, gloss in extract_jargon_candidates(str(source_text)):
                     self._connection.execute(
                         """
@@ -439,9 +444,30 @@ class SQLiteStyleMemoryStore:
                         """,
                         (self._world_id, term, gloss, now_iso),
                     )
-            self._prune_excess_locked()
+                    recorded += 1
+            self._prune_excess_locked(reference_iso=now_iso)
             return recorded
-    def _prune_excess_locked(self) -> None:
+    def _ttl_cutoff_iso(self, reference_iso: str | None) -> str | None:
+        if self._ttl_days is None or not reference_iso:
+            return None
+        try:
+            ref_dt = datetime.fromisoformat(str(reference_iso).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if ref_dt.tzinfo is None:
+            ref_dt = ref_dt.replace(tzinfo=UTC)
+        return (ref_dt - timedelta(days=self._ttl_days)).isoformat()
+    def _prune_excess_locked(self, *, reference_iso: str | None = None) -> None:
+        cutoff_iso = self._ttl_cutoff_iso(reference_iso)
+        if cutoff_iso is not None:
+            self._connection.execute(
+                "DELETE FROM style_expression_habits WHERE world_id = ? AND updated_at < ?",
+                (self._world_id, cutoff_iso),
+            )
+            self._connection.execute(
+                "DELETE FROM counterpart_jargon WHERE world_id = ? AND updated_at < ?",
+                (self._world_id, cutoff_iso),
+            )
         self._connection.execute(
             """
             DELETE FROM style_expression_habits
@@ -528,30 +554,73 @@ class SQLiteStyleMemoryStore:
         max_habits: int = _DEFAULT_MAX_ANCHORS,
         max_jargon: int = _DEFAULT_MAX_JARGON,
         exclude_habits: Sequence[str] = (),
+        now: datetime | None = None,
     ) -> StyleMemoryAnchors:
         with self._lock:
             if self._closed:
                 return StyleMemoryAnchors()
-            habit_rows = self._connection.execute(
-                """
-                SELECT situation_text, habit_text, hit_count, embedding_json
-                FROM style_expression_habits
-                WHERE world_id = ?
-                ORDER BY updated_at DESC
-                LIMIT ?
-                """,
-                (self._world_id, _MAX_HABITS),
-            ).fetchall()
-            jargon_rows = self._connection.execute(
-                """
-                SELECT term, context_gloss, hit_count
-                FROM counterpart_jargon
-                WHERE world_id = ? AND hit_count >= 2
-                ORDER BY hit_count DESC, updated_at DESC
-                LIMIT ?
-                """,
-                (self._world_id, max(20, max_jargon * 4)),
-            ).fetchall()
+            ref_iso: str | None = now.isoformat() if now is not None else None
+            if ref_iso is None and self._ttl_days is not None:
+                latest_row = self._connection.execute(
+                    """
+                    SELECT MAX(ts) FROM (
+                        SELECT MAX(updated_at) AS ts FROM counterpart_jargon WHERE world_id = ?
+                        UNION ALL
+                        SELECT MAX(updated_at) AS ts FROM style_expression_habits WHERE world_id = ?
+                    )
+                    """,
+                    (self._world_id, self._world_id),
+                ).fetchone()
+                if latest_row and latest_row[0]:
+                    ref_iso = str(latest_row[0])
+            cutoff_iso = self._ttl_cutoff_iso(ref_iso)
+            if self._enable_self_style_anchors and max_habits > 0:
+                if cutoff_iso is not None:
+                    habit_rows = self._connection.execute(
+                        """
+                        SELECT situation_text, habit_text, hit_count, embedding_json
+                        FROM style_expression_habits
+                        WHERE world_id = ? AND updated_at >= ?
+                        ORDER BY updated_at DESC
+                        LIMIT ?
+                        """,
+                        (self._world_id, cutoff_iso, _MAX_HABITS),
+                    ).fetchall()
+                else:
+                    habit_rows = self._connection.execute(
+                        """
+                        SELECT situation_text, habit_text, hit_count, embedding_json
+                        FROM style_expression_habits
+                        WHERE world_id = ?
+                        ORDER BY updated_at DESC
+                        LIMIT ?
+                        """,
+                        (self._world_id, _MAX_HABITS),
+                    ).fetchall()
+            else:
+                habit_rows = []
+            if cutoff_iso is not None:
+                jargon_rows = self._connection.execute(
+                    """
+                    SELECT term, context_gloss, hit_count
+                    FROM counterpart_jargon
+                    WHERE world_id = ? AND hit_count >= 2 AND updated_at >= ?
+                    ORDER BY hit_count DESC, updated_at DESC
+                    LIMIT ?
+                    """,
+                    (self._world_id, cutoff_iso, max(20, max_jargon * 4)),
+                ).fetchall()
+            else:
+                jargon_rows = self._connection.execute(
+                    """
+                    SELECT term, context_gloss, hit_count
+                    FROM counterpart_jargon
+                    WHERE world_id = ? AND hit_count >= 2
+                    ORDER BY hit_count DESC, updated_at DESC
+                    LIMIT ?
+                    """,
+                    (self._world_id, max(20, max_jargon * 4)),
+                ).fetchall()
         exclude_set: set[str] = set()
         for raw_item in exclude_habits:
             cleaned = re.sub(r"\s+", " ", str(raw_item or "")).strip()

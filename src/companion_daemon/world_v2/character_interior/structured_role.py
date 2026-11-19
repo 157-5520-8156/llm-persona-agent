@@ -104,12 +104,12 @@ _INTERIOR_USER_PAYLOAD_ORDER = (
     "wire_contract",
     "purpose_contract",
     "background_context_profile",
-    "inner_life_snapshot",
-    "core_life_atlas",
-    "inner_continuity_narrative",
     "purpose_instruction",
     "context_reading",
     "current_authorship_authority",
+    "inner_life_snapshot",
+    "core_life_atlas",
+    "inner_continuity_narrative",
     "citeable_sources",
     "capability_manifest",
     "inner_turn",
@@ -640,10 +640,13 @@ def _build_proactive_attention_spotlight(
                 and (not raw_headline or _is_unshared_in_companion_dialogue(raw_headline, companion_texts))
             )
         ):
+            from ..plugins.affect_relationship import _strip_external_perception_telemetry
+
+            clean_psum = _strip_external_perception_telemetry(psum) or psum
             pretext_pool.append(
                 {
                     "focus_kind": "browsed_tidbit",
-                    "text": f"手边刚刷到还没跟他聊过的闲事/视频：{psum[:115]}",
+                    "text": f"手边刚刷到还没跟他聊过的闲事/视频：{clean_psum[:115]}",
                     **({"citeable_id": ref_to_id[pref]} if pref in ref_to_id else {}),
                 }
             )
@@ -2051,10 +2054,12 @@ class StructuredCharacterRoleFaculty:
         character_disposition: Mapping[str, object] | None = None,
         host_clerical_binding: bool = True,
         automatic_prefetch_join_seconds: float | None = 8.0,
+        latent_impulse_sampling_enabled: bool = False,
     ) -> None:
         if not callable(getattr(model, "complete", None)):
             raise TypeError("structured character role needs one completion model")
         self._host_clerical_binding = bool(host_clerical_binding)
+        self._latent_impulse_sampling_enabled = bool(latent_impulse_sampling_enabled)
         if automatic_prefetch_join_seconds is not None:
             if not 0 <= float(automatic_prefetch_join_seconds) <= 30:
                 raise ValueError("automatic prefetch join must be between 0 and 30 seconds")
@@ -2098,6 +2103,39 @@ class StructuredCharacterRoleFaculty:
         return await self._complete(request)
     async def _complete(self, request: _InteriorRoleRequest) -> Mapping[str, object]:
         from companion_daemon.llm import ProviderResultFormatError
+        from .latent_impulse_sampling import (
+            LATENT_IMPULSE_PURPOSES,
+            LATENT_IMPULSE_SPOTLIGHT,
+            _NO_SPOTLIGHT,
+            sample_latent_impulse_spotlight,
+        )
+
+        latent_token = None
+        if (
+            self._latent_impulse_sampling_enabled
+            and self._living_frame_json is not None
+            and request.purpose in LATENT_IMPULSE_PURPOSES
+            and request.correction_ordinal == 0
+            and LATENT_IMPULSE_SPOTLIGHT.get() is None
+        ):
+            sampled = await sample_latent_impulse_spotlight(
+                model=self._model,
+                living_frame_json=self._living_frame_json,
+                request=request,
+                temperature=self._temperature,
+            )
+            latent_token = LATENT_IMPULSE_SPOTLIGHT.set(
+                sampled if sampled is not None else _NO_SPOTLIGHT
+            )
+        try:
+            return await self._complete_with_active_spotlight(request, ProviderResultFormatError)
+        finally:
+            if latent_token is not None:
+                LATENT_IMPULSE_SPOTLIGHT.reset(latent_token)
+
+    async def _complete_with_active_spotlight(
+        self, request: _InteriorRoleRequest, ProviderResultFormatError
+    ) -> Mapping[str, object]:
         contract = self._resolve_contract(request)
         messages, tool_contract, reference_bindings = self._prepare_request(request, contract=contract)
         transport = self._single_tool_transport(tool_contract=tool_contract)
@@ -2721,11 +2759,12 @@ class StructuredCharacterRoleFaculty:
             user_payload["purpose_instruction"] = (
                 "对 private_impression_reflection：你在过着自己的日常（lived_moment）时，"
                 "独处回想近期人际往来与经历、在心里对自己说的第一人称私房话。"
-                "先站在「我」的当下生活状态与连续经历里，用平实自然的第一人称日常口语写你此刻心里真正搁着或惦记的具体想法（summary 与 reflection_summary），"
-                "把因果由头带出来（因刚才或近期哪件具体事、哪句具体话 ➔ 心里留下了什么具体体会或牵挂），像平时在心里琢磨一个人或一件事那样简单直接；"
-                "若这属于会持续一段时间的牵挂、心结或对关系的私密想法，expiry_condition 可选 until_counter_evidence 或 until_relationship_stage_changes；"
-                "若已有旧印记已不再贴合眼下处境，可通过 supersede 或 consolidate 更新替换，或用 release 放下。"
-                "若现有印象已经够用、没有新的想法变化，直接选 no_change。"
+                "先对照真实发生的近期对话与当前客观关系状态，用平实自然的第一人称日常口语写你此刻心里真正搁着或起变化的具体想法（summary 与 reflection_summary），"
+                "把因果由头带出来（因刚才或近期哪件具体事、哪句具体话 ➔ 心里留下了什么具体体会、软化、反思或牵挂）；"
+                "反刍允许随时间真实演进——比如冷静几天后换角度看到自己也有冲动的地方、被某件小事勾起旧好而心软，或者觉得早先那点上头/疙瘩已经淡化翻篇；"
+                "若旧印记已过时、失真、与真实相处对不上或只是反复原地打转，请果断选 release（放下作废）或用 supersede/consolidate 按真实处境更新，切勿把昨天那句原话换个天数再抄一遍；"
+                "若这属于会持续一段时间的真实牵挂或心结，expiry_condition 可选 until_counter_evidence 或 until_relationship_stage_changes；"
+                "若现有印象已经够用、心里没有真正的新变化，直接选 no_change。"
             )
         if request.purpose == "proactive_contact":
             from .contracts import _ACTIVE_CHAT_DISCLOSURE_LEDGER
@@ -2737,14 +2776,13 @@ class StructuredCharacterRoleFaculty:
             user_payload["purpose_instruction"] = (
                 "对 proactive_contact：这次唤醒的触发原因见 wakeup_reason 与环境状态。"
                 "接下来发生的事是你自己正在经历的日常生活与人际往来的一部分；"
-                "唤醒只代表你正过着自己的日子时脑海里闪过一个念头、上一波话才说了一半喘口气准备接着敲、或等他回话到了点，全按你此刻心境自由应付，无须按固定套路客套。"
-                "思考与权衡时，始终以第一人称「我」从 lived_moment（当下正在过着的生活、近期连续状态轨迹、近日亲历因果链、共同经历与印象因果链、此刻情绪余波、关系状态与身上悬着的处境）和 recent_dialogue 出发，按两小步拿定主意："
-                "第一小步在外层 summary 用第一人称平实口语写下心底最真实的直觉起念、惦记、好奇、别扭或无感（只对自己诚实）；"
-                "第二小步在 payload.stance 用第一人称平实口语写下此刻留在水面以下没直接说出口的那半句潜台词、私人心气或真实态度（只写心底的潜台词本身，不列回复步骤提纲，也不把心理底线或潜台词总结成宣言金句发出去），再顺着这份心气决定具体行动；"
-                "注意你的外层 summary、payload.stance、timing_choice（'now'|'later'|'silent'）与 beats 必须出自同一个统一连贯的内心——如果在 summary / stance 里你觉得台阶递够了、不想贴上去、或只想先顾好自己的事，就直接选 timing_choice='silent'（beats=[]），让心里怎么想和手机上怎么做严丝合缝；若你真心想开口，也请从当下的真实心境说出新意，不要机械重复 recent_dialogue 里你自己刚发过的话术或同一个已提过的视频；"
+                "唤醒只代表你正过着自己的日子时脑海里闪过一个念头、上一波话才说了一半准备接着敲、或等他回话到了点，全按你此刻心境自由应付，无须客套。"
+                "思考与权衡时，以第一人称「我」从当下处境（inner_continuity_narrative、core_life_atlas）和 recent_dialogue 出发："
+                "外层 summary、brief_rationale、impulse_summary、payload.stance 都用简短平实的第一人称大白话各写一两句即可（只写此刻最直接的念头和心里留着的分寸，不写长篇心理剖析、提纲或宣言金句），再顺着这份心气决定行动；"
+                "注意你的外层 summary、payload.stance、timing_choice（'now'|'later'|'silent'）与 beats 必须表里一致——如果此刻心里觉得没必要再发、不想打扰或只想忙自己的事，就直接选 timing_choice='silent'（beats=[]）；如果真心想开口，就顺着眼下的具体念头说点新的，不要机械重复 recent_dialogue 里刚说过的话或已经提过的内容；"
                 "注意：lived_moment、inner_continuity_narrative 与 memory_understandings 里的近况是你脑海里的背景处境，不等同于要向对方逐条播报的台词；主动发消息时只顺着眼下真正想跟他说的一点具体小事、半句话或念头自然开口，平时随手发消息以短气泡、半句话居多，认真倾诉或讲故事时再自然展开；"
-                "① 若这次唤醒是因为你几秒到几十秒前刚发了前半截故事或委屈、留了 revisit（Leftover she asked to return to）准备接着把下半截经过或找补的话倒完（此时距离上一条刚过去很短时间，对方还没来得及回属自然现象，且 lived_moment 中 `[前因已聊过：...] ➔ 紧接着后续[...]` 标出了哪半截已聊过、哪半截后续尚未展开），你可以顺着刚才的话头继续往下发（若还意犹未尽可继续留 revisit，讲完想等他反应则可配 response_expectation）；"
-                "② 若这次唤醒是因为你之前发完消息等他回应（expired_expectation 或间隔较久的 revisit / spontaneous_contact）而他一直没回，你可以顺着此刻的真实脾气与关系亲疏，自然选择追问戳他、顺着刚才的话接着往下说、嘴硬找补、换个新话头，或者干脆不理他（silent）；"
+                "① 若这次唤醒是因为你几秒到几十秒前刚发了前半截故事或委屈、留了 revisit（Leftover she asked to return to）准备接着把下半截经过说完（此时距离上一条刚过去很短时间，对方还没来得及回属自然现象，且 lived_moment 中 `[前因已聊过：...] ➔ 紧接着后续[...]` 标出了哪半截已聊过、哪半截后续尚未展开），你可以顺着刚才的话头继续往下发（若还意犹未尽可继续留 revisit，讲完想等他反应则可配 response_expectation）；"
+                "② 若这次唤醒是因为你之前发完消息等他回应（expired_expectation 或间隔较久的 revisit / spontaneous_contact）而他还没回，按你此刻的真实心情与关系亲疏自由决定是顺口接着聊、换个新话头、问一句，还是先不管直接选 silent；"
                 "③ 若这次唤醒来自日常闲暇、隔了一阵安静，或想起他之前提过的近况、将近的日程安排、悬着的话头与约定（见 citeable_sources 中的 facts / threads / commitments 及 lived_moment），不必每次都端出完整生活汇报——既可以纯粹零负担随手分享一件手头新鲜小事、刷到的内容或表情包，也可以遇到大小事时先丢半句引子起个头（配 response_expectation 或 revisit 等他接茬再讲下半截，不必一口气全倒完），顺口问半句他之前提过的事进展如何，或觉得没必要打扰直接选 silent，都是同等自然的选择。"
                 "即便选择 silent，你依然可以在外层 summary、about_us/why_us/us_deltas、keep_impression+stuck_with_me 以及 appraisal_draft（affect: open/update/supersede）里诚实记下此刻心里的真实念头、情绪余波或回溯性想法。"
                 "此刻要不要开口（timing_choice='now' | 'later' | 'silent'）、发几条气泡、用什么语气，以及是否同时通过 revisit（wait_seconds: 5..86400）、response_expectation 安排下一次唤醒、通过 media_request='consider_available_candidate' 请求发图、或通过 appraisal_draft 更新持续情绪（affect: open/update/supersede），完全由你结合当下心境与 recent_dialogue 中的对话进展自主决定。"
@@ -2789,7 +2827,14 @@ class StructuredCharacterRoleFaculty:
             from ..plugins.affect_relationship import _build_inner_continuity_narrative
             from ..plugins.memory_atlas import _build_core_life_atlas
 
-            user_payload["configured_character_disposition"] = json.loads(self._living_frame_json)
+            _disp_payload = json.loads(self._living_frame_json)
+            if request.purpose == "proactive_contact":
+                _disp_payload = {
+                    k: v
+                    for k, v in _disp_payload.items()
+                    if k not in {"base_prompt", "speech"}
+                }
+            user_payload["configured_character_disposition"] = _disp_payload
             user_payload["lived_evidence_scope"] = LIVED_EVIDENCE_SCOPE
             _full_mats = (
                 full_snapshot.get("materials") if isinstance(full_snapshot, Mapping) else None
@@ -2817,7 +2862,19 @@ class StructuredCharacterRoleFaculty:
                         str(user_payload.get("purpose_instruction") or "")
                         + " user_payload 顶层的 inner_continuity_narrative（含『当下在场状态与心绪』：你此刻正在做什么、当下环境/日程、刚经历的事与情绪余波）与 core_life_atlas 是你跨回合连续的自身状态与生活脉络背景；请带着这个在场状态作本轮判断（事实引用与来源 ID 仍以本轮 citeable_sources 与候选池为准）。"
                     ).strip()
-            if request.purpose == "proactive_contact" and isinstance(snapshot, Mapping):
+            from .latent_impulse_sampling import (
+                LATENT_IMPULSE_PURPOSES,
+                active_latent_impulse_spotlight,
+            )
+
+            _vs_spotlight = (
+                active_latent_impulse_spotlight()
+                if request.purpose in LATENT_IMPULSE_PURPOSES
+                else None
+            )
+            if _vs_spotlight is not None:
+                user_payload["attention_spotlight"] = dict(_vs_spotlight)
+            elif request.purpose == "proactive_contact" and isinstance(snapshot, Mapping):
                 from .contracts import _ACTIVE_CHAT_DISCLOSURE_LEDGER
 
                 _disc = _ACTIVE_CHAT_DISCLOSURE_LEDGER.get()
@@ -2968,7 +3025,7 @@ class StructuredCharacterRoleFaculty:
             user_payload = cache_ordered_background_material(user_payload)
         from ..model_context_reading import context_reading_scope
         user_payload["context_reading"] = context_reading_scope(user_payload.get("inner_life_snapshot"))
-        if self._reference_wire:
+        if self._reference_wire and request.purpose != "world_stimulus_appraisal":
             snap_after = user_payload.get("inner_life_snapshot")
             mats_after = snap_after.get("materials") if isinstance(snap_after, dict) else None
             if isinstance(mats_after, dict) and mats_after.get("contract") != "shared-string-view.1":
@@ -2987,52 +3044,89 @@ class StructuredCharacterRoleFaculty:
                     ),
                 )
                 user_payload["inner_life_snapshot"] = {**snap_after, "materials": mats_copy}
+        if request.purpose == "proactive_contact":
+            _disp = (
+                json.loads(self._living_frame_json)
+                if self._living_frame_json is not None
+                else {}
+            )
+            _lead_parts: list[str] = []
+            _bp = str(_disp.get("base_prompt") or "").strip()
+            _sp = str(_disp.get("speech") or "").strip()
+            if _bp:
+                _lead_parts.append(_bp)
+            if _sp:
+                _lead_parts.append("说话方式：\n" + _sp)
+            _lead = ("\n\n".join(_lead_parts) + "\n\n") if _lead_parts else ""
+            _wire_shape_hint = (
+                "保持外层 decision 为 null，把完整的对象放进 proposals。"
+                if typed_proposal_only
+                else (
+                    "使用嵌套结构 "
+                    + (
+                        "decision:{source_refs:[...],payload:{...}}"
+                        if "source_refs" in wire["decision_shape"]
+                        else "decision:{payload:{...}}"
+                    )
+                    + "，所有业务字段都放进 payload。"
+                    + (
+                        "若返回 typed proposal 则保持 decision 为 null 并把完整对象放进 proposals，不要把 payload 展平到外层。"
+                        if contract.proposals_allowed
+                        else ""
+                    )
+                )
+            )
+            system_content = (
+                _lead
+                + "这是你此刻私下的主动发消息判断（proactive_contact）：你正在过自己的日常，手机在手边，要不要给对方发 QQ 消息、发什么、发几条、或者什么都不发（silent），全由你此刻真实心境自主决定，没有预设的聊天目标、语气或套路。\n"
+                "内心的 summary、brief_rationale、impulse_summary、stance 用简短平实的第一人称大白话各写一两句即可（不写长篇心理剖析或提纲）；真正要发出去的 beats 按平时随手发 QQ 的轻巧口语来写，水下的顾虑留在心里，不把心里话总结成端着架子的台词或说教。\n"
+                "协议边界（sole semantic author；inner_life_snapshot 的 eight source-bound facets 仅作上下文背景，capability manifest 仅描述系统可执行的能力边界）：只返回一个合法 JSON 对象（不要 Markdown）；"
+                + _wire_shape_hint
+                + " 私人状态只写在外层 summary 与 attended_source_refs，payload 里禁止 private_turn_state（和 inbound 相反）。"
+                "来源只写 citeable_sources 里的 id 或原样抄 ref，不要手写拼接；不返回 author audit 字段。"
+                "没有可核对的世界事实时 world_claims 写 []；对话 beat 不是 current_world。"
+                "pressure_bp / importance_bp 是 0 到 10000 的基点，不是百分制。"
+                "about_us/why_us/us_deltas、we_are 三件套、keep_impression/stuck_with_me、"
+                "noticed/declared_display 与入站 slim 相同：半套可见失败，不写也可以。"
+            )
+        else:
+            system_content = (
+                "You are the sole semantic author of this character's private deliberation. "
+                "The cursor-pinned inner_life_snapshot contains eight source-bound facets; "
+                "it is context, not a pre-authored instant private self or a behavior program. "
+                "Form the character's own instant motive, "
+                "attention, feeling, stance, and choice from that context. There is no preferred "
+                "conversational outcome, motive, tone, or action. Selective recall is optional "
+                "when available. The capability manifest describes only choices the system can "
+                "carry out. Return exactly one JSON object with the supplied wire fields, never "
+                "Markdown. "
+                + ("Keep outer decision null and put the complete purpose-specific object in proposals. "
+                   "Its semantic decision and other purpose fields belong inside that object. "
+                   if typed_proposal_only else
+                   "For a generic decision, use the nested shape "
+                   + ("decision:{source_refs:[...],payload:{...}}"
+                      if "source_refs" in wire["decision_shape"] else "decision:{payload:{...}}")
+                   + " and put all purpose fields in payload. "
+                   + ("For a typed-proposal purpose, keep decision null and put the complete proposal in proposals. "
+                      "Never flatten a purpose payload into the outer decision field. "
+                      if contract.proposals_allowed else ""))
+                + "Cite only supplied source refs and capability tokens. Do not return "
+                "author audit fields; the trusted boundary adds those after the provider call."
+                " 来源只写 citeable_sources 里的 id 或原样抄 ref，不要手写拼接。"
+                + (
+                    " 对这次私人反应，只写你实际形成的内容。可以没有变化，也可以只是一句感受；"
+                    "不要求内心独白。你不必当永远情绪稳定、凡事都能消化的事务机器：遇到家里经济、现实挫败、人际委屈或孤单落空时，"
+                    "无论你是真的难过（sadness）、委屈受伤（hurt）、孤单（loneliness）、焦虑（anxiety）、窝火（anger/resentment），还是觉得无所谓，都按你真实的性情反应，并在有情绪波动时如实体现在 affect_transition 中。"
+                    "没有形成行为倾向或表达策略时可选brief并把对应说明写null，"
+                    "无需为了字段重复解释。只有你确实有多层理解时才展开。"
+                    "若本次只是你自己的独处日常结算而对方并未产生新的互动，不要在 relationship_signal 里对 recent_authored_signals 中已记过的旧对话重复累加正数 suggested_deltas（若在独处时心里对这段关系有新的真实感受或心意变化，可写 0 增量只更新心意读法，或留存 private_impression）。"
+                    if request.purpose == "world_stimulus_appraisal" else ""
+                )
+            )
         return [
             {
                 "role": "system",
-                "content": (
-                    "You are the sole semantic author of this character's private deliberation. "
-                    "The cursor-pinned inner_life_snapshot contains eight source-bound facets; "
-                    "it is context, not a pre-authored instant private self or a behavior program. "
-                    "Form the character's own instant motive, "
-                    "attention, feeling, stance, and choice from that context. There is no preferred "
-                    "conversational outcome, motive, tone, or action. Selective recall is optional "
-                    "when available. The capability manifest describes only choices the system can "
-                    "carry out. Return exactly one JSON object with the supplied wire fields, never "
-                    "Markdown. "
-                    + ("Keep outer decision null and put the complete purpose-specific object in proposals. "
-                       "Its semantic decision and other purpose fields belong inside that object. "
-                       if typed_proposal_only else
-                       "For a generic decision, use the nested shape "
-                       + ("decision:{source_refs:[...],payload:{...}}"
-                          if "source_refs" in wire["decision_shape"] else "decision:{payload:{...}}")
-                       + " and put all purpose fields in payload. "
-                       + ("For a typed-proposal purpose, keep decision null and put the complete proposal in proposals. "
-                          "Never flatten a purpose payload into the outer decision field. "
-                          if contract.proposals_allowed else ""))
-                    + "Cite only supplied source refs and capability tokens. Do not return "
-                    "author audit fields; the trusted boundary adds those after the provider call."
-                    " 来源只写 citeable_sources 里的 id 或原样抄 ref，不要手写拼接。"
-                    + (
-                        " 对这次私人反应，只写你实际形成的内容。可以没有变化，也可以只是一句感受；"
-                        "不要求内心独白。你不必当永远情绪稳定、凡事都能消化的事务机器：遇到家里经济、现实挫败、人际委屈或孤单落空时，"
-                        "无论你是真的难过（sadness）、委屈受伤（hurt）、孤单（loneliness）、焦虑（anxiety）、窝火（anger/resentment），还是觉得无所谓，都按你真实的性情反应，并在有情绪波动时如实体现在 affect_transition 中。"
-                        "没有形成行为倾向或表达策略时可选brief并把对应说明写null，"
-                        "无需为了字段重复解释。只有你确实有多层理解时才展开。"
-                        "若本次只是你自己的独处日常结算而对方并未产生新的互动，不要在 relationship_signal 里对 recent_authored_signals 中已记过的旧对话重复累加正数 suggested_deltas（若在独处时想念或暗暗喜欢他，可写 0 增量只更新心意读法，或留存 private_impression）。"
-                        if request.purpose == "world_stimulus_appraisal" else ""
-                    )
-                    + (
-                        " 对 proactive_contact：私人状态只写在外层 summary / attended_source_refs；"
-                        "payload 里禁止 private_turn_state（这和 inbound 相反）。"
-                        "没有世界事实时 world_claims 写 []。对话 beat 不是 current_world。"
-                        "pressure_bp / importance_bp 是 0 到 10000 的基点，不是百分制。"
-                        "about_us/why_us/us_deltas、we_are 三件套、keep_impression/stuck_with_me、"
-                        "noticed/declared_display 与入站 slim 相同：半套可见失败，不写也可以。"
-                        if request.purpose == "proactive_contact"
-                        else ""
-                    )
-                ),
+                "content": system_content,
             },
             {
                 "role": "user",

@@ -1311,6 +1311,37 @@ class CharacterInterior:
             "projection_contract": "subject_bound",
             "durable_turn_store": turn_store_health,
         }
+    def prune_terminal_turns(
+        self,
+        *,
+        world_id: str,
+        before: datetime,
+        limit: int = 256,
+        exclude_purposes: tuple[str, ...] = (
+            "fact_memory_retention",
+            "prehistory_memory_batch",
+        ),
+    ) -> int:
+        store = self._turn_store
+        if store is None:
+            return 0
+        try:
+            return int(
+                store.prune_terminal(
+                    world_id=world_id,
+                    before=before,
+                    limit=limit,
+                    exclude_purposes=exclude_purposes,
+                )
+            )
+        except TypeError:
+            return int(
+                store.prune_terminal(
+                    world_id=world_id,
+                    before=before,
+                    limit=limit,
+                )
+            )
     async def project(
         self,
         subject: InteriorStimulus | InteriorOpportunity,

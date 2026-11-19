@@ -2774,4 +2774,152 @@ def test_multidimensional_resonance_epistemic_masking_and_cross_month_arc_retent
     assert any("如今对免费兜底越来越犹豫" in line for line in crowded_arcs)
 
 
+def test_undelivered_unknown_companion_messages_filtered_from_dialogue_and_conversation() -> None:
+    from companion_daemon.world_v2.character_interior.contracts import _rendered_conversation
+
+    ghost_ref = "dialogue:proactive:ghost-1"
+    delivered_ref = "dialogue:proactive:real-1"
+    pkt = {
+        "current_trigger_message": {
+            "dialogue_id": "d_cur",
+            "text": "在干嘛呢",
+        },
+        "inner_life_snapshot": {
+            "cursor": {"logical_time": "2026-11-18T22:55:00+08:00"},
+            "materials": {
+                "conversation": {
+                    "contract": "conversation-view.1",
+                    "entries": [
+                        {"source_ref": ghost_ref, "line": "我（昨天）：没发出去的旧草稿"},
+                        {"source_ref": delivered_ref, "line": "我（3小时前）：真发出去的话"},
+                        {"source_ref": "d_cur", "line": "他：在干嘛呢"},
+                    ],
+                },
+                "recent_dialogue": {
+                    "stable_turns": [
+                        {
+                            "dialogue_id": ghost_ref,
+                            "speaker": "companion",
+                            "delivery_state": "unknown",
+                            "text": "没发出去的旧草稿",
+                            "occurred_at": "2026-11-17T09:50:00+08:00",
+                        },
+                        {
+                            "dialogue_id": delivered_ref,
+                            "speaker": "companion",
+                            "delivery_state": "delivered",
+                            "text": "真发出去的话",
+                            "occurred_at": "2026-11-18T19:55:00+08:00",
+                        },
+                    ],
+                    "volatile_last_turn": {
+                        "dialogue_id": "d_cur",
+                        "speaker": "counterpart",
+                        "delivery_state": "observed",
+                        "text": "在干嘛呢",
+                        "occurred_at": "2026-11-18T22:55:00+08:00",
+                        "continuity_reasons": ["current_turn"],
+                    },
+                },
+            },
+        },
+    }
+    rendered = _rendered_conversation(
+        {"recent_dialogue": pkt["inner_life_snapshot"]["materials"]["recent_dialogue"]["stable_turns"]}
+    )
+    assert all("没发出去的旧草稿" not in line for line in rendered)
+    assert any("真发出去的话" in line for line in rendered)
+
+    out = bounded_inbound_context(pkt)
+    mats = out["inner_life_snapshot"]["materials"]
+    stable_texts = [t["text"] for t in mats["recent_dialogue"]["stable_turns"]]
+    assert "没发出去的旧草稿" not in stable_texts
+    assert "真发出去的话" in stable_texts
+    live_win = out["current_trigger_message"].get("live_chat_window", [])
+    assert all("没发出去的旧草稿" not in line for line in live_win)
+    assert any("真发出去的话" in line for line in live_win)
+
+
+def test_ordinary_dinner_greeting_does_not_false_trigger_epistemic_mismatch_and_followed_topic_stops_repeating():
+    from datetime import datetime
+    from companion_daemon.world_v2.character_interior.inbound_context_window import (
+        bounded_inbound_context,
+    )
+    from companion_daemon.world_v2.plugins.memory_atlas.spontaneous_recall import (
+        _walking_in_counterpart_recent_life,
+    )
+
+    pkt = {
+        "current_trigger_message": {
+            "dialogue_id": "d_din",
+            "text": "咋样，饭吃完了没，刚刚半天没动静还以为你掉食堂锅里了",
+        },
+        "inner_life_snapshot": {
+            "cursor": {"logical_time": "2026-11-19T19:09:00+08:00"},
+            "materials": {
+                "lived_moment": "此刻时间：19:09（晚上）。",
+                "automatic_prefetch": {
+                    "items": [
+                        {
+                            "source_ref": "prehistory-record:celia-expanded-university-u15",
+                            "epistemic_scope": "past_world",
+                            "shared_in_chat": False,
+                            "text": "晚饭吃完回宿舍和周祺商量闲置交换摊的排班，结果半夜因为灯没关红脸吵了一架。",
+                        }
+                    ]
+                },
+                "recent_dialogue": {
+                    "stable_turns": [
+                        {
+                            "speaker": "companion",
+                            "text": "那我在食堂找个亮堂点的地方打完饭再拍",
+                            "dialogue_id": "d0",
+                            "occurred_at": "2026-11-19T18:15:00+08:00",
+                        }
+                    ],
+                    "volatile_last_turn": {
+                        "speaker": "counterpart",
+                        "text": "咋样，饭吃完了没，刚刚半天没动静还以为你掉食堂锅里了",
+                        "dialogue_id": "d_din",
+                        "occurred_at": "2026-11-19T19:09:00+08:00",
+                        "continuity_reasons": ["current_turn"],
+                    },
+                },
+            },
+        },
+    }
+    out = bounded_inbound_context(pkt)
+    assert "epistemic_prior_knowledge_mismatch" not in out["current_trigger_message"]
+    assert "信息差提醒：" not in out["current_trigger_message"].get("current_inner_moment", "")
+
+    # Once companion has already followed up on a recent counterpart topic, do not re-inject it via followed_snippets
+    care = _walking_in_counterpart_recent_life(
+        relevant_facts=[
+            {
+                "subject_ref": "user:counterpart",
+                "predicate_code": "status.health",
+                "text": "昨天下午去看牙医拔了智齿脸肿了",
+                "occurred_at": "2026-11-18T15:00:00+08:00",
+            }
+        ],
+        materials={
+            "recent_dialogue": [
+                {
+                    "speaker": "companion",
+                    "text": "你昨天去看牙医拔智齿，今天脸还肿着没？",
+                    "occurred_at": "2026-11-19T18:00:00+08:00",
+                },
+                {
+                    "speaker": "counterpart",
+                    "text": "早消肿啦翻篇了",
+                    "occurred_at": "2026-11-19T18:05:00+08:00",
+                },
+            ]
+        },
+        logical_time=datetime.fromisoformat("2026-11-19T19:10:00+08:00"),
+    )
+    assert care is None or "拔了智齿" not in care
+
+
+
 

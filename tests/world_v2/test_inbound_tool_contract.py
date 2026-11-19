@@ -1789,3 +1789,58 @@ def test_compact_gate_accepts_result_mode_alias_and_split_messages_array() -> No
         "紧张倒还好 就是怕起不来",
         "材料早装好了",
     ]
+
+
+def test_atomic_slim_defaults_omitted_photo_and_degrades_incomplete_affect() -> None:
+    import pytest
+    from companion_daemon.world_v2.character_interior.inbound_tool_contract import (
+        expand_atomic_slim_payload,
+    )
+
+    payload = {
+        "my_state": "刚躺下刷手机，看他发了一点小烧觉得有点心软又懒得端着",
+        "my_stance": "这会儿还在宿舍熬夜，气没全消但也先问清楚退烧没",
+        "messages": [
+            "一点烧也是烧",
+            {"voice": "（尾音压低）水都不肯去接吧你"},
+        ],
+        "world_claims": [],
+        "affect": "open",
+    }
+    expanded = expand_atomic_slim_payload(
+        {"result_kind": "decision", "payload_json": json.dumps(payload, ensure_ascii=False)},
+        recall_allowed=True,
+        allow_nontext=True,
+        require_media_choice=True,
+    )
+    assert expanded["expression_draft"]["media_request"] == "none"
+    assert expanded["appraisal_draft"]["affect"] == "no_change"
+    assert len(expanded["expression_draft"]["beats"]) == 2
+    assert expanded["expression_draft"]["beats"][1]["text"].startswith("[CQ:voice]")
+
+    bad_photo_payload = {**payload, "photo": ""}
+    with pytest.raises(ValueError, match="photo"):
+        expand_atomic_slim_payload(
+            {
+                "result_kind": "decision",
+                "payload_json": json.dumps(bad_photo_payload, ensure_ascii=False),
+            },
+            recall_allowed=True,
+            allow_nontext=True,
+            require_media_choice=True,
+        )
+
+    missing_messages_payload = {
+        "my_state": "刚看到消息想先记一下",
+        "my_stance": "在宿舍歇着",
+    }
+    with pytest.raises(ValueError, match='缺少必填数组键 "messages"'):
+        expand_atomic_slim_payload(
+            {
+                "result_kind": "decision",
+                "payload_json": json.dumps(missing_messages_payload, ensure_ascii=False),
+            },
+            recall_allowed=True,
+            allow_nontext=True,
+            require_media_choice=False,
+        )

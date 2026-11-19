@@ -151,6 +151,35 @@ class ReviewedProactiveStructuredRoleFaculty(StructuredCharacterRoleFaculty):
             and manifest.capability_ref.startswith("capability:proactive:")
         ):
             return await super()._complete(request)
+        from .latent_impulse_sampling import (
+            LATENT_IMPULSE_SPOTLIGHT,
+            _NO_SPOTLIGHT,
+            sample_latent_impulse_spotlight,
+        )
+
+        latent_token = None
+        if (
+            self._latent_impulse_sampling_enabled
+            and self._living_frame_json is not None
+            and request.correction_ordinal == 0
+            and LATENT_IMPULSE_SPOTLIGHT.get() is None
+        ):
+            sampled = await sample_latent_impulse_spotlight(
+                model=self._model,
+                living_frame_json=self._living_frame_json,
+                request=request,
+                temperature=self._temperature,
+            )
+            latent_token = LATENT_IMPULSE_SPOTLIGHT.set(
+                sampled if sampled is not None else _NO_SPOTLIGHT
+            )
+        try:
+            return await self._complete_reviewed_proactive(request, manifest)
+        finally:
+            if latent_token is not None:
+                LATENT_IMPULSE_SPOTLIGHT.reset(latent_token)
+
+    async def _complete_reviewed_proactive(self, request, manifest):
         from ..proactive_action import (
             _ProactiveGroundingViolation,
             _materialize_interior_proactive_draft,

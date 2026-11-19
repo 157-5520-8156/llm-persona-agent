@@ -1100,6 +1100,7 @@ def compose_production_character_interior(
     reference_wire: bool = False,
     reply_splitter_enabled: bool = False,
     decoupled_replyer_enabled: bool = False,
+    nl_first_inbound: bool = False,
     turn_store: _CharacterInteriorTurnStore | None = None,
     turn_owner_id: str = "character-interior:production",
     **_unused: object,
@@ -1110,7 +1111,7 @@ def compose_production_character_interior(
             "production expression requires a final PrivateTurnState; "
             "legacy_optional is historical replay/test only"
         )
-    resolved_author_temp = float(character_temperature) if character_temperature is not None else 1.3
+    resolved_author_temp = float(character_temperature) if character_temperature is not None else 1.05
     author = _InboundCharacterAuthor(
         temperature=resolved_author_temp,
         whole_candidate_mode=whole_candidate_mode,
@@ -1139,6 +1140,7 @@ def compose_production_character_interior(
         review_claim_free_candidates=review_claim_free_candidates,
         reply_splitter_enabled=reply_splitter_enabled,
         decoupled_replyer_enabled=decoupled_replyer_enabled,
+        nl_first_inbound=nl_first_inbound,
         require_explicit_authored_decision_fields=True,
     )
     inbound_turn = InboundTurnFaculty(
@@ -1151,7 +1153,7 @@ def compose_production_character_interior(
     is_deepseek = "deepseek" in model_label or "deepseek" in provider_label
     is_qwen = "qwen" in model_label or provider_label == "qwen"
     if is_deepseek:
-        interactive_role_temp = float(character_temperature) if character_temperature is not None else 1.3
+        interactive_role_temp = float(character_temperature) if character_temperature is not None else 1.05
     elif is_qwen:
         interactive_role_temp = min(
             float(character_temperature) if character_temperature is not None else 1.0,
@@ -1172,13 +1174,15 @@ def compose_production_character_interior(
             ordinary_text_review_mode=ordinary_text_review_mode,
             text_shadow_observer=text_shadow_observer,
             expression_capabilities=expression_capabilities,
+            latent_impulse_sampling_enabled=True,
         )
     else:
         role = StructuredCharacterRoleFaculty(model=flash_model, model_id=flash_model_id,
                                              temperature=interactive_role_temp,
                                              character_disposition=character_disposition,
                                              life_source_reviewer=life_source_reviewer,
-                                             reference_wire=reference_wire)
+                                             reference_wire=reference_wire,
+                                             latent_impulse_sampling_enabled=True)
     faculties = (inbound_turn,)
     if background_character_model is not None:
         from .background_route import BackgroundStructuredRoleFaculty

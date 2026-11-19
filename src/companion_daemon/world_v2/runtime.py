@@ -1881,6 +1881,21 @@ class WorldRuntime:
                     for ref in component.appraisal_refs
                 )
             )
+            if not affect_accepted and shape.affect is not None:
+                affect_payload = shape.affect.payload.value()
+                target_episode_id = affect_payload.get("episode_id")
+                resolution_summary = affect_payload.get("resolution_summary")
+                if (
+                    isinstance(target_episode_id, str)
+                    and isinstance(resolution_summary, str)
+                    and bool(resolution_summary.strip())
+                    and any(
+                        episode.episode_id == target_episode_id
+                        and episode.status in {"resolved", "superseded", "decayed"}
+                        for episode in projection.affect_episodes
+                    )
+                ):
+                    affect_accepted = True
             relationship_accepted = True
             if shape.relationship is not None:
                 relationship_payload = shape.relationship.payload.value()

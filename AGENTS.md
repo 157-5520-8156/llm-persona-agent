@@ -29,6 +29,6 @@
   - 线上配置唯一真源为仓库根目录 `.env` 与 `configs/character.yaml`（虚拟环境固定为 `/Users/geoff/Projects/Girl-Agent/.venv`）。
   - 线上常驻服务唯一入口为 macOS LaunchAgent `com.girl-agent.napcat`（`~/Library/LaunchAgents/com.girl-agent.napcat.plist` -> `~/Library/Application Support/Girl-Agent/run-production-napcat.sh`），生产数据库固定为 `data/companion.epoch2.sqlite`。
 - **角色模型采样温度基线**：
-  - 主角色模型（DeepSeek `deepseek-chat`）温度基线为 `WORLD_V2_CHARACTER_TEMPERATURE=1.3`（定义于 `.env` 与 `src/companion_daemon/world_v2/character_interior/production.py`）。
+  - 主角色模型（DeepSeek V4.1 Fast，`deepseek-chat`）温度基线为 `WORLD_V2_CHARACTER_TEMPERATURE=1.05`（定义于 `.env` 与 `src/companion_daemon/world_v2/character_interior/production.py`）。
   - 智谱 GLM 系列模型（`glm-4.7-flash` / `GLM-5.3-Flash`，温度有效区间 `[0.0, 1.0]`）在角色相关调用中固定封顶为 `temperature=1.0` 且关闭 `thinking`。
   - 严禁任何 Agent 在修复、重构或评测时擅自将角色生成温度降回 `0.2~0.7` 区间，也严禁通过堆砌违背协作宗旨的“禁词表/句式禁令”代替高温度采样与第一人称生活入戏认知。

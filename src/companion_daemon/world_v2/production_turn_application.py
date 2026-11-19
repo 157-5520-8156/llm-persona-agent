@@ -3357,6 +3357,8 @@ def build_sqlite_world_v2_turn_application(
         path=path,
         world_id=config.world_id,
         semantic_embedding=cached_semantic_embedding,
+        enable_self_style_anchors=False,
+        ttl_days=30,
     )
     from .recall_corpus import RecallCorpusCompiler
     recall_coordinator = RecallCoordinator(

@@ -2027,6 +2027,18 @@ def compile_slim_consider_payload(
                 if k in raw_affect and k not in value:
                     unpacked_affect[k] = raw_affect[k]
             value = unpacked_affect
+    raw_affect_op = value.get("affect")
+    if isinstance(raw_affect_op, str):
+        norm_affect_op = raw_affect_op.strip().lower()
+        if (
+            (norm_affect_op in {"open", "update", "supersede"} and not _slim_field_attempted(value, "components"))
+            or (norm_affect_op == "resolve" and not _slim_field_attempted(value, "resolution_summary"))
+        ):
+            value = {
+                k: v
+                for k, v in value.items()
+                if k not in {"affect", "components", "episode_id", "resolution_summary"}
+            }
     validate_authored_impression_retention(value)
     messages = _slim_beats(value.get("messages"), allow_nontext=allow_nontext)
     if messages is None:

@@ -1139,20 +1139,10 @@ class RecallCoordinator:
                 return (), ()
             sub_snap = snapshot.restrict_document_ids(candidate_doc_ids)
             query_vec_norm: tuple[float, ...] | None = None
-            if self._semantic_embedding is not None and self._semantic_index is not None:
+            sub_snap_prepared = False
+            if self._semantic_embedding is not None:
                 try:
-                    prepared, batch_vectors = self._semantic_index.prepare(
-                        sub_snap,
-                        query_texts=(cleaned_query,),
-                    )
-                    sub_snap = prepared.with_query_embedding(
-                        _PinnedBatchRecallEmbedding(
-                            source=self._semantic_embedding,
-                            texts=(cleaned_query,),
-                            vectors=batch_vectors,
-                            focused_query=None,
-                        )
-                    )
+                    batch_vectors = self._semantic_embedding.embed((cleaned_query,))
                     if batch_vectors:
                         q_raw = batch_vectors[0]
                         q_norm = math.sqrt(sum(float(x) * float(x) for x in q_raw))
@@ -1160,6 +1150,27 @@ class RecallCoordinator:
                             query_vec_norm = tuple(float(x) / q_norm for x in q_raw)
                 except (RecallEmbeddingUnavailable, ValueError) as exc:
                     logger.warning("semantic association seeds degraded to local index: %s", exc)
+            def _ensure_sub_snap_prepared():
+                nonlocal sub_snap, sub_snap_prepared
+                if sub_snap_prepared:
+                    return
+                sub_snap_prepared = True
+                if self._semantic_embedding is not None and self._semantic_index is not None:
+                    try:
+                        prepared, batch_vectors = self._semantic_index.prepare(
+                            sub_snap,
+                            query_texts=(cleaned_query,),
+                        )
+                        sub_snap = prepared.with_query_embedding(
+                            _PinnedBatchRecallEmbedding(
+                                source=self._semantic_embedding,
+                                texts=(cleaned_query,),
+                                vectors=batch_vectors,
+                                focused_query=None,
+                            )
+                        )
+                    except (RecallEmbeddingUnavailable, ValueError) as exc:
+                        logger.warning("semantic association fallback prepare degraded: %s", exc)
             dense_prehistory_floor = max(
                 5100,
                 int(getattr(self._semantic_embedding, "dense_match_threshold_bp", 4500)),
@@ -1222,6 +1233,7 @@ class RecallCoordinator:
                     except (RecallEmbeddingUnavailable, ValueError) as exc:
                         logger.warning("clean prehistory seed scoring degraded to snapshot search: %s", exc)
                 if not used_clean_dense:
+                    _ensure_sub_snap_prepared()
                     pre_snap = sub_snap.restrict_document_ids(prehistory_doc_ids)
                     pre_query = RecallQuery(
                         query_text=cleaned_query,
@@ -1325,6 +1337,7 @@ class RecallCoordinator:
                     except (RecallEmbeddingUnavailable, ValueError) as exc:
                         logger.warning("clean counterpart contrast scoring degraded to snapshot search: %s", exc)
                 if not used_clean_cp_dense:
+                    _ensure_sub_snap_prepared()
                     cp_snap = sub_snap.restrict_document_ids(older_counterpart_doc_ids)
                     cp_query = RecallQuery(
                         query_text=cleaned_query,

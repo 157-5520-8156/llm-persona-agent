@@ -843,7 +843,8 @@ def test_disclosure_ledger_expiry_due_anchor_clause_and_silence_cleanup() -> Non
     )
     assert posture is not None
     assert "家里生活费减半" in posture
-    assert "日子得自己过稳" in posture
+    assert "勤工助学排班" in posture
+    assert "日子得自己过稳" not in posture
     assert "八天磨明白" not in posture
 
     # 4. memory_consolidation contract strips null-padding stubs and preserves predecessor_tokens enum
@@ -1193,6 +1194,167 @@ def test_low_cost_daily_living_and_background_dedup_guards(monkeypatch) -> None:
     assert "此刻间隙：周二大学英语已结束" in (
         gap_presented["inner_life_snapshot"]["materials"]["lived_moment"]["current_moment"]
     )
+
+
+def test_proactive_contact_voice_dedup_telemetry_and_cache_order() -> None:
+    import hashlib
+    import json
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+    from companion_daemon.world_v2.character_interior.contracts import _InteriorCapabilityManifest
+    from companion_daemon.world_v2.character_interior.inbound_context_presentation import (
+        cache_ordered_background_material,
+    )
+    from companion_daemon.world_v2.character_interior.living_frame import configured_living_frame
+    from companion_daemon.world_v2.character_interior.ports import _InteriorRoleRequest
+    from companion_daemon.world_v2.character_interior.structured_role import (
+        StructuredCharacterRoleFaculty,
+    )
+    from companion_daemon.world_v2.companion_identity import CompanionIdentityFrame
+    from companion_daemon.world_v2.expression_draft import QQ_NAPCAT_EXPRESSION_CAPABILITIES
+    from companion_daemon.world_v2.plugins.affect_relationship import _build_inner_continuity_narrative
+
+    # 1. Deduplicate private_impression already surfaced via lived_moment and strip Bilibili telemetry
+    dup_imp = "前十来天是我一个人在那儿等，今天聊开之后心里轻松了些，不用老端着"
+    cont = _build_inner_continuity_narrative(
+        {
+            "lived_moment": f"此刻所处日常时段：晚间回寝。心里还搁着（2 天前记下的）：{dup_imp}。",
+            "private_impressions": [
+                {"source_ref": "imp:1", "reflection_summary": dup_imp},
+                {"source_ref": "imp:2", "reflection_summary": "周三那次自习碰上停电，大家一起去操场散步还挺开心"},
+            ],
+        },
+        core_life_atlas={
+            "active_life_arcs_and_recent_clusters": [
+                "B站热门视频《秋日散步记录》（BV号：BV11mss6CE6J）；UP主：某UP；分区：生活；数据：播放 58.2万 / 点赞 2.9万 / 弹幕 961",
+            ]
+        },
+    )
+    assert cont.count("前十来天是我一个人在那儿等") == 1
+    assert "周三那次自习碰上停电" in cont
+    assert "《秋日散步记录》" in cont
+    assert "BV11mss6CE6J" not in cont
+    assert "播放 58.2万" not in cont
+
+    # 2. Proactive contact system prompt includes base_prompt & speech frame without self-priming clichés
+    class _DummyModel:
+        model = "fixture-role-model"
+        supports_required_tool_choice = True
+
+        async def complete(self, *args: object, **kwargs: object) -> str:
+            return "{}"
+
+        async def complete_json(self, *args: object, **kwargs: object) -> str:
+            return "{}"
+
+    frame = CompanionIdentityFrame(
+        companion_name="沈知栀",
+        counterpart_name="Geoff",
+        base_prompt="你是沈知栀，在上海上学的女生，发的就是普通QQ私聊。",
+        personality_frame="底色偏静、心思细腻",
+        speech_frame="说话轻巧平实、短句半句话居多。",
+    )
+    faculty = StructuredCharacterRoleFaculty(
+        model=_DummyModel(),
+        model_id="fixture-role-model",
+        character_disposition=configured_living_frame(frame),
+        reference_wire=True,
+    )
+    cap_json = json.dumps(
+        {
+            "contract": "character-interior-proactive-capability.1",
+            "expression_capabilities": QQ_NAPCAT_EXPRESSION_CAPABILITIES.prompt_value(),
+            "source_opportunity": {"source_kind": "spontaneous_contact"},
+            "target_ref": "user:primary",
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    cap = _InteriorCapabilityManifest(
+        capability_ref="capability:proactive:test",
+        capability_kind="proactive_contact",
+        payload_json=cap_json,
+        payload_hash="sha256:" + hashlib.sha256(cap_json.encode()).hexdigest(),
+        source_refs=("source:private_self",),
+    )
+    snap = SimpleNamespace(
+        snapshot_id="inner-life-snapshot:sha256:" + ("1" * 64),
+        world_id="world:test",
+        actor_ref="agent:companion",
+        logical_time=datetime(2026, 11, 19, 12, 49, tzinfo=UTC),
+        snapshot_compiler=SimpleNamespace(value="test-compiler.1"),
+        life_source_origin=None,
+        source_refs=("source:private_self",),
+        materials={
+            "stable_self": [{"source_ref": "source:private_self", "text": "上海在读女生"}],
+            "routine_background": {"daily_habits": []},
+            "world_planning": [{"title": "周四文学理论"}],
+            "perception": [{"headline": "B站热门视频《测试》（BV号：BV1test）；UP主：A；数据：播放 1万"}],
+        },
+        model_view=lambda *, include_lifecycle_states=False: {
+            "contract": "inner-life-snapshot.1",
+            "availability": "available",
+            "snapshot_id": "inner-life-snapshot:sha256:" + ("1" * 64),
+            "world_id": "world:test",
+            "actor_ref": "agent:companion",
+            "materials": {
+                "stable_self": [{"source_ref": "source:private_self", "text": "上海在读女生"}],
+                "routine_background": {"daily_habits": []},
+                "world_planning": [{"title": "周四文学理论"}],
+                "perception": [{"headline": "B站热门视频《测试》（BV号：BV1test）；UP主：A；数据：播放 1万"}],
+            },
+            "source_refs": ["source:private_self"],
+            "source_inventory": [{"source_ref": "source:private_self", "scope": "stable_self"}],
+        },
+    )
+    req = _InteriorRoleRequest.model_construct(
+        inner_turn_id="turn:proactive:voice",
+        phase="consider",
+        subject_ref="subj:proactive:voice",
+        trigger_ref="trig:proactive:voice",
+        purpose="proactive_contact",
+        context_note="voice test",
+        subject_source_refs=("source:private_self",),
+        capability_manifest=cap,
+        snapshot=snap,
+        source_reference_contract=None,
+        recall_completed=False,
+        recall_parent_author_lineage=None,
+        recall_parent_usage_json=None,
+        correction_ordinal=0,
+        correction_failure_code=None,
+        correction_failure_detail=None,
+        correction_rejected_expression=None,
+        correction_rejected_role_result=None,
+    )
+    msgs = faculty._base_messages(req, contract=faculty._resolve_contract(req))
+    sys_msg = msgs[0]["content"]
+    assert "你是沈知栀，在上海上学的女生" in sys_msg
+    assert "说话轻巧平实、短句半句话居多" in sys_msg
+    user_payload = json.loads(msgs[1]["content"])
+    assert "base_prompt" not in user_payload["configured_character_disposition"]
+    assert "speech" not in user_payload["configured_character_disposition"]
+    assert "台阶递够了" not in user_payload["purpose_instruction"]
+    assert "嘴硬找补" not in user_payload["purpose_instruction"]
+
+    # 3. Prefix cache order: stable_self and routine_background precede volatile world_planning / perception
+    ordered = cache_ordered_background_material(
+        {
+            "inner_life_snapshot": {
+                "materials": {
+                    "world_planning": [{"title": "x"}],
+                    "perception": [{"headline": "y"}],
+                    "routine_background": {"daily_habits": []},
+                    "stable_self": [{"text": "z"}],
+                }
+            }
+        }
+    )
+    mat_keys = list(ordered["inner_life_snapshot"]["materials"].keys())
+    assert mat_keys.index("stable_self") < mat_keys.index("world_planning")
+    assert mat_keys.index("routine_background") < mat_keys.index("perception")
+
 
 
 

@@ -13,6 +13,49 @@ from typing import Mapping
 from ..bus import BaseWorldPlugin, PluginDomainSpec
 
 
+def _clean_wc_and_cr_container(
+    container: dict[str, object],
+    *,
+    seen_env_texts: set[str],
+    strip_silence_fn: object,
+) -> dict[str, object]:
+    out = dict(container)
+    cr = out.get("character_response")
+    if isinstance(cr, dict):
+        resp_txt = str(cr.get("response_text") or "")
+        cleaned_resp = strip_silence_fn(resp_txt).strip()
+        if cleaned_resp:
+            if cleaned_resp != resp_txt:
+                out["character_response"] = {**cr, "response_text": cleaned_resp}
+        else:
+            out.pop("character_response", None)
+    wc = out.get("world_consequence")
+    if isinstance(wc, dict):
+        wc_copy = dict(wc)
+        for sub_key in ("environment", "authorized_attempt_result"):
+            sub = wc_copy.get(sub_key)
+            if isinstance(sub, dict):
+                sub_copy = {k: v for k, v in sub.items() if k != "proof_refs"}
+                if isinstance(sub_copy.get("text"), str) and " merely " in sub_copy["text"]:
+                    sub_copy["text"] = sub_copy["text"].replace(" merely ", "只是")
+                if sub_key == "environment" and isinstance(sub_copy.get("text"), str):
+                    env_txt = sub_copy["text"].strip()
+                    if len(env_txt) >= 60:
+                        if env_txt in seen_env_texts:
+                            sub_copy["text"] = "（同近期日程记录）"
+                        else:
+                            seen_env_texts.add(env_txt)
+                            if wc_copy.get("contract") == "world-consequence.3" or env_txt.startswith(
+                                ("华东师大校园学期日常安排", "嘉兴家里书店经营季安排")
+                            ):
+                                env_lines = [ln.strip() for ln in env_txt.splitlines() if ln.strip()]
+                                if len(env_lines) > 5:
+                                    sub_copy["text"] = "\n".join(env_lines[:2] + env_lines[4:7])
+                wc_copy[sub_key] = sub_copy
+        out["world_consequence"] = wc_copy
+    return out
+
+
 def _compact_world_consequence_item(
     item: object,
     *,
@@ -20,40 +63,23 @@ def _compact_world_consequence_item(
 ) -> object:
     if not isinstance(item, dict):
         return item
+    from ..affect_relationship.walking_in import _strip_silence_clauses_from_text
+
     out = dict(item)
+    if isinstance(out.get("readings"), list):
+        out["readings"] = [
+            _compact_world_consequence_item(r, seen_env_texts=seen_env_texts)
+            for r in out["readings"]
+        ]
     content = out.get("content")
-    wc = (
-        content.get("world_consequence")
-        if isinstance(content, dict) and isinstance(content.get("world_consequence"), dict)
-        else out.get("world_consequence")
-        if isinstance(out.get("world_consequence"), dict)
-        else None
-    )
-    if not isinstance(wc, dict):
-        return out
-    wc_copy = dict(wc)
-    for sub_key in ("environment", "authorized_attempt_result"):
-        sub = wc_copy.get(sub_key)
-        if isinstance(sub, dict):
-            sub_copy = {k: v for k, v in sub.items() if k != "proof_refs"}
-            if sub_key == "environment" and isinstance(sub_copy.get("text"), str):
-                env_txt = sub_copy["text"].strip()
-                if len(env_txt) >= 60:
-                    if env_txt in seen_env_texts:
-                        sub_copy["text"] = "（同近期日程记录）"
-                    else:
-                        seen_env_texts.add(env_txt)
-                        if wc_copy.get("contract") == "world-consequence.3" or env_txt.startswith(
-                            ("华东师大校园学期日常安排", "嘉兴家里书店经营季安排")
-                        ):
-                            env_lines = [ln.strip() for ln in env_txt.splitlines() if ln.strip()]
-                            if len(env_lines) > 5:
-                                sub_copy["text"] = "\n".join(env_lines[:2] + env_lines[4:7])
-            wc_copy[sub_key] = sub_copy
-    if isinstance(content, dict) and "world_consequence" in content:
-        out["content"] = {**content, "world_consequence": wc_copy}
-    else:
-        out["world_consequence"] = wc_copy
+    if isinstance(content, dict):
+        out["content"] = _clean_wc_and_cr_container(
+            content, seen_env_texts=seen_env_texts, strip_silence_fn=_strip_silence_clauses_from_text
+        )
+    if isinstance(out.get("world_consequence"), dict) or isinstance(out.get("character_response"), dict):
+        out = _clean_wc_and_cr_container(
+            out, seen_env_texts=seen_env_texts, strip_silence_fn=_strip_silence_clauses_from_text
+        )
     return out
 
 

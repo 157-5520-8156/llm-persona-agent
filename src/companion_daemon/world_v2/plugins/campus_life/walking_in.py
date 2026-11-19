@@ -1054,7 +1054,11 @@ def _walking_in_recent_self_stories(
         if not scene_raw:
             continue
         scene_clean = _to_first_person_self_reference(
-            scene_raw.rstrip("。；; ").replace("\n", " ").replace("。", "，").replace("；", "，")
+            scene_raw.replace(" merely ", "只是")
+            .rstrip("。；; ")
+            .replace("\n", " ")
+            .replace("。", "，")
+            .replace("；", "，")
         )
         if cause_raw:
             cause_clean = _to_first_person_self_reference(
@@ -1115,10 +1119,16 @@ def _walking_in_recent_self_stories(
         full_scene = _clip_narrative_clause(scene_clean, 110)
         reaction_clean = ""
         if reaction_raw:
-            reaction_clean = _to_first_person_self_reference(
-                reaction_raw.rstrip("。；; ").replace("\n", " ").replace("。", "，").replace("；", "，")
+            from ..affect_relationship.walking_in import _strip_superseded_silence_wait_clauses
+
+            reaction_filtered = _strip_superseded_silence_wait_clauses(
+                reaction_raw, occ_at, materials=materials, logical_time=logical_time
             )
-            reaction_clean = _clip_narrative_clause(reaction_clean, 68)
+            if reaction_filtered:
+                reaction_clean = _to_first_person_self_reference(
+                    reaction_filtered.rstrip("。；; ").replace("\n", " ").replace("。", "，").replace("；", "，")
+                )
+                reaction_clean = _clip_narrative_clause(reaction_clean, 68)
         exp_anchors = _extract_concrete_story_anchors(f"{cause_raw} {scene_raw}")
         has_shareable_photo = False
         if isinstance(materials, Mapping):

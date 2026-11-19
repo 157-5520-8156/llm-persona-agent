@@ -61,28 +61,73 @@ def _detelemetrize_inner_moment_bp(raw: str) -> str:
 
 
 def compact_affect_relationship_slices(mats: dict[str, object]) -> None:
-    """In-place slim4 compaction for `relationship` and `affect` material slices."""
+    """In-place slim4 compaction for `relationship`, `memory_understandings`, and `affect` slices."""
+    from .walking_in import (
+        _contains_silence_wait_phrase,
+        _counterpart_reply_timeline,
+        _silence_wait_superseded,
+        _strip_superseded_silence_wait_clauses,
+    )
+
+    def _clean_rel_item(ritem: object) -> object:
+        if not isinstance(ritem, dict):
+            return ritem
+        cleaned = {rk: rv for rk, rv in ritem.items() if rk != "variables"}
+        raw_sigs = cleaned.get("recent_authored_signals")
+        if isinstance(raw_sigs, list):
+            cleaned["recent_authored_signals"] = [
+                sig
+                for sig in raw_sigs
+                if isinstance(sig, dict)
+                and not _is_corrupted_sampling_text(str(sig.get("signal_code") or ""))
+                and not _is_corrupted_sampling_text(str(sig.get("rationale_code") or ""))
+                and not _contains_silence_wait_phrase(str(sig.get("signal_code") or ""))
+                and not _contains_silence_wait_phrase(str(sig.get("rationale_code") or ""))
+            ]
+        return cleaned
+
     rel_val = mats.get("relationship")
     if isinstance(rel_val, list):
-        mats["relationship"] = [
-            {rk: rv for rk, rv in ritem.items() if rk != "variables"}
-            if isinstance(ritem, dict)
-            else ritem
-            for ritem in rel_val
-        ]
+        mats["relationship"] = [_clean_rel_item(ritem) for ritem in rel_val]
     elif isinstance(rel_val, dict):
         if isinstance(rel_val.get("items"), list):
             mats["relationship"] = {
                 **rel_val,
-                "items": [
-                    {rk: rv for rk, rv in ritem.items() if rk != "variables"}
-                    if isinstance(ritem, dict)
-                    else ritem
-                    for ritem in rel_val["items"]
-                ],
+                "items": [_clean_rel_item(ritem) for ritem in rel_val["items"]],
             }
         else:
-            mats["relationship"] = {rk: rv for rk, rv in rel_val.items() if rk != "variables"}
+            mats["relationship"] = _clean_rel_item(rel_val)
+
+    now_mu_dt = _instant(mats.get("logical_time"))
+    mu_val = mats.get("memory_understandings")
+    raw_mu_items = (
+        mu_val.get("items")
+        if isinstance(mu_val, dict) and isinstance(mu_val.get("items"), list)
+        else mu_val
+        if isinstance(mu_val, list)
+        else None
+    )
+    if isinstance(raw_mu_items, list):
+        cleaned_mus: list[object] = []
+        for mu in raw_mu_items:
+            if not isinstance(mu, dict):
+                cleaned_mus.append(mu)
+                continue
+            raw_sum = str(mu.get("summary") or "").strip()
+            if not raw_sum:
+                cleaned_mus.append(mu)
+                continue
+            mu_ts = _instant(mu.get("selected_at") or mu.get("updated_at") or mu.get("first_seen"))
+            clean_sum = _strip_superseded_silence_wait_clauses(
+                raw_sum, mu_ts, materials=mats, logical_time=now_mu_dt
+            ).strip()
+            if not clean_sum:
+                continue
+            cleaned_mus.append({**mu, "summary": clean_sum} if clean_sum != raw_sum else mu)
+        if isinstance(mu_val, dict):
+            mats["memory_understandings"] = {**mu_val, "items": cleaned_mus}
+        else:
+            mats["memory_understandings"] = cleaned_mus
 
     imp_val = mats.get("private_impressions")
     raw_imp_items = (
@@ -93,8 +138,6 @@ def compact_affect_relationship_slices(mats: dict[str, object]) -> None:
         else None
     )
     if isinstance(raw_imp_items, list):
-        from .walking_in import _counterpart_reply_timeline, _silence_wait_superseded
-
         now_imp_dt = _instant(mats.get("logical_time"))
         latest_cp_dt, _cp_dts, _ = _counterpart_reply_timeline(mats)
         deduped_imps: list[object] = []
@@ -194,6 +237,16 @@ def compact_affect_relationship_slices(mats: dict[str, object]) -> None:
         ]
 
 
+def _strip_external_perception_telemetry(text: str) -> str:
+    cleaned = re.sub(r"[（(]BV号：[^）)]*[）)]", "", text)
+    cleaned = re.sub(
+        r"[；;]\s*(?:UP主|分区|数据|播放|点赞|弹幕|时间轴弹幕|简介)：[^｜；;。]*",
+        "",
+        cleaned,
+    )
+    return re.sub(r"\s{2,}", " ", cleaned).strip("；; ")
+
+
 def _build_inner_continuity_narrative(
     materials: Mapping[str, object],
     *,
@@ -279,8 +332,9 @@ def _build_inner_continuity_narrative(
         if rel_parts:
             segments.append(f"我和他眼下的相处感受：{'；'.join(rel_parts)}")
     logical_dt = _instant(materials.get("logical_time")) if isinstance(materials, Mapping) else None
+    already_surfaced_compact = re.sub(r"\s+", "", "".join(segments))
     imp_memories: list[str] = []
-    seen_imp_texts: set[str] = set()
+    seen_imp_heads: set[str] = set()
     for imp in _material_entries(materials, "private_impressions"):
         if not isinstance(imp, Mapping) or imp.get("privacy_class") == "withhold":
             continue
@@ -290,9 +344,15 @@ def _build_inner_continuity_narrative(
         imp_ts = _instant(imp.get("last_supported") or imp.get("first_seen"))
         if _silence_wait_superseded(refl, imp_ts, materials=materials, logical_time=logical_dt):
             continue
-        if refl in seen_imp_texts:
+        refl_compact = re.sub(r"\s+", "", refl)
+        refl_head = refl_compact[:24]
+        if refl_head and refl_head in already_surfaced_compact:
             continue
-        seen_imp_texts.add(refl)
+        near_dup_key = refl_compact[:8]
+        if near_dup_key and near_dup_key in seen_imp_heads:
+            continue
+        if near_dup_key:
+            seen_imp_heads.add(near_dup_key)
         imp_memories.append(refl[:85])
         if len(imp_memories) >= 2:
             break
@@ -329,6 +389,7 @@ def _build_inner_continuity_narrative(
         arc_clean = _strip_superseded_silence_wait_clauses(
             arc_clean, None, materials=materials, logical_time=logical_dt
         )
+        arc_clean = _strip_external_perception_telemetry(arc_clean)
         if arc_clean and not arc_clean.startswith("临近12点一场短促阵雨"):
             own_arc_bits.append(_clip_narrative_clause(arc_clean, 120))
     raw_lm = materials.get("lived_moment")

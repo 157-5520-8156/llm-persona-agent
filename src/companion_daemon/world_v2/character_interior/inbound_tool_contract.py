@@ -489,13 +489,28 @@ def expand_atomic_slim_payload(
             if not isinstance(choice, str) or choice not in {"none", "consider_available_candidate"}:
                 raise ValueError("本轮媒体能力可用，请在 expression_draft 明确选择 media_request；宿主不会替你选择。")
         else:
-            photo = payload.get("photo")
-            if type(photo) is not bool and not (isinstance(photo, str) and photo.strip()):
-                raise ValueError("本轮媒体能力可用，请明确填写 photo=true、photo=false 或你选择的来源 ref；宿主不会替你选择。")
+            if "photo" not in payload or payload.get("photo") is None:
+                payload = {**payload, "photo": False}
+            else:
+                photo = payload.get("photo")
+                if type(photo) is not bool and not (isinstance(photo, str) and photo.strip()):
+                    raise ValueError("本轮媒体能力可用，请明确填写 photo=true、photo=false 或你选择的来源 ref；宿主不会替你选择。")
     compiled = compile_slim_consider_payload(payload, allow_nontext=allow_nontext)
     if compiled is None:
         if set(payload) == {"appraisal_draft", "expression_draft"}:
             return {"result_kind": "decision", **payload}
+        if (
+            isinstance(payload, dict)
+            and "messages" not in payload
+            and payload.get("protocol") != "character-interior-events.1"
+            and not (
+                isinstance(payload.get("expression_draft"), dict)
+                and isinstance(payload.get("appraisal_draft"), dict)
+            )
+        ):
+            raise ValueError(
+                'payload_json 缺少必填数组键 "messages"（发送气泡请写数组，保持沉默请显式写 "messages": []，宿主不会替你补写）。'
+            )
         raise ValueError("atomic slim decision carrier must be one slim consider object")
     return {"result_kind": "decision", **compiled}
 def _atomic_slim_tool_description(*, recall_allowed: bool, include_stance: bool = False) -> str:
