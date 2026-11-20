@@ -114,6 +114,12 @@ class RecentDialogueItem(FrozenModel):
     )
     sidecar_ref: str | None = Field(default=None, min_length=1)
     sidecar_hash: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
+    reply_message_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=256,
+        exclude_if=lambda value: value is None,
+    )
     continuity_reasons: tuple[
         Literal[
             "current_turn",
@@ -233,6 +239,19 @@ class RecentDialogueCompiler:
                 or text is None
             ):
                 continue
+            meta = observation.coalescing_metadata if isinstance(observation.coalescing_metadata, dict) else {}
+            raw_reply_mid = meta.get("reaction_target_message_id")
+            if not (isinstance(raw_reply_mid, str) and raw_reply_mid.strip()):
+                src_ids = meta.get("source_event_ids")
+                if isinstance(src_ids, (list, tuple)) and src_ids and isinstance(src_ids[-1], str):
+                    raw_reply_mid = src_ids[-1].strip()
+                else:
+                    rc = observation.reply_context if isinstance(observation.reply_context, dict) else {}
+                    pmid = rc.get("platform_message_id")
+                    if isinstance(pmid, str) and pmid.strip() and not pmid.startswith("qq-coalesced:"):
+                        raw_reply_mid = pmid.strip()
+                    else:
+                        raw_reply_mid = None
             inbound.append(
                 RecentDialogueItem(
                     dialogue_id=f"dialogue:observation:{observation.observation_id}",
@@ -247,6 +266,7 @@ class RecentDialogueCompiler:
                         world_revision=event_ref.world_revision
                     ),
                     source_claims=(self._claim(event_ref),),
+                    reply_message_id=raw_reply_mid if isinstance(raw_reply_mid, str) and raw_reply_mid else None,
                 )
             )
         inbound = inbound[-user_limit:]

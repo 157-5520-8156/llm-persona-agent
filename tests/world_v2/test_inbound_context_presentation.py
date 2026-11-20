@@ -736,8 +736,8 @@ def test_step1_chinese_wire_projection_and_compact_identity_strip_json_bloat():
     mats = compacted["inner_life_snapshot"]["materials"]
     assert "stable_self" not in mats
     assert "夜间休息" in mats["routine_background"]
-    assert any("[S10 11-20 09:00]" in s and "未在聊天提过" in s for s in mats["recent_self_experiences"])
-    assert any("[S11·对方·3个月前]" in s and "成都理工" in s for s in mats["relevant_facts"])
+    assert any("[11-20 09:00]" in s and "未在聊天提过" in s for s in mats["recent_self_experiences"])
+    assert any("[对方·3个月前]" in s and "成都理工" in s for s in mats["relevant_facts"])
     assert mats["moments_i_can_share"] == {"available_count": 0}
     assert "per_turn_attention" not in mats["recent_dialogue"]
     ref_view, bindings = prepare_reference_view(compacted)

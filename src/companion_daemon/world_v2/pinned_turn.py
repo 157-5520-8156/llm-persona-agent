@@ -1242,6 +1242,24 @@ class PinnedTurnCompiler:
             if isinstance(raw_bubbles, (list, tuple)) and len(raw_bubbles) >= 2
             else ()
         )
+        raw_bubble_ids = observation.coalescing_metadata.get("inbound_bubble_ids")
+        if not isinstance(raw_bubble_ids, (list, tuple)) or len(raw_bubble_ids) != len(inbound_bubbles):
+            raw_src_ids = observation.coalescing_metadata.get("source_event_ids")
+            if isinstance(raw_src_ids, (list, tuple)) and len(raw_src_ids) == len(inbound_bubbles):
+                raw_bubble_ids = raw_src_ids
+            else:
+                raw_bubble_ids = ()
+        inbound_bubble_ids = (
+            tuple(
+                str(item).strip()
+                for item in raw_bubble_ids[:16]
+                if isinstance(item, str) and item.strip()
+            )
+            if len(inbound_bubbles) >= 2
+            else ()
+        )
+        if len(inbound_bubble_ids) != len(inbound_bubbles):
+            inbound_bubble_ids = ()
         if (
             observation.text is None
             and not observation.attachment_refs
@@ -1298,6 +1316,7 @@ class PinnedTurnCompiler:
             reply_refs=reply_refs,
             quoted_reply_texts=quoted_reply_texts,
             inbound_bubbles=inbound_bubbles if len(inbound_bubbles) >= 2 else (),
+            inbound_bubble_ids=inbound_bubble_ids if len(inbound_bubble_ids) >= 2 else (),
             inbound_surfaces=inbound_surfaces,
             observed_at=(
                 observation.received_at

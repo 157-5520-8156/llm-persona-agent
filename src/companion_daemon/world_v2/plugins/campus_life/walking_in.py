@@ -542,14 +542,47 @@ def _walking_in_life_weight(
                     ),
                     coordinate_summary=summary,
                 )
+                settled_at_dt = _instant(item.get("settled_at"))
+                raw_tags = item.get("context_tags")
+                tags_lower = [
+                    str(t).lower()
+                    for t in (raw_tags if isinstance(raw_tags, (list, tuple)) else ())
+                    if isinstance(t, str)
+                ]
+                is_closed_outcome = any(
+                    t.endswith(("_closed", "_confirmed", "_completed", "_settled", "_resolved"))
+                    for t in tags_lower
+                ) or any(m in summary for m in ("已关闭", "不再处于待确认"))
+                if (
+                    is_closed_outcome
+                    and settled_at_dt is not None
+                    and logical_time is not None
+                    and (logical_time - settled_at_dt).total_seconds() > 14 * 86400
+                ):
+                    # Turn the page: closed biographical outcomes >14d old remain in biographical_context/recall, not active hanging stress
+                    continue
                 is_already_shared = False
                 if disclosed_coord is not None or item.get("shared_in_chat") is True:
+                    # Turn the page: drop week-old already-discussed settled outcomes from active hanging pressure
+                    if (
+                        settled_at_dt is not None
+                        and logical_time is not None
+                        and (logical_time - settled_at_dt).total_seconds() > 7 * 86400
+                    ):
+                        continue
                     cleaned += "（此前已在聊天提过）"
                     is_already_shared = True
                 elif item.get("shared_in_chat") is False:
+                    if settled_at_dt is not None and logical_time is not None:
+                        zone = ZoneInfo("Asia/Shanghai")
+                        s_local = settled_at_dt.astimezone(zone)
+                        age_sec = (logical_time - settled_at_dt).total_seconds()
+                        if 0 <= age_sec <= 48 * 3600:
+                            cleaned = f"[刚落定·{s_local.strftime('%m-%d')}]{cleaned}"
+                        elif s_local.date() != logical_time.astimezone(zone).date():
+                            cleaned = f"[{s_local.strftime('%m-%d')}]{cleaned}"
                     cleaned += "（私下处境，未在聊天提过）"
                 elif item.get("privacy_class") == "private":
-                    settled_at_dt = _instant(item.get("settled_at"))
                     if settled_at_dt is not None and logical_time is not None:
                         zone = ZoneInfo("Asia/Shanghai")
                         s_local = settled_at_dt.astimezone(zone)
@@ -560,6 +593,14 @@ def _walking_in_life_weight(
                 elif item.get("shared_in_chat") is None and _is_unshared_in_companion_dialogue(
                     summary, companion_texts
                 ):
+                    if settled_at_dt is not None and logical_time is not None:
+                        zone = ZoneInfo("Asia/Shanghai")
+                        s_local = settled_at_dt.astimezone(zone)
+                        age_sec = (logical_time - settled_at_dt).total_seconds()
+                        if 0 <= age_sec <= 48 * 3600:
+                            cleaned = f"[刚落定·{s_local.strftime('%m-%d')}]{cleaned}"
+                        elif s_local.date() != logical_time.astimezone(zone).date():
+                            cleaned = f"[{s_local.strftime('%m-%d')}]{cleaned}"
                     cleaned += "（私下处境，未在聊天提过）"
                 else:
                     is_already_shared = bool(companion_texts)
@@ -655,7 +696,12 @@ def _walking_in_life_weight(
                 if starts_local.date() != today and ends_local.date() != today:
                     continue
                 if starts_at <= logical_time <= ends_at:
-                    tag = "正在进行，此刻在教室听课，手机只能偶尔在桌肚里偷瞄一眼，不方便连发长句或发语音；想细聊可先简短回一句/丢个表情，或用 later / come_back 等下课再说"
+                    rem_min = max(1, int(round((ends_at - logical_time).total_seconds() / 60.0)))
+                    ends_hhmm = ends_local.strftime("%H:%M")
+                    tag = (
+                        f"正在进行，此刻在教室听课（距{ends_hhmm}下课还剩约{rem_min}分钟），"
+                        "手机只能偶尔在桌肚里瞄一眼，不方便连发长句或发语音；想细聊可先简短回一句/丢表情，或用 later / come_back 等下课再接"
+                    )
                 elif 0 < (starts_at - logical_time).total_seconds() <= 2700:
                     tag = "快开始了"
                 elif starts_at > logical_time:
@@ -890,7 +936,7 @@ def _find_chat_to_life_origin(
             .replace("。", "，")
             .replace("；", "，")[:28]
         )
-        return f"[由头：此前跟他聊到「{clean_orig}」后去做的]"
+        return f"[由头：此前跟他聊到“{clean_orig}”后去做的]"
     if not isinstance(materials, Mapping):
         return ""
     exp_plan_id = str(exp.get("plan_id") or "").strip()
@@ -919,7 +965,7 @@ def _find_chat_to_life_origin(
                         .replace("；", "，")[:24]
                     )
                     return (
-                        f"[由头：此前边聊边动念「{short_intent}」去做的]"
+                        f"[由头：此前边聊边动念“{short_intent}”去做的]"
                         if short_intent
                         else "[由头：此前跟他聊着天动念去做的]"
                     )
@@ -953,7 +999,7 @@ def _find_chat_to_life_origin(
             if len(d_txt) > 22:
                 snippet += "…"
             spk = "他" if d_entry.get("speaker") == "counterpart" else "我"
-            return f"[由头：此前聊天{spk}提过「{snippet}」]"
+            return f"[由头：此前聊天{spk}提过“{snippet}”]"
     return ""
 def _are_experiences_causally_linked(
     earlier: Mapping[str, object],

@@ -2749,7 +2749,7 @@ class StructuredCharacterRoleFaculty:
                 "对 external_perception_attention：从 candidates 里挑出真正吸引你点开看或留意的条目（也可以全都不选 []）。"
                 "materials.relevant_facts 中 subject_ref 为 user:* 的条目属于对方的个人事实，不是你自己的身份或经历。"
                 "候选材料里有什么就看什么，不编造材料之外的细节；"
-                "subjective_summary 用平实自然的第一人称日常口语随手记一句刷到这条内容时的真实反应或感兴趣的具体点；"
+                "subjective_summary 用平实自然的第一人称日常口语随手记一句刷到这条内容时的真实反应（觉得好笑、有意思、无语，或觉得视频文案/腔调太装、太生硬、太离谱都可以如实吐槽，不必强行正面评价）；"
                 "epistemic_notes 仅在信息来源本身有明显存疑时简短备注，平时无特别疑问直接写空字符串 \"\"。"
             )
         if request.purpose == "media_selection":
@@ -2782,7 +2782,7 @@ class StructuredCharacterRoleFaculty:
                 "对 proactive_contact：这次唤醒的触发原因见 wakeup_reason 与环境状态。"
                 "接下来发生的事是你自己正在经历的日常生活与人际往来的一部分；"
                 "唤醒只代表你正过着自己的日子时脑海里闪过一个念头、上一波话才说了一半准备接着敲、或等他回话到了点，全按你此刻心境自由应付，无须客套。"
-                "思考与权衡时，以第一人称「我」从当下处境（inner_continuity_narrative、core_life_atlas）和 recent_dialogue 出发："
+                "思考与权衡时，以第一人称“我”从当下处境（inner_continuity_narrative、core_life_atlas）和 recent_dialogue 出发："
                 "外层 summary、brief_rationale、impulse_summary、payload.stance 都用简短平实的第一人称大白话各写一两句即可（只写此刻最直接的念头和心里留着的分寸，不写长篇心理剖析、提纲或宣言金句），再顺着这份心气决定行动；"
                 "注意你的外层 summary、payload.stance、timing_choice（'now'|'later'|'silent'）与 beats 必须表里一致——如果此刻心里觉得没必要再发、不想打扰或只想忙自己的事，就直接选 timing_choice='silent'（beats=[]）；如果真心想开口，就顺着眼下的具体念头说点新的，不要机械重复 recent_dialogue 里刚说过的话或已经提过的内容；"
                 "注意：lived_moment、inner_continuity_narrative 与 memory_understandings 里的近况是你脑海里的背景处境，不等同于要向对方逐条播报的台词；主动发消息时只顺着眼下真正想跟他说的一点具体小事、半句话或念头自然开口，平时随手发消息以短气泡、半句话居多，认真倾诉或讲故事时再自然展开；"

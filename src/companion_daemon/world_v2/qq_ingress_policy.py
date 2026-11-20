@@ -262,6 +262,11 @@ def _build_batch(
         metadata.pop("sticker_provider_labels", None)
     if len(texts) > 1:
         metadata["inbound_bubbles"] = list(texts[:16])
+        text_source_ids = [
+            item.fragment.source_event_id for item in ordered if item.fragment.text
+        ]
+        if len(text_source_ids) == len(texts):
+            metadata["inbound_bubble_ids"] = text_source_ids[:16]
     return QQIngressBatch(
         batch_id=batch_id,
         recipient_id=recipient_id,

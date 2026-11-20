@@ -495,18 +495,49 @@ def _annotate_unshared_materials_and_trigger(
         }
     )
     _edge_particle_chars = _CJK_PARTICLES | _STORY_STOP_CHARS | frozenset("的了着过在是和与或把被让从到")
+    _internal_particle_chars = frozenset("的了着过在是和与或把被让从到给向跟同我他她它个根条句下里上")
     _counterpart_probe_markers = (
         "你", "你们", "以前", "当年", "那回", "那次", "那家", "听说", "是不是", "记得",
         "兼职", "打工", "做过", "去过", "待过", "写过", "编过", "校刊", "社团",
         "高中", "初中", "小时候", "大一", "大二", "暑假", "寒假",
     )
-    has_probe_marker = any(m in trigger_text for m in _counterpart_probe_markers)
+    # Strip third-party quoted text (e.g. quoting a Bilibili video or book) before epistemic probing
+    unquoted_trigger = re.sub(
+        r"“[^”]{1,120}”|\"[^\"]{1,120}\"|「[^」]{1,120}」|『[^』]{1,120}』",
+        " ",
+        trigger_text,
+    )
+    # Split into sentence/bubble clauses so "你要不要一起去" in bubble 4 never makes bubble 1's topic look like a probe of her past
+    _clause_chunks = [
+        c.strip()
+        for c in re.split(r"[\n/。！？?!]+", unquoted_trigger)
+        if c.strip()
+    ] or ([unquoted_trigger.strip()] if unquoted_trigger.strip() else [])
+    _self_story_lead_re = re.compile(r"^(?:刚才|刚刚|我刚|我在|我今|我买|我吃|我刷|我咬|救命我|诶我刚)")
+
+    def _clause_for_term(term: str) -> str:
+        for ch in _clause_chunks:
+            if term in ch:
+                return ch
+        return unquoted_trigger
+
+    def _term_clause_has_probe(term: str) -> bool:
+        cl = _clause_for_term(term)
+        return any(m in cl for m in _counterpart_probe_markers)
+
+    def _term_clause_is_pure_self_story(term: str) -> bool:
+        cl = _clause_for_term(term)
+        return bool(_self_story_lead_re.search(cl)) and not any(
+            m in cl for m in ("你", "你们", "听说", "是不是", "记得", "以前", "当年", "那回", "那次")
+        )
+
+    has_probe_marker = any(m in unquoted_trigger for m in _counterpart_probe_markers)
     matched_terms: list[str] = []
     if unshared_corpus:
         ge4_hits: list[str] = []
         tri_cands: list[str] = []
         bg_cands: list[str] = []
-        for run in re.findall(r"[\u4e00-\u9fff]{2,}", trigger_text):
+        for run in re.findall(r"[\u4e00-\u9fff]{2,}", unquoted_trigger):
             i = 0
             while i < len(run) - 1:
                 if i + 4 <= len(run):
@@ -514,6 +545,7 @@ def _annotate_unshared_materials_and_trigger(
                     if (
                         fg[0] not in _edge_particle_chars
                         and fg[-1] not in _edge_particle_chars
+                        and not any(ch in _internal_particle_chars for ch in fg[1:-1])
                         and fg in unshared_corpus
                         and fg not in companion_corpus
                         and fg not in _generic_unshared_terms
@@ -521,6 +553,7 @@ def _annotate_unshared_materials_and_trigger(
                         and fg[-2:] not in _GENERIC_CHAT_BIGRAMS
                         and fg[:2] not in _generic_unshared_terms
                         and fg[-2:] not in _generic_unshared_terms
+                        and not _term_clause_is_pure_self_story(fg)
                         and sum(
                             1
                             for ch in fg
@@ -538,6 +571,7 @@ def _annotate_unshared_materials_and_trigger(
                     if (
                         tg[0] not in _edge_particle_chars
                         and tg[-1] not in _edge_particle_chars
+                        and tg[1] not in _internal_particle_chars
                         and tg in unshared_corpus
                         and tg not in companion_corpus
                         and tg not in _generic_unshared_terms
@@ -576,7 +610,7 @@ def _annotate_unshared_materials_and_trigger(
         if (tri_cands or bg_cands) and not matched_terms:
             trig_spec_chars = {
                 ch
-                for ch in trigger_text
+                for ch in unquoted_trigger
                 if "\u4e00" <= ch <= "\u9fff"
                 and ch not in _CJK_PARTICLES
                 and ch not in _STORY_STOP_CHARS
@@ -587,13 +621,18 @@ def _annotate_unshared_materials_and_trigger(
                 if not u_clean:
                     continue
                 u_hits = [
-                    t for t in (*tri_cands, *bg_cands) if t in u_clean and t not in companion_corpus
+                    t
+                    for t in (*tri_cands, *bg_cands)
+                    if t in u_clean
+                    and t not in companion_corpus
+                    and _term_clause_has_probe(t)
+                    and not _term_clause_is_pure_self_story(t)
                 ]
                 if not u_hits:
                     continue
                 u_hit_chars = {ch for t in u_hits for ch in t}
                 u_extra = (trig_spec_chars - u_hit_chars) & set(u_clean)
-                if len(u_hits) >= 2 or (len(u_extra) >= 2 and has_probe_marker):
+                if len(u_hits) >= 2 or len(u_extra) >= 2:
                     for t in u_hits:
                         if t not in matched_terms:
                             matched_terms.append(t)
@@ -615,7 +654,7 @@ def _annotate_unshared_materials_and_trigger(
                 "兼职", "值班", "稿费", "预算",
             }
         )
-        trigger_runs = re.findall(r"[\u4e00-\u9fff]{2,}", trigger_text)
+        trigger_runs = re.findall(r"[\u4e00-\u9fff]{2,}", unquoted_trigger)
         trigger_cand_terms: list[str] = []
         for run in trigger_runs:
             for n in (4, 3, 2):
@@ -631,6 +670,7 @@ def _annotate_unshared_materials_and_trigger(
                     if n >= 3 and (
                         term[0] in _edge_particle_chars
                         or term[-1] in _edge_particle_chars
+                        or any(ch in _internal_particle_chars for ch in term[1:-1])
                         or term[:2] in _GENERIC_CHAT_BIGRAMS
                         or term[-2:] in _GENERIC_CHAT_BIGRAMS
                         or term[:2] in _generic_prehistory_terms
@@ -645,12 +685,14 @@ def _annotate_unshared_materials_and_trigger(
                         and ch not in _STORY_STOP_CHARS
                     ) < 2:
                         continue
+                    if not _term_clause_has_probe(term) or _term_clause_is_pure_self_story(term):
+                        continue
                     if term not in trigger_cand_terms:
                         trigger_cand_terms.append(term)
         if trigger_cand_terms:
             trigger_specific_chars = {
                 ch
-                for ch in trigger_text
+                for ch in unquoted_trigger
                 if "\u4e00" <= ch <= "\u9fff"
                 and ch not in _CJK_PARTICLES
                 and ch not in _STORY_STOP_CHARS
@@ -669,7 +711,7 @@ def _annotate_unshared_materials_and_trigger(
                 max_hit_len = max(len(t) for t in hits)
                 if (
                     len(hits) >= 2
-                    or (has_probe_marker and (len(extra_specific) >= 2 or (max_hit_len >= 3 and extra_specific)))
+                    or (len(extra_specific) >= 2 or (max_hit_len >= 3 and extra_specific))
                 ):
                     score = sum(len(t) for t in hits) * 2 + len(extra_specific) * 3
                     scored_traces.append((score, hits))
@@ -683,7 +725,7 @@ def _annotate_unshared_materials_and_trigger(
                     for h in hits:
                         if h not in combined_hits:
                             combined_hits.append(h)
-                combined_hits.sort(key=lambda t: (trigger_text.find(t), -len(t)))
+                combined_hits.sort(key=lambda t: (unquoted_trigger.find(t), -len(t)))
                 for h in combined_hits:
                     if any(h != existing and h in existing for existing in matched_terms):
                         continue
@@ -699,7 +741,7 @@ def _annotate_unshared_materials_and_trigger(
     top_terms = matched_terms[:4]
     terms_str = "、".join(top_terms)
     notice = (
-        f"信息差提醒：对方这句提及的「{terms_str}」指向你从未在聊天中向他透露过的私下或过往经历（shared_in_chat=false），"
+        f"信息差提醒：对方这句提及的“{terms_str}”指向你从未在聊天中向他透露过的私下或过往经历（shared_in_chat=false），"
         "按你们此前的对话记录他原本并不知情，其获知渠道未知"
     )
     cur_msg["epistemic_prior_knowledge_mismatch"] = notice
@@ -713,7 +755,7 @@ def _annotate_unshared_materials_and_trigger(
         hit_subset = [t for t in top_terms if t in raw_val] or top_terms[:2]
         hit_label = "、".join(hit_subset)
         return (
-            f"曾亲历过涉及「{hit_label}」的这件事"
+            f"曾亲历过涉及“{hit_label}”的这件事"
             "（此段未分享经历的具体过程与细节暂收在心底，当前仅确认你亲历过此事但从未向他提及）"
         )
 
@@ -1739,7 +1781,7 @@ def _build_core_life_atlas(
             paired_reply = reply_after_by_ref.get(canonical, "")
             inter_preview = preview[:95]
             if paired_reply and paired_reply[:16] not in inter_preview:
-                inter_preview = f"{inter_preview} ➔ 我当时回：「{paired_reply[:36]}」"
+                inter_preview = f"{inter_preview} ➔ 我当时回：“{paired_reply[:36]}”"
             shared_interaction_records.append(
                 {
                     "alias": alias,
@@ -1782,7 +1824,7 @@ def _build_core_life_atlas(
                     or reply_after_by_text.get(re.sub(r"\s+", "", claim_body)[:24], "")
                 )
                 if my_reply and my_reply[:16] not in claim_body:
-                    claim_line = f"[{alias}]{when_tag} {claim_body[:120]} ➔ 我当时回：「{my_reply[:40]}」"
+                    claim_line = f"[{alias}]{when_tag} {claim_body[:120]} ➔ 我当时回：“{my_reply[:40]}”"
                 else:
                     claim_line = f"[{alias}]{when_tag} {claim_body[:165]}"
                 is_active_turn_recall = (
@@ -1809,7 +1851,7 @@ def _build_core_life_atlas(
                         claim_body, spoken_date, now_local_date
                     )
                     if my_reply and my_reply[:16] not in narrowed_body:
-                        claim_line = f"[{alias}]{when_tag} {narrowed_body[:120]} ➔ 我当时回：「{my_reply[:40]}」"
+                        claim_line = f"[{alias}]{when_tag} {narrowed_body[:120]} ➔ 我当时回：“{my_reply[:40]}”"
                     else:
                         claim_line = f"[{alias}]{when_tag} {narrowed_body[:165]}"
                 if due_tag:
@@ -1919,7 +1961,7 @@ def _build_core_life_atlas(
             )
             d_days = (now_local_date - spoken_d).days if (now_local_date is not None and spoken_d is not None) else 0
             c_line = (
-                f"{due_tag}[近期对话] 他：{shown_c[:95]} ➔ 我当时回：「{my_rep[:36]}」"
+                f"{due_tag}[近期对话] 他：{shown_c[:95]} ➔ 我当时回：“{my_rep[:36]}”"
                 if my_rep and my_rep[:16] not in shown_c
                 else f"{due_tag}[近期对话] 他：{shown_c[:130]}"
             )
@@ -2343,7 +2385,7 @@ def _build_core_life_atlas(
                     if ph.get("he_spoke_after") is False
                     else ""
                 )
-                shared_photo_note = f"曾发过照片「{ph_sum[:32]}」{spoke_tag}"
+                shared_photo_note = f"曾发过照片“{ph_sum[:32]}”{spoke_tag}"
     if shared_interaction_records and (ordered_rel_understandings or rel_sig_str):
         first_inter = shared_interaction_records[0]
         inter_seg = f"[{first_inter['alias']}] {str(first_inter['preview'])[:72]}"

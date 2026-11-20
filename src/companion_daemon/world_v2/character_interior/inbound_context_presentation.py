@@ -263,14 +263,13 @@ def cache_ordered_inbound_material(material: dict[str, object]) -> dict[str, obj
                         "world_planning",
                         "unresolved",
                         "relationship",
-                        "private_impressions",
                         "memory_understandings",
-                        "photos_i_shared",
                         "perception",
                         "capability_evidence",
                         "recent_self_experiences",
                         "moments_i_can_share",
                         "relevant_facts",
+                        "private_impressions",
                     ),
                 )
                 bio = ordered_mats.get("biographical_context")
@@ -285,6 +284,7 @@ def cache_ordered_inbound_material(material: dict[str, object]) -> dict[str, obj
                 snapshot["materials"] = _tail(
                     ordered_mats,
                     (
+                        "photos_i_shared",
                         "appraisals",
                         "affect",
                         "pending_world_occurrences",
@@ -395,8 +395,10 @@ def dialogue_tail_inbound_material(material: dict[str, object]) -> dict[str, obj
             (
                 "current_inner_moment",
                 "epistemic_prior_knowledge_mismatch",
+                "counterpart_rhythm_contrast",
                 "qq_expressive_palette",
                 "live_chat_window",
+                "inbound_bubble_ids",
                 "inbound_bubbles",
                 "text",
             ),
@@ -682,23 +684,21 @@ def _project_slim4_materials_to_chinese(
         if habit_parts:
             mats["routine_background"] = "平时作息背景（非今日记录）：" + "；".join(habit_parts)
 
-    # 3. protagonist_npc_relationships: compact to concise Chinese lines
+    # 3. protagonist_npc_relationships: compact to cache-stable Chinese lines (no volatile Sxx in prefix)
     npc_val = mats.get("protagonist_npc_relationships")
     if isinstance(npc_val, list) and npc_val and all(isinstance(x, Mapping) for x in npc_val):
         npc_lines: list[str] = []
         for x in npc_val:
-            tag = _resolve_ref_tag(x.get("source_ref"), ref_to_alias)
             subj = str(x.get("subject_ref") or "").strip()
             stage = str(x.get("stage") or "").strip()
             note = str(x.get("summary") or x.get("note") or "").strip()
-            prefix = f"[{tag}] " if tag else ""
             body = f"{subj}({stage})" + (f"：{note}" if note else "")
             if subj or note:
-                npc_lines.append(prefix + body)
+                npc_lines.append(body)
         if npc_lines:
             mats["protagonist_npc_relationships"] = npc_lines
 
-    # 4. recent_self_experiences: flatten nested world_consequence JSON -> clean Chinese lines
+    # 4. recent_self_experiences: flatten nested world_consequence JSON -> cache-stable Chinese lines
     rse_val = mats.get("recent_self_experiences")
     rse_items = (
         rse_val.get("items")
@@ -716,16 +716,14 @@ def _project_slim4_materials_to_chinese(
             body = _extract_experience_prose(it)
             if not body or body == "（同近期日程记录）":
                 continue
-            tag = _resolve_ref_tag(it.get("source_ref") or it.get("result_id"), ref_to_alias)
             stamp = _short_iso_stamp(it.get("settled_at") or it.get("occurred_at"))
-            hdr_bits = [b for b in (tag, stamp) if b]
-            hdr = f"[{' '.join(hdr_bits)}] " if hdr_bits else ""
+            hdr = f"[{stamp}] " if stamp else ""
             unshared = "（未在聊天提过）" if it.get("shared_in_chat") is False else ""
             exp_lines.append(f"{hdr}{body}{unshared}")
         if exp_lines:
             mats["recent_self_experiences"] = exp_lines
 
-    # 5. week_diary: when list of {date, line_sources, lines, readings} (live epoch2 shape), flatten to Chinese lines
+    # 5. week_diary: flatten to cache-stable Chinese lines
     wd_val = mats.get("week_diary")
     if isinstance(wd_val, list) and wd_val and any(
         isinstance(d, Mapping) and ("readings" in d or "date" in d) for d in wd_val
@@ -744,9 +742,7 @@ def _project_slim4_materials_to_chinese(
                 body = _extract_experience_prose(r)
                 if not body or body == "（同近期日程记录）":
                     continue
-                tag = _resolve_ref_tag(r.get("source_ref"), ref_to_alias)
-                hdr_bits = [b for b in (tag, date_s) if b]
-                hdr = f"[{' '.join(hdr_bits)}] " if hdr_bits else ""
+                hdr = f"[{date_s}] " if date_s else ""
                 unshared = "（未在聊天提过）" if r.get("shared_in_chat") is False else ""
                 diary_lines.append(f"{hdr}{body}{unshared}")
         if diary_lines:
@@ -754,7 +750,7 @@ def _project_slim4_materials_to_chinese(
         else:
             mats.pop("week_diary", None)
 
-    # 6. relevant_facts: flatten verbose fact dicts -> clean Chinese lines
+    # 6. relevant_facts: flatten verbose fact dicts -> cache-stable Chinese lines (fixed stamp avoids hourly KV bust)
     rf_val = mats.get("relevant_facts")
     if isinstance(rf_val, list) and rf_val and all(isinstance(f, Mapping) for f in rf_val):
         fact_lines: list[str] = []
@@ -762,16 +758,17 @@ def _project_slim4_materials_to_chinese(
             txt = str(f.get("source_excerpt") or f.get("value") or f.get("summary") or "").strip()
             if not txt:
                 continue
-            tag = _resolve_ref_tag(f.get("source_ref") or f.get("fact_id"), ref_to_alias)
             subj = str(f.get("subject_ref") or "")
             who = "对方" if subj.startswith("user:") else ("我" if subj == "agent:companion" else subj)
-            age = str(f.get("occurred_age") or "").strip()
-            meta = "·".join(b for b in (tag, who, age) if b)
+            stamp = _short_iso_stamp(f.get("occurred_at") or f.get("updated_at") or f.get("created_at"))
+            if not stamp:
+                stamp = str(f.get("occurred_age") or "").strip()
+            meta = "·".join(b for b in (who, stamp) if b)
             fact_lines.append(f"[{meta}] {txt}" if meta else txt)
         if fact_lines:
             mats["relevant_facts"] = fact_lines
 
-    # 7. private_impressions: flatten verbose impression dicts -> clean Chinese lines
+    # 7. private_impressions: flatten verbose impression dicts -> cache-stable Chinese lines (fixed stamp avoids hourly KV bust)
     pi_val = mats.get("private_impressions")
     pi_items = (
         pi_val.get("items")
@@ -786,24 +783,20 @@ def _project_slim4_materials_to_chinese(
             body = str(p.get("reflection_summary") or p.get("summary") or "").strip()
             if not body:
                 continue
-            tag = _resolve_ref_tag(p.get("source_ref"), ref_to_alias)
-            age = str(p.get("recorded_age") or "").strip()
-            meta = " ".join(b for b in (tag, age) if b)
-            imp_lines.append(f"[{meta}] {body}" if meta else body)
+            stamp = _short_iso_stamp(p.get("recorded_at") or p.get("created_at"))
+            imp_lines.append(f"[{stamp}] {body}" if stamp else body)
         if imp_lines:
             mats["private_impressions"] = imp_lines
 
-    # 8. appraisals: flatten literal-row-table / telemetry numbers -> crisp Chinese lines
+    # 8. appraisals: flatten literal-row-table / telemetry numbers -> cache-stable Chinese lines
     ap_val = mats.get("appraisals")
     if isinstance(ap_val, Mapping) and isinstance(ap_val.get("stable_rows"), list):
         cols = ap_val.get("columns") if isinstance(ap_val.get("columns"), list) else []
-        ref_i = cols.index("ref") if "ref" in cols else -1
         read_i = cols.index("readings") if "readings" in cols else -1
         ap_lines: list[str] = []
         for row in ap_val["stable_rows"]:
             if not isinstance(row, list):
                 continue
-            tag = _resolve_ref_tag(row[ref_i], ref_to_alias) if 0 <= ref_i < len(row) else ""
             meanings: list[str] = []
             if 0 <= read_i < len(row) and isinstance(row[read_i], list):
                 for rd in row[read_i]:
@@ -812,8 +805,7 @@ def _project_slim4_materials_to_chinese(
                     elif isinstance(rd, Mapping) and isinstance(rd.get("meaning"), str):
                         meanings.append(rd["meaning"].strip())
             if meanings:
-                prefix = f"[{tag}] " if tag else ""
-                ap_lines.append(prefix + "；".join(meanings))
+                ap_lines.append("；".join(meanings))
         if ap_lines:
             mats["appraisals"] = ap_lines
 
@@ -849,19 +841,18 @@ def _project_slim4_materials_to_chinese(
         if bio_lines:
             mats["biographical_context"] = bio_lines
 
-    # 10. photos_i_shared: deduplicate about/line + strip 10 metadata keys -> single Chinese line
+    # 10. photos_i_shared: deduplicate about/line -> cache-stable Chinese line (no volatile Sxx)
     pis_val = mats.get("photos_i_shared")
     if isinstance(pis_val, list) and pis_val and all(isinstance(p, Mapping) for p in pis_val):
         photo_lines: list[str] = []
         for p in pis_val:
-            tag = _resolve_ref_tag(p.get("source_ref") or p.get("delivery_id"), ref_to_alias)
             body = str(p.get("line") or p.get("about") or "").strip()
             if body:
-                photo_lines.append(f"[{tag}] {body}" if tag else body)
+                photo_lines.append(body)
         if photo_lines:
             mats["photos_i_shared"] = photo_lines
 
-    # 11. perception: keep minimal dict {ref, text} (passes dict checks while dropping verbose metadata)
+    # 11. perception: keep minimal cache-stable dict {text} (no volatile Sxx alias in prefix)
     perc_val = mats.get("perception")
     if isinstance(perc_val, list):
         compact_perc: list[object] = []
@@ -869,13 +860,10 @@ def _project_slim4_materials_to_chinese(
             if not isinstance(p, Mapping):
                 compact_perc.append(p)
                 continue
-            tag = _resolve_ref_tag(p.get("source_ref") or p.get("influence_id"), ref_to_alias)
             summary = str(p.get("licensed_summary") or p.get("summary") or p.get("headline") or "").strip()
             if not summary:
                 summary = str(p.get("text") or "").strip()
             entry: dict[str, object] = {}
-            if tag:
-                entry["ref"] = tag
             if summary:
                 entry["text"] = summary
             elif p.get("headline"):
@@ -898,6 +886,7 @@ def _project_slim4_materials_to_chinese(
 
 
 def _compact_recent_dialogue_turn(item: object, ref_to_alias: Mapping[str, str]) -> object:
+    del ref_to_alias
     if not isinstance(item, Mapping):
         return item
     out: dict[str, object] = {}
@@ -908,11 +897,9 @@ def _compact_recent_dialogue_turn(item: object, ref_to_alias: Mapping[str, str])
     at = _short_iso_stamp(item.get("occurred_at"))
     if at:
         out["at"] = at
-    ref = item.get("source_ref") or item.get("dialogue_id")
-    if ref:
-        tag = _resolve_ref_tag(ref, ref_to_alias)
-        if tag and tag != ref:
-            out["ref"] = tag
+    reply_mid = item.get("reply_message_id")
+    if isinstance(reply_mid, str) and reply_mid.strip():
+        out["msg_id"] = reply_mid.strip()
     if item.get("attachment_refs"):
         out["attachment_refs"] = item["attachment_refs"]
     if item.get("reply_to_message_id"):

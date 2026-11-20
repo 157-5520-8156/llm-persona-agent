@@ -1149,7 +1149,7 @@ class DeepSeekChatModel:
             payload["thinking"] = {"type": "disabled"}
             payload["temperature"] = temperature
             if temperature > 1.05:
-                payload["top_p"] = 0.92
+                payload["top_p"] = 0.78
         if tools:
             payload["tools"] = tools
             if tool_choice is not None:

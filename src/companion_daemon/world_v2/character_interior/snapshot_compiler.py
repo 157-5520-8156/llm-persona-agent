@@ -292,11 +292,11 @@ def _messages_waiting_to_send_entry(
     entry["already_in_chat"] = already_in_chat
     if already_in_chat:
         entry["line"] = (
-            f"{written_stamp}、还没发出（但相同正文后来已经在对话里发过了），{send_stamp}。正文：「{preview}」{i_spoke}{he_spoke}"
+            f"{written_stamp}、还没发出（但相同正文后来已经在对话里发过了），{send_stamp}。正文：“{preview}”{i_spoke}{he_spoke}"
         )
     else:
         entry["line"] = (
-            f"{written_stamp}、还没发出，{send_stamp}。正文：「{preview}」{i_spoke}{he_spoke}"
+            f"{written_stamp}、还没发出，{send_stamp}。正文：“{preview}”{i_spoke}{he_spoke}"
         )
     return entry
 _ORDINARY_COMMITTED_STAGES = frozenset({"acquaintance", "friend", "close_friend"})

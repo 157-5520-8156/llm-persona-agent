@@ -1746,7 +1746,7 @@ def test_four_pillar_story_clusters_core_atlas_and_scope_alignment() -> None:
     }
     lived = _rendered_lived_moment(materials, logical_time, actor_ref="agent:companion")
     assert lived is not None
-    assert "[由头：此前边聊边动念「先去活动室跟林晚把读书会分工对完再回来跟你细说」去做的]" in lived
+    assert "[由头：此前边聊边动念“先去活动室跟林晚把读书会分工对完再回来跟你细说”去做的]" in lived
     assert "原本打算去活动室跟林晚核对周六读书会借桌子和签到分工 → 周叙临时说去拍作业" in lived
     assert "当时反应：我盯着那叠临时甩过来的表格又气又闷" in lived
     assert " ➔ 紧接着[今天19:15]去文印店打场地审批表时机器卡纸" in lived
@@ -1989,7 +1989,7 @@ def test_media_and_bilibili_perception_causal_chain_linkage():
     lived = _rendered_lived_moment(materials, datetime.fromisoformat(now_iso))
     assert lived is not None
     assert "当时顺手拍了照片在手头可发" in lived
-    assert "手边刚刷到的闲事：[由头：此前聊天他提过「今天看到三花猫抢烤肠，太搞笑了吧」]三花猫为了抢一根烤肠能有多拼" in lived
+    assert "手边刚刷到的闲事：[由头：此前聊天他提过“今天看到三花猫抢烤肠，太搞笑了吧”]三花猫为了抢一根烤肠能有多拼" in lived
     packet = {
         "current_trigger_message": {"text": "你在干嘛呢？"},
         "inner_life_snapshot": {
@@ -2014,7 +2014,7 @@ def test_media_and_bilibili_perception_causal_chain_linkage():
     assert "[手头有照可发]" in arcs
     assert "[冲浪动态]" in arcs
     shared_ms = "\n".join(atlas.get("shared_history_and_relationship_milestones", []))
-    assert "曾发过照片「昨晚自习室桌上的热可可」，他已回" in shared_ms
+    assert "曾发过照片“昨晚自习室桌上的热可可”，他已回" in shared_ms
 def test_multifaceted_memory_understandings_cross_day_flash_and_faded_grain() -> None:
     from datetime import datetime
     from companion_daemon.world_v2.character_interior.contracts import _rendered_lived_moment

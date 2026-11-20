@@ -1265,8 +1265,9 @@ def bounded_inbound_context(
     def _build_compact_qq_expressive_palette(
         caps_obj: object,
         *,
-        in_live_class: bool,
+        friction_snap: object,
         recallable_msgs: object,
+        cur_msg_obj: Mapping[str, object] | None = None,
     ) -> str | None:
         if not isinstance(caps_obj, dict):
             return None
@@ -1279,7 +1280,6 @@ def bounded_inbound_context(
         segments: list[str] = []
         raw_stickers = caps_obj.get("sticker_options")
         if isinstance(raw_stickers, (list, tuple)) and raw_stickers:
-            # Prefer personal cat memes & user-collected memes first, then compact QQ faces
             meme_items: list[str] = []
             face_items: list[str] = []
             for opt in raw_stickers:
@@ -1306,27 +1306,66 @@ def bounded_inbound_context(
             ]
             if r_ids:
                 segments.append('贴表情{"reaction_id":"ID"}：' + "/".join(r_ids[:10]))
-        if in_live_class:
-            segments.append("语音：此刻正上课暂不便发长语音")
+        voice_note = getattr(friction_snap, "voice_friction_note", None)
+        if getattr(friction_snap, "voice_inconvenient", False) and voice_note:
+            segments.append(f"语音：{voice_note}")
         else:
             segments.append('语音：{"voice":"（平实语气）口语台词"}')
         segments.append('戳一戳：{"poke":true}')
+        if isinstance(cur_msg_obj, Mapping):
+            raw_b_ids = cur_msg_obj.get("inbound_bubble_ids")
+            raw_b_txts = cur_msg_obj.get("inbound_bubbles")
+            if (
+                isinstance(raw_b_ids, (list, tuple))
+                and isinstance(raw_b_txts, (list, tuple))
+                and len(raw_b_ids) == len(raw_b_txts)
+                and len(raw_b_ids) >= 2
+            ):
+                pairs = [
+                    f"{bid}:{str(bt)[:10]}"
+                    for bid, bt in zip(raw_b_ids[:6], raw_b_txts[:6], strict=True)
+                    if str(bid).strip()
+                ]
+                if pairs:
+                    segments.append(
+                        "引用单条：[CQ:reply,id=<ID>] 内容（本轮：" + " / ".join(pairs) + "）"
+                    )
+        photo_hints = getattr(friction_snap, "shareable_photo_hints", ()) or ()
+        if photo_hints and caps_obj.get("media_request_mode") == "candidate_only":
+            segments.append("手头可分享画面（设photo:true可附发）：" + " / ".join(photo_hints))
         if isinstance(recallable_msgs, (list, tuple)) and recallable_msgs:
             segments.append('撤回刚发消息：{"recall_message_id":"<2分钟内已发ID>"}')
         if not segments:
             return None
-        return (
-            "手边可用的QQ表达（日常仍以文字为主，顺手觉得贴切时可单用或混用，不必每轮硬用）："
-            + "；".join(segments)
-        )
+        return "手边可用的QQ表达（文字、语音、表情包、贴表情、引用单条或戳一戳按当下心情自然取用）：" + "；".join(segments)
 
     cur_msg_palette = result.get("current_trigger_message")
     if isinstance(cur_msg_palette, dict):
+        from ..plugins.campus_life.embodied_friction import project_embodied_friction
+        from .counterpart_rhythm_contrast import measure_counterpart_rhythm_contrast
+
         inner_now_str = str(cur_msg_palette.get("current_inner_moment") or "")
-        in_live_class_now = (
-            "正在进行，此刻在教室听课" in inner_now_str
-            or "正在进行，此刻在现场不方便长时间连打或发长语音" in inner_now_str
+        logical_dt_for_friction = _recorded_second(raw_logical_time)
+        friction_snap = project_embodied_friction(
+            logical_time=logical_dt_for_friction,
+            world_planning=materials.get("world_planning"),
+            current_activities=materials.get("current_activities"),
+            situation=materials.get("situation"),
+            moments_i_can_share=materials.get("moments_i_can_share"),
+            inner_moment_text=inner_now_str,
         )
+        updated_cur_msg = dict(cur_msg_palette)
+        if (
+            friction_snap.occupied_clause
+            and friction_snap.occupied_clause not in inner_now_str
+            and "物理现场约束：" not in inner_now_str
+            and "正在进行，此刻在教室听课" not in inner_now_str
+        ):
+            updated_cur_msg["current_inner_moment"] = (
+                f"{inner_now_str}；{friction_snap.occupied_clause}"
+                if inner_now_str
+                else friction_snap.occupied_clause
+            )
         cw_obj = result.get("context_window")
         recallable_now = (
             cw_obj.get("recallable_own_messages")
@@ -1335,22 +1374,29 @@ def bounded_inbound_context(
         )
         palette_str = _build_compact_qq_expressive_palette(
             result.get("expression_capabilities"),
-            in_live_class=in_live_class_now,
+            friction_snap=friction_snap,
             recallable_msgs=recallable_now,
+            cur_msg_obj=updated_cur_msg,
         )
         if palette_str:
-            result["current_trigger_message"] = {
-                **cur_msg_palette,
-                "qq_expressive_palette": palette_str,
-            }
+            updated_cur_msg["qq_expressive_palette"] = palette_str
+        rhythm_contrast = measure_counterpart_rhythm_contrast(
+            dialogue_rows=raw_diag_rows_for_tail,
+            current_trigger_message=updated_cur_msg,
+            logical_time=logical_dt_for_friction,
+        )
+        rhythm_note = rhythm_contrast.render()
+        if rhythm_note:
+            updated_cur_msg["counterpart_rhythm_contrast"] = rhythm_note
+        result["current_trigger_message"] = updated_cur_msg
 
     if prior_unanswered_texts and isinstance(result.get("current_trigger_message"), dict):
         cur_msg_u = dict(result["current_trigger_message"])
         cur_msg_u["unanswered_prior_counterpart_messages"] = prior_unanswered_texts[-6:]
         unanswered_note = (
-            "对方在你上次开口后、发来本条消息前，还发过这些你尚未回复的话：「"
+            "对方在你上次开口后、发来本条消息前，还发过这些你尚未回复的话：“"
             + " / ".join(txt[:60] for txt in prior_unanswered_texts[-4:])
-            + "」"
+            + "”"
         )
         existing_inner = cur_msg_u.get("current_inner_moment")
         cur_msg_u["current_inner_moment"] = (
@@ -1590,6 +1636,21 @@ def bounded_inbound_context(
                 for item in materials["recallable_own_messages"]
                 if isinstance(item, dict) and item.get("message_id")
             ]
+        if recallable_own_messages and isinstance(result.get("current_trigger_message"), dict):
+            cur_for_rec = result["current_trigger_message"]
+            existing_pal = cur_for_rec.get("qq_expressive_palette")
+            if isinstance(existing_pal, str) and existing_pal and "recall_message_id" not in existing_pal:
+                rec_ids = "/".join(
+                    str(it.get("message_id"))
+                    for it in recallable_own_messages[:3]
+                    if it.get("message_id")
+                )
+                result["current_trigger_message"] = {
+                    **cur_for_rec,
+                    "qq_expressive_palette": (
+                        f'{existing_pal}；撤回刚发消息：{{"recall_message_id":"<ID>"}}（2分钟内：{rec_ids}）'
+                    ),
+                }
         shortcuts = _citable_memory_shortcuts(
             materials,
             result.get("expression_hard_boundaries"),

@@ -2014,6 +2014,8 @@ class _InboundCharacterAuthor:
                             packet=displayed,
                             media_request_available=self._capabilities.media_request_mode == "candidate_only",
                             strict_entailment=(correction is None),
+                            same_prefix_messages=messages,
+                            raw_pass1=raw_nl_pass1,
                         )
                     if p2_usage_raw is not None:
                         usage = _combine_usage(

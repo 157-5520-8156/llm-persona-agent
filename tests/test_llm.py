@@ -303,7 +303,7 @@ def test_deepseek_high_temperature_nonthinking_applies_nucleus_cutoff() -> None:
     payload = model.request_payload([{"role": "user", "content": "hi"}], temperature=1.3)
     assert payload["thinking"] == {"type": "disabled"}
     assert payload["temperature"] == 1.3
-    assert payload["top_p"] == 0.92
+    assert payload["top_p"] == 0.78
 def test_deepseek_json_payload_requests_one_object() -> None:
     model = DeepSeekChatModel(
         "key",

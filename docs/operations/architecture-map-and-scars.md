@@ -29,9 +29,11 @@
    - **DeepSeek `frequency_penalty` / `presence_penalty`**：官方 API 已明确废弃且忽略（no-op）；去重复依赖上下文侧 Fuzzy-Trace 自愈与 Pass 1 尾部采样指数。
    - **跨模型“脑嘴分离” / `decoupled_replyer`（如弱上下文角色模型替主脑改写台词）**：碎片上下文破坏单一连续主体统一性，高博弈分寸与措辞不可拆分，且增加延迟与成本，已否决；坚持“单一完整连续主体”。
    - **`style_memory.py` 自产自销句库（`enable_self_style_anchors`）**：1v1 私聊中将模型自身历史回复重新喂回上下文会形成自我 slop 回声室与串戏，已显式关闭（`enable_self_style_anchors=False`）。
-   - **`WORLD_V2_NL_FIRST_INBOUND_ENABLED`**：旧版（另拼 Pass 2 新包导致缓存跌至 ~10%、35.7% 四连重跑）在 `.env` 保持 `false`，默认走 `slim4` 单工具强制输出（搭配 `WORLD_V2_INBOUND_UNIFIED_IMPULSE_ENABLED=true` 实现 Pass 1 `tool_choice="auto"` + 尾部无工具覆盖 → Pass 2 强制工具 `99.1%–99.4%` KV Prefix Cache 命中）。若后续探索脱表，仅考虑同前缀 ~99% 缓存版本。
+   - **`WORLD_V2_NL_FIRST_INBOUND_ENABLED`**：不仅旧版另拼 Pass 2 导致缓存崩塌，连**同前缀 `[sys, user, assistant, user]` 复用的 `nl_first`** 也已在真实 `epoch2` 9 轮同条件 A/B 中证伪——DeepSeek 上 Pass 2 仅命中 `41.6%–61.7%` KV 缓存（vs `slim4 + unified_pre_impulse` Pass 2 `98.8%–99.3%`），单轮成本高出 +123%（9 轮 `¥0.2287` vs `¥0.1024`），且在纯文本模式出现 Markdown 项目符号泄漏与更差控制力。`.env` 保持 `false`，主干专注 `slim4 + unified_pre_impulse`。
+   - **高温采样 `top_p=0.92` 中文长尾乱码坑**：实证对比 `top_p=0.92` / `0.85` / `0.78`（均在 `T=1.2`）确认乱码并非由 JSON 转义引起（纯文本 `nl_first` 同样 ~35% 乱码），而是 `T=1.2 + top_p=0.92` 尾部过宽所致；`llm.py` 在 `T > 1.05` 时收紧至 `top_p=0.78` 可在保留 `T=1.2` 活人高随机的同时把语义级乱词压至 `0%`。
+   - **`epistemic_prior_knowledge_mismatch` 过敏感误报坑**：旧版对包含内部虚词的 4-gram（如“钱的淀粉”）与纯第一人称自述/引号转述（“驿站”“胶片”“温柔”）无条件触发信息差提醒，导致角色频繁误判对方偷窥隐私；已改为剥离第三人称引号、禁止 3/4-gram 内部夹带虚词、要求分句级针对性探询才触发。
 6. **线上运行与采样不可碰红线**
-   - 温度基线：`deepseek-chat` 前台实时对话保持 `WORLD_V2_CHARACTER_TEMPERATURE=1.2`（`llm.py` 自动配 `top_p=0.92`），后台反思/记忆固化/主动联系封顶 `<= 1.05`；GLM 系列封顶 `1.0` 且关 `thinking`。
+   - 温度基线：`deepseek-chat` 前台实时对话保持 `WORLD_V2_CHARACTER_TEMPERATURE=1.2`（`llm.py` 自动配 `top_p=0.78`），后台反思/记忆固化/主动联系封顶 `<= 1.05`；GLM 系列封顶 `1.0` 且关 `thinking`。
    - 线上诊断：`com.girl-agent.napcat` 运行时查 `data/companion.epoch2.sqlite` 必须加 `?mode=ro`，严禁外部脚本实例化 `SQLiteWorldLedger` 抢锁。
    - 仓库边界：唯一权威主干为 `/Users/geoff/Projects/Girl-Agent` 的 `main`，绝不触碰未跟踪的个人文件 `真题练习7.31.m4a`。
 

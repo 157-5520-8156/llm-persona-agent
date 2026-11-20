@@ -185,21 +185,73 @@ def _compact_sampling_context(
         if isinstance(raw_moms, list)
         else ()
     )
-    for m_item in mom_items[:3]:
-        if isinstance(m_item, Mapping):
-            desc = str(
-                m_item.get("caption")
-                or m_item.get("summary")
-                or m_item.get("scene")
-                or m_item.get("description")
-                or ""
-            ).strip()
-            if desc:
-                shareable_moments.append(desc[:90])
+    for m_item in mom_items:
+        if not isinstance(m_item, Mapping):
+            continue
+        hold = str(m_item.get("hold_reason") or "").strip().lower()
+        if hold in {"expired", "skipped", "already_shared", "withheld"}:
+            continue
+        if m_item.get("photo_in_hand") is False and hold:
+            continue
+        desc = str(
+            m_item.get("caption")
+            or m_item.get("what_happened")
+            or m_item.get("scene_summary")
+            or m_item.get("summary")
+            or m_item.get("scene")
+            or m_item.get("description")
+            or ""
+        ).strip()
+        if desc:
+            shareable_moments.append(desc[:90])
+        if len(shareable_moments) >= 3:
+            break
     present_mom = full_materials.get("present_moment")
     photographable_now = bool(
         isinstance(present_mom, Mapping) and present_mom.get("photographable") is True
     )
+    scheduled_revisits: list[str] = []
+    raw_advisories = full_materials.get("advisories")
+    adv_items = (
+        raw_advisories.get("items")
+        if isinstance(raw_advisories, Mapping) and isinstance(raw_advisories.get("items"), list)
+        else raw_advisories
+        if isinstance(raw_advisories, list)
+        else ()
+    )
+    for adv in adv_items:
+        if not isinstance(adv, Mapping):
+            continue
+        val = adv.get("value") if isinstance(adv.get("value"), Mapping) else adv
+        if str(val.get("kind") or "") != "revisit_intention":
+            continue
+        for cand in val.get("candidates") or ():
+            if isinstance(cand, Mapping):
+                cval = str(cand.get("value") or "").strip()
+                if cval and cval not in scheduled_revisits:
+                    scheduled_revisits.append(cval[:180])
+    recallable_msgs: list[dict[str, str]] = []
+    try:
+        from .contracts import _ACTIVE_CHAT_DISCLOSURE_LEDGER
+
+        _active_disc = _ACTIVE_CHAT_DISCLOSURE_LEDGER.get()
+        raw_rec = (
+            list(_active_disc.recallable_own_messages)
+            if _active_disc is not None and _active_disc.recallable_own_messages
+            else full_materials.get("recallable_own_messages")
+            if isinstance(full_materials.get("recallable_own_messages"), list)
+            else []
+        )
+        for r_item in raw_rec[:3]:
+            if isinstance(r_item, Mapping) and r_item.get("message_id"):
+                recallable_msgs.append(
+                    {
+                        "message_id": str(r_item.get("message_id")),
+                        "text": str(r_item.get("text") or "")[:60],
+                    }
+                )
+    except Exception:
+        recallable_msgs = []
     fresh_browsed: str | None = None
     if purpose == "proactive_contact":
         try:
@@ -224,6 +276,10 @@ def _compact_sampling_context(
         "recent_dialogue": recent_dialogue,
         "salient_memories": arcs[:4],
     }
+    if scheduled_revisits:
+        ctx_payload["scheduled_come_back"] = scheduled_revisits[:2]
+    if recallable_msgs:
+        ctx_payload["recallable_own_messages"] = recallable_msgs
     if shareable_moments or photographable_now:
         ctx_payload["shareable_visual_moments"] = {
             "photographable_now": photographable_now,
@@ -279,10 +335,11 @@ async def sample_latent_impulse_spotlight(
         task_prompt = (
             "此刻是你过自己日常时脑海里掠过念头的瞬间。人在同一刻往往会有多种完全不同的真实潜念——"
             "既包括最顺手的日常惯性或懒得打扰，也包括平时不容易直接表露的微妙念头、试探、嘴硬、惦记、突然心软或别扭；"
-            "若上下文里眼前刚好有可拍/可发的生活画面（shareable_visual_moments）或刚刷到的好笑内容（fresh_browsed_tidbit），"
+            "若上下文里带着你自己留下的回访念头（scheduled_come_back，比如刚下课/忙完想回来接着聊或补一句）或2分钟内可撤回的刚发消息（recallable_own_messages），可自然把它们算作眼前真实选项之一；"
+            "若上下文里眼前刚好有可拍/可发的生活画面（shareable_visual_moments）或刚刷到的好笑/槽点内容（fresh_browsed_tidbit），"
             "也可自然包含纯粹零负担、前言不搭后语甩一句或随手拍一张图/发条短语音分享此刻好玩瞬间的轻念头（眼前没有新鲜画面时不必硬凑）。"
             "注意分清主体：你自己的学业、社团、兼职排班、室友与家事属于你自己的生活，聊天对象不是当事人也未必知情，不要把该找老师/同学处理的事混成找他。"
-            "请站在「我」的真实处境里，列出 4 种彼此明显不同、此刻真实可能掠过心头的具体潜念（每条一句平实第一人称大白话，不写心理学术语或格言口号），"
+            "请站在“我”的真实处境里，列出 4 种彼此明显不同、此刻真实可能掠过心头的具体潜念（每条一句平实第一人称大白话，不写心理学术语或格言口号），"
             "并标上你直觉中每种潜念出现的概率权重 weight（总和约 1.0，覆盖高频惯性到低频长尾）。"
             '只返回严格 JSON：{"candidates":[{"id":"c1","weight":0.40,"impulse":"..."},...]}'
         )
@@ -294,7 +351,7 @@ async def sample_latent_impulse_spotlight(
             "③ 跨回合复盘后的预测误差改观（回头串联几次真实细节，发现对方比自己先前低预期更靠谱/记得住小事，或冷静后看到自己也有冲动之处而心软，也可能是印证了确实不太靠谱）；"
             "④ 与普通社交对象之间的质性区别感（诚实审视对方在你心里的位置——是仍属普通搭子、信赖朋友、由衷敬佩、暗中较劲，还是在真实相处里悄然冒出的微妙偏爱、惦记、心动与想靠近；绝不脱离真实聊天硬凑感情）。"
             "注意分清主体：把你对身边室友/同学的事与对聊天对象的事分清，不要张冠李戴。"
-            "请站在「我」的真实处境里，写出 4 种彼此明显不同、此刻真实可能浮现的具体内心角度（每条一句平实第一人称大白话，不写心理学术语或格言口号），"
+            "请站在“我”的真实处境里，写出 4 种彼此明显不同、此刻真实可能浮现的具体内心角度（每条一句平实第一人称大白话，不写心理学术语或格言口号），"
             "并标上你直觉中每种角度的概率权重 weight（总和约 1.0，覆盖高频惯性到低频长尾）。"
             '只返回严格 JSON：{"candidates":[{"id":"c1","weight":0.40,"impulse":"..."},...]}'
         )

@@ -260,7 +260,7 @@ def test_unified_inner_mind_continuity_and_proactive_disclosure_dedup() -> None:
         boundaries={"source_ref_aliases": {"S01": "dlg:cp1"}},
     )
     claims = atlas.get("counterpart_recent_claims_and_facts", [])
-    assert any("➔ 我当时回：「早说呀，那你赶紧忙完早点睡」" in item for item in claims)
+    assert any("➔ 我当时回：“早说呀，那你赶紧忙完早点睡”" in item for item in claims)
     milestones = atlas.get("shared_history_and_relationship_milestones", [])
     assert any(item.startswith("[近期互动脉络]") and "连续发了2条尚未见他回复" in item for item in milestones)
 

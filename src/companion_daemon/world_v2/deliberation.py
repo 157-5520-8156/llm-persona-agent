@@ -729,6 +729,9 @@ class TriggerMessage(_FrozenModel):
     inbound_bubbles: tuple[str, ...] = Field(
         default=(), max_length=16, exclude_if=lambda value: not value
     )
+    inbound_bubble_ids: tuple[str, ...] = Field(
+        default=(), max_length=16, exclude_if=lambda value: not value
+    )
     inbound_surfaces: tuple[InboundSurfaceFact, ...] = Field(
         default=(), max_length=16, exclude_if=lambda value: not value
     )

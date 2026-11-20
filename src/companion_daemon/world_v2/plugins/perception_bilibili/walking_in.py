@@ -27,6 +27,35 @@ def _extract_raw_netizen_flavor(licensed_summary: str) -> str:
         return ""
     bits: list[str] = []
 
+    if "字幕原文实读：" in text:
+        sub_tail = text.split("字幕原文实读：", 1)[1].split("；", 1)[0]
+        sub_clean = (
+            re.sub(r"\s+", " ", sub_tail)
+            .replace("。", "，")
+            .replace("；", "，")
+            .replace(";", "，")
+            .strip("，；; ")
+        )
+        if len(sub_clean) >= 6:
+            if len(sub_clean) > 64:
+                sub_clean = sub_clean[:63].rstrip("，、 ") + "…"
+            bits.append(f"原声字幕：{sub_clean}")
+
+    if "视频画面与声音实看：" in text or "视频内容实看：" in text:
+        marker = "视频画面与声音实看：" if "视频画面与声音实看：" in text else "视频内容实看："
+        vis_tail = text.split(marker, 1)[1].split("；", 1)[0]
+        quoted = re.findall(r"[“\"「]([^”\"」]{4,48})[”\"」]", vis_tail)
+        if quoted:
+            q_clean = (
+                re.sub(r"\s+", " ", quoted[0])
+                .replace("。", "，")
+                .replace("；", "，")
+                .replace(";", "，")
+                .strip("，；; ")
+            )
+            if q_clean and not any(q_clean in b for b in bits):
+                bits.append(f"视频原话：“{q_clean}”")
+
     if "高赞神评：" in text:
         tail = text.split("高赞神评：", 1)[1].split("；", 1)[0]
         for raw_c in tail.split("｜"):
@@ -119,8 +148,8 @@ def _walking_in_recent_browsed_tidbit(
             .replace("；", "，")
             .replace(";", "，")
         )
-        if len(sum_clean) > 46:
-            sum_clean = sum_clean[:45].rstrip("，、 ") + "…"
+        if len(sum_clean) > 72:
+            sum_clean = sum_clean[:71].rstrip("，、 ") + "…"
         raw_netizen = (
             _extract_raw_netizen_flavor(licensed_summary)
             if licensed_summary and item.get("may_quote") is not False
@@ -155,7 +184,7 @@ def _walking_in_recent_browsed_tidbit(
         status_note = (
             "此前已在聊天提过，勿重复提"
             if is_shared
-            else "刚刷到还没聊过，顺口想吐槽或聊起兴时可自然带一句，无关也不必硬插"
+            else "刚刷到的视频见闻（UP主与网友内容，非自己亲身遭遇），无关不必硬插，聊起兴或对上茬再自然带一句"
         )
         clause = f"手边刚刷到的闲事：{chat_origin}{combined}（{status_note}）"
         if is_shared:

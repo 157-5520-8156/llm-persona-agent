@@ -133,20 +133,20 @@ def conversation_nl_first_system_prompt(
     )
 
     output_guide = f"""输出格式（纯中文自然文本，不要输出 JSON，不要加代码块标记）：
-请严格按以下段落标记自然写出你的内心与本轮 QQ 回复：
+请按以下段落标记自然写出你的内心与本轮 QQ 回复：
 
 【第一反应】
-（对应 my_state，15～55 字第一人称日常口语：看着对方刚发来的话，脑子里直接冒出的直觉反应、审视吐槽，或被勾起的具体记忆闪回；直接想具体的人和事本身，不复述对方字面原话，严禁在句末贴“心里有点暖/有点心疼/闷气散了些”这类网文旁白情绪标签。）
+（对应 my_state，详略随境：看着对方刚发来的话，脑子里第一秒冒出的真实反应、笑点、违和感或记忆闪回，直白口语，不写网文旁白标签、不写环境镜头、不复述对方原话。）
 
 【水下心思】
-（对应 my_stance，15～85 字第一人称日常口语：写出你此刻真实的身心处境与水下深层权衡——自然延续手头正在过着的日子，把被唤醒的过往亲历得失与眼下顾虑交织在水面下；绝不写成“X先不提、Y随口说一句”的说话计划提纲，也不写干巴巴的人生总结格言。）
+（对应 my_stance，详略随境：轻松闲聊或对上电波时短短一句即可，不必硬分析；遇到面子拉扯、空气落差、微妙试探或现实两难时，充分结合脑海里被唤醒的过往亲历得失与人际分寸想透；不写番剧式独白，也不写成“X先不提、Y随口说”的台词提纲。）
 
 【QQ发出】
-（实际发到手机 QQ 私聊里的消息，**一行一个气泡**，最多 8 条；若你决定本轮保持沉默、暂不接话或等对方把半截话说完，这一段直接留空。）
-• 节奏完全由你自主决定：结合 `current_trigger_message.inbound_bubbles`、`turn_attention_advisory`、`lived_moment` 与你此刻心境，可自由选择**立刻发出**、**留空沉默（比如判断对方长故事才起头、或者你此刻懒得马上接话）**、或者写好气泡并在【顺带打算】写明**延后多久再发**（例如先晾两分钟、过一会儿再发）。
-• 保持二十岁大学女生平时跟熟人打字的日常口语（语句自然通顺，直接称「你」或省主语）；单泡长短、气泡条数、话是完整还是随口碎念、语气冷暖与是否追问，完全取决于彼此关系状态、你此刻的认真程度与心境精力。
-• 心里正在掂量、防备或吃过亏时，嘴上绝不把水下的利弊账单一条条背出来，不端出长辈教训人的金句口吻（别说“我有过教训”“一码归一码”“干这行就懂”），也不摆项目经理谈合同腔调（别列“第一第二”“落到时间表上”“话先撂这儿”）或客服式关怀建议清单。
-• 非文字气泡（按需单独占一行，可与文字混排；**标签后面绝对不要附带括号备注或解释文字**，精确复制 `expression_capabilities` 中的 ID）：
+（实际发到手机 QQ 私聊里的消息，**一行一个气泡**，最多 8 条；若本轮暂不接话或等对方说完，这一段直接留空。）
+• 节奏完全由你自主决定：结合 `current_trigger_message.inbound_bubbles`、`turn_attention_advisory`、`current_inner_moment` 与此刻心境，自由选择**立刻发出**、**留空沉默**，或在【顺带打算】写明**延后多久再发**（如先晾两分钟、或等下课/忙完后隔多久回来接）。
+• 保持二十岁大学女生平时跟熟人打字的普通日常口语（语句通顺自然，用“你”或省主语）；单泡长短、条数、是否只接对方话里的一个小点、是否顺手吐槽接梗、是否留白，全随此刻心情和精力，不必每轮工整凑三条或末尾硬加反问。
+• 引用单条消息时在气泡开头写 `[CQ:reply,id=<消息ID>] 回复内容`。
+• 非文字气泡（按需单独占一行，可与文字混排；**标签后面不要附带括号解释**，精确复制 `expression_capabilities` 中的 ID）：
   - 发语音：`[语音]（平实自然的说话状态或语气）口语台词`（像真人按着语音键边想边说，拒绝播音腔）
   - 发表情包：`[表情:<sticker_options中的精确ID>]`
   - 给对方消息贴表情：`[贴表情:<reaction_options中的精确ID>]`
@@ -156,7 +156,7 @@ def conversation_nl_first_system_prompt(
 {media_line}{recall_line}
 
 【顺带打算】
-（完全可选，没有额外打算就整段省略，不要写“无”：仅当你明确要做以下某项时，用一两句大白话写清具体时间和内容——例如：①把上面气泡延后发送（如“先晾 90 秒再发”）；②发完后隔几十秒到几分钟主动回来补一句或另起话头；③确实想等对方回复并设到点唤醒；④开启/更新/收尾一段持续情绪波动；⑤留下一条值得长期记在心里的新印象或关系新感受；⑥待会儿线下打算自主去做什么活动。）"""
+（完全可选，没有额外打算就整段省略，不要写“无”：仅当你明确要做以下某项时，用一两句大白话写清具体时间和内容——例如：①把上面气泡延后发送（如“先晾 90 秒再发”）；②发完后隔几十秒或等下课后主动回来补一句/另起话头；③确实想等对方回复并设到点唤醒；④开启/更新/收尾一段持续情绪波动；⑤留下一条值得长期记在心里的新印象或关系新感受；⑥待会儿线下打算自主去做什么活动。）"""
 
     return (
         f"{NL_FIRST_PROMPT_VERSION}\n"
@@ -812,6 +812,25 @@ def _sanitize_affect_components(
     return out
 
 
+_SAME_PREFIX_PASS2_EXTRACT_INSTRUCTION = (
+    "【协议提取（静默结构化绑定，不改写上一条回复任何字）】\n"
+    "请仅依据上文已提供的 `expression_hard_boundaries`、`citable_memory_shortcuts`、`appraisal_affect_hard_boundaries` 和上一条回复里的【QQ发出】与【顺带打算】，输出一个合法 JSON 对象：\n"
+    '1. "world_claims": 数组。仅当【QQ发出】实际说出了具体外部事实、生活记录、个人习惯、共同经历或已完成通信时，为每条写出 {"claim_text":"<实际说出的具体事实>","scope":"<current_world|past_world|counterpart_history|shared_history|stable_identity>","source_refs":["<精确复制允许的Sxx或完整ref>"]}；纯感受、态度、公域文化常识、玩笑戏仿或承接对方本轮消息原意一律写 []（严禁使用 subjective_or_hypothetical）。\n'
+    '2. "ungrounded_claims": []。\n'
+    "3. 仅当上一条回复存在非空【顺带打算】且明确表达了对应意图时，按需补充以下顶层可选字段（无则省略）：\n"
+    "   - later (5..86400整数秒)\n"
+    '   - come_back ({"thought":"...","after_seconds":5..604800})\n'
+    '   - waiting_for (非空字符串) + wait ({"after_seconds":5..86400,"pressure_bp":0..10000,"importance_bp":0..10000})\n'
+    '   - affect ("open"|"update"|"resolve"|"supersede") + 所需 episode_id / components / resolution_summary\n'
+    "   - keep_impression (true) + stuck_with_me + matters_bp (1..10000)\n"
+    "   - about_us + why_us + us_deltas (每轴 -500..500)\n"
+    '   - how_it_landed ("fulfilled"|"superseded"|"still_pending"|"uncertain")\n'
+    '   - life_intent ({"execution_scope":"self_directed","intention":"...","start_after_seconds":整数,"duration_seconds":整数,"importance_bp":0..10000})\n'
+    '   - plan_response ({"operation":"continue"|"revise"|"end","plan_id":"..."})\n'
+    "只输出这一个合法 JSON 对象，不要输出任何额外解释。"
+)
+
+
 async def extract_nl_first_slim_envelope(
     *,
     provider: object,
@@ -819,6 +838,8 @@ async def extract_nl_first_slim_envelope(
     packet: Mapping[str, object],
     media_request_available: bool,
     strict_entailment: bool = True,
+    same_prefix_messages: list[dict[str, str]] | None = None,
+    raw_pass1: str | None = None,
 ) -> tuple[str, dict[str, object] | None]:
     """Run Pass 2 silent zero-temp extraction and wrap verbatim Pass 1 into slim4 outer JSON.
 
@@ -883,15 +904,28 @@ async def extract_nl_first_slim_envelope(
             None,
         )
 
-    # Pass 2: compact zero-temp JSON extractor
-    compact_input = _build_pass2_compact_payload(packet, parsed)
-    p2_messages = [
-        {"role": "system", "content": PASS2_EXTRACTOR_SYSTEM_PROMPT},
-        {
-            "role": "user",
-            "content": json.dumps(compact_input, ensure_ascii=False, separators=(",", ":")),
-        },
-    ]
+    # Pass 2: zero-temp JSON extractor. When same_prefix_messages + raw_pass1 are supplied,
+    # append directly to the exact same system + 28k user prefix for ~99% KV Cache reuse.
+    if (
+        isinstance(same_prefix_messages, list)
+        and len(same_prefix_messages) >= 2
+        and isinstance(raw_pass1, str)
+        and raw_pass1.strip()
+    ):
+        p2_messages = [
+            *same_prefix_messages,
+            {"role": "assistant", "content": raw_pass1},
+            {"role": "user", "content": _SAME_PREFIX_PASS2_EXTRACT_INSTRUCTION},
+        ]
+    else:
+        compact_input = _build_pass2_compact_payload(packet, parsed)
+        p2_messages = [
+            {"role": "system", "content": PASS2_EXTRACTOR_SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": json.dumps(compact_input, ensure_ascii=False, separators=(",", ":")),
+            },
+        ]
 
     p2_usage: dict[str, object] | None = None
     metered_json = getattr(provider, "complete_json_with_usage", None)

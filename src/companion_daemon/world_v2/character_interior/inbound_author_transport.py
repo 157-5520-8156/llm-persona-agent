@@ -291,7 +291,7 @@ _VIOLATION_ZH_PREFIXES: tuple[tuple[str, str], ...] = (
     (
         "compact gate carrier payload_json is invalid",
         "payload_json 不是一层合法 JSON。常见原因是末尾多了一个 }，或字符串里有未转义的英文双引号。"
-        "请把 payload_json 写成一个对象，或只包一层合法 JSON 字符串；引用别人的话用「」。",
+        "请把 payload_json 写成一个对象，或只包一层合法 JSON 字符串；引用别人的话用“”或单引号 ''。",
     ),
     (
         "compact gate carrier payload has a duplicate field",
@@ -497,7 +497,7 @@ def _compact_gate_voice_close() -> str:
         "不想说就不说；不用每条都完整、都圆满，也不用每条都反问。\n"
         "说出去的话这一轮就过去了（宿主绝不从台词推断关系阶段或慢变量），只有你写下的内心状态（affect/components、matters_bp、stuck_with_me+keep_impression、about_us/why_us/us_deltas、waiting_for+wait+pressure_bp+importance_bp、come_back 和 come_back_in、later、we_are+calling_it+said_as、photo、declared_display）会按上方契约留到下一次；都不写也行，那就是这一轮什么都没留下。\n"
         "payload_json 里那些可见文字就是你要发出去的原话。"
-        "如果 payload_json 是字符串，引用别人的原话请用「」或『』，"
+        "如果 payload_json 是字符串，引用别人的原话请用“”或单引号 ''，"
         "不要在字符串里直接打英文双引号——那会把这一层投递弄坏。"
         "宿主仍会尽量读出你的意思，但那不是让你少写字段。"
     )
