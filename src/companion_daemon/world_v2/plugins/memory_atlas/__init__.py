@@ -1055,8 +1055,10 @@ def _citable_memory_shortcuts(
             item_dt = _recorded_second(raw_ts)
             if isinstance(wc_text, str) and " merely " in wc_text:
                 wc_text = wc_text.replace(" merely ", "只是")
+            if isinstance(wc_text, str) and "教员" in wc_text:
+                wc_text = wc_text.replace("教员", "老师")
             cr_text: str | None = None
-            if isinstance(raw_cr_text, str) and raw_cr_text.strip():
+            if not (isinstance(wc_text, str) and wc_text.strip()) and isinstance(raw_cr_text, str) and raw_cr_text.strip():
                 from ..affect_relationship.walking_in import _strip_superseded_silence_wait_clauses
 
                 cleaned_cr = _strip_superseded_silence_wait_clauses(
@@ -1064,12 +1066,7 @@ def _citable_memory_shortcuts(
                 ).strip()
                 cr_text = cleaned_cr or None
             wc_and_cr = (
-                f"{wc_text.strip().rstrip('。； ')}（当时反应：{cr_text.strip()}）"
-                if isinstance(wc_text, str)
-                and wc_text.strip()
-                and isinstance(cr_text, str)
-                and cr_text.strip()
-                else wc_text
+                wc_text.strip()
                 if isinstance(wc_text, str) and wc_text.strip()
                 else cr_text
                 if isinstance(cr_text, str) and cr_text.strip()

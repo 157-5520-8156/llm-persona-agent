@@ -40,19 +40,8 @@ def _clean_wc_and_cr_container(
     strip_silence_fn: object,
 ) -> dict[str, object]:
     out = dict(container)
-    cr = out.get("character_response")
-    if isinstance(cr, dict):
-        resp_txt = str(cr.get("response_text") or "")
-        cleaned_resp = _compact_prose_register_for_inbound(
-            strip_silence_fn(resp_txt).strip(),
-            max_chars=140,
-        )
-        if cleaned_resp:
-            if cleaned_resp != resp_txt:
-                out["character_response"] = {**cr, "response_text": cleaned_resp}
-        else:
-            out.pop("character_response", None)
     wc = out.get("world_consequence")
+    has_objective_world_event = False
     if isinstance(wc, dict):
         wc_copy = dict(wc)
         for sub_key in ("environment", "authorized_attempt_result"):
@@ -61,6 +50,8 @@ def _clean_wc_and_cr_container(
                 sub_copy = {k: v for k, v in sub.items() if k != "proof_refs"}
                 if isinstance(sub_copy.get("text"), str) and " merely " in sub_copy["text"]:
                     sub_copy["text"] = sub_copy["text"].replace(" merely ", "只是")
+                if isinstance(sub_copy.get("text"), str) and sub_copy["text"].strip():
+                    has_objective_world_event = True
                 if sub_key == "environment" and isinstance(sub_copy.get("text"), str):
                     env_txt = sub_copy["text"].strip()
                     if len(env_txt) >= 60:
@@ -80,6 +71,23 @@ def _clean_wc_and_cr_container(
                                 )
                 wc_copy[sub_key] = sub_copy
         out["world_consequence"] = wc_copy
+    cr = out.get("character_response")
+    if isinstance(cr, dict):
+        if has_objective_world_event:
+            # Foreground QQ chat should react fresh from objective world facts rather than
+            # verbatim-copying a background model's pre-authored first-person monologue.
+            out.pop("character_response", None)
+        else:
+            resp_txt = str(cr.get("response_text") or "")
+            cleaned_resp = _compact_prose_register_for_inbound(
+                strip_silence_fn(resp_txt).strip(),
+                max_chars=140,
+            )
+            if cleaned_resp:
+                if cleaned_resp != resp_txt:
+                    out["character_response"] = {**cr, "response_text": cleaned_resp}
+            else:
+                out.pop("character_response", None)
     return out
 
 

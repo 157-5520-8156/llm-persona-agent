@@ -427,13 +427,6 @@ def _build_inner_continuity_narrative(
             own_arc_bits.append("身上悬着的处境：" + w_sub[:110])
     if own_arc_bits:
         segments.append("我自己手头正经历的事：" + " ｜ ".join(own_arc_bits[:4]))
-    prior_stream = _extract_recent_inner_stream(materials)
-    if prior_stream:
-        segments.append(
-            "上一轮转过的念头："
-            + prior_stream[-1]
-            + "（上一轮已想过，本轮按新语境自然推进即可，不必原地复述）"
-        )
     if not segments:
         return ""
     return "；".join(segments) + "。"

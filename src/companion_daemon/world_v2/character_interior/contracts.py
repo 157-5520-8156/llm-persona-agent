@@ -589,7 +589,20 @@ def _lived_moment(
         parts.append(open_curiosity)
     inner_stream = _extract_recent_inner_stream(materials)
     if inner_stream:
-        parts.append("刚刚延续的心绪：" + "；".join(inner_stream[-2:]))
+        from ..plugins.memory_atlas.disclosure_ledger import _recent_novelty_ratio
+
+        deduped_stream: list[str] = []
+        for thought in inner_stream[-2:]:
+            if deduped_stream and _recent_novelty_ratio(thought, deduped_stream) < 0.45:
+                continue
+            clipped = thought[:45].rstrip("，；、 ") + "…" if len(thought) > 45 else thought
+            deduped_stream.append(clipped)
+        if deduped_stream and not (
+            len(inner_stream) >= 2
+            and len(deduped_stream) == 1
+            and _recent_novelty_ratio(inner_stream[-1], inner_stream[:-1]) < 0.45
+        ):
+            parts.append("刚刚延续的心绪：" + "；".join(deduped_stream))
     residue = _walking_in_residue(appraisals, logical_time)
     if residue:
         parts.append(residue)

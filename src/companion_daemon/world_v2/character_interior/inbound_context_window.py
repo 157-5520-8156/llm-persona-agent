@@ -1178,8 +1178,22 @@ def bounded_inbound_context(
                 foreground.append(clause)
         return [*foreground, *background_tail]
 
+    def _strip_bg_script_reaction(clauses: list[str]) -> list[str]:
+        """Strip background-authored first-person `当时反应：...` monologue from foreground lived_moment."""
+        cleaned_out: list[str] = []
+        for c in clauses:
+            if "当时反应：" in c:
+                c = re.sub(r"当时反应：[^｜）]*｜?", "", c)
+                c = c.replace("（｜", "（").replace("（）", "")
+            if "教员" in c:
+                c = c.replace("教员", "老师")
+            cleaned_out.append(c)
+        return cleaned_out
+
     if isinstance(lived_moment, str):
-        all_clauses = _clean_lived_moment_clauses(split_lived_moment_clauses(lived_moment))
+        all_clauses = _strip_bg_script_reaction(
+            _clean_lived_moment_clauses(split_lived_moment_clauses(lived_moment))
+        )
         moment_parts = [
             clause
             for clause in all_clauses
@@ -1205,7 +1219,9 @@ def bounded_inbound_context(
     elif isinstance(lived_moment, dict):
         cur_mom = lived_moment.get("current_moment")
         if isinstance(cur_mom, str):
-            all_clauses = _clean_lived_moment_clauses(split_lived_moment_clauses(cur_mom))
+            all_clauses = _strip_bg_script_reaction(
+                _clean_lived_moment_clauses(split_lived_moment_clauses(cur_mom))
+            )
             embodied_clauses = [
                 clause
                 for clause in all_clauses

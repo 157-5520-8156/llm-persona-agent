@@ -955,10 +955,19 @@ def test_long_horizon_register_hygiene_strips_parenthetical_stance_and_caps_pros
         },
         seen_env_texts=set(),
     )
-    assert compacted["character_response"]["response_text"] == "群里那句话摆上台面时我盯着屏幕坐了一会儿。"
+    # When objective world_consequence.environment exists, background-authored first-person
+    # character_response is stripped from foreground inbound materials to stop script copying.
+    assert "character_response" not in compacted
     env_out = compacted["world_consequence"]["environment"]["text"]
-    assert len(env_out) <= 325
+    assert len(env_out) <= 205
     assert "写作课教室开始互评" in env_out
+
+    # Pure character_response entry without world_consequence event text keeps cleaned prose
+    cr_only = _compact_world_consequence_item(
+        {"character_response": {"response_text": "（群里那句话摆上台面时我盯着屏幕坐了一会儿。）"}},
+        seen_env_texts=set(),
+    )
+    assert cr_only["character_response"]["response_text"] == "群里那句话摆上台面时我盯着屏幕坐了一会儿。"
 
 
 def test_direction5_salience_decay_demotes_recently_mentioned_tasks_unless_asked() -> None:
@@ -1387,3 +1396,54 @@ def test_world_side_fuzzy_trace_self_healing_attenuates_verbose_literary_snowbal
     assert "教员" not in txt
     assert "老师把复印稿" in txt
     assert len(txt) <= 205
+
+
+def test_foreground_strips_bg_script_reaction_and_deduplicates_inner_stream_echo() -> None:
+    from companion_daemon.world_v2.character_interior.inbound_context_window import (
+        bounded_inbound_context,
+    )
+    from companion_daemon.world_v2.character_interior.contracts import _rendered_lived_moment
+
+    pkt = {
+        "inner_life_snapshot": {
+            "cursor": {"logical_time": "2026-11-20T07:45:00Z"},
+            "materials": {
+                "lived_moment": (
+                    "当下环境：刚下课在楼道里。"
+                    "近日亲历的具体经过：[今天10:00]写作课四人组轮读互评（当时反应：轮到我那篇时前后桌静了几秒，页边勾了几个小框，心里空了一下｜今日刚发生的亲身新近况，尚未在聊天提过）。"
+                )
+            },
+        },
+        "current_trigger_message": {"text": "上午写作课怎么样啊"},
+    }
+    b = bounded_inbound_context(pkt)
+    lm = str(b["inner_life_snapshot"]["materials"].get("lived_moment") or "")
+    cur = str(b["current_trigger_message"].get("current_inner_moment") or "")
+    assert "当时反应：" not in lm
+    assert "页边勾了几个小框" not in lm
+    assert "当时反应：" not in cur
+    assert "写作课四人组轮读互评" in lm
+    assert "尚未在聊天提过" in lm
+
+    # inner_stream repetition guard stops looping clichés like "脑子还嗡嗡的/磁带沙沙声"
+    mats_echo = {
+        "chat_disclosure_ledger": {
+            "recent_inner_stream": [
+                "刚下课脑子还嗡嗡的，磁带沙沙声还在耳朵里",
+                "刚散课脑子还嗡嗡的，磁带沙沙声还在耳朵里转",
+            ]
+        }
+    }
+    lm_echo = _rendered_lived_moment(mats_echo, logical_time=None) or ""
+    assert "刚刚延续的心绪" not in lm_echo
+
+    mats_fresh = {
+        "chat_disclosure_ledger": {
+            "recent_inner_stream": [
+                "刚下课有点累",
+                "被他说烤红薯馋到了，晚上想去校门口买一个",
+            ]
+        }
+    }
+    lm_fresh = _rendered_lived_moment(mats_fresh, logical_time=None) or ""
+    assert "刚刚延续的心绪：" in lm_fresh and "被他说烤红薯馋到了" in lm_fresh
