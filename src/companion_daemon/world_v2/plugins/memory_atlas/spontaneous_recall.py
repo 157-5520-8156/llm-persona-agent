@@ -849,6 +849,40 @@ def _walking_in_shared_dialogue_callback(
             f"被勾起的你们旧话头/小梗：{chosen_dialogue}{chain_tail}"
             "（你们之前聊过的旧话头，仅心头闪回，是否拿来打趣、接梗或翻旧账由你决定）"
         )
+    # Prioritize shared_callback (idioculture / inside jokes / casual promises) ahead of
+    # generic unresolved threads, with anti-repetition novelty filtering and time-bucket rotation.
+    if isinstance(materials, Mapping):
+        from .disclosure_ledger import _recent_novelty_ratio
+
+        recent_comp_tail = [
+            t for t in visible_diag_tail[-8:] if isinstance(t, str) and t.strip()
+        ]
+        shared_cb_pool: list[str] = []
+        for mu in _material_entries(materials, "memory_understandings"):
+            if not isinstance(mu, Mapping) or mu.get("privacy_class") == "withhold":
+                continue
+            if mu.get("status") not in {None, "active"}:
+                continue
+            mu_facet = str(mu.get("facet") or "").strip()
+            if mu_facet == "shared_callback" or mu_facet.startswith("shared"):
+                mu_sum = str(mu.get("summary") or "").strip()
+                if not mu_sum:
+                    continue
+                clean_cb = mu_sum.rstrip("。；; ").replace("\n", " ").replace("。", "，")
+                if len(clean_cb) > 68:
+                    clean_cb = clean_cb[:67].rstrip("，、 ") + "…"
+                if recent_comp_tail and _recent_novelty_ratio(clean_cb, recent_comp_tail) < 0.45:
+                    continue
+                if clean_cb not in shared_cb_pool:
+                    shared_cb_pool.append(clean_cb)
+        if shared_cb_pool:
+            rot_key = f"{str(materials.get('logical_time') or '')[:13]}:{len(visible_diag_tail)}"
+            rot_idx = int.from_bytes(hashlib.sha256(rot_key.encode("utf-8")).digest()[:2], "big")
+            picked_cb = shared_cb_pool[rot_idx % len(shared_cb_pool)]
+            return (
+                f"被勾起的你们旧话头/小梗：{picked_cb}"
+                "（你们之间留下的老梗或随口约定，是否顺手提起由你决定）"
+            )
     if isinstance(unresolved, list):
         for th in unresolved:
             if not isinstance(th, Mapping) or th.get("privacy_class") == "withhold":
@@ -871,22 +905,4 @@ def _walking_in_shared_dialogue_callback(
                 f"被勾起的你们旧话头/小梗：{clean_th}"
                 "（此前留下的未完话头，是否顺手提起由你决定）"
             )
-    if isinstance(materials, Mapping):
-        for mu in _material_entries(materials, "memory_understandings"):
-            if not isinstance(mu, Mapping) or mu.get("privacy_class") == "withhold":
-                continue
-            if mu.get("status") not in {None, "active"}:
-                continue
-            mu_facet = str(mu.get("facet") or "").strip()
-            if mu_facet == "shared_callback" or mu_facet.startswith("shared"):
-                mu_sum = str(mu.get("summary") or "").strip()
-                if not mu_sum:
-                    continue
-                clean_cb = mu_sum.rstrip("。；; ").replace("\n", " ").replace("。", "，")
-                if len(clean_cb) > 68:
-                    clean_cb = clean_cb[:67].rstrip("，、 ") + "…"
-                return (
-                    f"被勾起的你们旧话头/小梗：{clean_cb}"
-                    "（你们之间留下的老梗或随口约定，是否顺手提起由你决定）"
-                )
     return None

@@ -1145,3 +1145,97 @@ def test_proactive_latent_impulse_context_surfaces_scarce_shareable_moments_and_
     assert ctx["shareable_visual_moments"]["photographable_now"] is True
     assert "教室窗外一只橘猫" in ctx["shareable_visual_moments"]["available_moments"][0]
     assert "奇行种跑法" in ctx["fresh_browsed_tidbit"]
+
+
+def test_direction4_compact_qq_expressive_palette_and_in_class_voice_friction() -> None:
+    from companion_daemon.world_v2.character_interior.inbound_context_window import (
+        bounded_inbound_context,
+    )
+
+    caps = {
+        "modalities": ["text", "reaction", "sticker", "typing"],
+        "reaction_options": [{"option_id": "haha", "label": "laughing"}],
+        "sticker_options": [
+            {"option_id": "meme:cat_smug", "label": "猫猫偷笑[画面:小猫捂嘴弯眼偷笑]"},
+            {
+                "option_id": "meme:user_781034a56c",
+                "label": "收存表情包[静态表情包：简笔画猫头，下方配字“好耶！”。]",
+            },
+        ],
+    }
+    # 1. Free time in dorm -> voice + cat memes + user-saved meme + reaction + poke all surfaced cleanly
+    free_pkt = {
+        "expression_capabilities": caps,
+        "inner_life_snapshot": {
+            "cursor": {"logical_time": "2026-11-20T12:00:00Z"},
+            "materials": {"lived_moment": "当下环境：在宿舍书桌前休息。"},
+        },
+        "current_trigger_message": {"text": "晚上吃什么呀"},
+    }
+    b_free = bounded_inbound_context(free_pkt)
+    pal_free = b_free["current_trigger_message"]["qq_expressive_palette"]
+    assert "meme:cat_smug(猫猫偷笑)" in pal_free
+    assert "meme:user_781034a56c(收存:好耶！)" in pal_free
+    assert "haha" in pal_free
+    assert '{"voice":"（平实语气）口语台词"}' in pal_free
+    assert '{"poke":true}' in pal_free
+
+    # 2. Objectively in ongoing class -> voice notes physical friction automatically
+    class_pkt = {
+        **free_pkt,
+        "inner_life_snapshot": {
+            "cursor": {"logical_time": "2026-11-20T06:15:00Z"},
+            "materials": {
+                "lived_moment": "今日近期课表/日程：14:00–15:30 民间文学概论（正在进行，此刻在现场不方便长时间连打或发长语音）。"
+            },
+        },
+    }
+    b_class = bounded_inbound_context(class_pkt)
+    pal_class = b_class["current_trigger_message"]["qq_expressive_palette"]
+    assert "此刻正上课暂不便发长语音" in pal_class
+    assert "meme:cat_smug" in pal_class
+
+    # 3. Text-only host -> palette omitted cleanly
+    text_only_pkt = {
+        "expression_capabilities": {"modalities": ["text"]},
+        "inner_life_snapshot": {"materials": {"lived_moment": "当下环境：在宿舍。"}},
+        "current_trigger_message": {"text": "在干嘛"},
+    }
+    b_text = bounded_inbound_context(text_only_pkt)
+    assert "qq_expressive_palette" not in b_text["current_trigger_message"]
+
+
+def test_direction2_shared_callback_idioculture_prioritized_and_deduplicated() -> None:
+    from companion_daemon.world_v2.plugins.memory_atlas.spontaneous_recall import (
+        _walking_in_shared_dialogue_callback,
+    )
+
+    unresolved = [{"status": "open", "summary": "普通待跟进事项"}]
+    mats = {
+        "logical_time": "2026-11-20T06:00:00Z",
+        "recent_dialogue": [
+            {"speaker": "companion", "text": "今天中午食堂排队人好多"},
+        ],
+        "memory_understandings": [
+            {
+                "status": "active",
+                "facet": "shared_callback",
+                "summary": "上次说好要拍空餐盘打卡结果俩人都笑场了",
+            }
+        ],
+    }
+    cb = _walking_in_shared_dialogue_callback(unresolved=unresolved, materials=mats)
+    assert cb is not None
+    assert "空餐盘打卡" in cb
+
+    # If just mentioned in recent live chat, skip stale callback cleanly instead of repeating
+    mats_recent = {
+        **mats,
+        "recent_dialogue": [
+            {"speaker": "companion", "text": "上次说好要拍空餐盘打卡结果俩人都笑场了哈哈"},
+        ],
+    }
+    cb2 = _walking_in_shared_dialogue_callback(unresolved=unresolved, materials=mats_recent)
+    assert cb2 is not None
+    assert "空餐盘打卡" not in cb2
+    assert "普通待跟进事项" in cb2

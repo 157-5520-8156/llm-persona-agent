@@ -17,7 +17,7 @@ _JSON_BLOCK_RE = re.compile(r"\{.*\}", re.S)
 _PASS1_UNIFIED_FLASH_SUFFIX = (
     "[开口前的瞬时念头展开]\n"
     "此刻尚未敲字，也尚未进入正式回复函数。请完全站在上面同一份完整处境、精力与成年人聊天的自然分寸里，先自然泛起 4 个方向彼此不同的第一瞬间念头"
-    "（覆盖最顺口的直接回应、简略带过、顺嘴调侃或反问、以及照自己当下真实想法随口接一句的念头；不必刻意找梗、写漂亮话或过度解读），"
+    "（覆盖最顺口的直接回应、简略带过、顺嘴调侃或反问、以及照自己当下真实想法随口接一句或顺手丢个表情/短语音/戳一下的念头；不必刻意找梗、写漂亮话或过度解读），"
     "每条用 6 到 24 字第一人称大白话写，并标出各自的直觉概率 p（总和约 1.0）。\n"
     '只输出一个合法 JSON 对象：{"flashes":[{"thought":"...","p":0.45},{"thought":"...","p":0.27},{"thought":"...","p":0.18},{"thought":"...","p":0.10}]}\n'
     "不编造未发生的新经历，不写解释，绝对不要调用任何函数或工具。"
@@ -170,7 +170,7 @@ async def sample_unified_pre_impulse(
     temperature: float,
     tools: list[dict[str, object]] | None = None,
     attenuation_level: float = 0.0,
-    timeout_seconds: float = 6.5,
+    timeout_seconds: float = 8.5,
     rng: Any | None = None,
 ) -> UnifiedImpulseResult | None:
     """Run Pass 1 of Unified-Prefix Pre-Conscious Flash on the exact same full context.

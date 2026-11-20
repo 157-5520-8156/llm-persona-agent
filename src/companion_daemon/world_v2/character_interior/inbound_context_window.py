@@ -1231,6 +1231,100 @@ def bounded_inbound_context(
                 lived_moment.pop("current_moment", None)
         else:
             lived_moment.pop("current_moment", None)
+    def _summarize_sticker_label(opt_id: str, raw_label: str) -> str:
+        lbl = str(raw_label or "").strip()
+        if not lbl:
+            return opt_id
+        if not lbl.startswith("收存表情包"):
+            head = lbl.split("[", 1)[0].strip()
+            return f"{opt_id}({head[:10]})" if head else opt_id
+        # User-collected meme from chat history: extract quoted caption if present
+        m_cap = re.search(r"(?:配字|字幕|写着|文字)[：:]?\s*[“\"「]([^”\"」]{1,14})[”\"」]", lbl)
+        if m_cap:
+            return f"{opt_id}(收存:{m_cap.group(1).strip()})"
+        inner = lbl.split("[", 1)[1].rstrip("]") if "[" in lbl else lbl
+        inner = re.sub(r"【[^】]{1,12}】|^(?:静态表情包|二次元动漫GIF动图|这是GIF动图的\d+帧关键画面)[：:，,\s]*", "", inner).strip()
+        return f"{opt_id}(收存:{inner[:12].rstrip('，、： ')})" if inner else opt_id
+
+    def _build_compact_qq_expressive_palette(
+        caps_obj: object,
+        *,
+        in_live_class: bool,
+        recallable_msgs: object,
+    ) -> str | None:
+        if not isinstance(caps_obj, dict):
+            return None
+        mods = caps_obj.get("modalities")
+        if not isinstance(mods, (list, tuple)):
+            return None
+        mod_set = {str(m) for m in mods}
+        if not (mod_set & {"sticker", "reaction"}):
+            return None
+        segments: list[str] = []
+        raw_stickers = caps_obj.get("sticker_options")
+        if isinstance(raw_stickers, (list, tuple)) and raw_stickers:
+            # Prefer personal cat memes & user-collected memes first, then compact QQ faces
+            meme_items: list[str] = []
+            face_items: list[str] = []
+            for opt in raw_stickers:
+                if not isinstance(opt, dict):
+                    continue
+                oid = str(opt.get("option_id") or "").strip()
+                lbl = str(opt.get("label") or "").strip()
+                if not oid:
+                    continue
+                rendered = _summarize_sticker_label(oid, lbl)
+                if oid.startswith("meme:"):
+                    meme_items.append(rendered)
+                else:
+                    face_items.append(rendered)
+            shown = [*meme_items[:16], *face_items[:6]]
+            if shown:
+                segments.append('表情包{"sticker_id":"ID"}：' + " / ".join(shown))
+        raw_reactions = caps_obj.get("reaction_options")
+        if isinstance(raw_reactions, (list, tuple)) and raw_reactions:
+            r_ids = [
+                str(opt.get("option_id") or "").strip()
+                for opt in raw_reactions
+                if isinstance(opt, dict) and str(opt.get("option_id") or "").strip()
+            ]
+            if r_ids:
+                segments.append('贴表情{"reaction_id":"ID"}：' + "/".join(r_ids[:10]))
+        if in_live_class:
+            segments.append("语音：此刻正上课暂不便发长语音")
+        else:
+            segments.append('语音：{"voice":"（平实语气）口语台词"}')
+        segments.append('戳一戳：{"poke":true}')
+        if isinstance(recallable_msgs, (list, tuple)) and recallable_msgs:
+            segments.append('撤回刚发消息：{"recall_message_id":"<2分钟内已发ID>"}')
+        if not segments:
+            return None
+        return (
+            "手边可用的QQ表达（日常仍以文字为主，顺手觉得贴切时可单用或混用，不必每轮硬用）："
+            + "；".join(segments)
+        )
+
+    cur_msg_palette = result.get("current_trigger_message")
+    if isinstance(cur_msg_palette, dict):
+        inner_now_str = str(cur_msg_palette.get("current_inner_moment") or "")
+        in_live_class_now = "正在进行，此刻在现场不方便长时间连打或发长语音" in inner_now_str
+        cw_obj = result.get("context_window")
+        recallable_now = (
+            cw_obj.get("recallable_own_messages")
+            if isinstance(cw_obj, dict)
+            else None
+        )
+        palette_str = _build_compact_qq_expressive_palette(
+            result.get("expression_capabilities"),
+            in_live_class=in_live_class_now,
+            recallable_msgs=recallable_now,
+        )
+        if palette_str:
+            result["current_trigger_message"] = {
+                **cur_msg_palette,
+                "qq_expressive_palette": palette_str,
+            }
+
     if prior_unanswered_texts and isinstance(result.get("current_trigger_message"), dict):
         cur_msg_u = dict(result["current_trigger_message"])
         cur_msg_u["unanswered_prior_counterpart_messages"] = prior_unanswered_texts[-6:]

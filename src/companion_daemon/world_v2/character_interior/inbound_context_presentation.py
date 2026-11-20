@@ -395,6 +395,7 @@ def dialogue_tail_inbound_material(material: dict[str, object]) -> dict[str, obj
             (
                 "current_inner_moment",
                 "epistemic_prior_knowledge_mismatch",
+                "qq_expressive_palette",
                 "live_chat_window",
                 "inbound_bubbles",
                 "text",
