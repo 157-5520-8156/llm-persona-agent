@@ -473,6 +473,23 @@ def bounded_inbound_context(
                     for e in restored_entries
                     if isinstance(e, dict) and isinstance(e.get("line"), str)
                 ][-24:]
+                from .fuzzy_trace_hygiene import (
+                    apply_fuzzy_trace_live_window,
+                    measure_self_repetition,
+                )
+
+                companion_lines_for_ft = [
+                    e["line"]
+                    for e in restored_entries
+                    if isinstance(e, dict)
+                    and isinstance(e.get("line"), str)
+                    and e["line"].startswith("我")
+                ]
+                rep_report = measure_self_repetition(companion_lines_for_ft)
+                live_lines = apply_fuzzy_trace_live_window(
+                    live_lines,
+                    working_memory_companion_bubbles=rep_report.working_memory_companion_bubbles,
+                )
                 cur_msg = result.get("current_trigger_message")
                 if isinstance(cur_msg, dict) and live_lines:
                     result["current_trigger_message"] = {

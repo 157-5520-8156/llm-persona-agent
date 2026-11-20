@@ -315,6 +315,7 @@ class _InboundCharacterAuthor:
         reply_splitter_enabled: bool = False,
         decoupled_replyer_enabled: bool = False,
         nl_first_inbound: bool = False,
+        unified_impulse_enabled: bool = False,
         **_unused: object,
     ) -> None:
         del _unused
@@ -328,6 +329,7 @@ class _InboundCharacterAuthor:
         self._reply_splitter_enabled = bool(reply_splitter_enabled)
         self._decoupled_replyer_enabled = bool(decoupled_replyer_enabled)
         self._nl_first_inbound = bool(nl_first_inbound)
+        self._unified_impulse_enabled = bool(unified_impulse_enabled)
         if ordinary_text_review_mode not in {"blocking", "sampled"}:
             raise ValueError("unknown ordinary text review mode")
         if ordinary_text_review_mode == "sampled" and (not whole_candidate_mode or visible_source_review_version != "25"):
@@ -1833,6 +1835,41 @@ class _InboundCharacterAuthor:
             displayed = dialogue_tail_inbound_material(displayed)
             messages[1] = {"role": "user", "content": json.dumps(displayed, ensure_ascii=False, separators=(",", ":"))}
         effective_forced_tool = use_forced_tool and not use_nl_first
+        if (
+            self._unified_impulse_enabled
+            and not use_nl_first
+            and not preserve_legacy_authoring
+            and transport_provider is None
+            and not (isinstance(displayed, dict) and "role_result_correction" in displayed)
+        ):
+            from .fuzzy_trace_hygiene import (
+                extract_recent_companion_texts_from_displayed,
+                measure_self_repetition,
+            )
+            from .unified_pre_impulse import (
+                build_pass2_user_content,
+                sample_unified_pre_impulse,
+            )
+
+            base_user_content = str(messages[1].get("content") or "")
+            rep_report = measure_self_repetition(
+                extract_recent_companion_texts_from_displayed(displayed)
+            )
+            impulse_res = await sample_unified_pre_impulse(
+                provider=provider,
+                system_content=str(messages[0].get("content") or ""),
+                base_user_content=base_user_content,
+                temperature=self._temperature,
+                tools=(cognition_tools if effective_forced_tool else None),
+                attenuation_level=rep_report.attenuation_level,
+            )
+            if impulse_res is not None:
+                messages[1] = {
+                    "role": "user",
+                    "content": build_pass2_user_content(
+                        base_user_content, impulse_res.chosen_thought
+                    ),
+                }
         invocation_extras = {
             **({"tool_contract_identity": cognition_contract_identity} if effective_forced_tool else {}),
             **({"reference_bindings": reference_bindings} if reference_bindings is not None else {}),

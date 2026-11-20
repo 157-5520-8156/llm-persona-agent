@@ -2764,7 +2764,7 @@ class StructuredCharacterRoleFaculty:
                 "对 private_impression_reflection：你在过着自己的日常（lived_moment）时，"
                 "独处回想近期一段人际往来与经历、在心里对自己说的第一人称私房话。"
                 "先对照近期真实发生的对话与当前客观关系读数（包括你此前偏低或偏高的预期先验），用平实自然的第一人称日常口语写你此刻心里真正搁着或起变化的具体想法（summary 与 reflection_summary），"
-                "把因果由头带出来（因近期哪几件具体事、哪几句具体话 ➔ 心里留下了什么具体体会、改观、软化、反思、牵挂或戒备）；"
+                "把因果由头带出来（因近期哪几件具体事、哪几句具体话，心里留下了什么具体体会、改观、软化、反思、牵挂或戒备）；"
                 "反刍允许随时间与累积相处真实演进——既可能是冷静后看到自己冲动处或发现早先执念已淡化，也可能是回头串联起几次被记住细节、说到做到、认真接住情绪的微小证据后忽然对对方改观（例如原本觉得他不靠谱，回头一想却发现这阵子其实挺实在，或发觉对他的在意/牵引已不同于普通熟人），也可能对照事实觉得仍属普通或更该保持距离；"
                 "若旧印记已过时、失真、与真实相处对不上或只是反复原地打转，请果断选 release（放下作废）或用 supersede/consolidate 按真实处境更新，切勿把昨天那句原话换个天数再抄一遍；"
                 "若这轮独处回味确实让你对某人的关系读法或慢变量产生了真实变化（无论正向升温、靠谱感回升、质性心动/偏爱，还是降温、失望、拉远距离），可在 proposals[0] 里按需附带可选字段 relationship_signal（填写 capability_manifest.payload.relationship_subject_refs 或 materials.relationship 中存在的精确 subject_ref、用第一人称大白话写的 signal_code 关系定性与 rationale_code 原因、persistence 选 session/durable、confidence_bp 及 suggested_deltas 六轴有符号增量；六轴范围为 0..10000 基点，阶段门槛大致在 2000/4500/7000 量级，单次 ±20 几乎未动，由你按真实改观或落差自主定幅度，正向与负向完全由你裁决；若无实质关系变化请省略 relationship_signal 或写 null）；"

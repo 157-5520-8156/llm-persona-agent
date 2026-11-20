@@ -752,3 +752,179 @@ async def test_private_impression_reflection_rejects_unauthorized_relationship_s
     res = await runtime.drain_one()
     assert res.work_status != "accepted"
     assert len(ledger.project().relationship_signals) == signals_before
+
+
+def test_fuzzy_trace_self_repetition_and_working_memory_window() -> None:
+    from companion_daemon.world_v2.character_interior.fuzzy_trace_hygiene import (
+        apply_fuzzy_trace_live_window,
+        measure_self_repetition,
+    )
+
+    clean = [
+        "刚下课，风好大吹得耳朵疼",
+        "食堂今天有糖醋小排，排了好久队",
+        "笑死，你居然还记得我怕酸",
+        "等下回宿舍洗个热水澡再说",
+        "不对呀，昨天不是说周四截止吗",
+        "桂花乌龙三分糖刚刚好，不腻",
+        "哎你那边下雨没，上海阴沉沉的",
+        "先不聊了，老师在前面点名呢",
+    ]
+    r_clean = measure_self_repetition(clean)
+    assert r_clean.attenuation_active is False
+    assert r_clean.attenuation_level == 0.0
+    assert r_clean.working_memory_companion_bubbles == 6
+
+    snowball = [
+        "你刚才那句“好啦”听着就敷衍",
+        "我这会儿可没空在这儿陪你贫",
+        "你那个表情包都快用烂了吧",
+        "就是这种小事才让人心里堵得慌",
+        "你刚才那句“在忙”又是糊弄我",
+        "这会儿饭还没打上呢你别催",
+        "你那个借口我听着都想笑",
+        "这人怎么每次都拿这招糊弄",
+    ]
+    r_snow = measure_self_repetition(snowball)
+    assert r_snow.attenuation_active is True
+    assert r_snow.attenuation_level > 0.5
+    assert r_snow.working_memory_companion_bubbles == 3
+
+    # Fuzzy-Trace keeps 100% of user lines, 100% of media lines, and newest 3 companion bubbles
+    live = [
+        "他（2 小时前）：昨晚睡得怎么样",
+        "我（2 小时前）：旧气泡1",
+        "我（2 小时前）：[一张照片：路灯]",
+        "我（1 小时前）：旧气泡2",
+        "他（30 分钟前）：午饭吃啥",
+        "我（25 分钟前）：旧气泡3",
+        "我（10 分钟前）：近气泡4",
+        "他（5 分钟前）：真的吗",
+        "我（3 分钟前）：近气泡5",
+        "我（1 分钟前）：近气泡6",
+    ]
+    pruned = apply_fuzzy_trace_live_window(live, working_memory_companion_bubbles=3)
+    assert "他（2 小时前）：昨晚睡得怎么样" in pruned
+    assert "他（30 分钟前）：午饭吃啥" in pruned
+    assert "他（5 分钟前）：真的吗" in pruned
+    assert "我（2 小时前）：[一张照片：路灯]" in pruned
+    assert "我（2 小时前）：旧气泡1" not in pruned
+    assert "我（1 小时前）：旧气泡2" not in pruned
+    assert "我（25 分钟前）：旧气泡3" not in pruned
+    assert "我（10 分钟前）：近气泡4" in pruned
+    assert "我（3 分钟前）：近气泡5" in pruned
+    assert "我（1 分钟前）：近气泡6" in pruned
+
+
+@pytest.mark.asyncio
+async def test_unified_pre_impulse_shares_exact_prefix_and_tools_and_scales_tail_sampling() -> None:
+    import random
+    from companion_daemon.world_v2.character_interior.unified_pre_impulse import (
+        build_pass2_user_content,
+        sample_tail_weighted_flash,
+        sample_unified_pre_impulse,
+    )
+
+    seen_calls: list[dict[str, object]] = []
+
+    class _StubProvider:
+        async def complete_json_with_usage(
+            self,
+            messages,
+            *,
+            temperature: float = 0.8,
+            tools=None,
+            tool_choice=None,
+        ):
+            seen_calls.append(
+                {
+                    "messages": messages,
+                    "temperature": temperature,
+                    "tools": tools,
+                    "tool_choice": tool_choice,
+                }
+            )
+            return (
+                json.dumps(
+                    {
+                        "flashes": [
+                            {"thought": "顺口应一声说刚吃完饭", "p": 0.55},
+                            {"thought": "故意反问他自己昨晚又熬到几点", "p": 0.22},
+                            {"thought": "突然想起楼下猫趴在保温箱上晒太阳", "p": 0.14},
+                            {"thought": "有点想皮一下逗他叫一声姐姐试试", "p": 0.09},
+                        ]
+                    },
+                    ensure_ascii=False,
+                ),
+                {"prompt_tokens": 1000, "completion_tokens": 60},
+            )
+
+    sys_content = "SYS_PREFIX_EXACT"
+    user_content = '{"pinned_world_context":"EXACT_JSON"}'
+    tools = [{"type": "function", "function": {"name": "reply_tool", "parameters": {}}}]
+
+    res = await sample_unified_pre_impulse(
+        provider=_StubProvider(),
+        system_content=sys_content,
+        base_user_content=user_content,
+        temperature=1.05,
+        tools=tools,
+        attenuation_level=0.0,
+        rng=random.Random(7),
+    )
+    assert res is not None
+    assert len(res.flashes) == 4
+    assert res.used_prefix_tools is True
+    assert len(seen_calls) == 1
+    call = seen_calls[0]
+    assert call["tools"] == tools
+    assert call["tool_choice"] == "auto"
+    assert call["temperature"] == 1.05
+    pass1_msgs = call["messages"]
+    assert isinstance(pass1_msgs, list)
+    assert len(pass1_msgs) == 3
+    assert pass1_msgs[0] == {"role": "system", "content": sys_content}
+    assert pass1_msgs[2]["role"] == "user"
+    # Byte-for-byte identical JSON prefix up to final key between Pass 1 and Pass 2, and BOTH are valid JSON!
+    pass2_user = build_pass2_user_content(user_content, res.chosen_thought)
+    shared_prefix = user_content[:-1] + ","
+    assert pass1_msgs[1]["content"].startswith(shared_prefix)
+    assert pass2_user.startswith(shared_prefix)
+    assert isinstance(json.loads(pass1_msgs[1]["content"]), dict)
+    assert "momentary_flash" in json.loads(pass2_user)
+
+    # Under snowball attenuation (1.0), tail flashes get higher relative draw share than healthy (0.0)
+    rng_healthy = random.Random(42)
+    rng_snowball = random.Random(42)
+    flashes = list(res.flashes)
+    tail_healthy = sum(
+        1
+        for _ in range(500)
+        if sample_tail_weighted_flash(flashes, attenuation_level=0.0, rng=rng_healthy)[0].probability <= 0.15
+    )
+    tail_snowball = sum(
+        1
+        for _ in range(500)
+        if sample_tail_weighted_flash(flashes, attenuation_level=1.0, rng=rng_snowball)[0].probability <= 0.15
+    )
+    assert tail_snowball > tail_healthy + 40
+
+
+@pytest.mark.asyncio
+async def test_unified_pre_impulse_degrades_gracefully_on_provider_error() -> None:
+    from companion_daemon.world_v2.character_interior.unified_pre_impulse import (
+        sample_unified_pre_impulse,
+    )
+
+    class _FailingProvider:
+        async def complete_json_with_usage(self, *args, **kwargs):
+            raise TimeoutError("simulated timeout")
+
+    res = await sample_unified_pre_impulse(
+        provider=_FailingProvider(),
+        system_content="sys",
+        base_user_content="{}",
+        temperature=1.05,
+        tools=[{"type": "function", "function": {"name": "t"}}],
+    )
+    assert res is None

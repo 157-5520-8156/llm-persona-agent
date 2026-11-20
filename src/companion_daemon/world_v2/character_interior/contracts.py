@@ -589,7 +589,7 @@ def _lived_moment(
         parts.append(open_curiosity)
     inner_stream = _extract_recent_inner_stream(materials)
     if inner_stream:
-        parts.append("刚刚延续的心绪：" + " ➔ ".join(inner_stream))
+        parts.append("刚刚延续的心绪：" + "；".join(inner_stream[-2:]))
     residue = _walking_in_residue(appraisals, logical_time)
     if residue:
         parts.append(residue)

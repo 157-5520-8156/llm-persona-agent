@@ -1792,7 +1792,12 @@ class DeepSeekChatModel:
             content = message.get("content") if isinstance(message, dict) else None
             if not tools and isinstance(message, dict) and message.get("tool_calls"):
                 raise ValueError("model response used an unrequested tool")
-            if tools:
+            allow_plain_text_with_tools = tool_choice == "none" or (
+                tool_choice == "auto"
+                and purpose == "inbound_unified_impulse"
+                and not (isinstance(message, dict) and message.get("tool_calls"))
+            )
+            if tools and not allow_plain_text_with_tools:
                 content = self._response_tool_content(
                     message, tools=tools, tool_choice=tool_choice,
                     expected_tool_name=expected_tool_name,

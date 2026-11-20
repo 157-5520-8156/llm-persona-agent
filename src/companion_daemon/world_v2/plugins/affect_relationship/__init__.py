@@ -413,9 +413,9 @@ def _build_inner_continuity_narrative(
     prior_stream = _extract_recent_inner_stream(materials)
     if prior_stream:
         segments.append(
-            "前几轮已经转过的念头："
-            + " ➔ ".join(prior_stream[-2:])
-            + "（以上念头前几轮已想过，本轮 my_state / my_stance 请结合当前新话头切换到还没展开的另一层心事或生活细节，勿重复同一句）"
+            "上一轮转过的念头："
+            + prior_stream[-1]
+            + "（上一轮已想过，本轮按新语境自然推进即可，不必原地复述）"
         )
     if not segments:
         return ""

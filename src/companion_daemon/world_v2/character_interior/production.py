@@ -1111,6 +1111,7 @@ def compose_production_character_interior(
     reply_splitter_enabled: bool = False,
     decoupled_replyer_enabled: bool = False,
     nl_first_inbound: bool = False,
+    unified_impulse_enabled: bool = False,
     turn_store: _CharacterInteriorTurnStore | None = None,
     turn_owner_id: str = "character-interior:production",
     **_unused: object,
@@ -1151,6 +1152,7 @@ def compose_production_character_interior(
         reply_splitter_enabled=reply_splitter_enabled,
         decoupled_replyer_enabled=decoupled_replyer_enabled,
         nl_first_inbound=nl_first_inbound,
+        unified_impulse_enabled=unified_impulse_enabled,
         require_explicit_authored_decision_fields=True,
     )
     inbound_turn = InboundTurnFaculty(

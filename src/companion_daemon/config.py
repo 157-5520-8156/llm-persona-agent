@@ -224,6 +224,10 @@ class Settings(BaseSettings):
         default=False,
         alias="WORLD_V2_NL_FIRST_INBOUND_ENABLED",
     )
+    world_v2_inbound_unified_impulse_enabled: bool = Field(
+        default=False,
+        alias="WORLD_V2_INBOUND_UNIFIED_IMPULSE_ENABLED",
+    )
     qq_c2c_barge_in_probe_ms: int = Field(
         default=240,
         alias="QQ_C2C_BARGE_IN_PROBE_MS",
