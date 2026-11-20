@@ -584,12 +584,25 @@ def format_inspection_lines(summary: dict[str, object]) -> list[str]:
 
 
 def _backup_sqlite_file(source: Path, target: Path) -> None:
+    if not source.exists():
+        raise FileNotFoundError(
+            f"Refusing to clone: source SQLite database does not exist: {source} "
+            "(check whether --clone and --database were swapped)"
+        )
+    if target.resolve().name == "companion.epoch2.sqlite":
+        raise ValueError(
+            f"Refusing to overwrite production database {target} as a clone target!"
+        )
     target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_target = target.with_name(target.name + ".cloning.tmp")
+    for suffix in ("", "-wal", "-shm"):
+        Path(f"{tmp_target}{suffix}").unlink(missing_ok=True)
+    with sqlite3.connect(f"file:{source}?mode=ro", uri=True) as source_db:
+        with sqlite3.connect(tmp_target) as target_db:
+            source_db.backup(target_db)
     for suffix in ("", "-wal", "-shm"):
         Path(f"{target}{suffix}").unlink(missing_ok=True)
-    with sqlite3.connect(f"file:{source}?mode=ro", uri=True) as source_db:
-        with sqlite3.connect(target) as target_db:
-            source_db.backup(target_db)
+    tmp_target.replace(target)
 
 
 def _clone_database(source: Path, target: Path) -> None:

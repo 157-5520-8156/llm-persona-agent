@@ -1307,7 +1307,10 @@ def bounded_inbound_context(
     cur_msg_palette = result.get("current_trigger_message")
     if isinstance(cur_msg_palette, dict):
         inner_now_str = str(cur_msg_palette.get("current_inner_moment") or "")
-        in_live_class_now = "正在进行，此刻在现场不方便长时间连打或发长语音" in inner_now_str
+        in_live_class_now = (
+            "正在进行，此刻在教室听课" in inner_now_str
+            or "正在进行，此刻在现场不方便长时间连打或发长语音" in inner_now_str
+        )
         cw_obj = result.get("context_window")
         recallable_now = (
             cw_obj.get("recallable_own_messages")

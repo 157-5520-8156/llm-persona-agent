@@ -243,6 +243,132 @@ def extract_recent_companion_texts_from_displayed(displayed: object) -> list[str
     return texts
 
 
+@dataclass(frozen=True, slots=True)
+class WorldTextureHealthReport:
+    sample_size: int
+    repetition_score: float
+    mean_char_length: float
+    attenuation_active: bool
+
+
+def _compact_world_gist(text: str, *, max_chars: int) -> str:
+    cleaned = str(text or "").strip()
+    if cleaned.startswith("（") and cleaned.endswith("）") and cleaned.count("（") == 1:
+        cleaned = cleaned[1:-1].strip()
+    if len(cleaned) <= max_chars:
+        return cleaned
+    window = cleaned[:max_chars]
+    for sep in ("。", "！", "？", "\n", "；"):
+        cut = window.rfind(sep)
+        if cut >= max(24, max_chars // 2):
+            return window[: cut + 1].strip()
+    return window.rstrip("，、 ") + "…"
+
+
+def measure_world_texture_health(
+    world_texts: Sequence[str],
+    *,
+    min_samples: int = 4,
+    verbose_length_threshold: float = 150.0,
+) -> WorldTextureHealthReport:
+    """Pure statistical, vocabulary-free self-healing detector for World Author prose."""
+    cleaned = [
+        str(t).strip()
+        for t in world_texts
+        if isinstance(t, str) and len(str(t).strip()) >= 8
+    ]
+    sample = cleaned[-12:]
+    n = len(sample)
+    if n < min_samples:
+        return WorldTextureHealthReport(
+            sample_size=n,
+            repetition_score=0.0,
+            mean_char_length=round(sum(len(s) for s in sample) / n, 1) if n else 0.0,
+            attenuation_active=False,
+        )
+    mean_len = round(sum(len(s) for s in sample) / n, 1)
+    rep = measure_self_repetition(sample)
+    # Also detect cross-event 2-gram repetition even when 4 <= n < 6
+    rep_score = rep.repetition_score
+    if n < MIN_SAMPLES_FOR_SELF_REPETITION:
+        bg_df: Counter[str] = Counter()
+        for text in sample:
+            for bg in set(_content_bigrams(text)):
+                bg_df[bg] += 1
+        top_bgs = [cnt for _bg, cnt in bg_df.most_common(3) if cnt >= 2]
+        if top_bgs:
+            rep_score = round(
+                min(1.0, 0.55 * (top_bgs[0] / n) + 0.45 * min(1.0, sum(top_bgs) / (n * 1.8))),
+                4,
+            )
+    active = rep.attenuation_active or rep_score >= 0.32 or mean_len > verbose_length_threshold
+    return WorldTextureHealthReport(
+        sample_size=n,
+        repetition_score=rep_score,
+        mean_char_length=mean_len,
+        attenuation_active=active,
+    )
+
+
+def apply_world_texture_self_healing(
+    rows: list[dict[str, object]],
+    *,
+    keep_recent_full: int = 2,
+    recent_max_chars: int = 180,
+    older_max_chars: int = 90,
+) -> tuple[list[dict[str, object]], WorldTextureHealthReport]:
+    """Attenuate verbose/repetitive World Author prose in recent_life_texture advisory.
+
+    Identity pass-through when history is short or healthy. When statistical
+    repetition or multi-event prose bloat is detected, trims older texture prose
+    to concise factual skeletons while preserving 100% of source_ref/metadata.
+    """
+    env_texts: list[str] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        wc = row.get("world_consequence")
+        if isinstance(wc, dict):
+            env = wc.get("environment")
+            if isinstance(env, dict) and isinstance(env.get("text"), str):
+                env_texts.append(env["text"])
+            elif isinstance(wc.get("environment_text"), str):
+                env_texts.append(wc["environment_text"])
+    report = measure_world_texture_health(env_texts)
+    if not report.attenuation_active:
+        return rows, report
+
+    out: list[dict[str, object]] = []
+    for idx, row in enumerate(rows):
+        if not isinstance(row, dict):
+            out.append(row)
+            continue
+        cap = recent_max_chars if idx < keep_recent_full else older_max_chars
+        row_copy = dict(row)
+        wc = row_copy.get("world_consequence")
+        if isinstance(wc, dict):
+            wc_copy = dict(wc)
+            env = wc_copy.get("environment")
+            if isinstance(env, dict) and isinstance(env.get("text"), str):
+                trimmed = _compact_world_gist(env["text"], max_chars=cap)
+                if trimmed != env["text"]:
+                    wc_copy["environment"] = {**env, "text": trimmed}
+            elif isinstance(wc_copy.get("environment_text"), str):
+                trimmed = _compact_world_gist(wc_copy["environment_text"], max_chars=cap)
+                if trimmed != wc_copy["environment_text"]:
+                    wc_copy["environment_text"] = trimmed
+            row_copy["world_consequence"] = wc_copy
+        cr = row_copy.get("character_response")
+        if isinstance(cr, dict):
+            cr_copy = dict(cr)
+            for rk in ("response_text", "text"):
+                if isinstance(cr_copy.get(rk), str):
+                    cr_copy[rk] = _compact_world_gist(cr_copy[rk], max_chars=min(cap, 100))
+            row_copy["character_response"] = cr_copy
+        out.append(row_copy)
+    return out, report
+
+
 __all__ = [
     "ATTENUATION_ACTIVATION_THRESHOLD",
     "BASELINE_WORKING_MEMORY_COMPANION_BUBBLES",
@@ -250,7 +376,10 @@ __all__ = [
     "HIGH_SNOWBALL_WORKING_MEMORY_COMPANION_BUBBLES",
     "MIN_SAMPLES_FOR_SELF_REPETITION",
     "SelfRepetitionReport",
+    "WorldTextureHealthReport",
     "apply_fuzzy_trace_live_window",
+    "apply_world_texture_self_healing",
     "extract_recent_companion_texts_from_displayed",
     "measure_self_repetition",
+    "measure_world_texture_health",
 ]

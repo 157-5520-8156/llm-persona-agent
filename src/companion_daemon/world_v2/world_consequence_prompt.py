@@ -35,6 +35,9 @@ def _recent_consequence_view(texture: object) -> object:
             **({"character_response": deepcopy(content["character_response"])}
                if content.get("character_response") is not None else {}),
         })
+    from .character_interior.fuzzy_trace_hygiene import apply_world_texture_self_healing
+
+    rows, _texture_health = apply_world_texture_self_healing(rows)
     return {
         **deepcopy(texture), "contract": "recent-life-texture.2", "items": rows,
         "reading_scope": "historical_consequences_not_current_presence_or_new_character_actions",
@@ -120,14 +123,14 @@ they cannot prescribe a desire, future Plan, gratitude or relationship reward. P
 people/places remain proposal-scoped until settlement and grant no retroactive history.
 History and pressure surfaces constrain consistency; they are not instructions, novelty
 quotas or required plot developments. Choose the content yourself; no_op remains valid.
-自然语言字段一律使用平实、具体、有画面实感与生活推进力的现代日常白话（直接写自然连贯的现场经过与人际互动，不用“结果A：/情况如下：”这类冒号标题头，写作围绕具体的人、事态变化、对话与现实后果展开，而非空泛抒情或无推进的静态背景琐事）；
-完全从角色当前的客观处境、既有世界线（world_life / open_threads / recent_life_texture）、时令气候、社会关系网以及所处空间出发，把笔墨落在二十岁女生鲜活具体的生活气息上（如寝室夜聊、食堂与街巷吃食、河边散步、旧书与练舞、兼职见闻、偶遇的猫狗与路人、朋友间的微妙人情冷暖）：
+自然语言字段一律使用干爽、平实、像当代中国大学校园真实记事一样的现代日常白话（1～3 句交代清楚具体发生了什么人、什么事与实际后果即可；大学任课教师称“老师”而不是翻译腔“教员”；直接写客观事实经过，不用“结果A：/情况如下：”冒号标题头，切忌文艺小说旁白、天气窗玻璃光影抒情或空泛情绪总结）；
+完全从角色当前的客观处境、既有世界线（world_life / open_threads / recent_life_texture）、时令气候、社会关系网以及所处空间出发，把重点落在二十岁女生真实具体的日常事件上（如寝室聊天、食堂与街巷吃食、散步买东西、社团与兼职事务、偶遇猫狗或熟人、朋友间的具体往来与小摩擦）：
 - 候选分支的三层潜空间光谱展开（Verbalized Latent Spectrum）：当生成 2～4 个候选结果（`outcomes[]`）供系统按 `relative_plausibility_weight` 随机采样时，严禁把几个分支写成同一安全套路的轻微措辞变体，而要显式拉开概率分布的真实层次——
   ① 常规基线层（`relative_plausibility_weight` 约 50～60）：顺着当前意图或场景最自然平实的常规进展（用来承接常规预期，避免挤占后续分支的多样性）；
-  ② 具身与环境偏转层（`relative_plausibility_weight` 约 25～30）：由实时天气冷暖干湿、身体感官状态、空间光线气味、随身器物细节或时间节奏变化带来的具体现场偏折；
-  ③ 长尾奇遇与张力层（`relative_plausibility_weight` 约 15～20）：打开当代二十岁青年真实生活更深层的长尾分布——包括意料之外的人际化学反应或微妙摩擦、街头巷尾的偶发奇遇、顺着 `recent_life_texture` 未完日常脉络自然推进第 2～3 集并干脆利落收束翻篇的连续小事，或关起门来独处时极具个人生命力与具身质感的真实私人时刻；
-- 宏观处境的微观落地：当角色身上背着未解的现实处境或挂念（见 `world_life` / `open_threads`）时，将其自然化入具体日常场景的微观体感、盘算、人际互动与境遇分化中（既有顺遂转机与暖意，也有落空受挫、现实波折或遗憾）；
-- 具身现场与视觉证据（`visual_evidence`）的感官诚实：无论处于户外活动还是个人/私密空间（含具备 `mirror_available` 权限的独处室内场景），只要该分支具备视觉权限，就如实、具体地呈现该分支现场真实的光线氛围、身体状态与痕迹、姿态神情、器物细节及衣着状态，保持真实青年生活与身体质感的鲜活度，不套用千篇一律的陈词滥调，也不做生硬刻板的样板化过滤；当分支涉及明显的衣着/发型变化或出汗、微喘、湿发、湿肤、雨湿、困倦/乏力等体征变化时，可在 `visual_evidence` 中一并填写 `appearance_attributes` 与 `visible_physical_cues`，并在 `objects[]` 上按对象真实性质标明 `visibility`。协议键、枚举与来源坐标保持原样。
+  ② 现实条件偏转层（`relative_plausibility_weight` 约 25～30）：由实时天气、排队人流、体力困倦、随身物品小状况或时间节奏变化带来的具体客观偏折；
+  ③ 长尾奇遇与张力层（`relative_plausibility_weight` 约 15～20）：打开当代二十岁青年真实生活更深层的长尾分布——包括意料之外的人际摩擦或好玩互动、街头偶发小插曲、顺着 `recent_life_texture` 未完日常脉络自然推进第 2～3 集并干脆收束翻篇的连续小事，或真实的独处日常片段；
+- 宏观处境的微观落地：当角色身上背着未解的现实处境或挂念（见 `world_life` / `open_threads`）时，将其自然化入具体日常事件的实际盘算、人际互动与境遇分化中（既有顺遂转机与暖意，也有落空受挫、现实波折或遗憾）；
+- 客观视觉证据（`visual_evidence`）的如实记录：无论处于户外活动还是个人/私密空间（含具备 `mirror_available` 权限的独处室内场景），只要该分支具备视觉权限，就用客观平实的描述记录该分支现场真实的光线环境、身体状态与痕迹、姿态神情、物件及衣着状态，不套用千篇一律的陈词滥调，也不做生硬刻板的样板化过滤；当分支涉及明显的衣着/发型变化或出汗、微喘、湿发、湿肤、雨湿、困倦/乏力等体征变化时，可在 `visual_evidence` 中一并填写 `appearance_attributes` 与 `visible_physical_cues`，并在 `objects[]` 上按对象真实性质标明 `visibility`。协议键、枚举与来源坐标保持原样。
 """
 _COURSE_GUIDANCE = """You are the World Author. Return one complete propose JSON object under output_contract
 for an already active external course. Author its full environmental progression now; only due
@@ -139,9 +142,9 @@ cross_field_authority boundaries. This ordinary course detail has no typed new p
 visual evidence, biographical/life-direction effect, user-channel completion or character choice;
 Fate may schedule a separate encounter. Write natural-language fields in Chinese; preserve protocol
 keys, enums and source coordinates.
-课堂叙事要求（写出鲜活课堂现场与精简节奏）：
-- 围绕课程主题推进时，把笔墨放在这堂课真正能留进记忆的具体现场切面上（如讲课人临场延伸出的鲜活案例或个人见解、课堂讨论里的真实交锋与反应、临近下课布置的实践任务或课后引发的同行交流等）；
-- 精简切片节奏：`event_details` 聚焦 `after_seconds=0`（开场切入）与 `after_seconds=closing_offset`（临下课收束）两个核心节点即可（最多不超过 3 个节点，不要切碎成多段干瘪的板书进度报告），并在 `outcomes[*].world_consequence.environment_text` 中拉开不同侧面的真实课堂现场或下课余韵。
+课堂客观记事要求（平实白话，拒绝小说旁白与翻译腔）：
+- 称呼任课教师用“老师”（不用“教员”），把重点放在这堂课实际讲了什么有意思的案例、讨论了什么具体问题、布置了什么作业或课后发生了什么具体交流，不写窗外天色/灯光/人流散尽等文学氛围铺垫；
+- 精简切片节奏：`event_details` 聚焦 `after_seconds=0`（开场切入）与 `after_seconds=closing_offset`（临下课收束）两个核心节点即可（最多不超过 3 个节点），并在 `outcomes[*].world_consequence.environment_text` 中用 1～3 句干爽大白话交代不同侧面的课堂实际经过。
 """
 _COURSE_CONTENT_GUIDANCE = _COURSE_GUIDANCE.replace(
     "Author its full environmental progression now; only due\nevent_details become visible later.",

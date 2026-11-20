@@ -19,6 +19,8 @@ _LEGACY_STANCE_PAREN_RE = re.compile(r"（分寸：([^）]+)）")
 def _compact_prose_register_for_inbound(text: str, *, max_chars: int) -> str:
     """Keep factual core intact while stripping parenthetical drama wrappers and bloated prose."""
     cleaned = _LEGACY_STANCE_PAREN_RE.sub(r"；分寸：\1", text).strip()
+    if "教员" in cleaned:
+        cleaned = cleaned.replace("教员", "老师")
     if cleaned.startswith("（") and cleaned.endswith("）") and cleaned.count("（") == 1:
         cleaned = cleaned[1:-1].strip()
     if len(cleaned) <= max_chars:
@@ -43,7 +45,7 @@ def _clean_wc_and_cr_container(
         resp_txt = str(cr.get("response_text") or "")
         cleaned_resp = _compact_prose_register_for_inbound(
             strip_silence_fn(resp_txt).strip(),
-            max_chars=220,
+            max_chars=140,
         )
         if cleaned_resp:
             if cleaned_resp != resp_txt:
@@ -72,9 +74,9 @@ def _clean_wc_and_cr_container(
                                 env_lines = [ln.strip() for ln in env_txt.splitlines() if ln.strip()]
                                 if len(env_lines) > 5:
                                     sub_copy["text"] = "\n".join(env_lines[:2] + env_lines[4:7])
-                            elif len(env_txt) > 320:
+                            else:
                                 sub_copy["text"] = _compact_prose_register_for_inbound(
-                                    env_txt, max_chars=320
+                                    env_txt, max_chars=200
                                 )
                 wc_copy[sub_key] = sub_copy
         out["world_consequence"] = wc_copy

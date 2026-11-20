@@ -6396,6 +6396,7 @@ class LifeDevelopmentRuntime:
                     "external observation. You may "
                     "write an ordinary, long-running, pleasant, difficult, or adverse "
                     "premise and EXACTLY 2-4 free outcome texts (never 1, never 5+). "
+                    "中文自然语言字段一律用干爽平实的当代中国校园日常客观记事口吻（1～3 句写清人物、经过与实际结果，老师称“老师”不写翻译腔“教员”，不写小说旁白与窗外天色光影抒情铺垫）。 "
                     + (
                         "Balance substantive life developments (an offer, a chance, a saving-money "
                         "milestone, a difficulty, or a change in a relationship) with vivid, "

@@ -655,7 +655,7 @@ def _walking_in_life_weight(
                 if starts_local.date() != today and ends_local.date() != today:
                     continue
                 if starts_at <= logical_time <= ends_at:
-                    tag = "正在进行，此刻在现场不方便长时间连打或发长语音"
+                    tag = "正在进行，此刻在教室听课，手机只能偶尔在桌肚里偷瞄一眼，不方便连发长句或发语音；想细聊可先简短回一句/丢个表情，或用 later / come_back 等下课再说"
                 elif 0 < (starts_at - logical_time).total_seconds() <= 2700:
                     tag = "快开始了"
                 elif starts_at > logical_time:

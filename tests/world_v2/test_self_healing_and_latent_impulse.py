@@ -1314,3 +1314,76 @@ def test_memory_consolidation_preserves_duplicate_offered_understandings_without
     )
     assert len(consolidation_snap.materials["memory_understandings"]) == 3
     assert {u_ref_1, u_ref_2, u_ref_3}.issubset(set(consolidation_snap.source_refs))
+
+
+def test_world_side_fuzzy_trace_self_healing_attenuates_verbose_literary_snowball() -> None:
+    from companion_daemon.world_v2.character_interior.fuzzy_trace_hygiene import (
+        apply_world_texture_self_healing,
+    )
+    from companion_daemon.world_v2.plugins.campus_life import _compact_world_consequence_item
+
+    # 1. Small/healthy world history passes through byte-for-byte untouched
+    healthy = [
+        {
+            "source_ref": "occ:1",
+            "world_consequence": {"environment": {"text": "午饭去食堂打了一份糖醋小排。"}},
+        },
+        {
+            "source_ref": "occ:2",
+            "world_consequence": {"environment": {"text": "下午两点正常上民间文学概论。"}},
+        },
+    ]
+    out_healthy, rep_healthy = apply_world_texture_self_healing(healthy)
+    assert rep_healthy.attenuation_active is False
+    assert out_healthy == healthy
+
+    # 2. Bloated/repetitive literary snowball triggers statistical self-healing
+    bloated_rows = [
+        {
+            "source_ref": f"occ:bloated:{i}",
+            "settled_at": f"2026-11-20T0{i}:00:00+08:00",
+            "privacy_class": "personal",
+            "world_consequence": {
+                "environment": {
+                    "text": (
+                        f"第{i}场：今晨上海阴冷，昨夜有细雨没停透，窗玻璃上贴着阴天的灰白，走廊里滴水声不断。"
+                        "教室里的挂钟和窗外灰蒙蒙的天色一起压着整堂课的节奏，直到下课铃响起大家才慢慢收拾书本散去。"
+                        "微风从走廊吹进来，留下漫长的下课余韵与淡淡的纸张墨水气味。"
+                    )
+                }
+            },
+            "character_response": {
+                "response_text": "（课就这么下了，心里空了一下，看着窗外的阴天愣了好一会儿——回头再慢慢磨吧，总归还得往前走。）"
+            },
+        }
+        for i in range(5)
+    ]
+    healed, rep_bloated = apply_world_texture_self_healing(bloated_rows)
+    assert rep_bloated.attenuation_active is True
+    assert len(healed) == 5
+    # Metadata & source_refs stay 100% intact
+    for orig, row in zip(bloated_rows, healed, strict=True):
+        assert row["source_ref"] == orig["source_ref"]
+        assert row["settled_at"] == orig["settled_at"]
+    # Older items (idx >= 2) are attenuated to concise gist & outer brackets stripped
+    older_env = healed[4]["world_consequence"]["environment"]["text"]
+    older_cr = healed[4]["character_response"]["response_text"]
+    assert len(older_env) <= 95
+    assert not older_cr.startswith("（")
+
+    # 3. Read-side inbound compaction normalizes translationese "教员" -> "老师" and caps prose
+    compacted = _compact_world_consequence_item(
+        {
+            "world_consequence": {
+                "contract": "world-consequence.2",
+                "environment": {
+                    "text": "写作课按部就班开讲。教员把复印稿挨排传下来，四人组围桌轮读。" + "窗玻璃外细雨不断。" * 25
+                },
+            }
+        },
+        seen_env_texts=set(),
+    )
+    txt = compacted["world_consequence"]["environment"]["text"]
+    assert "教员" not in txt
+    assert "老师把复印稿" in txt
+    assert len(txt) <= 205

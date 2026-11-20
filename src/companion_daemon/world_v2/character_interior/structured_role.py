@@ -5085,6 +5085,8 @@ class StructuredCharacterRoleFaculty:
                     "source_event_ref": "one exact offered settlement source",
                     "response_text": "required text or explicit null; your freely authored "
                     "private response to this consequence, not an additional World result. "
+                    "Write 1-2 short plain-spoken Chinese sentences like a real college student's "
+                    "casual thought (no outer parentheses stage-directions or literary essay monologue). "
                     "Null means you choose no response text for this source. It neither "
                     "requires Appraisal nor future action; those remain independent choices",
                     "appearance_attributes": "optional [{aspect,description}] only when THIS settled event itself creates a real change in clothing or hair/appearance (omit/null otherwise)",
