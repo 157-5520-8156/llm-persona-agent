@@ -868,7 +868,8 @@ def test_elastic_scratchpad_speaking_subtext_carryover_and_slim4_spotlight() -> 
     assert len(compiled["expression_draft"]["stance"]) <= 128
     inner_sum = compiled["expression_draft"]["private_turn_state"]["inner_state_summary"]
     assert len(inner_sum) <= 480
-    assert "（分寸：" in inner_sum
+    assert "分寸：" in inner_sum
+    assert "（分寸：" not in inner_sum
     two_step_speaking = {
         "private_turn_state": {"inner_state_summary": inner_sum},
         "stance": compiled["expression_draft"]["stance"],

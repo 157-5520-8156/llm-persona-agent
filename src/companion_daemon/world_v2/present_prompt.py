@@ -2099,7 +2099,7 @@ def compile_slim_consider_payload(
         timing = "now" if messages else "silent"
     inner_summary = my_state
     if my_stance_raw and my_stance_raw != my_state:
-        inner_summary = _clip_text(f"{my_state[:300]}（分寸：{my_stance_raw[:170]}）", 480)
+        inner_summary = _clip_text(f"{my_state[:300]}；分寸：{my_stance_raw[:170]}", 480)
     private_turn_state: dict[str, object] = {
         "contract": "private-turn-state.1",
         "inner_state_summary": inner_summary,

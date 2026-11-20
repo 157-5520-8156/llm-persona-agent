@@ -928,3 +928,34 @@ async def test_unified_pre_impulse_degrades_gracefully_on_provider_error() -> No
         tools=[{"type": "function", "function": {"name": "t"}}],
     )
     assert res is None
+
+
+def test_long_horizon_register_hygiene_strips_parenthetical_stance_and_caps_prose_bloat() -> None:
+    from companion_daemon.world_v2.plugins.campus_life import _compact_world_consequence_item
+    from companion_daemon.world_v2.plugins.memory_atlas.disclosure_ledger import (
+        _clip_inner_stream_thought,
+    )
+
+    legacy_thought = "（刚忙完手头的事有点累（分寸：先简单回一句不硬聊））"
+    clipped = _clip_inner_stream_thought(legacy_thought)
+    assert "（分寸：" not in clipped
+    assert "分寸：先简单回一句不硬聊" in clipped
+
+    long_prose = (
+        "十点整，第三教学楼写作课教室开始互评，教员布置了三百字改写任务。"
+        + "窗玻璃外的细雨把走廊洗出一道深色，桌椅挪动发出轻微声响。" * 18
+    )
+    compacted = _compact_world_consequence_item(
+        {
+            "character_response": {"response_text": "（群里那句话摆上台面时我盯着屏幕坐了一会儿。）"},
+            "world_consequence": {
+                "contract": "world-consequence.2",
+                "environment": {"text": long_prose},
+            },
+        },
+        seen_env_texts=set(),
+    )
+    assert compacted["character_response"]["response_text"] == "群里那句话摆上台面时我盯着屏幕坐了一会儿。"
+    env_out = compacted["world_consequence"]["environment"]["text"]
+    assert len(env_out) <= 325
+    assert "写作课教室开始互评" in env_out

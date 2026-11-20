@@ -61,9 +61,12 @@ _ACTIVE_CHAT_DISCLOSURE_LEDGER: ContextVar[ChatDisclosureLedger | None] = Contex
 )
 _DISCLOSURE_LEDGER_BY_CURSOR: OrderedDict[tuple[str, int, int, int], ChatDisclosureLedger] = OrderedDict()
 def _clip_inner_stream_thought(raw_text: str, *, max_chars: int = 88) -> str:
+    normalized = re.sub(r"（分寸：([^）]+)）", r"，分寸：\1", raw_text)
+    normalized = re.sub(r"\s+", " ", normalized).strip()
+    if normalized.startswith("（") and normalized.endswith("）") and normalized.count("（") == 1:
+        normalized = normalized[1:-1].strip()
     cleaned = (
-        re.sub(r"\s+", " ", raw_text)
-        .strip()
+        normalized
         .rstrip("。；; ")
         .replace("。", "，")
         .replace("；", "，")
@@ -146,7 +149,7 @@ def _extract_proposal_inner_thought(proposal_id: str, proposal_json: str) -> str
             ):
                 stance_part = cand
                 break
-        combined = f"{raw_rat}（分寸：{stance_part}）" if stance_part else raw_rat
+        combined = f"{raw_rat}，分寸：{stance_part}" if stance_part else raw_rat
         clipped_solo = _clip_inner_stream_thought(combined)
         return f"[独处闪念]{clipped_solo}" if clipped_solo else None
     thought = ""
@@ -171,7 +174,7 @@ def _extract_proposal_inner_thought(proposal_id: str, proposal_json: str) -> str
             and pro_stance not in thought
             and "分寸：" not in thought
         ):
-            thought = f"{thought}（分寸：{pro_stance}）"
+            thought = f"{thought}，分寸：{pro_stance}"
     if not thought:
         return None
     clipped = _clip_inner_stream_thought(thought)

@@ -8,9 +8,27 @@ Owns:
 
 from __future__ import annotations
 
+import re
 from typing import Mapping
 
 from ..bus import BaseWorldPlugin, PluginDomainSpec
+
+_LEGACY_STANCE_PAREN_RE = re.compile(r"（分寸：([^）]+)）")
+
+
+def _compact_prose_register_for_inbound(text: str, *, max_chars: int) -> str:
+    """Keep factual core intact while stripping parenthetical drama wrappers and bloated prose."""
+    cleaned = _LEGACY_STANCE_PAREN_RE.sub(r"；分寸：\1", text).strip()
+    if cleaned.startswith("（") and cleaned.endswith("）") and cleaned.count("（") == 1:
+        cleaned = cleaned[1:-1].strip()
+    if len(cleaned) <= max_chars:
+        return cleaned
+    window = cleaned[:max_chars]
+    for sep in ("。", "！", "？", "\n", "；"):
+        cut = window.rfind(sep)
+        if cut >= max_chars // 2:
+            return window[: cut + 1].strip()
+    return window.rstrip("，、 ") + "…"
 
 
 def _clean_wc_and_cr_container(
@@ -23,7 +41,10 @@ def _clean_wc_and_cr_container(
     cr = out.get("character_response")
     if isinstance(cr, dict):
         resp_txt = str(cr.get("response_text") or "")
-        cleaned_resp = strip_silence_fn(resp_txt).strip()
+        cleaned_resp = _compact_prose_register_for_inbound(
+            strip_silence_fn(resp_txt).strip(),
+            max_chars=220,
+        )
         if cleaned_resp:
             if cleaned_resp != resp_txt:
                 out["character_response"] = {**cr, "response_text": cleaned_resp}
@@ -51,6 +72,10 @@ def _clean_wc_and_cr_container(
                                 env_lines = [ln.strip() for ln in env_txt.splitlines() if ln.strip()]
                                 if len(env_lines) > 5:
                                     sub_copy["text"] = "\n".join(env_lines[:2] + env_lines[4:7])
+                            elif len(env_txt) > 320:
+                                sub_copy["text"] = _compact_prose_register_for_inbound(
+                                    env_txt, max_chars=320
+                                )
                 wc_copy[sub_key] = sub_copy
         out["world_consequence"] = wc_copy
     return out
