@@ -1091,13 +1091,35 @@ def bounded_inbound_context(
         else ""
     )
 
+    _GIST_DETAIL_PREFIXES = (
+        "近日亲历的具体经过：",
+        "刚经历：",
+        "近期连续状态轨迹：",
+        "近期身上悬着的处境：",
+    )
+    _SCHEDULE_QUERY_HINTS = ("课", "安排", "日程", "计划", "下午", "晚上", "忙", "有空", "几点", "课表")
+    _DETAIL_QUERY_HINTS = ("具体", "怎么改", "要求", "哪条", "几页", "什么时候", "细节", "经过", "原话", "评语", "多少")
+
+    def _clip_working_memory_gist(clause: str, *, max_body: int = 46) -> str:
+        """Keep immediate working-memory spotlight at human gist granularity; full details stay in materials/recall."""
+        if "：" not in clause:
+            return clause
+        prefix, body = clause.split("：", 1)
+        if len(body) <= max_body:
+            return clause
+        window = body[:max_body]
+        for sep in ("。", "；", "｜", "，", "！", "？"):
+            cut = window.rfind(sep)
+            if cut >= max_body // 2:
+                return f"{prefix}：{window[:cut].rstrip('，；｜、 ')}…"
+        return f"{prefix}：{window.rstrip('，；｜、 ')}…"
+
     def _demote_recently_mentioned_ongoing_clauses(parts: list[str]) -> list[str]:
-        """Salience-decay ongoing life clauses she just mentioned in live chat (unless asked)."""
-        if not recent_companion_for_decay or len(parts) < 2:
-            return parts
+        """Salience-decay stale repeated clauses (with Novelty-Ratio guard) and trim reading-comp dumps."""
         from ..plugins.memory_atlas.disclosure_ledger import (
             _extract_concrete_story_anchors,
             _is_unshared_in_companion_dialogue,
+            _recent_novelty_ratio,
         )
 
         trigger_anchors = (
@@ -1105,23 +1127,47 @@ def bounded_inbound_context(
             if trigger_text_for_decay
             else set()
         )
-        recent_comp_anchors = _extract_concrete_story_anchors(
-            "\n".join(recent_companion_for_decay)
-        )
+        asks_schedule = any(tok in trigger_text_for_decay for tok in _SCHEDULE_QUERY_HINTS)
+        asks_details = any(tok in trigger_text_for_decay for tok in _DETAIL_QUERY_HINTS)
+        recent_corpus = "\n".join(recent_companion_for_decay) if recent_companion_for_decay else ""
         foreground: list[str] = []
         background_tail: list[str] = []
-        for clause in parts:
-            if not clause.startswith(_REPEATABLE_ONGOING_PREFIXES):
+        for raw_clause in parts:
+            clause = raw_clause
+            # Distant future timetable (neither in-progress nor starting within 45 min) stays in
+            # materials/world_planning instead of flashing in current_inner_moment unless asked.
+            if (
+                clause.startswith("今日近期课表/日程：")
+                and not asks_schedule
+                and "正在进行" not in clause
+                and "快开始了" not in clause
+            ):
+                continue
+            # Working-memory gist gradient: avoid pushing fine-grained multi-clause requirement
+            # dumps right above the user prompt unless user asks for details (full records stay
+            # intact in materials & citable_memory_shortcuts for world_claims and follow-ups).
+            if clause.startswith(_GIST_DETAIL_PREFIXES) and not asks_details:
+                clause = _clip_working_memory_gist(clause, max_body=46)
+            if not recent_companion_for_decay or not clause.startswith(_REPEATABLE_ONGOING_PREFIXES):
                 foreground.append(clause)
                 continue
             body = clause.split("：", 1)[1] if "：" in clause else clause
-            clause_anchors = _extract_concrete_story_anchors(body)
-            queried_now = bool(trigger_anchors and (trigger_anchors & clause_anchors))
+            body_for_novelty = re.sub(r"（[^）]*）", "", body).strip() or body
+            clause_bigrams = {
+                a for a in _extract_concrete_story_anchors(body_for_novelty) if len(a) == 2
+            }
+            queried_now = bool(trigger_anchors and (trigger_anchors & clause_bigrams))
+            shared_count = sum(1 for bg in clause_bigrams if bg in recent_corpus)
+            novelty_ratio = _recent_novelty_ratio(body_for_novelty, recent_companion_for_decay)
+            # Novelty-Ratio guard: never demote evolving developments with >= 45% fresh 2-grams!
             just_mentioned = (
-                bool(clause_anchors)
+                bool(clause_bigrams)
+                and novelty_ratio < 0.45
                 and (
-                    len(clause_anchors & recent_comp_anchors) >= 2
-                    or not _is_unshared_in_companion_dialogue(body, recent_companion_for_decay)
+                    shared_count >= 2
+                    or not _is_unshared_in_companion_dialogue(
+                        body_for_novelty, recent_companion_for_decay
+                    )
                 )
             )
             if just_mentioned and not queried_now:

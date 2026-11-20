@@ -866,3 +866,20 @@ def _extract_concrete_story_anchors(text: str) -> set[str]:
                 ):
                     anchors.add(tg)
     return anchors
+
+
+def _recent_novelty_ratio(text: str, recent_texts: Sequence[str]) -> float:
+    """Fraction of substantive 2-gram anchors in `text` that are absent from `recent_texts`.
+
+    Uses 2-gram substring matching against the joined recent corpus (avoiding cross-word
+    3-gram boundary artifacts) so stale repetitions score low (< 0.45) while evolving
+    developments on the same topic score high (>= 0.45) and are never falsely demoted.
+    """
+    if not recent_texts or not text.strip():
+        return 1.0
+    corpus = "\n".join(recent_texts)
+    bigrams = {a for a in _extract_concrete_story_anchors(text) if len(a) == 2}
+    if not bigrams:
+        return 1.0
+    novel = sum(1 for bg in bigrams if bg not in corpus)
+    return novel / len(bigrams)

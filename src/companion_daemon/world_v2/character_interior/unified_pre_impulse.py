@@ -16,10 +16,10 @@ _JSON_BLOCK_RE = re.compile(r"\{.*\}", re.S)
 
 _PASS1_UNIFIED_FLASH_SUFFIX = (
     "[开口前的瞬时念头展开]\n"
-    "此刻尚未敲字，也尚未进入正式回复函数。请完全站在上面同一份完整处境、精力与你自己的性子里，先自然泛起 4 个方向彼此不同的第一瞬间念头"
-    "（自然涵盖很平淡随口回半句、懒得展开只抓眼前一个小点、直接反应或反问，以及有兴致顺手多聊两句或打趣的念头；像真人平时聊天一样自然，不必刻意找梗或写漂亮话），"
+    "此刻尚未敲字，也尚未进入正式回复函数。请完全站在上面同一份完整处境、精力与成年人聊天的自然分寸里，先自然泛起 4 个方向彼此不同的第一瞬间念头"
+    "（覆盖最顺口的直接回应、简略带过、顺嘴调侃或反问、以及照自己当下真实想法随口接一句的念头；不必刻意找梗、写漂亮话或过度解读），"
     "每条用 6 到 24 字第一人称大白话写，并标出各自的直觉概率 p（总和约 1.0）。\n"
-    '只输出一个合法 JSON 对象：{"flashes":[{"thought":"...","p":0.40},{"thought":"...","p":0.28},{"thought":"...","p":0.20},{"thought":"...","p":0.12}]}\n'
+    '只输出一个合法 JSON 对象：{"flashes":[{"thought":"...","p":0.45},{"thought":"...","p":0.27},{"thought":"...","p":0.18},{"thought":"...","p":0.10}]}\n'
     "不编造未发生的新经历，不写解释，绝对不要调用任何函数或工具。"
 )
 
@@ -95,13 +95,14 @@ def sample_tail_weighted_flash(
     """Sample one flash from the character's own verbalized distribution.
 
     Uses a smooth tail-flattening exponent:
-      - Healthy dialogue (attenuation_level=0.0): exp = +0.35
-        (for p=[0.50, 0.25, 0.15, 0.10] -> ~32% / 26% / 22% / 20%)
-      - Heavy self-repetition snowball (attenuation_level=1.0): exp = -0.25
-        (gently favors fresher tail angles ~20% / 24% / 27% / 29% to self-heal)
+      - Healthy dialogue (attenuation_level=0.0): exp = +0.65
+        (for p=[0.55, 0.25, 0.12, 0.08] -> ~45% / 27% / 17% / 11%, keeping her
+        natural primary reaction dominant without over-sampling quirky tails)
+      - Heavy self-repetition snowball (attenuation_level=1.0): exp = -0.15
+        (gently favors fresher tail angles ~22% / 24% / 26% / 28% to self-heal)
     """
     clamped = max(0.0, min(1.0, float(attenuation_level)))
-    exponent = round(0.35 - 0.60 * clamped, 4)
+    exponent = round(0.65 - 0.80 * clamped, 4)
     weights = [max(0.05, item.probability) ** exponent for item in flashes]
     total = sum(weights)
     if total <= 0:

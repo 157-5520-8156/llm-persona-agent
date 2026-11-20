@@ -19,6 +19,7 @@ from ..memory_atlas.disclosure_ledger import (
     _clip_narrative_clause,
     _extract_companion_chat_texts,
     _is_unshared_in_companion_dialogue,
+    _recent_novelty_ratio,
 )
 
 
@@ -397,11 +398,12 @@ def _build_inner_continuity_narrative(
         clipped_arc = _clip_narrative_clause(arc_clean, 120)
         if (
             recent_comp_for_arcs
+            and _recent_novelty_ratio(clipped_arc, recent_comp_for_arcs) < 0.45
             and not _is_unshared_in_companion_dialogue(clipped_arc, recent_comp_for_arcs)
         ):
             mentioned_arc_bits.append(clipped_arc)
-        else:
-            fresh_arc_bits.append(clipped_arc)
+            continue
+        fresh_arc_bits.append(clipped_arc)
     own_arc_bits: list[str] = (
         [*fresh_arc_bits[:3], *mentioned_arc_bits[:1]]
         if fresh_arc_bits

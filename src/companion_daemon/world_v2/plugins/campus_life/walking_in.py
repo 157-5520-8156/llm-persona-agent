@@ -18,6 +18,7 @@ from ..memory_atlas.disclosure_ledger import (
     _extract_concrete_story_anchors,
     _is_unshared_in_companion_dialogue,
     _lookup_disclosed_claim,
+    _recent_novelty_ratio,
 )
 
 _ROUTINE_SLOT_VARIANTS: dict[tuple[bool, bool, str], tuple[str, ...]] = {
@@ -245,7 +246,11 @@ def _walking_in_activity(
                 if companions:
                     meta.append("同处：" + "、".join(companions[:3]))
             recent_companion = tuple(companion_texts[-8:]) if companion_texts else ()
-            if recent_companion and not _is_unshared_in_companion_dialogue(label, recent_companion):
+            if (
+                recent_companion
+                and _recent_novelty_ratio(label, recent_companion) < 0.45
+                and not _is_unshared_in_companion_dialogue(label, recent_companion)
+            ):
                 meta.append("刚在聊天提过")
             suffix = f"（{'，'.join(meta)}）" if meta else ""
             parts.append(f"此刻正在：{label}{suffix}")
@@ -650,9 +655,9 @@ def _walking_in_life_weight(
                 if starts_local.date() != today and ends_local.date() != today:
                     continue
                 if starts_at <= logical_time <= ends_at:
-                    tag = "正在进行"
-                elif 0 < (starts_at - logical_time).total_seconds() <= 6 * 3600:
-                    tag = "即将开始"
+                    tag = "正在进行，此刻在现场不方便长时间连打或发长语音"
+                elif 0 < (starts_at - logical_time).total_seconds() <= 2700:
+                    tag = "快开始了"
                 elif starts_at > logical_time:
                     tag = "今日稍晚"
                 elif 0 < (logical_time - ends_at).total_seconds() <= 3600:

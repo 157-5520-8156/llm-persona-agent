@@ -176,7 +176,47 @@ def _compact_sampling_context(
                 if isinstance(v, str) and v.strip():
                     arcs.append(v.strip()[:160])
 
-    return {
+    shareable_moments: list[str] = []
+    raw_moms = full_materials.get("moments_i_can_share")
+    mom_items = (
+        raw_moms.get("items")
+        if isinstance(raw_moms, Mapping) and isinstance(raw_moms.get("items"), list)
+        else raw_moms
+        if isinstance(raw_moms, list)
+        else ()
+    )
+    for m_item in mom_items[:3]:
+        if isinstance(m_item, Mapping):
+            desc = str(
+                m_item.get("caption")
+                or m_item.get("summary")
+                or m_item.get("scene")
+                or m_item.get("description")
+                or ""
+            ).strip()
+            if desc:
+                shareable_moments.append(desc[:90])
+    present_mom = full_materials.get("present_moment")
+    photographable_now = bool(
+        isinstance(present_mom, Mapping) and present_mom.get("photographable") is True
+    )
+    fresh_browsed: str | None = None
+    if purpose == "proactive_contact":
+        try:
+            from ..plugins.perception_bilibili.walking_in import _walking_in_recent_browsed_tidbit
+
+            comp_texts = [d["text"] for d in recent_dialogue if d.get("speaker") == "companion"]
+            tidbit = _walking_in_recent_browsed_tidbit(
+                perception=full_materials.get("perception"),
+                companion_texts=comp_texts,
+                materials=full_materials,
+            )
+            if tidbit and "此前已在聊天提过" not in tidbit:
+                fresh_browsed = tidbit[:180]
+        except Exception:
+            fresh_browsed = None
+
+    ctx_payload: dict[str, object] = {
         "purpose": purpose,
         "logical_time": logical_time_iso,
         "relationship": rel_summary,
@@ -184,6 +224,14 @@ def _compact_sampling_context(
         "recent_dialogue": recent_dialogue,
         "salient_memories": arcs[:4],
     }
+    if shareable_moments or photographable_now:
+        ctx_payload["shareable_visual_moments"] = {
+            "photographable_now": photographable_now,
+            "available_moments": shareable_moments,
+        }
+    if fresh_browsed:
+        ctx_payload["fresh_browsed_tidbit"] = fresh_browsed
+    return ctx_payload
 
 
 async def sample_latent_impulse_spotlight(
@@ -230,7 +278,9 @@ async def sample_latent_impulse_spotlight(
     if purpose == "proactive_contact":
         task_prompt = (
             "此刻是你过自己日常时脑海里掠过念头的瞬间。人在同一刻往往会有多种完全不同的真实潜念——"
-            "既包括最顺手的日常惯性或懒得打扰，也包括平时不容易直接表露的微妙念头、试探、嘴硬、惦记、突然心软或别扭。"
+            "既包括最顺手的日常惯性或懒得打扰，也包括平时不容易直接表露的微妙念头、试探、嘴硬、惦记、突然心软或别扭；"
+            "若上下文里眼前刚好有可拍/可发的生活画面（shareable_visual_moments）或刚刷到的好笑内容（fresh_browsed_tidbit），"
+            "也可自然包含纯粹零负担、前言不搭后语甩一句或随手拍一张图/发条短语音分享此刻好玩瞬间的轻念头（眼前没有新鲜画面时不必硬凑）。"
             "注意分清主体：你自己的学业、社团、兼职排班、室友与家事属于你自己的生活，聊天对象不是当事人也未必知情，不要把该找老师/同学处理的事混成找他。"
             "请站在「我」的真实处境里，列出 4 种彼此明显不同、此刻真实可能掠过心头的具体潜念（每条一句平实第一人称大白话，不写心理学术语或格言口号），"
             "并标上你直觉中每种潜念出现的概率权重 weight（总和约 1.0，覆盖高频惯性到低频长尾）。"

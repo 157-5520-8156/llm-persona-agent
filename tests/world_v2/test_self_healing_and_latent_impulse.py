@@ -1051,3 +1051,97 @@ def test_direction3_bilibili_raw_netizen_flavor_passthrough_and_split_safety() -
     clause_no_q = _walking_in_recent_browsed_tidbit(perception=no_quote_perc)
     assert clause_no_q is not None
     assert "网友原话" not in clause_no_q
+
+
+def test_novelty_ratio_guard_preserves_evolving_developments_and_working_memory_gradient() -> None:
+    from companion_daemon.world_v2.character_interior.inbound_context_window import (
+        bounded_inbound_context,
+    )
+
+    lived = (
+        "当下环境：宿舍桌前刚下课坐下。"
+        "刚经历：写作课互评时老师当场把我的开头当范文念了两遍，还夸比上回有灵气，下周一要再改一稿两页以内注明每处对应哪条评语。"
+        "今日近期课表/日程：14:00–15:30 民间文学概论（今日稍晚）。"
+        "手边刚刷到的闲事：倒放挑战（第四个跑法太离谱了）。"
+    )
+    base_packet = {
+        "inner_life_snapshot": {
+            "cursor": {"logical_time": "2026-11-20T04:15:00Z"},
+            "materials": {
+                "lived_moment": lived,
+                "recent_dialogue": {
+                    "stable_turns": [
+                        {
+                            "dialogue_id": "d1",
+                            "speaker": "companion",
+                            "text": "早，今天上午那节写作课要互评，我稿子昨晚改到一半",
+                            "occurred_at": "2026-11-20T01:40:00Z",
+                        }
+                    ]
+                },
+            },
+        },
+        "current_trigger_message": {
+            "text": "中午吃了啥",
+            "live_chat_window": [
+                "我（2 小时前）：早，今天上午那节写作课要互评，我稿子昨晚改到一半",
+                "他（1 分钟前）：中午吃了啥",
+            ],
+        },
+    }
+    # 1. Evolving development (teacher read opening aloud & praised it) has high novelty_ratio -> NOT demoted!
+    bounded = bounded_inbound_context(base_packet)
+    inner = bounded["current_trigger_message"]["current_inner_moment"]
+    assert "刚在聊天提过，暂作心底底色即可" not in inner
+    assert "当范文念了两遍" in inner
+    # Distant afternoon timetable (今日稍晚) stays out of current_inner_moment unless asked
+    assert "民间文学概论" not in inner
+    # Working-memory gist trims long trailing assignment parameters when not asked for details
+    assert "注明每处对应哪条评语" not in inner
+
+    # 2. When user explicitly asks for details or afternoon schedule -> full clause & schedule appear cleanly
+    detail_pkt = {
+        **base_packet,
+        "current_trigger_message": {
+            **base_packet["current_trigger_message"],
+            "text": "老师具体怎么说要怎么改啊，你下午还有课吗",
+        },
+    }
+    bounded_detail = bounded_inbound_context(detail_pkt)
+    inner_detail = bounded_detail["current_trigger_message"]["current_inner_moment"]
+    assert "民间文学概论" in inner_detail
+    assert "注明每处对应哪条评语" in inner_detail
+
+
+def test_proactive_latent_impulse_context_surfaces_scarce_shareable_moments_and_browsed_tidbit() -> None:
+    from companion_daemon.world_v2.character_interior.latent_impulse_sampling import (
+        _compact_sampling_context,
+    )
+
+    mats = {
+        "recent_dialogue": [],
+        "relationship": [{"subject_ref": "user:geoff", "stage": "friend"}],
+        "present_moment": {"photographable": True},
+        "moments_i_can_share": {
+            "items": [{"caption": "教室窗外一只橘猫趴在窗台晒太阳"}]
+        },
+        "perception": [
+            {
+                "influence_id": "life-influence:external-perception:b2",
+                "headline": "搞笑倒放挑战",
+                "subjective_summary": "第四个奇行种跑法笑死",
+                "may_quote": True,
+                "licensed_summary": "高赞神评：无天主义：只有第四个是奇行种跑法(赞1896)",
+            }
+        ],
+    }
+    ctx = _compact_sampling_context(
+        purpose="proactive_contact",
+        full_materials=mats,
+        inner_continuity_narrative="刚坐在教室听课。",
+        core_life_atlas={},
+        logical_time_iso="2026-11-20T06:10:00Z",
+    )
+    assert ctx["shareable_visual_moments"]["photographable_now"] is True
+    assert "教室窗外一只橘猫" in ctx["shareable_visual_moments"]["available_moments"][0]
+    assert "奇行种跑法" in ctx["fresh_browsed_tidbit"]
