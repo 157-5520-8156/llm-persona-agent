@@ -97,6 +97,10 @@ def conversation_nl_first_system_prompt(
     authority = _CONVERSATION_AUTHORITY
     if _OLD_AUTHORITY_WORLD_CLAIMS_LINE in authority:
         authority = authority.replace(_OLD_AUTHORITY_WORLD_CLAIMS_LINE, _NL_FIRST_GROUNDING_LINE)
+    elif re.search(r"• world_claims [^\n]+", authority):
+        authority = re.sub(r"• world_claims [^\n]+", _NL_FIRST_GROUNDING_LINE, authority, count=1)
+    else:
+        authority = authority.rstrip() + "\n" + _NL_FIRST_GROUNDING_LINE + "\n"
     authority = authority.replace(
         "不能靠模糊语气或 world_claims=[] 豁免",
         "不能靠模糊语气蒙混过去",
@@ -222,16 +226,28 @@ def _extract_valid_option_ids(
     valid_stickers: set[str] = set()
     valid_reactions: set[str] = set()
     if isinstance(caps, Mapping):
-        for s in caps.get("sticker_options") or ():
-            if isinstance(s, Mapping):
-                oid = str(s.get("option_id") or s.get("id") or "").strip()
-                if oid:
-                    valid_stickers.add(oid)
-        for r in caps.get("reaction_options") or ():
-            if isinstance(r, Mapping):
-                oid = str(r.get("option_id") or r.get("id") or "").strip()
-                if oid:
-                    valid_reactions.add(oid)
+        raw_stickers = caps.get("sticker_options")
+        if isinstance(raw_stickers, Mapping):
+            for oid in raw_stickers:
+                if isinstance(oid, str) and oid.strip():
+                    valid_stickers.add(oid.strip())
+        elif isinstance(raw_stickers, list):
+            for s in raw_stickers:
+                if isinstance(s, Mapping):
+                    oid = str(s.get("option_id") or s.get("id") or "").strip()
+                    if oid:
+                        valid_stickers.add(oid)
+        raw_reactions = caps.get("reaction_options")
+        if isinstance(raw_reactions, Mapping):
+            for oid in raw_reactions:
+                if isinstance(oid, str) and oid.strip():
+                    valid_reactions.add(oid.strip())
+        elif isinstance(raw_reactions, list):
+            for r in raw_reactions:
+                if isinstance(r, Mapping):
+                    oid = str(r.get("option_id") or r.get("id") or "").strip()
+                    if oid:
+                        valid_reactions.add(oid)
     valid_recallable: set[str] = set()
     cw = packet.get("context_window")
     if isinstance(cw, Mapping):

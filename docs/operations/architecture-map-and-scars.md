@@ -27,9 +27,11 @@
    - **单轮 36k JSON 改“原生多轮 `user/assistant` 聊天尾”**：已在 `deepseek-chat (T=1.05)` 上做过同条件 A/B 对照，虽可保持 `96.5%` KV 缓存，但未能消除 DeepSeek 权重层的三段式与修辞指纹，性价比极低，暂不重做输入流形大改。
    - **跨家族轻模型 Best-of-N 盲选（GLM / 1.7B）**：增加端到端回复延迟与调用成本，且轻量裁判易偏好“安全平淡”回复，已否决。
    - **DeepSeek `frequency_penalty` / `presence_penalty`**：官方 API 已明确废弃且忽略（no-op）；去重复依赖上下文侧 Fuzzy-Trace 自愈与 Pass 1 尾部采样指数。
-   - **`WORLD_V2_NL_FIRST_INBOUND_ENABLED`**：当前在 `.env` 为 `false`，默认走 `slim4` 单工具强制输出（搭配 `WORLD_V2_INBOUND_UNIFIED_IMPULSE_ENABLED=true` 实现 Pass 1 `tool_choice="auto"` + 尾部无工具覆盖 → Pass 2 强制工具 `99.4%` KV Prefix Cache 命中）。
+   - **跨模型“脑嘴分离” / `decoupled_replyer`（如弱上下文角色模型替主脑改写台词）**：碎片上下文破坏单一连续主体统一性，高博弈分寸与措辞不可拆分，且增加延迟与成本，已否决；坚持“单一完整连续主体”。
+   - **`style_memory.py` 自产自销句库（`enable_self_style_anchors`）**：1v1 私聊中将模型自身历史回复重新喂回上下文会形成自我 slop 回声室与串戏，已显式关闭（`enable_self_style_anchors=False`）。
+   - **`WORLD_V2_NL_FIRST_INBOUND_ENABLED`**：旧版（另拼 Pass 2 新包导致缓存跌至 ~10%、35.7% 四连重跑）在 `.env` 保持 `false`，默认走 `slim4` 单工具强制输出（搭配 `WORLD_V2_INBOUND_UNIFIED_IMPULSE_ENABLED=true` 实现 Pass 1 `tool_choice="auto"` + 尾部无工具覆盖 → Pass 2 强制工具 `99.1%–99.4%` KV Prefix Cache 命中）。若后续探索脱表，仅考虑同前缀 ~99% 缓存版本。
 6. **线上运行与采样不可碰红线**
-   - 温度基线：`deepseek-chat` 保持 `WORLD_V2_CHARACTER_TEMPERATURE=1.05`；GLM 系列封顶 `1.0` 且关 `thinking`。
+   - 温度基线：`deepseek-chat` 前台实时对话保持 `WORLD_V2_CHARACTER_TEMPERATURE=1.2`（`llm.py` 自动配 `top_p=0.92`），后台反思/记忆固化/主动联系封顶 `<= 1.05`；GLM 系列封顶 `1.0` 且关 `thinking`。
    - 线上诊断：`com.girl-agent.napcat` 运行时查 `data/companion.epoch2.sqlite` 必须加 `?mode=ro`，严禁外部脚本实例化 `SQLiteWorldLedger` 抢锁。
    - 仓库边界：唯一权威主干为 `/Users/geoff/Projects/Girl-Agent` 的 `main`，绝不触碰未跟踪的个人文件 `真题练习7.31.m4a`。
 

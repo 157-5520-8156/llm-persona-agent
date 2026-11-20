@@ -571,15 +571,391 @@ def strip_wire_scaffolding_from_materials(
         )
 
 
+def _short_iso_stamp(raw: object) -> str:
+    txt = str(raw or "").strip()
+    if len(txt) >= 16 and "T" in txt:
+        return txt[5:16].replace("T", " ")
+    if len(txt) >= 10:
+        return txt[5:10]
+    return ""
+
+
+def _resolve_ref_tag(ref: object, ref_to_alias: Mapping[str, str]) -> str:
+    raw = str(ref or "").strip()
+    if not raw:
+        return ""
+    return ref_to_alias.get(raw, raw)
+
+
+def _extract_experience_prose(item: Mapping[str, object]) -> str:
+    parts: list[str] = []
+    text = str(item.get("text") or "").strip()
+    if text:
+        parts.append(text)
+    container = item.get("content") if isinstance(item.get("content"), Mapping) else item
+    wc = container.get("world_consequence") if isinstance(container, Mapping) else None
+    if isinstance(wc, Mapping):
+        for sub_key in ("environment", "authorized_attempt_result"):
+            sub = wc.get(sub_key)
+            if isinstance(sub, Mapping):
+                st = str(sub.get("text") or "").strip()
+                if st and st not in parts:
+                    parts.append(st)
+    cr = container.get("character_response") if isinstance(container, Mapping) else None
+    if isinstance(cr, Mapping):
+        rt = str(cr.get("response_text") or cr.get("text") or "").strip()
+        if rt and rt not in parts:
+            parts.append(rt)
+    return " / ".join(parts)
+
+
+def _compact_expression_capabilities_for_slim4(caps: Mapping[str, object]) -> dict[str, object]:
+    out: dict[str, object] = {}
+    for k, v in caps.items():
+        if k in {"reaction_options", "sticker_options"} and isinstance(v, list):
+            compact_map: dict[str, str] = {}
+            for opt in v:
+                if not isinstance(opt, Mapping):
+                    continue
+                oid = str(opt.get("option_id") or opt.get("id") or "").strip()
+                if not oid:
+                    continue
+                label = str(opt.get("label") or "").strip()
+                extra = str(opt.get("meaning") or opt.get("description") or opt.get("cue") or "").strip()
+                if extra and label and extra != label:
+                    compact_map[oid] = f"{label}·{extra}"
+                else:
+                    compact_map[oid] = extra or label or oid
+            out[k] = compact_map if compact_map else v
+        else:
+            out[k] = v
+    return out
+
+
+def _project_slim4_materials_to_chinese(
+    mats: dict[str, object],
+    *,
+    ref_to_alias: Mapping[str, str],
+) -> None:
+    """Project verbose nested JSON material slices into clean Chinese notes with inline [Sxx] anchors.
+
+    Preserves automatic_prefetch / selected_recall dict items (for visible_recall_sources),
+    recent_dialogue stable_turns/volatile_last_turn dicts (for fuzzy_trace_hygiene),
+    and dict-shaped week_diary/world_planning synthetic fixtures.
+    """
+    # 1. stable_self: strip raw English psychometric trait_axes/value_bp JSON while preserving identity_summary/text
+    ss_val = mats.get("stable_self")
+    if isinstance(ss_val, list):
+        kept_ss: list[object] = []
+        for item in ss_val:
+            if not isinstance(item, dict):
+                kept_ss.append(item)
+                continue
+            cleaned_ss = {
+                k: v
+                for k, v in item.items()
+                if k not in {"slow_evolving", "privacy_class", "authority", "contract"}
+            }
+            if cleaned_ss and set(cleaned_ss) != {"source_ref"}:
+                kept_ss.append(cleaned_ss)
+        if kept_ss:
+            mats["stable_self"] = kept_ss
+        else:
+            mats.pop("stable_self", None)
+
+    # 2. routine_background: flatten daily_habits JSON -> single crisp Chinese line
+    rb_val = mats.get("routine_background")
+    if isinstance(rb_val, dict) and isinstance(rb_val.get("daily_habits"), list):
+        habit_parts: list[str] = []
+        for h in rb_val["daily_habits"]:
+            if not isinstance(h, Mapping):
+                continue
+            title = str(h.get("title") or "").strip()
+            if not title:
+                continue
+            sh = h.get("starts_hour")
+            eh = h.get("ends_hour")
+            loc = str(h.get("location") or "").strip()
+            slot = f"{sh}-{eh}点 " if sh is not None and eh is not None else ""
+            loc_str = f"({loc})" if loc else ""
+            habit_parts.append(f"{slot}{title}{loc_str}")
+        if habit_parts:
+            mats["routine_background"] = "平时作息背景（非今日记录）：" + "；".join(habit_parts)
+
+    # 3. protagonist_npc_relationships: compact to concise Chinese lines
+    npc_val = mats.get("protagonist_npc_relationships")
+    if isinstance(npc_val, list) and npc_val and all(isinstance(x, Mapping) for x in npc_val):
+        npc_lines: list[str] = []
+        for x in npc_val:
+            tag = _resolve_ref_tag(x.get("source_ref"), ref_to_alias)
+            subj = str(x.get("subject_ref") or "").strip()
+            stage = str(x.get("stage") or "").strip()
+            note = str(x.get("summary") or x.get("note") or "").strip()
+            prefix = f"[{tag}] " if tag else ""
+            body = f"{subj}({stage})" + (f"：{note}" if note else "")
+            if subj or note:
+                npc_lines.append(prefix + body)
+        if npc_lines:
+            mats["protagonist_npc_relationships"] = npc_lines
+
+    # 4. recent_self_experiences: flatten nested world_consequence JSON -> clean Chinese lines
+    rse_val = mats.get("recent_self_experiences")
+    rse_items = (
+        rse_val.get("items")
+        if isinstance(rse_val, dict) and isinstance(rse_val.get("items"), list)
+        else rse_val
+        if isinstance(rse_val, list)
+        else None
+    )
+    if isinstance(rse_items, list) and rse_items:
+        exp_lines: list[str] = []
+        for it in rse_items:
+            if not isinstance(it, Mapping):
+                exp_lines.append(str(it))
+                continue
+            body = _extract_experience_prose(it)
+            if not body or body == "（同近期日程记录）":
+                continue
+            tag = _resolve_ref_tag(it.get("source_ref") or it.get("result_id"), ref_to_alias)
+            stamp = _short_iso_stamp(it.get("settled_at") or it.get("occurred_at"))
+            hdr_bits = [b for b in (tag, stamp) if b]
+            hdr = f"[{' '.join(hdr_bits)}] " if hdr_bits else ""
+            unshared = "（未在聊天提过）" if it.get("shared_in_chat") is False else ""
+            exp_lines.append(f"{hdr}{body}{unshared}")
+        if exp_lines:
+            mats["recent_self_experiences"] = exp_lines
+
+    # 5. week_diary: when list of {date, line_sources, lines, readings} (live epoch2 shape), flatten to Chinese lines
+    wd_val = mats.get("week_diary")
+    if isinstance(wd_val, list) and wd_val and any(
+        isinstance(d, Mapping) and ("readings" in d or "date" in d) for d in wd_val
+    ):
+        diary_lines: list[str] = []
+        for day in wd_val:
+            if not isinstance(day, Mapping):
+                continue
+            date_s = str(day.get("date") or "").strip()
+            for ln in day.get("lines") or ():
+                if isinstance(ln, str) and ln.strip():
+                    diary_lines.append(f"[{date_s}] {ln.strip()}" if date_s else ln.strip())
+            for r in day.get("readings") or ():
+                if not isinstance(r, Mapping):
+                    continue
+                body = _extract_experience_prose(r)
+                if not body or body == "（同近期日程记录）":
+                    continue
+                tag = _resolve_ref_tag(r.get("source_ref"), ref_to_alias)
+                hdr_bits = [b for b in (tag, date_s) if b]
+                hdr = f"[{' '.join(hdr_bits)}] " if hdr_bits else ""
+                unshared = "（未在聊天提过）" if r.get("shared_in_chat") is False else ""
+                diary_lines.append(f"{hdr}{body}{unshared}")
+        if diary_lines:
+            mats["week_diary"] = diary_lines
+        else:
+            mats.pop("week_diary", None)
+
+    # 6. relevant_facts: flatten verbose fact dicts -> clean Chinese lines
+    rf_val = mats.get("relevant_facts")
+    if isinstance(rf_val, list) and rf_val and all(isinstance(f, Mapping) for f in rf_val):
+        fact_lines: list[str] = []
+        for f in rf_val:
+            txt = str(f.get("source_excerpt") or f.get("value") or f.get("summary") or "").strip()
+            if not txt:
+                continue
+            tag = _resolve_ref_tag(f.get("source_ref") or f.get("fact_id"), ref_to_alias)
+            subj = str(f.get("subject_ref") or "")
+            who = "对方" if subj.startswith("user:") else ("我" if subj == "agent:companion" else subj)
+            age = str(f.get("occurred_age") or "").strip()
+            meta = "·".join(b for b in (tag, who, age) if b)
+            fact_lines.append(f"[{meta}] {txt}" if meta else txt)
+        if fact_lines:
+            mats["relevant_facts"] = fact_lines
+
+    # 7. private_impressions: flatten verbose impression dicts -> clean Chinese lines
+    pi_val = mats.get("private_impressions")
+    pi_items = (
+        pi_val.get("items")
+        if isinstance(pi_val, dict) and isinstance(pi_val.get("items"), list)
+        else pi_val
+        if isinstance(pi_val, list)
+        else None
+    )
+    if isinstance(pi_items, list) and pi_items and all(isinstance(p, Mapping) for p in pi_items):
+        imp_lines: list[str] = []
+        for p in pi_items:
+            body = str(p.get("reflection_summary") or p.get("summary") or "").strip()
+            if not body:
+                continue
+            tag = _resolve_ref_tag(p.get("source_ref"), ref_to_alias)
+            age = str(p.get("recorded_age") or "").strip()
+            meta = " ".join(b for b in (tag, age) if b)
+            imp_lines.append(f"[{meta}] {body}" if meta else body)
+        if imp_lines:
+            mats["private_impressions"] = imp_lines
+
+    # 8. appraisals: flatten literal-row-table / telemetry numbers -> crisp Chinese lines
+    ap_val = mats.get("appraisals")
+    if isinstance(ap_val, Mapping) and isinstance(ap_val.get("stable_rows"), list):
+        cols = ap_val.get("columns") if isinstance(ap_val.get("columns"), list) else []
+        ref_i = cols.index("ref") if "ref" in cols else -1
+        read_i = cols.index("readings") if "readings" in cols else -1
+        ap_lines: list[str] = []
+        for row in ap_val["stable_rows"]:
+            if not isinstance(row, list):
+                continue
+            tag = _resolve_ref_tag(row[ref_i], ref_to_alias) if 0 <= ref_i < len(row) else ""
+            meanings: list[str] = []
+            if 0 <= read_i < len(row) and isinstance(row[read_i], list):
+                for rd in row[read_i]:
+                    if isinstance(rd, list) and rd and isinstance(rd[0], str) and rd[0].strip():
+                        meanings.append(rd[0].strip())
+                    elif isinstance(rd, Mapping) and isinstance(rd.get("meaning"), str):
+                        meanings.append(rd["meaning"].strip())
+            if meanings:
+                prefix = f"[{tag}] " if tag else ""
+                ap_lines.append(prefix + "；".join(meanings))
+        if ap_lines:
+            mats["appraisals"] = ap_lines
+
+    # 9. biographical_context: flatten tags & nested coordinate dicts -> clean Chinese summary
+    bio_val = mats.get("biographical_context")
+    if isinstance(bio_val, list) and bio_val and all(isinstance(b, Mapping) for b in bio_val):
+        bio_lines: list[str] = []
+        for b in bio_val:
+            head_bits: list[str] = []
+            if b.get("age") is not None:
+                head_bits.append(f"{b['age']}岁")
+            if b.get("academic_year") is not None:
+                head_bits.append(f"大{b['academic_year']}")
+            season_map = {"spring": "春季", "summer": "夏季", "autumn": "秋季", "winter": "冬季"}
+            phase_map = {"term": "学期中", "break": "假期"}
+            if b.get("season"):
+                head_bits.append(season_map.get(str(b["season"]), str(b["season"])))
+            if b.get("academic_phase"):
+                head_bits.append(phase_map.get(str(b["academic_phase"]), str(b["academic_phase"])))
+            coords_out: list[str] = []
+            for c in b.get("settled_biographical_coordinates") or ():
+                if isinstance(c, Mapping):
+                    cs = str(c.get("summary") or "").strip()
+                    if cs:
+                        unshared = "（未在聊天提过）" if c.get("shared_in_chat") is False else ""
+                        coords_out.append(cs + unshared)
+            line = "·".join(head_bits)
+            if coords_out:
+                coord_block = "既往已落定背景（内含相对时间词均为当时记录，非今天）：" + "；".join(coords_out)
+                line = (line + "；" if line else "") + coord_block
+            if line:
+                bio_lines.append(line)
+        if bio_lines:
+            mats["biographical_context"] = bio_lines
+
+    # 10. photos_i_shared: deduplicate about/line + strip 10 metadata keys -> single Chinese line
+    pis_val = mats.get("photos_i_shared")
+    if isinstance(pis_val, list) and pis_val and all(isinstance(p, Mapping) for p in pis_val):
+        photo_lines: list[str] = []
+        for p in pis_val:
+            tag = _resolve_ref_tag(p.get("source_ref") or p.get("delivery_id"), ref_to_alias)
+            body = str(p.get("line") or p.get("about") or "").strip()
+            if body:
+                photo_lines.append(f"[{tag}] {body}" if tag else body)
+        if photo_lines:
+            mats["photos_i_shared"] = photo_lines
+
+    # 11. perception: keep minimal dict {ref, text} (passes dict checks while dropping verbose metadata)
+    perc_val = mats.get("perception")
+    if isinstance(perc_val, list):
+        compact_perc: list[object] = []
+        for p in perc_val:
+            if not isinstance(p, Mapping):
+                compact_perc.append(p)
+                continue
+            tag = _resolve_ref_tag(p.get("source_ref") or p.get("influence_id"), ref_to_alias)
+            summary = str(p.get("licensed_summary") or p.get("summary") or p.get("headline") or "").strip()
+            if not summary:
+                summary = str(p.get("text") or "").strip()
+            entry: dict[str, object] = {}
+            if tag:
+                entry["ref"] = tag
+            if summary:
+                entry["text"] = summary
+            elif p.get("headline"):
+                entry["headline"] = p["headline"]
+            compact_perc.append(entry if entry else p)
+        mats["perception"] = compact_perc
+
+    # 12. moments_i_can_share: collapse empty items list
+    moms_val = mats.get("moments_i_can_share")
+    if isinstance(moms_val, dict) and isinstance(moms_val.get("items"), list) and not moms_val["items"]:
+        mats["moments_i_can_share"] = {"available_count": int(moms_val.get("available_count") or 0)}
+
+    # 13. automatic_prefetch: trim 130-char boilerplate header while keeping items dicts intact for visible_recall_sources
+    apref = mats.get("automatic_prefetch")
+    if isinstance(apref, dict) and "how_this_came_to_mind" in apref:
+        mats["automatic_prefetch"] = {
+            **apref,
+            "how_this_came_to_mind": "此刻被勾起的旧记忆（非现在发生，按原时间看，提不提由你）",
+        }
+
+
+def _compact_recent_dialogue_turn(item: object, ref_to_alias: Mapping[str, str]) -> object:
+    if not isinstance(item, Mapping):
+        return item
+    out: dict[str, object] = {}
+    if "speaker" in item:
+        out["speaker"] = item["speaker"]
+    if "text" in item:
+        out["text"] = item["text"]
+    at = _short_iso_stamp(item.get("occurred_at"))
+    if at:
+        out["at"] = at
+    ref = item.get("source_ref") or item.get("dialogue_id")
+    if ref:
+        tag = _resolve_ref_tag(ref, ref_to_alias)
+        if tag and tag != ref:
+            out["ref"] = tag
+    if item.get("attachment_refs"):
+        out["attachment_refs"] = item["attachment_refs"]
+    if item.get("reply_to_message_id"):
+        out["reply_to"] = item["reply_to_message_id"]
+    return out if out else item
+
+
 def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]:
     result = dict(material)
+    # Build canonical_ref -> Sxx alias map once from expression_hard_boundaries
+    ehb_raw = result.get("expression_hard_boundaries")
+    ref_to_alias: dict[str, str] = {}
+    if isinstance(ehb_raw, Mapping) and isinstance(ehb_raw.get("source_ref_aliases"), Mapping):
+        for alias, canonical in ehb_raw["source_ref_aliases"].items():
+            if isinstance(alias, str) and isinstance(canonical, str) and alias and canonical:
+                ref_to_alias.setdefault(canonical, alias)
+
+    # Drop top-level boilerplate wrappers already stated in system prompt
+    result.pop("lived_evidence_scope", None)
+    result.pop("context_reading", None)
+    pae = result.get("personal_action_evidence")
+    if isinstance(pae, Mapping) and not pae.get("results") and not pae.get("plans"):
+        result.pop("personal_action_evidence", None)
+
+    pm = result.get("plan_management")
+    has_active_plans = isinstance(pm, Mapping) and bool(pm.get("plans"))
+    if not has_active_plans:
+        result.pop("plan_response_usage", None)
+    elif isinstance(result.get("plan_response_usage"), str):
+        result["plan_response_usage"] = (
+            "plan_response 可选：{operation:continue|revise|end, plan_id:<已有ID>, replacement:<revise时填>}，不与 life_intent 同轮混用。"
+        )
+
     req = result.get("request")
     if isinstance(req, dict):
-        result["request"] = {
-            k: v
-            for k, v in req.items()
-            if k not in {"plan_response_input", "model_content_json", "trigger_evidence"}
-        }
+        result["request"] = (
+            {"trigger_ref": req["trigger_ref"]} if "trigger_ref" in req else {}
+        )
+
+    caps = result.get("expression_capabilities")
+    if isinstance(caps, Mapping):
+        result["expression_capabilities"] = _compact_expression_capabilities_for_slim4(caps)
+
     cur_msg = result.get("current_trigger_message")
     has_full_inner_moment = (
         isinstance(cur_msg, dict)
@@ -593,19 +969,104 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
                 str(cur_msg["current_inner_moment"])
             ),
         }
+
     dot = result.get("dialogue_observation_timing")
     if isinstance(dot, dict):
-        result["dialogue_observation_timing"] = {
+        cleaned_dot: dict[str, object] = {}
+        for k, v in dot.items():
+            if k in {
+                "contract",
+                "comparison_precision",
+                "relation_scope",
+                "instruction",
+                "since_my_last_message_human",
+                "seconds_since_latest_companion_turn",
+            }:
+                continue
+            if k == "unidentified_companion_records" and v == 0:
+                continue
+            if k == "comparisons" and v == []:
+                continue
+            cleaned_dot[k] = v
+        result["dialogue_observation_timing"] = cleaned_dot
+
+    # Compact context_window metadata and citable_memory_shortcuts
+    cw = result.get("context_window")
+    if isinstance(cw, Mapping):
+        cw_copy = {
             k: v
-            for k, v in dot.items()
-            if k not in {"since_my_last_message_human", "seconds_since_latest_companion_turn"}
+            for k, v in cw.items()
+            if k not in {"contract", "scope", "omitted", "instruction", "style_memory_note"}
         }
+        shortcuts = cw_copy.get("citable_memory_shortcuts")
+        if isinstance(shortcuts, list) and shortcuts and all(isinstance(s, Mapping) for s in shortcuts):
+            compact_shortcuts: list[str] = []
+            for s in shortcuts:
+                alias = str(s.get("alias") or "").strip()
+                scopes = "/".join(str(sc) for sc in (s.get("scopes") or ()) if sc)
+                unshared = "·未提过" if s.get("shared_in_chat") is False else ""
+                prev = str(s.get("preview") or "").strip().replace("\n", " ")
+                prev = _strip_memory_boilerplate_prefix(prev, first_person_prehistory=False)
+                if len(prev) > 48:
+                    prev = prev[:48].rstrip("，、 ") + "…"
+                if alias:
+                    compact_shortcuts.append(f"[{alias} {scopes}{unshared}] {prev}")
+            if compact_shortcuts:
+                cw_copy["citable_memory_shortcuts"] = compact_shortcuts
+        result["context_window"] = cw_copy
+
+    # Compact expression_hard_boundaries while strictly preserving source_ref_aliases & world_claim_source_refs
+    if isinstance(ehb_raw, Mapping):
+        ehb_copy: dict[str, object] = {}
+        for k, v in ehb_raw.items():
+            if k in {"contract", "authority", "companion_life_authority_availability"}:
+                continue
+            if k == "biographical_coordinate_authority" and isinstance(v, list):
+                bca_map: dict[str, str] = {}
+                logical_at_val = ""
+                for entry in v:
+                    if not isinstance(entry, Mapping):
+                        continue
+                    sref = str(entry.get("source_ref") or "").strip()
+                    fpath = str(entry.get("field_path") or "").strip()
+                    val = entry.get("value")
+                    if not logical_at_val and isinstance(entry.get("logical_at"), str):
+                        logical_at_val = entry["logical_at"]
+                    if sref and fpath:
+                        bca_map[sref] = f"{fpath}={val}"
+                if bca_map:
+                    if logical_at_val:
+                        bca_map["_logical_at"] = logical_at_val
+                    ehb_copy[k] = bca_map
+                else:
+                    ehb_copy[k] = v
+            else:
+                ehb_copy[k] = v
+        result["expression_hard_boundaries"] = ehb_copy
+
     snapshot = result.get("inner_life_snapshot")
     if isinstance(snapshot, dict):
         snap_copy = {
             k: v
             for k, v in snapshot.items()
-            if k not in {"faculties", "source_refs", "source_inventory"}
+            if k
+            not in {
+                "faculties",
+                "source_refs",
+                "source_inventory",
+                "contract",
+                "authority",
+                "actor_ref",
+                "world_id",
+                "privacy_scope",
+                "viewer_scope",
+                "availability",
+                "context_compiler",
+                "snapshot_compiler",
+                "truncation",
+                "capability_scope",
+                "snapshot_id",
+            }
         }
         materials = snap_copy.get("materials")
         if isinstance(materials, dict) and materials.get("contract") != "shared-string-view.1":
@@ -613,14 +1074,7 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
             if "recent_dialogue" in mats and "conversation" in mats:
                 mats.pop("conversation", None)
             if has_full_inner_moment and "lived_moment" in mats:
-                lm = mats["lived_moment"]
-                if isinstance(lm, dict):
-                    mats["lived_moment"] = {
-                        **{k: v for k, v in lm.items() if k != "current_moment"},
-                        "current_moment": "（见末尾 current_trigger_message.current_inner_moment）",
-                    }
-                elif isinstance(lm, str):
-                    mats["lived_moment"] = "（见末尾 current_trigger_message.current_inner_moment）"
+                mats.pop("lived_moment", None)
             shls = mats.get("since_he_last_spoke")
             if isinstance(shls, dict):
                 mats["since_he_last_spoke"] = {
@@ -654,25 +1108,33 @@ def compact_slim4_inbound_wire(material: dict[str, object]) -> dict[str, object]
             compact_campus_life_slices(mats)
             compact_affect_relationship_slices(mats)
             compact_media_embodiment_slices(mats)
+            # Project verbose nested JSON slices into clean Chinese notes with inline [Sxx] anchors:
+            _project_slim4_materials_to_chinese(mats, ref_to_alias=ref_to_alias)
             has_live_win = bool(
                 isinstance(result.get("current_trigger_message"), dict)
                 and result["current_trigger_message"].get("live_chat_window")
             )
             rd = mats.get("recent_dialogue")
             if isinstance(rd, dict):
-                rd_copy = dict(rd)
-                if isinstance(rd_copy.get("stable_turns"), list):
-                    st_turns = [_strip_wire_scaffolding_item(t) for t in rd_copy["stable_turns"]]
+                rd_copy: dict[str, object] = {}
+                if isinstance(rd.get("stable_turns"), list):
+                    st_turns = [
+                        _compact_recent_dialogue_turn(_strip_wire_scaffolding_item(t), ref_to_alias)
+                        for t in rd["stable_turns"]
+                    ]
                     if has_live_win and len(st_turns) > 10:
                         st_turns = st_turns[-10:]
                     rd_copy["stable_turns"] = st_turns
-                if isinstance(rd_copy.get("volatile_last_turn"), dict):
-                    rd_copy["volatile_last_turn"] = _strip_wire_scaffolding_item(
-                        rd_copy["volatile_last_turn"]
+                if isinstance(rd.get("volatile_last_turn"), dict):
+                    rd_copy["volatile_last_turn"] = _compact_recent_dialogue_turn(
+                        _strip_wire_scaffolding_item(rd["volatile_last_turn"]), ref_to_alias
                     )
                 mats["recent_dialogue"] = rd_copy
             elif isinstance(rd, list):
-                rd_list = [_strip_wire_scaffolding_item(t) for t in rd]
+                rd_list = [
+                    _compact_recent_dialogue_turn(_strip_wire_scaffolding_item(t), ref_to_alias)
+                    for t in rd
+                ]
                 if has_live_win and len(rd_list) > 10:
                     rd_list = rd_list[-10:]
                 mats["recent_dialogue"] = rd_list

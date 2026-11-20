@@ -1650,14 +1650,14 @@ class _InboundCharacterAuthor:
                 if use_nl_first:
                     from .nl_first_wire import conversation_nl_first_system_prompt
                     messages[0]["content"] = conversation_nl_first_system_prompt(
-                        identity_instruction=expression_adapter._identity_instruction(),  # noqa: SLF001
+                        identity_instruction=expression_adapter._identity_instruction(compact=True),  # noqa: SLF001
                         recall_available=bool(cognition_contract.recall_allowed),
                         private_cognition_scope=private_cognition_scope,
                         media_request_available=self._capabilities.media_request_mode == "candidate_only",
                     )
                 elif conversation_prompt:
                     messages[0]["content"] = conversation_atomic_slim_system_prompt(
-                        identity_instruction=expression_adapter._identity_instruction(),  # noqa: SLF001
+                        identity_instruction=expression_adapter._identity_instruction(compact=True),  # noqa: SLF001
                         recall_available=bool(cognition_contract.recall_allowed),
                         private_cognition_scope=private_cognition_scope,
                         media_request_available=self._capabilities.media_request_mode == "candidate_only",

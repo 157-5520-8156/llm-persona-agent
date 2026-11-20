@@ -1123,7 +1123,7 @@ def compose_production_character_interior(
             "production expression requires a final PrivateTurnState; "
             "legacy_optional is historical replay/test only"
         )
-    resolved_author_temp = float(character_temperature) if character_temperature is not None else 1.05
+    resolved_author_temp = float(character_temperature) if character_temperature is not None else 1.2
     author = _InboundCharacterAuthor(
         temperature=resolved_author_temp,
         whole_candidate_mode=whole_candidate_mode,
@@ -1166,7 +1166,13 @@ def compose_production_character_interior(
     is_deepseek = "deepseek" in model_label or "deepseek" in provider_label
     is_qwen = "qwen" in model_label or provider_label == "qwen"
     if is_deepseek:
-        interactive_role_temp = float(character_temperature) if character_temperature is not None else 1.05
+        # Keep foreground live QQ chat at full character_temperature (e.g. 1.2), while capping
+        # background/proactive/private-impression/memory-consolidation structured role calls at 1.05
+        # to prevent high-temperature long-tail drift from polluting long-term memories.
+        interactive_role_temp = min(
+            float(character_temperature) if character_temperature is not None else 1.05,
+            1.05,
+        )
     elif is_qwen:
         interactive_role_temp = min(
             float(character_temperature) if character_temperature is not None else 1.0,

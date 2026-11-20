@@ -38,7 +38,7 @@ class Settings(BaseSettings):
         alias="WORLD_V2_CHARACTER_MODEL",
     )
     world_v2_character_temperature: float = Field(
-        default=1.05,
+        default=1.2,
         ge=0.0,
         le=2.0,
         alias="WORLD_V2_CHARACTER_TEMPERATURE",

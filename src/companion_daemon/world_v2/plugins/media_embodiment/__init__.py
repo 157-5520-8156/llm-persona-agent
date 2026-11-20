@@ -22,7 +22,7 @@ def compact_media_embodiment_slices(mats: dict[str, object]) -> None:
             for mit in moms_val["items"]
             if not (
                 isinstance(mit, dict)
-                and mit.get("hold_reason") == "expired"
+                and mit.get("hold_reason") in {"expired", "skipped"}
                 and mit.get("photo_in_hand") is False
             )
         ]

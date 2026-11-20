@@ -611,4 +611,193 @@ def test_planned_activities_and_biographical_context_do_not_renumber_stable_mate
     assert "临时打算" not in prefix
 
 
+def test_step1_chinese_wire_projection_and_compact_identity_strip_json_bloat():
+    from companion_daemon.world_v2.character_interior.inbound_context_presentation import (
+        compact_slim4_inbound_wire,
+    )
+    from companion_daemon.world_v2.character_interior.inbound_wire import _ExpressionDraftWire
+    from companion_daemon.world_v2.companion_identity import CompanionIdentityFrame
+
+    frame = CompanionIdentityFrame(
+        companion_name="沈知栀",
+        companion_aliases=("知栀", "吱吱"),
+        counterpart_name="geoff",
+        stable_identity_facts=("沈知栀，浙江嘉兴人，华东师大中文系。",),
+        shared_history_facts=("在 QQ 读书群相识。",),
+        background="父母在嘉兴开小书店。",
+        speech_frame="平时QQ聊天大白话。\n",
+        autobiographical_timeline="二十年记忆底稿完整保留内容",
+    )
+    wire = _ExpressionDraftWire(model=object(), identity_frame=frame)
+    full_id = wire._identity_instruction()
+    compact_id = wire._identity_instruction(compact=True)
+    assert "Private identity frame" in full_id
+    assert "Private identity frame" not in compact_id
+    assert "二十年记忆底稿完整保留内容" in compact_id
+    assert "identity-frame:sha256:" in compact_id
+    assert len(compact_id) < len(full_id)
+
+    exp_ref = "occurrence:world-outlook:" + "a" * 64
+    fact_ref = "fact:user:" + "b" * 64
+    pkt = {
+        "lived_evidence_scope": {"contract": "x", "instruction": "dup"},
+        "context_reading": {"contract": "x", "rule": "dup"},
+        "personal_action_evidence": {"results": [], "plans": [], "instruction": "dup"},
+        "expression_capabilities": {
+            "modalities": ["text", "sticker"],
+            "sticker_options": [{"option_id": "qq-face:1", "label": "pout"}],
+        },
+        "expression_hard_boundaries": {
+            "contract": "expression-hard-boundaries.present.2",
+            "authority": "checked_after_expression",
+            "source_ref_aliases": {"S10": exp_ref, "S11": fact_ref},
+            "world_claim_source_refs": {"past_world": ["S10"], "counterpart_history": ["S11"]},
+            "biographical_coordinate_authority": [
+                {
+                    "source_ref": "S15",
+                    "scope": "current_world",
+                    "field_path": "/academic_year",
+                    "logical_at": "2026-11-20T10:00:00Z",
+                    "value": 3,
+                }
+            ],
+        },
+        "inner_life_snapshot": {
+            "contract": "inner-life-snapshot.1",
+            "materials": {
+                "stable_self": [
+                    {
+                        "source_ref": "core:1",
+                        "slow_evolving": {"trait_axes": [{"axis_code": "curiosity", "value_bp": 5000}]},
+                    }
+                ],
+                "routine_background": {
+                    "contract": "routine-background.1",
+                    "daily_habits": [
+                        {"starts_hour": 0, "ends_hour": 8, "title": "夜间休息", "location": "宿舍"}
+                    ],
+                },
+                "recent_self_experiences": {
+                    "availability": "available",
+                    "items": [
+                        {
+                            "source_ref": exp_ref,
+                            "settled_at": "2026-11-20T09:00:00Z",
+                            "shared_in_chat": False,
+                            "privacy_class": "personal",
+                            "content": {
+                                "world_consequence": {
+                                    "contract": "world-consequence.2",
+                                    "environment": {"text": "刚在图书馆三楼看完两章书。"},
+                                }
+                            },
+                        }
+                    ],
+                },
+                "relevant_facts": [
+                    {
+                        "source_ref": fact_ref,
+                        "subject_ref": "user:geoff",
+                        "occurred_age": "3个月前",
+                        "confidence_bp": 9500,
+                        "source_excerpt": "成都理工读软件工程",
+                    }
+                ],
+                "moments_i_can_share": {
+                    "available_count": 0,
+                    "items": [
+                        {
+                            "candidate_id": "c1",
+                            "hold_reason": "skipped",
+                            "photo_in_hand": False,
+                            "what_happened": "一长段不该塞进来的跳过候选",
+                        }
+                    ],
+                },
+                "recent_dialogue": {
+                    "record_scope": "dup",
+                    "per_turn_attention": {"dialogue:observation:" + "c" * 64: ["ack"]},
+                    "stable_turns": [{"speaker": "counterpart", "text": "在干嘛"}],
+                },
+            },
+        },
+        "current_trigger_message": {
+            "current_inner_moment": "刚下课回宿舍",
+            "text": "在干嘛",
+        },
+    }
+    compacted = compact_slim4_inbound_wire(pkt)
+    assert "lived_evidence_scope" not in compacted
+    assert "context_reading" not in compacted
+    assert "personal_action_evidence" not in compacted
+    assert compacted["expression_capabilities"]["sticker_options"] == {"qq-face:1": "pout"}
+    assert compacted["expression_hard_boundaries"]["source_ref_aliases"] == {"S10": exp_ref, "S11": fact_ref}
+    assert compacted["expression_hard_boundaries"]["biographical_coordinate_authority"]["S15"] == "/academic_year=3"
+    mats = compacted["inner_life_snapshot"]["materials"]
+    assert "stable_self" not in mats
+    assert "夜间休息" in mats["routine_background"]
+    assert any("[S10 11-20 09:00]" in s and "未在聊天提过" in s for s in mats["recent_self_experiences"])
+    assert any("[S11·对方·3个月前]" in s and "成都理工" in s for s in mats["relevant_facts"])
+    assert mats["moments_i_can_share"] == {"available_count": 0}
+    assert "per_turn_attention" not in mats["recent_dialogue"]
+    ref_view, bindings = prepare_reference_view(compacted)
+    assert expand_reference_view(ref_view, bindings) == compacted
+
+
+def test_conversation_prompt_drops_japanese_brackets_keeps_6d_weighing_and_decouples_temp():
+    from companion_daemon.world_v2.character_interior.inbound_prompt import (
+        conversation_atomic_slim_system_prompt,
+    )
+    from companion_daemon.world_v2.character_interior.production import (
+        PRODUCTION_TEXT_ONLY_EXPRESSION_CAPABILITIES,
+        compose_production_character_interior,
+    )
+    from companion_daemon.world_v2.companion_identity import CompanionIdentityFrame
+
+    prompt = conversation_atomic_slim_system_prompt(
+        identity_instruction="沈知栀角色身份。",
+        recall_available=True,
+        private_cognition_scope=True,
+        media_request_available=False,
+    )
+    assert "「" not in prompt
+    assert "」" not in prompt
+    assert "详略随境" in prompt
+    assert "prehistory_story_clusters" in prompt
+
+    class _StubDeepSeek:
+        provider = "deepseek"
+        model = "deepseek-chat"
+        model_version = "deepseek-chat"
+        supports_required_tool_choice = False
+
+        async def complete(self, *args, **kwargs):
+            return "{}"
+
+    interior = compose_production_character_interior(
+        flash_model=_StubDeepSeek(),
+        thinking_model=None,
+        source_closure_model=None,
+        report_relative_source_closure_model=None,
+        source_closure_reselection_lane=None,
+        expression_episode_observer_model=None,
+        flash_model_id="deepseek-chat",
+        thinking_model_id=None,
+        expression_capabilities=PRODUCTION_TEXT_ONLY_EXPRESSION_CAPABILITIES,
+        identity_frame=CompanionIdentityFrame(
+            companion_name="沈知栀",
+            counterpart_name="geoff",
+            personality_frame="普通大学女生。",
+        ),
+        character_temperature=1.2,
+    )
+    inbound_faculty = next(
+        f for f in interior._registry._faculties.values() if hasattr(f, "_author")
+    )
+    role_faculty = interior._registry._faculties[interior._registry._primary_name]
+    assert inbound_faculty._author._temperature == 1.2
+    assert role_faculty._temperature == 1.05
+
+
+
 
