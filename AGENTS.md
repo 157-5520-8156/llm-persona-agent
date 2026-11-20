@@ -12,8 +12,10 @@
 - 新机制必须回答两个问题：这是角色的决定，还是系统的硬边界？如果既非硬边界又替角色选择行为，不应进入生产路径。
 
 开始修改 World V2 或排查线上问题前，先阅读 `CONTEXT.md`、
-`docs/adr/0010-controlled-high-variance-character-agency.md` 与
-`docs/operations/collaboration-and-operation-habits.md`。如果实现与该宗旨冲突，
+`docs/adr/0010-controlled-high-variance-character-agency.md`、
+`docs/operations/collaboration-and-operation-habits.md`、
+`docs/operations/architecture-map-and-scars.md`（1 页真源地图与血泪坑红线）与
+`docs/roadmap/living-presence-north-star.md`（活人感北极星验收清单）。如果实现与该宗旨冲突，
 应先修正设计，而不是继续叠加补丁规则。
 
 ## 工程问题处理

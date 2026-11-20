@@ -959,3 +959,95 @@ def test_long_horizon_register_hygiene_strips_parenthetical_stance_and_caps_pros
     env_out = compacted["world_consequence"]["environment"]["text"]
     assert len(env_out) <= 325
     assert "写作课教室开始互评" in env_out
+
+
+def test_direction5_salience_decay_demotes_recently_mentioned_tasks_unless_asked() -> None:
+    from companion_daemon.world_v2.character_interior.inbound_context_window import (
+        bounded_inbound_context,
+    )
+
+    lived = (
+        "当下环境：寝室书桌前台灯开着。"
+        "此刻间隙：距写作课互评还有约11分钟，正处在课前/行前空档。"
+        "近期身上悬着的处境：明早写作课互评稿子改了一半还没定稿。"
+        "手边刚刷到的闲事：倒放挑战（第四个跑法太离谱了）。"
+    )
+    base_packet = {
+        "inner_life_snapshot": {
+            "cursor": {"logical_time": "2026-11-20T01:45:00Z"},
+            "materials": {
+                "lived_moment": lived,
+                "recent_dialogue": {
+                    "stable_turns": [
+                        {
+                            "dialogue_id": "d1",
+                            "speaker": "companion",
+                            "text": "早，今天上午那节写作课要互评，我稿子昨晚改到一半还没定稿",
+                            "occurred_at": "2026-11-20T01:40:00Z",
+                        }
+                    ]
+                },
+            },
+        },
+        "current_trigger_message": {
+            "text": "如果突然能隐身一天，你会干嘛",
+            "live_chat_window": [
+                "我（5 分钟前）：早，今天上午那节写作课要互评，我稿子昨晚改到一半还没定稿",
+                "他（1 分钟前）：如果突然能隐身一天，你会干嘛",
+            ],
+        },
+    }
+    # 1. Unrelated trigger -> recently mentioned draft/class clauses demoted behind fresh tidbit
+    bounded_unrelated = bounded_inbound_context(base_packet)
+    inner_unrelated = bounded_unrelated["current_trigger_message"]["current_inner_moment"]
+    assert "刚在聊天提过，暂作心底底色即可" in inner_unrelated
+    assert inner_unrelated.index("手边刚刷到的闲事") < inner_unrelated.index("近期身上悬着的处境")
+
+    # 2. Directly asked about draft/class -> stays at high-salience front without demotion
+    asked_packet = {
+        **base_packet,
+        "current_trigger_message": {
+            **base_packet["current_trigger_message"],
+            "text": "你那个写作课互评稿子改完了没",
+        },
+    }
+    bounded_asked = bounded_inbound_context(asked_packet)
+    inner_asked = bounded_asked["current_trigger_message"]["current_inner_moment"]
+    assert inner_asked.index("近期身上悬着的处境") < inner_asked.index("手边刚刷到的闲事")
+
+
+def test_direction3_bilibili_raw_netizen_flavor_passthrough_and_split_safety() -> None:
+    from companion_daemon.world_v2.model_context_reading import split_lived_moment_clauses
+    from companion_daemon.world_v2.plugins.perception_bilibili.walking_in import (
+        _walking_in_recent_browsed_tidbit,
+    )
+
+    perc = [
+        {
+            "influence_id": "life-influence:external-perception:bili-1",
+            "headline": "倒放挑战谁最自然",
+            "subjective_summary": "第四个跑法太像奇行种了笑死",
+            "may_quote": True,
+            "licensed_summary": (
+                "B站热门视频：倒放挑战；"
+                "时间轴弹幕：[0s]跳转至01:03 / [21s]嫁祸给ai / [59s]监控室的保安：精彩；"
+                "高赞神评：无天主义：只有第四个用的是奇行种跑法。正放倒放都自然(赞1896) ｜ dash94：另一条(赞100)；"
+                "链接：https://www.bilibili.com/video/BV1test"
+            ),
+        }
+    ]
+    clause = _walking_in_recent_browsed_tidbit(perception=perc)
+    assert clause is not None
+    assert "手边刚刷到的闲事：倒放挑战" in clause
+    assert "奇行种跑法" in clause
+    assert "嫁祸给ai" in clause
+    assert "跳转至" not in clause
+    assert "除非正聊到相关话题，否则不必特地提起" not in clause
+    # Must stay a single lived_moment clause when split_lived_moment_clauses runs
+    assert len(split_lived_moment_clauses(clause + "。")) == 1
+
+    # Respects may_quote=False privacy/licensing boundary
+    no_quote_perc = [{**perc[0], "may_quote": False}]
+    clause_no_q = _walking_in_recent_browsed_tidbit(perception=no_quote_perc)
+    assert clause_no_q is not None
+    assert "网友原话" not in clause_no_q

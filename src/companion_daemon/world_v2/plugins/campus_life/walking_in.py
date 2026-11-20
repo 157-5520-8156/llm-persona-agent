@@ -244,6 +244,9 @@ def _walking_in_activity(
                 ]
                 if companions:
                     meta.append("同处：" + "、".join(companions[:3]))
+            recent_companion = tuple(companion_texts[-8:]) if companion_texts else ()
+            if recent_companion and not _is_unshared_in_companion_dialogue(label, recent_companion):
+                meta.append("刚在聊天提过")
             suffix = f"（{'，'.join(meta)}）" if meta else ""
             parts.append(f"此刻正在：{label}{suffix}")
             has_active_activity = True
@@ -324,7 +327,14 @@ def _walking_in_activity(
                     since_end = (logical_time - e_dt).total_seconds()
                     if 0 < until_start <= 2100:
                         mins = max(1, int(until_start // 60))
-                        gap_clause = f"此刻间隙：距{title[:22]}还有约{mins}分钟，正处在课前/行前空档"
+                        recent_comp_gap = tuple(companion_texts[-8:]) if companion_texts else ()
+                        gap_mentioned = (
+                            "；刚在聊天提过，底色自知即可"
+                            if recent_comp_gap
+                            and not _is_unshared_in_companion_dialogue(title, recent_comp_gap)
+                            else ""
+                        )
+                        gap_clause = f"此刻间隙：距{title[:22]}还有约{mins}分钟，正处在课前/行前空档{gap_mentioned}"
                         break
                     if 0 < since_end <= 2100:
                         mins = max(1, int(since_end // 60))
@@ -553,7 +563,12 @@ def _walking_in_life_weight(
                     target_list.append(cleaned)
                 if len(unshared_weight_summaries) + len(shared_weight_summaries) >= 5:
                     break
-            weight_summaries = (unshared_weight_summaries + shared_weight_summaries)[:5]
+            if unshared_weight_summaries:
+                weight_summaries = (
+                    unshared_weight_summaries[:4] + shared_weight_summaries[:1]
+                )[:5]
+            else:
+                weight_summaries = shared_weight_summaries[:2]
             if weight_summaries:
                 clauses.append("近期身上悬着的处境：" + "｜".join(weight_summaries))
     affect_entries = _material_entries({"affect": affect}, "affect") if affect is not None else []

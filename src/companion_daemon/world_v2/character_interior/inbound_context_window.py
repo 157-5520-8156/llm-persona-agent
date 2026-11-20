@@ -1054,6 +1054,84 @@ def bounded_inbound_context(
         rest_parts = [p for p in parts if not p.startswith(("眼前环境余光：", "当下环境："))]
         return [*env_parts, *rest_parts]
 
+    _REPEATABLE_ONGOING_PREFIXES = (
+        "此刻正在：",
+        "手头正忙：",
+        "此刻间隙：",
+        "接下来自己的安排：",
+        "近期身上悬着的处境：",
+        "今日近期课表/日程：",
+        "刚经历：",
+        "心里记挂的个人心愿/打算：",
+        "近日亲历的具体经过：",
+    )
+    recent_companion_for_decay: list[str] = [
+        str(r.get("text") or "").strip()
+        for r in raw_diag_rows_for_tail
+        if isinstance(r, dict)
+        and r.get("speaker") == "companion"
+        and isinstance(r.get("text"), str)
+        and r.get("text", "").strip()
+    ][-6:]
+    if not recent_companion_for_decay:
+        cur_live = (
+            result.get("current_trigger_message", {}).get("live_chat_window")
+            if isinstance(result.get("current_trigger_message"), dict)
+            else None
+        )
+        if isinstance(cur_live, list):
+            recent_companion_for_decay = [
+                str(line).split("：", 1)[-1].strip()
+                for line in cur_live
+                if isinstance(line, str) and line.startswith("我")
+            ][-6:]
+    trigger_text_for_decay = (
+        str(result.get("current_trigger_message", {}).get("text") or "").strip()
+        if isinstance(result.get("current_trigger_message"), dict)
+        else ""
+    )
+
+    def _demote_recently_mentioned_ongoing_clauses(parts: list[str]) -> list[str]:
+        """Salience-decay ongoing life clauses she just mentioned in live chat (unless asked)."""
+        if not recent_companion_for_decay or len(parts) < 2:
+            return parts
+        from ..plugins.memory_atlas.disclosure_ledger import (
+            _extract_concrete_story_anchors,
+            _is_unshared_in_companion_dialogue,
+        )
+
+        trigger_anchors = (
+            _extract_concrete_story_anchors(trigger_text_for_decay)
+            if trigger_text_for_decay
+            else set()
+        )
+        recent_comp_anchors = _extract_concrete_story_anchors(
+            "\n".join(recent_companion_for_decay)
+        )
+        foreground: list[str] = []
+        background_tail: list[str] = []
+        for clause in parts:
+            if not clause.startswith(_REPEATABLE_ONGOING_PREFIXES):
+                foreground.append(clause)
+                continue
+            body = clause.split("：", 1)[1] if "：" in clause else clause
+            clause_anchors = _extract_concrete_story_anchors(body)
+            queried_now = bool(trigger_anchors and (trigger_anchors & clause_anchors))
+            just_mentioned = (
+                bool(clause_anchors)
+                and (
+                    len(clause_anchors & recent_comp_anchors) >= 2
+                    or not _is_unshared_in_companion_dialogue(body, recent_companion_for_decay)
+                )
+            )
+            if just_mentioned and not queried_now:
+                if "刚在聊天提过" not in clause and "暂作心底底色" not in clause:
+                    clause = f"{clause}（刚在聊天提过，暂作心底底色即可）"
+                background_tail.append(clause)
+            else:
+                foreground.append(clause)
+        return [*foreground, *background_tail]
+
     if isinstance(lived_moment, str):
         all_clauses = _clean_lived_moment_clauses(split_lived_moment_clauses(lived_moment))
         moment_parts = [
@@ -1063,8 +1141,10 @@ def bounded_inbound_context(
         ]
         if moment_parts:
             materials["lived_moment"] = "。".join(moment_parts) + "。"
-            inner_parts = _prioritize_current_environment(
-                [p for p in all_clauses if p.startswith(_INNER_MOMENT_PREFIXES)]
+            inner_parts = _demote_recently_mentioned_ongoing_clauses(
+                _prioritize_current_environment(
+                    [p for p in all_clauses if p.startswith(_INNER_MOMENT_PREFIXES)]
+                )
             )
             if local_clock_clause:
                 inner_parts = [local_clock_clause, *inner_parts]
@@ -1088,8 +1168,10 @@ def bounded_inbound_context(
             if embodied_clauses:
                 joined_moment = "；".join(embodied_clauses)
                 lived_moment["current_moment"] = joined_moment
-                inner_parts = _prioritize_current_environment(
-                    [p for p in all_clauses if p.startswith(_INNER_MOMENT_PREFIXES)]
+                inner_parts = _demote_recently_mentioned_ongoing_clauses(
+                    _prioritize_current_environment(
+                        [p for p in all_clauses if p.startswith(_INNER_MOMENT_PREFIXES)]
+                    )
                 )
                 if local_clock_clause:
                     inner_parts = [local_clock_clause, *inner_parts]

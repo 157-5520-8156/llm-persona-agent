@@ -1,0 +1,64 @@
+# Girl-Agent 1 页真源地图与血泪坑清单（Architecture Map & Scars）
+
+> 给所有接手本仓库的 Agent（Gemini / Claude / Codex）：**开工前先读完这一页**，避免反复忘记已有设计或重踩历史血坑。
+
+---
+
+## 一、大设计改动前必问三件事（第一铁律）
+
+动任何核心架构或字段顺序前，必须先查 `git log` 并回答：
+1. **当时为什么要这么设计？**（它在防什么坑、保什么不变量？）
+2. **它当初是为了解决什么真实问题？**
+3. **现在改掉它，会不会把老坑重新挖出来或引入新的副作用？**
+
+---
+
+## 二、血泪坑与不可动红线清单（Scars & Non-Negotiable Invariants）
+
+1. **`my_state` / `my_stance` 必须前置在 `messages` 之前（严禁调换顺序）**
+   - **原因**：前置 `my_state` 与 `my_stance` 撑起了角色的“表里空间”（先形成第一人称真实体感与水下分寸，再决定说不说、沉默、嘴硬或直说）。历史上调换顺序曾破坏表里一致与真实沉默决策。
+2. **严禁写静态 `speech_examples` 或 `style_rules` 话术脚本**
+   - **原因**：`configs/character.yaml` 保持 `speech_examples: []`、`style_rules: []`。静态示例即使写得与剧情无关，也会导致模型反复套用复读、语言坍缩。
+3. **严禁堆砌禁词表、正则改写或 `if/else` 行为规则**
+   - **原因**：否定指令会触发“粉红大象”反效果（越禁越说），且违背 `AGENTS.md` 角色自主原则；自愈与去重复必须用纯统计/注意力机制（如 `fuzzy_trace_hygiene.py`）。
+4. **保持 100% 模型无关的 Harness——不训定制 LoRA、不绑死冷门第三方采样代理**
+   - **原因**：新底座迭代很快，训练 LoRA 成本高且锁死单代权重，第三方代理易涨价且不稳。所有核心生命力机制（离线慢变量、统一两段一闪念、自愈语境、注意力衰减、外部感知原汁）必须在纯 Harness 层工作，换底座即可无缝继承。
+5. **已证伪/已定边界的历史尝试（勿重复做功）**
+   - **单轮 36k JSON 改“原生多轮 `user/assistant` 聊天尾”**：已在 `deepseek-chat (T=1.05)` 上做过同条件 A/B 对照，虽可保持 `96.5%` KV 缓存，但未能消除 DeepSeek 权重层的三段式与修辞指纹，性价比极低，暂不重做输入流形大改。
+   - **跨家族轻模型 Best-of-N 盲选（GLM / 1.7B）**：增加端到端回复延迟与调用成本，且轻量裁判易偏好“安全平淡”回复，已否决。
+   - **DeepSeek `frequency_penalty` / `presence_penalty`**：官方 API 已明确废弃且忽略（no-op）；去重复依赖上下文侧 Fuzzy-Trace 自愈与 Pass 1 尾部采样指数。
+   - **`WORLD_V2_NL_FIRST_INBOUND_ENABLED`**：当前在 `.env` 为 `false`，默认走 `slim4` 单工具强制输出（搭配 `WORLD_V2_INBOUND_UNIFIED_IMPULSE_ENABLED=true` 实现 Pass 1 `tool_choice="auto"` + 尾部无工具覆盖 → Pass 2 强制工具 `99.4%` KV Prefix Cache 命中）。
+6. **线上运行与采样不可碰红线**
+   - 温度基线：`deepseek-chat` 保持 `WORLD_V2_CHARACTER_TEMPERATURE=1.05`；GLM 系列封顶 `1.0` 且关 `thinking`。
+   - 线上诊断：`com.girl-agent.napcat` 运行时查 `data/companion.epoch2.sqlite` 必须加 `?mode=ro`，严禁外部脚本实例化 `SQLiteWorldLedger` 抢锁。
+   - 仓库边界：唯一权威主干为 `/Users/geoff/Projects/Girl-Agent` 的 `main`，绝不触碰未跟踪的个人文件 `真题练习7.31.m4a`。
+
+---
+
+## 三、当前线上真源地图（Active Pipelines & 8 Plugins）
+
+### 核心运行时真源
+- **守护入口**：`com.girl-agent.napcat` → `~/Library/Application Support/Girl-Agent/run-production-napcat.sh` → `http://127.0.0.1:8787`
+- **配置真源**：根目录 `.env` + `configs/character.yaml` + `data/companion.epoch2.sqlite`
+- **前台入站主链路**：
+  - 入口与工具协议：`src/companion_daemon/world_v2/character_interior/inbound_author.py` + `inbound_prompt.py`
+  - 统一前缀两段一闪念：`src/companion_daemon/world_v2/character_interior/unified_pre_impulse.py`（`.env`: `WORLD_V2_INBOUND_UNIFIED_IMPULSE_ENABLED=true`，Pass 2 KV Cache ~99.4%）
+  - 语境窗口与 Fuzzy-Trace 自愈：`inbound_context_window.py` + `fuzzy_trace_hygiene.py` + `inbound_context_presentation.py`
+  - LLM 传输层：`src/companion_daemon/llm.py`（主角色 `deepseek-chat`，后台世界 `GLM-5.3-Flash`，视觉 `qwen3-vl-plus`，本机 Embedding `bge-m3`）
+- **离线慢变量与关系演化**：
+  - 通用 `subject_ref` 离线反思沉淀：`private_impression_runtime.py` + `plugins/affect_relationship/homeostatic_tension.py`（`.env`: `WORLD_V2_PRIVATE_IMPRESSION_MIN_INTERVAL_SECONDS=14400`，`WORLD_V2_PRIVATE_IMPRESSION_DAILY_MODEL_CALL_LIMIT=4`，带 `warm_cluster_boost` 与 `2.2 ** daily_calls` 动态不应期）
+- **实测验证真源**：统一通过 `scripts/chat_with_world_v2.py`（经 `QQC2CHost`）在临时克隆库上实测，严禁用脱离真实链路的玩具脚本替代验收，测完清理临时克隆库。
+
+### 8 个领域插件包（`src/companion_daemon/world_v2/plugins/`）
+| 插件包 | 职责与核心切入点 |
+|---|---|
+| `affect_relationship` | 情绪余波、关系六轴与离线慢变量稳态张力（`homeostatic_tension.py`、`__init__.py`、`walking_in.py`） |
+| `campus_life` | 校园生活生态、日程/世界后果压缩（`__init__.py`）与在场活动/悬念投影（`walking_in.py`） |
+| `memory_atlas` | 三层记忆树、披露账本与内心流投影（`disclosure_ledger.py`）、自发回忆（`spontaneous_recall.py`） |
+| `perception_bilibili` | B 站自主冲浪与网友热评/弹幕原汁（`walking_in.py`，数据源 `external_world_perception/bilibili.py`） |
+| `fate_world` | 命运巧合、第一人称视角归一与跨期因果弧线（`walking_in.py`） |
+| `media_embodiment` | 生活照/贴纸候选与媒体呈现压缩（`__init__.py`） |
+| `voice_doubao` | 豆包 Seed-ICL 2.0 自然口语停顿语音合成适配（`__init__.py`） |
+| `dashboard` | 可观测性面板与状态聚合（`__init__.py`） |
+
+> 长期演进与验收目标见 [`docs/roadmap/living-presence-north-star.md`](../roadmap/living-presence-north-star.md)。

@@ -383,15 +383,30 @@ def _build_inner_continuity_narrative(
         if due_clean and not already_followed:
             segments.append("刚好到点的他的事：" + _clip_narrative_clause(due_clean, 95))
     arcs = core_life_atlas.get("active_life_arcs_and_recent_clusters") or ()
-    own_arc_bits: list[str] = []
-    for arc_item in arcs[:4]:
+    recent_comp_for_arcs = _extract_companion_chat_texts(materials)[-6:]
+    fresh_arc_bits: list[str] = []
+    mentioned_arc_bits: list[str] = []
+    for arc_item in arcs[:5]:
         arc_clean = re.sub(r"\[[^\]]+\]", "", str(arc_item)).strip()
         arc_clean = _strip_superseded_silence_wait_clauses(
             arc_clean, None, materials=materials, logical_time=logical_dt
         )
         arc_clean = _strip_external_perception_telemetry(arc_clean)
-        if arc_clean and not arc_clean.startswith("临近12点一场短促阵雨"):
-            own_arc_bits.append(_clip_narrative_clause(arc_clean, 120))
+        if not arc_clean or arc_clean.startswith("临近12点一场短促阵雨"):
+            continue
+        clipped_arc = _clip_narrative_clause(arc_clean, 120)
+        if (
+            recent_comp_for_arcs
+            and not _is_unshared_in_companion_dialogue(clipped_arc, recent_comp_for_arcs)
+        ):
+            mentioned_arc_bits.append(clipped_arc)
+        else:
+            fresh_arc_bits.append(clipped_arc)
+    own_arc_bits: list[str] = (
+        [*fresh_arc_bits[:3], *mentioned_arc_bits[:1]]
+        if fresh_arc_bits
+        else mentioned_arc_bits[:2]
+    )
     raw_lm = materials.get("lived_moment")
     lm_str = (
         raw_lm

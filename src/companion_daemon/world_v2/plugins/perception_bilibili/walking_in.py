@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+import re
 
 from ..bus import _instant
 from ..campus_life.walking_in import _find_chat_to_life_origin
@@ -9,6 +10,68 @@ from ..memory_atlas.disclosure_ledger import (
     _is_unshared_in_companion_dialogue,
     _lookup_disclosed_claim,
 )
+
+_DANMAKU_TS_RE = re.compile(r"^\[\d+s\]\s*")
+_LIKE_COUNT_RE = re.compile(r"\(赞\d+\)\s*$")
+_NOISE_DANMAKU_RE = re.compile(r"^(?:跳转至|空降|打卡|第一|前排|\d{1,2}:\d{2})")
+
+
+def _extract_raw_netizen_flavor(licensed_summary: str) -> str:
+    """Extract 1 raw human top comment + up to 2 crisp danmaku lines from licensed_summary.
+
+    Preserves authentic, un-AI-rewritten human internet phrasing as an exogenous
+    anti-collapse linguistic anchor without overflowing the lived_moment budget.
+    """
+    text = str(licensed_summary or "").strip()
+    if not text:
+        return ""
+    bits: list[str] = []
+
+    if "高赞神评：" in text:
+        tail = text.split("高赞神评：", 1)[1].split("；", 1)[0]
+        for raw_c in tail.split("｜"):
+            cand = _LIKE_COUNT_RE.sub("", raw_c.strip()).strip()
+            if "：" in cand:
+                author, body = cand.split("：", 1)
+                if len(author) <= 18 and body.strip():
+                    cand = body.strip()
+            cand = (
+                re.sub(r"\s+", " ", cand)
+                .replace("。", "，")
+                .replace("；", "，")
+                .replace(";", "，")
+                .strip("，；; ")
+            )
+            if len(cand) >= 4:
+                if len(cand) > 54:
+                    cand = cand[:53].rstrip("，、 ") + "…"
+                bits.append(cand)
+                break
+
+    if "时间轴弹幕：" in text:
+        tail = text.split("时间轴弹幕：", 1)[1].split("；", 1)[0]
+        dm_picked: list[str] = []
+        for raw_d in tail.split("/"):
+            cand = (
+                _DANMAKU_TS_RE.sub("", raw_d.strip())
+                .replace("。", "，")
+                .replace("；", "，")
+                .replace(";", "，")
+                .strip("，；; ")
+            )
+            if not cand or len(cand) < 3 or _NOISE_DANMAKU_RE.match(cand):
+                continue
+            if len(cand) > 22:
+                cand = cand[:21].rstrip("，、 ") + "…"
+            if cand not in dm_picked:
+                dm_picked.append(cand)
+            if len(dm_picked) >= 2:
+                break
+        if dm_picked:
+            bits.append(" / ".join(dm_picked))
+
+    return " ｜ ".join(bits)
+
 
 def _walking_in_recent_browsed_tidbit(
     *,
@@ -25,9 +88,10 @@ def _walking_in_recent_browsed_tidbit(
             continue
         src_ref = str(item.get("source_ref") or item.get("influence_id") or "").strip()
         headline = str(item.get("headline") or item.get("title") or "").strip()
+        licensed_summary = str(item.get("licensed_summary") or "").strip()
         subj_sum = str(
             item.get("subjective_summary")
-            or item.get("licensed_summary")
+            or licensed_summary
             or item.get("summary")
             or ""
         ).strip()
@@ -57,10 +121,17 @@ def _walking_in_recent_browsed_tidbit(
         )
         if len(sum_clean) > 46:
             sum_clean = sum_clean[:45].rstrip("，、 ") + "…"
+        raw_netizen = (
+            _extract_raw_netizen_flavor(licensed_summary)
+            if licensed_summary and item.get("may_quote") is not False
+            else ""
+        )
+        flavor_tail = f"；网友原话：{raw_netizen}" if raw_netizen else ""
         if headline_clean and sum_clean and headline_clean not in sum_clean:
-            combined = f"{headline_clean}（{sum_clean}）"
+            combined = f"{headline_clean}（{sum_clean}{flavor_tail}）"
         else:
-            combined = sum_clean or headline_clean
+            base_body = sum_clean or headline_clean
+            combined = f"{base_body}（网友原话：{raw_netizen}）" if raw_netizen else base_body
         chat_origin = _find_chat_to_life_origin(
             item,
             cause_raw=headline,
@@ -84,7 +155,7 @@ def _walking_in_recent_browsed_tidbit(
         status_note = (
             "此前已在聊天提过，勿重复提"
             if is_shared
-            else "仅手边刷到的背景碎片，除非正聊到相关话题，否则不必特地提起"
+            else "刚刷到还没聊过，顺口想吐槽或聊起兴时可自然带一句，无关也不必硬插"
         )
         clause = f"手边刚刷到的闲事：{chat_origin}{combined}（{status_note}）"
         if is_shared:
