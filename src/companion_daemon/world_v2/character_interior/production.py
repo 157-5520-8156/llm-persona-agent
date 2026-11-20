@@ -294,6 +294,7 @@ class _LedgerCapsuleInteriorProjection:
                 LifeSourceOrigin.from_capsule(capsule)
                 if subject.purpose == "world_stimulus_appraisal" else None
             ),
+            preserve_offered_understandings=(subject.purpose == "memory_consolidation"),
         )
         if snapshot.logical_time != subject.logical_time:
             raise ValueError("character interior Capsule logical time is stale")

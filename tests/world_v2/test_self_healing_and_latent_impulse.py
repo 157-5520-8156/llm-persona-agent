@@ -1239,3 +1239,78 @@ def test_direction2_shared_callback_idioculture_prioritized_and_deduplicated() -
     assert cb2 is not None
     assert "空餐盘打卡" not in cb2
     assert "普通待跟进事项" in cb2
+
+
+def test_memory_consolidation_preserves_duplicate_offered_understandings_without_invalid_projection() -> None:
+    from companion_daemon.world_v2.character_interior.snapshot_compiler import (
+        compile_inner_life_snapshot,
+    )
+
+    u_ref_1 = "memory-understanding:aaa111"
+    u_ref_2 = "memory-understanding:bbb222"
+    u_ref_3 = "memory-understanding:ccc333"
+    shared_text = "家里生活费减半、勤工助学排班还没确认、林晚把盯场的事压我头上，这些事一件件摆在那儿让我绷得很紧。"
+    ctx = {
+        "world_id": "world:test",
+        "actor_ref": "agent:companion",
+        "logical_time": "2026-11-20T06:00:00Z",
+        "cursor": {"world_revision": 10, "deliberation_revision": 2, "ledger_sequence": 12},
+        "slices": {
+            "memory_understandings": {
+                "availability": "available",
+                "items": [
+                    {
+                        "item_ref": u_ref_1,
+                        "source_ref": u_ref_1,
+                        "privacy_class": "private",
+                        "value": {
+                            "source_ref": u_ref_1,
+                            "facet": "private_self",
+                            "summary": shared_text,
+                            "selected_at": "2026-11-18T17:00:00+08:00",
+                            "confidence_bp": 8000,
+                        },
+                    },
+                    {
+                        "item_ref": u_ref_2,
+                        "source_ref": u_ref_2,
+                        "privacy_class": "private",
+                        "value": {
+                            "source_ref": u_ref_2,
+                            "facet": "private_self",
+                            "summary": shared_text,
+                            "selected_at": "2026-11-17T06:30:02+00:00",
+                            "confidence_bp": 8000,
+                        },
+                    },
+                    {
+                        "item_ref": u_ref_3,
+                        "source_ref": u_ref_3,
+                        "privacy_class": "private",
+                        "value": {
+                            "source_ref": u_ref_3,
+                            "facet": "private_self",
+                            "summary": shared_text,
+                            "selected_at": "2026-11-16T22:10:00+08:00",
+                            "confidence_bp": 8000,
+                        },
+                    },
+                ],
+            }
+        },
+    }
+
+    # Normal chat snapshot collapses near-duplicate clones cleanly
+    chat_snap = compile_inner_life_snapshot(ctx)
+    assert len(chat_snap.materials["memory_understandings"]) == 1
+    assert u_ref_1 in chat_snap.source_refs
+    assert u_ref_2 not in chat_snap.source_refs
+
+    # memory_consolidation snapshot preserves ALL offered understandings + source_refs so
+    # _bind_capability_evidence never deadlocks with invalid_projection when merging clones!
+    consolidation_snap = compile_inner_life_snapshot(
+        ctx,
+        preserve_offered_understandings=True,
+    )
+    assert len(consolidation_snap.materials["memory_understandings"]) == 3
+    assert {u_ref_1, u_ref_2, u_ref_3}.issubset(set(consolidation_snap.source_refs))

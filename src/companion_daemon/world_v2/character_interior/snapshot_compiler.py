@@ -1309,6 +1309,7 @@ def compile_inner_life_snapshot(
     *,
     source_envelopes: Mapping[str, Mapping[str, object]] | None = None,
     life_source_origin: LifeSourceOrigin | None = None,
+    preserve_offered_understandings: bool = False,
 ) -> InnerLifeSnapshot:
     raw_slices = context.get("slices")
     slices: Mapping[str, object] = raw_slices if isinstance(raw_slices, dict) else {}
@@ -1599,14 +1600,15 @@ def compile_inner_life_snapshot(
         materials["remembered_understandings"] = remembered_understandings
     standing_understandings = [entry for item in _slice_items(slices, "memory_understandings")
                               if (entry := _state_entry(item))]
-    standing_understandings = _curate_labile_interpretations(
-        standing_understandings,
-        logical_time_raw=_snap_logical_time,
-        text_keys=("summary",),
-        time_keys=("selected_at", "updated_at"),
-        facet_key="facet",
-        half_life_days=10.0,
-    )
+    if not preserve_offered_understandings:
+        standing_understandings = _curate_labile_interpretations(
+            standing_understandings,
+            logical_time_raw=_snap_logical_time,
+            text_keys=("summary",),
+            time_keys=("selected_at", "updated_at"),
+            facet_key="facet",
+            half_life_days=10.0,
+        )
     if standing_understandings:
         materials["memory_understandings"] = standing_understandings
     compiled_dialogue = [
