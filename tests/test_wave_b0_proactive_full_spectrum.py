@@ -752,6 +752,7 @@ def test_proactive_contact_main_prompt_n17_sync_temperature_and_slim4_health() -
         "纯闲扯、抽象假设、逗趣玩笑",
         "先抛半句吊胃口的悬念钩子",
         "world_claims 写 [] 即可",
+        "严禁凭空编造上下文里未发生过的私人经历",
         "不必在结尾硬拐回关系敲打或催睡说教",
         "允许留白、只露半句",
         "sole semantic author",

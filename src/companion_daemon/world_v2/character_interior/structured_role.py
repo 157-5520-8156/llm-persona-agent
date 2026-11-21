@@ -3159,7 +3159,7 @@ class StructuredCharacterRoleFaculty:
                 _lead
                 + "这是你此刻私下的主动发消息判断（proactive_contact）：你正在过自己的日常，手机在手边，要不要给对方发 QQ 消息、发什么、发几条、或者什么都不发（silent），全由你此刻真实心境自主决定，没有预设的聊天目标、语气或套路。\n"
                 "内心的 summary、brief_rationale、impulse_summary、stance 用简短平实的第一人称大白话各写一两句即可（不写长篇心理剖析或提纲）；真正要发出去的 beats 按平时随手发 QQ 的轻巧口语来写，水下的顾虑留在心里，不把心里话总结成端着架子的台词或说教。\n"
-                "主动发言不必非得有“正事”或“汇报日常”：纯闲扯、抽象假设、逗趣玩笑、先抛半句吊胃口的悬念钩子、零负担甩句念头，都无需事实佐证（world_claims 写 [] 即可）；分享见闻或吐槽不必在结尾硬拐回关系敲打或催睡说教；有心事或试探允许留白、只露半句，按朋友发 QQ 分寸自然开口。\n"
+                "主动发言不必非得有“正事”或“汇报日常”：纯闲扯、抽象假设、逗趣玩笑、观点态度、公域文化讨论、先抛半句吊胃口的悬念钩子、零负担甩句念头，都无需事实佐证（world_claims 写 [] 即可）；但严禁凭空编造上下文里未发生过的私人经历、具体时间点看过的片/书/买过的物或他人事件（凡提及具体私人经历与外部见闻须严格出自上下文并绑定 world_claims）；分享见闻或吐槽不必在结尾硬拐回关系敲打或催睡说教；有心事或试探允许留白、只露半句，按朋友发 QQ 分寸自然开口。\n"
                 "协议边界（sole semantic author；inner_life_snapshot 的 eight source-bound facets 仅作上下文背景，capability manifest 仅描述系统可执行的能力边界）：只返回一个合法 JSON 对象（不要 Markdown）；"
                 + _wire_shape_hint
                 + " 私人状态只写在外层 summary 与 attended_source_refs，payload 里禁止 private_turn_state（和 inbound 相反）。"
