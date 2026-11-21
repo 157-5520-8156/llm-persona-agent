@@ -3,6 +3,11 @@ from collections import Counter
 from datetime import datetime, timedelta
 import json
 from typing import Any
+from .npc_ecology_occasion import (
+    NPC_WEEKLY_ACTOR_DECISION_CAP,
+    count_npc_actor_model_calls,
+)
+from .npc_relationship_view import _to_utc
 _ACTOR_PROPOSAL_KIND = "npc_ecology"
 _WORLD_PROPOSAL_KIND = "npc_ecology_world_adjudication"
 _TECHNICAL_FAILURE_PREFIX = "life-ecology:technical_failure.npc_ecology."
@@ -339,6 +344,66 @@ def npc_ecology_health_snapshot(
         )
     actor_success_rate, actor_first_pass_rate = success_rates("actor")
     world_success_rate, world_first_pass_rate = success_rates("world")
+    active_npc_refs = {
+        npc_ref
+        for npc_ref, npc in npc_by_ref.items()
+        if getattr(npc, "status", None) == "active"
+    }
+    source_closed_active_refs = active_npc_refs & views_by_ref.keys()
+    unclosed_active_refs = tuple(sorted(active_npc_refs - source_closed_active_refs))
+    evolved_npc_count = sum(
+        getattr(npc, "subjective_state", None) is not None
+        for npc in npc_by_ref.values()
+    )
+    last_state_changed_at: datetime | None = None
+    for npc in npc_by_ref.values():
+        subj = getattr(npc, "subjective_state", None)
+        evolved = getattr(subj, "evolved_at", None) if subj is not None else None
+        if isinstance(evolved, datetime) and (
+            last_state_changed_at is None or _to_utc(evolved) > _to_utc(last_state_changed_at)
+        ):
+            last_state_changed_at = evolved
+    weekly_actor_call_count = (
+        count_npc_actor_model_calls(
+            projection=projection,
+            ledger=ledger,
+            logical_time=logical_time,
+        )
+        if logical_time is not None
+        else 0
+    )
+    closed_active_participant_refs = {
+        ref
+        for npc_ref in source_closed_active_refs
+        for ref in _participant_refs(
+            npc_ref=npc_ref,
+            view=views_by_ref.get(npc_ref),
+            npc=npc_by_ref[npc_ref],
+        )
+    }
+    observable_events_since_last_state_count = 0
+    for occ in getattr(projection, "world_occurrences", ()):
+        if (
+            getattr(occ, "status", None) != "settled"
+            or not isinstance(getattr(occ, "settled_at", None), datetime)
+            or not closed_active_participant_refs.intersection(getattr(occ, "participant_refs", ()))
+        ):
+            continue
+        if last_state_changed_at is None or _to_utc(occ.settled_at) > _to_utc(last_state_changed_at):
+            observable_events_since_last_state_count += 1
+    stall_hours: float | None = None
+    if logical_time is not None and last_state_changed_at is not None:
+        stall_hours = round(
+            max(0.0, (_to_utc(logical_time) - _to_utc(last_state_changed_at)).total_seconds() / 3600.0),
+            2,
+        )
+    state_stalled = bool(
+        logical_time is not None
+        and source_closed_active_refs
+        and observable_events_since_last_state_count > 0
+        and weekly_actor_call_count < NPC_WEEKLY_ACTOR_DECISION_CAP
+        and (last_state_changed_at is None or (stall_hours is not None and stall_hours >= 48.0))
+    )
     warning_reasons = []
     for name, rate in (
         ("actor_consideration_success_below_90_percent", actor_success_rate),
@@ -353,6 +418,8 @@ def npc_ecology_health_snapshot(
         warning_reasons.append("npc_actor_scope_violation")
     if private_open_appraisal_violations:
         warning_reasons.append("npc_private_settlement_opened_protagonist_appraisal")
+    if state_stalled:
+        warning_reasons.append("npc_ecology_state_stalled")
     return {
         "semantic_domain_contract": "npc-actor-isolated.1",
         "actor_scope_evidence": "proposal_event_actor_equals_decision_npc_ref",
@@ -360,6 +427,19 @@ def npc_ecology_health_snapshot(
         "private_settlement_open_appraisal_violation_count": (
             private_open_appraisal_violations
         ),
+        "active_npc_count": len(active_npc_refs),
+        "source_closed_active_npc_count": len(source_closed_active_refs),
+        "unclosed_active_npc_count": len(unclosed_active_refs),
+        "unclosed_active_npc_refs": list(unclosed_active_refs[:16]),
+        "evolved_npc_count": evolved_npc_count,
+        "last_state_changed_at": (
+            last_state_changed_at.isoformat() if last_state_changed_at is not None else None
+        ),
+        "weekly_actor_call_count": weekly_actor_call_count,
+        "weekly_actor_cap": NPC_WEEKLY_ACTOR_DECISION_CAP,
+        "observable_events_since_last_state_count": observable_events_since_last_state_count,
+        "stall_hours": stall_hours,
+        "state_stalled": state_stalled,
         "dynamic_count": len(dynamic_refs),
         "promotion_closed_count": len(closed_dynamic_refs),
         "promotion_closure_failure_count": len(closure_failure_refs),

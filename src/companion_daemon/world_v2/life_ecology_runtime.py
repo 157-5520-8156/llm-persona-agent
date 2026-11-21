@@ -738,7 +738,7 @@ class LifeEcologyRuntime:
                     self._world_outlook.reconcile_accepted_offers(wake_event_ref=wake_event_ref)
                 if (
                     is_clock_wake and development_due and not preparation_attempted and completion_ref is None and active_attempt_ref is None and event_detail_ref is None
-                    and not npc_has_due_work and not npc_has_stimulus
+                    and not npc_has_due_work
                 ):
                     prepare = getattr(self._life_development_followup, "prepare_outlook_once", None)
                     if callable(prepare):
@@ -756,7 +756,7 @@ class LifeEcologyRuntime:
                 if (outlook_node is not None and current_clock
                         and self._life_development_followup is not None
                         and completion_ref is None and active_attempt_ref is None and event_detail_ref is None
-                        and not (npc_has_due_work or npc_has_stimulus)
+                        and not npc_has_due_work
                         and activity_status != "transitioned"
                         and aftermath_status not in _AFTERMATH_PROGRESS):
                     prepaid_outlook_status = "technical_failure"
@@ -856,7 +856,8 @@ class LifeEcologyRuntime:
         if (
             self._life_development_followup is not None
             and (completion_ref is not None or active_attempt_ref is not None or event_detail_ref is not None or (
-                development_due and not (npc_has_due_work or npc_has_stimulus)
+                development_due
+                and not (npc_has_due_work or (self._world_outlook is None and npc_has_stimulus))
                 and activity_status != "transitioned"
                 and aftermath_status
                 not in _AFTERMATH_PROGRESS
@@ -899,10 +900,14 @@ class LifeEcologyRuntime:
         npc_initiative_status: str | None = None
         if (
             self._npc_initiative_followup is not None
-            and self._world_outlook is None
             and (development_due or npc_has_due_work or npc_has_stimulus)
             and activity_status != "transitioned"
             and life_development_status
+            not in {
+                "occurrence_committed",
+                "plan_completed",
+            }
+            and prepaid_outlook_status
             not in {
                 "occurrence_committed",
                 "plan_completed",

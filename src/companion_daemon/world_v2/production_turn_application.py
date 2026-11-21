@@ -4101,7 +4101,6 @@ def build_sqlite_world_v2_turn_application(
                 open_life_requested
                 and config.life_ecology is not None
                 and config.npc_ecology_enabled
-                and not config.world_outlook_enabled
                 and npc_actor_model is not None
             )
             else None
