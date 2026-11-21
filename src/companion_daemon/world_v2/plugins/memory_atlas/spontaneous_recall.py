@@ -4,6 +4,7 @@ from collections.abc import Mapping, Sequence
 from datetime import date, datetime, timedelta
 import hashlib
 import re
+from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 from ..affect_relationship.walking_in import _is_corrupted_sampling_text
@@ -16,7 +17,114 @@ from .disclosure_ledger import (
     _has_disclosure_ledger,
     _is_unshared_in_companion_dialogue,
     _lookup_disclosed_claim,
+    _recent_novelty_ratio,
 )
+
+WAVE_A1_EPISTEMIC_TAGS: dict[str, str] = {
+    "shared_wishlist": "[共同白日梦/未定畅想，非已定日程]",
+    "personal_longing": "[心里萌芽的小念头，非已定计划]",
+    "cherished_object": "[常伴物件/礼物]",
+    "relational_norms": "[相处分寸默契]",
+}
+_NPC_ONLY_TOPIC_NAMES: tuple[str, ...] = ("林晚", "周叙", "周雨微", "范予安")
+_DYADIC_COUNTERPART_TOKENS: tuple[str, ...] = ("他", "Geoff", "我们", "聊天")
+
+
+def _classify_wave_a1_facet(facet: str) -> str | None:
+    norm = str(facet or "").strip()
+    if not norm:
+        return None
+    if norm == "shared_wishlist" or norm.startswith(("shared_wishlist", "wishlist")):
+        return "shared_wishlist"
+    if norm == "personal_longing" or norm.startswith(("personal_longing", "longing")):
+        return "personal_longing"
+    if norm == "cherished_object" or norm.startswith(("cherished_object", "cherished")):
+        return "cherished_object"
+    if norm == "relational_norms" or norm.startswith("relational_norm"):
+        return "relational_norms"
+    return None
+
+
+def _wave_a1_epistemic_tag(facet: str) -> str:
+    kind = _classify_wave_a1_facet(facet)
+    return WAVE_A1_EPISTEMIC_TAGS.get(kind or "", "")
+
+
+def _is_npc_only_dyadic_summary(summary: str) -> bool:
+    return any(npc in summary for npc in _NPC_ONLY_TOPIC_NAMES) and not any(
+        tok in summary for tok in _DYADIC_COUNTERPART_TOKENS
+    )
+
+
+class WaveA1SpotlightUnderstandings(NamedTuple):
+    inner: list[dict[str, str]]
+    pretext: list[dict[str, str]]
+
+
+def extract_wave_a1_spotlight_understandings(
+    materials: Mapping[str, object] | None,
+    ref_to_id: Mapping[str, str] | None = None,
+) -> WaveA1SpotlightUnderstandings:
+    """Extract Wave A1 facets with explicit epistemic isolation tags for spotlight pools."""
+    inner: list[dict[str, str]] = []
+    pretext: list[dict[str, str]] = []
+    if not isinstance(materials, Mapping):
+        return WaveA1SpotlightUnderstandings(inner=inner, pretext=pretext)
+    cite_map = ref_to_id if isinstance(ref_to_id, Mapping) else {}
+    seen_kinds: set[str] = set()
+    for mu in _material_entries(materials, "memory_understandings"):
+        if (
+            not isinstance(mu, Mapping)
+            or mu.get("status") not in {None, "active"}
+            or mu.get("privacy_class") == "withhold"
+        ):
+            continue
+        facet = str(mu.get("facet") or "").strip()
+        kind = _classify_wave_a1_facet(facet)
+        if kind is None or kind in seen_kinds:
+            continue
+        summary = str(mu.get("summary") or "").replace("\n", " ").strip()
+        if not summary or _is_corrupted_sampling_text(summary):
+            continue
+        if kind == "relational_norms" and _is_npc_only_dyadic_summary(summary):
+            continue
+        tag = WAVE_A1_EPISTEMIC_TAGS[kind]
+        sref = str(mu.get("source_ref") or "").strip()
+        cite_kw = {"citeable_id": cite_map[sref]} if sref and sref in cite_map else {}
+        if kind == "shared_wishlist":
+            pretext.append(
+                {
+                    "focus_kind": "shared_wishlist",
+                    "text": f"{tag} 之前一起聊过的轻畅想：{summary[:115]}",
+                    **cite_kw,
+                }
+            )
+        elif kind == "personal_longing":
+            inner.append(
+                {
+                    "focus_kind": "personal_longing",
+                    "text": f"{tag} 最近心里悄悄萌芽的小念头：{summary[:115]}",
+                    **cite_kw,
+                }
+            )
+        elif kind == "cherished_object":
+            pretext.append(
+                {
+                    "focus_kind": "cherished_object",
+                    "text": f"{tag} 常伴身边的物件或旧物记忆：{summary[:115]}",
+                    **cite_kw,
+                }
+            )
+        elif kind == "relational_norms":
+            inner.append(
+                {
+                    "focus_kind": "relational_norms",
+                    "text": f"{tag} 两人自然长出的相处分寸与小仪式：{summary[:115]}",
+                    **cite_kw,
+                }
+            )
+        seen_kinds.add(kind)
+    return WaveA1SpotlightUnderstandings(inner=inner, pretext=pretext)
 
 def _walking_in_spontaneous_memory_flash(
     *,
@@ -198,40 +306,103 @@ def _walking_in_spontaneous_memory_flash(
                 "episode_refs": episode_refs,
             }
         )
-    if not parsed_prehistory:
-        return None
-    primary = next((p for p in parsed_prehistory if not p["is_shared"]), parsed_prehistory[0])
-    primary_text = str(primary["clean_text"])
-    status_tag = str(primary["status_tag"])
-    primary_rec_ids: set[str] = set(primary["record_ids"])  # type: ignore[arg-type]
-    primary_rel_ids: set[str] = set(primary["related_ids"])  # type: ignore[arg-type]
-    primary_ep_refs: set[str] = set(primary["episode_refs"])  # type: ignore[arg-type]
-    neighbor_text = ""
-    for candidate in parsed_prehistory:
-        if candidate is primary:
-            continue
-        cand_rec_ids: set[str] = set(candidate["record_ids"])  # type: ignore[arg-type]
-        cand_rel_ids: set[str] = set(candidate["related_ids"])  # type: ignore[arg-type]
-        cand_ep_refs: set[str] = set(candidate["episode_refs"])  # type: ignore[arg-type]
-        is_causal_neighbor = bool(
-            (cand_rec_ids & primary_rel_ids)
-            or (primary_rec_ids & cand_rel_ids)
-            or (cand_ep_refs and (cand_ep_refs & primary_ep_refs))
+    prehistory_flash: str | None = None
+    if parsed_prehistory:
+        primary = next((p for p in parsed_prehistory if not p["is_shared"]), parsed_prehistory[0])
+        primary_text = str(primary["clean_text"])
+        status_tag = str(primary["status_tag"])
+        primary_rec_ids: set[str] = set(primary["record_ids"])  # type: ignore[arg-type]
+        primary_rel_ids: set[str] = set(primary["related_ids"])  # type: ignore[arg-type]
+        primary_ep_refs: set[str] = set(primary["episode_refs"])  # type: ignore[arg-type]
+        neighbor_text = ""
+        for candidate in parsed_prehistory:
+            if candidate is primary:
+                continue
+            cand_rec_ids: set[str] = set(candidate["record_ids"])  # type: ignore[arg-type]
+            cand_rel_ids: set[str] = set(candidate["related_ids"])  # type: ignore[arg-type]
+            cand_ep_refs: set[str] = set(candidate["episode_refs"])  # type: ignore[arg-type]
+            is_causal_neighbor = bool(
+                (cand_rec_ids & primary_rel_ids)
+                or (primary_rec_ids & cand_rel_ids)
+                or (cand_ep_refs and (cand_ep_refs & primary_ep_refs))
+            )
+            if is_causal_neighbor:
+                neighbor_text = str(candidate["clean_text"])[:92]
+                if len(str(candidate["clean_text"])) > 92:
+                    neighbor_text = neighbor_text.rstrip("，、 ") + "…"
+                break
+        body_text = (
+            f"{primary_text}｜关联前因/后续：{neighbor_text}"
+            if neighbor_text
+            else primary_text
         )
-        if is_causal_neighbor:
-            neighbor_text = str(candidate["clean_text"])[:92]
-            if len(str(candidate["clean_text"])) > 92:
-                neighbor_text = neighbor_text.rstrip("，、 ") + "…"
-            break
-    body_text = (
-        f"{primary_text}｜关联前因/后续：{neighbor_text}"
-        if neighbor_text
-        else primary_text
-    )
-    return (
-        f"脑海顺带闪过的旧事：{body_text}"
-        f"（{status_tag}，仅心头自然闪回，是否顺势提起完全由你决定）"
-    )
+        prehistory_flash = (
+            f"脑海顺带闪过的旧事：{body_text}"
+            f"（{status_tag}，仅心头自然闪回，是否顺势提起完全由你决定）"
+        )
+    self_flash_lines: list[str] = []
+    if isinstance(materials, Mapping):
+        recent_tail: list[str] = [t for t in companion_texts[-8:] if isinstance(t, str) and t.strip()]
+        if not recent_tail:
+            recent_tail = [
+                str(row.get("text") or "").strip()
+                for row in _material_entries(materials, "recent_dialogue")[-8:]
+                if isinstance(row, Mapping) and str(row.get("text") or "").strip()
+            ]
+        seen_self_flashes: set[str] = set()
+        for mu in _material_entries(materials, "memory_understandings"):
+            if (
+                not isinstance(mu, Mapping)
+                or mu.get("privacy_class") == "withhold"
+                or mu.get("status") not in {None, "active"}
+            ):
+                continue
+            kind = _classify_wave_a1_facet(str(mu.get("facet") or ""))
+            if kind not in {"personal_longing", "cherished_object"}:
+                continue
+            mu_sum = str(mu.get("summary") or "").strip()
+            if not mu_sum or _is_corrupted_sampling_text(mu_sum):
+                continue
+            clean_mu = (
+                _to_first_person_self_reference(mu_sum)
+                .rstrip("。；; ")
+                .replace("\n", " ")
+                .replace("。", "，")
+                .replace("；", "，")
+            )
+            if len(clean_mu) > 68:
+                clean_mu = clean_mu[:67].rstrip("，、 ") + "…"
+            if not clean_mu or clean_mu in seen_self_flashes:
+                continue
+            if recent_tail and _recent_novelty_ratio(clean_mu, recent_tail) < 0.45:
+                continue
+            seen_self_flashes.add(clean_mu)
+            tag = WAVE_A1_EPISTEMIC_TAGS[kind]
+            if kind == "personal_longing":
+                self_flash_lines.append(
+                    f"脑海顺带闪过的旧事：{tag} {clean_mu}"
+                    "（只是最近动过心的小愿望，不是已定计划或承诺，是否提起或悄悄放着由你决定）"
+                )
+            else:
+                self_flash_lines.append(
+                    f"脑海顺带闪过的旧事：{tag} {clean_mu}"
+                    "（常伴身边的物件或旧物记忆，仅心头自然闪回，是否顺势提起完全由你决定）"
+                )
+    if not prehistory_flash and not self_flash_lines:
+        return None
+    if prehistory_flash and not self_flash_lines:
+        return prehistory_flash
+    flash_pool = ([prehistory_flash] if prehistory_flash else []) + self_flash_lines
+    rot_time = (
+        logical_time.isoformat()
+        if logical_time is not None
+        else str(materials.get("logical_time") or "")
+        if isinstance(materials, Mapping)
+        else ""
+    )[:13]
+    rot_key = f"{rot_time}:{len(seen_clean_texts)}:{len(companion_texts)}"
+    rot_idx = int.from_bytes(hashlib.sha256(rot_key.encode("utf-8")).digest()[:2], "big")
+    return flash_pool[rot_idx % len(flash_pool)]
 _DYNAMIC_COUNTERPART_FACT_PREDICATES: frozenset[str] = frozenset(
     {
         "situation.recent",
@@ -788,21 +959,32 @@ def _walking_in_shared_dialogue_callback(
                 if mu.get("status") not in {None, "active"}:
                     continue
                 mu_facet = str(mu.get("facet") or "").strip()
-                is_shared_cb = mu_facet == "shared_callback" or mu_facet.startswith("shared")
-                if mu_facet == "subjective_relationship" or is_shared_cb:
+                wave_a1_kind = _classify_wave_a1_facet(mu_facet)
+                is_shared_wishlist = wave_a1_kind == "shared_wishlist"
+                is_relational_norms = wave_a1_kind == "relational_norms"
+                is_shared_cb = not is_shared_wishlist and (
+                    mu_facet == "shared_callback" or mu_facet.startswith("shared")
+                )
+                if (
+                    mu_facet == "subjective_relationship"
+                    or is_shared_cb
+                    or is_shared_wishlist
+                    or is_relational_norms
+                ):
                     mu_sum = str(mu.get("summary") or "").replace("\n", " ").strip()
-                    if any(npc in mu_sum for npc in ("林晚", "周叙", "周雨微", "范予安")) and not any(
-                        tok in mu_sum for tok in ("他", "Geoff", "我们", "聊天")
-                    ):
+                    if _is_npc_only_dyadic_summary(mu_sum):
                         continue
                     anchor_hit = bool(d_anchors and (d_anchors & _extract_concrete_story_anchors(mu_sum)))
-                    if mu_sum and (anchor_hit or (not is_shared_cb and (not d_anchors or not linked_reflection))):
-                        linked_reflection = (
+                    is_anchor_scoped = is_shared_cb or is_shared_wishlist
+                    if mu_sum and (anchor_hit or (not is_anchor_scoped and (not d_anchors or not linked_reflection))):
+                        clipped_refl = (
                             mu_sum.rstrip("。；; ")
                             .replace("。", "，")
                             .replace("；", "，")
                             .replace(";", "，")[:52]
                         )
+                        ep_tag = WAVE_A1_EPISTEMIC_TAGS.get(wave_a1_kind or "", "")
+                        linked_reflection = f"{ep_tag}{clipped_refl}" if ep_tag else clipped_refl
                         if anchor_hit:
                             break
             if not linked_reflection:
@@ -849,36 +1031,59 @@ def _walking_in_shared_dialogue_callback(
             f"被勾起的你们旧话头/小梗：{chosen_dialogue}{chain_tail}"
             "（你们之前聊过的旧话头，仅心头闪回，是否拿来打趣、接梗或翻旧账由你决定）"
         )
-    # Prioritize shared_callback (idioculture / inside jokes / casual promises) ahead of
-    # generic unresolved threads, with anti-repetition novelty filtering and time-bucket rotation.
+    # Prioritize shared_callback / shared_wishlist / relational_norms ahead of
+    # generic unresolved threads, with epistemic isolation tags, anti-repetition
+    # novelty filtering, and deterministic time-bucket rotation.
     if isinstance(materials, Mapping):
-        from .disclosure_ledger import _recent_novelty_ratio
-
         recent_comp_tail = [
             t for t in visible_diag_tail[-8:] if isinstance(t, str) and t.strip()
         ]
-        shared_cb_pool: list[str] = []
+        dyadic_recall_pool: list[tuple[str, str]] = []
+        seen_dyadic_texts: set[str] = set()
         for mu in _material_entries(materials, "memory_understandings"):
             if not isinstance(mu, Mapping) or mu.get("privacy_class") == "withhold":
                 continue
             if mu.get("status") not in {None, "active"}:
                 continue
             mu_facet = str(mu.get("facet") or "").strip()
-            if mu_facet == "shared_callback" or mu_facet.startswith("shared"):
-                mu_sum = str(mu.get("summary") or "").strip()
-                if not mu_sum:
-                    continue
-                clean_cb = mu_sum.rstrip("。；; ").replace("\n", " ").replace("。", "，")
-                if len(clean_cb) > 68:
-                    clean_cb = clean_cb[:67].rstrip("，、 ") + "…"
-                if recent_comp_tail and _recent_novelty_ratio(clean_cb, recent_comp_tail) < 0.45:
-                    continue
-                if clean_cb not in shared_cb_pool:
-                    shared_cb_pool.append(clean_cb)
-        if shared_cb_pool:
+            wave_a1_kind = _classify_wave_a1_facet(mu_facet)
+            if wave_a1_kind == "shared_wishlist":
+                recall_kind = "shared_wishlist"
+            elif wave_a1_kind == "relational_norms":
+                recall_kind = "relational_norms"
+            elif mu_facet == "shared_callback" or mu_facet.startswith("shared"):
+                recall_kind = "shared_callback"
+            else:
+                continue
+            mu_sum = str(mu.get("summary") or "").strip()
+            if not mu_sum or _is_corrupted_sampling_text(mu_sum):
+                continue
+            if recall_kind == "relational_norms" and _is_npc_only_dyadic_summary(mu_sum):
+                continue
+            clean_cb = mu_sum.rstrip("。；; ").replace("\n", " ").replace("。", "，")
+            if len(clean_cb) > 68:
+                clean_cb = clean_cb[:67].rstrip("，、 ") + "…"
+            if recent_comp_tail and _recent_novelty_ratio(clean_cb, recent_comp_tail) < 0.45:
+                continue
+            if clean_cb not in seen_dyadic_texts:
+                seen_dyadic_texts.add(clean_cb)
+                dyadic_recall_pool.append((recall_kind, clean_cb))
+        if dyadic_recall_pool:
             rot_key = f"{str(materials.get('logical_time') or '')[:13]}:{len(visible_diag_tail)}"
             rot_idx = int.from_bytes(hashlib.sha256(rot_key.encode("utf-8")).digest()[:2], "big")
-            picked_cb = shared_cb_pool[rot_idx % len(shared_cb_pool)]
+            picked_kind, picked_cb = dyadic_recall_pool[rot_idx % len(dyadic_recall_pool)]
+            if picked_kind == "shared_wishlist":
+                tag = WAVE_A1_EPISTEMIC_TAGS["shared_wishlist"]
+                return (
+                    f"被勾起的你们旧话头/小梗：{tag} {picked_cb}"
+                    "（只是两人聊过的未定畅想与轻心愿，不是已定日程或硬承诺，是否顺手提起由你决定）"
+                )
+            if picked_kind == "relational_norms":
+                tag = WAVE_A1_EPISTEMIC_TAGS["relational_norms"]
+                return (
+                    f"被勾起的你们旧话头/小梗：{tag} {picked_cb}"
+                    "（两人自然长出的相处分寸与小仪式，是否顺手提起或照此把握由你决定）"
+                )
             return (
                 f"被勾起的你们旧话头/小梗：{picked_cb}"
                 "（你们之间留下的老梗或随口约定，是否顺手提起由你决定）"

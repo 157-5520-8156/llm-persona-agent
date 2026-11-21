@@ -456,7 +456,12 @@ def _annotate_unshared_materials_and_trigger(
             mu_sum = str(mu.get("summary") or "").strip()
             if not mu_sum:
                 continue
-            if mu.get("facet") == "subjective_relationship" and any(
+            mu_facet = str(mu.get("facet") or "").strip()
+            if mu_facet in {"shared_wishlist", "relational_norms"} or mu_facet.startswith(
+                ("shared_wishlist", "wishlist", "relational_norm")
+            ):
+                continue
+            if mu_facet == "subjective_relationship" and any(
                 k in mu_sum for k in ("Geoff", "他回我", "回我消息", "守着别人消息")
             ):
                 continue
@@ -1550,6 +1555,7 @@ def _build_core_life_atlas(
     from .spontaneous_recall import (
         _extract_prospective_anchor_clause,
         _resolve_prospective_date_anchor,
+        _wave_a1_epistemic_tag,
     )
     from ..affect_relationship.walking_in import (
         _is_corrupted_sampling_text,
@@ -2273,10 +2279,12 @@ def _build_core_life_atlas(
         "emotional_continuity",
         "expression_stance",
         "relational_habit",
+        "relational_norms",
         "open_curiosity",
         "counterpart_portrait",
         "prospective_concern",
         "shared_callback",
+        "shared_wishlist",
     }
     for mu in understandings:
         if not isinstance(mu, Mapping) or mu.get("status") not in {None, "active"}:
@@ -2309,8 +2317,10 @@ def _build_core_life_atlas(
                     "counterpart",
                     "prospective",
                     "shared",
+                    "wishlist",
                     "relationship",
                     "relational",
+                    "relational_norm",
                     "curiosity",
                 )
             )
@@ -2410,11 +2420,12 @@ def _build_core_life_atlas(
         inter_seg = f"[{first_inter['alias']}] {str(first_inter['preview'])[:72]}"
         if shared_photo_note:
             inter_seg = f"{inter_seg}（{shared_photo_note}）"
-        reflection_seg = (
-            f"沉淀体会：{ordered_rel_understandings[0][1][:220]}"
-            if ordered_rel_understandings
-            else f"关系心意：{rel_sig_str[:65]}"
-        )
+        if ordered_rel_understandings:
+            top_rel_facet, top_rel_sum = ordered_rel_understandings[0]
+            top_rel_tag = _wave_a1_epistemic_tag(top_rel_facet)
+            reflection_seg = f"沉淀体会：{top_rel_tag}{top_rel_sum[:220]}"
+        else:
+            reflection_seg = f"关系心意：{rel_sig_str[:65]}"
         status_seg = f"当下定位：{rel_sig_str[:50]}" if ordered_rel_understandings and rel_sig_str else ""
         chain_segs = [inter_seg, reflection_seg]
         if status_seg:
@@ -2427,7 +2438,12 @@ def _build_core_life_atlas(
         remaining_rel_understandings = ordered_rel_understandings
     reserved_rel_lines: list[str] = []
     for facet, summary in remaining_rel_understandings[:2]:
-        reserved_rel_lines.append(f"[长期体会:{facet}] {summary[:220]}")
+        epistemic_tag = _wave_a1_epistemic_tag(facet)
+        reserved_rel_lines.append(f"[长期体会:{facet}]{epistemic_tag} {summary[:220]}")
+    extra_rel_lines: list[str] = []
+    for facet, summary in remaining_rel_understandings[2:4]:
+        epistemic_tag = _wave_a1_epistemic_tag(facet)
+        extra_rel_lines.append(f"[长期体会:{facet}]{epistemic_tag} {summary[:220]}")
     inter_budget = max(0, 6 - len(shared_milestones) - len(reserved_rel_lines))
     for rec in remaining_interactions:
         if inter_budget <= 0:
@@ -2436,7 +2452,7 @@ def _build_core_life_atlas(
         if line not in shared_milestones:
             shared_milestones.append(line)
             inter_budget -= 1
-    for rel_u_line in reserved_rel_lines:
+    for rel_u_line in (*reserved_rel_lines, *extra_rel_lines):
         if len(shared_milestones) < 6 and rel_u_line not in shared_milestones:
             shared_milestones.append(rel_u_line)
     active_arcs_unshared: list[str] = []
@@ -2653,9 +2669,10 @@ def _build_core_life_atlas(
                 if uline not in active_arcs_unshared and uline not in active_arcs_shared:
                     active_arcs_unshared.append(uline)
     reserved_self_arc_lines: list[str] = []
-    for s_item in scored_self_understandings[:3]:
+    for s_item in scored_self_understandings[:4]:
         facet = str(s_item["facet"])
         summary = str(s_item["summary"])
+        epistemic_tag = _wave_a1_epistemic_tag(facet)
         lbl = (
             "个人审美偏见"
             if (
@@ -2664,7 +2681,7 @@ def _build_core_life_atlas(
             )
             else f"阶段心气:{facet}"
         )
-        s_line = f"[{lbl}] {summary[:220]}"
+        s_line = f"[{lbl}]{epistemic_tag} {summary[:220]}"
         if s_line not in reserved_self_arc_lines:
             reserved_self_arc_lines.append(s_line)
 
@@ -2762,9 +2779,14 @@ from .disclosure_ledger import (
     register_chat_disclosure_ledger,
 )
 from .spontaneous_recall import (
+    WAVE_A1_EPISTEMIC_TAGS,
+    WaveA1SpotlightUnderstandings,
+    _classify_wave_a1_facet,
     _walking_in_counterpart_recent_life,
     _walking_in_shared_dialogue_callback,
     _walking_in_spontaneous_memory_flash,
+    _wave_a1_epistemic_tag,
+    extract_wave_a1_spotlight_understandings,
 )
 
 
@@ -2845,12 +2867,15 @@ __all__ = [
     "ChatDisclosureLedger",
     "MEMORY_ATLAS_SPEC",
     "MemoryAtlasPlugin",
+    "WAVE_A1_EPISTEMIC_TAGS",
+    "WaveA1SpotlightUnderstandings",
     "_annotate_unshared_materials_and_trigger",
     "_apply_faded_grain_to_prefetch_materials",
     "_blur_faded_memory_text",
     "_build_core_life_atlas",
     "_build_memory_tree_index",
     "_citable_memory_shortcuts",
+    "_classify_wave_a1_facet",
     "_collect_recalled_boost_refs",
     "_extract_dialogue_counterpart_excerpt",
     "_faded_memory_label",
@@ -2859,8 +2884,10 @@ __all__ = [
     "_walking_in_counterpart_recent_life",
     "_walking_in_shared_dialogue_callback",
     "_walking_in_spontaneous_memory_flash",
+    "_wave_a1_epistemic_tag",
     "chat_disclosure_ledger_scope",
     "compile_chat_disclosure_ledger",
+    "extract_wave_a1_spotlight_understandings",
     "lookup_chat_disclosure_ledger",
     "register_chat_disclosure_ledger",
 ]
