@@ -68,7 +68,7 @@ def draw_weighted_latent_impulse(
             weight = 0.25
         cid = str(item.get("id") or f"c{idx + 1}").strip() or f"c{idx + 1}"
         valid.append((cid, weight, impulse[:140]))
-        if len(valid) >= 5:
+        if len(valid) >= 8:
             break
     if len(valid) < 2:
         return None
@@ -159,7 +159,13 @@ def _is_withheld(item: Mapping[str, object]) -> bool:
 def _clean_snippet(raw: object, max_chars: int = 110) -> str:
     if not isinstance(raw, str):
         return ""
-    cleaned = re.sub(r"\s+", " ", raw.replace("\n", " ")).strip().rstrip("。；; ")
+    cleaned = (
+        re.sub(r"\s+", " ", raw.replace("\n", " "))
+        .replace("「", "“")
+        .replace("」", "”")
+        .strip()
+        .rstrip("。；; ")
+    )
     cleaned = cleaned.replace("。", "，").replace("；", "，").replace(";", "，")
     if len(cleaned) > max_chars:
         return cleaned[: max(1, max_chars - 1)].rstrip("，、 ") + "…"
@@ -636,19 +642,945 @@ def _extract_personal_taste_and_dilemmas(
     return _round_robin_collect(all_buckets, limit=limit)
 
 
+_NPC_PRIVATE_PRIVACY_VALUES = frozenset(
+    {"withhold", "private", "npc_private", "secret", "hidden", "internal"}
+)
+_NPC_PRIVATE_VISIBILITY_VALUES = frozenset(
+    {
+        "withhold",
+        "private",
+        "npc_private",
+        "secret",
+        "hidden",
+        "npc_only",
+        "offscreen",
+        "unobserved",
+        "internal",
+    }
+)
+_NPC_OBSERVABLE_SCOPES = frozenset(
+    {
+        "public",
+        "observable",
+        "protagonist_exposed",
+        "protagonist_observed",
+        "direct_observation",
+        "observed",
+        "direct",
+        "witnessed",
+        "told",
+        "told_to_protagonist",
+        "heard",
+        "overheard",
+        "shared",
+        "in_person",
+        "chat",
+    }
+)
+_INACTIVE_NPC_HOOK_STATUSES = frozenset(
+    {"resolved", "closed", "cancelled", "withdrawn", "expired", "superseded", "archived"}
+)
+_STRONG_AFFECT_DEFAULT_THRESHOLD_BP = 3_000
+_STRONG_AFFECT_NEGATIVE_THRESHOLD_BP = 2_500
+_STRONG_AFFECT_POSITIVE_THRESHOLD_BP = 3_500
+_NEGATIVE_RELATIONAL_AFFECT_DIMS = frozenset(
+    {"hurt", "resentment", "anger", "loneliness", "sadness", "anxiety"}
+)
+_AFFECT_FALLBACK_CN_LABELS: dict[str, str] = {
+    "hurt": "委屈/受伤",
+    "anger": "恼火/生气",
+    "sadness": "低落/难过",
+    "loneliness": "孤单/想念",
+    "anxiety": "悬心/不安",
+    "resentment": "郁结/闷气",
+    "warmth": "温暖/熨帖",
+    "joy": "雀跃/愉快",
+}
+_SPECIAL_DATE_ADVISORY_TOKENS = (
+    "special_date",
+    "personal_date",
+    "anniversary",
+    "birthday",
+    "milestone",
+    "shared_date",
+    "dyadic_date",
+    "memorial_date",
+)
+_SPECIAL_DATE_FACET_PREFIXES = (
+    "special_date",
+    "personal_date",
+    "anniversary",
+    "birthday",
+    "shared_date",
+    "dyadic_date",
+    "milestone_date",
+)
+
+
+def _is_protagonist_ref(ref: object, *, actor_ref: str | None = None) -> bool:
+    if not isinstance(ref, str):
+        return False
+    cleaned = ref.strip()
+    if not cleaned:
+        return False
+    if actor_ref and cleaned == actor_ref:
+        return True
+    return cleaned in {"agent:companion", "actor:companion", "self", "protagonist"}
+
+
+def _is_npc_secret_or_withheld(item: Mapping[str, object]) -> bool:
+    if _is_withheld(item):
+        return True
+    val = item.get("value")
+    val_map = val if isinstance(val, Mapping) else None
+    for src in (item, val_map):
+        if src is None:
+            continue
+        for pkey in ("privacy_class", "privacy_ceiling"):
+            pval = str(src.get(pkey) or "").strip().lower()
+            if pval in _NPC_PRIVATE_PRIVACY_VALUES:
+                return True
+        for vkey in ("visibility", "visibility_scope", "epistemic_scope", "exposure", "exposure_mode"):
+            vval = str(src.get(vkey) or "").strip().lower()
+            if vval in _NPC_PRIVATE_VISIBILITY_VALUES:
+                return True
+        for bkey in ("secret", "is_secret", "withheld", "npc_only"):
+            if src.get(bkey) is True:
+                return True
+        for ekey in (
+            "protagonist_exposed",
+            "exposed_to_protagonist",
+            "protagonist_observed",
+            "observable_by_protagonist",
+            "visible_to_protagonist",
+            "protagonist_participated",
+        ):
+            if src.get(ekey) is False:
+                return True
+    return False
+
+
+def _has_protagonist_npc_exposure(
+    item: Mapping[str, object],
+    *,
+    actor_ref: str | None = None,
+) -> bool:
+    val = item.get("value")
+    val_map = val if isinstance(val, Mapping) else None
+    for src in (item, val_map):
+        if src is None:
+            continue
+        for flag in (
+            "protagonist_exposed",
+            "exposed_to_protagonist",
+            "protagonist_observed",
+            "observable_by_protagonist",
+            "visible_to_protagonist",
+            "protagonist_participated",
+        ):
+            if src.get(flag) is True:
+                return True
+        for skey in ("visibility", "visibility_scope", "epistemic_scope", "exposure", "exposure_mode"):
+            sval = str(src.get(skey) or "").strip().lower()
+            if sval in _NPC_OBSERVABLE_SCOPES:
+                return True
+        for lkey in (
+            "participant_refs",
+            "participants",
+            "witness_refs",
+            "exposed_to",
+            "exposed_actor_refs",
+            "observers",
+            "observer_refs",
+        ):
+            refs = src.get(lkey)
+            if isinstance(refs, (list, tuple, set)) and any(
+                _is_protagonist_ref(r, actor_ref=actor_ref) for r in refs
+            ):
+                return True
+        for rkey in ("toward_actor_ref", "observer_ref", "witness_ref", "told_to", "target_actor_ref"):
+            if _is_protagonist_ref(src.get(rkey), actor_ref=actor_ref):
+                return True
+    return False
+
+
+def _involves_npc(item: Mapping[str, object]) -> bool:
+    val = item.get("value")
+    val_map = val if isinstance(val, Mapping) else None
+    for src in (item, val_map):
+        if src is None:
+            continue
+        for nkey in ("npc_ref", "npc_id", "npc_name"):
+            if isinstance(src.get(nkey), str) and str(src.get(nkey)).strip():
+                return True
+        for rkey in ("subject_ref", "owner_actor_ref", "actor_ref"):
+            rval = str(src.get(rkey) or "").strip()
+            if rval.startswith("npc:"):
+                return True
+        for lkey in ("participant_refs", "participants", "subject_refs", "actor_refs", "npc_refs"):
+            refs = src.get(lkey)
+            if isinstance(refs, (list, tuple, set)) and any(
+                isinstance(r, str) and r.strip().startswith("npc:") for r in refs
+            ):
+                return True
+    return False
+
+
+def _extract_nested_experience_text(item: Mapping[str, object]) -> str:
+    direct = _entry_field(
+        item,
+        "hook",
+        "drama_hook",
+        "observable_summary",
+        "update_summary",
+        "recent_observable_update",
+        "observable_act",
+        "summary",
+        "description",
+        "text",
+        "detail",
+        "source_excerpt",
+        "headline",
+        "title",
+    )
+    if isinstance(direct, str) and direct.strip():
+        return direct.strip()
+    content = _entry_field(item, "content")
+    if isinstance(content, Mapping):
+        wc = content.get("world_consequence")
+        if isinstance(wc, Mapping):
+            attempt = wc.get("authorized_attempt_result")
+            if isinstance(attempt, Mapping) and isinstance(attempt.get("text"), str) and attempt["text"].strip():
+                return attempt["text"].strip()
+            env = wc.get("environment")
+            if isinstance(env, str) and env.strip() and not env.strip().startswith(("#", "{")):
+                return env.strip()
+            if isinstance(env, Mapping):
+                for ek in ("summary", "text", "setting"):
+                    if isinstance(env.get(ek), str) and env[ek].strip():
+                        return env[ek].strip()
+        cr = content.get("character_response")
+        if isinstance(cr, Mapping) and isinstance(cr.get("response_text"), str) and cr["response_text"].strip():
+            return cr["response_text"].strip()
+        for ck in ("summary", "text", "description"):
+            if isinstance(content.get(ck), str) and content[ck].strip():
+                return content[ck].strip()
+    return ""
+
+
+def _readable_npc_label(item: Mapping[str, object], fallback_name: str = "") -> str:
+    for key in ("npc_name", "display_name", "name"):
+        raw = _entry_field(item, key)
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip()[:20]
+    if fallback_name:
+        return fallback_name[:20]
+    for key in ("stable_identity_ref", "npc_ref", "npc_id"):
+        raw = _entry_field(item, key)
+        if isinstance(raw, str) and raw.strip():
+            cand = raw.strip().removeprefix("npc:")
+            if cand and len(cand) <= 20 and not re.fullmatch(r"[0-9a-f-]{16,}", cand):
+                return cand
+    return ""
+
+
+def _format_npc_drama_line(text: str, npc_label: str = "") -> str:
+    cleaned = _clean_snippet(_LEADING_TAG_RE.sub("", text), 90)
+    if not cleaned:
+        return ""
+    if npc_label and npc_label not in cleaned:
+        return f"[身边人·{npc_label}] {cleaned}"[:105]
+    return f"[身边人动态] {cleaned}"[:105]
+
+
+def _extract_npc_recent_drama(
+    *,
+    full_materials: Mapping[str, object],
+    actor_ref: str | None = None,
+    limit: int = 3,
+) -> list[str]:
+    """Extract recent protagonist-observable NPC updates & unfinished drama hooks (never leaking secrets)."""
+    hook_fresh: list[str] = []
+    hook_shared: list[str] = []
+    world_fresh: list[str] = []
+    world_shared: list[str] = []
+    exp_fresh: list[str] = []
+    exp_shared: list[str] = []
+
+    def _append(target_fresh: list[str], target_shared: list[str], item: Mapping[str, object], line: str) -> None:
+        if not line:
+            return
+        if _entry_field(item, "shared_in_chat") is True or _entry_field(item, "already_shared_in_chat") is True:
+            target_shared.append(line)
+        else:
+            target_fresh.append(line)
+
+    for lane in ("social_drama_hooks", "npc_updates"):
+        for item in _mapping_items(full_materials.get(lane)):
+            if _is_npc_secret_or_withheld(item):
+                continue
+            status = str(_entry_field(item, "status") or "").strip().lower()
+            if status in _INACTIVE_NPC_HOOK_STATUSES:
+                continue
+            if not _has_protagonist_npc_exposure(item, actor_ref=actor_ref):
+                continue
+            raw_text = _extract_nested_experience_text(item)
+            if not raw_text:
+                continue
+            _append(hook_fresh, hook_shared, item, _format_npc_drama_line(raw_text, _readable_npc_label(item)))
+
+    for lane in ("world_occurrences", "pending_world_occurrences"):
+        for item in _mapping_items(full_materials.get(lane)):
+            if _is_npc_secret_or_withheld(item):
+                continue
+            status = str(_entry_field(item, "status") or "").strip().lower()
+            if status in {"cancelled", "withdrawn", "superseded", "expired"}:
+                continue
+            if not _involves_npc(item) or not _has_protagonist_npc_exposure(item, actor_ref=actor_ref):
+                continue
+            raw_text = _extract_nested_experience_text(item)
+            if not raw_text:
+                continue
+            _append(world_fresh, world_shared, item, _format_npc_drama_line(raw_text, _readable_npc_label(item)))
+
+    for npc in _mapping_items(full_materials.get("npcs")):
+        if _is_npc_secret_or_withheld(npc):
+            continue
+        npc_status = str(_entry_field(npc, "status") or "").strip().lower()
+        if npc_status in {"inactive", "archived", "withdrawn"}:
+            continue
+        npc_label = _readable_npc_label(npc)
+        parent_exposed = _has_protagonist_npc_exposure(npc, actor_ref=actor_ref)
+        for sub_key in ("social_drama_hooks", "drama_hooks", "observable_updates", "recent_updates", "public_updates", "updates"):
+            sub_items = _mapping_items(_entry_field(npc, sub_key))
+            for sub in sub_items:
+                if _is_npc_secret_or_withheld(sub):
+                    continue
+                sub_status = str(_entry_field(sub, "status") or "").strip().lower()
+                if sub_status in _INACTIVE_NPC_HOOK_STATUSES:
+                    continue
+                has_explicit_participants = any(
+                    isinstance(_entry_field(sub, k), (list, tuple, set)) and bool(_entry_field(sub, k))
+                    for k in ("participant_refs", "participants", "exposed_to", "witness_refs", "observers")
+                )
+                sub_exposed = _has_protagonist_npc_exposure(sub, actor_ref=actor_ref)
+                if not sub_exposed and not (parent_exposed and not has_explicit_participants):
+                    continue
+                raw_text = _extract_nested_experience_text(sub)
+                if raw_text:
+                    _append(world_fresh, world_shared, sub, _format_npc_drama_line(raw_text, _readable_npc_label(sub, npc_label)))
+        if parent_exposed:
+            direct_obs = _entry_field(npc, "observable_summary", "recent_observable_update", "drama_hook")
+            if isinstance(direct_obs, str) and direct_obs.strip():
+                _append(world_fresh, world_shared, npc, _format_npc_drama_line(direct_obs.strip(), npc_label))
+
+    for lane in ("recent_experiences", "recent_self_experiences"):
+        for item in _mapping_items(full_materials.get(lane)):
+            if _is_npc_secret_or_withheld(item):
+                continue
+            if not _involves_npc(item):
+                continue
+            has_part_list = any(
+                isinstance(_entry_field(item, k), (list, tuple, set)) and bool(_entry_field(item, k))
+                for k in ("participant_refs", "participants", "exposed_to", "witness_refs")
+            )
+            exposed = _has_protagonist_npc_exposure(item, actor_ref=actor_ref)
+            if not exposed and not (lane == "recent_self_experiences" and not has_part_list):
+                continue
+            raw_text = _extract_nested_experience_text(item)
+            if not raw_text:
+                continue
+            _append(exp_fresh, exp_shared, item, _format_npc_drama_line(raw_text, _readable_npc_label(item)))
+
+    for att in _mapping_items(full_materials.get("npc_observable_attitudes")):
+        if _is_npc_secret_or_withheld(att):
+            continue
+        if not _has_protagonist_npc_exposure(att, actor_ref=actor_ref):
+            continue
+        act = _entry_field(att, "observable_act")
+        if isinstance(act, str) and act.strip():
+            _append(exp_fresh, exp_shared, att, _format_npc_drama_line(act.strip(), _readable_npc_label(att)))
+
+    buckets = [
+        b
+        for b in (
+            hook_fresh,
+            world_fresh,
+            exp_fresh,
+            hook_shared,
+            world_shared,
+            exp_shared,
+        )
+        if b
+    ]
+    return _round_robin_collect(buckets, limit=limit)
+
+
+def _is_already_mentioned_in_companion_texts(
+    *,
+    headline: str,
+    summary: str,
+    canonical_url: str,
+    companion_texts: list[str],
+) -> bool:
+    if not companion_texts:
+        return False
+    corpus = "\n".join(companion_texts)
+    corpus_lower = corpus.lower()
+    if canonical_url and len(canonical_url) >= 6 and canonical_url in corpus:
+        return True
+    bv_match = re.search(r"BV[A-Za-z0-9]{10}", f"{canonical_url} {headline} {summary}")
+    if bv_match and bv_match.group(0) in corpus:
+        return True
+    clean_head = headline.strip()
+    if len(clean_head) >= 4 and clean_head.lower() in corpus_lower:
+        return True
+    probe = f"{headline} {summary}".strip()
+    if not probe:
+        return False
+    if re.search(r"[\u4e00-\u9fff]{2,}", probe):
+        try:
+            from ..plugins.memory_atlas.disclosure_ledger import _is_unshared_in_companion_dialogue
+
+            return not _is_unshared_in_companion_dialogue(probe, companion_texts)
+        except Exception:
+            return False
+    ascii_words = [
+        w.lower()
+        for w in re.findall(r"[A-Za-z0-9]{4,}", clean_head or probe)
+        if w.lower() not in {"http", "https", "www", "html", "review", "article", "video"}
+    ]
+    if len(ascii_words) >= 2:
+        hits = sum(1 for w in set(ascii_words) if w in corpus_lower)
+        return hits >= 2
+    return False
+
+
+def _infer_world_tidbit_source_tag(item: Mapping[str, object], snap: Mapping[str, object] | None) -> str:
+    for src in (item, snap):
+        if not isinstance(src, Mapping):
+            continue
+        custom = src.get("source_label") or src.get("source_name")
+        if isinstance(custom, str) and 1 <= len(custom.strip()) <= 12:
+            return custom.strip()
+    hint_parts = [
+        str((src or {}).get(k) or "")
+        for src in (item, snap)
+        if isinstance(src, Mapping)
+        for k in ("category", "domain", "source_kind", "channel_kind", "source_id", "upstream_publisher_ref", "canonical_url")
+    ]
+    hint = " ".join(hint_parts).lower()
+    if "bilibili" in hint or "b23.tv" in hint or "bvid" in hint or "bili" in hint:
+        return "B站"
+    if any(tok in hint for tok in ("book", "reading", "douban_book", "literature", "novel", "poetry", "书评", "读书")):
+        return "书评/读书"
+    if any(tok in hint for tok in ("film", "movie", "cinema", "douban_movie", "影视", "电影", "剧评")):
+        return "影视"
+    if any(tok in hint for tok in ("culture", "essay", "art", "music", "podcast", "opinion", "editorial", "文化", "观点")):
+        return "文化/观点"
+    if any(tok in hint for tok in ("rss", "feed", "news", "blog", "article", "zhihu", "weibo", "society", "社会")):
+        return "外界见闻"
+    return "外界见闻"
+
+
+def _extract_fresh_world_tidbits(
+    *,
+    full_materials: Mapping[str, object],
+    companion_texts: list[str],
+    limit: int = 3,
+) -> list[str]:
+    """Extract up to `limit` unmentioned external perceptions across ANY source (books/film/culture/RSS/Bilibili)."""
+    try:
+        from ..plugins.memory_atlas.disclosure_ledger import _lookup_disclosed_claim
+    except Exception:
+        _lookup_disclosed_claim = None
+    try:
+        from ..plugins.perception_bilibili.walking_in import _extract_raw_netizen_flavor
+    except Exception:
+        _extract_raw_netizen_flavor = None
+
+    raw_items: list[Mapping[str, object]] = []
+    for lane in ("perception", "external_perceptions"):
+        raw_items.extend(_mapping_items(full_materials.get(lane)))
+    if not raw_items:
+        return []
+
+    buckets_by_source: dict[str, list[tuple[float, int, str]]] = {}
+    for idx, item in enumerate(raw_items):
+        snap_raw = _entry_field(item, "snapshot")
+        snap = snap_raw if isinstance(snap_raw, Mapping) else None
+        if _is_withheld(item) or (snap is not None and _is_withheld(snap)):
+            continue
+        if _entry_field(item, "may_expose_to_character_model") is False or (
+            snap is not None and snap.get("may_expose_to_character_model") is False
+        ):
+            continue
+        if _entry_field(item, "shared_in_chat") is True or _entry_field(item, "already_shared_in_chat") is True:
+            continue
+
+        # Exclude inbound chat media/sticker attachment observations (not external world perception)
+        kind_lower = str(
+            _entry_field(item, "perception_kind", "source_kind", "kind", "channel") or ""
+        ).strip().lower()
+        has_external_anchor = bool(
+            _entry_field(item, "headline", "title", "influence_id", "source_id", "canonical_url")
+            or (snap is not None and (snap.get("headline") or snap.get("source_id") or snap.get("canonical_url")))
+            or str(_entry_field(item, "source_ref") or "").startswith("life-influence:external-perception:")
+        )
+        if (
+            _entry_field(item, "attachment_ref", "attachment_id")
+            or kind_lower in {"inbound_media", "chat_image", "chat_attachment", "image_attachment", "image_observation", "sticker", "qq_attachment"}
+        ) and not has_external_anchor:
+            continue
+
+        src_refs = tuple(
+            str(r).strip()
+            for r in (
+                _entry_field(item, "source_ref"),
+                _entry_field(item, "influence_id"),
+                _entry_field(item, "perception_id"),
+                snap.get("snapshot_ref") if snap is not None else None,
+            )
+            if isinstance(r, str) and r.strip()
+        )
+        if _lookup_disclosed_claim is not None and src_refs:
+            try:
+                if _lookup_disclosed_claim(src_refs, materials=full_materials) is not None:
+                    continue
+            except Exception:
+                pass
+
+        headline = str(
+            _entry_field(item, "headline", "title")
+            or (snap.get("headline") if snap is not None else "")
+            or ""
+        ).strip()
+        licensed_summary = str(
+            _entry_field(item, "licensed_summary")
+            or (snap.get("licensed_summary") if snap is not None else "")
+            or ""
+        ).strip()
+        summary = str(
+            _entry_field(item, "subjective_summary", "summary", "excerpt", "description")
+            or licensed_summary
+            or ""
+        ).strip()
+        if not headline and not summary:
+            continue
+        canonical_url = str(
+            _entry_field(item, "canonical_url", "url")
+            or (snap.get("canonical_url") if snap is not None else "")
+            or ""
+        ).strip()
+        if _is_already_mentioned_in_companion_texts(
+            headline=headline,
+            summary=summary,
+            canonical_url=canonical_url,
+            companion_texts=companion_texts,
+        ):
+            continue
+
+        source_tag = _infer_world_tidbit_source_tag(item, snap)
+        head_clean = _clean_snippet(headline, 36)
+        sum_clean = _clean_snippet(summary, 64)
+        may_quote = _entry_field(item, "may_quote")
+        if may_quote is None and snap is not None:
+            may_quote = snap.get("may_quote")
+        flavor = ""
+        if (
+            _extract_raw_netizen_flavor is not None
+            and licensed_summary
+            and may_quote is not False
+            and any(m in licensed_summary for m in ("高赞神评：", "字幕原文实读：", "时间轴弹幕："))
+        ):
+            try:
+                flavor = _clean_snippet(_extract_raw_netizen_flavor(licensed_summary), 42)
+            except Exception:
+                flavor = ""
+        if head_clean and sum_clean and head_clean not in sum_clean:
+            body = f"{head_clean}：{sum_clean}"
+        else:
+            body = sum_clean or head_clean
+        if flavor and flavor not in body:
+            body = f"{body}（热评：{flavor}）"
+        formatted = f"[{source_tag}] {body}"[:115]
+
+        ts_dt = _parse_local_datetime(
+            _entry_field(item, "observed_at", "accepted_at", "occurred_at", "published_at", "created_at")
+            or (snap.get("observed_at") or snap.get("published_at") if snap is not None else None)
+        )
+        ts_val = ts_dt.timestamp() if ts_dt is not None else 0.0
+        buckets_by_source.setdefault(source_tag, []).append((ts_val, -idx, formatted))
+
+    if not buckets_by_source:
+        return []
+    ordered_buckets: list[list[str]] = []
+    for entries in buckets_by_source.values():
+        entries.sort(key=lambda pair: (pair[0], pair[1]), reverse=True)
+        ordered_buckets.append([text for _, _, text in entries])
+    return _round_robin_collect(ordered_buckets, limit=limit)
+
+
+def _extract_private_afterglow(
+    *,
+    full_materials: Mapping[str, object],
+    now_dt: datetime | None = None,
+    limit: int = 2,
+) -> list[str]:
+    """Surface active strong affect, unresolved private impressions, and self-expression aftermath for C10."""
+    try:
+        from ..plugins.affect_relationship.walking_in import (
+            _AFFECT_CN_LABELS,
+            _is_corrupted_sampling_text,
+            _silence_wait_superseded,
+        )
+    except Exception:
+        _AFFECT_CN_LABELS = _AFFECT_FALLBACK_CN_LABELS
+        _is_corrupted_sampling_text = lambda _t: False  # noqa: E731
+        _silence_wait_superseded = lambda _t, _ts, **_kw: False  # noqa: E731
+
+    aftermath_items: list[str] = []
+    affect_items: list[tuple[int, int, str]] = []
+    impression_items: list[tuple[float, int, str]] = []
+
+    # 1. Transient self-expression aftermath (N03)
+    raw_aftermath = full_materials.get("self_expression_aftermath_observation")
+    if isinstance(raw_aftermath, Mapping) and not _is_withheld(raw_aftermath):
+        sent_txt = _clean_snippet(
+            str(
+                raw_aftermath.get("delivered_text")
+                or raw_aftermath.get("text")
+                or raw_aftermath.get("summary")
+                or ""
+            ),
+            72,
+        )
+        if sent_txt:
+            recall_hint = "，2分钟撤回窗仍在" if raw_aftermath.get("recall_window_open") is True else ""
+            aftermath_items.append(f"[刚发消息余波] 刚发出“{sent_txt}”{recall_hint}"[:105])
+    for adv in _mapping_items(full_materials.get("advisories")):
+        if _is_withheld(adv):
+            continue
+        val = adv.get("value") if isinstance(adv.get("value"), Mapping) else adv
+        kind = str(val.get("kind") or "").strip().lower()
+        if "aftermath" not in kind and "self_expression" not in kind:
+            continue
+        cands = val.get("candidates")
+        if isinstance(cands, list):
+            for cand in cands:
+                if isinstance(cand, Mapping):
+                    ct = _clean_snippet(str(cand.get("value") or cand.get("summary") or ""), 84)
+                    if ct:
+                        aftermath_items.append(f"[刚发消息余波] {ct}"[:105])
+                        break
+        else:
+            vt = _clean_snippet(str(val.get("summary") or val.get("value") or val.get("text") or ""), 84)
+            if vt:
+                aftermath_items.append(f"[刚发消息余波] {vt}"[:105])
+
+    # 2. Active strong affect episodes
+    raw_affect_entries: list[Mapping[str, object]] = []
+    for key in ("affect", "active_affect_heads"):
+        raw_affect_entries.extend(_mapping_items(full_materials.get(key)))
+    for idx, ep in enumerate(raw_affect_entries):
+        if _is_withheld(ep):
+            continue
+        status = str(_entry_field(ep, "status") or "").strip().lower()
+        if status and status not in {"active", "open"}:
+            continue
+        if _entry_field(ep, "resolved_at", "superseded_at") is not None:
+            continue
+        comps = _entry_field(ep, "components")
+        comp_list: list[Mapping[str, object]] = []
+        if isinstance(comps, list):
+            comp_list = [c for c in comps if isinstance(c, Mapping)]
+        elif _entry_field(ep, "dimension") is not None:
+            comp_list = [ep]
+        strong_dims: list[tuple[int, str]] = []
+        for comp in comp_list:
+            dim = str(comp.get("dimension") or "").strip().lower()
+            raw_val = comp.get("intensity_bp")
+            if raw_val is None:
+                raw_val = comp.get("target_intensity_bp")
+            if not isinstance(raw_val, (int, float)) or isinstance(raw_val, bool):
+                continue
+            val_bp = int(raw_val)
+            threshold = (
+                _STRONG_AFFECT_NEGATIVE_THRESHOLD_BP
+                if dim in _NEGATIVE_RELATIONAL_AFFECT_DIMS
+                else _STRONG_AFFECT_POSITIVE_THRESHOLD_BP
+                if dim in {"warmth", "joy"}
+                else _STRONG_AFFECT_DEFAULT_THRESHOLD_BP
+            )
+            if val_bp >= threshold and dim in _AFFECT_CN_LABELS:
+                strong_dims.append((val_bp, _AFFECT_CN_LABELS[dim]))
+        if not strong_dims:
+            continue
+        strong_dims.sort(key=lambda pair: (-pair[0], pair[1]))
+        peak_bp = strong_dims[0][0]
+        dims_str = "、".join(f"{label}({bp}bp)" for bp, label in strong_dims[:2])
+        cause = _clean_snippet(
+            str(
+                _entry_field(
+                    ep, "summary", "cause", "trigger_summary", "reason", "label", "note"
+                )
+                or ""
+            ),
+            56,
+        )
+        line = f"[情绪余波] {dims_str}：{cause}" if cause else f"[情绪余波] {dims_str}"
+        affect_items.append((peak_bp, -idx, line[:105]))
+    affect_items.sort(key=lambda t: (t[0], t[1]), reverse=True)
+    affect_lines = [line for _, _, line in affect_items]
+
+    # 3. Recent unresolved private_impressions
+    raw_imps: list[object] = []
+    for key in ("private_impressions", "private_impression"):
+        container = full_materials.get(key)
+        if isinstance(container, Mapping) and isinstance(container.get("items"), list):
+            raw_imps.extend(container["items"])
+        elif isinstance(container, list):
+            raw_imps.extend(container)
+        elif isinstance(container, Mapping):
+            raw_imps.append(container)
+    for idx, raw_imp in enumerate(raw_imps):
+        if isinstance(raw_imp, str):
+            cleaned = _clean_snippet(_LEADING_TAG_RE.sub("", raw_imp), 90)
+            if cleaned and not _is_corrupted_sampling_text(cleaned):
+                impression_items.append((0.0, -idx, f"[私下心事] {cleaned}"[:105]))
+            continue
+        if not isinstance(raw_imp, Mapping) or _is_withheld(raw_imp):
+            continue
+        status = str(_entry_field(raw_imp, "status") or "").strip().lower()
+        if status and status not in {"active", "open", "unresolved"}:
+            continue
+        raw_txt = str(
+            _entry_field(raw_imp, "reflection_summary", "summary", "stuck_with_me", "text") or ""
+        ).strip()
+        if not raw_txt or _is_corrupted_sampling_text(raw_txt):
+            continue
+        imp_dt = _parse_local_datetime(
+            _entry_field(raw_imp, "last_supported", "updated_at", "recorded_at", "first_seen", "created_at")
+        )
+        try:
+            if _silence_wait_superseded(raw_txt, imp_dt, materials=full_materials, logical_time=now_dt):
+                continue
+        except Exception:
+            pass
+        cleaned = _clean_snippet(_LEADING_TAG_RE.sub("", raw_txt), 90)
+        if not cleaned:
+            continue
+        ts_val = imp_dt.timestamp() if imp_dt is not None else 0.0
+        impression_items.append((ts_val, -idx, f"[私下心事] {cleaned}"[:105]))
+    impression_items.sort(key=lambda t: (t[0], t[1]), reverse=True)
+    impression_lines = [line for _, _, line in impression_items]
+
+    buckets = [b for b in (aftermath_items, affect_lines, impression_lines) if b]
+    return _round_robin_collect(buckets, limit=limit)
+
+
+def _format_special_date_entry(entry: object, *, now_local_date: date | None = None) -> str:
+    if isinstance(entry, str):
+        cleaned = _clean_snippet(_LEADING_TAG_RE.sub("", entry), 84)
+        return f"[特别日子] {cleaned}"[:95] if cleaned else ""
+    if not isinstance(entry, Mapping) or _is_withheld(entry):
+        return ""
+    status = str(_entry_field(entry, "status") or "").strip().lower()
+    if status in {"expired", "cancelled", "withdrawn", "inactive", "archived"}:
+        return ""
+    offset_days = _entry_field(entry, "days_until", "offset_days")
+    if isinstance(offset_days, (int, float)) and not isinstance(offset_days, bool):
+        if abs(int(offset_days)) > 14:
+            return ""
+        d_int = int(offset_days)
+        date_hint = (
+            "今天"
+            if d_int == 0
+            else "明天"
+            if d_int == 1
+            else "昨天"
+            if d_int == -1
+            else f"{d_int}天后"
+            if d_int > 1
+            else f"{abs(d_int)}天前"
+        )
+    else:
+        raw_date = _entry_field(entry, "date", "target_date", "anniversary_date", "occurs_on")
+        parsed_d = _parse_local_date(raw_date)
+        date_hint = ""
+        if parsed_d is not None and now_local_date is not None:
+            delta = (parsed_d - now_local_date).days
+            if abs(delta) <= 14:
+                date_hint = (
+                    "今天"
+                    if delta == 0
+                    else "明天"
+                    if delta == 1
+                    else "昨天"
+                    if delta == -1
+                    else f"{delta}天后"
+                    if delta > 1
+                    else f"{abs(delta)}天前"
+                )
+            elif parsed_d.month == now_local_date.month and parsed_d.day == now_local_date.day:
+                date_hint = "今天"
+        elif isinstance(raw_date, str) and raw_date.strip():
+            date_hint = raw_date.strip()[:16]
+
+    label = str(
+        _entry_field(entry, "label", "title", "name", "summary", "cue", "description", "value", "text")
+        or ""
+    ).strip()
+    detail = str(_entry_field(entry, "detail", "note", "summary") or "").strip()
+    cleaned_label = _clean_snippet(_LEADING_TAG_RE.sub("", label), 76)
+    if not cleaned_label:
+        return ""
+    if detail and detail != label:
+        cleaned_detail = _clean_snippet(detail, 40)
+        if cleaned_detail and cleaned_detail not in cleaned_label:
+            cleaned_label = f"{cleaned_label}（{cleaned_detail}）"
+    tag = f"[特别日子·{date_hint}]" if date_hint else "[特别日子]"
+    return f"{tag} {cleaned_label}"[:95]
+
+
+def _extract_special_date_cues(
+    *,
+    full_materials: Mapping[str, object],
+    now_local_date: date | None = None,
+    limit: int = 2,
+) -> list[str]:
+    """Surface personal anniversary / birthday / milestone cues from materials, calendar, present_moment, advisories."""
+    collected: list[str] = []
+
+    def _consume(raw: object) -> None:
+        if raw is None:
+            return
+        if isinstance(raw, str):
+            line = _format_special_date_entry(raw, now_local_date=now_local_date)
+            if line:
+                collected.append(line)
+            return
+        if isinstance(raw, list):
+            for elem in raw:
+                line = _format_special_date_entry(elem, now_local_date=now_local_date)
+                if line:
+                    collected.append(line)
+            return
+        if isinstance(raw, Mapping):
+            if isinstance(raw.get("items"), list):
+                for elem in raw["items"]:
+                    line = _format_special_date_entry(elem, now_local_date=now_local_date)
+                    if line:
+                        collected.append(line)
+            else:
+                line = _format_special_date_entry(raw, now_local_date=now_local_date)
+                if line:
+                    collected.append(line)
+
+    _SUBKEYS = (
+        "special_date_cues",
+        "special_dates",
+        "personal_dates",
+        "anniversaries",
+        "anniversary",
+        "birthdays",
+        "birthday",
+        "milestones",
+        "milestone",
+        "personal_milestones",
+        "special_day",
+        "calendar_special_dates",
+    )
+
+    for top_key in _SUBKEYS:
+        if top_key in full_materials:
+            _consume(full_materials.get(top_key))
+
+    cal = full_materials.get("calendar")
+    if isinstance(cal, Mapping) and not _is_withheld(cal):
+        for sk in (*_SUBKEYS, "cues", "today_cues", "upcoming_cues"):
+            if sk in cal:
+                _consume(cal.get(sk))
+        for list_k in ("items", "events"):
+            raw_list = cal.get(list_k)
+            if isinstance(raw_list, list):
+                for ev in raw_list:
+                    if not isinstance(ev, Mapping) or _is_withheld(ev):
+                        continue
+                    kind_l = str(ev.get("kind") or ev.get("category") or ev.get("type") or "").strip().lower()
+                    if any(tok in kind_l for tok in _SPECIAL_DATE_ADVISORY_TOKENS) or ev.get("is_personal") is True:
+                        _consume(ev)
+    elif isinstance(cal, list):
+        for ev in cal:
+            if not isinstance(ev, Mapping) or _is_withheld(ev):
+                continue
+            kind_l = str(ev.get("kind") or ev.get("category") or ev.get("type") or "").strip().lower()
+            if any(tok in kind_l for tok in _SPECIAL_DATE_ADVISORY_TOKENS) or ev.get("is_personal") is True:
+                _consume(ev)
+
+    pm = full_materials.get("present_moment")
+    if isinstance(pm, Mapping) and not _is_withheld(pm):
+        for sk in _SUBKEYS:
+            if sk in pm:
+                _consume(pm.get(sk))
+        pm_cal = pm.get("calendar")
+        if isinstance(pm_cal, Mapping) and not _is_withheld(pm_cal):
+            for sk in (*_SUBKEYS, "cues", "today_cues"):
+                if sk in pm_cal:
+                    _consume(pm_cal.get(sk))
+
+    for bio in _mapping_items(full_materials.get("biographical_context")):
+        if _is_withheld(bio):
+            continue
+        for sk in _SUBKEYS:
+            if sk in bio:
+                _consume(bio.get(sk))
+
+    for adv in _mapping_items(full_materials.get("advisories")):
+        if _is_withheld(adv):
+            continue
+        val = adv.get("value") if isinstance(adv.get("value"), Mapping) else adv
+        if _is_withheld(val):
+            continue
+        kind_l = str(val.get("kind") or "").strip().lower()
+        if not any(tok in kind_l for tok in _SPECIAL_DATE_ADVISORY_TOKENS):
+            continue
+        cands = val.get("candidates")
+        if isinstance(cands, list) and cands:
+            for cand in cands:
+                if isinstance(cand, Mapping) and not _is_withheld(cand):
+                    _consume(cand)
+        else:
+            _consume(val)
+
+    for mu in _mapping_items(full_materials.get("memory_understandings")):
+        if _is_withheld(mu):
+            continue
+        status = _entry_field(mu, "status")
+        if status not in {None, "active"}:
+            continue
+        facet = str(_entry_field(mu, "facet") or "").strip().lower()
+        if facet and facet.startswith(_SPECIAL_DATE_FACET_PREFIXES):
+            _consume(mu)
+
+    return _round_robin_collect([collected], limit=limit) if collected else []
+
+
 def _build_latent_impulse_task_prompt(purpose: str) -> str:
     if purpose == "proactive_contact":
         return (
-            "此刻是你过自己日常时脑海里掠过念头的瞬间。人在同一刻往往会同时浮现 4 种彼此正交的真实潜念："
-            "① 当下轻分享 / 纯废话 / 吃瓜钩子：纯粹零负担甩一句闲话、新鲜见闻/照片（shareable_visual_moments、fresh_browsed_tidbit）、自己的回访念头（scheduled_come_back）、2分钟内可撤回的刚发消息（recallable_own_messages），或先抛半句吊胃口的悬念钩子（不强行在结尾拐回敲打关系）；"
-            "② 惦记对方 / 好奇近况 / 续旧梗畅想：仅当上下文确有时间线索（prospective_cues）、对方近期事（counterpart_recent_facts）或共享记忆与畅想（counterpart_and_shared_understandings，其中白日梦畅想不算既定承诺）时，顺口问一句进展或接茬（无真实线索绝不硬凑尬问）；"
-            "③ 内心倾诉 / 观点碰撞 / 二选一求助：当你眼下确有真实烦心两难、审美观点槽点、未拍板小纠结（personal_taste_and_dilemmas）或借热点想听对方看法时，自然吐露或抛过来让他参谋；"
-            "④ 沉默克制 / 专注眼前生活：懒得打扰、正忙自己或此刻不想先开口，安心把念头按下去选沉默。"
+            "此刻是你过自己日常时脑海里掠过念头的瞬间。人在同一刻往往会同时浮现 6 种彼此正交的真实潜念："
+            "① 当下轻分享 / 随手拍 / 回来接着聊 / 刚发可撤回：有眼前真实见闻、可分享照片（shareable_visual_moments）、外界新鲜见闻（fresh_world_tidbits、fresh_browsed_tidbit）、已排定回访（scheduled_come_back）或 2 分钟内可撤回消息（recallable_own_messages）时随手发；"
+            "② 纯废话 / 抽象玩梗 / 平行陪伴 / 吃瓜悬念钩子：纯粹零负担甩一句无目的闲话、抽象脑洞或平行陪伴，或就身边人近况（npc_recent_drama）先抛半句吊胃口的悬念钩子（绝不在结尾强行拐回关系敲打或说教）；"
+            "③ 惦记对方 / 旧梗怀旧 / 一起畅想或物件纪念回忆：仅当上下文确有前瞻线索（prospective_cues）、对方近期事（counterpart_recent_facts）、共享理解/老梗/白日梦/常伴物件（counterpart_and_shared_understandings，其中白日梦畅想不算既定承诺）或特殊日子锚点（special_date_cues）时自然顺口问一句或接茬（无真实线索绝不硬凑尬问）；"
+            "④ 内心倾诉脆弱 / 现实两难 / 二选一求助：有真实委屈烦心、两难犹豫或未拍板日常小选择（personal_taste_and_dilemmas）时，自然吐露半句（可留白，不必一次倒完底牌）或抛过来让他参谋；"
+            "⑤ 观点审美碰撞 / 借热点试探价值观 / 元关系微念头与心事余波：看到有争议或有意思的书影文化社会观点（fresh_world_tidbits、personal_taste_and_dilemmas）想听他怎么看，或独处心事与近期情绪余波（private_afterglow）冒出微妙试探、吃醋好奇或服软念头时自然开口；"
+            "⑥ 沉默克制 / 专注眼前生活：懒得打扰、正忙自己或此刻没特别想说的，安心把念头按下去选沉默。"
             "注意分清主体与倾诉：你自己的学业、社团、兼职排班、室友与家事属于你自己的生活，不要把该找老师/同学跑腿办手续的事误当成对方是当事人；但这不代表不能找朋友聊心事——遇到真实委屈、小两难、未拍板的日常二选一或想碰撞观点时，向他吐槽倾诉或问一句意见完全自然。"
-            "严格基于眼前事实：每条潜念都须严格贴合上下文里真实存在的近况、线索、念头或当下沉默，绝不无中生有虚构上下文之外的新物品、新场景或新事件。"
-            "请站在“我”的真实处境里，列出 4 种彼此明显不同、此刻真实可能掠过心头的具体潜念（每条一句平实第一人称大白话，不写心理学术语或格言口号），"
+            "严格基于眼前事实：每条潜念都须严格贴合上下文里真实存在的近况、线索、念头或当下沉默，绝不无中生有虚构上下文之外的新物品、新场景或新事件；纯假设脑洞或无目的轻废话不构成虚构世界事实。"
+            "请站在“我”的真实处境里，列出 6 种彼此明显不同、此刻真实可能掠过心头的具体潜念（每条一句平实第一人称大白话，不写心理学术语或格言口号），"
             "并标上你直觉中每种潜念出现的概率权重 weight（总和约 1.0，覆盖高频惯性到低频长尾）。"
-            '只返回严格 JSON：{"candidates":[{"id":"c1","weight":0.40,"impulse":"..."},...]}'
+            '只返回严格 JSON：{"candidates":[{"id":"c1","weight":0.25,"impulse":"..."},...]}'
         )
     return (
         "此刻是你独处回想近期一段人际往来与生活经历的瞬间。人静下来复盘时，脑子里往往会同时掠过 4 种彼此正交的真实角度："
@@ -824,11 +1756,23 @@ def _compact_sampling_context(
     except Exception:
         recallable_msgs = []
     fresh_browsed: str | None = None
+    npc_recent_drama: list[str] = []
+    fresh_world_tidbits: list[str] = []
+    private_afterglow: list[str] = []
+    special_date_cues: list[str] = []
     if purpose == "proactive_contact":
+        comp_texts = [
+            str(row.get("text") or "").strip()
+            for row in rd_rows[-12:]
+            if isinstance(row, Mapping)
+            and str(row.get("speaker") or "") == "companion"
+            and str(row.get("text") or "").strip()
+        ]
+        if not comp_texts:
+            comp_texts = [d["text"] for d in recent_dialogue if d.get("speaker") == "companion"]
         try:
             from ..plugins.perception_bilibili.walking_in import _walking_in_recent_browsed_tidbit
 
-            comp_texts = [d["text"] for d in recent_dialogue if d.get("speaker") == "companion"]
             tidbit = _walking_in_recent_browsed_tidbit(
                 perception=full_materials.get("perception"),
                 companion_texts=comp_texts,
@@ -838,6 +1782,26 @@ def _compact_sampling_context(
                 fresh_browsed = tidbit[:180]
         except Exception:
             fresh_browsed = None
+        npc_recent_drama = _extract_npc_recent_drama(
+            full_materials=full_materials,
+            actor_ref=actor_ref,
+            limit=3,
+        )
+        fresh_world_tidbits = _extract_fresh_world_tidbits(
+            full_materials=full_materials,
+            companion_texts=comp_texts,
+            limit=3,
+        )
+        private_afterglow = _extract_private_afterglow(
+            full_materials=full_materials,
+            now_dt=now_dt,
+            limit=2,
+        )
+        special_date_cues = _extract_special_date_cues(
+            full_materials=full_materials,
+            now_local_date=now_local_date,
+            limit=2,
+        )
 
     ctx_payload: dict[str, object] = {
         "purpose": purpose,
@@ -866,6 +1830,14 @@ def _compact_sampling_context(
         }
     if fresh_browsed:
         ctx_payload["fresh_browsed_tidbit"] = fresh_browsed
+    if npc_recent_drama:
+        ctx_payload["npc_recent_drama"] = npc_recent_drama
+    if fresh_world_tidbits:
+        ctx_payload["fresh_world_tidbits"] = fresh_world_tidbits
+    if private_afterglow:
+        ctx_payload["private_afterglow"] = private_afterglow
+    if special_date_cues:
+        ctx_payload["special_date_cues"] = special_date_cues
     return ctx_payload
 
 
