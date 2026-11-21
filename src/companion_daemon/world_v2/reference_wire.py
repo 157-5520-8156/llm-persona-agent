@@ -173,6 +173,9 @@ def reference_schema(schema, dictionary):
         if not isinstance(node, dict):
             return deepcopy(node)
         result = map_schema_children(node, visit)
+        for def_key in ("$def", "$defs"):
+            if isinstance(result.get(def_key), dict):
+                result[def_key] = {name: visit(child) for name, child in result[def_key].items()}
         if isinstance(result.get("enum"), list):
             has_mapped = any(isinstance(v, str) and v in forward for v in result["enum"])
             mapped = [forward.get(v, v) if isinstance(v, str) else v for v in result["enum"]]

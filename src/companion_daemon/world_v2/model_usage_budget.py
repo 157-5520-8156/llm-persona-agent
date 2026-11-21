@@ -51,6 +51,7 @@ BACKGROUND_LANE_TIER_CEILING = MappingProxyType({2: 0.9, 3: 0.7, 4: 0.5})
 VISIBLE_INBOUND_PURPOSES = frozenset(
     {
         "inbound_turn",
+        "inbound_unified_impulse",
         "inbound_source_review",
         "paired_cognition_initial",
         "paired_cognition_stream",
@@ -59,10 +60,13 @@ VISIBLE_INBOUND_PURPOSES = frozenset(
         "recall_followup",
         "recall_control_transfer",
         "validation_reselection",
-        "decoupled_replyer",
         "qq_attachment_perception",
     }
 )
+CACHE_LOW_HIT_MIN_CALLS = 5
+CACHE_LOW_HIT_MIN_PROMPT_TOKENS = 50_000
+CACHE_LOW_HIT_RATE_THRESHOLD = 0.40
+DEFAULT_CACHE_ATTRIBUTION_WINDOWS_HOURS: tuple[int, ...] = (24, 168, 336)
 _REPAIR_PURPOSE_MARKERS = (
     "reselection",
     "corrective",
@@ -150,6 +154,348 @@ def _optional_float(value: object) -> float | None:
     if value is None:
         return None
     return float(value)
+def _window_label(window_hours: int) -> str:
+    if window_hours == 24:
+        return "24h"
+    if window_hours % 24 == 0 and window_hours >= 48:
+        return f"{window_hours // 24}d"
+    return f"{window_hours}h"
+def _empty_cache_hit_attribution(
+    *,
+    window_hours: int,
+    since: datetime,
+    as_of: datetime,
+) -> dict[str, object]:
+    return {
+        "window_hours": window_hours,
+        "window_label": _window_label(window_hours),
+        "since": since.isoformat(),
+        "as_of": as_of.isoformat(),
+        "total_calls": 0,
+        "total_failed_calls": 0,
+        "total_prompt_tokens": 0,
+        "total_cache_hit_tokens": 0,
+        "total_cache_miss_tokens": 0,
+        "overall_cache_hit_rate": None,
+        "total_completion_tokens": 0,
+        "total_cost_cny": 0.0,
+        "total_estimated_uncached_cny": 0.0,
+        "total_estimated_savings_cny": 0.0,
+        "low_cache_warning_count": 0,
+        "low_cache_warning_targets": [],
+        "by_purpose_model": [],
+        "by_purpose": [],
+    }
+def _aggregate_cache_attribution_rows(
+    rows: list[tuple[object, ...]],
+    *,
+    window_hours: int,
+    since: datetime,
+    as_of: datetime,
+    usd_to_cny: float,
+    low_cache_min_calls: int = CACHE_LOW_HIT_MIN_CALLS,
+    low_cache_min_prompt_tokens: int = CACHE_LOW_HIT_MIN_PROMPT_TOKENS,
+    low_cache_rate_threshold: float = CACHE_LOW_HIT_RATE_THRESHOLD,
+) -> dict[str, object]:
+    since_iso = since.isoformat()
+    buckets: dict[tuple[str, str], dict[str, object]] = {}
+    purpose_buckets: dict[str, dict[str, object]] = {}
+    total_calls = 0
+    total_failed_calls = 0
+    total_prompt = 0
+    total_hit = 0
+    total_miss = 0
+    total_completion = 0
+    total_cost = 0.0
+    total_uncached = 0.0
+    total_savings = 0.0
+    for row in rows:
+        recorded_at = str(row[0] or "")
+        if recorded_at < since_iso:
+            continue
+        purpose = str(row[1] or "").strip() or "unclassified"
+        model = str(row[2] or "").strip() or "__unpriced__"
+        status = str(row[3] or "").strip()
+        pt = max(0, int(row[4] or 0))
+        ct = max(0, int(row[5] or 0))
+        hit = max(0, int(row[6] or 0))
+        miss = max(0, int(row[7] or 0))
+        stored_cost = float(row[8] or 0.0)
+        rt = max(0, int(row[9] or 0))
+        if pt == 0 and (hit + miss) > 0:
+            pt = hit + miss
+        if pt > 0 and hit > pt:
+            hit = pt
+        if miss == 0 and pt > hit:
+            miss = pt - hit
+        pm_key = (purpose, model)
+        entry = buckets.get(pm_key)
+        if entry is None:
+            entry = {
+                "purpose": purpose,
+                "model": model,
+                "calls": 0,
+                "failed_calls": 0,
+                "prompt_tokens": 0,
+                "cache_hit_tokens": 0,
+                "cache_miss_tokens": 0,
+                "completion_tokens": 0,
+                "cost_cny": 0.0,
+                "estimated_uncached_cny": 0.0,
+                "estimated_savings_cny": 0.0,
+            }
+            buckets[pm_key] = entry
+        p_entry = purpose_buckets.get(purpose)
+        if p_entry is None:
+            p_entry = {
+                "purpose": purpose,
+                "calls": 0,
+                "failed_calls": 0,
+                "prompt_tokens": 0,
+                "cache_hit_tokens": 0,
+                "cache_miss_tokens": 0,
+                "completion_tokens": 0,
+                "cost_cny": 0.0,
+                "estimated_uncached_cny": 0.0,
+                "estimated_savings_cny": 0.0,
+            }
+            purpose_buckets[purpose] = p_entry
+        if status != "succeeded" and pt == 0 and ct == 0 and stored_cost == 0.0:
+            entry["failed_calls"] = int(entry["failed_calls"]) + 1
+            p_entry["failed_calls"] = int(p_entry["failed_calls"]) + 1
+            total_failed_calls += 1
+            continue
+        actual_cny = price_usage_row(
+            {
+                "recorded_at": recorded_at,
+                "model": model,
+                "prompt_tokens": pt,
+                "completion_tokens": ct,
+                "cache_hit_tokens": hit,
+                "cache_miss_tokens": miss,
+                "cost_cny": stored_cost,
+                "reasoning_tokens": rt,
+            },
+            cny_per_usd=usd_to_cny,
+        ).cny
+        uncached_cny = estimate_model_cost(
+            model=model,
+            prompt_tokens=pt,
+            completion_tokens=ct,
+            cache_hit_tokens=0,
+            cache_miss_tokens=pt,
+            reasoning_tokens=rt,
+            at=recorded_at or None,
+            cny_per_usd=usd_to_cny,
+        ).cny
+        if uncached_cny == 0.0 and actual_cny > 0.0:
+            uncached_cny = actual_cny
+        savings_cny = max(0.0, uncached_cny - actual_cny)
+        for target in (entry, p_entry):
+            target["calls"] = int(target["calls"]) + 1
+            target["prompt_tokens"] = int(target["prompt_tokens"]) + pt
+            target["cache_hit_tokens"] = int(target["cache_hit_tokens"]) + hit
+            target["cache_miss_tokens"] = int(target["cache_miss_tokens"]) + miss
+            target["completion_tokens"] = int(target["completion_tokens"]) + ct
+            target["cost_cny"] = float(target["cost_cny"]) + actual_cny
+            target["estimated_uncached_cny"] = float(target["estimated_uncached_cny"]) + uncached_cny
+            target["estimated_savings_cny"] = float(target["estimated_savings_cny"]) + savings_cny
+        total_calls += 1
+        total_prompt += pt
+        total_hit += hit
+        total_miss += miss
+        total_completion += ct
+        total_cost += actual_cny
+        total_uncached += uncached_cny
+        total_savings += savings_cny
+    def _finalize(raw: dict[str, object], *, include_model: bool) -> dict[str, object]:
+        calls = int(raw["calls"])
+        pt_sum = int(raw["prompt_tokens"])
+        hit_sum = int(raw["cache_hit_tokens"])
+        rate = (hit_sum / pt_sum) if pt_sum > 0 else 0.0
+        low_warn = (
+            calls >= low_cache_min_calls
+            and pt_sum >= low_cache_min_prompt_tokens
+            and rate < low_cache_rate_threshold
+        )
+        out: dict[str, object] = {"purpose": str(raw["purpose"])}
+        if include_model:
+            out["model"] = str(raw["model"])
+        out.update(
+            {
+                "calls": calls,
+                "failed_calls": int(raw["failed_calls"]),
+                "prompt_tokens": pt_sum,
+                "cache_hit_tokens": hit_sum,
+                "cache_miss_tokens": int(raw["cache_miss_tokens"]),
+                "cache_hit_rate": round(rate, 6),
+                "completion_tokens": int(raw["completion_tokens"]),
+                "cost_cny": round(float(raw["cost_cny"]), 6),
+                "estimated_uncached_cny": round(float(raw["estimated_uncached_cny"]), 6),
+                "estimated_savings_cny": round(float(raw["estimated_savings_cny"]), 6),
+                "low_cache_warning": low_warn,
+            }
+        )
+        return out
+    by_purpose_model = sorted(
+        (
+            _finalize(item, include_model=True)
+            for item in buckets.values()
+            if int(item["calls"]) > 0 or int(item["failed_calls"]) > 0
+        ),
+        key=lambda item: (
+            -float(item["cost_cny"]),
+            -int(item["prompt_tokens"]),
+            str(item["purpose"]),
+            str(item["model"]),
+        ),
+    )
+    by_purpose = sorted(
+        (
+            _finalize(item, include_model=False)
+            for item in purpose_buckets.values()
+            if int(item["calls"]) > 0 or int(item["failed_calls"]) > 0
+        ),
+        key=lambda item: (
+            -float(item["cost_cny"]),
+            -int(item["prompt_tokens"]),
+            str(item["purpose"]),
+        ),
+    )
+    warn_targets = [
+        f"{item['purpose']}:{item['model']}"
+        for item in by_purpose_model
+        if item["low_cache_warning"] is True
+    ]
+    overall_rate = round(total_hit / total_prompt, 6) if total_prompt > 0 else None
+    return {
+        "window_hours": window_hours,
+        "window_label": _window_label(window_hours),
+        "since": since_iso,
+        "as_of": as_of.isoformat(),
+        "total_calls": total_calls,
+        "total_failed_calls": total_failed_calls,
+        "total_prompt_tokens": total_prompt,
+        "total_cache_hit_tokens": total_hit,
+        "total_cache_miss_tokens": total_miss,
+        "overall_cache_hit_rate": overall_rate,
+        "total_completion_tokens": total_completion,
+        "total_cost_cny": round(total_cost, 6),
+        "total_estimated_uncached_cny": round(total_uncached, 6),
+        "total_estimated_savings_cny": round(total_savings, 6),
+        "low_cache_warning_count": len(warn_targets),
+        "low_cache_warning_targets": warn_targets,
+        "by_purpose_model": by_purpose_model,
+        "by_purpose": by_purpose,
+    }
+def _fetch_usage_rows_for_attribution(
+    connection: sqlite3.Connection,
+    *,
+    since: datetime,
+) -> list[tuple[object, ...]]:
+    has_table = (
+        connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'world_v2_model_usage'"
+        ).fetchone()
+        is not None
+    )
+    if not has_table:
+        return []
+    columns = {
+        str(row[1]) for row in connection.execute("PRAGMA table_info(world_v2_model_usage)")
+    }
+    reasoning_expr = "COALESCE(reasoning_tokens, 0)" if "reasoning_tokens" in columns else "0"
+    return connection.execute(
+        f"""
+        SELECT recorded_at, purpose, model, status,
+               prompt_tokens, completion_tokens,
+               cache_hit_tokens, cache_miss_tokens,
+               cost_cny, {reasoning_expr}
+        FROM world_v2_model_usage
+        WHERE recorded_at >= ?
+          AND status != 'budget_denied'
+          AND purpose != 'image_generation'
+        """,
+        (since.isoformat(),),
+    ).fetchall()
+def _connect_readonly(db_path: str | Path) -> sqlite3.Connection:
+    resolved = Path(db_path).expanduser().resolve()
+    return sqlite3.connect(f"{resolved.as_uri()}?mode=ro", uri=True, check_same_thread=False)
+def read_cache_hit_attribution(
+    db_path: str | Path,
+    *,
+    window_hours: int = 24,
+    usd_to_cny: float = _USD_TO_CNY,
+    now: datetime | None = None,
+    low_cache_min_calls: int = CACHE_LOW_HIT_MIN_CALLS,
+    low_cache_min_prompt_tokens: int = CACHE_LOW_HIT_MIN_PROMPT_TOKENS,
+    low_cache_rate_threshold: float = CACHE_LOW_HIT_RATE_THRESHOLD,
+) -> dict[str, object]:
+    """Read-only per-purpose & per-model cache hit attribution using SQLite ?mode=ro."""
+    if isinstance(window_hours, bool) or not isinstance(window_hours, int) or window_hours <= 0:
+        raise ValueError("window_hours must be a positive integer")
+    as_of = now.astimezone(timezone.utc) if now is not None else datetime.now(timezone.utc)
+    since = as_of - timedelta(hours=window_hours)
+    resolved = Path(db_path).expanduser()
+    if not resolved.exists():
+        rows: list[tuple[object, ...]] = []
+    else:
+        connection = _connect_readonly(resolved)
+        try:
+            rows = _fetch_usage_rows_for_attribution(connection, since=since)
+        finally:
+            connection.close()
+    return _aggregate_cache_attribution_rows(
+        rows,
+        window_hours=window_hours,
+        since=since,
+        as_of=as_of,
+        usd_to_cny=usd_to_cny,
+        low_cache_min_calls=low_cache_min_calls,
+        low_cache_min_prompt_tokens=low_cache_min_prompt_tokens,
+        low_cache_rate_threshold=low_cache_rate_threshold,
+    )
+def read_cache_hit_attribution_board(
+    db_path: str | Path,
+    *,
+    windows_hours: tuple[int, ...] = DEFAULT_CACHE_ATTRIBUTION_WINDOWS_HOURS,
+    usd_to_cny: float = _USD_TO_CNY,
+    now: datetime | None = None,
+    low_cache_min_calls: int = CACHE_LOW_HIT_MIN_CALLS,
+    low_cache_min_prompt_tokens: int = CACHE_LOW_HIT_MIN_PROMPT_TOKENS,
+    low_cache_rate_threshold: float = CACHE_LOW_HIT_RATE_THRESHOLD,
+) -> dict[str, dict[str, object]]:
+    """Read-only multi-window (24h / 7d / 14d) cache attribution in a single SQLite scan."""
+    if not windows_hours or any(
+        isinstance(h, bool) or not isinstance(h, int) or h <= 0 for h in windows_hours
+    ):
+        raise ValueError("windows_hours must contain positive integers")
+    as_of = now.astimezone(timezone.utc) if now is not None else datetime.now(timezone.utc)
+    max_hours = max(windows_hours)
+    resolved = Path(db_path).expanduser()
+    if not resolved.exists():
+        rows: list[tuple[object, ...]] = []
+    else:
+        connection = _connect_readonly(resolved)
+        try:
+            rows = _fetch_usage_rows_for_attribution(
+                connection, since=as_of - timedelta(hours=max_hours)
+            )
+        finally:
+            connection.close()
+    return {
+        _window_label(hours): _aggregate_cache_attribution_rows(
+            rows,
+            window_hours=hours,
+            since=as_of - timedelta(hours=hours),
+            as_of=as_of,
+            usd_to_cny=usd_to_cny,
+            low_cache_min_calls=low_cache_min_calls,
+            low_cache_min_prompt_tokens=low_cache_min_prompt_tokens,
+            low_cache_rate_threshold=low_cache_rate_threshold,
+        )
+        for hours in windows_hours
+    }
 class WorldV2UsageStore:
     def __init__(
         self,
@@ -1051,6 +1397,73 @@ class WorldV2UsageStore:
     @property
     def background_daily_budget_cny(self) -> float | None:
         return self._background_daily_budget_cny
+    def cache_hit_attribution(
+        self,
+        *,
+        window_hours: int = 24,
+        now: datetime | None = None,
+        low_cache_min_calls: int = CACHE_LOW_HIT_MIN_CALLS,
+        low_cache_min_prompt_tokens: int = CACHE_LOW_HIT_MIN_PROMPT_TOKENS,
+        low_cache_rate_threshold: float = CACHE_LOW_HIT_RATE_THRESHOLD,
+    ) -> dict[str, object]:
+        """Read-only per-purpose & per-model cache hit-rate and cost savings attribution."""
+        if isinstance(window_hours, bool) or not isinstance(window_hours, int) or window_hours <= 0:
+            raise ValueError("window_hours must be a positive integer")
+        as_of = now.astimezone(timezone.utc) if now is not None else datetime.now(timezone.utc)
+        since = as_of - timedelta(hours=window_hours)
+        with self._lock:
+            connection = self._connect()
+            try:
+                rows = _fetch_usage_rows_for_attribution(connection, since=since)
+            finally:
+                connection.close()
+        return _aggregate_cache_attribution_rows(
+            rows,
+            window_hours=window_hours,
+            since=since,
+            as_of=as_of,
+            usd_to_cny=self._usd_to_cny,
+            low_cache_min_calls=low_cache_min_calls,
+            low_cache_min_prompt_tokens=low_cache_min_prompt_tokens,
+            low_cache_rate_threshold=low_cache_rate_threshold,
+        )
+    def cache_hit_attribution_board(
+        self,
+        *,
+        windows_hours: tuple[int, ...] = DEFAULT_CACHE_ATTRIBUTION_WINDOWS_HOURS,
+        now: datetime | None = None,
+        low_cache_min_calls: int = CACHE_LOW_HIT_MIN_CALLS,
+        low_cache_min_prompt_tokens: int = CACHE_LOW_HIT_MIN_PROMPT_TOKENS,
+        low_cache_rate_threshold: float = CACHE_LOW_HIT_RATE_THRESHOLD,
+    ) -> dict[str, dict[str, object]]:
+        """Read-only multi-window (24h / 7d / 14d) cache attribution in a single SQLite scan."""
+        if not windows_hours or any(
+            isinstance(h, bool) or not isinstance(h, int) or h <= 0 for h in windows_hours
+        ):
+            raise ValueError("windows_hours must contain positive integers")
+        as_of = now.astimezone(timezone.utc) if now is not None else datetime.now(timezone.utc)
+        max_hours = max(windows_hours)
+        with self._lock:
+            connection = self._connect()
+            try:
+                rows = _fetch_usage_rows_for_attribution(
+                    connection, since=as_of - timedelta(hours=max_hours)
+                )
+            finally:
+                connection.close()
+        return {
+            _window_label(hours): _aggregate_cache_attribution_rows(
+                rows,
+                window_hours=hours,
+                since=as_of - timedelta(hours=hours),
+                as_of=as_of,
+                usd_to_cny=self._usd_to_cny,
+                low_cache_min_calls=low_cache_min_calls,
+                low_cache_min_prompt_tokens=low_cache_min_prompt_tokens,
+                low_cache_rate_threshold=low_cache_rate_threshold,
+            )
+            for hours in windows_hours
+        }
     def budget_state(
         self,
         *,
@@ -1116,6 +1529,7 @@ class WorldV2UsageStore:
             "calls_per_user_message_alert": attribution["calls_per_user_message_alert"],
             "cache_hit_rate": attribution["cache_hit_rate"],
             "cache_hit_rate_alert": attribution["cache_hit_rate_alert"],
+            "cache_hit_attribution": self.cache_hit_attribution_board(),
             "invalid_cost_rate": attribution["invalid_cost_rate"],
             "invalid_cost_rate_alert": attribution["invalid_cost_rate_alert"],
             "cny_per_delivered_message": attribution["cny_per_delivered_message"],
@@ -1232,9 +1646,15 @@ class WorldV2UsageStore:
         return self._today_event_count(connection, "ObservationRecorded", day_key)
 __all__ = [
     "BackgroundSpendCapDenied",
+    "CACHE_LOW_HIT_MIN_CALLS",
+    "CACHE_LOW_HIT_MIN_PROMPT_TOKENS",
+    "CACHE_LOW_HIT_RATE_THRESHOLD",
+    "DEFAULT_CACHE_ATTRIBUTION_WINDOWS_HOURS",
     "GENERIC_MODEL_PURPOSES",
     "ModelUsageAdmissionError",
     "VISIBLE_INBOUND_PURPOSES",
     "WorldV2UsageStore",
+    "read_cache_hit_attribution",
+    "read_cache_hit_attribution_board",
     "usage_store_for_settings",
 ]

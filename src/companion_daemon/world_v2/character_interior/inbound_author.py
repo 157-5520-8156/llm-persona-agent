@@ -973,23 +973,6 @@ class _InboundCharacterAuthor:
                 if tail_expression.get("timing_choice") in {"silent", "later"}
                 else "continue"
             )
-        if self._reply_splitter_enabled:
-            from .reply_post_process import post_process_expression_draft
-            max_tail_bubbles = min(
-                4,
-                max(
-                    1,
-                    int(
-                        self._capabilities.max_later_beats
-                        if tail_expression.get("timing_choice") == "later"
-                        else self._capabilities.max_beats
-                    ),
-                ),
-            )
-            tail_expression = post_process_expression_draft(
-                tail_expression,
-                max_bubbles=max_tail_bubbles,
-            )
         expression_raw = json.dumps(
             tail_expression,
             ensure_ascii=False,
@@ -2608,38 +2591,6 @@ class _InboundCharacterAuthor:
                 "yield"
                 if expression_value.get("timing_choice") in {"silent", "later"}
                 else "continue"
-            )
-        max_reply_bubbles = min(
-            4,
-            max(
-                1,
-                int(
-                    self._capabilities.max_later_beats
-                    if expression_value.get("timing_choice") == "later"
-                    else self._capabilities.max_beats
-                ),
-            ),
-        )
-        if (
-            self._decoupled_replyer_enabled
-            and "role_result_correction" not in expression_request.model_content_json
-        ):
-            stage2_timeout = fit_secondary_call_timeout(8.0)
-            if stage2_timeout is not None:
-                from .reply_post_process import refine_expression_draft_with_decoupled_replyer
-                expression_value = await refine_expression_draft_with_decoupled_replyer(
-                    expression_draft=expression_value,
-                    provider=provider,
-                    model_content_json=provider_expression_request.model_content_json,
-                    temperature=self._temperature,
-                    max_bubbles=max_reply_bubbles,
-                    timeout_seconds=stage2_timeout,
-                )
-        if self._reply_splitter_enabled:
-            from .reply_post_process import post_process_expression_draft
-            expression_value = post_process_expression_draft(
-                expression_value,
-                max_bubbles=max_reply_bubbles,
             )
         expression_raw = json.dumps(expression_value, ensure_ascii=False, separators=(",", ":"))
         expression_raw, episode_disposition = _split_expression_episode_disposition(

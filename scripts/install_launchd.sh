@@ -19,10 +19,6 @@ BASE_LABELS=(
   com.girl-agent.napcat
   com.girl-agent.rsshub
 )
-TEXT_LABELS=(
-  com.girl-agent.text-endpoint
-  com.girl-agent.text-endpoint-watchdog
-)
 OPTIONAL_LABELS=(com.girl-agent.sillytavern)
 RETIRED_LABELS=(
   com.girl-agent.qq-ws
@@ -30,10 +26,11 @@ RETIRED_LABELS=(
   com.girl-agent.proactive
   com.girl-agent.local-appraisal-watchdog
   com.girl-agent.local-appraisal
+  com.girl-agent.text-endpoint
+  com.girl-agent.text-endpoint-watchdog
 )
 ALL_LABELS=(
   "${BASE_LABELS[@]}"
-  "${TEXT_LABELS[@]}"
   "${OPTIONAL_LABELS[@]}"
   "${RETIRED_LABELS[@]}"
 )
@@ -44,16 +41,7 @@ if [ -f "$ENV_FILE" ]; then
   source "$ENV_FILE"
   set +a
 fi
-TEXT_ENDPOINT_EXECUTABLE="${WORLD_V2_TEXT_ENDPOINT_EXECUTABLE:-/Users/geoff/.local/bin/mlx_lm.server}"
 
-case "${WORLD_V2_TEXT_ENDPOINT_ENABLED:-false}" in
-  1|true|TRUE|yes|YES|on|ON) TEXT_ENDPOINT_ENABLED=1 ;;
-  0|false|FALSE|no|NO|off|OFF) TEXT_ENDPOINT_ENABLED=0 ;;
-  *)
-    echo "Invalid WORLD_V2_TEXT_ENDPOINT_ENABLED value" >&2
-    exit 2
-    ;;
-esac
 case "${INSTALL_SILLYTAVERN:-0}" in
   1|true|TRUE|yes|YES|on|ON) SILLYTAVERN_ENABLED=1 ;;
   0|false|FALSE|no|NO|off|OFF) SILLYTAVERN_ENABLED=0 ;;
@@ -70,9 +58,6 @@ case "$HEALTH_TIMEOUT_SECONDS" in
 esac
 
 DESIRED_LABELS=("${BASE_LABELS[@]}")
-if [ "$TEXT_ENDPOINT_ENABLED" = "1" ]; then
-  DESIRED_LABELS+=("${TEXT_LABELS[@]}")
-fi
 if [ "$SILLYTAVERN_ENABLED" = "1" ]; then
   DESIRED_LABELS+=("${OPTIONAL_LABELS[@]}")
 fi
@@ -102,45 +87,6 @@ is_desired() {
   return 1
 }
 
-validate_settings_without_output() {
-  local endpoint_port="${WORLD_V2_TEXT_ENDPOINT_PORT:-8188}"
-  local endpoint_model="${WORLD_V2_TEXT_ENDPOINT_MODEL:-mlx-community/Qwen3-1.7B-4bit}"
-  if ! PYTHONPATH="$ROOT/src${PYTHONPATH:+:$PYTHONPATH}" \
-    "$PYTHON_BIN" - \
-      "$TEXT_ENDPOINT_ENABLED" \
-      "$endpoint_port" \
-      "$endpoint_model" >/dev/null 2>&1 <<'PY'
-import sys
-from urllib.parse import urlsplit
-
-from companion_daemon.config import Settings
-
-expected_enabled = sys.argv[1] == "1"
-expected_port = int(sys.argv[2])
-expected_model = sys.argv[3]
-settings = Settings(_env_file=None)
-if settings.world_v2_text_endpoint_enabled is not expected_enabled:
-    raise SystemExit(2)
-if settings.world_v2_text_endpoint_model != expected_model:
-    raise SystemExit(2)
-if expected_enabled:
-    parsed = urlsplit(settings.world_v2_text_endpoint_base_url)
-    if (
-        parsed.scheme != "http"
-        or parsed.hostname != "127.0.0.1"
-        or parsed.port != expected_port
-        or parsed.path.rstrip("/") != "/v1"
-        or parsed.query
-        or parsed.fragment
-    ):
-        raise SystemExit(2)
-PY
-  then
-    echo "Settings preflight failed (details suppressed to protect secrets)" >&2
-    return 1
-  fi
-}
-
 validate_plist_contracts_without_output() {
   if ! "$PYTHON_BIN" - "$ROOT" >/dev/null 2>&1 <<'PY'
 from pathlib import Path
@@ -152,11 +98,6 @@ contracts = {
     "com.girl-agent.daemon": ([str(root / "scripts/run_daemon.sh")], root),
     "com.girl-agent.napcat": ([str(root / "scripts/run_napcat_adapter.sh")], root),
     "com.girl-agent.rsshub": ([str(root / "scripts/run_rsshub.sh")], root),
-    "com.girl-agent.text-endpoint": ([str(root / "scripts/run_text_endpoint.sh")], root),
-    "com.girl-agent.text-endpoint-watchdog": (
-        ["/bin/zsh", str(root / "scripts/text_endpoint_watchdog.sh")],
-        None,
-    ),
     "com.girl-agent.sillytavern": ([str(root / "scripts/run_sillytavern.sh")], root),
 }
 for label, (arguments, working_directory) in contracts.items():
@@ -183,7 +124,7 @@ PY
 preflight() {
   local script
   local label
-  for command_name in bash zsh plutil launchctl curl; do
+  for command_name in bash plutil launchctl curl; do
     if ! command -v "$command_name" >/dev/null 2>&1; then
       echo "Required deployment command is unavailable: $command_name" >&2
       return 1
@@ -199,7 +140,6 @@ preflight() {
     "$ROOT/scripts/run_daemon.sh" \
     "$ROOT/scripts/run_napcat_adapter.sh" \
     "$ROOT/scripts/run_rsshub.sh" \
-    "$ROOT/scripts/run_text_endpoint.sh" \
     "$ROOT/scripts/run_sillytavern.sh"; do
     if [ ! -x "$script" ]; then
       echo "LaunchAgent program is not executable: $script" >&2
@@ -207,13 +147,8 @@ preflight() {
     fi
     bash -n "$script"
   done
-  if [ ! -r "$ROOT/scripts/text_endpoint_watchdog.sh" ]; then
-    echo "Text endpoint watchdog is not readable" >&2
-    return 1
-  fi
-  zsh -n "$ROOT/scripts/text_endpoint_watchdog.sh"
 
-  for label in "${BASE_LABELS[@]}" "${TEXT_LABELS[@]}" "${OPTIONAL_LABELS[@]}"; do
+  for label in "${BASE_LABELS[@]}" "${OPTIONAL_LABELS[@]}"; do
     if [ ! -f "$(source_plist_path "$label")" ]; then
       echo "LaunchAgent source is missing: $label" >&2
       return 1
@@ -221,12 +156,6 @@ preflight() {
     plutil -lint "$(source_plist_path "$label")" >/dev/null
   done
   validate_plist_contracts_without_output
-  validate_settings_without_output
-
-  if [ "$TEXT_ENDPOINT_ENABLED" = "1" ] && [ ! -x "$TEXT_ENDPOINT_EXECUTABLE" ]; then
-    echo "Enabled text endpoint executable is unavailable" >&2
-    return 1
-  fi
 }
 
 remove_exact_plist() {
@@ -279,8 +208,7 @@ cleanup_backup() {
     rm -f -- "$BACKUP_DIR/$label.plist"
   done
   rm -f -- \
-    "$BACKUP_DIR/daemon-health.json" \
-    "$BACKUP_DIR/text-endpoint-models.json"
+    "$BACKUP_DIR/daemon-health.json"
   rm -f -- "$EXISTING_FILE_MANIFEST" "$LOADED_LABEL_MANIFEST"
   rmdir "$BACKUP_DIR" 2>/dev/null || true
 }
@@ -414,39 +342,6 @@ PY
   done
 }
 
-wait_for_text_endpoint() {
-  local endpoint_port="${WORLD_V2_TEXT_ENDPOINT_PORT:-8188}"
-  local endpoint_model="${WORLD_V2_TEXT_ENDPOINT_MODEL:-mlx-community/Qwen3-1.7B-4bit}"
-  local models_url="http://127.0.0.1:${endpoint_port}/v1/models"
-  local response_file="$BACKUP_DIR/text-endpoint-models.json"
-  local deadline=$(( $(date +%s) + HEALTH_TIMEOUT_SECONDS ))
-  while :; do
-    if curl --silent --show-error --fail --max-time 2 \
-      -o "$response_file" "$models_url" 2>/dev/null \
-      && "$PYTHON_BIN" - "$response_file" "$endpoint_model" >/dev/null 2>&1 <<'PY'
-import json
-import sys
-
-with open(sys.argv[1], encoding="utf-8") as stream:
-    payload = json.load(stream)
-models = payload.get("data")
-if not isinstance(models, list) or not any(
-    isinstance(item, dict) and item.get("id") == sys.argv[2] for item in models
-):
-    raise SystemExit(1)
-PY
-    then
-      rm -f -- "$response_file"
-      return 0
-    fi
-    if [ "$(date +%s)" -ge "$deadline" ]; then
-      echo "Text endpoint model list did not become ready: $models_url" >&2
-      return 1
-    fi
-    sleep 1
-  done
-}
-
 preflight
 mkdir -p "$LAUNCH_AGENTS" "$ROOT/logs"
 if ! capture_current_installation; then
@@ -489,9 +384,6 @@ for label in "${ALL_LABELS[@]}"; do
 done
 
 wait_for_daemon_health
-if [ "$TEXT_ENDPOINT_ENABLED" = "1" ]; then
-  wait_for_text_endpoint
-fi
 
 SWITCH_STARTED=0
 trap - ERR INT TERM
@@ -503,12 +395,6 @@ echo "  $ROOT/logs/qq-ws.out.log"
 echo "  $ROOT/logs/daemon.out.log"
 echo "  $ROOT/logs/napcat.out.log"
 echo "  $ROOT/logs/rsshub.out.log"
-if [ "$TEXT_ENDPOINT_ENABLED" = "1" ]; then
-  echo "  $ROOT/logs/text-endpoint.out.log"
-  echo "  $ROOT/logs/text-endpoint-watchdog.log"
-else
-  echo "Text endpoint launchd services were disabled by WORLD_V2_TEXT_ENDPOINT_ENABLED."
-fi
 if [ "$SILLYTAVERN_ENABLED" = "1" ]; then
   echo "  $ROOT/logs/sillytavern.out.log"
 else
