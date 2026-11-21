@@ -16,6 +16,7 @@ from ..fate_world.walking_in import _to_first_person_self_reference
 from ..memory_atlas.disclosure_ledger import (
     _clip_narrative_clause,
     _extract_concrete_story_anchors,
+    _extract_unshared_npc_updates,
     _is_unshared_in_companion_dialogue,
     _lookup_disclosed_claim,
     _recent_novelty_ratio,
@@ -489,6 +490,55 @@ def _walking_in_activity(
         return None
     return "；".join(parts)
 
+def _walking_in_npc_drama_updates(
+    *,
+    already_rendered_text: str | None = None,
+    companion_texts: Sequence[str] = (),
+    limit: int = 2,
+) -> str | None:
+    """Compact, zero-leakage projection of fresh protagonist-observable unshared NPC updates."""
+    updates = _extract_unshared_npc_updates(limit=max(1, limit) + 2)
+    if not updates:
+        return None
+    rendered_anchors = (
+        _extract_concrete_story_anchors(already_rendered_text)
+        if already_rendered_text
+        else frozenset()
+    )
+    items: list[str] = []
+    for upd in updates:
+        if upd.counterpart_aware or upd.keep_private_from_counterpart:
+            continue
+        if upd.privacy_label not in {"public", "shareable", "personal"}:
+            continue
+        summary = _to_first_person_self_reference(
+            upd.summary.replace("「", "“")
+            .replace("」", "”")
+            .strip()
+            .rstrip("。；;— ")
+        )
+        if not summary:
+            continue
+        if companion_texts and len(summary) >= 8 and not _is_unshared_in_companion_dialogue(summary, companion_texts):
+            continue
+        if rendered_anchors and len(rendered_anchors & _extract_concrete_story_anchors(summary)) >= 2:
+            continue
+        arc_tag = "连续动静，未在聊天提过" if upd.arc_status == "ongoing_unresolved" else "未在聊天提过"
+        clipped = _clip_narrative_clause(summary, max_chars=52).replace("—…", "…")
+        entry = f"{upd.display_name}（{arc_tag}）：{clipped}"
+        if entry not in items:
+            items.append(entry)
+        if len(items) >= limit:
+            break
+    if not items:
+        return None
+    return (
+        _clip_narrative_clause("身边熟人近期未聊起的新动静：" + "｜".join(items), max_chars=140)
+        .replace("……", "…")
+        .replace("—…", "…")
+    )
+
+
 def _walking_in_life_weight(
     *,
     biographical_context: object = None,
@@ -669,6 +719,16 @@ def _walking_in_life_weight(
     )
     if rel_clause:
         clauses.append(rel_clause)
+    npc_drama_clause = _walking_in_npc_drama_updates(
+        already_rendered_text=" ".join(
+            part for part in (already_rendered_stories, rel_clause) if isinstance(part, str) and part
+        )
+        or None,
+        companion_texts=companion_texts,
+        limit=2,
+    )
+    if npc_drama_clause:
+        clauses.append(npc_drama_clause)
     if logical_time is not None and isinstance(world_planning, list):
         zone = ZoneInfo("Asia/Shanghai")
         local_now = logical_time.astimezone(zone)

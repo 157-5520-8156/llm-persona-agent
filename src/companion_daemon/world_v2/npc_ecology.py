@@ -31,8 +31,13 @@ from .npc_ecology_occasion import (
 )
 from .npc_identity_view import NpcIdentityView, npc_identity_views
 from .npc_relationship_view import (
+    _extract_stored_outcome_prose,
+    _read_content_text,
+    _to_utc,
+    extract_observable_npc_drama_hooks,
     npc_relationship_readings,
     npc_shared_history_evidence,
+    protagonist_npc_slow_trajectories,
 )
 from .occurrence_content_coordinator import (
     OccurrenceContentCommitRequest,
@@ -423,6 +428,14 @@ class NpcEcology:
         available = self._available_actor_refs(projection)
         if not available:
             return False
+        logical_time = getattr(projection, "logical_time", None)
+        if isinstance(logical_time, datetime) and npc_weekly_actor_cap_exceeded(
+            projection=projection,
+            ledger=self._ledger,
+            logical_time=logical_time,
+            weekly_cap=self._weekly_actor_decision_cap,
+        ):
+            return False
         last_considered_at = max(
             (
                 item.subjective_state.evolved_at
@@ -435,6 +448,7 @@ class NpcEcology:
             self._npc_observable_recent_event_refs(
                 projection=projection,
                 after=last_considered_at,
+                available_actor_refs=available,
             )
         )
     def _available_actor_refs(self, projection: object) -> frozenset[str]:
@@ -645,8 +659,11 @@ class NpcEcology:
                     focus_plan_ref=None,
                 )
             )
+        available = self._available_actor_refs(projection)
         active_npc_refs = {
-            f"npc:{item.npc_id}" for item in projection.npcs if item.status == "active"
+            f"npc:{item.npc_id}"
+            for item in projection.npcs
+            if item.status == "active" and f"npc:{item.npc_id}" in available
         }
         due_plan = next(
             iter(
@@ -690,17 +707,20 @@ class NpcEcology:
                 reason_code="npc_ecology.due_plan_started",
                 npc_ref=due_plan.owner_actor_ref,
             )
+        if not available:
+            return NpcEcologyResult(status="no_npcs", reason_code="npc_ecology.no_registered_npc")
         last_considered_at = max(
             (
                 item.subjective_state.evolved_at
                 for item in projection.npcs
-                if item.subjective_state is not None
+                if item.subjective_state is not None and f"npc:{item.npc_id}" in available
             ),
             default=None,
         )
         recent = self._npc_observable_recent_event_refs(
             projection=projection,
             after=last_considered_at,
+            available_actor_refs=available,
         )
         if npc_weekly_actor_cap_exceeded(
             projection=projection,
@@ -823,14 +843,46 @@ class NpcEcology:
             actor_event_id=actor_event_ref, actor_decision=decision, identity=identity,
         )
     @staticmethod
-    def _npc_observable_recent_event_refs(*, projection, after) -> tuple[str, ...]:
+    def _npc_alias_to_ref_map(
+        projection: object,
+        *,
+        available_actor_refs: frozenset[str] | None = None,
+    ) -> dict[str, str]:
+        alias_map: dict[str, str] = {}
+        for item in getattr(projection, "npcs", ()):
+            npc_ref = f"npc:{item.npc_id}"
+            if available_actor_refs is not None and npc_ref not in available_actor_refs:
+                continue
+            alias_map[npc_ref] = npc_ref
+            edge = getattr(item, "promotion_edge", None)
+            provisional = getattr(edge, "provisional_entity_ref", None)
+            if isinstance(provisional, str) and provisional:
+                alias_map[provisional] = npc_ref
+        return alias_map
+    @classmethod
+    def _npc_observable_recent_event_refs(
+        cls,
+        *,
+        projection,
+        after,
+        available_actor_refs: frozenset[str] | None = None,
+    ) -> tuple[str, ...]:
+        logical_time = getattr(projection, "logical_time", None)
+        if logical_time is None:
+            return ()
+        now_utc = _to_utc(logical_time)
+        after_utc = _to_utc(after) if isinstance(after, datetime) else None
         authority = {
             item.event_id: item
             for item in projection.committed_world_event_refs
-            if item.logical_time <= projection.logical_time
-            and (after is None or item.logical_time > after)
+            if _to_utc(item.logical_time) <= now_utc
+            and (after_utc is None or _to_utc(item.logical_time) > after_utc)
         }
-        registered_npc_refs = {f"npc:{item.npc_id}" for item in projection.npcs}
+        alias_map = cls._npc_alias_to_ref_map(
+            projection,
+            available_actor_refs=available_actor_refs,
+        )
+        registered_npc_refs = set(alias_map.keys())
         refs = {
             item.settlement_event_ref
             for item in projection.world_occurrences
@@ -847,9 +899,52 @@ class NpcEcology:
         return tuple(
             sorted(
                 refs,
-                key=lambda ref: (authority[ref].logical_time, ref),
+                key=lambda ref: (_to_utc(authority[ref].logical_time), ref),
             )[-31:]
         )
+    @classmethod
+    def _stimulus_participant_npc_refs(
+        cls,
+        *,
+        projection: object,
+        available_actor_refs: frozenset[str],
+        expected_epoch: str,
+    ) -> tuple[str, ...]:
+        if not available_actor_refs or not expected_epoch.startswith("stimulus:"):
+            return ()
+        last_considered_at = max(
+            (
+                item.subjective_state.evolved_at
+                for item in getattr(projection, "npcs", ())
+                if item.subjective_state is not None
+                and f"npc:{item.npc_id}" in available_actor_refs
+            ),
+            default=None,
+        )
+        recent = cls._npc_observable_recent_event_refs(
+            projection=projection,
+            after=last_considered_at,
+            available_actor_refs=available_actor_refs,
+        )
+        if not recent or ("stimulus:" + _digest(recent)) != expected_epoch:
+            return ()
+        recent_set = frozenset(recent)
+        alias_map = cls._npc_alias_to_ref_map(
+            projection,
+            available_actor_refs=available_actor_refs,
+        )
+        matched: set[str] = set()
+        for occ in getattr(projection, "world_occurrences", ()):
+            if occ.status == "settled" and occ.settlement_event_ref in recent_set:
+                for p in occ.participant_refs:
+                    if p in alias_map:
+                        matched.add(alias_map[p])
+        for exp in getattr(projection, "experiences", ()):
+            if exp.origin.accepted_event_ref in recent_set:
+                for p in exp.values.participant_refs:
+                    if p in alias_map:
+                        matched.add(alias_map[p])
+        return tuple(sorted(matched))
     async def _actor_decide(
         self, *, stimulus: NpcEcologyStimulus, snapshot: NpcSocialWorldSnapshot
     ) -> tuple[NpcActorDecision, str, tuple[_ModelAttempt, ...]]:
@@ -901,6 +996,13 @@ class NpcEcology:
             for plan in projection.plans if plan.plan_id in selected_identity.active_plan_refs
         ]
         npc_actor_profile["my_last_state_at"] = prior_state_at
+        npc_actor_profile["ongoing_continuity"] = self._compile_actor_ongoing_continuity(
+            projection=projection,
+            selected_identity=selected_identity,
+            selected_npc_ref=selected_npc_ref,
+            pending_impulse_summary=pending_impulse_summary,
+            logical_time=snapshot.logical_time,
+        )
         payload = {
             "stimulus": stimulus.model_dump(mode="json"),
             "npc_actor_profile": npc_actor_profile,
@@ -957,6 +1059,9 @@ class NpcEcology:
             "and status. Being a participant does not mean you authored or completed that plan. "
             "window_state describes scheduled time only: elapsed is not proof of completion. "
             "my_last_state is your earlier reading at my_last_state_at, not a fresh observation. "
+            "When ongoing_continuity, my_last_state, my_goals, or open_plans reflect an unfinished "
+            "multi-day thread, you may naturally carry it forward, update it, or let it fade "
+            "according to your own judgment rather than resetting every beat. "
             "For timing=now, activity_kind, scheduled_start_after_minutes and importance_bp "
             "must all be null or omitted. Only timing=later uses those three fields, all non-null. "
             "Proposal visibility must be one of authority.allowed_visibility; your identity's "
@@ -1284,6 +1389,96 @@ class NpcEcology:
             16,
         ) % len(available)
         return available[offset]
+    def _compile_actor_ongoing_continuity(
+        self,
+        *,
+        projection: object,
+        selected_identity: NpcIdentityView,
+        selected_npc_ref: str,
+        pending_impulse_summary: str | None,
+        logical_time: object,
+    ) -> dict[str, object]:
+        """Compile epistemic-isolated multi-beat continuity for the selected NPC only."""
+        npc_obj = next(
+            (
+                item
+                for item in getattr(projection, "npcs", ())
+                if f"npc:{item.npc_id}" == selected_npc_ref
+            ),
+            None,
+        )
+        aliases = {selected_npc_ref}
+        edge = getattr(npc_obj, "promotion_edge", None) if npc_obj is not None else None
+        provisional = getattr(edge, "provisional_entity_ref", None)
+        if isinstance(provisional, str) and provisional:
+            aliases.add(provisional)
+
+        days_since_last_state: float | None = None
+        subjective = getattr(npc_obj, "subjective_state", None) if npc_obj is not None else None
+        if (
+            subjective is not None
+            and isinstance(getattr(subjective, "evolved_at", None), datetime)
+            and isinstance(logical_time, datetime)
+        ):
+            delta_days = (_to_utc(logical_time) - _to_utc(subjective.evolved_at)).total_seconds() / 86400.0
+            if delta_days >= 0:
+                days_since_last_state = round(delta_days, 2)
+
+        recent_beats: list[dict[str, object]] = []
+        settled_for_npc = sorted(
+            (
+                occ
+                for occ in getattr(projection, "world_occurrences", ())
+                if occ.status == "settled"
+                and occ.settled_at is not None
+                and aliases.intersection(occ.participant_refs)
+                and getattr(occ, "visibility", None) != "withhold"
+            ),
+            key=lambda item: (_to_utc(item.settled_at), item.occurrence_id),
+            reverse=True,
+        )
+        for occ in settled_for_npc[:4]:
+            selected_out = next(
+                (
+                    co
+                    for co in getattr(occ, "candidate_outcomes", ())
+                    if getattr(co, "result_id", None) == occ.result_id
+                ),
+                None,
+            )
+            if selected_out is not None and getattr(selected_out, "privacy_class", None) == "withhold":
+                continue
+            summary = ""
+            if selected_out is not None:
+                raw_txt = _read_content_text(
+                    self._store,
+                    getattr(selected_out, "content_ref", None)
+                    or getattr(selected_out, "result_payload_ref", None),
+                )
+                if raw_txt:
+                    summary = _extract_stored_outcome_prose(raw_txt)
+            beat: dict[str, object] = {
+                "occurrence_ref": occ.occurrence_id,
+                "settled_at": occ.settled_at.isoformat(),
+                "location_ref": occ.location_ref,
+                "with_protagonist": self._protagonist in occ.participant_refs,
+            }
+            if summary:
+                beat["summary"] = summary
+            recent_beats.append(beat)
+        recent_beats.reverse()
+        return {
+            "days_since_last_state": days_since_last_state,
+            "open_goal_count": len(selected_identity.goal_summaries),
+            "open_plan_count": len(selected_identity.active_plan_refs),
+            "recent_observable_beats": recent_beats,
+            "has_unfinished_thread": bool(
+                selected_identity.goal_summaries
+                or selected_identity.active_plan_refs
+                or pending_impulse_summary
+                or len(recent_beats) >= 2
+            ),
+        }
     def _selected_npc_ref_from_projection(
         self,
         *,
@@ -1291,20 +1486,30 @@ class NpcEcology:
         projection: object,
         preferred_npc_ref: str | None = None,
     ) -> str:
-        available = tuple(
+        raw_active = tuple(
             sorted(
                 f"npc:{item.npc_id}"
                 for item in getattr(projection, "npcs", ())
                 if item.status == "active"
             )
         )
-        if not available:
+        if not raw_active:
             raise ValueError("NPC ecology has no active source-closed actor")
         selected_ref = preferred_npc_ref or stimulus.focus_npc_ref
         if selected_ref is not None:
-            if selected_ref not in available:
+            if selected_ref not in raw_active:
                 raise ValueError("NPC ecology focused actor is unavailable")
             return selected_ref
+        closed_available = self._available_actor_refs(projection)
+        available = tuple(sorted(closed_available)) if closed_available else raw_active
+        if closed_available and stimulus.epoch_ref.startswith("stimulus:"):
+            stimulus_candidates = self._stimulus_participant_npc_refs(
+                projection=projection,
+                available_actor_refs=closed_available,
+                expected_epoch=stimulus.epoch_ref,
+            )
+            if stimulus_candidates:
+                available = stimulus_candidates
         offset = int(
             _digest(
                 {
@@ -2180,4 +2385,6 @@ __all__ = [
     "NpcSocialWorldSnapshot",
     "NpcWorldDecision",
     "NpcWorldOutcomeDraft",
+    "extract_observable_npc_drama_hooks",
+    "protagonist_npc_slow_trajectories",
 ]

@@ -5,7 +5,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 import json
 import re
@@ -45,12 +45,41 @@ _GENERIC_CHAT_TRIGRAMS: frozenset[str] = frozenset(
     }
 )
 @dataclass(frozen=True)
+class SubjectKnowledgeAnnotation:
+    subject_ref: str
+    source_ref: str
+    summary: str
+    privacy_label: str
+    known_by_actors: tuple[str, ...]
+    counterpart_aware: bool
+    keep_private_from_counterpart: bool
+    occurred_at: datetime | None = None
+    source_kind: str = "npc_event"
+
+
+@dataclass(frozen=True)
+class UnsharedNpcUpdate:
+    npc_ref: str
+    display_name: str
+    source_ref: str
+    summary: str
+    privacy_label: str
+    known_by_actors: tuple[str, ...]
+    counterpart_aware: bool = False
+    keep_private_from_counterpart: bool = False
+    occurred_at: datetime | None = None
+    arc_status: str = "recent_shift"
+
+
+@dataclass(frozen=True)
 class ChatDisclosureLedger:
     all_companion_texts: tuple[str, ...] = ()
     disclosed_claims_by_ref: Mapping[str, dict[str, str]] = MappingProxyType({})
     recallable_own_messages: tuple[dict[str, object], ...] = ()
     enforce_recall_window: bool = False
     recent_inner_stream: tuple[str, ...] = ()
+    subject_knowledge_annotations: tuple[SubjectKnowledgeAnnotation, ...] = ()
+    unshared_npc_updates: tuple[UnsharedNpcUpdate, ...] = ()
 
     @property
     def disclosed_source_refs(self) -> frozenset[str]:
@@ -309,11 +338,587 @@ def _expand_disclosed_ref_keys(ref: str) -> tuple[str, ...]:
             for extra in (f"event:external-perception:perception:{tail}", f"perception:{tail}"):
                 if extra not in keys:
                     keys.append(extra)
+    if ref_s.startswith("event:life-aftermath:settlement:occurrence:"):
+        occ = "occurrence:" + ref_s.removeprefix("event:life-aftermath:settlement:occurrence:")
+        if occ not in keys:
+            keys.append(occ)
+    elif ref_s.startswith("occurrence:"):
+        settle = "event:life-aftermath:settlement:" + ref_s
+        if settle not in keys:
+            keys.append(settle)
     return tuple(keys)
-def compile_chat_disclosure_ledger(projection: object) -> ChatDisclosureLedger:
+
+
+_ASYMMETRY_PRIVACY_RANK: dict[str, int] = {
+    "public": 0,
+    "shareable": 1,
+    "personal": 2,
+    "private": 3,
+    "withhold": 4,
+}
+_ASYMMETRY_SHAREABLE_PRIVACY: frozenset[str] = frozenset({"public", "shareable", "personal"})
+
+
+def _asymmetry_to_utc(value: datetime) -> datetime:
+    if value.tzinfo is None or value.utcoffset() is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+def _asymmetry_max_privacy(first: str | None, second: str | None) -> str:
+    f = first if first in _ASYMMETRY_PRIVACY_RANK else "personal"
+    s = second if second in _ASYMMETRY_PRIVACY_RANK else f
+    return f if _ASYMMETRY_PRIVACY_RANK[f] >= _ASYMMETRY_PRIVACY_RANK[s] else s
+
+
+def _is_counterpart_actor_ref(actor_ref: str, counterpart_actor_ref: str | None) -> bool:
+    ref_s = actor_ref.strip()
+    if not ref_s:
+        return False
+    if counterpart_actor_ref and ref_s == counterpart_actor_ref:
+        return True
+    return ref_s.startswith("user:")
+
+
+def _is_ref_disclosed(
+    refs: Sequence[object],
+    disclosed_by_ref: Mapping[str, Mapping[str, str]],
+) -> bool:
+    if not disclosed_by_ref:
+        return False
+    for raw_ref in refs:
+        if not isinstance(raw_ref, str) or not raw_ref.strip():
+            continue
+        for key in _expand_disclosed_ref_keys(raw_ref):
+            if key in disclosed_by_ref:
+                return True
+    return False
+
+
+def _clean_asymmetry_text(raw: str, *, max_chars: int = 110) -> str:
+    normalized = raw.replace("「", "“").replace("」", "”")
+    return _clip_narrative_clause(normalized, max_chars=max_chars)
+
+
+def compile_subject_knowledge_asymmetry(
+    projection: object,
+    *,
+    companion_texts: Sequence[str] = (),
+    disclosed_by_ref: Mapping[str, Mapping[str, str]] = MappingProxyType({}),
+    content_store: object | None = None,
+    protagonist_actor_ref: str = "agent:companion",
+    counterpart_actor_ref: str | None = None,
+    window_days: int = 14,
+) -> tuple[tuple[SubjectKnowledgeAnnotation, ...], tuple[UnsharedNpcUpdate, ...]]:
+    """Compile lightweight, source-bound multi-agent information asymmetry annotations (N09).
+
+    Hard invariants:
+    - Withheld records (`privacy_class == "withhold"`) are completely excluded (zero leakage).
+    - Off-screen NPC events that the protagonist did not participate in or perceive are excluded.
+    - Private records (`privacy_class == "private"` not involving/asserted by counterpart) carry
+      `keep_private_from_counterpart=True` and NEVER leak into `unshared_npc_updates`.
+    - Zero false positives: empty dialogue never marks an event `counterpart_aware=True`, and
+      generic location-only fallbacks never trigger text-substring false positives.
+    """
+    from ...npc_relationship_view import (
+        _extract_stored_outcome_prose,
+        _read_content_text,
+        npc_display_name,
+    )
+
+    proj_now = getattr(projection, "logical_time", None)
+    now_utc = _asymmetry_to_utc(proj_now) if isinstance(proj_now, datetime) else None
+    window_delta = timedelta(days=max(1, int(window_days)))
+
+    npcs = tuple(getattr(projection, "npcs", ()) or ())
+    npc_by_ref: dict[str, object] = {}
+    alias_to_npc_ref: dict[str, str] = {}
+    npc_display_by_ref: dict[str, str] = {}
+    npc_floor_by_ref: dict[str, str] = {}
+    for npc in npcs:
+        npc_id = getattr(npc, "npc_id", None)
+        if not isinstance(npc_id, str) or not npc_id:
+            continue
+        npc_ref = f"npc:{npc_id}"
+        npc_priv = str(getattr(npc, "privacy_class", "personal") or "personal")
+        if npc_priv == "withhold":
+            continue
+        npc_by_ref[npc_ref] = npc
+        alias_to_npc_ref[npc_ref] = npc_ref
+        edge = getattr(npc, "promotion_edge", None)
+        provisional = getattr(edge, "provisional_entity_ref", None)
+        if isinstance(provisional, str) and provisional:
+            alias_to_npc_ref[provisional] = npc_ref
+        npc_display_by_ref[npc_ref] = npc_display_name(npc, content_store=content_store)
+        npc_floor_by_ref[npc_ref] = npc_priv
+
+    annotations: list[SubjectKnowledgeAnnotation] = []
+    seen_annotation_keys: set[tuple[str, str]] = set()
+    unshared_candidates_by_npc: dict[str, list[UnsharedNpcUpdate]] = {}
+
+    # 1. Protagonist-observed settled WorldOccurrences involving registered NPCs
+    npc_beat_counts: dict[str, int] = {}
+    for occ in getattr(projection, "world_occurrences", ()) or ():
+        if getattr(occ, "status", None) != "settled":
+            continue
+        parts = tuple(getattr(occ, "participant_refs", ()) or ())
+        if protagonist_actor_ref not in parts:
+            continue
+        involved_npcs = sorted({alias_to_npc_ref[p] for p in parts if p in alias_to_npc_ref})
+        if not involved_npcs:
+            continue
+        occ_vis = str(getattr(occ, "visibility", "personal") or "personal")
+        if occ_vis == "withhold":
+            continue
+        result_id = getattr(occ, "result_id", None)
+        selected_out = next(
+            (
+                co
+                for co in (getattr(occ, "candidate_outcomes", ()) or ())
+                if getattr(co, "result_id", None) == result_id
+            ),
+            None,
+        )
+        out_priv = (
+            str(getattr(selected_out, "privacy_class", occ_vis) or occ_vis)
+            if selected_out is not None
+            else occ_vis
+        )
+        if out_priv == "withhold":
+            continue
+        source_ref = getattr(occ, "settlement_event_ref", None) or getattr(occ, "occurrence_id", None)
+        if not isinstance(source_ref, str) or not source_ref:
+            continue
+        settled_at = _instant(getattr(occ, "settled_at", None))
+        known_by = tuple(sorted({p for p in parts if isinstance(p, str) and p}))
+
+        prose = ""
+        has_substantive_prose = False
+        if selected_out is not None:
+            raw_txt = _read_content_text(
+                content_store,
+                getattr(selected_out, "content_ref", None)
+                or getattr(selected_out, "result_payload_ref", None),
+            )
+            if raw_txt:
+                prose = _extract_stored_outcome_prose(raw_txt)
+                has_substantive_prose = bool(prose)
+        if not prose:
+            inline_summary = (
+                getattr(occ, "summary", None)
+                or getattr(occ, "premise", None)
+                or getattr(selected_out, "text", None)
+                if selected_out is not None
+                else getattr(occ, "summary", None) or getattr(occ, "premise", None)
+            )
+            if isinstance(inline_summary, str) and inline_summary.strip():
+                prose = _clean_asymmetry_text(inline_summary, max_chars=110)
+                has_substantive_prose = bool(prose)
+
+        in_window = (
+            now_utc is None
+            or settled_at is None
+            or (_asymmetry_to_utc(now_utc) - _asymmetry_to_utc(settled_at)) <= window_delta
+        )
+        counterpart_in_scene = any(
+            _is_counterpart_actor_ref(actor, counterpart_actor_ref) for actor in known_by
+        )
+        disclosed_by_ref_hit = _is_ref_disclosed(
+            (source_ref, getattr(occ, "occurrence_id", None)),
+            disclosed_by_ref,
+        )
+
+        for npc_ref in involved_npcs:
+            eff_priv = _asymmetry_max_privacy(
+                npc_floor_by_ref.get(npc_ref, "personal"),
+                _asymmetry_max_privacy(occ_vis, out_priv),
+            )
+            if eff_priv == "withhold":
+                continue
+            disp = npc_display_by_ref.get(npc_ref, npc_ref)
+            summary = prose
+            if not summary:
+                loc = str(getattr(occ, "location_ref", "") or "").rsplit(":", 1)[-1]
+                summary = f"和{disp}在{loc}碰过面" if loc else f"和{disp}有过一次照面"
+            mentioned_in_chat = (
+                has_substantive_prose
+                and bool(companion_texts)
+                and not _is_unshared_in_companion_dialogue(summary, companion_texts)
+            )
+            counterpart_aware = counterpart_in_scene or disclosed_by_ref_hit or mentioned_in_chat
+            keep_private = eff_priv == "private" and not counterpart_aware
+
+            ann_key = (npc_ref, source_ref)
+            if ann_key not in seen_annotation_keys:
+                seen_annotation_keys.add(ann_key)
+                annotations.append(
+                    SubjectKnowledgeAnnotation(
+                        subject_ref=npc_ref,
+                        source_ref=source_ref,
+                        summary=summary,
+                        privacy_label=eff_priv,
+                        known_by_actors=known_by,
+                        counterpart_aware=counterpart_aware,
+                        keep_private_from_counterpart=keep_private,
+                        occurred_at=settled_at,
+                        source_kind="npc_event",
+                    )
+                )
+            if in_window:
+                npc_beat_counts[npc_ref] = npc_beat_counts.get(npc_ref, 0) + 1
+            if (
+                in_window
+                and not counterpart_aware
+                and not keep_private
+                and eff_priv in _ASYMMETRY_SHAREABLE_PRIVACY
+            ):
+                unshared_candidates_by_npc.setdefault(npc_ref, []).append(
+                    UnsharedNpcUpdate(
+                        npc_ref=npc_ref,
+                        display_name=disp,
+                        source_ref=source_ref,
+                        summary=summary,
+                        privacy_label=eff_priv,
+                        known_by_actors=known_by,
+                        counterpart_aware=False,
+                        keep_private_from_counterpart=False,
+                        occurred_at=settled_at,
+                        arc_status="recent_shift",
+                    )
+                )
+
+    # 2. Active / planned shared NPC plans involving protagonist
+    for plan in getattr(projection, "plans", ()) or ():
+        if getattr(plan, "status", None) not in {"planned", "active"}:
+            continue
+        plan_priv = str(getattr(plan, "privacy_class", "personal") or "personal")
+        if plan_priv == "withhold":
+            continue
+        parts = tuple(getattr(plan, "participant_refs", ()) or ())
+        if protagonist_actor_ref not in parts:
+            continue
+        owner = getattr(plan, "owner_actor_ref", None)
+        involved_npcs = sorted(
+            {
+                alias_to_npc_ref[p]
+                for p in (*parts, *([owner] if isinstance(owner, str) else ()))
+                if p in alias_to_npc_ref
+            }
+        )
+        if not involved_npcs:
+            continue
+        origin = getattr(plan, "authority_origin", None)
+        source_ref = getattr(origin, "accepted_event_ref", None) or getattr(plan, "plan_id", None)
+        if not isinstance(source_ref, str) or not source_ref:
+            continue
+        plan_at = _instant(
+            getattr(plan, "last_transitioned_at", None)
+            or (
+                getattr(plan.scheduled_window, "opens_at", None)
+                if getattr(plan, "scheduled_window", None) is not None
+                else None
+            )
+        )
+        known_by = tuple(
+            sorted({p for p in (*parts, *([owner] if isinstance(owner, str) else ())) if isinstance(p, str) and p})
+        )
+        act_kind = _clean_asymmetry_text(
+            str(getattr(plan, "activity_kind", None) or "共同安排"),
+            max_chars=56,
+        )
+        counterpart_in_plan = any(
+            _is_counterpart_actor_ref(actor, counterpart_actor_ref) for actor in known_by
+        )
+        disclosed_hit = _is_ref_disclosed((source_ref, getattr(plan, "plan_id", None)), disclosed_by_ref)
+        for npc_ref in involved_npcs:
+            eff_priv = _asymmetry_max_privacy(npc_floor_by_ref.get(npc_ref, "personal"), plan_priv)
+            if eff_priv == "withhold":
+                continue
+            disp = npc_display_by_ref.get(npc_ref, npc_ref)
+            summary = f"和{disp}约了后续安排：{act_kind}"
+            mentioned_in_chat = (
+                bool(companion_texts)
+                and len(act_kind) >= 4
+                and not _is_unshared_in_companion_dialogue(summary, companion_texts)
+            )
+            counterpart_aware = counterpart_in_plan or disclosed_hit or mentioned_in_chat
+            keep_private = eff_priv == "private" and not counterpart_aware
+            ann_key = (npc_ref, source_ref)
+            if ann_key not in seen_annotation_keys:
+                seen_annotation_keys.add(ann_key)
+                annotations.append(
+                    SubjectKnowledgeAnnotation(
+                        subject_ref=npc_ref,
+                        source_ref=source_ref,
+                        summary=summary,
+                        privacy_label=eff_priv,
+                        known_by_actors=known_by,
+                        counterpart_aware=counterpart_aware,
+                        keep_private_from_counterpart=keep_private,
+                        occurred_at=plan_at,
+                        source_kind="npc_plan",
+                    )
+                )
+            if (
+                not counterpart_aware
+                and not keep_private
+                and eff_priv in _ASYMMETRY_SHAREABLE_PRIVACY
+            ):
+                unshared_candidates_by_npc.setdefault(npc_ref, []).append(
+                    UnsharedNpcUpdate(
+                        npc_ref=npc_ref,
+                        display_name=disp,
+                        source_ref=source_ref,
+                        summary=summary,
+                        privacy_label=eff_priv,
+                        known_by_actors=known_by,
+                        counterpart_aware=False,
+                        keep_private_from_counterpart=False,
+                        occurred_at=plan_at,
+                        arc_status="active_shared_plan",
+                    )
+                )
+
+    # 3. Accepted ExternalPerceptionRecorded referencing registered NPCs
+    for perc in getattr(projection, "external_perceptions", ()) or ():
+        if getattr(perc, "actor_ref", None) != protagonist_actor_ref:
+            continue
+        perc_priv = str(getattr(perc, "privacy_class", "shareable") or "shareable")
+        if perc_priv == "withhold":
+            continue
+        attended = tuple(getattr(perc, "attended_context_refs", ()) or ())
+        involved_npcs = sorted({alias_to_npc_ref[p] for p in attended if p in alias_to_npc_ref})
+        if not involved_npcs:
+            continue
+        source_ref = getattr(perc, "accepted_event_ref", None)
+        if not isinstance(source_ref, str) or not source_ref:
+            continue
+        perc_at = _instant(
+            getattr(perc, "encountered_world_time", None)
+            or getattr(perc, "observed_wall_time", None)
+            or getattr(perc, "perceived_at", None)
+            or getattr(perc, "observed_at", None)
+        )
+        in_window = (
+            now_utc is None
+            or perc_at is None
+            or (_asymmetry_to_utc(now_utc) - _asymmetry_to_utc(perc_at)) <= window_delta
+        )
+        perc_txt = _clean_asymmetry_text(
+            str(getattr(perc, "subjective_summary", None) or getattr(perc, "headline", None) or ""),
+            max_chars=100,
+        )
+        if not perc_txt:
+            continue
+        disclosed_hit = _is_ref_disclosed((source_ref, getattr(perc, "perception_id", None)), disclosed_by_ref)
+        mentioned = bool(companion_texts) and not _is_unshared_in_companion_dialogue(perc_txt, companion_texts)
+        for npc_ref in involved_npcs:
+            eff_priv = _asymmetry_max_privacy(npc_floor_by_ref.get(npc_ref, "personal"), perc_priv)
+            if eff_priv == "withhold":
+                continue
+            disp = npc_display_by_ref.get(npc_ref, npc_ref)
+            counterpart_aware = disclosed_hit or mentioned
+            keep_private = eff_priv == "private" and not counterpart_aware
+            ann_key = (npc_ref, source_ref)
+            if ann_key not in seen_annotation_keys:
+                seen_annotation_keys.add(ann_key)
+                annotations.append(
+                    SubjectKnowledgeAnnotation(
+                        subject_ref=npc_ref,
+                        source_ref=source_ref,
+                        summary=perc_txt,
+                        privacy_label=eff_priv,
+                        known_by_actors=(protagonist_actor_ref,),
+                        counterpart_aware=counterpart_aware,
+                        keep_private_from_counterpart=keep_private,
+                        occurred_at=perc_at,
+                        source_kind="external_perception",
+                    )
+                )
+            if (
+                in_window
+                and not counterpart_aware
+                and not keep_private
+                and eff_priv in _ASYMMETRY_SHAREABLE_PRIVACY
+            ):
+                unshared_candidates_by_npc.setdefault(npc_ref, []).append(
+                    UnsharedNpcUpdate(
+                        npc_ref=npc_ref,
+                        display_name=disp,
+                        source_ref=source_ref,
+                        summary=perc_txt,
+                        privacy_label=eff_priv,
+                        known_by_actors=(protagonist_actor_ref,),
+                        counterpart_aware=False,
+                        keep_private_from_counterpart=False,
+                        occurred_at=perc_at,
+                        arc_status="recent_shift",
+                    )
+                )
+
+    # 4. Protagonist->NPC private slow relationship adjustments (always private; never unshared gossip)
+    for adj in getattr(projection, "relationship_adjustments", ()) or ():
+        subj = getattr(adj, "subject_ref", None)
+        if not isinstance(subj, str) or subj not in npc_by_ref:
+            continue
+        if getattr(adj, "compensates_adjustment_id", None) is not None:
+            continue
+        source_ref = getattr(adj, "adjustment_id", None)
+        if not isinstance(source_ref, str) or not source_ref:
+            continue
+        adj_at = _instant(getattr(adj, "adjusted_at", None))
+        rationale = _clean_asymmetry_text(str(getattr(adj, "rationale_code", "") or ""), max_chars=96)
+        if not rationale:
+            continue
+        counterpart_aware = _is_ref_disclosed((source_ref,), disclosed_by_ref) or (
+            bool(companion_texts) and not _is_unshared_in_companion_dialogue(rationale, companion_texts)
+        )
+        ann_key = (subj, source_ref)
+        if ann_key not in seen_annotation_keys:
+            seen_annotation_keys.add(ann_key)
+            annotations.append(
+                SubjectKnowledgeAnnotation(
+                    subject_ref=subj,
+                    source_ref=source_ref,
+                    summary=rationale,
+                    privacy_label="private",
+                    known_by_actors=(protagonist_actor_ref,),
+                    counterpart_aware=counterpart_aware,
+                    keep_private_from_counterpart=not counterpart_aware,
+                    occurred_at=adj_at,
+                    source_kind="npc_relationship",
+                )
+            )
+
+    # 5. Active committed Facts (per-subject epistemic ownership & secrecy markers)
+    for fact in getattr(projection, "facts", ()) or ():
+        vals = getattr(fact, "values", None)
+        if vals is None:
+            continue
+        if getattr(vals, "status", "active") != "active":
+            continue
+        fact_priv = str(getattr(vals, "privacy_class", "personal") or "personal")
+        if fact_priv == "withhold":
+            continue
+        subject_ref = str(getattr(vals, "subject_ref", "") or "").strip()
+        fact_id = str(getattr(fact, "fact_id", "") or "").strip()
+        if not subject_ref or not fact_id:
+            continue
+        origin = getattr(fact, "origin", None)
+        accepted_ref = getattr(origin, "accepted_event_ref", None)
+        source_ref = accepted_ref if isinstance(accepted_ref, str) and accepted_ref else fact_id
+        binding = getattr(vals, "assertion_binding", None)
+        source_kind_val = getattr(binding, "source_kind", None) if binding is not None else None
+        asserted_by = getattr(binding, "actor_ref", None) if binding is not None else None
+
+        known_set: set[str] = {protagonist_actor_ref}
+        if isinstance(asserted_by, str) and asserted_by.strip():
+            known_set.add(asserted_by.strip())
+        if source_kind_val == "observed_message" and _is_counterpart_actor_ref(subject_ref, counterpart_actor_ref):
+            known_set.add(subject_ref)
+        known_by = tuple(sorted(known_set))
+
+        raw_fact_txt = _read_content_text(content_store, getattr(vals, "value_ref", None))
+        has_substantive_fact = bool(isinstance(raw_fact_txt, str) and raw_fact_txt.strip())
+        summary = (
+            _clean_asymmetry_text(raw_fact_txt, max_chars=100)
+            if has_substantive_fact and isinstance(raw_fact_txt, str)
+            else str(getattr(vals, "predicate_code", None) or fact_id)
+        )
+        counterpart_asserted = any(
+            _is_counterpart_actor_ref(actor, counterpart_actor_ref) for actor in known_by
+        )
+        disclosed_hit = _is_ref_disclosed((fact_id, source_ref), disclosed_by_ref)
+        mentioned = (
+            has_substantive_fact
+            and bool(companion_texts)
+            and not _is_unshared_in_companion_dialogue(summary, companion_texts)
+        )
+        counterpart_aware = counterpart_asserted or disclosed_hit or mentioned
+        keep_private = fact_priv == "private" and not counterpart_aware
+        fact_at = _instant(getattr(fact, "updated_at", None) or getattr(fact, "committed_at", None))
+        ann_key = (subject_ref, source_ref)
+        if ann_key not in seen_annotation_keys:
+            seen_annotation_keys.add(ann_key)
+            annotations.append(
+                SubjectKnowledgeAnnotation(
+                    subject_ref=subject_ref,
+                    source_ref=source_ref,
+                    summary=summary,
+                    privacy_label=fact_priv,
+                    known_by_actors=known_by,
+                    counterpart_aware=counterpart_aware,
+                    keep_private_from_counterpart=keep_private,
+                    occurred_at=fact_at,
+                    source_kind="fact",
+                )
+            )
+
+    # Pick freshest unshared shareable/personal update per NPC, enriched with multi-beat status
+    unshared_updates: list[UnsharedNpcUpdate] = []
+    for npc_ref, candidates in unshared_candidates_by_npc.items():
+        candidates.sort(
+            key=lambda item: (
+                _asymmetry_to_utc(item.occurred_at)
+                if isinstance(item.occurred_at, datetime)
+                else datetime.min.replace(tzinfo=UTC),
+                item.source_ref,
+            ),
+            reverse=True,
+        )
+        top = candidates[0]
+        arc_status = (
+            "active_shared_plan"
+            if top.arc_status == "active_shared_plan"
+            else ("ongoing_unresolved" if npc_beat_counts.get(npc_ref, 0) >= 2 else top.arc_status)
+        )
+        unshared_updates.append(
+            UnsharedNpcUpdate(
+                npc_ref=top.npc_ref,
+                display_name=top.display_name,
+                source_ref=top.source_ref,
+                summary=top.summary,
+                privacy_label=top.privacy_label,
+                known_by_actors=top.known_by_actors,
+                counterpart_aware=False,
+                keep_private_from_counterpart=False,
+                occurred_at=top.occurred_at,
+                arc_status=arc_status,
+            )
+        )
+    unshared_updates.sort(
+        key=lambda item: (
+            0 if item.arc_status == "ongoing_unresolved" else (1 if item.arc_status == "active_shared_plan" else 2),
+            -(_asymmetry_to_utc(item.occurred_at).timestamp()) if isinstance(item.occurred_at, datetime) else 0.0,
+            item.npc_ref,
+        )
+    )
+    annotations.sort(
+        key=lambda item: (
+            -(_asymmetry_to_utc(item.occurred_at).timestamp()) if isinstance(item.occurred_at, datetime) else 0.0,
+            item.subject_ref,
+            item.source_ref,
+        )
+    )
+    return tuple(annotations[:64]), tuple(unshared_updates[:6])
+
+
+def compile_chat_disclosure_ledger(
+    projection: object,
+    *,
+    content_store: object | None = None,
+    protagonist_actor_ref: str = "agent:companion",
+    counterpart_actor_ref: str | None = None,
+) -> ChatDisclosureLedger:
     raw_receipts = getattr(projection, "execution_receipts", None)
     raw_proposal_audits = getattr(projection, "proposal_audits", ()) or ()
-    if raw_receipts is None and not raw_proposal_audits:
+    has_asymmetry_sources = bool(
+        getattr(projection, "npcs", ())
+        or getattr(projection, "facts", ())
+        or getattr(projection, "world_occurrences", ())
+        or getattr(projection, "relationship_adjustments", ())
+    )
+    if raw_receipts is None and not raw_proposal_audits and not has_asymmetry_sources:
         return ChatDisclosureLedger()
     receipts = raw_receipts or ()
     delivered_actions = {
@@ -576,12 +1181,22 @@ def compile_chat_disclosure_ledger(projection: object) -> ChatDisclosureLedger:
         if len(inner_stream_rev) >= 4:
             break
     inner_stream_rev.reverse()
+    subject_annotations, unshared_npc_updates = compile_subject_knowledge_asymmetry(
+        projection,
+        companion_texts=texts,
+        disclosed_by_ref=disclosed_by_ref,
+        content_store=content_store,
+        protagonist_actor_ref=protagonist_actor_ref,
+        counterpart_actor_ref=counterpart_actor_ref,
+    )
     return ChatDisclosureLedger(
         all_companion_texts=tuple(texts),
         disclosed_claims_by_ref=MappingProxyType(disclosed_by_ref),
         recallable_own_messages=tuple(recallable_tuples),
         enforce_recall_window=isinstance(proj_now, datetime),
         recent_inner_stream=tuple(inner_stream_rev),
+        subject_knowledge_annotations=subject_annotations,
+        unshared_npc_updates=unshared_npc_updates,
     )
 def register_chat_disclosure_ledger(
     projection: object,
@@ -883,3 +1498,119 @@ def _recent_novelty_ratio(text: str, recent_texts: Sequence[str]) -> float:
         return 1.0
     novel = sum(1 for bg in bigrams if bg not in corpus)
     return novel / len(bigrams)
+
+
+def _extract_unshared_npc_updates(
+    materials: Mapping[str, object] | None = None,
+    *,
+    limit: int = 4,
+) -> tuple[UnsharedNpcUpdate, ...]:
+    if limit <= 0:
+        return ()
+    active = _ACTIVE_CHAT_DISCLOSURE_LEDGER.get()
+    if active is not None and active.unshared_npc_updates:
+        return tuple(
+            item
+            for item in active.unshared_npc_updates
+            if not item.counterpart_aware
+            and not item.keep_private_from_counterpart
+            and item.privacy_label in _ASYMMETRY_SHAREABLE_PRIVACY
+        )[:limit]
+    if isinstance(materials, Mapping):
+        inline_ledger = materials.get("chat_disclosure_ledger")
+        if isinstance(inline_ledger, ChatDisclosureLedger) and inline_ledger.unshared_npc_updates:
+            return tuple(
+                item
+                for item in inline_ledger.unshared_npc_updates
+                if not item.counterpart_aware
+                and not item.keep_private_from_counterpart
+                and item.privacy_label in _ASYMMETRY_SHAREABLE_PRIVACY
+            )[:limit]
+    return ()
+
+
+def _extract_subject_knowledge_annotations(
+    materials: Mapping[str, object] | None = None,
+    *,
+    subject_ref: str | None = None,
+) -> tuple[SubjectKnowledgeAnnotation, ...]:
+    source: tuple[SubjectKnowledgeAnnotation, ...] = ()
+    active = _ACTIVE_CHAT_DISCLOSURE_LEDGER.get()
+    if active is not None and active.subject_knowledge_annotations:
+        source = active.subject_knowledge_annotations
+    elif isinstance(materials, Mapping):
+        inline_ledger = materials.get("chat_disclosure_ledger")
+        if isinstance(inline_ledger, ChatDisclosureLedger) and inline_ledger.subject_knowledge_annotations:
+            source = inline_ledger.subject_knowledge_annotations
+    if subject_ref is not None:
+        return tuple(item for item in source if item.subject_ref == subject_ref)
+    return source
+
+
+def build_npc_asymmetry_context_view(
+    ledger_or_projection: object,
+    *,
+    content_store: object | None = None,
+    protagonist_actor_ref: str = "agent:companion",
+    counterpart_actor_ref: str | None = None,
+    limit: int = 4,
+) -> dict[str, object]:
+    """Return a compact, zero-leakage read-only view of unshared NPC updates & secrecy markers."""
+    ledger = (
+        ledger_or_projection
+        if isinstance(ledger_or_projection, ChatDisclosureLedger)
+        else compile_chat_disclosure_ledger(
+            ledger_or_projection,
+            content_store=content_store,
+            protagonist_actor_ref=protagonist_actor_ref,
+            counterpart_actor_ref=counterpart_actor_ref,
+        )
+    )
+    safe_unshared = [
+        item
+        for item in ledger.unshared_npc_updates
+        if not item.counterpart_aware
+        and not item.keep_private_from_counterpart
+        and item.privacy_label in _ASYMMETRY_SHAREABLE_PRIVACY
+    ][: max(0, int(limit))]
+    npc_updates = [
+        {
+            "npc_ref": item.npc_ref,
+            "display_name": item.display_name,
+            "source_ref": item.source_ref,
+            "summary": item.summary,
+            "privacy_label": item.privacy_label,
+            "known_by_actors": list(item.known_by_actors),
+            "counterpart_aware": False,
+            "keep_private_from_counterpart": False,
+            "occurred_at": item.occurred_at.isoformat() if item.occurred_at else None,
+            "arc_status": item.arc_status,
+        }
+        for item in safe_unshared
+    ]
+    social_drama_hooks = [
+        _clean_asymmetry_text(
+            f"{item.display_name}（未在聊天提过）：{item.summary}",
+            max_chars=120,
+        )
+        for item in safe_unshared
+    ]
+    # Secrecy markers expose metadata ONLY (never dump private prose into a shareable bucket)
+    private_subject_markers = [
+        {
+            "subject_ref": ann.subject_ref,
+            "source_ref": ann.source_ref,
+            "source_kind": ann.source_kind,
+            "privacy_label": ann.privacy_label,
+            "known_by_actors": list(ann.known_by_actors),
+            "counterpart_aware": ann.counterpart_aware,
+            "keep_private_from_counterpart": ann.keep_private_from_counterpart,
+        }
+        for ann in ledger.subject_knowledge_annotations
+        if ann.keep_private_from_counterpart and ann.privacy_label != "withhold"
+    ][:12]
+    return {
+        "npc_updates": npc_updates,
+        "social_drama_hooks": social_drama_hooks,
+        "private_subject_markers": private_subject_markers,
+    }
