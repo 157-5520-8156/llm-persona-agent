@@ -229,6 +229,7 @@ from .batch_invariants import (
     interaction_appraisal_trigger_identity,
     plan_disruption_appraisal_trigger_identity,
     private_impression_trigger_identity,
+    self_expression_aftermath_trigger_identity,
     silence_appraisal_trigger_identity,
 )
 from .fact_trigger import (
@@ -4032,6 +4033,7 @@ _APPRAISAL_SOURCE_PROCESS_KINDS = frozenset(
         "npc_world_appraisal",
         "interaction_appraisal",
         "silence_appraisal",
+        "self_expression_aftermath",
         "plan_disruption_appraisal",
         "perception_result_deliberation",
         "life_reflection",
@@ -4042,6 +4044,7 @@ _APPRAISAL_SOURCE_EVIDENCE_KIND = {
     "npc_world_appraisal": "settled_world_event",
     "interaction_appraisal": "observed_message",
     "silence_appraisal": "committed_world_event",
+    "self_expression_aftermath": "committed_world_event",
     "plan_disruption_appraisal": "committed_world_event",
     "perception_result_deliberation": "committed_world_event",
     "life_reflection": "committed_world_event",
@@ -5179,13 +5182,25 @@ def _validate_compiled_affect_proposal_source(
         active_change_ids = {
             item.origin.change_id for item in state.appraisals if item.status == "active"
         }
+        private_reflection_anchor_ids = (
+            {
+                item.origin.change_id
+                for item in state.appraisals
+                if item.status == "active"
+                and item.origin is not None
+                and item.origin.accepted_event_ref == audit.trigger_ref
+            }
+            if _private_impression_relationship_signal_rebase_is_live(state, audit)
+            else set()
+        )
+        allowed_appraisal_change_ids = appraisal_change_ids | private_reflection_anchor_ids
         if (
             audit.evaluated_world_revision >= proposal.evaluated_world_revision
             or not isinstance(refs, list)
             or not refs
             or len(refs) != len(set(refs))
             or any(not isinstance(ref, str) for ref in refs)
-            or not set(refs).issubset(appraisal_change_ids)
+            or not set(refs).issubset(allowed_appraisal_change_ids)
             or not set(refs).issubset(active_change_ids)
         ):
             raise ValueError("compiled affect proposal source audit revision does not rebase")
@@ -5222,9 +5237,9 @@ def _inbound_relationship_signal_rebase_is_live(
         None,
     )
     return source_event is not None and process is not None
-_WORLD_STIMULUS_RELATIONSHIP_REBASE_PROCESS_KINDS = {
+_WORLD_STIMULUS_RELATIONSHIP_REBASE_PROCESS_KINDS: dict[str, str | tuple[str, ...]] = {
     "WorldOccurrenceSettled": "npc_world_appraisal",
-    "ExecutionReceiptRecorded": "silence_appraisal",
+    "ExecutionReceiptRecorded": ("silence_appraisal", "self_expression_aftermath"),
     "ActivityAbandoned": "plan_disruption_appraisal",
     "PerceptionResultAccepted": "perception_result_deliberation",
     "AppraisalAccepted": "life_reflection",
@@ -5254,10 +5269,12 @@ def _world_stimulus_relationship_signal_rebase_is_live(
     )
     if process_kind is None:
         return False
-    return bool(
+    process_kinds = (process_kind,) if isinstance(process_kind, str) else process_kind
+    return any(
         _find_claimed_trigger_processes(
-            state.trigger_processes, process_kind, trigger_ref
+            state.trigger_processes, kind, trigger_ref
         )
+        for kind in process_kinds
     )
 def _private_impression_relationship_signal_rebase_is_live(
     state: ReducerState, audit: object
@@ -11153,6 +11170,7 @@ def _trigger_process_claimed(state: ReducerState, event: WorldEvent) -> ReducerS
         "npc_world_appraisal",
         "interaction_appraisal",
         "silence_appraisal",
+        "self_expression_aftermath",
         "plan_disruption_appraisal",
         "perception_result_deliberation",
         "interaction_fact",
@@ -11200,6 +11218,7 @@ def _trigger_process_claimed(state: ReducerState, event: WorldEvent) -> ReducerS
         "npc_world_appraisal",
         "interaction_appraisal",
         "silence_appraisal",
+        "self_expression_aftermath",
         "plan_disruption_appraisal",
         "perception_result_deliberation",
         "interaction_fact",
@@ -11363,6 +11382,24 @@ def _trigger_process_opened(state: ReducerState, event: WorldEvent) -> ReducerSt
             valid_trigger_id = suffix.isdigit() and int(suffix) >= 2
         if not valid_trigger_id or process.trigger_ref != f"silence:{process.source_evidence_ref}":
             raise ValueError("silence appraisal trigger identity is not deterministic")
+    if process.process_kind == "self_expression_aftermath":
+        source = _lookup_committed_event(
+            state.committed_world_event_refs, process.source_evidence_ref
+        )
+        if source is None or source.event_type != "ExecutionReceiptRecorded":
+            raise ValueError(
+                "self expression aftermath trigger requires a committed execution receipt"
+            )
+        expected_id = self_expression_aftermath_trigger_identity(
+            event.world_id, process.source_evidence_ref
+        )
+        if (
+            process.trigger_id != expected_id
+            or process.trigger_ref != f"self-expression-aftermath:{process.source_evidence_ref}"
+        ):
+            raise ValueError(
+                "self expression aftermath trigger identity is not deterministic"
+            )
     if process.process_kind == "plan_disruption_appraisal":
         source = _lookup_committed_event(
             state.committed_world_event_refs, process.source_evidence_ref

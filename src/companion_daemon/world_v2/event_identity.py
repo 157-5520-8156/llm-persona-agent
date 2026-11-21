@@ -674,6 +674,7 @@ def _life_identity_components(
             "npc_world_appraisal",
             "interaction_appraisal",
             "silence_appraisal",
+            "self_expression_aftermath",
             "plan_disruption_appraisal",
             "perception_result_deliberation",
             "interaction_fact",

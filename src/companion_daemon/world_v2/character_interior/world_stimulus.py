@@ -128,9 +128,13 @@ PAYLOAD_CONTRACT = "character-interior-world-stimulus-appraisal-result.1"
 def _silence_context_note():
     from ..silence_observation import SILENCE_CONTEXT_NOTE
     return SILENCE_CONTEXT_NOTE
+def _self_expression_aftermath_context_note():
+    from ..self_expression_aftermath import SELF_EXPRESSION_AFTERMATH_CONTEXT_NOTE
+    return SELF_EXPRESSION_AFTERMATH_CONTEXT_NOTE
 _PROCESS_PRIORITY = (
     "perception_result_deliberation",
     "npc_world_appraisal",
+    "self_expression_aftermath",
     "silence_appraisal",
     "plan_disruption_appraisal",
     "life_reflection",
@@ -138,6 +142,7 @@ _PROCESS_PRIORITY = (
 _SOURCE_EVENT_TYPE = {
     "perception_result_deliberation": "PerceptionResultAccepted",
     "npc_world_appraisal": "WorldOccurrenceSettled",
+    "self_expression_aftermath": "ExecutionReceiptRecorded",
     "silence_appraisal": "ExecutionReceiptRecorded",
     "plan_disruption_appraisal": "ActivityAbandoned",
     "life_reflection": "AppraisalAccepted",
@@ -145,6 +150,7 @@ _SOURCE_EVENT_TYPE = {
 _STIMULUS_KIND = {
     "perception_result_deliberation": "attended_perception_result",
     "npc_world_appraisal": "settled_world_occurrence",
+    "self_expression_aftermath": "delivered_self_expression_aftermath",
     "silence_appraisal": "unanswered_visible_expression",
     "plan_disruption_appraisal": "abandoned_activity_plan",
     "life_reflection": "settled_world_occurrence_reflection",
@@ -152,6 +158,7 @@ _STIMULUS_KIND = {
 _EVIDENCE_KIND = {
     "perception_result_deliberation": "committed_world_event",
     "npc_world_appraisal": "settled_world_event",
+    "self_expression_aftermath": "committed_world_event",
     "silence_appraisal": "committed_world_event",
     "plan_disruption_appraisal": "committed_world_event",
     "life_reflection": "committed_world_event",
@@ -648,6 +655,21 @@ class _WorldStimulusInteriorAuthorityHandler:
                 != {k: v for k, v in expected_silence.items() if k != "instruction"}
             ):
                 raise ValueError("silence observation differs from its original World pin")
+        if "self_expression_aftermath_observation" in manifest.payload:
+            from ..self_expression_aftermath import self_expression_aftermath_observation
+            expected_aftermath = self_expression_aftermath_observation(
+                pinned, anchor_event_ref=source_event.event_id, actor_ref=request.actor_ref
+            )
+            recorded_aftermath = manifest.payload["self_expression_aftermath_observation"]
+            if (
+                process_kind != "self_expression_aftermath"
+                or not isinstance(recorded_aftermath, dict)
+                or {k: v for k, v in recorded_aftermath.items() if k != "instruction"}
+                != {k: v for k, v in expected_aftermath.items() if k != "instruction"}
+            ):
+                raise ValueError(
+                    "self expression aftermath observation differs from its original World pin"
+                )
         pinned_affect_bounds = lower_bounds_from_projection(pinned)
         if manifest.payload.get("affect_target_lower_bounds") != pinned_affect_bounds.model_dump(
             mode="json"
@@ -1935,6 +1957,8 @@ class CharacterInteriorWorldStimulusRuntime:
                     capability_manifest=manifest,
                     context_note=(
                         _silence_context_note() if active.process_kind == "silence_appraisal" else
+                        _self_expression_aftermath_context_note()
+                        if active.process_kind == "self_expression_aftermath" else
                         "A committed change is available for the character's own private "
                         "interpretation. It may matter in any way or not change her at all."
                     ),
@@ -2270,6 +2294,49 @@ class CharacterInteriorWorldStimulusRuntime:
     ) -> bool:
         import hashlib
         import os
+        if (
+            processes
+            and projection is not None
+            and all(p.process_kind == "self_expression_aftermath" for p in processes)
+            and source_events
+        ):
+            from ..self_expression_aftermath import DEFAULT_AFTERMATH_MAX_WINDOW_SECONDS
+
+            committed_refs = getattr(projection, "committed_world_event_refs", ()) or ()
+            latest_obs_list = getattr(projection, "message_observations", ()) or ()
+            if latest_obs_list:
+                latest_obs_rev = getattr(latest_obs_list[-1], "world_revision", None)
+                rev_by_id = {
+                    getattr(e, "event_id", None): getattr(e, "world_revision", None)
+                    for e in committed_refs
+                }
+                if isinstance(latest_obs_rev, int) and any(
+                    isinstance(rev_by_id.get(event.event_id), int)
+                    and latest_obs_rev > rev_by_id[event.event_id]
+                    for event in source_events
+                ):
+                    return True
+                latest_obs_time = next(
+                    (
+                        getattr(e, "logical_time", None)
+                        for e in reversed(committed_refs)
+                        if getattr(e, "event_type", None) == "ObservationRecorded"
+                        and getattr(e, "world_revision", None) == latest_obs_rev
+                    ),
+                    None,
+                )
+                if isinstance(latest_obs_time, datetime) and any(
+                    event.logical_time is not None and latest_obs_time > event.logical_time
+                    for event in source_events
+                ):
+                    return True
+            if any(
+                event.logical_time is not None
+                and (at - event.logical_time).total_seconds()
+                > DEFAULT_AFTERMATH_MAX_WINDOW_SECONDS
+                for event in source_events
+            ):
+                return True
         if os.environ.get("WORLD_V2_PRIVATE_IMPRESSION_MIN_INTERVAL_SECONDS", "").strip():
             if source_events and all(
                 event.event_type in {"TriggerSettlementRecorded", "ExecutionReceiptRecorded"}
@@ -2778,6 +2845,11 @@ class CharacterInteriorWorldStimulusRuntime:
                 epoch = process.trigger_id
         elif (
             len(canonical_refs) == 1
+            and process.process_kind == "self_expression_aftermath"
+        ):
+            epoch = process.trigger_id
+        elif (
+            len(canonical_refs) == 1
             and process.process_kind == "life_reflection"
             and process.trigger_id != f"reflection:{canonical_refs[0]}"
         ):
@@ -3176,6 +3248,8 @@ class CharacterInteriorWorldStimulusRuntime:
             expected_trigger_ref = process.trigger_id
         elif process.process_kind == "silence_appraisal":
             expected_trigger_ref = f"silence:{source_ref}"
+        elif process.process_kind == "self_expression_aftermath":
+            expected_trigger_ref = f"self-expression-aftermath:{source_ref}"
         elif process.process_kind == "plan_disruption_appraisal":
             expected_trigger_ref = f"plan-disruption:{source_ref}"
         elif process.process_kind == "life_reflection":
@@ -3356,6 +3430,15 @@ class CharacterInteriorWorldStimulusRuntime:
                 projection,
                 anchor_event_ref=source_event.event_id,
                 actor_ref=self._companion_actor_ref,
+            )
+        if process.process_kind == "self_expression_aftermath":
+            from ..self_expression_aftermath import self_expression_aftermath_observation
+            payload["self_expression_aftermath_observation"] = (
+                self_expression_aftermath_observation(
+                    projection,
+                    anchor_event_ref=source_event.event_id,
+                    actor_ref=self._companion_actor_ref,
+                )
             )
         if process.process_kind == "perception_result_deliberation":
             payload["perception_result"] = await self._read_perception_result(source_event)

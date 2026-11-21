@@ -329,22 +329,30 @@ class AppraisalProposalCompiler:
                 (
                     item
                     for item in projection.trigger_processes
-                    if item.process_kind == "silence_appraisal"
+                    if item.process_kind in {"silence_appraisal", "self_expression_aftermath"}
                     and item.source_evidence_ref == source_event.event_id
                     and item.state == "claimed"
                 ),
                 None,
             )
-            if (
-                trigger is None
-                or trigger.state != "claimed"
-                or trigger.trigger_ref != f"silence:{source_event.event_id}"
-            ):
+            if trigger is None or trigger.state != "claimed":
                 raise AppraisalProposalCompilerError("source_trigger_not_claimed")
+            if trigger.process_kind == "silence_appraisal":
+                if trigger.trigger_ref != f"silence:{source_event.event_id}":
+                    raise AppraisalProposalCompilerError("source_trigger_not_claimed")
+                source_cluster_ref = "silence:" + _digest({"event": source_event.event_id})
+            else:
+                if (
+                    trigger.trigger_ref
+                    != f"self-expression-aftermath:{source_event.event_id}"
+                ):
+                    raise AppraisalProposalCompilerError("source_trigger_not_claimed")
+                source_cluster_ref = "self-expression-aftermath:" + _digest(
+                    {"event": source_event.event_id}
+                )
             source_evidence_ref = source_event.event_id
             source_evidence_type = "committed_world_event"
             subject_ref = self._companion_subject(projection)
-            source_cluster_ref = "silence:" + _digest({"event": source_event.event_id})
         elif source_event.event_type == "ActivityAbandoned":
             trigger = next(
                 (

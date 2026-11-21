@@ -3607,6 +3607,25 @@ def silence_appraisal_trigger_identity(
     if ordinal == 1:
         return base
     return f"{base}:{ordinal}"
+def self_expression_aftermath_trigger_identity(
+    world_id: str, source_evidence_ref: str
+) -> str:
+    """Deterministic once-per-expression trigger identity for post-delivery self aftermath.
+
+    The anchor is the committed ``ExecutionReceiptRecorded`` event of the
+    companion's delivered visible expression; deriving the identity from it
+    makes per-expression aftermath strictly once-only and replay-idempotent.
+    """
+    if not world_id or not source_evidence_ref:
+        raise ValueError(
+            "self expression aftermath identity requires world and receipt event"
+        )
+    encoded = json.dumps(
+        [world_id, source_evidence_ref, "self_expression_aftermath"],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return f"trigger:self-expression-aftermath:{hashlib.sha256(encoded).hexdigest()}"
 def private_impression_trigger_identity(world_id: str, source_evidence_ref: str) -> str:
     """One deterministic trigger per accepted appraisal considered for an impression.
     The anchor is the committed ``AppraisalAccepted`` event; deriving the
