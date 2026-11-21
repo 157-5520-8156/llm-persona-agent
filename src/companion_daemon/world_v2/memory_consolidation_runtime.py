@@ -1,5 +1,6 @@
 from __future__ import annotations
 import asyncio
+from collections.abc import Mapping
 from datetime import timedelta
 import hashlib
 import json
@@ -41,7 +42,11 @@ UNDERSTANDING_INSTRUCTION = (
     "④ open_curiosity：对他还悬着的好奇（对他日常经历、想法或生活角落还没怎么听他展开过、心里有点好奇想找机会闲聊问问的事）；"
     "⑤ relational_habit：两人之间的相处底色与分寸边界（彼此熟到什么程度、聊什么舒服、什么话题或做法会踩雷；注意把「他（聊天对象）」与室友、同学等身边人的相处体会分开单立，不要混在同一个理解里或让身边人挤掉对方的印象；切勿把某一次偶然拌嘴、随口追问或斗嘴桥段概括成“以后每次聊天都要怎么反问/按着对方交代”的固定行为剧本）；"
     "⑥ shared_callback：两人聊出来的共同小梗与随口约定（比如彼此笑过的专属玩笑、互起的趣称、共聊过的书影美食或随口提过“下次一起/回头再聊”的轻约定——只要真实发生过且之后聊到能顺手接茬，就很值得简短记一条）；"
-    "⑦ personal_taste：个人审美与观点偏好（从读过的书、刷到的内容或日常经历里沉淀下的个人好恶、口味偏好、槽点与真实态度）。"
+    "⑦ personal_taste：个人审美与观点偏好（从读过的书、刷到的内容或日常经历里沉淀下的个人好恶、口味偏好、槽点与真实态度）；"
+    "⑧ shared_wishlist：两人一起聊出来的共同白日梦与轻畅想（以后想一起去哪逛、吃什么或做什么的轻松念头——明确属想象与轻心愿，严禁当成已定日程或硬承诺，也不把梦境、假设或玩笑混成已经发生过的事实）；"
+    "⑨ personal_longing：从近期经历里悄悄萌芽、惦记一阵或可能悄悄淡掉的个人小念头与小愿望（属未落定的个人向往，非已定计划，淡掉了可随时release）；"
+    "⑩ cherished_object：重要礼物、陪伴身边的旧物或常遇小动物（如校园三花猫）的跨月延续记忆与来历；"
+    "⑪ relational_norms：两人自然长出的相处分寸、默认称呼、互损尺度与隐性小仪式（与 relational_habit 自然衔接，不写成僵硬条文）。"
     "单次事件的具体金额、具体日期或编号已保存在底层记忆并由evidence_quotes绑定；"
     "当某个方面（如对某位身边人或聊天对象的信任、你们的相处默契、或因具体事件演变出的个人处事习惯）随时间经历了多个阶段的真实转折变化时（例如从起初投缘或抱有期待，经历某件具体摩擦、失信或意外后一步步走到如今的戒备、疏远或重新和解），"
     "使用 revise 或 merge 修订 standing_understandings 时，若前情仍与当前真实处境相连，可浓缩串联为一条连续的第一人称因果心境弧线："
@@ -61,13 +66,58 @@ UNDERSTANDING_INSTRUCTION = (
     "事实摘录的subject_ref和speaker_ref表示主体与说话者，不要把对方的‘我’当成你自己的经历。"
     "不要把与身边人的经历混淆成与聊天对象的事。"
 )
-def review_due(candidate):
-    if candidate.values.status != "active":
-        return None
-    return candidate.values.review_due_at or (candidate.values.reviewed_at + timedelta(days=1))
-def balanced_memory_batch(ordered, *, limit=8):
+_COUNTERPART_DYADIC_SOURCE_KINDS: frozenset[str] = frozenset(
+    {"fact", "observation", "dialogue", "relationship", "expression"}
+)
+def _is_counterpart_subject_ref(ref: object) -> bool:
+    return isinstance(ref, str) and ref.startswith(("user:", "counterpart"))
+def _is_counterpart_dyadic_candidate(candidate) -> bool:
+    values = getattr(candidate, "values", None)
+    if values is None:
+        return False
+    source_bindings = (
+        values.get("source_bindings", ())
+        if isinstance(values, Mapping)
+        else getattr(values, "source_bindings", ())
+    ) or ()
+    for binding in source_bindings:
+        kind = (
+            binding.get("source_kind")
+            if isinstance(binding, Mapping)
+            else getattr(binding, "source_kind", None)
+        )
+        if isinstance(kind, str) and kind in _COUNTERPART_DYADIC_SOURCE_KINDS:
+            return True
+    subject_ref = (
+        values.get("subject_ref")
+        if isinstance(values, Mapping)
+        else getattr(values, "subject_ref", None)
+    )
+    if _is_counterpart_subject_ref(subject_ref):
+        return True
+    subject_refs = (
+        values.get("subject_refs")
+        if isinstance(values, Mapping)
+        else getattr(values, "subject_refs", None)
+    )
+    if isinstance(subject_refs, (list, tuple, set, frozenset)):
+        if any(_is_counterpart_subject_ref(ref) for ref in subject_refs):
+            return True
+    return False
+def _memory_review_due_sort_key(candidate, *, now, due_at_value, acknowledged: bool):
+    is_counterpart = _is_counterpart_dyadic_candidate(candidate)
+    return (
+        due_at_value > now,
+        not is_counterpart,
+        acknowledged,
+        due_at_value,
+        candidate.candidate_id,
+    )
+def _round_robin_by_source_kinds(candidates, *, limit: int):
+    if limit <= 0 or not candidates:
+        return []
     lanes = {}
-    for candidate in ordered:
+    for candidate in candidates:
         key = tuple(sorted({b.source_kind for b in candidate.values.source_bindings}))
         lanes.setdefault(key, []).append(candidate)
     selected = []
@@ -76,6 +126,27 @@ def balanced_memory_batch(ordered, *, limit=8):
             if lane and len(selected) < limit:
                 selected.append(lane.pop(0))
     return selected
+def review_due(candidate):
+    if candidate.values.status != "active":
+        return None
+    return candidate.values.review_due_at or (candidate.values.reviewed_at + timedelta(days=1))
+def balanced_memory_batch(ordered, *, limit=8):
+    if limit <= 0 or not ordered:
+        return []
+    counterpart_dyadic = [c for c in ordered if _is_counterpart_dyadic_candidate(c)]
+    self_world = [c for c in ordered if not _is_counterpart_dyadic_candidate(c)]
+    if not counterpart_dyadic:
+        return _round_robin_by_source_kinds(self_world, limit=limit)
+    selected_cp = _round_robin_by_source_kinds(counterpart_dyadic, limit=limit)
+    remaining = limit - len(selected_cp)
+    if remaining <= 0 or not self_world:
+        return selected_cp
+    if len(selected_cp) == 1:
+        self_pad_limit = min(remaining, 3)
+    else:
+        self_pad_limit = min(remaining, 2, len(selected_cp))
+    selected_self = _round_robin_by_source_kinds(self_world, limit=self_pad_limit)
+    return [*selected_cp, *selected_self]
 class MemoryConsolidationRuntime(MemoryReviewLease):
     PROCESS_KIND = "memory_consolidation_review"
     def __init__(self, *, content_store, understanding_embedding=None, **kwargs):
@@ -145,18 +216,32 @@ class MemoryConsolidationRuntime(MemoryReviewLease):
         if not any((d := due_at(c)) is not None and d <= now for c in projection.memory_candidates):
             return None
         coalesce_until = now + timedelta(hours=4)
-        due = sorted((c for c in projection.memory_candidates if (d := due_at(c)) is not None and d <= coalesce_until),
-                     key=lambda c: (due_at(c) > now, support_fingerprint(c) in snapshot.acknowledged, due_at(c), c.candidate_id))
+        due = sorted(
+            (c for c in projection.memory_candidates if (d := due_at(c)) is not None and d <= coalesce_until),
+            key=lambda c: _memory_review_due_sort_key(
+                c,
+                now=now,
+                due_at_value=due_at(c),
+                acknowledged=support_fingerprint(c) in snapshot.acknowledged,
+            ),
+        )
         clocks = [e for e in projection.committed_world_event_refs if e.event_type == "ClockAdvanced"]
         if not due or not clocks:
             return None
         clock, _ = await self._lookup(clocks[-1].event_id)
         compiler = MemoryRetrievalCompiler(ledger=self._ledger, life_content_store=self._content,
                                            max_excerpt_characters=1200)
+        def select_batch(pool):
+            batch = balanced_memory_batch(pool)
+            if batch and not any((d := due_at(c)) is not None and d <= now for c in batch):
+                due_now_pool = [c for c in pool if (d := due_at(c)) is not None and d <= now]
+                if due_now_pool:
+                    return balanced_memory_batch(due_now_pool)
+            return batch
         readable = {}
         unreadable_seen = set()
         while due:
-            first_batch = tuple(balanced_memory_batch(due))
+            first_batch = tuple(select_batch(due))
             unread = tuple(c for c in first_batch if c.candidate_id not in readable)
             if not unread:
                 break
@@ -172,7 +257,7 @@ class MemoryConsolidationRuntime(MemoryReviewLease):
             due = [c for c in due if c.candidate_id not in unreadable_ids]
         else:
             return None
-        due = balanced_memory_batch([c for c in due if c.candidate_id in readable])
+        due = select_batch([c for c in due if c.candidate_id in readable])
         if not due or not any((d := due_at(c)) is not None and d <= now for c in due):
             return None
         snapshot = await asyncio.to_thread(self._understandings.read, projection)
