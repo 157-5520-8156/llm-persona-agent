@@ -545,7 +545,10 @@ def _build_proactive_attention_spotlight(
                 }
             )
             seen_pro_kinds.add("prospective_concern")
-        elif (facet == "shared_callback" or facet.startswith("shared")) and "shared_callback" not in seen_pro_kinds:
+        elif (
+            (facet == "shared_callback" or (facet.startswith("shared") and not facet.startswith("shared_wishlist")))
+            and "shared_callback" not in seen_pro_kinds
+        ):
             pretext_pool.append(
                 {
                     "focus_kind": "shared_callback",
@@ -563,6 +566,10 @@ def _build_proactive_attention_spotlight(
                 }
             )
             seen_pro_kinds.add("personal_taste")
+    from ..plugins.memory_atlas.spontaneous_recall import extract_wave_a1_spotlight_understandings
+    a1_inner, a1_pretext = extract_wave_a1_spotlight_understandings(materials, ref_to_id)
+    inner_pool.extend(a1_inner)
+    pretext_pool.extend(a1_pretext)
     for imp in _material_entries(materials, "private_impressions"):
         if not isinstance(imp, Mapping) or imp.get("privacy_class") == "withhold":
             continue
