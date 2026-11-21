@@ -86,6 +86,7 @@ from .response_expectation_view import (
 )
 from .revisit_intention_view import due_unfinished_revisit, thread_due_schedule_sources
 from .social_initiative import (
+    CARRIED_PERCEPTION_WINDOW,
     SITUATION_STIMULUS_EVENT_TYPES,
     SocialInitiativeCompiler,
     current_scheduled_domain_source_id,
@@ -1669,31 +1670,65 @@ class ProactiveDeliberationTurn:
             for ref in stimulus_refs:
                 located = await self._lookup(ref.event_id) if ref is not None else None
                 stimulus_events.append(located[0] if located is not None else None)
+            anchor_ref = stimulus_refs[0] if stimulus_refs else None
+            tail_refs = stimulus_refs[1:] if len(stimulus_refs) > 1 else ()
+            in_window_tail = [
+                ref
+                for ref in tail_refs
+                if ref is not None
+                and anchor_ref is not None
+                and ref.world_revision > anchor_ref.world_revision
+            ]
+            carried_tail = [
+                ref
+                for ref in tail_refs
+                if ref is not None
+                and anchor_ref is not None
+                and ref.world_revision < anchor_ref.world_revision
+            ]
             valid_source = (
                 event.event_type in SITUATION_STIMULUS_EVENT_TYPES
-                and opportunity.stimulus_event_refs
+                and bool(opportunity.stimulus_event_refs)
                 and opportunity.stimulus_event_refs[0] == event.event_id
                 and len(set(opportunity.stimulus_event_refs))
                 == len(opportunity.stimulus_event_refs)
+                and anchor_ref is not None
                 and all(ref is not None for ref in stimulus_refs)
                 and all(item is not None for item in stimulus_events)
+                and tuple(in_window_tail) + tuple(carried_tail) == tuple(tail_refs)
                 and all(
                     left.world_revision < right.world_revision
                     for left, right in zip(
-                        stimulus_refs,
-                        stimulus_refs[1:],
+                        in_window_tail,
+                        in_window_tail[1:],
                         strict=False,
                     )
-                    if left is not None and right is not None
                 )
+                and all(
+                    left.world_revision < right.world_revision
+                    for left, right in zip(
+                        carried_tail,
+                        carried_tail[1:],
+                        strict=False,
+                    )
+                )
+                and anchor_ref.event_type in SITUATION_STIMULUS_EVENT_TYPES
+                and anchor_ref.world_revision <= cursor.world_revision
                 and all(
                     ref.event_type in SITUATION_STIMULUS_EVENT_TYPES
                     and ref.world_revision <= cursor.world_revision
                     and event.logical_time
                     <= ref.logical_time
                     < event.logical_time + timedelta(minutes=10)
-                    for ref in stimulus_refs
-                    if ref is not None
+                    for ref in in_window_tail
+                )
+                and all(
+                    ref.event_type == "ExternalPerceptionRecorded"
+                    and ref.world_revision <= cursor.world_revision
+                    and event.logical_time - CARRIED_PERCEPTION_WINDOW
+                    <= ref.logical_time
+                    <= event.logical_time
+                    for ref in carried_tail
                 )
                 and all(
                     item is not None

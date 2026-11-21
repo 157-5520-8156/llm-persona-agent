@@ -3898,3 +3898,172 @@ async def test_proactive_declared_display_authorizes_now_skips_silent_and_withdr
     assert _has_active_media_request_or_display(
         projection_after, logical_time=later, ledger=ledger
     ) == (False, False)
+
+
+def test_situation_stimulus_refs_sorted_by_world_revision_not_frozenset_order() -> None:
+    from companion_daemon.world_v2.social_initiative import _situation_stimulus_refs
+
+    base = datetime(2026, 11, 21, 1, 45, 0, tzinfo=UTC)
+    refs = (
+        SimpleNamespace(event_id="e1", event_type="WorldOccurrenceSettled", world_revision=10, logical_time=base),
+        SimpleNamespace(event_id="e2", event_type="ExperienceCommitted", world_revision=14, logical_time=base),
+        SimpleNamespace(event_id="e3", event_type="RelationshipSignalAccepted", world_revision=18, logical_time=base),
+        SimpleNamespace(event_id="e4", event_type="AffectEpisodeOpened", world_revision=19, logical_time=base),
+        SimpleNamespace(event_id="e5", event_type="ExternalPerceptionRecorded", world_revision=21, logical_time=base + timedelta(minutes=2)),
+    )
+    projection = SimpleNamespace(committed_world_event_refs=refs)
+    ordered = _situation_stimulus_refs(projection)
+    assert [r.event_id for r in ordered] == ["e1", "e2", "e3", "e4", "e5"]
+    assert [r.world_revision for r in ordered] == [10, 14, 18, 19, 21]
+
+
+@pytest.mark.asyncio
+async def test_proactive_situation_change_accepts_carried_external_perception_and_rejects_expired(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from companion_daemon.world_v2.proactive_action import _ProactiveSourceBindingError
+    from companion_daemon.world_v2.social_initiative import (
+        SocialInitiativeCompiler,
+        SocialInitiativePolicy,
+        situation_independent_consideration_id,
+    )
+
+    ledger, _model, _runtime_val, turn = _runtime(choice="silent")
+    t_carried = datetime(2026, 11, 21, 1, 1, 0, tzinfo=UTC)
+    t_anchor = t_carried + timedelta(minutes=44)
+    t_in_win = t_anchor + timedelta(minutes=2)
+    t_expired = t_anchor - timedelta(minutes=75)
+    t_late_non_mint = t_anchor + timedelta(minutes=25)
+
+    ev_expired = _event(
+        "event:external-perception:expired",
+        "ExternalPerceptionRecorded",
+        {"actor_ref": "actor:companion", "summary": "too old"},
+        at=t_expired,
+    )
+    ev_carried = _event(
+        "event:external-perception:carried",
+        "ExternalPerceptionRecorded",
+        {"actor_ref": "actor:companion", "summary": "44m ago bilibili"},
+        at=t_carried,
+    )
+    ev_anchor = _event(
+        "event:external-perception:anchor",
+        "ExternalPerceptionRecorded",
+        {"actor_ref": "actor:companion", "summary": "anchor event"},
+        at=t_anchor,
+    )
+    ev_in_win = _event(
+        "event:external-perception:in-win",
+        "ExternalPerceptionRecorded",
+        {"actor_ref": "actor:companion", "summary": "2m after anchor"},
+        at=t_in_win,
+    )
+    ev_non_mint = _event(
+        "event:rel-signal:late",
+        "RelationshipSignalAccepted",
+        {"actor_ref": "actor:companion"},
+        at=t_late_non_mint,
+    )
+    ev_map = {
+        ev_expired.event_id: (ev_expired, SimpleNamespace(world_revision=10, ledger_sequence=10)),
+        ev_carried.event_id: (ev_carried, SimpleNamespace(world_revision=20, ledger_sequence=20)),
+        ev_anchor.event_id: (ev_anchor, SimpleNamespace(world_revision=30, ledger_sequence=30)),
+        ev_in_win.event_id: (ev_in_win, SimpleNamespace(world_revision=35, ledger_sequence=35)),
+        ev_non_mint.event_id: (ev_non_mint, SimpleNamespace(world_revision=40, ledger_sequence=40)),
+    }
+    committed_refs = tuple(
+        SimpleNamespace(
+            event_id=ev.event_id,
+            event_type=ev.event_type,
+            payload_hash=ev.payload_hash,
+            world_revision=meta.world_revision,
+            logical_time=ev.logical_time,
+        )
+        for ev, meta in ev_map.values()
+    )
+    base_proj = ledger.project()
+    proj = SimpleNamespace(
+        world_id=base_proj.world_id,
+        world_revision=45,
+        ledger_sequence=45,
+        logical_time=t_anchor + timedelta(minutes=30),
+        message_observations=(),
+        trigger_processes=(),
+        world_occurrences=(),
+        experiences=(),
+        plans=(),
+        committed_world_event_refs=committed_refs,
+    )
+    cursor = SimpleNamespace(world_revision=45, ledger_sequence=45)
+
+    # 1. Verify _recent_observable_situation_refs skips out-of-window non-mintable
+    #    events and returns [anchor, *in_window, *carried] in canonical partition order.
+    compiler = SocialInitiativeCompiler(
+        ledger=ledger,
+        actor_ref="actor:companion",
+        policy=SocialInitiativePolicy(),
+    )
+    monkeypatch.setattr(compiler, "_lookup", lambda eid: asyncio.sleep(0, result=ev_map.get(eid)))
+    refs = await compiler._recent_observable_situation_refs(  # noqa: SLF001
+        proj, t_anchor + timedelta(minutes=30)
+    )
+    assert ev_non_mint.event_id not in refs
+    assert refs == (ev_anchor.event_id, ev_in_win.event_id, ev_carried.event_id)
+
+    # 2. Verify ProactiveDeliberationTurn.audit accepts canonical [anchor, in_window, carried<=60m]
+    #    past source-binding validation (stops right at _proactive_opportunity_context sentinel).
+    async def _fake_lookup(eid: str):
+        return ev_map.get(eid)
+
+    async def _fake_resolve(*, event_id: str, at_world_revision: int):
+        del at_world_revision
+        return next((r for r in committed_refs if r.event_id == event_id), None)
+
+    async def _fake_project_at(_cursor):
+        return proj
+
+    class _PassedSourceBinding(Exception):
+        pass
+
+    monkeypatch.setattr(turn, "_lookup", _fake_lookup)
+    monkeypatch.setattr(turn, "_resolve_source_ref", _fake_resolve)
+    monkeypatch.setattr(turn, "_project_at", _fake_project_at)
+    monkeypatch.setattr(
+        proactive_action_module,
+        "_proactive_opportunity_context",
+        lambda **kwargs: (_ for _ in ()).throw(_PassedSourceBinding()),
+    )
+
+    valid_opp = ProactiveOpportunity(
+        source_kind="situation_change",
+        source_id="situation-independent:" + ev_anchor.event_id,
+        source_event_ref=ev_anchor.event_id,
+        source_event_hash=ev_anchor.payload_hash,
+        source_world_revision=30,
+        trace_id=ev_anchor.trace_id,
+        correlation_id=ev_anchor.correlation_id,
+        created_at=ev_anchor.created_at,
+        consideration_id=situation_independent_consideration_id(
+            stimulus_anchor_event_id=ev_anchor.event_id
+        ),
+        stimulus_event_refs=refs,
+    )
+    with pytest.raises(_PassedSourceBinding):
+        await turn.audit(opportunity=valid_opp, cursor=cursor)  # type: ignore[arg-type]
+
+    # 3. Expired (>60m) carried perception MUST STILL raise _ProactiveSourceBindingError!
+    expired_opp = valid_opp.model_copy(
+        update={"stimulus_event_refs": (ev_anchor.event_id, ev_in_win.event_id, ev_expired.event_id)}
+    )
+    with pytest.raises(_ProactiveSourceBindingError):
+        await turn.audit(opportunity=expired_opp, cursor=cursor)  # type: ignore[arg-type]
+
+    # 4. Out-of-window non-mintable event (>=10m after anchor) MUST STILL raise _ProactiveSourceBindingError!
+    late_opp = valid_opp.model_copy(
+        update={"stimulus_event_refs": (ev_anchor.event_id, ev_in_win.event_id, ev_non_mint.event_id)}
+    )
+    with pytest.raises(_ProactiveSourceBindingError):
+        await turn.audit(opportunity=late_opp, cursor=cursor)  # type: ignore[arg-type]
+
+

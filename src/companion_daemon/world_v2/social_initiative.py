@@ -61,6 +61,7 @@ _SITUATION_STIMULUS_EVENT_TYPES = frozenset(
 )
 SITUATION_STIMULUS_EVENT_TYPES = _SITUATION_STIMULUS_EVENT_TYPES
 _SITUATION_WINDOW = timedelta(minutes=10)
+CARRIED_PERCEPTION_WINDOW = timedelta(minutes=60)
 _ACTOR_SCOPED_SITUATION_EVENT_TYPES = frozenset(
     {
         "ActivityStarted",
@@ -573,6 +574,7 @@ def _situation_stimulus_refs(projection) -> tuple:
     items = []
     for event_type in _SITUATION_STIMULUS_EVENT_TYPES:
         items.extend(lookup_all(refs, "event_type", event_type))
+    items.sort(key=lambda item: (item.world_revision, item.logical_time, item.event_id))
     return tuple(items)
 def _failed_audit_for_result(projection, result_ref: str):
     audits = getattr(projection, "model_result_audits", ()) or ()
@@ -1563,7 +1565,9 @@ class SocialInitiativeCompiler:
                     cluster_is_unconsidered_mintable
                     and ref.event_type not in _INDEPENDENT_SITUATION_MINT_EVENT_TYPES
                 ):
-                    latest_cluster.append(ref)
+                    # Preserve the unconsidered mintable cluster without pulling
+                    # an out-of-window (>=10m later) non-mintable event into it.
+                    continue
                 else:
                     carried_perceptions = (
                         [
@@ -1572,7 +1576,7 @@ class SocialInitiativeCompiler:
                             if item.event_type == "ExternalPerceptionRecorded"
                             and item.world_revision > latest_authorized_proactive_revision
                             and (ref.logical_time - item.logical_time)
-                            <= timedelta(minutes=60)
+                            <= CARRIED_PERCEPTION_WINDOW
                         ]
                         if cluster_is_unconsidered_mintable
                         else []
@@ -1580,7 +1584,25 @@ class SocialInitiativeCompiler:
                     latest_cluster = [ref, *carried_perceptions]
             else:
                 latest_cluster.append(ref)
-        return tuple(item.event_id for item in latest_cluster)
+        anchor = latest_cluster[0]
+        in_window = sorted(
+            (
+                item
+                for item in latest_cluster[1:]
+                if item.world_revision > anchor.world_revision
+            ),
+            key=lambda item: (item.world_revision, item.logical_time, item.event_id),
+        )
+        carried = sorted(
+            (
+                item
+                for item in latest_cluster[1:]
+                if item.world_revision < anchor.world_revision
+                and item.event_type == "ExternalPerceptionRecorded"
+            ),
+            key=lambda item: (item.world_revision, item.logical_time, item.event_id),
+        )
+        return tuple(item.event_id for item in (anchor, *in_window, *carried))
     async def _hitch_situation_materials(
         self,
         projection,
@@ -3178,6 +3200,7 @@ def technical_failure_point(*, projection, process) -> tuple[int | None, datetim
         ),
     )
 __all__ = [
+    "CARRIED_PERCEPTION_WINDOW",
     "LONG_SILENCE_OCCASION_REASON",
     "LONG_SILENCE_OPPORTUNITY_CONTEXT",
     "PRIVATE_IMPRESSION_OCCASION_REASON",
