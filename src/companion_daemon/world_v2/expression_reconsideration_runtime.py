@@ -12,6 +12,12 @@ from .minimal_reply_events import (
     ExpressionBeatTerminatedPayload,
     ExpressionPlanTerminatedPayload,
 )
+from .post_send_micro_followup import (
+    MICRO_FOLLOWUP_CANCEL_POLICY,
+    derive_cancellation_token_for_action,
+    evaluate_micro_followup_cancellation,
+    micro_followup_reconsideration_rationale,
+)
 from .proposal_audit_schemas import RecordedCharacterInteriorTurnLineage
 from .schema_core import FrozenModel
 from .schemas import ClaimLease, ProjectionCursor, TriggerProcess, WorldEvent
@@ -111,6 +117,29 @@ class ExpressionReconsiderationRuntime:
                 trigger_id=active.trigger_id, status="moot", disposition="continue"
             )
         current = await self._project()
+        deterministic_cancel = self._deterministic_micro_followup_cancel_decision(
+            process=active,
+            source_event=source[0],
+            projection=current,
+        )
+        if deterministic_cancel is not None:
+            review_cursor = self._cursor(current)
+            try:
+                await self._replace_or_cancel(
+                    process=active,
+                    source_event=source[0],
+                    decision=deterministic_cancel,
+                    projection=current,
+                    decision_cursor=review_cursor,
+                )
+            except _ReviewCursorAdvanced:
+                return self._cursor_advanced_result(active)
+            return ExpressionReconsiderationRunResult(
+                trigger_id=active.trigger_id,
+                status="cancelled",
+                disposition=deterministic_cancel.disposition,
+                replacement_plan_ref=None,
+            )
         if self._reviewer is None:
             return ExpressionReconsiderationRunResult(
                 trigger_id=active.trigger_id, status="awaiting_review"
@@ -192,6 +221,64 @@ class ExpressionReconsiderationRuntime:
             trigger_id=process.trigger_id,
             status="awaiting_review",
         )
+    @classmethod
+    def _deterministic_micro_followup_cancel_decision(
+        cls,
+        *,
+        process: TriggerProcess,
+        source_event: WorldEvent,
+        projection,
+    ) -> ExpressionReconsiderationDecision | None:
+        lineage = cls._lineage(process)
+        beat = next(
+            (
+                item
+                for item in projection.expression_beats
+                if item.beat_id == lineage["beat_id"] and item.plan_id == lineage["plan_id"]
+            ),
+            None,
+        )
+        if beat is None or getattr(beat, "cancel_policy", None) != MICRO_FOLLOWUP_CANCEL_POLICY:
+            return None
+        action = next(
+            (
+                item
+                for item in projection.actions
+                if item.action_id == beat.action_id
+            ),
+            None,
+        )
+        if action is None or getattr(action, "kind", None) != "followup":
+            return None
+        token = derive_cancellation_token_for_action(projection, action)
+        if token is None:
+            return None
+        at = projection.logical_time or source_event.logical_time
+        not_before = getattr(action, "not_before", None) or at
+        expires_at = getattr(action, "expires_at", None) or (not_before + timedelta(seconds=120))
+        verdict = evaluate_micro_followup_cancellation(
+            projection=projection,
+            token=token,
+            at_logical_time=at,
+            not_before=not_before,
+            expires_at=expires_at,
+            followup_action_id=action.action_id,
+            followup_plan_id=beat.plan_id,
+            followup_beat_id=beat.beat_id,
+        )
+        if verdict.status == "cancelled" and verdict.reason in {
+            "counterpart_interjected",
+            "companion_spoke_elsewhere",
+            "gated_for_reconsideration",
+        }:
+            return ExpressionReconsiderationDecision(
+                disposition="cancel",
+                rationale_ref=micro_followup_reconsideration_rationale(
+                    token,
+                    superseding_event_ref=verdict.superseding_event_ref or source_event.event_id,
+                ),
+            )
+        return None
     @classmethod
     def _moot_reason(cls, *, process: TriggerProcess, projection) -> str | None:
         lineage = cls._lineage(process)

@@ -621,6 +621,44 @@ def _derive_stage(
     ):
         return candidate, RelationshipHysteresisProjection()
     return current, next_hysteresis
+def relationship_stage_is_mutually_confirmed_we_are(
+    *,
+    state: RelationshipStateProjection | None,
+    commitments: tuple[RelationshipCommitmentProjection, ...],
+    required_stage: str = "lover",
+) -> bool:
+    """Return True only when ``state`` holds ``required_stage`` backed by active we_are commitment lineage."""
+    if state is None or state.stage != required_stage:
+        return False
+    if not state.commitment_refs:
+        return False
+    by_id = {
+        item.commitment_id: item
+        for item in commitments
+        if item.subject_ref == state.subject_ref
+        and item.relationship_id == state.relationship_id
+        and item.status == "active"
+    }
+    matched_lineage = [
+        by_id[cid] for cid in state.commitment_refs if cid in by_id
+    ]
+    if not matched_lineage:
+        return False
+    latest = matched_lineage[-1]
+    if latest.committed_stage != required_stage:
+        return False
+    origin = getattr(latest, "origin", None)
+    proof = getattr(latest, "delivery_proof", None)
+    if (
+        origin is None
+        or not isinstance(getattr(origin, "accepted_event_ref", None), str)
+        or not origin.accepted_event_ref
+        or proof is None
+        or not isinstance(getattr(proof, "receipt_event_ref", None), str)
+        or not proof.receipt_event_ref
+    ):
+        return False
+    return True
 def _require_aware(value: datetime) -> None:
     if value.tzinfo is None or value.utcoffset() is None:
         raise ValueError("relationship logical time must be timezone-aware")

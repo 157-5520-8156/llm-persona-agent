@@ -1,57 +1,125 @@
 from __future__ import annotations
+
 from datetime import datetime
-ADULT_MEDIA_CAPABILITY_ID = "capability:world-v2:adult-media"
-ADULT_MEDIA_CONSENT_ID = "consent:world-v2:adult-media"
-ADULT_MEDIA_CAPABILITY_KIND = "media_render"
-ADULT_MEDIA_ACTION_SCOPE = "media_render"
-def _window_covers(values: object, at_logical_time: datetime) -> bool:
-    valid_from = getattr(values, "valid_from", None)
-    expires_at = getattr(values, "expires_at", None)
-    if valid_from is not None and valid_from > at_logical_time:
-        return False
-    return expires_at is None or at_logical_time < expires_at
+
+from .intimate_consent_contract import (
+    ADULT_MEDIA_ACTION_SCOPE,
+    ADULT_MEDIA_CAPABILITY_ID,
+    ADULT_MEDIA_CAPABILITY_KIND,
+    ADULT_MEDIA_CONSENT_ID,
+    DEFAULT_CONSENT_COOLING_OFF_SECONDS,
+    IntimacyTier,
+    MutualIntimateConsentContract,
+    detect_consent_revocation_and_cooling_off,
+    detect_unilateral_intimate_boundary_veto,
+    evaluate_adult_eligibility,
+    evaluate_mutual_intimate_consent,
+)
+
+
+def evaluate_adult_media_authority(
+    *,
+    enabled: bool,
+    projection: object,
+    character_ref: str,
+    recipient_ref: str,
+    intimacy_tier: IntimacyTier,
+    at_logical_time: datetime,
+    declared_display: object | None = None,
+    ledger: object | None = None,
+    cooling_off_seconds: int = DEFAULT_CONSENT_COOLING_OFF_SECONDS,
+) -> MutualIntimateConsentContract:
+    """Evaluate the full fail-closed content-level mutual consent contract."""
+    return evaluate_mutual_intimate_consent(
+        enabled=enabled,
+        projection=projection,
+        character_ref=character_ref,
+        recipient_ref=recipient_ref,
+        intimacy_tier=intimacy_tier,
+        at_logical_time=at_logical_time,
+        declared_display=declared_display,
+        ledger=ledger,
+        cooling_off_seconds=cooling_off_seconds,
+    )
+
+
 def adult_media_is_authorized(
-    *, enabled: bool, projection: object, at_logical_time: datetime | None
+    *,
+    enabled: bool,
+    projection: object,
+    at_logical_time: datetime | None,
+    recipient_ref: str | None = None,
+    character_ref: str | None = None,
+    intimacy_tier: IntimacyTier | None = None,
+    declared_display: object | None = None,
+    ledger: object | None = None,
+    cooling_off_seconds: int = DEFAULT_CONSENT_COOLING_OFF_SECONDS,
 ) -> bool:
+    """Fail-closed adult media authorization with unilateral veto and optional mutual consent.
+
+    When ``intimacy_tier`` is provided (along with ``recipient_ref`` and ``character_ref``),
+    enforces the full content-level ``MutualIntimateConsentContract`` (separation of
+    warmth/stage from explicit revocable mutual consent, verified ``we_are`` ``lover``
+    confirmation for ``explicit_adult``, unilateral veto, and cooling-off).
+
+    In legacy 3-argument mode (``enabled``, ``projection``, ``at_logical_time``), preserves
+    backward-compatible capability/consent checks while additionally enforcing:
+    - consent must be revocable (no blanket permanent consent),
+    - zero active unilateral intimate/adult boundary vetoes,
+    - zero active post-revocation cooling-off windows.
+    """
     if not enabled or at_logical_time is None:
         return False
-    capability = next(
-        (
-            item
-            for item in getattr(projection, "capability_grants", ())
-            if getattr(item, "grant_id", None) == ADULT_MEDIA_CAPABILITY_ID
-        ),
-        None,
+    if intimacy_tier is not None:
+        if not recipient_ref or not character_ref:
+            return False
+        contract = evaluate_mutual_intimate_consent(
+            enabled=enabled,
+            projection=projection,
+            character_ref=character_ref,
+            recipient_ref=recipient_ref,
+            intimacy_tier=intimacy_tier,
+            at_logical_time=at_logical_time,
+            declared_display=declared_display,
+            ledger=ledger,
+            cooling_off_seconds=cooling_off_seconds,
+        )
+        return contract.authorized
+
+    attestation = evaluate_adult_eligibility(
+        enabled=enabled,
+        projection=projection,
+        at_logical_time=at_logical_time,
+        recipient_ref=recipient_ref,
     )
-    consent = next(
-        (
-            item
-            for item in getattr(projection, "consent_grants", ())
-            if getattr(item, "consent_id", None) == ADULT_MEDIA_CONSENT_ID
-        ),
-        None,
+    if not attestation.eligible:
+        return False
+    effective_recipient = recipient_ref or attestation.consent_grantor_ref
+    boundary_veto, _b_refs, _b_at = detect_unilateral_intimate_boundary_veto(
+        projection,
+        subject_ref=effective_recipient,
+        at_logical_time=at_logical_time,
     )
-    if capability is None or consent is None:
+    if boundary_veto:
         return False
-    cap_values = getattr(capability, "values", None)
-    consent_values = getattr(consent, "values", None)
-    if cap_values is None or consent_values is None:
-        return False
-    if getattr(cap_values, "state", None) != "active":
-        return False
-    if getattr(consent_values, "status", None) != "active":
-        return False
-    if getattr(cap_values, "capability_kind", None) != ADULT_MEDIA_CAPABILITY_KIND:
-        return False
-    if ADULT_MEDIA_ACTION_SCOPE not in tuple(getattr(consent_values, "action_scope_refs", ())):
-        return False
-    return _window_covers(cap_values, at_logical_time) and _window_covers(
-        consent_values, at_logical_time
+    _revoked_at, cooling_off, _cooling_until, _r_refs = (
+        detect_consent_revocation_and_cooling_off(
+            projection,
+            at_logical_time=at_logical_time,
+            recipient_ref=effective_recipient,
+            cooling_off_seconds=cooling_off_seconds,
+        )
     )
+    if cooling_off:
+        return False
+    return True
+
+
 __all__ = [
     "ADULT_MEDIA_ACTION_SCOPE",
     "ADULT_MEDIA_CAPABILITY_ID",
     "ADULT_MEDIA_CAPABILITY_KIND",
     "ADULT_MEDIA_CONSENT_ID",
     "adult_media_is_authorized",
+    "evaluate_adult_media_authority",
 ]

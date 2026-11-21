@@ -5,6 +5,13 @@ import hashlib
 import json
 from typing import Literal
 from pydantic import Field, model_validator
+from .intimate_consent_contract import (
+    DEFAULT_CONSENT_COOLING_OFF_SECONDS,
+    IntimacyTier,
+    MutualIntimateConsentContract,
+    detect_unilateral_intimate_boundary_veto,
+    evaluate_mutual_intimate_consent,
+)
 from .schema_core import FrozenModel, PrivacyClass, canonicalize_json_value
 from .visible_physical_state import visible_physical_state_at
 RelationshipStageV1 = Literal[
@@ -96,6 +103,9 @@ class RelationshipMediaContextV1(FrozenModel):
     declared_display: DeclaredDisplayV1 | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    consent_contract: MutualIntimateConsentContract | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     resolved_at: datetime
     expires_at: datetime
     authority_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -110,6 +120,14 @@ class RelationshipMediaContextV1(FrozenModel):
             and self.declared_display.recipient_ref != self.audience.recipient_ref
         ):
             raise ValueError("declared display recipient does not match audience")
+        if self.consent_contract is not None:
+            if (
+                self.consent_contract.recipient_ref != self.audience.recipient_ref
+                or self.consent_contract.character_ref != self.audience.character_ref
+            ):
+                raise ValueError("consent contract parties do not match relationship context")
+            if not self.consent_contract.authorized:
+                raise ValueError("relationship media context cannot attach unauthorized consent contract")
         if self.expires_at != self.private_expression_basis.valid_until:
             raise ValueError("relationship context expiry must equal its basis validity")
         if self.expires_at <= self.resolved_at:
@@ -124,9 +142,18 @@ class RelationshipMediaContextV1(FrozenModel):
 class RelationshipMediaContextResolution:
     context: RelationshipMediaContextV1 | None
     reason_code: str | None = None
+    consent_contract: MutualIntimateConsentContract | None = None
     @property
     def accepted(self) -> bool:
         return self.context is not None
+def _intimacy_tier_for_declared_display(
+    declared_display: DeclaredDisplayV1 | None,
+) -> IntimacyTier:
+    if declared_display is None:
+        return "romantic_warmth"
+    if declared_display.media_intent == "explicit_adult":
+        return "explicit_adult"
+    return "suggestive_intimate"
 class RelationshipMediaContextResolver:
     def resolve(
         self,
@@ -139,6 +166,11 @@ class RelationshipMediaContextResolver:
         required_charge: PrivateExpressionChargeV1 = "subtle",
         private_transition: PrivateTransitionEvidenceV1 | None = None,
         declared_display: DeclaredDisplayV1 | None = None,
+        adult_media_enabled: bool | None = None,
+        require_mutual_consent: bool = False,
+        intimacy_tier: IntimacyTier | None = None,
+        ledger: object | None = None,
+        cooling_off_seconds: int = DEFAULT_CONSENT_COOLING_OFF_SECONDS,
     ) -> RelationshipMediaContextResolution:
         if basis_kind not in {"embodied_state", "private_transition"}:
             return RelationshipMediaContextResolution(None, "unsupported_private_expression_basis")
@@ -148,13 +180,41 @@ class RelationshipMediaContextResolver:
             return RelationshipMediaContextResolution(None, "logical_time_not_timezone_aware")
         if declared_display is not None and declared_display.recipient_ref != recipient_ref:
             return RelationshipMediaContextResolution(None, "declared_display_recipient_mismatch")
+        boundary_veto, _b_refs, _b_at = detect_unilateral_intimate_boundary_veto(
+            projection,
+            subject_ref=recipient_ref,
+            at_logical_time=at_logical_time,
+        )
+        if boundary_veto and (declared_display is not None or require_mutual_consent):
+            return RelationshipMediaContextResolution(None, "unilateral_boundary_veto_active")
+        attached_contract: MutualIntimateConsentContract | None = None
+        if require_mutual_consent or adult_media_enabled is not None or intimacy_tier is not None:
+            resolved_tier = intimacy_tier or _intimacy_tier_for_declared_display(declared_display)
+            contract = evaluate_mutual_intimate_consent(
+                enabled=bool(adult_media_enabled),
+                projection=projection,
+                character_ref=character_ref,
+                recipient_ref=recipient_ref,
+                intimacy_tier=resolved_tier,
+                at_logical_time=at_logical_time,
+                declared_display=declared_display,
+                ledger=ledger,
+                cooling_off_seconds=cooling_off_seconds,
+            )
+            if not contract.authorized:
+                return RelationshipMediaContextResolution(
+                    None,
+                    contract.reason_code,
+                    consent_contract=contract,
+                )
+            attached_contract = contract
         states = tuple(getattr(projection, "relationship_states", ()))
         recipient_states = tuple(state for state in states if getattr(state, "subject_ref", None) == recipient_ref)
         if not recipient_states:
             reason = "relationship_recipient_mismatch" if states else "relationship_not_found"
-            return RelationshipMediaContextResolution(None, reason)
+            return RelationshipMediaContextResolution(None, reason, consent_contract=attached_contract)
         if len(recipient_states) != 1:
-            return RelationshipMediaContextResolution(None, "relationship_ambiguous")
+            return RelationshipMediaContextResolution(None, "relationship_ambiguous", consent_contract=attached_contract)
         relationship = recipient_states[0]
         audience = AudienceContextV1(
             relationship_id=relationship.relationship_id,
@@ -172,6 +232,7 @@ class RelationshipMediaContextResolver:
                 audience=audience, character_ref=character_ref, recipient_ref=recipient_ref,
                 at_logical_time=at_logical_time, required_charge=required_charge,
                 transition=private_transition, declared_display=declared_display,
+                consent_contract=attached_contract,
             )
         physical_states = tuple(getattr(projection, "visible_physical_states", ()))
         active = visible_physical_state_at(
@@ -182,11 +243,16 @@ class RelationshipMediaContextResolver:
             return RelationshipMediaContextResolution(
                 None,
                 "visible_physical_subject_mismatch" if mismatched else "visible_physical_state_missing",
+                consent_contract=attached_contract,
             )
         if not active.has_positive_cues:
-            return RelationshipMediaContextResolution(None, "visible_physical_negative_only")
+            return RelationshipMediaContextResolution(
+                None, "visible_physical_negative_only", consent_contract=attached_contract
+            )
         if active.visibility == "withhold":
-            return RelationshipMediaContextResolution(None, "visible_physical_visibility_withheld")
+            return RelationshipMediaContextResolution(
+                None, "visible_physical_visibility_withheld", consent_contract=attached_contract
+            )
         basis_body = {
             "schema_version": "private-expression-basis-v1",
             "basis_id": f"basis:embodied:{active.physical_state_id}:{active.entity_revision}",
@@ -207,26 +273,61 @@ class RelationshipMediaContextResolver:
             **basis_body,
             basis_digest=_canonical_digest(basis_body),
         )
-        context_body = {
-            "schema_version": "relationship-media-context-v1",
-            "audience": audience.model_dump(mode="json", exclude_none=True),
-            "private_expression_basis": basis.model_dump(mode="json", exclude_none=True),
-            "resolved_at": at_logical_time,
-            "expires_at": active.valid_until,
-        }
-        if declared_display is not None:
-            context_body["declared_display"] = declared_display.model_dump(
-                mode="json", exclude_none=True
-            )
+        draft = RelationshipMediaContextV1.model_construct(
+            schema_version="relationship-media-context-v1",
+            audience=audience,
+            private_expression_basis=basis,
+            declared_display=declared_display,
+            consent_contract=attached_contract,
+            resolved_at=at_logical_time,
+            expires_at=active.valid_until,
+            authority_digest="0" * 64,
+        )
+        authority_digest = _canonical_digest(
+            draft.model_dump(mode="json", exclude={"authority_digest"}, exclude_none=True)
+        )
         return RelationshipMediaContextResolution(
             RelationshipMediaContextV1(
                 audience=audience,
                 private_expression_basis=basis,
                 declared_display=declared_display,
+                consent_contract=attached_contract,
                 resolved_at=at_logical_time,
                 expires_at=active.valid_until,
-                authority_digest=_canonical_digest(context_body),
-            )
+                authority_digest=authority_digest,
+            ),
+            consent_contract=attached_contract,
+        )
+    def resolve_with_mutual_consent(
+        self,
+        *,
+        projection: object,
+        character_ref: str,
+        recipient_ref: str,
+        at_logical_time: datetime,
+        adult_media_enabled: bool,
+        intimacy_tier: IntimacyTier,
+        basis_kind: str = "embodied_state",
+        required_charge: PrivateExpressionChargeV1 = "subtle",
+        private_transition: PrivateTransitionEvidenceV1 | None = None,
+        declared_display: DeclaredDisplayV1 | None = None,
+        ledger: object | None = None,
+        cooling_off_seconds: int = DEFAULT_CONSENT_COOLING_OFF_SECONDS,
+    ) -> RelationshipMediaContextResolution:
+        return self.resolve(
+            projection=projection,
+            character_ref=character_ref,
+            recipient_ref=recipient_ref,
+            at_logical_time=at_logical_time,
+            basis_kind=basis_kind,
+            required_charge=required_charge,
+            private_transition=private_transition,
+            declared_display=declared_display,
+            adult_media_enabled=adult_media_enabled,
+            require_mutual_consent=True,
+            intimacy_tier=intimacy_tier,
+            ledger=ledger,
+            cooling_off_seconds=cooling_off_seconds,
         )
     @staticmethod
     def _resolve_private_transition(
@@ -234,13 +335,20 @@ class RelationshipMediaContextResolver:
         at_logical_time: datetime, required_charge: PrivateExpressionChargeV1,
         transition: PrivateTransitionEvidenceV1 | None,
         declared_display: DeclaredDisplayV1 | None = None,
+        consent_contract: MutualIntimateConsentContract | None = None,
     ) -> RelationshipMediaContextResolution:
         if transition is None:
-            return RelationshipMediaContextResolution(None, "private_transition_evidence_missing")
+            return RelationshipMediaContextResolution(
+                None, "private_transition_evidence_missing", consent_contract=consent_contract
+            )
         if transition.recipient_ref != recipient_ref:
-            return RelationshipMediaContextResolution(None, "private_transition_recipient_mismatch")
+            return RelationshipMediaContextResolution(
+                None, "private_transition_recipient_mismatch", consent_contract=consent_contract
+            )
         if transition.valid_until <= at_logical_time:
-            return RelationshipMediaContextResolution(None, "private_transition_expired")
+            return RelationshipMediaContextResolution(
+                None, "private_transition_expired", consent_contract=consent_contract
+            )
         basis_body = {
             "schema_version": "private-expression-basis-v1",
             "basis_id": "basis:transition:" + transition.declaration_event_ref,
@@ -258,24 +366,28 @@ class RelationshipMediaContextResolver:
         basis = PrivateExpressionBasisV1(
             **basis_body, basis_digest=_canonical_digest(basis_body)
         )
-        context_body = {
-            "schema_version": "relationship-media-context-v1",
-            "audience": audience.model_dump(mode="json", exclude_none=True),
-            "private_expression_basis": basis.model_dump(mode="json", exclude_none=True),
-            "resolved_at": at_logical_time,
-            "expires_at": transition.valid_until,
-        }
-        if declared_display is not None:
-            context_body["declared_display"] = declared_display.model_dump(
-                mode="json", exclude_none=True
-            )
+        draft = RelationshipMediaContextV1.model_construct(
+            schema_version="relationship-media-context-v1",
+            audience=audience,
+            private_expression_basis=basis,
+            declared_display=declared_display,
+            consent_contract=consent_contract,
+            resolved_at=at_logical_time,
+            expires_at=transition.valid_until,
+            authority_digest="0" * 64,
+        )
+        authority_digest = _canonical_digest(
+            draft.model_dump(mode="json", exclude={"authority_digest"}, exclude_none=True)
+        )
         return RelationshipMediaContextResolution(
             RelationshipMediaContextV1(
                 audience=audience, private_expression_basis=basis,
                 declared_display=declared_display,
+                consent_contract=consent_contract,
                 resolved_at=at_logical_time, expires_at=transition.valid_until,
-                authority_digest=_canonical_digest(context_body),
-            )
+                authority_digest=authority_digest,
+            ),
+            consent_contract=consent_contract,
         )
 __all__ = [
     "AudienceContextV1",
