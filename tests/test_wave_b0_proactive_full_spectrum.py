@@ -798,3 +798,43 @@ def test_proactive_contact_main_prompt_n17_sync_temperature_and_slim4_health() -
     cleaned = enforce_single_place_slim4_hygiene(slim_packet)
     health = audit_slim4_context_health(cleaned)
     assert health.violations == ()
+
+
+def test_wave_b0_b1_b3_cross_branch_integration_seams() -> None:
+    """Verify B0 proactive sampler seamlessly consumes B1 npc_drama_hooks advisories & B3 grounded dates."""
+    materials = {
+        "advisories": [
+            {
+                "kind": "npc_drama_hooks",
+                "candidates": [
+                    {
+                        "candidate_ref": "npc-drama-hook:linwan",
+                        "value": "室友林晚昨晚回宿舍后情绪有点怪，把实习拒信塞进抽屉没细说（持续中）",
+                    }
+                ],
+            }
+        ],
+        "relevant_facts": [
+            {
+                "status": "active",
+                "subject_ref": "user:geoff",
+                "predicate_code": "profile.birthday",
+                "value": "11-22",
+                "source_excerpt": "我生日是11月22日",
+            }
+        ],
+        "memory_understandings": [],
+        "recent_dialogue": [],
+        "relationship": [],
+    }
+    ctx = _compact_sampling_context(
+        purpose="proactive_contact",
+        full_materials=materials,
+        inner_continuity_narrative="周六晚上在宿舍看书。",
+        core_life_atlas={},
+        logical_time_iso="2026-11-21T13:00:00+00:00",
+        actor_ref="agent:companion",
+    )
+    assert any("林晚" in line for line in ctx.get("npc_recent_drama", []))
+    assert any("生日" in line and "11-22" in line for line in ctx.get("special_date_cues", []))
+

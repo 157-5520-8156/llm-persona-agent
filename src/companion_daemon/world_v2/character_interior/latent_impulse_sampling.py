@@ -992,6 +992,21 @@ def _extract_npc_recent_drama(
                 continue
             _append(exp_fresh, exp_shared, item, _format_npc_drama_line(raw_text, _readable_npc_label(item)))
 
+    for adv in _mapping_items(full_materials.get("advisories")):
+        if _is_withheld(adv):
+            continue
+        val = adv.get("value") if isinstance(adv.get("value"), Mapping) else adv
+        if _is_withheld(val):
+            continue
+        if str(val.get("kind") or "").strip().lower() != "npc_drama_hooks":
+            continue
+        for cand in val.get("candidates") or ():
+            if not isinstance(cand, Mapping) or _is_withheld(cand):
+                continue
+            cval = _clean_snippet(str(cand.get("value") or ""), 130)
+            if cval:
+                hook_fresh.append(cval)
+
     for att in _mapping_items(full_materials.get("npc_observable_attitudes")):
         if _is_npc_secret_or_withheld(att):
             continue
@@ -1447,6 +1462,7 @@ def _extract_special_date_cues(
     *,
     full_materials: Mapping[str, object],
     now_local_date: date | None = None,
+    now_dt: datetime | None = None,
     limit: int = 2,
 ) -> list[str]:
     """Surface personal anniversary / birthday / milestone cues from materials, calendar, present_moment, advisories."""
@@ -1562,6 +1578,40 @@ def _extract_special_date_cues(
         facet = str(_entry_field(mu, "facet") or "").strip().lower()
         if facet and facet.startswith(_SPECIAL_DATE_FACET_PREFIXES):
             _consume(mu)
+
+    if now_dt is not None:
+        try:
+            from ..plugins.fate_world.walking_in import extract_personal_special_date_cues
+
+            raw_facts = full_materials.get("relevant_facts")
+            facts_seq = (
+                raw_facts.get("items")
+                if isinstance(raw_facts, Mapping) and isinstance(raw_facts.get("items"), list)
+                else raw_facts
+                if isinstance(raw_facts, (list, tuple))
+                else ()
+            )
+            raw_mus = full_materials.get("memory_understandings")
+            mus_seq = (
+                raw_mus.get("items")
+                if isinstance(raw_mus, Mapping) and isinstance(raw_mus.get("items"), list)
+                else raw_mus
+                if isinstance(raw_mus, (list, tuple))
+                else ()
+            )
+            grounded_cues = extract_personal_special_date_cues(
+                now_dt,
+                biographical_context=full_materials.get("biographical_context"),
+                facts=facts_seq,
+                memory_understandings=mus_seq,
+                lookahead_days=2,
+            )
+            for gc in grounded_cues:
+                label = _clean_snippet(f"{gc.label_zh}（{gc.month:02d}-{gc.day:02d}）", 96)
+                if label:
+                    collected.append(label)
+        except Exception:
+            pass
 
     return _round_robin_collect([collected], limit=limit) if collected else []
 
@@ -1800,6 +1850,7 @@ def _compact_sampling_context(
         special_date_cues = _extract_special_date_cues(
             full_materials=full_materials,
             now_local_date=now_local_date,
+            now_dt=now_dt,
             limit=2,
         )
 

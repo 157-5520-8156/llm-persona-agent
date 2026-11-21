@@ -107,7 +107,7 @@ NOW = datetime(2026, 11, 21, 6, 0, tzinfo=UTC)
 WORLD_ID = "world:wave-b2:test"
 ACTOR_REF = "agent:companion"
 REPO_ROOT = Path(__file__).resolve().parents[1]
-ACTIVE_REGISTRY_PATH = REPO_ROOT / "configs" / "external-perception-sources.bilibili.json"
+ACTIVE_REGISTRY_PATH = REPO_ROOT / "configs" / "external-perception-sources.multi.json"
 
 
 def _policy(rev: str, *, may_quote: bool = True) -> SourcePolicyRevision:
